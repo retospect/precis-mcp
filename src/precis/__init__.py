@@ -1,7 +1,8 @@
 """precis-mcp v8 — the MCP server and the research substrate behind it.
 
-``precis serve`` exposes the seven-verb surface (``get``/``search``/``put``/
-``edit``/``delete``/``tag``/``link``, ``kind=`` discriminated) over ~70 content
+``precis serve`` exposes ``get``/``search``/``create``/``destroy`` (the
+``dispatch`` profile; an operation is a ``<kind>/<verb>`` path; ``typed``, the
+seven verb tools, stays the default until the switch) over ~70 content
 kinds, all backed by one Postgres DB (``refs`` one row per thing, ``chunks``
 the append-only body, typed ``links``). Orientation: ``docs/codebase.md``;
 this docstring only maps the packages. DB-resident settings ops:
@@ -51,7 +52,8 @@ plugins and bridges sharing the repo:
   verbs the ``--read-only`` serve keeps), the additive write verbs
   non-destructive, and ``delete`` destructive. See
   ``docs/conventions/mcp-authoring.md`` for the permission hints.
-  The seven verbs publish ``anthropic/alwaysLoad`` in their MCP tool metadata
+  The typed profile's seven verbs and the dispatch profile's four tools
+  publish ``anthropic/alwaysLoad`` in their MCP tool metadata
   so clients that honor the hint keep their schemas available across calls
   without repeated tool discovery (gr778763).
   The personal request gate treats skill prompts as skill reads for full

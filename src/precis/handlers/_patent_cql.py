@@ -95,8 +95,8 @@ def build_cql(
         raise BadInput(
             "search requires q= or a CQL-liftable tag",
             next=(
-                "search(kind='patent', q='photocatalysis') or "
-                "search(kind='patent', tags=['cpc:b01j27/24'])"
+                'search {"t": "patent", "q": "photocatalysis"} or '
+                'search {"t": "patent", "tags": ["cpc:b01j27/24"]}'
             ),
         )
 

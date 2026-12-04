@@ -1,4 +1,5 @@
 {
+ "tests/data/mcpd_equivalence_corpus.json": "JSON (no comments); flagged runs are example calls copied verbatim from this repo's own skill guides (src/precis/data/skills), not paper text",
  "tests/fixtures/export/golden/": "golden export outputs \u2014 prose is the exporter's own synthetic document; an in-file marker would break the byte comparison",
  "tests/fixtures/kinetics/README.md": "repo-authored fixture documentation (allowlist not marker: file under active edit on kin-tpd-fix)",
  "tests/fixtures/kinetics/tpd_reference.json": "JSON (no comments); flagged run is the repo-authored dataset description field",

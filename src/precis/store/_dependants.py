@@ -368,7 +368,7 @@ class DependantsMixin:
             if row is None:
                 raise NotFound(
                     f"ref_id={ref_id} does not exist",
-                    next="search(kind=<kind>, q='...') for a live ref",
+                    next='search {"t": "<kind>", "q": "<q>"} for a live ref',
                 )
             seen: dict[int, str] = {ref_id: str(row[0])}
             rows_by_id: dict[int, DependantRow] = {}

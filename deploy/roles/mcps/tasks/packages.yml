@@ -37,7 +37,7 @@
   #
   # NOTE: calc (sympy + pint) and mermaid (mermaidx) are core deps now, not
   # extras — this agent-facing MCP venv gets local unit conversion
-  # (get(kind='calc', q='3 ft to m')) and mermaid render/validate for free.
+  # (get {"path": "calc/eval", "q": "3 ft to m"}) and mermaid render/validate.
   # See pyproject's "Deterministic, pure-code, no-API tool deps" note.
   #
   # `[chain]` (ViennaRNA) is the one extra this venv needs: without it the se

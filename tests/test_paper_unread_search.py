@@ -13,6 +13,7 @@ sweep pages the unread corpus under a tag.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -23,9 +24,8 @@ from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers.paper import PaperHandler
 from precis.store import ChunkInsert, Store, Tag
-from precis.tools.command_parser import parse_command
 from precis.utils import handle_registry
-from tests.hintcheck import extract_hints
+from tests.hintcheck import extract_hints, parse_hint
 
 pytestmark = pytest.mark.db
 
@@ -288,7 +288,7 @@ class TestIdBounds:
             page_rows = [h for h in (_handle(i) for i in ids) if h in body]
             assert not set(page_rows) & set(seen), body
             seen += page_rows
-            if "'id_max':" not in body:
+            if '"id_max":' not in body:
                 break
             cursor = min(i for i in ids if _handle(i) in body) - 1
         assert len(seen) == len(ids), seen
@@ -301,7 +301,7 @@ class TestIdBounds:
         # The page shows the newest row; the walk continues under it.
         newest = max(ids)
         assert _handle(newest) in body
-        assert f"'id_max': {newest - 1}" in body, body
+        assert f'"id_max": {newest - 1}' in body, body
 
     def test_continuation_preserves_filters(
         self, papers: PaperHandler, store: Store
@@ -310,9 +310,9 @@ class TestIdBounds:
             _seed(store, f"keep-{i}", tag="area:test-anchor")
         _seed(store, "other-tag")
         body = papers.search(tags=["area:test-anchor"], unread=True, page_size=1).body
-        assert "tags=['area:test-anchor']" in body
-        assert "'unread': true" in body
-        assert "'id_max':" in body
+        assert '"tags": ["area:test-anchor"]' in body
+        assert '"unread": true' in body
+        assert '"id_max":' in body
 
     def test_continuation_replays_cohort_args(
         self, papers: PaperHandler, store: Store
@@ -350,11 +350,11 @@ class TestIdBounds:
         ).body
         # Four stamped refs less the excluded one → the cohort totals 3.
         assert f" of {len(stamped)}" in body, body
-        assert "'stamp': 'fetch_state'" in body, body
-        assert "'unread': true" in body
-        assert "after=2020" in body
-        assert f"exclude={[_handle(excluded_ref.id)]!r}" in body
-        assert "'id_max':" in body
+        assert '"stamp": "fetch_state"' in body, body
+        assert '"unread": true' in body
+        assert '"after": 2020' in body
+        assert f'"exclude": {json.dumps([_handle(excluded_ref.id)])}' in body
+        assert '"id_max":' in body
 
     def test_id_bounds_compose_with_unread(
         self, papers: PaperHandler, store: Store
@@ -408,7 +408,7 @@ class TestIdBounds:
             assert not (page_rows & seen), body
             seen |= page_rows
             shown_ids = [i for i in ids if _handle(i) in body]
-            if "'id_max':" not in body:
+            if '"id_max":' not in body:
                 break
             cursor = min(shown_ids) - 1
         assert len(seen) == len(ids), seen
@@ -593,8 +593,8 @@ class TestRankedHintEcho:
         body = papers.search(q="body of", mode="lexical", unread=True, page_size=2).body
         # The paper→chunk drill AND the tighten-the-query steer both
         # carry the read-state filter (and the mode).
-        assert "args={'unread': True}, mode='lexical', unique_per='chunk'" in body, body
-        assert "<salient term>', args={'unread': True}, mode='lexical'" in body, body
+        assert '"unread": true, "mode": "lexical", "unique_per": "chunk"' in body, body
+        assert '<salient term>", "unread": true, "mode": "lexical"' in body, body
         assert "echo-3" not in body, body
 
     def test_hints_reissue_window_and_id_bounds(
@@ -610,10 +610,10 @@ class TestRankedHintEcho:
             id_max=ids[4],
             page_size=2,
         ).body
-        assert "'unread': True" in body
-        assert "'ingested_after': '2020-01-01T00:00:00Z'" in body, body
-        assert f"'id_min': {ids[0]}" in body
-        assert f"'id_max': {ids[4]}" in body
+        assert '"unread": true' in body
+        assert '"ingested_after": "2020-01-01T00:00:00Z"' in body, body
+        assert f'"id_min": {ids[0]}' in body
+        assert f'"id_max": {ids[4]}' in body
 
     def test_hints_reissue_tags_and_exclude(
         self, papers: PaperHandler, store: Store
@@ -628,8 +628,8 @@ class TestRankedHintEcho:
             exclude=["tag-x"],
             page_size=2,
         ).body
-        assert "tags=['area:test-anchor']" in body, body
-        assert "exclude=['tag-x']" in body, body
+        assert '"tags": ["area:test-anchor"]' in body, body
+        assert '"exclude": ["tag-x"]' in body, body
         # …and the excluded paper is not itself a hit.
         assert "tag-x" not in body.split("Next:")[0], body
 
@@ -646,11 +646,11 @@ class TestRankedHintEcho:
             exclude=["empty-seed"],
         ).body
         assert "no paper blocks match" in body, body
-        assert "page_size=50" in body
-        assert "'unread': True" in body
-        assert "'ingested_after': '2020-01-01T00:00:00Z'" in body
-        assert "exclude=['empty-seed']" in body
-        assert "after=2000" in body
+        assert '"page_size": 50' in body
+        assert '"unread": true' in body
+        assert '"ingested_after": "2020-01-01T00:00:00Z"' in body
+        assert '"exclude": ["empty-seed"]' in body
+        assert '"after": 2000' in body
 
     def test_title_match_byline_hint_keeps_cohort(
         self, papers: PaperHandler, store: Store
@@ -661,8 +661,8 @@ class TestRankedHintEcho:
         _seed(store, "bli-one", body=False)
         body = papers.search(q="Title of bli-one", unread=True).body
         assert "no paper blocks match" in body, body
-        assert "'title': 'Title of bli-one'" in body, body
-        assert "'unread': True" in body, body
+        assert '"title": "Title of bli-one"' in body, body
+        assert '"unread": true' in body, body
 
     def test_injected_scope_hint_names_the_scope(
         self, papers: PaperHandler, store: Store
@@ -688,9 +688,9 @@ class TestRankedHintEcho:
             _seed(store, f"rt-{i}")
         _read(papers, "rt-3")
         body = papers.search(q="body of", mode="lexical", unread=True, page_size=2).body
-        drill = [h for h in extract_hints(body) if "unique_per='chunk'" in h]
+        drill = [h for h in extract_hints(body) if '"unique_per": "chunk"' in h]
         assert drill, body
-        verb, kwargs = parse_command(drill[0])
+        verb, kwargs = parse_hint(drill[0])
         assert verb == "search"
         # The MCP boundary flattens ``args={…}`` into kwargs before the
         # dispatcher sees them — mirror that here (the dispatcher takes

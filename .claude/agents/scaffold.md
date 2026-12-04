@@ -1,7 +1,7 @@
 ---
 name: scaffold
 description: "Cheap: mints a new migration or skill file from convention; never invents content. Not for findings (gripe-filer) or specs (graph memory)."
-tools: Read, Glob, Bash, Write, Edit, mcp__precis__get, mcp__precis__search, mcp__precis__put, mcp__precis__tag
+tools: Read, Glob, Bash, Write, Edit, mcp__precis__get, mcp__precis__search, mcp__precis__create
 model: haiku
 ---
 
@@ -53,7 +53,7 @@ filler.
   `tags: [workflow]` — see `VALID_TAGS` in `handlers/_skill_common.py`)
   and, unless the skill is genuinely kind-agnostic, `kinds:` (the
   kind(s) its recipes operate on, e.g. `kinds: [paper]`). A `## See
-  also` list uses `[[slug]]` wikilink bullets, not `get()` calls — a
+  also` list uses `[[slug]]` wikilink bullets, not `get` calls — a
   dangling target hard-fails the ingest gate, so only link a slug you
   confirmed exists (docs/conventions/skill-authoring-style.md).
 - Steps:
@@ -62,7 +62,7 @@ filler.
   2. Write `src/precis/data/skills/<id>.md` with matching frontmatter shape
      + the caller-supplied body content.
   3. No separate index file — skills are served directly via
-     `get(kind='skill', id=...)` from the directory; nothing else to update.
+     `get {"path": "skill/get", "id": "<id>"}` from the directory; nothing else to update.
 
 ## How to work
 
@@ -84,12 +84,11 @@ filler.
 - If you had to stop for missing content, say exactly what's missing.
 
 ## Filing a gripe
-Something worth tracking that's outside your remit to fix: `search(kind='gripe',
-q='...')` first, then `put(kind='gripe', text='...')` if it isn't already open.
+Something worth tracking that's outside your remit to fix: `search {"t": "gripe", "q": "..."}` first, then `create {"path": "gripe/put", "text": "..."}` if it isn't already open.
 File it and move on. That `put` lands in PROD (the session MCP is write-capable)
 and is the only prod write you may make. The write verbs may be deferred:
-if `mcp__precis__put` is not callable and you have a ToolSearch tool, load it with
-`select:mcp__precis__put,mcp__precis__tag`; if you have no ToolSearch, do not retry —
+if `mcp__precis__create` is not callable and you have a ToolSearch tool, load it with
+`select:mcp__precis__create`; if you have no ToolSearch, do not retry —
 put the intended write (kind, id, text) verbatim in your final report for the caller to make.
 If your brief says not to file, put `MISSING AFFORDANCE: <what you needed>; used <detour>`
 lines at the end of your report instead; the caller files them.

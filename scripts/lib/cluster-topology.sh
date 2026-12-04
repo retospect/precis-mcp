@@ -8,7 +8,7 @@
 #
 # The session-MCP container (deploy/mcp-http/precis-mcp-http-ensure.sh) is the
 # same `route`/`protein`/`pathway` mint surface as precis-web, but its env was
-# hand-listed, so put(kind='route', engine='aizynth') was refused there while
+# hand-listed, so create {"path": "route/put", "engine": "aizynth"} was refused there while
 # the gateway worked (gr489468). It sources this file from the resolved REPO
 # checkout — the installed copy lives outside the repo. It also carries the
 # put-path names the worker unit renders (PRECIS_SANDBOX_HOSTS, gr491879).

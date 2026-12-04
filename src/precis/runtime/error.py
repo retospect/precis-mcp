@@ -8,6 +8,8 @@ breadcrumb appended before this runs) lives in :mod:`precis.runtime.hints`.
 from __future__ import annotations
 
 from precis.errors import BadInput, PrecisError, Unsupported
+from precis.mcpd.calls import extract
+from precis.mcpd.verbcall import render_verb
 from precis.runtime._shared import RuntimeShape
 
 #: Standing-order gripe hint appended at render time to every
@@ -16,14 +18,35 @@ from precis.runtime._shared import RuntimeShape
 #: that shape the fix is a gripe against it, not a retry. Appended here
 #: rather than raised so boundary-validation refusals that never reach
 #: the dispatch ``_maybe_add_*`` hooks carry it too. A ``next=`` entry
-#: already mentioning "gripe" suppresses it (a raise site's specific
-#: gripe pointer wins over the generic line), and the create-only
-#: ``put(kind='gripe'`` shape keeps it visible under read scope —
+#: already pointing at a gripe (:func:`_points_at_gripe`) suppresses it (a
+#: raise site's specific gripe pointer wins over the generic line), and the
+#: create-only ``gripe/put`` call keeps it visible under read scope —
 #: ``is_write_call``'s carve-out.
 _ARG_SHAPE_GRIPE_HINT = (
     "if a skill or doc showed this call, file a gripe naming it — "
-    "put(kind='gripe', text='<what it showed; what the tool did>')"
+    + render_verb("put", "gripe", text="<what it showed; what the tool did>")
 )
+
+
+def _points_at_gripe(hint: str) -> bool:
+    """Whether a ``next=`` entry already points the caller at a gripe.
+
+    Calls in the call form are judged by what they parsed to: a ``gripe/...``
+    path, or a string argument that names a gripe (``skill/get`` of
+    ``precis-gripe-help``). The text around the calls counts by the word
+    "gripe" (a prose pointer, the legacy ``put(kind='gripe', ...)`` form).
+    The answer is the same whichever spelling ``skill_scope.GENERIC_POINTER``
+    and :data:`_ARG_SHAPE_GRIPE_HINT` are written in, so the dedup holds while
+    the two live in different forms.
+    """
+    prose = hint
+    for (start, end), _tool, path, params in reversed(extract(hint)):
+        if "gripe" in (path or "") or any(
+            isinstance(v, str) and "gripe" in v for v in params.values()
+        ):
+            return True
+        prose = prose[:start] + prose[end:]
+    return "gripe" in prose
 
 
 class ErrorMixin(RuntimeShape):
@@ -70,9 +93,9 @@ class ErrorMixin(RuntimeShape):
                 nxt = [h for h in nxt if not is_write_call(h)] or [GENERIC_POINTER]
         # gr631696: the gripe standing order rides every argument-shaped
         # refusal, appended after the scope filter so the read-only
-        # GENERIC_POINTER (itself gripe-shaped) dedups against it.
+        # GENERIC_POINTER (itself gripe-shaped) dedups against it by call.
         if isinstance(err, (BadInput, Unsupported)) and not any(
-            "gripe" in h for h in nxt
+            _points_at_gripe(h) for h in nxt
         ):
             nxt.append(_ARG_SHAPE_GRIPE_HINT)
         for hint in nxt:

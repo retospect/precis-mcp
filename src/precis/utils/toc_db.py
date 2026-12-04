@@ -72,6 +72,7 @@ from typing import TYPE_CHECKING, Any
 
 from precis._result_budget import size_cell
 from precis.format import render_agent_table
+from precis.mcpd.verbcall import render_verb
 from precis.utils import handle_registry
 from precis.utils.segmentation import Segment, segment_dp
 from precis.utils.text import strip_emphasis
@@ -270,7 +271,7 @@ def render_from_store(
             render_next_section(
                 [
                     (
-                        f"get(kind='paper', id='{row_handle}', view='toc')",
+                        f"{render_verb('get', 'paper', id=str(row_handle), view='toc')}",
                         "drill a cluster for finer structure",
                     )
                     for row_handle in fat_clusters
@@ -927,7 +928,7 @@ def _empty_body(*, handle: str, kind: str, scope: tuple[int, int] | None) -> str
         # A stub/card-only paper — ``view='status'`` names the body
         # state and the last fetch outcome (gr817805: the range-miss
         # ``next=`` used to land callers on this dead end alone).
-        body += f"\n\ncheck the fetch state: get(id='{handle}', view='status')"
+        body += f"\n\ncheck the fetch state: {render_verb('get', None, id=str(handle), view='status')}"
     return body
 
 

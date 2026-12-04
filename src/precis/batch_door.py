@@ -49,6 +49,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from precis.errors import BadInput, Upstream
+from precis.mcpd.verbcall import render_verb
 
 #: The batch door's size cap — the run door's per-file cap
 #: (``precis.pcb.workspace.MAX_RUN_FILE_BYTES``): a run manifest's
@@ -83,17 +84,17 @@ LINK_OP = "batch_upload_link"
 
 def link_call(slug: str) -> str:
     """The mint call — the ``next=`` of every refusal a re-upload fixes."""
-    return f"put(kind='pcb', id='{slug}', args={{'op': '{LINK_OP}'}})"
+    return f"{render_verb('put', 'pcb', id=str(slug), op=str(LINK_OP))}"
 
 
 def put_call(slug: str, sha: str = "<sha256>") -> str:
     """The batch put that reads a staged batch."""
-    return f"put(kind='pcb', id='{slug}', args={{'batch_ref': '{sha}'}})"
+    return f"{render_verb('put', 'pcb', id=str(slug), batch_ref=str(sha))}"
 
 
 def create_call(slug: str) -> str:
     """The empty-design put a new board starts with (the link needs a ref)."""
-    return f"put(kind='pcb', id='{slug}', title='<title>')"
+    return f"{render_verb('put', 'pcb', id=str(slug), title='<title>')}"
 
 
 def is_sha256_hex(text: str) -> bool:
@@ -143,8 +144,8 @@ def key_refusal(keys: Iterable[str], *, slug: str = "<slug>") -> tuple[str, str]
         return cause, (
             "drop 'planes' — plane assignments are not a put key (inline "
             "puts and the run import refuse them too); after the put, "
-            f"put(kind='pcb', id='{slug}', args={{'op': 'plane_net', "
-            "'layer': 'In1.Cu', 'net': 'GND'}) per plane"
+            f"{render_verb('put', 'pcb', id=str(slug), op='plane_net', layer='In1.Cu', net='GND')}"
+            " per plane"
         )
     return cause, (
         f"keep only {sorted(BATCH_KEYS)} in the file — ops and "

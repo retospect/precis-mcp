@@ -9,7 +9,7 @@ answers:
   - how do I find the rate-limiting step in a reaction pathway?
   - what's the CHE electrochemistry potential lever?
   - how do I compare two candidate pathways to see which is better?
-applies-to: get/put (kind='pathway')
+applies-to: pathway/get, pathway/put
 status: active
 tags: [workflow, troubleshooting]
 kinds: [pathway]
@@ -27,7 +27,7 @@ false precision. Slug-addressed; the body is a citable methods paragraph.
 The point is **not the picture**. Every number here is a fact you can contest,
 cite, or act on. Read the data, argue with it, change something, run again.
 
-Not `kind='route'` (`precis-lab-help`) — that's retrosynthesis (which bonds
+Not the `route` kind (`precis-lab-help`) — that's retrosynthesis (which bonds
 to break/form to reach a target molecule), unrelated to this kind's
 reaction-*network* exploration on a catalyst surface. `pathway` is also
 **host-gated**: it's registered on whichever host(s) run the GPU compute
@@ -38,10 +38,8 @@ off-host, not a bug; retry from a host that has it.
 ## Declutter profiles and embed pathway figures
 
 ```python
-get(kind="pathway", id="<slug>", view="profile",
-    args={"route_only": True, "hide_supply": True, "kinetics": True})
-get(kind="pathway", id="<slug>", view="mermaid",
-    args={"route_only": True, "top_n_barriers": 5, "hide_supply": True})
+get {"path": "pathway/get", "id": "<slug>", "view": "profile", "route_only": true, "hide_supply": true, "kinetics": true}
+get {"path": "pathway/get", "id": "<slug>", "view": "mermaid", "route_only": true, "top_n_barriers": 5, "hide_supply": true}
 ```
 
 `route_only` keeps the shortest productive route; route selection traverses
@@ -69,7 +67,7 @@ candidate each ran on (`st<N>` handle + its title, when the
 and energetic span in eV, plus the total per status:
 
 ```python
-get(kind="pathway")
+get {"path": "pathway/get"}
 ```
 
 Pass a listed slug back as `id=` (its `pw<id>` handle resolves too).
@@ -80,15 +78,14 @@ comment instead, so the payload still parses). `view='compare'` on one
 of them ranks
 it against every computed pathway for the same substrate→target.
 
-`search(kind='pathway', q='<reaction|slug words|st/qu handle>')` finds
+`search {"t": "pathway", "q": "<reaction|slug words|st/qu handle>"}` finds
 one by label or a linked neighbour — a structure handle resolves both its
 `meta.candidate_ref` stamp and link rows, a quest handle the same
-population `view='kinetics-summary'` counts. `args=` filters on stored
-meta: `{'status': 'ready'}`, `{'tier': 'screening'|'neb'|'verify'}`,
-`{'engine': '<substring of meta.autocatpath_version>'}` and
-`{'candidate': '<st<N> handle|ref id|structure slug>'}`; a filter alone
-(without `q`) browses. `get(kind='structure',
-id='<candidate>', view='pathways')` lists every pathway that ran on that
+population `view='kinetics-summary'` counts. Filters on stored meta are
+plain arguments: `"args_status": "ready"`, `"tier": "screening"|"neb"|"verify"`,
+`"engine": "<substring of meta.autocatpath_version>"` and
+`"candidate": "<st<N> handle|ref id|structure slug>"`; a filter alone
+(without `q`) browses. `get {"path": "structure/get", "id": "<candidate>", "view": "pathways"}` lists every pathway that ran on that
 candidate (`meta.candidate_ref`) with its title, status and a results-keys
 summary — the "which ready pathways of stN carry `che_affine`/`her`" read.
 
@@ -100,20 +97,17 @@ Copy its `next:` call to continue with the same potential and filters.
 ## Count kinetics outcomes across pathways
 
 ```python
-get(kind='pathway', view='kinetics-summary')
-get(kind='quest', id='qu123', view='kinetics-summary')
-get(kind='quest', id='qu123', view='kinetics-summary',
-    args={'where': {'failed_observables': 'yes'}, 'columns': ['pathway'], 'limit': 20})
-get(kind='pathway', view='kinetics-summary',
-    args={'class': 'failed_observables=yes', 'page_size': 20, 'offset': 0})
-get(kind='pathway', view='kinetics-summary',
-    args={'axis': 'environment_basis', 'offset': 0})
+get {"path": "pathway/get", "view": "kinetics-summary"}
+get {"path": "quest/get", "id": "qu123", "view": "kinetics-summary"}
+get {"path": "quest/get", "id": "qu123", "view": "kinetics-summary", "where": {"failed_observables": "yes"}, "columns": ["pathway"], "limit": 20}
+get {"path": "pathway/get", "view": "kinetics-summary", "class_": "failed_observables=yes", "page_size": 20, "offset": 0}
+get {"path": "pathway/get", "view": "kinetics-summary", "axis": "environment_basis", "offset": 0}
 ```
 
 The first call counts **all live pathways**, not the recent-list slice.
 The quest call counts pathways of live structures directly serving that quest
 (`candidate_ref` or `related-to`), plus pathways directly linked `serves`.
-Shared pathways count once. This view on `kind='pathway'` takes no `id`.
+Shared pathways count once. This view on `pathway/get` takes no `id`.
 
 Each table partitions the same population: `kinetics_method` (chain,
 mean-field, kMC, none), `failed_observables`, `failure_class`,
@@ -121,7 +115,7 @@ mean-field, kMC, none), `failed_observables`, `failure_class`,
 `kinetics_trusted`, and `environment_basis` (stored hash, displayed at 12 characters).
 Each table shows at most ten values, largest counts first, then full value
 as the tie-breaker. An `other: <n> values, <m> pathways` line accounts for
-the remainder and gives the call to page it. `args={'axis': '<axis>', 'offset': 0}`
+the remainder and gives the call to page it. `"axis": "<axis>", "offset": 0`
 pages that axis's complete value list with exact counts in the same order.
 Every axis includes a `no v2 solve` class for v1-only and uncomputed pathways.
 Missing failed-observable lists are `not recorded`, not `no`.
@@ -130,7 +124,7 @@ On a quest, use `where={axis: value}` to select a class and
 `columns=['pathway']` to list its handles. Follow the cursor in the footer.
 To recover full environment-basis hashes, select `columns=['environment_basis']`.
 
-On `kind='pathway'`, copy the `axis=value` token into `args={'class': ...}`.
+On `pathway/get`, copy the `axis=value` token into `class_`.
 Class listings and axis pages accept `page_size` (1–100) and `offset`.
 Pathway class selection accepts a full basis hash or its displayed prefix.
 Counts group by full stored value.
@@ -151,7 +145,7 @@ default environment is invented.
 
 ## Stored environment objectives
 
-`get(kind='pathway', id='pw123', view='objective')` reads the five bottleneck
+`get {"path": "pathway/get", "id": "pw123", "view": "objective"}` reads the five bottleneck
 terms (`m_th`, `m_kin`, `m_HER`, `s`, `r`), physical/trust mask `M` and
 `J=min(terms)` at the stored run and sweep points. All terms are eV; the
 matched kinetic record's T supplies kT. The rate floor is the lower bound
@@ -167,17 +161,7 @@ Building the network is cheap (rule-based, no ML). Do it *before* you pay for
 relax/NEB, so you can object to a bad network before it costs anything.
 
 ```python
-put(
-    kind="pathway",
-    id="no-nh3-pd",
-    mode="preview",
-    text="""
-substrate: "NO"       # quote it — bare NO is YAML false
-target: "NH3"
-network: branching
-slab: {element: Pd}
-""",
-)
+create {"path": "pathway/put", "id": "no-nh3-pd", "mode": "preview", "text": "\nsubstrate: \"NO\"       # quote it — bare NO is YAML false\ntarget: \"NH3\"\nnetwork: branching\nslab: {element: Pd}\n"}
 # → the intermediates + elementary steps, no energies. Argue with it.
 ```
 
@@ -187,7 +171,7 @@ re-preview. Nothing is computed until you drop `mode='preview'`.
 ## Run the pathway / compute the barriers / get the energies
 
 ```python
-put(kind="pathway", id="no-nh3-pd", text="""...same config...""")
+create {"path": "pathway/put", "id": "no-nh3-pd", "text": "...same config..."}
 ```
 
 Heavy backends run on the GPU nodes (the seed fan-out spreads across them); a real run takes minutes. Re-running an
@@ -207,7 +191,7 @@ routed quest run is dispatched on `cuda` when the config omits
 ## Read the objective / what's the rate-limiting step / how good is this path
 
 ```python
-get(kind="pathway", id="no-nh3-pd", view="analysis")
+get {"path": "pathway/get", "id": "no-nh3-pd", "view": "analysis"}
 ```
 
 - **rate-limiting** — the highest single barrier on the path (the step to fix).
@@ -221,7 +205,7 @@ get(kind="pathway", id="no-nh3-pd", view="analysis")
 
 The steady-state kinetics solve that rides on every aggregate prices gases at
 an `environment:` block (engine ≥ 0.32). Put it in the YAML body, or pass it
-as `args={'environment': {...}, 'objective': {...}}` on `put`:
+as the `environment` and `objective` arguments of `pathway/put`:
 
 ```yaml
 environment:
@@ -258,11 +242,7 @@ objective:                        # stored now; the (T, p_total) sweep acts on i
 `analysis`, `staircase` and `kinetics` accept the same D1 environment:
 
 ```python
-get(kind="pathway", id="no-nh3-pd", view="kinetics", args={"environment": {
-    "T": 350, "p_total": 10,
-    "gases": {"inputs": {"NO": 0.1, "H2": 1}, "outputs": "far"},
-    "electrochemical": {"U_vs_RHE": -0.3, "pH": 7, "ion_conc_M": 1e-6}
-}})
+get {"path": "pathway/get", "id": "no-nh3-pd", "view": "kinetics", "environment": {"T": 350, "p_total": 10, "gases": {"inputs": {"NO": 0.1, "H2": 1}, "outputs": "far"}, "electrochemical": {"U_vs_RHE": -0.3, "pH": 7, "ion_conc_M": 1e-06}}}
 ```
 
 The reply gives `environment_basis` and `stored result: exact`, `bracketed`
@@ -290,9 +270,7 @@ backfill; absent electrochemical coordinates remain unknown.
 ## Closed-form pH terms on analysis and staircase reads
 
 ```python
-get(kind="pathway", id="no-nh3-pd", view="analysis", args={"environment": {
-    "T": 298.15, "electrochemical": {"U_vs_SHE": -0.3, "pH": 7}
-}})
+get {"path": "pathway/get", "id": "no-nh3-pd", "view": "analysis", "environment": {"T": 298.15, "electrochemical": {"U_vs_SHE": -0.3, "pH": 7}}}
 ```
 
 The same record works with `view="staircase"`. Choose one potential scale:
@@ -320,7 +298,7 @@ This is CHE post-processing: no solvation, field, potential-dependent
 barrier, or H2 pressure correction. Stored barriers and ranking scalars
 are unchanged. Protonated routes do not reuse stored U_opt/span_at_UL.
 No pH in the record preserves the existing output. Legacy staircase
-`args={"U": -0.3, "pH": 7}` or `args={"point": "-0.3,7"}` uses the same
+`"U": -0.3, "pH": 7` or `"point": "-0.3,7"` uses the same
 terms at the stored CHE temperature; analysis uses the environment form.
 The web environment controls are a separate feature.
 
@@ -332,7 +310,7 @@ refused ("carries no stored modes") until you measure them from the geometries
 on its seed jobs:
 
 ```python
-put(kind="pathway", id="no-nh3-pd", mode="measure_modes")
+create {"path": "pathway/put", "id": "no-nh3-pd", "mode": "measure_modes"}
 ```
 
 The job takes a gpu slot and needs no relaxation. It keeps the baked correction
@@ -347,8 +325,7 @@ the `pathway.kinetics_mint_enabled` setting). For an older pathway, or to
 price it under another environment, ask for it by hand:
 
 ```python
-put(kind="pathway", id="no-nh3-pd", mode="recompute_kinetics",
-    args={"environment": {...}, "objective": {...}, "sweep": {...}})  # all optional
+create {"path": "pathway/put", "id": "no-nh3-pd", "mode": "recompute_kinetics", "environment": {}, "objective": {}, "sweep": {}}  # all optional
 ```
 
 With no args it re-solves under the stored config on the current engine.
@@ -358,9 +335,9 @@ and the engine's `pH`, `sigma_uC_cm2`, `U_pzc` and `cation` fields.
 before queuing work because the engine cannot price it. Use a lookup for that
 condition, or explicitly request an environment without `ion_conc_M` only if
 that different solve is intended; a recompute never silently drops it.
-`environment` and `objective` replace the stored blocks (validated at `put`);
+`environment` and `objective` replace the stored blocks (validated at `pathway/put`);
 a new `environment` must keep the run temperature, and replaces the stored
-gas table. `sweep` replaces `kinetics.sweep` (shape-checked at `put` —
+gas table. `sweep` replaces `kinetics.sweep` (shape-checked at `pathway/put` —
 the refusal names the accepted keys; deeper checks run at job time and a
 refusal lands as `kinetics_sweep_error`). A quest-minted pathway
 (`meta.candidate_ref` or a `q<N>cand-` slug) recomputed with no sweep arg
@@ -383,8 +360,7 @@ drift tolerances. `view='manifest'` shows it with every re-validation.
 Before calling a result validated, re-run it:
 
 ```python
-put(kind="pathway", id="no-nh3-pd", mode="revalidate",
-    args={"manifest": "<manifest_id from view='manifest'>"})
+create {"path": "pathway/put", "id": "no-nh3-pd", "mode": "revalidate", "manifest": "<manifest_id from view='manifest'>"}
 ```
 
 The `autocatpath_revalidate` job refuses, naming the field, when the host's
@@ -455,8 +431,7 @@ computed** — no new relax/NEB, closed-form optima, no search.
   its ranked breakdown); its `limiting_factor` + one-line `worst_problem`
   ride onto quest candidates as naming context ("what do I fix first"),
   never as measures.
-- **Read a pathway at a chosen potential:** `get(kind='pathway', id=…,
-  view='analysis'|'profile'|'compare', args={'U': -0.3})` (V vs RHE) —
+- **Read a pathway at a chosen potential:** `get {"path": "pathway/get", "id": "<id>", "view": "<analysis|profile|compare>", "U": -0.3}` (V vs RHE) —
   states re-levered by `n_H·eU`, the span and the most endergonic route
   step reported at that U; `compare` at U ranks siblings by span at U
   (`RATE` never moves — NEB barriers are U-independent under CHE; no
@@ -499,7 +474,7 @@ tick cadence — cap=1 is not "one a day" on a faster cadence (gr649534).
 `meta.fidelity_restale_cap=0` is the master hold: it stops every
 automatic pathway re-mint on the quest — both promote passes, the restale
 pass, harvest repair re-dispatches, the reconciler's wrongful-kill arm and
-the tick's `reruns` entries — while `put(mode='rerun')` and
+the tick's `reruns` entries — while `create {"path": "structure/put", "id": "st<N>", "mode": "rerun"}` and
 `precis quest redispatch` stay open as the deliberate doors. A minted
 pathway's `meta.created_by` names the pass or door that asked for it.
 
@@ -522,7 +497,7 @@ required and a candidate lacking one stays "awaiting a sim".
 ## Compare candidates / rank levers / which surface is best
 
 ```python
-get(kind="pathway", id="no-nh3-pd", view="compare")
+get {"path": "pathway/get", "id": "no-nh3-pd", "view": "compare"}
 ```
 
 Compares this pathway against every computed sibling for the same
@@ -530,7 +505,7 @@ substrate→target, as one table: **candidates are rows** (sorted best-first by
 `RATE`; the `candidate` column names the structure each ran on — `st<N>`
 handle + title), the **reaction coordinate is the columns** (state energies +
 `‡` barriers). Scan a `‡` column to see which candidate lowers that step; read
-a row for one candidate's whole landscape. Add `args={'U': x}` to rank the same
+a row for one candidate's whole landscape. Add `"U": "<x>"` to rank the same
 table at a potential (rows sorted by `SPAN` at U; see the potential lever).
 
 Each row carries a `gate` column — the barrier trust-gate verdict, replayed
@@ -541,8 +516,8 @@ quest citing this row's barrier names (`no credit (…)` names the blocking
 gates). `conf` is **only** the rate-limiting step's seed-spread
 verdict (`ok` = std within tolerance) — NOT the gate: a candidate can read
 `conf=ok` and still be gate-`blocked`, so pick candidates by `gate`, not
-`conf`. `args={'gate': 'pass'}` keeps only gate-passing rows;
-`args={'gate': 'blocked'}` the failures.
+`conf`. `"gate": "pass"` keeps only gate-passing rows;
+`"gate": "blocked"` the failures.
 
 ## The staircase read — per-rung ΔG(U), U_L and the reset contour
 
@@ -557,7 +532,7 @@ verdict (`ok` = std within tolerance) — NOT the gate: a candidate can read
   "U_L n/a — blocked by <rung>" instead — the HER competitor's U_L_her + margin
   when `network.her` was on, the DAG-wide U_L, the footing (engine ·
   corrections · network_digest), and a `missing:` line naming what the
-  results lack rather than fabricating rungs. `args={'U': -0.3}` re-tilts;
+  results lack rather than fabricating rungs. `"U": -0.3` re-tilts;
   the default is the config's recorded operating point (else 0 V). Linked
   structures' resting maps name the starting surface with the
   coads-mismatch verdict. Same panel on the web at `/pourbaix/<handle>`.
@@ -577,7 +552,7 @@ verdict (`ok` = std within tolerance) — NOT the gate: a candidate can read
 
 ## Read the operating optimum of one slab
 
-`get(kind='pathway', id='pw…', view='optimum')` reads stored evidence and
+`get {"path": "pathway/get", "id": "pw…", "view": "optimum"}` reads stored evidence and
 names the record behind each value. It queues no job and runs no engine.
 The two answers have separate validity:
 
@@ -629,10 +604,11 @@ or enqueue the suggested calls.
   union's verdict instead of a bare `not-run`. A screening-tier pathway
   has no records by design (relax-only — no NEB legs): the view says
   `screening tier: no NEB trust records` and names the promotion door
-  (`put(kind='structure', id='st<N>', mode='rerun', args={'tier':
-  'neb'})` on its candidate), not the pre-schema re-run line an old
+  (`create {"path": "structure/put", "id": "st<N>", "mode": "rerun", "tier": "neb"}` on its candidate), not the pre-schema re-run line an old
   neb/verify artifact gets. Read this first; `view='warnings'` keeps
   the per-record detail.
+## Other reads — warnings, step retry, methods, the resting-state map
+
 - `view='warnings'` — where to distrust the numbers, in three sections:
   **blocking** (real fatal, on-route trust-record fails — read these first),
   **counts** (everything else, one row per check/verdict, e.g. `wrong_binder
@@ -652,7 +628,7 @@ or enqueue the suggested calls.
   class failure, which is never re-rolled.
 - `view='methods'` — the citable methods paragraph; `view='config'` — the snapshot.
 - **The resting-state surface map** (a different kind's view, not this
-  kind's): `get(kind='structure'|'quest', id=…, view='pourbaix')` folds the
+  kind's): `get {"path": "structure/get", "id": "<id>", "view": "pourbaix"}` (or `quest/get`) folds the
   stored `surface_coverage_scan` sweeps into the validity map — termination
   regions per U interval, each boundary with its propagated and model-form
   bands apart, the bulk verdict as a labelled uncertain overlay, `no
@@ -670,12 +646,7 @@ eligible candidate), put one job per (candidate, model) — the job parents
 on the candidate structure so `view='pourbaix'` picks it up:
 
 ```python
-put(kind='job', parent_id=<structure_ref_id>, link='quest:<quest_id>',
-    job_type='surface_coverage_scan',
-    params={'config': <the quest's meta.reaction_config>,
-            'structure_ref': <structure_ref_id>,
-            'model_index': 0},
-    idem_key='surface_coverage_scan:<structure_ref_id>:m0:<config digest>')
+create {"path": "job/put", "parent_id": "<structure_ref_id>", "link": "quest:<quest_id>", "job_type": "surface_coverage_scan", "params": {"config": "<the quest's meta.reaction_config>", "structure_ref": "<structure_ref_id>", "model_index": 0}, "idem_key": "surface_coverage_scan:<structure_ref_id>:m0:<config digest>"}
 ```
 
 - `params.structure_ref` alone is enough — the put resolves the structure
@@ -687,7 +658,7 @@ put(kind='job', parent_id=<structure_ref_id>, link='quest:<quest_id>',
   `slab_extxyz` and `structure_ref` are one-of: a put carrying both is
   refused (pass the pasted slab alone only for geometry no structure ref
   holds).
-- **Always pass an explicit `idem_key`.** A `put` that omits it derives
+- **Always pass an explicit `idem_key`.** A `job/put` that omits it derives
   the key from `link=` alone — so a second scan carrying the same
   `link='quest:N'` would silently reuse the first job instead of minting.
   `scan_idem_key(structure_ref, model_index, config)` in
@@ -714,7 +685,7 @@ put(kind='job', parent_id=<structure_ref_id>, link='quest:<quest_id>',
 - Baseline probes ride along first: a scan with no `structure_ref` runs
   the config's own clean label slab (the footing candidate scans pool
   under). Check for ones still in flight before widening this recipe —
-  `search(kind='job', q='surface_coverage_scan', tags=['STATUS:queued'])`
+  `search {"t": "job", "q": "surface_coverage_scan", "tags": ["STATUS:queued"]}`
   and the `STATUS:running` tag — and leave them alone (no
   retry/cancel/edit); their outcome gates widening.
 
@@ -736,7 +707,7 @@ not a fixed pipeline — pick what fits.
   (EMT → MACE → DFT) before trusting the number.
 - **Ground the lever in evidence.** Before proposing a change — a dopant, a
   poison like trace S, a different facet, a reagent swap — search the corpus for
-  what's known (`search(kind='paper', queries=[...])`) and cite it. Grounded
+  what's known (`search {"t": "paper", "queries": []}`) and cite it. Grounded
   fuzzing beats blind fuzzing.
 - **Rank on the objective, not the eye.** Use `compare` / `SPAN`, not a glance.
 - **Optimize the path, not just a step.** Sometimes the best move lowers `SPAN`

@@ -6,7 +6,7 @@ summary: wire a SPI bus on a pcb design — shared SCK/MOSI/MISO plus one chip-s
 answers:
   - how do I wire an SPI bus with one chip-select per device on a PCB design?
   - how do I check that an SPI bus is wired correctly?
-applies-to: put (kind='pcb'); pattern playbook
+applies-to: pcb/put; pattern playbook
 status: active
 tags: design, workflow
 kinds: pcb
@@ -33,36 +33,7 @@ Pattern playbook for the `pcb` kind ([[precis-pcb-help]]).
 ## Capture it
 
 ```python
-put(
-    kind="pcb",
-    id="s",
-    args={
-        "nets": [
-            {"name": "SPI_SCK", "class": "spi"},
-            {"name": "SPI_MOSI", "class": "spi"},
-            {"name": "SPI_MISO", "class": "spi"},
-            {"name": "CS_FLASH", "class": "spi"},
-            {"name": "CS_ADC", "class": "spi"},
-        ],
-        "connections": [
-            # shared lines to master U1 + both peripherals U2 (flash), U3 (adc)
-            {"net": "SPI_SCK", "refdes": "U1", "pin": "SCK"},
-            {"net": "SPI_SCK", "refdes": "U2", "pin": "SCK"},
-            {"net": "SPI_SCK", "refdes": "U3", "pin": "SCK"},
-            {"net": "SPI_MOSI", "refdes": "U1", "pin": "MOSI"},
-            {"net": "SPI_MOSI", "refdes": "U2", "pin": "SI"},
-            {"net": "SPI_MOSI", "refdes": "U3", "pin": "DIN"},
-            {"net": "SPI_MISO", "refdes": "U1", "pin": "MISO"},
-            {"net": "SPI_MISO", "refdes": "U2", "pin": "SO"},
-            {"net": "SPI_MISO", "refdes": "U3", "pin": "DOUT"},
-            # one CS per device
-            {"net": "CS_FLASH", "refdes": "U1", "pin": "GPIO5"},
-            {"net": "CS_FLASH", "refdes": "U2", "pin": "CS"},
-            {"net": "CS_ADC", "refdes": "U1", "pin": "GPIO6"},
-            {"net": "CS_ADC", "refdes": "U3", "pin": "CS"},
-        ],
-    },
-)
+create {"path": "pcb/put", "id": "s", "nets": [{"name": "SPI_SCK", "class": "spi"}, {"name": "SPI_MOSI", "class": "spi"}, {"name": "SPI_MISO", "class": "spi"}, {"name": "CS_FLASH", "class": "spi"}, {"name": "CS_ADC", "class": "spi"}], "connections": [{"net": "SPI_SCK", "refdes": "U1", "pin": "SCK"}, {"net": "SPI_SCK", "refdes": "U2", "pin": "SCK"}, {"net": "SPI_SCK", "refdes": "U3", "pin": "SCK"}, {"net": "SPI_MOSI", "refdes": "U1", "pin": "MOSI"}, {"net": "SPI_MOSI", "refdes": "U2", "pin": "SI"}, {"net": "SPI_MOSI", "refdes": "U3", "pin": "DIN"}, {"net": "SPI_MISO", "refdes": "U1", "pin": "MISO"}, {"net": "SPI_MISO", "refdes": "U2", "pin": "SO"}, {"net": "SPI_MISO", "refdes": "U3", "pin": "DOUT"}, {"net": "CS_FLASH", "refdes": "U1", "pin": "GPIO5"}, {"net": "CS_FLASH", "refdes": "U2", "pin": "CS"}, {"net": "CS_ADC", "refdes": "U1", "pin": "GPIO6"}, {"net": "CS_ADC", "refdes": "U3", "pin": "CS"}]}  # shared lines to master U1 + both peripherals U2 (flash), U3 (adc); one CS per device
 ```
 
 Pin names differ per part (`SI`/`MOSI`/`DIN` all mean master-out) — read each
@@ -71,11 +42,11 @@ label.
 
 ## Check it
 
-- `get(kind='pcb', id='s@SPI_SCK')` — master + **every** peripheral on the
+- `get {"path": "pcb/get", "id": "s@SPI_SCK"}` — master + **every** peripheral on the
   clock.
-- `get(kind='pcb', id='s@CS_FLASH')` — exactly **two** pins (master GPIO + that
+- `get {"path": "pcb/get", "id": "s@CS_FLASH"}` — exactly **two** pins (master GPIO + that
   one device's CS). A CS net with three members is a wiring bug.
-- `get(kind='pcb', id='s#U2')` — confirm the flash's SCK/SI/SO/CS each land on
+- `get {"path": "pcb/get", "id": "s#U2"}` — confirm the flash's SCK/SI/SO/CS each land on
   the right net.
 
 For the two-wire shared-address bus, see [[precis-i2c-help]].

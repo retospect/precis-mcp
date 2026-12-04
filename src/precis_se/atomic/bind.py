@@ -316,7 +316,7 @@ def bind_structure(store: Store, tree: SeTree, op: dict[str, Any]) -> str:
             next=(
                 f"known designs: {roster}"
                 if roster
-                else "put(kind='structure', id=..., ...) to create one first"
+                else 'create {"path": "structure/put", "id": "<id>"} to create one first'
             ),
         )
     scene, _handles = store.structure_load(src_ref.id)

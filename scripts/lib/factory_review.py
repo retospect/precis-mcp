@@ -16,7 +16,7 @@ whatever was minted and exits non-zero):
 1. Refuses on main, on uncommitted files outside .claude/, on a branch with
    no commit ahead of origin/main, and on a subject that is not
    conventional (`type(scope): what`).
-2. Mints the `hand-land` plan on prod (`put(kind='todo', mode='plan')`):
+2. Mints the `hand-land` plan on prod (`create {"path": "todo/put", "mode": "plan"}`):
    a done build todo carrying `meta.hand_land`, `meta.builder_vendor` and a
    `meta.pending_land` pinned to HEAD's sha (no hub ref: the factory imports
    the branch from GitHub), plus a pre-land reviewer blocked by it. The plan root is minted PAUSED so no reviewer launches before the
@@ -323,8 +323,8 @@ def run_factory_review(
     # The build is minted STATUS:done, so a wait on it returns at once; the
     # review todo is the one that turns terminal on the verdict.
     print(
-        f"  wait: get(kind='todo', id={review}, args={{'wait': 1800}}) for the "
-        f"verdict, then get(kind='todo', id={build}): a `landed:` comment "
+        f'  wait: get {{"path": "todo/get", "id": {review}, "wait": 1800}} for the '
+        f'verdict, then get {{"path": "todo/get", "id": {build}}}: a `landed:` comment '
         "means it is on main."
     )
     print("  Do not ship this branch yourself: the factory lands it.")

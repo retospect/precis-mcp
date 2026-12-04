@@ -517,7 +517,7 @@ def test_run_invocation_evidence_and_checkout_never_route(text: str) -> None:
 _GR574149 = """\
 python_index drops the big drivers: the python kind finds no symbol in them
 
-Observed: `search(kind='python', q='release_cut')` returns nothing — the
+Observed: `search {"t": "python", "q": "release_cut"}` returns nothing — the
 python_index chunker skips files over its line cap, so the release-round
 script `scripts/release` (about 700 lines of bash) yields no symbols.
 The fix is in `src/precis/ingest/python_index.py`'s cap, not the script.

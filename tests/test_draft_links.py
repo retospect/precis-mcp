@@ -19,6 +19,7 @@ from precis.dispatch import Hub
 from precis.draft import lint as _draft_lint
 from precis.errors import NotFound
 from precis.handlers.draft import DraftHandler
+from precis.mcpd.verbcall import render_verb
 from precis.taproot.canon import CanonicalClaim
 from precis.taproot.hub import mint_hub, refine_claim_sentence
 from precis.utils import handle_registry
@@ -114,8 +115,7 @@ def test_editing_out_a_mention_keeps_its_link_with_a_hint(
     assert (
         f"this link came from a mention you just removed: {me_b}. "
         "Keep it (default) or drop it: "
-        f"link(kind='draft', id={para_h!r}, target='<handle>', "
-        "rel='related-to', mode='remove')"
+        f"{render_verb('link', 'draft', id=para_h, target='<handle>', rel='related-to', mode='remove')}"
     ) in receipt
 
     # A later unrelated edit does not repeat the hint.
@@ -871,7 +871,7 @@ def test_replacing_heading_content_hints_at_edge_from_retired_chunk(
 
     receipt = draft.edit(id=heading, mode="replace-content", text="Summary.").body
     assert f"came from a mention you just removed: me{target}." in receipt
-    assert f"link(kind='draft', id={paragraph!r}," in receipt
+    assert render_verb("link", "draft", id=paragraph).removesuffix("}") + "," in receipt
     assert (target, None) in _auto_links(hub, "nt")
     for mode in ("add", "remove"):
         with pytest.raises(NotFound, match="live draft chunk"):
@@ -937,8 +937,7 @@ def test_text_edit_hints_at_removed_ref_level_mention(
     assert (
         f"this link came from a mention you just removed: {target_id}. "
         "Keep it (default) or drop it: "
-        f"link(kind='draft', id={draft_id!r}, target='<handle>', "
-        "rel='related-to', mode='remove')"
+        f"{render_verb('link', 'draft', id=draft_id, target='<handle>', rel='related-to', mode='remove')}"
     ) in receipt
     ack = draft.link(
         id=draft_id, target=target_id, rel="related-to", mode="remove"
@@ -969,12 +968,14 @@ def test_text_edit_hints_at_several_removed_ref_level_mentions(
     draft_id = handle_registry.format_handle("draft", ref.id)
 
     receipt = draft.edit(id=p2, text="Nothing cited.").body
-    ref_sentence = receipt.split(f"link(kind='draft', id={draft_id!r},")[0]
+    ref_sentence = receipt.split(
+        render_verb("link", "draft", id=draft_id).removesuffix("}") + ","
+    )[0]
     assert "these 2 links came from mentions you just removed: " in ref_sentence
     for target in (a, b):
         assert handle_registry.format_handle("memory", target) in ref_sentence
     assert "Keep them (default) or drop them: " in ref_sentence
-    assert f"link(kind='draft', id={draft_id!r}," in receipt
+    assert render_verb("link", "draft", id=draft_id).removesuffix("}") + "," in receipt
 
 
 def test_text_edit_hints_at_ref_level_and_chunk_level_edges_separately(
@@ -997,8 +998,7 @@ def test_text_edit_hints_at_ref_level_and_chunk_level_edges_separately(
     receipt = draft.edit(id=p2, text="Nothing cited.").body
     ref_sentence = (
         f"this link came from a mention you just removed: {a_id}. "
-        f"Keep it (default) or drop it: link(kind='draft', id={draft_id!r}, "
-        "target='<handle>', rel='related-to', mode='remove')"
+        f"Keep it (default) or drop it: {render_verb('link', 'draft', id=draft_id, target='<handle>', rel='related-to', mode='remove')}"
     )
     assert ref_sentence in receipt
     chunk_part = receipt.replace(ref_sentence, "")
@@ -1006,7 +1006,10 @@ def test_text_edit_hints_at_ref_level_and_chunk_level_edges_separately(
     for handle in (a_id, b_id):
         assert handle in chunk_part
     assert "Keep them (default) or drop them: " in chunk_part
-    assert f"link(kind='draft', id={p2!r}, target='<handle>'" in chunk_part
+    assert (
+        render_verb("link", "draft", id=p2, target="<handle>").removesuffix("}")
+        in chunk_part
+    )
 
 
 def test_ref_level_hint_quiet_while_unedited_chunk_names_target(
@@ -1038,8 +1041,7 @@ def test_ref_level_hint_quiet_while_unedited_chunk_names_target(
     assert (
         f"this link came from a mention you just removed: {me_b}. "
         "Keep it (default) or drop it: "
-        f"link(kind='draft', id={p2!r}, target='<handle>', "
-        "rel='related-to', mode='remove')"
+        f"{render_verb('link', 'draft', id=p2, target='<handle>', rel='related-to', mode='remove')}"
     ) in receipt
     # …but the ref-level edge stays silent: p1 still names b.
     assert f"id={draft_id!r}" not in receipt
@@ -1134,7 +1136,9 @@ def test_ref_level_hint_ignores_markdown_spanning_chunks(
     draft_id = handle_registry.format_handle("draft", ref.id)
     receipt = draft.edit(id=p2, text="no mention [").body
     # the surviving bare mention in the later chunk keeps the edge's reason
-    assert f"link(kind='draft', id={draft_id!r}," not in receipt
+    assert (
+        render_verb("link", "draft", id=draft_id).removesuffix("}") + "," not in receipt
+    )
 
 
 def test_kept_mention_notice_parses_old_chunks_individually(

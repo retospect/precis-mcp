@@ -1,4 +1,4 @@
-"""Console tab — interactive precis-query over the seven verbs.
+"""Console tab — interactive precis-query over the in-process verb registry.
 
 Also hosts a "smart resolve" surface that takes any reasonable-looking
 identifier — paper cite_key, DOI, arXiv id, YouTube id, kind:slug,
@@ -38,6 +38,8 @@ from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from precis.format import render_agent_table
+from precis.mcpd.calls import parse as parse_call
+from precis.mcpd.verbcall import render_verb
 from precis.tools import TOOL_REGISTRY, get_tool_names
 from precis.tools.cli_adapter import _annotation_is, convert_value
 from precis.utils.handle_registry import format_handle
@@ -190,7 +192,7 @@ CONSOLE_EXAMPLES: list[dict[str, Any]] = [
             {
                 "verb": "get",
                 "args": "kind=skill id=precis-overview",
-                "note": "orientation: the seven verbs + kinds table",
+                "note": "orientation: the four tools, paths and kinds table",
             },
             {
                 "verb": "get",
@@ -282,10 +284,27 @@ _EXAMPLE_KIND_RE = re.compile(r"\bkind=([^\s\"']+)")
 
 
 def _example_kind(args: str) -> str | None:
-    """Return the ``kind=`` value a :data:`CONSOLE_EXAMPLES` args string
-    targets, or ``None`` for a cross-kind example (no ``kind=`` token)."""
-    m = _EXAMPLE_KIND_RE.search(args)
-    return m.group(1) if m else None
+    """Return the kind a :data:`CONSOLE_EXAMPLES` args string targets, or
+    ``None`` for a cross-kind example (no kind named).
+
+    Reads the console's own ``kind=<value>`` input form and the new call
+    form (``get {"path": "<kind>/get", ...}`` or ``search {"t": "<kind>"}``,
+    with or without the tool name)."""
+    from precis.mcpd.wire import path_parts
+
+    text = args.strip()
+    if text.startswith("{"):
+        text = "get " + text
+    try:
+        tool, path, params = parse_call(text)
+    except ValueError:
+        m = _EXAMPLE_KIND_RE.search(args)
+        return m.group(1) if m else None
+    if tool != "search" and path is not None:
+        parts = path_parts(path)
+        return parts[0] if parts else None
+    kind = params.get("t")
+    return kind if isinstance(kind, str) and kind else None
 
 
 def _visible_console_examples(hub: Any) -> list[dict[str, Any]]:
@@ -759,7 +778,7 @@ def _paper_console_search(
     )
     body = (
         f"{head}\n\n{table_text}\n\n"
-        "(console view — one row per paper; MCP search(kind='paper') "
+        '(console view — one row per paper; MCP search {"t": "paper"} '
         "returns chunk-level hits, by design — see precis-search-help)"
     )
     return body, False
@@ -931,11 +950,11 @@ async def quick(
     if mode == "cache":
         verb = "search"
         payload: dict[str, Any] = {"kind": kind, "q": query}
-        quick_call = f"search(kind={kind!r}, q={query!r})"
+        quick_call = f"{render_verb('search', kind, q=query)}"
     else:
         verb = "get"
         payload = {"kind": kind, "id": query}
-        quick_call = f"get(kind={kind!r}, id={query!r})"
+        quick_call = f"{render_verb('get', kind, id=query)}"
     result, is_error = await await_dispatch(request, verb, payload)
     return templates.TemplateResponse(
         request,

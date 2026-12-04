@@ -9,7 +9,7 @@ answers:
   - when can I call a result replicated?
 flavor: runbook
 status: active
-applies-to: search/get (kind='paper','web','pathway','job'); put (kind='plan','todo','finding','memory','job','pathway')
+applies-to: search t="paper"|"web"|"pathway"|"job", paper/get, web/get, pathway/get, job/get; plan/put, todo/put, finding/put, memory/put, job/put, pathway/put
 tags: workflow, external-sources
 kinds: paper, web, plan, todo, finding, memory, job, pathway
 ---
@@ -24,16 +24,16 @@ reproduces from its stated setup.
 ## Gather what the paper actually says
 
 ```python
-search(kind="paper", q="<claim or method>")
-get(kind="paper", id="<slug>", view="toc")
-get(kind="paper", id="<slug>~lo..hi")  # drill into the results section
+search {"t": "paper", "q": "<claim or method>"}
+get {"path": "paper/get", "id": "<slug>", "view": "toc"}
+get {"path": "paper/get", "id": "<slug>~lo..hi"}  # drill into the results section
 ```
 
 ## Find the code the paper points at
 
 ```python
-get(kind="web", id="<repo-or-docs-url>")
-search(kind="web", q="<repo name> implementation")
+get {"path": "web/get", "id": "<repo-or-docs-url>"}
+search {"t": "web", "q": "<repo name> implementation"}
 ```
 
 No code link in the paper? Note it as `unverified` rather than
@@ -63,31 +63,20 @@ Choose the route before dispatching:
   execution route is available; see [[precis-minter-help]].
 
 ```python
-put(
-    kind="plan",
-    id="<slug>-replication",
-    title="Replicate <slug>",
-    project=<todo-id>,
-    text="dataset: <ds>; method: <method>; hyperparameters: <...>; metric: <metric>",
-)
-put(kind="todo", text="run replication check for <slug>", parent_id=<todo-id>)
+create {"path": "plan/put", "id": "<slug>-replication", "title": "Replicate <slug>", "project": "<todo-id>", "text": "dataset: <ds>; method: <method>; hyperparameters: <...>; metric: <metric>"}
+create {"path": "todo/put", "text": "run replication check for <slug>", "parent_id": "<todo-id>"}
 ```
 
 ## Request execution explicitly
 
 ```python
 # A prepared script; runs offline after its dependencies and inputs are staged.
-put(kind="job", parent_id=<todo-id>, job_type="sandbox_run", params={
-    "mode": "script", "code_ref": "<script-ref>", "deps": ["<pinned-pypi-requirement>"],
-    "inputs": ["<dataset-ref>"], "target_node": "<enabled-sandbox-host>",
-    "resources": {"wall_seconds": 600},
-})
+create {"path": "job/put", "parent_id": "<todo-id>", "job_type": "sandbox_run", "params": {"mode": "script", "code_ref": "<script-ref>", "deps": ["<pinned-pypi-requirement>"], "inputs": ["<dataset-ref>"], "target_node": "<enabled-sandbox-host>", "resources": {"wall_seconds": 600}}}
 
 # A pathway with a stored validation manifest; reads launch no compute.
-get(kind="pathway", id="<pathway-handle>", view="manifest")
-put(kind="pathway", id="<pathway-handle>", mode="revalidate",
-    args={"manifest": "<manifest-id>"})
-get(kind="pathway", id="<pathway-handle>", view="manifest")
+get {"path": "pathway/get", "id": "<pathway-handle>", "view": "manifest"}
+create {"path": "pathway/put", "id": "<pathway-handle>", "mode": "revalidate", "manifest": "<manifest-id>"}
+get {"path": "pathway/get", "id": "<pathway-handle>", "view": "manifest"}
 ```
 
 Preserve `reproduced_partial(energies)` and `complete: false`: CPU replay
@@ -116,8 +105,8 @@ match a replay or use replay success to promote claim support.
 ## Log progress on the plan, not a changelog
 
 ```python
-put(kind="memory", text="replication attempt 1: dataset unavailable, blocked on X")
-edit(kind="plan", id="pe<node-id>", status="done")
+create {"path": "memory/put", "text": "replication attempt 1: dataset unavailable, blocked on X"}
+create {"path": "plan/edit", "id": "pe<node-id>", "status": "done"}
 ```
 
 Keep planning progress on the plan; retain the execution jobs and verification
@@ -126,12 +115,7 @@ reports as evidence linked from it.
 ## File a finding for every mismatch
 
 ```python
-put(
-    kind="finding",
-    title="<mismatch summary>",
-    body="paper claims <X>; the check found <Y>",
-    args={"cited_in": "pc<id>"},
-)
+create {"path": "finding/put", "title": "<mismatch summary>", "body": "paper claims <X>; the check found <Y>", "cited_in": "pc<id>"}
 ```
 
 A finding here is evidence a check disagreed with the paper — always

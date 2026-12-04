@@ -28,6 +28,7 @@ import re
 from dataclasses import dataclass
 
 from precis._result_budget import size_cell
+from precis.mcpd.verbcall import render_verb
 from precis.store.types import ChunkRow
 from precis.utils.next_block import format_next_block
 
@@ -510,15 +511,15 @@ def render_toc(
                 format_next_block(
                     [
                         (
-                            f"get(kind='paper', id='{addr}{rl_call}/toc')",
+                            f"{render_verb('get', 'paper', id=f'{addr}{rl_call}/toc')}",
                             f"drill into {biggest.title or 'the largest section'}",
                         ),
                         (
-                            f"get(kind='paper', id='{addr}{rl_call}')",
+                            f"{render_verb('get', 'paper', id=f'{addr}{rl_call}')}",
                             f"read {biggest.title or 'the largest section'}",
                         ),
                         (
-                            f"get(kind='paper', id='{addr}', view='bibtex')",
+                            f"{render_verb('get', 'paper', id=str(addr), view='bibtex')}",
                             "BibTeX citation",
                         ),
                     ]
@@ -537,12 +538,12 @@ def render_toc(
                 format_next_block(
                     [
                         (
-                            f"get(kind='{kind}', id='{addr}~{biggest.start}')",
+                            f"{render_verb('get', kind, id=f'{addr}~{biggest.start}')}",
                             f"read the start of "
                             f"{biggest.title or 'the largest section'}",
                         ),
                         (
-                            f"search(kind='{kind}', q='<topic>', scope='{slug}')",
+                            f"{render_verb('search', kind, q='<topic>', scope=str(slug))}",
                             "search inside this file",
                         ),
                     ]

@@ -126,5 +126,5 @@ def test_paging_refusal_next_names_callers_kind(
     for raw in (page, nested, top):
         out = raw if isinstance(raw, str) else raw.content[0].text
         assert "[error:BadInput]" in out, out
-        assert f"kind='{kind}'" in out, out
-        assert "kind='paper'" not in out, out
+        assert f'search {{"t": "{kind}", ' in out, out
+        assert '"t": "paper"' not in out, out

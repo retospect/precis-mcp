@@ -1265,11 +1265,8 @@ _BUILDER_MEASURE_KEYS = ("hard", "bound", "axis")
 #: What every measure refusal names: one measure in the stored shape, and
 #: the skill that documents the shape.
 _MEASURE_NEXT = (
-    "put(kind='pcb', id='<slug>', args={'measures': [{'metric': 'proximity', "
-    "'operands': [{'instance': 'C1', 'pin': '1'}, {'instance': 'U1', "
-    "'pin': 'VDD'}], 'goal': 2.0, "
-    "'strength': 'soft'}]})",
-    "get(kind='skill', id='precis-measures-help')",
+    'create {"path": "pcb/put", "id": "<slug>", "measures": [{"metric": "proximity", "operands": [{"instance": "C1", "pin": "1"}, {"instance": "U1", "pin": "VDD"}], "goal": 2.0, "strength": "soft"}]}',
+    'get {"path": "skill/get", "id": "precis-measures-help"}',
 )
 
 

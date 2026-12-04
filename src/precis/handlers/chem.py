@@ -89,12 +89,12 @@ class ChemHandler(CacheBackedHandler):
         if not key:
             raise BadInput(
                 "chem requires a name, formula, CAS number or abbreviation",
-                next="get(kind='chem', id='aspirin')",
+                next='get {"path": "chem/get", "id": "aspirin"}',
             )
         if len(key) > 300:
             raise BadInput(
                 "chem identifier longer than 300 characters",
-                next="use a shorter identifier: get(kind='chem', id='aspirin')",
+                next='use a shorter identifier: get {"path": "chem/get", "id": "aspirin"}',
             )
         if is_cas(key) and not cas_checksum_ok(key):
             raise BadInput(

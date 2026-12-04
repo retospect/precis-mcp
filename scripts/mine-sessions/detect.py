@@ -50,6 +50,8 @@ import outdir
 from redact import scrub
 from schema import Event, from_json
 
+from precis.mcpd.calls import extract
+
 # ---------------------------------------------------------------------------
 # Shared shapes
 # ---------------------------------------------------------------------------
@@ -440,7 +442,11 @@ def navigation_groups(events: Sequence[Event]) -> dict[tuple[str, ...], list[Eve
                         pending.remove(hint)
             if has_payload(ev):
                 head = ev.err_head if ev.is_error else ev.result_head
-                for example in re.findall(r"\bget\(([^()]+)\)", head):
+                examples = re.findall(r"\bget\(([^()]+)\)", head)
+                for _, _, path, params in extract(head, tools=("get",)):
+                    if path and path.endswith("/get") and path.count("/") == 1:
+                        examples.append(json.dumps({**params, "kind": path[:-4]}))
+                for example in examples:
                     hint_ev = Event(
                         corpus=ev.corpus,
                         session=ev.session,
@@ -938,7 +944,7 @@ def detect_detour_census(events: Sequence[Event]) -> list[Candidate]:
     return cands
 
 
-_VIEW_RE = re.compile(r"""\bview["']?\s*[:=]\s*\\?["']?([\w-]+)""")
+_VIEW_RE = re.compile(r"""\bview\\*["']?\s*[:=]\s*\\*["']?([\w-]+)""")
 
 
 def _extract_view(digest: str) -> str | None:
@@ -946,7 +952,8 @@ def _extract_view(digest: str) -> str | None:
     dialects (see ``_arg_value``): the JSON dump the local extractor and
     the ledger's ``arg_sample`` produce (``"view": "toc"``) and the
     ``view='toc'`` rendering, including a command-profile call string
-    inside a JSON digest (``view=\\"toc\\"``). The ``view=``-only reader
+    inside a JSON digest (``view=\\"toc\\"`` or, for the call form,
+    ``\\"view\\": \\"toc\\"``). The ``view=``-only reader
     was blind to the whole local corpus, so every local ``render_obesity``
     row landed in the ``-`` bucket with all its views mixed (gr677015).
     ``view`` must be the whole key: ``review=``/``"preview":`` name no view,

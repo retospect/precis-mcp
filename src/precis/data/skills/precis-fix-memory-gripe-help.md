@@ -9,7 +9,7 @@ answers:
   - what if apparently contradictory memories name different referents?
   - how do I handle an undecidable memory dispute?
   - what does a sound memory body need for its section type?
-applies-to: get/search/edit/link/tag (kind='memory'), get/put (kind='gripe')
+applies-to: memory/get, search t="memory", memory/edit, memory/link, memory/tag, gripe/get, gripe/put
 tags: [workflow, troubleshooting]
 kinds: [memory, gripe]
 status: active
@@ -31,7 +31,7 @@ status: active
 3. Replay both routes as written. A route is the test, not the target:
    a circuitous route is fine. Establish what each route answers and why.
 4. Name the disagreement shape below. The agent repair path over MCP is
-   a direct anchored `edit` with `reason='misled: <what was wrong;
+   a direct anchored `memory/edit` with `reason='misled: <what was wrong;
    evidence checked>'`, then a read-back of the node; "through the
    review ledger" applies only to the gardener's own consumer — there is
    no MCP apply or undo door ([[precis-gardener-help]]). Hold and ask on
@@ -127,10 +127,7 @@ result, then close with `STATUS:fixed` (canonicalized to `STATUS:done`).
 The closing comment starts `resolved:`:
 
 ```python
-put(kind='gripe', id='gr42',
-    text='resolved: <sha> — <shape>; <what changed>; both routes replayed, '
-         'handles resolve, hub recall preserved',
-    tags=['STATUS:fixed'])
+create {"path": "gripe/put", "id": "gr42", "text": "resolved: <sha> — <shape>; <what changed>; both routes replayed, handles resolve, hub recall preserved", "tags": ["STATUS:fixed"]}
 ```
 
 Undecidable means ask, not a silent close: link a `memory-review` todo to

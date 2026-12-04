@@ -8,7 +8,7 @@ answers:
   - how do I filter patent search by CPC code, applicant, or country?
   - how do I look up a specific patent that a search didn't return?
   - what's the difference between local and remote patent search hits?
-applies-to: search (kind='patent')
+applies-to: search {"t": "patent"}
 status: active
 tags: [workflow, external-sources]
 kinds: [patent]
@@ -25,9 +25,9 @@ shape (`page_size=`, `tags=`, `scope=`, `exclude=`).
 ## Discover patents about a subject
 
 ```python
-search(kind="patent", q="photocatalytic NOx reduction")
-search(kind="patent", q="Z-scheme photocatalysis", page_size=20)
-search(kind="patent", q="amine carbon capture selectivity", page_size=10)
+search {"t": "patent", "q": "photocatalytic NOx reduction"}
+search {"t": "patent", "q": "Z-scheme photocatalysis", "page_size": 20}
+search {"t": "patent", "q": "amine carbon capture selectivity", "page_size": 10}
 ```
 
 Default `reach='both'` — merges local + remote, deduped by DOCDB
@@ -38,9 +38,9 @@ id. Order is the relevance signal.
 ## When do I use reach='local' vs reach='remote'?
 
 ```python
-search(kind="patent", q="amine carbon capture")  # both (default)
-search(kind="patent", q="amine carbon capture", reach="local")  # local only
-search(kind="patent", q="amine carbon capture", reach="remote")  # OPS, minus local
+search {"t": "patent", "q": "amine carbon capture"}  # both (default)
+search {"t": "patent", "q": "amine carbon capture", "reach": "local"}  # local only
+search {"t": "patent", "q": "amine carbon capture", "reach": "remote"}  # OPS, minus local
 ```
 
 | `reach=` | Returns | Use when |
@@ -51,7 +51,7 @@ search(kind="patent", q="amine carbon capture", reach="remote")  # OPS, minus lo
 
 `reach='remote'` is the prior-art sweep: OPS results with locally-
 stored DOCDB ids drop out, so you only see patents you haven't
-fetched yet. `get(kind='patent', id=...)` on any remote hit fetches
+fetched yet. `get {"path": "patent/get", "id": "<id>"}` on any remote hit fetches
 and persists it.
 
 ## Read a merged search response
@@ -68,10 +68,10 @@ and persists it.
 ```
 
 `[local]` rows lead with their `pt<id>` **handle** and return
-instantly from `get(id='pt812')` — the DOCDB pub-number
+instantly from `get {"path": "patent/get", "id": "pt812"}` — the DOCDB pub-number
 (`ep4123456a1`) stays alongside as the OPS fetch key (like a DOI).
 `[ops]` rows are remote-only, not yet ingested — no `pt<id>` handle
-has been minted for them yet; `get(id='wo2023123456a1')` fetches and
+has been minted for them yet; `get {"path": "patent/get", "id": "wo2023123456a1"}` fetches and
 persists them, minting one. (The row marker is `[ops]` — the source
 system's name — even though the `reach=` search kwarg spells the same
 leg `'remote'`.)
@@ -80,9 +80,9 @@ leg `'remote'`.)
 ## Narrow patent search by tag axis
 
 ```python
-search(kind="patent", q="photocatalysis", tags=["cpc:B01J27/24"])
-search(kind="patent", tags=["cpc:B01J27/24", "country:ep"])
-search(kind="patent", q="MOF synthesis", tags=["applicant:siemens-ag", "kind:b1"])
+search {"t": "patent", "q": "photocatalysis", "tags": ["cpc:B01J27/24"]}
+search {"t": "patent", "tags": ["cpc:B01J27/24", "country:ep"]}
+search {"t": "patent", "q": "MOF synthesis", "tags": ["applicant:siemens-ag", "kind:b1"]}
 ```
 
 Closed-prefix tag axes for patents: `cpc:`, `ipc:`, `applicant:`,
@@ -94,9 +94,7 @@ narrow the local leg.
 ## Where does this patent mention X?
 
 ```python
-search(
-    kind="patent", q="Z-scheme", scope="pt812"
-)  # handle (pub-number ep4123456a1 also resolves)
+search {"t": "patent", "q": "Z-scheme", "scope": "pt812"}  # handle (pub-number ep4123456a1 also resolves)
 ```
 
 `scope=` restricts to one already-ingested patent's blocks. Lead with
@@ -113,23 +111,22 @@ returns no hits gets a recovery trailer:
 no patent matches "ep4123456a1"
 
 Next:
-  get(kind='patent', id='ep4123456a1')
+  get {"path": "patent/get", "id": "ep4123456a1"}
     → fetch this patent from OPS directly
-  put(kind='finding', title='<short claim>', body='<claim + setup>',
-      args={'cited_in': 'patent:ep4123456a1', 'scope': {'...': '...'}})
+  create {"path": "finding/put", "title": "<short claim>", "body": "<claim + setup>", "cited_in": "patent:ep4123456a1", "scope": {"...": "..."}}
     → register as a chase target if OPS doesn't have it
 ```
 
 The shape check is lexical (country code + digits + kind code). If
 OPS does have it, `get` returns the patent and ingests it. If OPS
-doesn't, `put(kind='finding', ...)` records the citation so the
+doesn't, `create {"path": "finding/put"}` records the citation so the
 chase can resume when the publication propagates.
 
 ## Use raw OPS CQL for power queries
 ## Boolean operators, date windows, applicant exclusions
 
 ```python
-search(kind="patent", q='cpc=B01J27/24 and pd within "2020 2025" and not pa=basf')
+search {"t": "patent", "q": "cpc=B01J27/24 and pd within \"2020 2025\" and not pa=basf"}
 ```
 
 The handler accepts raw OPS CQL in `q=` when Boolean operators,
@@ -138,7 +135,7 @@ numbers are needed. Bare keywords are auto-promoted; explicit CQL
 is passed through.
 
 ```python
-get(kind="skill", id="precis-patent-power")  # full CQL grammar + saved watches
+get {"path": "skill/get", "id": "precis-patent-power"}  # full CQL grammar + saved watches
 ```
 
 ## See also

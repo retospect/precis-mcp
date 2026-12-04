@@ -20,8 +20,8 @@ adds this after landing if a task branch is handed off. Preserve earlier
 comments as history. Audit stale citations with
 `scripts/gripe-dangling-backlog --comments comments.jsonl` from the checkout
 being checked: enumerate every page of session MCP
-`search(kind='gripe', status='*', page_size=100, page=N)`, then read each
-`get(kind='gripe', id=ID, view='comments')` and save its full text as a JSONL
+`search {"t": "gripe", "status": "*", "page_size": 100, "page": "<N>"}`, then read each
+`get {"path": "gripe/get", "id": "<ID>", "view": "comments"}` and save its full text as a JSONL
 record `{"id":"gr123","text":"<response text>"}`. The advisory report includes
 closed gripes and historical citations even after a SHA follow-up; a subset
 snapshot checks only that subset. Production reads use only those session
@@ -42,7 +42,7 @@ the partial comment, and `scripts/lib/land_notify.py` skips it, reading
 `precis gripes --fix-open --ids` first and resolving as before if that
 read fails. A gripe that must *never* auto-close carries the
 `hold:no-autoclose` tag (a plain tag, applied with
-`tag(kind='gripe', id=N, add=['hold:no-autoclose'])`) — even if a commit
+`create {"path": "gripe/tag", "id": "<N>", "add": ["hold:no-autoclose"]}`) — even if a commit
 names it plainly, gripe-validate skips it and posts a `shipped in r<N>`
 note instead of `STATUS:done`.
 
@@ -488,7 +488,7 @@ The release gate uses the squash subject's `(td<id>)` trailer to credit
 that approval. On FIX, a `run_slice` rebuild starts from the pushed
 branch with all findings. The builder may decline numbered follow-ups
 with a reason in the handoff.
-Wait with `get(kind='todo', id=<td>, args={'wait': 1800})`; do not ship the
+Wait with `get {"path": "todo/get", "id": "<td>", "wait": 1800}`; do not ship the
 branch yourself. It fails closed: a mint or push failure retires the plan
 and exits non-zero. Needs a prod DSN on the host; the diff must not touch
 the factory deny set (a harness diff keeps `--remote`). `--quick` is
@@ -739,7 +739,7 @@ head with a fresh green CI verdict (newest green main without a release) via
 — one tmux window per active thread plus Reto's `review` window — comes up,
 and recovers after a crash, with `/fleet` (`scripts/fleet up`); in a fleet
 session a question for Reto is an `ask-user` todo with `meta.ask`
-(`search(kind='todo', view='asks')`), not a stop in the pane.
+(`search {"t": "todo", "view": "asks"}`), not a stop in the pane.
 
 **A branch lands only by ship run in its own tree** (Reto 2026-10-30).
 Subagent work enters through `scripts/take-agent`; a tier-R fleet builder's
@@ -813,7 +813,7 @@ a coordinator has a round open (`scripts/round status`), mark it from your
 tree (`scripts/round in <sha>|none|eta <text>`) instead of messaging. In a
 fleet session leave deploys (and `/go`) to the coordinator. Fleet: `/fleet`;
 in a fleet session a question for Reto is an `ask-user` todo with
-`meta.ask`, never a file (`search(kind='todo', view='asks')`; skill
+`meta.ask`, never a file (`search {"t": "todo", "view": "asks"}`; skill
 `precis-work-help`). Merged+clean+sessionless worktrees auto-reap. Work that
 belongs to a thread (`docs/backlog/threads/<slug>.md`) updates that file in
 the same commit — delete what shipped, insert what you filed at its rank

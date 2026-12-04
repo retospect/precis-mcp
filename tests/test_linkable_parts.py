@@ -18,6 +18,7 @@ from precis.handlers.component import ComponentHandler
 from precis.handlers.datasheet import DatasheetHandler
 from precis.handlers.memory import MemoryHandler
 from precis.handlers.part import PartHandler
+from precis.mcpd.verbcall import render_verb
 from precis.pcb import catalog
 from precis.utils import handle_registry
 
@@ -275,8 +276,7 @@ def test_todo_edit_resyncs_c_number_mentions(seeded):
     assert (
         f"this link came from a mention you just removed: pn{part_a}. "
         "Keep it (default) or drop it: "
-        f"link(kind='todo', id={tid}, target='<handle>', "
-        "rel='related-to', mode='remove')"
+        f"{render_verb('link', 'todo', id=tid, target='<handle>', rel='related-to', mode='remove')}"
     ) in resp.body
 
 

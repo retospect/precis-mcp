@@ -50,6 +50,7 @@ from precis.handlers._value_entity import (
 from precis.handlers._value_entity import (
     fmt_conditions as _fmt_conditions,
 )
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import KindSpec
 from precis.response import Response
 from precis.utils import handle_registry
@@ -70,14 +71,14 @@ class MaterialHandler(ValueEntityHandler):
         description=(
             "CRC-handbook-style engineering material properties store — a "
             "slug entity (name/aliases/class) plus per-property sourced "
-            "values. put(id=<slug>, title=..., meta={...}) upserts the "
-            "entity; put(id=<slug>, property=<prop_id>, value=..., unit=..., "
-            "conditions=..., maturity=..., source=..., chunk=...) appends a "
+            'values. create {"path": "material/put", "id": "<slug>", "title": "<title>", "meta": {}} upserts the '
+            'entity; create {"path": "material/put", "id": "<slug>", "property": "<prop_id>", "value": "<value>", "unit": "<unit>", '
+            '"conditions": "<conditions>", "maturity": "<maturity>", "source": "<source>", "chunk": "<chunk>"} appends a '
             "sourced value — v1 is canonical-unit-only (a non-canonical "
             "unit is rejected, naming the canonical one; no conversion). "
-            "get(id=<slug>) is the handbook page grouped by property; "
+            'get {"path": "material/get", "id": "<slug>"} is the handbook page grouped by property; '
             "view='properties' lists the registry. "
-            "search(property=<prop_id>, min=, max=, maturity=) is the range "
+            'search {"t": "material", "property": "<prop_id>", "min": "<min>", "max": "<max>", "maturity": "<maturity>"} is the range '
             "filter read; plain q= matches name/alias/class. "
             "See precis-material-help."
         ),
@@ -122,11 +123,9 @@ class MaterialHandler(ValueEntityHandler):
     ) -> Response:
         if id is None or not str(id).strip():
             raise BadInput(
-                "put(kind='material') requires id=<slug>",
+                'create {"path": "material/put"} requires id=<slug>',
                 next=(
-                    "put(kind='material', id='6061-t6', "
-                    "title='Aluminum 6061-T6', "
-                    "meta={'material_class': 'metal', 'aliases': ['AA6061-T6']})"
+                    'create {"path": "material/put", "id": "6061-t6", "title": "Aluminum 6061-T6", "meta": {"material_class": "metal", "aliases": ["AA6061-T6"]}}'
                 ),
             )
         slug = str(id).strip()
@@ -154,17 +153,16 @@ class MaterialHandler(ValueEntityHandler):
     ) -> Response:
         if meta is not None and not isinstance(meta, dict):
             raise BadInput(
-                "put(kind='material') meta= must be a dict",
+                'create {"path": "material/put"} meta= must be a dict',
                 next=(
-                    "put(kind='material', id=..., "
-                    "meta={'material_class': 'metal', 'aliases': [...]})"
+                    'create {"path": "material/put", "id": "<id>", "meta": {"material_class": "metal", "aliases": []}}'
                 ),
             )
         aliases = (meta or {}).get("aliases")
         if aliases is not None and not isinstance(aliases, list):
             raise BadInput(
                 "meta.aliases must be a list of strings",
-                next="put(kind='material', id=..., meta={'aliases': ['AA6061-T6']})",
+                next='create {"path": "material/put", "id": "<id>", "meta": {"aliases": ["AA6061-T6"]}}',
             )
         existing = self.store.get_ref(kind="material", id=slug)
         ttl = (title or (existing.title if existing is not None else slug)).strip()
@@ -186,7 +184,8 @@ class MaterialHandler(ValueEntityHandler):
     _VE_PLURAL: ClassVar[str] = "properties"
     _VE_METHODS: ClassVar[tuple[str, ...]] = _METHODS
     _VE_CREATE_HINT: ClassVar[str] = (
-        "put(kind='material', id={slug}, title='...', meta={{'material_class': '...'}})"
+        'create {{"path": "material/put", "id": {slug}, "title": "...", '
+        '"meta": {{"material_class": "..."}}}}'
     )
 
     def _ve_registry_row(
@@ -237,7 +236,7 @@ class MaterialHandler(ValueEntityHandler):
                 f"value_type={prop['value_type']!r} - value_type={value_type!r} "
                 "conflicts with the registered definition",
                 next="omit value_type= to accept the registered definition, or "
-                "get(kind='material', view='properties') to see it",
+                'get {"path": "material/get", "view": "properties"} to see it',
             )
         if allowed_values is not None:
             registered = prop.get("allowed_values") or []
@@ -247,7 +246,7 @@ class MaterialHandler(ValueEntityHandler):
                     f"allowed_values={registered!r} - allowed_values="
                     f"{allowed_values!r} conflicts with the registered definition",
                     next="omit allowed_values= to accept the registered "
-                    "definition, or get(kind='material', view='properties') "
+                    'definition, or get {"path": "material/get", "view": "properties"} '
                     "to see it",
                 )
 
@@ -279,11 +278,9 @@ class MaterialHandler(ValueEntityHandler):
             raise NotFound(
                 f"unknown property {prop_id!r}",
                 next=(
-                    "get(kind='material', view='properties') to see the "
+                    'get {"path": "material/get", "view": "properties"} to see the '
                     "registry, or mint a proposed property by writing a "
-                    f"value: put(kind='material', id=<slug>, "
-                    f"property={prop_id!r}, value=..., unit=<canonical unit "
-                    "or omit for dimensionless>)"
+                    f"value: {render_verb('put', 'material', id='<slug>', property=prop_id, value='<value>', unit='<canonical unit or omit for dimensionless>')}"
                 ),
             )
         canonical_unit = None if unit is None else str(unit).strip() or None
@@ -296,10 +293,7 @@ class MaterialHandler(ValueEntityHandler):
                         f"minting {prop_id!r} as categorical requires a "
                         "non-empty allowed_values= list",
                         next=(
-                            f"put(kind='material', id=<slug>, "
-                            f"property={prop_id!r}, value=..., "
-                            "value_type='categorical', "
-                            "allowed_values=['a', 'b'])"
+                            f"{render_verb('put', 'material', id='<slug>', property=prop_id, value='<value>', value_type='categorical', allowed_values=['a', 'b'])}"
                         ),
                     )
                 if canonical_unit is not None:
@@ -307,9 +301,8 @@ class MaterialHandler(ValueEntityHandler):
                         f"cannot mint {prop_id!r} as categorical with "
                         f"unit={unit!r} - categorical properties are "
                         "dimensionless, drop unit=",
-                        next=f"put(kind='material', id=<slug>, "
-                        f"property={prop_id!r}, value=..., "
-                        "value_type='categorical', allowed_values=[...]) "
+                        next=f"{render_verb('put', 'material', id='<slug>', property=prop_id, value='<value>', value_type='categorical', allowed_values=[])}"
+                        " "
                         "without unit=",
                     )
                 dimension = "categorical"
@@ -320,9 +313,8 @@ class MaterialHandler(ValueEntityHandler):
                         f"cannot mint {prop_id!r} as {value_type} with "
                         f"unit={unit!r} - {value_type} properties are "
                         "dimensionless, drop unit=",
-                        next=f"put(kind='material', id=<slug>, "
-                        f"property={prop_id!r}, value=..., "
-                        f"value_type={value_type!r}) without unit=",
+                        next=f"{render_verb('put', 'material', id='<slug>', property=prop_id, value='<value>', value_type=value_type)}"
+                        f" without unit=",
                     )
                 dimension = "dimensionless"
             else:  # quantity / ratio
@@ -341,8 +333,8 @@ class MaterialHandler(ValueEntityHandler):
                 raise BadInput(
                     f"cannot mint {prop_id!r} as boolean with unit={unit!r} - "
                     "boolean properties are dimensionless, drop unit=",
-                    next=f"put(kind='material', id=<slug>, "
-                    f"property={prop_id!r}, value=...) without unit=",
+                    next=f"{render_verb('put', 'material', id='<slug>', property=prop_id, value='<value>')}"
+                    f" without unit=",
                 )
             inferred_type = "boolean"
             dimension = "dimensionless"
@@ -379,15 +371,15 @@ class MaterialHandler(ValueEntityHandler):
         if ref is None:
             raise NotFound(
                 f"material {slug!r} not found",
-                next="search(kind='material', q='...') or "
-                "get(kind='material') to list every material",
+                next='search {"t": "material", "q": "..."} or '
+                'get {"path": "material/get"} to list every material',
             )
         values = self.store.material_values_for_ref(ref.id)
         if view == "table":
             return self._render_table(ref, values)
         if view is not None:
             raise BadInput(
-                f"unknown view={view!r} for kind='material'",
+                f"unknown view={view!r} for the material kind",
                 options=list(_VIEWS),
                 next="omit view= for the handbook page",
             )
@@ -398,8 +390,7 @@ class MaterialHandler(ValueEntityHandler):
         if not refs:
             return Response(
                 body="no materials yet\n\n"
-                "Next: put(kind='material', id='6061-t6', "
-                "title='Aluminum 6061-T6', meta={'material_class': 'metal'})"
+                'Next: create {"path": "material/put", "id": "6061-t6", "title": "Aluminum 6061-T6", "meta": {"material_class": "metal"}}'
             )
         rows = [
             {
@@ -440,8 +431,7 @@ class MaterialHandler(ValueEntityHandler):
         if not values:
             return Response(
                 body=f"# {ref.title} ({ref.slug}) — no recorded values yet\n\n"
-                f"Next: put(kind='material', id={ref.slug!r}, "
-                "property='density', value=2700, unit='kg/m3')"
+                f"Next: {render_verb('put', 'material', id=ref.slug, property='density', value=2700, unit='kg/m3')}"
             )
         rows = [
             {
@@ -476,8 +466,7 @@ class MaterialHandler(ValueEntityHandler):
                 "",
                 "no recorded values yet",
                 "",
-                f"Next: put(kind='material', id={ref.slug!r}, "
-                "property='density', value=2700, unit='kg/m3')",
+                f"Next: {render_verb('put', 'material', id=ref.slug, property='density', value=2700, unit='kg/m3')}",
             ]
             return Response(body="\n".join(lines))
 
@@ -528,10 +517,10 @@ class MaterialHandler(ValueEntityHandler):
             )
         if q is None or not str(q).strip():
             raise BadInput(
-                "search(kind='material') requires q=, or the "
+                'search {"t": "material"} requires q=, or the '
                 "property=/min=/max=/maturity= range filter",
-                next="search(kind='material', q='aluminum') or "
-                "search(kind='material', property='thermal_conductivity', max=0.05)",
+                next='search {"t": "material", "q": "aluminum"} or '
+                'search {"t": "material", "property": "thermal_conductivity", "max": 0.05}',
             )
         return self._search_entities(str(q).strip(), limit=page_size)
 
@@ -563,14 +552,14 @@ class MaterialHandler(ValueEntityHandler):
     ) -> Response:
         if not property:
             raise BadInput(
-                "search(kind='material') property= needs a non-empty prop_id",
-                next="get(kind='material', view='properties')",
+                'search {"t": "material"} property= needs a non-empty prop_id',
+                next='get {"path": "material/get", "view": "properties"}',
             )
         prop = self.store.material_property_get(property)
         if prop is None:
             raise NotFound(
                 f"unknown property {property!r}",
-                next="get(kind='material', view='properties')",
+                next='get {"path": "material/get", "view": "properties"}',
             )
         if (min_val is not None or max_val is not None) and prop["value_type"] not in (
             "quantity",
@@ -579,8 +568,8 @@ class MaterialHandler(ValueEntityHandler):
             raise BadInput(
                 f"{property!r} is a {prop['value_type']!r} property - "
                 "min=/max= apply only to numeric (quantity/ratio) properties",
-                next=f"search(kind='material', property={property!r}) "
-                "without min=/max=, or search(kind='material', q='...')",
+                next=f"{render_verb('search', 'material', property=property)} "
+                'without min=/max=, or search {"t": "material", "q": "..."}',
             )
         if maturity is not None and maturity not in _MATURITIES:
             raise BadInput(

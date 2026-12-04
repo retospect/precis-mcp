@@ -1,0 +1,6 @@
+PROMPT = """Use
+get {"path": "memory/get", "id": "me2"} then
+create {"path": "memory/put", "text": "say \\"hi\\""}
+"""
+CONT = 'a get {"path": "paper/get", "id": "pa2"} b'
+Q = '''create {"path": "draft/edit", "id": "dc1", "text": "end"}'''

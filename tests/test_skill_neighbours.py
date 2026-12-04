@@ -41,7 +41,6 @@ from tests._skill_corpus import _install_corpus, _md
 #: 2026-11-16: 6faedad78 gave it a ``[[precis-spec-help]]`` wikilink.)
 _KNOWN_ISOLATED: tuple[str, ...] = (
     "components",
-    "precis-chem-help",
     "precis-draft-reviewer",
     "precis-draft-section-insertion",
     "precis-learning-help",
@@ -67,7 +66,6 @@ _KNOWN_ISOLATED: tuple[str, ...] = (
     "precis-structsolve-help",
     "precis-structure-import-help",
     "precis-structure-slab-help",
-    "precis-time-help",
     "scene-break",
 )
 
@@ -268,7 +266,7 @@ def test_search_exposes_each_linked_skills_neighbours(batch: int) -> None:
     if thin:
         warnings.warn(
             f"{len(thin)} skill(s) hide some neighbours from the "
-            f"search(q=slug) page: {_cap(thin)}",
+            f'search {{"q": "<slug>"}} page: {_cap(thin)}',
             stacklevel=1,
         )
 

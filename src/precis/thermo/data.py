@@ -51,7 +51,7 @@ def _evaluate(record: dict[str, Any], T: float) -> tuple[float, float, float]:
     """NASA-7 H, S, Cp; inclusive endpoints, lower interval at a join."""
     ranges = record["ranges"]
     if not math.isfinite(T) or T <= 0:
-        raise BadInput("T must be finite and > 0 K", next="args={'T': 298.15}")
+        raise BadInput("T must be finite and > 0 K", next='"T": 298.15')
     if not ranges[0] <= T <= ranges[-1]:
         raise BadInput(
             f"{record['name']} NASA-7 fit supports {ranges[0]:g}..{ranges[-1]:g} K; T={T!r} is out of range",

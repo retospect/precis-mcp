@@ -39,6 +39,7 @@ from functools import wraps
 from typing import TYPE_CHECKING, Any
 
 from precis.errors import BadInput, NotFound
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.utils import handle_registry, mentions
 
@@ -246,10 +247,7 @@ class MentionSync:
         elif src.slug:
             src_id = src.slug
         handles = [mention_edge_handle(refs, link) for link in kept]
-        call = (
-            f"link(kind={src.kind!r}, id={src_id!r}, target='<handle>', "
-            "rel='related-to', mode='remove')"
-        )
+        call = f"{render_verb('link', src.kind, id=src_id, target='<handle>', rel='related-to', mode='remove')}"
         if len(kept) == 1:
             subject, mention, pronoun = "this link", "a mention", "it"
         else:

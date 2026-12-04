@@ -9,7 +9,7 @@ answers:
   - I read a number in a review — how do I trace it back to who actually measured it?
   - should I use an inline handle, a finding, a citation record, or bibtex?
   - how do I add a cite to a draft chunk while keeping its prose?
-applies-to: get/put/search/link/edit (kind='paper'|'finding'|'citation'|'todo'|'draft')
+applies-to: paper/get, paper/put, finding/put, finding/link, citation/put, todo/put, draft/edit, search
 status: active
 tags: [drafting, orientation]
 kinds: [paper, citation, finding, todo, draft]
@@ -36,7 +36,7 @@ routes you to the branch that matches what you have.
 to that hub; the chunk's text, including `[fi<id>]`, stays unchanged:
 
 ```python
-link(kind="finding", id="fi42", rel="corroborates", target="pc293")
+create {"path": "finding/link", "id": "fi42", "rel": "corroborates", "target": "pc293"}
 ```
 
 This adds evidence to the shared hub, affecting every passage citing it;
@@ -47,11 +47,10 @@ Hub editing details: [[precis-taproot-hub-edit-help]].
 (below), then insert its returned handle beside the supported claim:
 
 ```python
-edit(kind="draft", id="dc41", mode="insert", find="claim ends here.",
-     text=" [fi42]", where="after")
+create {"path": "draft/edit", "id": "dc41", "mode": "insert", "find": "claim ends here.", "text": " [fi42]", "where": "after"}
 ```
 
-Copy an exact, unique `find=` span from `get(kind='draft', id='dc41')`.
+Copy an exact, unique `find=` span from `get {"path": "draft/get", "id": "dc41"}`.
 Insertion preserves the words but changes the chunk text by adding a
 marker; there is no chunk-level citation door that leaves its text
 byte-for-byte unchanged when no matching hub is already cited.
@@ -69,25 +68,24 @@ a finding before citing it — that curation pressure is intended.
 Three questions, in order:
 
 1. **Does a finding hub already assert this claim?**
-   `search(kind='finding', q='<the claim>', status='*', mode='semantic')`
+   `search {"t": "finding", "q": "<the claim>", "status": "*", "mode": "semantic"}`
    — same claim, same scope → cite `[fi<id>]` (after the adversarial
    check, [[precis-citation-help]] step 3). Done.
-2. **Is the paper in the corpus?** `search(kind='paper', q='<topic or
-   phrase>')` or `get(kind='paper', id='<DOI>')`.
+2. **Is the paper in the corpus?** `search {"t": "paper", "q": "<topic or phrase>"}` or `get {"path": "paper/get", "id": "<DOI>"}`.
    - **Yes** → ground a hub on its supporting passages, cite the hub
      (below: *Cite a paper that's in the corpus*).
    - **No** → request it, wait, then ground (below: *Cite a paper we
      don't have yet*).
 3. **Is the claim empirical and its *primary* source not held?**
    ("2.4 kV gate bias", "12% efficiency" read in a review) → register
-   a chase `kind='finding'` and cite that in-flight `[fi<id>]`; the
+   a chase finding (`finding/put`) and cite that in-flight `[fi<id>]`; the
    chase walks the citation chain back ([[precis-finding-help]]).
 4. **A software / dataset record, not a paper?** (a Zenodo release DOI,
    a dataset landing page — a `pa<id>` with no passages to quote) →
    cite it **whole** as `[pa<id>]`; no hub is grounded (below: *Cite a
    record — software and datasets*).
 
-You may *optionally* mint a `kind='citation'` verification record
+You may *optionally* mint a `citation/put` verification record
 alongside (claim + `verifier_confidence`) — not how you cite and not
 what builds the bibliography ([[precis-citation-help]]).
 
@@ -97,12 +95,10 @@ what builds the bibliography ([[precis-citation-help]]).
 Find the passages, read them, mint (or converge onto) the hub, cite it:
 
 ```python
-search(kind="paper", q="<the claim's most distinctive phrase>")  # → pc<id> handles
-get(id="pc234")  # read it; the chunk must state the claim's core
-get(id="pa5", view="claims")  # hubs this paper already grounds — cite one if it fits
-put(kind="finding",
-    title="<one self-contained claim sentence>",
-    args={"supporters": [{"paper": "pa5", "source_handle": "pc234"}]})
+search {"t": "paper", "q": "<the claim's most distinctive phrase>"}  # → pc<id> handles
+get {"path": "paper/get", "id": "pc234"}  # read it; the chunk must state the claim's core
+get {"path": "paper/get", "id": "pa5", "view": "claims"}  # hubs this paper already grounds — cite one if it fits
+create {"path": "finding/put", "title": "<one self-contained claim sentence>", "supporters": [{"paper": "pa5", "source_handle": "pc234"}]}
 # → "claim hub fi<id>" — cite [fi<id>]
 ```
 
@@ -137,9 +133,9 @@ skip it, and exports emit `@software` / `@dataset` (version, publisher,
 DOI) instead of a venue-less `@article`.
 
 ```python
-put(kind="paper", args={"doi": "10.5281/zenodo.22863181"})  # auto-typed from DataCite
-put(kind="paper", id="pa496283", args={"record_type": "software"})  # or declare it
-search(kind="paper", q="…", args={"record_type": "software"})  # list records
+create {"path": "paper/put", "doi": "10.5281/zenodo.22863181"}  # auto-typed from DataCite
+create {"path": "paper/put", "id": "pa496283", "record_type": "software"}  # or declare it
+search {"t": "paper", "q": "…", "record_type": "software"}  # list records
 ```
 
 `record_type=` is refused on a paper carrying passages — normal papers
@@ -154,9 +150,9 @@ the inline handles. For a formatted string, address the paper by its
 `pa<id>` handle:
 
 ```python
-get(id="pa<id>", view="bibtex")  # \bibitem / BibTeX
-get(id="pa<id>", view="ris")  # RIS
-get(id="pa<id>", view="endnote")  # EndNote
+get {"path": "paper/get", "id": "pa<id>", "view": "bibtex"}  # \bibitem / BibTeX
+get {"path": "paper/get", "id": "pa<id>", "view": "ris"}  # RIS
+get {"path": "paper/get", "id": "pa<id>", "view": "endnote"}  # EndNote
 ```
 
 ## Cite a paper we don't have yet
@@ -170,10 +166,10 @@ cite once it lands.**
 a PDF for any stub carrying a resolvable id:
 
 ```python
-put(kind="paper", args={"doi": "10.1038/nature10352"})  # best — resolvable id
-put(kind="paper", title="…", args={"arxiv": "2401.00001"})  # or an arXiv id
-put(kind="paper", args={"identifier": "s2:<id>"})  # or a Semantic Scholar id
-put(kind="paper", title="Some paper with no DOI yet")  # title-only backlog stub
+create {"path": "paper/put", "doi": "10.1038/nature10352"}  # best — resolvable id
+create {"path": "paper/put", "title": "…", "arxiv": "2401.00001"}  # or an arXiv id
+create {"path": "paper/put", "identifier": "s2:<id>"}  # or a Semantic Scholar id
+create {"path": "paper/put", "title": "Some paper with no DOI yet"}  # title-only backlog stub
 ```
 
 A **stub only** — never a body (bodies are import-only); idempotent.
@@ -185,16 +181,9 @@ exists *and* has at least one embedded chunk (citable, not just
 requested):
 
 ```python
-wait = put(kind='todo',
-           parent_id=<your writing todo>,
-           text='[auto] wait for 10.1038/nature10352 ingested+indexed',
-           meta={'auto_check': {
-               'type': 'paper_ingested',
-               'doi': '10.1038/nature10352',
-               'timeout_at': '2026-07-10T00:00:00+00:00',  # surface a stalled fetch
-           }})
+wait = create {"path": "todo/put", "parent_id": "<your writing todo>", "text": "[auto] wait for 10.1038/nature10352 ingested+indexed", "meta": {"auto_check": {"type": "paper_ingested", "doi": "10.1038/nature10352", "timeout_at": "2026-07-10T00:00:00+00:00"}}}  # surface a stalled fetch
 # block the writing leaf behind it so it leaves the doable rotation:
-link(kind='todo', id=<your writing leaf>, target=f'todo:{wait.id}', rel='blocked-by')
+create {"path": "todo/link", "id": "<your writing leaf>", "target": "todo:<wait.id>", "rel": "blocked-by"}
 ```
 
 The waiting leaf flips to `STATUS:done` when the paper lands (or
@@ -205,7 +194,7 @@ The waiting leaf flips to `STATUS:done` when the paper lands (or
 paper — go back to *Cite a paper that's in the corpus*.
 
 If you can't wait (the source may never be open access), register a
-chase `kind='finding'` against the chunk where you read the claim and
+chase finding (`finding/put`) against the chunk where you read the claim and
 cite that `[fi<id>]` meanwhile — next section.
 
 ## Cite an empirical claim and chase it to the primary source
@@ -229,12 +218,7 @@ Register a chase finding, cite it inline as `[fi<id>]`, and let the
 worker walk the chain:
 
 ```python
-put(
-    kind="finding",
-    title="gate-bias 2.4 kV / 30 s on Si/SiO2",
-    body="2.4 kV across the 50 nm gate oxide for 30 s, Cu top contact, N2.",
-    args={"cited_in": "miller23a~42"},
-)  # the chunk where YOU read it (corpus handle)
+create {"path": "finding/put", "title": "gate-bias 2.4 kV / 30 s on Si/SiO2", "body": "2.4 kV across the 50 nm gate oxide for 30 s, Cu top contact, N2.", "cited_in": "miller23a~42"}  # the chunk where YOU read it (corpus handle)
 # → cite [fi<id>] inline; the chase grounds it on the primary once found
 ```
 
@@ -250,12 +234,12 @@ contract: [[precis-finding-help]].
 |---|---|---|
 | A hub that asserts your claim at your scope | inline `[fi<id>]` | the living cite; resolves to the current originator(s) |
 | A corpus chunk that backs the claim | ground: `[pc<id>]` (or `[pk<id>]` for a patent) as `source_handle` on a hub, cite `[fi<id>]` | a passage-grounded evidence edge under one shared hub |
-| A claim whose *primary* source must be chased | chase `kind='finding'`, cite `[fi<id>]` | an in-flight cite + worker chase |
-| A paper that disagrees with the hub | `link(rel='disputes')` + cite both hubs where the prose says so | a visible, non-blocking disagreement |
+| A claim whose *primary* source must be chased | chase `finding/put`, cite `[fi<id>]` | an in-flight cite + worker chase |
+| A paper that disagrees with the hub | `finding/link` with `rel="disputes"` + cite both hubs where the prose says so | a visible, non-blocking disagreement |
 | Our own note/thought/draft as provenance | inline `[me<id>]` / `[dc<id>]` | a `related-to` link, **not** a bibliography entry |
-| Optional verification audit of a claim | `kind='citation'` (claim + `verifier_confidence`) | a verification record (not required to cite) |
-| A formatted reference string for a paper | `get(id='pa<id>', view='bibtex'/'ris')` | a BibTeX/RIS string |
-| A paper to cite that we don't hold | `put(kind='paper', args={'doi': …})` + waiting todo | a stub the fetcher chases |
+| Optional verification audit of a claim | `citation/put` (claim + `verifier_confidence`) | a verification record (not required to cite) |
+| A formatted reference string for a paper | `get {"path": "paper/get", "id": "pa<id>", "view": "bibtex"}` (or `"ris"`) | a BibTeX/RIS string |
+| A paper to cite that we don't hold | `create {"path": "paper/put", "doi": "<doi>"}` + waiting todo | a stub the fetcher chases |
 
 A literature-review sentence typically does all of this over its life:
 stub the missing source, wait, ground a hub on its passage, check for

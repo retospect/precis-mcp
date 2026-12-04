@@ -9,7 +9,7 @@ answers:
   - how do I follow a "Miller 1921" author-year citation to its source?
   - how do I link a citation in a paper chunk to the cited paper?
   - a paper says "as shown before [7]" — how do I find what [7] is?
-applies-to: get/search/put/link (kind='paper')
+applies-to: paper/get, search with "t": "paper", paper/put, paper/link
 status: active
 tags: [workflow]
 kinds: [paper]
@@ -31,7 +31,7 @@ it by hand, over calls that already exist.
 ## Check the citing paper's cites edges first
 
 ```python
-get(kind="paper", id="pa<citing>", view="links")
+get {"path": "paper/get", "id": "pa<citing>", "view": "links"}
 ```
 
 Every `cites` row touching the paper, both directions. A
@@ -44,7 +44,7 @@ idempotent, so re-writing the same edge is a no-op anyway.
 ## Read the citing chunk and spot the marker
 
 ```python
-get(kind="paper", id="pc<citing chunk>")
+get {"path": "paper/get", "id": "pc<citing chunk>"}
 ```
 
 The marker is one of:
@@ -64,9 +64,9 @@ are *not* embedded, so semantic search won't find them; go lexical:
 
 ```python
 # numeric: the entry text contains the marker digits
-search(kind="paper", q="[32]", scope="pa<citing>", mode="lexical")
+search {"t": "paper", "q": "[32]", "scope": "pa<citing>", "mode": "lexical"}
 # author-year: the entry text contains the surname (and usually the year)
-search(kind="paper", q="Miller 1921", scope="pa<citing>", mode="lexical")
+search {"t": "paper", "q": "Miller 1921", "scope": "pa<citing>", "mode": "lexical"}
 ```
 
 Read the hit chunk — the entry carries the cited work's authors,
@@ -86,15 +86,15 @@ repairing the row is a data fix, never a hand-edit of the tag.
 ## Get or request the cited paper
 
 ```python
-get(kind="paper", id="<the DOI>", view="status")  # availability only
-search(kind="paper", q="<title from the entry>")  # fallback when unresolved
+get {"path": "paper/get", "id": "<the DOI>", "view": "status"}  # availability only
+search {"t": "paper", "q": "<title from the entry>"}  # fallback when unresolved
 ```
 
 The status row names the held `pa<id>` and its body state, or reports
 `unresolved`. A DOI get with a named view reports `not held` on a miss.
 <!-- write -->
 A viewless `get` on the miss queues the bounded ingest itself — run it,
-then retry the original read once the paper is held; the `put` mint it
+then retry the original read once the paper is held; the `paper/put` mint it
 also names is the unbounded door (`view=` never queues).
 <!-- /write -->
 
@@ -102,8 +102,8 @@ Held → keep its `pa<id>` handle. Not held → request it; the stub
 lands and fills in on its own (see [[precis-stubs-help]]):
 
 ```python
-put(kind="paper", args={"doi": "<DOI>"})
-put(kind="paper", args={"citation": "<journal vol, page (year)>"})   # no DOI
+create {"path": "paper/put", "doi": "<DOI>"}
+create {"path": "paper/put", "citation": "<journal vol, page (year)>"}   # no DOI
 ```
 
 ## Find the supporting passage in the cited paper
@@ -113,7 +113,7 @@ Body chunks *are* embedded — semantic search scoped to the cited paper,
 querying with the citing claim itself:
 
 ```python
-search(kind="paper", q="<the citing sentence>", scope="pa<cited>")
+search {"t": "paper", "q": "<the citing sentence>", "scope": "pa<cited>"}
 ```
 
 The top `pc<id>` hit is the passage the marker most likely supports.
@@ -122,24 +122,22 @@ No confident hit → link to the paper, not a chunk.
 ## Record the link
 ## Write the cites edge
 
-`link` writes are ref-level — link the citing *paper* (the `pa` ref);
+`paper/link` writes are ref-level — link the citing *paper* (the `pa` ref);
 pin the citing chunk in `meta.evidence` and the cited passage as the
 target when you found one:
 
 ```python
 # cited paper + passage found:
-link(kind="paper", id="pa<citing>", target="pc<cited chunk>", rel="cites",
-     meta={"evidence": ["pc<citing chunk>"], "why": "<the citing sentence>"})
+create {"path": "paper/link", "id": "pa<citing>", "target": "pc<cited chunk>", "rel": "cites", "meta": {"evidence": ["pc<citing chunk>"], "why": "<the citing sentence>"}}
 # cited paper found, no passage:
-link(kind="paper", id="pa<citing>", target="pa<cited>", rel="cites",
-     meta={"evidence": ["pc<citing chunk>"], "why": "<the citing sentence>"})
+create {"path": "paper/link", "id": "pa<citing>", "target": "pa<cited>", "rel": "cites", "meta": {"evidence": ["pc<citing chunk>"], "why": "<the citing sentence>"}}
 ```
 
 Your edge is a *different* row from the worker's, not a duplicate:
 `cite_resolve` mints chunk→paper links and yours is a ref-level `pa`
 edge — the link key is `(src, src_chunk, dst, dst_chunk, rel)`, so
 the two coexist rather than deduping away. And a truly identical
-tuple still isn't a no-op: `link` merges your `meta` (`evidence`,
+tuple still isn't a no-op: `paper/link` merges your `meta` (`evidence`,
 `why`) into the existing row, so a repeat call adds provenance. When
 the cited paper isn't held yet, link anyway once the stub exists —
 the edge resolves to the filled paper when it lands.
@@ -158,8 +156,7 @@ Reading a whole paper *well* — every in-text marker resolved, not
 just the one you tripped on — is a work order, not a mid-read recipe:
 
 ```python
-put(kind='job', job_type='cite_resolve', executor='job_inproc',
-    params={'ref_ids': [<pa ref ids, up to 50>]})
+create {"path": "job/put", "job_type": "cite_resolve", "executor": "job_inproc", "params": {"ref_ids": ["<pa ref ids, up to 50>"]}}
 ```
 
 The job jumps the access queue: it bumps `bib_parse`/`bib_mark` for
@@ -168,12 +165,12 @@ parses a bibliography on demand), resolves every marker through the
 same machinery, and reports `meta.cite_resolve_progress`
 (`done`/`total`/`eta_s`) while it runs and a per-paper
 `{resolved, ambiguous, unheld}` count on `meta.cite_resolve` when it
-finishes — poll with `get(kind='job', id=<id>)`.
+finishes — poll with `get {"path": "job/get", "id": "<id>"}`.
 
 ## See also
 
-- [[precis-paper-help]] — paper handles, views, `put` requests
+- [[precis-paper-help]] — paper handles, views, `paper/put` requests
 - [[precis-stubs-help]] — what a stub is and how it fills in
 - [[precis-search-help]] — `scope=`, `mode=`, lexical vs semantic
-- [[precis-link-help]] — the `link` verb, `rel=` vocabulary
+- [[precis-link-help]] — the `<kind>/link` call, `rel=` vocabulary
 - [[precis-citation-help]] — citing claims (finding hubs), not papers

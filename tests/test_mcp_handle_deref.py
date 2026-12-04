@@ -42,7 +42,9 @@ def _handle(kind: str, ref_id: int, chunk_id: int | None = None) -> str:
 
 
 def _memory_id(body: str) -> int:
-    match = re.search(r"\bid=(\d+)", body)
+    match = re.search(r"\bcreated \w+ (?:me|fi)(\d+)", body)
+    if match is None:
+        match = re.search(r"\bid=(\d+)", body)
     if match is None:
         match = re.search(r"\b(?:me|fi)(\d+)", body)
     assert match is not None, body

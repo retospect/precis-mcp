@@ -9,7 +9,7 @@ answers:
   - how do I list patents already in my local store?
   - how do I get a BibTeX entry for a patent?
   - how do I filter patents by tag or cite one from a paper or memory?
-applies-to: get/search (kind='patent')
+applies-to: patent/get, search t="patent"
 status: active
 tags: [addressing, workflow]
 kinds: [patent]
@@ -22,7 +22,7 @@ from the agent side. Once a patent is held, its canonical address is
 the **record handle** `pt<id>` (e.g. `pt40`); blocks are chunk handles
 `pk<id>`. The DOCDB publication number (`ep1234567b1`) is the *fetch
 key* — like a DOI, it's how you pull the patent the first time and a
-durable external identity. Both resolve in `get`. Use `pt<id>` when
+durable external identity. Both resolve in `patent/get`. Use `pt<id>` when
 citing a held patent from another record.
 
 ## Look up a patent when I have a handle or a DOCDB id
@@ -30,17 +30,17 @@ citing a held patent from another record.
 ## I have a publication number — how do I read the patent?
 
 ```python
-get(kind="patent", id="ep1234567b1")  # fetch by DOCDB id (first time)
-get(kind="patent", id="pt40")  # held patent, by handle
-get(kind="patent", id="pt40", view="abstract")
-get(kind="patent", id="pt40", view="claims")
-get(kind="patent", id="pt40", view="biblio")  # bibliographic table
-get(kind="patent", id="pt40", view="description")
-get(kind="patent", id="pt40", view="toc")  # structural map: description range + one row per claim
-get(kind="patent", id="pt40", view="bibtex")
+get {"path": "patent/get", "id": "ep1234567b1"}  # fetch by DOCDB id (first time)
+get {"path": "patent/get", "id": "pt40"}  # held patent, by handle
+get {"path": "patent/get", "id": "pt40", "view": "abstract"}
+get {"path": "patent/get", "id": "pt40", "view": "claims"}
+get {"path": "patent/get", "id": "pt40", "view": "biblio"}  # bibliographic table
+get {"path": "patent/get", "id": "pt40", "view": "description"}
+get {"path": "patent/get", "id": "pt40", "view": "toc"}  # structural map: description range + one row per claim
+get {"path": "patent/get", "id": "pt40", "view": "bibtex"}
 ```
 
-First `get` for an unknown DOCDB id fetches from OPS, persists, embeds,
+First `patent/get` for an unknown DOCDB id fetches from OPS, persists, embeds,
 and renders. From then on it's local — `search` lists it (with its
 `pt<id>` handle), and `~chunk` selectors work.
 
@@ -55,22 +55,22 @@ Patent ids only accept the `~` chunk separator. Pass `view=` as a
 kwarg; there is no `slug/view` path form.
 
 ```python
-get(id="pk<chunk_id>")  # single block by handle
-get(kind="patent", id="ep1234567b1~5..12")  # block range (ranges stay id~N..M)
+get {"path": "patent/get", "id": "pk<chunk_id>"}  # single block by handle
+get {"path": "patent/get", "id": "ep1234567b1~5..12"}  # block range (ranges stay id~N..M)
 ```
 
 ## What does a DOCDB fetch key look like?
 ## DOCDB id format
 
 The DOCDB number is a *fetch key* (like a DOI), not an address you
-construct — you get the `pt<id>` handle back from `get`/`search`
+construct — you get the `pt<id>` handle back from `patent/get`/`search`
 output. But to pull a patent the first time you supply its DOCDB
 number, shape `<cc><digits><letter>[<digit>]`, lowercased:
 
 ```python
-get(kind="patent", id="ep1234567b1")  # EP grant
-get(kind="patent", id="us20240123456a1")  # US application
-get(kind="patent", id="wo2023123456a1")  # PCT
+get {"path": "patent/get", "id": "ep1234567b1"}  # EP grant
+get {"path": "patent/get", "id": "us20240123456a1"}  # US application
+get {"path": "patent/get", "id": "wo2023123456a1"}  # PCT
 ```
 
 Country code (`ep`, `us`, `wo`, `cn`, `jp`, ...) is validated
@@ -86,9 +86,9 @@ retry, so trust it and re-issue.
 ## I don't know any ids — find patents by keyword
 
 ```python
-search(kind="patent", q="photocatalytic NOx reduction")
-search(kind="patent", q="Z-scheme photocatalysis", page_size=20)
-search(kind="patent", q="amine carbon capture", reach="remote")
+search {"t": "patent", "q": "photocatalytic NOx reduction"}
+search {"t": "patent", "q": "Z-scheme photocatalysis", "page_size": 20}
+search {"t": "patent", "q": "amine carbon capture", "reach": "remote"}
 ```
 
 Returns local + remote hits merged by DOCDB id; locally-stored
@@ -97,14 +97,14 @@ saved watches, and the OPS-CQL tag lift live in
 `precis-patent-search-help`.
 
 If you search a DOCDB-shaped string and it misses, the error
-points at `get(kind='patent', id=...)` to fetch it, or
-`put(kind='finding', ...)` to register it as a chase target.
+points at `get {"path": "patent/get", "id": "<id>"}` to fetch it, or
+`create {"path": "finding/put"}` to register it as a chase target.
 
 ## Refine a search that returns too many patents
 ## What if there are more hits than I see?
 
 ```python
-search(kind="patent", q="photocatalysis water splitting", page_size=20)
+search {"t": "patent", "q": "photocatalysis water splitting", "page_size": 20}
 ```
 
 Search returns a bounded top-N set, not continuation pages. Refine the
@@ -115,8 +115,8 @@ query or narrow `scope=` (`precis-search-help`).
 ## Where does this patent discuss X?
 
 ```python
-search(kind="patent", q="heterojunction", scope="pt40")  # scope by handle
-search(kind="patent", q="heterojunction", scope="ep1234567b1")  # DOCDB id also resolves
+search {"t": "patent", "q": "heterojunction", "scope": "pt40"}  # scope by handle
+search {"t": "patent", "q": "heterojunction", "scope": "ep1234567b1"}  # DOCDB id also resolves
 ```
 
 Same hybrid search, scoped to one patent's blocks.
@@ -126,11 +126,9 @@ Same hybrid search, scoped to one patent's blocks.
 ## Browse locally-stored patents
 
 ```python
-get(kind="patent")  # default page (by ingest time)
-get(kind="patent", id="/recent")  # newest by ingest time (when YOU added it)
-get(
-    kind="patent", id="/published"
-)  # newest by publication date (when EPO published it)
+get {"path": "patent/get"}  # default page (by ingest time)
+get {"path": "patent/get", "id": "/recent"}  # newest by ingest time (when YOU added it)
+get {"path": "patent/get", "id": "/published"}  # newest by publication date (when EPO published it)
 ```
 
 `/recent` and `/published` differ: a patent filed in 2002 but
@@ -140,17 +138,17 @@ ingested last week is recent-new but published-old.
 ## Get a BibTeX entry for a patent
 
 ```python
-get(kind="patent", id="pt40", view="bibtex")  # or the DOCDB id
+get {"path": "patent/get", "id": "pt40", "view": "bibtex"}  # or the DOCDB id
 ```
 
 ## Link a paper or memory to a patent
 
-Patent supports `get` and `search`. To create a link, use the paper
+Patent supports `patent/get` and `search`. To create a link, use the paper
 or memory as the source and the patent handle as the target.
 
 ```python
-link(kind="paper", id="pa57", target="pt40", rel="cites")
-link(kind="memory", id="me88", target="pt40", rel="related-to")
+create {"path": "paper/link", "id": "pa57", "target": "pt40", "rel": "cites"}
+create {"path": "memory/link", "id": "me88", "target": "pt40", "rel": "related-to"}
 ```
 
 ## Filter patents by tag
@@ -160,7 +158,7 @@ Closed-prefix axes for patent: `SRC:`, `CACHE:`, `cpc:`, `ipc:`,
 auto-apply at ingest from the OPS bibliographic data. Two open
 status tags ride on patents whose full text wasn't available at
 ingest: `awaiting-fulltext` and `fulltext-unavailable`. Pass existing
-tags to `search(kind='patent', tags=[...])` to filter results.
+tags to `search {"t": "patent", "tags": []}` to filter results.
 
 ## Read a patent family stub
 
@@ -170,24 +168,24 @@ When a simple-family sibling of an already-held patent is ingested
 `pt<id>` with title/CPC/applicant metadata but zero description/claim
 chunks, so `view='description'`/`'claims'` and body search come up
 empty. It carries a `same-family-as` link to the family's
-representative — follow that link (`get(id='pt<id>')`'s link list, or
-`search(kind='patent', tags=['family:<id>'])` for every member) to the
+representative — follow that link (`get {"path": "patent/get", "id": "pt<id>"}`'s link list, or
+`search {"t": "patent", "tags": ["family:<id>"]}` for every member) to the
 member with the actual text, and read that one instead.
 
 Description paragraphs carry a `PATENT_EXAMPLE:` chunk tag
 (`worked`/`prophetic`/`none`) marking whether an example is narrated
 as actually performed or merely proposed (legal-claim text always
 tags `none`); filter chunk search on it with
-`search(kind='patent', tags=['PATENT_EXAMPLE:worked'])`.
+`search {"t": "patent", "tags": ["PATENT_EXAMPLE:worked"]}`.
 
 ## Write a note about a patent
 ## I want to put a thought on a patent
 
-Patents are read-only — `put(kind='patent', ...)` raises
+Patents are read-only — `patent/put` raises
 `Unsupported`. Park notes on a `memory` and link it to the patent:
 
 ```python
-put(kind="memory", text="<note>", link="pt40", rel="cites")
+create {"path": "memory/put", "text": "<note>", "link": "pt40", "rel": "cites"}
 ```
 
 ## See also

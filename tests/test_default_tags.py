@@ -216,7 +216,7 @@ def test_non_note_like_kinds_remain_default() -> None:
     ``note_like=False`` so PRECIS_DEFAULT_TAGS doesn't pollute their
     refs.
     """
-    from precis.handlers.calc import CalcHandler
+    from precis.handlers.handle import HandleHandler
     from precis.handlers.math import MathHandler
     from precis.handlers.oracle import OracleHandler
     from precis.handlers.paper import PaperHandler
@@ -233,7 +233,7 @@ def test_non_note_like_kinds_remain_default() -> None:
         MathHandler,
         OracleHandler,
         SkillHandler,
-        CalcHandler,
+        HandleHandler,
     ]
     for cls in not_note_like:
         assert cls.spec.note_like is False, (

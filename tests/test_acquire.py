@@ -21,6 +21,7 @@ from precis.handlers.paper import (
     _lookup_acquire_metadata,
     _parse_acquire_identifier,
 )
+from precis.mcpd.verbcall import render_verb
 from precis.store import Store
 from precis.store._stub_predicate import ACQUIRE_RESTAMP_MIN_HOURS
 from tests.conftest import record_handle
@@ -220,7 +221,7 @@ def test_acquire_is_idempotent(handler: PaperHandler, store: Store) -> None:
     second_ref = store.get_ref(kind="paper", id=first)
     assert second_ref is not None and second_ref.slug is not None
     assert record_handle(store, second_ref.slug) in second.body
-    assert "get(id=" in second.body
+    assert 'get {"path": "paper/get", "id": ' in second.body
 
 
 def test_put_paper_doi_refuses_retired_holder(handler: PaperHandler) -> None:
@@ -236,8 +237,7 @@ def test_put_paper_doi_refuses_retired_holder(handler: PaperHandler) -> None:
         handler.put(args=args)
     assert "awaiting fetch" not in str(refusal.value)
     assert refusal.value.next == (
-        f"edit(kind='paper', id='{handle}', "
-        "args={'retire': False, 'reason': '<why>'})"
+        f"{render_verb('edit', 'paper', id=str(handle), args={'retire': False, 'reason': '<why>'})}"
     )
 
     handler.edit(id=handle, args={"retire": False, "reason": "restore test stub"})
@@ -981,7 +981,9 @@ def test_put_authors_preserves_existing_byline_on_identifier_hit(
     assert ref is not None
     assert ref.authors == [{"given": "Jane", "family": "Doe"}]
     assert "supplied authors not applied" in repeated.body
-    assert f"edit(kind='paper', id='pa{rid}', authors=" in repeated.body
+    assert (
+        f'create {{"path": "paper/edit", "id": "pa{rid}", "authors": ' in repeated.body
+    )
 
 
 def test_acquire_links_from_context(handler: PaperHandler, store: Store) -> None:
@@ -1039,7 +1041,7 @@ def test_acquire_does_not_retag_existing_paper(
     assert _ref_id(r.body) == existing.id
     # the response returns the existing paper: its handle + a get hint
     assert record_handle(store, "held2020") in r.body
-    assert "get(id=" in r.body
+    assert 'get {"path": "paper/get", "id": ' in r.body
     # never slap DREAM:acquire onto an already-held paper
     assert "DREAM:acquire" not in _tags(store, existing.id)
 

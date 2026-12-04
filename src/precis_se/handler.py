@@ -124,6 +124,7 @@ from precis.design import states as design_states
 from precis.dispatch import Hub, InitError
 from precis.errors import BadInput, NotFound, Unsupported
 from precis.format import render_agent_table
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import ArgsSpec, Handler, KindSpec
 from precis.response import Response
 from precis.store._mappers import SEMANTIC_DISTANCE_FLOOR
@@ -473,15 +474,15 @@ class SeHandler(Handler):
             "'clearance'|'sweep'|'stations'|'pick'|'surface'|"
             "'drc'|'bom'|'interview'|'freedom'|'stability'|'mechanics'|"
             "'literature'|'fret'|'print'|'fab'; block takes "
-            "args={'block':...}; surface_deviation takes block and uses a matching exact "
+            '"block": "<block>"; surface_deviation takes block and uses a matching exact '
             "generated target receipt when target is omitted (legacy data unavailable). "
             "Explicit target.features overrides it, with optional rigid z_offset_A; "
-            "stored local Å atoms, no fitting/generation; clearance takes args={'a':...,'b':...} "
+            'stored local Å atoms, no fitting/generation; clearance takes "a": "<a>", "b": "<b>" '
             "and runs the cad kernel's signed-distance gap between two "
             "blocks' posed envelopes, or omit args for an all-pairs "
             "clearance digest over the design's CONNECTS, worst gap "
             "first; view='tree'|'block'|'clearance' additionally take "
-            "args={'state': {'<block>':'<state name>'}} — a TRANSIENT "
+            '"state": {"<block>": "<state name>"} — a TRANSIENT '
             "pose override for this read only, never written back (use "
             "set_current_state to persist a pose); view='sweep' takes no "
             "args and checks EVERY combination of every state-carrying "
@@ -516,13 +517,13 @@ class SeHandler(Handler):
             "any member declares a preload, checks the declared preloads "
             "against the self-stress space (implied forces on the rest "
             "completed and vetted). Load cases are a view-layer "
-            "argument: args={'load_cases': [{'name':..., 'loads': {"
-            "'<block>': [x,y,z]}}]} adds named cases on top of the "
+            'argument: "load_cases": [{"name": "<name>", "loads": {"<block>": ["<x>", "<y>", "<z>"]}}]'
+            " adds named cases on top of the "
             "implicit 'declared' case the stored objectives.force field "
             "makes — accepted on view='stability'|'drc'|'validate' (the "
             "sign-aware completeness findings name member and case), and "
-            "args={'bistable': {'member': 'a.port—b.port', 'trans': <m>, "
-            "'cis': <m>}} on view='stability' probes whether a "
+            '"bistable": {"member": "a.port—b.port", "trans": "<m>", "cis": "<m>"}'
+            " on view='stability' probes whether a "
             "photoswitch member's two free lengths are two stable "
             "equilibria of one structure. The "
             "formfind op solves force-density form-finding over those "
@@ -588,7 +589,7 @@ class SeHandler(Handler):
             "never overwrites (advisory tier — see precis-se-print-help). "
             "view='print' is the fdm implementer: omit args for one "
             "section per fdm block (mode, realized/unrealized, proposed/"
-            "pinned build frame + score, findings); args={'block':...} "
+            'pinned build frame + score, findings); "block": "<block>" '
             "for one block's full orientation-candidate table; "
             "args={'block':...,'fmt':'stl'|'3mf'[,'path':...]} writes the "
             "file in the build frame (manifold3d required). "
@@ -835,8 +836,8 @@ class SeHandler(Handler):
                 continue
             bodies.append(
                 f"## se_simp — {req.block} enqueued\n{job_resp.body}\n\n"
-                f"Next: get(kind='se', id={str(ref.slug)!r}, view='print', "
-                f"args={{'block': {req.block!r}}}) once the job lands "
+                f"Next: {render_verb('get', 'se', id=str(ref.slug), view='print', block=req.block)}"
+                f" once the job lands "
                 "(the block reads unrealized until then)."
             )
         return "\n\n".join(bodies)
@@ -884,7 +885,7 @@ class SeHandler(Handler):
             )
         return (
             f"## pocket_realize — {req.wall} enqueued\n{job_resp.body}\n\n"
-            f"Next: get(kind='job', id={job_resp.ref_id}) once the job "
+            f"Next: {render_verb('get', 'job', id=job_resp.ref_id)} once the job "
             "lands — its job_summary chunk carries the ranking "
             "pocket_realize echoes inline, its job_result chunk the "
             "full JSON (the card caps it; view='result' returns all)."
@@ -897,8 +898,8 @@ class SeHandler(Handler):
         said so, else an ``se_manufacture`` job (:meth:`_run_pending`)."""
         slug = str(ref.slug)
         nxt = (
-            f"Next: get(kind='se', id={slug!r}, view='print', "
-            f"args={{'block': {req.block!r}}}) — frame, objects, gaps, cavity "
+            f"Next: {render_verb('get', 'se', id=slug, view='print', block=req.block)}"
+            f" — frame, objects, gaps, cavity "
             "pause heights; add 'fmt': '3mf' to export."
         )
         if req.sync:
@@ -1020,28 +1021,27 @@ class SeHandler(Handler):
                 slug = slugify(str(title).strip(), max_len=64)
                 if not slug:
                     raise BadInput(
-                        "put(kind='se') cannot derive a slug: title= has no "
+                        'create {"path": "se/put"} cannot derive a slug: title= has no '
                         "alphanumeric characters",
-                        next="put(kind='se', id='<slug>', title=..., ...) with "
+                        next='create {"path": "se/put", "id": "<slug>", "title": "<title>"} with '
                         "an explicit design slug",
                     )
                 if self.store.get_ref(kind="se", id=slug) is not None:
                     raise BadInput(
-                        f"put(kind='se'): the slug {slug!r} derived from "
+                        f'create {{"path": "se/put"}}: the slug {slug!r} derived from '
                         f"title={title!r} already names a design — put is a "
                         "full replace, so deriving it here is a clobber",
-                        next=f"put(kind='se', id={slug!r}, ...) deliberately, "
+                        next=f"{render_verb('put', 'se', id=slug)} deliberately, "
                         "or change title=",
                     )
                 id = slug
             else:
                 raise BadInput(
-                    "put(kind='se') requires id= (the design slug) or "
+                    'create {"path": "se/put"} requires id= (the design slug) or '
                     "title= (the slug is derived from it)",
-                    next="put(kind='se', id='caster1', "
-                    'text=\'{"ops":[{"op":"add_block","name":"fork",'
-                    '"envelope":"box:w0.04d0.02h0.08"}]}\') — or '
-                    "put(kind='se', title='Caster 1', text='...')",
+                    next='create {"path": "se/put", "id": "caster1", "text": "{\\"ops\\":[{\\"op\\":\\"add_block\\",\\"name\\":\\"fork\\",\\"envelope\\":\\"box:w0.04d0.02h0.08\\"}]}"}'
+                    " — or "
+                    'create {"path": "se/put", "title": "Caster 1", "text": "..."}',
                 )
         slug = str(id).strip()
         payload = _payload(text, args)
@@ -1049,7 +1049,9 @@ class SeHandler(Handler):
         if ops is None:
             ops = payload.get("ops") or []
         if not isinstance(ops, list):
-            raise BadInput("put(kind='se') 'ops' must be a list of typed ops")
+            raise BadInput(
+                'create {"path": "se/put"} \'ops\' must be a list of typed ops'
+            )
         door_hit = next(
             (
                 str(o.get("op"))
@@ -1061,12 +1063,11 @@ class SeHandler(Handler):
         )
         if door_hit is not None:
             raise BadInput(
-                f"{door_hit} is an edit(kind='se') op — put builds a "
+                f'{door_hit} is an op of create {{"path": "se/edit"}} — put builds a '
                 "fresh tree and the workspace door ops need an existing "
                 "design ref",
-                next="put(kind='se', id=...) the design first, then "
-                "edit(kind='se', id=..., ops=[{'op':'import_workspace', "
-                "'workspace': '<slug>', 'run': {...}}])",
+                next='create {"path": "se/put", "id": "<id>"} the design first, then '
+                'create {"path": "se/edit", "id": "<id>", "ops": [{"op": "import_workspace", "workspace": "<slug>", "run": {}}]}',
             )
         description = str(payload.get("description") or "").strip()
         scenario_id = _vet_scenario(self.store, payload.get("scenario"))
@@ -1220,7 +1221,7 @@ class SeHandler(Handler):
         (``<conv-slug>~<block ordinal>``, :mod:`precis_web.design_turn`),
         stamped onto the revision row; ``None`` for every other caller."""
         if id is None or not str(id).strip():
-            raise BadInput("edit(kind='se') requires id= (the design slug)")
+            raise BadInput('create {"path": "se/edit"} requires id= (the design slug)')
         # ``ops=`` given directly still honours a payload's ``prefunits``
         # key; an absent text/args parses as the empty payload.
         payload = _payload(text, args) if ops is None or text or args else {}
@@ -1231,7 +1232,7 @@ class SeHandler(Handler):
         ref = self.store.get_ref(kind="se", id=str(id).strip())
         if ref is None:
             nxt = (
-                f"put(kind='se', id={str(id).strip()!r}, ...) first — "
+                f"{render_verb('put', 'se', id=str(id).strip())} first — "
                 "the workspace door ops need an existing design"
                 if any(
                     isinstance(o, dict)
@@ -1243,10 +1244,8 @@ class SeHandler(Handler):
             raise persist.design_not_found(self.store, str(id).strip(), next=nxt)
         if not op_list and "prefunits" not in payload:
             raise BadInput(
-                "edit(kind='se') requires ops=",
-                next="edit(kind='se', id="
-                f"{str(ref.slug)!r}, "
-                "ops=[{'op':'add_block','name':'hub','parent':'fork'}])",
+                'create {"path": "se/edit"} requires ops=',
+                next=f"{render_verb('edit', 'se', id=str(ref.slug), ops=[{'op': 'add_block', 'name': 'hub', 'parent': 'fork'}])}",
             )
         # The workspace door ops are whole-run doors, not tree ops —
         # intercepted here like the design-history ops, BEFORE
@@ -1266,9 +1265,20 @@ class SeHandler(Handler):
             if len(op_list) != 1:
                 raise BadInput(
                     f"{door_name} must be the only op in its edit call",
-                    next="edit(kind='se', id="
-                    f"{str(ref.slug)!r}, ops=[{{'op':'import_workspace',"
-                    "'workspace':'<slug>','run':{...}}}])",
+                    next=f"{
+                        render_verb(
+                            'edit',
+                            'se',
+                            id=str(ref.slug),
+                            ops=[
+                                {
+                                    'op': 'import_workspace',
+                                    'workspace': '<slug>',
+                                    'run': {'manifest.json': '<manifest.json>'},
+                                }
+                            ],
+                        )
+                    }",
                 )
             if "prefunits" in payload:
                 raise BadInput(
@@ -1314,8 +1324,7 @@ class SeHandler(Handler):
             if len(op_list) != 1:
                 raise BadInput(
                     f"{history_op} must be the only op in its edit call",
-                    next="edit(kind='se', id="
-                    f"{str(ref.slug)!r}, ops=[{{'op':{history_op!r}, ...}}])",
+                    next=f"{render_verb('edit', 'se', id=str(ref.slug), ops=[{'op': history_op}])}",
                 )
             if history_op == "restore_revision":
                 return self._restore_revision(ref, op_list, turn=turn)
@@ -1424,9 +1433,7 @@ class SeHandler(Handler):
             raise BadInput(
                 "dry_run is a flag on a single join op, alone in its edit call "
                 "(it writes nothing, so it cannot ride with ops that do)",
-                next="edit(kind='se', id="
-                f"{str(ref.slug)!r}, ops=[{{'op':'join','name':'x',"
-                "'a':'p.out','b':'q.in','dry_run':True}])",
+                next=f"{render_verb('edit', 'se', id=str(ref.slug), ops=[{'op': 'join', 'name': 'x', 'a': 'p.out', 'b': 'q.in', 'dry_run': True}])}",
             )
         from precis_se.atomic.catalogue import DbCatalogueStore
         from precis_se.atomic.join import prepare_join
@@ -1465,7 +1472,7 @@ class SeHandler(Handler):
         if isinstance(rev_raw, bool) or not isinstance(rev_raw, int):
             raise BadInput(
                 "restore_revision requires an integer 'rev'",
-                next=f"get(kind='se', id={str(ref.slug)!r}, view='revisions')",
+                next=f"{render_verb('get', 'se', id=str(ref.slug), view='revisions')}",
             )
 
         def missing(conn: Any) -> NotFound:
@@ -1584,8 +1591,7 @@ class SeHandler(Handler):
                 f"# se design '{slug}' checkpoint {label!r} saved\n\n"
                 f"envelope revision {ckpt.envelope_revision} · "
                 f"{_headline_text(headline)}\n\n"
-                f"restore: edit(kind='se', id={slug!r}, "
-                f"ops=[{{'op':'restore','label':{label!r}}}])"
+                f"restore: {render_verb('edit', 'se', id=slug, ops=[{'op': 'restore', 'label': label}])}"
             )
         )
 
@@ -1624,8 +1630,7 @@ class SeHandler(Handler):
         if not new_slug:
             raise BadInput(
                 "pin needs 'as' (the branch design's slug)",
-                next=f"edit(kind='se', id={parent_slug!r}, ops=[{{'op':'pin',"
-                f"'as':'{parent_slug}-b1','reason':'why','ops':[...]}}])",
+                next=f"{render_verb('edit', 'se', id=parent_slug, ops=[{'op': 'pin', 'as': f'{parent_slug}-b1', 'reason': 'why', 'ops': []}])}",
             )
         reason = _opt_text(op.get("reason"))
         if reason is None:
@@ -1793,8 +1798,7 @@ class SeHandler(Handler):
         if not children:
             lines.append(
                 "no branches pinned off this design — "
-                f"edit(kind='se', id={slug!r}, ops=[{{'op':'pin','as':'<slug>',"
-                "'reason':'...','ops':[...]}])"
+                f"{render_verb('edit', 'se', id=slug, ops=[{'op': 'pin', 'as': '<slug>', 'reason': '...', 'ops': []}])}"
             )
             return "\n".join(lines)
         lines.append(f"{len(children)} branch(es):")
@@ -1815,9 +1819,8 @@ class SeHandler(Handler):
         slug = str(ref.slug)
         if not other_slug:
             raise BadInput(
-                "view='diff' needs args={'against': '<other se design>'}",
-                next=f"get(kind='se', id={slug!r}, view='diff', "
-                "args={'against': '<parent or branch slug>'})",
+                'view=\'diff\' needs "against": "<other se design>"',
+                next=f"{render_verb('get', 'se', id=slug, view='diff', against='<parent or branch slug>')}",
             )
         other = self.store.get_ref(kind="se", id=other_slug)
         if other is None:
@@ -1993,8 +1996,7 @@ class SeHandler(Handler):
             lines.append(f"| {r.rev} | {when} | {names or '—'} | {blocks} |")
         lines += [
             "",
-            "restore: edit(kind='se', id="
-            f"{str(ref.slug)!r}, ops=[{{'op':'restore_revision','rev':N}}])",
+            f"restore: {render_verb('edit', 'se', id=str(ref.slug), ops=[{'op': 'restore_revision', 'rev': '<N>'}])}",
         ]
         named = [c for c in ckpts.values() if not c.label.startswith(_REV_LABEL_PREFIX)]
         if named:
@@ -2007,8 +2009,7 @@ class SeHandler(Handler):
                 )
             lines += [
                 "",
-                "restore one: edit(kind='se', id="
-                f"{str(ref.slug)!r}, ops=[{{'op':'restore','label':'<label>'}}])",
+                f"restore one: {render_verb('edit', 'se', id=str(ref.slug), ops=[{'op': 'restore', 'label': '<label>'}])}",
             ]
         return "\n".join(lines)
 
@@ -2070,9 +2071,8 @@ class SeHandler(Handler):
             if (view or "").strip().lower() == "surface_deviation":
                 raise BadInput(
                     "surface_deviation requires a specific SE design id",
-                    next="get(kind='se', id='<design>', view='surface_deviation', "
-                    "args={'block':'<bound-block-or-#uid>', 'target':{'features':[]}, "
-                    "'z_offset_A':0}); features=[] explicitly authors a flat sheet; "
+                    next='get {"path": "se/get", "id": "<design>", "view": "surface_deviation", "block": "<bound-block-or-#uid>", "target": {"features": []}, "z_offset_A": 0}'
+                    "; features=[] explicitly authors a flat sheet; "
                     "supply your authored feature profiles for a shaped target",
                 )
             return self._render_list()
@@ -2140,7 +2140,7 @@ class SeHandler(Handler):
                 and str(name).strip() != str(alias).strip()
             ):
                 raise BadInput(
-                    f"get(kind='se', view={v!r}): args 'block' and 'name' "
+                    f"{render_verb('get', 'se', view=v)}: args 'block' and 'name' "
                     f"disagree ({str(name).strip()!r} vs "
                     f"{str(alias).strip()!r}) — 'block' is canonical; "
                     "'name' is the deprecated alias"
@@ -2148,12 +2148,12 @@ class SeHandler(Handler):
             sel = name if name is not None else alias
             if not sel or not str(sel).strip():
                 raise BadInput(
-                    f"get(kind='se', view={v!r}) requires args={{'block': ...}}"
+                    f'{render_verb("get", "se", view=v)} requires "block": "<block>"'
                 )
             block_name = str(sel).strip()
             deprecated_hint = (
-                "\n\n⚠ args={'name': ...} is a deprecated alias on this "
-                "view — use args={'block': ...}"
+                '\n\n⚠ "name": "<name>" is a deprecated alias on this '
+                'view — use "block": "<block>"'
                 if alias is not None
                 else ""
             )
@@ -2273,7 +2273,7 @@ class SeHandler(Handler):
             name = (args or {}).get("block")
             if not name or not str(name).strip():
                 raise BadInput(
-                    "get(kind='se', view='surface') requires args={'block': ...}",
+                    'get {"path": "se/get", "view": "surface"} requires "block": "<block>"',
                     next="args={'block': '<structure-bound block>', "
                     "'charge'?: 0, 'multiplicity'?: 2, 'format'?: 'json'}",
                 )
@@ -2359,8 +2359,8 @@ class SeHandler(Handler):
                 # An oversized unsliced export refuses with the targeted
                 # slice call rather than returning a partial payload.
                 result_budget_hint=(
-                    f"get(kind='se', id={slug!r}, view='ops', "
-                    "args={'page': <n>, 'page_size': <count>}) "
+                    f"{render_verb('get', 'se', id=slug, view='ops', page='<n>', page_size='<count>')}"
+                    " "
                     "fetches one slice of the ops list — the concatenated "
                     "slices' `ops` arrays are the whole replayable export"
                 ),
@@ -2410,7 +2410,7 @@ class SeHandler(Handler):
         if ref is None:
             raise NotFound(
                 f"se design {slug!r} not found",
-                next="search(kind='se', q='...') to find one",
+                next='search {"t": "se", "q": "..."} to find one',
             )
         if not sep or not focus.strip():
             return Response(
@@ -2490,16 +2490,16 @@ class SeHandler(Handler):
                     roster = ", ".join(s.name for _b, s in se_rays.all_rays(tree))
                     raise NotFound(
                         f"no ray {name!r} on {slug} (rays: {roster or 'none'})",
-                        next=f"get(kind='se', id={slug!r}, view='rays')",
+                        next=f"{render_verb('get', 'se', id=slug, view='rays')}",
                     )
                 block, spec = hit
             else:
                 block = str(args.get("block") or "").strip()
                 if not block or "length" not in args:
                     raise BadInput(
-                        "view='ray' needs args={'name': <ray>} or a transient "
+                        'view=\'ray\' needs "name": "<ray>" or a transient '
                         "ray {'block', 'origin', 'direction', 'length'}",
-                        next=f"get(kind='se', id={slug!r}, view='rays')",
+                        next=f"{render_verb('get', 'se', id=slug, view='rays')}",
                     )
                 try:
                     bnode = resolve_block(tree, block)
@@ -2510,7 +2510,7 @@ class SeHandler(Handler):
                 if bnode is None:
                     raise NotFound(
                         no_block_msg(tree, block),
-                        next=f"get(kind='se', id={slug!r}) lists the blocks",
+                        next=f"{render_verb('get', 'se', id=slug)} lists the blocks",
                     )
                 block = bnode.name
                 spec = se_rays.RaySpec(name="(transient)")
@@ -2556,7 +2556,7 @@ class SeHandler(Handler):
                 )
         except se_rays.RayError as exc:
             raise BadInput(
-                str(exc), next=f"get(kind='se', id={slug!r}, view='rays')"
+                str(exc), next=f"{render_verb('get', 'se', id=slug, view='rays')}"
             ) from exc
         start = None
         if args.get("from") is not None:
@@ -2585,14 +2585,14 @@ class SeHandler(Handler):
         if n < 1:
             raise BadInput(
                 "against='v<N>' — revisions are 1-based",
-                next=f"get(kind='se', id={slug!r}, view='revisions')",
+                next=f"{render_verb('get', 'se', id=slug, view='revisions')}",
             )
         ckpt = design_history.load_checkpoint(self.store, ref.id, f"rev-{n}")
         if ckpt is None:
             revs = design_history.list_revisions(self.store, ref.id)
             raise BadInput(
                 f"{slug} has no rev-{n} ({len(revs)} revision(s) recorded)",
-                next=f"get(kind='se', id={slug!r}, view='revisions')",
+                next=f"{render_verb('get', 'se', id=slug, view='revisions')}",
             )
         for b in ckpt.payload.get("blocks") or []:
             ray = (b.get("rays") or {}).get(spec.name)
@@ -2601,8 +2601,7 @@ class SeHandler(Handler):
         raise BadInput(
             f"rev-{n}'s checkpoint has no digest for ray {spec.name!r} — "
             "the ray was not observed before that revision",
-            next=f"get(kind='se', id={slug!r}, view='ray', "
-            "args={'name': '<name>', 'against': 'last'})",
+            next=f"{render_verb('get', 'se', id=slug, view='ray', name='<name>', against='last')}",
         )
 
     def _render_trace(
@@ -2818,8 +2817,7 @@ class SeHandler(Handler):
         arg = str(a.get("arg") or "").strip()
         if not frame_sel or not arg:
             raise BadInput(
-                "view='parameterize' needs args={'frame': '<key>', "
-                "'arg': '<arg name>'}",
+                'view=\'parameterize\' needs "frame": "<key>", "arg": "<arg name>"',
                 next=_PARAM_NEXT,
             )
         key = frame_sel.removeprefix("frame:").strip()
@@ -2852,8 +2850,8 @@ class SeHandler(Handler):
             raise BadInput(
                 f"frame {key} has no src — it was minted outside the "
                 "workspace script (a driver or library line)",
-                next=f"get(kind='se', id={str(ref.slug)!r}, view='trace', "
-                f"args={{'frame': {key!r}}}) shows the frame's site",
+                next=f"{render_verb('get', 'se', id=str(ref.slug), view='trace', frame=key)}"
+                f" shows the frame's site",
             )
         file = str(fr.get("file") or "")
         fargs = fr.get("args") or {}
@@ -2861,7 +2859,7 @@ class SeHandler(Handler):
             raise BadInput(
                 f"frame {key}'s args digest has no {arg!r} "
                 f"(args: {', '.join(sorted(fargs)) or 'none'})",
-                next=f"args={{'frame': {key!r}, 'arg': '<digest name>'}}",
+                next=f'"frame": {json.dumps(key, ensure_ascii=False, default=str)}, "arg": "<digest name>"',
             )
         ws = str((bt.meta.get("generated") or {}).get("workspace") or tr.ws or "")
         if not ws:
@@ -2876,9 +2874,7 @@ class SeHandler(Handler):
             raise BadInput(
                 f"workspace {ws!r} has no folder ref — its script files "
                 "were never synced",
-                next="re-import with 'files' — edit(kind='se', ops=[{"
-                f"'op': 'import_workspace', 'workspace': {ws!r}, "
-                "'run': {…}, 'files': {…}}])",
+                next=f"re-import with 'files' — {render_verb('edit', 'se', ops=[{'op': 'import_workspace', 'workspace': ws, 'run': {}, 'files': {}}])}",
             )
         folder_id, _ws_meta = folder
         scripts = roots._files(folder_id)
@@ -2915,8 +2911,7 @@ class SeHandler(Handler):
             render_next_section(
                 [
                     (
-                        f"edit(kind='plaintext', id='ws-{ws}--{file_slug}', "
-                        "mode='find-replace', find=…, text=…)",
+                        f"{render_verb('edit', 'plaintext', id=f'ws-{ws}--{file_slug}', mode='find-replace', find='<find>', text='<text>')}",
                         "apply the diff's hunks — the folder file is the "
                         "live script; re-run the workspace after",
                     ),
@@ -3454,7 +3449,7 @@ class SeHandler(Handler):
             n = len(report.findings)
             lines.append(
                 f"- {name}: {n} process finding(s) — "
-                f"view='print' args={{'block': {name!r}}}"
+                f"view='print' \"block\": {json.dumps(name, ensure_ascii=False, default=str)}"
             )
             lines.extend(
                 f"  · {f.rule}: {f.comparison or f.detail}" for f in report.findings
@@ -3482,7 +3477,7 @@ class SeHandler(Handler):
             raise BadInput(
                 f"block {block!r} is an instance (of {node.template!r}) — print "
                 f"status lives on the template; view='print' "
-                f"args={{'block': {node.template!r}}} instead"
+                f'"block": {json.dumps(node.template, ensure_ascii=False, default=str)} instead'
             )
         if se_printgroup.is_group_root(tree, block):
             try:
@@ -3613,7 +3608,7 @@ class SeHandler(Handler):
             raise BadInput(
                 f"print group {root!r} has nothing to export — no realized fdm "
                 "member and no stand-in (see view='print' "
-                f"args={{'block': {root!r}}})"
+                f'"block": {json.dumps(root, ensure_ascii=False, default=str)})'
             )
         if report.chosen_down is None:
             raise BadInput(f"print group {root!r} has no build frame to export in")
@@ -3760,7 +3755,7 @@ class SeHandler(Handler):
                         "purchase",
                         "pcb",
                         f"bound: pcb:{node.bound}",
-                        f"{node.bound} (kind='pcb')",
+                        f"{node.bound} (pcb kind)",
                     )
                 else:
                     key, source, status, handle = "unassigned", "—", "—", "set_mode"
@@ -3778,7 +3773,7 @@ class SeHandler(Handler):
                 key, source = "atomic", mode
                 if node.bound_kind == "structure" and node.bound:
                     status = f"bound: {node.bound}"
-                    handle = f"view='block' args={{'block': {name!r}}}"
+                    handle = f"view='block' \"block\": {json.dumps(name, ensure_ascii=False, default=str)}"
                 else:
                     status, handle = "unbound", "bind_structure / generate"
             elif family.key == "fdm":
@@ -3849,15 +3844,14 @@ class SeHandler(Handler):
         if fmt not in ("svg", "dxf", "cricut"):
             raise BadInput(
                 f"cut: format {fmt or '(missing)'!r} — one of svg, dxf, cricut",
-                next="get(kind='se', id=…, view='cut', args={'format': 'svg'})",
+                next='get {"path": "se/get", "id": "<id>", "view": "cut", "format": "svg"}',
             )
         params = (ref.meta or {}).get("flatpack")
         if not isinstance(params, dict):
             raise BadInput(
                 f"se design {ref.slug!r} has no flatpack params — write it "
                 "with a flatpack_box op first",
-                next="put(kind='se', id=…, ops=[{'op': 'flatpack_box', "
-                "'params': {'W': 50, 'H': 50, 'D': 50}}])",
+                next='create {"path": "se/put", "id": "<id>", "ops": [{"op": "flatpack_box", "params": {"W": 50, "H": 50, "D": 50}}]}',
             )
         kw = dict(params)
         if kw.get("sheet") is not None:
@@ -3881,7 +3875,9 @@ class SeHandler(Handler):
     # ── delete ───────────────────────────────────────────────────────
     def delete(self, *, id: str | int | None = None, **_kw: Any) -> Response:
         if id is None or not str(id).strip():
-            raise BadInput("delete(kind='se') requires id= (the design slug)")
+            raise BadInput(
+                'destroy {"path": "se/delete"} requires id= (the design slug)'
+            )
         ref = self.store.get_ref(kind="se", id=str(id).strip())
         if ref is None:
             raise persist.design_not_found(self.store, str(id).strip())
@@ -4032,8 +4028,8 @@ class SeHandler(Handler):
             )
         if q is None or not str(q).strip():
             raise BadInput(
-                "search(kind='se') requires q=",
-                next="search(kind='se', q='caster fork wheel')",
+                'search {"t": "se"} requires q=',
+                next='search {"t": "se", "q": "caster fork wheel"}',
             )
         # Resolve once here — ``_card_search`` never embeds (gr614312).
         query_vec = None
@@ -4124,8 +4120,7 @@ class SeHandler(Handler):
         refs = self.store.list_refs(kind="se", order_by="id_desc", limit=50)
         if not refs:
             return Response(
-                body="no se designs yet\n\nNext: put(kind='se', id='caster1', "
-                'text=\'{"ops":[{"op":"add_block","name":"fork"}]}\')'
+                body='no se designs yet\n\nNext: create {"path": "se/put", "id": "caster1", "text": "{\\"ops\\":[{\\"op\\":\\"add_block\\",\\"name\\":\\"fork\\"}]}"}'
             )
         lines = [f"# {len(refs)} se design(s)"]
         for r in refs:
@@ -4177,8 +4172,7 @@ def _vet_scenario(store: Any, raw: Any) -> str | None:
         )
         raise BadInput(
             f"unknown scenario {scenario_id!r} — known: {known}",
-            next="put(kind='se', id='caster1', text='{\"scenario\": "
-            '"prototype", "ops": [...]}\')',
+            next='create {"path": "se/put", "id": "caster1", "text": "{\\"scenario\\": \\"prototype\\", \\"ops\\": [...]}"}',
         )
     return scenario_id
 
@@ -4252,8 +4246,7 @@ def _checkpoint_label(op: dict[str, Any], slug: Any) -> str:
     if label is None:
         raise BadInput(
             f"{op.get('op')} needs a 'label'",
-            next=f"edit(kind='se', id={str(slug)!r}, "
-            f"ops=[{{'op':{op.get('op')!r},'label':'before-fork-swap'}}])",
+            next=f"{render_verb('edit', 'se', id=str(slug), ops=[{'op': op.get('op'), 'label': 'before-fork-swap'}])}",
         )
     if label.startswith(_REV_LABEL_PREFIX):
         raise BadInput(
@@ -4317,8 +4310,8 @@ def _render_branch_result(
         lines.append("feasible: the pin introduced no new validate error")
     lines += [
         "",
-        f"both designs stay live: get(kind='se', id={parent_slug!r}) · "
-        f"get(kind='se', id={branch_slug!r}) · view='branches' on either",
+        f"both designs stay live: {render_verb('get', 'se', id=parent_slug)} · "
+        f"{render_verb('get', 'se', id=branch_slug)} · view='branches' on either",
     ]
     return "\n".join(lines)
 
@@ -4518,13 +4511,13 @@ def _materialize_states(
                     raise BadInput(
                         "declare_transitions: a driver_kind='reaction' "
                         "transition needs driver_ref=<rxn slug> — "
-                        "put(kind='rxn', id=<slug>, rxn_smiles=...) first"
+                        'create {"path": "rxn/put", "id": "<slug>", "rxn_smiles": "<rxn_smiles>"} first'
                     )
                 if store.get_ref(kind="rxn", id=slug) is None:
                     raise BadInput(
                         f"declare_transitions: driver_ref {slug!r} does not "
-                        f"resolve to an rxn — put(kind='rxn', id={slug!r}, "
-                        "rxn_smiles=...) first"
+                        f"resolve to an rxn — {render_verb('put', 'rxn', id=slug, rxn_smiles='<rxn_smiles>')}"
+                        " first"
                     )
             transitions = [
                 design_states.Transition(
@@ -4593,15 +4586,14 @@ def _refuse_empty_replace(store: Any, existing: Any, slug: str) -> None:
     if not live.blocks:
         return
     raise BadInput(
-        f"put(kind='se', id={slug!r}) with no ops would replace a "
+        f"{render_verb('put', 'se', id=slug)} with no ops would replace a "
         f"{len(live.blocks)}-block design with an empty one — put is a full "
         "replace and the ops list arrived empty (an ops= kwarg is not part of "
         "put's schema; the ops go in text= as JSON). To add to the design use "
         "edit; to start over, delete it first",
         next=(
-            f"edit(kind='se', id={slug!r}, "
-            'text=\'{"ops":[{"op":"add_block","name":"hub"}]}\')'
-            f" · delete(kind='se', id={slug!r})"
+            f"{render_verb('edit', 'se', id=slug, text='{"ops":[{"op":"add_block","name":"hub"}]}')}"
+            f" · {render_verb('delete', 'se', id=slug)}"
         ),
     )
 
@@ -4617,7 +4609,7 @@ def _vet_put_payload(payload: dict[str, Any]) -> None:
     if strays:
         known = " | ".join(sorted(_PUT_PAYLOAD_KEYS))
         raise BadInput(
-            f"put(kind='se') payload has unrecognised key(s) "
+            f'create {{"path": "se/put"}} payload has unrecognised key(s) '
             f"{', '.join(strays)} — valid top-level keys: {known}. put is "
             "a full replace, so an unrecognised shape is rejected rather "
             "than silently emptying the design"
@@ -6424,9 +6416,7 @@ def _render_measures(tree: SeTree) -> str:
         return (
             "# se measures  (units: metres unless a measure declares "
             "count | ratio | deg)\n\n(no measures declared yet)\n\n"
-            "Next: edit(kind='se', id=..., ops=[{'op':'add_measure',"
-            "'block':'wheel','name':'bore_d','relation':{'source':"
-            "'hub.od_d','offset':2e-4,'tol':5e-5},'strength':'hard'}])"
+            'Next: create {"path": "se/edit", "id": "<id>", "ops": [{"op": "add_measure", "block": "wheel", "name": "bore_d", "relation": {"source": "hub.od_d", "offset": 0.0002, "tol": 5e-05}, "strength": "hard"}]}'
         )
     lines = [f"# {len(tree.measures)} measure(s)  (units: metres unless noted)"]
     lines.append(
@@ -6588,11 +6578,7 @@ def _render_pockets(tree: SeTree) -> str:
     if not found:
         lines.append(
             "\n(no pockets declared)\n\n"
-            "Next: edit(kind='se', id=..., ops=[{'op':'add_pocket',"
-            "'block':'cavity','name':'site','regions':[{'selector':"
-            "'patch:cavity.top@0,0+1e-9x1e-9','measures':[{'name':'q_top',"
-            "'measurand':'surface charge density','min':-1.0,'max':-0.5,"
-            "'strength':'hard'}]}]}])"
+            'Next: create {"path": "se/edit", "id": "<id>", "ops": [{"op": "add_pocket", "block": "cavity", "name": "site", "regions": [{"selector": "patch:cavity.top@0,0+1e-9x1e-9", "measures": [{"name": "q_top", "measurand": "surface charge density", "min": -1.0, "max": -0.5, "strength": "hard"}]}]}]}'
         )
         return "\n".join(lines)
     for block, pocket in found:
@@ -6621,13 +6607,10 @@ _NO_TRACE = (
 
 #: ``next=`` hint every ``view='trace'`` refusal carries (mcp-authoring):
 #: the copy-pasteable call that lists the asks and their arg shapes.
-_TRACE_NEXT = "get(kind='se', id='<slug>', view='trace')"
+_TRACE_NEXT = 'get {"path": "se/get", "id": "<slug>", "view": "trace"}'
 
 #: The ``view='parameterize'`` call shape — its refusals' ``next=``.
-_PARAM_NEXT = (
-    "get(kind='se', id='<slug>', view='parameterize', "
-    "args={'frame': '<key>', 'arg': '<arg name>'})"
-)
+_PARAM_NEXT = 'get {"path": "se/get", "id": "<slug>", "view": "parameterize", "frame": "<key>", "arg": "<arg name>"}'
 
 
 class _BlockTrace(NamedTuple):
@@ -6847,9 +6830,8 @@ def _render_interview(tree: SeTree) -> str:
     if not tree.notes:
         return (
             "# se interview\n\n(no notes yet — the ledger is empty)\n\n"
-            "Next: edit(kind='se', id=..., ops=[{'op':'add_note',"
-            "'name':'q-bore','kind':'question','text':'what bearing "
-            "bore?','about':['wheel.bore_d']}]) — answers/decisions link "
+            'Next: create {"path": "se/edit", "id": "<id>", "ops": [{"op": "add_note", "name": "q-bore", "kind": "question", "text": "what bearing bore?", "about": ["wheel.bore_d"]}]}'
+            " — answers/decisions link "
             "back via 're'"
         )
     open_qs = se_notes.open_questions(tree.notes)
@@ -7165,7 +7147,7 @@ def _mesh_checks_not_run_line(blocks: list[str]) -> str:
     names = blocks[0] if len(blocks) == 1 else "<block>"
     return (
         "shipped-mesh checks (floating_island, slicer_cantilever) not run in "
-        f"this summary — view='print' args={{'block': '{names}'}} runs them"
+        f'this summary — view=\'print\' "block": "{names}" runs them'
     )
 
 
@@ -7323,7 +7305,7 @@ def _fab_fdm_cell(
         bits.append(f"print-checked: {len(other)} finding(s)")
     elif not n_abs:
         bits.append("pinned" if report.pinned else "proposed")
-    handle = f"view='print' args={{'block': {name!r}, 'fmt': 'stl'}}"
+    handle = f'view=\'print\' "block": {json.dumps(name, ensure_ascii=False, default=str)}, "fmt": "stl"'
     return ", ".join(bits), handle
 
 
@@ -7541,18 +7523,18 @@ def _render_group_block(report: se_printgroup.GroupPrintReport) -> str:
         lines.append(
             f"Next: realize(block={report.root!r}, strategy='manufacture', "
             "gap=<m>, fit=<m>, blend=<m>?) fuses the group; then view='print' "
-            f"args={{'block': {report.root!r}, 'fmt': '3mf'}} writes one object "
+            f'"block": {json.dumps(report.root, ensure_ascii=False, default=str)}, "fmt": "3mf" writes one object '
             "per connected component."
         )
     elif report.manufacture is not None:
         lines.append(
-            f"Next: view='print' args={{'block': {report.root!r}, 'fmt': '3mf'}} "
+            f'Next: view=\'print\' "block": {json.dumps(report.root, ensure_ascii=False, default=str)}, "fmt": "3mf" '
             "writes one 3MF, one object per connected component of the fused "
             "root, in the group frame."
         )
     else:
         lines.append(
-            f"Next: view='print' args={{'block': {report.root!r}, 'fmt': '3mf'}} "
+            f'Next: view=\'print\' "block": {json.dumps(report.root, ensure_ascii=False, default=str)}, "fmt": "3mf" '
             "writes one 3MF, one object per member, in the group frame."
         )
     return "\n".join(lines)
@@ -7582,7 +7564,7 @@ def _fab_group_cell(report: se_printgroup.GroupPrintReport) -> tuple[str, str]:
         bits.append(f"{len(serious)} finding(s)")
     elif report.chosen_down is not None:
         bits.append(_group_frame_origin(report))
-    handle = f"view='print' args={{'block': {report.root!r}, 'fmt': '3mf'}}"
+    handle = f'view=\'print\' "block": {json.dumps(report.root, ensure_ascii=False, default=str)}, "fmt": "3mf"'
     return ", ".join(bits), handle
 
 
@@ -9040,12 +9022,14 @@ def _render_clearance(store: Store, tree: SeTree, args: dict[str, Any] | None) -
         return _render_clearance_digest(store, tree, se_finding_id.parse_previous(args))
     if not a_name or not b_name:
         raise BadInput(
-            "get(kind='se', view='clearance') requires "
-            "args={'a': <block>, 'b': <block>}"
+            'get {"path": "se/get", "view": "clearance"} requires '
+            '"a": "<block>", "b": "<block>"'
         )
     a_name, b_name = str(a_name).strip(), str(b_name).strip()
     if a_name == b_name:
-        raise BadInput("get(kind='se', view='clearance'): 'a' and 'b' must differ")
+        raise BadInput(
+            'get {"path": "se/get", "view": "clearance"}: \'a\' and \'b\' must differ'
+        )
     a_node, b_node = tree.blocks.get(a_name), tree.blocks.get(b_name)
     if a_node is None:
         raise NotFound(no_block_msg(tree, a_name))
@@ -9120,7 +9104,7 @@ def _render_clearance_digest(
             "# clearance digest\n"
             "no CONNECTS in this design yet — nothing to survey. connect "
             "two block.port endpoints, or query a pair directly: "
-            "view='clearance', args={'a': ..., 'b': ...}"
+            'view=\'clearance\', "a": "<a>", "b": "<b>"'
         )
 
     total_pairs = len(pairs)
@@ -9250,9 +9234,8 @@ def pick_levels(
         or (token and atom is not None)
     ):
         raise BadInput(
-            "get(kind='se', view='pick') takes args={'block': <label or #uid>, "
-            "'atom': <0-based ordinal or scene label>} OR args={'token': "
-            "'<se:UID>' | '<se:UID#ATOM>' | '<se:UID/REGION>' | '<se:UID@OFFSET>'}"
+            'get {"path": "se/get", "view": "pick"} takes args={\'block\': <label or #uid>, '
+            '\'atom\': <0-based ordinal or scene label>} OR "token": "<se:UID|se:UID#ATOM|se:UID/REGION|se:UID@OFFSET>"'
         )
     try:
         if token:
@@ -9278,8 +9261,8 @@ def pick_levels(
                 # on this path, and a bare '<se:UID>' leaves the agent to
                 # find it.
                 levels_hint = (
-                    f", or pass args={{'token': "
-                    f"{se_pick.format_token(int(node.uid))!r}}} for its block levels"
+                    f', or pass "token": {json.dumps(se_pick.format_token(int(node.uid)), ensure_ascii=False, default=str)}'
+                    f" for its block levels"
                     if node.uid is not None
                     else ""
                 )
@@ -9340,7 +9323,7 @@ def _render_stations(
     walker = str(args.get("walker") or "").strip()
     if not walker:
         raise BadInput(
-            "get(kind='se', view='stations') requires args={'walker': <block>, "
+            'get {"path": "se/get", "view": "stations"} requires args={\'walker\': <block>, '
             "'cursor'?: '<port on the walker>', 'target'?: '<block>.<port>'}"
         )
     node = tree.blocks.get(walker)
@@ -9467,9 +9450,14 @@ def _render_stations(
     if n_unrelaxed:
         lines.append("")
         lines.append(
-            f"{n_unrelaxed} station(s) UNRELAXED — edit(kind='se', id=..., "
-            f"ops=[{{'op':'relax_chain','state':{{'{walker}':'<state>'}}}}]) "
-            "settles one"
+            f"{n_unrelaxed} station(s) UNRELAXED — {
+                render_verb(
+                    'edit',
+                    'se',
+                    id='<id>',
+                    ops=[{'op': 'relax_chain', 'state': {walker: '<state>'}}],
+                )
+            } settles one"
         )
     return "\n".join(lines)
 
@@ -9658,9 +9646,7 @@ def _render_sweep(store: Any, ref_id: int, tree: SeTree) -> str:
         return (
             "# sweep\n\nno state-carrying blocks in this design (a block "
             "needs 2+ declared states to enter the sweep) — nothing to "
-            "check\n\nNext: edit(kind='se', id=..., ops=[{'op':"
-            "'declare_states','block':'<name>','states':[{'name':'a'},"
-            "{'name':'b'}]}])"
+            'check\n\nNext: create {"path": "se/edit", "id": "<id>", "ops": [{"op": "declare_states", "block": "<name>", "states": [{"name": "a"}, {"name": "b"}]}]}'
         )
     domain_names = [name for name, _ in domain]
     state_lists = [states for _, states in domain]
@@ -9861,7 +9847,7 @@ def _unknown_view_next(v: str) -> str:
         return (
             "view='connects' is the whole-design connects/joints table; "
             "per-port peers also show in view='ports' (the 'peer' column) "
-            "and per-block in view='block' args={'block': ...}; "
+            'and per-block in view=\'block\' "block": "<block>"; '
             "view='clearance' with no args is the all-pairs CONNECTS digest"
         )
     nearest = get_close_matches(v, _VIEWS_ALL, n=1, cutoff=0.0)

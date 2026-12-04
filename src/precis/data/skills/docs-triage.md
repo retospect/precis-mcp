@@ -38,9 +38,9 @@ shape reads for stale current-state prose, orphans, expiry), with
 ship contract is `docs/README.md` §Spec lifecycle.
 
 ```python
-search(kind="memory", tags=["spec:*"], view="toc")   # every spec root
-get(kind="memory", id="<spec root>", view="toc")     # its sections, in reading order
-get(kind="todo", id="<plan root>", view="tree")      # what is actually being built
+search {"t": "memory", "tags": ["spec:*"], "view": "toc"}   # every spec root
+get {"path": "memory/get", "id": "<spec root>", "view": "toc"}     # its sections, in reading order
+get {"path": "todo/get", "id": "<plan root>", "view": "tree"}      # what is actually being built
 ```
 
 ## The per-section verdict
@@ -49,8 +49,8 @@ Classify against code **through the python kind** — the prune pass,
 `precis-spec-help~9`. Evidence rule: **no verified handle, no BUILT**.
 
 ```python
-search(kind="python", mode="pattern", q="<symbol>")
-get(kind="python", id="<alias>::<qualname>")
+search {"t": "python", "mode": "pattern", "q": "<symbol>"}
+get {"path": "python/get", "id": "<alias>::<qualname>"}
 ```
 
 - **Built** — the behaviour is in the shipped code. Retire the section,
@@ -59,7 +59,7 @@ get(kind="python", id="<alias>::<qualname>")
   "DONE ✅" body; the graph is the active design, not an archive.
 
 ```python
-delete(kind="memory", id="<id>", args={"superseded_by": "python:main::<qualname>"})
+destroy {"path": "memory/delete", "id": "<id>", "superseded_by": "python:main::<qualname>"}
 ```
 
 - **Partial** — keep only the open design, opening with **one Built
@@ -77,7 +77,7 @@ delete(kind="memory", id="<id>", args={"superseded_by": "python:main::<qualname>
 - **Open** — keep. Compact if bloated (bar below).
 
 Before retiring, re-scan for stragglers and read the node's ring with
-`get(kind='memory', id='<id>', extent='fisheye+1hop')`, so no live spec,
+`get {"path": "memory/get", "id": "<id>", "extent": "fisheye+1hop"}`, so no live spec,
 plan or gripe points at a node about to go; fix every surviving reference.
 
 ```bash

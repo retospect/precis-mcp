@@ -152,11 +152,11 @@ class TaxonHandler(NumericRefHandler):
             "dimension (dimension_kind + si_vector) and, on start nodes, a "
             "required-key contract. put text='<name> — <definition>' (node keys "
             "in meta=; a likely duplicate is refused unless dedup=False). Nodes "
-            "form a DAG via link(rel='specialises', meta={'axis': …}); "
-            "get(view='path') shows the chains up to the start nodes; "
-            "get(view='children', id=…) lists direct children; "
-            "search(q=) matches name and definition, search(under=, axis=, "
-            "depth=) lists descendants. Ids: 42, tn42, or a path "
+            'form a DAG via create {"path": "taxon/link", "rel": "specialises", "meta": {"axis": "<axis>"}}; '
+            'get {"path": "taxon/get", "view": "path"} shows the chains up to the start nodes; '
+            'get {"path": "taxon/get", "view": "children", "id": "<id>"} lists direct children; '
+            'search {"t": "taxon", "q": "<q>"} matches name and definition, search {"t": "taxon", "under": "<under>", "axis": "<axis>", '
+            '"depth": "<depth>"} lists descendants. Ids: 42, tn42, or a path '
             "'measurand/temperature'. See me693578."
         ),
         supports_get=True,
@@ -238,7 +238,9 @@ class TaxonHandler(NumericRefHandler):
         if s.startswith("taxon:"):
             s = s[len("taxon:") :].strip()
         if not s:
-            raise BadInput("empty taxon reference", next="get(kind='taxon', id=42)")
+            raise BadInput(
+                "empty taxon reference", next='get {"path": "taxon/get", "id": 42}'
+            )
         if s.isdigit():
             return int(s)
         parsed = handle_registry.parse(s)
@@ -348,10 +350,10 @@ class TaxonHandler(NumericRefHandler):
                 f"taxon path {path!r} is ambiguous ({len(hits)} nodes):\n"
                 + self._candidate_lines(hits),
                 next=(
-                    "use a longer path or a handle: get(kind='taxon', id='tn<id>')"
+                    'use a longer path or a handle: get {"path": "taxon/get", "id": "tn<id>"}'
                     if len({self._path_label(h) for h in hits}) > 1
                     else "same path: pick by definition and use its handle: "
-                    "get(kind='taxon', id='tn<id>')"
+                    'get {"path": "taxon/get", "id": "tn<id>"}'
                 ),
             )
         near = cands or [
@@ -365,7 +367,7 @@ class TaxonHandler(NumericRefHandler):
             msg += "; near candidates:\n" + self._candidate_lines(near)
         raise NotFound(
             msg,
-            next="search(kind='taxon', q='...') to find the node, then use its handle",
+            next='search {"t": "taxon", "q": "..."} to find the node, then use its handle',
         )
 
     # ── put: dedup ──────────────────────────────────────────────────
@@ -396,7 +398,7 @@ class TaxonHandler(NumericRefHandler):
         if title is not None:
             if text is not None:
                 raise BadInput(
-                    "put(kind='taxon') got both text= and title= — ambiguous",
+                    'create {"path": "taxon/put"} got both text= and title= — ambiguous',
                     next="use text='<name> — <definition>' or title= with body=, not both",
                 )
             text = title if body is None else f"{title} — {body}"
@@ -408,7 +410,7 @@ class TaxonHandler(NumericRefHandler):
         elif body is not None:
             if text is not None:
                 raise BadInput(
-                    "put(kind='taxon') got both text= and body= — ambiguous",
+                    'create {"path": "taxon/put"} got both text= and body= — ambiguous',
                     next="use text='<name> — <definition>' or title= with body=, not both",
                 )
             text = body  # Preserve the dispatch alias for a lone body.
@@ -677,13 +679,13 @@ class TaxonHandler(NumericRefHandler):
         if under is not None and _kw.get("view") == "count":
             raise BadInput(
                 "under= is not supported with view='count' on taxon search",
-                next="search(kind='taxon', view='count', q='<term>')",
+                next='search {"t": "taxon", "view": "count", "q": "<term>"}',
             )
         if under is None:
             if axis is not None or depth is not None:
                 raise BadInput(
                     "axis=/depth= only apply with under=",
-                    next="search(kind='taxon', under='taxon:42', axis='method', depth=2)",
+                    next='search {"t": "taxon", "under": "taxon:42", "axis": "method", "depth": 2}',
                 )
             if self._no_name_match(q, page, _kw):
                 # Nothing matched by name: the semantic padding is a guess,
@@ -713,8 +715,8 @@ class TaxonHandler(NumericRefHandler):
             )
         if isinstance(under, list):
             raise BadInput(
-                "kind='taxon' takes one under=, not a list",
-                next="a list under= intersects instances: search(kind='finding', under=[...])",
+                "the taxon kind takes one under=, not a list",
+                next='a list under= intersects instances: search {"t": "finding", "under": []}',
             )
         root = self._resolve_live_ref(self._resolve_spec(under))
         best: dict[int, int] = {}
@@ -814,28 +816,28 @@ class TaxonHandler(NumericRefHandler):
         put."""
         if mode not in (None, "find-replace"):  # find-replace = the verb default
             raise BadInput(
-                f"edit(kind='taxon') has no mode={mode!r}",
-                next="omit mode=: edit(kind='taxon', id=N, meta={...})",
+                f'create {{"path": "taxon/edit"}} has no mode={mode!r}',
+                next='omit mode=: create {"path": "taxon/edit", "id": "<N>", "meta": {}}',
             )
         _kw.pop("verdict", None)  # the edit verb sends its default on every call
         if _kw:
             raise BadInput(
-                f"edit(kind='taxon') does not accept {sorted(_kw)!r}",
+                f'create {{"path": "taxon/edit"}} does not accept {sorted(_kw)!r}',
                 next="accepted: id=, meta=, dedup=",
             )
         if id is None:
             raise BadInput(
-                "edit(kind='taxon') requires id=",
-                next="edit(kind='taxon', id='tn42', meta={'excludes': ['x (see tn7)']})",
+                'create {"path": "taxon/edit"} requires id=',
+                next='create {"path": "taxon/edit", "id": "tn42", "meta": {"excludes": ["x (see tn7)"]}}',
             )
         if text is not None:
             raise BadInput(
-                "edit(kind='taxon') takes meta=, not text=",
-                next="edit(kind='taxon', id=N, meta={'definition': '<genus + differentia>'})",
+                'create {"path": "taxon/edit"} takes meta=, not text=',
+                next='create {"path": "taxon/edit", "id": "<N>", "meta": {"definition": "<genus + differentia>"}}',
             )
         if not meta or not isinstance(meta, dict):
             raise BadInput(
-                "edit(kind='taxon') requires meta={...}",
+                'create {"path": "taxon/edit"} requires meta={...}',
                 next="meta keys: " + ", ".join(sorted(EDITABLE_KEYS | _UNIT_KEYS)),
             )
         bad = sorted(set(meta) - EDITABLE_KEYS - _UNIT_KEYS)
@@ -983,8 +985,8 @@ class TaxonHandler(NumericRefHandler):
             return self._render_meta_inventory(id=id, under=under)
         if under is not None:
             raise BadInput(
-                "under= applies to get(kind='taxon', view='meta') only",
-                next="get(kind='taxon', view='meta', args={'under': 'tn42'})",
+                'under= applies to get {"path": "taxon/get", "view": "meta"} only',
+                next='get {"path": "taxon/get", "view": "meta", "under": "tn42"}',
             )
         if isinstance(id, str) and id == "/coverage":
             # gr572708: this branch returns ahead of the base dispatch,
@@ -993,8 +995,8 @@ class TaxonHandler(NumericRefHandler):
             return self._render_coverage(days=days, page=_kw.get("page"))
         if days is not None:
             raise BadInput(
-                "days= applies to get(kind='taxon', id='/coverage') only",
-                next="get(kind='taxon', id='/coverage', args={'days': 30})",
+                'days= applies to get {"path": "taxon/get", "id": "/coverage"} only',
+                next='get {"path": "taxon/get", "id": "/coverage", "days": 30}',
             )
         if isinstance(id, list) and view != "children":
             id = [self._resolve_spec(i) if isinstance(i, str) else i for i in id]
@@ -1016,13 +1018,13 @@ class TaxonHandler(NumericRefHandler):
         if (sort is not None or cross is not None) and view != "facets":
             raise BadInput(
                 "sort=/cross= only apply with view='facets'",
-                next="get(kind='taxon', id='tn12', view='facets', args={'sort': 'recent'})",
+                next='get {"path": "taxon/get", "id": "tn12", "view": "facets", "sort": "recent"}',
             )
         if view == "children":
             if id is None or isinstance(id, list):
                 raise BadInput(
                     "view='children' needs one parent id",
-                    next="get(kind='taxon', id='measurand', view='children')",
+                    next='get {"path": "taxon/get", "id": "measurand", "view": "children"}',
                 )
             return self._render_meta_inventory(id=None, under=id, direct=True)
         if concrete and view == "path":
@@ -1039,7 +1041,7 @@ class TaxonHandler(NumericRefHandler):
             )
         if concrete and view is not None and view not in _BASE_VIEWS:
             raise Unsupported(
-                f"unknown view {view!r} for kind='taxon'",
+                f"unknown view {view!r} for the taxon kind",
                 options=["path", "facets", "children", *_BASE_VIEWS],
                 next=(
                     "view='path' (chains up to the start nodes) "
@@ -1064,7 +1066,7 @@ class TaxonHandler(NumericRefHandler):
         if page is not None and str(page) != "1":
             raise BadInput(
                 "id='/coverage' has no pages",
-                next="get(kind='taxon', id='/coverage', args={'days': 30})",
+                next='get {"path": "taxon/get", "id": "/coverage", "days": 30}',
             )
         try:
             window = CONSIDERED_DAYS if days is None else int(days)
@@ -1073,7 +1075,7 @@ class TaxonHandler(NumericRefHandler):
         if window < 1:
             raise BadInput(
                 f"days must be a positive integer, got {days!r}",
-                next="get(kind='taxon', id='/coverage', args={'days': 30})",
+                next='get {"path": "taxon/get", "id": "/coverage", "days": 30}',
             )
         rows = self.store.considered_coverage(window)
         lines = [f"# review coverage — refs considered in the last {window} day(s)"]
@@ -1198,8 +1200,8 @@ class TaxonHandler(NumericRefHandler):
             raise BadInput(
                 "view='meta' needs id= or under=",
                 next=(
-                    "get(kind='taxon', id=[<tn…>, …], view='meta') or "
-                    "get(kind='taxon', view='meta', args={'under': 'measurand'})"
+                    'get {"path": "taxon/get", "id": ["<tn…>"], "view": "meta"} or '
+                    'get {"path": "taxon/get", "view": "meta", "under": "measurand"}'
                 ),
             )
         # Axis on the specialises edge to the node's first parent — the

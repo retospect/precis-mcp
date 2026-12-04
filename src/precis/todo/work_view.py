@@ -56,6 +56,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from precis.mcpd.verbcall import render_verb
 from precis.plans.lanes import ladder, load_lanes
 from precis.plans.nodes import node_kind
 from precis.response import Response
@@ -1366,7 +1367,7 @@ def render_work(store: Store, *, now: datetime | None = None) -> Response:
                     if root.hidden:
                         out.append(
                             f"    … +{root.hidden} more — "
-                            f"get(kind='todo', id={root.root_id}, view='tree')"
+                            f"{render_verb('get', 'todo', id=root.root_id, view='tree')}"
                         )
                     out.extend(work_gripes.render_root_gripes(root.gripes))
             # Idle keeps its roots collapsed, but a job that joined
@@ -1384,7 +1385,7 @@ def render_work(store: Store, *, now: datetime | None = None) -> Response:
             out.append(f"  {views._rescue_line(r)}")
         if len(rescue) > 20:
             out.append(
-                f"  … +{len(rescue) - 20} more — search(kind='todo', view='rescue')"
+                f'  … +{len(rescue) - 20} more — search {{"t": "todo", "view": "rescue"}}'
             )
 
     if model.unassigned:
@@ -1420,13 +1421,16 @@ def render_work(store: Store, *, now: datetime | None = None) -> Response:
     body = "\n".join(out)
     body += render_next_section(
         [
-            ("get(kind='todo', id=N, view='tree')", "one root in full"),
             (
-                "get(kind='todo', id=N, extent='fisheye+1hop')",
+                'get {"path": "todo/get", "id": "<N>", "view": "tree"}',
+                "one root in full",
+            ),
+            (
+                'get {"path": "todo/get", "id": "<N>", "extent": "fisheye+1hop"}',
                 "a node with its tree ring",
             ),
-            ("search(kind='todo', view='attention')", "what waits on a human"),
-            ("get(kind='fleet')", "the agents by host"),
+            ('search {"t": "todo", "view": "attention"}', "what waits on a human"),
+            ('get {"path": "fleet/get"}', "the agents by host"),
         ]
     )
     return Response(body=body)
@@ -1495,7 +1499,7 @@ def render_tree_ring(store: Store, ref_id: int) -> str:
         if len(siblings) > MAX_RING_ROWS:
             out.append(
                 f"  … +{len(siblings) - MAX_RING_ROWS} more — "
-                f"get(kind='todo', id={focus.parent_id}, view='tree')"
+                f"{render_verb('get', 'todo', id=focus.parent_id, view='tree')}"
             )
     if children:
         out.append(f"contains ({len(children)}):")
@@ -1503,6 +1507,6 @@ def render_tree_ring(store: Store, ref_id: int) -> str:
         if len(children) > MAX_RING_ROWS:
             out.append(
                 f"  … +{len(children) - MAX_RING_ROWS} more — "
-                f"get(kind='todo', id={ref_id}, view='tree')"
+                f"{render_verb('get', 'todo', id=ref_id, view='tree')}"
             )
     return "\n".join(out)

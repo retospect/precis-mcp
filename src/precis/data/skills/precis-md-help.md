@@ -8,8 +8,8 @@ answers:
   - how do I browse a markdown file's headings before reading it?
   - what does PRECIS_MD_ROOTS look like?
   - why does a search say "lexical only" or show a percentage?
-  - how is this different from kind='markdown'?
-applies-to: get/search (kind='md')
+  - how is this different from markdown?
+applies-to: md/get, md/search
 tags: [addressing, troubleshooting]
 kinds: [md]
 status: active
@@ -25,15 +25,15 @@ only; edit the files directly on disk.
 ## How do I address a root, a file, or a heading?
 
 ```python
-get(kind="md")  # list configured roots
-get(kind="md", id="docs")  # root overview: file/block counts, top dirs
-get(kind="md", id="docs/conventions/shipping.md")  # file's heading outline
-get(kind="md", id="docs/conventions/shipping.md", view="source")  # full file text
-get(kind="md", id="docs/conventions/shipping.md~Long form")  # one heading's section
-get(kind="md", id="docs/conventions/shipping.md", q="find me")  # passages inside the file (find-in-ref)
+get {"path": "md/get"}  # list configured roots
+get {"path": "md/get", "id": "docs"}  # root overview: file/block counts, top dirs
+get {"path": "md/get", "id": "docs/conventions/shipping.md"}  # file's heading outline
+get {"path": "md/get", "id": "docs/conventions/shipping.md", "view": "source"}  # full file text
+get {"path": "md/get", "id": "docs/conventions/shipping.md~Long form"}  # one heading's section
+get {"path": "md/get", "id": "docs/conventions/shipping.md", "q": "find me"}  # passages inside the file (find-in-ref)
 ```
 
-Call `get(kind='md')` to list root aliases. `~<heading>` takes the
+Call `get {"path": "md/get"}` to list root aliases. `~<heading>` takes the
 heading plus everything nested under it, up to the next heading of
 equal or higher rank — match by exact slug, by title text
 (case-insensitive), or by a unique title prefix (`~Gaps` resolves
@@ -53,8 +53,8 @@ They are NOT in the default cross-root search; name one with
 `scope='wt-x'` or `scope='wt-x/docs/conventions'`. If the alias does not
 resolve, fall back to Read/`rg` (Bash).
 
-The same aliases work on `kind='skill'` as a corpus root:
-`get(kind='skill', id='wt-<tree>/precis-foo-help')` (or
+The same aliases work on `skill` as a corpus root:
+`get {"path": "skill/get", "id": "wt-<tree>/precis-foo-help"}` (or
 `wt-<tree>/precis-foo-help~N`, `/toc`) renders that worktree's
 `src/precis/data/skills/` — the preview for a skill that is written
 but not yet landed and deployed.
@@ -62,9 +62,9 @@ but not yet landed and deployed.
 ## Search workspace prose by topic
 
 ```python
-search(kind="md", q="how do I make search fresh after shipping")
-search(kind="md", q="ship gate", scope="docs")  # restrict to one root
-search(kind="md", q="ship gate", scope="docs/conventions")  # restrict to a subtree or file
+search {"t": "md", "q": "how do I make search fresh after shipping"}
+search {"t": "md", "q": "ship gate", "scope": "docs"}  # restrict to one root
+search {"t": "md", "q": "ship gate", "scope": "docs/conventions"}  # restrict to a subtree or file
 ```
 
 `folder=` is refused on `md`; use `scope=` (above).
@@ -100,15 +100,15 @@ the checkout paths and aliases registered by the `python` kind from
 
 ## Read-only
 
-`put` / `edit` / `delete` / `tag` / `link` aren't supported — edit
+`md/put` / `md/edit` / `md/delete` / `md/tag` / `md/link` aren't supported — edit
 the files with your normal editor; the index picks up changes the
 next time it's touched (per-file, so unrelated files stay cached).
 
 ## `md` vs `markdown` — which kind do I want?
 
-`kind='markdown'` is the DB-backed, `PRECIS_ROOT`-sandboxed kind:
+`markdown` is the DB-backed, `PRECIS_ROOT`-sandboxed kind:
 write-capable, ingested into the corpus, cross-kind-searchable.
-`kind='md'` is a separate, read-only, DB-free index over its workspace
+`md` is a separate, read-only, DB-free index over its workspace
 roots — for searching a codebase's own docs and skills
 without ingesting them. Use `markdown` to author corpus notes; use
 `md` to search a repo's prose in place.

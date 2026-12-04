@@ -8,7 +8,7 @@ answers:
   - what do view='drc', view='fasten' and view='clearance' each check?
   - how do I diff two check reports — which findings are new, still, gone?
   - how do I measure an authored surface against its generation target?
-applies-to: get (kind='se', view='stability'|'drc'|'fasten'|'clearance'|'surface_deviation')
+applies-to: se/get (view='stability'|'drc'|'fasten'|'clearance'|'surface_deviation')
 status: active
 tags: design
 kinds: se
@@ -23,10 +23,7 @@ Authoring lives in [[precis-se-help]]; this file is what `get` reports
 
 ## Check an authored surface — view='surface_deviation'
 
-S1 authored-surface read: `get(kind='se', id=..., view='surface_deviation',
-args={'block':<bound block>, 'target':{'features':[{'name':'tube',
-'centre_A':[0,0], 'r0_A':5, 'pieces':[['arc',1,-90],['line',3]]}]},
-'z_offset_A':0})`. Reports region atom count/mean/p95/max in Å over stored
+S1 authored-surface read: `get {"path": "se/get", "id": "<id>", "view": "surface_deviation", "block": "<bound block>", "target": {"features": [{"name": "tube", "centre_A": [0, 0], "r0_A": 5, "pieces": [["arc", 1, -90], ["line", 3]]}]}, "z_offset_A": 0}`. Reports region atom count/mean/p95/max in Å over stored
 structure-local atoms using the existing S1 judge. Explicit target is caller-authored,
 not proof of the original generation target; only its supplied rigid z shift is
 removed. Omit target to use a matching exact generated target receipt, including
@@ -71,10 +68,10 @@ Maxwell/Calladine m−s on the axial subgraph:
 - **Load path** (`## load path`): the complementarity solve — per member
   taut/slack/bearing/separated per load case; unrated members skipped
   and named.
-- **Load cases**: `args={'load_cases':[{'name':…,'loads':{block:[x,y,z]}}]}`
+- **Load cases**: `"load_cases": [{"name": "<name>", "loads": {"<block>": [0, 0, -40]}}]`
   on `view='stability'`/`'drc'`/`'validate'` — a tie driven compressive
   is a warn `completeness` finding.
-- **Bistability**: `args={'bistable':{'member':'a.p—b.p','trans':m,'cis':m}}`
+- **Bistability**: `"bistable": {"member": "a.p—b.p", "trans": "<m>", "cis": "<m>"}`
   probes two free lengths as two stable states.
 
 ## Checking views — drc, fasten, clearance
@@ -93,7 +90,7 @@ reaction): a known joining (`CuAAC`, ...) with no `reaction` transition is
 `joining_unnamed` (info); a named rxn without `reaction_class` is
 `joining_class_unknown` (warn); a class with no yield rows is
 `joining_unprecedented` (warn), with rows `joining_precedent` (info) — the
-read is `search(kind='rxn', property='yield', reaction_class=...)`. The
+read is `search {"t": "rxn", "property": "yield", "reaction_class": "<reaction_class>"}`. The
 header's counts ignore `info` rows.
 `view='fasten'` refuses a stack-up with no screw-form component bound. It
 also decides **nothing** about what a printed member's far end threads into
@@ -107,9 +104,9 @@ bolted joint, per bolt (`bolt_shear_overload`, `bolt_tension_overload`,
 `bolt_joint_separation`, `bolt_moment_undistributed`).
 Full workflow: `precis-se-fasten-help`.
 
-`view='clearance'`: with `args={'a': <block>, 'b': <block>}`, the signed
+`view='clearance'`: with `"a": "<block>", "b": "<block>"`, the signed
 envelope gap between those two blocks (interference/touching/clear).
-Omit `args` (or pass `{}`) for an all-pairs digest instead — every unique
+Omit `a` and `b` for an all-pairs digest instead — every unique
 block pair named by the design's CONNECTS, worst gap first, capped at 64
 pairs; a block missing an effective envelope is skipped with a note
 rather than failing the whole survey.
@@ -118,7 +115,7 @@ rather than failing the whole survey.
 `'clearance'` digest carry a 12-hex `id` per row: the `pcb` DRC hash over
 `(rule, sorted participants)` (`precis-pcb-help`), so `a—b` and `b—a` match
 and detail, depth or row order never change it. `se` stores nothing: pass
-an earlier report's ids as `args={'previous': [...]}` (list or comma
+an earlier report's ids as `"previous": ["<id>"]` (list or comma
 string) and the head reads `vs previous: N new, M still, K gone`, rows gain
 a `delta` column (`new`/`still`) and `## gone since previous` lists the
 vanished ids. A malformed id is refused. Rows sharing rule and subject

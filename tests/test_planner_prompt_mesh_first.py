@@ -12,8 +12,8 @@ def test_planner_uses_graph_even_on_hosts_with_exports(
 ) -> None:
     monkeypatch.setenv("PRECIS_ROOT", root)
     text = _m_contract(AssemblyContext(store=None, ref_id=1, model="test"))
-    assert "search(kind='memory', tags=['project:" in text
+    assert 'search {"t": "memory", "tags": ["project:' in text
     assert "If an older brief asks for filesystem access" in text
-    assert "rel='derived-into'" in text
-    assert "put(kind='tex'" not in text
-    assert "get(kind='tex'" not in text
+    assert '"rel": "derived-into"' in text
+    assert 'create {"path": "tex/put"' not in text
+    assert 'get {"path": "tex/get"' not in text

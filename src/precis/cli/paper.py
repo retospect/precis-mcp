@@ -106,7 +106,7 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
             "Stamp refs.meta.si_fetch so the fetch_oa lane's SI pass "
             "discovers, downloads and ingests the paper's supplementary "
             "files as linked role='supplement' refs - the CLI spelling of "
-            "put(kind='paper', id=..., mode='fetch-si'), stamped by='cli'. "
+            'create {"path": "paper/put", "id": "<id>", "mode": "fetch-si"}, stamped by=\'cli\'. '
             "The outcome lands on the paper (si_found / si_none / "
             "si_blocked / si_error)."
         ),
@@ -124,7 +124,7 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
         help="Export one paper's full stored state as precis-paper-dump/1 JSON.",
         description=(
             "Write the same precis-paper-dump/1 block "
-            "get(kind='paper', view='ops') serves, every slice merged "
+            'get {"path": "paper/get", "view": "ops"} serves, every slice merged '
             "into one JSON file — the undo artifact to take before a "
             "drop_body/move_body_to/split_body/clear_abstract run."
         ),

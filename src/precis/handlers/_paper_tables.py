@@ -41,6 +41,7 @@ the row-label column, matching the ``[n]`` markers in the
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Any
 
 from precis.errors import BadInput
@@ -52,6 +53,7 @@ from precis.extract.tables import (
     table_runs,
     table_sig,
 )
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.utils import handle_registry
 from precis.utils.next_block import render_next_section
@@ -81,7 +83,7 @@ def refinement_warning(ref: Ref) -> str:
         "> [!] **Needs refinement.** The extracted text addresses pages beyond "
         "the held PDF. Treat the extracted tables as untrusted. When using this "
         "paper, verify the source version, then pull the complete PDF with "
-        f"`put(kind='paper', id='{pa}', args={{'pdf_url': URL}})`. After it attaches, "
+        f"`{render_verb('put', 'paper', id=str(pa), pdf_url='<URL>')}`. After it attaches, "
         "re-extract using the new SHA."
     )
 
@@ -101,7 +103,7 @@ def _render_vision_reading(ref: Ref, page: Any) -> str:
         return f"No second reading is stored for {_pa(ref)}."
     return (
         f"{_pa(ref)} vision reading pages (zero-based): {pages}"
-        "\nUse args={'reading': 'vision', 'page': N} to open a reading."
+        '\nUse "reading": "vision", "page": "<N>" to open a reading.'
     )
 
 
@@ -143,9 +145,9 @@ def _select_table(sel: Any, runs: list[list[tuple[int, int]]], store: Store) -> 
         if 1 <= n <= n_tables:
             return n - 1
         raise BadInput(
-            f"args={{'table': {n}}} is out of range — the paper has "
+            f'"table": {n} is out of range — the paper has '
             f"{n_tables} table{'s' if n_tables != 1 else ''} (T1..T{n_tables})",
-            next="args={'table': 1} renders the first",
+            next='"table": 1 renders the first',
         )
     parsed = handle_registry.parse(raw)
     resolved = store.resolve_handle(raw) if parsed is not None else None
@@ -156,11 +158,11 @@ def _select_table(sel: Any, runs: list[list[tuple[int, int]]], store: Store) -> 
         raise BadInput(
             f"{raw} is a chunk of this paper but not a table chunk",
             options=[f"T{i + 1}" for i in range(n_tables)],
-            next="args={'table': N} takes the 1-based ordinal, or a pc table handle",
+            next='"table": "<N>" takes the 1-based ordinal, or a pc table handle',
         )
     raise BadInput(
-        f"args={{'table': {raw!r}}} wants a 1-based ordinal or a pc chunk handle",
-        next="args={'table': 1} renders the first table",
+        f'"table": {json.dumps(raw, ensure_ascii=False, default=str)} wants a 1-based ordinal or a pc chunk handle',
+        next='"table": 1 renders the first table',
     )
 
 
@@ -255,13 +257,12 @@ def render_tables_view(
         ):
             raise BadInput(
                 "vision readings take an optional zero-based page index",
-                next="`args={'reading': 'vision'}` lists the pages with second readings",
+                next='`"reading": "vision"` lists the pages with second readings',
             )
         return Response(body=prefix + _render_vision_reading(ref, page))
     available = (ref.meta or {}).get("table_vision_readings")
     vision_note = (
-        "\n\nIndependent page-image readings are available with "
-        "`args={'reading': 'vision'}`."
+        '\n\nIndependent page-image readings are available with `"reading": "vision"`.'
         if available
         else ""
     )
@@ -272,9 +273,9 @@ def render_tables_view(
         tables or type(after_ord) is not int or not 0 <= after_ord <= 2**31 - 1
     ):
         raise BadInput(
-            "args={'after_ord': N} requires a nonnegative chunk ordinal "
+            '"after_ord": "<N>" requires a nonnegative chunk ordinal '
             "and a paper without typed table chunks",
-            next=f"get(id='{pa}', view='tables') lists the first page",
+            next=f"{render_verb('get', None, id=str(pa), view='tables')} lists the first page",
         )
     if not tables:
         body = prefix + f"no tables in {pa}"
@@ -294,7 +295,7 @@ def render_tables_view(
                 body += f"\n- {_chunk_handle(ref.kind, cid)}: {first}"
         nxt = [
             (
-                f"get(id='{pa}', view='chunks')",
+                f"{render_verb('get', None, id=str(pa), view='chunks')}",
                 "chunk counts by kind — the paper may hold no body or no tables",
             ),
         ]
@@ -302,7 +303,7 @@ def render_tables_view(
             nxt.insert(
                 0,
                 (
-                    f"get(id='{_chunk_handle(ref.kind, like[0][0])}')",
+                    f"{render_verb('get', None, id=str(_chunk_handle(ref.kind, like[0][0])))}",
                     "read a table-like body chunk directly",
                 ),
             )
@@ -312,7 +313,7 @@ def render_tables_view(
             nxt.insert(
                 0,
                 (
-                    f"get(id='{pa}', view='tables', args={{'after_ord': {last_ord}}})",
+                    f"{render_verb('get', None, id=str(pa), view='tables', after_ord=last_ord)}",
                     "list the next table-like body chunks",
                 ),
             )
@@ -407,11 +408,11 @@ def render_tables_view(
         if hidden:
             sections.append(
                 f"… {hidden} more part{'s' if hidden != 1 else ''} of "
-                f"T{g_idx + 1} — args={{'table': {g_idx + 1}}}"
+                f'T{g_idx + 1} — "table": {g_idx + 1}'
             )
     for g_idx in folded:
         handle = _chunk_handle(ref.kind, runs[g_idx][0][0])
-        sections.append(f"… T{g_idx + 1} {handle} — args={{'table': {g_idx + 1}}}")
+        sections.append(f'… T{g_idx + 1} {handle} — "table": {g_idx + 1}')
 
     if not sections:
         what = (
@@ -421,7 +422,7 @@ def render_tables_view(
         body += render_next_section(
             [
                 (
-                    f"get(id='{pa}', view='tables')",
+                    f"{render_verb('get', None, id=str(pa), view='tables')}",
                     "list every table unfiltered",
                 ),
             ]
@@ -437,11 +438,11 @@ def render_tables_view(
     body += render_next_section(
         [
             (
-                "search(kind='paper', q='…', args={'chunk_kind': 'table'})",
+                'search {"t": "paper", "q": "…", "chunk_kind": "table"}',
                 "table-chunk hits across the corpus",
             ),
             (
-                f"get(id='{pa}', view='chunks')",
+                f"{render_verb('get', None, id=str(pa), view='chunks')}",
                 "chunk counts by kind",
             ),
         ]
@@ -464,7 +465,7 @@ def render_figures_view(store: Store, ref: Ref) -> Response:
         body += render_next_section(
             [
                 (
-                    f"get(id='{pa}', view='chunks')",
+                    f"{render_verb('get', None, id=str(pa), view='chunks')}",
                     "chunk counts by kind — the paper may hold no body or no figures",
                 ),
             ]
@@ -481,11 +482,11 @@ def render_figures_view(store: Store, ref: Ref) -> Response:
     body += render_next_section(
         [
             (
-                f"get(id='{pa}', view='tables')",
+                f"{render_verb('get', None, id=str(pa), view='tables')}",
                 "parsed table grids",
             ),
             (
-                f"get(id='{pa}', view='chunks')",
+                f"{render_verb('get', None, id=str(pa), view='chunks')}",
                 "chunk counts by kind",
             ),
         ]

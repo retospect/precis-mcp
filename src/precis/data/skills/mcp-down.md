@@ -2,14 +2,14 @@
 id: mcp-down
 family: memory
 title: precis — what to do when the session MCP is down or a call aborts
-summary: the outage contract — the MCP-down rule, verifying unconfirmed writes (an abort is outcome unknown, not failed), the get() ModuleNotFoundError signature, the post-restart peer ping
+summary: the outage contract — the MCP-down rule, verifying unconfirmed writes (an abort is outcome unknown, not failed), the get ModuleNotFoundError signature, the post-restart peer ping
 answers:
   - the session MCP is down or unreachable — what do I do?
   - a precis call aborted or reported failed — did the write land?
-  - get() throws ModuleNotFoundError while search, put and tag still work — what is it?
+  - get throws ModuleNotFoundError while search and create still work — what is it?
   - should I restart the precis server myself?
   - how do I ping peers after the server restarts?
-applies-to: a dead session MCP, an aborted or "failed" precis call, a get() ModuleNotFoundError
+applies-to: a dead session MCP, an aborted or "failed" precis call, a get ModuleNotFoundError
 status: active
 tags: [troubleshooting, workflow]
 governs: factory
@@ -46,28 +46,28 @@ failed — the write may have committed anyway. Check-then-refile:
 - Once the connection is back, `search` for each one — did it land?
   Re-file only the missing ones; a write you have not checked is never
   reissued blind.
-- If the original `put` carried `idem_key=`, re-send it with the SAME
+- If the original create call carried `idem_key`, re-send it with the SAME
   key — the server returns the first write's ref instead of minting a
   duplicate. A fresh key cannot dedupe an earlier write; on an unkeyed
   original it only makes the re-file's own retry safe, which is why
   the search comes first.
-- Prefer an anchored `edit(find=…)` over a blind append — it refuses on
+- Prefer an anchored `memory/edit` with `find` over a blind append — it refuses on
   zero matches, so a wrong retry is a no-op, not a duplicate.
 
 ```python
-search(kind="memory", q="<the write's first line>")   # did it land?
-put(kind="todo", text="<the todo>", idem_key="outage-2026-11-13:2")  # the original key if it had one
-edit(kind="memory", id="me123456", find="<anchored text>", text="<replacement>")
+search {"t": "memory", "q": "<the write's first line>"}   # did it land?
+create {"path": "todo/put", "text": "<the todo>", "idem_key": "outage-2026-11-13:2"}  # the original key if it had one
+create {"path": "memory/edit", "id": "me123456", "find": "<anchored text>", "text": "<replacement>"}
 ```
 
 The check-then-refile list is [[precis-gripe-help]] "When precis stops
-responding"; `idem_key=` mechanics are [[precis-put-help]] "Make a retry
+responding"; `idem_key` mechanics are [[precis-put-help]] "Make a retry
 safe with idem_key".
 
-## get() throws ModuleNotFoundError while search, put and tag work
+## get throws ModuleNotFoundError while search and create work
 
-A `get()` that raises `ModuleNotFoundError` while `search`, `put` and
-`tag` still work is a missing server-side dependency, not your call —
+A `get` that raises `ModuleNotFoundError` while `search` and
+`create` still work is a missing server-side dependency, not your call —
 a retry loop changes nothing. Read the same refs through `search`
 snippets and flag it to the release owner; one gripe naming the verb is
 enough.
@@ -80,7 +80,7 @@ second round.
 ## See also
 
 - [[precis-gripe-help]] — check-then-refile for writes that never confirmed
-- [[precis-put-help]] — `idem_key=` dedupes a retried create
+- [[precis-put-help]] — `idem_key` dedupes a retried create
 - [[precis-edit-help]] — anchored `find=` rewrites
 - [[precis-search-help]] — snippet reads while `get` is broken
-- [[precis-overview]] — the seven verbs and address grammar
+- [[precis-overview]] — the four tools, `<kind>/<verb>` paths and address grammar

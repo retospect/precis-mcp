@@ -2,11 +2,11 @@
 id: precis-draft-help
 family: drafting
 title: precis — the editable document kind
-summary: author a living document as chunks — create, read (outline/verbatim), edit text, reorder/reparent, soft-delete; markdown-ish prose with [dc…] links (any handle) and bare [pc…] paper-chunk citations
+summary: author a living document as chunks — create, search, edit text, reorder/reparent, soft-delete; markdown-ish prose with [dc…] links (any handle) and bare [pc…] paper-chunk citations; reading a draft (outline, windows, fisheye) is in precis-draft-reference-help
 answers:
   - how do I create a new draft, or fork/scaffold one from an existing document?
   - how do I search inside a draft — lexical, semantic, or regex?
-applies-to: get/search/put/edit/delete (kind='draft')
+applies-to: draft/get, draft/put, draft/edit, draft/delete, search (t="draft")
 status: active
 tags: [drafting]
 kinds: [draft]
@@ -20,13 +20,13 @@ chunks can be reordered, reparented and rewritten. **One draft per project.**
 A write-up deliverable — a summary, digest or report — is a draft, never a
 markdown file.
 
-Five verbs, no new ones: `put` (create / add a chunk), `edit` (change text
-**or** structure), `get` (outline / verbatim), `delete` (soft-retire),
-`search` (lexical / semantic over prose). `tag` on `kind='draft'` raises
-`Unsupported`. Use `link` with `parent`, `serves` or `draft-of` for a
+Five verbs, no new ones: `draft/put` (create / add a chunk), `draft/edit` (change text
+**or** structure), `draft/get` (outline / verbatim), `draft/delete` (soft-retire),
+`search` (lexical / semantic over prose). `draft/tag` raises
+`Unsupported`. Use `draft/link` with `parent`, `serves` or `draft-of` for a
 whole draft and `derived-from` for one chunk. Editing out a mention keeps
 its edge. Drop it with
-`link(kind='draft', id='dc<id>', target='<handle>', rel='related-to', mode='remove')`
+`create {"path": "draft/link", "id": "dc<id>", "target": "<handle>", "rel": "related-to", "mode": "remove"}`
 or use the draft slug for an edge from the whole draft.
 
 The autolinker grounds each cross-reference on its source chunk and target
@@ -36,28 +36,25 @@ For exportable citations, cite a source-grounded finding hub or the paper,
 patent or datasheet it grounds on.
 
 Read a `/smartdraft/<id>` or `/smartdraft/<slug>` page with
-`get(kind='draft', id='dr<id>')`.
+`get {"path": "draft/get", "id": "dr<id>"}`.
 
 ## Quick reference — verbs, views, edit params, grammar
 
-See [[precis-draft-reference-help]].
+See [[precis-draft-reference-help]]. Reading a draft — outline, one chunk,
+`~heading`, reading-order windows, fisheye — is covered there too.
 
 ## Search a draft — lexical, semantic, regex
 
 ```python
-search(kind="draft", q="direct air capture")  # across ALL drafts
-search(kind="draft", q="direct air capture", scope="test01")  # one draft
-search(kind="draft", q="amine sites", scope="dc8")  # subtree under a heading
-search(
-    kind="draft", q="capture", mode="lexical"
-)  # verbatim / keyword (default: hybrid)
-search(kind="draft", q="methods", headings_only=True)  # jump to a section heading
+search {"t": "draft", "q": "direct air capture"}  # across ALL drafts
+search {"t": "draft", "q": "direct air capture", "scope": "test01"}  # one draft
+search {"t": "draft", "q": "capture", "scope": "dc8", "mode": "lexical"}  # subtree under a heading; keyword (default mode: hybrid)
+search {"t": "draft", "q": "methods", "headings_only": true}  # jump to a section heading
 ```
 
 `scope=` narrows to one draft (slug) or one section (`dc<id>` → that
-chunk's subtree); omit it to search every draft. `search(id='dc<id>',
-q='…')` is accepted too — the handle already names the scope. Each hit
-shows `draft:<slug>` and `dc<id>`; read one with `get(id='dc<id>')`.
+chunk's subtree); omit it to search every draft. `search {"id": "dc<id>", "q": "<q>"}` is accepted too — the handle already names the scope. Each hit
+shows `draft:<slug>` and `dc<id>`; read one with `get {"path": "draft/get", "id": "dc<id>"}`.
 
 For regex search and scoped substitution examples, see
 [[precis-draft-reference-help]].
@@ -65,17 +62,16 @@ For regex search and scoped substitution examples, see
 ## Create a draft — new, fork, or scaffold
 
 A draft carries no `project:` tag — that lives on the project *todo*; the
-draft is bound 1:1 by a `draft-of` link. `get(kind='draft', project=…)`
+draft is bound 1:1 by a `draft-of` link. `get {"path": "draft/get", "project": "<project>"}`
 resolves the project todo and returns the bound draft's outline
 (mutually exclusive with `id=`):
 
 ```python
-get(kind="draft")  # list ALL drafts
-get(kind="draft", project=745644)  # → that project's draft outline
+get {"path": "draft/get"}  # list ALL drafts
+get {"path": "draft/get", "project": 745644}  # → that project's draft outline
 ```
 
-Unbind or rebind the owner with `link(kind='draft', id='<slug>',
-target='todo:N', rel='draft-of', mode='remove'|'add')`; add refuses while a
+Unbind or rebind the owner with `create {"path": "draft/link", "id": "<slug>", "target": "todo:N", "rel": "draft-of", "mode": "remove"}` (`"mode": "add"` rebinds); add refuses while a
 live owner exists. Readers skip a retired owner; `precis draft
 audit-owners` counts them.
 
@@ -84,53 +80,21 @@ project todo. The brief lives on the project's `meta.workspace.brief`;
 the draft carries `path`/`format`.
 
 ```python
-put(
-    kind="draft",
-    id="nanotrans",
-    project=745644,  # bare int todo id (or "todo:N"); a td-handle is refused
-    title="Nanoscale Transistors",
-    meta={"workspace": {"path": "projects/nanotrans", "format": "tex"}},
-)  # 1 — creates the draft + its title heading dc1
-put(
-    kind="draft",
-    id="nanotrans",
-    chunk_kind="heading",
-    text="Introduction",
-    at={"after": "dc1"},
-)  # 2 — a section heading → returns dc12
-put(
-    kind="draft",
-    id="nanotrans",
-    chunk_kind="paragraph",
-    text="Nanoscale transistors …",
-    at={"into": "dc12", "last": True},
-)  # 3 — a paragraph under it
+create {"path": "draft/put", "id": "nanotrans", "project": 745644, "title": "Nanoscale Transistors", "meta": {"workspace": {"path": "projects/nanotrans", "format": "tex"}}}  # bare int todo id (or "todo:N"); a td-handle is refused  # 1 — creates the draft + its title heading dc1
+create {"path": "draft/put", "id": "nanotrans", "chunk_kind": "heading", "text": "Introduction", "at": {"after": "dc1"}}  # 2 — a section heading → returns dc12
+create {"path": "draft/put", "id": "nanotrans", "chunk_kind": "paragraph", "text": "Nanoscale transistors …", "at": {"into": "dc12", "last": true}}  # 3 — a paragraph under it
 
-put(
-    kind="draft",
-    id="dc12",
-    chunk_kind="item",
-    text="a new item",
-)  # id=<chunk> writes into its draft, placed at={"after": that chunk}
-  # (an explicit at= still wins placement; the anchor then names the draft)
+create {"path": "draft/put", "id": "dc12", "chunk_kind": "item", "text": "a new item"}  # id=<chunk> writes into its draft, placed after that chunk (an explicit at= still wins; the anchor then names the draft)
 
-put(
-    kind="draft",
-    copy_of="nanotrans",
-    project="Nanotrans review pass",
-    id="nanotrans-r2",
-)
+create {"path": "draft/put", "copy_of": "nanotrans", "project": "Nanotrans review pass", "id": "nanotrans-r2"}
 # → fork: forked draft 'nanotrans-r2' bound draft-of a freshly minted project; source untouched
 
-edit(kind="draft", id="nanotrans", scaffold="paper")
+create {"path": "draft/edit", "id": "nanotrans", "scaffold": "paper"}
 # → scaffold: Abstract, Introduction, Related Work, Methods, Results, Discussion, Conclusion
 ```
 
-`put`'s declared params stop at `text`/`title`/`meta`/`args` —
-`chunk_kind`, `at` and the other draft params ride `args=`:
-`put(kind='draft', id='<slug>', text='…', args={'chunk_kind':
-'paragraph', 'at': {'after': 'dc12'}})`. Top-level still lands, with a
-deprecation note.
+`chunk_kind`, `at` and the other draft params are top-level arguments of `draft/put`:
+`create {"path": "draft/put", "id": "<slug>", "text": "<text>", "chunk_kind": "paragraph", "at": {"after": "dc12"}}`.
 
 **Fork** deep-copies every chunk (live and retired), hierarchy, and every
 link touching it, into a NEW draft; source is never touched. `project=`
@@ -149,16 +113,14 @@ digest — Summary, Key Points, Details, References). Unknown class →
 appends; re-scaffolding an already-scaffolded draft adds a second copy,
 so scaffold once, early.
 
-Place a section at the FRONT with `args={'at': {'before':
-'dc<first-section-heading>'}}`; an `after` anchor on the intro paragraph
+Place a section at the FRONT with `"at": {"before": "dc<first-section-heading>"}`; an `after` anchor on the intro paragraph
 makes the heading a sibling of that paragraph — at the document end when
 it is the last root-level chunk.
 
 ## Length budgets & section styles (heading chunks)
 
 ```python
-edit(id="dc<heading>", word_target={"min": 200, "max": 400})  # {} clears
-edit(id="dc<heading>", style="<section-style skill>")
+create {"path": "draft/edit", "id": "dc<heading>", "word_target": {"min": 200, "max": 400}}  # {} clears; "style": "<section-style skill>" sets the style
 ```
 
 `word_target=` bounds are non-negative ints, `min <= max`, either
@@ -167,12 +129,11 @@ the web reader badges off-target sections. `style=`
 tells review personas and scaffolded genres what the section should look
 like.
 
-A scene break is a text-less heading: `put(id="<slug>", chunk_kind="heading",
-text="", meta={"style": "scene-break"})`; no ToC entry.
+A scene break is a text-less heading: `create {"path": "draft/put", "id": "<slug>", "chunk_kind": "heading", "text": "", "meta": {"style": "scene-break"}}`; no ToC entry.
 
 Forms capping a box in **characters** (grant portals) use `char_target`,
-same shape, via `args=`:
-`edit(id="dc<heading>", args={"char_target": {"max": 350}})` (`{}`
+same shape:
+`create {"path": "draft/edit", "id": "dc<heading>", "char_target": {"max": 350}}` (`{}`
 clears). The count is the section's prose text with **every character
 counted, spaces and punctuation included**; inline `[dc…]`/`[pc…]` refs
 are stripped and markdown links count their visible text. `view='wordcount'`
@@ -183,27 +144,15 @@ same sections. Word and char targets are independent.
 ## Document metadata — rename & byline
 
 ```python
-edit(kind="draft", id="nanotrans", title="Nanoparticle transport in packed beds")
-edit(
-    kind="draft",
-    id="nanotrans",
-    authors=[
-        {
-            "name": "Doe, Jane",
-            "affiliation": "Massachusetts Institute of Technology",
-            "ror": "https://ror.org/042nb2s44",
-            "orcid": "0000-0002-1825-0097",
-        },
-        {"name": "Roe, John", "affiliation": "Caltech"},  # affiliation/ror/orcid optional
-    ],
-)
+create {"path": "draft/edit", "id": "nanotrans", "title": "Nanoparticle transport in packed beds"}
+create {"path": "draft/edit", "id": "nanotrans", "authors": [{"name": "Doe, Jane", "affiliation": "Massachusetts Institute of Technology", "ror": "https://ror.org/042nb2s44", "orcid": "0000-0002-1825-0097"}]}  # affiliation/ror/orcid optional
 ```
 
 `title=` writes `refs.title` and the title heading atomically, repairing
 drift while preserving anchors. `id` is the slug or any `dc<id>`
 in it. Blank title → `BadInput`. Without a root heading, only the ref changes.
 
-`edit(kind="draft", id=<slug>, args={"language": "en-GB"})` sets the draft
+`create {"path": "draft/edit", "id": "<slug>", "language": "en-GB"}` sets the draft
 language (`""` clears): the Word export writes it to `w:lang`/`dc:language`;
 unset exports en-US.
 
@@ -216,7 +165,7 @@ Affiliation | ROR`, posting to `/drafts/<slug>/authors`.
 
 ## Record a chunk's provenance
 
-`link(kind='draft', id='dc<N>', target='memory:me<N>', rel='derived-from')`
+`create {"path": "draft/link", "id": "dc<N>", "target": "memory:me<N>", "rel": "derived-from"}`
 starts the edge at that chunk; `mode='remove'` drops it. `id` must be a
 live chunk handle (a slug is refused).
 
@@ -227,13 +176,7 @@ boundaries (blank lines; code/tables stay whole, a bullet block becomes a
 structured list — see below), returns one handle per chunk:
 
 ```python
-put(
-    kind="draft",
-    id="nanotrans",
-    chunk_kind="paragraph",
-    text="First para.\n\nSecond para.",
-    at={"after": "dc12"},
-)  # → returns [dc13, dc14]
+create {"path": "draft/put", "id": "nanotrans", "chunk_kind": "paragraph", "text": "First para.\n\nSecond para.", "at": {"after": "dc12"}}  # → returns [dc13, dc14]
 ```
 
 **Every block carries prose** — a paragraph that's only a citation, a
@@ -298,14 +241,7 @@ per bullet; indentation nests. The response says so and names the
 container.
 
 ```python
-put(
-    kind="draft",
-    id="nanotrans",
-    chunk_kind="paragraph",
-    text="- NO side: N-O scission [fi348958]\n"
-         "    - Bader charge shows 0.39 e transferred\n"
-         "- NH3 side: Faradaic efficiency",
-)
+create {"path": "draft/put", "id": "nanotrans", "chunk_kind": "paragraph", "text": "- NO side: N-O scission [fi348958]\n    - Bader charge shows 0.39 e transferred\n- NH3 side: Faradaic efficiency"}
 # → markdown bullets → structured list: dc91 [ulist] holding 3 items
 ```
 
@@ -318,13 +254,13 @@ Implicit paragraph conversion needs two or more bullets, every line a
 bullet or its continuation; a one-bullet or dash-opening paragraph stays
 text. Explicit `chunk_kind='ulist'`/`'olist'` takes one or more bullets
 and the named kind wins. A one-item nested list: that put with
-`at={'after'|'into': …}`; no placeholder.
+`at` set to `{"after": "dc<N>"}` or `{"into": "dc<N>"}`; no placeholder.
 Meant prose?
-`edit(kind='draft', id='dc<container>', list_kind='normal')` dissolves it
+`create {"path": "draft/edit", "id": "dc<container>", "list_kind": "normal"}` dissolves it
 back.
 
 The outline shows a list as one row (`dc91 [ulist] 3 items: NO side · …`);
-`get(kind='draft', id='dc91')` renders its items in full. The qualified form
+`get {"path": "draft/get", "id": "dc91"}` renders its items in full. The qualified form
 `id='<slug>~dc91'` (or `dr<ref>~dc91`) is equivalent; the selector also
 takes a heading's exact title (`id='<slug>~Statement on AI Use'`) — it
 resolves to that heading's `dc<N>`, and several headings sharing the title
@@ -338,72 +274,23 @@ markdown table in `text=` (`**caption**` line optional, cells typed
 Excel-style):
 
 ```python
-put(
-    kind="draft",
-    id="nanotrans",
-    chunk_kind="table",
-    table={"header": ["element", "gap_eV"], "rows": [["Si", 1.12]]},
-    caption="Band gaps",
-)
-put(
-    kind="draft",
-    id="nanotrans",
-    chunk_kind="table",
-    text="| element | gap_eV |\n|---|---|\n| Si | 1.12 |",  # same table, markdown form
-)
+create {"path": "draft/put", "id": "nanotrans", "chunk_kind": "table", "table": {"header": ["element", "gap_eV"], "rows": [["Si", 1.12]]}, "caption": "Band gaps"}
+create {"path": "draft/put", "id": "nanotrans", "chunk_kind": "table", "text": "| element | gap_eV |\n|---|---|\n| Si | 1.12 |"}  # same table, markdown form
 ```
-
-## Read the document — outline, verbatim, fisheye
-
-```python
-get(kind="draft", id="nanotrans")  # outline: handle | §-path | gist
-get(kind="draft", id="nanotrans", q="amine")  # passages inside it (find-in-ref)
-get(id="dc12")  # one chunk, verbatim source
-get(id="nanotrans~Methods")  # ~<heading title> → that heading's dc chunk
-get(id="dc12-5..3")  # reading-order window: 5 chunks before → 3 after,
-                     # signed offsets from dc12 (not a sibling run)
-get(id="dc12+1")  # next sibling under the same parent; dc12^ = enclosing heading
-get(id="dc12", view="fisheye")  # verbatim center + reading-order neighbors
-get(id="dc12", view="fisheye+1hop")  # fisheye + everything it points at
-```
-
-A range anchored on a heading stays inside that heading's subtree,
-including nested sections; negative offsets do not add preceding context.
-Ranges anchored on other chunk kinds cross headings and clamp at the
-document ends. Both endpoints are signed offsets: `dc12+41..80` reads
-offsets 41 through 80, while `dc12-41..80` starts 41 chunks before dc12.
-Large ranges stop at a whole chunk, name the last chunk shown, and give
-an exact `next:` range retaining the original anchor. Follow that handle
-to read the remaining window without skipping nested sections. A single
-chunk too large for the budget refuses with a retry instruction; no partial
-chunk is shown. Plain list-container reads use the same whole-chunk limit
-and continuation. Recovery notices and other footers also count toward the
-budget; if a single chunk with its footer cannot fit, the read refuses.
-
-A chunk read shows that chunk alone; with children, the footer names the
-`dc<N>-0..K` span that reads the whole subtree inline.
-
-Reading order follows `pos`, not insertion time. Read the outline before prose.
-For view rungs, reference rings and section eyes, see [[precis-fisheye-help]].
-
-The outline’s **Work in progress** block lists blocked/in-flight todos
-from the draft’s project. Inspect with `get(kind="todo", id="<id>")`.
-Retry, split, or drop failed work; dropping removes the `child-failed:`
-bubble and sets `STATUS:done`.
 
 ## Edit, review & retire a chunk
 
 See [[precis-draft-review-help]]. Three traps:
 
-- `edit(id='dc<id>', args={'move': {'into': 'dc…'}})` reparents the whole
+- `create {"path": "draft/edit", "id": "dc<id>", "move": {"into": "dc…"}}` reparents the whole
   chunk — a list container moves with its items, a heading with its
-  subtree. `delete(id='dc<id>', mode='cascade')` retires it with its
+  subtree. `destroy {"path": "draft/delete", "id": "dc<id>", "mode": "cascade"}` retires it with its
   children (`'promote'` lifts them).
-- `edit(find=…, text='')` deletes a span, but a strict client can strip
+- `create {"path": "draft/edit", "id": "<id>", "find": "<find>", "text": ""}` deletes a span, but a strict client can strip
   the empty `text=''` before it reaches the server; the reliable door is
   a whole-chunk `mode='replace'` rewrite minus the span.
 - An aborted call or "connection closed" does not mean the write failed —
-  it usually landed. `get(id='dc<id>')` and read back before retrying; a
+  it usually landed. `get {"path": "draft/get", "id": "dc<id>"}` and read back before retrying; a
   blind retry can double-apply.
 
 ## Cite and cross-reference in prose
@@ -420,24 +307,13 @@ inline as `Term To Abbrev (TTA)`: the reader shows the definition on
 hover wherever the short form appears (plurals like `FETs` too),
 so an inline expansion is redundant clutter. A hand-written `Long form
 (SHORT)` of a defined term is **flagged**: export expands the first
-use; write the short alone. After any `put`/`edit`, the
+use; write the short alone. After any `draft/put`/`draft/edit`, the
 response **hints any undefined acronyms you just wrote**, with
 copy-ready calls:
 
 ```python
-put(
-    kind="draft",
-    id="<slug>",
-    chunk_kind="term",
-    text="Kil Solvent Joule Warbler",
-    meta={"short": "KSJW"},
-)  # define it — filed under an auto-created Glossary heading
-edit(
-    kind="draft", id="<slug>", not_abbrev=["CO2"]
-)  # OR: not-an-abbreviation — silences the hint
-edit(
-    kind="draft", id="<slug>", is_abbrev=["CO2"]
-)  # inverse: un-silence a wrongly-ignored token
+create {"path": "draft/put", "id": "<slug>", "chunk_kind": "term", "text": "Kil Solvent Joule Warbler", "meta": {"short": "KSJW"}}  # define it — filed under an auto-created Glossary heading
+create {"path": "draft/edit", "id": "<slug>", "not_abbrev": ["CO2"]}  # OR: not-an-abbreviation — silences the hint; "is_abbrev" un-silences a wrongly-ignored token
 ```
 
 The term call **is** what "define an abbreviation" means here, not an
@@ -448,8 +324,7 @@ distinct resolvable surface, not a replacement for `short`. Defined or
 silenced tokens stop being hinted; reference a term with
 `[PEI](<dc-term-handle>)` (explicit terms win over auto-detected ones).
 
-Batch terms with `put(kind='draft', id='<slug>', terms=[{'text': '…',
-'meta': {'short': 'ABBR'}}])`. Strings work too. Without `at`, terms file
+Batch terms with `create {"path": "draft/put", "id": "<slug>", "terms": [{"text": "<text>", "meta": {"short": "ABBR"}}]}`. Strings work too. Without `at`, terms file
 under their registry heading.
 For mixed kinds, pass `chunks=[{'text': '…', 'chunk_kind': 'paragraph',
 'meta': {}, 'at': {'last': True}}]`. Table text is a markdown grid.
@@ -474,8 +349,8 @@ whose hub was reworded after the citing chunk was written — **blocks
 export**; rewrite the passage to the hub's current sentence (a
 whole-chunk `mode='replace'` re-pins even when the prose still stands).
 Undefined-abbreviation warnings are advisory — define the token
-(`chunk_kind='term'`) or silence it (`edit(not_abbrev=[…])`). A
-`doc_type='poster'` draft is branded by a `kind='profile'` profile
+(`chunk_kind='term'`) or silence it (`create {"path": "draft/edit", "id": "<id>", "not_abbrev": ["<not_abbrev>"]}`). A
+`doc_type='poster'` draft is branded by a `profile`
 (`meta.workspace.poster.profile`, else the owner's default) — see
 [[precis-profile-help]].
 

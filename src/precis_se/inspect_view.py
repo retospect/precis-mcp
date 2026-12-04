@@ -2,8 +2,9 @@
 (molecular-workspace-code slice 6, me694745
 §Inspect).
 
-``args={'block', 'probe': 'ray'|'section'|'overlap'|'thickness', ...}``
-probes one block in its own frame, computed on demand — nothing is stored
+The flat keys ``block`` and ``probe`` (``ray``, ``section``, ``overlap`` or
+``thickness``), plus the probe's own, probe one block in its own frame,
+computed on demand — nothing is stored
 (stored rays stay ``view='ray'``). A structure-bound block runs the atomic
 leg (:mod:`precis.structure.inspectview`: the van der Waals union, Å, the
 bound run's trace naming the frames); any other block with a solid runs
@@ -16,6 +17,7 @@ rendered in mm). Lengths are metres (bare numbers) or unit strings, like
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
@@ -25,6 +27,7 @@ from precis.blocktree.types import no_block_msg
 from precis.cad import inspect as ci
 from precis.cad.vec import Transform
 from precis.errors import BadInput, NotFound
+from precis.mcpd.verbcall import render_verb
 from precis.structure import inspectview as iv
 from precis.utils.units import parse_quantity
 from precis_se import rays_macro
@@ -45,17 +48,56 @@ def _metres(value: Any) -> float:
     return float(value)
 
 
+_NEXT_BASE = "se-inspect-next"
+
+
+def _inspect_call(slug: str, **args: Any) -> str:
+    return render_verb("get", "se", id=slug, view="inspect", args=args)
+
+
+def _rewrite_next(exc: BadInput, slug: str, args: dict[str, Any]) -> None:
+    """The refusal's hint as a call on this design and the caller's block (the
+    ``<block>`` placeholder before one is named)."""
+    block = str(args.get("block") or "").strip() or "<block>"
+    iv.rewrite_next(
+        exc, _NEXT_BASE, lambda **keys: _inspect_call(slug, block=block, **keys)
+    )
+
+
+def _require_probe(args: dict[str, Any], slug: str) -> str:
+    try:
+        return iv.require_probe(args, next_base=_NEXT_BASE)
+    except BadInput as exc:
+        _rewrite_next(exc, slug, args)
+        raise
+
+
+def _parse_spec(
+    args: dict[str, Any],
+    *,
+    length: Callable[[Any], float],
+    slug: str,
+    extra_keys: frozenset[str],
+) -> iv.InspectSpec:
+    try:
+        return iv.parse_spec(
+            args, length=length, next_base=_NEXT_BASE, extra_keys=extra_keys
+        )
+    except BadInput as exc:
+        _rewrite_next(exc, slug, args)
+        raise
+
+
 def render_inspect(tree: Any, slug: str, args: dict[str, Any]) -> str:
     """The ``view='inspect'`` body for design ``slug``'s block (module
     docstring)."""
-    base = f"get(kind='se', id={slug!r}, view='inspect'"
-    probe = iv.require_probe(args, next_base=base)
+    probe = _require_probe(args, slug)
     name = str(args.get("block") or "").strip()
     if not name:
         raise BadInput(
-            "view='inspect' needs args={'block': <block>}",
-            next=f"{base}, args={{'block': '<block>', 'probe': {probe!r}}}) — "
-            f"get(kind='se', id={slug!r}, view='tree') lists the blocks",
+            "view 'inspect' needs a \"block\" key",
+            next=f"{_inspect_call(slug, block='<block>', probe=probe)} — "
+            f"{render_verb('get', 'se', id=slug, view='tree')} lists the blocks",
         )
     try:
         node = resolve_block(tree, name)
@@ -66,27 +108,27 @@ def render_inspect(tree: Any, slug: str, args: dict[str, Any]) -> str:
     if node is None:
         raise NotFound(
             no_block_msg(tree, name),
-            next=f"get(kind='se', id={slug!r}) lists the blocks",
+            next=f"{render_verb('get', 'se', id=slug)} lists the blocks",
         )
     owner = tree.blocks.get(node.template or "") or node
     if owner.bound_kind == "structure" and owner.bound:
-        return _atomic(tree, base, node, owner, args)
-    return _macro(tree, slug, base, node, args)
+        return _atomic(tree, slug, node, owner, args)
+    return _macro(tree, slug, node, args)
 
 
-def _atomic(tree: Any, base: str, node: Any, owner: Any, args: dict[str, Any]) -> str:
+def _atomic(tree: Any, slug: str, node: Any, owner: Any, args: dict[str, Any]) -> str:
     resolver = getattr(tree, "structures", None)
     live = resolver(owner.bound) if resolver is not None else None
     scene = getattr(live, "scene", None)
     if scene is None:
         raise NotFound(
             f"block {node.name!r} binds structure {owner.bound!r}, which has no atoms",
-            next=f"get(kind='structure', id={owner.bound!r}) to check the design",
+            next=f"{render_verb('get', 'structure', id=owner.bound)} to check the design",
         )
-    spec = iv.parse_spec(
+    spec = _parse_spec(
         args,
         length=lambda v: se_atomic_validate.m_to_A(_metres(v)),
-        next_base=base,
+        slug=slug,
         extra_keys=frozenset({"block"}),
     )
     meta = dict(getattr(live, "meta", None) or {})
@@ -112,9 +154,13 @@ def _atomic(tree: Any, base: str, node: Any, owner: Any, args: dict[str, Any]) -
             frame_key=frame_key if tr is not None else None,
             frame_atoms=frame_atoms if tr is not None else None,
             pi_data=pi_res(owner.bound) if needs_pi and pi_res is not None else None,
+            next_base=_NEXT_BASE,
         )
+    except BadInput as exc:
+        _rewrite_next(exc, slug, args)
+        raise
     except ValueError as exc:
-        raise BadInput(str(exc), next=f"{base}, args={{'probe': ...}})") from exc
+        raise BadInput(str(exc), next=_inspect_call(slug, probe="<probe>")) from exc
     head = f"block {node.name} · {n}/{len(scene.atoms)} atoms · vdW union (Å)"
     return iv.render(spec.probe, res, head=head)
 
@@ -136,18 +182,15 @@ def _beam_frame(origin: np.ndarray, axis: np.ndarray) -> Transform:
     )
 
 
-def _macro(tree: Any, slug: str, base: str, node: Any, args: dict[str, Any]) -> str:
+def _macro(tree: Any, slug: str, node: Any, args: dict[str, Any]) -> str:
     geom = next((g for g in rays_macro.block_geoms(tree) if g.name == node.name), None)
     if geom is None:
         raise BadInput(
             f"block {node.name!r} has no solid to probe (no structure, bound "
             "cad design or envelope)",
-            next=f"get(kind='se', id={slug!r}, view='block', args={{'block': "
-            f"{node.name!r}}})",
+            next=f"{render_verb('get', 'se', id=slug, view='block', block=node.name)}",
         )
-    spec = iv.parse_spec(
-        args, length=_metres, next_base=base, extra_keys=frozenset({"block"})
-    )
+    spec = _parse_spec(args, length=_metres, slug=slug, extra_keys=frozenset({"block"}))
     if spec.target or spec.other or spec.radii:
         raise BadInput(
             "target / with / radii select atoms — this block is a macro solid",
@@ -201,9 +244,15 @@ def _macro(tree: Any, slug: str, base: str, node: Any, args: dict[str, Any]) -> 
             raise BadInput(
                 "probe='overlap' on a macro block needs a probe cylinder: radius= "
                 "(+ origin/axis/length)",
-                next=f"{base}, args={{'block': {node.name!r}, 'probe': 'overlap', "
-                "'radius': '2 mm', 'origin': [...], 'axis': [0, 0, 1], "
-                "'length': '10 mm'}})",
+                next=_inspect_call(
+                    slug,
+                    block=node.name,
+                    probe="overlap",
+                    radius="2 mm",
+                    origin=["<x>", "<y>", "<z>"],
+                    axis=[0, 0, 1],
+                    length="10 mm",
+                ),
             )
         d = _unit_vec(spec.axis, z)
         length = spec.length or diag

@@ -9,7 +9,7 @@ answers:
   - how do I record my confidence per field instead of one blanket confidence?
 flavor: runbook
 status: active
-applies-to: search/get (kind='paper','citation','web'); put (kind='draft','plan')
+applies-to: search {"t": "paper,citation,web"}; paper/get, citation/get, web/get; draft/put, plan/put
 tags: [workflow, drafting]
 kinds: [paper, citation, web, draft, plan]
 ---
@@ -23,8 +23,8 @@ holds — not a literature summary.
 ## Start from evidence of a result, not from a script
 
 ```python
-search(kind="paper", q="<task> benchmark result")
-search(kind="citation", q="<task>")
+search {"t": "paper", "q": "<task> benchmark result"}
+search {"t": "citation", "q": "<task>"}
 ```
 
 A recipe entry needs a stated result to anchor it — start from the
@@ -37,13 +37,13 @@ assumptions, metric, and the code path that produced it (repo
 file/function if the paper names one).
 
 ```python
-get(kind="paper", id="<slug>~lo..hi")  # the methods/results chunks
+get {"path": "paper/get", "id": "<slug>~lo..hi"}  # the methods/results chunks
 ```
 
 ## Check dataset and code availability, don't assume it
 
 ```python
-get(kind="web", id="<dataset-or-repo-url>")
+get {"path": "web/get", "id": "<dataset-or-repo-url>"}
 ```
 
 No URL to check, or the fetch fails? Label the entry `unverified`,
@@ -55,29 +55,11 @@ A ranked brief needs: one recommendation (the recipe to try first,
 and why), a table of every candidate, known gaps, and sources.
 
 ```python
-put(kind="draft", id="<task>-recipe", project=<todo-id>, title="<Task> training recipes")
-put(
-    kind="draft",
-    id="<task>-recipe",
-    chunk_kind="table",
-    table={
-        "header": [
-            "approach",
-            "result",
-            "dataset",
-            "method",
-            "hyperparameters",
-            "compute",
-            "code",
-            "status",
-        ],
-        "rows": [["<...>"] * 8],
-    },
-    at={"last": True},
-)
+create {"path": "draft/put", "id": "<task>-recipe", "project": "<todo-id>", "title": "<Task> training recipes"}
+create {"path": "draft/put", "id": "<task>-recipe", "chunk_kind": "table", "table": {"header": ["approach", "result", "dataset", "method", "hyperparameters", "compute", "code", "status"], "rows": [["<approach>", "<result>", "<dataset>", "<method>", "<hyperparameters>", "<compute>", "<code>", "<status>"]]}, "at": {"last": true}}
 ```
 
-Prefer `kind='plan'` over `draft` when the brief is scratch work for
+Prefer `plan/put` over `draft/put` when the brief is scratch work for
 your own next step rather than a deliverable to hand off.
 
 ## Say exactly how sure you are, per field

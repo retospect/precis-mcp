@@ -469,7 +469,7 @@ _SNAP_MAX_MM = 0.5
 #: to read one from (:data:`_MEASURE_SOFT_USD_PER_MM`'s own docstring), so
 #: this is the one place that text lives.
 _MEASURES_JUSTIFICATION = (
-    "author-stated placement intent (put(args={'measures':[...]})) — a "
+    'author-stated placement intent (create {"path": "pcb/put", "measures": ["<measures>"]}) — a '
     "proximity/separation/align goal between two named instances (align: "
     "or one instance and a fixed datum), priced as a "
     "linear-in-violation-mm penalty so the anneal steers toward it; "

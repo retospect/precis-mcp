@@ -17,7 +17,6 @@ against the live ``precis2`` MCP build:
   MINOR  m1   strip drops ``<jats:title>Abstract</jats:title>`` outright
   MINOR  m2   empty-list responses on oracle/conv carry Next: trailers
   MINOR  m3   underscore-in-paper-slug names the offending char
-  MINOR  m4   calc rejects expressions that simplify to themselves
   MINOR  m6   single-block trailers render ``~N`` not ``~N..N``
 
 Tests addressing items already covered by earlier suites
@@ -34,7 +33,6 @@ import pytest
 
 from precis.dispatch import Hub
 from precis.errors import BadInput
-from precis.handlers.calc import CalcHandler
 from precis.handlers.memory import MemoryHandler
 from precis.handlers.paper import PaperHandler
 from precis.handlers.skill import (
@@ -302,7 +300,7 @@ class TestCrossKindErrorOptionsFiltered:
     ) -> None:
         """The MCP critic flagged that an unknown kind on a
         cross-kind ``search`` returned options including kinds
-        (calc, math, …) that don't support search. The retry
+        (handle, math, …) that don't support search. The retry
         then double-failed.
 
         Note: ``web`` and the Perplexity tiers (``websearch`` /
@@ -310,9 +308,9 @@ class TestCrossKindErrorOptionsFiltered:
         fetch-path-embedding consolidation — their fetched pages are
         block-parsed + embedded so search works over cached bodies.
         ``math`` and ``youtube`` likewise gained search over their
-        cached Wolfram results / transcripts (commit caa2766). Only
-        the genuinely stateless single-shot tool ``calc`` (pure
-        arithmetic, nothing to cache or search) stays search-incapable.
+        cached Wolfram results / transcripts (commit caa2766). The
+        stateless converter ``handle`` (nothing to cache or search) stays
+        search-incapable.
 
         ``kind='all'`` itself is now a wildcard alias (MCP critic
         2026-05-02), so the test exercises the same option-filter
@@ -332,9 +330,9 @@ class TestCrossKindErrorOptionsFiltered:
         assert opt_line, "expected an options: line in the error reply"
         opts = {tok.strip() for tok in opt_line.split(":", 1)[1].split(",")}
         # Stateless single-shot tools must not appear in the cross-kind
-        # search options — they have nothing to search over. ``calc`` is
-        # the remaining example (``math`` / ``youtube`` now cache + search).
-        assert "calc" not in opts
+        # search options — they have nothing to search over. ``handle``
+        # is the fixture example (``math`` / ``youtube`` now cache + search).
+        assert "handle" not in opts
 
 
 # ── MINOR m3: paper-id underscore error names the rule ──────────
@@ -349,32 +347,6 @@ class TestPaperSlugUnderscoreError:
         # generic "unparseable paper id" the critic flagged).
         with pytest.raises(BadInput, match=r"contains '_'"):
             h.get(id="nonexistent_paper_xyz")
-
-
-# ── MINOR m4: calc rejects self-simplifying gibberish ───────────
-
-
-class TestCalcRejectsGibberish:
-    def test_malformed_expression_rejected(self) -> None:
-        h = CalcHandler(hub=Hub())
-        with pytest.raises(BadInput, match="simplifies to itself"):
-            h.get(id="malformed**broken")
-
-    def test_real_math_still_works(self) -> None:
-        h = CalcHandler(hub=Hub())
-        out = h.get(id="2+3*4")
-        assert "= 14" in out.body
-
-    def test_symbolic_math_with_operator_still_works(self) -> None:
-        """Genuine symbolic computation (``integrate``, ``solve``, …)
-        produces a different output shape than the input and must
-        not be rejected."""
-        h = CalcHandler(hub=Hub())
-        # Default (degrees) evaluates the integral to a cosine
-        # expression; view='rad' gives the canonical ``-cos(x)``. Either
-        # way it must evaluate, not trip the gibberish guard.
-        assert "cos" in h.get(id="integrate(sin(x), x)").body
-        assert "-cos(x)" in h.get(id="integrate(sin(x), x)", view="rad").body
 
 
 # ── MAJOR #10: page_size cap (validated at MCP boundary) ─────────────
@@ -425,7 +397,7 @@ class TestDegenerateRangeTrailer:
         # hint contract in test_paper.py), never a degenerate ``~3..3``.
         resp = h.get(id="wang2020state~0..2")
         assert "~3..3" not in resp.body
-        assert "~3')" in resp.body
+        assert '~3"}' in resp.body
 
 
 # ── runtime fixture ─────────────────────────────────────────────
@@ -495,13 +467,13 @@ class TestLinkMissingKind:
         out = runtime.dispatch("link", {"mode": "add", "rel": "blocked-by"})
         assert "[error:BadInput]" in out
         assert "missing kind" in out
-        assert "link(kind=" in out
-        assert "target=" in out
-        assert "rel='blocked-by'" in out
+        assert 'create {"path": "<source kind>/link"' in out
+        assert '"target":' in out
+        assert '"rel": "blocked-by"' in out
 
     def _todo_id(self, runtime: PrecisRuntime, text: str) -> int:
         m = re.search(
-            r"id=(\d+)", runtime.dispatch("put", {"kind": "todo", "text": text})
+            r'"id": (\d+)', runtime.dispatch("put", {"kind": "todo", "text": text})
         )
         assert m is not None
         return int(m.group(1))
@@ -569,7 +541,7 @@ class TestBareIdAndIndexView:
     def _id(self, out: str) -> int:
         import re
 
-        m = re.search(r"id=(\d+)", out)
+        m = re.search(r'"id": (\d+)', out)
         assert m is not None
         return int(m.group(1))
 
@@ -622,7 +594,9 @@ class TestSigilKindInference:
         import re
 
         proj = runtime.dispatch("put", {"kind": "todo", "text": "sigil project"})
-        pid = int(re.search(r"id=(\d+)", proj).group(1))  # type: ignore[union-attr]
+        pid_match = re.search(r'"id": (\d+)', proj)
+        assert pid_match is not None, proj
+        pid = int(pid_match.group(1))
         runtime.dispatch(
             "put",
             {"kind": "draft", "id": "sig01", "project": pid, "title": "Sigil"},

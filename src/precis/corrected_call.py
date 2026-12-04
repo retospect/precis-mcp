@@ -8,9 +8,11 @@ call* — recorded by ``runtime.dispatch._invoke_handler`` into
 key/view swapped. A corrected call that dropped the caller's filters
 (todo search's ``tags``/``args``, alert's ``host``/``minutes``,
 checklist's ``target``) would aim the retry at a different question
-(review td680653), and one naming a non-wire-declared key top-level
-would silently drop it on the wire — extras fold into ``args={…}``
-(:func:`verb_top_level`).
+(review td680653). The corrector reads the legacy payload (``verb``, ``kind``,
+kwargs with the old ``args={…}`` dict) and writes the call form through
+:func:`precis.mcpd.verbcall.render_verb`: keys the verb's wire schema does
+not declare (:func:`verb_top_level`) ride in that ``args`` dict, which
+``render_verb`` writes flat.
 
 Import-pure at module level (errors + stdlib only — the precis_geom
 carve-out's "never reaches store" contract counts function-level edges
@@ -91,10 +93,11 @@ def retry_call(verb: str | None = None, **changes: Any) -> str | None:
 
     Every caller arg rides the retry — a refusal that re-aims the
     caller at a skeleton drops their filters; only the bad key/view
-    changes. Keys the wire schema doesn't declare fold into
-    ``args={…}`` (:func:`verb_top_level` + ``render_corrected_call``'s
-    ``top_level`` rule); wrapper defaults the caller never typed are
-    dropped. Outside a recorded dispatch the render falls back to the
+    changes. The text is the call form (``get {"path": "<kind>/get", …}``);
+    keys the wire schema doesn't declare go through
+    ``render_corrected_call``'s ``top_level`` rule as the old nested
+    ``args`` keys; wrapper defaults the caller never typed are dropped.
+    Outside a recorded dispatch the render falls back to the
     ``kind=``/kwargs the site passed — ``None`` when it passed no
     ``verb`` either.
     """

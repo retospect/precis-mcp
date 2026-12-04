@@ -192,7 +192,7 @@ def test_unknown_step_handle_names_the_tree_get(make):
     with pytest.raises(NotFound) as exc:
         make.get(id="mk99999999")
     assert exc.value.next is not None
-    assert "get(kind='make'" in str(exc.value.next)
+    assert 'get {"path": "make/get"' in str(exc.value.next)
 
 
 def test_unknown_step_in_move_anchor_names_the_tree_get(make):
@@ -205,4 +205,4 @@ def test_unknown_step_in_move_anchor_names_the_tree_get(make):
     with pytest.raises(NotFound, match="no make step") as exc:
         make.edit(id=step, move={"after": "mk99999999"})
     assert exc.value.next is not None
-    assert "get(kind='make'" in str(exc.value.next)
+    assert 'get {"path": "make/get"' in str(exc.value.next)

@@ -25,7 +25,7 @@ from precis.store import Store
 #: Kinds the stateless section of ``boot`` always records a verdict for,
 #: loaded or not. Kept in the test (not imported from dispatch) so the
 #: equality ratchet stays an independent cross-check of the boot layout.
-_STATELESS_KINDS = frozenset({"calc", "time", "handle", "provenance", "python", "md"})
+_STATELESS_KINDS = frozenset({"handle", "provenance", "python", "md"})
 
 
 def _assert_verdicts(hub_loadabilities: dict[str, Loadability]) -> None:

@@ -134,26 +134,28 @@ def test_wrapped_fault_maps_through_cause_chain() -> None:
         assert isinstance(d.map_boundary_exception(outer), Upstream)
 
 
-def _raise_via_calc(runtime: PrecisRuntime, exc: BaseException) -> str:
-    calc = runtime.hub.handler_for("calc")
-    assert calc is not None
-    original = calc.get
+def _raise_via_provenance(runtime: PrecisRuntime, exc: BaseException) -> str:
+    # ``provenance`` is replay-safe (``_LOCAL_READ_KINDS``), so transient
+    # faults take the dispatcher's retry path; ``handle`` would bypass it.
+    provenance = runtime.hub.handler_for("provenance")
+    assert provenance is not None
+    original = provenance.get
 
     def boom(**_kw: object) -> None:
         raise exc
 
-    calc.get = boom
+    provenance.get = boom
     try:
-        return runtime.dispatch("get", {"kind": "calc", "id": "1+1"})
+        return runtime.dispatch("get", {"kind": "provenance", "id": "10.1000/x"})
     finally:
-        calc.get = original
+        provenance.get = original
 
 
 @pytest.mark.parametrize("cls", list(_CASES), ids=lambda c: c.__name__)
 def test_dispatch_renders_upstream_not_internal(
     runtime: PrecisRuntime, cls: type[BaseException]
 ) -> None:
-    out = _raise_via_calc(runtime, _CASES[cls])
+    out = _raise_via_provenance(runtime, _CASES[cls])
     assert "[error:Upstream]" in out
     assert "[error:Internal]" not in out
     assert "next:" in out and "retry" in out
@@ -161,7 +163,7 @@ def test_dispatch_renders_upstream_not_internal(
 
 
 def test_dispatch_internal_names_a_next_step(runtime: PrecisRuntime) -> None:
-    out = _raise_via_calc(runtime, KeyError("zz"))
+    out = _raise_via_provenance(runtime, KeyError("zz"))
     assert "[error:Internal]" in out and "KeyError" in out
     assert "next:" in out and "gripe" in out
 
@@ -174,7 +176,7 @@ def test_handler_upstream_does_not_leak_library_text(
     except OSError as lib:
         err = Upstream(f"chem: no source answered: {lib}")
         err.__cause__ = lib
-    out = _raise_via_calc(runtime, err)
+    out = _raise_via_provenance(runtime, err)
     assert "[error:Upstream]" in out
     assert "hunter2" not in out and "_ssl.c" not in out and "Errno" not in out
     assert "OSError" in out and "next:" in out
@@ -311,6 +313,6 @@ def test_dispatch_renders_vendor_error_status(runtime: PrecisRuntime) -> None:
             status=403,
         )
     )
-    out = _raise_via_calc(runtime, err)
+    out = _raise_via_provenance(runtime, err)
     assert "[error:Upstream]" in out and "HTTP 403" in out
     assert ": VendorError" not in out

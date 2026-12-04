@@ -4927,7 +4927,7 @@ class TestProvisionalReasonsSelectivityBlockers:
         reasons = _provisional_reasons(c, [], {})
         assert reasons == [
             "barrier untrusted: seeds:1-independent, detachment on R->M, "
-            "endpoint:union-disagree, no_route — see view='neb' args={'run': 42}"
+            "endpoint:union-disagree, no_route — see view='neb' \"run\": 42"
         ]
 
     def test_barrier_untrusted_without_neb_run_points_at_trust_view(self) -> None:

@@ -316,7 +316,7 @@ def measure_recheck(
     if not scope:
         raise BadInput(
             "measure recheck: no live papers given",
-            next="put(kind='measure', mode='recheck', args={'papers': [<id>, …]})",
+            next='create {"path": "measure/put", "mode": "recheck", "papers": ["<id>"]}',
         )
     with store.pool.connection() as conn:
         rows = conn.execute(
@@ -548,8 +548,7 @@ def recheck_lines(
         if page < pages:
             lines.append(
                 f"  … {total - start - page_size} more — "
-                f"args={{'detail': True, 'page': {page + 1}, "
-                f"'page_size': {page_size}}}"
+                f'"detail": true, "page": {page + 1}, "page_size": {page_size}'
             )
         if result["review_only"]:
             ro_rows = result["review_only"]
@@ -566,8 +565,7 @@ def recheck_lines(
             if ro_page < ro_pages:
                 lines.append(
                     f"  … {ro_total - ro_start - page_size} more — "
-                    f"args={{'detail': True, 'page': {ro_page + 1}, "
-                    f"'page_size': {page_size}}}"
+                    f'"detail": true, "page": {ro_page + 1}, "page_size": {page_size}'
                 )
         lines.extend(_kept_lines(result))
     if result["applied"]:

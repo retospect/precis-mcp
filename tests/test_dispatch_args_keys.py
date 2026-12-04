@@ -25,6 +25,7 @@ from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers.gripe import GripeHandler
 from precis.handlers.todo import TodoHandler
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import ArgsSpec, Handler, UndeclaredArgsKey
 from precis.runtime import PrecisRuntime
 from precis.store import Store, Tag
@@ -73,7 +74,7 @@ def test_cross_kind_search_refuses_kinds_naming_kind_form(
     )
     assert "[error:BadInput]" in out, out
     assert "'kinds'" in out, out
-    assert "kind='memory,finding'" in out, out
+    assert '"t": "memory,finding"' in out, out
     assert "not applied by a cross-kind search" in out, out
     # the expensive default must NOT have run
     assert "matches" not in out.lower(), out
@@ -204,8 +205,8 @@ def test_folder_scoped_search_next_is_a_working_call(
     assert "[error:BadInput]" in out, out
     assert "'status'" in out, out
     assert "narrow to one kind" not in out, out
-    assert "search(kind='todo', q='x', args={'folder': 12})" in out, out
-    assert "search(kind='todo', q='x', status='open')" in out, out
+    assert 'search {"t": "todo", "q": "x", "folder": 12}' in out, out
+    assert 'search {"t": "todo", "q": "x", "status": "open"}' in out, out
 
 
 def test_folder_on_a_kind_without_folder_scope_names_folder(
@@ -219,7 +220,7 @@ def test_folder_on_a_kind_without_folder_scope_names_folder(
     assert "[error:BadInput]" in out, out
     assert "folder=" in out, out
     assert "cross-kind" not in out, out
-    assert "search(kind='profile', q='...')" in out, out
+    assert 'search {"t": "profile", "q": "..."}' in out, out
 
 
 def test_source_search_next_is_a_working_call(
@@ -232,8 +233,8 @@ def test_source_search_next_is_a_working_call(
     )
     assert "[error:BadInput]" in out, out
     assert "'link'" in out, out
-    assert "search(kind='todo', sort='recency')" in out, out
-    assert "search(kind='todo', args={'link': 'gr1'})" in out, out
+    assert 'search {"t": "todo", "sort": "recency"}' in out, out
+    assert 'search {"t": "todo", "link": "gr1"}' in out, out
 
 
 def test_source_search_hints_spell_since_inside_args(
@@ -253,7 +254,7 @@ def test_source_search_hints_spell_since_inside_args(
     assert "args={'since'/'until'}" in out, out
     # the corrected call nests the date bound — never re-suggests it
     # top-level
-    assert "args={'since': '2024-01-01'}" in out, out
+    assert '"since": "2024-01-01"' in out, out
     assert "since='2024-01-01'" not in out.replace("'since': '2024-01-01'", ""), out
 
 
@@ -340,8 +341,8 @@ def test_next_hints_render_caller_keys_not_resolved_ids(
     assert "[error:BadInput]" in out, out
     assert "'bogus'" in out, out
     assert "include_ref_ids" not in out, out
-    assert f"'under': '{handle}'" in out, out
-    assert "page=" not in out, out
+    assert f'"under": "{handle}"' in out, out
+    assert '"page"' not in out, out
 
 
 def test_queryless_folder_call_raises_needs_q_not_strays(
@@ -361,9 +362,9 @@ def test_queryless_folder_call_raises_needs_q_not_strays(
     assert "[error:BadInput]" in out, out
     assert "folder-scoped search requires q= or tags=" in out, out
     assert "not applied by" not in out, out
-    assert "search(kind='todo', q='your query', args={'folder': 12})" in out, out
-    assert "search(kind='todo', tags=['<tag>'], args={'folder': 12})" in out, out
-    assert "search(kind='todo', status='open')" in out, out
+    assert 'search {"t": "todo", "q": "your query", "folder": 12}' in out, out
+    assert 'search {"t": "todo", "tags": ["<tag>"], "folder": 12}' in out, out
+    assert 'search {"t": "todo", "status": "open"}' in out, out
 
 
 def test_queryless_wildcard_mode_raises_needs_q_not_strays(
@@ -745,7 +746,7 @@ def test_get_extent_refuses_stray_args(runtime_with_store: PrecisRuntime) -> Non
     )
     assert "[error:BadInput]" in out, out
     assert "kinds" in out and "bogus" in out, out
-    assert "extent='fisheye'" in out, out
+    assert '"extent": "fisheye"' in out, out
 
 
 def _load_kind_classes() -> dict[str, type[Handler]]:
@@ -1032,7 +1033,7 @@ def test_reto_queue_untriaged_filter_pages_only_eligible_todos(
     full = runtime_with_store.dispatch("search", payload)
     assert "1 of 4 waiting" in full
     assert "2 untriaged (todos awaiting automatic asks triage)" in full
-    assert "args={'untriaged_only': True}" in full
+    assert '"untriaged_only": true' in full
 
     first = runtime_with_store.dispatch(
         "search", {**payload, "__extras__": {"untriaged_only": True}}
@@ -1042,7 +1043,7 @@ def test_reto_queue_untriaged_filter_pages_only_eligible_todos(
     )
     assert "1 of 2 waiting" in first
     assert "rows 2-2 of 2 waiting" in second
-    assert "q='rollout', page_size=1, args={'untriaged_only': True, 'page': 2}" in first
+    assert '"q": "rollout", "page_size": 1, "untriaged_only": true, "page": 2' in first
     for title in ("Rollout B?", "Rollout C?"):
         assert (title in first) != (title in second)
     for title in ("Rollout A?", "Rollout ruling?", "Other ask?"):
@@ -1058,7 +1059,10 @@ def test_unknown_put_args_key_points_at_comment_idiom(
         "put", {"kind": kind, "id": 1, "text": "x", "__extras__": {"comment": True}}
     )
     assert "[error:BadInput]" in out, out
-    assert f"to comment: put(kind='{kind}', id=N, text='...') with no args" in out, out
+    assert (
+        f"to comment: {render_verb('put', kind, id='<N>', text='...')} with no args"
+        in out
+    ), out
 
 
 @pytest.mark.parametrize(
@@ -1083,9 +1087,8 @@ def test_unknown_args_key_no_comment_hint_off_comment_door(
 
 @pytest.mark.parametrize(
     ("value", "rendered"),
-    # the tag string is repr'd so an apostrophe value stays a parseable
-    # argument: ``won't-do`` would break a single-quoted rendering.
-    [("done", "'STATUS:done'"), ("won't-do", '"STATUS:won\'t-do"')],
+    # the call is JSON, so an apostrophe value (``won't-do``) needs no escaping.
+    [("done", "STATUS:done"), ("won't-do", "STATUS:won't-do")],
 )
 def test_edit_status_args_key_points_at_tag_door(
     runtime_with_store: PrecisRuntime, value: str, rendered: str
@@ -1104,7 +1107,8 @@ def test_edit_status_args_key_points_at_tag_door(
     )
     assert "[error:BadInput]" in out, out
     assert (
-        f"to change status: tag(kind='todo', id='351821', add=[{rendered}])" in out
+        f'to change status: create {{"path": "todo/tag", "id": "351821", "add": ["{rendered}"]}}'
+        in out
     ), out
 
 
@@ -1118,7 +1122,7 @@ def test_edit_status_rejected_value_names_door_without_call(
     )
     assert "[error:BadInput]" in out, out
     assert "is a STATUS: tag" in out, out
-    assert "add=['STATUS:finished']" not in out, out
+    assert '"add": ["STATUS:finished"]' not in out, out
 
 
 @pytest.mark.parametrize("kind", ["memory", "quest", "finding"])
@@ -1416,8 +1420,8 @@ def test_search_batch_on_a_non_memory_kind_names_the_kind(
     ):
         out = runtime_with_store.dispatch("search", {"kind": "paper", **payload})
         assert "[error:BadInput]" in out, (payload, out)
-        assert "batch= is not on kind='paper' yet" in out, out
-        assert "kind='memory'" in out, out
+        assert "batch= is not on the paper kind yet" in out, out
+        assert "the memory kind" in out, out
 
 
 # ── gr676945: the advertised id range bound applies on every ────────────

@@ -70,6 +70,7 @@ import secrets
 from pathlib import Path
 from typing import Any
 
+from precis.mcpd.verbcall import render_verb
 from precis.store import Store
 from precis.store.types import FAMILY_STUB_META_KEY
 from precis.utils import handle_registry
@@ -124,21 +125,27 @@ _DEFAULT_MAX_TURNS = 20
 _DEFAULT_TIMEOUT_S = 600
 
 # Tier-1 tool deny for the dream pass (gr179501). Dream writes NEW
-# memories (``mcp__precis__put`` stays) and promotes its own verified
-# memory to ``tier:synthetic-insight`` (dream-prompt.md Step 7 —
-# ``mcp__precis__tag`` stays, a needed cooperative-tier residual the
-# tool-level deny can't scope by kind). Web stays off too
+# memories (``mcp__precis__put``, ``mcp__precis__create`` under the
+# ``dispatch`` profile, stay callable) and promotes its own verified
+# memory to ``tier:synthetic-insight`` (dream-prompt.md Step 7 — ``tag``
+# stays: a needed cooperative-tier residual the tool-level deny can't scope
+# by kind). Web stays off too
 # (dreams run on corpus state; the precis ``web``/``websearch`` kinds go via
 # ``get``/``search``, not the built-in WebFetch/WebSearch). Explicit here
 # rather than via the opt-in envelope these standing passes never set.
 #
-# edit/delete/link are NOT in the tool-name deny: Step 7's correction flow
-# (2026-10 dream hygiene) edits a wrong dream or retires it + links a
-# ``contradicts`` edge, which needs those tools callable. The mutation box
+# edit/delete/link are NOT in the tool-name deny, and neither is the
+# ``dispatch`` profile's ``destroy`` (which carries delete): Step 7's
+# correction flow (2026-10 dream hygiene) edits a wrong dream or retires it
+# + links a ``contradicts`` edge, which needs those tools callable. And under
+# ``dispatch`` ``create`` carries put, edit, tag and link together, so no
+# tool-name deny could split it anyway. The mutation box
 # is enforced server-side instead — the verbs stay denied in the spawned
 # ``precis serve`` except on refs the scoped exemption
 # (``PRECIS_MCP_DENY_EXEMPT=memory:DREAM``) names, so a crafted paper
-# summary still cannot steer the dream into mutating arbitrary refs.
+# summary still cannot steer the dream into mutating arbitrary refs. The
+# server derives the legacy verb from the call's path, so a ``create`` with
+# ``path="memory/edit"`` is refused like an ``edit`` call was.
 _DREAM_DISALLOWED_TOOLS: tuple[str, ...] = (
     "WebFetch",
     "WebSearch",
@@ -615,9 +622,9 @@ def _apply_quest_anchor(prompt: str, store: Store) -> tuple[str, str | None]:
         f"{prompt}\n\n"
         f"## This cycle's quest anchor: {ref.title}  (quest:{ref.id})\n\n"
         "Make ONE of your two anchors (Step 2 or Step 4) a diverse-cone sample "
-        f'seeded off this quest:  search(like="quest:{ref.id}", angle={angle}, n=8)\n'
+        f"seeded off this quest:  {render_verb('search', None, like=f'quest:{ref.id}', angle=angle, n=8)}\n"
         'If that errors "has no embedding yet", fall back to:\n'
-        f'  search(q="{ref.title}", angle={angle}, n=8)\n'
+        f"  {render_verb('search', None, q=str(ref.title), angle=angle, n=8)}\n"
         "Keep your OTHER anchor FREE-ROAMING — do NOT quest-lock both. The wild,\n"
         "cross-domain leg is required; this is a nudge toward the quest, not a fence.",
         quest_handle,

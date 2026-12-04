@@ -57,8 +57,8 @@ TASK_A = (
     "You are designing a catalyst surface for the NO -> NH3 reaction. "
     f"{LIT_HINT}\n\n"
     "Build a Pd fcc(111) slab, size 3x3x4 (36 atoms), ~10 Angstrom vacuum, with "
-    "the bottom 2 layers frozen. Return ONLY the put(kind='structure') payload "
-    "JSON: an object with optional 'cell' and a list 'ops'. No prose, no code "
+    "the bottom 2 layers frozen. Return ONLY the payload of the structure/put "
+    "call, as JSON: an object with optional 'cell' and a list 'ops'. No prose, no code "
     "fences — the JSON object must be the last thing in your reply."
 )
 TASK_B = (
@@ -68,7 +68,7 @@ TASK_B = (
     '  {"op": "slab", "element": "Pd", "size": [3, 3, 4], "vacuum": 10.0, '
     '"fix_layers": 2}\n'
     "Your design knob: substitute exactly ONE top-layer Pd atom with a Cu "
-    "dopant. Return ONLY the put(kind='structure') payload JSON (object with "
+    "dopant. Return ONLY the structure/put payload JSON (object with "
     "'ops'). No prose, no code fences — JSON object last."
 )
 

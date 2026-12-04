@@ -650,8 +650,9 @@ def _mcp_read_hint(sql: str) -> str | None:
     if _MCP_TABLE_RE.search(text.upper()) and _MCP_PRED_RE.search(text.upper()):
         return (
             "hint: refs meta/status/tag reads are covered by the MCP — "
-            "get(kind, id, view='meta'|'tags'), search(kind=K, view='count'), "
-            "get(kind, id, q='...'); prefer those over prod-psql"
+            'get {"path": "<kind>/get", "id": "<id>", "view": "<meta|tags>"}, '
+            'search {"t": "<kind>", "view": "count"}, '
+            'get {"path": "<kind>/get", "id": "<id>", "q": "<q>"}; prefer those over prod-psql'
         )
     return None
 

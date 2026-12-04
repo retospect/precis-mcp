@@ -241,7 +241,7 @@ def test_trusted_empty_ladder_limit_widens(store: Any) -> None:
     h = QuestHandler(hub=Hub(store=store))
     body = h.get(id=qid, view="frontier", args={"trusted": True}).body
     assert "10 of 12" in body
-    assert "widen: get(kind='quest'" in body
+    assert 'widen: get {"path": "quest/get"' in body
     wide = h.get(id=qid, view="frontier", args={"trusted": True, "limit": 12}).body
     assert "12 of 12" in wide
     assert "more provisional" not in wide
@@ -255,7 +255,7 @@ def test_trusted_empty_ladder_continues_via_cursor(store: Any) -> None:
     first = h.get(id=qid, view="frontier", args={"trusted": True}).body
     import re
 
-    token = re.search(r"'cursor': '([^']+)'", first)
+    token = re.search(r'"cursor": "([^"]+)"', first)
     assert token is not None
     tail = h.get(
         id=qid, view="frontier", args={"trusted": True, "cursor": token.group(1)}

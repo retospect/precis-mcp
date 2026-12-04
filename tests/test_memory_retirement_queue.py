@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from precis.mcpd.verbcall import render_verb
 from precis.store import ChunkInsert, Store, Tag
 from precis.workers.memory_retirement import run_memory_retirement_pass
 
@@ -72,8 +73,8 @@ def test_retirement_files_one_replayable_todo_for_all_matches(store: Store) -> N
         "args": {"include_speculative": True},
     }
     assert (
-        f"`search(kind='memory', q={handle!r}, mode='lexical', "
-        "args={'include_speculative': True})`"
+        f"`{render_verb('search', 'memory', q=handle, mode='lexical', include_speculative=True)}"
+        "`"
     ) in text
     assert meta["retirement_reason"] == "Split by topic"
     assert set(meta["successors"]) == {f"me{ref.id}" for ref in successors}

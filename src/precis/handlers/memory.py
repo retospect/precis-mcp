@@ -238,6 +238,7 @@ from precis.handlers._numeric_ref import (
 )
 from precis.handlers._tag_redirect import redirect_long_tag_values
 from precis.handlers.plaintext import _require_find_and_text
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import KindSpec
 from precis.response import Response
 from precis.store import Tag
@@ -462,7 +463,7 @@ def _refuse_system_dream(tags: list[str] | None, *, verb: str) -> None:
         prefix, sep, value = stored.partition(":")
         if sep and prefix == "DREAM" and value in _DREAM_SYSTEM_VALUES:
             raise BadInput(
-                f"{verb}(kind='memory') cannot write {t!r} -- "
+                f"{verb} on the memory kind cannot write {t!r} -- "
                 f"DREAM:{value} is system-set provenance, "
                 "not author-writable",
                 next=(
@@ -493,14 +494,15 @@ def _refuse_system_stale(tags: list[str] | None, *, verb: str) -> None:
         head, sep, _ = stored.partition(":")
         if sep and head == "STALE":
             raise BadInput(
-                f"{verb}(kind='memory') cannot write {t!r} — "
+                f"{verb} on the memory kind cannot write {t!r} — "
                 "STALE: is system-set, not author-writable",
                 next=(
                     "STALE:retracted-premise is derived and recomputed "
                     "automatically by the retraction-ripple hook "
                     " whenever a retracts/raises-concern-about "
-                    "edge is added or removed — see get(kind='memory', "
-                    "id=N, view='argument') to read it, not tag() to set it"
+                    'edge is added or removed — see get {"path": "memory/get", '
+                    '"id": "<N>", "view": "argument"} to read it, not '
+                    'create {"path": "memory/tag"} to set it'
                 ),
             )
 
@@ -663,7 +665,7 @@ def _scratch_for_tags(
         raise BadInput(
             f"args['scratch_for'] must be a handle-shaped owner like "
             f"'td575121' or 'gr605669', got {scratch_for!r}",
-            next="put(kind='memory', text='…', args={'scratch_for': 'td<N>'})",
+            next='create {"path": "memory/put", "text": "…", "scratch_for": "td<N>"}',
         )
     owner = m.group(1)
     out = list(tags or [])
@@ -781,12 +783,12 @@ def _validate_meta(
             # name that route instead of the bare allowlist (gr725289).
             next_step = (
                 f"meta key(s) {edge_keys} annotate the creation edge, not "
-                "the memory: pass them on put(kind='memory', link='<target>', "
-                "rel='derived-from', meta={...}) so they land on the edge, "
+                'the memory: pass them on create {"path": "memory/put", "link": "<target>", "rel": "derived-from", "meta": {}}'
+                " so they land on the edge, "
                 "or drop them"
             )
         raise BadInput(
-            f"meta= key(s) {unknown} not writable on kind='memory'; "
+            f"meta= key(s) {unknown} not writable on the memory kind; "
             f"allowed keys: {list(_META_ALLOWED)}{ruling_note}",
             next=next_step,
         )
@@ -795,9 +797,9 @@ def _validate_meta(
         raise BadInput(
             f"meta= key(s) {sorted(ruling_keys)} only apply to a node tagged "
             f"{RULING_TAG!r}, and this one is not",
-            next="put(kind='memory', tags=['ruling'], text='…', "
-            "meta={'ruled_by': 'Reto'}) for a new ruling, or "
-            "tag(kind='memory', id=N, add=['ruling']) first",
+            next='create {"path": "memory/put", "tags": ["ruling"], "text": "…", "meta": {"ruled_by": "Reto"}}'
+            " for a new ruling, or "
+            'create {"path": "memory/tag", "id": "<N>", "add": ["ruling"]} first',
         )
     out: dict[str, Any] = {}
     if "hook" in meta:
@@ -1057,7 +1059,7 @@ class MemoryHandler(AuditedRetirementHandler):
         if id is None:
             raise BadInput(
                 "memory link requires id=",
-                next="link(kind='memory', id=<record>, target='kind:id', rel='...')",
+                next='create {"path": "memory/link", "id": "<record>", "target": "kind:id", "rel": "..."}',
             )
         if isinstance(id, list):
             if meta is not None or reason is not None:
@@ -1189,13 +1191,13 @@ class MemoryHandler(AuditedRetirementHandler):
             if sort is not None:
                 raise BadInput(
                     "sort= is not applied by id='/toc' — it orders by title",
-                    next="get(kind='memory', id='/toc')",
+                    next='get {"path": "memory/get", "id": "/toc"}',
                 )
             if closed_since is not None or closed_until is not None:
                 raise BadInput(
                     "closed_since=/closed_until= bound a closure list — "
                     "id='/toc' is the live forest",
-                    next="get(kind='memory', id='/toc')",
+                    next='get {"path": "memory/get", "id": "/toc"}',
                 )
             from precis.handlers._memory_toc import render_kind_toc
 
@@ -1223,7 +1225,6 @@ class MemoryHandler(AuditedRetirementHandler):
             _load_nodes,
         )
 
-        call = "get(kind='memory', id='/threads', args={'days': %d})"
         try:
             n = LIVE_THREAD_DAYS if days is None else int(str(days))
         except ValueError:
@@ -1232,7 +1233,7 @@ class MemoryHandler(AuditedRetirementHandler):
             raise BadInput(
                 f"days= must be a positive integer up to {_THREADS_MAX_DAYS}, "
                 f"got {days!r}",
-                next=call % LIVE_THREAD_DAYS,
+                next=render_verb("get", "memory", id="/threads", days=LIVE_THREAD_DAYS),
             )
         lines, total = _live_thread_lines(
             self.store, _load_nodes(self.store), days=n, now=None
@@ -1249,7 +1250,7 @@ class MemoryHandler(AuditedRetirementHandler):
         if older:
             out.append(
                 f"(+{older} older thread node{'' if older == 1 else 's'}: "
-                f"{call % min(2 * n, _THREADS_MAX_DAYS)})"
+                f"{render_verb('get', 'memory', id='/threads', days=min(2 * n, _THREADS_MAX_DAYS))})"
             )
         return Response(body="\n".join(out))
 
@@ -1271,7 +1272,6 @@ class MemoryHandler(AuditedRetirementHandler):
         from precis.handlers._memory_processing import _stamp, processing_report
         from precis.utils.memory_hubs import open_memory_gripes, review_todos
 
-        call = "get(kind='memory', id='/review', args={'hours': %d})"
         try:
             h = _REVIEW_STALL_HOURS if hours is None else int(str(hours))
         except ValueError:
@@ -1280,7 +1280,9 @@ class MemoryHandler(AuditedRetirementHandler):
             raise BadInput(
                 f"hours= must be a non-negative integer up to "
                 f"{_REVIEW_MAX_HOURS}, got {hours!r}",
-                next=call % _REVIEW_STALL_HOURS,
+                next=render_verb(
+                    "get", "memory", id="/review", hours=_REVIEW_STALL_HOURS
+                ),
             )
         refs = self.store.list_refs(kind=self.kind, order_by="updated_desc", limit=None)
         by_id = {int(r.id): r for r in refs}
@@ -1352,7 +1354,9 @@ class MemoryHandler(AuditedRetirementHandler):
                 f"- {handle} {r.title or ''} — {names} "
                 f"— oldest outstanding since {_stamp(oldest)}"
             )
-            out.append(f"  get(kind='memory', id='{handle}', view='processing')")
+            out.append(
+                f"  {render_verb('get', 'memory', id=str(handle), view='processing')}"
+            )
         if not stalled:
             out.append("none")
         return Response(body="\n".join(out))
@@ -1377,7 +1381,7 @@ class MemoryHandler(AuditedRetirementHandler):
             return Response(
                 body=(
                     "no sticky memories. pin one: "
-                    "tag(kind='memory', id=N, add=['sticky:thread'])"
+                    'create {"path": "memory/tag", "id": "<N>", "add": ["sticky:thread"]}'
                 )
             )
         header = (
@@ -1457,27 +1461,27 @@ class MemoryHandler(AuditedRetirementHandler):
         if days is not None:
             if id != "/threads":
                 raise BadInput(
-                    "days= only applies to get(kind='memory', id='/threads')",
-                    next="get(kind='memory', id='/threads', args={'days': 14})",
+                    'days= only applies to get {"path": "memory/get", "id": "/threads"}',
+                    next='get {"path": "memory/get", "id": "/threads", "days": 14}',
                 )
             self._check_list_id_view(id, view)
             if any(v is not None for v in (q, page, page_size, hours, _kw.get("sort"))):
                 raise BadInput(
-                    "id='/threads' takes only args={'days': N}",
-                    next="get(kind='memory', id='/threads', args={'days': 14})",
+                    'id=\'/threads\' takes only "days": "<N>"',
+                    next='get {"path": "memory/get", "id": "/threads", "days": 14}',
                 )
             return self._render_threads(days)
         if hours is not None:
             if id != "/review":
                 raise BadInput(
-                    "hours= only applies to get(kind='memory', id='/review')",
-                    next="get(kind='memory', id='/review', args={'hours': 6})",
+                    'hours= only applies to get {"path": "memory/get", "id": "/review"}',
+                    next='get {"path": "memory/get", "id": "/review", "hours": 6}',
                 )
             self._check_list_id_view(id, view)
             if any(v is not None for v in (q, page, page_size, _kw.get("sort"))):
                 raise BadInput(
-                    "id='/review' takes only args={'hours': N}",
-                    next="get(kind='memory', id='/review', args={'hours': 6})",
+                    'id=\'/review\' takes only "hours": "<N>"',
+                    next='get {"path": "memory/get", "id": "/review", "hours": 6}',
                 )
             return self._render_review(hours)
         if id == "/links" or (view == "links" and _kw.get("reason") == "missing"):
@@ -1498,13 +1502,13 @@ class MemoryHandler(AuditedRetirementHandler):
                 if limit is not None and str(limit) != str(page_size):
                     raise BadInput(
                         "page_size= and limit= disagree",
-                        next="get(kind='memory', id=N, view='log', args={'offset': 0, 'limit': 10})",
+                        next='get {"path": "memory/get", "id": "<N>", "view": "log", "offset": 0, "limit": 10}',
                     )
                 limit = page_size
             elif view not in {"members", "toc"} and id != "/toc":
                 raise BadInput(
                     "page_size= only applies to paged memory views",
-                    next="get(kind='memory', id=N, view='log', args={'offset': 0, 'limit': 10})",
+                    next='get {"path": "memory/get", "id": "<N>", "view": "log", "offset": 0, "limit": 10}',
                 )
             else:
                 _kw["page_size"] = page_size
@@ -1516,16 +1520,16 @@ class MemoryHandler(AuditedRetirementHandler):
             view not in {"members", "toc", "dependants"} or q is not None
         ):
             raise BadInput(
-                "depth= only applies to get(kind='memory', "
-                "view='members', 'toc' or 'dependants')",
-                next="get(kind='memory', id=N, view='members', args={'depth': 1})",
+                'depth= only applies to get {"path": "memory/get", '
+                '"view": "<members|toc|dependants>"}',
+                next='get {"path": "memory/get", "id": "<N>", "view": "members", "depth": 1}',
             )
         if any(v is not None for v in (hops, mermaid)) and (
             view != "environment" or q is not None
         ):
             raise BadInput(
-                "hops=/mermaid= only apply to get(kind='memory', view='environment')",
-                next="get(kind='memory', id=N, view='environment', args={'hops': 2})",
+                'hops=/mermaid= only apply to get {"path": "memory/get", "view": "environment"}',
+                next='get {"path": "memory/get", "id": "<N>", "view": "environment", "hops": 2}',
             )
         # The ~body read pages by character offset (gr685357): allowed on
         # a single ~body selector or the view='body' spelling, refused
@@ -1553,7 +1557,7 @@ class MemoryHandler(AuditedRetirementHandler):
             raise BadInput(
                 "offset= can only apply to memory view='members', 'log', "
                 "'toc', 'considerations' or the ~body read",
-                next="get(kind='memory', id='me<N>~body', args={'offset': 0})",
+                next='get {"path": "memory/get", "id": "me<N>~body", "offset": 0}',
             )
         if limit is not None and (
             view not in {"log", "considerations", "dependants"} or q is not None
@@ -1561,20 +1565,20 @@ class MemoryHandler(AuditedRetirementHandler):
             raise BadInput(
                 "limit= only applies to memory view='log', 'considerations' "
                 "or 'dependants'",
-                next="get(kind='memory', id=N, view='log')",
+                next='get {"path": "memory/get", "id": "<N>", "view": "log"}',
             )
         if payload_offset is not None and (
             view != "log" or q is not None or event_id is None
         ):
             raise BadInput(
                 "payload_offset= pages the JSON of one selected log "
-                "event — it needs view='log' and args={'event_id': N}",
-                next="get(kind='memory', id=N, view='log', args={'event_id': N})",
+                'event — it needs view=\'log\' and "event_id": "<N>"',
+                next='get {"path": "memory/get", "id": "<N>", "view": "log", "event_id": "<N>"}',
             )
         if event_id is not None and (view != "log" or q is not None):
             raise BadInput(
                 "event_id= only applies to memory view='log'",
-                next="get(kind='memory', id=N, view='log')",
+                next='get {"path": "memory/get", "id": "<N>", "view": "log"}',
             )
         if (
             payload_offset is not None
@@ -1584,8 +1588,7 @@ class MemoryHandler(AuditedRetirementHandler):
             raise BadInput(
                 "offset= and payload_offset= disagree — with event_id "
                 "they name the same payload character offset",
-                next="get(kind='memory', id=N, view='log', "
-                "args={'event_id': N, 'payload_offset': M})",
+                next='get {"path": "memory/get", "id": "<N>", "view": "log", "event_id": "<N>", "payload_offset": "<M>"}',
             )
         if any(v is not None for v in (rel, of_kind, direction)) and (
             view != "links" or q is not None
@@ -1593,8 +1596,7 @@ class MemoryHandler(AuditedRetirementHandler):
             raise BadInput(
                 "rel=/of_kind=/direction= only apply to memory view='links'",
                 next=(
-                    "get(kind='memory', id=N, view='links', "
-                    "args={'rel': 'part-of', 'direction': 'out'})"
+                    'get {"path": "memory/get", "id": "<N>", "view": "links", "rel": "part-of", "direction": "out"}'
                 ),
             )
         if view == "log" and any(
@@ -1607,7 +1609,7 @@ class MemoryHandler(AuditedRetirementHandler):
             ):
                 raise BadInput(
                     "log arguments require one whole memory id",
-                    next="get(kind='memory', id=N, view='log')",
+                    next='get {"path": "memory/get", "id": "<N>", "view": "log"}',
                 )
         if view == "log" and id is not None and not isinstance(id, list) and q is None:
             from precis.handlers._event_log_render import log_integer, render_event_log
@@ -1676,7 +1678,7 @@ class MemoryHandler(AuditedRetirementHandler):
             if not concrete or isinstance(id, list):
                 raise BadInput(
                     "view='processing' requires one memory id",
-                    next="get(kind='memory', id=N, view='processing')",
+                    next='get {"path": "memory/get", "id": "<N>", "view": "processing"}',
                 )
             from precis.handlers._memory_processing import processing_report
 
@@ -1692,8 +1694,7 @@ class MemoryHandler(AuditedRetirementHandler):
             if isinstance(id, list):
                 raise BadInput(
                     "view='environment' requires one memory id",
-                    next="get(kind='memory', id=N, view='environment', "
-                    "args={'hops': 2})",
+                    next='get {"path": "memory/get", "id": "<N>", "view": "environment", "hops": 2}',
                 )
             from precis.handlers import _memory_environment as env
 
@@ -1704,8 +1705,7 @@ class MemoryHandler(AuditedRetirementHandler):
             if not 1 <= n_hops <= env._HOPS_MAX:
                 raise BadInput(
                     f"hops= must be an integer in 1..{env._HOPS_MAX}, got {hops!r}",
-                    next="get(kind='memory', id=N, view='environment', "
-                    "args={'hops': 3})",
+                    next='get {"path": "memory/get", "id": "<N>", "view": "environment", "hops": 3}',
                 )
             ref = self._resolve_live_ref(self._coerce_id(id))
             return env.render_environment(
@@ -1727,8 +1727,8 @@ class MemoryHandler(AuditedRetirementHandler):
             if depth is not None or offset is not None:
                 raise BadInput(
                     "depth=/offset= bound one node's toc — the kind toc "
-                    "pages by args={'page': N, 'page_size': M}",
-                    next="get(kind='memory', id=N, view='toc', args={'depth': 1})",
+                    'pages by "page": "<N>", "page_size": "<M>"',
+                    next='get {"path": "memory/get", "id": "<N>", "view": "toc", "depth": 1}',
                 )
             from precis.handlers._memory_toc import render_kind_toc
 
@@ -1753,7 +1753,7 @@ class MemoryHandler(AuditedRetirementHandler):
             if isinstance(id, list):
                 raise BadInput(
                     "view='grounding' requires one memory id",
-                    next="get(kind='memory', id=N, view='grounding')",
+                    next='get {"path": "memory/get", "id": "<N>", "view": "grounding"}',
                 )
             from precis.handlers._memory_grounding import render_grounding_view
 
@@ -1766,7 +1766,7 @@ class MemoryHandler(AuditedRetirementHandler):
             if isinstance(id, list):
                 raise BadInput(
                     "view='considerations' requires one memory id",
-                    next="get(kind='memory', id=N, view='considerations')",
+                    next='get {"path": "memory/get", "id": "<N>", "view": "considerations"}',
                 )
             from precis.handlers._memory_considerations import (
                 render_considerations,
@@ -1782,8 +1782,13 @@ class MemoryHandler(AuditedRetirementHandler):
                 if parsed < minimum:
                     raise BadInput(
                         f"{name}= must be an integer >= {minimum}, got {value!r}",
-                        next="get(kind='memory', id=N, view='considerations', "
-                        f"args={{{name!r}: <int>}})",
+                        next=render_verb(
+                            "get",
+                            "memory",
+                            id="<N>",
+                            view="considerations",
+                            **{name: "<int>"},
+                        ),
                     )
                 return parsed
 
@@ -1822,7 +1827,7 @@ class MemoryHandler(AuditedRetirementHandler):
             if isinstance(id, list):
                 raise BadInput(
                     "view='trust' requires one memory id",
-                    next="get(kind='memory', id=N, view='trust')",
+                    next='get {"path": "memory/get", "id": "<N>", "view": "trust"}',
                 )
             ref = self._resolve_live_ref(self._coerce_id(id))
             return interpreted(
@@ -1882,7 +1887,7 @@ class MemoryHandler(AuditedRetirementHandler):
                 "· links, log, raw (generic)"
             )
             raise Unsupported(
-                f"unknown view {view!r} for kind='memory'",
+                f"unknown view {view!r} for the memory kind",
                 options=legal,
                 next=nexts,
             )
@@ -1924,7 +1929,7 @@ class MemoryHandler(AuditedRetirementHandler):
         from precis.utils.eye_render import _is_hub
 
         if _is_hub(self.store, ref.id):
-            hint = f"get(kind='memory', id={ref.id}, view='members')"
+            hint = f"{render_verb('get', 'memory', id=ref.id, view='members')}"
             resp = replace(resp, result_budget_hint=resp.result_budget_hint or hint)
         return resp
 
@@ -1941,9 +1946,6 @@ class MemoryHandler(AuditedRetirementHandler):
         header = f"# {len(ref_ids)} memory (batch, extent={extent!r})\n\n"
         page_cap = batch_view_page_cap()
         block_budget = page_cap - body_bytes(header)
-        selectors = f", q={q!r}" if q is not None else ""
-        if ring is not None:
-            selectors += f", args={{'ring': {ring!r}}}"
         blocks: list[str] = []
         used = body_bytes(header)
         with record_frame.nonce_scope():
@@ -1975,9 +1977,7 @@ class MemoryHandler(AuditedRetirementHandler):
                 if body_bytes(inner) > inner_budget:
                     # The scalar read, not a hub's members hint: the cut text
                     # can be the body, which view='members' does not show.
-                    whole_read = (
-                        f"get(kind='memory', id={rid}, extent={extent!r}{selectors})"
-                    )
+                    whole_read = f"{render_verb('get', 'memory', id=rid, extent=extent, q=q, ring=ring)}"
                     trailer = f"… cut — full read: {whole_read}"
                     lines: list[str] = []
                     size = body_bytes(trailer)
@@ -1998,8 +1998,8 @@ class MemoryHandler(AuditedRetirementHandler):
         rest = ref_ids[len(blocks) :]
         if rest:
             body += (
-                f"\n\n{len(rest)} more — next: get(kind='memory', "
-                f"id={rest!r}, extent={extent!r}{selectors})"
+                f"\n\n{len(rest)} more — next: "
+                f"{render_verb('get', 'memory', id=rest, extent=extent, q=q, ring=ring)}"
             )
         return Response(body=body, result_count=len(blocks))
 
@@ -2033,7 +2033,7 @@ class MemoryHandler(AuditedRetirementHandler):
         if off < 0:
             raise BadInput(
                 f"offset= must be a non-negative integer, got {offset!r}",
-                next=f"get(kind='memory', id={ref.id}, view='members')",
+                next=f"{render_verb('get', 'memory', id=ref.id, view='members')}",
             )
         n_depth: int | None = None
         if depth is not None:
@@ -2064,7 +2064,7 @@ class MemoryHandler(AuditedRetirementHandler):
             return Response(
                 body=(
                     f"no members past offset {off} — {total} total; "
-                    f"next: get(kind='memory', id={ref.id}, view='members')"
+                    f"next: {render_verb('get', 'memory', id=ref.id, view='members')}"
                 )
             )
         # Reserve room for the header + the continuation/footer lines so
@@ -2100,13 +2100,9 @@ class MemoryHandler(AuditedRetirementHandler):
         header = f"# memory {handle} — {total} part-of members{depth_note}"
         body = f"{header}\n" + "\n".join(lines)
         if end < total:
-            depth_arg = f", 'depth': {n_depth}" if n_depth else ""
-            if n_size is not None:
-                depth_arg += f", 'page_size': {n_size}"
             body += (
-                f"\n… {end} of {total} shown — next: get(kind='memory', "
-                f"id={ref.id}, view='members', "
-                f"args={{'offset': {end}{depth_arg}}})"
+                f"\n… {end} of {total} shown — next: "
+                f"{render_verb('get', 'memory', id=ref.id, view='members', offset=end, depth=n_depth if n_depth else None, page_size=n_size)}"
             )
         if non_memory:
             body += (
@@ -2134,20 +2130,20 @@ class MemoryHandler(AuditedRetirementHandler):
         if view is not None or q is not None:
             raise BadInput(
                 "a memory ~<section> read takes no view= or q=",
-                next="get(kind='memory', id=<id>~<section>)",
+                next='get {"path": "memory/get", "id": "<id>~<section>"}',
             )
         base, _, selector = id.partition("~")
         sel = selector.strip()
         if not sel:
             raise BadInput(
                 f"malformed memory id {id!r}: empty selector after '~'",
-                next="get(kind='memory', id=<id>~<section>)",
+                next='get {"path": "memory/get", "id": "<id>~<section>"}',
             )
         ref = self._resolve_live_ref(self._coerce_id(base))
         if offset is not None and sel != "body":
             raise BadInput(
                 f"offset= only pages the ~body read, not ~{sel}",
-                next=f"get(kind='memory', id='me{ref.id}~body', args={{'offset': 0}})",
+                next=f"{render_verb('get', 'memory', id=f'me{ref.id}~body', offset=0)}",
             )
         return self._render_section(ref, sel, offset=offset)
 
@@ -2182,15 +2178,15 @@ class MemoryHandler(AuditedRetirementHandler):
             raise NotFound(
                 f"no section ~{sel!r} in {handle}",
                 options=legal,
-                next=f"get(kind='memory', id='{handle}~{legal[0]}')",
+                next=f"{render_verb('get', 'memory', id=f'{handle}~{legal[0]}')}",
             )
         slug, title, text = match
         out = f"# memory {ref.id}~{slug} — {title}\n\n{record_frame.neutralize(text)}"
         out += render_next_section(
             [
-                (f"get(kind='memory', id={ref.id})", "the whole node"),
+                (f"{render_verb('get', 'memory', id=ref.id)}", "the whole node"),
                 (
-                    f"get(kind='memory', id={ref.id}, extent='fisheye+1hop')",
+                    f"{render_verb('get', 'memory', id=ref.id, extent='fisheye+1hop')}",
                     "read with linked neighbours",
                 ),
             ]
@@ -2200,8 +2196,7 @@ class MemoryHandler(AuditedRetirementHandler):
     def _body_page_call(self, ref_id: int, offset: int | None = None) -> str:
         """The paging call the ~body clip footer names (gr685357)."""
         handle = handle_registry.try_format(self.kind, ref_id) or str(ref_id)
-        extra = "" if offset is None else f", args={{'offset': {offset}}}"
-        return f"get(kind='memory', id='{handle}~body'{extra})"
+        return render_verb("get", "memory", id=f"{handle}~body", offset=offset)
 
     def _render_body(self, ref: Ref, *, offset: Any = None) -> Response:
         """The ``~body`` read — raw body prose, paged by character offset.
@@ -2269,7 +2264,12 @@ class MemoryHandler(AuditedRetirementHandler):
             Response(
                 body=f"# memory {ref.id}~body\n\n{text}"
                 + render_next_section(
-                    [(f"get(kind='memory', id={ref.id})", "header + links too")]
+                    [
+                        (
+                            f"{render_verb('get', 'memory', id=ref.id)}",
+                            "header + links too",
+                        )
+                    ]
                 ),
                 result_budget_hint=self._body_page_call(ref.id),
                 budget_fit=_fit_page,
@@ -2331,7 +2331,7 @@ class MemoryHandler(AuditedRetirementHandler):
             budget_outline=lambda: self._outline_text(id),
             result_budget_hint=resp.result_budget_hint
             or f"{self._body_page_call(self._coerce_id(id))} pages the body — "
-            "its cut footer names args={'offset': N} for the rest",
+            'its cut footer names "offset": "<N>" for the rest',
         )
 
     def _outline_text(self, id: Any) -> str | None:
@@ -2397,7 +2397,7 @@ class MemoryHandler(AuditedRetirementHandler):
         body += render_next_section(
             [
                 (
-                    f"get(kind='memory', id={first_live}, extent='fisheye+1hop')",
+                    f"{render_verb('get', 'memory', id=first_live, extent='fisheye+1hop')}",
                     "read one with its linked neighbours",
                 )
             ]
@@ -2424,7 +2424,7 @@ class MemoryHandler(AuditedRetirementHandler):
         if view is not None or q is not None:
             raise BadInput(
                 "a ~<section> batch takes no view= or q=",
-                next="get(kind='memory', id=['me<N>~body', ...])",
+                next='get {"path": "memory/get", "id": ["me<N>~body"]}',
             )
         blocks: list[str] = []
         for raw in ids:
@@ -2526,7 +2526,7 @@ class MemoryHandler(AuditedRetirementHandler):
             if id is None or isinstance(id, (list, bool)):
                 raise BadInput(
                     "mode='process' requires exactly one memory id",
-                    next="put(kind='memory', id=N, mode='process', args={'stages': ['embeddings']})",
+                    next='create {"path": "memory/put", "id": "<N>", "mode": "process", "stages": ["embeddings"]}',
                 )
             extras = (
                 text,
@@ -2549,7 +2549,7 @@ class MemoryHandler(AuditedRetirementHandler):
             ):
                 raise BadInput(
                     "mode='process' accepts only id, stages, action and wait_s",
-                    next=f"put(kind='memory', id={id!r}, mode='process', args={{'stages': ['embeddings']}})",
+                    next=f"{render_verb('put', 'memory', id=id, mode='process', stages=['embeddings'])}",
                 )
             ref = self._resolve_live_ref(self._coerce_id(id))
             return process_memory(
@@ -2558,16 +2558,16 @@ class MemoryHandler(AuditedRetirementHandler):
         if any(value is not None for value in (stages, action, wait_s)):
             raise BadInput(
                 "stages, action and wait_s require mode='process'",
-                next="put(kind='memory', id=N, mode='process', args={'stages': ['embeddings']})",
+                next='create {"path": "memory/put", "id": "<N>", "mode": "process", "stages": ["embeddings"]}',
             )
         if scratch_for is not None:
             tags = _scratch_for_tags(tags, untags, scratch_for)
         dry = normalize_dry_run(dry_run) is not None
         if id is not None and dry:
             raise BadInput(
-                "dry_run= previews a new memory; put(id=...) attaches a link "
-                "to an existing one",
-                next="put(kind='memory', text='...', title='...', dry_run=True)",
+                'dry_run= previews a new memory; create {"path": "memory/put", '
+                '"id": "<id>"} attaches a link to an existing one',
+                next='create {"path": "memory/put", "text": "...", "title": "...", "dry_run": true}',
             )
         if id is not None:
             return self._put_on_existing(
@@ -2681,7 +2681,7 @@ class MemoryHandler(AuditedRetirementHandler):
                 f"dream-thread memories are capped at {cap} per day "
                 f"({n_today} already live today)",
                 next="skip this thread, or fold it into an existing "
-                "thread memory via edit(mode='append')",
+                'thread memory via create {"path": "memory/edit", "mode": "append"}',
             )
         embedder = getattr(self.hub, "embedder", None)
         if embedder is None or not body.strip():
@@ -2722,8 +2722,8 @@ class MemoryHandler(AuditedRetirementHandler):
                 f"thread memory me{int(row[0])} already covers this "
                 f"(embedding distance {float(row[1]):.3f} "
                 f"<= {_THREAD_DUP_MAX_DISTANCE})",
-                next=f"edit(kind='memory', id={int(row[0])}, mode='append', "
-                "text='…') to add a follow-up, or skip the thread",
+                next=f"{render_verb('edit', 'memory', id=int(row[0]), mode='append', text='…')}"
+                " to add a follow-up, or skip the thread",
             )
 
     def _put_on_existing(
@@ -2754,10 +2754,10 @@ class MemoryHandler(AuditedRetirementHandler):
                 f"put creates new memories; memory id={n} already exists, "
                 "and mode=/untags=/unlink= are not put arguments",
                 next=(
-                    f"link(kind='memory', id={n}, target='kind:slug', mode='remove') "
+                    f"{render_verb('link', 'memory', id=n, target='kind:slug', mode='remove')} "
                     "to drop an edge / "
-                    f"tag(kind='memory', id={n}, remove=['...']) to drop a tag / "
-                    f"edit(kind='memory', id={n}, mode='replace', text='<new body>') "
+                    f"{render_verb('tag', 'memory', id=n, remove=['...'])} to drop a tag / "
+                    f"{render_verb('edit', 'memory', id=n, mode='replace', text='<new body>')} "
                     "to rewrite the body"
                 ),
             )
@@ -2768,12 +2768,10 @@ class MemoryHandler(AuditedRetirementHandler):
             raise BadInput(
                 f"put creates new memories; memory id={n} already exists",
                 next=(
-                    f"edit(kind='memory', id={n}, mode='replace', text='<new body>') / "
-                    f"edit(kind='memory', id={n}, mode='find-replace', "
-                    "find='<old>', text='<new>') / "
-                    f"edit(kind='memory', id={n}, args={{'title': '<title>', "
-                    "'hook': '<one-line index>'}}) to fix title/meta.hook / "
-                    f"put(kind='memory', text='...', link='memory:{n}', rel='part-of')"
+                    f"{render_verb('edit', 'memory', id=n, mode='replace', text='<new body>')} / "
+                    f"{render_verb('edit', 'memory', id=n, mode='find-replace', find='<old>', text='<new>')} / "
+                    f"{render_verb('edit', 'memory', id=n, title='<title>', hook='<one-line index>')} to fix title/meta.hook / "
+                    f"{render_verb('put', 'memory', text='...', link=f'memory:{n}', rel='part-of')}"
                 ),
             )
         before = self.store.count_links_for_refs([n]).get(n, 0)
@@ -2786,8 +2784,10 @@ class MemoryHandler(AuditedRetirementHandler):
             n,
             Response(
                 body=body
-                + f"\nlinked via link(); next time use link(kind='memory', id={n}, "
-                "target=..., rel=...)"
+                + (
+                    f'\nlinked via create {{"path": "memory/link"}}; next time use '
+                    f"{render_verb('link', 'memory', id=n, target='<target>', rel='<rel>')}"
+                )
             ),
         )
 
@@ -2821,7 +2821,7 @@ class MemoryHandler(AuditedRetirementHandler):
             raise BadInput(
                 f"creating a {self._sense()} requires text= (the body prose)",
                 next=(
-                    f"put(kind={self.kind!r}, text='the thought', title='short title')"
+                    f"{render_verb('put', self.kind, text='the thought', title='short title')}"
                 ),
             )
         body = text
@@ -2971,8 +2971,7 @@ class MemoryHandler(AuditedRetirementHandler):
         if text is None or not text.strip():
             raise BadInput(
                 f"creating a {self._sense()} requires text= (the body prose)",
-                next="put(kind='memory', text='the thought', title='short title', "
-                "dry_run=True)",
+                next='create {"path": "memory/put", "text": "the thought", "title": "short title", "dry_run": true}',
             )
         title = put_meta.get("title") or _derive_title(text)
         all_tags = [*self.default_tags_on_create, *(tags or [])]
@@ -3025,7 +3024,7 @@ class MemoryHandler(AuditedRetirementHandler):
         rows = [
             *draft_thread_dup_hint(self.store, draft),
             (
-                "get(kind='skill', id='precis-firstline-help')",
+                'get {"path": "skill/get", "id": "precis-firstline-help"}',
                 "title conventions (lead with the conclusion)",
             ),
             *draft_link_hints(self, draft),
@@ -3320,12 +3319,12 @@ class MemoryHandler(AuditedRetirementHandler):
                 if row is None:
                     raise NotFound(
                         f"memory {ref_id} not found",
-                        next="search(kind='memory', q='<topic>') for the live id",
+                        next='search {"t": "memory", "q": "<topic>"} for the live id',
                     )
                 if row[1] is not None:
                     raise Gone(
                         f"memory {ref_id} has been deleted",
-                        next="search(kind='memory', q='<topic>') for a live "
+                        next='search {"t": "memory", "q": "<topic>"} for a live '
                         "memory on the topic",
                     )
                 locked_body = next(
@@ -3530,7 +3529,7 @@ class MemoryHandler(AuditedRetirementHandler):
         return [
             *thread_dup_hint(self.store, ref_id),
             (
-                "get(kind='skill', id='precis-firstline-help')",
+                'get {"path": "skill/get", "id": "precis-firstline-help"}',
                 "title conventions (lead with the conclusion)",
             ),
             *link_hints(self, ref_id),
@@ -3703,7 +3702,7 @@ class MemoryHandler(AuditedRetirementHandler):
             if mode != "find-replace" or not find or text is None or ops is not None:
                 raise BadInput(
                     "replace_all requires a single find-replace operation",
-                    next="edit(kind='memory', id=N, find='old', text='new', match='all')",
+                    next='create {"path": "memory/edit", "id": "<N>", "find": "old", "text": "new", "match": "all"}',
                 )
             if replace_all is True or replace_all == "true":
                 if match not in ("unique", "all") or nth is not None:
@@ -3748,14 +3747,14 @@ class MemoryHandler(AuditedRetirementHandler):
                 resp = replace(
                     resp,
                     body=resp.body + f"\nCheck processing for {handles}: "
-                    f"get(kind='memory', id={pending_ids[0]}, view='processing') "
+                    f"{render_verb('get', 'memory', id=pending_ids[0], view='processing')} "
                     "before testing recall; check each listed memory.",
                 )
             return resp
         if id is None:
             raise BadInput(
-                "edit(kind='memory') requires id=",
-                next="edit(kind='memory', id=N, mode='replace', text='new body')",
+                'create {"path": "memory/edit"} requires id=',
+                next='create {"path": "memory/edit", "id": "<N>", "mode": "replace", "text": "new body"}',
             )
         require_mode(spec=self.spec, verb="edit", mode=mode)
         ref_id = self._coerce_id(id)
@@ -3792,10 +3791,10 @@ class MemoryHandler(AuditedRetirementHandler):
             ]
             if extra:
                 raise BadInput(
-                    f"edit(kind='memory', mode='audit') takes id= only — "
+                    f'create {{"path": "memory/edit", "mode": "audit"}} takes id= only — '
                     f"no {'/'.join(extra)}= (it re-runs the AUDIT detectors; "
                     "the body and meta are untouched)",
-                    next=f"edit(kind='memory', id={id!r}, mode='audit')",
+                    next=f"{render_verb('edit', 'memory', id=id, mode='audit')}",
                 )
             return self._edit_audit(ref_id, dry_mode=normalize_dry_run(dry_run))
         validate_stored_sections(self.store, ref_id)
@@ -3809,15 +3808,15 @@ class MemoryHandler(AuditedRetirementHandler):
                 raise BadInput(
                     "mode='delete' takes find= only",
                     next=(
-                        "edit(kind='memory', id=N, mode='delete', "
-                        "find='exact span to remove') — or mode='find-replace' "
+                        'create {"path": "memory/edit", "id": "<N>", "mode": "delete", "find": "exact span to remove"}'
+                        " — or mode='find-replace' "
                         "with text='' where the client passes it through"
                     ),
                 )
             if not find:
                 raise BadInput(
                     "mode='delete' requires find= (the exact span to remove)",
-                    next="edit(kind='memory', id=N, mode='delete', find='exact text')",
+                    next='create {"path": "memory/edit", "id": "<N>", "mode": "delete", "find": "exact text"}',
                 )
             mode, text = "find-replace", ""
         text, title = mask_secrets(text), mask_secrets(title)
@@ -3836,7 +3835,7 @@ class MemoryHandler(AuditedRetirementHandler):
             if "hook" in meta_clean:
                 raise BadInput(
                     "the hook was passed twice — hook= and meta={'hook': …}",
-                    next="edit(kind='memory', id=N, args={'hook': 'one-line index text'})",
+                    next='create {"path": "memory/edit", "id": "<N>", "hook": "one-line index text"}',
                 )
             meta_clean["hook"] = _validate_meta({"hook": hook})["hook"]
         new_title = title.strip() if isinstance(title, str) and title.strip() else None
@@ -3848,8 +3847,7 @@ class MemoryHandler(AuditedRetirementHandler):
                     "dict carries its own 'op': 'find-replace'|'insert'|"
                     "'append' (default 'find-replace')",
                     next=(
-                        f"edit(kind='memory', id={id}, "
-                        "args={'ops': [{'find': 'old', 'text': 'new'}, ...]})"
+                        f"{render_verb('edit', 'memory', id=id, ops=[{'find': 'old', 'text': 'new'}])}"
                     ),
                 )
             mixed = [
@@ -3872,8 +3870,7 @@ class MemoryHandler(AuditedRetirementHandler):
                     "where/match/nth; title=/rule=/warrant=/hook= still "
                     "apply to the whole call",
                     next=(
-                        f"edit(kind='memory', id={id}, "
-                        "args={'ops': [{'find': 'old', 'text': 'new'}, ...]})"
+                        f"{render_verb('edit', 'memory', id=id, ops=[{'find': 'old', 'text': 'new'}])}"
                     ),
                 )
             # ``title=`` / ``rule=`` / ``warrant=`` are ref-level, not
@@ -3943,16 +3940,15 @@ class MemoryHandler(AuditedRetirementHandler):
             and not meta_clean
         ):
             raise BadInput(
-                "edit(kind='memory') requires text=, title=, hook=, rule=, "
+                'create {"path": "memory/edit"} requires text=, title=, hook=, rule=, '
                 "warrant=, or meta=",
                 next=(
-                    "edit(kind='memory', id=N, mode='replace', text='new body') "
-                    "or edit(kind='memory', id=N, mode='find-replace', "
-                    "find='old', text='new') "
-                    "or edit(kind='memory', id=N, args={'title': 'new title', "
-                    "'hook': 'one-line index text'}) "
-                    "or edit(kind='memory', id=N, mode='replace', "
-                    "args={'warrant': 'updated justification'})"
+                    'create {"path": "memory/edit", "id": "<N>", "mode": "replace", "text": "new body"} '
+                    'or create {"path": "memory/edit", "id": "<N>", "mode": "find-replace", "find": "old", "text": "new"}'
+                    " "
+                    'or create {"path": "memory/edit", "id": "<N>", "title": "new title", "hook": "one-line index text"}'
+                    " "
+                    'or create {"path": "memory/edit", "id": "<N>", "mode": "replace", "warrant": "updated justification"}'
                 ),
             )
         meta_patch: dict[str, Any] = {}
@@ -4152,8 +4148,9 @@ class MemoryHandler(AuditedRetirementHandler):
             return resp
         return replace(
             resp,
-            body=resp.body + f"\n{reason}: get(kind='memory', id={ref_id}, "
-            "view='processing') before testing recall.",
+            body=resp.body
+            + f"\n{reason}: {render_verb('get', 'memory', id=ref_id, view='processing')}"
+            " before testing recall.",
         )
 
     def _processing_hint_reason(self, ref_id: int) -> str | None:
@@ -4201,16 +4198,15 @@ class MemoryHandler(AuditedRetirementHandler):
         shown = lead if len(lead) <= 120 else lead[:119].rstrip() + "…"
         anchor = lead if len(lead) <= 120 else lead[:60]
         if displayed.count(anchor) == 1:
-            action = (
-                f"edit(kind='memory', id={ref_id}, mode='find-replace', "
-                f"find={anchor!r}, text='Left: …')"
-            )
+            action = f"{render_verb('edit', 'memory', id=ref_id, mode='find-replace', find=anchor, text='Left: …')}"
         else:
-            action = f"edit(kind='memory', id={ref_id}, mode='replace', text='…')"
+            action = (
+                f"{render_verb('edit', 'memory', id=ref_id, mode='replace', text='…')}"
+            )
         return (
             f"lead line still reads {shown!r} — still true? update: "
             f"{action} · finished: "
-            f"delete(kind='memory', id={ref_id})"
+            f"{render_verb('delete', 'memory', id=ref_id)}"
         )
 
     @staticmethod
@@ -4381,7 +4377,7 @@ class MemoryHandler(AuditedRetirementHandler):
                 f"memory {ref_id} {what} exhausted its lock-retry budget"
                 + self._lock_holder_report(ref_id),
                 next=(
-                    f"get(kind='memory', id={ref_id}, view='processing') "
+                    f"{render_verb('get', 'memory', id=ref_id, view='processing')} "
                     "to see the worker stages still writing this node, "
                     "then retry the edit — a fresh or just-edited memory "
                     "is processed in the background; if it repeats, file "
@@ -4484,12 +4480,12 @@ class MemoryHandler(AuditedRetirementHandler):
                 if row is None:
                     raise NotFound(
                         f"memory {ref_id} not found",
-                        next="search(kind='memory', q='<topic>') for the live id",
+                        next='search {"t": "memory", "q": "<topic>"} for the live id',
                     )
                 if row[1] is not None:
                     raise Gone(
                         f"memory {ref_id} has been deleted",
-                        next="search(kind='memory', q='<topic>') for a live "
+                        next='search {"t": "memory", "q": "<topic>"} for a live '
                         "memory on the topic",
                     )
                 old_body = self.store.chunks.replace_body_chunk(
@@ -4507,7 +4503,7 @@ class MemoryHandler(AuditedRetirementHandler):
                     raise BadInput(
                         f"memory {ref_id} changed during the edit; nothing written",
                         next=(
-                            f"get(kind='memory', id={ref_id}), then retry the "
+                            f"{render_verb('get', 'memory', id=ref_id)}, then retry the "
                             "anchored edit against the current body"
                         ),
                     )
@@ -4624,10 +4620,10 @@ class MemoryHandler(AuditedRetirementHandler):
                 "memory mention synchronization failed in the database; "
                 "the memory write did not commit",
                 next=(
-                    f"get(kind='memory', id={ref_id}), then retry the edit "
+                    f"{render_verb('get', 'memory', id=ref_id)}, then retry the edit "
                     "against the current memory"
                     if replace
-                    else "retry the original put(kind='memory', ...) with the same arguments"
+                    else 'retry the original create {"path": "memory/put"} with the same arguments'
                 ),
             )
         return added
@@ -4682,14 +4678,12 @@ class MemoryHandler(AuditedRetirementHandler):
                 f"mode={mode!r} requires find= (the exact text to locate)",
                 next=(
                     (
-                        f"edit(kind='memory', id={ref_id}, mode='insert', "
-                        "find='exact text', text='text to insert', where='after')"
+                        f"{render_verb('edit', 'memory', id=ref_id, mode='insert', find='exact text', text='text to insert', where='after')}"
                     )
                     if mode == "insert"
-                    else "edit(kind='memory', id=N, mode='find-replace', "
-                    "find='exact text', text='replacement') — or, to overwrite "
-                    "the whole body, edit(kind='memory', id=N, mode='replace', "
-                    "text='new body')"
+                    else 'create {"path": "memory/edit", "id": "<N>", "mode": "find-replace", "find": "exact text", "text": "replacement"}'
+                    " — or, to overwrite "
+                    'the whole body, create {"path": "memory/edit", "id": "<N>", "mode": "replace", "text": "new body"}'
                 ),
             )
         op_kind = (
@@ -4743,7 +4737,7 @@ class MemoryHandler(AuditedRetirementHandler):
             raise BadInput(
                 f"edit would leave {label} with an empty body",
                 next=(
-                    f"delete(kind='memory', id={ref.id}) to remove the memory, "
+                    f"{render_verb('delete', 'memory', id=ref.id)} to remove the memory, "
                     "or edit with replacement text"
                 ),
             )
@@ -4853,7 +4847,9 @@ class MemoryHandler(AuditedRetirementHandler):
         if not text or not text.strip():
             raise BadInput(
                 "mode='append' requires text= (the text to tack on)",
-                next=(f"edit(kind='memory', id={ref_id}, mode='append', text='...')"),
+                next=(
+                    f"{render_verb('edit', 'memory', id=ref_id, mode='append', text='...')}"
+                ),
             )
         anchors = [
             name
@@ -4872,8 +4868,8 @@ class MemoryHandler(AuditedRetirementHandler):
                 f"mode='append' takes no anchors ({'/'.join(anchors)}= given) — "
                 "it always writes at the end of the body",
                 next=(
-                    f"edit(kind='memory', id={ref_id}, mode='append', "
-                    "text='...') — or mode='insert' with find= to anchor "
+                    f"{render_verb('edit', 'memory', id=ref_id, mode='append', text='...')}"
+                    " — or mode='insert' with find= to anchor "
                     "inside the body"
                 ),
             )
@@ -5040,8 +5036,7 @@ class MemoryHandler(AuditedRetirementHandler):
             raise BadInput(
                 "ops= must be a non-empty list of op dicts",
                 next=(
-                    "edit(kind='memory', id=N, ops=[{'find': 'old', "
-                    "'text': 'new'}, ...])"
+                    'create {"path": "memory/edit", "id": "<N>", "ops": [{"find": "old", "text": "new"}]}'
                 ),
             )
         ref = self._resolve_live_ref(ref_id)
@@ -5094,7 +5089,7 @@ class MemoryHandler(AuditedRetirementHandler):
             raise BadInput(
                 f"ops= would leave {label} with an empty body",
                 next=(
-                    f"delete(kind='memory', id={ref.id}) to remove the "
+                    f"{render_verb('delete', 'memory', id=ref.id)} to remove the "
                     "memory, or keep some body text"
                 ),
             )
@@ -5182,7 +5177,7 @@ class MemoryHandler(AuditedRetirementHandler):
         if not isinstance(text, str) or not text.strip():
             raise BadInput(
                 "'op': 'append' requires 'text' (the text to tack on)",
-                next="edit(kind='memory', id=N, args={'ops': [{'op': 'append', 'text': '...'}]})",
+                next='create {"path": "memory/edit", "id": "<N>", "ops": [{"op": "append", "text": "..."}]}',
             )
         text = mask_secrets(text)
         anchored = [
@@ -5219,8 +5214,7 @@ class MemoryHandler(AuditedRetirementHandler):
             raise BadInput(
                 f"'op': {op_kind!r} requires 'find' (the exact text to locate)",
                 next=(
-                    "edit(kind='memory', id=N, args={'ops': [{'op': 'find-replace', "
-                    "'find': 'old text', 'text': 'new text'}]})"
+                    'create {"path": "memory/edit", "id": "<N>", "ops": [{"op": "find-replace", "find": "old text", "text": "new text"}]}'
                 ),
             )
         text = raw.get("text")
@@ -5229,8 +5223,7 @@ class MemoryHandler(AuditedRetirementHandler):
                 f"'op': {op_kind!r} requires 'text' — pass 'text': '' to "
                 "delete the matched span",
                 next=(
-                    "edit(kind='memory', id=N, args={'ops': [{'op': 'find-replace', "
-                    "'find': 'old text', 'text': 'new text'}]})"
+                    'create {"path": "memory/edit", "id": "<N>", "ops": [{"op": "find-replace", "find": "old text", "text": "new text"}]}'
                 ),
             )
         before = raw.get("before", "")
@@ -5466,7 +5459,7 @@ class MemoryHandler(AuditedRetirementHandler):
         return BadInput(
             cause,
             next=(
-                f"get(kind='memory', id='me{ref.id}~body'), then retry "
+                f"{render_verb('get', 'memory', id=f'me{ref.id}~body')}, then retry "
                 f"with an anchor from the body prose{title_next}"
             ),
         )
@@ -5720,14 +5713,13 @@ class MemoryHandler(AuditedRetirementHandler):
         if group_by is not None and view != "count":
             raise BadInput(
                 "group_by= only applies to view='count'",
-                next="search(kind='memory', view='count', args={'group_by': 'tag:SPACE'})",
+                next='search {"t": "memory", "view": "count", "group_by": "tag:SPACE"}',
             )
         if (detector is not None or members is not None) and view != "smells":
             raise BadInput(
                 "detector=/members= require view='smells'",
                 next=(
-                    "search(kind='memory', view='smells', args={'under': 'me<hub>', "
-                    "'detector': '<detector>', 'members': True})"
+                    'search {"t": "memory", "view": "smells", "under": "me<hub>", "detector": "<detector>", "members": true}'
                 ),
             )
         id_lo, id_hi = _parse_id_range(id_min, id_max, kind=self.kind)
@@ -5774,7 +5766,7 @@ class MemoryHandler(AuditedRetirementHandler):
             if rejected:
                 raise BadInput(
                     f"{', '.join(rejected)}= is not applied by view='reads'",
-                    next="search(kind='memory', view='reads', args={'space': 'repo-dev'})",
+                    next='search {"t": "memory", "view": "reads", "space": "repo-dev"}',
                 )
             return self._domain_space_footer(
                 render_reads(
@@ -5807,7 +5799,7 @@ class MemoryHandler(AuditedRetirementHandler):
         if any(value is not None for value in (space, min_chars, min_reads)):
             raise BadInput(
                 "space=/min_chars=/min_reads= require view='reads'",
-                next="search(kind='memory', view='reads')",
+                next='search {"t": "memory", "view": "reads"}',
             )
         if sort is not None:
             kw["sort"] = sort
@@ -5923,7 +5915,7 @@ class MemoryHandler(AuditedRetirementHandler):
             if rejected:
                 raise BadInput(
                     f"{', '.join(rejected)}= is not applied by view='toc'",
-                    next="search(kind='memory', tags=['spec:*'], view='toc')",
+                    next='search {"t": "memory", "tags": ["spec:*"], "view": "toc"}',
                 )
             return self._domain_space_footer(
                 render_tag_toc(
@@ -6002,16 +5994,14 @@ class MemoryHandler(AuditedRetirementHandler):
             # The queue listing names the re-audit door (gr688899): a
             # flag that went stale without a body write clears through
             # edit(mode='audit'), one node at a time — no prose rewrite.
-            example = (
-                f"'me{resp.result_ids[0]}'" if resp.result_ids else "'<a hit above>'"
-            )
+            example = f"me{resp.result_ids[0]}" if resp.result_ids else "<a hit above>"
             resp = replace(
                 resp,
                 body=resp.body.rstrip()
                 + render_next_section(
                     [
                         (
-                            f"edit(kind='memory', id={example}, mode='audit')",
+                            render_verb("edit", "memory", id=example, mode="audit"),
                             "re-run every AUDIT detector on one memory",
                         )
                     ]
@@ -6214,9 +6204,9 @@ class MemoryHandler(AuditedRetirementHandler):
                 f"{'/'.join(unapplied or ['page'])}= is not applied by "
                 "view='rulings' — it lists every matching ruling in one page",
                 next=(
-                    "search(kind='memory', tags=['ruling'], view='rulings') · "
+                    'search {"t": "memory", "tags": ["ruling"], "view": "rulings"} · '
                     "all statuses: args={'status': '*'} · find one by text: "
-                    "search(kind='memory', q='<words>', tags=['ruling'])"
+                    'search {"t": "memory", "q": "<words>", "tags": ["ruling"]}'
                 ),
             )
         body, ruling_ids = render_rulings(
@@ -6280,9 +6270,9 @@ class MemoryHandler(AuditedRetirementHandler):
             chunk_scope = None
         if chunk_scope not in (None, "title", "body"):
             raise BadInput(
-                f"unknown scope {scope!r} for search(kind='memory')",
+                f'unknown scope {scope!r} for search {{"t": "memory"}}',
                 options=["title", "body", "a memory handle (alias of under=)"],
-                next="search(kind='memory', q='<words>', scope='title')",
+                next='search {"t": "memory", "q": "<words>", "scope": "title"}',
             )
         if view is None or view == "count":
             return super().search(
@@ -6303,7 +6293,7 @@ class MemoryHandler(AuditedRetirementHandler):
             )
         if view != "index":
             raise BadInput(
-                f"unknown view {view!r} for search(kind='memory')",
+                f'unknown view {view!r} for search {{"t": "memory"}}',
                 options=[
                     "index",
                     "count",
@@ -6314,8 +6304,7 @@ class MemoryHandler(AuditedRetirementHandler):
                     "toc",
                 ],
                 next=(
-                    "search(kind='memory', q='<task>', tags=['SPACE:repo-dev'], "
-                    "view='index')"
+                    'search {"t": "memory", "q": "<task>", "tags": ["SPACE:repo-dev"], "view": "index"}'
                 ),
             )
         if not (q and q.strip()):
@@ -6328,8 +6317,7 @@ class MemoryHandler(AuditedRetirementHandler):
                 raise BadInput(
                     "under= reached the handler without a resolved member "
                     "set — it resolves on the dispatch surface",
-                    next="search(kind='memory', view='index', "
-                    "args={'under': '<handle>'})",
+                    next='search {"t": "memory", "view": "index", "under": "<handle>"}',
                 )
             return self._index_listing(
                 tags,
@@ -6528,7 +6516,7 @@ class MemoryHandler(AuditedRetirementHandler):
             raise BadInput(
                 f"page=/page_size= must be integers, got page={page!r} "
                 f"page_size={page_size!r}",
-                next="search(kind='memory', view='index', args={'page': 1})",
+                next='search {"t": "memory", "view": "index", "page": 1}',
             ) from None
         budget = max(200, result_context_cap() - _PAGED_FOOTER_BYTES)
         pages: list[list[tuple[int, str]]] = []
@@ -6569,34 +6557,29 @@ class MemoryHandler(AuditedRetirementHandler):
         shown = sum(len(c) for c in pages)
         more = len(refs) - shown
         if more > 0:
-            args_echo = [f"'page': {page + 1}", f"'page_size': {page_size}"]
+            args_echo: dict[str, Any] = {"page": page + 1, "page_size": page_size}
             if id_min is not None:
-                args_echo.append(f"'id_min': {id_min}")
+                args_echo["id_min"] = id_min
             if id_max is not None:
-                args_echo.append(f"'id_max': {id_max}")
+                args_echo["id_max"] = id_max
             if under is not None:
-                args_echo.append(f"'under': {under!r}")
+                args_echo["under"] = under
                 if depth is not None:
-                    args_echo.append(f"'depth': {depth!r}")
+                    args_echo["depth"] = depth
             elif include_ref_ids is not None:
                 # The filter came from a facet the handler can't re-spell
                 # (cited=/raw include_ref_ids=) — echo the resolved ids so
                 # the next call pages the same set.
-                args_echo.append(
-                    f"'include_ref_ids': {sorted({int(i) for i in include_ref_ids})}"
-                )
+                args_echo["include_ref_ids"] = sorted({int(i) for i in include_ref_ids})
             if exclude_ref_ids:
-                args_echo.append(
-                    f"'exclude_ref_ids': {sorted({int(i) for i in exclude_ref_ids})}"
-                )
+                args_echo["exclude_ref_ids"] = sorted({int(i) for i in exclude_ref_ids})
             # Echo the caller's tag spellings, not the normalized
             # filter — ``~``/``=OPEN:`` emissions don't parse back, so
             # replaying them changed the filter and dropped the rest
             # of the results (gr802627 review).
-            tags_echo = f", tags={tags!r}" if tags else ""
             body += (
-                f"\n… {more} more — next: search(kind='memory'{tags_echo}, "
-                f"view='index', args={{{', '.join(args_echo)}}})"
+                f"\n… {more} more — next: "
+                f"{render_verb('search', 'memory', tags=tags or None, view='index', **args_echo)}"
             )
         return Response(
             body=body,
@@ -6680,7 +6663,7 @@ class MemoryHandler(AuditedRetirementHandler):
                 raise BadInput(
                     f"supersede: id={mid} is not a live memory "
                     "(wrong kind, missing, or already deleted)",
-                    next=f"get(kind='memory', id={mid}) to check",
+                    next=f"{render_verb('get', 'memory', id=mid)} to check",
                 )
             originals.append(ref)
 
@@ -6819,7 +6802,7 @@ def _roundtrip_rows(title: str, me: str) -> list[tuple[str, str]]:
         return []
     return [
         (
-            f"search(kind='memory', q={title!r}, view='index')",
+            f"{render_verb('search', 'memory', q=title, view='index')}",
             f"round-trip: if {me} is not listed, ranking or the recall "
             "gap/corpus cut may hide it — put the task words in title=/meta.hook",
         )

@@ -65,7 +65,7 @@ HOOK_CMD = (
 )
 # The ripgrep→python-kind nudge: a Grep tool call or a bare rg/grep Bash
 # inside a precis-mcp checkout gets the same pattern mirrored through
-# search(kind='python', mode='pattern') on the local MCP, advisory-only
+# search {"t": "python", "mode": "pattern"} on the local MCP, advisory-only
 # (exit 0 — the call still runs; the python-kind digest rides as context).
 PYKIND_HOOK_CMD = (
     'f=scripts/hooks/kimi-grep-python-kind.py; [ -x "$f" ] || exit 0; '

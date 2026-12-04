@@ -27,7 +27,7 @@ from precis import server
 from precis.users import WebUser
 
 _BANNER = "precis: verbs … Kinds unavailable: patent (prohibited)."
-_VOICE = "Talking by voice? get(kind='skill', id='precis-voice-chat-help')."
+_VOICE = 'Talking by voice? get {"path": "skill/get", "id": "precis-voice-chat-help"}.'
 
 
 @asynccontextmanager
@@ -114,7 +114,10 @@ def test_authenticated_banner_includes_one_live_voice_pointer(
     assert server.mcp.instructions.count(_VOICE) == 1
     instructions = server._authenticated_instructions(user, server.mcp.instructions)
     assert instructions.count(_VOICE) == 1
-    assert instructions.count("get(kind='skill', id='precis-key-memory-help')") == 1
+    assert (
+        instructions.count('get {"path": "skill/get", "id": "precis-key-memory-help"}')
+        == 1
+    )
     assert "precis-word-handles-help" not in instructions
 
 

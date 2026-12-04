@@ -24,13 +24,13 @@ stays with a human.
 ## What to read
 
 ```python
-get(kind="alert", id="/health")                  # every health check's verdict
-search(kind="alert", tags=["severity:critical"])  # what is open right now
-get(kind="job", id="/claim")                      # what the claim substrate lets run, per type and host
-get(kind="job", id="/throughput")                 # is the fleet claiming and finishing work
-get(kind="job", id="/logs?handler=<cadence>&since=24&level=WARNING")  # the cadence's own warnings
-get(kind="skill", id="precis-status")             # the build serving this process
-search(kind="gripe", q="<the cadence or the error text>")  # related open gripes
+get {"path": "alert/get", "id": "/health"}                  # every health check's verdict
+search {"t": "alert", "tags": ["severity:critical"]}  # what is open right now
+get {"path": "job/get", "id": "/claim"}                      # what the claim substrate lets run, per type and host
+get {"path": "job/get", "id": "/throughput"}                 # is the fleet claiming and finishing work
+get {"path": "job/get", "id": "/logs?handler=<cadence>&since=24&level=WARNING"}  # the cadence's own warnings
+get {"path": "skill/get", "id": "precis-status"}             # the build serving this process
+search {"t": "gripe", "q": "<the cadence or the error text>"}  # related open gripes
 ```
 
 Read the recent jobs and log lines of THIS cadence, not the whole fleet. The

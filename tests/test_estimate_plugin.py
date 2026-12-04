@@ -409,7 +409,7 @@ def test_dedup_without_quest_context_names_the_arg(
     ref_id = _save_structure(store, "pd-no-quest", _slab_scene())
     resp = struct_handler.get(id=handle_registry.format_handle("structure", ref_id))
     assert "no quest context given" in resp.body
-    assert "args={'quest'" in resp.body or 'args={"quest"' in resp.body
+    assert '"quest"' in resp.body or '"quest"' in resp.body
 
 
 #: Three alloyed slabs (a vendored-metal dopant swapped into a Pd slab) with

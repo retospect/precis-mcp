@@ -21,6 +21,7 @@ this as strictly additive).
 
 from __future__ import annotations
 
+from precis.mcpd.verbcall import render_verb
 from precis.skill_index.graph import SkillGraph, build_skill_graph
 from precis.utils.skill_common import parse_frontmatter
 
@@ -96,5 +97,5 @@ def kind_skill_hint(kind: str, *, cap: int = _HINT_CAP) -> str | None:
         return None
     if not slugs:
         return None
-    calls = " · ".join(f"get(kind='skill', id='{s}')" for s in slugs[:cap])
+    calls = " · ".join(f"{render_verb('get', 'skill', id=str(s))}" for s in slugs[:cap])
     return f"skills for kind={kind!r}: {calls}"

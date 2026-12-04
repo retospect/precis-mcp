@@ -488,7 +488,7 @@ class TestIdentifierCollisionPointer:
             _call(handler, loser2, winner2)
         msg2 = str(exc2.value)
         assert "year unknown" in msg2 and f"pa{winner2}" in msg2
-        assert "year=" in str(exc2.value.next)
+        assert '"year":' in str(exc2.value.next)
 
     def test_under_token_floor_describes_limit_not_retire(
         self, store: Store, handler: PaperHandler

@@ -1001,7 +1001,7 @@ def _reply_target(message: discord.Message) -> Any:
 # is the standout: knowing kind+id tells you "fetching the librarian's
 # transcript", not the opaque "she's calling get". Other tools just
 # render as their bare name.
-_PROGRESS_ARG_KEYS = ("kind", "id", "view", "q", "scope")
+_PROGRESS_ARG_KEYS = ("kind", "t", "id", "view", "q", "scope")
 _PROGRESS_VALUE_MAXLEN = 40
 
 
@@ -1046,6 +1046,12 @@ def _format_tool_call(name: str, args: dict[str, Any] | None) -> str:
             if key not in args:
                 continue
             bits.append(f"{key}={_repr_short(args[key])}")
+        path = args.get("path")
+        if isinstance(path, str) or "t" in args:
+            tool = name.removeprefix("mcp__precis__")
+            if isinstance(path, str):
+                bits.insert(0, path[:_PROGRESS_VALUE_MAXLEN])
+            return f"`{tool} {' '.join(bits)}`"
         if bits:
             return f"`{name}({', '.join(bits)})`"
     return f"`{name}`"

@@ -192,7 +192,7 @@ def test_name_alias_still_selects_block_with_deprecation_hint(
         line.split("\t") for line in body.splitlines() if line.startswith("tube\t")
     )
     assert row[:2] == ["tube", "1"]
-    assert "args={'name': ...} is a deprecated alias" in body
+    assert '"name": "<name>" is a deprecated alias' in body
 
 
 def test_get_dispatch_and_args_gate_are_read_only(
@@ -210,7 +210,7 @@ def test_get_dispatch_and_args_gate_are_read_only(
     row = body.splitlines()[-1].split("\t")
     assert row[:2] == ["tube", "1"]
     assert [float(value) for value in row[2:]] == pytest.approx([0.1] * 3)
-    with pytest.raises(BadInput, match="requires args"):
+    with pytest.raises(BadInput, match='requires "block"'):
         handler.get(id="stored", view="surface_deviation", args={"target": TARGET})
     for key in ("state", "rotation", "scale"):
         with pytest.raises(BadInput):
@@ -1071,11 +1071,11 @@ def test_public_get_missing_design_rejects_deviation_only(
     assert all(
         token in correction
         for token in [
-            "id='<design>'",
-            "'block'",
-            "'target'",
-            "'features'",
-            "view='surface_deviation'",
+            '"id": "<design>"',
+            '"block"',
+            '"target"',
+            '"features"',
+            '"view": "surface_deviation"',
         ]
     )
     assert store.loads == 0

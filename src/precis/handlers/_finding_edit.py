@@ -20,6 +20,7 @@ from precis.handlers import _finding_hypothesis
 from precis.handlers._finding_common import fetch_ref_any_kind
 from precis.handlers.plaintext import _require_find_and_text
 from precis.identity import make_pub_id, make_taproot_hub_paper_id
+from precis.mcpd.verbcall import render_verb
 from precis.nanopub.reopen import reopen as reopen_publish_row
 from precis.nanopub.supersede import supersede as supersede_publish_row
 from precis.response import Response
@@ -279,7 +280,7 @@ def edit(
             value = scope_meta.pop(key)
             if not isinstance(value, str):
                 raise BadInput(
-                    f"edit(kind='finding') meta[{key!r}] must be a string",
+                    f'create {{"path": "finding/edit"}} meta[{key!r}] must be a string',
                     next=f"Supply a string for meta[{key!r}] or omit the key.",
                 )
             attribution[key] = value
@@ -292,13 +293,12 @@ def edit(
         # whether or not the caller meant it); a direct in-process call
         # still gets the loud version rather than a silent drop.
         raise BadInput(
-            f"edit(kind='finding') only supports mode='find-replace' | "
+            f'create {{"path": "finding/edit"}} only supports mode=\'find-replace\' | '
             f"'replace' (the body edit), got {mode!r} — every other op "
             "takes no mode=",
             options=["find-replace", "replace"],
             next=(
-                "edit(kind='finding', id='fi<N>', mode='find-replace', "
-                "find='<exact span>', text='<replacement>')"
+                'create {"path": "finding/edit", "id": "fi<N>", "mode": "find-replace", "find": "<exact span>", "text": "<replacement>"}'
             ),
         )
     anchors_given = any(
@@ -337,27 +337,30 @@ def edit(
     exclusive = [g for g in given if not (rescoping and g == "title")]
     if len(exclusive) > 1:
         raise BadInput(
-            "edit(kind='finding') accepts exactly one of pick_candidate, "
+            'create {"path": "finding/edit"} accepts exactly one of pick_candidate, '
             "title (optionally with meta={'scope': …}), unacquirable_note, "
             "testable_by=/motivation=, reopen, supersede, or a body edit (find=/text= with "
             f"mode='find-replace'|'replace') — got {', '.join(given)}",
             next=(
-                "edit(kind='finding', id=<N>, pick_candidate='<cite_key>') / "
-                "edit(kind='finding', id='fi<N>', title='<reworded claim>') / "
-                "edit(kind='finding', id=<N>, unacquirable_note='<why>') / "
-                "edit(kind='finding', id='fi<N>', testable_by='<sharpened "
-                "experiment>') / "
-                "edit(kind='finding', id='fi<N>', meta={'scope': {...}}) / "
-                "edit(kind='finding', id='fi<N>', mode='find-replace', "
-                "find='<span>', text='<replacement>')"
+                'create {"path": "finding/edit", "id": "<N>", "pick_candidate": "<cite_key>"} / '
+                'create {"path": "finding/edit", "id": "fi<N>", "title": "<reworded claim>"} / '
+                'create {"path": "finding/edit", "id": "<N>", "unacquirable_note": "<why>"} / '
+                'create {"path": "finding/edit", "id": "fi<N>", "testable_by": "<sharpened experiment>"}'
+                " / "
+                'create {"path": "finding/edit", "id": "fi<N>", "meta": {"scope": {}}} / '
+                'create {"path": "finding/edit", "id": "fi<N>", "mode": "find-replace", "find": "<span>", "text": "<replacement>"}'
             ),
         )
     if reopen or supersede:
         operation = "reopen" if reopen else "supersede"
-        call = (
-            "edit(kind='finding', id='fi<N>', "
-            f"args={{'{operation}': True, 'reason': '<why>'}})"
-        )
+        call = f"{
+            render_verb(
+                'edit',
+                'finding',
+                id='fi<N>',
+                **{operation: True, 'reason': '<why>'},
+            )
+        }"
         if dry:
             raise BadInput(
                 f"{operation} does not support dry_run",
@@ -382,35 +385,32 @@ def edit(
     )
     if reason is not None and not is_self_pick and not body_edit:
         raise BadInput(
-            "edit(kind='finding') reason= applies to pick_candidate='self', "
+            'create {"path": "finding/edit"} reason= applies to pick_candidate=\'self\', '
             "a body edit, reopen, or supersede",
             next=(
-                "edit(kind='finding', id=<N>, pick_candidate='self', "
-                "reason='<why the held paper settles it>') or "
-                "edit(kind='finding', id='fi<N>', mode='find-replace', "
-                "find=…, text=…, reason='<why>') or "
-                "edit(kind='finding', id='fi<N>', "
-                "args={'reopen': True, 'reason': '<why>'}) or "
-                "edit(kind='finding', id='fi<N>', "
-                "args={'supersede': True, 'reason': '<why>'})"
+                'create {"path": "finding/edit", "id": "<N>", "pick_candidate": "self", "reason": "<why the held paper settles it>"}'
+                " or "
+                'create {"path": "finding/edit", "id": "fi<N>", "mode": "find-replace", "find": "<find>", "text": "<text>", "reason": "<why>"}'
+                " or "
+                'create {"path": "finding/edit", "id": "fi<N>", "reopen": true, "reason": "<why>"}'
+                " or "
+                'create {"path": "finding/edit", "id": "fi<N>", "supersede": true, "reason": "<why>"}'
             ),
         )
     if is_self_pick and reason is not None and not reason.strip():
         raise BadInput(
-            "edit(kind='finding') reason= must be non-empty — it is the "
+            'create {"path": "finding/edit"} reason= must be non-empty — it is the '
             "audit trail for a manual close-out",
             next=(
-                "edit(kind='finding', id=<N>, pick_candidate='self', "
-                "reason='<why the held paper settles it>')"
+                'create {"path": "finding/edit", "id": "<N>", "pick_candidate": "self", "reason": "<why the held paper settles it>"}'
             ),
         )
     if unacquirable_mode is not None and unacquirable_note is None:
         raise BadInput(
-            "edit(kind='finding') requires unacquirable_note when "
+            'create {"path": "finding/edit"} requires unacquirable_note when '
             "unacquirable_mode is given",
             next=(
-                "edit(kind='finding', id=<N>, unacquirable_note='<why>', "
-                "unacquirable_mode='abstract')"
+                'create {"path": "finding/edit", "id": "<N>", "unacquirable_note": "<why>", "unacquirable_mode": "abstract"}'
             ),
         )
     if body_edit:
@@ -446,9 +446,10 @@ def edit(
     if sharpening:
         if id is None:
             raise BadInput(
-                "edit(kind='finding', testable_by=…/motivation=…) requires "
+                'create {"path": "finding/edit", "testable_by": "<testable_by>", '
+                '"motivation": "<motivation>"} requires '
                 "id=<hypothesis ref_id or fi<N> handle>",
-                next="edit(kind='finding', id='fi<N>', testable_by='<experiment>')",
+                next='create {"path": "finding/edit", "id": "fi<N>", "testable_by": "<experiment>"}',
             )
         return _sharpen_hypothesis(
             store,
@@ -464,20 +465,19 @@ def edit(
         # chain-snapshot pass, known only by running it. A candidate
         # pick does preview — see ``_preview_pick`` below.
         raise BadInput(
-            "edit(kind='finding', pick_candidate='self') does not support "
+            'create {"path": "finding/edit", "pick_candidate": "self"} does not support '
             "dry_run — the close-out runs the chase's chain snapshot, "
             "which has no preview; omit dry_run to apply",
             next=(
-                "edit(kind='finding', id=<N>, pick_candidate='self', "
-                "reason='<why the held paper settles it>')"
+                'create {"path": "finding/edit", "id": "<N>", "pick_candidate": "self", "reason": "<why the held paper settles it>"}'
             ),
         )
     if id is None:
         raise BadInput(
-            "edit(kind='finding') requires id=<finding ref_id or pub_id>",
+            'create {"path": "finding/edit"} requires id=<finding ref_id or pub_id>',
             next=(
-                "edit(kind='finding', id=<N>, pick_candidate='<cite_key>') or "
-                "edit(kind='finding', id=<N>, unacquirable_note='<why>')"
+                'create {"path": "finding/edit", "id": "<N>", "pick_candidate": "<cite_key>"} or '
+                'create {"path": "finding/edit", "id": "<N>", "unacquirable_note": "<why>"}'
             ),
         )
     if unacquirable_note is not None:
@@ -493,11 +493,11 @@ def edit(
         isinstance(pick_candidate, str) and not pick_candidate.strip()
     ):
         raise BadInput(
-            "edit(kind='finding') requires pick_candidate=<cite_key or ref_id> "
+            'create {"path": "finding/edit"} requires pick_candidate=<cite_key or ref_id> '
             "or unacquirable_note=<why source can't be digitally acquired>",
             next=(
                 "pick_candidate='miller23a' (or the candidate's ref_id) — "
-                "see get(kind='finding', id=N) for the candidate list"
+                'see get {"path": "finding/get", "id": "<N>"} for the candidate list'
             ),
         )
 
@@ -522,7 +522,7 @@ def edit(
         raise BadInput(
             f"finding id={finding_ref_id} has no candidate links — nothing to pick",
             next=(
-                "get(kind='finding', id=<N>) — the chain may already "
+                'get {"path": "finding/get", "id": "<N>"} — the chain may already '
                 "be resolved (STATUS:established) or this finding is "
                 "in a different state"
             ),
@@ -618,7 +618,7 @@ def _scope_from_meta(meta: dict[str, Any]) -> dict[str, str]:
     """
     if "claim_type" in meta:
         raise BadInput(
-            "edit(kind='finding') does not set claim_type — reclassification "
+            'create {"path": "finding/edit"} does not set claim_type — reclassification '
             "is a human door",
             next=(
                 "web: the type form on /claim/<head>; CLI: precis taproot "
@@ -628,18 +628,18 @@ def _scope_from_meta(meta: dict[str, Any]) -> dict[str, str]:
     extra = sorted(set(meta) - _META_KEYS)
     if extra or "scope" not in meta:
         raise BadInput(
-            f"edit(kind='finding') meta= accepts only {sorted(_META_KEYS)!r} "
+            f'create {{"path": "finding/edit"}} meta= accepts only {sorted(_META_KEYS)!r} '
             f"— got {sorted(meta)!r}",
-            next="edit(kind='finding', id='fi<N>', meta={'scope': {'material': '…'}})",
+            next='create {"path": "finding/edit", "id": "fi<N>", "meta": {"scope": {"material": "…"}}}',
         )
     scope = meta["scope"]
     if not isinstance(scope, dict) or not all(
         isinstance(k, str) and isinstance(v, str) for k, v in scope.items()
     ):
         raise BadInput(
-            "edit(kind='finding') meta['scope'] must be a dict of str -> str "
+            'create {"path": "finding/edit"} meta[\'scope\'] must be a dict of str -> str '
             f"(got {scope!r}); {{}} clears the scope",
-            next="edit(kind='finding', id='fi<N>', meta={'scope': {'material': 'C60'}})",
+            next='create {"path": "finding/edit", "id": "fi<N>", "meta": {"scope": {"material": "C60"}}}',
         )
     return dict(scope)
 
@@ -667,18 +667,19 @@ def _rescope_hub(
     identity edit). ``title=None`` keeps the current sentence."""
     if id is None:
         raise BadInput(
-            "edit(kind='finding', meta={'scope': …}) requires id=<hub ref_id, "
-            "fi<id> handle, or pub_id>",
-            next="edit(kind='finding', id='fi<N>', meta={'scope': {...}})",
+            'create {"path": "finding/edit", "meta": {"scope": {"<key>": "<value>"}}} requires '
+            "id=<hub ref_id, fi<id> handle, or pub_id>",
+            next='create {"path": "finding/edit", "id": "fi<N>", "meta": {"scope": {"<key>": "<value>"}}}',
         )
     hub_ref_id = _resolve_claim_hub(store, id)
     if hub_ref_id is None:
         raise BadInput(
-            f"edit(kind='finding', meta={{'scope': …}}) only rescopes a "
+            f'create {{"path": "finding/edit", "meta": {{"scope": {{"<key>": "<value>"}}}}}} only rescopes a '
             f"TAPROOT:claim hub — id={id!r} does not resolve to one",
             next=(
                 "a plain (non-hub) finding has no scope-edit door — "
-                "record a fresh put(kind='finding', title=…, scope=…) instead"
+                'record a fresh create {"path": "finding/put", "title": "<title>", "scope": {"<key>": "<value>"}}'
+                " instead"
             ),
         )
     ref = store.get_ref(kind="finding", id=hub_ref_id)
@@ -694,9 +695,8 @@ def _rescope_hub(
     if dry_run:
         if not new_title:
             raise BadInput(
-                "edit(kind='finding', title=…) requires a non-empty title",
-                next="edit(kind='finding', id='fi<N>', title='<non-empty claim "
-                "sentence>', meta={'scope': {...}}, dry_run=True)",
+                'create {"path": "finding/edit", "title": "<title>"} requires a non-empty title',
+                next='create {"path": "finding/edit", "id": "fi<N>", "title": "<non-empty claim sentence>", "meta": {"scope": {}}, "dry_run": true}',
             )
         with store.pool.connection() as conn:
             new_pub_id = _preview_pub_id(conn, hub_ref_id, new_title, scope)
@@ -724,7 +724,7 @@ def _rescope_hub(
         raise
     except ValueError as exc:
         raise BadInput(
-            f"edit(kind='finding', id='fi{hub_ref_id}', meta={{'scope': …}}) "
+            f"{render_verb('edit', 'finding', id=f'fi{hub_ref_id}', meta={'scope': '<scope>'})} "
             f"failed: {exc}",
             next=_FROZEN_NEXT
             if isinstance(exc, hub.HubFrozenError)
@@ -807,18 +807,18 @@ def _retitle_hub(
     """
     if id is None:
         raise BadInput(
-            "edit(kind='finding', title=…) requires id=<hub ref_id, "
+            'create {"path": "finding/edit", "title": "<title>"} requires id=<hub ref_id, '
             "fi<id> handle, or pub_id>",
-            next="edit(kind='finding', id='fi<N>', title='<reworded claim>')",
+            next='create {"path": "finding/edit", "id": "fi<N>", "title": "<reworded claim>"}',
         )
     hub_ref_id = _resolve_claim_hub(store, id)
     if hub_ref_id is None:
         raise BadInput(
-            f"edit(kind='finding', title=…) only retitles a TAPROOT:claim "
+            f'create {{"path": "finding/edit", "title": "<title>"}} only retitles a TAPROOT:claim '
             f"hub — id={id!r} does not resolve to one",
             next=(
                 "a plain (non-hub) finding has no title-edit door — "
-                "record a fresh put(kind='finding', title=…) instead"
+                'record a fresh create {"path": "finding/put", "title": "<title>"} instead'
             ),
         )
     try:
@@ -843,15 +843,21 @@ def _retitle_hub(
                         conn, hub_ref_id, consumer_review.find_users(conn, hub_ref_id)
                     )
                     new_pub_id = _preview_pub_id(conn, hub_ref_id, new_title, scope)
-            apply = f"edit(kind='finding', id='fi{hub_ref_id}', title={title!r}"
-            if attribution:
-                apply += f", meta={attribution!r}"
+            apply = f"{
+                render_verb(
+                    'edit',
+                    'finding',
+                    id=f'fi{hub_ref_id}',
+                    title=title,
+                    meta=attribution or None,
+                )
+            }"
             return Response(
                 body=(
                     f"dry-run: would retitle claim hub fi{hub_ref_id} (nothing written)\n"
                     f"old: {old_title}\nnew: {new_title}\n"
                     f"pub_id: {old_pub_id} -> {new_pub_id}\n"
-                    f"apply: {apply})"
+                    f"apply: {apply}"
                 )
             )
         result = _refine_retried(
@@ -866,7 +872,7 @@ def _retitle_hub(
         raise
     except ValueError as exc:
         raise BadInput(
-            f"edit(kind='finding', id='fi{hub_ref_id}', title=…) failed: {exc}",
+            f"{render_verb('edit', 'finding', id=f'fi{hub_ref_id}', title='<title>')} failed: {exc}",
             next=_FROZEN_NEXT
             if isinstance(exc, hub.HubFrozenError)
             else (
@@ -927,6 +933,17 @@ def _refine_retried(
     # the outer owner roll back the whole request instead of sleeping with
     # those locks held.
     pinned = connection_is_pinned()
+    retry_meta = {
+        **({"scope": scope} if scope is not None else {}),
+        **(attribution or {}),
+    }
+    retry_call = render_verb(
+        "edit",
+        "finding",
+        id=f"fi{hub_ref_id}",
+        title=sentence,
+        meta=retry_meta or None,
+    )
     try:
         if pinned:
             return _do()
@@ -934,17 +951,17 @@ def _refine_retried(
     except (LockNotAvailable, DeadlockDetected) as exc:
         if pinned:
             raise Upstream(
-                f"edit(kind='finding', id='fi{hub_ref_id}', {what}) hit lock "
+                f"{retry_call} hit lock "
                 "contention inside an atomic request; no per-item retry",
                 next="retry the entire atomic request so all its locks are released first",
             ) from exc
         raise Upstream(
-            f"edit(kind='finding', id='fi{hub_ref_id}', {what}) exhausted its "
+            f"{retry_call} exhausted its "
             "lock-retry budget — another writer (a concurrent read pass over "
             "the hub's paper, or a sibling session's hub edit) held its rows "
             f"past every retry: {exc}",
             next=(
-                f"retry edit(kind='finding', id='fi{hub_ref_id}', {what}) — "
+                f"retry {retry_call} — "
                 "the rename is idempotent and the rows are short-held; if it "
                 "fails again, file a gripe naming the id"
             ),
@@ -976,12 +993,13 @@ def _sharpen_hypothesis(
         != _finding_hypothesis.ARTIFACT_HYPOTHESIS
     ):
         raise BadInput(
-            f"edit(kind='finding', testable_by=…/motivation=…) only "
-            f"sharpens a hypothesis — id={raw_id!r} does not resolve to one",
+            'create {"path": "finding/edit", "testable_by": "<testable_by>", '
+            '"motivation": "<motivation>"} only sharpens a hypothesis — '
+            f"id={raw_id!r} does not resolve to one",
             next=(
                 "an ordinary finding's claim has evidence behind it and no "
                 "testable_by/motivation fields to sharpen — mutate it via a "
-                "fresh put() instead"
+                'fresh create {"path": "finding/put"} instead'
             ),
         )
     try:
@@ -999,20 +1017,18 @@ def _sharpen_hypothesis(
 def _validate_unacquirable_override(note: str, mode: str | None) -> tuple[str, str]:
     if not note.strip():
         raise BadInput(
-            "edit(kind='finding') requires a non-empty unacquirable_note "
+            'create {"path": "finding/edit"} requires a non-empty unacquirable_note '
             "— a silent override defeats the audit purpose",
             next=(
-                "edit(kind='finding', id=<N>, "
-                "unacquirable_note='<why this source cannot be digitally acquired>')"
+                'create {"path": "finding/edit", "id": "<N>", "unacquirable_note": "<why this source cannot be digitally acquired>"}'
             ),
         )
     if mode is not None and mode not in ("abstract", "vouched"):
         raise BadInput(
-            f"edit(kind='finding') unacquirable_mode must be 'abstract' or "
+            f'create {{"path": "finding/edit"}} unacquirable_mode must be \'abstract\' or '
             f"'vouched', got {mode!r}",
             next=(
-                "edit(kind='finding', id=<N>, unacquirable_note='<why>', "
-                "unacquirable_mode='abstract')"
+                'create {"path": "finding/edit", "id": "<N>", "unacquirable_note": "<why>", "unacquirable_mode": "abstract"}'
             ),
         )
     return note.strip(), mode or "vouched"
@@ -1082,7 +1098,7 @@ def _resolve_finding_ref_id(store: Store, *, kind: str, raw_id: int | str) -> in
         if ref is None:
             raise BadInput(
                 f"no finding with ref_id={raw_id}",
-                next="search(kind='finding', q='<claim keywords>') finds the "
+                next='search {"t": "finding", "q": "<claim keywords>"} finds the '
                 "finding's ref_id",
             )
         return raw_id
@@ -1103,7 +1119,7 @@ def _resolve_finding_ref_id(store: Store, *, kind: str, raw_id: int | str) -> in
     if row is None:
         raise BadInput(
             f"no finding with pub_id={s!r}",
-            next="search(kind='finding', q='<claim keywords>') finds the "
+            next='search {"t": "finding", "q": "<claim keywords>"} finds the '
             "finding — address it by its ref_id",
         )
     return int(row[0])
@@ -1148,7 +1164,7 @@ def _close_out_self(
             f"finding id={finding_ref_id} is not STATUS:dead_chain — "
             "pick_candidate='self' only closes out a dead chain that is "
             "holding its terminal paper",
-            next="get(kind='finding', id=<N>) for its live status",
+            next='get {"path": "finding/get", "id": "<N>"} for its live status',
         )
 
     meta = dict(ref.meta or {})
@@ -1159,7 +1175,7 @@ def _close_out_self(
         raise BadInput(
             f"finding id={finding_ref_id} has an empty meta.chain — no "
             "frontier paper to close out against",
-            next="get(kind='finding', id=<N>) to inspect the chain",
+            next='get {"path": "finding/get", "id": "<N>"} to inspect the chain',
         )
 
     with store.pool.connection() as conn:
@@ -1174,7 +1190,7 @@ def _close_out_self(
             f"the frontier ref (id={frontier_ref_id}) of finding "
             f"id={finding_ref_id} is gone — nothing held to close out on",
             next=(
-                f"get(kind='finding', id='fi{finding_ref_id}') to inspect "
+                f"{render_verb('get', 'finding', id=f'fi{finding_ref_id}')} to inspect "
                 "meta.chain, then re-chase or retire the finding"
             ),
         )
@@ -1307,8 +1323,7 @@ def _preview_pick(
         if chain
         else "chain: empty — no frontier to replace",
         f"status: {current} -> STATUS:{_STATUS_TRACING}",
-        f"apply: edit(kind='finding', id={finding_ref_id}, "
-        f"pick_candidate={pick_candidate!r})",
+        f"apply: {render_verb('edit', 'finding', id=finding_ref_id, pick_candidate=pick_candidate)}",
     ]
     return Response(body="\n".join(lines))
 
@@ -1399,11 +1414,10 @@ def _edit_body(
     """
     if raw_id is None:
         raise BadInput(
-            "edit(kind='finding', mode=…) requires id=<finding ref_id, "
+            'create {"path": "finding/edit", "mode": "<mode>"} requires id=<finding ref_id, '
             "fi<N> handle, or pub_id>",
             next=(
-                "edit(kind='finding', id='fi<N>', mode='find-replace', "
-                "find='<exact span>', text='<replacement>')"
+                'create {"path": "finding/edit", "id": "fi<N>", "mode": "find-replace", "find": "<exact span>", "text": "<replacement>"}'
             ),
         )
     finding_ref_id = _resolve_finding_ref_id(store, kind=kind, raw_id=raw_id)
@@ -1414,8 +1428,7 @@ def _edit_body(
             "finding_body chunk and the content-derived pub_id stay in "
             "lockstep only through the title= door",
             next=(
-                f"edit(kind='finding', id='fi{finding_ref_id}', "
-                "title='<reworded claim sentence>')"
+                f"{render_verb('edit', 'finding', id=f'fi{finding_ref_id}', title='<reworded claim sentence>')}"
             ),
         )
     with store.pool.connection() as conn:
@@ -1429,7 +1442,7 @@ def _edit_body(
         raise BadInput(
             f"finding id={finding_ref_id} has no live finding_body chunk — "
             "nothing to edit",
-            next="get(kind='finding', id='fi<N>') to see the finding's state",
+            next='get {"path": "finding/get", "id": "fi<N>"} to see the finding\'s state',
         )
     old_body = str(body_rows[0][1] or "")
     label = f"finding fi{finding_ref_id}"
@@ -1456,14 +1469,12 @@ def _edit_body(
             raise BadInput(
                 f"mode='replace' takes text= only ({'/'.join(stray)}= "
                 "given) — it rewrites the whole body",
-                next="edit(kind='finding', id='fi<N>', mode='replace', "
-                "text='<new body>')",
+                next='create {"path": "finding/edit", "id": "fi<N>", "mode": "replace", "text": "<new body>"}',
             )
         if not text or not text.strip():
             raise BadInput(
                 "mode='replace' requires text= (the whole new body)",
-                next="edit(kind='finding', id='fi<N>', mode='replace', "
-                "text='<new body>')",
+                next='create {"path": "finding/edit", "id": "fi<N>", "mode": "replace", "text": "<new body>"}',
             )
         new_body = text.strip()
         edited_spans = ((1, new_body.count("\n") + 1),)
@@ -1475,8 +1486,8 @@ def _edit_body(
                 "mode='find-replace' requires find= (the exact text to "
                 "locate) — text= alone can't pick a span",
                 next=(
-                    "edit(kind='finding', id='fi<N>', mode='find-replace', "
-                    "find='<exact text>', text='<replacement>') — or, to "
+                    'create {"path": "finding/edit", "id": "fi<N>", "mode": "find-replace", "find": "<exact text>", "text": "<replacement>"}'
+                    " — or, to "
                     "rewrite the whole body, mode='replace' with text="
                 ),
             )
@@ -1512,7 +1523,7 @@ def _edit_body(
         raise BadInput(
             f"edit would leave {label} with an empty body",
             next=(
-                f"delete(kind='finding', id={finding_ref_id}) to retire the "
+                f"{render_verb('delete', 'finding', id=finding_ref_id)} to retire the "
                 "finding, or edit with replacement text"
             ),
         )
@@ -1553,12 +1564,12 @@ def _edit_body(
         if locked is None:
             raise NotFound(
                 f"finding id={finding_ref_id} not found",
-                next="search(kind='finding', q='<claim keywords>') for a live id",
+                next='search {"t": "finding", "q": "<claim keywords>"} for a live id',
             )
         if locked[0] is not None:
             raise Gone(
                 f"finding id={finding_ref_id} has been deleted",
-                next="search(kind='finding', q='<claim keywords>') for a live one",
+                next='search {"t": "finding", "q": "<claim keywords>"} for a live one',
             )
         replaced = store.chunks.replace_body_chunk(
             finding_ref_id,
@@ -1573,7 +1584,7 @@ def _edit_body(
             raise BadInput(
                 f"{label} changed during the edit; nothing written",
                 next=(
-                    f"get(kind='finding', id='fi{finding_ref_id}'), then "
+                    f"{render_verb('get', 'finding', id=f'fi{finding_ref_id}')}, then "
                     "retry the edit against the current body"
                 ),
             )
@@ -1653,8 +1664,8 @@ def _assert_chunk_citations(
             next=(
                 "the chunk the claim was read in is gone (deleted or "
                 "re-ingested) — re-register it with a fresh "
-                "put(kind='finding', …, cited_in='<live handle>') or "
-                "delete(kind='finding', id=…) the stale one"
+                'create {"path": "finding/put", "cited_in": "<live handle>"} or '
+                'destroy {"path": "finding/delete", "id": "<id>"} the stale one'
             ),
         )
     if not chain:
@@ -1669,7 +1680,8 @@ def _assert_chunk_citations(
                 "citation is gone (the cited chunk died and the edge "
                 "cascaded with it)",
                 next=(
-                    "re-register the claim with a fresh put() or "
-                    "delete(kind='finding', id=…) the stale one"
+                    "re-register the claim with a fresh "
+                    'create {"path": "finding/put"} or '
+                    'destroy {"path": "finding/delete", "id": "<id>"} the stale one'
                 ),
             )

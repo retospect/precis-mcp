@@ -200,8 +200,8 @@ def test_fused_queries_keeps_every_winner_with_three_rows_per_skill(
     assert len(_rows(out.body)) == 3
     for n in range(3):
         assert _row_queries(out.body, f"precis-aaa-help~{n}") == f"q{n + 1}"
-    assert "q4: get(kind='skill', id='precis-aaa-help~3')" in out.body
-    assert "q5: get(kind='skill', id='precis-aaa-help~4')" in out.body
+    assert 'q4: get {"path": "skill/get", "id": "precis-aaa-help~3"}' in out.body
+    assert 'q5: get {"path": "skill/get", "id": "precis-aaa-help~4"}' in out.body
 
 
 def test_fused_queries_reserves_eligible_winner_before_caps(

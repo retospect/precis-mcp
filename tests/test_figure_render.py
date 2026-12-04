@@ -491,7 +491,7 @@ def test_render_view_returns_the_sandbox_traceback(hub: Hub) -> None:
     r = DraftHandler(hub=hub).get(id=fig.dc, view="render")
     assert "render failed (exit:" in r.body
     assert "ValueError: bad recipe" in r.body  # the child's stderr
-    assert "edit(kind='draft'" in r.body  # the fix pointer
+    assert 'create {"path": "draft/edit"' in r.body  # the fix pointer
     assert r.images == ()  # no image rides a failure
     # still render-pending: the figure stays retryable, as on export
     meta = hub.live_store.drafts.draft_chunk_meta(fig.handle)
@@ -567,7 +567,7 @@ def test_hygiene_flags_figures_not_export_ready(hub: Hub) -> None:
     d = DraftHandler(hub=hub)
     r = d.get(id=ref.slug, view="hygiene")
     assert f"{fig.dc} (render pending)" in r.body
-    assert "view='render'" in r.body
+    assert '"view": "render"' in r.body
     # after the render check runs it, the figure drops out of the list
     d.get(id=fig.dc, view="render")
     r2 = d.get(id=ref.slug, view="hygiene")

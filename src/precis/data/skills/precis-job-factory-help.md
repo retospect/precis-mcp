@@ -9,7 +9,7 @@ answers:
   - what does the plan_dispatch tick do?
   - which job types watch CI, validate gripes and probe lane credentials?
   - how do inbound pull requests get handled (pr-intake plan)?
-applies-to: put (kind='job', args={'job_type': …}); get/search (kind='job')
+applies-to: job/put (job_type=…); job/get, search t="job"
 tags: workflow, verbs
 kinds: job, todo
 status: active
@@ -26,7 +26,7 @@ recipes in [[precis-job-help]].
 Check arming before submitting work or diagnosing a stalled plan:
 
 ```python
-get(kind="job", id="/settings")
+get {"path": "job/get", "id": "/settings"}
 ```
 
 The `Factory arming` section names `plan_dispatch`, `release_poll`,
@@ -194,7 +194,7 @@ On demand, `reap_worktrees` (`ssh_node`) reports removed and kept local worktree
 ## See also
 
 - [[precis-factory-submit-help]] — mint a plan (build + reviewer + land) by hand or template
-- [[precis-job-help]] — submit shape, `args=` channel, the dispatch recipe
+- [[precis-job-help]] — submit shape, flat arguments, the dispatch recipe
 - [[precis-job-release-help]] — release pass / release-fix / release_poll lanes
 - [[precis-job-types-help]] — the non-factory job_type registry
 - [[precis-job-observe-help]] — compute job types + fleet `/…` views

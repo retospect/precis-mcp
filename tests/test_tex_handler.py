@@ -138,7 +138,7 @@ def test_chunk_handle_id_hints_at_direct_get(handler: TexHandler) -> None:
     msg = str(exc.value)
     assert "tex chunk handle" in msg
     assert "not a tex file slug" in msg
-    assert "get(id='xc1131007')" in msg
+    assert 'get {"path": "tex/get", "id": "xc1131007"}' in msg
 
 
 def test_foreign_record_handle_id_hints_at_direct_get(
@@ -151,7 +151,7 @@ def test_foreign_record_handle_id_hints_at_direct_get(
     msg = str(exc.value)
     assert "paper handle" in msg
     assert "not a tex file slug" in msg
-    assert "get(id='pa123')" in msg
+    assert 'get {"path": "paper/get", "id": "pa123"}' in msg
 
 
 def test_no_read_chunk_handle_names_the_owning_ref(
@@ -164,8 +164,8 @@ def test_no_read_chunk_handle_names_the_owning_ref(
         handler.get(id="gc42")
     msg = str(exc.value)
     assert "gripe chunk handle" in msg
-    assert "get(kind='gripe'" in msg
-    assert "get(id='gc42')" not in msg
+    assert 'get {"path": "gripe/get"' in msg
+    assert 'get {"path": "gripe/get", "id": "gc42"}' not in msg
 
 
 def test_same_kind_record_handle_resolves(handler: TexHandler, tex_root: Path) -> None:
@@ -220,7 +220,7 @@ def test_search_scope_chunk_handle_hints(handler: TexHandler) -> None:
     error as ``get(id=)``."""
     with pytest.raises(BadInput) as exc:
         handler.search(q="anything", scope="xc1131007")
-    assert "get(id='xc1131007')" in str(exc.value)
+    assert 'get {"path": "tex/get", "id": "xc1131007"}' in str(exc.value)
 
 
 def test_search_scope_record_handle_resolves(
@@ -486,8 +486,10 @@ def test_toc_hints_round_trip_and_scope_is_a_slug(
     # ``search`` hint this test is actually about, so every hint still
     # PARSES but only the fixed one is dispatched.
     hints = assert_hints_round_trip(out.body, dispatch, execute_verbs=("search",))
-    scope_hint = next(h for h in hints if h.startswith("search("))
-    assert "scope='paper'" in scope_hint
+    from tests.hintcheck import parse_hint
+
+    scope_hint = next(kw for verb, kw in map(parse_hint, hints) if verb == "search")
+    assert scope_hint["scope"] == "paper"
 
 
 def test_toc_view_path_form_works(handler: TexHandler, tex_root: Path) -> None:
@@ -1099,9 +1101,18 @@ def test_delete_unlink_failure_restores_ref(
     # The retry hint must replay the caller's reason= — a bare
     # args={'confirm': …} hint would retire the ref with no reason
     # recorded on the 'deleted' event (td740049 review of gr676962).
-    hint = exc_info.value.next or ""
-    assert "reason='cleanup'" in hint
-    assert "'confirm': 'delete-file-stuck'" in hint
+    from tests.hintcheck import extract_hints, parse_hint
+
+    retries = [
+        kw
+        for verb, kw in map(
+            parse_hint, extract_hints(str(exc_info.value.next), whole_body=True)
+        )
+        if verb == "delete"
+    ]
+    assert len(retries) == 1, exc_info.value.next
+    assert retries[0]["reason"] == "cleanup"
+    assert retries[0]["args"]["confirm"] == "delete-file-stuck"
     assert (tex_root / "stuck.tex").exists()
     live = store.get_ref(kind="tex", id="stuck")
     assert live is not None and live.retired_at is None, (

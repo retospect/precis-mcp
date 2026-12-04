@@ -80,7 +80,7 @@ class FigureHandler(DiagramHandler):
         ):
             raise BadInput(
                 "figure-in needs a live draft figure chunk as its target",
-                next="link(kind='figure', id='<slug>', rel='figure-in', target='dc42')",
+                next='create {"path": "figure/link", "id": "<slug>", "rel": "figure-in", "target": "dc42"}',
             )
         ref = self._resolve_any(id)
         self.store.drafts.link_figure_canvas(anchor.chunk_id, ref.id)

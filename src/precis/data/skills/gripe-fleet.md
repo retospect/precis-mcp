@@ -25,10 +25,10 @@ A wave is the manual form; for one fix the factory is the default
 **The loop is in the product skill:** [[precis-gripe-loop-help]] — triage,
 mint the code todo, assign, handoff, review verdict, land, close on
 deploy. Work state lives on the gripe's `fixed-by` code todo under
-`td559473` (`put`/`tag`/`link` on the todo, `work:` mirrors on the gripe)
-and the queue is `get(kind='todo', id=559473, view='tree')`; a crashed
+`td559473` (`todo/put`, `todo/tag`, `todo/link` on the todo, `work:` mirrors on the gripe)
+and the queue is `get {"path": "todo/get", "id": 559473, "view": "tree"}`; a crashed
 coordinator resumes from that view alone. The old gripe-side
-`edit(mode='fix')` state stays readable; nothing writes it for new work.
+`gripe/edit` `mode="fix"` state stays readable; nothing writes it for new work.
 This file is what that skill cannot know — this repo's tmux, scripts and
 authority tiers. Steps 3–8 and the two sections after them are
 authority-gated text: change them only with Reto's typed go.
@@ -66,7 +66,7 @@ rerun it just before launch.
    `.claude/purpose`:
 
    ```
-   tag(kind='gripe', id=N, add=['claimed-by:<tree>'])   # STATUS:fixing, 4 h lease
+   create {"path": "gripe/tag", "id": "<N>", "add": ["claimed-by:<tree>"]}   # STATUS:fixing, 4 h lease
    ```
 
    Re-issue the tag to refresh the lease; drop it to release.
@@ -78,8 +78,8 @@ rerun it just before launch.
 
 | loop step | here |
 |---|---|
-| mint + brief | the session MCP — `put(kind='todo', parent_id=559473, body=<the brief>, meta={'llm_tier': None, 'task_class': 'code', 'retries': 2}, tags=['waiting-for:fleet', …], link='gripe:<N>', rel='fixes')`; the file a builder without MCP reads is written by hand from the todo body and handed to launch via `--brief FILE` — no tool renders it from a todo today (phase 2); `scripts/prod-precis gripe-fix brief <batch> --out FILE` still renders a legacy `/batch` dossier. `launch --batch` taking a todo id list (or the root) instead of a gripe batch slug is phase 2 |
-| assign / launch | `scripts/fleet-wave launch NAME --brief FILE --tier R\|W [--devin\|--codex\|--kimi]` launches; record the assignment on the todo yourself — `tag(kind='todo', id=T, add=['claimed-by:fleet-<tree>'])` plus `put(kind='todo', id=T, text='lane: <vendor>:<window>@<host>, tree <tree>[, model <id>]')` — and on the gripe `claimed-by:fleet-<tree>` + the `in progress <tree>` comment. `--batch SLUG` still writes `meta.fix` on the gripes (legacy); launch recording on the todo is phase 2 |
+| mint + brief | the session MCP — `create {"path": "todo/put", "parent_id": 559473, "body": "<the brief>", "meta": {"llm_tier": null, "task_class": "code", "retries": 2}, "tags": ["waiting-for:fleet"], "link": "gripe:<N>", "rel": "fixes"}`; the file a builder without MCP reads is written by hand from the todo body and handed to launch via `--brief FILE` — no tool renders it from a todo today (phase 2); `scripts/prod-precis gripe-fix brief <batch> --out FILE` still renders a legacy `/batch` dossier. `launch --batch` taking a todo id list (or the root) instead of a gripe batch slug is phase 2 |
+| assign / launch | `scripts/fleet-wave launch NAME --brief FILE --tier R\|W [--devin\|--codex\|--kimi]` launches; record the assignment on the todo yourself — `create {"path": "todo/tag", "id": "<T>", "add": ["claimed-by:fleet-<tree>"]}` plus `create {"path": "todo/put", "id": "<T>", "text": "lane: <vendor>:<window>@<host>, tree <tree>[, model <id>]"}` — and on the gripe `claimed-by:fleet-<tree>` + the `in progress <tree>` comment. `--batch SLUG` still writes `meta.fix` on the gripes (legacy); launch recording on the todo is phase 2 |
 | re-point a builder at a new item | `scripts/fleet-wave reassign NAME --brief FILE` (or `--batch SLUG` for a legacy batch): `/clear`, then "Read … and do it", then the assign calls above |
 
 ## Loop step → script — watch, compact, handoff, review
@@ -88,8 +88,8 @@ rerun it just before launch.
 |---|---|
 | watch | one `scripts/fleet-wave event-watch NAME...` under Monitor — it handles routine events itself (a devin quota banner → `/model swe-2-high` + resume — skipped when launch recorded a non-swe `.model`, the quota prints for judgment instead — a kimi concurrent-limit banner → the resume line once per cooldown (no `/model`), a kimi usage-limit → no reflex, it prints `kimi quota exhausted (no reflex)` — a bare `DONE-HANDOFF` → `/clear` + resume, an idle pane over the ctx threshold → `/compact`; each logged to `$FLEET_STATE/event-watch.log`) and prints only what needs judgment (board done/red/blocked lines, a permission prompt, an unhandled error, frozen, gone, a failed reflex; batched ≤ `--digest-sec` 30). `stuck-watch` stays for the plain state watch — its `done:` line carries the finish line, so `watch-done` on top only doubles every wake-up (gr515152). Never poll with a Monitor `sleep` loop or `tmux capture` in the main loop. Both leases (todo and gripe) are 4 h: re-issue the same `claimed-by:` tag at each sweep to refresh — `stuck-watch` doing that itself is phase 2. `scripts/fleet panes status [--flagged]` for a one-off look |
 | compact | `scripts/fleet-wave ctx-guard NAME... --compact --tokens` in a background window sends `/compact` to the peer main loops once their printed context passes the token threshold (bare `--tokens` = 120k; retune with `--tokens N` or `FLEET_COMPACT_TOKENS`; re-arms at half). It fires only on an idle pane — a busy pane is skipped to the next poll, never compacted mid-turn — and while the window's tree has no live subagent task; a pane that prints no token figure is left alone. `--ceiling C` without `--tokens` triggers on ctx % instead. Without `--compact` it is the builders' 70% WIP+handoff nudge (gr515267). Bulky reads (queue files, triage outputs, review texts) go to a Haiku digest agent, not into the main loop (gr515153) |
-| handoff | the builder's finish message / handoff → `put(kind='todo', id=T, text='handoff: …')`; a red round also bumps `attempt:<n>` on the todo and mirrors `work: attempt N failed on <lane> — <first line>` on the gripe |
-| review | a `reviewer` agent on the branch; its verdict → `put(kind='todo', id=T, text='review: LAND\|FIX\|REVERT — …')`; a fix round is the next `brief:` comment on the todo, sent with `send-line` |
+| handoff | the builder's finish message / handoff → `create {"path": "todo/put", "id": "<T>", "text": "handoff: …"}`; a red round also bumps `attempt:<n>` on the todo and mirrors `work: attempt N failed on <lane> — <first line>` on the gripe |
+| review | a `reviewer` agent on the branch; its verdict (LAND, FIX or REVERT) → `create {"path": "todo/put", "id": "<T>", "text": "review: <verdict> — …"}`; a fix round is the next `brief:` comment on the todo, sent with `send-line` |
 
 ## Loop step → script — land, close, import
 
@@ -126,7 +126,7 @@ a plain `(gr<id>)` still auto-closes on deploy. A never-close gripe
 carries the `hold:no-autoclose` tag: gripe-validate skips it and notes
 `shipped in r<N>` instead of `STATUS:done`. A brief names a prod-check
 line whenever the fix is observable through the MCP —
-`tag(kind='todo', id=T, meta={'fix': {'check': '<line>'}})` — and the
+`create {"path": "todo/tag", "id": "<T>", "meta": {"fix": {"check": "<line>"}}}` — and the
 gripe_autoclose tick then owns the close (grammar and mechanics in
 [[precis-gripe-loop-help]] step 7); a fix that is not observable (CI,
 harness, docs) says so in the brief and closes on the sha-in-prod flip
@@ -136,7 +136,7 @@ as today.
 
 When the tier grants precis writes (W), say the
 write verbs are deferred tools: load them with ToolSearch
-`select:mcp__precis__put,mcp__precis__edit,mcp__precis__tag,mcp__precis__link`
+`select:mcp__precis__create,mcp__precis__destroy`
 first (gr504489). Hook wiring claims are checked against
 `docs/reference/hooks.md` (gr515488). The footer is appended at launch; do
 not restate its rules. Repro-first: commit 1 is a test that reproduces the

@@ -44,9 +44,9 @@ a paragraph.
 
 **The live state below only covers this repo.** A clean/empty git status does
 not mean the session did nothing — durable output can land entirely outside
-this worktree's git tree: graph memory (`kind='memory'`, `SPACE:repo-dev`;
+this worktree's git tree: graph memory (`memory`, `SPACE:repo-dev`;
 AGENTS.md §Repo-dev graph memory), or precis MCP writes to
-`kind='todo'`/`gripe`. A recovery prompt cites meIDs and recall queries,
+`todo`/`gripe`. A recovery prompt cites meIDs and recall queries,
 not memory file paths. If that's where this session's work actually went, say
 so plainly and point at it (path or id) — don't read an empty git diff as
 "nothing to hand off," and don't let it read as a ship failure either (that's
@@ -73,7 +73,7 @@ it, then let it shape the whole handoff:
 
 - **Interpret it against real state first.** Resolve vague or playful phrasing
   ("do the factory with the flubber") to concrete artifacts before you write
-  anything — the matching worktree, a spec slice, `kind='todo'` /
+  anything — the matching worktree, a spec slice, `todo` /
   memory thread. Use the tools you have (git, file reads and search,
   the session MCP's `get`/`search`) to pin it down. If you genuinely can't
   map it to anything, say so and ask rather than inventing a target.
@@ -101,7 +101,7 @@ it, then let it shape the whole handoff:
    Before anchoring the handoff to durable artifacts, make them actually
    durable. Anything this session surfaced but never wrote down — a residual
    bug, a daemon left down, a design gap, a diagnosis not yet re-verified —
-   gets a `kind='todo'` / `gripe` row now, the same
+   gets a `todo` / `gripe` row now, the same
    "persist first" move [[go]] step 10 makes after a ship. Conversely, if this
    session's work already resolved something durable-list-worthy (a gripe a
    landed commit fixed, a spec slice whose fix has merged), close
@@ -116,7 +116,7 @@ it, then let it shape the whole handoff:
 3. **Anchor to durable artifacts.** The recovery prompt must point at things
    that survive compaction, not at "as we discussed": the worktree path +
    branch, the files touched, the relevant spec root or section handle, any
-   `kind='todo'` / `gripe` ids, and — when the work belongs to a thread —
+   `todo` / `gripe` ids, and — when the work belongs to a thread —
    the thread file (`<slug>.md` under the backlog threads dir) plus its
    line in `docs/roadmap.md` (which pillar, active or dormant). If this
    session landed something in the thread, the thread file must already say so

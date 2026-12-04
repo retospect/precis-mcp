@@ -264,7 +264,7 @@ def _review_todo_body(cand: GardenCandidate, verdict: Verdict, sha: str | None) 
         "",
         f"Detector evidence (bounded): {evidence}",
         "",
-        "Brief: get(kind='skill', id='precis-memory-help'), section "
+        'Brief: get {"path": "skill/get", "id": "precis-memory-help"}, section '
         '"Working a memory-review todo".',
     ]
     return "\n".join(lines)

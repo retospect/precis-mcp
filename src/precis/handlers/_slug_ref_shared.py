@@ -30,6 +30,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from precis.errors import BadInput
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.utils import handle_registry
 from precis.utils.next_block import render_next_section
@@ -66,7 +67,7 @@ def search_slug_refs(
     if q is None or not q.strip():
         raise BadInput(
             "search requires q=",
-            next=f"search(kind={kind!r}, q='your query')",
+            next=f"{render_verb('search', kind, q='your query')}",
         )
 
     hits = store.search_refs_lexical(q=q, kind=kind, limit=page_size)
@@ -235,8 +236,8 @@ def reject_chunk_or_path_view(
             f"{selector_noun} / path view from id="
         ),
         next=(
-            f"tag(kind={kind!r}, id={slug!r}, ...) or "
-            f"link(kind={kind!r}, id={slug!r}, ...)"
+            f"{render_verb('tag', kind, id=slug)} or "
+            f"{render_verb('link', kind, id=slug)}"
         ),
     )
 

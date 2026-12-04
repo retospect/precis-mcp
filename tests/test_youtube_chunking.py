@@ -119,6 +119,15 @@ def _blob_text(total_bytes: int = 50000) -> str:
     return "\n".join(lines)
 
 
+def _hinted_id(text: str) -> str:
+    """The ``id`` of the first call a text advertises, in either call form."""
+    from tests.hintcheck import extract_hints, parse_hint
+
+    hints = extract_hints(text, whole_body=True)
+    assert hints, f"no call advertised in: {text!r}"
+    return str(parse_hint(hints[0])[1]["id"])
+
+
 # ── ingest chunking ──────────────────────────────────────────────────
 
 
@@ -197,7 +206,7 @@ def test_wide_range_hints_a_smaller_call(handler: YouTubeHandler, cached) -> Non
     last = blocks[-1].ord
     resp = handler.get(id=f"{VID}~0..{last}")
     assert resp.result_budget_hint is not None
-    m = re.search(rf"id='{VID}~(\d+)\.\.{last}'", resp.result_budget_hint)
+    m = re.fullmatch(rf"{VID}~(\d+)\.\.{last}", _hinted_id(resp.result_budget_hint))
     assert m, resp.result_budget_hint
     assert 0 < int(m.group(1)) <= last
 
@@ -317,7 +326,7 @@ def test_oversized_transcript_fits_the_contract(
     assert "outline:" in fitted
     assert f"{VID}~" in fitted  # selector-bearing outline rows
     # The base's first-range hint (gr533135) is the targeted read.
-    assert "next:" in fitted and f"id='{VID}~0..3'" in fitted
+    assert "next:" in fitted and _hinted_id(fitted) == f"{VID}~0..3"
 
 
 # ── dispatch level: Hub/runtime, not the handler directly ────────────
@@ -360,7 +369,7 @@ def test_dispatch_range_read_names_rest(
     blocks = store.chunks.list_chunks_for_ref(current.id)
     assert len(blocks) > 10
     rest = next(ln for ln in body.split("\n") if ln.startswith("rest:"))
-    m = re.search(rf"id='{current.slug}~(\d+)\.\.999'", rest)
+    m = re.fullmatch(rf"{current.slug}~(\d+)\.\.999", _hinted_id(rest))
     assert m, rest
     cut = int(m.group(1))
     # Everything before the named chunk is shown whole.

@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from precis.errors import BadInput, Denied, NotFound
+from precis.mcpd.verbcall import render_verb
 from precis.principal import current_owner_key
 from precis.store.types import ResolvedHandle
 from precis.tool_ledger import _stateless_http, current_session_key
@@ -47,10 +48,8 @@ _RECEIPT_MAX = 4096
 _Identity = tuple[str, int, int | None]
 
 MEMORY_GRIPE_HINT = (
-    "Wonky, contradicted or unclear? put(kind='gripe', args={'project': 'memory'}, "
-    "text='memory: <symptom>\\nGoal: <what you were after>\\nRoute: "
-    "<query or link> -> meN said <claim>; <query or link> -> meM said <claim>"
-    "\\nfix: meN (<what is wrong>)'). "
+    'Wonky, contradicted or unclear? create {"path": "gripe/put", "project": "memory", "text": "memory: <symptom>\\nGoal: <what you were after>\\nRoute: <query or link> -> meN said <claim>; <query or link> -> meM said <claim>\\nfix: meN (<what is wrong>)"}'
+    ". "
     'Learned the truth with evidence? precis-memory-help "A recalled memory misled me".'
 )
 
@@ -319,7 +318,7 @@ def expand_text_reference(
     if resolved is None:
         raise NotFound(
             f"text reference {requested!r} resolves to no live ref or chunk",
-            next=f"check it exists: get(id={requested!r})",
+            next=f"check it exists: {render_verb('get', None, id=requested)}",
         )
     if resolved.chunk_id is not None and not chunk_readable(resolved):
         record_handle = handle_registry.format_handle(resolved.kind, resolved.ref_id)
@@ -337,14 +336,14 @@ def expand_text_reference(
         raise Denied(
             f"text reference {requested!r} has no live read receipt"
             + ("" if durable else " in this MCP session"),
-            next=f"get(id={requested!r})",
+            next=f"{render_verb('get', None, id=requested)}",
         )
     if resolved.chunk_id is not None:
         text = store.chunks.chunk_text_by_id(resolved.chunk_id)
         if text is None:
             raise NotFound(
                 f"text reference {requested!r} has no live body chunk",
-                next=f"read its current content: get(id={requested!r})",
+                next=f"read its current content: {render_verb('get', None, id=requested)}",
             )
         resolved_handle = handle_registry.format_handle(
             resolved.kind, resolved.chunk_id, chunk=True

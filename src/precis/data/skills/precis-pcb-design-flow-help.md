@@ -9,7 +9,7 @@ answers:
   - what are the steps from requirements to an orderable board?
   - where does the bill of materials live — script, pcb, or draft?
   - what is a selection record and how do I write one?
-applies-to: design work around put (kind='pcb'); memory (selection records); draft (published tables)
+applies-to: design work around pcb/put; memory (selection records); draft (published tables)
 status: active
 tags: [design]
 kinds: [pcb, part, memory]
@@ -50,8 +50,7 @@ features: `bend_zone`, `stiffener`, `coverlay_opening` or `tape_mask`
 (coating keep-off). These declarations are authorable through the MCP today.
 
 Declare board conditions with
-`put(kind='pcb', id=<slug>, args={'meta': {'coating':'parylene',
-'enclosure':True, 'environment':'outdoor'}})`.
+`create {"path": "pcb/put", "id": "<slug>", "args_meta": {"coating": "parylene", "enclosure": true, "environment": "outdoor"}}`.
 `coating`: `none`, `parylene`, `conformal-acrylic`, `conformal-silicone`,
 `potting`; `environment`: `indoor`, `outdoor`, `wet`, `submerged`;
 `enclosure`: bool or a nonblank single-line string up to 120 characters.
@@ -63,9 +62,9 @@ not activate review. Legacy `flex`, `outdoor`, `wet` and incomplete
 declarations still trigger it by presence. A plain rigid indoor board gets
 only `pcb-tapeout` by default.
 
-`put(kind='pcb', id=<slug>, args={'op':'review', 'page_size':60})` works
+`create {"path": "pcb/put", "id": "<slug>", "op": "review", "page_size": 60}` works
 both checklists through the same review job; re-run if the summary reports
-items left. Read `get(kind='checklist', id='pcb-mech-env', args={'target': 'pcb:<slug>'})`.
+items left. Read `get {"path": "checklist/get", "id": "pcb-mech-env", "target": "pcb:<slug>"}`.
 Its eight judgment items cover bend zones, stiffeners, coverlay clearances,
 coating keep-off, access after coating, mounting/strain relief, every part's
 temperature rating and condensation/ingress. Coverlay openings must be
@@ -99,10 +98,9 @@ The record's links carry its evidence:
 - `rejects` → each rejected part, with `meta={'reason': '<why rejected>'}`.
 - an anchor link → `pcb:<slug>~#<refdes>` once the part is placed.
 
-Write the pick with `link(kind='memory', id=<record>, target='part:C123',
-rel='selects')`; rejects use `rel='rejects', meta={'reason': '<why>'}`.
+Write the pick with `create {"path": "memory/link", "id": "<record>", "target": "part:C123", "rel": "selects"}`; rejects use `rel='rejects', meta={'reason': '<why>'}`.
 The board script's part line cites the record: `# me<id> (why)`.
-`get(kind='pcb', id='<board>#<REFDES>')` lists current decisions linked
+`get {"path": "pcb/get", "id": "<board>#<REFDES>"}` lists current decisions linked
 to that instance's catalog part: selects first, then rejects with reasons.
 Consigned component placement is a later slice. Existing interim
 `related-to` edges need an operator-approved rewrite to appear here.
@@ -160,7 +158,7 @@ Three copies, one editable:
 
 - **Source** — the board script's part lines. This is the only copy you
   edit.
-- **Queryable** — the pcb design: `get(kind='pcb', id=<slug>, view='bom')`.
+- **Queryable** — the pcb design: `get {"path": "pcb/get", "id": "<slug>", "view": "bom"}`.
 - **Published** — a draft table regenerated from `view='bom'`, never
   hand-edited.
 

@@ -488,7 +488,7 @@ class TestTickGrounding:
         assert out.searches_refused == 1
         texts = [c.text for c in store.chunks.list_chunks_for_ref(qid)]
         assert any("lit lane is off" in t and "lit_lane" in t for t in texts)
-        assert any("meta={'lit_lane': 'on'}" in t for t in texts)
+        assert any('"meta": {"lit_lane": "on"}' in t for t in texts)
 
     def test_unrun_searches_are_filed_on_one_open_todo(self, store: Any) -> None:
         # gr476100: a planned search that cannot run leaves a tracker with

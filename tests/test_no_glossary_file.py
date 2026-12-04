@@ -32,7 +32,7 @@ from tests._policy_scan import ScanIncomplete, gitignore_matcher
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _RETIRED = "docs/glossary.md"
-_LOOKUP = "search(kind='taxon', q='<term>', args={'under': 'tn559460'})"
+_LOOKUP = 'search {"t": "taxon", "q": "<term>", "under": "tn559460"}'
 
 #: Tracked files allowed to spell the retired path because they state the rule.
 _ALLOWED: frozenset[str] = frozenset(

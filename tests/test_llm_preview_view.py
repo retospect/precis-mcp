@@ -177,4 +177,4 @@ def test_llm_ops_skill_names_the_preview() -> None:
     text = (resources.files("precis.data.skills") / "precis-llm-ops-help.md").read_text(
         encoding="utf-8"
     )
-    assert "id='/preview'" in text
+    assert '"id": "/preview"' in text

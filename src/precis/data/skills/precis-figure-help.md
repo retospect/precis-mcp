@@ -7,7 +7,7 @@ answers:
   - how do I create and edit an SVG figure with the model?
   - how do I bind a figure element to the chunk it depicts?
   - what SVG features get stripped by the sanitizer?
-applies-to: get/put/edit/delete/link (kind='figure')
+applies-to: figure/get, figure/put, figure/edit, figure/delete, figure/link
 tags: orientation, drafting, design
 kinds: figure
 status: active
@@ -47,7 +47,7 @@ content); the model fills them as it draws. Chat turns persist as
 
 The name collides with two neighbours. `figure` here is the **drawable
 SVG canvas kind**. A figure *inside a held paper* is a caption + legend
-block (`get(id='pc…')`, no image binary served) — see
+block (`get {"path": "paper/get", "id": "pc…"}`, no image binary served) — see
 [[precis-paper-help]]. A figure or image inside a *draft* — placement,
 provenance, data tables — is [[precis-draft-rich-content-help]].
 
@@ -55,43 +55,49 @@ provenance, data tables — is [[precis-draft-rich-content-help]].
 
 Create a figure (optionally under a project todo, optionally seeded):
 
-    put(kind='figure', id='mascot', title='Mascot')
-    put(kind='figure', id='mascot', title='Mascot', project=<todo-id>,
-        viewbox='0 0 256 256')
-    put(kind='figure', id='mascot', text='<svg …>…</svg>', vocab='green = foo')
+```python
+create {"path": "figure/put", "id": "mascot", "title": "Mascot"}
+create {"path": "figure/put", "id": "mascot", "title": "Mascot", "project": "<todo-id>", "viewbox": "0 0 256 256"}
+create {"path": "figure/put", "id": "mascot", "text": "<svg …>…</svg>", "vocab": "green = foo"}
+```
 
 Read it (a bounded lint preview + assembled SVG first, then shared
 vocabulary / notes / bindings — each doc section header names its
 `fn<id>` handle):
 
-    get(kind='figure', id='mascot')
-    get(kind='figure')            # list all figures
-    get(kind='figure', id='fn42') # one node — over the cap it pages;
-                                # follow `rest:` with args={'offset': N}
+```python
+get {"path": "figure/get", "id": "mascot"}
+get {"path": "figure/get"}            # list all figures
+get {"path": "figure/get", "id": "fn42"} # one node — over the cap it pages;
+                         # follow `rest:` with "offset": "<N>"
+```
 
 `view='links'|'log'|'raw'|'lints'` are the ref-inspection views —
-`'lints'` pages the full finding list by `args={'offset': N}` (a node
+`'lints'` pages the full finding list by `"offset": "<N>"` (a node
 handle takes no `view=` — pass the owning slug).
 
 Edit — three independent axes:
 
-    edit(kind='figure', id='mascot', text='<svg …>…</svg>')  # replace source
-    edit(kind='figure', id='mascot', vocab='green circles are foos')
-    edit(kind='figure', id='mascot', viewbox='0 0 512 384')  # the canvas frame
+```python
+create {"path": "figure/edit", "id": "mascot", "text": "<svg …>…</svg>"}  # replace source
+create {"path": "figure/edit", "id": "mascot", "vocab": "green circles are foos"}
+create {"path": "figure/edit", "id": "mascot", "viewbox": "0 0 512 384"}  # the canvas frame
+```
 
 Retire it:
 
-    delete(kind='figure', id='mascot')
+```python
+destroy {"path": "figure/delete", "id": "mascot"}
+```
 
-Place it in a folder (ADR 0045): `link(kind='figure', id='mascot',
-target='folder:7', rel='parent')`.
+Place it in a folder (ADR 0045): `create {"path": "figure/link", "id": "mascot", "target": "folder:7", "rel": "parent"}`.
 
 ## Export a PNG or embed the figure in a draft
 
 Download PNG from the figure editor, or queue a background render:
 
 ```python
-put(kind='job', job_type='figure_render', parent_id=123)
+create {"path": "job/put", "job_type": "figure_render", "parent_id": 123}
 ```
 
 Use the figure's ref ID as `parent_id`. The job stores a PNG on the source
@@ -101,7 +107,7 @@ To attach an existing canvas, link it to a draft figure chunk at the
 desired caption and position:
 
 ```python
-link(kind='figure', id='mascot', rel='figure-in', target='dc42')
+create {"path": "figure/link", "id": "mascot", "rel": "figure-in", "target": "dc42"}
 ```
 
 The draft reader shows the SVG. LaTeX and Word use the current PNG and
@@ -127,12 +133,12 @@ An element (by its stable `id=`) can be **bound to the chunk it depicts** — a
 `dc…` draft chunk, a `pc…` paper chunk, a `me…` memory — so the diagram joins
 the knowledge graph and the model edits with the linked source in hand.
 
-- `link(kind='figure', id='<slug>', element='<id>', target='<dc…/pc…/me…>')`
+- `create {"path": "figure/link", "id": "<slug>", "element": "<id>", "target": "<dc…/pc…/me…>"}`
   binds an element; `mode='remove'` unbinds it. The binding is a chunk-level
   `depicts` link (the element id lives in the link's meta, **not** in the
   SVG) — reverse-queryable, and drift is caught by a `[binding]` lint when an
   element id no longer exists in the source.
-- `get(kind='figure', id='<slug>')` lists the bindings (`## Bindings`).
+- `get {"path": "figure/get", "id": "<slug>"}` lists the bindings (`## Bindings`).
 - In the /figure turn loop the model both **sees** the prepared context
   (each element + its geometry + the linked chunk body) and **edits** the
   bindings via the reply's `links` field. See `precis-figure-svg`.
@@ -154,7 +160,7 @@ shared vocabulary + a chat on the right. Each turn the model sees the current
 source, the lints, the vocabulary, and your message, and rewrites the whole
 SVG (a broken reply auto-heals once, else the good source is kept). That loop
 is a web affordance, not an MCP verb — from MCP you drive the same data with
-`put`/`edit`. See `precis-figure-svg` for how to author clean SVG.
+`figure/put`/`figure/edit`. See `precis-figure-svg` for how to author clean SVG.
 
 ## See also
 

@@ -8,7 +8,7 @@ answers:
   - how do I list what a person still needs to do?
   - how do I hand a decision back to a human without the factory picking it up?
   - how do I close an item on a person's queue once they answered?
-applies-to: put / search / tag (kind='todo'; tag waiting-for:<login>)
+applies-to: todo/put, search t="todo", todo/tag (waiting-for:<login>)
 status: active
 tags: [workflow]
 kinds: [todo]
@@ -38,12 +38,7 @@ One item per decision or chore. Verb-first text, then what it unblocks
 nothing.
 
 ```python
-put(
-    kind="todo",
-    text="Decide: lift halt:cost-cap on the 28 idle planner parents, or leave "
-         "the factory idle. Unblocks the planner tick; default = stays idle.",
-    tags=["waiting-for:<user>", "planner"],
-)
+create {"path": "todo/put", "text": "Decide: lift halt:cost-cap on the 28 idle planner parents, or leave the factory idle. Unblocks the planner tick; default = stays idle.", "tags": ["waiting-for:<user>", "planner"]}
 ```
 
 Hang it under the thread it belongs to with `parent_id=` when there is
@@ -54,22 +49,15 @@ come back on a date regardless (a credential renewal, a recheck), add
 still the owner:
 
 ```python
-put(
-    kind="todo",
-    text="Renew the AnkiWeb credentials on the account page",
-    tags=["waiting-for:<user>", "anki"],
-    meta={"auto_check": {"type": "time_past",
-                         "at": "2026-10-01T09:00:00+00:00",
-                         "on_resolve": "open"}},
-)
+create {"path": "todo/put", "text": "Renew the AnkiWeb credentials on the account page", "tags": ["waiting-for:<user>", "anki"], "meta": {"auto_check": {"type": "time_past", "at": "2026-10-01T09:00:00+00:00", "on_resolve": "open"}}}
 ```
 
 ## List what a person needs to do
 
 ```python
-search(kind="todo", tags=["waiting-for:<user>"], status="open")
-search(kind="todo", tags=["waiting-for:<user>"], status="open", q="credentials")  # narrow
-search(kind="todo", view="waiting")  # every live external wait, all people
+search {"t": "todo", "tags": ["waiting-for:<user>"], "status": "open"}
+search {"t": "todo", "tags": ["waiting-for:<user>"], "status": "open", "q": "credentials"}  # narrow
+search {"t": "todo", "view": "waiting"}  # every live external wait, all people
 ```
 
 The queue is the open tagged set. Pass `status="open"`: a closed item
@@ -86,7 +74,7 @@ alongside `waiting-for:<login>`. The tag is the convention that makes
 the whole class listable with one search:
 
 ```python
-search(kind="todo", tags=["want-paper"], status="open")
+search {"t": "todo", "tags": ["want-paper"], "status": "open"}
 ```
 
 The chase worker files these itself: an acquisition-mode finding
@@ -111,7 +99,7 @@ answer + `STATUS:done` like any queue item, then resume the finding
 grounds the claim on the next chase pass:
 
 ```python
-tag(kind="finding", id=<finding_id>, add=["STATUS:acquiring"])
+create {"path": "finding/tag", "id": "<finding_id>", "add": ["STATUS:acquiring"]}
 ```
 
 If the finding gives up a second time, the chase files a fresh
@@ -127,11 +115,11 @@ alongside `waiting-for:<login>` (Reto 2026-11-13). The tag is the
 convention that makes the whole class listable with one search:
 
 ```python
-search(kind="todo", tags=["needs-terminal"], status="open")
+search {"t": "todo", "tags": ["needs-terminal"], "status": "open"}
 ```
 
 The asks view marks these rows `[terminal]`, and
-`search(kind="todo", view="reto-queue")` groups them under TERMINAL,
+`search {"t": "todo", "view": "reto-queue"}` groups them under TERMINAL,
 ahead of the chat answers and the hand work (`want-paper` /
 `needs-hands` land under HANDS). File a terminal chore the same shape
 as any queue item — verb-first title, what it unblocks, the default if
@@ -145,11 +133,10 @@ and memory-thread decisions are outside the count. To list the counted
 todos, use:
 
 ```python
-search(kind="todo", view="reto-queue", args={"untriaged_only": True})
+search {"t": "todo", "view": "reto-queue", "untriaged_only": true}
 ```
 
-Combine the filter with `q=` to narrow the list or `args={"untriaged_only":
-True, "page": N}` to page through it under `page_size=`.
+Combine the filter with `q=` to narrow the list or `"untriaged_only": true, "page": "<N>"` to page through it under `page_size=`.
 
 ## Read grouped rulings in the Reto queue
 
@@ -166,8 +153,7 @@ keeper closes. To apply the same answer to the keeper and its listed
 instances, pass their handles to the batch answer:
 
 ```python
-put(kind="todo", id=["td123", "td456"], text="answer: acknowledged",
-    tags=["STATUS:done"], untags=["ask-user"])
+create {"path": "todo/put", "id": ["td123", "td456"], "text": "answer: acknowledged", "tags": ["STATUS:done"], "untags": ["ask-user"]}
 ```
 
 `near matches:` lists related open ask or gripe handles with similarity
@@ -175,14 +161,14 @@ scores. Use these as leads when reviewing a ruling shown on its own row.
 
 ## Close an item once the person answered
 
-Record the answer as a comment, then release it — `put` with `id=` +
+Record the answer as a comment, then release it — `todo/put` with `id=` +
 `text=` on a todo appends a comment (it never rewrites the details
-body; that is `edit`'s job):
+body; that is `todo/edit`'s job):
 
 ```python
-put(kind="todo", id=<N>, text="answer: lift the tags on td1, td2; leave the rest.")
-tag(kind="todo", id=<N>, remove=["waiting-for:<user>"])   # real work → re-enters doable
-tag(kind="todo", id=<N>, add=["STATUS:done"])              # pure decision → done
+create {"path": "todo/put", "id": "<N>", "text": "answer: lift the tags on td1, td2; leave the rest."}
+create {"path": "todo/tag", "id": "<N>", "remove": ["waiting-for:<user>"]}   # real work → re-enters doable
+create {"path": "todo/tag", "id": "<N>", "add": ["STATUS:done"]}              # pure decision → done
 ```
 
 Removing the tag is the resume edge for an item that is work the

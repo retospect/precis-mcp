@@ -8,7 +8,7 @@ answers:
   - how do I connect two designs by port and mate instead of typing world coordinates?
   - how do I add a hinge or slide joint between two parts of an assembly?
   - is this assembly one connected solid, or does it have floating bodies?
-applies-to: get/put(kind='cad') — ports, mates, joints, connectivity
+applies-to: cad/get, cad/put — ports, mates, joints, connectivity
 status: active
 tags: [design]
 kinds: [cad]
@@ -30,21 +30,9 @@ models) drift. Declare a **port** — a named frame on a design — and let a
 **mate** compute the pose:
 
 ```python
-put(kind="cad", id="nema17", text="""
-component body
-case   add  box:w42mmd42mmh40mm
-port   shaft  @0mm,0mm,40mm     # the output face, 40 mm up its own z
-""")
+create {"path": "cad/put", "id": "nema17", "text": "\ncomponent body\ncase   add  box:w42mmd42mmh40mm\nport   shaft  @0mm,0mm,40mm     # the output face, 40 mm up its own z\n"}
 
-put(kind="cad", id="drivetrain", text="""
-port deck @0mm,0mm,12mm          # a frame on THIS design
-
-use gearbox as g
-use nema17  as m
-
-mate g.input to deck             # anchor = one of this design's ports
-mate m.shaft to g.output flip    # anchor = another instance's port
-""")
+create {"path": "cad/put", "id": "drivetrain", "text": "\nport deck @0mm,0mm,12mm          # a frame on THIS design\n\nuse gearbox as g\nuse nema17  as m\n\nmate g.input to deck             # anchor = one of this design's ports\nmate m.shaft to g.output flip    # anchor = another instance's port\n"}
 ```
 
 - `port <name> [@x,y,z] [rot:rx,ry,rz]` is a **top-level directive** like
@@ -63,14 +51,14 @@ mate m.shaft to g.output flip    # anchor = another instance's port
 - An instance with no mate sits where you placed it (the origin by default)
   — a frame or base part needs no mate.
 
-Refused at `put`, each naming the offender: mating an instance twice, or
+Refused at `cad/put`, each naming the offender: mating an instance twice, or
 mating one that also carries `@`/`rot:` (both over-constrained — a mate
 already fixes all six DOF); mating a `polar:`/`linear:` instance; a mate
 cycle (`a` mated to `b` mated to `a`); an unknown instance or port (the
 error lists the ports the design actually declares).
 
 Ports are also **searchable**: they go into the design's one card, so
-`search(kind='cad', q='nema17 mount port')` finds designs by the interfaces
+`search {"t": "cad", "q": "nema17 mount port"}` finds designs by the interfaces
 they advertise.
 
 Ports take two optional tags: `type:<t>` (free compatibility tag — two
@@ -101,7 +89,7 @@ never silently. Requirements and refusals: the far side's port must be
 scoped `of:` a component (the host body — refused otherwise, a payload
 needs a host); across an articulated `joint …` the payload stays rigid in
 the host (a recess doesn't swing with the hinge). An instanced module
-whose payload port is never mated is flagged at `put`
+whose payload port is never mated is flagged at `cad/put`
 (`⚠ payload port(s) never mated`) — the geometry would exist in no host.
 
 ## Author a design — joints and print-in-place
@@ -112,28 +100,15 @@ A **mate is a `fixed` joint**. The articulated kinds insert one degree of
 freedom at the interface, about/along the **anchor frame's z axis**:
 
 ```python
-put(kind="cad", id="crane", text="""
-component tower
-mast add box:w20mmd20mmh200mm
-
-component jib
-beam add box:w150mmd10mmh10mm @75mm,0mm,205mm
-port slew @0mm,0mm,205mm of:jib
-
-joint jib revolute at:slew limits:-170deg..170deg     # component form
-
-use hook_block as h
-joint h.eye to jib.tip prismatic limits:0mm..180mm    # instance form
-""")
+create {"path": "cad/put", "id": "crane", "text": "\ncomponent tower\nmast add box:w20mmd20mmh200mm\n\ncomponent jib\nbeam add box:w150mmd10mmh10mm @75mm,0mm,205mm\nport slew @0mm,0mm,205mm of:jib\n\njoint jib revolute at:slew limits:-170deg..170deg     # component form\n\nuse hook_block as h\njoint h.eye to jib.tip prismatic limits:0mm..180mm    # instance form\n"}
 
 # pose it — a joint's name is its subject instance / component; every
 # probe arg that's a length or angle carries its own explicit unit too,
 # same rule as the source text:
-get(kind="cad", id="crane", view="point",
-    args={"state": {"jib": "45deg", "h": "120mm"}, "p": ["0mm", "90mm", "205mm"]})
+get {"path": "cad/get", "id": "crane", "view": "point", "state": {"jib": "45deg", "h": "120mm"}, "p": ["0mm", "90mm", "205mm"]}
 
 # the payoff question — does anything hit anything, anywhere in the travel?
-get(kind="cad", id="crane", view="sweep")
+get {"path": "cad/get", "id": "crane", "view": "sweep"}
 ```
 
 - Kinds: `revolute` (deg) · `prismatic` (mm) · `cylindrical`
@@ -145,7 +120,7 @@ get(kind="cad", id="crane", view="sweep")
   instance (a generalised mate — `flip`/`spin:` still apply);
   `joint <component> <kind> at:<port>` articulates a whole component of
   *this* design about a port scoped `of:` that component.
-- `state=` in any probe/export view's `args` poses the design. Missing
+- `state=` in any probe/export view poses the design. Missing
   joints default to 0 (clamped into `limits:`); an **explicit** state
   outside `limits:` is an error, never clamped. `state` addresses only the
   top design's joints — instanced sub-designs pose at their defaults.
@@ -181,10 +156,10 @@ intended is your call):
 
 ```python
 # signed min gap between two components: + clear, ≈0 line-to-line, − interference
-get(kind="cad", id="asm", view="clearance", args={"a": "shaft", "b": "hub"})
+get {"path": "cad/get", "id": "asm", "view": "clearance", "a": "shaft", "b": "hub"}
 
 # how far one part can translate along ±x/±y/±z before hitting another
-get(kind="cad", id="asm", view="dof", args={"moving": "shaft", "fixed": "hub"})
+get {"path": "cad/get", "id": "asm", "view": "dof", "moving": "shaft", "fixed": "hub"}
 ```
 
 Clearance is measured against the *material* — a shaft sitting in a bored
@@ -199,17 +174,17 @@ material touches or overlaps (signed gap ≤ tol). It answers three questions:
 
 ```python
 # full report: the connected bodies + every contact + the one-solid verdict
-get(kind="cad", id="wheel", view="connectivity")
+get {"path": "cad/get", "id": "wheel", "view": "connectivity"}
 
 # what touches this part? (empty ⇒ a floating body)
-get(kind="cad", id="wheel", view="connectivity", args={"of": "hub"})
+get {"path": "cad/get", "id": "wheel", "view": "connectivity", "of": "hub"}
 
 # is there a contact path between two parts? (e.g. hub → rim through spokes)
-get(kind="cad", id="wheel", view="connectivity", args={"a": "hub", "b": "rim"})
+get {"path": "cad/get", "id": "wheel", "view": "connectivity", "a": "hub", "b": "rim"}
 
 # loosen/tighten what counts as "touching" (explicit unit; default is
 # scale-relative to the design's own bbox diagonal, not a fixed mm figure)
-get(kind="cad", id="wheel", view="connectivity", args={"tol": "0.05mm"})
+get {"path": "cad/get", "id": "wheel", "view": "connectivity", "tol": "0.05mm"}
 ```
 
 Because contact is tested on the **folded CSG** (cuts already applied),
@@ -239,7 +214,7 @@ A manufacturable part is a *single connected body*: a wheel is its hub, its
 spokes, **and** its rim, and they must all touch (directly or through each
 other). Model each distinct body as its own **component** (`hub`, `rim`,
 `spoke`) — then `connectivity` verifies the whole thing hangs together, and
-`put` warns you at author time if it doesn't:
+`cad/put` warns you at author time if it doesn't:
 
 - `⚠ floating (touches nothing): rim` — a part welded to nothing.
 - `⚠ 2 disconnected bodies: hub+spoke | rim` — two islands that should be one.
@@ -249,7 +224,7 @@ nudged 0.1 mm too short silently disconnects the rim. Connectivity is at
 the **component** level — a stray *instance* inside one component isn't
 caught; keep distinct bodies as distinct components.
 
-Cost note: every `put` runs a pairwise clearance/interference sweep over
+Cost note: every `cad/put` runs a pairwise clearance/interference sweep over
 all components — O(N²) in **component count**, but measured on folded
 meshes (the same referee `view='clearance'` uses), so it is milliseconds
 per pair plus one tessellation per component, not the old SDF sweep's

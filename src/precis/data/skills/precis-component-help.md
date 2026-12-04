@@ -7,10 +7,10 @@ answers:
   - how do I register a procurable part like a bolt or hose with sourced spec values?
   - how do I add a standard part like an M6x30 socket cap without typing its dimensions?
   - what sizes/lengths does ISO 4762 actually come in, and which acrylic sheet thicknesses are stocked?
-  - why did put(kind='component', spec=..., unit=...) reject my unit?
+  - why did component/put with spec and unit reject my unit?
   - how do I search components by a spec range, like 'hoses rated above 20 MPa'?
   - what's the difference between the category registry and the spec registry?
-applies-to: get/put/search (kind='component')
+applies-to: component/get, component/put, search (t=component)
 status: active
 tags: [design]
 kinds: [component, material, part]
@@ -28,49 +28,35 @@ category — `unit_cost`/`mass`/`length_overall` are universal, but
 
 This is deliberately **not** `part` — `part` is the JLCPCB/LCSC catalog,
 ingest-only, addressed by C-number, SKU reference data. `component` is the
-`put`-driven engineering store above it: you can record a hydraulic hose or
+`component/put`-driven engineering store above it: you can record a hydraulic hose or
 a structural beam here, neither of which `part` can hold.
 
-## Two writes share one `put`
+## Two writes share one `component/put`
 
-`put(kind='component', ...)` does one of two things, discriminated by
+`component/put` does one of two things, discriminated by
 whether `spec=` is present.
 
 ### 1. The entity (name / category / mpn / manufacturer)
 
 ```python
-put(
-    kind="component",
-    id="m6-a2-bolt",
-    title="M6x20 A2 socket cap",
-    category="fastener",
-    uom="each",
-    meta={"mpn": "SCS-M6-20-A2", "manufacturer": "Acme Fasteners"},
-)
+create {"path": "component/put", "id": "m6-a2-bolt", "title": "M6x20 A2 socket cap", "category": "fastener", "uom": "each", "meta": {"mpn": "SCS-M6-20-A2", "manufacturer": "Acme Fasteners"}}
 ```
 
 `id=` is a slug you pick. `category=` is **required** the first time you
 create the entity — it must name a row in the category registry
-(`get(kind='component', view='categories')`); an unknown category **mints
+(`component/get` with `"view": "categories"`); an unknown category **mints
 a fresh `proposed` category** rather than failing, same discipline as
 `material`'s proposed properties. `uom=` is the unit of measure the
 component is counted/priced in (`each | m | kg | L | m2 | ...`).
 
-Calling `put` again on the same `id=` **updates** the entity: `title=`
+Calling `component/put` again on the same `id=` **updates** the entity: `title=`
 overwrites if given, `meta=` shallow-merges (adding an alias doesn't clobber
 an already-recorded `mpn`).
 
 ### 2. A sourced value
 
 ```python
-put(
-    kind="component",
-    id="m6-a2-bolt",
-    spec="thread_pitch",
-    value=1.0,
-    unit="mm",
-    source="datasheet:acme-scs-catalog",
-)
+create {"path": "component/put", "id": "m6-a2-bolt", "spec": "thread_pitch", "value": 1.0, "unit": "mm", "source": "datasheet:acme-scs-catalog"}
 ```
 
 The entity must already exist — create it first. `spec=` names a row in
@@ -83,19 +69,19 @@ datasheet | estimated | standard` (optional; omit to leave it unset —
 `standard` is what the series-mint path below records). `as_of=`
 (`'YYYY-MM-DD'`) dates the measurement — load-bearing for `unit_cost`.
 
-## Two writes share one `put` — made_of and contains
+## Two writes share one `component/put` — made_of and contains
 
 ### 3. made_of — what it's made of
 
 ```python
-put(kind="component", id="m6-a2-bolt", made_of="material:6061-t6")
+create {"path": "component/put", "id": "m6-a2-bolt", "made_of": "material:6061-t6"}
 ```
 
-`made_of=` rides on any `put(id=...)` call, independent of whether that
+`made_of=` rides on any `component/put` call, independent of whether that
 call is also an entity or value write — pass it alongside a `title=`/
 `category=` entity put, alongside a `spec=` value put, or on its own. It
 must resolve to a `material` ref (rejected, naming the resolved kind,
-otherwise) and creates a `made-of` link, visible on `get(id=...)`. This is
+otherwise) and creates a `made-of` link, visible on `component/get`. This is
 the one composition edge the store ships — it records the substance a component
 is made of; nothing *computes* the component's intensive properties
 (density, modulus, ...) from the linked material at read time.
@@ -103,11 +89,10 @@ is made of; nothing *computes* the component's intensive properties
 ### 4. contains — the assembly tree (BOM)
 
 ```python
-put(kind="component", id="enclosure", contains="component:bracket", qty=1)
-put(kind="component", id="enclosure", contains="component:m6-bolt", qty=4)
+create {"path": "component/put", "id": "enclosure", "contains": "component:bracket", "qty": 1}
 ```
 
-`contains=` also rides on any `put(id=...)` call, independent of made_of/
+`contains=` also rides on any `component/put` call, independent of made_of/
 entity/value — same discipline. It resolves to a `component` ref (rejected,
 naming the resolved kind, otherwise) and records a `contains` edge (parent
 → child), **orthogonal** to `made-of` (a bracket is *made of* aluminium and
@@ -130,26 +115,26 @@ A component with no `contains` children is automatically a **leaf** — this
 is the PCB-leaf boundary (ADR 0071): a PCBA is one line item here, its
 internals stay in the `pcb`/`part` subsystem, and the rollup below never
 descends into it. A leaf can name the catalog part that builds it with
-`link(kind='component', id=<slug>, rel='realized-by', target='part:C25804')`
+`create {"path": "component/link", "id": "<slug>", "rel": "realized-by", "target": "part:C25804"}`
 (the part's ref is minted on its first link, [[precis-part-select-help]]);
-`made-of` and `contains` stay on `put`.
+`made-of` and `contains` stay on `component/put`.
 
 ```python
-get(kind="component", id="enclosure", view="tree")
+get {"path": "component/get", "id": "enclosure", "view": "tree"}
 # assembly tree: Enclosure (enclosure)
 #
 # - Bracket (bracket) x1
 # - M6 bolt (m6-bolt) x4
 ```
 
-## Two writes share one `put` — the BOM rollup
+## Two writes share one `component/put` — the BOM rollup
 
 `view='bom'` flattens the tree to leaf line items, multiplying `qty=` down
 each path and summing per distinct leaf (a leaf reached via two paths gets
 one combined row), plus **rollup totals**:
 
 ```python
-get(kind="component", id="enclosure", view="bom")
+get {"path": "component/get", "id": "enclosure", "view": "bom"}
 ```
 
 The rollup is naive quantity math — `qty=` × the leaf's current spec value,
@@ -168,7 +153,7 @@ Add `spec=<spec_id>` for the **consistency query** — "does every part in
 this assembly agree on spec S?":
 
 ```python
-get(kind="component", id="enclosure", view="bom", spec="coating")
+get {"path": "component/get", "id": "enclosure", "view": "bom", "spec": "coating"}
 # coating: all 'galvanized' (3/3 leaves)
 # — or —
 # coating: MIXED — galvanized ×2, none ×1 (1 leaf has no coating)
@@ -187,8 +172,7 @@ cross-design usage count rank the proposal. To keep two parts separate on
 purpose, answer once:
 
 ```python
-link(kind="component", id="r-8k", target="component:r-10k",
-     rel="kept-distinct")
+create {"path": "component/link", "id": "r-8k", "target": "component:r-10k", "rel": "kept-distinct"}
 # record the why on the bom root: kept-distinct:r-8k:r-10k:<reason>
 ```
 
@@ -203,15 +187,15 @@ screw both galvanized?" question directly; it's a **uniformity summary**
 Four hundred screws is not a data-entry job. The **series registry**
 carries published standards families and their **valid-combination size
 tables** (M6 exists, M6×2 doesn't; DN50 has one wall thickness, not a
-continuum), and one `put` materializes a size into a real entity plus all
+continuum), and one `component/put` materializes a size into a real entity plus all
 its dimensions.
 
 ```python
-get(kind="component", view="series")                 # the registry index
-get(kind="component", view="series", q="M6x30 socket cap")  # resolve a name
-get(kind="component", id="iso-4762", view="series")  # one family's size table
+get {"path": "component/get", "view": "series"}                 # the registry index
+get {"path": "component/get", "view": "series", "q": "M6x30 socket cap"}  # resolve a name
+get {"path": "component/get", "id": "iso-4762", "view": "series"}  # one family's size table
 
-put(kind="component", series="iso-4762", size="M6x30")
+create {"path": "component/put", "series": "iso-4762", "size": "M6x30"}
 # → component iso-4762-m6x30 ("M6x30 hexagon socket head cap screw (ISO 4762)")
 #   category fastener; thread_size M6, thread_pitch 1, outer_diameter 6,
 #   head_diameter 10, head_height 6, drive_size 5, drive_type socket, length 30
@@ -255,7 +239,7 @@ speak to availability, different kinds of fact:
 - every size row carries a curated **`stocking` tier** (`universal` ·
   `common` · `specialty`) — a house judgement that ranks M4×12 above
   M14×55 offline, and that `q=` weighs *after* fit;
-- `get(kind='component', id=<slug>, view='stock')` shows that tier **and**
+- `get {"path": "component/get", "id": "<slug>", "view": "stock"}` shows that tier **and**
   asks a supplier for a live in-stock number, when one is configured
   (fasteners use family words plus a compact size, e.g. `socket head cap screw M4X12`; a Digi-Key
   hit counts only if its description carries the series' head-form words, else
@@ -268,11 +252,11 @@ speak to availability, different kinds of fact:
 
 ## Supplier search — Digi-Key navigation and caveats
 
-Supplier navigation: `get(kind='component', view='supplier-categories')`
+Supplier navigation: `get {"path": "component/get", "view": "supplier-categories"}`
 lists dated Digi-Key roots; `id=<category id>` walks children/counts and
 leaf parameter IDs; `q='M4'` narrows names/value labels — separate
 from the local `categories` registry. Filter a stock read with
-`args={'category_id':572,'parameters':{'<parameter id>':['<value id>']}}`;
+`"category_id": 572, "parameters": {"<parameter id>": ["<value id>"]}`;
 copy IDs from the options. Known screw series try, in order: (1) a
 parametric search on the metric thread/length filters with the family words
 (sent as `ParameterFilterRequest` only — Digi-Key 400s it beside a
@@ -305,7 +289,7 @@ before doing arithmetic: `length_overall` is the metres outlier.
 
 ## The category registry — core and proposed
 
-`get(kind='component', view='categories')` lists every category and its
+`component/get` with `"view": "categories"` lists every category and its
 registry tier (`core` — curated, stable — or `proposed` — grown at
 runtime). The seeded `core` set: `fastener`, `hose`, `pipe`, `profile`,
 `electronic`, `adhesive`, `seal`, `bearing`, `fitting`, `laminate`. It's
@@ -313,14 +297,13 @@ runtime). The seeded `core` set: `fastener`, `hose`, `pipe`, `profile`,
 
 ## The spec registry — universal, category-scoped, core and proposed
 
-`get(kind='component', view='specs')` without `id=` lists the whole
+`component/get` with `"view": "specs"` and no `id` lists the whole
 registry (like `material`'s `view='properties'`); pass `id=` for a specific
 component to narrow it to what's *applicable to that component's
 category* — universal specs (`category_id` NULL) plus that category's own:
 
 ```python
-get(kind="component", view="specs")  # the whole registry
-get(kind="component", id="m6-a2-bolt", view="specs")  # universal + fastener specs
+get {"path": "component/get", "id": "m6-a2-bolt", "view": "specs"}  # universal + fastener specs
 ```
 
 Universal specs (curated `core`): `mass` (kg), `unit_cost` (USD),
@@ -328,15 +311,7 @@ Universal specs (curated `core`): `mass` (kg), `unit_cost` (USD),
 spec** — no special-cased cost column:
 
 ```python
-put(
-    kind="component",
-    id="m6-a2-bolt",
-    spec="unit_cost",
-    value=0.12,
-    unit="USD",
-    as_of="2026-07-01",
-    conditions={"qty_break": 100},
-)
+create {"path": "component/put", "id": "m6-a2-bolt", "spec": "unit_cost", "value": 0.12, "unit": "USD", "as_of": "2026-07-01", "conditions": {"qty_break": 100}}
 ```
 
 Category-scoped `core` examples: fastener → `thread_size` (categorical),
@@ -347,35 +322,23 @@ Category-scoped `core` examples: fastener → `thread_size` (categorical),
 
 A value write for `spec=S` on a component in category `C` is accepted only
 if `S` is universal or `S`'s category is `C` — a spec that doesn't apply to
-this component's category is rejected, naming the category:
-
-```python
-put(kind="component", id="m6-a2-bolt", spec="bore_diameter", value=10, unit="mm")
-# [error:BadInput] spec='bore_diameter' applies to category 'hose', not 'fastener'
-```
+this component's category is rejected, naming the category (a
+`bore_diameter` value on `m6-a2-bolt` gives `[error:BadInput]
+spec='bore_diameter' applies to category 'hose', not 'fastener'`).
 
 An unknown numeric `spec=` **mints a fresh `proposed` spec scoped to that
 component's category** (not universal — a proposed hose spec never leaks
 into fasteners):
 
-```python
-put(kind="component", id="some-hose", spec="burst_pressure", value=60, unit="MPa")
-# mints burst_pressure as a new proposed quantity spec, scoped to category='hose'
-```
+(`"spec": "burst_pressure", "value": 60, "unit": "MPa"` on a hose mints
+`burst_pressure` as a proposed quantity spec scoped to `hose`.)
 
 Minting a **categorical** spec (a closed `allowed_values` set) needs an
 explicit `value_type='categorical'` plus `allowed_values=` — inference
 alone can't produce one, same as `material`:
 
 ```python
-put(
-    kind="component",
-    id="m6-a2-bolt",
-    spec="coating_color",
-    value="black",
-    value_type="categorical",
-    allowed_values=["black", "silver", "gold"],
-)
+create {"path": "component/put", "id": "m6-a2-bolt", "spec": "coating_color", "value": "black", "value_type": "categorical", "allowed_values": ["black", "silver", "gold"]}
 ```
 
 `value_type=` also overrides inference for `quantity`/`ratio`/`boolean`/
@@ -391,15 +354,7 @@ Same band mechanics as `material`'s `value_low=`/`value_high=` —
 see [[precis-material-help]].
 
 ```python
-put(
-    kind="component",
-    id="hose-a",
-    spec="max_working_pressure",
-    value=25,
-    unit="MPa",
-    value_low=20,
-    value_high=30,
-)
+create {"path": "component/put", "id": "hose-a", "spec": "max_working_pressure", "value": 25, "unit": "MPa", "value_low": 20, "value_high": 30}
 # get/search render this as "25 (20–30)"
 ```
 
@@ -409,10 +364,12 @@ Same canonical-unit-only enforcement as `material` — see
 [[precis-material-help]].
 
 ```python
-put(kind="component", id="m6-a2-bolt", spec="thread_pitch", value=0.04, unit="in")
-# [error:BadInput] unit='in' is not thread_pitch's canonical unit ('mm') -
-# canonical-unit-only, no conversion
+create {"path": "component/put", "id": "m6-a2-bolt", "spec": "thread_pitch", "value": 1.0, "unit": "mm"}
 ```
+
+The same write with `"value": 0.04, "unit": "in"` is refused:
+`[error:BadInput] unit='in' is not thread_pitch's canonical unit ('mm') -
+canonical-unit-only, no conversion`.
 
 ## Sourcing a value
 
@@ -423,45 +380,30 @@ is rejected), `source=<a bare http(s) URL>`, or neither (an unsourced
 estimate; keep `maturity='speculative'` honest).
 
 ```python
-put(
-    kind="component",
-    id="m6-a2-bolt",
-    spec="grade",
-    value="A2",
-    source="datasheet:acme-scs-catalog",
-    chunk="acme-scs-catalog~4",
-)
+create {"path": "component/put", "id": "m6-a2-bolt", "spec": "grade", "value": "A2", "source": "datasheet:acme-scs-catalog", "chunk": "acme-scs-catalog~4"}
 ```
 
 ## Reading it back
 
 ```python
-get(kind="component", id="m6-a2-bolt")  # component page, grouped by spec
-get(kind="component", id="m6-a2-bolt", view="table")  # tidy one-row-per-value table
-get(kind="component", view="specs")  # universal specs
-get(
-    kind="component", id="m6-a2-bolt", view="specs"
-)  # + this component's category specs
-get(kind="component", view="categories")  # the category registry
-get(kind="component")  # list every component
-get(kind="component", id="enclosure", view="tree")  # nested assembly tree
-get(kind="component", id="enclosure", view="bom")  # flat BOM + rollup
-get(kind="component", id="enclosure", view="bom", spec="coating")  # + consistency check
-get(kind="component", view="series")  # the standards series registry
-get(kind="component", id="iso-4762", view="series")  # one family's size table
-get(kind="component", view="series", q="3mm plexiglass")  # ranked resolver
+get {"path": "component/get", "id": "m6-a2-bolt"}  # component page, grouped by spec
+get {"path": "component/get", "id": "m6-a2-bolt", "view": "table"}  # tidy one-row-per-value table
+get {"path": "component/get", "view": "categories"}  # the category registry
+get {"path": "component/get"}  # list every component
 ```
 
-The component page also shows the `made-of` material, if linked.
+The `specs`, `tree`, `bom` and `series` views are shown above (`specs`
+with `id` adds the category's own specs; `bom` with `spec` adds the
+consistency check; `series` with `q` is the ranked resolver). The
+component page also shows the `made-of` material, if linked.
 
 ## The range-filter search — the reason this kind exists
 
 ```python
-search(kind="component", spec="max_working_pressure", min=20, category="hose")
+search {"t": "component", "spec": "max_working_pressure", "min": 20, "category": "hose"}
 # every hose with a recorded max_working_pressure >= 20 MPa, each hit
 # carrying the matching value + its source
-search(kind="component", spec="unit_cost", max=0.5)
-search(kind="component", q="M6")  # name/mpn/manufacturer/category lexical match
+search {"t": "component", "q": "M6"}  # name/mpn/manufacturer/category lexical match
 ```
 
 `min=`/`max=` bound inclusively, **in the spec's canonical unit**. This is
@@ -475,6 +417,6 @@ theoretically possible across categories, or just to keep results
 on-topic). A plain `q=` search matches the component entity's name,
 aliases, mpn, manufacturer, and category.
 
-Supplier link: `put(kind="component", id="<existing slug>", mode="supplier-link", source="digikey"|"farnell"|"mouser", args={"supplier_part_number":"<confirmed SKU>"})`. Without a SKU, recorded MPN must match exactly. Only supplier identity/URLs/confidence/first-linked UTC persist; manufacturer datasheet URL queues guarded datasheet-kind ingest/link. Component values cite that datasheet, never supplier API parameters.
+Supplier link: `create {"path": "component/put", "id": "<existing slug>", "mode": "supplier-link", "source": "<digikey|farnell|mouser>", "supplier_part_number": "<confirmed SKU>"}`. Without a SKU, recorded MPN must match exactly. Only supplier identity/URLs/confidence/first-linked UTC persist; manufacturer datasheet URL queues guarded datasheet-kind ingest/link. Component values cite that datasheet, never supplier API parameters.
 
 Default single-component MCP get includes uncached attributed live supplier data. `view="stored"` opts out; list/search/table/BOM remain offline. Web pages load live supplier data on demand. Failures say supplier unreachable; data is not stored. Digi-Key defaults IE/EUR (PRECIS_DIGIKEY_SITE/CURRENCY), Farnell ie.farnell.com (PRECIS_FARNELL_STORE, uk/de supported). PRECIS_SUPPLY_REGION_PREFERENCE defaults IE,GB,DE,EU; origin remains unknown unless returned. Farnell/Mouser API credentials are named on /secrets. TME, RS, Nexar surveyed and declined 2026-10-05.

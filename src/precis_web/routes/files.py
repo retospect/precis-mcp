@@ -74,6 +74,7 @@ from precis import batch_door, file_links
 from precis.corpus_layout import rebase_onto_local, resolve_local_pdf
 from precis.ingest import pdf_upload
 from precis.ingest.pres import PHOTO_BATCH_SOURCE
+from precis.mcpd.verbcall import render_verb
 from precis_web.config import WebConfig
 from precis_web.deps import get_store, get_web_config
 
@@ -255,8 +256,7 @@ async def upload_pdf(ref_id: int, request: Request):
         "sha256": sha,
         "bytes": size,
         "next": (
-            f"put(kind='paper', id='{handle}', args="
-            f"{{'pdf_upload': '{sha}', 'reason': '<why>'}})"
+            f"{render_verb('put', 'paper', id=str(handle), pdf_upload=str(sha), reason='<why>')}"
         ),
     }
 
@@ -302,9 +302,7 @@ async def upload_workspace_tree(ref_id: int, request: Request):
         "sha256": sha,
         "bytes": size,
         "next": (
-            f"edit(kind='se', id='{handle}', ops=[{{'op': "
-            f"'import_workspace', 'workspace': '<workspace slug>', "
-            f"'staged': '{sha}'}}])"
+            f"{render_verb('edit', 'se', id=str(handle), ops=[{'op': 'import_workspace', 'workspace': '<workspace slug>', 'staged': str(sha)}])}"
         ),
     }
 

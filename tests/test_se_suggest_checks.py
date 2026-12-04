@@ -10,13 +10,12 @@ is written; the snippets use exactly the syntax ``add_ray``/
 
 from __future__ import annotations
 
-import ast
 import json
-import re
 
 import pytest
 
 from precis.dispatch import Hub
+from precis.mcpd.calls import extract
 from precis.store import Store
 from precis_se.handler import SeHandler
 from precis_se.measures import MeasureError
@@ -35,16 +34,12 @@ def _put(handler: SeHandler, slug: str, *ops: dict) -> None:
 
 
 def _suggested_ops(body: str) -> list[dict]:
-    """Every op dict the rendered ``edit(kind='se', …, ops=[…])`` lines
-    carry — parsed the way an agent lifts them to apply."""
+    """Every op dict the rendered ``create {"path": "se/edit", …, "ops": […]}``
+    lines carry — parsed the way an agent lifts them to apply."""
     ops: list[dict] = []
-    for line in body.splitlines():
-        line = line.strip()
-        if not line.startswith("edit(kind='se'"):
-            continue
-        m = re.search(r"ops=(\[.*\])\s*\)$", line)
-        assert m is not None, line
-        ops.extend(ast.literal_eval(m.group(1)))
+    for _span, tool, path, params in extract(body):
+        if (tool, path) == ("create", "se/edit"):
+            ops.extend(params["ops"])
     return ops
 
 
@@ -69,13 +64,13 @@ def test_threaded_port_proposes_a_bolt_axis_ray(handler: SeHandler) -> None:
     )
     body = handler.get(id="d1", view="suggest_checks").body
     assert "bolt axes" in body and "base.h1" in body and "M5x0.8" in body
-    assert "'op': 'add_ray'" in body
-    assert "'name': 'bolt-h1'" in body
-    assert "'frame': 'port:h1'" in body
-    assert "'kind': 'bolt_axis'" in body
-    assert "'anchor': ['base.h1']" in body
+    assert '"op": "add_ray"' in body
+    assert '"name": "bolt-h1"' in body
+    assert '"frame": "port:h1"' in body
+    assert '"kind": "bolt_axis"' in body
+    assert '"anchor": ["base.h1"]' in body
     # the transient, write-free twin
-    assert "view='ray'" in body and "'block': 'base'" in body
+    assert '"view": "ray"' in body and '"block": "base"' in body
     # read-only: a second read neither accumulates nor mutates
     assert handler.get(id="d1", view="suggest_checks").body == body
 
@@ -154,10 +149,10 @@ def test_shaped_pocket_proposes_a_region_ray(handler: SeHandler) -> None:
     )
     body = handler.get(id="d4", view="suggest_checks").body
     assert "pocket b.site" in body
-    assert "'op': 'add_ray'" in body and "'name': 'region-site'" in body
-    assert "'fields': ['region']" in body
+    assert '"op": "add_ray"' in body and '"name": "region-site"' in body
+    assert '"fields": ["region"]' in body
     # longest aabb axis is x: the probe runs along it through the shape
-    assert "'direction': [1.0, 0.0, 0.0]" in body
+    assert '"direction": [1.0, 0.0, 0.0]' in body
 
 
 def test_unshaped_pocket_is_skipped_and_named(handler: SeHandler) -> None:
@@ -193,10 +188,10 @@ def test_cut_feature_proposes_a_void_probe(handler: SeHandler, hub: Hub) -> None
     )
     body = handler.get(id="d6", view="suggest_checks").body
     assert "cut base.hole1" in body
-    assert "'name': 'cut-hole1'" in body
+    assert '"name": "cut-hole1"' in body
     # a cyl's axis is +z: the probe runs down it, centred on the cutter
-    assert "'direction': [0.0, 0.0, 1.0]" in body
-    assert "'block': 'base'" in body
+    assert '"direction": [0.0, 0.0, 1.0]' in body
+    assert '"block": "base"' in body
 
 
 # ── round trips: parse the rendered call, apply it, the view goes quiet ──
@@ -301,7 +296,7 @@ def test_dotted_cutter_label_is_sanitized() -> None:
     )
     body = render_suggest_checks(tree, "r4")
     assert "cut base.s.hole1" in body
-    assert "'name': 'cut-s-hole1'" in body
+    assert '"name": "cut-s-hole1"' in body
     assert "cut-s.hole1" not in body
 
 
@@ -365,8 +360,8 @@ def test_unchecked_measurand_proposes_a_checked_same_unit_swap() -> None:
     body = render_suggest_checks(tree, "d")
     assert "b.pore" in body and "'pore-diameter'" in body
     assert "changes what is measured" in body
-    assert "'op': 'set_measure'" in body
-    assert "'measurand': 'length'" in body
+    assert '"op": "set_measure"' in body
+    assert '"measurand": "length"' in body
 
 
 def test_applied_measurand_swap_is_not_reproposed() -> None:
@@ -440,4 +435,4 @@ def test_measurand_swap_through_the_store(handler: SeHandler, taxonomy: Store) -
     )
     body = handler.get(id="d7", view="suggest_checks").body
     assert "b.wetting" in body and "measurands" in body
-    assert "'measurand': 'angle'" in body
+    assert '"measurand": "angle"' in body

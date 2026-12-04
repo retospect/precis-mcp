@@ -31,5 +31,4 @@ tasks:
             tags: [topic:z-scheme]
       record: {kind: memory}
       answer: >
-        put(kind='memory', text='Wang2020 Figure 4 has the cleanest
-        Z-scheme band diagram.') — a durable note, not a queue item.
+        create {"path": "memory/put", "text": "Wang2020 Figure 4 has the cleanest Z-scheme band diagram."} — a durable note, not a queue item.

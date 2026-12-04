@@ -7,6 +7,7 @@ import pytest
 from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers.memory import MemoryHandler
+from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from precis.store import Store
 from precis.store.types import ChunkInsert, Tag
@@ -601,6 +602,8 @@ def test_generated_footer_anchor_refuses_with_body_only_next_step(
                 text="This must not be written",
                 title="This must not be written either",
             )
-    assert f"get(kind='memory', id='me{ref_id}~body')" in str(caught.value.next)
+    assert f"{render_verb('get', 'memory', id=f'me{ref_id}~body')}" in str(
+        caught.value.next
+    )
     assert store.chunks.list_chunks_for_ref(ref_id) == chunks_before
     assert store.get_ref(kind="memory", id=ref_id) == ref_before

@@ -134,7 +134,7 @@ def test_sharpen_refused_on_an_ordinary_finding(store: Store) -> None:
     with pytest.raises(BadInput, match="hypothesis") as ei:
         _handler(store).edit(id=ref_id, testable_by="anything")
     # gr494831 M3: the refusal names what the caller can do instead.
-    assert "put(" in str(ei.value.next)
+    assert '"path": "finding/put"' in str(ei.value.next)
 
 
 def test_update_entry_point_names_the_artifact_type_gate(store: Store) -> None:

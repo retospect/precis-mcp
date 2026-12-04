@@ -50,6 +50,8 @@ from typing import Any
 
 import numpy as np
 
+from precis.utils.callform import render_verb
+
 from . import cache, elements, probe, validate
 from .ops import _combined_adjacency, _largest_metal_component
 from .scene import Scene
@@ -116,18 +118,15 @@ class PairVerdict:
 
 
 def _relax_edit(slug: str, *, model: str | None = None) -> str:
-    ops = "{'op': 'relax', 'fidelity': 'ml', 'steps': 300"
+    op: dict[str, Any] = {"op": "relax", "fidelity": "ml", "steps": 300}
     if model:
-        ops += f", 'model': {model!r}"
-    ops += "}"
-    return f"edit(kind='structure', id={slug!r}, ops=[{ops}])"
+        op["model"] = model
+    return render_verb("edit", "structure", id=slug, ops=[op])
 
 
 def _derive_next(is_slug: str) -> str:
-    return (
-        "derive the FS from the IS so labels carry over — "
-        "put(kind='structure', id='<new-slug>', "
-        f"args={{'derive_from': {is_slug!r}, 'ops': [...]}})"
+    return "derive the FS from the IS so labels carry over — " + render_verb(
+        "put", "structure", id="<new-slug>", derive_from=is_slug, ops=[]
     )
 
 
@@ -366,13 +365,11 @@ def evaluate_pair(
             by_kind: dict[int, list[str]] = {}
             for la in fx_diff:
                 by_kind.setdefault(int(is_scene.atoms[la].fixed), []).append(la)
-            op_strs = []
+            constrain_ops = []
             for mask, labels in sorted(by_kind.items()):
                 kind = "fixed-all" if mask else "none"
                 named = [fs_scene.atom_name(la) for la in labels]
-                op_strs.append(
-                    f"{{'op': 'constrain', 'atoms': {named!r}, 'kind': {kind!r}}}"
-                )
+                constrain_ops.append({"op": "constrain", "atoms": named, "kind": kind})
             g(
                 PairGate(
                     gate="same fixed set",
@@ -384,8 +381,9 @@ def evaluate_pair(
                     threshold="fixed flags identical per label",
                     next=(
                         "match the IS's fixed flags on the FS — "
-                        f"edit(kind='structure', id={fs_slug!r}, "
-                        f"ops=[{', '.join(op_strs)}])"
+                        + render_verb(
+                            "edit", "structure", id=fs_slug, ops=constrain_ops
+                        )
                     ),
                 )
             )
@@ -429,10 +427,10 @@ def evaluate_pair(
                 threshold="≥1 fixed atom in the slab",
                 next=(
                     "freeze the slab's bottom layer(s) — "
-                    "edit(ops=[{'op': 'constrain', 'atoms': "
-                    "['<bottom-layer labels>'], 'kind': 'fixed-all'}]); "
+                    'create {"path": "structure/edit", "ops": [{"op": "constrain", '
+                    '"atoms": ["<bottom-layer labels>"], "kind": "fixed-all"}]}; '
                     "a new slab gets them for free with "
-                    "{'op': 'slab', 'fix_layers': 2}"
+                    '{"op": "slab", "fix_layers": 2}'
                 ),
             )
         )

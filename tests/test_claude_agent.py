@@ -856,6 +856,144 @@ def test_unset_profile_precis_verb_deny_unchanged(
     assert "mcp__precis__delete" in res.final_text
 
 
+# ── the inert-deny check, generalised over the three profiles ──────────
+# A deny of a tool the active profile does not serve matches nothing: the
+# agent keeps the capability. Deny lists name both generations of write tool
+# (``put edit delete tag link`` and ``create destroy share``); the check
+# refuses a typo, anything per-verb under ``command``, and a list whose
+# precis names the active profile serves none of.
+
+_BOTH_GENERATIONS = (
+    "mcp__precis__put",
+    "mcp__precis__edit",
+    "mcp__precis__delete",
+    "mcp__precis__tag",
+    "mcp__precis__link",
+    "mcp__precis__create",
+    "mcp__precis__destroy",
+    "mcp__precis__share",
+)
+
+
+@pytest.mark.parametrize("profile", ["typed", "dispatch", None])
+def test_both_generation_deny_list_passes_every_profile(
+    profile: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from precis.utils.claude_agent import _check_deny_list_profile_safety
+
+    if profile is None:
+        monkeypatch.delenv("PRECIS_MCP_PROFILE", raising=False)
+    else:
+        monkeypatch.setenv("PRECIS_MCP_PROFILE", profile)
+    _check_deny_list_profile_safety(["WebFetch", *_BOTH_GENERATIONS])
+
+
+@pytest.mark.parametrize(
+    "deny",
+    [
+        # legacy-only list on dispatch, the fail-open case this slice closes
+        ["mcp__precis__edit", "mcp__precis__delete"],
+        ["mcp__precis__put", "mcp__precis__share"],
+    ],
+)
+def test_dispatch_profile_refuses_a_legacy_only_deny_list(
+    deny: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from precis.utils.claude_agent import _check_deny_list_profile_safety
+
+    monkeypatch.setenv("PRECIS_MCP_PROFILE", "dispatch")
+    with pytest.raises(InertDenyListError) as excinfo:
+        _check_deny_list_profile_safety(deny)
+    assert "dispatch" in str(excinfo.value)
+    assert deny[0] in str(excinfo.value)
+
+
+def test_typed_profile_refuses_a_new_name_only_deny_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from precis.utils.claude_agent import _check_deny_list_profile_safety
+
+    monkeypatch.setenv("PRECIS_MCP_PROFILE", "typed")
+    with pytest.raises(InertDenyListError):
+        _check_deny_list_profile_safety(["mcp__precis__destroy"])
+    # ...and so is the default profile (``typed`` until the flip commit).
+    monkeypatch.delenv("PRECIS_MCP_PROFILE", raising=False)
+    with pytest.raises(InertDenyListError):
+        _check_deny_list_profile_safety(["mcp__precis__create"])
+
+
+@pytest.mark.parametrize("profile", ["typed", "dispatch"])
+def test_unknown_precis_deny_name_is_refused_on_every_profile(
+    profile: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from precis.utils.claude_agent import _check_deny_list_profile_safety
+
+    monkeypatch.setenv("PRECIS_MCP_PROFILE", profile)
+    with pytest.raises(InertDenyListError) as excinfo:
+        _check_deny_list_profile_safety(["mcp__precis__delet", *_BOTH_GENERATIONS])
+    assert "mcp__precis__delet" in str(excinfo.value)
+
+
+def test_command_profile_refuses_even_a_both_generation_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from precis.utils.claude_agent import _check_deny_list_profile_safety
+
+    monkeypatch.setenv("PRECIS_MCP_PROFILE", "command")
+    with pytest.raises(InertDenyListError):
+        _check_deny_list_profile_safety(list(_BOTH_GENERATIONS))
+    # the profile's own single tool is not inert
+    _check_deny_list_profile_safety(["mcp__precis__precis", "WebFetch"])
+
+
+@pytest.mark.parametrize("profile", ["typed", "dispatch"])
+def test_builtin_only_and_empty_deny_lists_pass(
+    profile: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from precis.utils.claude_agent import _check_deny_list_profile_safety
+
+    monkeypatch.setenv("PRECIS_MCP_PROFILE", profile)
+    _check_deny_list_profile_safety([])
+    _check_deny_list_profile_safety(["WebFetch", "Bash", "mcp__other__thing"])
+
+
+@pytest.mark.parametrize("profile", ["typed", "dispatch"])
+def test_every_envelope_deny_list_passes_its_own_profile(
+    profile: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The envelope's own lists must never trip the check they feed."""
+    from precis.utils.claude_agent import _check_deny_list_profile_safety
+    from precis.workers.envelope import Envelope, disallowed_tools
+
+    monkeypatch.setenv("PRECIS_MCP_PROFILE", profile)
+    for write in ("none", "scoped", "full"):
+        _check_deny_list_profile_safety(
+            list(disallowed_tools(Envelope(write=write, egress="none")))
+        )
+
+
+def test_default_profile_literal_matches_server() -> None:
+    """The check reads the ambient profile with the server's default; the
+    flip commit changes both (this pins them together)."""
+    import inspect
+
+    from precis import server
+    from precis.utils.claude_agent import _DEFAULT_MCP_PROFILE
+
+    assert (
+        f'os.environ.get(_MCP_PROFILE_ENV, "{_DEFAULT_MCP_PROFILE}")'
+        in inspect.getsource(server._mcp_profile)
+    )
+
+
+def test_dispatch_profile_legacy_only_deny_refuses_end_to_end(
+    stub_bin: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PRECIS_MCP_PROFILE", "dispatch")
+    with pytest.raises(InertDenyListError):
+        call_claude_agent("do", disallowed_tools=("mcp__precis__delete",))
+
+
 # ── §13 container executor selection (dark) ────────────────────────
 
 

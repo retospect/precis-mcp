@@ -465,7 +465,7 @@ def test_oversize_identifier_refusal_carries_next(chem: ChemHandler) -> None:
     chem.fetch = Replay({})
     with pytest.raises(BadInput, match="longer than 300") as ei:
         chem.get(id="x" * 301)
-    assert ei.value.next and "get(kind='chem'" in str(ei.value.next)
+    assert ei.value.next and 'get {"path": "chem/get"' in str(ei.value.next)
 
 
 # ── r38 dogfood: CIR unreachable from prod ───────────────────────────

@@ -31,6 +31,7 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from precis.mcpd.verbcall import render_verb
 from precis.utils.timeutil import now_iso
 from precis.workers.job_types import JobTypeSpec
 
@@ -348,8 +349,11 @@ def attach(
             "DOI to judge against",
             pdf_sha256=sha,
             donor_ref_id=donor_ref_id,
-            next=f"edit(kind='{tgt['kind']}', id={target_ref_id}, "
-            "title=…|doi=…) first, then re-run the attach",
+            next=(
+                f"{render_verb('edit', tgt['kind'], id=target_ref_id, title='<title>')} or "
+                f"{render_verb('edit', tgt['kind'], id=target_ref_id, doi='<doi>')} first, "
+                "then re-run the attach"
+            ),
         )
 
     with store.tx() as conn:

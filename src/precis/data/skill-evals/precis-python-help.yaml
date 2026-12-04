@@ -22,9 +22,8 @@ cases:
         - {verb: get, kind: python, args: {id: 'precis::precis.utils.link_target.parse_link_target'}}
       record: null
       answer: >
-        search(kind='python', mode='pattern', q='link_target parse',
-        scope='precis') resolves the real qualname, then
-        get(kind='python', id='precis::precis.utils.link_target.parse_link_target')
+        search {"t": "python", "mode": "pattern", "q": "link_target parse", "scope": "precis"} resolves the real qualname, then
+        get {"path": "python/get", "id": "precis::precis.utils.link_target.parse_link_target"}
         opens signature + callers — don't guess qualnames.
 
   # source: same family — call 407475 paired a guessed symbol id with
@@ -49,5 +48,4 @@ cases:
           args: {id: 'main::precis.utils.link_target.parse_link_target', view: tests}
       record: null
       answer: >
-        get(kind='python', id='main::precis.utils.link_target.parse_link_target',
-        view='tests') returns the ranked test nodeids with evidence labels.
+        get {"path": "python/get", "id": "main::precis.utils.link_target.parse_link_target", "view": "tests"} returns the ranked test nodeids with evidence labels.

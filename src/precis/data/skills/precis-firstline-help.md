@@ -8,7 +8,7 @@ answers:
   - what's the actionable-axis pattern for something that points forward?
   - how do I write a good memory title and description?
   - which field does memory search match — title, hook, or first line?
-applies-to: put (kind='memory'/'todo'/'gripe')
+applies-to: memory/put, todo/put, gripe/put
 tags: drafting
 kinds: memory, todo, gripe
 status: active
@@ -46,8 +46,7 @@ Three fields decide whether a `memory` is found again — defined once
 here, every other doc points here:
 
 - **`title=`** — the header shown in listings, search hits and the
-  grid; matched (with the hook) by `search(kind='memory', q=…,
-  scope='title')`. Carry the terms you will search for — entity,
+  grid; matched (with the hook) by `search {"t": "memory", "q": "<q>", "scope": "title"}`. Carry the terms you will search for — entity,
   number, scope — in at most 12 words.
 - **`meta.hook`** — the one-line index text `view='index'` and recall
   print after the title (repo-dev convention: status + resume point);
@@ -76,13 +75,7 @@ Headers are plain text, without `#` or bolding. For a memory, separate
 the claim from its gloss:
 
 ```python
-put(
-    kind="memory",
-    text="For long-context transcripts, use bge-m3: e5 missed more relevant "
-    "passages in the 2026-11-03 UTC evaluation. Source: <evaluation handle>.",
-    title="bge-m3 beat e5 on our retrieval set (nDCG 0.71 vs 0.64)",
-    tags=["topic:embeddings", "confidence-strong"],
-)
+create {"path": "memory/put", "text": "For long-context transcripts, use bge-m3: e5 missed more relevant passages in the 2026-11-03 UTC evaluation. Source: <evaluation handle>.", "title": "bge-m3 beat e5 on our retrieval set (nDCG 0.71 vs 0.64)", "tags": ["topic:embeddings", "confidence-strong"]}
 ```
 
 ## Per-shape patterns

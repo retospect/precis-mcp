@@ -153,7 +153,9 @@ def test_setting_takes_no_mint_kwargs(jobs: JobHandler) -> None:
 
 
 def test_setting_kwargs_refused_on_other_modes(jobs: JobHandler) -> None:
-    with pytest.raises(BadInput, match="only apply to put"):
+    with pytest.raises(
+        BadInput, match=r'only apply to create \{"path": "job/put", "mode": "setting"\}'
+    ):
         jobs.put(job_type="fix_gripe", key="claim.max_running.derived_drain")
 
 

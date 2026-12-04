@@ -642,7 +642,9 @@ def test_index_query_embed_hang_fails_fast(
     # here. It must return promptly (well under the 5s sleep) with no
     # hits, rather than blocking until the embedder call returns.
     assert hits == []
-    assert elapsed < budget(2.0), f"search() blocked for {elapsed:.2f}s past its cap"
+    assert elapsed < budget(2.0), (
+        f'search {{"t": "skill"}} blocked for {elapsed:.2f}s past its cap'
+    )
 
 
 def test_index_caches_to_disk(files: dict[str, str], tmp_path: Path) -> None:

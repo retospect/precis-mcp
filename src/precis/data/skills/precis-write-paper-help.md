@@ -7,7 +7,7 @@ answers:
   - what's the quality bar for drafting scientific prose with proper citation density?
   - what output format should a paper-writing pass produce?
   - how does the verifier loop hand off after I finish a writing pass?
-applies-to: get/search (kind='paper'|'finding'|'memory'), put (kind='finding')
+applies-to: paper/get, finding/get, memory/get, search t="paper"|"finding"|"memory", finding/put
 tags: [drafting]
 kinds: [paper, finding, memory]
 status: active
@@ -116,7 +116,7 @@ verbatim from search/put output, a hub grounded on the exact chunk that
 supports the claim. Never construct or guess a handle, never cite a
 paper chunk directly. Multiple hubs per claim sit together:
 `[fi142][fi143]`. The hub carries the evidence, so there is no separate
-footer to maintain and no `kind='citation'` ref to mint (that ref is an
+footer to maintain and no `citation` ref to mint (that ref is an
 optional audit record, not how you cite); the export engine resolves
 each `[fi<id>]` to its originator paper(s) and renders one bibliography
 entry per paper at compile time.

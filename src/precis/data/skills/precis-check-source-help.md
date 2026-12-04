@@ -8,7 +8,7 @@ answers:
   - how do I read the context around a chunk before citing it?
   - how do I judge whether a quote actually supports the claim I'm making?
   - how is reviewing someone else's citation different from finding my own?
-applies-to: get/search (kind='paper'), drafting prose, put (kind='finding')
+applies-to: paper/get, search t="paper", drafting prose, finding/put
 status: active
 tags: [drafting]
 kinds: [paper, finding]
@@ -35,8 +35,8 @@ survives review.
 Scope the search to the one paper and query the claim:
 
 ```python
-search(kind="paper", q="Faradaic efficiency CO2 reduction", scope="<slug>")
-search(kind="paper", q="<distinctive phrase from claim>", scope="<slug>", page_size=10)
+search {"t": "paper", "q": "Faradaic efficiency CO2 reduction", "scope": "<slug>"}
+search {"t": "paper", "q": "<distinctive phrase from claim>", "scope": "<slug>", "page_size": 10}
 ```
 
 Restricted to that paper's blocks (mechanics: `precis-search-help`).
@@ -62,18 +62,18 @@ claim's real meaning lives in the blocks around it. You already hold
 the anchor — start the local context straight from the chunk handle:
 
 ```python
-get(id="pc7")  # the hit itself, one block
-get(id="pc7", extent="fisheye")  # the hit in context: verbatim (≤4,000 chars) + neighbours previewed
-get(kind="paper", id="<slug>~5..9")  # blocks 5–9: the hit + its surrounds IN FULL
-get(kind="paper", id="<slug>~38")  # a single block by position
+get {"path": "paper/get", "id": "pc7"}  # the hit itself, one block
+get {"path": "paper/get", "id": "pc7", "extent": "fisheye"}  # the hit in context: verbatim (≤4,000 chars) + neighbours previewed
+get {"path": "paper/get", "id": "<slug>~5..9"}  # blocks 5–9: the hit + its surrounds IN FULL
+get {"path": "paper/get", "id": "<slug>~38"}  # a single block by position
 ```
 
 `extent='fisheye'` renders the chunk inside its cluster — the block
 verbatim up to a ~4,000-char cap, its neighbours as one-line previews,
 the rest of the paper as a map. It is the orientation read, not the
 evidence read: fetch every block you will judge support from **in
-full**, center included, with `get(id='pc<id>')` or the `~A..B` **range
-selector** — *not* `view='chunks'`, *not* `args={'chunk_range':…}`
+full**, center included, with `get {"path": "paper/get", "id": "pc<id>"}` or the `~A..B` **range
+selector** — *not* `view='chunks'`, *not* `"chunk_range": "<chunk_range>"`
 (those don't exist). A center ending in `…` with a
 `… cut: <shown> of <total> chars — full body: …` tail is a long block's
 head, not the block; previews and keywords only pick which neighbours
@@ -85,9 +85,9 @@ whole-document map anyway (where this section sits, what else the
 paper holds), the TOC is the fallback:
 
 ```python
-get(kind="paper", id="<slug>", view="toc")  # the whole-paper map
-get(kind="paper", id="<slug>~63..89")  # drill a range it names
-get(kind="paper", id="<slug>~63..89", view="toc")  # sub-TOC of a range
+get {"path": "paper/get", "id": "<slug>", "view": "toc"}  # the whole-paper map
+get {"path": "paper/get", "id": "<slug>~63..89"}  # drill a range it names
+get {"path": "paper/get", "id": "<slug>~63..89", "view": "toc"}  # sub-TOC of a range
 ```
 
 Read a few blocks on each side. You're checking for a leading
@@ -114,7 +114,7 @@ Hold the passage to the claim and ask:
 
 If it holds → cite it inline (next section). If it doesn't → keep
 looking (another chunk, another paper), or, for an empirical claim
-worth chasing to its origin, register a `kind='finding'` and cite it
+worth chasing to its origin, register a `finding` and cite it
 `[fi<id>]` meanwhile ([[precis-finding-help]]). Don't cite a passage
 that only "looks similar" — pull it and read it.
 
@@ -140,10 +140,9 @@ Search for a hub that asserts the claim, attach the chunk to it or mint
 one on it, run the adversarial check, then write the hub's handle:
 
 ```python
-search(kind="finding", q="<the claim>", status="*", mode="semantic")
-link(kind="finding", id="fi<id>", rel="corroborates", target="pc7")  # hub exists
-put(kind="finding", title="<one self-contained claim sentence>",
-    args={"supporters": [{"paper": "pa<id>", "source_handle": "pc7"}]})  # no hub yet
+search {"t": "finding", "q": "<the claim>", "status": "*", "mode": "semantic"}
+create {"path": "finding/link", "id": "fi<id>", "rel": "corroborates", "target": "pc7"}  # hub exists
+create {"path": "finding/put", "title": "<one self-contained claim sentence>", "supporters": [{"paper": "pa<id>", "source_handle": "pc7"}]}  # no hub yet
 ```
 
 ```text
@@ -160,7 +159,7 @@ including the adversarial search: [[precis-citation-help]].
 
 Search results carry short `excerpt @ ~N:` sub-lines picked for triage
 — they help you decide whether to drill in, but they are clipped. Never
-judge support from the excerpt: fetch the full chunk (`get(id='pc<id>')`
+judge support from the excerpt: fetch the full chunk (`get {"path": "paper/get", "id": "pc<id>"}`
 or a `~A..B` range; a `…`-cut `extent='fisheye'` center is its head, not
 the block) and read it before you cite.
 

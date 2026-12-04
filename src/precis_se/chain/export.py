@@ -57,6 +57,7 @@ from typing import Any
 import numpy as np
 
 from precis.errors import Unsupported
+from precis.mcpd.verbcall import render_verb
 from precis_se.chain import nucleic
 from precis_se.chain.layout import HelixGeometry, helix_geometry
 from precis_se.chain.pairing import HelixIndel, helix_indels, strand_length_nt
@@ -558,14 +559,14 @@ def to_order(tree: SeTree, *, design: str) -> str:
     problems: list[str] = []
     # The repair ops the refusal hands back: one bare fill covers every
     # unsequenced strand; a sequenced bad one must be named with overwrite.
-    fixes: list[str] = []
+    fixes: list[dict[str, Any]] = []
     for name in sorted(strands):
         seq = _sequence(tree, name)
         want = strand_length_nt(strands[name], indels)
         if seq is None:
             problems.append(f"{name}: unsequenced")
-            if "{'op': 'fill_complement'}" not in fixes:
-                fixes.insert(0, "{'op': 'fill_complement'}")
+            if {"op": "fill_complement"} not in fixes:
+                fixes.insert(0, {"op": "fill_complement"})
             continue
         if "N" in seq.upper():
             problems.append(f"{name}: holds N at {seq.upper().count('N')} base(s)")
@@ -574,16 +575,14 @@ def to_order(tree: SeTree, *, design: str) -> str:
         else:
             rows.append((f"{design}-{name}", seq.upper()))
             continue
-        fixes.append(
-            f"{{'op': 'fill_complement', 'strand': '{name}', 'overwrite': True}}"
-        )
+        fixes.append({"op": "fill_complement", "strand": name, "overwrite": True})
     if problems:
         raise Unsupported(
             "export order: "
             + "; ".join(problems)
             + ". Fill staples with fill_complement, or author the sequence with "
             "declare_strand; view='drc' names each length or pairing error",
-            next=f"edit(kind='se', id=…, ops=[{', '.join(fixes)}])",
+            next=render_verb("edit", "se", id="…", ops=fixes),
         )
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
@@ -600,7 +599,7 @@ def render_export(
     if key not in FORMATS:
         raise Unsupported(
             f"export: format {key!r} — one of {', '.join(FORMATS)}",
-            next="get(kind='se', id=…, view='export', args={'format': 'scadnano'})",
+            next='get {"path": "se/get", "id": "<id>", "view": "export", "format": "scadnano"}',
         )
     if key == "scadnano":
         return json.dumps(to_scadnano(tree, design=design), indent=1) + "\n"

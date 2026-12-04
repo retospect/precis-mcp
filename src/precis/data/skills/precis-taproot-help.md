@@ -36,20 +36,20 @@ legacy `[pc<id>]`/`[pa<id>]` cites into hub cites in bulk** →
 
 ## Qualify a proposed claim against a passage {write}
 
-Use `put(kind='finding', mode='directed_mint', args={...})` with
-`proposed` and a live body chunk `source_handle` in `args`. Paper (`pc`),
+Use `create {"path": "finding/put", "mode": "directed_mint", "proposed": "<claim>", "source_handle": "<handle>"}`
+with a live body chunk as `source_handle`. Paper (`pc`),
 patent (`pk`), EDGAR (`ec`), and datasheet (`dk`) chunks are supported.
 Optionally pass `demand` to record the requesting task. Review the
 preview's qualified wording, quote, and placement, then repeat with
-`apply=True` in `args` to re-qualify and apply. See
+`apply=true` to re-qualify and apply. See
 [[precis-taproot-mint-help]] for examples and outcomes.
 
 ## Find a claim hub to cite
 ## Search for existing claim hubs before minting a new one
 
 ```python
-search(kind="finding", tags=["TAPROOT:claim"])  # every claim hub
-get(id="fi42", view="evidence")  # direct and inherited evidence, plus open disputes
+search {"t": "finding", "tags": ["TAPROOT:claim"]}  # every claim hub
+get {"path": "finding/get", "id": "fi42", "view": "evidence"}  # direct and inherited evidence, plus open disputes
 ```
 
 A hub surfaces in the **default** `finding` search — no `status=`
@@ -89,7 +89,7 @@ Attaching evidence from a paper tagged `multi-article` (one stored body bundling
 **Every hub hunts its own opposition.** One sweep, three doors, one
 switch (the `conflict_search` service stays dark until you ask a human
 operator to give it a priority; read whether it is lit now under
-**Dark switches** in `get(kind='skill', id='precis-status')`).
+**Dark switches** in `get {"path": "skill/get", "id": "precis-status"}`).
 The sweep: LLM-negated paraphrases of the claim are ANN-searched over
 paper/patent/hub passages ("X has no effect" sits far from "X enhances"
 in embedding space), the hits are verify-budgeted by `paper_rank` with
@@ -112,8 +112,7 @@ default / `ref_id` escape hatch). A `disputes`-verdict covered row can
 be counter-minted from the claim review page — the passage's claim
 becomes its own hub through the directed-mint path and the pair gets a
 `disputes` edge; the row's `counter_hub_ref_id` records it. By hand:
-`put(kind='job', job_type='conflict_sweep', params={'hub_id': <fi id>,
-'refresh': true})`; coverage over the corpus is
+`create {"path": "job/put", "job_type": "conflict_sweep", "params": {"hub_id": "<fi id>", "refresh": true}}`; coverage over the corpus is
 `conflict_search.coverage_counts()` (swept/total at the live version).
 
 **A new paper is checked against the claim set as it lands.** The
@@ -147,10 +146,10 @@ attempts per run.
 
 **A composite hub holds no direct evidence.** When a claim decomposes into
 several atomic sub-claims, the bundling sentence gets its own hub — cite-able,
-but attach-only-through-atoms: `link(...,
-rel='establishes'|'corroborates'|'contradicts')` onto a composite
+but attach-only-through-atoms: `finding/link` with `rel` `establishes`,
+`corroborates` or `contradicts` onto a composite
 hub raises. Attach evidence to the atom hub the passage actually supports
-instead — `get(id='fi<id>', view='links')` lists a composite's `conjunct-of`
+instead — `get {"path": "finding/get", "id": "fi<id>", "view": "links"}` lists a composite's `conjunct-of`
 atoms. A minted composite's `meta.composite_source` says who wrote the
 sentence: `model` (the extraction model's own bundling sentence) or `coerced`
 (the model gave 2+ atoms but no composite, so the source sentence stood in).
@@ -158,7 +157,7 @@ Absent on hubs minted before the marker.
 
 A composite's **trust** is derived, not absent: worst-of its atoms' own
 trust states (`taproot/trust.py::_composite_trust`, status `hub-composite`)
-— `get(id='fi<id>', view='evidence')` shows a trust label with no direct
+— `get {"path": "finding/get", "id": "fi<id>", "view": "evidence"}` shows a trust label with no direct
 edges underneath, the expected depth-1 rollup, not missing data.
 
 ## The evidence model — edge grounding
@@ -186,7 +185,7 @@ patent's claims section defines legal scope, not empirical support
 (the vocabulary taxon "world-claim vs legal claim", under tn559460) —
 `hub_refine`'s discovery leg drops legal-claim blocks before Verify, so
 the automated corroborator search never surfaces one. A discovery-side
-filter, not an attach-time guard: hand-attaching via `link()` still
+filter, not an attach-time guard: hand-attaching via `finding/link` still
 means picking a description/abstract passage yourself.
 
 **A prophetic patent example only ever corroborates.** When an evidence
@@ -216,8 +215,7 @@ passage-grounded, `support: yes` and integrity-clean, the earliest
 non-review (title/journal heuristic) plus up to 2 later ones sharing no
 author with it; a review only when no primary exists; with nothing
 grounded and verified, the single earliest corroborator (noted
-unverified); no supporter at all stays in-flight. `get(id="fi42",
-view="evidence")` shows which tier fired under "citation fallback".
+unverified); no supporter at all stays in-flight. `get {"path": "finding/get", "id": "fi42", "view": "evidence"}` shows which tier fired under "citation fallback".
 `precis resolve` (the standalone `.tex`/`.md` CLI, not draft export)
 still keys on the content-hash `[<pub_id>]` form instead — same
 resolution, different token.
@@ -245,18 +243,18 @@ near this chunk."
 into a bundling **composite** hub over several atomic hubs (`conjunct-of`,
 above), cite the atom when your sentence asserts just that one conjunct;
 cite the composite only when your sentence genuinely restates the bundled
-claim as a whole. `get(id='fi<id>', view='links')` lists a composite's
+claim as a whole. `get {"path": "finding/get", "id": "fi<id>", "view": "links"}` lists a composite's
 `conjunct-of` atoms if you need to pick among them.
 
 **If a cited `[fi<id>]` errors "not a TAPROOT:claim finding":** the
 finding either never was a hub, or was demoted to `TAPROOT:review` — a
 2026-08-04 axis-pass race (fixed), but pre-fix casualties exist. Check
-its tags (`get(id='fi<id>')`); if the sentence is meta-prose it was
+its tags (`get {"path": "finding/get", "id": "fi<id>"}`); if the sentence is meta-prose it was
 never a claim — mint a proper hub on the grounding passage
 ([[precis-citation-help]]) and cite that instead; if it passes
 [[precis-taproot-mint-help]]'s "Claim admissibility" rubric, restore the
 `TAPROOT:claim` tag
-(`tag(kind='finding', id='fi<id>', add=['TAPROOT:claim'])`).
+(`create {"path": "finding/tag", "id": "fi<id>", "add": ["TAPROOT:claim"]}`).
 
 Evidence beyond what's agent-minted stays sparse for now — the
 forward-chase passes that auto-discover corroborators run dark by

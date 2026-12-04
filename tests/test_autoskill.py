@@ -199,8 +199,8 @@ def test_render_block_always_ends_with_the_two_line_gripe_stanza() -> None:
     block = autoskill.render_block([], [], [])
     stanza = block.rsplit("\n\n", 1)[-1].splitlines()
     assert len(stanza) == 2
-    assert "put(kind='gripe', text=" in stanza[0]
-    assert "get(kind='skill', id='precis-gripe-help')" in stanza[1]
+    assert 'create {"path": "gripe/put", "text": ' in stanza[0]
+    assert 'get {"path": "skill/get", "id": "precis-gripe-help"}' in stanza[1]
     full = autoskill.render_block([_CORE], [_TAIL_A], [(5, "A memory title")])
     assert f"### Skill: {_CORE}" in full
     assert f"- {_TAIL_A} — " in full
@@ -278,7 +278,9 @@ def test_prepare_selects_core_tail_and_live_memory_pointers(
     assert f"- {_TAIL_A} — " in plan.block
     assert f"- memory {keep} — Keep me fresh" in plan.block
     assert "Gone stale" not in plan.block and "Deleted one" not in plan.block
-    assert "put(kind='gripe', text=" in plan.block  # stanza always present
+    assert (
+        'create {"path": "gripe/put", "text": ' in plan.block
+    )  # stanza always present
 
 
 def test_prepare_time_decay_prefers_recent_sessions(bound: Any) -> None:
@@ -414,7 +416,7 @@ def test_fallback_with_no_bimodal_match_is_just_the_gripe_stanza(
     plan = autoskill.prepare(_req())
     assert plan is not None
     assert plan.injected == {"core": [], "tail": [], "memories": [], "fallback": None}
-    assert "get(kind='skill', id='precis-gripe-help')" in plan.block
+    assert 'get {"path": "skill/get", "id": "precis-gripe-help"}' in plan.block
 
 
 def test_query_text_prefers_prompt_then_user_turns() -> None:

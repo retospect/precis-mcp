@@ -102,8 +102,8 @@ _MASTODON_SPEC_RE = re.compile(
     r"((?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63})$"
 )
 _SOURCE_SPEC_NEXT = (
-    "put(kind='news', text='reddit:r/<name>') or "
-    "put(kind='news', text='mastodon:<user>@<instance>')"
+    'create {"path": "news/put", "text": "reddit:r/<name>"} or '
+    'create {"path": "news/put", "text": "mastodon:<user>@<instance>"}'
 )
 
 
@@ -159,7 +159,7 @@ def canonical_url(url: str) -> str:
     if not parts.scheme or not parts.netloc:
         raise BadInput(
             f"not a fetchable article URL: {url!r}",
-            next="get(kind='news', id='https://example.com/article')",
+            next='get {"path": "news/get", "id": "https://example.com/article"}',
         )
     query = [
         (k, v)
@@ -273,13 +273,13 @@ class NewsHandler(CacheBackedHandler):
         kind="news",
         title="News",
         description=(
-            "Multi-source news articles. get(kind='news', id='<url>') "
+            'Multi-source news articles. get {"path": "news/get", "id": "<url>"} '
             "fetches + extracts + embeds one article; the news_poll worker "
             "mints them from the news_sources feed registry on a schedule. "
-            "search(kind='news', q=...) lands hits inside article bodies. "
+            'search {"t": "news", "q": "<q>"} lands hits inside article bodies. '
             "Pinned in cache; tagged category:news + source:<slug>. The "
-            "morning briefing summarizes recent items. put(kind='news', "
-            "text='reddit:r/<name>' | 'mastodon:<user>@<instance>') registers "
+            'morning briefing summarizes recent items. create {"path": "news/put", "text": "<reddit:r/<name>|mastodon:<user>@<instance>>"}'
+            " registers "
             "a subreddit / Mastodon account as a feed source. See "
             "``precis-news-help``."
         ),
@@ -348,7 +348,7 @@ class NewsHandler(CacheBackedHandler):
         spec_text = text if text is not None else id
         if not isinstance(spec_text, str) or not spec_text.strip():
             raise BadInput(
-                "put(kind='news') registers a feed source and needs text=",
+                'create {"path": "news/put"} registers a feed source and needs text=',
                 next=_SOURCE_SPEC_NEXT,
             )
         spec = parse_source_spec(spec_text)
@@ -382,7 +382,8 @@ class NewsHandler(CacheBackedHandler):
             f"  feed: {spec.url}\n"
             f"  tag:  source:{spec.source_slug}\n"
             f"  next: the news_poll pass ingests it on its next tick; "
-            f"search(kind='news', tags=['source:{spec.source_slug}'])"
+            f'get {{"path": "news/get", "id": "/recent"}} lists the cached articles, '
+            f"tagged source:{spec.source_slug}"
         )
         return Response(body=body)
 

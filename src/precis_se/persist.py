@@ -2274,7 +2274,7 @@ _SLUG_PAGE = 200
 
 #: ``next=`` on a design-not-found names the listing call — the door that
 #: answers "which designs DO exist" without another guessed slug.
-_DESIGN_LIST_NEXT = "get(kind='se') — lists every live se design"
+_DESIGN_LIST_NEXT = 'get {"path": "se/get"} — lists every live se design'
 
 
 def design_not_found(store: Any, slug: Any, *, next: Any = None) -> NotFound:

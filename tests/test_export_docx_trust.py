@@ -4,6 +4,7 @@ hub/finding coverage."""
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -23,14 +24,15 @@ docx = pytest.importorskip("docx")  # python-docx (the `docx` extra)
 from precis.export.docx import export_docx
 
 
+def _receipt_id(body: str) -> int:
+    """The numeric ``id`` key of the first v1 next-call hint in a put receipt."""
+    m = re.search(r'"id": (\d+)', body)
+    assert m, body
+    return int(m[1])
+
+
 def _new_project(hub: Hub) -> int:
-    return int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    return _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
 
 
 def _finding(

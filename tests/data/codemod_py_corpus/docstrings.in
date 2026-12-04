@@ -1,0 +1,13 @@
+"""Module get(kind='paper')."""
+
+
+class A:
+    """Class put(kind='memory', text='x')."""
+
+    attr = 1
+    """Attribute doc get(kind='x')."""
+
+    def f(self):
+        """Method get(kind='paper')."""
+        # comment get(kind='paper')
+        return "get(kind='paper')"

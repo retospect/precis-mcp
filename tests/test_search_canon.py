@@ -204,7 +204,7 @@ class TestRefusals:
         out = runtime.dispatch(
             "search", {"kind": "memory", "q": "x", "__extras__": {"canon": "yes"}}
         )
-        assert "canon= must be true or false" in out and "canon': True" in out
+        assert "canon= must be true or false" in out and '"canon": true' in out
 
     def test_passed_twice_is_refused(self, runtime: PrecisRuntime) -> None:
         out = runtime.dispatch(

@@ -53,7 +53,7 @@ def test_footer_appended_when_eligible(monkeypatch: pytest.MonkeyPatch) -> None:
     assert out.startswith("SOUL")
     assert fr.FRICTION_REFLECTION in out
     assert "friction: none" in out  # binary-first honored default
-    assert "kind='gripe'" in out
+    assert '"path": "gripe/put"' in out
 
 
 def test_footer_is_whole_prompt_when_no_prior(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -102,8 +102,8 @@ def test_ro_footer_is_create_only_with_friction_fallback() -> None:
     assert "tags=[" not in fr.FRICTION_REFLECTION_RO
     assert "friction-model" not in fr.FRICTION_REFLECTION_RO
     assert "source:agent_ro" in out
-    assert f"text='{fr.RO_FRICTION_PREFIX}" in out
-    assert "put(kind='gripe'" in out
+    assert f'"text": "{fr.RO_FRICTION_PREFIX}' in out
+    assert 'create {"path": "gripe/put"' in out
     # The FRICTION-block fallback for when put itself is refused
     # (tier-1 tool deny or a DB cap) — mechanism (b) of the spec.
     assert "FRICTION" in out

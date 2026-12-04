@@ -40,7 +40,11 @@ import pytest
 from precis.handlers.skill import _SKILL_PATH_VIEWS, SkillHandler
 from precis.skill_index.chunker import _strip_front_matter, chunk_by_h2
 from precis.utils.llm.admit import estimate_tokens
-from precis.utils.skill_common import WIKILINK_RE, parse_frontmatter
+from precis.utils.skill_common import (
+    WIKILINK_RE,
+    parse_frontmatter,
+    static_guide_texts,
+)
 from precis.utils.skill_scope import render as scope_render
 from precis.utils.skill_scope import strip_heading_mark
 from tests._skill_roots import skill_files
@@ -116,22 +120,39 @@ def _all_skill_paths() -> dict[str, Path]:
     return {p.stem: p for p in skill_files(recursive=True)}
 
 
+@cache
+def _static_guides() -> dict[str, str]:
+    """The precis-static guides the corpus serves from the wheel. They are not
+    files of this repository, so the sweeps above never lint them; they are
+    link targets, and ``~N`` / ``~heading`` addresses resolve against them."""
+    return static_guide_texts()
+
+
 def _valid_slugs() -> frozenset[str]:
-    """Everything ``id=`` may resolve: file stems + synthesised meta-skills."""
+    """Everything ``id=`` may resolve: file stems, the precis-static guides
+    served from the wheel, and synthesised meta-skills."""
     return frozenset(
         _all_skill_paths()
+        | _static_guides()
         | SkillHandler._SYNTHESIZED_SKILLS
         | SkillHandler._SYNTH_ALIASES
     )
 
 
+def _served_text(slug: str) -> str | None:
+    """The write-scope serve body of a file-backed or wheel-served slug."""
+    path = _all_skill_paths().get(slug)
+    if path is not None:
+        return _rendered(path)
+    guide = _static_guides().get(slug)
+    return None if guide is None else scope_render(guide, "write")[0]
+
+
 @cache
 def _chunk_count(slug: str) -> int | None:
-    """Structural ``~N`` block count for a file-backed slug; None for synth."""
-    path = _all_skill_paths().get(slug)
-    if path is None:
-        return None
-    return len(chunk_by_h2(_rendered(path)))
+    """Structural ``~N`` block count for a served slug; None for synth."""
+    text = _served_text(slug)
+    return None if text is None else len(chunk_by_h2(text))
 
 
 def _fold_heading(value: str) -> str:
@@ -142,14 +163,14 @@ def _fold_heading(value: str) -> str:
 @cache
 def _heading_names(slug: str) -> dict[int, frozenset[str]] | None:
     """Folded selector names per block index; None for synth."""
-    path = _all_skill_paths().get(slug)
-    if path is None:
+    text = _served_text(slug)
+    if text is None:
         return None
     return {
         i: frozenset(
             _fold_heading(n) for n in (c.heading, *c.aliases, *c.heading.split(" / "))
         )
-        for i, c in enumerate(chunk_by_h2(_rendered(path)))
+        for i, c in enumerate(chunk_by_h2(text))
         if c.heading
     }
 

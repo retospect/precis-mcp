@@ -37,7 +37,7 @@ best-effort count of currently-open shipped-marked gripes (`title ILIKE
 
 ## The pass
 
-1. `get(kind='gripe', id='/open')` (or the shipped-marked subset the script
+1. `get {"path": "gripe/get", "id": "/open"}` (or the shipped-marked subset the script
    surfaced) — list open gripes whose title/body claims they're shipped.
 2. For each: verify the fix is actually on `main` (and ideally deployed) —
    `git log -S'<callsite>'` / `git merge-base --is-ancestor <sha>
@@ -45,7 +45,7 @@ best-effort count of currently-open shipped-marked gripes (`title ILIKE
 3. Close the **genuinely-fully-shipped** ones as `STATUS:done`: a
    `resolved: <sha> (r<N>) — <how verified>` comment (the tag is refused
    without it), then
-   `tag(kind='gripe', id=N, add=['STATUS:done'])`. `delete` is for
+   `create {"path": "gripe/tag", "id": "<N>", "add": ["STATUS:done"]}`. `delete` is for
    junk/test artifacts and empty duplicates only.
 4. **Do not close** a gripe marked "shipped" whose fix landed **with open
    follow-ups** — those are still real open work, just relabeled; leave them
@@ -54,7 +54,7 @@ best-effort count of currently-open shipped-marked gripes (`title ILIKE
 
 Verify against current code and `git log`, never a "shipped" claim in a comment:
 `fix_gripe` DIAGNOSIS comments run on stale worker clones and are unreliable.
-Enumerate with `search(kind='gripe', tags=['STATUS:open'], page_size=100)`, then
+Enumerate with `search {"t": "gripe", "tags": ["STATUS:open"], "page_size": 100}`, then
 cross-reference ids against `git log` since the last pass and scan the latest
 comment of each for a shipped sha.
 

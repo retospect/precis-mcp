@@ -235,7 +235,7 @@ def _dispatch(ctx: Any, spec: Any) -> None:
     if str((ctx.meta or {}).get("owner_login") or "") != login:
         ctx.record_failure(
             "anki_sync: no verified owner binding for "
-            f"{login!r} — submit it with put(kind='job') from your own session"
+            f'{login!r} — submit it with create {{"path": "job/put"}} from your own session'
         )
         return
     cfg = load_config()

@@ -40,7 +40,7 @@ read for the key yet (gr548280); until then `scripts/prod-psql --ro
 
 ## Read what it did
 
-- Runs: `search(kind='job', q='graph_garden')` / `get(kind='job', id=…)`
+- Runs: `search {"t": "job", "q": "graph_garden"}` / `get {"path": "job/get", "id": "<id>"}`
   for a run's candidates, proposals and merges applied.
 - Verdict counts (approved / rejected / held-for-human) live in the
   `reviews` ledger, actor `garden-consumer` (consumer) and `graph-garden`
@@ -59,8 +59,7 @@ single bounded job under the rollout todo between recurring ticks. The
 normal service and cooling gates still apply.
 
 ```python
-put(kind='job', args={'parent_id': rollout_todo_id, 'job_type': 'graph_garden',
-                      'params': {'pass': 'memory-change', 'consume': False}})
+create {"path": "job/put", "parent_id": "<rollout_todo_id>", "job_type": "graph_garden", "params": {"pass": "memory-change", "consume": false}}
 ```
 
 Check the completed job's `meta.garden` for candidates, per-detector
@@ -74,7 +73,7 @@ After reviewing the trial, read the current `meta.params` on td504852.
 Preserve its other keys and append `memory-change` to its pass list. The
 observed list becomes `["merge", "relink", "paper-identity", "memory",
 "memory-change"]`. Update the whole params object with
-`edit(kind='todo', id='td504852', meta={'params': updated_params})`.
+`create {"path": "todo/edit", "id": "td504852", "meta": {"params": "<updated_params>"}}`.
 Confirm the next spawned job carries the new list and check both
 detectors' results. Removing `memory-change` from the list rolls back
 cadence selection.

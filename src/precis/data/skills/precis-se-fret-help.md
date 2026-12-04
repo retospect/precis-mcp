@@ -7,7 +7,7 @@ answers:
   - how do I model FRET between two blocks — energy transfer as a communication channel?
   - why is my FRET link dead even though the blocks are close enough?
   - how do I declare a required transfer efficiency and check the geometry against it?
-applies-to: get/edit (kind='se'); read precis-se-help first for the op grammar
+applies-to: se/get, se/edit; read precis-se-help first for the op grammar
 status: active
 tags: verbs, design
 kinds: se
@@ -16,7 +16,7 @@ kinds: se
 # precis-se-fret-help — energy transfer as a comm channel
 
 Read `precis-se-help` first for the op grammar, units and block
-addressing. The ops below go in `edit(kind='se', id=…, ops=[…])`.
+addressing. The ops below go in `create {"path": "se/edit", "id": "<id>", "ops": []}`.
 
 ## Optical (FRET) ops — energy transfer as a comm channel
 
@@ -25,7 +25,7 @@ transfer** — the channel is the geometry (no waveguide): efficiency falls
 as `r⁻⁶` times an orientation factor `κ²` from the two transition
 dipoles. Check it with `view='fret'`; the physics, its range of validity
 and the solver are owned by the module docstring of
-`precis/src/precis_se/fret.py` (`get(kind='python', id=…)`).
+`precis/src/precis_se/fret.py` (`get {"path": "python/get", "id": "<id>"}`).
 
 - `set_chromophore` — `block` (req) + the whole card: `label` (the dye,
   e.g. `"Cy3"`) · `dipole` `[x,y,z]` **in the block frame** (the block's

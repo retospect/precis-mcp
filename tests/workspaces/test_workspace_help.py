@@ -17,14 +17,13 @@ import pytest
 
 from precis.dispatch import Hub
 from precis.handlers.skill import SkillHandler, _list_skills
+from precis.mcpd import calls
 
 SKILL = "precis-workspace-help"
 SKILL_FILE = (
     Path(__file__).resolve().parents[2] / "src/precis/data/skills" / f"{SKILL}.md"
 )
 HANDLER = Path(__file__).resolve().parents[2] / "src/precis_se/handler.py"
-
-_FENCE_PY = re.compile(r"```python\n(.*?)```", re.DOTALL)
 
 
 @pytest.fixture
@@ -165,10 +164,25 @@ def test_manifest_key_list_matches_the_vet() -> None:
 # ── the recipe matches the op it documents ───────────────────────────
 
 
-def _recipe_block() -> str:
-    blocks = _FENCE_PY.findall(SKILL_FILE.read_text(encoding="utf-8"))
-    [recipe] = [b for b in blocks if "'op': 'import_workspace'" in b]
+def _recipe_block() -> dict[str, object]:
+    """The one ``import_workspace`` op the skill's ``se/edit`` call carries."""
+    found = [
+        item
+        for _, _, _, params in calls.extract(SKILL_FILE.read_text(encoding="utf-8"))
+        for item in params.get("ops") or []
+        if isinstance(item, dict) and item.get("op") == "import_workspace"
+    ]
+    [recipe] = found
     return recipe
+
+
+def _recipe_keys(node: object) -> list[str]:
+    """Every dict key under ``node``, nested ones included."""
+    if isinstance(node, dict):
+        return list(node) + [key for v in node.values() for key in _recipe_keys(v)]
+    if isinstance(node, list):
+        return [key for v in node for key in _recipe_keys(v)]
+    return []
 
 
 def test_skill_has_exactly_one_recipe_block() -> None:
@@ -185,7 +199,8 @@ def test_recipe_states_only_real_op_keys() -> None:
     from precis_se import workspace_import as wi
 
     recipe = _recipe_block()
-    for required in ("'op'", "'workspace'", "'run'"):
+    for required in ("op", "workspace", "run"):
         assert required in recipe
-    for key in re.findall(r"'([a-z_]+)':", recipe):
-        assert key in wi._IMPORT_OP_KEYS, f"recipe key {key!r} not in the op"
+    for key in _recipe_keys(recipe):
+        if re.fullmatch(r"[a-z_]+", key):
+            assert key in wi._IMPORT_OP_KEYS, f"recipe key {key!r} not in the op"

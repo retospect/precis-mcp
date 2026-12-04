@@ -3,7 +3,7 @@
 **When.** You're writing or debugging a background pass that raises
 alerts — a new detector, a nursery condition, a producer that isn't
 deduping or resolving the way you expect. Agent-facing reading/triage of
-`kind='alert'` lives in `get(kind='skill', id='precis-alert-help')`; this
+`kind='alert'` lives in `get {"path": "skill/get", "id": "precis-alert-help"}`; this
 is the producer (worker) side.
 
 ## Lifecycle (producer side — workers only)

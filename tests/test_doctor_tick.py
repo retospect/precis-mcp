@@ -19,7 +19,7 @@ from precis.utils.llm.router import LlmResult, Tier
 from precis.workers import doctor_report
 from precis.workers.job_types import doctor_tick as dt
 from precis.workers.job_types import get_job_type, known_job_types
-from precis.workers.review import _REVIEWER_DISALLOWED_TOOLS
+from precis.workers.review import _REVIEWER_DISALLOWED_TOOLS, reviewer_env_overlay
 
 pytestmark = pytest.mark.db
 
@@ -84,6 +84,29 @@ def test_run_happy_path_writes_report_and_uses_deny_list(
     assert body is not None
     assert "Classification" in body.body
     assert "All-caps titles:" in body.body
+
+
+def test_run_carries_the_reviewer_verb_deny_in_its_overlay(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The doctor shares the reviewer's tool-name deny, so it shares the
+    server-side verb deny too: under the dispatch profile ``create`` carries
+    edit/tag/link and the tool-name leg alone no longer holds."""
+    seen: dict[str, Any] = {}
+
+    def fake_dispatch(req: Any) -> LlmResult:
+        seen["req"] = req
+        return _clean_result()
+
+    monkeypatch.setattr(router, "route", fake_dispatch)
+    monkeypatch.setattr("precis.agentlog.open_run", lambda *a, **k: 31)
+    monkeypatch.setenv("PRECIS_MCP_CONFIG", "")
+
+    dt.run(store=store, job_ref_id=1, params={})
+
+    overlay = seen["req"].env_overlay
+    assert overlay["PRECIS_MCP_DENY_VERBS"] == "edit,delete,tag,link"
+    assert overlay == reviewer_env_overlay(31)
 
 
 def test_run_second_tick_same_day_appends_not_duplicates(

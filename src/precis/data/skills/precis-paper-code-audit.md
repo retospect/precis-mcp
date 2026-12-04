@@ -8,7 +8,7 @@ answers:
   - how do I file a finding for a claims-vs-code mismatch?
 flavor: runbook
 status: active
-applies-to: search/get (kind='paper','web'); put (kind='finding','draft'); link (rel='disputes')
+applies-to: search t="paper"|"web", paper/get, web/get; finding/put, draft/put; <kind>/link (rel="disputes")
 tags: [workflow, troubleshooting]
 kinds: [paper, web, finding, draft]
 ---
@@ -31,17 +31,17 @@ only, never bare `[pc<id>]` or `[pa<id>]`; the step order is
 ## Read the paper's claims first
 
 ```python
-get(kind="paper", id="<slug>", view="toc")
-get(kind="paper", id="<slug>~lo..hi")  # methods, defaults, reported metrics
+get {"path": "paper/get", "id": "<slug>", "view": "toc"}
+get {"path": "paper/get", "id": "<slug>~lo..hi"}  # methods, defaults, reported metrics
 ```
 
 ## Read the code the paper points at
 
 ```python
-get(kind="web", id="<repo-url>")                  # GitHub/GitLab repo root
-get(kind="web", id="<repo-url>", view="tree")     # every path + size
-get(kind="web", id="web:<id>~LICENSE")            # one held file
-search(kind="web", q="<repo> config default")
+get {"path": "web/get", "id": "<repo-url>"}                  # GitHub/GitLab repo root
+get {"path": "web/get", "id": "<repo-url>", "view": "tree"}     # every path + size
+get {"path": "web/get", "id": "web:<id>~LICENSE"}            # one held file
+search {"t": "web", "q": "<repo> config default"}
 ```
 
 A GitHub/GitLab repo URL fetches the source archive: LICENSE, README,
@@ -53,7 +53,7 @@ held set has no stored body, so fetch its raw URL as a page before
 auditing its contents:
 
 ```python
-get(kind="web", id="https://raw.githubusercontent.com/<owner>/<repo>/<ref>/<path>")
+get {"path": "web/get", "id": "https://raw.githubusercontent.com/<owner>/<repo>/<ref>/<path>"}
 # GitLab: https://gitlab.com/<group>/<repo>/-/raw/<ref>/<path>
 ```
 
@@ -69,13 +69,8 @@ doesn't say enough to tell).
 ## File a finding for every mismatch or omission
 
 ```python
-put(
-    kind="finding",
-    title="<claim> vs code default mismatch",
-    body="paper states <X>; repo default is <Y>",
-    args={"cited_in": "pc<id>"},
-)
-link(kind="finding", id=<finding-id>, target="pa<id>", rel="disputes")
+create {"path": "finding/put", "title": "<claim> vs code default mismatch", "body": "paper states <X>; repo default is <Y>", "cited_in": "pc<id>"}
+create {"path": "finding/link", "id": "<finding-id>", "target": "pa<id>", "rel": "disputes"}
 ```
 
 Every finding needs a real source chunk (`cited_in=`) — the paper
@@ -86,7 +81,7 @@ Part 2); `disputes` is free to file and never blocks the paper.
 ## Write one consolidated audit
 
 ```python
-put(kind="draft", id="<slug>-audit", project=<todo-id>, title="Code audit — <slug>")
+create {"path": "draft/put", "id": "<slug>-audit", "project": "<todo-id>", "title": "Code audit — <slug>"}
 ```
 
 One artifact per audit: the paper, the repo, and every finding above

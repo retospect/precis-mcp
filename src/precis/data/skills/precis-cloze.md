@@ -9,7 +9,7 @@ answers:
   - what belongs in Back Extra vs the card front?
   - do I have to define the symbols, Greek letters and acronyms on a card?
   - how do I make cloze cards for language characters or math notation?
-applies-to: put/search (kind='anki')
+applies-to: anki/put, search t="anki"
 status: active
 tags: [drafting]
 kinds: [anki]
@@ -18,7 +18,7 @@ kinds: [anki]
 # precis-cloze — how to write cloze cards that actually stick
 
 Reference (verbs, sync, precis-fix): `precis-anki-help`. This is the **craft**:
-how to author cards worth reviewing. Cards are `kind='anki'`, body is cloze
+how to author cards worth reviewing. Cards are `anki` refs, body is cloze
 markup (`{{cN::answer::hint}}`).
 
 Cards are per user (`refs.owner_login`) — a card you author syncs only to
@@ -77,8 +77,8 @@ Your **whole** Anki collection is searchable in precis (it's projected in). So
 before creating anything, check for an existing card:
 
 ```python
-search(kind="anki", q="powerhouse of the cell")
-search(kind="anki", q="mitochondrion ATP")  # a couple of angles
+search {"t": "anki", "q": "powerhouse of the cell"}
+search {"t": "anki", "q": "mitochondrion ATP"}  # a couple of angles
 ```
 
 If a card already covers the fact, **don't add another** — extend or improve the
@@ -135,7 +135,7 @@ but not a guess: `::meaning`, `::pronunciation`, `::domain`, `::number`,
 one word.
 
 For a recognition card with a photo, attach it with
-`put(kind="anki", args={"image": "<direct portrait URL>"}, ...)`. See
+`create {"path": "anki/put", "image": "<direct portrait URL>"}`. See
 `precis-anki-help` for the image requirements and a conference example.
 
 For an acronym or abbreviation, show the short form and cloze the expansion
@@ -248,14 +248,7 @@ auto-creates it); no tag → the base `Precis` deck. Keep authored cards under t
 `Precis::` namespace, away from hand-made decks:
 
 ```python
-put(
-    kind="anki",
-    text="""\
-{{c1::Mitochondrion::term}} makes ATP ({{c2::adenosine triphosphate::expansion}}).
----
-<ul><li>ATP = adenosine triphosphate</li></ul>""",
-    tags=["deck-cell-biology"],
-)  # → deck Precis::cell-biology
+create {"path": "anki/put", "text": "{{c1::Mitochondrion::term}} makes ATP ({{c2::adenosine triphosphate::expansion}}).\n---\n<ul><li>ATP = adenosine triphosphate</li></ul>", "tags": ["deck-cell-biology"]}  # → deck Precis::cell-biology
 ```
 
 ## What goes in Back Extra
@@ -269,14 +262,7 @@ field as HTML, so a raw newline collapses and a markdown bullet shows as
 plain text. Close the list with `<hr>` when context follows.
 
 ```python
-put(
-    kind="anki",
-    text="""\
-Hop rate Γ = {{c1::ν::prefactor}}·exp(−{{c2::E_a::barrier}}/(k·T)).
----
-<ul><li>Γ (Gamma) = hop rate (1/s)</li><li>ν (nu) = attempt frequency (1/s)</li><li>E_a = activation energy (eV)</li><li>k = Boltzmann constant (eV/K)</li><li>T = temperature (K)</li></ul><hr>Arrhenius law for a thermally activated hop.""",
-    tags=["deck-diffusion"],
-)
+create {"path": "anki/put", "text": "Hop rate Γ = {{c1::ν::prefactor}}·exp(−{{c2::E_a::barrier}}/(k·T)).\n---\n<ul><li>Γ (Gamma) = hop rate (1/s)</li><li>ν (nu) = attempt frequency (1/s)</li><li>E_a = activation energy (eV)</li><li>k = Boltzmann constant (eV/K)</li><li>T = temperature (K)</li></ul><hr>Arrhenius law for a thermally activated hop.", "tags": ["deck-diffusion"]}
 ```
 
 **Context.** Not just a source/mnemonic footnote — use it to carry the

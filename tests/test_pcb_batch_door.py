@@ -108,7 +108,7 @@ def test_key_refusal_names_planes_fix() -> None:
     assert batch_door.key_refusal(_BATCH) is None
     cause, hint = batch_door.key_refusal({**_BATCH, "planes": []}, slug="s") or ("", "")
     assert "planes" in cause
-    assert "plane_net" in hint and "id='s'" in hint
+    assert "plane_net" in hint and '"id": "s"' in hint
     cause, hint = batch_door.key_refusal({"op": "place"}) or ("", "")
     assert "'op'" in cause
     assert "batch_ref" in hint
@@ -184,7 +184,7 @@ def _normalised(pcb: PcbHandler, slug: str) -> dict[str, Any]:
 def test_link_needs_an_existing_design(pcb, link_key, staging) -> None:
     with pytest.raises(NotFound) as exc:
         pcb.put(id="door-new", args={"op": batch_door.LINK_OP})
-    assert "title=" in str(exc.value.next)
+    assert '"title": ' in str(exc.value.next)
 
 
 def test_link_mints_a_ref_bound_single_use_url(pcb, link_key, staging) -> None:
@@ -281,14 +281,14 @@ def test_door_cli_posts_and_prints_the_put(tmp_path, monkeypatch, capsys) -> Non
 
     def fake_post(url: str, data: bytes, sha: str, *, timeout: float) -> _Resp:
         sent.update(url=url, data=data, sha=sha)
-        return _Resp(200, {"sha256": sha, "next": "put(...)"})
+        return _Resp(200, {"sha256": sha, "next": 'create {"path": "pcb/put"}'})
 
     monkeypatch.setattr(door, "_post", fake_post)
     door.run(_args(f, _URL))
     assert sent == {"url": _URL, "data": f.read_bytes(), "sha": _sha(f.read_bytes())}
     out = capsys.readouterr().out
     assert f"sha256: {_sha(f.read_bytes())}" in out
-    assert "next: put(...)" in out
+    assert 'next: create {"path": "pcb/put"}' in out
 
 
 @pytest.mark.parametrize(

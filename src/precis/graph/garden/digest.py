@@ -49,6 +49,7 @@ from precis.graph.garden.proposals import (
     pending_proposal,
     proposal_holds,
 )
+from precis.mcpd.verbcall import render_verb
 from precis.store.types import Tag
 from precis.todo import TERMINAL_TODO_STATUSES
 from precis.utils.handle_registry import parse as _parse_handle
@@ -191,7 +192,7 @@ def _item_lines(
     )
     return [
         f"## {n}. {prop.action} {node} — {prop.title}{prop.stale_marker()}",
-        f"   node: {node} — open with get(kind='{kind}', id='{node}')",
+        f"   node: {node} — open with {render_verb('get', kind, id=str(node))}",
         f"   proposal: review {prop.review_id} "
         "(`precis garden proposals` shows it with its hold)",
         f"   gist: {prop.rationale or prop.title}",

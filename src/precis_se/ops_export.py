@@ -67,6 +67,7 @@ from typing import Any
 
 from precis.handlers._interpret import PREFIX as _INTERPRETED
 from precis.handlers._slice_args import slice_window
+from precis.mcpd.verbcall import render_verb
 from precis.utils.units import vector_canonical
 from precis_se.measures import MeasureSpec, declared_band, measurand_name
 from precis_se.ops import SeTree
@@ -563,7 +564,9 @@ def _slice_args(args: dict[str, Any] | None) -> tuple[int, int, list[str]]:
     window start on"), and the concatenated slices' ``ops`` arrays
     equal :func:`design_ops`. Returns ``(offset, limit, readings)``.
     """
-    offset, size, readings = slice_window(args, where="get(kind='se', view='ops')")
+    offset, size, readings = slice_window(
+        args, where='get {"path": "se/get", "view": "ops"}'
+    )
     return offset, size if size is not None else 0, readings
 
 
@@ -585,8 +588,8 @@ def render_ops(
     sliced = offset > 0 or len(window) < len(ops)
     lead = (
         f"{len(ops)} op(s) reconstructing this design's FINAL STATE. "
-        "Paste the block below into `put(kind='se', id='<new-slug>', "
-        "text=...)` to rebuild it in another database."
+        'Paste the block below into `create {"path": "se/put", "id": "<new-slug>", "text": "<text>"}'
+        "` to rebuild it in another database."
     )
     if sliced:
         lo = offset + 1 if window else 0
@@ -594,8 +597,8 @@ def render_ops(
         lead = (
             f"{len(ops)} op(s) reconstructing this design's FINAL STATE — "
             f"this is a slice (ops {lo}–{hi}). Concatenate every slice's "
-            "`ops` array before pasting into `put(kind='se', "
-            "id='<new-slug>', text=...)` — a partial list rebuilds a "
+            '`ops` array before pasting into `create {"path": "se/put", "id": "<new-slug>", "text": "<text>"}'
+            "` — a partial list rebuilds a "
             "partial design."
         )
         if not window:
@@ -628,13 +631,13 @@ def render_ops(
         # boundary; an unaligned continuation still spells the
         # (deprecated but only) absolute-offset form that can express it.
         nxt_args = (
-            f"{{'page': {nxt_off // limit + 1}, 'page_size': {limit}}}"
+            {"page": nxt_off // limit + 1, "page_size": limit}
             if nxt_off % limit == 0
-            else f"{{'offset': {nxt_off}, 'limit': {limit}}}"
+            else {"offset": nxt_off, "limit": limit}
         )
         lines += [
             "",
-            f"next slice: get(kind='se', id={slug!r}, view='ops', args={nxt_args})",
+            f"next slice: {render_verb('get', 'se', id=slug, view='ops', args=nxt_args)}",
         ]
     body = "\n".join(lines)
     if readings:

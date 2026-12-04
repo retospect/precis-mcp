@@ -544,7 +544,20 @@ def test_session_request_shape(session: SimpleNamespace) -> None:
     assert req.openai_tool_allowlist == {"get", "search"}
     assert req.extra_args == ("--verbose", "--tools", "")
     assert set(_REVIEWER_DISALLOWED_TOOLS) <= set(req.disallowed_tools)
-    assert "mcp__precis__put" in req.disallowed_tools  # no write at all
+    # No write at all, so the tool-level deny is exact: every write tool of
+    # both generations (``put`` for typed; ``create``/``destroy``/``share``
+    # for dispatch, where no tool-name deny could split ``create`` by path).
+    for tool in (
+        "put",
+        "edit",
+        "delete",
+        "tag",
+        "link",
+        "create",
+        "destroy",
+        "share",
+    ):
+        assert f"mcp__precis__{tool}" in req.disallowed_tools
     assert req.env_overlay == {agentlog.ENV_VAR: "4242"}
 
 

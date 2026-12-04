@@ -33,8 +33,7 @@ def resolve_state_arg(
     *,
     what: str = "args.state",
     example: str = (
-        "get(kind='se', id='<slug>', view='block', "
-        "args={'block': '<block>', 'state': {'<block>': '<state name>'}})"
+        'get {"path": "se/get", "id": "<slug>", "view": "block", "block": "<block>", "state": {"<block>": "<state name>"}}'
     ),
 ) -> dict[str, design_states.BlockState]:
     """``raw`` (``{block: state_name}``) → ``{block name: BlockState}``,

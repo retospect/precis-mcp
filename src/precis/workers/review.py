@@ -68,6 +68,7 @@ from precis.utils.prompt import (
     assemble,
     persist_assembled_context,
 )
+from precis.workers.envelope import DENY_VERBS_ENV
 from precis.workers.runner import BatchResult
 
 log = logging.getLogger(__name__)
@@ -76,11 +77,20 @@ log = logging.getLogger(__name__)
 #: reads the corpus and emits a plain-text digest — the worker writes that
 #: stdout as the digest-tagged memory, so the reviewer must NOT ``put`` a
 #: memory itself. Its one sanctioned write is the gripe carve-out in
-#: :func:`_footer_block`, so ``mcp__precis__put`` stays allowed; everything
+#: :func:`_footer_block`, so ``mcp__precis__put`` (``typed`` profile) and
+#: ``mcp__precis__create`` (``dispatch`` profile) stay callable; everything
 #: that mutates existing refs, writes the filesystem, runs a shell, or hits
 #: the open web is denied explicitly here rather than trusted to the prompt
 #: footer (these standing passes never set an envelope, so it defaults
 #: permissive — the enforcement gap the gripe flags).
+#:
+#: Both generations of tool name are listed (a deny of a name the active
+#: profile does not serve matches nothing): the legacy ``edit``/``delete``/
+#: ``tag``/``link`` names bite under ``typed``; ``destroy`` (``delete``)
+#: and ``share`` bite under ``dispatch``. ``dispatch`` has no tool that
+#: carries edit/tag/link without ``put`` (all four ride ``create``), and a
+#: tool-name deny cannot split ``create`` by path, so that part of the box
+#: is :data:`_REVIEWER_DENIED_VERBS`, enforced server-side.
 _REVIEWER_DISALLOWED_TOOLS: tuple[str, ...] = (
     "Bash",
     "Write",
@@ -92,7 +102,24 @@ _REVIEWER_DISALLOWED_TOOLS: tuple[str, ...] = (
     "mcp__precis__delete",
     "mcp__precis__tag",
     "mcp__precis__link",
+    "mcp__precis__destroy",
+    "mcp__precis__share",
 )
+
+#: The precis verbs the reviewer's ``precis serve`` refuses, by legacy verb
+#: name, whatever the MCP profile: everything that mutates an existing ref,
+#: with ``put`` left open for the gripe carve-out. Exported as
+#: ``PRECIS_MCP_DENY_VERBS`` through ``env_overlay`` (the host derives the
+#: legacy verb from the path of a ``create``/``destroy`` call). Same
+#: protection as the tool-name list above had under ``typed``; it is what
+#: keeps the box shut under ``dispatch``.
+_REVIEWER_DENIED_VERBS: str = "edit,delete,tag,link"
+
+
+def reviewer_env_overlay(log_id: int | None) -> dict[str, str]:
+    """The ``env_overlay`` of a standing reviewer pass: run attribution plus
+    the server-side verb deny (:data:`_REVIEWER_DENIED_VERBS`)."""
+    return {**agentlog.run_env(log_id), DENY_VERBS_ENV: _REVIEWER_DENIED_VERBS}
 
 
 # ── shared boilerplate modules (the prompt assembler step-3 dedup win) ────
@@ -138,7 +165,7 @@ def _footer_block(ctx: AssemblyContext) -> str:
         "\n"
         "Exception: if a precis tool itself errored or returned wrong results\n"
         "while you were reviewing (tooling friction, not a tree finding), you\n"
-        "may `put(kind='gripe', text=…)` — search existing gripes first. That\n"
+        'may `create {"path": "gripe/put", "text": "<text>"}` — search existing gripes first. That\n'
         "is the only `put` you may make; your digest still goes to stdout, not\n"
         "to a memory."
     )
@@ -265,7 +292,7 @@ def run_review_pass(reviewer: Reviewer, store: Store) -> BatchResult:
         # digest writer sees the unwrapped plain text.
         output_format="stream-json",
         extra_args=("--verbose",),
-        env_overlay=agentlog.run_env(log_id) or None,
+        env_overlay=reviewer_env_overlay(log_id),
     )
     # The claude_agent rung is MCP-gated (gr463517): ``route`` only sends the
     # prompt once ``precis`` reports connected, so the old "init said precis

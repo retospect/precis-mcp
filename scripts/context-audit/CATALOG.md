@@ -20,51 +20,51 @@ the job.
 
 | context | producer | how to poke | what it ought to do |
 |---|---|---|---|
-| Merged/ranked hit list (any `search`, single- or cross-kind) | `src/precis/utils/search_merge.py::merge_and_render` (shape helpers: `_render_hit` markdown default, `_render_toon_table`, `_render_keywords_table`) | `search(kind='paper', q='…')`, `search(kind='*', q='…')`, `search(view='keywords', q='…')` | Rank + dedupe hits, render the cheapest shape that answers the query; every hit carries a resolvable handle (`SearchHit.handle`/`uhandle`) so the agent can `get` it next. |
-| Search headline (`# N of K … for 'q'`) | `src/precis/utils/search_header.py::format_search_headline` (+`detect_score_cliff`) | any `search()` call — first line of the body | Tell the agent whether it saw everything (`N`) or is paginated (`N of K`), and flag a score cliff (`(N strong)`) so it doesn't waste turns paging low-confidence tail hits. |
+| Merged/ranked hit list (any `search`, single- or cross-kind) | `src/precis/utils/search_merge.py::merge_and_render` (shape helpers: `_render_hit` markdown default, `_render_toon_table`, `_render_keywords_table`) | `search {"t": "paper", "q": "…"}`, `search {"q": "…"}`, `search {"view": "keywords", "q": "…"}` | Rank + dedupe hits, render the cheapest shape that answers the query; every hit carries a resolvable handle (`SearchHit.handle`/`uhandle`) so the agent can `get` it next. |
+| Search headline (`# N of K … for 'q'`) | `src/precis/utils/search_header.py::format_search_headline` (+`detect_score_cliff`) | any `search` call — first line of the body | Tell the agent whether it saw everything (`N`) or is paginated (`N of K`), and flag a score cliff (`(N strong)`) so it doesn't waste turns paging low-confidence tail hits. |
 
 ### Special search views (`src/precis/runtime/dispatch.py::DispatchMixin._dispatch_inner`)
 
 | context | producer | how to poke | what it ought to do |
 |---|---|---|---|
-| `view='dreamable'` — salience seed + ANN ring | `src/precis/runtime/angle.py::AngleMixin._dispatch_dreamable` | `search(kind='memory', view='dreamable')` | Surface the highest-salience unread neighborhood for a dream/reflection pass — see gr690614. |
-| `view='stubs'` — paper backlog | `src/precis/runtime/search.py::SearchMixin._dispatch_stubs` | `search(kind='paper', view='stubs')` | List papers with an external id but no PDF yet — the acquire backlog (the stub surfaces). |
-| `angle=`/`like=` spray | `src/precis/runtime/angle.py::AngleMixin._dispatch_angle` | `search(angle=0.3, like='kind:slug')` | Diverse-cone semantic sampler for exploration, not top-K relevance. |
-| `view='keywords'` — keyword-only TOON | `src/precis/utils/search_merge.py::_render_keywords_table` (routed via `_dispatch_cross_kind`) | `search(view='keywords', q='…')` | Cheap "what topics span the corpus" scan — no preview text, just per-hit keyword arrays from `chunks.keywords`. |
-| `folder=` scope | `_dispatch_inner` → `_dispatch_cross_kind` (ADR 0045) | `search(folder='…', q='…')` | Restrict the cross-kind fan-out to a folder subtree. |
-| Source search (`sort=`/`since=`/`until=`) | `src/precis/runtime/search.py::SearchMixin._dispatch_source_search` (gate: `_is_source_search_request`) | `search(kind='paper,memory', since='2026-07-01')` | One best-chunk-per-ref cross-kind primitive ordered by recency or relevance — the unified-item-view Slice 2 shape. |
-| `title=`/`author=` byline lookup | `src/precis/handlers/paper.py::PaperHandler.search` | `search(kind='paper', title='…')` / `search(kind='paper', author='Vaswani')` | Return paper *records* (handle + citation), not block hits — the targeted alternative when you know the title/author and don't want a semantic scan. |
+| `view='dreamable'` — salience seed + ANN ring | `src/precis/runtime/angle.py::AngleMixin._dispatch_dreamable` | `search {"t": "memory", "view": "dreamable"}` | Surface the highest-salience unread neighborhood for a dream/reflection pass — see gr690614. |
+| `view='stubs'` — paper backlog | `src/precis/runtime/search.py::SearchMixin._dispatch_stubs` | `search {"t": "paper", "view": "stubs"}` | List papers with an external id but no PDF yet — the acquire backlog (the stub surfaces). |
+| `angle=`/`like=` spray | `src/precis/runtime/angle.py::AngleMixin._dispatch_angle` | `search {"angle": 0.3, "like": "kind:slug"}` | Diverse-cone semantic sampler for exploration, not top-K relevance. |
+| `view='keywords'` — keyword-only TOON | `src/precis/utils/search_merge.py::_render_keywords_table` (routed via `_dispatch_cross_kind`) | `search {"view": "keywords", "q": "…"}` | Cheap "what topics span the corpus" scan — no preview text, just per-hit keyword arrays from `chunks.keywords`. |
+| `folder=` scope | `_dispatch_inner` → `_dispatch_cross_kind` (ADR 0045) | `search {"folder": "…", "q": "…"}` | Restrict the cross-kind fan-out to a folder subtree. |
+| Source search (`sort=`/`since=`/`until=`) | `src/precis/runtime/search.py::SearchMixin._dispatch_source_search` (gate: `_is_source_search_request`) | `search {"t": "paper,memory", "since": "2026-07-01"}` | One best-chunk-per-ref cross-kind primitive ordered by recency or relevance — the unified-item-view Slice 2 shape. |
+| `title=`/`author=` byline lookup | `src/precis/handlers/paper.py::PaperHandler.search` | `search {"t": "paper", "title": "…"}` / `search {"t": "paper", "author": "Vaswani"}` | Return paper *records* (handle + citation), not block hits — the targeted alternative when you know the title/author and don't want a semantic scan. |
 
-### Per-kind `get(view=…)`
+### Per-kind `get` views
 
 | context | producer | how to poke | what it ought to do |
 |---|---|---|---|
-| Numeric-ref default render | `src/precis/handlers/_numeric_ref.py::NumericRefHandler._render_one` | `get(kind='todo', id=N)` (also `gripe`/`memory`/`finding`/`alert`/`quest`) | One-screen summary of the ref: title, body, tags, breadcrumb. |
-| `view='links'` | `src/precis/handlers/_numeric_ref.py` (§"Render `view='links'`") | `get(kind='todo', id=N, view='links')` | Outbound + inbound link graph for the ref. |
-| `view='log'` | `src/precis/handlers/_numeric_ref.py` (§"Subsystem to filter `view='log'`") | `get(kind='todo', id=N, view='log')` | Event/audit trail, optionally filtered to one subsystem. |
-| `view='raw'` | `src/precis/handlers/_numeric_ref.py` (§"`view='raw'` — the verbatim record") | `get(kind='todo', id=N, view='raw')` | Verbatim scalar columns + full body — escape hatch when the rendered view hides a field. |
-| List views (`id='/<view>'`) | `src/precis/handlers/_numeric_ref.py::NumericRefHandler` | `get(kind='memory', id='/sticky')`, `get(kind='gripe', id='/open')`, `get(kind='gripe', id='/wontfix')` | Corpus-wide filtered list for the kind (pinned memories, open/wontfix gripes). |
-| Paper default overview | `src/precis/handlers/paper.py::PaperHandler._render_overview` | `get(kind='paper', id='<slug>')` | Title/authors/abstract/identifiers + a `Next:` into `toc`/`abstract`. |
-| `view='abstract'` | `paper.py::PaperHandler.get` (abstract branch) | `get(kind='paper', id='<slug>', view='abstract')` | Abstract text without paying for the full TOC. |
-| `view='toc'` | `src/precis/handlers/_paper_toc.py::render_toc` | `get(kind='paper', id='<slug>', view='toc')` | Section/heading skeleton with chunk ranges — the drill-in map into the body. |
-| `view='summaries'` | `paper.py::PaperHandler.get` (§"`view='summaries'` — per-chunk gloss list") | `get(kind='paper', id='<slug>', view='summaries')` | Per-chunk gloss for the whole body — a cheaper read than the full text. |
-| `view='bibtex'`/`'ris'`/`'endnote'` | `paper.py::PaperHandler.get` (bibtex/ris/endnote branch) | `get(kind='paper', id='<slug>', view='bibtex')` | Citation-manager-ready export in the requested format. |
-| `view='health'` | `paper.py::PaperHandler._render_health` | `get(kind='paper', id='<slug>', view='health')` | Identifier/metadata completeness check for the ref. |
-| `view='abbrevs'` | `paper.py::PaperHandler.get` (abbrevs branch, reads `ref.meta['abbrevs']`) | `get(kind='paper', id='<slug>', view='abbrevs')` | Abbreviation-expansion table lazily populated for the paper. |
-| `view='bibliography'` | `paper.py::PaperHandler._render_bibliography` | `get(kind='paper', id='<slug>', view='bibliography')` | Citations referencing this paper. |
-| `view='log'` | `paper.py::PaperHandler.get` (log branch) | `get(kind='paper', id='<slug>', view='log')` | Ingest/edit audit trail for the paper. |
-| `view='links'` | `paper.py::PaperHandler.get` (links branch) | `get(kind='paper', id='<slug>', view='links')` | Outbound + inbound link graph for the paper ref. |
-| Chunk-range read | `paper.py::PaperHandler._render_chunks` | `get(kind='paper', id='<slug>~lo..hi')` | Verbatim body text for a chunk range — the actual source text, not a summary. |
-| Todo search-side views | `src/precis/todo/views.py::render_roots` / `render_projects` / `render_strategic` / `render_doable` / `render_waiting` / `render_blocked` / `render_ask_user` / `render_attention` (dispatch table keyed on `src/precis/handlers/todo.py::TodoView` enum) | `search(kind='todo', view='roots'\|'projects'\|'strategic'\|'doable'\|'waiting'\|'blocked'\|'ask-user'\|'attention')` | Each is a different cut of the todo tree — strategic dashboard, project rollup, unblocked-work queue, parked-on-a-human queue, etc. `doable` is the one an autonomous planner should be able to act on with zero round-trips. |
-| Todo `view='tree'` | `src/precis/todo/views.py::render_tree` (dispatched from `todo.py::TodoHandler.get`) | `get(kind='todo', id=N, view='tree')` | Full subtree rollup under one root — children + status. |
-| Quest `view='tree'`/`'gaps'`/`'dossier'`/`'frontier'`/`'leaderboard'` | `src/precis/handlers/quest.py::QuestHandler.get` (per-view branches) | `get(kind='quest', id=N, view='tree'\|'gaps'\|'dossier'\|'frontier'\|'leaderboard')` | Servers+deed-ledger+health rollup; the focused exploration queue; the living research synthesis; the Pareto-frontier summary; the same frontier as a TOON design table. |
-| Quest list views `id='/gaps'`/`'/active'`/`'/dormant'`/`'/abandoned'` | `src/precis/handlers/quest.py::QuestHandler.get` (path-view branch) | `get(kind='quest', id='/gaps')` | Corpus-wide exploration queue / lifecycle-filtered quest list. |
-| Draft `view='toc'`/`'wordcount'`/`'backfill'`/`'links'` | `src/precis/handlers/draft.py::DraftHandler.get` | `get(kind='draft', id='<slug>', view='toc'\|'wordcount'\|'backfill'\|'links')` | Heading skeleton; per-section word counts vs. targets; source-backfill workspace for one heading; link graph. |
-| Draft default node view | `src/precis/handlers/draft.py::DraftHandler.get` (default branch) | `get(kind='draft', id='dc123')` | One heading node's rendered content. |
-| Draft search render | `src/precis/handlers/draft.py::DraftHandler._render_search` | `search(kind='draft', q='…')` | Block-level hits inside draft prose, headings-only mode included. |
-| Skill default card+body | `src/precis/handlers/skill.py::SkillHandler.get` | `get(kind='skill', id='precis-overview')` | Full skill body — the agent-facing reference/procedure text. |
-| Skill `view='toc'` (per-skill) | `skill.py::SkillHandler.get` (`effective_view == 'toc'` branch) | `get(kind='skill', id='precis-overview', view='toc')` | Section skeleton of one skill file. |
-| Skill corpus index | `skill.py::SkillHandler._render_toc` | `get(kind='skill', id='toc')` | Every skill, one line each — the entry point for "which skill do I need." |
+| Numeric-ref default render | `src/precis/handlers/_numeric_ref.py::NumericRefHandler._render_one` | `get {"path": "todo/get", "id": "<N>"}` (also `gripe`/`memory`/`finding`/`alert`/`quest`) | One-screen summary of the ref: title, body, tags, breadcrumb. |
+| `view='links'` | `src/precis/handlers/_numeric_ref.py` (§"Render `view='links'`") | `get {"path": "todo/get", "id": "<N>", "view": "links"}` | Outbound + inbound link graph for the ref. |
+| `view='log'` | `src/precis/handlers/_numeric_ref.py` (§"Subsystem to filter `view='log'`") | `get {"path": "todo/get", "id": "<N>", "view": "log"}` | Event/audit trail, optionally filtered to one subsystem. |
+| `view='raw'` | `src/precis/handlers/_numeric_ref.py` (§"`view='raw'` — the verbatim record") | `get {"path": "todo/get", "id": "<N>", "view": "raw"}` | Verbatim scalar columns + full body — escape hatch when the rendered view hides a field. |
+| List views (`id='/<view>'`) | `src/precis/handlers/_numeric_ref.py::NumericRefHandler` | `get {"path": "memory/get", "id": "/sticky"}`, `get {"path": "gripe/get", "id": "/open"}`, `get {"path": "gripe/get", "id": "/wontfix"}` | Corpus-wide filtered list for the kind (pinned memories, open/wontfix gripes). |
+| Paper default overview | `src/precis/handlers/paper.py::PaperHandler._render_overview` | `get {"path": "paper/get", "id": "<slug>"}` | Title/authors/abstract/identifiers + a `Next:` into `toc`/`abstract`. |
+| `view='abstract'` | `paper.py::PaperHandler.get` (abstract branch) | `get {"path": "paper/get", "id": "<slug>", "view": "abstract"}` | Abstract text without paying for the full TOC. |
+| `view='toc'` | `src/precis/handlers/_paper_toc.py::render_toc` | `get {"path": "paper/get", "id": "<slug>", "view": "toc"}` | Section/heading skeleton with chunk ranges — the drill-in map into the body. |
+| `view='summaries'` | `paper.py::PaperHandler.get` (§"`view='summaries'` — per-chunk gloss list") | `get {"path": "paper/get", "id": "<slug>", "view": "summaries"}` | Per-chunk gloss for the whole body — a cheaper read than the full text. |
+| `view='bibtex'`/`'ris'`/`'endnote'` | `paper.py::PaperHandler.get` (bibtex/ris/endnote branch) | `get {"path": "paper/get", "id": "<slug>", "view": "bibtex"}` | Citation-manager-ready export in the requested format. |
+| `view='health'` | `paper.py::PaperHandler._render_health` | `get {"path": "paper/get", "id": "<slug>", "view": "health"}` | Identifier/metadata completeness check for the ref. |
+| `view='abbrevs'` | `paper.py::PaperHandler.get` (abbrevs branch, reads `ref.meta['abbrevs']`) | `get {"path": "paper/get", "id": "<slug>", "view": "abbrevs"}` | Abbreviation-expansion table lazily populated for the paper. |
+| `view='bibliography'` | `paper.py::PaperHandler._render_bibliography` | `get {"path": "paper/get", "id": "<slug>", "view": "bibliography"}` | Citations referencing this paper. |
+| `view='log'` | `paper.py::PaperHandler.get` (log branch) | `get {"path": "paper/get", "id": "<slug>", "view": "log"}` | Ingest/edit audit trail for the paper. |
+| `view='links'` | `paper.py::PaperHandler.get` (links branch) | `get {"path": "paper/get", "id": "<slug>", "view": "links"}` | Outbound + inbound link graph for the paper ref. |
+| Chunk-range read | `paper.py::PaperHandler._render_chunks` | `get {"path": "paper/get", "id": "<slug>~lo..hi"}` | Verbatim body text for a chunk range — the actual source text, not a summary. |
+| Todo search-side views | `src/precis/todo/views.py::render_roots` / `render_projects` / `render_strategic` / `render_doable` / `render_waiting` / `render_blocked` / `render_ask_user` / `render_attention` (dispatch table keyed on `src/precis/handlers/todo.py::TodoView` enum) | `search {"t": "todo", "view": "roots"}` (also `projects`, `strategic`, `doable`, `waiting`, `blocked`, `ask-user`, `attention`) | Each is a different cut of the todo tree — strategic dashboard, project rollup, unblocked-work queue, parked-on-a-human queue, etc. `doable` is the one an autonomous planner should be able to act on with zero round-trips. |
+| Todo `view='tree'` | `src/precis/todo/views.py::render_tree` (dispatched from `todo.py::TodoHandler.get`) | `get {"path": "todo/get", "id": "<N>", "view": "tree"}` | Full subtree rollup under one root — children + status. |
+| Quest `view='tree'`/`'gaps'`/`'dossier'`/`'frontier'`/`'leaderboard'` | `src/precis/handlers/quest.py::QuestHandler.get` (per-view branches) | `get {"path": "quest/get", "id": "<N>", "view": "tree"}` (also `gaps`, `dossier`, `frontier`, `leaderboard`) | Servers+deed-ledger+health rollup; the focused exploration queue; the living research synthesis; the Pareto-frontier summary; the same frontier as a TOON design table. |
+| Quest list views `id='/gaps'`/`'/active'`/`'/dormant'`/`'/abandoned'` | `src/precis/handlers/quest.py::QuestHandler.get` (path-view branch) | `get {"path": "quest/get", "id": "/gaps"}` | Corpus-wide exploration queue / lifecycle-filtered quest list. |
+| Draft `view='toc'`/`'wordcount'`/`'backfill'`/`'links'` | `src/precis/handlers/draft.py::DraftHandler.get` | `get {"path": "draft/get", "id": "<slug>", "view": "toc"}` (also `wordcount`, `backfill`, `links`) | Heading skeleton; per-section word counts vs. targets; source-backfill workspace for one heading; link graph. |
+| Draft default node view | `src/precis/handlers/draft.py::DraftHandler.get` (default branch) | `get {"path": "draft/get", "id": "dc123"}` | One heading node's rendered content. |
+| Draft search render | `src/precis/handlers/draft.py::DraftHandler._render_search` | `search {"t": "draft", "q": "…"}` | Block-level hits inside draft prose, headings-only mode included. |
+| Skill default card+body | `src/precis/handlers/skill.py::SkillHandler.get` | `get {"path": "skill/get", "id": "precis-overview"}` | Full skill body — the agent-facing reference/procedure text. |
+| Skill `view='toc'` (per-skill) | `skill.py::SkillHandler.get` (`effective_view == 'toc'` branch) | `get {"path": "skill/get", "id": "precis-overview", "view": "toc"}` | Section skeleton of one skill file. |
+| Skill corpus index | `skill.py::SkillHandler._render_toc` | `get {"path": "skill/get", "id": "toc"}` | Every skill, one line each — the entry point for "which skill do I need." |
 
 ### Composite blobs (server assembles the LLM prompt AND persists the rendered result)
 
@@ -76,10 +76,10 @@ really Axis-B-shaped pipelines with an Axis-A-shaped output.
 
 | context | producer | how to poke | what it ought to do |
 |---|---|---|---|
-| Morning reading-brief | `src/precis/reading/briefing_cast.py::build_reading_briefing` (lane gather: `_gather_lanes`; one LLM call: `_compose`) | `precis cast run reading` (CLI, `src/precis/cli/cast.py`), then `get(kind='draft', id=<returned id>)` | Union news/system/reading/recall/quest lanes into one spoken-length morning script; idempotent per day; degrade any lane to `""` rather than fail the whole brief. |
-| News digest | `src/precis/workers/briefing.py::run_briefing` (context block: `_format_context`; prompt modules: `_BRIEFING_MODULES`) | triggered by the `news_poll`/briefing watch; inspect via `get(kind='news', id='briefing-<date>')` | Editorial digest over overnight `news` refs — separate "the loud story" from "what government actually did"; delivered as a `message` ref when `deliver_to` is set. |
-| Evening meditation (nidra) | `src/precis/reading/meditation.py::compose_script` (long-form: `_compose_long`) | `precis cast run nidra` (CLI), then `get(kind='draft', id=<returned id>)` | Calm walk through recently-touched concepts in adjacency order, word-budgeted to the target runtime. |
-| Skill index toc | (see above — `skill.py::SkillHandler._render_toc`) | `get(kind='skill', id='toc')` | — |
+| Morning reading-brief | `src/precis/reading/briefing_cast.py::build_reading_briefing` (lane gather: `_gather_lanes`; one LLM call: `_compose`) | `precis cast run reading` (CLI, `src/precis/cli/cast.py`), then `get {"path": "draft/get", "id": "<returned id>"}` | Union news/system/reading/recall/quest lanes into one spoken-length morning script; idempotent per day; degrade any lane to `""` rather than fail the whole brief. |
+| News digest | `src/precis/workers/briefing.py::run_briefing` (context block: `_format_context`; prompt modules: `_BRIEFING_MODULES`) | triggered by the `news_poll`/briefing watch; inspect via `get {"path": "news/get", "id": "briefing-<date>"}` | Editorial digest over overnight `news` refs — separate "the loud story" from "what government actually did"; delivered as a `message` ref when `deliver_to` is set. |
+| Evening meditation (nidra) | `src/precis/reading/meditation.py::compose_script` (long-form: `_compose_long`) | `precis cast run nidra` (CLI), then `get {"path": "draft/get", "id": "<returned id>"}` | Calm walk through recently-touched concepts in adjacency order, word-budgeted to the target runtime. |
+| Skill index toc | (see above — `skill.py::SkillHandler._render_toc`) | `get {"path": "skill/get", "id": "toc"}` | — |
 
 ## Axis B — server-built (agentic) contexts
 
@@ -127,7 +127,7 @@ substituted into the modules above) — that's the gap Part 3 (being built in
 parallel, alongside `scripts/context-audit/`) closes.
 
 **Coverage**: 2 cross-kind render primitives, 7 special search views, 19
-per-kind `get(view=)` rows, 4 composite blobs = **32 Axis A rows**. 17 Axis B
+per-kind `get` view rows, 4 composite blobs = **32 Axis A rows**. 17 Axis B
 job-type/reviewer producers (one, `struct_relax`, is a non-LLM container
 invocation, flagged rather than dropped so the catalog stays exhaustive over
 `job_types/`).

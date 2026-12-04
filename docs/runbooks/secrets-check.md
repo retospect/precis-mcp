@@ -19,7 +19,7 @@ script only keeps the clock — it never probes anything.
      action.
    - `unprobed` — no cheap auth-only check, or the probe was inconclusive
      (timeout, rate limit). Where jobs depend on the secret the line names
-     the last succeeded job (`get(kind='job', id=N)`); that is evidence the
+     the last succeeded job (`get {"path": "job/get", "id": "<N>"}`); that is evidence the
      key worked then, not a verification.
 2. Each `failed` or non-optional `missing` credential becomes one
    `waiting-for:reto` todo (skill `precis-user-queue-help`) carrying the key

@@ -260,7 +260,7 @@ def test_md_handler_survives_dead_remote_embedder(
     assert isinstance(r, Hub)
     assert "md" in r.kinds
     assert r.loadabilities["md"].loaded is True
-    assert "calc" in r.kinds
+    assert "handle" in r.kinds
 
     h = r.handler_for("md")
     assert isinstance(h, MdHandler)

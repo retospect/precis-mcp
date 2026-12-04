@@ -9,6 +9,8 @@ shelling out.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from precis.dispatch import Hub
@@ -32,7 +34,9 @@ def handler(hub: Hub) -> TodoHandler:
 
 
 def _id_of(body: str) -> int:
-    return int(body.split("id=")[1].split()[0].rstrip(",.()"))
+    match = re.search(r'"id": (\d+)', body)
+    assert match is not None, body
+    return int(match[1])
 
 
 # ── meta.llm_tier / executor:* tag guards ──────────────────────────
@@ -42,7 +46,7 @@ def test_put_accepts_known_llm_models(handler: TodoHandler) -> None:
     """The sanctioned planner tiers pass the closed-vocab guard."""
     for model in ["opus", "sonnet", "haiku", "local"]:
         r = handler.put(text=f"{model} task", meta={"llm_tier": model})
-        assert "id=" in r.body
+        assert '"id": ' in r.body
 
 
 def test_put_rejects_unknown_llm_model(handler: TodoHandler) -> None:
@@ -585,7 +589,7 @@ def test_glossary_block_lists_active_abbrevs(
     assert "## Glossary" in prompt
     assert "glossary: [1]{short,long,handle}" in prompt  # TOON header
     assert "MOF,metal-organic framework," in prompt  # TOON row
-    assert "chunk_kind='term'" in prompt  # define-new hint
+    assert '"chunk_kind": "term"' in prompt  # define-new hint
 
 
 def test_no_glossary_block_when_no_terms(handler: TodoHandler, store: Store) -> None:

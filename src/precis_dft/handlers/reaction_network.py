@@ -66,7 +66,7 @@ class ReactionNetworkHandler(Handler):
             return Response(body=str(network.get("steps", [])))
         if view == "references":
             return Response(body="\n".join(network.get("references", [])))
-        return Response(body=f"unknown view {view!r} for kind='reaction_network'")
+        return Response(body=f"unknown view {view!r} for the reaction_network kind")
 
     def search(self, **kw: Any) -> Response:
         q = (kw.get("q") or "").lower().strip()

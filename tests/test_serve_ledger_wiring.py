@@ -5,20 +5,27 @@
 injected ``Context`` for the duration of the dispatch call, so
 :mod:`precis.handlers.skill` can key the serve ledger off the real MCP
 session without threading an extra kwarg through the generic handler
-dispatch. These tests stub ``_dispatch`` so they don't need a live
-runtime/store — only the binding contract is under test here.
+dispatch. The binding tests stub ``_dispatch``. The wire tests send a
+write through each profile and inspect the row in the test store.
 """
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any, cast
+from uuid import uuid4
 
 import pytest
+from mcp import types
+from mcp.shared.memory import create_connected_server_and_client_session
 
 from precis import principal, serve_ledger
 from precis.tools import core
+from tests.test_token_budget import profile_server as profile_server
 
 if TYPE_CHECKING:
+    from types import ModuleType
+
     from mcp.server.fastmcp import Context
 
     from precis.runtime import PrecisRuntime
@@ -162,17 +169,59 @@ def test_dispatch_folds_only_for_a_bound_mcp_session(
     assert rt.fold is False
 
 
-def test_ctx_excluded_from_wire_schema() -> None:
+@pytest.mark.parametrize(
+    ("profile_server", "verbs"),
+    [("typed", _ALL_CTX_VERBS), ("dispatch", ("get", "search", "create", "destroy"))],
+    indirect=["profile_server"],
+    ids=["typed", "dispatch"],
+)
+def test_ctx_excluded_from_wire_schema(
+    profile_server: ModuleType, verbs: tuple[str, ...]
+) -> None:
     """``ctx`` is FastMCP's injected per-request Context — it must not
     leak into the advertised ``inputSchema`` of any tool."""
-    from precis import server
-
-    for name in _ALL_CTX_VERBS:
-        tool = server.mcp._tool_manager.get_tool(name)
+    for name in verbs:
+        tool = profile_server.mcp._tool_manager.get_tool(name)
         assert tool is not None, f"{name!r} tool missing from FastMCP manager"
         assert "ctx" not in tool.parameters.get("properties", {}), (
             f"{name}'s wire schema leaked the injected ctx= parameter"
         )
+
+
+@pytest.mark.parametrize(
+    ("profile_server", "tool", "arguments"),
+    [
+        ("typed", "put", {"kind": "memory"}),
+        ("dispatch", "create", {"path": "memory/put"}),
+    ],
+    indirect=["profile_server"],
+    ids=["typed", "dispatch"],
+)
+def test_wire_write_records_legacy_verb_and_kind(
+    profile_server: ModuleType,
+    tool: str,
+    arguments: dict[str, str],
+    runtime_with_store: PrecisRuntime,
+    store: Store,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(core, "_get_runtime", lambda: runtime_with_store)
+    client = types.Implementation(name=f"ledger-{uuid4().hex}", version="1")
+
+    async def write() -> types.CallToolResult:
+        async with create_connected_server_and_client_session(
+            profile_server.mcp, client_info=client
+        ) as session:
+            return await session.call_tool(tool, {**arguments, "text": client.name})
+
+    result = asyncio.run(write())
+    assert not result.isError, result.content
+    with store.pool.connection() as conn:
+        rows = conn.execute(
+            "SELECT verb, kind FROM tool_calls WHERE client = %s",
+            (f"{client.name}/{client.version}",),
+        ).fetchall()
+    assert rows == [("put", "memory")]
 
 
 def test_ctx_excluded_from_cli_parameters() -> None:

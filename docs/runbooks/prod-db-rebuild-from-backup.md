@@ -128,7 +128,7 @@ this before restarting workers.
 
 - `scripts/prod-psql --ro "SELECT now(), count(*) FROM refs"` and the newest
   `_migrations` rows.
-- `get(kind='skill', id='precis-status')` shows build/sha/DB.
+- `get {"path": "skill/get", "id": "precis-status"}` shows build/sha/DB.
 - A write round trip: file and delete a throwaway gripe via the MCP.
 - Workers claiming jobs (a `job` leaves `queued`), asa-bot answers, the web app
   loads. Nightly backups: confirm the next 03:30 UTC dump runs from the new node

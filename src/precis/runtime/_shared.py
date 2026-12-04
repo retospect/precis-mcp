@@ -192,9 +192,9 @@ def refuse_unapplied_args(
         # caller plainly meant to choose the searched kinds.
         hints.insert(
             0,
-            "kinds= is the kind='skill' catalogue axis, not a kind "
+            "kinds= is the skill catalogue axis, not a kind "
             "selector — to choose which kinds are searched pass "
-            "kind='a,b' (e.g. search(kind='memory,finding', q='…'))",
+            '"t": "a,b" (e.g. search {"t": "memory,finding", "q": "…"})',
         )
     if "page" in stray:
         hints.append(

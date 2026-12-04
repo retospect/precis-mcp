@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from precis.handle_words import to_words
+from precis.mcpd.verbcall import render_verb
 from precis.utils.eye_render import _VERBATIM_CAP
 
 if TYPE_CHECKING:
@@ -28,9 +29,9 @@ def instructions(user: WebUser) -> str:
     return (
         f"You are serving {user.abbrev}. Their key memory is "
         f"me{memory_id} ({to_words(memory_id)}). "
-        f"Read it first with get(kind='memory', id='me{memory_id}'). "
+        f"Read it first with {render_verb('get', 'memory', id=f'me{memory_id}')}. "
         "Update it when you learn something durable they stated and your "
-        f"connection allows the write. See get(kind='skill', id='{HELP_SKILL}')."
+        f"connection allows the write. See {render_verb('get', 'skill', id=str(HELP_SKILL))}."
     )
 
 

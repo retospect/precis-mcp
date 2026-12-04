@@ -29,6 +29,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import PoolTimeout
 
 from precis.errors import NotFound, Upstream
+from precis.mcpd.verbcall import render_verb
 from precis.store import Store
 from precis.store._chunks_ops import header_card_text
 from precis.workers.chunk_keywords import KEYWORDS_VERSION
@@ -323,7 +324,7 @@ def _categorization(focus: dict[str, Any], bodies: list[dict[str, Any]]) -> Stag
         )
     else:
         details.append(
-            "phase=queued (axis:move sweeps kind='memory' refs only — a "
+            "phase=queued (axis:move sweeps memory refs only — a "
             "memory-scoped queue, no paper backlog shares it)"
         )
     for tag in tags:
@@ -503,7 +504,7 @@ def processing_report(store: Store, ref_id: int) -> ProcessingReport:
             if not rows:
                 raise NotFound(
                     f"live memory me{ref_id} not found",
-                    next="search(kind='memory', q='<topic>') for a live memory",
+                    next='search {"t": "memory", "q": "<topic>"} for a live memory',
                 )
             focus = rows[0]
             chunks = [r for r in rows if r["chunk_id"] is not None]
@@ -583,5 +584,5 @@ def processing_report(store: Store, ref_id: int) -> ProcessingReport:
     except (DatabaseError, PoolTimeout) as exc:
         raise Upstream(
             "memory processing evidence could not be read",
-            next=f"retry get(kind='memory', id={ref_id}, view='processing')",
+            next=f"retry {render_verb('get', 'memory', id=ref_id, view='processing')}",
         ) from exc

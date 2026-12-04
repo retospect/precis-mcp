@@ -71,6 +71,7 @@ from precis.store._secret_scope import secret_fence, secret_fence_for
 from precis.store.core import StoreCore
 from precis.store.types import ResolvedHandle
 from precis.utils import handle_registry
+from precis.utils.callform import render_verb
 from precis.utils.db_retry import retry_locked
 from precis.utils.fractional import key_between, n_keys_between
 from precis.utils.handles import is_handle
@@ -3017,7 +3018,7 @@ class DraftStore(_AbbrevMixin):
                 f"draft ref {ref_id} has two root headings tied at the same "
                 "position — the title heading is ambiguous, refusing to "
                 "guess which one to rename",
-                next="edit(kind='draft', id='dc<id>', text='…') the intended "
+                next='create {"path": "draft/edit", "id": "dc<id>", "text": "…"} the intended '
                 "heading directly, then fix the tie (move it before/after "
                 "its sibling)",
             )
@@ -3045,7 +3046,7 @@ class DraftStore(_AbbrevMixin):
         if not clean:
             raise BadInput(
                 "a draft title can't be blank",
-                next="edit(kind='draft', id='<slug>', title='…')",
+                next='create {"path": "draft/edit", "id": "<slug>", "title": "…"}',
             )
         with self.tx() as conn:
             row = conn.execute(
@@ -3570,8 +3571,8 @@ class DraftStore(_AbbrevMixin):
                     raise BadInput(
                         f"a {chunk_kind!r} list container requires a markdown "
                         "list with at least one item",
-                        next="put(kind='draft', id='<slug>', "
-                        "chunk_kind='ulist', text='- first') — one or more "
+                        next='create {"path": "draft/put", "id": "<slug>", "chunk_kind": "ulist", "text": "- first"}'
+                        " — one or more "
                         "markdown bullets make a ulist/olist container "
                         "+ item chunks",
                     )
@@ -4119,7 +4120,7 @@ class DraftStore(_AbbrevMixin):
             if row is None:
                 raise NotFound(
                     f"no live draft figure chunk {figure_chunk_id}",
-                    next="get(kind='draft', id='<draft>') for a figure anchor",
+                    next='get {"path": "draft/get", "id": "<draft>"} for a figure anchor',
                 )
             fig_ref, fig_ord = int(row[0]), int(row[1])
             existing = conn.execute(
@@ -4909,8 +4910,8 @@ class DraftStore(_AbbrevMixin):
                         "read it — the write was refused rather than "
                         "clobber the newer one",
                         next=(
-                            f"get(kind='draft', id='{handle.strip()}', "
-                            "view='toon') for the current table + hash, "
+                            f"{render_verb('get', 'draft', id=str(handle.strip()), view='toon')}"
+                            " for the current table + hash, "
                             "then redo the edit"
                         ),
                     )
@@ -4963,7 +4964,7 @@ class DraftStore(_AbbrevMixin):
                 raise BadInput(
                     f"base_sha {base_sha!r} too short — need ≥8 hex chars "
                     "(the sha prefix shown on read)",
-                    next=f"get(kind='draft', id='{handle.strip()}') for the sha",
+                    next=f"{render_verb('get', 'draft', id=str(handle.strip()))} for the sha",
                 )
             if not current.startswith(nb):
                 raise BadInput(
@@ -4971,7 +4972,7 @@ class DraftStore(_AbbrevMixin):
                     f"(you read {nb[:8]}…, now {current[:8]}…) — "
                     "re-read and retry so you don't clobber the newer edit",
                     next=(
-                        f"get(kind='draft', id='{handle.strip()}') for the "
+                        f"{render_verb('get', 'draft', id=str(handle.strip()))} for the "
                         "current text + sha, then edit with the new base_sha="
                     ),
                 )
@@ -5055,8 +5056,7 @@ class DraftStore(_AbbrevMixin):
         if not new_raw:
             raise BadInput(
                 "replace-content requires non-empty text= (markdown)",
-                next="edit(kind='draft', id='dc<id>', mode='replace-content', "
-                "text='…')",
+                next='create {"path": "draft/edit", "id": "dc<id>", "mode": "replace-content", "text": "…"}',
             )
         first, _, after_first = new_raw.partition("\n")
         m = _HEADING_LINE_RE.match(first)
@@ -5163,7 +5163,7 @@ class DraftStore(_AbbrevMixin):
                     raise BadInput(
                         f"base_sha {base_sha!r} too short — need ≥8 hex "
                         "chars (the sha prefix shown on read)",
-                        next=f"get(kind='draft', id='{base.dc}') for the span-sha",
+                        next=f"{render_verb('get', 'draft', id=str(base.dc))} for the span-sha",
                     )
                 if not current.startswith(nb):
                     raise BadInput(
@@ -5172,7 +5172,7 @@ class DraftStore(_AbbrevMixin):
                         "re-read and retry so you don't clobber the newer "
                         "edit",
                         next=(
-                            f"get(kind='draft', id='{base.dc}') — its "
+                            f"{render_verb('get', 'draft', id=str(base.dc))} — its "
                             "span-sha: is the replace-content base_sha"
                         ),
                     )
@@ -5660,7 +5660,7 @@ class DraftStore(_AbbrevMixin):
                     raise BadInput(
                         f"base_sha {base_sha!r} too short — need ≥8 hex chars "
                         "(the sha prefix shown on read)",
-                        next=f"get(kind='draft', id='{prev_handle.strip()}') for the sha",
+                        next=f"{render_verb('get', 'draft', id=str(prev_handle.strip()))} for the sha",
                     )
                 if not current.startswith(nb):
                     raise BadInput(
@@ -5668,7 +5668,7 @@ class DraftStore(_AbbrevMixin):
                         f"(you read {nb[:8]}…, now {current[:8]}…) — "
                         "re-read and retry so you don't clobber the newer edit",
                         next=(
-                            f"get(kind='draft', id='{prev_handle.strip()}') for the "
+                            f"{render_verb('get', 'draft', id=str(prev_handle.strip()))} for the "
                             "current text + sha, then retry the merge"
                         ),
                     )

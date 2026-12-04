@@ -7,7 +7,7 @@ answers:
   - how do I search the LCSC/JLCPCB catalog for a real, buyable part?
   - how do I use a selected part in a PCB design?
   - how do I pick parts for a typical board function, like decoupling or an MCU?
-applies-to: get/search (kind='part'); feeds put (kind='pcb')
+applies-to: part/get, search t="part"; feeds pcb/put
 status: active
 tags: [design]
 kinds: [part, pcb]
@@ -18,21 +18,21 @@ kinds: [part, pcb]
 A `part` is reference data in the LCSC/JLCPCB catalog, addressed by its **LCSC
 C-number** (`C25804`). It is **ingest-only** (loaded via `precis pcb
 refresh-parts` / the `parts_refresh` worker, from the JLCPCB Open API or the
-community `jlcparts` dump) — you `get`, `search` and link it, never `put` it.
-On a catalog miss, `get`/linking fall back to a **live** C-number lookup
+community `jlcparts` dump) — you `part/get`, `search` and link it, never `part/put` it.
+On a catalog miss, `part/get`/linking fall back to a **live** C-number lookup
 through the JLCPCB Open API, and `search` to a keyword query against JLCPCB's
 public parts listing (the Open API has no keyword search); hits are
 catalogued — a catalog miss does not mean the part doesn't exist. The whole catalog is **JLCPCB-assemblable by
 definition**, so a part you find here can be placed and soldered by the fab.
 This skill feeds the `part` field of a `pcb` component ([[precis-pcb-help]]).
 
-## Search the catalog — `search(kind='part', q=…)`
+## Search the catalog — `search {"t": "part", "q": "<q>"}`
 
 ```python
-search(kind="part", q="0.1uF 0402 X7R 16V")  # a bypass cap
-search(kind="part", q="ESP32-C3 module")
-search(kind="part", q="10k 0402 resistor")
-search(kind="part", q="3.3V LDO 500mA SOT-23")
+search {"t": "part", "q": "0.1uF 0402 X7R 16V"}  # a bypass cap
+search {"t": "part", "q": "ESP32-C3 module"}
+search {"t": "part", "q": "10k 0402 resistor"}
+search {"t": "part", "q": "3.3V LDO 500mA SOT-23"}
 ```
 
 The selector **hard-filters to assemblable parts** and ranks them:
@@ -74,17 +74,15 @@ catalog's own answer with the failure named.
 > jlcparts dump without API credentials). Say so rather than inventing a
 > C-number.
 
-## Read one part — `get(kind='part', id='C…')`
+## Read one part — `get {"path": "part/get", "id": "C…"}`
 
 ```python
-get(
-    kind="part", id="C25804"
-)  # mfr part, assemblable, basic, stock, package, height, datasheet, restocks
+get {"path": "part/get", "id": "C25804"}  # mfr part, assemblable, basic, stock, package, height, datasheet, restocks
 ```
 
 The id is a C-number **however it arrives** — `c25804`, or a pasted
 `lcsc.com`/`jlcpcb.com` product URL (the C-number is extracted from the
-string; the URL is never fetched). On a catalog miss `get` asks the Open API
+string; the URL is never fetched). On a catalog miss `part/get` asks the Open API
 once and catalogues the hit — an Extended part the dump
 never carried resolves transparently. A real miss is negative-cached for a
 few minutes, then the `NotFound` says the live listing was checked too.
@@ -100,7 +98,7 @@ chunk) and `view='facts'` its machine-shaped pin table.
 
 When a keyword search can't see the category at all (some categories — e.g.
 Supercapacitors — answer `total=0` to every keyword), **browse the taxonomy
-live**: `get(kind='part', view='categories')` lists JLCPCB's first-sort
+live**: `get {"path": "part/get", "view": "categories"}` lists JLCPCB's first-sort
 categories, `id='<first>'` drills to its second-sort leaves, and
 `id='<first>/<second>'` (e.g. `id='Capacitors/Supercapacitors'`) lists the
 leaf's live parts — catalogued on the way out, so a later `search` sees
@@ -113,20 +111,20 @@ A part joins the graph lazily: the first add-mode link to `part:<C-no>` mints
 its ref (handle `pn<id>`), and later links reuse it.
 
 ```python
-link(kind="component", id="my-cap", rel="realized-by", target="part:C25804")
-link(kind="memory", id=42, target="part:C25804")  # any kind with a link verb
+create {"path": "component/link", "id": "my-cap", "rel": "realized-by", "target": "part:C25804"}
+create {"path": "memory/link", "id": 42, "target": "part:C25804"}  # any kind with a link verb
 ```
 
 - A C-number that is not in the catalog gets one live-lookup shot at
   minting; only a live miss refuses the link (`NotFound`, naming that the
   listing was checked). `mode='remove'` and `like=` never mint.
-- The `target=` identifier takes the same forms `get` does — lowercase or a
+- The `target=` identifier takes the same forms `part/get` does — lowercase or a
   pasted product URL both canonicalise to the `C<n>` ref.
-- Once a part has a ref, `get(kind='part', id='C25804')` adds `ref: pn<id>`
+- Once a part has a ref, `get {"path": "part/get", "id": "C25804"}` adds `ref: pn<id>`
   and its links under the catalog row. If the daily catalog refresh later
-  drops the row, `get` still shows the ref and its links, with "no longer in
+  drops the row, `part/get` still shows the ref and its links, with "no longer in
   the catalog".
-- `get` also shows the part's datasheet, or the recorded reason its
+- `part/get` also shows the part's datasheet, or the recorded reason its
   automatic pull failed (`no_url`, `not_pdf`, `fetch_refused:…`,
   `jlc_api_error:…`), or "not pulled yet". The get itself queues the
   pull + facts pair — the same two jobs a `link` / `link=` / explicit
@@ -134,7 +132,7 @@ link(kind="memory", id=42, target="part:C25804")  # any kind with a link verb
   and pulls only (no facts read); facts queue at most 5 per write and
   100 per 24 h — parts past a cap still link + pull and their briefs
   build when opened.
-- `edit(kind='datasheet', id=…, part_lcsc='C25804')` links the datasheet
+- `create {"path": "datasheet/edit", "id": "<id>", "part_lcsc": "C25804"}` links the datasheet
   `datasheet-of` the part ([[precis-datasheet-help]]).
 - A `pcb` design that places the part links it on its own: one `contains`
   edge per board, with the refdes list and qty ([[precis-pcb-help]]).
@@ -146,20 +144,7 @@ footprint / height / courtyard from the catalog onto the component, so the
 design stays self-contained even if the catalog later churns:
 
 ```python
-put(
-    kind="pcb",
-    id="s",
-    args={
-        "components": [
-            {
-                "refdes": "C1",
-                "label": "100nF 0402",
-                "part": "C1525",
-                "pins": [{"name": "1"}, {"name": "2"}],
-            },  # footprint '0402' + height copied from C1525
-        ]
-    },
-)
+create {"path": "pcb/put", "id": "s", "components": [{"refdes": "C1", "label": "100nF 0402", "part": "C1525", "pins": [{"name": "1"}, {"name": "2"}]}]}  # footprint '0402' + height copied from C1525
 ```
 
 You can still pass an explicit `footprint`/`height_mm`/`courtyard` to override.
@@ -174,7 +159,7 @@ Use existing JLCPCB parts with the footprint JLCPCB/EasyEDA provides. A part
 with no real footprint (only placeholder/synthesized pads) is **rejected
 whenever an alternative exists**; if none does, accept it only with the risk
 stated in the component's `note`. Before binding, confirm with
-`get(kind='part', id='C…', view='footprint')` that real pad geometry comes
+`get {"path": "part/get", "id": "C…", "view": "footprint"}` that real pad geometry comes
 back.
 
 **No unbound parts.** A design component with no LCSC part is a finding, not a
@@ -247,8 +232,7 @@ ladder — the top rungs cost nothing, the bottom ones cost board area.
    stays off the JLCPCB BOM and lands on the design's `consigned.csv`
    instead; [[precis-pcb-design-flow-help]] §Consigned and non-assembled
    parts gives the shape and effects, [[precis-pcb-fab-help]] the export.
-   Its datasheet still pulls by MPN — `put(kind='datasheet',
-   args={'mfr_part': …, 'manufacturer': …, 'url': …})`
+   Its datasheet still pulls by MPN — `create {"path": "datasheet/put", "mfr_part": "<mfr_part>", "manufacturer": "<manufacturer>", "url": "<url>"}`
    ([[precis-datasheet-help]]).
 
 **"Well stocked" is a ratio, not a number.** Compare stock against

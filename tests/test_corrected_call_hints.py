@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 
+from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 
 
@@ -28,9 +29,9 @@ def _next_lines(body: str) -> list[str]:
 def _first_concrete(body: str) -> str | None:
     """The first ``next:`` line that IS a call (the pointer excluded)."""
     for line in _next_lines(body):
-        if re.match(
-            r"^(get|search|put|edit|delete|tag|link)\(", line
-        ) and not line.startswith("get(kind='skill'"):
+        if re.match(r"^(get|search|create|destroy) \{", line) and not line.startswith(
+            'get {"path": "skill/get"'
+        ):
             return line
     return None
 
@@ -50,9 +51,9 @@ def test_unknown_kwarg_names_the_swapped_call(
     assert is_error
     assert "does not accept ['scop']" in body
     nexts = _next_lines(body)
-    assert nexts[0] == "search(kind='paper', q='x', scope='pa1')", body
+    assert nexts[0] == 'search {"t": "paper", "q": "x", "scope": "pa1"}', body
     # The skill pointer still rides after it.
-    assert any(line.startswith("get(kind='skill'") for line in nexts[1:])
+    assert any(line.startswith('get {"path": "skill/get"') for line in nexts[1:])
 
 
 def test_unknown_kwarg_without_a_near_match_names_no_call(
@@ -65,7 +66,9 @@ def test_unknown_kwarg_without_a_near_match_names_no_call(
     assert "does not accept ['zznothing']" in body
     assert _first_concrete(body) is None, body
     # …but the skill pointer still lands.
-    assert any(line.startswith("get(kind='skill'") for line in _next_lines(body))
+    assert any(
+        line.startswith('get {"path": "skill/get"') for line in _next_lines(body)
+    )
 
 
 # ── unknown args={} key (extras gate) ─────────────────────────────────
@@ -75,7 +78,7 @@ def test_unknown_args_key_names_the_swapped_call(
     runtime_with_store: PrecisRuntime,
 ) -> None:
     """``args={'job_typ': …}`` on a job search is ``job_type`` off by
-    one — the corrected call keeps the args= shape with the key
+    one — the corrected call keeps the key's place with the key
     swapped."""
     body, is_error = runtime_with_store.dispatch_with_status(
         "search",
@@ -84,8 +87,8 @@ def test_unknown_args_key_names_the_swapped_call(
     assert is_error
     assert "not accepted by job.search" in body
     first = _first_concrete(body)
-    assert first is not None and first.startswith("search(kind='job'"), body
-    assert "args={'job_type': 'ingest'}" in first, body
+    assert first is not None and first.startswith('search {"t": "job"'), body
+    assert '"job_type": "ingest"' in first, body
 
 
 def test_unknown_args_key_without_a_near_match_names_no_call(
@@ -112,7 +115,7 @@ def test_todo_unknown_view_first_next_is_the_corrected_get(
     )
     assert is_error
     nexts = _next_lines(body)
-    assert nexts[0] == "get(kind='todo', id=1, view='comments')", body
+    assert nexts[0] == 'get {"path": "todo/get", "id": 1, "view": "comments"}', body
 
 
 def test_gripe_unknown_view_first_next_is_the_corrected_get(
@@ -123,7 +126,7 @@ def test_gripe_unknown_view_first_next_is_the_corrected_get(
     )
     assert is_error
     nexts = _next_lines(body)
-    assert nexts[0] == "get(kind='gripe', id=7, view='comments')", body
+    assert nexts[0] == 'get {"path": "gripe/get", "id": 7, "view": "comments"}', body
 
 
 def test_alert_unknown_view_first_next_is_the_corrected_get(
@@ -134,7 +137,7 @@ def test_alert_unknown_view_first_next_is_the_corrected_get(
     )
     assert is_error
     nexts = _next_lines(body)
-    assert nexts[0] == "get(kind='alert', id=3, view='detail')", body
+    assert nexts[0] == 'get {"path": "alert/get", "id": 3, "view": "detail"}', body
 
 
 def test_memory_unknown_view_first_next_is_the_corrected_get(
@@ -145,7 +148,7 @@ def test_memory_unknown_view_first_next_is_the_corrected_get(
     )
     assert is_error
     nexts = _next_lines(body)
-    assert nexts[0] == "get(kind='memory', id=1, view='body')", body
+    assert nexts[0] == 'get {"path": "memory/get", "id": 1, "view": "body"}', body
 
 
 def test_numeric_ref_unknown_view_first_next_is_the_corrected_get(
@@ -162,7 +165,7 @@ def test_numeric_ref_unknown_view_first_next_is_the_corrected_get(
     )
     assert is_error, body
     nexts = _next_lines(body)
-    assert nexts[0] == f"get(kind='job', id={ref.id}, view='links')", body
+    assert nexts[0] == f"{render_verb('get', 'job', id=ref.id, view='links')}", body
 
 
 def test_cache_kind_unknown_view_first_next_is_body(
@@ -175,7 +178,9 @@ def test_cache_kind_unknown_view_first_next_is_body(
     )
     assert is_error
     nexts = _next_lines(body)
-    assert nexts[0] == "get(kind='wikipedia', id='deadbeef', view='body')", body
+    assert (
+        nexts[0] == 'get {"path": "wikipedia/get", "id": "deadbeef", "view": "body"}'
+    ), body
 
 
 def test_todo_search_unknown_view_first_next_is_the_corrected_search(
@@ -186,7 +191,7 @@ def test_todo_search_unknown_view_first_next_is_the_corrected_search(
     )
     assert is_error
     nexts = _next_lines(body)
-    assert nexts[0] == "search(kind='todo', q='x', view='active')", body
+    assert nexts[0] == 'search {"t": "todo", "q": "x", "view": "active"}', body
 
 
 # ── review td680653: no partial swaps, corrections keep caller args ──
@@ -244,8 +249,7 @@ def test_todo_search_view_correction_keeps_caller_args(
     assert is_error
     nexts = _next_lines(body)
     assert nexts[0] == (
-        "search(kind='todo', q='x', tags=['t:one'], page_size=5, "
-        "view='active', args={'page': 2})"
+        'search {"t": "todo", "q": "x", "tags": ["t:one"], "page_size": 5, "view": "active", "page": 2}'
     ), body
 
 
@@ -268,7 +272,7 @@ def test_alert_view_correction_keeps_context_filters(
     assert is_error
     nexts = _next_lines(body)
     assert nexts[0] == (
-        "get(kind='alert', id=3, view='context', args={'host': 'web1', 'minutes': 30})"
+        'get {"path": "alert/get", "id": 3, "view": "context", "host": "web1", "minutes": 30}'
     ), body
 
 
@@ -283,7 +287,7 @@ def test_checklist_view_correction_keeps_target(
     assert is_error
     nexts = _next_lines(body)
     assert nexts[0] == (
-        "get(kind='checklist', view='page', args={'target': 'td680652'})"
+        'get {"path": "checklist/get", "view": "page", "target": "td680652"}'
     ), body
 
 
@@ -307,7 +311,7 @@ def test_promoted_args_key_stays_nested_in_the_corrected_call(
     assert "not accepted by todo.search" in body
     nexts = _next_lines(body)
     assert nexts[0] == (
-        "search(kind='todo', q='x', args={'status': 'open', 'under': 'me1'})"
+        'search {"t": "todo", "q": "x", "status": "open", "under": "me1"}'
     ), body
 
 
@@ -329,8 +333,7 @@ def test_non_wire_top_level_kwarg_folds_into_args_in_the_corrected_call(
     assert is_error, body
     nexts = _next_lines(body)
     assert nexts[0] == (
-        "search(kind='job', q='ingest', "
-        "args={'group_by': 'state', 'job_type': 'ingest'})"
+        'search {"t": "job", "q": "ingest", "group_by": "state", "job_type": "ingest"}'
     ), body
 
 
@@ -356,5 +359,5 @@ def test_numeric_ref_view_correction_keeps_extras(
     assert is_error, body
     nexts = _next_lines(body)
     assert nexts[0] == (
-        f"get(kind='concept', id={ref.id}, view='links', args={{'rel': 'touched'}})"
+        f"{render_verb('get', 'concept', id=ref.id, view='links', rel='touched')}"
     ), body

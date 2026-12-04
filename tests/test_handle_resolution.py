@@ -202,7 +202,7 @@ def test_plan_eye_takes_a_node_handle_and_refuses_the_plan(
         "get", {"kind": "plan", "id": "p1", "extent": "fisheye"}
     )
     assert err and "pass a pe<id> handle" in out, out
-    assert "extent='fisheye+1hop'" in out, out
+    assert '"extent": "fisheye+1hop"' in out, out
 
 
 @_NEEDS_PAPER_EXTRA
@@ -260,13 +260,13 @@ def test_mixed_get_checks_every_kind_before_reading(
     token = _KIND_GATE.set(gate)
     try:
         with pytest.raises(Denied, match="handle scope required"):
-            # time:/handle: are the dep-free kinds live on a storeless hub.
+            # provenance:/handle: are live on a storeless hub.
             runtime_stateless._dispatch_inner_core(
-                "get", {"id": ["time:1", "handle:2"]}
+                "get", {"id": ["provenance:1", "handle:2"]}
             )
     finally:
         _KIND_GATE.reset(token)
-    assert checked == ["time", "handle"]
+    assert checked == ["provenance", "handle"]
 
 
 @pytest.mark.parametrize("size", [51, 300, 301])
@@ -281,7 +281,7 @@ def test_mixed_get_batch_cap(
         return Response(body=args["id"])
 
     monkeypatch.setattr(runtime_stateless, "_dispatch_inner_core", read)
-    handles = ["time:1"] * (size - 1) + ["handle:2"]
+    handles = ["provenance:1"] * (size - 1) + ["handle:2"]
     if size > 300:
         with pytest.raises(BadInput, match="at most 300 IDs"):
             runtime_stateless._dispatch_mixed_get({"id": handles})

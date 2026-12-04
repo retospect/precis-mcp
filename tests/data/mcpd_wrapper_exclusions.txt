@@ -1,0 +1,26 @@
+# Handler arguments a wrapper leaves out on purpose: `kind verb argument reason`.
+# Each line repeats an entry of that module's EXCLUDED (same reason).
+# The parity test fails when the two differ.
+# paper-text-gate: allow — reasons describe tool arguments, not paper text.
+python search view search accepts view only to refuse it; use mode or get views
+skill search view search accepts view only to refuse it or fold index; use q, scope, or get views
+tag get extent a tag is a vocabulary row, not a graph node; the eye ladder always refuses it
+perplexity-research get meta_key the kind has no raw view, so meta_key would be ignored
+perplexity-reasoning get meta_key the kind has no raw view, so meta_key would be ignored
+websearch get meta_key the kind has no raw view, so meta_key would be ignored
+web get meta_key the kind has no raw view, so meta_key would be ignored
+wikipedia get meta_key the kind has no raw view, so meta_key would be ignored
+youtube get meta_key the kind has no raw view, so meta_key would be ignored
+semanticscholar get meta_key the kind has no raw view, so meta_key would be ignored
+se edit turn workbench chat turn stamped on the revision row; only the web workbench sends it
+structure edit turn workbench chat turn stamped on the revision row; only the web workbench sends it
+pcb put cleanup legacy router option the topological placer never reads; the handler accepts and drops it
+pcb put corridor legacy router option the topological placer never reads; the handler accepts and drops it
+pcb put escape legacy router option the topological placer never reads; the handler accepts and drops it
+pcb put layer_cost legacy router option the topological placer never reads; the handler accepts and drops it
+pcb put loop legacy router option the topological placer never reads; the handler accepts and drops it
+pcb put negotiate legacy router option the topological placer never reads; the handler accepts and drops it
+pcb put off_axis legacy router option the topological placer never reads; the handler accepts and drops it
+pcb put place legacy router option the topological placer never reads; the handler accepts and drops it
+pcb put router legacy router option the topological placer never reads; the handler accepts and drops it
+pcb put warm_start legacy router option the topological placer never reads; the handler accepts and drops it

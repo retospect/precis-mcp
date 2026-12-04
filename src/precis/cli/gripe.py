@@ -274,7 +274,7 @@ def run(args: argparse.Namespace) -> None:
 
     print(
         "precis gripes: DEPRECATED — gripe is now a full MCP kind. "
-        "Use get(kind='gripe', id=N) / search(kind='gripe', q=...). "
+        'Use get {"path": "gripe/get", "id": "<N>"} / search {"t": "gripe", "q": "<q>"}. '
         "This CLI will be removed in a follow-up release.",
         file=sys.stderr,
     )
@@ -345,7 +345,7 @@ def _print_summary(args: argparse.Namespace) -> None:
         # "open" is the live cohort — every non-terminal STATUS, the
         # same set get(kind='gripe', id='/open') lists (gr530682).
         line = age_summary(store, [], exclude_tags=sorted(_OPEN_EXCLUDED_TAGS))
-        print(f"gripes: {line} — get(kind='gripe', id='/open')")
+        print(f'gripes: {line} — get {{"path": "gripe/get", "id": "/open"}}')
     finally:
         store.close()
 

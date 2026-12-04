@@ -65,6 +65,7 @@ from precis.errors import (
     render_corrected_call,
 )
 from precis.filing_origin import writer_stamp
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import (
     _ALL_VERBS,
     TOLERATES_EXTRA_KWARGS_ATTR,
@@ -279,8 +280,8 @@ def _edit_status_tag_next(
     search to recover). Todo-only: quest's lifecycle edges and
     finding's worker-owned ``established`` are guarded inside their own
     ``tag()`` handlers, so a generic hint there would name calls that
-    refuse. The tag string is rendered with ``repr`` so an apostrophe
-    value (``won't-do``) stays a parseable argument.
+    refuse. The call is written by ``render_verb``, so an apostrophe
+    value (``won't-do``) stays a parseable JSON string.
     """
     value = extras.get("status")
     if not isinstance(value, str) or value not in _KIND_STATUS_VALUES.get(
@@ -290,12 +291,16 @@ def _edit_status_tag_next(
         # not a call that fails the same way.
         return (
             f"status on {kind} is a STATUS: tag — change it with "
-            f"tag(kind={kind!r}, add=['STATUS:<value>'])"
+            f"{render_verb('tag', kind, add=['STATUS:<value>'])}"
         )
     rid = args.get("id")
-    id_part = repr(rid) if isinstance(rid, (str, int)) else "N"
-    tag = repr(f"STATUS:{value}")
-    return f"to change status: tag(kind={kind!r}, id={id_part}, add=[{tag}])"
+    call = render_verb(
+        "tag",
+        kind,
+        id=rid if isinstance(rid, (str, int)) else "N",
+        add=[f"STATUS:{value}"],
+    )
+    return f"to change status: {call}"
 
 
 #: ``tools/core.py::edit``'s own non-``None`` default for ``mode=``
@@ -489,7 +494,7 @@ _VERB_REDIRECTS: dict[tuple[str, str], str] = {
     # (GripeHandler.put), so name that directly rather than a generic
     # "try get(kind=...)".
     ("gripe", "edit"): (
-        "gripe has no edit(); append a comment with put(kind='gripe', id=N, text='...')"
+        'gripe has no create {"path": "gripe/edit"}; append a comment with create {"path": "gripe/put", "id": "<N>", "text": "..."}'
     ),
 }
 
@@ -509,9 +514,9 @@ _RETIRED_KINDS: dict[str, str] = {
     # same generators/bindings/views, one kind.
     "nm": (
         "kind 'nm' was merged into 'se' as its ATOMIC mode "
-        "(docs/backlog/nm-se-merge.md): use kind='se' — set_mode "
+        "(docs/backlog/nm-se-merge.md): use the se kind (`se/<verb>`) — set_mode "
         "mode='atomic', bind_structure/generate, view='mechanics'/"
-        "'literature'. get(kind='skill', id='precis-se-help')"
+        '\'literature\'. get {"path": "skill/get", "id": "precis-se-help"}'
     ),
 }
 
@@ -533,10 +538,10 @@ def _write_context(
     """The revision context a write verb runs in (local-mesh-upkeep §2b).
 
     Reason: the caller's ``reason=``, else an enclosing context's, else
-    ``"<verb>(kind='<kind>')"``. Actor: an enclosing context's (a worker
-    calling the runtime), else the background actor, else the process
-    actor (a stdio server run for one speaker, :mod:`precis.acting_user`),
-    else ``agent``. ``trust`` is the producer part
+    the call's own path, ``render_verb(verb, kind)``. Actor: an enclosing
+    context's (a worker calling the runtime), else the background actor,
+    else the process actor (a stdio server run for one speaker,
+    :mod:`precis.acting_user`), else ``agent``. ``trust`` is the producer part
     (:func:`precis.runtime.trust_verb.producer_kwargs`, migration 0214).
     Writer: an enclosing context's, else the stamp for this call
     (:func:`precis.filing_origin.writer_stamp`, migration 0279), which
@@ -546,7 +551,7 @@ def _write_context(
         return contextlib.nullcontext()
     outer = current_revision_context()
     if reason is None and (outer is None or outer.reason is None):
-        reason = f"{verb}(kind={kind!r})"
+        reason = render_verb(verb, kind)
     actor = None
     if outer is None or outer.actor is None:
         actor = current_background_actor() or process_actor() or "agent"
@@ -659,7 +664,7 @@ def _eye_extent(args: dict[str, Any]) -> tuple[str | None, str | None]:
         if view is not None and str(view) != extent:
             raise BadInput(
                 f"extent={extent!r} and view={view!r} both given; the rung is one argument",
-                next=f"get(kind=…, id=…, extent={extent!r})",
+                next=f"{render_verb('get', '<kind>', id='<id>', extent=extent)}",
             )
         return extent, reading
     return (str(view), reading) if reading is not None else (None, None)
@@ -759,11 +764,10 @@ def _check_get_max_bytes(args: dict[str, Any]) -> dict[str, Any]:
         if name not in _MAX_BYTES_ANSWER_KINDS
     )
     raise BadInput(
-        "args={'max_bytes': N} applies to explicit ID lists without q, reason "
+        '"max_bytes": "<N>" applies to explicit ID lists without q, reason '
         f"or extent for {batches}, and whole answers (default or body) for "
         "websearch, perplexity-reasoning and perplexity-research",
-        next="drop max_bytes, or use get(kind='memory', id=['me1', 'me2'], "
-        "view='body', args={'max_bytes': 65536})",
+        next='drop max_bytes, or use get {"path": "memory/get", "id": ["me1", "me2"], "view": "body", "max_bytes": 65536}',
     )
 
 
@@ -906,9 +910,9 @@ def _alias_prose_field(
             clean["text"] = clean.pop("body")
             return
         raise BadInput(
-            f"{verb}(kind={kind!r}): {canon}= and {alias}= are the same "
+            f"{render_verb(verb, kind)}: {canon}= and {alias}= are the same "
             "prose field on this kind — pass one, not both",
-            next=f"{verb}(kind={kind!r}, {canon}='...')",
+            next=render_verb(verb, kind, **{canon: "..."}),
         )
     clean[canon] = clean.pop(alias)
 
@@ -941,9 +945,9 @@ def _alias_parent_id(
         return
     if "parent_id" in kw or (top is not None and top.get("parent_id") is not None):
         raise BadInput(
-            f"{verb}(kind={kind!r}): parent and parent_id name the same "
+            f"{render_verb(verb, kind)}: parent and parent_id name the same "
             "slot on this kind — pass one, not both",
-            next=f"{verb}(kind={kind!r}, args={{'parent_id': N}})",
+            next=render_verb(verb, kind, args={"parent_id": "<N>"}),
         )
     kw["parent_id"] = kw.pop("parent")
 
@@ -1106,9 +1110,9 @@ def _fold_get_full_flag(
             and _flag_truthy(flag) != _flag_truthy(nested)
         ):
             raise BadInput(
-                f"full={flag!r} and args={{'full': {nested!r}}} disagree — "
+                f'full={flag!r} and "full": {json.dumps(nested, ensure_ascii=False, default=str)} disagree — '
                 "the complete-read flag is one argument",
-                next=f"get(kind={kind!r}, id=<ref>, view='full')",
+                next=f"{render_verb('get', kind, id='<ref>', view='full')}",
             )
         if flag is None:
             flag = nested
@@ -1118,7 +1122,7 @@ def _fold_get_full_flag(
         raise BadInput(
             f"full=True conflicts with view={args['view']!r} — "
             "the complete read is view='full'",
-            next=f"get(kind={kind!r}, id=<ref>, view='full')",
+            next=f"{render_verb('get', kind, id='<ref>', view='full')}",
         )
     args["view"] = "full"
     return extras, (
@@ -1166,16 +1170,19 @@ def _fold_get_dry_run(
             and _flag_truthy(flag) != _flag_truthy(nested)
         ):
             raise BadInput(
-                f"dry_run={flag!r} and args={{'dry_run': {nested!r}}} disagree — "
+                f'dry_run={flag!r} and "dry_run": {json.dumps(nested, ensure_ascii=False, default=str)} disagree — '
                 "the preview flag is one argument",
-                next=f"get(kind={kind!r}, id=<ref>) — dry_run doesn't apply to get",
+                next=(
+                    f"{render_verb('get', kind, id='<ref>')} — "
+                    "dry_run doesn't apply to get"
+                ),
             )
         if flag is None:
             flag = nested
     if not _flag_truthy(flag):
         return extras
     ident = args.get("id")
-    ident_s = repr(ident) if ident is not None else "N"
+    ident_v = ident if ident is not None else "<N>"
     if kind == "memory":
         # The anchored edit is the only body-edit preview: mode='replace'
         # (the direct-handler default) refuses dry_run outright, and the
@@ -1183,22 +1190,44 @@ def _fold_get_dry_run(
         # example must carry mode='find-replace', find= AND text= (the
         # mode= spelling mirrors the refusal at memory.py's edit).
         next_hints = [
-            f"edit(kind='memory', id={ident_s}, mode='find-replace', "
-            "find='old', text='new', dry_run=True) previews a body edit "
-            "(unified diff, nothing written)",
-            f"delete(kind='memory', id={ident_s}, dry_run=True) previews a retirement",
-            "put(kind='memory', text='...', title='...', dry_run=True) "
-            "previews a create",
+            render_verb(
+                "edit",
+                "memory",
+                id=ident_v,
+                mode="find-replace",
+                find="old",
+                text="new",
+                dry_run=True,
+            )
+            + " previews a body edit (unified diff, nothing written)",
+            render_verb("delete", "memory", id=ident_v, dry_run=True)
+            + " previews a retirement",
+            render_verb("put", "memory", text="...", title="...", dry_run=True)
+            + " previews a create",
         ]
     else:
-        next_hints = [
-            "dry_run=True previews a write on the mutating verb, not on "
-            f"get: put/edit/delete(kind={kind!r}, ..., dry_run=True)"
+        # Name only the write paths whose handler takes dry_run (todo/put
+        # does not; todo/edit and todo/delete do).
+        writes = [
+            verb
+            for verb in ("put", "edit", "delete")
+            if "dry_run" in _handler_accepted_kwargs(cls, verb)
         ]
+        if writes:
+            first, *rest = writes
+            keys: dict[str, Any] = {} if first == "put" else {"id": ident_v}
+            others = ", ".join(f"{kind}/{verb}" for verb in rest)
+            next_hints = [
+                "dry_run=True previews a write on a write path, not on a get: "
+                + render_verb(first, kind, **keys, dry_run=True)
+                + (f" (or the {others} path)" if others else "")
+            ]
+        else:
+            next_hints = [f"no {kind} write path takes dry_run"]
     raise BadInput(
-        f"get(kind={kind!r}) is a read — it writes nothing, so dry_run "
-        "has no meaning on it; dry_run=True is the mutating verbs' "
-        "write-nothing preview (put/edit/delete), not a get argument",
+        f"{render_verb('get', kind)} is a read — it writes nothing, so "
+        "dry_run has no meaning on it; dry_run=True is the write paths' "
+        "write-nothing preview (create, destroy), not a get argument",
         next=next_hints,
     )
 
@@ -1385,7 +1414,7 @@ def _tick_disabled_hint(kind: str) -> str | None:
 _FILE_KINDS = ("markdown", "plaintext", "tex")
 
 _KINDS_DISABLED_POINTER = (
-    "see get(kind='skill', id='precis-kinds-disabled-help') "
+    'see get {"path": "skill/get", "id": "precis-kinds-disabled-help"} '
     "and precis-overview Needs column"
 )
 
@@ -1419,7 +1448,7 @@ def _disabled_kind_next(kind: str, reason: str, *, all_files_off: bool) -> list[
             "kind 'python' is off on this host (no Python repo is configured); "
             "do not retry — read the code with your own file and search tools, "
             "or read the project's memories:",
-            "search(kind='memory', tags=['project:<project>'])",
+            'search {"t": "memory", "tags": ["project:<project>"]}',
             _KINDS_DISABLED_POINTER,
         ]
     if reason == "store required":
@@ -1445,9 +1474,8 @@ def _disabled_kind_next(kind: str, reason: str, *, all_files_off: bool) -> list[
     return [
         f"{lead}; do not retry — read the same section as a memory, or "
         "park the todo with the reason:",
-        "search(kind='memory', tags=['project:<project>'])",
-        f"tag(kind='todo', id=<todo id>, add=['STATUS:blocked'], "
-        f"reason='{kind} disabled on this host')",
+        'search {"t": "memory", "tags": ["project:<project>"]}',
+        f"{render_verb('tag', 'todo', id='<todo id>', add=['STATUS:blocked'], reason=f'{kind} disabled on this host')}",
         _KINDS_DISABLED_POINTER,
     ]
 
@@ -2010,9 +2038,8 @@ def _semantic_hybrid_retry(
     finally:
         retry_has_query_vector.reset(token)
     log.info(
-        "search(kind=%s): mode='semantic' embed leg failed; answered "
-        "once via hybrid fallback (%s)",
-        kind,
+        "%s: mode='semantic' embed leg failed; answered once via hybrid fallback (%s)",
+        render_verb("search", kind),
         exc.cause,
     )
     cause = _embedder_unavailable_cause(exc)
@@ -2486,6 +2513,7 @@ class DispatchMixin(RuntimeShape):
                         structured_fit=response.budget_fit,
                         suffix=body[len(response.body) :],
                         stated_max_bytes=response.stated_max_bytes,
+                        searchable=self._kind_searches(args.get("kind")),
                     )
                 budget_fitted = body != rendered
                 if (
@@ -2599,7 +2627,7 @@ class DispatchMixin(RuntimeShape):
                         next=self._schema_drift_note(e)
                         or (
                             "this is a server bug — file one gripe naming this "
-                            "call; get(kind='skill', id='precis-gripe-help') "
+                            'call; get {"path": "skill/get", "id": "precis-gripe-help"} '
                             "shows the filing shape"
                         ),
                     )
@@ -3346,7 +3374,7 @@ class DispatchMixin(RuntimeShape):
             if depth is not None or axis is not None:
                 raise BadInput(
                     f"{'depth' if depth is not None else 'axis'}= needs under=",
-                    next="search(kind='memory', q='…', args={'under': 'me5', 'depth': 1})",
+                    next='search {"t": "memory", "q": "…", "under": "me5", "depth": 1}',
                 )
             return None, None
         n_depth: int | None = None
@@ -3369,7 +3397,7 @@ class DispatchMixin(RuntimeShape):
             raise Unsupported(
                 "under= is not supported with view=/angle=/like= — that search "
                 "shape picks its own seed and target set",
-                next="search(kind='finding', q='...', args={'under': 'technique/afm'})",
+                next='search {"t": "finding", "q": "...", "under": "technique/afm"}',
             )
         kinds = (
             None
@@ -3587,8 +3615,9 @@ class DispatchMixin(RuntimeShape):
             "shape picks its own seed and target set and has no "
             "exclude/include-by-ref_id wiring",
             next=(
-                f"drop {facet_desc}, or use a plain search(q=..., "
-                f"{facets[0]}=...) which filters across every citeable kind"
+                f"drop {facet_desc}, or use a plain "
+                + render_verb("search", None, q="<q>", **{facets[0]: f"<{facets[0]}>"})
+                + " which filters across every citeable kind"
             ),
         )
 
@@ -3746,7 +3775,7 @@ class DispatchMixin(RuntimeShape):
         if not isinstance(hubbed, bool):
             raise BadInput(
                 f"hubbed= must be a boolean, got {hubbed!r}",
-                next="search(kind='paper', q='...', args={'hubbed': True}) or args={'hubbed': False}",
+                next='search {"t": "paper", "q": "...", "hubbed": true} or "hubbed": false',
             )
         kind = args.get("kind")
         resolved_kind = self._expand_kind_code(str(kind)) if kind is not None else None
@@ -3761,8 +3790,8 @@ class DispatchMixin(RuntimeShape):
             resolved_kind = "paper"
         if resolved_kind != "paper":
             raise BadInput(
-                f"hubbed= is only supported on kind='paper', got kind={kind!r}",
-                next="search(kind='paper', q='...', args={'hubbed': True})",
+                f"hubbed= is only supported on the paper kind, got {kind!r}",
+                next='search {"t": "paper", "q": "...", "hubbed": true}',
             )
         store = self.store
         if store is None:
@@ -3821,7 +3850,7 @@ class DispatchMixin(RuntimeShape):
         except PrecisError as exc:
             raise BadInput(
                 f"novel_for={token!r} does not resolve to a live scope ref ({exc})",
-                next="pass a memory/question handle, e.g. args={'novel_for': 'me<N>'}",
+                next='pass a memory/question handle, e.g. "novel_for": "me<N>"',
             ) from exc
         found = store.consideration_exclusions(scope.ref_id)
         self._note_channel_value(args, "exclude_ref_ids")
@@ -3864,10 +3893,9 @@ class DispatchMixin(RuntimeShape):
                 f"{len(found.needs_text)} awaiting text (acquisition, not rejection)"
             )
         inspect_hint = (
-            f"get(kind={scope.kind!r}, id={scope_handle!r}, view='considerations')"
+            f"{render_verb('get', scope.kind, id=scope_handle, view='considerations')}"
             if scope.kind in CONSIDERATION_LEDGER_KINDS
-            else f"get(kind={scope.kind!r}, id={scope_handle!r}, "
-            "view='links', args={'rel': 'considered', 'direction': 'out'})"
+            else f"{render_verb('get', scope.kind, id=scope_handle, view='links', rel='considered', direction='out')}"
         )
         return (
             f"_(novel_for={scope_handle}: {'; '.join(parts)} — "
@@ -3923,7 +3951,7 @@ class DispatchMixin(RuntimeShape):
             survivor = handle_registry.format_handle(resolved.kind, resolved.ref_id)
             raise BadInput(
                 f"{original} was merged into {survivor}; delete requires the survivor's handle",
-                next=f"delete(kind={resolved.kind!r}, id={survivor!r})",
+                next=f"{render_verb('delete', resolved.kind, id=survivor)}",
             )
 
     def _dispatch_inner_core(self, verb: str, args: dict[str, Any]) -> Response:
@@ -4046,7 +4074,7 @@ class DispatchMixin(RuntimeShape):
                     next=(
                         "view='count' filters with q=/tags=/status= and "
                         "args={'link'/'folder'/'since'/'until'}; facets with "
-                        "args={'group_by': 'state' | 'meta.<key>' | 'tag:<axis>'}"
+                        '"group_by": "<state|meta.<key>|tag:<axis>>"'
                     ),
                 )
             if kind is None or self._is_cross_kind_request(str(kind)):
@@ -4054,8 +4082,7 @@ class DispatchMixin(RuntimeShape):
                     "view='count' counts one kind at a time — pass kind=",
                     options=sorted(self.hub.kinds),
                     next=(
-                        "search(kind='job', view='count', "
-                        "args={'group_by': 'meta.job_type,state'})"
+                        'search {"t": "job", "view": "count", "group_by": "meta.job_type,state"}'
                     ),
                 )
             # ``folder=`` normally routes to the cross-kind fan-out for
@@ -4269,8 +4296,8 @@ class DispatchMixin(RuntimeShape):
             return
         hint = (
             f"{lcsc} looks like an LCSC/JLCPCB part number — "
-            f"get(kind='part', id='{lcsc}') resolves it (live lookup on a "
-            "catalog miss); search(kind='part', q=...) too"
+            f"{render_verb('get', 'part', id=str(lcsc))} resolves it (live lookup on a "
+            'catalog miss); search {"t": "part", "q": "<q>"} too'
         )
         if exc.next is None:
             exc.next = hint
@@ -4370,8 +4397,8 @@ class DispatchMixin(RuntimeShape):
             "missing kind= and no defensible default available",
             options=search_kinds,
             next=(
-                "pass kind=<one of the listed kinds>, or use "
-                "kind='*' / kind='all' / kind='paper,memory' for cross-kind merge"
+                'pass "t": "<one of the listed kinds>", or use '
+                '"t": "*" / "t": "all" / "t": "paper,memory" for cross-kind merge'
             ),
         )
 
@@ -4388,9 +4415,9 @@ class DispatchMixin(RuntimeShape):
         single = self._expand_kind_code(kind.strip())
         if single in self.hub.kinds and single not in self._cross_kind_kinds():
             raise BadInput(
-                f"search(kind={single!r}) has no folder scope: folder= does not "
+                f"{render_verb('search', single)} has no folder scope: folder= does not "
                 "apply to this kind",
-                next=f"drop folder=: search(kind={single!r}, q='...')",
+                next=f"drop folder=: {render_verb('search', single, q='...')}",
             )
 
     def _expand_kind_code(self, kind: str) -> str:
@@ -4446,23 +4473,29 @@ class DispatchMixin(RuntimeShape):
             return None
         real = self._kind_of_bare_id(raw_id)
         if real is not None:
-            handle = handle_registry.try_format(real, int(str(raw_id).strip()))
-            return f"id={raw_id} is a live {real}: get(kind={real!r}, id={raw_id})" + (
-                f" — or get(id={handle!r}), the handle carries the kind"
-                if handle
-                else ""
+            number = int(str(raw_id).strip())
+            handle = handle_registry.try_format(real, number)
+            return (
+                f"id={raw_id} is a live {real}: "
+                + render_verb("get", real, id=number)
+                + (
+                    f" — or by handle: {render_verb('get', real, id=handle)}"
+                    if handle
+                    else ""
+                )
             )
         if isinstance(raw_id, str):
             parsed = handle_registry.parse(raw_id.strip())
             if parsed is not None and not parsed[1]:
                 return (
                     f"{raw_id!r} is a {parsed[0]} handle — "
-                    f"get(id={raw_id.strip()!r}) works, no kind= needed"
+                    f"{render_verb('get', parsed[0], id=raw_id.strip())} works, "
+                    "the path names the kind"
                 )
         return (
-            "'ref' is a generic noun, not a kind — name the ref's own kind: "
-            "get(kind='paper', id='pa123'), get(kind='todo', id=12); a bare "
-            "numeric get(id=N) or a handle get(id='pa123') needs no kind="
+            "'ref' is a generic noun, not a kind — name the ref's own kind in "
+            f"the path: {render_verb('get', 'paper', id='pa123')}, "
+            f"{render_verb('get', 'todo', id=12)}"
         )
 
     def _missing_kind_hints(self, verb: str, args: dict[str, Any]) -> list[str]:
@@ -4488,19 +4521,23 @@ class DispatchMixin(RuntimeShape):
             return [
                 "pass kind=<one of the listed options> and omit the blank id= "
                 "to open that kind's landing page",
-                "get(kind='skill', id='precis-overview') explains which kind to use",
+                'get {"path": "skill/get", "id": "precis-overview"} explains which kind to use',
             ]
         if verb == "link":
             # gr518636: link(mode='add', rel='…') with no kind=/id=/target=
             # bounced on bare "missing kind=" — the refusal must name the
             # whole call shape, with the caller's own rel= filled in.
             rel = args.get("rel")
-            rel_arg = f", rel={rel!r}" if isinstance(rel, str) and rel.strip() else ""
             hints = [
-                f"link(kind='<source kind>', id=<source id>, "
-                f"target='<kind>:<identifier>'{rel_arg})",
-                "a typed id needs no kind=: link(id='td12', target='todo:34') "
-                "or id='todo:12' self-identify",
+                render_verb(
+                    "link",
+                    "<source kind>",
+                    id="<source id>",
+                    target="<kind>:<identifier>",
+                    rel=rel if isinstance(rel, str) and rel.strip() else None,
+                ),
+                "a handle id carries the source kind: "
+                + render_verb("link", None, id="td12", target="todo:34"),
             ]
         else:
             hints = ["pass kind=<one of the listed options>"]
@@ -4557,7 +4594,7 @@ class DispatchMixin(RuntimeShape):
             return (
                 f"id={raw} is a {ref.kind} ref, but kind={ref.kind!r} is "
                 "not live in this build — "
-                "get(kind='skill', id='precis-kinds-disabled-help')"
+                'get {"path": "skill/get", "id": "precis-kinds-disabled-help"}'
             )
         if ref.retired_at is not None:
             return (
@@ -4652,7 +4689,7 @@ class DispatchMixin(RuntimeShape):
                     f"id={ident!r} looks like a file address, but the "
                     f"file kinds ({', '.join(deferred)}) are not live in "
                     f"this build — {cannot}do not retry under those kinds; "
-                    "get(kind='skill', id='precis-kinds-disabled-help') "
+                    'get {"path": "skill/get", "id": "precis-kinds-disabled-help"} '
                     "names what to do instead"
                 )
             return None
@@ -4676,7 +4713,7 @@ class DispatchMixin(RuntimeShape):
             f"id={ident!r} parses as a {'/'.join(claimants)} file address "
             "but no such file exists on disk — pass kind=<one of: "
             f"{', '.join(claimants)}> for that kind's own not-found "
-            "(which suggests near-misses), or get(kind='<kind>', id='/') "
+            '(which suggests near-misses), or get {"path": "<kind>/get", "id": "/"} '
             "to list its files"
         )
 
@@ -4750,16 +4787,16 @@ class DispatchMixin(RuntimeShape):
             if verb_kinds:
                 next_hint = (
                     f"options above are kinds that support verb={verb!r}; "
-                    f"get(kind='skill', id='precis-help') for the complete "
+                    f'get {{"path": "skill/get", "id": "precis-help"}} for the complete '
                     f"kind table"
                 )
             else:
                 next_hint = (
                     f"no kinds in this build support verb={verb!r}; "
-                    f"get(kind='skill', id='precis-help') lists every "
+                    f'get {{"path": "skill/get", "id": "precis-help"}} lists every '
                     f"kind and the verbs each one accepts. The most "
                     f"likely cause is a missing env var "
-                    f"(see get(kind='skill', id='precis-kinds-disabled-help'))."
+                    f'(see get {{"path": "skill/get", "id": "precis-kinds-disabled-help"}}).'
                 )
             # Federation hint: if any other process in the cluster
             # currently advertises this kind via ``kind_provider``,
@@ -4797,8 +4834,8 @@ class DispatchMixin(RuntimeShape):
                     self._generic_ref_hint(kind, raw_id),
                     _RETIRED_KINDS.get(kind),
                     (
-                        "tables are chunks of kind='draft': "
-                        "get(kind='skill', id='precis-table-help')"
+                        "tables are chunks of the draft kind: "
+                        'get {"path": "skill/get", "id": "precis-table-help"}'
                         if kind in {"table", "spreadsheet", "sheet"}
                         else None
                     ),
@@ -4836,13 +4873,13 @@ class DispatchMixin(RuntimeShape):
                 raise Unsupported(
                     f"{kind} does not support {verb}",
                     options=verbs,
-                    next=f"get(kind='skill', q={kind!r}) lists what {kind} does",
+                    next=f"{render_verb('get', 'skill', q=kind)} lists what {kind} does",
                 )
             next_hints: list[str] = []
             if redirect is not None:
                 next_hints.append(redirect)
             if recovery is not None:
-                next_hints.append(f"try {recovery}(kind={kind!r})")
+                next_hints.append(f"try {render_verb(recovery, kind)}")
             raise Unsupported(
                 f"{kind} does not support {verb}",
                 options=verbs,
@@ -4882,21 +4919,27 @@ class DispatchMixin(RuntimeShape):
         first = next((i for i in ids if i is not None), "<id>")
         if handler.edit_id_list != "repeat":
             raise BadInput(
-                f"edit(kind={kind!r}) takes one id= at a time, not a list",
-                next=(f"call edit once per id: edit(kind={kind!r}, id={first!r}, ...)"),
+                f"{render_verb('edit', kind)} takes one id= at a time, not a list",
+                next=(
+                    "call it once per id: "
+                    f"{render_verb('edit', kind, id=first)} (same other keys)"
+                ),
             )
         if self.store is None:
             raise Unsupported(
-                f"edit(kind={kind!r}, id=[...]) needs a store for its "
-                "one-transaction batch",
-                next=(f"call edit once per id: edit(kind={kind!r}, id={first!r}, ...)"),
+                f"{render_verb('edit', kind)} with an id list needs a store for "
+                "its one-transaction batch",
+                next=(
+                    "call it once per id: "
+                    f"{render_verb('edit', kind, id=first)} (same other keys)"
+                ),
             )
         from precis.handlers._numeric_ref import BATCH_ID_CAP, _id_batch_next
 
         if not ids:
             raise BadInput(
                 "id=[] is empty",
-                next=f"edit(kind={kind!r}, id=<id>, ...)",
+                next=render_verb("edit", kind, id="<id>"),
             )
         if len(ids) > BATCH_ID_CAP:
             raise BadInput(
@@ -5039,10 +5082,10 @@ class DispatchMixin(RuntimeShape):
                     )
                 if stray_eye:
                     raise BadInput(
-                        f"get(kind={kind!r}): extent= (the fisheye ladder) "
+                        f"{render_verb('get', kind)}: extent= (the fisheye ladder) "
                         f"doesn't combine with {stray_eye!r} — drop them, "
                         "or drop extent=",
-                        next=f"get(kind={kind!r}, id=<ref>, extent={extent!r})",
+                        next=f"{render_verb('get', kind, id='<ref>', extent=extent)}",
                     )
                 try:
                     response = handler.eye(
@@ -5079,11 +5122,10 @@ class DispatchMixin(RuntimeShape):
             stray = sorted(k for k in args if k not in ("id", "view", "q", _EXTRAS_KEY))
             if stray:
                 raise BadInput(
-                    f"get(kind={kind!r}): q= (find-in-ref) doesn't combine "
+                    f"{render_verb('get', kind)}: q= (find-in-ref) doesn't combine "
                     f"with {stray!r} — drop them, or drop q=",
                     next=(
-                        f"get(kind={kind!r}, id=<ref>, "
-                        f"q={str(args.get('q')).strip()!r})"
+                        f"{render_verb('get', kind, id='<ref>', q=str(args.get('q')).strip())}"
                     ),
                 )
             extras = args.get(_EXTRAS_KEY)
@@ -5103,7 +5145,7 @@ class DispatchMixin(RuntimeShape):
                     raise BadInput(
                         f"keys {unknown!r} not accepted by {kind} find-in-ref; "
                         f"its args= keys are {sorted(accepted_extras)}",
-                        next="args={'context': 5} widens the ±3-line window",
+                        next='"context": 5 widens the ±3-line window',
                     )
                 context = extras.get("context")
                 queue = extras.get("queue")
@@ -5244,10 +5286,10 @@ class DispatchMixin(RuntimeShape):
             if retired_flag:
                 if args.get("view") not in (None, "retired"):
                     raise BadInput(
-                        f"args={{'retired': True}} conflicts with "
+                        f'"retired": true conflicts with '
                         f"view={args['view']!r} — the tombstone read is "
                         "view='retired'",
-                        next="get(id=<handle>, view='retired')",
+                        next='get {"path": "<kind>/get", "id": "<handle>", "view": "retired"}',
                     )
                 args["view"] = "retired"
         if verb == "get":
@@ -5267,8 +5309,8 @@ class DispatchMixin(RuntimeShape):
             raise BadInput(
                 "skill sections are addressed in id=, not section/heading/lines/offset",
                 next=(
-                    f"get(kind='skill', id='{slug}~<heading>') opens a section; "
-                    f"get(kind='skill', id='{slug}/toc') lists headings"
+                    f"{render_verb('get', 'skill', id=f'{slug}~<heading>')} opens a section; "
+                    f"{render_verb('get', 'skill', id=f'{slug}/toc')} lists headings"
                 ),
             )
         if extras:
@@ -5437,7 +5479,7 @@ class DispatchMixin(RuntimeShape):
                     )
                     # gr478557: gripe/todo comment via id= + text=, not args=.
                     shape_hint = (
-                        f"to comment: put(kind={kind!r}, id=N, text='...') with no args"
+                        f"to comment: {render_verb('put', kind, id='<N>', text='...')} with no args"
                         if verb == "put" and getattr(handler, "supports_comment", False)
                         else (
                             _search_paging_alias_next(alias, extras[alias])
@@ -5458,12 +5500,11 @@ class DispatchMixin(RuntimeShape):
                     if kind == "job" and verb == "search":
                         if {"executor", "state"}.intersection(unknown):
                             job_hints.append(
-                                "search(kind='job', view='count', "
-                                "args={'group_by': 'meta.executor,state'})"
+                                'search {"t": "job", "view": "count", "group_by": "meta.executor,state"}'
                             )
                         if "parent" in unknown:
                             job_hints.append(
-                                f"search(kind='job', under={extras['parent']!r})"
+                                f"{render_verb('search', 'job', under=extras['parent'])}"
                             )
                     raise BadInput(
                         f"keys {unknown!r} not accepted by {kind}.{verb}; "
@@ -5630,14 +5671,14 @@ class DispatchMixin(RuntimeShape):
                     else None
                 )
                 dropped_hint = (
-                    f"{dropped} has no effect on {verb}(kind={kind!r}) — "
+                    f"{dropped} has no effect on {render_verb(verb, kind)} — "
                     "drop it (paging/mode belong to search and the verbs "
                     "that list them)"
                     if dropped
                     else None
                 )
                 raise BadInput(
-                    f"{verb}(kind={kind!r}) does not accept {unknown_top!r}"
+                    f"{render_verb(verb, kind)} does not accept {unknown_top!r}"
                     f"{hint}; its args= keys are listed below",
                     options=accepted_list,
                     next=([h for h in (corrected, dropped_hint) if h] or None),
@@ -5657,9 +5698,9 @@ class DispatchMixin(RuntimeShape):
             )
             missing_str = ", ".join(f"{m}=" for m in missing)
             raise BadInput(
-                f"{verb}(kind={kind!r}) requires {missing_str}",
+                f"{render_verb(verb, kind)} requires {missing_str}",
                 options=accepted_kwargs,
-                next=f"get(kind='skill', id='precis-{verb}-help')",
+                next=render_verb("get", "skill", id=f"precis-{verb}-help"),
             )
 
         try:
@@ -5986,13 +6027,14 @@ class DispatchMixin(RuntimeShape):
         if allowed:
             options_str = " | ".join(repr(m) for m in allowed)
             raise BadInput(
-                f"{verb}(kind={kind!r}) only supports mode={options_str}, got {mode!r}",
+                f"{render_verb(verb, kind)} only supports mode={options_str}, "
+                f"got {mode!r}",
                 options=list(allowed),
-                next=f"{verb}(kind={kind!r}, ..., mode={allowed[0]!r})",
+                next=render_verb(verb, kind, mode=allowed[0]),
             )
         raise BadInput(
             f"mode= is not accepted on {verb} for kind={kind!r}, got {mode!r}",
-            next=f"omit mode= — {verb}(kind={kind!r}, ...) doesn't take one",
+            next=f"omit mode= — {render_verb(verb, kind)} doesn't take one",
         )
 
     @staticmethod
@@ -6679,13 +6721,13 @@ class DispatchMixin(RuntimeShape):
                     isinstance(extras, dict) and extras.get("literal")
                 ):
                     raise BadInput(
-                        f"args={{'literal': True}} contradicts the resolved "
+                        f'"literal": true contradicts the resolved '
                         f"handle {normalized!r} — it names stored ref "
                         f"{resolved.ref_id}, but as a literal query its "
                         "digits would go upstream as a fresh call",
                         next=(
                             f"drop literal to read {normalized}, or pass the "
-                            "query text itself with args={'literal': True}"
+                            'query text itself with "literal": true'
                         ),
                     )
             # A query-derived slug (wikipedia's) reads as a fresh query on
@@ -6852,6 +6894,31 @@ class DispatchMixin(RuntimeShape):
         args["id"] = str(pk) + suffix
         return True
 
+    def _kind_searches(self, kind: Any) -> bool:
+        """Whether a recovery hint may name ``search`` for this ``kind=``.
+
+        False only for one named kind whose spec has no search; an absent,
+        comma-joined or ``*`` kind reaches the cross-kind search. A handler
+        without a ``spec`` (a delegating or stand-in handler) is not known to
+        lack search, so the hint keeps its search line, as before this check:
+        a budget fit must never turn a served read into an internal error."""
+        if not isinstance(kind, str):
+            return True
+        spec = getattr(self.hub.handler_for(kind), "spec", None)
+        return spec is None or bool(spec.supports_search)
+
+    def _search_hint(self, kind: str, tail: str) -> str | None:
+        """``<a search of kind> <tail>``, or ``None`` for a kind with no search.
+
+        A kind whose spec does not support ``search`` has no search wrapper
+        (figure, plan, ...), so the call would not resolve: a recovery hint
+        never names it.
+        """
+        handler = self.hub.handler_for(kind)
+        if handler is None or not handler.spec.supports_search:
+            return None
+        return f"{render_verb('search', kind, q='...')} {tail}"
+
     def _unresolved_record_handle_error(
         self, kind: str, handle: str, pk: int
     ) -> PrecisError:
@@ -6880,21 +6947,25 @@ class DispatchMixin(RuntimeShape):
                 f"{other.kind!r} ref, not a {kind!r}"
                 + (f" (its handle is {real})" if real else ""),
                 next=(
-                    f"get(id={real!r}) for the {other.kind} that id "
-                    "actually names, or "
-                    f"search(kind={kind!r}, q='...') to find a {kind}"
+                    f"{render_verb('get', other.kind, id=real)} for the "
+                    f"{other.kind} that id actually names"
+                    + (
+                        f", or {search}"
+                        if (search := self._search_hint(kind, f"to find a {kind}"))
+                        else ""
+                    )
                 ),
             )
         if other is not None and other.retired_at is not None:
             return Gone(
                 f"{kind} {handle!r} was soft-deleted",
-                next=f"search(kind={kind!r}, q='...') to find existing",
+                next=self._search_hint(kind, "to find existing"),
             )
         from precis.utils.slug_ref import nearest_handles
 
         return NotFound(
             f"{kind} {handle!r} not found",
-            next=f"search(kind={kind!r}, q='...') to find existing",
+            next=self._search_hint(kind, "to find existing"),
             options=(
                 nearest_handles(self.store, kind, pk)
                 if self.store is not None
@@ -6929,20 +7000,26 @@ class DispatchMixin(RuntimeShape):
                 f"{chunk_id} belongs to a {owner!r}"
                 + (f" — its handle is {real}" if real else ""),
                 next=(
-                    f"get(id={real!r})" if real else f"search(kind={owner!r}, q='...')"
+                    render_verb("get", owner, id=real)
+                    if real
+                    else render_verb("search", owner, q="...")
                 ),
             )
         if owner is not None:
             return Gone(
                 f"{handle!r} is a {kind}-chunk handle; chunk {chunk_id} "
                 "exists but its owning ref was deleted",
-                next=f"search(kind={kind!r}, q='...') for a live {kind}",
+                next=self._search_hint(kind, f"for a live {kind}"),
             )
         return NotFound(
             f"{handle!r} is a {kind}-chunk handle; no chunk {chunk_id} exists",
             next=(
-                f"for the {kind} itself pass its slug or record handle, "
-                f"or search(kind={kind!r}, q='...') to find one"
+                f"for the {kind} itself pass its slug or record handle"
+                + (
+                    f", or {search}"
+                    if (search := self._search_hint(kind, "to find one"))
+                    else ""
+                )
             ),
         )
 
@@ -7032,7 +7109,7 @@ class DispatchMixin(RuntimeShape):
             raise BadInput(
                 f"id= list mixes kinds {distinct!r}; one batch needs one kind",
                 next="split into one call per kind, e.g. "
-                + ", ".join(f"get(kind={k!r}, id=[...])" for k in distinct),
+                + ", ".join(f"{render_verb('get', k, id=[])}" for k in distinct),
             )
         args["kind"] = distinct[0]
         args["id"] = rewritten

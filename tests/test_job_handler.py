@@ -23,6 +23,7 @@ from precis.dispatch import Hub
 from precis.errors import BadInput, NotFound, Unsupported
 from precis.handlers import job as job_mod
 from precis.handlers.job import JobHandler
+from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from precis.store import Store, Tag
 from precis.workers.executors._common import append_chunk
@@ -330,7 +331,7 @@ def test_builds_sha_accepts_the_query_string_form_too(
     # Without sha= the column is absent and the trailer says how to ask.
     plain = jobs.get(id="/builds").body
     assert "contains_sha=" not in _row(plain, "p")
-    assert "args={'sha': '<commit>'}" in plain
+    assert '"sha": "<commit>"' in plain
 
 
 def test_builds_sha_is_unknown_with_a_reason_when_no_checkout_is_reachable(
@@ -853,7 +854,17 @@ def test_logs_top_level_q_merges_and_id_query_wins(
     assert "alpha dispatch" not in wins.body
 
 
-def test_transcript_view_compact(jobs: JobHandler) -> None:
+@pytest.mark.parametrize(
+    ("tool", "arguments", "digest"),
+    [
+        ("get", {"kind": "paper", "id": 7}, "get kind='paper' id=7"),
+        ("create", {"path": "memory/edit", "id": 7}, "create memory/edit id=7"),
+        ("search", {"t": "paper"}, "search t='paper'"),
+    ],
+)
+def test_transcript_view_compact(
+    jobs: JobHandler, tool: str, arguments: dict, digest: str
+) -> None:
     """gr504491: ``view='transcript'`` renders one line per tool call plus
     the final report — not the raw 200 kB stream-json blob."""
     import types
@@ -868,8 +879,8 @@ def test_transcript_view_compact(jobs: JobHandler) -> None:
                             {
                                 "type": "tool_use",
                                 "id": "t1",
-                                "name": "mcp__precis__get",
-                                "input": {"kind": "paper", "id": 7},
+                                "name": f"mcp__precis__{tool}",
+                                "input": arguments,
                             }
                         ]
                     },
@@ -895,7 +906,7 @@ def test_transcript_view_compact(jobs: JobHandler) -> None:
     ref = types.SimpleNamespace(id=1, meta={"transcript": stream})
     resp = jobs._render_transcript_view(ref)
     assert "1 tool call(s)" in resp.body
-    assert "get kind='paper' id=7" in resp.body
+    assert digest in resp.body
     assert "→ 12B" in resp.body
     assert "final report" in resp.body
     # The verbatim fallback: a non-stream transcript renders as-is.
@@ -995,23 +1006,23 @@ def _insert_job(store: Store, *, meta: dict, status: str) -> int:
     [
         (
             {"__extras__": {"executor": "codex"}},
-            "search(kind='job', view='count', args={'group_by': 'meta.executor,state'})",
+            'search {"t": "job", "view": "count", "group_by": "meta.executor,state"}',
         ),
         (
             {"__extras__": {"state": "failed"}},
-            "search(kind='job', view='count', args={'group_by': 'meta.executor,state'})",
+            'search {"t": "job", "view": "count", "group_by": "meta.executor,state"}',
         ),
         (
             {"__extras__": {"parent": "td123"}},
-            "search(kind='job', under='td123')",
+            'search {"t": "job", "under": "td123"}',
         ),
         (
             {"sort": "oldest"},
-            "search(kind='job', view='count', args={'group_by': 'state'})",
+            'search {"t": "job", "view": "count", "group_by": "state"}',
         ),
         (
             {"__extras__": {"sort": "newest"}},
-            "search(kind='job', view='count', args={'group_by': 'state'})",
+            'search {"t": "job", "view": "count", "group_by": "state"}',
         ),
     ],
 )
@@ -1125,7 +1136,7 @@ def test_wake_requeues_clears_lease_and_audits(
     assert "all lanes full" in events[0]
     assert f"woke jo{job_id}: STATUS:waiting_time → STATUS:queued" in body
     assert "Next:" in body
-    assert f"get(kind='job', id={job_id})" in body
+    assert f"{render_verb('get', 'job', id=job_id)}" in body
 
 
 @pytest.mark.parametrize("status", ["running", "queued", "failed"])
@@ -1136,7 +1147,7 @@ def test_wake_refuses_other_statuses(
     job_id = _insert_job(store, meta=meta, status=status)
     with pytest.raises(BadInput, match=f"STATUS:{status}") as exc:
         jobs.put(id=job_id, mode="wake", force=True)
-    assert "mode='retry'" in str(exc.value)
+    assert '"mode": "retry"' in str(exc.value)
     assert {str(t) for t in store.tags_for(job_id)} == {f"STATUS:{status}"}
     assert not store.chunks.list_chunks_for_ref(job_id)
 
@@ -1203,7 +1214,9 @@ def test_wake_refuses_mint_kwargs(jobs: JobHandler, kwargs: dict[str, Any]) -> N
 
 @pytest.mark.parametrize("mode", ["wake", "retry", "retarget"])
 def test_wake_setting_kwargs_remain_setting_only(jobs: JobHandler, mode: str) -> None:
-    with pytest.raises(BadInput, match="only apply to put"):
+    with pytest.raises(
+        BadInput, match=r'only apply to create \{"path": "job/put", "mode": "setting"\}'
+    ):
         jobs.put(id=42, mode=mode, key="claim.max_running.run_slice")
 
 

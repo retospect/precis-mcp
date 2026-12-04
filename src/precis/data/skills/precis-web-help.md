@@ -8,7 +8,7 @@ answers:
   - why did the same URL produce two different cache entries?
   - how do I search across pages I've already fetched?
   - how do I bookmark a fetched page with tags?
-applies-to: get/search/tag/link (kind='web')
+applies-to: web/get, search t="web", web/tag, web/link
 tags: [external-sources]
 kinds: [web]
 status: active
@@ -25,9 +25,9 @@ canonical URL.
 ## I have a link — how do I read it?
 
 ```python
-get(kind="web", id="https://blog.langchain.com/agentic-rag/")
-get(kind="web", q="https://blog.langchain.com/agentic-rag/")  # q= also works
-get(kind="web", id="https://arxiv.org/abs/2207.09327")
+get {"path": "web/get", "id": "https://blog.langchain.com/agentic-rag/"}
+get {"path": "web/get", "q": "https://blog.langchain.com/agentic-rag/"}  # q= also works
+get {"path": "web/get", "id": "https://arxiv.org/abs/2207.09327"}
 ```
 
 Returns the article body as markdown — chrome (nav, sidebar, footer,
@@ -36,7 +36,7 @@ Footer carries source URL and fetch date for attribution. First call
 fetches and caches; subsequent calls hit the cache.
 
 A cached page also answers to its `wb<N>` record handle (the `cite as`
-line on any read) — `get(id="wb<N>")` re-reads the stored row for
+line on any read) — `get {"path": "web/get", "id": "wb<N>"}` re-reads the stored row for
 free, `view='links'` and `extent=` show its inbound mentions, and a
 `wb<N>~<ord>` selector reads one stored chunk.
 
@@ -53,7 +53,7 @@ login, or have non-article shape)`); the cache row is still written.
 ## Fetch a report published as a PDF
 
 ```python
-get(kind="web", id="https://example.org/reports/natcat-2025.pdf")
+get {"path": "web/get", "id": "https://example.org/reports/natcat-2025.pdf"}
 ```
 
 When the response is `application/pdf` — or the bytes carry `%PDF`
@@ -66,8 +66,8 @@ Two PDF cases stay stubs/refusals:
 
 - **Scanned / image-only PDF** (no text layer): the body caches a
   `(scanned/image-only PDF …)` note naming the OCR-capable ingest
-  door — `put(kind='paper', title='…')` then
-  `put(kind='paper', id='<slug>', args={'pdf_url': '<url>'})`.
+  door — `create {"path": "paper/put", "title": "…"}` then
+  `create {"path": "paper/put", "id": "<slug>", "pdf_url": "<url>"}`.
 - **Unparseable bytes**: the call refuses with `Upstream` and the
   same ingest-door `next:`.
 
@@ -80,10 +80,10 @@ fails `[error:Unsupported]` with a
 ## How do I read a repo's LICENSE or pyproject?
 
 ```python
-get(kind="web", id="https://github.com/ur-whitelab/MDCrow")
-get(kind="web", id="https://github.com/ur-whitelab/MDCrow", view="tree")
-get(kind="web", id="web:<id>~LICENSE")       # one file
-get(kind="web", id="<slug>~pyproject.toml")  # same, addressed by slug
+get {"path": "web/get", "id": "https://github.com/ur-whitelab/MDCrow"}
+get {"path": "web/get", "id": "https://github.com/ur-whitelab/MDCrow", "view": "tree"}
+get {"path": "web/get", "id": "web:<id>~LICENSE"}       # one file
+get {"path": "web/get", "id": "<slug>~pyproject.toml"}  # same, addressed by slug
 ```
 
 A repo-root URL takes the archive path, not the page path: precis
@@ -146,14 +146,14 @@ with and without `?utm_source=x` is always the same cache entry.
 ## Where did I read about X?
 
 ```python
-search(kind="web", q="retrieval-augmented generation")
-search(kind="web", q="dopamine D1 D2", page_size=20)
-search(kind="web", q="RAG retrieval augmented generation", page_size=10)
+search {"t": "web", "q": "retrieval-augmented generation"}
+search {"t": "web", "q": "dopamine D1 D2", "page_size": 20}
+search {"t": "web", "q": "RAG retrieval augmented generation", "page_size": 10}
 ```
 
 Over the bodies of pages already in the cache — search mechanics in
 `precis-search-help`. Each hit row carries a chunk **handle** — paste
-it straight into `get` to drill in. Only fetched pages are searchable
+it straight into `web/get` to drill in. Only fetched pages are searchable
 — `search` does not crawl.
 
 ## Search across web pages and other kinds
@@ -161,8 +161,8 @@ it straight into `get` to drill in. Only fetched pages are searchable
 ## Find something across papers and bookmarked pages
 
 ```python
-search(q="Z-scheme photocatalysis")  # all kinds
-search(kind="paper,web", q="retrieval augmentation")
+search {"q": "Z-scheme photocatalysis"}  # all kinds
+search {"calls": [{"t": "paper", "q": "retrieval augmentation"}, {"t": "web", "q": "retrieval augmentation"}]}
 ```
 
 Each hit is tagged with its source kind.
@@ -172,15 +172,11 @@ Each hit is tagged with its source kind.
 ## Annotate a fetched URL
 
 ```python
-get(kind="web", id="https://example.com/article")  # fetch to populate cache
+get {"path": "web/get", "id": "https://example.com/article"}  # fetch to populate cache
 
-tag(
-    kind="web",
-    id="https://example.com/article",
-    add=["bookmark", "topic:rag", "read-later"],
-)
+create {"path": "web/tag", "id": "https://example.com/article", "add": ["bookmark", "topic:rag", "read-later"]}
 
-tag(kind="web", id="https://example.com/article", remove=["read-later"])
+create {"path": "web/tag", "id": "https://example.com/article", "remove": ["read-later"]}
 ```
 
 Closed-prefix axes for web: `CACHE:` only. Open tags
@@ -191,23 +187,16 @@ Closed-prefix axes for web: `CACHE:` only. Open tags
 ## Connect a web page to other refs
 
 ```python
-put(kind="memory", text="Need this for the RAG review")
+create {"path": "memory/put", "text": "Need this for the RAG review"}
 # → memory ref id=42
 
-link(
-    kind="web", id="https://example.com/article", target="memory:42"
-)  # rel defaults to related-to
+create {"path": "web/link", "id": "https://example.com/article", "target": "memory:42"}  # rel defaults to related-to
 
-link(
-    kind="web",
-    id="https://example.com/article",
-    target="pa5",
-    rel="cites",
-)
+create {"path": "web/link", "id": "https://example.com/article", "target": "pa5", "rel": "cites"}
 
-link(kind="web", id="https://example.com/article", target="todo:158", rel="supports")
+create {"path": "web/link", "id": "https://example.com/article", "target": "todo:158", "rel": "supports"}
 
-link(kind="web", id="https://example.com/article", target="memory:42", mode="remove")
+create {"path": "web/link", "id": "https://example.com/article", "target": "memory:42", "mode": "remove"}
 ```
 
 ## See also

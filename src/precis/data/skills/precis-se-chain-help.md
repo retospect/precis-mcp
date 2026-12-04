@@ -18,7 +18,7 @@ answers:
   - how do I turn a sequence's ViennaRNA fold into helices/strands/domains (fold_layout)?
   - why does view='drc' say chain_fold_unavailable, and what is chain_offtarget telling me?
   - why does declare_helix/add_domain reject a bare number?
-applies-to: put/edit (kind='se', op=declare_helix|declare_strand|add_domain|set_domain|unpair|fill_complement|remove_domain|clear_chain|layout_chain|import_trace|relax_chain|fold_layout|realize_chain)
+applies-to: se/put, se/edit (op=declare_helix|declare_strand|add_domain|set_domain|unpair|fill_complement|remove_domain|clear_chain|layout_chain|import_trace|relax_chain|fold_layout|realize_chain)
 status: active
 tags: verbs, design
 kinds: se
@@ -61,12 +61,7 @@ retune the real-twist account, not the frames: see *Twist account*);
 claim, not a coded guess.
 
 ```python
-edit(kind='se', id='design', ops=[
-    {'op': 'add_block', 'name': 'stem'},
-    {'op': 'declare_helix', 'block': 'stem', 'n_units': 21,
-     'lattice': 'honeycomb', 'row': 0, 'col': 0,
-     'min_bend_radius': '12 nm', 'min_gap': '0.6 nm'},
-])
+create {"path": "se/edit", "id": "design", "ops": [{"op": "add_block", "name": "stem"}, {"op": "declare_helix", "block": "stem", "n_units": 21, "lattice": "honeycomb", "row": 0, "col": 0, "min_bend_radius": "12 nm", "min_gap": "0.6 nm"}]}
 ```
 
 Re-declaring an existing helix is a full replace — any `layout_chain`
@@ -116,15 +111,7 @@ Appends at the end of the strand's 5'→3' route — `ord` is **assigned**
 (`len(existing route)`), never accepted, so a route can never grow a hole.
 
 ```python
-edit(kind='se', id='design', ops=[
-    {'op': 'add_block', 'name': 'hp'},
-    {'op': 'declare_strand', 'block': 'hp', 'sequence': 'GGGGAAAACCCC'},
-    {'op': 'add_domain', 'strand': 'hp', 'helix': 'stem',
-     'start': 0, 'end': 4, 'forward': True, 'geometry': 'WC'},
-    {'op': 'add_domain', 'strand': 'hp', 'helix': 'stem',
-     'start': 0, 'end': 4, 'forward': False, 'loop_before_nt': 4,
-     'overrides': {'2': 'W-W-cis'}},
-])
+create {"path": "se/edit", "id": "design", "ops": [{"op": "add_block", "name": "hp"}, {"op": "declare_strand", "block": "hp", "sequence": "GGGGAAAACCCC"}, {"op": "add_domain", "strand": "hp", "helix": "stem", "start": 0, "end": 4, "forward": true, "geometry": "WC"}, {"op": "add_domain", "strand": "hp", "helix": "stem", "start": 0, "end": 4, "forward": false, "loop_before_nt": 4, "overrides": {"2": "W-W-cis"}}]}
 ```
 
 A **crossover** is a `loop_before_nt=0` domain onto a *different* helix —
@@ -147,9 +134,7 @@ the point: moving a crossover a base pair along is one op, not
 `clear_chain` plus a re-route of every strand involved.
 
 ```python
-edit(kind='se', id='design', ops=[
-    {'op': 'set_domain', 'strand': 'st0', 'ord': 1, 'start': 8, 'end': 16},
-])
+create {"path": "se/edit", "id": "design", "ops": [{"op": "set_domain", "strand": "st0", "ord": 1, "start": 8, "end": 16}]}
 ```
 
 `remove_domain` — `strand=` + `ord=`. **Destructive** by the `remove_`
@@ -179,7 +164,7 @@ unsequenced partner refuses the op by name — pass `loops={'<ord>': 'TTTT'}`
 (keyed by the domain the loop precedes), or `unknown='N'` to write `N`. An
 authored sequence is replaced only with `strand=` + `overwrite=true`. Pure.
 The edit echo does not list the letters; read them, one row per strand, with
-`view='export'`, `args={'format': 'order'}` ([[precis-se-chain-export-help]]).
+`view='export'`, `"format": "order"` ([[precis-se-chain-export-help]]).
 
 ## The register rule — which offsets admit a 0-nt crossover
 
@@ -264,8 +249,8 @@ the segment covering any offset. Both the envelope and the pose are
 stamped `origin='proposed'`.
 
 ```python
-edit(kind='se', id='design', ops=[{'op': 'layout_chain', 'block': 'stem'}])
-edit(kind='se', id='design', ops=[{'op': 'layout_chain', 'max_seg_len': '7 nm'}])  # every helix
+create {"path": "se/edit", "id": "design", "ops": [{"op": "layout_chain", "block": "stem"}]}
+create {"path": "se/edit", "id": "design", "ops": [{"op": "layout_chain", "max_seg_len": "7 nm"}]}  # every helix
 ```
 
 **Re-running retires and regenerates** — a segment is derived, never
@@ -328,7 +313,7 @@ nothing). An unsequenced letter, or `N`, is unverifiable and never flags.
 
 ## Views
 
-- `view='chain'` (no `args`) — every **helix**: motif (`B-DNA`/`A-RNA`,
+- `view='chain'` (no extra arguments) — every **helix**: motif (`B-DNA`/`A-RNA`,
   retuned per lattice), unit count, turns, lattice site, segment tiling,
   occupancy tally. Every **strand**: total nt (domains + loops), sequence
   length (or `(none)`), its domain route, its loops. Then the **derived
@@ -339,7 +324,7 @@ nothing). An unsequenced letter, or `N`, is unverifiable and never flags.
 - `view='topology'` gains a "## domains" table (`strand · ord · helix ·
   offsets · dir · loop_before · geometry`) for every `add_domain` row —
   pairing and geometry checks live in `view='chain'`, not here.
-- `view='export'` (`args={'format': 'scadnano'|'cadnano'|'oxdna'|'pdb'|'order'}`)
+- `view='export'` (`"format": "<scadnano|cadnano|oxdna|pdb|order>"`)
   — the design written out, or the oligo order form; see
   [[precis-se-chain-export-help]].
 - `view='pick'` — the residue, base pair, domain, strand and blocks one

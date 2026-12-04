@@ -7,7 +7,6 @@ the matching lit-search logbook line, else ``-``).
 
 from __future__ import annotations
 
-import ast
 import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -15,6 +14,7 @@ from typing import Any
 import pytest
 
 from precis.errors import BadInput
+from precis.mcpd.calls import extract
 from precis.quest.logbook import append_entry
 from precis.quest.search import _cite, _seen_clause
 from precis.runtime import PrecisRuntime
@@ -279,9 +279,11 @@ class TestLiteraturePaging:
         body = h.get(id=qid, view="literature", args={"kinds": "paper"}).body
         assert "105 linked" in body
         assert "next:" in body
-        assert "'offset': 100" in body
+        assert '"offset": 100' in body
 
-        next_args = ast.literal_eval(body.split("args=", 1)[1].split("})", 1)[0] + "}")
+        ((_, _tool, _path, params),) = extract(body[body.index("next:") :])
+        assert _path == "quest/get"
+        next_args = {k: params[k] for k in ("kinds", "until", "offset")}
         assert next_args["kinds"] == "paper"
         until = datetime.fromisoformat(next_args["until"])
         arrival = _paper(store, "pg-new", "Arrived after page one")
@@ -338,7 +340,7 @@ class TestLiteratureBudgetFit:
         assert all("found by " in ln for ln in rows)
         # the trailer survives the cut and resumes at the first omitted row
         assert "next:" in fitted
-        assert f"'offset': {len(rows)}" in fitted
+        assert f'"offset": {len(rows)}' in fitted
         # following the resume offset shows exactly the omitted tail
         page2 = h.get(id=qid, view="literature", args={"offset": len(rows)}).body
         page2_rows = {ln for ln in page2.splitlines() if ln.startswith("- ")}

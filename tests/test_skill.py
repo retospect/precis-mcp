@@ -36,6 +36,7 @@ from precis.handlers.skill import (
     _get_skill_graph,
     _list_skills,
 )
+from precis.mcpd.verbcall import render_verb
 from precis.runtime.core import PrecisRuntime
 from tests._skill_corpus import _install_corpus
 
@@ -213,7 +214,7 @@ def test_skill_chunk_next_lifts_a_referenced_section(
     _install_corpus(monkeypatch, {_SIBLING_SLUG: _SIBLING_SKILL})
     out = skill.get(id=f"{_SIBLING_SLUG}~1")
     assert f"`{_SIBLING_SLUG}~2`" in out.body
-    assert f"get(kind='skill', id='{_SIBLING_SLUG}~2')" in out.body
+    assert f"{render_verb('get', 'skill', id=f'{_SIBLING_SLUG}~2')}" in out.body
 
 
 def test_skill_chunk_next_skips_handles_inside_the_served_range(
@@ -226,7 +227,7 @@ def test_skill_chunk_next_skips_handles_inside_the_served_range(
     # positive half: the served range carries the mention itself …
     assert f"`{_SIBLING_SLUG}~2`" in out.body
     # … and the Next trailer doesn't re-advertise the handle it already holds
-    assert f"get(kind='skill', id='{_SIBLING_SLUG}~2')" not in out.body
+    assert f"{render_verb('get', 'skill', id=f'{_SIBLING_SLUG}~2')}" not in out.body
 
 
 def test_skill_result_budget_hint_recovers_oversize_read(skill: SkillHandler) -> None:
@@ -285,7 +286,7 @@ def test_get_missing_raises_with_options(skill: SkillHandler) -> None:
         skill.get(id="nonexistent-skill")
     err = excinfo.value
     hints = err.next if isinstance(err.next, list) else [err.next or ""]
-    assert any("search(kind='skill'" in h for h in hints)
+    assert any('search {"t": "skill"' in h for h in hints)
 
 
 def test_missing_skill_notfound_names_deploy_gap(skill: SkillHandler) -> None:
@@ -332,7 +333,7 @@ def test_repo_dev_skill_notfound_names_the_file(
         "repo-dev skill" in h and ".claude/skills/fake-dev-skill/SKILL.md" in h
         for h in hints
     )
-    assert any("search(kind='skill'" in h for h in hints)
+    assert any('search {"t": "skill"' in h for h in hints)
     assert any("not yet deployed" in h for h in hints)
     # The selector views land on the same refusal.
     for sid in ("fake-dev-skill/toc", "fake-dev-skill~0"):
@@ -439,7 +440,7 @@ def test_get_batch_renders_one_block_per_id(
     assert out.body.startswith("# 3 skill ids (batch)")
     assert "precis-structure-help~15" in out.body
     # paged tail names the re-issue call with the unread ids
-    assert "id=['precis-structure-help~17'" in out.body
+    assert '"id": ["precis-structure-help~17"' in out.body
 
 
 def test_get_batch_miss_is_one_line_block_not_call_error(
@@ -467,7 +468,7 @@ def test_get_batch_over_cap_refuses_with_split_next(
     ids: list[str | int] = ["precis-toc"] * 51
     with pytest.raises(BadInput, match="at most 50") as excinfo:
         skill.get(id=ids)
-    assert "id=['precis-toc'" in str(excinfo.value.next)
+    assert '"id": ["precis-toc"' in str(excinfo.value.next)
 
 
 def test_get_batch_non_id_element_refuses(skill: SkillHandler) -> None:
@@ -528,7 +529,7 @@ def test_search_scope_unknown_slug_notfound(skill: SkillHandler) -> None:
     hints — same as ``get(id=<slug>, q=…)``."""
     with pytest.raises(NotFound) as excinfo:
         skill.search(q="anything", scope="nonexistent-skill")
-    assert any("search(kind='skill'" in h for h in _next_hints(excinfo.value))
+    assert any('search {"t": "skill"' in h for h in _next_hints(excinfo.value))
 
 
 def test_search_view_index_folds_to_default(skill: SkillHandler) -> None:
@@ -546,8 +547,8 @@ def test_search_view_refused_with_working_call(skill: SkillHandler) -> None:
     with pytest.raises(BadInput) as excinfo:
         skill.search(q="kind", view="toc")
     hints = _next_hints(excinfo.value)
-    assert any("get(kind='skill'" in h for h in hints)
-    assert any("scope=" in h for h in hints)
+    assert any('get {"path": "skill/get"' in h for h in hints)
+    assert any('"scope": ' in h for h in hints)
 
 
 def test_search_scope_through_dispatch(

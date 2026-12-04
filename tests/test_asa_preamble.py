@@ -135,7 +135,7 @@ def test_user_note_reads_writes_and_prompt_use_valid_label(
     assert str(Tag.parse_strict(tag, kind="memory")) == tag
     for blob in ("no memory entries", "existing profile note"):
         prompt = _render_user_note(blob, author)
-        assert f"tags=[{tag!r}]" in prompt
+        assert f'"tags": ["{tag}"]' in prompt
         assert author in prompt
 
 

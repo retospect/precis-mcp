@@ -69,8 +69,7 @@ uv pip install --python "$VENV_PY" "${WHEEL}[web,pcb,estimate]"
 # have src/ on sys.path (the exact gr451360 shape) fails here instead of
 # silently passing. Plain -c, not -I (gr841533): -I would also drop PYTHON*
 # and the cwd entry from sys.path, tightening this check beyond what
-# gr840692 asked; the calc exercise below gets its isolated interpreter
-# from _run_calculation itself.
+# gr840692 asked.
 (
     cd "$TMPDIR_SMOKE"
     echo "wheel-smoke: checking installed wheel"
@@ -80,15 +79,15 @@ import sys
 import precis_web.app, precis_se, precis.dispatch
 
 precis_web.app.create_app()
-# Exercise Pint through the worker's stripped environment on Linux, where
-# the worker can enforce its address-space limit. The source-tree gate twin
-# is tests/test_calc.py::test_calc_worker_startup_stays_light (gr842242):
-# keep the two in step when changing either.
+# Exercise Pint through the calculator precis serves: precis-static's
+# calc, installed as a dependency of the wheel and run in-process (no
+# worker process since 2bc24deaa). Linux only, as before: the marker below
+# is asserted by tests/test_wheel_smoke.py on Linux.
 if sys.platform == 'linux':
-    from precis.handlers.calc import _run_calculation
+    from precis_static.calc import evaluate
 
-    result = _run_calculation('3 ft to m')
-    assert '0.9144' in result.body, result.body
+    result = evaluate('3 ft to m')
+    assert '0.9144' in result, result
     print('wheel-smoke: Pint conversion ok')
 print('wheel-smoke ok')
 "

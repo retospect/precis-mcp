@@ -51,7 +51,7 @@ def test_toc_over_page_renders_clusters(store: Store) -> None:
     assert "keyword clusters" in body and "retrieved pool" in body
     assert "overlap" in body
     assert "kw:solar" in body
-    assert "'kw': ['solar']" in body
+    assert '"kw": ["solar"]' in body
 
 
 def test_toc_under_page_returns_plain_list(store: Store) -> None:
@@ -76,7 +76,7 @@ def test_kw_drill_shrinks_pool_and_is_stateless(store: Store) -> None:
     assert "tocpaper0" not in body and "tocpaper5" not in body
     nested = handler.search(q="catalysis", mode="lexical", kw="solar", page_size=3).body
     assert "keyword clusters" in nested
-    assert "'solar', 'oxidation'" in nested
+    assert '"solar", "oxidation"' in nested
 
 
 def test_over_page_next_block_names_toc(store: Store) -> None:
@@ -84,10 +84,10 @@ def test_over_page_next_block_names_toc(store: Store) -> None:
     _, sep, hints = body.partition("\nNext:\n")
     assert sep
     assert (
-        "search(kind='paper', q='catalysis', view='toc', mode='lexical', page_size=3)"
+        'search {"t": "paper", "q": "catalysis", "view": "toc", "mode": "lexical", "page_size": 3}'
         in hints
     )
-    assert "search(kind='paper', q='catalysis solar', mode='lexical')" in hints
+    assert 'search {"t": "paper", "q": "catalysis solar", "mode": "lexical"}' in hints
     assert "tighten the query with the top hit's keyword" in hints
     assert "replace <salient term>" not in hints
 

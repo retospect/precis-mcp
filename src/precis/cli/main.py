@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import logging
+import os
 import sys
 from types import ModuleType
 from typing import cast
@@ -44,6 +45,9 @@ def main() -> None:
     )
 
     if args.cmd == "serve":
+        if args.profile is not None:
+            # precis.server registers its tools when it is imported
+            os.environ["PRECIS_MCP_PROFILE"] = args.profile
         from precis.server import main as serve
 
         serve(
@@ -127,6 +131,15 @@ def _build_parser(path: tuple[str, ...] | None = None) -> argparse.ArgumentParse
         action="store_true",
         help="Serve only the read verbs (get/search/more); every write verb "
         "is removed before the transport starts.",
+    )
+    serve_parser.add_argument(
+        "--profile",
+        choices=("typed", "command", "dispatch"),
+        default=None,
+        help="Tool surface to serve (sets PRECIS_MCP_PROFILE): typed = the "
+        "seven verbs, command = one precis tool, dispatch = get/search/"
+        "create/destroy with <kind>/<action> paths. Default: the "
+        "environment's value, else typed.",
     )
     serve_parser.add_argument(
         "--migrate",

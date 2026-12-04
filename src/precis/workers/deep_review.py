@@ -226,7 +226,7 @@ You are reviewing the asa todo tree at the weekly cadence (Allen's
 "deep review" tier). Below is the strategic dashboard with 7d
 picks accounting and a summary of the last week's nursery +
 structural digests. Use the `precis` MCP tool to drill into any
-subtree you need to look at (`get(kind='todo', id=N, view='tree')`).
+subtree you need to look at (`get {{"path": "todo/get", "id": "<N>", "view": "tree"}}`).
 
 ## Strategic dashboard
 
@@ -244,7 +244,7 @@ section with no recommendations):
 1. **Archive candidates** — strategics whose work is functionally
    done. Name the strategic id and the evidence (last done leaf,
    no open descendants, etc.). Suggest the operator close them
-   with `tag(id=N, add=['STATUS:done'])`.
+   with `create {{"path": "todo/tag", "id": "<N>", "add": ["STATUS:done"]}}`.
 
 2. **Pruning candidates** — branches whose subtree is stale,
    irrelevant, or duplicates work elsewhere. Suggest soft-deletes

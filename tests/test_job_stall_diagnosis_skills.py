@@ -9,14 +9,14 @@ def test_ops_names_exclusion_tag_park() -> None:
     section = text.split("## Why is my hand-minted job queued forever?", 1)[1]
     section = section.split("## Re-submit a failed job", 1)[0]
     assert "hand-minted job is never claimed" in section
-    assert "view='raw'" in section
+    assert '"view": "raw"' in section
     for tag in _DOABLE_EXCLUSION_TAGS:
         display = f"{tag}*" if tag.endswith(":") else tag
         assert f"`{display}`" in section
     assert "unexpired `claimed-by:*` lease" in section
     assert "`STATUS:paused` is not in this exclusion set" in section
-    assert "mode='retry'" in section
-    assert "remove=['child-failed:<job>']" in section
+    assert '"mode": "retry"' in section
+    assert '"remove": ["child-failed:<job>"]' in section
 
 
 def test_observe_names_liveness_rules() -> None:

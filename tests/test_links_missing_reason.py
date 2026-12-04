@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import ast
-
 import pytest
 from psycopg.types.json import Jsonb
 
 from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers.memory import MemoryHandler
+from precis.mcpd.calls import extract
 from precis.runtime import PrecisRuntime
 from precis.store import Store
 from precis.store.types import ChunkInsert, Tag
@@ -163,16 +162,13 @@ def test_view_footer_roundtrips(hub: Hub) -> None:
     handler = MemoryHandler(hub=hub)
     first = handler.get(id="/links", limit=2).body
     assert "shown 2 of 3 missing" in first
-    expression = ast.parse(first.split(" · next: ")[1], mode="eval").body
-    assert isinstance(expression, ast.Call)
-    kwargs = {str(kw.arg): ast.literal_eval(kw.value) for kw in expression.keywords}
-    args = kwargs.pop("args")
-    kwargs.pop("kind")
-    last = handler.get(**kwargs, **args).body
+    (_, _, path, params), *_ = extract(first.split(" · next: ")[1])
+    assert path == "memory/get"
+    last = handler.get(**params).body
     assert str(ids[-1]) in last and "complete" in last
     count = handler.get(id="/links", count=True).body
     assert "shown 0 of 3 missing" in count
-    with pytest.raises(BadInput, match="id='/links'"):
+    with pytest.raises(BadInput, match='"id": "/links"'):
         handler.get(id="/links", cursor="broken")
     with store.pool.connection() as conn:
         row = conn.execute(

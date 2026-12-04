@@ -31,7 +31,7 @@ _OPTIONAL: dict[tuple[str, str], str] = {
         "optional: raises the rate limit; the kind works keyless"
     ),
     ("perplexity.py", "PERPLEXITY_API_KEY"): (
-        "put(mode='import') registers a $0 web-UI answer and needs no key; "
+        'create {"path": "<kind>/put", "mode": "import"} registers a $0 web-UI answer and needs no key; '
         "only the paid call path reads it"
     ),
 }

@@ -374,8 +374,8 @@ def test_prose_with_a_narrated_put_rejects_and_writes_nothing(
     refs_before = _count(store, "SELECT count(*) FROM refs")
     chunks_before = _count(store, "SELECT count(*) FROM chunks")
     reply = (
-        "Sure — I'll record this as a draft first: put(kind='draft', "
-        "id='linker-plan', text='add a linker between bud and tube') and "
+        'Sure — I\'ll record this as a draft first: create {"path": "draft/put", "id": "linker-plan", "text": "add a linker between bud and tube"}'
+        " and "
         "then add the block."
     )
     res = run_turn(hub, kind="se", slug=nanobud, message="m", model_call=_stub(reply))
@@ -388,7 +388,7 @@ def test_prose_with_a_narrated_put_rejects_and_writes_nothing(
     _assert_untouched(store, ref_id, n)
     _assert_rejected_block(store, nanobud, res, error_has="JSON")
     # The prose that failed to parse is kept as the model's line.
-    assert "put(kind='draft'" in _turns(store, nanobud)[-1].rationale
+    assert 'create {"path": "draft/put"' in _turns(store, nanobud)[-1].rationale
 
 
 def test_cannot_be_expressed_reply_is_a_no_op_turn_kept_in_the_transcript(

@@ -22,6 +22,7 @@ from precis.handlers._eye import (
     eye_response,
     is_eye_view,
 )
+from precis.mcpd.verbcall import render_verb
 from precis.store import Tag
 from precis.store.types import ChunkInsert
 from precis.utils import handle_registry, kind_facts
@@ -280,9 +281,7 @@ class TestMemoryBatchEye:
         assert f"BEGIN me{ids[0]}\n" in out and f"\nEND me{ids[0]}" in out
         assert f"BEGIN me{ids[1]}" not in out and f"BEGIN me{ids[2]}" not in out
         assert (
-            f"2 more — next: get(kind='memory', id={ids[1:]!r}, "
-            "extent='fisheye+1hop+recall', q='Notes & links', "
-            "args={'ring': {'kinds': 'memory'}})"
+            f"2 more — next: {render_verb('get', 'memory', id=ids[1:], extent='fisheye+1hop+recall', q='Notes & links', ring={'kinds': 'memory'})}"
         ) in out
         assert calls
         assert all(
@@ -329,10 +328,14 @@ class TestMemoryBatchEye:
         # render — the monkeypatched body is the frame's inner text.
         assert oversized in scalar.body
         assert scalar.body.startswith(f"<record me{first.id} ")
-        selectors = ", q='Notes & links', args={'ring': {'kinds': 'memory'}}"
-        members = f"get(kind='memory', id={first.id}, view='members')"
-        whole_read = (
-            f"get(kind='memory', id={first.id}, extent='fisheye+1hop'{selectors})"
+        members = f"{render_verb('get', 'memory', id=first.id, view='members')}"
+        whole_read = render_verb(
+            "get",
+            "memory",
+            id=first.id,
+            extent="fisheye+1hop",
+            q="Notes & links",
+            ring={"kinds": "memory"},
         )
         assert scalar.result_budget_hint == (members if is_hub else None)
         out, err = _get(
@@ -344,9 +347,13 @@ class TestMemoryBatchEye:
             ring={"kinds": "memory"},
         )
         assert not err, out
-        continuation = (
-            f"\n\n1 more — next: get(kind='memory', id={[second.id]!r}, "
-            f"extent='fisheye+1hop'{selectors})"
+        continuation = "\n\n1 more — next: " + render_verb(
+            "get",
+            "memory",
+            id=[second.id],
+            extent="fisheye+1hop",
+            q="Notes & links",
+            ring={"kinds": "memory"},
         )
         assert out.endswith(continuation)
         assert len(out) <= batch_view_page_cap() + len(continuation)
@@ -579,9 +586,11 @@ class TestBatchEye:
             assert all(f"Cited {i}-" in row for row in mine)
         (overflow,) = [line for line in out.splitlines() if "… +10 more" in line]
         assert "showing 40 of 50" in overflow
-        calls = re.findall(r"get\(kind='paper', id='(pa\d+)', [^)]*\)", overflow)
+        calls = re.findall(
+            r'get \{"path": "paper/get", "id": "(pa\d+)", [^}]*\}', overflow
+        )
         assert calls == [f"pa{paper.id}" for paper in papers], overflow
-        call = f"get(kind='paper', id='pa{papers[2].id}', extent='fisheye+1hop', q='cites')"
+        call = f"{render_verb('get', 'paper', id=f'pa{papers[2].id}', extent='fisheye+1hop', q='cites')}"
         assert call in overflow
         expanded, err = _get(
             runtime_with_store,
@@ -619,7 +628,7 @@ class TestBatchEye:
             assert f"Context note {i}" in out
             assert (
                 f"… cut: {BATCH_BODY_CAP} of 4000 chars — full body: "
-                f"get(kind='finding', id='fi{focus.id}')"
+                f"{render_verb('get', 'finding', id=f'fi{focus.id}')}"
             ) in out
         # the single eye still reads the body to its own cap
         single, err = _get(
@@ -648,8 +657,14 @@ class TestBatchEye:
         (heading,) = [line for line in out.splitlines() if "— second hop" in line]
         handles = ", ".join(f"fi{focus.id}" for focus in foci)
         assert (
-            f"expand one with get(id=<one of {handles}>, extent='fisheye+2hop', "
-            "q='<kind>:<label>')"
+            "expand one with "
+            + render_verb(
+                "get",
+                None,
+                id=f"<one of {handles}>",
+                extent="fisheye+2hop",
+                q="<kind>:<label>",
+            )
         ) in heading
         assert "expand one with q=" not in out
 
@@ -870,7 +885,7 @@ class TestPerKind:
     def test_codeless_and_file_backed_kinds_refuse_with_a_reason(
         self, runtime_with_store: Any
     ) -> None:
-        for kind, ident in (("calc", "2+2"), ("tag", "SPACE:repo-dev")):
+        for kind, ident in (("handle", "648264"), ("tag", "SPACE:repo-dev")):
             out, err = _get(runtime_with_store, kind=kind, id=ident, extent="fisheye")
             assert err and "[error:Unsupported]" in out, (kind, out)
             assert "graph node" in out, (kind, out)
@@ -901,7 +916,7 @@ class TestEyeHandle:
         _ref(store, "draft", "D", slug="d-slug")
         with pytest.raises(Unsupported, match="section"):
             eye_handle(store, kind="draft", id="d-slug")
-        for kind in ("calc", "python", "md", "tag"):
+        for kind in ("handle", "python", "md", "tag"):
             with pytest.raises(Unsupported):
                 eye_handle(store, kind=kind, id="x")
 
@@ -966,7 +981,7 @@ def test_missing_chunk_ord_names_the_record_get(store: Any, hub: Any) -> None:
     with pytest.raises(NotFound) as exc:
         eye_handle(store, kind="memory", id=f"me{mid}~99")
     assert exc.value.next is not None
-    assert f"get(kind='memory', id='me{mid}')" in str(exc.value.next)
+    assert f"{render_verb('get', 'memory', id=f'me{mid}')}" in str(exc.value.next)
 
 
 def test_eye_wraps_reraise_badinput_and_wrap_valueerror(

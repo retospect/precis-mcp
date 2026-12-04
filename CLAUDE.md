@@ -1,14 +1,12 @@
 # Claude Code — project brief
 
 This repo is the precis MCP server. The session `precis` tools and
-`get(kind='skill')` skills are the product's runtime surface for every
+`get {"path": "skill/get"}` skills are the product's runtime surface for every
 agent, this session included: the workflow skills are served there too.
 They teach using the product, not how this code is built.
 
-Start with memory: `search(kind='memory', tags=['SPACE:repo-dev'],
-q='<your task>')`, then `docs/codebase.md` and the owning package's
-`__init__.py` docstring. Terms: `search(kind='taxon', q='<term>',
-args={'under': 'tn559460'})`. Conventions, workflow, DoD: `AGENTS.md`.
+Start with memory: `search {"t": "memory", "tags": ["SPACE:repo-dev"], "q": "<your task>"}`, then `docs/codebase.md` and the owning package's
+`__init__.py` docstring. Terms: `search {"t": "taxon", "q": "<term>", "under": "tn559460"}`. Conventions, workflow, DoD: `AGENTS.md`.
 
 ## Hard rules
 

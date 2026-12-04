@@ -84,6 +84,9 @@ def _run(
     env["FAKE_PY_LOG"] = str(log)
     env["PRECIS_PREFLIGHT_STAMP"] = str(stamp_path)
     env["PRECIS_AUTO_N"] = "0"
+    # scripts/test exports AUTO_WITH on a stale image; the script under test
+    # then neither skips on a hit nor stamps, whatever the case asks for.
+    env.pop("AUTO_WITH", None)
     if key is not None:
         env["PRECIS_PREFLIGHT_KEY"] = key
     else:

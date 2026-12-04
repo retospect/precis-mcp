@@ -7,8 +7,8 @@ answers:
   - how do I cite a claim in my prose — do I write [pc<id>] or [fi<id>]?
   - no finding hub matches my claim — how do I make one from the papers in the corpus?
   - how do I check whether the claim I'm about to cite is disputed, and what do I do with the disagreement?
-  - when should I record a kind='citation' verification record?
-applies-to: drafting prose; search/put/link/get (kind='finding'); put/get (kind='citation')
+  - when should I record a citation verification record?
+applies-to: drafting prose; search {"t": "finding"}, finding/put, finding/link, finding/get; citation/put, citation/get
 status: active
 tags: [drafting]
 kinds: [finding, citation]
@@ -42,8 +42,8 @@ your sentence asserts, at the same scope. A near miss is not a hit.
 ## Search fi* before anything else
 
 ```python
-search(kind="finding", q="<the claim as you would write it>", status="*", mode="semantic")
-search(kind="finding", q="<its rarest token: a number, a compound, a phrase>", status="*")
+search {"t": "finding", "q": "<the claim as you would write it>", "status": "*", "mode": "semantic"}
+search {"t": "finding", "q": "<its rarest token: a number, a compound, a phrase>", "status": "*"}
 ```
 
 `status='*'` is required — the default cohort hides most hubs. Two
@@ -55,14 +55,14 @@ affirmative / negative / withheld verdicts) and `flags` (`disputed`,
 Judge each near hit precisely:
 
 - **Same claim, same scope** → cite it. Read
-  `get(id='fi<id>', view='evidence')` once: the originator and passages
+  `get {"path": "finding/get", "id": "fi<id>", "view": "evidence"}` once: the originator and passages
   there are what your reader inherits.
 - **Same claim, your paper adds a passage** → attach, then cite:
-  `link(kind='finding', id='fi<id>', rel='corroborates', target='pc<id>')`.
+  `create {"path": "finding/link", "id": "fi<id>", "rel": "corroborates", "target": "pc<id>"}`.
 - **Coarser, narrower, or a different regime** than your sentence →
-  not a match. Mint yours (step 2), then `link(rel='refines')` to it.
+  not a match. Mint yours (step 2), then `create {"path": "finding/link", "rel": "refines"}` to it.
 - **Composite hub** (bundles several atoms) → cite the atom your
-  sentence asserts; `get(id='fi<id>', view='links')` lists its
+  sentence asserts; `get {"path": "finding/get", "id": "fi<id>", "view": "links"}` lists its
   `conjunct-of` atoms.
 - **`refuted` or `disputed` flag** → not a supporting cite. Step 3
   says how a disagreement is cited.
@@ -74,12 +74,10 @@ Discovery is the wide part — query the whole corpus, several ways, and
 never ground on whatever paper you happen to be holding:
 
 ```python
-search(kind="paper", q="<the claim's most distinctive phrase>")
-search(kind="paper", q="<claim terms> <the technique you'd expect>",
-       queries=["<the question form>"],
-       answers=["<a sentence that would state the result>"])
-get(id="pc<id>")                  # read the full chunk — excerpts are triage-only
-get(id="pa<id>", view="claims")   # hubs this paper already grounds — yours may be here
+search {"t": "paper", "q": "<the claim's most distinctive phrase>"}
+search {"t": "paper", "q": "<claim terms> <the technique you'd expect>", "queries": ["<the question form>"], "answers": ["<a sentence that would state the result>"]}
+get {"path": "paper/get", "id": "pc<id>"}                  # read the full chunk — excerpts are triage-only
+get {"path": "paper/get", "id": "pa<id>", "view": "claims"}   # hubs this paper already grounds — yours may be here
 ```
 
 Precision rules for what you attach:
@@ -89,9 +87,9 @@ Precision rules for what you attach:
   loop: [[precis-check-source-help]].
 - **Ground on the doer.** A passage attributing the result onward
   ("X et al. showed…"), an introduction, a related-work block
-  (`get(id='pa<id>', view='toc')` shows the block) is testimony. Find
-  the primary (`search(kind='paper', args={'author': '…'})`) and ground there.
-  Not held → stub it (`put(kind='paper', args={'doi': …})`) and wait, or register
+  (`get {"path": "paper/get", "id": "pa<id>", "view": "toc"}` shows the block) is testimony. Find
+  the primary (`search {"t": "paper", "author": "…"}`) and ground there.
+  Not held → stub it (`create {"path": "paper/put", "doi": "<doi>"}`) and wait, or register
   a chase finding and cite that `[fi<id>]` meanwhile
   ([[precis-cite-paper-help]]). Never a hub on hearsay.
 - **A review by genre is secondhand** — mint blocks on it unless the
@@ -103,11 +101,7 @@ self-contained, method-attributed, one assertion, the source's
 precision, no rounding:
 
 ```python
-put(kind="finding",
-    title="<one self-contained claim sentence>",
-    args={"scope": {"<regime-key>": "<controlled term>"},
-          "supporters": [{"paper": "pa5", "source_handle": "pc293"},
-                         {"paper": "pa9", "source_handle": "pc871"}]})
+create {"path": "finding/put", "title": "<one self-contained claim sentence>", "scope": {"<regime-key>": "<controlled term>"}, "supporters": [{"paper": "pa5", "source_handle": "pc293"}, {"paper": "pa9", "source_handle": "pc871"}]}
 # → "claim hub fi<id> …" — cite it as [fi<id>]
 ```
 
@@ -124,10 +118,9 @@ a conflicting value / mechanism / tendency under the same conditions —
 and search those, in both corpora:
 
 ```python
-search(kind="paper", q="<negated claim>",
-       answers=["<conflicting version 1>", "<conflicting version 2>"])
-search(kind="finding", q="<negated claim>", status="*", mode="semantic")
-get(id="fi<id>", view="evidence")   # contradicts / disputes edges already on the hub
+search {"t": "paper", "q": "<negated claim>", "answers": ["<conflicting version 1>", "<conflicting version 2>"]}
+search {"t": "finding", "q": "<negated claim>", "status": "*", "mode": "semantic"}
+get {"path": "finding/get", "id": "fi<id>", "view": "evidence"}   # contradicts / disputes edges already on the hub
 ```
 
 Read every hit in full. A passage about a different system,
@@ -135,12 +128,12 @@ functional, cell size or measurement regime is a **scope mismatch, not
 a disagreement** — leave it. Then act:
 
 - **Genuine opposing passage, same conditions** →
-  `link(kind='finding', id='fi<id>', rel='disputes', target='pc<id>')`.
+  `create {"path": "finding/link", "id": "fi<id>", "rel": "disputes", "target": "pc<id>"}`.
   Free and non-blocking: "these appear to conflict; someone should
   look". Never file `contradicts` by hand — it is adjudication-derived
   and blocks the hub's publish.
 - **An opposing hub exists** →
-  `link(kind='finding', id='fi<id>', rel='disputes', target='fi<other>')`.
+  `create {"path": "finding/link", "id": "fi<id>", "rel": "disputes", "target": "fi<other>"}`.
 - **Your claim is the dissenting one** → mint it anyway (step 2), file
   `disputes` toward the incumbent, cite yours. A hub with a live
   dispute is citable; the reader sees `open-questions:N`.
@@ -186,29 +179,21 @@ in bulk ([[precis-taproot-backfill-help]]) or by hand with steps 1–3.
 The draft lint's `◆ taproot:` line names the hub a cited paper already
 grounds — take it, or pin it (`[fi<hub>>pc<id>]`) to keep the passage.
 
-## Optionally record a verification audit (kind='citation')
+## Optionally record a verification audit (citation/put)
 ## Persist a claim → chunk audit a verifier confirmed
 
-`kind='citation'` is an **optional** verification record — a claim +
+The `citation` kind is an **optional** verification record — a claim +
 `verifier_confidence` pointing at the chunk a verifier checked. It is
 not how you cite and not what builds the bibliography. Mint one only
 for an auditable record that a verifier confirmed the passage supports
 the claim:
 
 ```python
-put(
-    kind="citation",
-    text="MOF X improves CO2 reduction by 12%",  # the claim
-    source_handle="pc7",  # the chunk it points at; a patent chunk pk<id> works too
-    source_quote="CO2 reduction rose 12% on MOF X",  # verbatim from that chunk; required
-    verifier_confidence=0.95,  # 0.95 strong, 0.8 moderate, 0.5 weak
-    link="pa5",
-    rel="cites",
-)
+create {"path": "citation/put", "text": "MOF X improves CO2 reduction by 12%", "source_handle": "pc7", "source_quote": "CO2 reduction rose 12% on MOF X", "verifier_confidence": 0.95, "link": "pa5", "rel": "cites"}  # the claim; the chunk it points at; a patent chunk pk<id> works too; verbatim from that chunk; required; 0.95 strong, 0.8 moderate, 0.5 weak
 # → created citation id=42
-get(id="ci42")  # read it back
-search(kind="citation", q="MOF CO2 reduction")
-get(kind="citation", id="/recent")
+get {"path": "citation/get", "id": "ci42"}  # read it back
+search {"t": "citation", "q": "MOF CO2 reduction"}
+get {"path": "citation/get", "id": "/recent"}
 ```
 
 Records are write-once: re-verifying against a different chunk creates

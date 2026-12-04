@@ -8,7 +8,7 @@ answers:
   - how do I check a whole manuscript's bibliography for retractions at once?
   - how do I verify a DOI actually matches the bib entry I have for it?
   - how do I chase retractions one citation-hop deep?
-applies-to: get (kind='provenance')
+applies-to: provenance/get
 kinds: [provenance]
 tags: troubleshooting, external-sources
 status: active
@@ -26,7 +26,7 @@ references a DOI.
 ## Preflight a single DOI before quoting it
 
 ```python
-get(kind="provenance", id="10.1038/nature05095")
+get {"path": "provenance/get", "id": "10.1038/nature05095"}
 ```
 
 URL forms and `doi:` prefixes are canonicalised before lookup.
@@ -37,7 +37,7 @@ URL forms and `doi:` prefixes are canonicalised before lookup.
 ## Run provenance over many DOIs in one call
 
 ```python
-get(kind="provenance", q="10.1038/nature05095, 10.5678/foo, 10.9999/bar")
+get {"path": "provenance/get", "q": "10.1038/nature05095, 10.5678/foo, 10.9999/bar"}
 ```
 
 Comma, whitespace, or newline-separated. Every result carries a
@@ -62,11 +62,11 @@ silently substitutes.
 ## Pick a view for the output
 
 ```python
-get(kind="provenance", q="...")  # full triaged markdown
-get(kind="provenance", q="...", view="blockers")  # only 🔴 + 🟠
-get(kind="provenance", q="...", view="json")  # structured payload
-get(kind="provenance", q="...", view="exists")  # compact ✓/✗ per DOI
-get(kind="provenance", view="verify", q="<bib>")  # adds metadata-mismatch section
+get {"path": "provenance/get", "q": "..."}  # full triaged markdown
+get {"path": "provenance/get", "q": "...", "view": "blockers"}  # only 🔴 + 🟠
+get {"path": "provenance/get", "q": "...", "view": "json"}  # structured payload
+get {"path": "provenance/get", "q": "...", "view": "exists"}  # compact ✓/✗ per DOI
+get {"path": "provenance/get", "view": "verify", "q": "<bib>"}  # adds metadata-mismatch section
 ```
 
 `view='blockers'` shows a count of hidden 🟡/🟢 entries at the
@@ -78,16 +78,7 @@ bottom. `view='json'` carries every field including raw scores and
 ## My LLM-generated bibliography has DOIs — are they right?
 
 ```python
-get(
-    kind="provenance",
-    view="verify",
-    q="""
-  [{"doi": "10.1038/nature05095", "title": "...",
-    "authors": ["Hwang"], "year": 2005},
-   {"doi": "10.1234/foo",         "title": "Quantum widgets",
-    "authors": ["Smith"],  "year": 2019}]
-""",
-)
+get {"path": "provenance/get", "view": "verify", "q": "\n  [{\"doi\": \"10.1038/nature05095\", \"title\": \"...\",\n    \"authors\": [\"Hwang\"], \"year\": 2005},\n   {\"doi\": \"10.1234/foo\",         \"title\": \"Quantum widgets\",\n    \"authors\": [\"Smith\"],  \"year\": 2019}]\n"}
 ```
 
 A real DOI pointing to a *different* paper than the bib claims is
@@ -98,12 +89,7 @@ diff: title (fuzzy match), first-author surname, year ±1.
 ## Surface candidate DOIs when one is unverified
 
 ```python
-get(
-    kind="provenance",
-    view="verify",
-    q='[{"doi": "10.x/typo", "title": "...", "authors": [...], "year": 2019}]',
-    args={"suggest_candidates": True},
-)
+get {"path": "provenance/get", "view": "verify", "q": "[{\"doi\": \"10.x/typo\", \"title\": \"...\", \"authors\": [...], \"year\": 2019}]", "suggest_candidates": true}
 ```
 
 On an unverified DOI with bib hints, shows Crossref candidate matches as
@@ -112,7 +98,7 @@ advisory only — the supplied DOI's status stays `unknown`.
 ## Chase retractions one level deep
 
 ```python
-get(kind="provenance", q="...", args={"transitive": True})
+get {"path": "provenance/get", "q": "...", "transitive": true}
 ```
 
 For each parent, also checks its references. A clean paper that
@@ -130,7 +116,7 @@ writes through:
 - `STATUS:retracted` / `STATUS:concern` / `STATUS:corrected` tag
   applied to the parent.
 
-After this, `get(kind='paper', id='pa<id>')` reads the notice text
+After this, `get {"path": "paper/get", "id": "pa<id>"}` reads the notice text
 by its handle; the notice line in the report names it as `notice: pa<id>`.
 
 If the parent isn't in the store, the report is informational —

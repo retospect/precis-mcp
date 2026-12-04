@@ -172,7 +172,7 @@ def test_apply_quest_anchor_injects_block_naming_active_quest(
     out, quest_handle = _apply_quest_anchor("DREAM DIRECTIVE", store)
     assert "DREAM DIRECTIVE" in out
     assert "This cycle's quest anchor: Catalyst Quest  (quest:42)" in out
-    assert 'like="quest:42"' in out
+    assert '"like": "quest:42"' in out
     assert "FREE-ROAMING" in out
     assert "not a fence" in out
     assert quest_handle == "quest:42"
@@ -243,10 +243,10 @@ def test_packaged_prompt_carries_thread_directive(
     # tag ``dream-thread``; the dedup pass still scans the legacy bare
     # ``thread:`` set until the one-off sweep strips it.
     assert "at most THREE" in prompt
-    assert 'tags=["dream-thread", "DREAM:speculative"]' in prompt
-    assert 'search(kind="memory", tags=["dream-thread"]' in prompt
-    assert 'search(kind="memory", tags=["thread:"]' in prompt
-    assert 'tags=["thread:", "DREAM:speculative"]' not in prompt
+    assert '"tags": ["dream-thread", "DREAM:speculative"]' in prompt
+    assert 'search {"t": "memory", "tags": ["dream-thread"]' in prompt
+    assert 'search {"t": "memory", "tags": ["thread:"]' in prompt
+    assert '"tags": ["thread:", "DREAM:speculative"]' not in prompt
     assert "DREAM:speculative" in prompt
     assert "Never mint a ``kind='todo'``" in prompt
 
@@ -652,3 +652,20 @@ def test_apply_lens_unlensed_when_no_oracle(
     monkeypatch.setattr(da, "draw_lens_entry", lambda *a, **kw: None)
     out = da._apply_lens("DIRECTIVE", store)
     assert out == ("DIRECTIVE", None)
+
+
+# ── the dispatch call form: the dream's box is unchanged ─────────────────
+
+
+def test_dream_box_is_verb_level_and_names_no_precis_tool() -> None:
+    from precis.workers import dream_agent as da
+
+    """The dream may write (``create``), retire its own dreams (``destroy``)
+    and tag them, so its tool-name deny names no precis tool at all; the box
+    is the verb deny plus the ``memory:DREAM`` exemption, which the host
+    applies to the legacy verb derived from a ``create``/``destroy`` path."""
+    assert not any(t.startswith("mcp__precis__") for t in da._DREAM_DISALLOWED_TOOLS)
+    verbs = set(da._DREAM_DENIED_VERBS.split(","))
+    assert verbs == {"edit", "delete", "link"}
+    assert not verbs & {"put", "tag"}
+    assert da._DREAM_EXEMPT_VALUE == "memory:DREAM"

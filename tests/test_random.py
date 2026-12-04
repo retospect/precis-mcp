@@ -14,6 +14,7 @@ import pytest
 from precis.dispatch import Hub, InitError
 from precis.errors import NotFound, Unsupported
 from precis.handlers.random import RandomHandler
+from precis.mcpd.verbcall import render_verb
 from precis.store import Store
 from precis.store.types import ChunkInsert
 
@@ -163,9 +164,9 @@ def test_slug_kind_handle_and_drill_down(
     assert "`oracle:test-trad~0`" in r.body
     # Next: trailer teaches the drill-down call — same handle as the body.
     assert "Next:" in r.body
-    assert "get(id='oracle:test-trad~0')" in r.body
+    assert 'get {"path": "oracle/get", "id": "test-trad~0"}' in r.body
     # And the "pick again" self-reference.
-    assert "get(kind='random')" in r.body
+    assert 'get {"path": "random/get"}' in r.body
 
 
 def test_slug_kind_preview_shows_first_line(
@@ -213,7 +214,7 @@ def test_numeric_kind_handle_is_ref_id(
     assert f"`memory:{ref_id}~0`" not in r.body
     # Drill-down pastes the same handle — self-identifies via the
     # colon-prefix grammar, no separate kind= re-derivation.
-    assert f"get(id='memory:{ref_id}')" in r.body
+    assert f"{render_verb('get', None, id=f'memory:{ref_id}')}" in r.body
 
 
 # ---------------------------------------------------------------------------
@@ -322,128 +323,12 @@ def test_ignores_unknown_kwargs(store: Store, hub: Hub, handler: RandomHandler) 
     assert "`oracle:kw~0`" in r.body
 
 
-# ---------------------------------------------------------------------------
-# view='slug' — random short identifier minting
-# ---------------------------------------------------------------------------
-
-
-def test_slug_view_default_4_chars_crockford(handler: RandomHandler) -> None:
-    """``view='slug'`` mints a 4-char Crockford-alphabet slug by default."""
-    from precis.handlers.random import _CROCKFORD_ALPHABET
-
-    r = handler.get(view="slug")
-    slug = r.body.splitlines()[0]
-    assert len(slug) == 4
-    assert all(c in _CROCKFORD_ALPHABET for c in slug), (
-        f"slug {slug!r} contains chars outside Crockford alphabet"
-    )
-
-
-def test_slug_view_no_corpus_dependency(handler: RandomHandler) -> None:
-    """Slug minting is stateless — works even when corpus is empty
-    (the default block-pick path raises NotFound on empty corpus)."""
-    # No fixtures seeded; corpus is empty.
-    r = handler.get(view="slug")
-    assert len(r.body.splitlines()[0]) == 4  # still works
-
-
-def test_slug_view_freshly_random(handler: RandomHandler) -> None:
-    """Successive calls return different slugs (with overwhelming
-    probability — 4 chars in a 32-char alphabet = 1 in ~1M collision)."""
-    slugs = {handler.get(view="slug").body.splitlines()[0] for _ in range(20)}
-    # 20 draws from 1M space: ONE birthday collision is ~1 in 5000 (it
-    # reddened a gate on 2026-09-19), two is ~1 in 10^8. Freshness is
-    # the property under test, not uniqueness -- tolerate a single hit.
-    assert len(slugs) >= 19
-
-
-def test_slug_view_custom_length(handler: RandomHandler) -> None:
-    """``args={'len': N}`` sets the slug length."""
-    r = handler.get(view="slug", args={"len": 8})
-    assert len(r.body.splitlines()[0]) == 8
-
-    r = handler.get(view="slug", args={"len": 1})
-    assert len(r.body.splitlines()[0]) == 1
-
-    r = handler.get(view="slug", args={"len": 64})
-    assert len(r.body.splitlines()[0]) == 64
-
-
-def test_slug_view_length_out_of_range(handler: RandomHandler) -> None:
-    """Length must be in [1, 64]; outside that range raises BadInput."""
-    from precis.errors import BadInput
-
-    with pytest.raises(BadInput, match="must be in"):
-        handler.get(view="slug", args={"len": 0})
-    with pytest.raises(BadInput, match="must be in"):
-        handler.get(view="slug", args={"len": 65})
-    with pytest.raises(BadInput, match="must be in"):
-        handler.get(view="slug", args={"len": -1})
-
-
-def test_slug_view_non_integer_length(handler: RandomHandler) -> None:
-    """Non-integer length is BadInput, not a TypeError."""
-    from precis.errors import BadInput
-
-    with pytest.raises(BadInput, match="must be an integer"):
-        handler.get(view="slug", args={"len": "four"})
-
-
-def test_slug_view_named_alphabets(handler: RandomHandler) -> None:
-    """``alphabet='lower' / 'alnum' / 'crockford'`` select the named
-    alphabets."""
-    r = handler.get(view="slug", args={"len": 20, "alphabet": "lower"})
-    slug = r.body.splitlines()[0]
-    assert all(c in "abcdefghijklmnopqrstuvwxyz" for c in slug)
-
-    r = handler.get(view="slug", args={"len": 20, "alphabet": "alnum"})
-    slug = r.body.splitlines()[0]
-    assert all((c.isalnum() and c.islower()) or c.isdigit() for c in slug)
-
-
-def test_slug_view_custom_alphabet_literal(handler: RandomHandler) -> None:
-    """A literal alphabet string is accepted as-is."""
-    r = handler.get(view="slug", args={"len": 32, "alphabet": "ab"})
-    slug = r.body.splitlines()[0]
-    assert set(slug) <= {"a", "b"}
-
-
-def test_slug_view_alphabet_too_short(handler: RandomHandler) -> None:
-    """Custom alphabet must have ≥ 2 distinct characters; otherwise
-    every slug is just the same char repeated, which defeats the
-    purpose."""
-    from precis.errors import BadInput
-
-    with pytest.raises(BadInput, match="at least 2 distinct"):
-        handler.get(view="slug", args={"alphabet": "aaa"})  # 3 chars but 1 distinct
-    with pytest.raises(BadInput, match="length ≥ 2"):
-        handler.get(view="slug", args={"alphabet": "x"})  # too short
-
-
-def test_slug_view_unknown_alphabet_name(handler: RandomHandler) -> None:
-    """Unknown alphabet name with length < 2 → not treated as literal,
-    rejected with the named-alphabet error."""
-    from precis.errors import BadInput
-
-    # Short non-string-like alphabet arg
-    with pytest.raises(BadInput, match="alphabet"):
-        handler.get(view="slug", args={"alphabet": 42})
-
-
-def test_unknown_view_raises_bad_input(handler: RandomHandler) -> None:
+@pytest.mark.parametrize("view", ["bogus", "slug"])
+def test_unknown_view_raises_bad_input(handler: RandomHandler, view: str) -> None:
     """An unknown view= isn't silently treated as the default — it's
     BadInput so the agent learns the supported set."""
     from precis.errors import BadInput
 
-    with pytest.raises(BadInput, match="unknown random view"):
-        handler.get(view="bogus")
-
-
-def test_bad_slug_len_names_a_working_call(handler: RandomHandler) -> None:
-    """M3 burn-down (gr494831): a bad len= refuses with next=."""
-    from precis.errors import BadInput
-
-    with pytest.raises(BadInput, match="must be an integer") as exc:
-        handler.get(view="slug", args={"len": "eight"})
-    assert exc.value.next is not None
-    assert "get(kind='random', view='slug'" in str(exc.value.next)
+    with pytest.raises(BadInput, match="unknown random view") as exc:
+        handler.get(view=view)
+    assert 'get {"path": "random/slug"}' in str(exc.value.next)

@@ -80,6 +80,7 @@ from typing import Any
 
 import numpy as np
 
+from precis.mcpd.verbcall import render_verb
 from precis.workers.child_compute import (
     ChildDied,
     ChildStopped,
@@ -798,9 +799,7 @@ def _write_checkpoint_version(
         "job_summary",
         f"hexfold_relax stopped at step {total_steps} ({reason}); "
         f"checkpoint written back as version {version} "
-        "(converged=false) — resume with put(kind='job', "
-        "job_type='hexfold_relax', params={'structure_ref_id': "
-        f"{structure_ref_id}, 'on_version': {version}}})",
+        f"(converged=false) — resume with {render_verb('put', 'job', job_type='hexfold_relax', params={'structure_ref_id': structure_ref_id, 'on_version': version})}",
     )
     return version, total_steps
 

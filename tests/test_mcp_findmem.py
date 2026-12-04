@@ -108,7 +108,7 @@ class TestMetaProvenance:
         assert "meta: stored" in resp.body
         assert "model='test-model'" in resp.body
         assert "run_id='run-1'" in resp.body
-        assert "view='raw'" in resp.body
+        assert '"view": "raw"' in resp.body
 
     def test_get_shows_writer_annotation(self, store) -> None:
         _seed_paper_chunk(store)

@@ -1081,7 +1081,7 @@ class TestGetViewMergePlan:
         winner = mint_hub(store, CanonicalClaim(sentence="Winner hub claim.", scope={}))
         with pytest.raises(BadInput, match="loser") as ei:
             _make_handler(store).get(id=winner, view="merge-plan")
-        assert "view='merge-plan'" in str(ei.value.next)
+        assert '"view": "merge-plan"' in str(ei.value.next)
 
     def test_same_hub_both_sides_is_bad_input(self, store) -> None:
         hub = mint_hub(store, CanonicalClaim(sentence="Winner hub claim.", scope={}))

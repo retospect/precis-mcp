@@ -11,6 +11,8 @@ paper's row, a repeat reads ``same as <asked>``, a miss reads
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from precis.dispatch import Hub
@@ -110,7 +112,9 @@ def _draft_citing(hub: Hub, store: Store, slug: str, *handles: str) -> str:
     """A draft ref whose one paragraph cites ``handles`` — returns its
     ``dr<id>`` handle (a status input resolving to every cited paper)."""
     proj = TodoHandler(hub=hub).put(text="proj", meta={"rotation_root": True})
-    project = int(proj.body.split("id=")[1].split()[0].rstrip(",.()"))
+    m = re.search(r'"id": (\d+)', proj.body)
+    assert m is not None, proj.body
+    project = int(m[1])
     draft = DraftHandler(hub=hub)
     draft.put(id=slug, title=f"Draft {slug}", project=project)
     draft.put(

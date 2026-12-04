@@ -41,7 +41,7 @@ def test_overview_reports_pdf_availability_and_web_reader(
     assert f"/pres/{ref_id}" in body.split("Next:", 1)[1]
     if with_pdf:
         assert "pdf: present · pages: 12 · size: 12345 B" in body
-        assert "view='pdf_link'" in body
+        assert '"view": "pdf_link"' in body
     else:
         assert "pdf: missing" in body
         assert "view='pdf_link'" not in body

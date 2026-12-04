@@ -133,10 +133,10 @@ def test_hints_follow_the_ack_state(hub: Hub, store: Store) -> None:
     aid, _ = raise_alert(store, source="s", fingerprint="fp:hints", title="cond")
     handler = AlertHandler(hub=hub)
     acked = handler.tag(id=aid, add=["ack:6h"]).body
-    assert "remove=['ack']" in acked
+    assert '"remove": ["ack"]' in acked
     cleared = handler.tag(id=aid, remove=["ack"]).body
-    assert "remove=['ack']" not in cleared
-    assert "add=['ack:6h']" in cleared
+    assert '"remove": ["ack"]' not in cleared
+    assert '"add": ["ack:6h"]' in cleared
 
 
 def test_batch_ack(hub: Hub, store: Store) -> None:
@@ -152,4 +152,4 @@ def test_bad_ack_names_the_tag_call(hub: Hub, store: Store) -> None:
     with pytest.raises(BadInput) as exc:
         AlertHandler(hub=hub).tag(id=aid, add=["ack:soon"])
     assert exc.value.next is not None
-    assert "tag(kind='alert', id=" in str(exc.value.next)
+    assert 'create {"path": "alert/tag", "id": ' in str(exc.value.next)

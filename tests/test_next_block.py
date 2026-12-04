@@ -45,17 +45,23 @@ class TestFormatNextBlock:
 
     def test_call_with_quotes_preserved(self) -> None:
         out = format_next_block(
-            [("get(kind='paper', id='wang2020state~46..105/toc')", "drill")]
+            [('get {"path": "paper/get", "id": "wang2020state~46..105/toc"}', "drill")]
         )
-        assert "'wang2020state~46..105/toc'" in out[1]
+        assert '"wang2020state~46..105/toc"' in out[1]
 
 
 class TestRenderNextSection:
     def test_full_section(self) -> None:
         out = render_next_section(
             [
-                ("get(kind='paper', id='X~46..105/toc')", "drill into theory"),
-                ("get(kind='paper', id='X', view='bibtex')", "BibTeX citation"),
+                (
+                    'get {"path": "paper/get", "id": "X~46..105/toc"}',
+                    "drill into theory",
+                ),
+                (
+                    'get {"path": "paper/get", "id": "X", "view": "bibtex"}',
+                    "BibTeX citation",
+                ),
             ]
         )
         assert "\nNext:\n" in out

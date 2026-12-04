@@ -287,7 +287,7 @@ def test_replace_content_base_sha_mismatch(draft: DraftHandler, hub: Hub) -> Non
             text="clobbering text",
             base_sha=stale,
         )
-    assert ei.value.next and "get(kind='draft'" in ei.value.next
+    assert ei.value.next and 'get {"path": "draft/get"' in ei.value.next
     # Nothing was written.
     own = hub.live_store.drafts.block_own_chunks(_chunk(hub, h["intro"]))
     assert "quietly reworded" in [c.text for c in own]

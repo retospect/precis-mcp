@@ -408,7 +408,7 @@ def resolve_token(
     if node is None:
         raise PickError(
             f"no block with uid {ref.uid} in this design — a block's uid is on "
-            "view='block' (args={'name': <label>})"
+            'view=\'block\' ("name": "<label>")'
         )
     if ref.atom is not None:
         if labels is None:

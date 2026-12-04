@@ -2,7 +2,7 @@
 id: precis-nanopub-help
 family: evidence
 title: precis — publishing claims as signed nanopubs (view='nanopub' + mint pipeline)
-summary: get(kind='finding', view='nanopub') renders a claim hub as TriG — a draft pre-mint, the exact signed bytes post-mint; view='mint-preflight' runs the real gates read-only; an agent may propose a hypothesis but the mint pipeline (approve → sign → anchor → publish) stays human-driven
+summary: finding/get with view='nanopub' renders a claim hub as TriG — a draft pre-mint, the exact signed bytes post-mint; view='mint-preflight' runs the real gates read-only; an agent may propose a hypothesis but the mint pipeline (approve → sign → anchor → publish) stays human-driven
 answers:
   - how do I check whether my claim has been published as a nanopub?
   - what publish state is this claim hub in?
@@ -13,7 +13,7 @@ answers:
   - how do I reopen a claim for review or stage a successor?
   - why does a claim hub show as unmintable?
   - what does the OpenTimestamps (OTS) anchor prove, and when does a signed nanopub count as anchored?
-applies-to: get (kind='finding', view='nanopub'|'mint-preflight'|'publish-preflight'); put (kind='finding', hypothesis=True); reading publish state
+applies-to: finding/get (view='nanopub'|'mint-preflight'|'publish-preflight'); finding/put (hypothesis=true); reading publish state
 status: active
 tags: [workflow, troubleshooting]
 kinds: [finding]
@@ -42,7 +42,7 @@ ago. The page never runs the search itself. All of this is advisory, never
 an approval veto; missing results do not establish that no opposition
 exists. Details: [[precis-taproot-help]].
 
-- `get(kind='finding', id='fi<id>', view='nanopub')` — the TriG
+- `get {"path": "finding/get", "id": "fi<id>", "view": "nanopub"}` — the TriG
   rendering. Pre-mint you get an **unsigned draft** (placeholder URI,
   `#` status comments; missing grounding is flagged, not invented).
   Once signed you get the **exact frozen bytes** plus a comment header
@@ -56,9 +56,9 @@ exists. Details: [[precis-taproot-help]].
   `contradicts` edge also raises `nanopub-demote/contradicted-frozen:<hub>`
   (warn) — the freeze stands, but the claim needs a successor or a
   dispute adjudication before it can be read as settled.
-- `get(kind='finding', id='fi<id>', view='mint-preflight')` — run the
+- `get {"path": "finding/get", "id": "fi<id>", "view": "mint-preflight"}` — run the
   **real** mint gates read-only and get the violation list back. Pass a
-  candidate envelope as `args={'payload': {...}}`; omit it and the hub's
+  candidate envelope as the argument `payload`; omit it and the hub's
   frozen payload, else its parked proposal, else a payload **derived from
   the hub's chunk-grounded evidence edges** (the approve-form prefill:
   per pinned chunk, a claim-relevant quote plus a unique snip) is gated
@@ -104,13 +104,7 @@ red, since do-not-repropose outranks the epistemic mark. Nothing needs
 rewriting when a hypothesis is later refuted or promoted.
 
 ```
-put(kind='finding', title='<claim sentence — same grammar as any claim, see below>',
-    args={'hypothesis': True,
-          'motivation': '<what each source established; which transfer is unproven>',
-          'testable_by': '<the measurement that would settle it either way>',
-          'motivated_by': ['pc293', 'fi1234'],   # >=2 independent sources (papers/structures/pathways)
-          'llm_models': ['claude-fable-5'],      # required: the model id(s) authoring this
-          'from_memory': 'me4567'})              # optional: the note it came from
+create {"path": "finding/put", "title": "<claim sentence — same grammar as any claim, see below>", "hypothesis": true, "motivation": "<what each source established; which transfer is unproven>", "testable_by": "<the measurement that would settle it either way>", "motivated_by": ["pc293", "fi1234"], "llm_models": ["claude-fable-5"], "from_memory": "me4567"}  # >=2 independent sources (papers/structures/pathways); required: the model id(s) authoring this              # optional: the note it came from
 ```
 
 ## Hypothesis — the mint door's rules
@@ -156,8 +150,7 @@ envelope so the human's approve form comes pre-filled. Confirm with
 sentence) against what you parked.
 
 **Sharpening.** `motivation=`/`testable_by=` aren't frozen at mint: while
-the claim is unsigned (`candidate`/`reviewed`), `edit(kind='finding',
-id='fi<N>', args={'testable_by': …})` (and/or `'motivation': …`) patches the parked
+the claim is unsigned (`candidate`/`reviewed`), `create {"path": "finding/edit", "id": "fi<N>", "testable_by": "<testable_by>"}` (and/or `'motivation': …`) patches the parked
 envelope and keeps the prior wording in `meta.testable_by_history` /
 `meta.motivation_history`. An unsigned review reopens in place and consumers
 are flagged/listed for re-review. For a signed or anchored claim, clear the
@@ -166,11 +159,11 @@ frozen review using the appropriate operation below before sharpening.
 ## Reopen or stage a successor
 
 - Reviewed or signed before anchoring:
-  `edit(kind='finding', id='fi<N>', args={'reopen': True, 'reason': '<why>'})`.
+  `create {"path": "finding/edit", "id": "fi<N>", "reopen": true, "reason": "<why>"}`.
   The row returns to `candidate`. The audit records the reason and any
   voided signature reference. The stored signed bytes remain immutable.
 - Anchored and unpublished:
-  `edit(kind='finding', id='fi<N>', args={'supersede': True, 'reason': '<why>'})`.
+  `create {"path": "finding/edit", "id": "fi<N>", "supersede": true, "reason": "<why>"}`.
   The old row becomes `superseded` and a linked candidate is staged.
   Its eventual artifact cites the predecessor with `npx:supersedes`.
 
@@ -186,16 +179,16 @@ To record a rejection, first create the ruling, then link and stamp the hypothes
    run and what it showed, set `cited_in` to the source chunk, and confirm
    the chase established the finding. See [[precis-finding-help]].
 2. Link the hypothesis to the ruling with
-   `link(id='fi<hypothesis>', rel='retracted-by', target='fi<ruling>')`.
+   `create {"path": "finding/link", "id": "fi<hypothesis>", "rel": "retracted-by", "target": "fi<ruling>"}`.
    Use `rel='superseded-by'` when the ruling is a successor that settles
    the same ground.
 3. Stamp the hypothesis with
-   `tag(kind='finding', id='fi<hypothesis>', add=['STATUS:refuted'])`.
+   `create {"path": "finding/tag", "id": "fi<hypothesis>", "add": ["STATUS:refuted"]}`.
    This closes it on the serving quest's gap list and excludes it from
    default search.
 
 Read the do-not-repropose ledger with
-`search(kind='finding', status='refuted')`. This explicit status opts in
+`search {"t": "finding", "status": "refuted"}`. This explicit status opts in
 to refuted findings, which `status='*'` still excludes.
 
 ## Report and definition types
@@ -388,7 +381,7 @@ carry that signal, split along who has decided:
   blocks**, from any source kind or direction. "These two claims appear
   to conflict; someone should look." File one whenever you spot a
   possible conflict — a duplicate, a scope mismatch, a unit error, a
-  genuine contradiction — via `link(rel='disputes', ...)` between the
+  genuine contradiction — via `create {"path": "finding/link", "id": "fi<id>", "target": "fi<other>", "rel": "disputes"}` between the
   two claim-hub findings. It renders as a visible, non-red "open
   question" on the claim page and in the overview's
   `open_disputes_count` — a question, not a demerit against either hub.
@@ -425,8 +418,7 @@ per class — do not mutate the hub, its edges, or its sources:
   PDF identity is missing or ambiguous; a re-ingest/sha-hygiene item for
   a human, not a payload fix.
 - `[grounding] web page has no content_sha256 on record` → the page was
-  cached before the sha was recorded; `get(kind='web', id='<url>',
-  mode='refresh')` fetches a snapshot with the sha. Pick the passage's
+  cached before the sha was recorded; `get {"path": "web/get", "id": "<url>", "mode": "refresh"}` fetches a snapshot with the sha. Pick the passage's
   chunk_id from the new snapshot before re-approving.
 - `[grounding] edgar source has no parseable SEC accession` → the ref's
   slug is not a dashed accession; a re-ingest/slug-repair item for a
@@ -453,7 +445,7 @@ approve/sign/signoff click stay out of scope for this triage.
 ## Editing claim wording and scope
 
 Before signing (candidate/reviewed), edit the claim in place with
-`edit(kind='finding', id='fi<N>', title='...')` or `meta={'scope': {...}}`.
+`create {"path": "finding/edit", "id": "fi<N>", "title": "..."}` or `meta={'scope': {...}}`.
 Hypotheses also accept `testable_by='...'` / `motivation='...'` with prior
 prose retained in metadata history.
 No version row is created. A changed claim returns its unsigned review row to
@@ -472,7 +464,7 @@ key.
 
 ## Publish states
 
-`get(kind='finding', id='fi123', view='publish-preflight')` reads the
+`get {"path": "finding/get", "id": "fi123", "view": "publish-preflight"}` reads the
 publish-time gates from stored records, without network calls or state
 changes. It reports **clear to publish** when no blocking issue remains,
 otherwise one line per issue marked **blocking** or **note**. Notes do not

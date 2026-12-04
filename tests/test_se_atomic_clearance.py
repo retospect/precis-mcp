@@ -1240,7 +1240,7 @@ def test_atomic_view_errors_point_at_the_atomic_skill(handler: SeHandler) -> Non
     precis-se-atomic-help, so their BadInputs say so first — the runtime's
     generic precis-se-help hint only follows."""
     _put_valve(handler, "hint1")
-    hint = "get(kind='skill', id='precis-se-atomic-help')"
+    hint = 'get {"path": "skill/get", "id": "precis-se-atomic-help"}'
     for args, view in (
         ({"block": "rotor", "face": "sideways"}, "sites"),
         ({"a": "shell", "b": "rotor", "sweep": {"bogus": 1}}, "clearance"),

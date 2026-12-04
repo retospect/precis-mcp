@@ -191,13 +191,13 @@ def test_classify_mcp_param_gap() -> None:
 
 
 def test_classify_skill_documented_form() -> None:
-    head = "[error:BadInput] unknown key 'body' for put(kind='zzkind')"
+    head = '[error:BadInput] unknown key \'body\' for create {"path": "zzkind/put"}'
     rows = [
         _row(kind="zzkind", head=head, session=f"s{i}", result_bytes=len(head) + 60)
         for i in range(3)
     ]
     cl = _cluster_of(rows)
-    texts = {"zz-skill": "file it via `put(kind='zzkind', body='x')`"}
+    texts = {"zz-skill": 'file it via `create {"path": "zzkind/put", "body": "x"}`'}
     cls, skill, _ = call_errors.classify(cl, texts)
     assert cls == "skill" and skill == "zz-skill"
     # Same cluster, but no skill documents the shape → falls through.

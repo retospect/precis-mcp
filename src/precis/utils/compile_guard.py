@@ -144,9 +144,9 @@ def check_workspace_compiles(
         f"STATUS:done blocked on todo id={ref_id}: latexmk failed "
         f"(exit {proc.returncode})\n\n--- last log lines ---\n{excerpt}",
         next=(
-            "fix the LaTeX error reported above and either: (a) put(kind='tex', "
-            "name='<file>', text='<corrected>') for a content fix, or "
-            "(b) edit(kind='tex', id='tex--<file>~<block>', ...) for a block-"
+            'fix the LaTeX error reported above and either: (a) create {"path": "tex/put", "name": "<file>", "text": "<corrected>"}'
+            " for a content fix, or "
+            '(b) create {"path": "tex/edit", "id": "tex--<file>~<block>"} for a block-'
             "level patch. Then re-attempt STATUS:done."
         ),
     )

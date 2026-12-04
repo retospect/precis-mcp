@@ -12,7 +12,7 @@ answers:
   - how do I submit a job idempotently so a retry doesn't double-run it?
   - does tagging a todo STATUS:doing dispatch it to a worker?
   - why is my todo parked child-failed (child-failed-parked, child-failed-final) and how do I unpark it?
-applies-to: get/search/put/tag (kind='job')
+applies-to: job/get, job/put, job/tag, search of job
 tags: workflow, verbs, troubleshooting
 kinds: job, todo
 status: active
@@ -21,7 +21,7 @@ status: active
 # precis-job-help — submit a job, poll for status, cancel
 
 A **job** in precis is **one execution attempt** of an intent.
-The intent itself lives as a `kind='todo'` ref; the job is its
+The intent itself lives as a todo ref; the job is its
 child via `parent_id`. Each job has a numeric id, a `STATUS:` tag,
 a parent todo, an optional `link` to whatever it operates on
 (e.g. a gripe), and a comment timeline of `job_event` /
@@ -56,24 +56,22 @@ drop any `waiting-for:*` / `halt` / `claimed-by:` park or live
 **A. Factory lane (`run_slice`) — a one-node plan.** Give the
 todo `meta.op` and self-tag it `plan:<id>`; the `plan_dispatch`
 tick (every few minutes) mints the job under it. Works on a todo
-that already exists — `meta.op` is one of the plan keys `edit`
+that already exists — `meta.op` is one of the plan keys `todo/edit`
 accepts:
 
 ```python
-edit(kind='todo', id=<todo>,
-     args={'meta': {'op': {'type': 'run_slice',
-                           'params': {'lane': '<lane>'}}}})
-tag(kind='todo', id=<todo>, add=['plan:<todo>'])
+create {"path": "todo/edit", "id": "<todo>", "meta": {"op": {"type": "run_slice", "params": {"lane": "<lane>"}}}}
+create {"path": "todo/tag", "id": "<todo>", "add": ["plan:<todo>"]}
 # → next plan_dispatch tick mints a run_slice job parented on it.
 #   Omit 'params' (or 'lane') to let the tick pick the cheapest
-#   fit lane. Verify: get(kind='todo', id=<todo>, view='tree').
+#   fit lane. Verify: get {"path": "todo/get", "id": "<todo>", "view": "tree"}.
 ```
 
 `meta.op` can name ANY registered `job_type` — a bare name runs
 `{type: name, params: {todo_id}}` — so this is also the one-off
 door for a mechanical op on an existing todo. If the todo carries
 `meta.llm_tier`, the dispatcher additionally mints a `plan_tick`
-on it — clear it first (`edit(meta={'llm_tier': None})`) or
+on it — clear it first (`create {"path": "todo/edit", "id": "<todo>", "meta": {"llm_tier": null}}`) or
 expect both jobs. A `run_slice` dispatch is a real build: it
 launches the lane's vendor in its own clone, keeps the work in the
 build host's hub and, on green, lands it. For the usual submit
@@ -85,21 +83,17 @@ instead of minting.
 **B. Executor lane (`meta.executor`) — for a todo you mint now.**
 `meta.executor`/`meta.job_type`/`meta.params` are create-time
 fields: the agent edit doors exclude `executor`/`job_type`
-(`edit` takes plan keys and `params`; `tag(meta=)` takes
+(`todo/edit` takes plan keys and `params`; `todo/tag` with `meta` takes
 `llm_tier`/`llm_select`/`schedule`/`budget_usd`/…), so mint the
 intent fresh — or use shape A, which covers existing todos.
 To point an existing todo at the LLM planner instead of a lane,
-`tag(kind='todo', id=N, meta={'llm_tier': 'opus'})` — the
+`create {"path": "todo/tag", "id": "<N>", "meta": {"llm_tier": "opus"}}` — the
 dispatcher also picks up `llm_tier`-set leaves and mints a
 `plan_tick` job (a tick on the todo itself, not a lane build).
 
 ```python
-put(kind='todo', text='Diagnose gripe:42 — rate-limit edge case',
-    meta={'executor': 'claude_inproc', 'job_type': 'diagnose_gripe',
-          'params': {'gripe_id': 42}},  # required — the dispatcher
-    #   copies meta.params verbatim; the fixes link does NOT fill it
-    args={'parent_id': <parent_todo>})
-link(kind='todo', id=<new_todo>, target='gripe:42', rel='fixes')
+create {"path": "todo/put", "text": "Diagnose gripe:42 — rate-limit edge case", "meta": {"executor": "claude_inproc", "job_type": "diagnose_gripe", "params": {"gripe_id": 42}}, "parent_id": "<parent_todo>"}  # required — the dispatcher; copies meta.params verbatim; the fixes link does NOT fill it
+create {"path": "todo/link", "id": "<new_todo>", "target": "gripe:42", "rel": "fixes"}
 # → the dispatch worker mints the job on its next pass — minutes,
 #   not seconds (one SYS cycle, 15-18 min observed); see
 #   precis-minter-help for the full contract.
@@ -108,21 +102,18 @@ link(kind='todo', id=<new_todo>, target='gripe:42', rel='fixes')
 ## The contract every job submit must satisfy
 
 * **Every new job must declare its parent todo.** A submit
-  without one is refused at `put` time with a next hint. On the
-  advertised `put` schema only the core keys are named — the job
-  fields ride `args={...}`:
+  without one is refused at `job/put` time with a next hint. The job
+  fields are plain arguments of `job/put`:
 
 ```python
-put(kind='job', link='gripe:42', rel='fixes',
-    args={'parent_id': <todo_id>, 'job_type': 'fix_gripe'})
+create {"path": "job/put", "link": "gripe:42", "rel": "fixes", "parent_id": "<todo_id>", "job_type": "fix_gripe"}
 ```
 
   `parent_id`, `job_type`, `executor`, `params`, `idem_key`,
-  `requires`, `prio`, `origin` all go inside `args=` (a bare
-  top-level spelling still reaches the handler but returns a
-  deprecation note — `args=` is the documented channel).
+  `requires`, `prio` and `origin` are all plain top-level
+  arguments of `job/put`.
 * **The canonical path is `meta.executor` on a todo + the
-  dispatch worker** (recipe B above). Direct `put(kind='job')`
+  dispatch worker** (recipe B above). Direct `create {"path": "job/put"}`
   works for ad-hoc submits but skips the auto_check injection —
   see `precis-minter-help` for the full pattern.
 * **A failed job tags its parent — with bounded self-healing.**
@@ -144,7 +135,7 @@ put(kind='job', link='gripe:42', rel='fixes',
   still-recoverable parks per-leaf and finals as one aggregate.
   A terminally parked leaf carries BOTH `child-failed-final` AND its
   last open `child-failed:<job_id>` tag; clearing them takes the
-  retry verb or a single two-tag `tag(remove=…)`
+  retry verb or a single two-tag `todo/tag` call with `remove`
   ([[precis-job-ops-help]]) — removing `child-failed-final` on its
   own does not stick.
 
@@ -154,8 +145,7 @@ A content-class job failure tags the parent todo `child-failed:<job_id>`
 (the "child-failed-parked" state). The sweeper's `unpark` phase retries it
 on a 12 h / 24 h / 48 h cool-down, cap 3; only `child-failed-final` means
 the substrate gave up. The full rules are the "A failed job tags its
-parent" bullet above; the manual retry verb is `put(kind='job', id=N,
-mode='retry')` — [[precis-job-ops-help]]. Infra-class failures
+parent" bullet above; the manual retry verb is `create {"path": "job/put", "id": "<N>", "mode": "retry"}` — [[precis-job-ops-help]]. Infra-class failures
 (`swept:claim-orphaned`, `infra:child-killed`) never park the parent — a
 fresh attempt is minted instead.
 
@@ -188,9 +178,7 @@ the todo on the next pass.
 **Ad-hoc (direct submit) — when you want to skip the intent layer:**
 
 ```python
-put(kind='job', link='gripe:42', rel='fixes',
-    args={'parent_id': <some_todo_id>,   # required — no orphan jobs
-          'job_type': 'fix_gripe'})
+create {"path": "job/put", "link": "gripe:42", "rel": "fixes", "parent_id": "<some_todo_id>", "job_type": "fix_gripe"}  # required — no orphan jobs
 # → created job id=101
 ```
 
@@ -198,7 +186,7 @@ put(kind='job', link='gripe:42', rel='fixes',
 OFF, so submit it only by hand.)
 
 Executors: `claude_inproc` (offline `claude -p` on the agent host —
-the default, you usually don't set `'executor'` in `args=`),
+the default, you usually don't set `executor`),
 `ssh_node` (remote GPU-node compute, e.g. `struct_relax`),
 `job_inproc` (deterministic in-proc work orders — `embed_batch`,
 `derived_drain`, `pcb_*`, `datasheet_pull`, `paper_pull`), and
@@ -206,7 +194,7 @@ the default, you usually don't set `'executor'` in `args=`),
 e.g. `good_search`). Each executor has a drain pass in the worker
 rotation named after it — `job_claude_inproc`, `job_ssh_node`,
 `job_inproc`, `job_coordinator` (one coordinator slice per pass) —
-plus `minter` (mints `kind='job'` children under executor-bearing
+plus `minter` (mints job children under executor-bearing
 todos), `sweeper` (fails claim-orphaned `STATUS:running` jobs),
 `diagnose_scan` (mints `diagnose_gripe` jobs), and `materialize`
 (mints `embed_batch` / `derived_drain` work orders above the
@@ -232,22 +220,22 @@ relations.
 fix_gripe job), so a duplicate submit returns the same job id
 while an earlier attempt is still queued or running. Once the
 prior attempt is terminal (`STATUS:succeeded` / `failed` /
-`cancelled`), a fresh attempt is created. Set it explicitly in
-`args=` (`args={'idem_key': '<key>'}`) when the default is wrong.
+`cancelled`), a fresh attempt is created. Set it explicitly with
+`idem_key` when the default is wrong.
 
 There is no auto-retry — failures stay failed until you ask for
 another attempt.
 
 ## Why didn't my job run?
-## My put(kind='job', ...) was rejected — why?
+## My job/put was rejected — why?
 
-Rejection reasons surfaced at `put` time, not later:
+Rejection reasons surfaced at `job/put` time, not later:
 
 - **Missing `parent_id`** — every new job must
   declare its parent todo. The error names the canonical
   dispatch-from-todo pattern.
 - **Bad `parent_id`** — the integer doesn't address a live
-  `kind='todo'` ref.
+  todo ref.
 - Unknown `job_type` — not in the registry.
 - Executor doesn't list this `job_type` in its
   `COMPATIBLE_EXECUTORS` set.
@@ -276,11 +264,8 @@ release-fix), [[precis-job-observe-help]] (compute + code).
 ## Roll up job duration and cost or read recent worker logs
 
 ```python
-search(kind='job', view='count', args={
-    'job_type': 'run_slice', 'group_by': 'meta.lane,meta.model,state',
-    'agg': 'avg:meta.wall_seconds,sum:meta.usage.usd',
-})
-get(kind='job', id='/logs?since=30m&counts=1')
+search {"t": "job", "view": "count", "job_type": "run_slice", "group_by": "meta.lane,meta.model,state", "agg": "avg:meta.wall_seconds,sum:meta.usage.usd"}
+get {"path": "job/get", "id": "/logs?since=30m&counts=1"}
 ```
 
 Each aggregate reports its numeric sample size as `n=`. Add

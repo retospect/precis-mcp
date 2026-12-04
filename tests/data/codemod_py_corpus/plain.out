@@ -1,0 +1,15 @@
+"""Docstring with get(kind='memory', id='me1') stays."""
+
+
+def hints() -> list[str]:
+    return [
+        'get {"path": "paper/get", "id": "pa1"}',
+        'search {"t": "paper,web", "q": "x"}',
+        'create {"path": "memory/put", "text": "it\'s", "tags": ["a", "b"]}',
+        'create {"path": "draft/edit", "id": "dc1", "from": "x"}',
+        'destroy {"path": "todo/delete", "id": "td5"}',
+        'create {"path": "memory/tag", "id": "me1", "add": ["STATUS:open"]}',
+        'search {"q": "a", "page_size": 5}',
+        'get {"path": "calc/eval", "q": "1+1"}',
+        "no calls here, only link(s) and x.get(1)",
+    ]

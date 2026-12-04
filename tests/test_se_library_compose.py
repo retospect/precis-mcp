@@ -234,8 +234,8 @@ def test_series_arithmetic_with_pss_scaling_and_the_unknown_mark(
     assert "bistable ✓ (2 states, no thermal path)" in nopss
     # Header honesty: counts + the Next ops script for the top row.
     assert "2 switch(es) × 1 spacer(s) from 3 library block(s)" in body
-    assert "{'op': 'instance_block', 'name': 's1', 'template': 'azo#u'}" in body
-    assert "{'op': 'connect', 'a': 's1.p0', 'b': 'p1.p0'}" in body
+    assert '{"op": "instance_block", "name": "s1", "template": "azo#u"}' in body
+    assert '{"op": "connect", "a": "s1.p0", "b": "p1.p0"}' in body
 
 
 def test_never_empty_nearest_miss_shows_distances(
@@ -274,7 +274,7 @@ def test_blocks_without_length_rows_are_skipped_and_counted(
     )
     body = handler.search(compose={"delta": [3, 4], "n_max": 2}).body
     assert "1 switch(es) × 0 spacer(s) from 2 library block(s)" in body
-    assert "1 block(s) carry no length facts — put(kind='material'" in body
+    assert '1 block(s) carry no length facts — create {"path": "material/put"' in body
     assert "plain#b" not in "\n".join(_row_lines(body))
 
 
@@ -285,7 +285,7 @@ def test_no_switch_in_the_library_says_nothing_to_compose(
     body = handler.search(compose={"delta": [3, 4]}).body
     assert body.startswith("no library block carries a delta_length row")
     assert "1 spacer(s)" in body
-    assert "property='delta_length'" in body
+    assert '"property": "delta_length"' in body
 
 
 # ── derived n_max/m_max bounds (gr356739) ───────────────────────────────
@@ -420,9 +420,9 @@ def test_lever_row_ranks_a_rotary_unit_plus_an_arm_by_tip_stroke(
     assert "family: chain" in chain_row
     assert lines.index(chain_row) > 0
     # The Next ops script: rotary + arm, connected at the rotating port.
-    assert "{'op': 'instance_block', 'name': 'r1', 'template': 'hinge#u'}" in body
-    assert "{'op': 'instance_block', 'name': 'a1', 'template': 'spacer#u'}" in body
-    assert "{'op': 'connect', 'a': 'r1.p1', 'b': 'a1.p0'}" in body
+    assert '{"op": "instance_block", "name": "r1", "template": "hinge#u"}' in body
+    assert '{"op": "instance_block", "name": "a1", "template": "spacer#u"}' in body
+    assert '{"op": "connect", "a": "r1.p1", "b": "a1.p0"}' in body
 
     # The chain wins: the box brackets azo's 200 Å, nowhere near any
     # lever's tip stroke over this library's tiny sub-nm envelope.

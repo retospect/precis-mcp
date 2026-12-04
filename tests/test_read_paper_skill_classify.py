@@ -165,7 +165,7 @@ def test_machine_reader_classification_without_meta_is_refused(
 
 def test_skill_names_the_door_where_it_shows_the_call() -> None:
     step = _step(_skill_text(), 2)
-    assert 'rel="instance-of"' in step
+    assert '"rel": "instance-of"' in step
     assert "proposal" in step
     assert _REFUSAL in step
 

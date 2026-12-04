@@ -27,7 +27,9 @@ from precis.utils import handle_registry
 
 def _proj(hub: Hub) -> int:
     t = TodoHandler(hub=hub).put(text="proj", meta={"rotation_root": True})
-    return int(t.body.split("id=")[1].split()[0].rstrip(",.()"))
+    match = re.search(r'"id": (\d+)', t.body)
+    assert match is not None, t.body
+    return int(match[1])
 
 
 def _mk_paper(store: Store, *, slug: str, title: str, text: str) -> tuple[int, int]:

@@ -6,7 +6,7 @@
     <h1 class="text-lg font-semibold font-mono">{{ ref }}</h1>
     <p class="text-xs text-fg-subtle">
       <a href="/python/" class="underline">python</a>
-      · <span class="font-mono">get(kind='python', id='{{ ref }}'{% if view %}, view='{{ view }}'{% elif extent %}, extent='{{ extent }}'{% endif %})</span>
+      · <span class="font-mono">get {"path": "python/get", "id": "{{ ref }}"{% if view %}, "view": "{{ view }}"{% elif extent %}, "extent": "{{ extent }}"{% endif %}}</span>
     </p>
   </div>
   <form method="get" action="/python/" class="flex gap-1">

@@ -155,12 +155,11 @@ class TestGetList:
     def test_pagination_hint_round_trips_via_args(
         self, store: Store, handler: TagHandler
     ) -> None:
-        """``get`` has no top-level ``page=``/``scope=`` kwargs
-        (``get(kind='tag', page=2)`` died at the verb boundary) — the
-        working channel is ``args=``, which the real
-        dispatcher flattens back onto ``TagHandler.get``'s own params.
-        The dispatch closure below mirrors that flattening."""
-        from precis.tools.command_parser import parse_command
+        """The pagination hint is a flat v1 call (``"page": 2`` beside the
+        path, no nested ``args``) that the dispatcher hands to
+        ``TagHandler.get``'s own params. The dispatch closure below
+        mirrors that."""
+        from precis.mcpd.calls import parse
         from tests.hintcheck import assert_hints_round_trip
 
         ref = _seed_paper(store, slug="paginated-hint")
@@ -184,10 +183,10 @@ class TestGetList:
         # have TypeError'd there (swallowed by **_kw, silently ignored) or
         # (via the real dispatcher) raised BadInput at the verb boundary.
         hints = assert_hints_round_trip(resp.body, dispatch, whole_body=True)
-        page_hints = [h for h in hints if "args=" in h]
-        assert page_hints, f"expected the args= pagination hint: {hints!r}"
-        _, kwargs = parse_command(page_hints[0])
-        assert kwargs["args"] == {"page": 2}
+        page_hints = [h for h in hints if '"page": 2' in h]
+        assert page_hints, f"expected the page=2 pagination hint: {hints!r}"
+        _, _, kwargs = parse(page_hints[0])
+        assert kwargs == {"page": 2}
         # The flattened call actually advances the page — content that
         # wasn't visible on page 1 shows up on the hint's target page (the
         # hint itself doesn't carry page_size= — same page_size the caller

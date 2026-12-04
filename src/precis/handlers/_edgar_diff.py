@@ -300,8 +300,8 @@ def render_diff(*, store: Store, ref: Ref, apply_tags: bool = True) -> Response:
                 f"# {handle} — no prior filing to compare\n\n"
                 "No earlier same-form filing for this company has been "
                 "ingested. Ingest the prior one first:\n"
-                f"  get(kind='edgar', id='ticker:<symbol>')  # list filings\n"
-                f"  get(kind='edgar', id='<prior-accession>') # ingest it"
+                f'  get {{"path": "edgar/get", "id": "ticker:<symbol>"}}  # list filings\n'
+                f'  get {{"path": "edgar/get", "id": "<prior-accession>"}} # ingest it'
             )
         )
 

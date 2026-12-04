@@ -62,9 +62,8 @@ Live state at invocation:
 
 1. **Specs.** Specifications live in graph memory, not files
    ([[precis-spec-help]]). Read the inventory —
-   `search(kind='memory', tags=['spec:*'], view='toc')` for every spec
-   root, then `search(kind='todo', view='doable', args={'under':
-   '<programme todo root>'})` for the next doable slice per programme: the
+   `search {"t": "memory", "tags": ["spec:*"], "view": "toc"}` for every spec
+   root, then `search {"t": "todo", "view": "doable", "under": "<programme todo root>"}` for the next doable slice per programme: the
    plan todos, not the memory nodes, say what is actually open. Skip a
    slice whose todo carries a future `due:YYYY-MM-DD` — a deliberate park,
    not open work. **Prune built design as you go** (same as closing a
@@ -81,20 +80,19 @@ Live state at invocation:
    session. Inflight has no thread column — match a tree to a thread by
    its purpose line and say the match is inferred. Flag both mismatches
    (active with no session, dormant with one). Then, for every `gr<id>` a
-   thread file names, check live status (`get(kind='gripe', id=N)`): a
+   thread file names, check live status (`get {"path": "gripe/get", "id": "<N>"}`): a
    closed gripe still ranked is a stale pointer to delete in the owner's
    file (keep "resolved, do not reopen" tombstones) — half the thread
    files were stale this way at the 2026-09-30 pillar review. Open gripes
    that no thread and no spec names are orphans; list them by pillar for
    [[pillar-review]] rather than placing them here.
-2. **Gripes.** `get(kind='gripe', id='/open')` (the bug tracker). Tracked
+2. **Gripes.** `get {"path": "gripe/get", "id": "/open"}` (the bug tracker). Tracked
    but **not auto-worked** — flag stale or high-impact ones. **Close the
    truly-fixed ones as you go:** if an open gripe's fix sha is in
    `origin/prod` (`git fetch origin prod`, then
    `git merge-base --is-ancestor <sha> origin/prod`), it is not
    open work — leave a one-line resolution comment naming the sha, then
-   close it (`put(kind='gripe', id=N, text='resolved: <sha> (r<N>) — <how verified>',
-   tags=['STATUS:done'])`; never delete a fixed gripe). Merged to `main` but
+   close it (`create {"path": "gripe/put", "id": "<N>", "text": "resolved: <sha> (r<N>) — <how verified>", "tags": ["STATUS:done"]}`; never delete a fixed gripe). Merged to `main` but
    not deployed: leave it open and say so. Leave it open too when its body or
    comments name a pending human or browser check that nobody has reported
    passing. A gripe stays open only if it is genuinely unfixed or unverified.
@@ -130,20 +128,20 @@ Live state at invocation:
 
 ## Prod factory queue
 
-4. **Todos.** `search(kind='todo', view='attention')`
-   (asking-user + failed children) and `search(kind='todo', view='doable')`
-   (what the loop picks up next). NB: these are `search(...)` calls, not
-   `get(...)`. This is the only substrate that acts on itself.
+4. **Todos.** `search {"t": "todo", "view": "attention"}`
+   (asking-user + failed children) and `search {"t": "todo", "view": "doable"}`
+   (what the loop picks up next). NB: these are `search` calls, not
+   `get` calls. This is the only substrate that acts on itself.
 4-cfp. **WATCH-tagged calls (cfp re-check).** Run
    `scripts/prod-precis maintenance cfp-watch` (bounded: 25 fetches, refs checked
-   <20h ago skipped), then list `search(kind='alert', q='cfp_watch')`.
+   <20h ago skipped), then list `search {"t": "alert", "q": "cfp_watch"}`.
    Each open alert is a call page whose text or deadline dates changed since
    the last check: surface it under the prod queue with the cfp id and the
    old -> new dates from the alert detail. The weekly `cfp_watch` scheduler
    cadence does the same without you.
 4a. **The owner's queue — `waiting-for:<login>`.** Before mining memory or
    chat for "things Reto still has to do", list the durable queue:
-   `search(kind='todo', tags=['waiting-for:reto'])` (skill
+   `search {"t": "todo", "tags": ["waiting-for:reto"]}` (skill
    `precis-user-queue-help`; the tag value is the person's login exactly as
    `refs.owner_login` stores it — the same string files and lists). Every
    decision, credential, approval or chore that only the owner can do
@@ -168,8 +166,8 @@ Live state at invocation:
    or you need to drill deeper. Find it with
    `scripts/prod-psql "SELECT ref_id, created_at FROM refs WHERE
    kind='draft' AND meta->>'author'='doctor' ORDER BY created_at DESC LIMIT
-   1"`, then `get(kind='draft', id='dr<ref_id>')` for the outline and
-   `get(kind='draft', id='dc<chunk>')` for a full section (the
+   1"`, then `get {"path": "draft/get", "id": "dr<ref_id>"}` for the outline and
+   `get {"path": "draft/get", "id": "dc<chunk>"}` for a full section (the
    `dr…~dc…` selector form returns NotFound, gr477862). The doctor
    classifies only what it alerts on: still run the per-host histogram
    below — it costs one query and catches a hot pass the report missed.
@@ -317,7 +315,7 @@ Live state at invocation:
      analogue of the "spin-loop spike usually means redeploy, not new bug" rule.
 
    Only after both gates: file each distinct, *confirmed-live* root cause as a
-   `gripe` (`put(kind='gripe', ...)`; `PRIO:` is one of
+   `gripe` (`create {"path": "gripe/put"}`; `PRIO:` is one of
    low/normal/high/urgent) so it enters substrate 1, or fix it
    directly.
 

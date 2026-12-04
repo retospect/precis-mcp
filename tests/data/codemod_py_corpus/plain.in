@@ -1,0 +1,15 @@
+"""Docstring with get(kind='memory', id='me1') stays."""
+
+
+def hints() -> list[str]:
+    return [
+        "get(kind='paper', id='pa1')",
+        'search(kind="paper,web", q="x")',
+        "put(kind='memory', text=\"it's\", tags=['a', 'b'])",
+        "edit(kind='draft', id='dc1', args={'from': 'x'})",
+        "delete(kind='todo', id='td5')",
+        "tag(kind='memory', id='me1', add=['STATUS:open'])",
+        "search(kind='*', q='a', limit=5)",
+        "get(kind='calc', id='1+1')",
+        "no calls here, only link(s) and x.get(1)",
+    ]

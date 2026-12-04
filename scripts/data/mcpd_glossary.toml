@@ -1,0 +1,444 @@
+# Starting texts for the wrapper generator (scripts/gen_mcpd_wrappers.py).
+# One table per argument name: `text` says what the argument does and is the
+# clause before ", e.g. <example>"; `example` is written as the value would
+# be in the help text (quotes included). A boolean or Literal parameter has no
+# example. A worker corrects a line where its kind differs; nothing here is
+# read at run time.
+
+[id]
+text = "The ref to act on: its handle, slug or id"
+example = "\"me47\""
+
+[mode]
+text = "How the call works; the accepted values are the kind's own"
+example = "\"replace\""
+
+[rel]
+text = "The link relation, a slug"
+example = "\"related-to\""
+
+[q]
+text = "What to look for, in plain words"
+example = "\"heat transfer\""
+
+[view]
+text = "Which display variant to give; the accepted values are the kind's own"
+example = "\"list\""
+
+[reason]
+text = "Why the change is made, kept with the change so a later reader can see it"
+example = "\"duplicate of me12\""
+
+[extent]
+text = "How far around the ref to read: a rung of the fisheye ladder, optionally with the suffix +recall"
+example = "\"fisheye\""
+
+[page_size]
+text = "How many results at most on one page, up to 100"
+example = "20"
+
+[tags]
+text = "Tags to put on, each a plain tag or AXIS:value"
+example = "[\"SPACE:repo-dev\"]"
+
+[text]
+text = "The body text to write"
+example = "\"Check the cooling loop before Friday.\""
+
+[target]
+text = "The thing to link to, as a handle or kind:id"
+example = "\"me47\""
+
+[limit]
+text = "How many rows at most"
+example = "20"
+
+[cursor]
+text = "Where the last page ended, as the previous answer's next line gives it"
+example = "\"<cursor from the answer>\""
+
+[meta]
+text = "Extra fields kept with the ref, as a JSON object"
+example = "{\"note\": \"checked\"}"
+
+[dry_run]
+text = "Say what would change and change nothing"
+
+[of_kind]
+text = "With view \"links\", only links to refs of this kind"
+example = "\"memory\""
+
+[add]
+text = "Tags to add"
+example = "[\"STATUS:open\"]"
+
+[remove]
+text = "Tags to remove"
+example = "[\"STATUS:open\"]"
+
+[meta_key]
+text = "With view \"raw\", show only this one field of the ref's meta, whole"
+example = "\"job_type\""
+
+[since]
+text = "Only things from after this point: a date, a span such as 30m, or with view \"diff\" a content hash"
+example = "\"2026-11-01\""
+
+[until]
+text = "Only things before this point: a date or a span such as 30m"
+example = "\"2026-12-01\""
+
+[page]
+text = "Which page of the results, counting from 1"
+example = "2"
+
+[title]
+text = "The short header of the ref, one line"
+example = "\"Cooling loop check\""
+
+[closed_since]
+text = "Only refs closed after this point, as an ISO date or time"
+example = "\"2026-11-20\""
+
+[closed_until]
+text = "Only refs closed before this point, as an ISO date or time"
+example = "\"2026-12-01\""
+
+[tag_prefixes]
+text = "Which tag axes to show as chips on each row, comma-separated"
+example = "\"thread,fix\""
+
+[link]
+text = "A thing to link the new ref to, as a handle or kind:id"
+example = "\"me47\""
+
+[unlink]
+text = "A thing to take the link to away from, as a handle or kind:id"
+example = "\"me47\""
+
+[untags]
+text = "Tags to take off"
+example = "[\"STATUS:open\"]"
+
+[offset]
+text = "Where in the list to continue; the previous answer's next line gives it"
+example = "0"
+
+[under]
+text = "Only refs below this ref on the part-of tree, or instances of this taxon (a list: of every one); without q, newest first"
+example = "\"tn12\""
+
+[max_bytes]
+text = "How many bytes of answer to read at most before the answer pages"
+example = "65536"
+
+[status]
+text = "Only refs with this STATUS tag value"
+example = "\"open\""
+
+[scope]
+text = "Which part to search: a ref, a handle or a slug"
+example = "\"pa5\""
+
+[direction]
+text = "With view \"links\", which edges to show: \"out\", \"in\" or \"both\""
+example = "\"out\""
+
+[depth]
+text = "With under, how many levels down to go; 1 is direct members"
+example = "1"
+
+[space]
+text = "Only refs tagged with this SPACE value"
+example = "\"repo-dev\""
+
+[project]
+text = "Only things of this project"
+example = "\"td575121\""
+
+[relation]
+text = "Only links of this relation, a slug"
+example = "\"part-of\""
+
+[src_kind]
+text = "Only links that start at a ref of this kind"
+example = "\"memory\""
+
+[dst_kind]
+text = "Only links that end at a ref of this kind"
+example = "\"finding\""
+
+[include_structural]
+text = "Also show structural relations and system provenance links, which are left out by default"
+
+[count]
+text = "Give only the number, without the rows"
+
+[endpoint]
+text = "Which end of a link the kind and space filters apply to: \"src\", \"dst\" or \"either\""
+example = "\"src\""
+
+[sort]
+text = "How to order the rows"
+example = "\"recency\""
+
+[event_id]
+text = "The id of one log event to read in full"
+example = "1204"
+
+[payload_offset]
+text = "With event_id, the character where the stored text of the event is read from"
+example = "4000"
+
+[group_by]
+text = "With view \"count\", what to count by: state, meta.<key> or tag:<axis>, comma-separated"
+example = "\"state\""
+
+[agg]
+text = "With view \"count\" and group_by, a figure to work out per group, as avg, sum, min or max of a meta key"
+example = "\"avg:meta.cost\""
+
+[id_min]
+text = "Only refs whose number is at least this"
+example = "1000"
+
+[id_max]
+text = "Only refs whose number is at most this"
+example = "2000"
+
+[comments]
+text = "How many comments to show, newest last"
+example = "5"
+
+[exclude_ref_ids]
+text = "Refs to leave out of the results, by number"
+example = "[12, 13]"
+
+[include_ref_ids]
+text = "Only these refs may appear in the results, by number"
+example = "[12, 13]"
+
+[semantic_exclude_ref_ids]
+text = "Refs to leave out of the meaning-based part of the search, by number"
+example = "[12, 13]"
+
+[chunk_scope]
+text = "Which part of a ref the search reads: its title or its body"
+example = "\"title\""
+
+[include_speculative]
+text = "Also search text that is marked speculative, which is left out by default"
+
+[refresh]
+text = "Fetch again instead of reading the stored copy"
+
+[no_fetch]
+text = "Read only what is stored; never fetch anything new"
+
+[literal]
+text = "Match the query as an exact string, not as words"
+
+[ttl_days]
+text = "How many days a stored answer counts as fresh"
+example = "7"
+
+[context]
+text = "With id and q, how many lines around each match to show (default 3)"
+example = "5"
+
+[where]
+text = "On which side of the matched text to put the new text: \"before\" or \"after\""
+
+[find]
+text = "The text to find in the body; it must be unique unless match says otherwise"
+example = "\"old wording\""
+
+[match]
+text = "Which occurrence of the find text to act on: \"unique\", \"first\", \"all\" or \"nth\""
+example = "\"unique\""
+
+[nth]
+text = "With match \"nth\", which occurrence, counting from 1"
+example = "2"
+
+[note]
+text = "A short remark kept with the change"
+example = "\"checked on the bench\""
+
+[name]
+text = "The name to give or look up"
+example = "\"cooling-loop\""
+
+[source]
+text = "Where the data came from"
+example = "\"datasheet\""
+
+[idem_key]
+text = "A key of your own; a second create with the same key returns the first ref instead of making a copy"
+example = "\"outage-2026-11-13:2\""
+
+[prio]
+text = "The priority from 1 (hottest) to 10 (coldest)"
+example = "3"
+
+[auto_refresh_days]
+text = "After how many days the ref is due for a fresh look"
+example = "30"
+
+[body]
+text = "The longer text of the ref, below its header"
+example = "\"Details of the plan.\""
+
+[comment]
+text = "The number of the comment to act on"
+example = "3"
+
+[restore]
+text = "Bring back a comment that was hidden"
+
+[base_sha]
+text = "The content hash the edit was made against; the edit is refused if the text has changed since"
+example = "\"3f9a2c\""
+
+[force]
+text = "Go ahead although the check would refuse"
+
+[confirm]
+text = "The word that confirms a step that cannot be undone"
+example = "\"yes\""
+
+[superseded_by]
+text = "The ref that replaces this one, so a later read can name it"
+example = "\"me48\""
+
+[queries]
+text = "More ways to word the same question, each searched and merged with q"
+example = "[\"thermal resistance of a heat sink\"]"
+
+[answers]
+text = "Passages that would answer the question, each searched and merged with q"
+example = "[\"The resistance falls as the fin area grows.\"]"
+
+[per_paper]
+text = "How many hits at most from one paper"
+example = "3"
+
+[unique_per]
+text = "What one row stands for: \"paper\" or \"chunk\""
+example = "\"paper\""
+
+[good]
+text = "Run a deeper search as a background job and return its handle instead of hits"
+
+[author]
+text = "Only records by this author, a surname or a full name"
+example = "\"Fourier\""
+
+[authors]
+text = "The authors, one name each"
+example = "[\"J. Fourier\"]"
+
+[year]
+text = "The year of publication"
+example = "2021"
+
+[doi]
+text = "The DOI of the paper"
+example = "\"10.1000/xyz123\""
+
+[arxiv]
+text = "The arXiv id of the paper"
+example = "\"2301.01234\""
+
+[url]
+text = "The address of the page"
+example = "\"https://example.org/page\""
+
+[host]
+text = "The host name"
+example = "\"alpha\""
+
+[days]
+text = "How many days back"
+example = "7"
+
+[ids]
+text = "The refs to act on, as a list of handles"
+example = "[\"me47\", \"me48\"]"
+
+[exclude]
+text = "Things to leave out of the results"
+example = "[\"pa5\"]"
+
+[reach]
+text = "Which sources to search: \"both\", \"local\" (held here) or \"remote\""
+example = "\"both\""
+
+[has_fulltext]
+text = "Only papers whose full text is held"
+
+[ops]
+text = "A list of edits to apply together, each a JSON object"
+example = "[{\"find\": \"old\", \"text\": \"new\"}]"
+
+# Keys the runtime reads above the handler (precis.mcpd._inventory.RUNTIME_KEYS)
+
+[ring]
+text = "With extent, which rings to show, as an object of filters"
+example = "{\"space\": \"scratch\"}"
+
+[axis]
+text = "With a taxon under, the axis its instance-of links take"
+example = "\"object\""
+
+[folder]
+text = "Only refs in this folder or below it, by folder id or name"
+example = "12"
+
+[uncited]
+text = "Leave out sources this draft already cites, by draft handle"
+example = "\"dr12\""
+
+[cited]
+text = "Only sources this draft already cites, by draft handle"
+example = "\"dr12\""
+
+[hubbed]
+text = "true keeps only papers a finding hub cites; false leaves them out"
+
+[novel_for]
+text = "Leave out sources judged not useful for this memory or question, by handle"
+example = "\"me12\""
+
+[canon]
+text = "Widen the terms to their taxon name and aliases, and rank that taxon's instances higher"
+
+[angle]
+text = "Spray diverse hits at this cosine from like or q"
+example = "0.5"
+
+[like]
+text = "Seed the spray from this ref or chunk"
+example = "\"me12\""
+
+[n]
+text = "With angle or like, how many spray hits"
+example = "8"
+
+[key]
+text = "With view \"meta\", the one meta key whose values to list"
+example = "\"params\""
+
+[bucket]
+text = "With view \"flow\", the time bucket; \"day\" is the default"
+
+[exhausted]
+text = "With view \"stubs\", only stubs whose automatic fetch gave up (the hand-fetch list)"
+
+[trust]
+text = "The trust payload: origin on a write, or with mode \"trust\" the act (confidence, reason, expected_sha)"
+example = "{\"origin\": \"generated\"}"
+
+[writer]
+text = "Who wrote it: a model id and/or a person"
+example = "{\"model\": \"claude-opus-5-5\"}"

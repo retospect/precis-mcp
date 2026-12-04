@@ -328,7 +328,7 @@ def test_handler_callgraph_renders_end_to_end(handler: PythonHandler) -> None:
     assert "Next:" not in out.body
     shallow = handler.get(id="r", view="callgraph", entry="pkg.m.main", depth=1)
     assert "[truncated]" in shallow.body
-    assert "'entry': 'pkg.m.main', 'depth': 3}" in shallow.body
+    assert '"entry": "pkg.m.main", "depth": 3}' in shallow.body
 
 
 # ---------------------------------------------------------------------------

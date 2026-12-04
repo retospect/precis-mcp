@@ -31,6 +31,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from precis.errors import BadInput
+from precis.mcpd.verbcall import render_verb
 from precis.store.types import Tag
 from precis.todo import TERMINAL_TODO_STATUSES
 from precis.utils.eye_render import (
@@ -627,7 +628,7 @@ def _sub_hub_lines(
     me = handle_registry.try_format("memory", ref_id) or f"me{ref_id}"
     return [
         (
-            f"tag(kind='memory', id='{me}', add=['section:index'])",
+            f"{render_verb('tag', 'memory', id=str(me), add=['section:index'])}",
             f"{live_children} part-of children — a hub lists them uncapped",
         )
     ]
@@ -741,7 +742,7 @@ def _placement_hints(
         for hid in ranked[:_HINT_HUBS]:
             lines.append(
                 (
-                    f"link(kind='memory', id='{me}', target='{h(hid)}', rel='part-of')",
+                    f"{render_verb('link', 'memory', id=str(me), target=str(h(hid)), rel='part-of')}",
                     f"file this under hub {h(hid)}",
                 )
             )
@@ -761,8 +762,7 @@ def _placement_hints(
         for gid in gotchas[:_HINT_GOTCHAS]:
             lines.append(
                 (
-                    f"link(kind='memory', id='{h(gid)}', target='{me}', "
-                    "rel='qualifies')",
+                    f"{render_verb('link', 'memory', id=str(h(gid)), target=str(me), rel='qualifies')}",
                     f"mark gotcha {h(gid)} as applying to this thread",
                 )
             )
@@ -770,7 +770,7 @@ def _placement_hints(
     if len(body) > _VERBATIM_CAP:
         lines.append(
             (
-                "get(kind='skill', id='how-to-split-memory')",
+                'get {"path": "skill/get", "id": "how-to-split-memory"}',
                 f"Memory too large ({len(body)} > {_VERBATIM_CAP} goal).",
             )
         )
@@ -778,7 +778,7 @@ def _placement_hints(
         types = " | ".join(f"section:{t}" for t in SECTION_TYPES)
         lines.append(
             (
-                f"tag(kind='memory', id='{me}', add=['section:threads'])",
+                f"{render_verb('tag', 'memory', id=str(me), add=['section:threads'])}",
                 f"type this node (one of {types})",
             )
         )
@@ -828,7 +828,7 @@ def _hubless_lines(
         score = f" ({dup_score:.2f})" if dup_score is not None else ""
         lines.append(
             (
-                f"get(kind='{dup_kind}', id='{target}')",
+                f"{render_verb('get', dup_kind, id=str(target))}",
                 f"nearest existing{score} — same subject? edit it "
                 "instead of keeping both",
             )
@@ -842,13 +842,13 @@ def _hubless_lines(
         target = handle_registry.try_format(kind, rid) or f"{kind}:{rid}"
         lines.append(
             (
-                f"link(kind='memory', id='{me}', target='{target}', rel='related-to')",
+                f"{render_verb('link', 'memory', id=str(me), target=str(target), rel='related-to')}",
                 "leads to check, not connections",
             )
         )
     lines.append(
         (
-            f"get(kind='memory', id='{me}', extent='fisheye+1hop+recall')",
+            f"{render_verb('get', 'memory', id=str(me), extent='fisheye+1hop+recall')}",
             "see this node's link and recall neighbourhood",
         )
     )
@@ -1077,7 +1077,7 @@ def _thread_dup_lines(
             me = handle_registry.try_format("memory", peer.id) or f"me{peer.id}"
             return [
                 (
-                    f"edit(kind='memory', id='{me}', mode='replace', text='…')",
+                    f"{render_verb('edit', 'memory', id=str(me), mode='replace', text='…')}",
                     f"thread node {me} already covers '{prefix}' — update it "
                     "in place (one thread node per campaign)",
                 )
@@ -1168,8 +1168,7 @@ def narrowing_hints(store: Store, ref_ids: list[int], q: str) -> list[str]:
                 title = ((ref.title if ref else "") or "").strip().splitlines()
                 label = title[0][:60] if title else str(hub)
                 out.append(
-                    f"narrow to hub {label}: search(kind='memory', "
-                    f"q={q!r}, args={{'under': 'me{hub}'}})"
+                    f"narrow to hub {label}: {render_verb('search', 'memory', q=q, under=f'me{hub}')}"
                 )
         counts: dict[str, int] = {}
         tags = store.ref_tags_bulk(ids)
@@ -1181,7 +1180,7 @@ def narrowing_hints(store: Store, ref_ids: list[int], q: str) -> list[str]:
             tag, n = max(counts.items(), key=lambda kv: kv[1])
             if need <= n < len(ids):
                 out.append(
-                    f"narrow to {tag}: search(kind='memory', q={q!r}, tags=[{tag!r}])"
+                    f"narrow to {tag}: {render_verb('search', 'memory', q=q, tags=[tag])}"
                 )
     except Exception:
         log.debug("memory narrowing hints skipped", exc_info=True)

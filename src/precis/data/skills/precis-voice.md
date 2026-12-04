@@ -7,7 +7,7 @@ answers:
   - how do I write a draft that narrates well as spoken audio?
   - how do I handle Japanese or mixed-script narration?
   - what are the two standing voice profiles I can use?
-applies-to: draft narration (render_narration / export_audio, kind='draft')
+applies-to: draft narration (render_narration / export_audio on a draft)
 tags: [drafting]
 kinds: [draft]
 status: active

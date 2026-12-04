@@ -26,7 +26,6 @@ below, so a new kind that adds ``edit`` must pick a policy.
 
 from __future__ import annotations
 
-import ast
 import inspect
 import re
 from pathlib import Path
@@ -46,11 +45,14 @@ from precis.handlers.job import JobHandler
 from precis.handlers.memory import MemoryHandler
 from precis.handlers.quest import QuestHandler
 from precis.handlers.todo import TodoHandler
+from precis.mcpd.calls import extract
+from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from precis.store import Store, Tag
 from precis.tools import core
 from precis.tools.mcp_slim import make_slim_verb
 from tests.conftest import id_of
+from tests.hintcheck import parse_hint
 
 
 def _gripes(hub: Hub, n: int) -> tuple[GripeHandler, list[int]]:
@@ -109,8 +111,8 @@ def test_get_batch_read_hint_selects_first_live(hub: Hub, stale: str) -> None:
     else:
         stale_id = max(ids) + 100_000
     body = handler.get(id=_batch(stale_id, ids[1])).body
-    assert f"get(kind='gripe', id={ids[1]}, view='full')" in body
-    assert f"get(kind='gripe', id={stale_id}" not in body
+    assert f"{render_verb('get', 'gripe', id=ids[1], view='full')}" in body
+    assert f'get {{"path": "gripe/get", "id": {stale_id}' not in body
     # The advertised read must succeed instead of raising Gone/NotFound.
     assert f"# gripe {ids[1]}" in handler.get(id=ids[1], view="full").body
 
@@ -122,8 +124,8 @@ def test_get_batch_without_live_rows_omits_actions(hub: Hub) -> None:
     body = handler.get(id=_batch(ids[0], missing)).body
     assert f"gr{ids[0]}  deleted" in body
     assert f"gr{missing}  not found" in body
-    assert "get(kind=" not in body
-    assert "tag(kind=" not in body
+    assert 'get {"path"' not in body
+    assert '/tag"' not in body
 
 
 def test_get_batch_alert_shows_state(store: Store, hub: Hub) -> None:
@@ -244,7 +246,7 @@ def test_get_batch_summary_names_the_titles_view_only_when_a_title_is_cut(
     a = store.insert_ref(kind="finding", slug=None, title="C" * 200).id
     b = store.insert_ref(kind="finding", slug=None, title="short").id
     cut = handler.get(id=_batch(a, b)).body
-    assert f"get(kind='finding', id=[{a}, {b}], view='titles')" in cut
+    assert f"{render_verb('get', 'finding', id=[a, b], view='titles')}" in cut
     assert "untruncated" in cut
     # nothing cut → no hint pointing at a read the caller doesn't need
     assert "view='titles'" not in handler.get(id=_batch(b)).body
@@ -380,8 +382,8 @@ def test_list_id_refused_cleanly_elsewhere(
     with pytest.raises(BadInput, match="does not take id=") as refused:
         handler.get(id=_batch(1, 2))
     assert "gripe" in str(refused.value.next) and "memory" in str(refused.value.next)
-    assert "get(kind='anki', id=1)" in str(refused.value.next)
-    assert "search(kind='anki'" in str(refused.value.next)
+    assert 'get {"path": "anki/get", "id": 1}' in str(refused.value.next)
+    assert 'search {"t": "anki"' in str(refused.value.next)
     assert "take id=[...]: " in str(refused.value.next)
     assert "anki" not in str(refused.value.next).split("take id=[...]: ")[1]
     # A non-batch kind's link still refuses a list.
@@ -406,7 +408,7 @@ def test_get_batch_memory_renders_full_bodies_in_order(hub: Hub) -> None:
     assert body.index(f"me{missing}  not found") < body.index("long tail line one")
     assert "\n---\n" in body
     assert body.count("Next:") == 1
-    assert f"get(kind='memory', id={second}, extent='fisheye+1hop')" in body
+    assert f"{render_verb('get', 'memory', id=second, extent='fisheye+1hop')}" in body
 
 
 @pytest.mark.parametrize("stale", ["deleted", "missing", "foreign"])
@@ -422,8 +424,8 @@ def test_get_batch_memory_hint_selects_first_live(hub: Hub, stale: str) -> None:
     else:
         stale_id = max(first, second) + 100_000
     body = handler.get(id=_batch(stale_id, second)).body
-    assert f"get(kind='memory', id={second}, extent='fisheye+1hop')" in body
-    assert f"get(kind='memory', id={stale_id}" not in body
+    assert f"{render_verb('get', 'memory', id=second, extent='fisheye+1hop')}" in body
+    assert f'get {{"path": "memory/get", "id": {stale_id}' not in body
     assert "body to read" in handler.eye(id=second, extent="fisheye+1hop").body
 
 
@@ -584,8 +586,8 @@ def test_get_batch_view_pages_whole_blocks(
     assert f"# gripe {ids[0]}" in body and f"# gripe {ids[1]}" in body
     assert f"# gripe {ids[2]}" not in body and f"# gripe {ids[3]}" not in body
     assert (
-        f"2 more — next: get(kind='gripe', id=[{ids[2]}, {ids[3]}], "
-        "view='full')" in body
+        f"2 more — next: {render_verb('get', 'gripe', id=[ids[2], ids[3]], view='full')}"
+        in body
     )
     assert resp.result_count == 2
     # The named continuation is the remaining ids verbatim — re-issuing
@@ -630,8 +632,8 @@ def test_get_batch_view_stated_max_bytes_pages_past_frame(
     assert f"# gripe {ids[0]}" in body and f"# gripe {ids[1]}" in body
     assert f"# gripe {ids[2]}" not in body
     assert (
-        f"1 more — next: get(kind='gripe', id=[{ids[2]}], "
-        f"view='full', args={{'max_bytes': {three}}})" in body
+        f"1 more — next: {render_verb('get', 'gripe', id=[ids[2]], view='full', max_bytes=three)}"
+        in body
     )
     # Garbage refuses the same way the chokepoint refuses it.
     from precis.errors import BadInput
@@ -654,7 +656,7 @@ def test_get_batch_view_cohort_export_honours_stated_max_bytes(hub: Hub) -> None
     resp = handler.get(id=_batch(*ids), view="full", max_bytes=stated)
     assert resp.stated_max_bytes == stated
     assert resp.result_count is not None and resp.result_count < 3
-    assert f"args={{'max_bytes': {stated}}}" in resp.body
+    assert f'"max_bytes": {stated}' in resp.body
 
 
 def test_get_batch_view_unknown_view_raises(hub: Hub) -> None:
@@ -714,7 +716,7 @@ def test_get_batch_view_job_sha_stays_builds_only(store: Store, hub: Hub) -> Non
     a = store.insert_ref(kind="job", slug=None, title="job")
     with pytest.raises(BadInput, match="/builds") as exc:
         JobHandler(hub=hub).get(id=_batch(a.id), view="transcript", sha="abc123")
-    assert "get(kind='job', id='/builds'" in str(exc.value.next)
+    assert 'get {"path": "job/get", "id": "/builds"' in str(exc.value.next)
 
 
 def test_get_batch_view_gripe_comment_selectors_forward(hub: Hub) -> None:
@@ -1112,7 +1114,7 @@ def test_edit_id_list_refused_on_structure(
     )
     assert is_error
     assert "one id= at a time" in body
-    assert "call edit once per id" in body
+    assert "call it once per id" in body
 
 
 def test_edit_id_list_refused_on_file_kind(store: Store, tmp_path: Path) -> None:
@@ -1136,8 +1138,8 @@ def test_edit_id_list_refused_on_file_kind(store: Store, tmp_path: Path) -> None
     )
     assert is_error
     assert "one id= at a time" in body
-    assert "call edit once per id" in body
-    assert "edit(kind='markdown', id='a'" in body
+    assert "call it once per id" in body
+    assert 'create {"path": "markdown/edit", "id": "a"' in body
     assert "# A" in (tmp_path / "a.md").read_text(encoding="utf-8")
 
 
@@ -1222,10 +1224,10 @@ def test_get_batch_view_titles_pages_whole_entries_through_dispatch(
     body = runtime_with_store.dispatch(
         "get", {"kind": "finding", "id": ids, "view": "titles"}
     )
-    assert "more — next: get(kind='finding', id=[" in body
+    assert 'more — next: get {"path": "finding/get", "id": [' in body
     shown = [i for i in ids if f"fi{i}  " in body.split("more — next")[0]]
     assert 0 < len(shown) < 50
-    rest_part = body.split("id=[", 1)[1].split("]", 1)[0]
+    rest_part = body.split('"id": [', 1)[1].split("]", 1)[0]
     assert rest_part == ", ".join(str(i) for i in ids[len(shown) :])
     assert all("E" * 498 in ln for ln in body.splitlines() if ln.startswith("fi"))
 
@@ -1252,7 +1254,7 @@ def test_batch_view_packs_to_budget(hub: Hub) -> None:
         seen += [i for i in call if f"# gripe {i}\n" in body]
         if "more — next:" not in body:
             break
-        tail = body.rsplit("id=[", 1)[1].split("]")[0]
+        tail = body.rsplit('"id": [', 1)[1].split("]")[0]
         call = [int(x) for x in tail.split(",")]
     assert seen == ids
 
@@ -1273,9 +1275,12 @@ def test_batch_full_blocks_are_uncut(hub: Hub) -> None:
 
 def _cursor(body: str, prefix: str) -> dict[str, Any]:
     line = next(line for line in body.splitlines() if line.startswith(prefix))
-    node = ast.parse(line[len(prefix) :], mode="eval").body
-    assert isinstance(node, ast.Call)
-    return {kw.arg: ast.literal_eval(kw.value) for kw in node.keywords if kw.arg}
+    rest = line[len(prefix) :]
+    found = extract(rest)
+    assert found, line
+    (start, end), *_ = found[0]
+    _verb, kwargs = parse_hint(rest[start:end])
+    return kwargs
 
 
 def test_stated_gripe_block_cursor_replays_at_the_same_bound(
@@ -1376,13 +1381,17 @@ def test_cohort_full_view_pages_whole_cohort(
         if ids[1] in page_ids:
             assert "Reto 2026-11-14: keep this ruling" in body
         seen.extend(page_ids)
-        if "next: search(" not in body:
+        if "next: search {" not in body:
             assert "complete" in body.splitlines()
             break
         call = _cursor(body, "next: ")
         assert call["args"]["offset"] == len(seen)
         assert call["args"]["comments"] == "rulings"
-        assert all(call["args"][key] == value for key, value in scope.items())
+        # ``sort`` is a search-level key, so the next call carries it top-level
+        assert call["sort"] == scope["sort"]
+        assert all(
+            call["args"][key] == value for key, value in scope.items() if key != "sort"
+        )
     assert seen == [ref.id for ref in expected]
 
 

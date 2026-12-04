@@ -15,6 +15,7 @@ discriminator), decision 9 (runbook orchestration), decision 13
 
 from __future__ import annotations
 
+import importlib
 import logging
 import re
 from dataclasses import dataclass, field
@@ -591,6 +592,27 @@ SLUG_RE: Final = re.compile(r"^[a-z0-9][a-z0-9\-]*$")
 #: anchor walked like the packaged root.
 SKILL_PLUGIN_GROUP: Final = "precis.skills"
 
+#: The precis-static plugins whose how-to guides precis serves as skills,
+#: ``package name -> "module:Class"``. Mirrors the names ``precis.mcpd``
+#: registers (``static_host.STATIC_PLUGINS``: calc and time as precis-static
+#: ships them; ``_inventory.STATIC_BASES``: the precis-static base classes
+#: of the chem and random wrappers). A private copy for the reason
+#: :data:`WIKILINK_RE` is one: ``precis.mcpd`` imports the handler tree
+#: and, through precis-static, sympy and pint, so this low-level module
+#: cannot import it. ``tests/test_skill_static_guides.py`` pins parity.
+#: A plugin precis does not serve (``words``) is not listed, so its guides
+#: stay out of the corpus.
+STATIC_GUIDE_PLUGINS: Final[dict[str, str]] = {
+    "calc": "precis_static.calc:Calc",
+    "time": "precis_static.time:Time",
+    "chem": "precis_static.chem:Chem",
+    "random": "precis_static.random:Random",
+}
+
+#: Subject family the precis-static guides join (they are external
+#: lookups, like the other ``tools`` skills).
+STATIC_GUIDE_FAMILY: Final = "tools"
+
 #: Process-wide cache of ``{slug → raw markdown body}``. First call
 #: to :func:`load_skills_map` populates it; subsequent calls reuse
 #: it. Tests that mutate the on-disk skill corpus must call
@@ -642,6 +664,72 @@ def plugin_skill_roots() -> list[Any]:
     return roots
 
 
+def static_guide_texts() -> dict[str, str]:
+    """``{slug -> text}`` of the guides precis-static ships for the plugins
+    precis serves (:data:`STATIC_GUIDE_PLUGINS`), each with the precis
+    frontmatter added to the guide's own header.
+
+    A plugin's guides are the files in its class's ``skills_dir()``. The
+    header gains what a precis skill needs and the guide cannot say:
+    ``id`` (the slug), ``family: tools``, ``kinds`` (the plugin's name),
+    ``applies-to`` (the paths the guide's example calls name,
+    ``mcp_dispatch``'s ``Skill.uses``), ``tags: [workflow]`` and
+    ``status: active``. A key the guide's own header declares is kept as
+    the guide has it. The body is the guide's, byte for byte. precis-static
+    is imported here, on first use, because importing it costs seconds.
+    """
+    from mcp_dispatch import skills as dispatch_skills
+
+    out: dict[str, str] = {}
+    for package, target in STATIC_GUIDE_PLUGINS.items():
+        module_name, _, class_name = target.partition(":")
+        try:
+            plugin = getattr(importlib.import_module(module_name), class_name)
+        except (ImportError, AttributeError) as exc:
+            log.warning(
+                "precis-static plugin %r (%s) not loaded: %s", package, target, exc
+            )
+            continue
+        directory = plugin.skills_dir()
+        if directory is None:
+            continue
+        found, problems = dispatch_skills.scan(
+            package, directory, dispatch_skills.STANDARD_NAMES
+        )
+        for problem in problems:
+            log.warning("precis-static guide left out: %s", problem)
+        for skill in found:
+            if not SLUG_RE.match(skill.name) or skill.name in out:
+                continue
+            try:
+                raw = skill.file.read_text(encoding="utf-8")
+            except OSError as exc:
+                log.warning("could not read guide %s: %s", skill.name, exc)
+                continue
+            derived = {
+                "id": skill.name,
+                "family": STATIC_GUIDE_FAMILY,
+                "applies-to": ", ".join(u for u in skill.uses if "/" in u),
+                "kinds": f"[{package}]",
+                "tags": "[workflow]",
+                "status": "active",
+            }
+            out[skill.name] = _add_header_keys(raw, derived)
+    return out
+
+
+def _add_header_keys(text: str, derived: dict[str, str]) -> str:
+    """``text`` with ``key: value`` lines for each ``derived`` key its own
+    header lacks, added at the end of the header; the body is untouched."""
+    from mcp_dispatch import skills as dispatch_skills
+
+    declared, _ = dispatch_skills.split(text)
+    lines = text.lstrip("\ufeff").lstrip().split("\n")
+    end = next(n for n in range(1, len(lines)) if lines[n].strip() == "---")
+    added = [f"{k}: {v}" for k, v in derived.items() if k not in declared and v]
+    return "\n".join([*lines[:end], *added, *lines[end:]])
+
+
 def load_skills_map() -> dict[str, str]:
     """Return ``{slug → raw markdown body}`` for every shipped skill.
 
@@ -649,7 +737,9 @@ def load_skills_map() -> dict[str, str]:
     organisation (``personas/``, ``refs/``, …) is invisible to callers
     — every ``*.md`` whose stem matches :data:`SLUG_RE` is reachable
     via the handler's ``_load_skill`` regardless of its directory. Then
-    walks any skill roots contributed by third-party packages via the
+    adds the how-to guides of the precis-static plugins precis serves,
+    read from the installed wheel (:func:`static_guide_texts`), then walks
+    any skill roots contributed by third-party packages via the
     ``precis.skills`` entry-point group (built-ins win slug collisions).
 
     Cached on first call. Process-wide; restart the server to pick
@@ -667,6 +757,9 @@ def load_skills_map() -> dict[str, str]:
         log.warning("precis.data.skills package missing")
     else:
         walk_skill_root(root, out)
+
+    for slug, text in static_guide_texts().items():
+        out.setdefault(slug, text)  # built-ins win a slug clash
 
     for proot in plugin_skill_roots():
         walk_skill_root(proot, out)

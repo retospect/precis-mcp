@@ -346,7 +346,7 @@ def test_physical_row_and_rendered_context_caps_are_actionable(
     monkeypatch.setattr(store, "pcb_local_footprints_for", lambda *a: {"ASYM6": fp})
     with pytest.raises(BadInput, match="64 physical pad rows") as error:
         board.get(id="preview-test#J_TOP", view="pinout-preview", args={"pins": []})
-    assert "pinout'" in str(error.value.next)
+    assert '"view": "pinout"' in str(error.value.next)
     fp["pads"].pop()
     with pytest.raises(BadInput, match="16384 text characters") as error:
         board.get(

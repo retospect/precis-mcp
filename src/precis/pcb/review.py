@@ -61,6 +61,7 @@ from precis.checklist.status import (
     compute_statuses,
     default_applies,
 )
+from precis.mcpd.verbcall import render_verb
 from precis.pcb import datasheet_facts as ds_facts
 from precis.pcb.catalog import parse_passive_description
 
@@ -238,7 +239,7 @@ def evidence(
             facts_text.append(
                 f"### {lcsc} ({', '.join(refdes)})\nfacts rev {facts.rev} "
                 "exist but were cut for length — "
-                f"get(kind='part', id='{lcsc}', view='facts')"
+                f"{render_verb('get', 'part', id=str(lcsc), view='facts')}"
             )
             continue
         facts_len += len(block)

@@ -8,7 +8,7 @@ answers:
   - which facts does each pin etype carry — fmax_hz vs max_current_a/max_voltage_v?
   - how do I classify pins on an imported or batch-authored pcb board (op='pins')?
   - how does an any_of flex slot's class filter its candidate pins?
-applies-to: pcb workspace scripts (part.pin/pin.etype + net.tie/board.wire); put(kind='pcb', args={'op': 'pins'})
+applies-to: pcb workspace scripts (part.pin/pin.etype + net.tie/board.wire); create {"path": "pcb/put", "op": "pins"}
 status: active
 tags: [design]
 kinds: [pcb]
@@ -78,11 +78,7 @@ unclassified pins are annotated in place, one refdes per call, by
 `op='pins'` — the same `etype`/facts/`source`/`assume` fields:
 
 ```python
-put(kind="pcb", id="s", args={
-    "op": "pins", "refdes": "U7", "source": "datasheet p.12",
-    "pins": [{"name": "VDD", "etype": "power_in",
-              "max_voltage_v": 3.6, "max_current_a": 0.5},
-             {"name": "SDA", "etype": "bidi", "fmax_hz": 400000}]})
+create {"path": "pcb/put", "id": "s", "op": "pins", "refdes": "U7", "source": "datasheet p.12", "pins": [{"name": "VDD", "etype": "power_in", "max_voltage_v": 3.6, "max_current_a": 0.5}, {"name": "SDA", "etype": "bidi", "fmax_hz": 400000}]}
 ```
 
 That is what makes a stored board scriptable — a `board_batch` →

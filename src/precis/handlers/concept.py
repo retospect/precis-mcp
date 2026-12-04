@@ -103,8 +103,7 @@ class ConceptHandler(NumericRefHandler):
         if text is None or not text.strip():
             raise BadInput(
                 "creating a concept requires text='<name> — <definition>'",
-                next="put(kind='concept', text='overpotential — the extra "
-                "voltage beyond equilibrium', dry_run=True)",
+                next='create {"path": "concept/put", "text": "overpotential — the extra voltage beyond equilibrium", "dry_run": true}',
             )
         parsed = [Tag.parse_strict(t, kind=self.kind) for t in tags or []]
         space = next(

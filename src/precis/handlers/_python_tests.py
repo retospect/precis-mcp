@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from precis.handlers._python_reverse import _import_target
+from precis.mcpd.verbcall import render_verb
 from precis.python_index import CallEdge, ModuleIndex, RepoIndex, Symbol
 from precis.utils.next_block import render_next_section
 
@@ -683,11 +684,11 @@ def render_tests(
     lines.append("")
     hints = [
         (
-            f"get(kind='python', id='{alias}::{sym.qualname}', view='callers')",
+            f"{render_verb('get', 'python', id=f'{alias}::{sym.qualname}', view='callers')}",
             "list resolved call sites",
         ),
         (
-            f"get(kind='python', id='{alias}::{sym.qualname}', view='source')",
+            f"{render_verb('get', 'python', id=f'{alias}::{sym.qualname}', view='source')}",
             "read the symbol's body",
         ),
     ]

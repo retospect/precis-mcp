@@ -69,7 +69,7 @@ _ALLOWED_UNRESOLVED: dict[tuple[str, str], tuple[str, int]] = {
     ),
     ("precis/handlers/_numeric_ref.py", "NumericRefHandler._create"): (
         "self.kind on the generic numeric base — JobHandler stamps "
-        "origin in its own put(), not here",
+        "origin in its own put method, not here",
         1,
     ),
     ("precis/store/_cache_ops.py", "CacheMixin._version_cache_body"): (
@@ -291,13 +291,10 @@ def _status(store: Store, ref_id: int) -> str | None:
 
 
 def _put_job(hub: Hub) -> int:
-    todo_id = int(
-        TodoHandler(hub=hub)
-        .put(text="parent")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    receipt = TodoHandler(hub=hub).put(text="parent").body
+    id_match = re.search(r'"id": (\d+)', receipt)
+    assert id_match is not None, receipt
+    todo_id = int(id_match[1])
     resp = JobHandler(hub=hub).put(job_type="graph_garden", parent_id=todo_id)
     m = re.search(r"job id=(\d+)", resp.body)
     assert m is not None

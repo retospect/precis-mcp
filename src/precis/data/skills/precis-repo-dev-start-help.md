@@ -33,10 +33,10 @@ start (`scripts/docs-index`, gitignored) — embeds this page and the
 ## Orient in the memory graph at task start
 
 ```python
-search(kind="memory", tags=["SPACE:repo-dev"], q="<the task>", view="index")
-get(kind="skill", id="soul")                             # conduct index — open only the entries the task touches
-get(kind="memory", id="me489895")                        # rulings & preferences hub
-search(kind="taxon", q="<coined or overloaded term>", args={"under": "tn559460"})
+search {"t": "memory", "tags": ["SPACE:repo-dev"], "q": "<the task>", "view": "index"}
+get {"path": "skill/get", "id": "soul"}  # conduct index — open only the entries the task touches
+get {"path": "memory/get", "id": "me489895"}  # rulings & preferences hub
+search {"t": "taxon", "q": "<coined or overloaded term>", "under": "tn559460"}
 ```
 
 Exploratory hub/index reads ride `extent='fisheye+2hop'`; an explicit
@@ -57,10 +57,10 @@ live gardening pass.
 ## Read code and repo docs without grepping first
 
 ```python
-search(kind="python", mode="pattern", q="<symbol>")        # structure first, grep second
-get(kind="python", id="main::<qualname>")                  # signature, callers, callees
-get(kind="md", id="main/docs/codebase.md")                 # repo shape → owning package __init__.py
-search(kind="memory", tags=["spec:*"], view="toc")         # open specs; threads/<slug>.md = campaign resume state
+search {"t": "python", "mode": "pattern", "q": "<symbol>"}  # structure first, grep second
+get {"path": "python/get", "id": "main::<qualname>"}  # signature, callers, callees
+get {"path": "md/get", "id": "main/docs/codebase.md"}  # repo shape → owning package __init__.py
+search {"t": "memory", "tags": ["spec:*"], "view": "toc"}  # open specs; threads/<slug>.md = campaign resume state
 ```
 
 `wt-<tree>::<qualname>` reads your worktree; `scripts/coderef

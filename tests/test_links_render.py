@@ -81,7 +81,7 @@ class TestRenderLinksSection:
         store.add_link(src_ref_id=a, dst_ref_id=paper.id, dst_pos=0, relation="cites")
         section = render_links_section(store, ref)
         assert "how to get" in section
-        assert "id='chunk-target~0'" in section
+        assert '"id": "chunk-target~0"' in section
 
     def test_no_links_is_empty_string(self, store: Store) -> None:
         a = _mk_ref(store, "memory", "lonely memory")
@@ -196,8 +196,8 @@ class TestRenderLinksSection:
         assert f"pa{paper.id}" not in section
         assert f"dr{dref.id}" not in section
         # how-to-get column: chunk-scoped retrieval per kind
-        assert "id='wu2022a~0'" in section  # paper → slug~ord
-        assert f"id='dc{dc_id}'" in section  # draft → dc<id> handle
+        assert '"id": "wu2022a~0"' in section  # paper → slug~ord
+        assert f'"id": "dc{dc_id}"' in section  # draft → dc<id> handle
 
 
 # ---------------------------------------------------------------------------
@@ -212,7 +212,7 @@ class TestRenderLinksView:
         assert ref is not None
         resp = render_links_view(store, ref, sense="memory")
         assert "(no links)" in resp.body
-        assert "link(kind='memory'" in resp.body
+        assert 'create {"path": "memory/link"' in resp.body
 
     def test_populated_view_has_header_and_table(self, store: Store) -> None:
         a = store.insert_ref(kind="paper", slug="papera2020", title="paper A").id
@@ -416,8 +416,8 @@ class TestRenderLinksSectionCapAndPriority:
 
         section = render_links_section(store, ref, limit=12, priority=True)
         assert "Links (12 of 15):" in section
-        assert "\n+3 more · get(kind='paper', id='pa" in section
-        assert "view='links')" in section
+        assert '\n+3 more · get {"path": "paper/get", "id": "pa' in section
+        assert '"view": "links"' in section
 
     def test_limit_not_exceeded_keeps_plain_header(self, store: Store) -> None:
         a = store.insert_ref(kind="paper", slug="subj2020d", title="subject paper").id
@@ -478,7 +478,7 @@ class TestDefaultLinkRowCap:
         section = render_links_section(store, ref, limit=DEFAULT_LINK_ROW_CAP)
         assert f"Links ({DEFAULT_LINK_ROW_CAP} of {n}):" in section
         assert f"\n+{n - DEFAULT_LINK_ROW_CAP} more ·" in section
-        assert "view='links')" in section
+        assert '"view": "links"' in section
         rendered_titles = sum(1 for i in range(n) if f"target paper {i}" in section)
         assert rendered_titles == DEFAULT_LINK_ROW_CAP
         assert render_links_section(store, ref, limit=DEFAULT_LINK_ROW_CAP) == section
@@ -573,7 +573,7 @@ def test_links_view_cursor_pages_without_gaps(store: Store) -> None:
         resp = render_links_view(store, ref, sense="paper", cursor=cursor)
         pages += 1
         seen += re.findall(r"target (\d+)", resp.body)
-        m = re.search(r"'cursor': '([^']+)'", resp.body)
+        m = re.search(r'"cursor": "([^"]+)"', resp.body)
         if "— complete" in resp.body:
             assert m is None
             break
@@ -592,10 +592,10 @@ def test_links_view_cursor_pages_without_gaps(store: Store) -> None:
     while True:
         resp = render_links_view(store, ref, sense="paper", limit=7, cursor=cursor)
         small += re.findall(r"target (\d+)", resp.body)
-        m = re.search(r"'cursor': '([^']+)'", resp.body)
+        m = re.search(r'"cursor": "([^"]+)"', resp.body)
         if "— complete" in resp.body:
             break
-        assert "'limit': 7" in resp.body
+        assert '"limit": 7' in resp.body
         assert m is not None
         cursor = m.group(1)
     assert len(small) == len(set(small)) == 250
@@ -615,8 +615,8 @@ def test_links_view_footer_reports_partial_and_complete(store: Store) -> None:
 
     page1 = render_links_view(store, ref, sense="paper", limit=2)
     assert "shown 2 of 3 — next:" in page1.body
-    assert "view='links'" in page1.body
-    cursor = re.search(r"'cursor': '([^']+)'", page1.body)
+    assert '"view": "links"' in page1.body
+    cursor = re.search(r'"cursor": "([^"]+)"', page1.body)
     assert cursor is not None
     page2 = render_links_view(
         store, ref, sense="paper", limit=2, cursor=cursor.group(1)
@@ -677,7 +677,7 @@ def test_links_view_byte_cap_fits_at_row_boundary_and_keeps_cursor(
     # the byte cap produced an exact continuation, not the generic
     # truncated-head + search-hint tail
     assert "— next:" in body
-    assert "'cursor':" in body
+    assert '"cursor":' in body
     assert "… truncated" not in body
     assert "narrow q" not in body
 
@@ -689,7 +689,7 @@ def test_links_view_byte_cap_fits_at_row_boundary_and_keeps_cursor(
         body = fitted(resp)
         assert len(body.encode("utf-8")) <= cap
         seen += [int(s) for s in re.findall("(\\d+) " + chr(0x984C), body)]
-        m = re.search(r"'cursor': '([^']+)'", body)
+        m = re.search(r'"cursor": "([^"]+)"', body)
         if "— complete" in body:
             assert m is None
             break
@@ -756,7 +756,7 @@ def test_cad_links_view_warnings_keep_budget_fit(
     # the byte cap produced an exact continuation, not the generic
     # truncated-head + search-hint tail — and the warning rides past it
     assert "— next:" in body
-    assert "'cursor':" in body
+    assert '"cursor":' in body
     assert "… truncated" not in body
     assert "narrow q" not in body
     assert body.index("⚠ STALE analyses") > body.index("— next:")

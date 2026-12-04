@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from precis._result_budget import size_cell
 from precis.errors import BadInput
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.store._secret_scope import secret_fence, secret_fence_for
 from precis.store._tag_filter import build_tag_filter
@@ -293,8 +294,7 @@ def render_roots(store: Store) -> Response:
         body += render_next_section(
             [
                 (
-                    "put(kind='todo', text='Strategic intent', "
-                    "meta={'rotation_root': True})",
+                    'create {"path": "todo/put", "text": "Strategic intent", "meta": {"rotation_root": true}}',
                     "mint a strategic root (owner-only)",
                 ),
             ]
@@ -368,11 +368,11 @@ def render_roots(store: Store) -> Response:
     body += render_next_section(
         [
             (
-                "search(kind='todo', view='strategic')",
+                'search {"t": "todo", "view": "strategic"}',
                 "drill in: strategic + tactical layer",
             ),
             (
-                "search(kind='todo', view='doable')",
+                'search {"t": "todo", "view": "doable"}',
                 "the doable leaves across all strategics",
             ),
         ]
@@ -460,11 +460,7 @@ def render_projects(store: Store) -> Response:
         body += render_next_section(
             [
                 (
-                    "put(kind='todo', text='Project goal', "
-                    "meta={'rotation_root': True, "
-                    "'workspace': {'path': 'projects/<slug>', "
-                    "'format': 'tex', 'entrypoint': 'main.tex', "
-                    "'brief': '<standing guidance>'}})",
+                    'create {"path": "todo/put", "text": "Project goal", "meta": {"rotation_root": true, "workspace": {"path": "projects/<slug>", "format": "tex", "entrypoint": "main.tex", "brief": "<standing guidance>"}}}',
                     "mint a project root (owner-only)",
                 ),
             ]
@@ -492,11 +488,11 @@ def render_projects(store: Store) -> Response:
     body += render_next_section(
         [
             (
-                f"get(kind='todo', id={projects[0]['id']}, view='tree')",
+                f"{render_verb('get', 'todo', id=projects[0]['id'], view='tree')}",
                 "drill into a project's todo tree",
             ),
             (
-                "search(tags=['project:<slug>'])",
+                'search {"tags": ["project:<slug>"]}',
                 "the full cross-kind project surface",
             ),
         ]
@@ -736,11 +732,11 @@ def render_strategic(store: Store) -> Response:
     body += render_next_section(
         [
             (
-                f"get(kind='todo', id={first_strategic_id}, view='tree')",
+                f"{render_verb('get', 'todo', id=first_strategic_id, view='tree')}",
                 "drill into a subtree",
             ),
             (
-                "search(kind='todo', view='doable')",
+                'search {"t": "todo", "view": "doable"}',
                 "doable leaves across all strategics",
             ),
         ]
@@ -788,9 +784,12 @@ def render_tree(store: Store, root_id: int) -> Response:
     body = "\n".join(lines)
     body += render_next_section(
         [
-            (f"get(kind='todo', id={root_id})", "read this todo + tags + ancestry"),
             (
-                f"search(kind='todo', view='doable', under={root_id})",
+                f"{render_verb('get', 'todo', id=root_id)}",
+                "read this todo + tags + ancestry",
+            ),
+            (
+                f"{render_verb('search', 'todo', view='doable', under=root_id)}",
                 "doable leaves in this subtree",
             ),
         ]
@@ -980,12 +979,11 @@ def render_scratch(store: Store, ref_id: int) -> Response:
         body += render_next_section(
             [
                 (
-                    f"put(kind='memory', text='probe: …', "
-                    f"args={{'scratch_for': '{owner}'}})",
+                    f"{render_verb('put', 'memory', text='probe: …', scratch_for=str(owner))}",
                     "write scratch owned by this task",
                 ),
                 (
-                    "get(kind='skill', id='precis-memory-help')",
+                    'get {"path": "skill/get", "id": "precis-memory-help"}',
                     "the scratch space + owner-tag contract",
                 ),
             ]
@@ -1012,9 +1010,9 @@ def render_scratch(store: Store, ref_id: int) -> Response:
     body = "\n".join(lines)
     body += render_next_section(
         [
-            (f"get(kind='memory', id={ids[0]})", "read one whole"),
+            (f"{render_verb('get', 'memory', id=ids[0])}", "read one whole"),
             (
-                f"search(kind='memory', tags=['SPACE:scratch', '{owner_tag}'])",
+                f"{render_verb('search', 'memory', tags=['SPACE:scratch', str(owner_tag)])}",
                 "the same set through search",
             ),
         ]
@@ -1049,9 +1047,9 @@ def render_doable(
         body = "no doable leaves"
         body += render_next_section(
             [
-                ("search(kind='todo', view='waiting')", "see what's waiting"),
-                ("search(kind='todo', view='blocked')", "see what's blocked"),
-                ("search(kind='todo', view='roots')", "see strategic dashboard"),
+                ('search {"t": "todo", "view": "waiting"}', "see what's waiting"),
+                ('search {"t": "todo", "view": "blocked"}', "see what's blocked"),
+                ('search {"t": "todo", "view": "roots"}', "see strategic dashboard"),
             ]
         )
         return Response(body=body)
@@ -1077,15 +1075,15 @@ def render_doable(
     body += render_next_section(
         [
             (
-                f"get(kind='todo', id={first_leaf_id}, view='tree')",
+                f"{render_verb('get', 'todo', id=first_leaf_id, view='tree')}",
                 "see the subtree above a leaf (any id above)",
             ),
             (
-                f"tag(kind='todo', id={first_leaf_id}, add=['claimed-by:<self>'])",
+                f"{render_verb('tag', 'todo', id=first_leaf_id, add=['claimed-by:<self>'])}",
                 "claim a leaf — replace <self> with your own agent name",
             ),
             (
-                f"tag(kind='todo', id={first_leaf_id}, add=['STATUS:done'])",
+                f"{render_verb('tag', 'todo', id=first_leaf_id, add=['STATUS:done'])}",
                 "mark a leaf done (any id above)",
             ),
         ]
@@ -1457,8 +1455,11 @@ def render_status_flat(
         body = f"no todos with status in {sorted(statuses)}{note}"
         body += render_next_section(
             [
-                ("search(kind='todo', view='roots')", "the strategic dashboard"),
-                ("put(kind='todo', text='new task')", "create a new todo"),
+                ('search {"t": "todo", "view": "roots"}', "the strategic dashboard"),
+                (
+                    'create {"path": "todo/put", "text": "new task"}',
+                    "create a new todo",
+                ),
             ]
         )
         return Response(body=body)
@@ -1474,12 +1475,12 @@ def render_status_flat(
     first_id = int(rows[0][0])
     body += render_next_section(
         [
-            (f"get(kind='todo', id={first_id})", "read full todo + tags"),
+            (f"{render_verb('get', 'todo', id=first_id)}", "read full todo + tags"),
             (
-                f"tag(kind='todo', id={first_id}, add=['STATUS:done'])",
+                f"{render_verb('tag', 'todo', id=first_id, add=['STATUS:done'])}",
                 "mark a todo done (any id above)",
             ),
-            ("put(kind='todo', text='new task')", "create a new todo"),
+            ('create {"path": "todo/put", "text": "new task"}', "create a new todo"),
         ]
     )
     return Response(body=body)
@@ -1752,9 +1753,12 @@ def render_ask_user(store: Store) -> Response:
     first_ask_id = int(rows[0][0])
     body += render_next_section(
         [
-            (f"get(kind='todo', id={first_ask_id})", "read the ask + its ancestry"),
             (
-                f"tag(kind='todo', id={first_ask_id}, add=['STATUS:done'])",
+                f"{render_verb('get', 'todo', id=first_ask_id)}",
+                "read the ask + its ancestry",
+            ),
+            (
+                f"{render_verb('tag', 'todo', id=first_ask_id, add=['STATUS:done'])}",
                 "resolve the ask (any id above)",
             ),
         ]
@@ -1860,7 +1864,7 @@ def render_rescue(store: Store) -> Response:
         body = "no node in rescue"
         body += render_next_section(
             [
-                ("search(kind='todo', view='work')", "the board these sit in"),
+                ('search {"t": "todo", "view": "work"}', "the board these sit in"),
             ]
         )
         return Response(body=body)
@@ -1875,10 +1879,13 @@ def render_rescue(store: Store) -> Response:
     body += render_next_section(
         [
             (
-                f"get(kind='{first['kind']}', id={first['id']})",
+                f"{render_verb('get', first['kind'], id=first['id'])}",
                 "a rescued node with its evidence comment",
             ),
-            ("get(kind='gripe', id=N)", "the signature gripe a row names"),
+            (
+                'get {"path": "gripe/get", "id": "<N>"}',
+                "the signature gripe a row names",
+            ),
         ]
     )
     return Response(body=body)
@@ -1921,8 +1928,8 @@ def render_attention(store: Store) -> Response:
         body = "no todos need attention"
         body += render_next_section(
             [
-                ("search(kind='todo', view='doable')", "see the doable queue"),
-                ("search(kind='todo', view='roots')", "see strategic dashboard"),
+                ('search {"t": "todo", "view": "doable"}', "see the doable queue"),
+                ('search {"t": "todo", "view": "roots"}', "see strategic dashboard"),
             ]
         )
         return Response(body=body)
@@ -1987,7 +1994,7 @@ def render_attention(store: Store) -> Response:
     )
     nav: list[tuple[str, str]] = [
         (
-            f"get(kind='todo', id={first_id})",
+            f"{render_verb('get', 'todo', id=first_id)}",
             "read the leaf + its ancestry chain to triage",
         ),
     ]
@@ -1999,14 +2006,14 @@ def render_attention(store: Store) -> Response:
         first_bubble_tag = first_cf["child_failed_tags"][0]
         nav.append(
             (
-                f"tag(kind='todo', id={first_cf['id']}, remove=[{first_bubble_tag!r}])",
+                f"{render_verb('tag', 'todo', id=first_cf['id'], remove=[first_bubble_tag])}",
                 "after deciding to retry: clear the bubble flag",
             )
         )
     if halted:
         nav.append(
             (
-                f"tag(kind='todo', id={halted[0]['id']}, remove=['halt'])",
+                f"{render_verb('tag', 'todo', id=halted[0]['id'], remove=['halt'])}",
                 "lift the halt (owner-only; resumes doable / dispatch)",
             )
         )

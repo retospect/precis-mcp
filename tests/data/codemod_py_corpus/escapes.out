@@ -1,0 +1,5 @@
+A = 'create {"path": "memory/put", "text": "line1\\nline2 \\"q\\" \\\\ back"}'
+B = 'create {"path": "memory/put", "text": "café — dash"}'
+C = 'get {"path": "paper/get", "id": "pa1"} — \t tab'
+D = 'create {"path": "memory/put", "text": "a\\tb"}'
+E = 'create {"path": "memory/put", "text": "café — A"}'

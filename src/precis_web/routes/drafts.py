@@ -1056,7 +1056,19 @@ async def index(q: str | None = None) -> Response:
 
 
 def _parse_id(body: str) -> int | None:
-    m = re.search(r"id=(\d+)", body or "")
+    """Ref id of the row a create receipt names in its first line.
+
+    The receipt opens ``created todo td<N> (...)``, or ``created todo
+    id=<N>`` for a kind without a handle code. Only that line is read: the
+    lines below it are next-call hints, and their call form is not a stable
+    place to read an id from.
+    """
+    head = (body or "").split("\n", 1)[0]
+    for token in re.split(r"[\s,.()]+", head):
+        parsed = handle_registry.parse(token)
+        if parsed is not None and not parsed[1]:
+            return parsed[2]
+    m = re.search(r"\bid=(\d+)\b", head)
     return int(m.group(1)) if m else None
 
 

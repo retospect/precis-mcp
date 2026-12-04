@@ -1071,14 +1071,14 @@ def test_datasheet_part_lcsc_accepts_url():
 def test_unknown_kind_with_c_number_suggests_part(runtime_with_store):
     body = runtime_with_store.dispatch("get", {"kind": "lcsc", "id": "C2655145"})
     assert "[error:NotFound]" in body
-    assert "kind='part'" in body and "C2655145" in body
+    assert '"path": "part/get"' in body and "C2655145" in body
 
 
 def test_notfound_on_another_kind_suggests_part(runtime_with_store):
     # 'component' is a slug kind — a C-number id misses with NotFound.
     body = runtime_with_store.dispatch("get", {"kind": "component", "id": "C2655145"})
     assert "[error:NotFound]" in body
-    assert "kind='part'" in body
+    assert '"path": "part/get"' in body
 
 
 def test_part_get_notfound_does_not_self_suggest(runtime_with_store):
@@ -1091,7 +1091,7 @@ def test_part_get_notfound_does_not_self_suggest(runtime_with_store):
 
 def test_cross_kind_search_tips_part(runtime_with_store):
     body = runtime_with_store.dispatch("search", {"kind": "*", "q": "C2655145"})
-    assert "kind='part'" in body and "C2655145" in body
+    assert '"path": "part/get"' in body and "C2655145" in body
 
 
 # ── view='availability' (EOL sweep) ──────────────────────────────────

@@ -8,7 +8,7 @@ answers:
   - when should I set meta.executor on a todo?
   - how does a parent todo know its child job succeeded?
   - what's the difference between the minter worker and putting a job directly?
-applies-to: put (kind='todo' with meta.executor); the precis worker --only minter pass
+applies-to: todo/put (with meta.executor); the precis worker --only minter pass
 tags: [workflow, troubleshooting]
 kinds: [todo, job]
 status: active
@@ -16,13 +16,13 @@ status: active
 
 # precis-minter-help — the intent → execution bridge
 
-Set `meta.executor` + `meta.job_type` on a `kind='todo'` to mean "turn this
-into a job." A background pass mints a `kind='job'` child under any open
+Set `meta.executor` + `meta.job_type` on a `todo` to mean "turn this
+into a job." A background pass mints a `job` child under any open
 todo with `meta.executor` set and no live job child yet, and auto-injects
 `meta.auto_check={'type': 'child_job_succeeded'}` on the parent when you
 didn't set one, so it flips `STATUS:done` when the job succeeds.
 
-Direct `put(kind="job", args={'parent_id': N, 'job_type': ...})` still
+Direct `create {"path": "job/put", "parent_id": "<N>", "job_type": "<job_type>"}` still
 works (`precis-job-help`)
 but skips the auto_check injection — use it for one-off submits, not
 recurring intent.
@@ -41,23 +41,18 @@ recurring intent.
 
 ```python
 # 1) Mint the intent under whichever strategic owns the work.
-todo = put(
-    kind="todo",
-    text="Diagnose gripe:42 — rate-limit edge case",
-    parent_id=engineering_hygiene_strategic_id,
-    meta={"executor": "claude_inproc", "job_type": "diagnose_gripe"},
-)
+create {"path": "todo/put", "text": "Diagnose gripe:42 — rate-limit edge case", "parent_id": "<engineering_hygiene_strategic_id>", "meta": {"executor": "claude_inproc", "job_type": "diagnose_gripe"}}  # → td<N>, the "<todo id>" below
 # 2) Link to whatever the job operates on, if anything.
-link(kind="todo", id=todo.id, target="gripe:42", rel="fixes")
+create {"path": "todo/link", "id": "<todo id>", "target": "gripe:42", "rel": "fixes"}
 # 3) That's it. Within one tick you'll see:
-#    - a kind='job' child of todo.id with STATUS:queued
+#    - a job child of the todo with STATUS:queued
 #    - meta.auto_check={'type':'child_job_succeeded'} on the todo
 ```
 
 Verify by reading the todo:
 
 ```python
-get(kind="todo", id=todo.id, view="tree")
+get {"path": "todo/get", "id": "<todo id>", "view": "tree"}
 # → todo + the spawned job under it (job rendered with ⚙ marker)
 ```
 
@@ -69,7 +64,7 @@ come round: typically one cycle, observed **15–18 minutes** on prod —
 minutes, not seconds. Until then the todo sits `STATUS:open` with no child;
 that is normal. Once minted, the parent carries a `job-minted` event and the
 child job sits under it. A todo still unminted after ~30 minutes is a stalled
-mint, not latency: it surfaces on `search(kind='todo', view='attention')`
+mint, not latency: it surfaces on `search {"t": "todo", "view": "attention"}`
 under "Executor todo, no job minted".
 
 `prio` is **ascending — lower is hotter**: 1 = chat/preempt, 2 = cron,
@@ -94,40 +89,25 @@ parent, decides:
 
 ```python
 # Read the failure context.
-parent = get(kind="todo", id=98)  # ancestry + tags
-the_job = get(kind="job", id=143)  # status + job_event chunks
+get {"path": "todo/get", "id": 98}  # ancestry + tags
+get {"path": "job/get", "id": 143}  # status + job_event chunks
 # the chunks tell you what claude saw before failing.
 
 # Option A — same executor, fresh attempt.
-tag(kind="todo", id=98, remove=["child-failed:143"])
-delete(kind="job", id=143)
-# A fresh kind='job' mints on the next tick because the "no existing
+create {"path": "todo/tag", "id": 98, "remove": ["child-failed:143"]}
+destroy {"path": "job/delete", "id": 143}
+# A fresh job mints on the next tick because the "no existing
 # child job" check now passes.
 
 # Option B — switch executor (once we have more than claude_inproc).
 # Edit the parent's meta.executor, then clear + delete as above.
 
 # Option C — ask the owner.
-ask = put(
-    kind="todo",
-    parent_id=98,
-    text="Job jo143 failed with X — retry / switch / skip?",
-    tags=["ask-user"],
-    meta={
-        "auto_check": {
-            "type": "discord_reply_received",
-            "ask_message_id": "<discord msg id>",
-        }
-    },
-)
-put(
-    kind="message",
-    target="discord/<guild>/<channel>/<thread>",
-    text="Hey, td98 needs your call: ...",
-)
+create {"path": "todo/put", "parent_id": 98, "text": "Job jo143 failed with X — retry / switch / skip?", "tags": ["ask-user"], "meta": {"auto_check": {"type": "discord_reply_received", "ask_message_id": "<discord msg id>"}}}
+create {"path": "message/put", "target": "discord/<guild>/<channel>/<thread>", "text": "Hey, td98 needs your call: ..."}
 
 # Option D — give up.
-tag(kind="todo", id=98, add=["STATUS:won't-do"])
+create {"path": "todo/tag", "id": 98, "add": ["STATUS:won't-do"]}
 ```
 
 **The substrate does not auto-retry.** Every retry is a deliberate
@@ -141,7 +121,7 @@ rejected at mint time (above), not silently coerced.
 
 ## See also
 
-- [[precis-job-help]] — the kind='job' surface
+- [[precis-job-help]] — the job surface
 - [[precis-fix-gripe-help]] — reading existing `fix_gripe` jobs (lane OFF)
 - [[precis-auto-todo-help]] — the child_job_succeeded evaluator
 - [[precis-todo-tree-help]] — the todo tree shape

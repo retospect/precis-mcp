@@ -1045,13 +1045,13 @@ class TestNextHints:
         h = _handler(store)
         with pytest.raises(BadInput, match="mode must be omitted") as ei:
             h.put(id="x", mode="bogus")
-        assert ei.value.next and "put(kind='component'" in str(ei.value.next)
+        assert ei.value.next and 'create {"path": "component/put"' in str(ei.value.next)
 
     def test_supplier_link_no_id_carries_next(self, store: Any) -> None:
         h = _handler(store)
         with pytest.raises(BadInput, match="requires an existing component id") as ei:
             h.put(mode="supplier-link", source="digikey")
-        assert ei.value.next and "mode='supplier-link'" in str(ei.value.next)
+        assert ei.value.next and '"mode": "supplier-link"' in str(ei.value.next)
 
     def test_supplier_link_bad_args_carries_next(self, store: Any) -> None:
         h = _handler(store)
@@ -1073,7 +1073,7 @@ class TestNextHints:
                 mode="supplier-link",
                 source="digikey",
             )
-        assert ei.value.next and "put(kind='component'" in str(ei.value.next)
+        assert ei.value.next and 'create {"path": "component/put"' in str(ei.value.next)
 
     def test_supplier_link_bad_part_number_type_carries_next(self, store: Any) -> None:
         h = _handler(store)
@@ -1185,7 +1185,7 @@ class TestNextHints:
             BadInput, match="accept only category_id and parameters"
         ) as ei:
             h.get(id="m6-a2-bolt", view="stock", args={"bogus": 1})
-        assert ei.value.next and "view='stock'" in str(ei.value.next)
+        assert ei.value.next and '"view": "stock"' in str(ei.value.next)
 
     def test_render_stock_bad_filters_carries_next(self, store: Any) -> None:
         h = _handler(store)
@@ -1196,7 +1196,7 @@ class TestNextHints:
                 view="stock",
                 args={"category_id": -1},
             )
-        assert ei.value.next and "view='stock'" in str(ei.value.next)
+        assert ei.value.next and '"view": "stock"' in str(ei.value.next)
 
     def test_render_supplier_categories_bad_id_carries_next(self, store: Any) -> None:
         h = _handler(store)
@@ -1209,7 +1209,7 @@ class TestNextHints:
         _mint(h, "enclosure")
         with pytest.raises(BadInput, match="unknown spec") as ei:
             h.get(id="enclosure", view="bom", spec="no-such-spec")
-        assert ei.value.next and "view='specs'" in str(ei.value.next)
+        assert ei.value.next and '"view": "specs"' in str(ei.value.next)
 
     def test_search_values_bad_maturity_carries_next(self, store: Any) -> None:
         h = _handler(store)
@@ -1217,11 +1217,11 @@ class TestNextHints:
         h.put(id="m6-a2-bolt", spec="mass", value=0.01, unit="kg")
         with pytest.raises(BadInput, match="must be one of") as ei:
             h.search(spec="mass", maturity="bogus")
-        assert ei.value.next and "search(kind='component'" in str(ei.value.next)
+        assert ei.value.next and 'search {"t": "component"' in str(ei.value.next)
         assert ei.value.options and "lab" in ei.value.options
 
     def test_supplier_link_mode_no_source_carries_next(self, store: Any) -> None:
         h = _handler(store)
         with pytest.raises(BadInput, match="requires a supplier source") as ei:
             h.put(id="m6-a2-bolt", mode="supplier-link")
-        assert ei.value.next and "source='digikey'" in str(ei.value.next)
+        assert ei.value.next and '"source": "digikey"' in str(ei.value.next)

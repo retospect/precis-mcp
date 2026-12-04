@@ -31,6 +31,7 @@ from precis.errors import BadInput, NotFound, Unsupported, Upstream
 from precis.format import render_agent_table
 from precis.handlers._patent_cql import build_cql
 from precis.handlers._slug_ref_shared import resolve_live_slug_ref
+from precis.mcpd.verbcall import render_verb
 from precis.patent.claims import classify_claim
 from precis.patent.ingest import (
     AWAITING_FULLTEXT_TAG,
@@ -149,7 +150,7 @@ class PatentHandler(Handler):
         description=(
             "Patent record from EPO OPS. Slug-addressed by lowercased "
             "DOCDB id (e.g. ep1234567b1). Search merges local + remote "
-            "OPS hits; get(id=...) fetches and stores from OPS."
+            'OPS hits; get {"path": "patent/get", "id": "<id>"} fetches and stores from OPS.'
         ),
         supports_get=True,
         supports_search=True,
@@ -290,7 +291,7 @@ class PatentHandler(Handler):
         if not isinstance(id, str):
             raise BadInput(
                 f"patent id must be a string DOCDB slug, got {type(id).__name__}",
-                next="get(kind='patent', id='ep1234567b1')",
+                next='get {"path": "patent/get", "id": "ep1234567b1"}',
             )
 
         slug, chunk = _parse_patent_id(id)
@@ -316,7 +317,7 @@ class PatentHandler(Handler):
                 next_step = (
                     "check EPO OPS credentials and quota"
                     if isinstance(e, (OpsAuthError, OpsQuotaError))
-                    else f"get(kind='patent', id={slug!r})"
+                    else f"{render_verb('get', 'patent', id=slug)}"
                 )
                 raise Upstream(
                     f"could not fetch patent {slug!r} from OPS ({type(e).__name__})",
@@ -362,7 +363,7 @@ class PatentHandler(Handler):
         if reach not in ("both", "local", "remote"):
             raise BadInput(
                 f"invalid reach={reach!r} - expected 'both', 'local', or 'remote'",
-                next="search(kind='patent', q='...', reach='remote')",
+                next='search {"t": "patent", "q": "...", "reach": "remote"}',
             )
 
         scope_ref_id: int | None = None
@@ -371,7 +372,7 @@ class PatentHandler(Handler):
                 self.store,
                 kind="patent",
                 id=scope,
-                next_hint="search(kind='patent', q='...') to find one",
+                next_hint='search {"t": "patent", "q": "..."} to find one',
             )
             scope_ref_id = scope_ref.id
 
@@ -441,7 +442,7 @@ class PatentHandler(Handler):
                                 "(ti / ab / pa / pact / cpc / ipc / pd / "
                                 "famn). Reference: "
                                 "https://worldwide.espacenet.com/help. "
-                                "Skill: get(kind='skill', id='precis-patent-help')"
+                                'Skill: get {"path": "skill/get", "id": "precis-patent-help"}'
                             ),
                         ) from e
                     if reach == "remote":
@@ -512,13 +513,11 @@ class PatentHandler(Handler):
             trailer = render_next_section(
                 [
                     (
-                        f"get(kind='patent', id={docdb!r})",
+                        f"{render_verb('get', 'patent', id=docdb)}",
                         "fetch this patent from OPS directly",
                     ),
                     (
-                        "put(kind='finding', title='<short claim>', "
-                        f"body='<claim + setup>', cited_in='patent:{docdb}', "
-                        "scope={'...': '...'})",
+                        f"{render_verb('put', 'finding', title='<short claim>', body='<claim + setup>', cited_in=f'patent:{docdb}', scope={'...': '...'})}",
                         "register as a chase target if OPS doesn't have it",
                     ),
                 ]
@@ -541,8 +540,8 @@ class PatentHandler(Handler):
         raise Unsupported(
             "patent kind is read-only",
             next=(
-                "use get(kind='patent', id=<docdb-slug>) to fetch a "
-                "patent from OPS, or search(kind='patent', q='...') "
+                'use get {"path": "patent/get", "id": "<docdb-slug>"} to fetch a '
+                'patent from OPS, or search {"t": "patent", "q": "..."} '
                 "to find one"
             ),
         )
@@ -606,7 +605,7 @@ class PatentHandler(Handler):
             return Response(
                 body=(
                     "no patents ingested yet - "
-                    "use `get(kind='patent', id='ep1234567b1')` to ingest one"
+                    'use `get {"path": "patent/get", "id": "ep1234567b1"}` to ingest one'
                 )
             )
 
@@ -789,7 +788,7 @@ class PatentHandler(Handler):
             )
 
         raise Unsupported(
-            f"unknown view {view!r} for kind='patent'",
+            f"unknown view {view!r} for the patent kind",
             options=list(_SUPPORTED_VIEWS),
             next=f"see precis-patent-help - try views: {', '.join(_SUPPORTED_VIEWS)}",
         )
@@ -831,7 +830,7 @@ class PatentHandler(Handler):
             )
         lines.append("")
         lines.append(
-            f"read a range: get(kind='patent', id='{slug}~LO..HI'); "
+            f"read a range: {render_verb('get', 'patent', id=f'{slug}~LO..HI')}; "
             "whole sections: view='description' / 'claims'"
         )
         return Response(body="\n".join(lines))
@@ -850,9 +849,9 @@ class PatentHandler(Handler):
                     else f" — {ref.slug} has no body blocks"
                 ),
                 next=(
-                    f"get(id={handle!r}~{max(0, total - 10)}..{total - 1})"
+                    f"{render_verb('get', None, id=f'{handle}~{max(0, total - 10)}..{total - 1}')}"
                     if total
-                    else f"get(id={handle!r})"
+                    else f"{render_verb('get', None, id=handle)}"
                 ),
             )
         slug = ref.slug or "?"

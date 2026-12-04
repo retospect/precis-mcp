@@ -20,7 +20,7 @@ per-node restore tool was considered and not built (Reto 2026-10-22).
 
 ## 1. Undelete a soft-deleted node (prod, in place)
 
-`delete(kind='memory', id=...)` only sets `refs.retired_at = now()`
+`destroy {"path": "memory/delete", "id": "<id>"}` only sets `refs.retired_at = now()`
 (`Store.retire_ref`, `src/precis/store/_refs_ops.py`). Nothing else is touched:
 body chunks, tags and `links` rows stay, so clearing the flag brings the whole
 node back with its handle, links and tags (`Store.restore_ref` documents the
@@ -41,7 +41,7 @@ transaction with a verify:
       SELECT ref_id, title, retired_at FROM refs WHERE ref_id = <id>;
       COMMIT;"
 
-Then `get(kind='memory', id='me<id>', view='fisheye+1hop')` and check the links
+Then `get {"path": "memory/get", "id": "me<id>", "extent": "fisheye+1hop"}` and check the links
 are present. Caveat: a node that was *superseded* (merged into a survivor) had
 its links migrated to the survivor at that time; undeleting the original
 restores only what is still on it, and the survivor keeps the migrated links.
@@ -68,10 +68,10 @@ harness directory (`MEMORY.md` plus topic files) and refuses a graph-pointer
 (`src/precis/cli/memory_mirror.py::_parse`). The cache files have neither. So:
 
 - If the node still exists (live or retired), prefer section 1; to put back
-  old text use `edit(kind='memory', id='me<id>', ...)` with the cached body.
-- If the row is gone, recreate with `put(kind='memory', ...)` from the cached
+  old text use `create {"path": "memory/edit", "id": "me<id>"}` with the cached body.
+- If the row is gone, recreate with `create {"path": "memory/put"}` from the cached
   title and body. It gets a new handle; inbound links and the old handle are
-  not recovered (rebuild them with `link(...)`; `_sections.tsv` has the old
+  not recovered (rebuild them with `memory/link` calls; `_sections.tsv` has the old
   section and parent columns).
 - Do not run `precis memory import` / `--sync` against the pre-cutover
   `MEMORY.md.pre-cutover` snapshot: it would revive retired threads.

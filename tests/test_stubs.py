@@ -19,6 +19,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from precis.store import Store
 from precis.store.types import Tag
@@ -816,11 +817,11 @@ def test_view_stubs_lists_backlog(runtime_with_store: PrecisRuntime) -> None:
     assert "10.1/needit" in out
     assert "DREAM:acquire" in out  # the Next: block points at the tag view
     # The stub-mint hint uses the same handle, quoted as a get() id=.
-    assert f"get(kind='paper', id='{_pa(rid)}')" in out
+    assert f"{render_verb('get', 'paper', id=str(_pa(rid)))}" in out
     # And the tag-sweep hint uses the single-kind form (gr311340: paper
     # search now has its own recency-ordered tags-only path, so the
     # cross-kind wildcard is no longer needed here).
-    assert "search(kind='paper', tags=['DREAM:acquire'])" in out
+    assert 'search {"t": "paper", "tags": ["DREAM:acquire"]}' in out
 
 
 def test_view_stubs_shows_prio_when_ranked(runtime_with_store: PrecisRuntime) -> None:

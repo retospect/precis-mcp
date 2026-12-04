@@ -4,7 +4,7 @@
 #
 # The metadata (git sha, dirty flag, describe, branch, build time, host,
 # user) lands on the image as env vars and is surfaced at runtime by
-# `get(kind='skill', id='precis-status')` so an agent can answer "what
+# `get {"path": "skill/get", "id": "precis-status"}` so an agent can answer "what
 # version am I, what DB am I connected to" without grovelling through
 # compose files.
 #

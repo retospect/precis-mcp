@@ -17,6 +17,7 @@ import pytest
 from precis.dispatch import Hub, InitError
 from precis.errors import BadInput, NotFound
 from precis.handlers.checklist import ChecklistHandler
+from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from precis.store import Store
 from precis.utils.handle_registry import format_handle
@@ -66,7 +67,7 @@ def test_checklist_definition_provenance(
     # addressed by registry name (the resolvable id).
     empty = dispatch("get", {"kind": "checklist", "id": name, "view": "links"})
     assert "(no links)" in empty
-    assert f"link(kind='checklist', id={name!r}" in empty
+    assert render_verb("link", "checklist", id=name).removesuffix("}") in empty
     args = {"kind": "checklist", "id": name, "rel": "derived-from"}
     for source in (paper, memory, paper):
         target = format_handle(source.kind, source.id)
@@ -102,7 +103,10 @@ def test_checklist_definition_provenance(
         "get", {"id": handle, "view": "links", "__extras__": {"rel": "cites"}}
     )
     assert "(no links matching" in filtered
-    assert f"drop the filter: get(kind='checklist', id={handle!r}" in filtered
+    assert (
+        f"drop the filter: {render_verb('get', 'checklist', id=handle).removesuffix('}')}"
+        in filtered
+    )
     assert "[error:BadInput]" in dispatch(
         "get", {"id": handle, "view": "links", "__extras__": {"rel": "tuchd"}}
     )
@@ -118,7 +122,7 @@ def test_checklist_definition_provenance(
     empty = dispatch("get", {"id": handle, "view": "links"})
     assert f"# checklist {handle} - links" in empty
     assert "(no links)" in empty
-    assert f"link(kind='checklist', id={handle!r}" in empty
+    assert render_verb("link", "checklist", id=handle).removesuffix("}") in empty
 
 
 def test_item_source_mentions_follow_current_revisions(
@@ -210,8 +214,7 @@ def test_argument_prose_mentions_follow_notes_and_verdicts(store: Store) -> None
     assert (
         f"this link came from a mention you just removed: {paper_handle}. "
         "Keep it (default) or drop it: "
-        f"link(kind='checklist', id={name!r}, target='<handle>', "
-        "rel='related-to', mode='remove')"
+        f"{render_verb('link', 'checklist', id=name, target='<handle>', rel='related-to', mode='remove')}"
     ) in ack
 
     # Verdict evidence is prose too; a re-check restates the current
@@ -747,7 +750,7 @@ class TestErrorContract:
         h = _handler(store)
         with pytest.raises(NotFound, match="not found") as excinfo:
             h.get(id="no-such-checklist")
-        assert "get(kind='checklist')" in (excinfo.value.next or "")
+        assert 'get {"path": "checklist/get"}' in (excinfo.value.next or "")
 
     def test_unknown_edit_op_lists_the_op_vocabulary(self, store: Store) -> None:
         h = _handler(store)

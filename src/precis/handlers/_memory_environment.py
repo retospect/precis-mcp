@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING, Any
 
 from precis.errors import BadInput
 from precis.format import render_agent_table
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.store import Tag
 from precis.store._tag_filter import split_tag_polarity, tag_filter_match
@@ -97,8 +98,10 @@ _MAX_CO_READ = 15
 _MERMAID_MAX_NODES = 40
 _MERMAID_MAX_MENTIONS = 4
 
-_NEXT_ENV = "get(kind='memory', id='me<N>', view='environment', args={'hops': 2})"
-_NEXT_SHAPE = "search(kind='memory', view='shape', args={'under': 'me<hub>'})"
+_NEXT_ENV = (
+    'get {"path": "memory/get", "id": "me<N>", "view": "environment", "hops": 2}'
+)
+_NEXT_SHAPE = 'search {"t": "memory", "view": "shape", "under": "me<hub>"}'
 
 #: Relations that make an edge *structural* or a *mention* for the
 #: per-node counts — every other relation is a "typed" edge.
@@ -938,12 +941,11 @@ def render_environment(store: Store, ref: Ref, *, hops: int, mermaid: bool) -> R
         render_next_section(
             [
                 (
-                    "search(kind='memory', view='shape', "
-                    f"args={{'under': '{_handle(ref.id)}'}})",
+                    f"{render_verb('search', 'memory', view='shape', under=str(_handle(ref.id)))}",
                     "roll these smells up over a hub scope",
                 ),
                 (
-                    f"get(kind='memory', id={ref.id}, extent='fisheye+2hop')",
+                    f"{render_verb('get', 'memory', id=ref.id, extent='fisheye+2hop')}",
                     "read the prose, not the stats",
                 ),
             ]
@@ -1067,12 +1069,11 @@ def render_shape(
         render_next_section(
             [
                 (
-                    "get(kind='memory', id='me<N>', view='environment', "
-                    "args={'hops': 3})",
+                    'get {"path": "memory/get", "id": "me<N>", "view": "environment", "hops": 3}',
                     "walk one flagged node's neighbourhood",
                 ),
                 (
-                    "search(kind='memory', view='smells', args={'under': 'me<hub>'})",
+                    'search {"t": "memory", "view": "smells", "under": "me<hub>"}',
                     "the garden's proposal side of the same smells",
                 ),
             ]

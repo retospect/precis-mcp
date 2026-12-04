@@ -6,9 +6,9 @@ summary: read side of citations — list verified claims pointing at a paper wit
 answers:
   - how do I see which claims have been verified against a paper?
   - what does each column in a bibliography listing mean?
-  - what's the difference between the bibliography (kind='citation') and an inline [fi<id>] cite?
+  - what's the difference between the bibliography (the citation kind) and an inline [fi<id>] cite?
   - how do I find citations across all papers, not just one?
-applies-to: get (kind='paper', view='bibliography')
+applies-to: paper/get (view='bibliography')
 status: active
 tags: [verbs]
 kinds: [paper, citation, draft]
@@ -45,7 +45,7 @@ DOI and URL — never a `journaltitle`.
 Address the paper by its `pa<id>` handle:
 
 ```python
-get(kind="paper", id="pa312", view="bibliography")  # pa<id> handle
+get {"path": "paper/get", "id": "pa312", "view": "bibliography"}  # pa<id> handle
 ```
 
 ```text
@@ -62,8 +62,8 @@ cited yet — that's the normal state for a freshly-ingested paper.
 
 ## What each column means
 
-- `id` — `ci<N>` handle. Paste into `get(id='ci<N>')` (or
-  `get(kind='citation', id=42)`) for the full record (verifier caveats,
+- `id` — `ci<N>` handle. Paste into `get {"path": "citation/get", "id": "ci<N>"}` (or
+  `get {"path": "citation/get", "id": 42}`) for the full record (verifier caveats,
   verified-at timestamp).
 - `claim` — the persisted assertion, truncated to ~80 chars.
 - `source` — the chunk handle the quote came from (`pc<chunk_id>`; a range
@@ -75,15 +75,15 @@ cited yet — that's the normal state for a freshly-ingested paper.
 ## Drill into one citation
 
 ```python
-get(id="ci42")  # full record, by handle
-get(kind="citation", id=42)  # equivalent
+get {"path": "citation/get", "id": "ci42"}  # full record, by handle
+get {"path": "citation/get", "id": 42}  # equivalent
 ```
 
 ## Find citations across all papers
 
 ```python
-search(kind="citation", q="CO2 reduction Faradaic efficiency")
-get(kind="citation", id="/recent")
+search {"t": "citation", "q": "CO2 reduction Faradaic efficiency"}
+get {"path": "citation/get", "id": "/recent"}
 ```
 
 The bibliography view is scoped to one paper. To browse citations
@@ -99,8 +99,8 @@ the export engine renders `\cite{}` + one bibliography entry per paper
 at compile time. To fetch a short-form entry for external use:
 
 ```python
-get(kind="paper", id="pa312", view="bibtex")
-get(kind="paper", id="pa312", view="ris")
+get {"path": "paper/get", "id": "pa312", "view": "bibtex"}
+get {"path": "paper/get", "id": "pa312", "view": "ris"}
 ```
 
 ## Re-verification appears as a new row

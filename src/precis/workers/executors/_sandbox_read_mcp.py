@@ -309,7 +309,7 @@ CLIENT_SOURCE = '''"""precis read-only MCP client for sandbox scripts (stdlib on
     import precis_client
     text = precis_client.call("search", kind="structure", q="perovskite")
 
-Only get, search and more are served; any other verb is refused by the
+Only get and search are served; any other verb is refused by the
 host. Settings come from /work/mcp.json.
 """
 
@@ -321,6 +321,7 @@ import time
 _CFG_PATH = "/work/mcp.json"
 _session = None
 _next_id = 0
+_dispatch = False
 
 
 class _UnixConnection(http.client.HTTPConnection):
@@ -386,7 +387,7 @@ def _rpc(method, params, timeout, notify=False):
 
 
 def _connect(wait_s):
-    global _session
+    global _session, _dispatch
     deadline = time.monotonic() + wait_s
     params = {
         "protocolVersion": "2025-06-18",
@@ -402,13 +403,57 @@ def _connect(wait_s):
                 raise
             time.sleep(0.5)
     _session = sid
-    _rpc("notifications/initialized", {}, 30, notify=True)
+    try:
+        _rpc("notifications/initialized", {}, 30, notify=True)
+        _, msg = _rpc("tools/list", {}, 30)
+    except (OSError, RuntimeError, ValueError):
+        _session = None
+        raise
+    tools = (msg or {}).get("result", {}).get("tools")
+    if not isinstance(tools, list):
+        _session = None
+        raise RuntimeError("precis MCP: tools/list failed: %s" % msg)
+    # A read-only server strips create. Its get schema still advertises
+    # the path selector, while the legacy get advertises kind.
+    _dispatch = any(
+        tool["name"] == "create" or
+        (tool["name"] == "get" and "path" in tool["inputSchema"].get("properties", {}))
+        for tool in tools
+    )
+
+
+def _wire_read(verb, arguments):
+    """Stdlib-only read subset of precis.mcpd.wire.to_wire."""
+    if verb not in ("get", "search"):
+        raise RuntimeError("Unknown tool: %s" % verb)
+    kind = arguments.pop("kind", None)
+    extra = arguments.pop("args", None)
+    if extra is not None and not isinstance(extra, dict):
+        raise RuntimeError("precis MCP: args must be an object")
+    flat = {key: value for key, value in arguments.items() if value is not None}
+    nested = {key: value for key, value in (extra or {}).items() if value is not None}
+    reserved = {"path", "calls", "kind"} | ({"t"} if verb == "search" else set())
+    if (flat.keys() & nested.keys()) or ((flat.keys() | nested.keys()) & reserved):
+        raise RuntimeError("precis MCP: duplicate or reserved read argument")
+    flat.update(nested)
+    if verb == "search" and kind is None:
+        return flat
+    if not isinstance(kind, str) or not kind.strip():
+        raise RuntimeError("precis MCP: expected a kind name")
+    if verb == "search":
+        return {"t": kind.strip(), **flat}
+    if not (kind.isascii() and all(c.isalnum() or c in "_.-" for c in kind)
+            and (kind[0].isalnum() or kind[0] == "_")):
+        raise RuntimeError("precis MCP: get needs one kind")
+    return {"path": kind + "/get", **flat}
 
 
 def call(verb, wait_s=120, timeout=300, **arguments):
     """Call one read verb; return its text, raise RuntimeError on an error."""
     if _session is None:
         _connect(wait_s)
+    if _dispatch:
+        arguments = _wire_read(verb, arguments)
     _, msg = _rpc("tools/call", {"name": verb, "arguments": arguments}, timeout)
     if msg is None:
         raise RuntimeError("precis MCP: empty response")

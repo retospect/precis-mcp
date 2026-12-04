@@ -524,7 +524,7 @@ def cell_next_hint() -> str:
     return (
         "cell='<row-id>.<col-id>' + text= for the value — or "
         "cell={'row': '<row-id>', 'col': '<col-id>', 'value': …} "
-        "(stable ids, not A1); get(kind='draft', id='dc<id>') lists "
+        '(stable ids, not A1); get {"path": "draft/get", "id": "dc<id>"} lists '
         "them on the 'ids:' line under the grid"
     )
 
@@ -689,7 +689,7 @@ def find_replace_cells(
     if not find:
         raise BadInput(
             "find/sub pattern must be a non-empty string",
-            next="edit(kind='draft', id='dc<chunk_id>', find='old', text='new')",
+            next='create {"path": "draft/edit", "id": "dc<chunk_id>", "find": "old", "text": "new"}',
         )
     pattern: re.Pattern[str] | None = None
     if regex:

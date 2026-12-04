@@ -88,7 +88,7 @@ def test_view_says_not_validated_until_a_complete_run() -> None:
     text = vm.manifest_text(meta)
     assert text.splitlines()[1].startswith("validated: NO")
     assert "tof_chain · decades · log10 ≤ 0.01 · log10 ≤ 0.05" in text
-    assert f"args={{'manifest': '{MID}'}}" in text
+    assert f'"manifest": "{MID}"' in text
 
     meta["revalidation"] = {
         MID: [
@@ -148,7 +148,7 @@ def test_revalidate_refusals_name_the_next_step() -> None:
         h.put(id="pw-x", mode="revalidate")
     with pytest.raises(BadInput, match="carries no validation manifest") as e:
         h.put(id="pw-b", mode="revalidate")
-    assert "view='manifest'" in str(e.value.next)
+    assert '"view": "manifest"' in str(e.value.next)
     with pytest.raises(BadInput, match="is not this pathway's") as e:
         h.put(id="pw-a", mode="revalidate", args={"manifest": "0" * 64})
     assert MID in str(e.value.next)

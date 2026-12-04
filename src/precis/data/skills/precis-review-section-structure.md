@@ -7,7 +7,7 @@ answers:
   - how do I check whether the intro's promised contributions actually land in the results?
   - what are the four structural checks for section-structure review?
   - what order should I run the structure checks in?
-applies-to: get (kind='tex'), put (kind='memory')
+applies-to: tex/get, memory/put
 tags: troubleshooting
 kinds: tex, memory
 status: active
@@ -91,26 +91,11 @@ Failure modes:
 
 {{include doc:precis-common-reviewer#finding-doesnt-fit-a-synthesis-pass}}
 A structural read is your own synthesis across the manuscript, not
-a sourced claim, so record it as a `kind='memory'` linked to the
+a sourced claim, so record it as a `memory` node linked to the
 section it's about:
 
 ```python
-put(
-    kind="memory",
-    text="""Structure flag: intro promises a comparison of CNT vs
-GNR mobility but §4 only covers CNTs. The promised GNR comparison
-is missing.
-
-Specifically:
-- Intro §1.2: "We compare ballistic mobility in semiconducting
-  CNTs against armchair GNRs at room temperature."
-- §4 (Mobility): only CNTs covered. No GNR mobility data presented.
-
-Severity: BLOCKER — the intro contract is broken. Either add a
-§4.2 GNR mobility subsection, or trim the intro's promise.""",
-    tags=["topic:section-structure-review"],
-    link="xc<id>",  # the §4 section handle, from get() output
-)
+create {"path": "memory/put", "text": "Structure flag: intro promises a comparison of CNT vs\nGNR mobility but §4 only covers CNTs. The promised GNR comparison\nis missing.\n\nSpecifically:\n- Intro §1.2: \"We compare ballistic mobility in semiconducting\n  CNTs against armchair GNRs at room temperature.\"\n- §4 (Mobility): only CNTs covered. No GNR mobility data presented.\n\nSeverity: BLOCKER — the intro contract is broken. Either add a\n§4.2 GNR mobility subsection, or trim the intro's promise.", "tags": ["topic:section-structure-review"], "link": "xc<id>"}  # link: the §4 section handle, from the get output
 ```
 
 Severity guide:

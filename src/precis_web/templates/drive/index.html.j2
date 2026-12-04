@@ -817,8 +817,8 @@
       {% if unmatched_doi %}
       {# gr540807: a DOI-shaped query that resolves to nothing names a
          paper the corpus has never seen — offer the acquire door (POST
-         /drive/acquire dispatches the same ``put(kind='paper',
-         identifier='doi:…')`` /papers/{id}/fetch-ref uses) instead of a
+         /drive/acquire dispatches the same ``create {"path": "paper/put",
+         "identifier": "doi:…"}`` /papers/{id}/fetch-ref uses) instead of a
          bare "no matches". #}
       <div class="mb-3 rounded-md border border-info-strong bg-info-subtle px-4 py-2 text-sm text-info-deep">
         <p>

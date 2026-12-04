@@ -37,6 +37,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
 from precis.errors import BadInput, NotFound
+from precis.mcpd.verbcall import render_verb
 
 log = logging.getLogger(__name__)
 
@@ -180,20 +181,20 @@ class WorkspaceRoots:
         if not slug or self._store is None:
             raise NotFound(
                 f"unknown workspace root {alias!r}",
-                next="get(kind='python') lists configured roots",
+                next='get {"path": "python/get"} lists configured roots',
             )
         if _SLUG_RE.fullmatch(slug) is None:
             raise NotFound(
                 f"invalid workspace root {alias!r} — a workspace slug "
                 "is [A-Za-z0-9_][A-Za-z0-9_-]* (no '/', '..' or leading '-')",
-                next="get(kind='python') lists configured roots",
+                next='get {"path": "python/get"} lists configured roots',
             )
         folder = self._folder(slug)
         if folder is None:
             raise NotFound(
                 f"unknown workspace root {alias!r} — no folder ref "
                 f"carries meta.workspace.slug = {slug!r}",
-                next="get(kind='python') lists configured roots; a "
+                next='get {"path": "python/get"} lists configured roots; a '
                 "ws-<slug> root appears once a workspace exists",
             )
         folder_id, ws_meta = folder
@@ -203,10 +204,10 @@ class WorkspaceRoots:
                 f"workspace {slug!r} has no run — a ws- root indexes the "
                 "code at the last run's script_sha",
                 next=(
-                    f"get(kind='se', id={str(design).split(':')[-1]!r}) — "
+                    f"{render_verb('get', 'se', id=str(design).split(':')[-1])} — "
                     "the design's meta.workspaces records workspace imports"
                     if design
-                    else "get(kind='python') lists configured roots"
+                    else 'get {"path": "python/get"} lists configured roots'
                 ),
             )
         return self._stage(slug, self._files(folder_id))
@@ -329,7 +330,7 @@ class WorkspaceRoots:
             if self._store.get_ref(kind="job", id=home) is None:
                 raise BadInput(
                     f"run {home} is not a job ref",
-                    next="args={'run': <run job ref id>} — the design's "
+                    next='"run": "<run job ref id>" — the design\'s '
                     "meta.workspaces names the latest run's job",
                 )
         with self._store.pool.connection() as conn:
@@ -345,7 +346,7 @@ class WorkspaceRoots:
             if home is not None and doc is None:
                 raise BadInput(
                     f"run {home} holds no ws_trace chunk",
-                    next="args={'run': <run job ref id>} — an imported "
+                    next='"run": "<run job ref id>" — an imported '
                     "run stores its trace on its job ref",
                 )
             if doc is None:
@@ -354,8 +355,7 @@ class WorkspaceRoots:
             if home is not None and run_ws != slug:
                 raise BadInput(
                     f"run {home} is a run of workspace {run_ws!r}, not {slug!r}",
-                    next=f"get(kind='python', id='ws-{run_ws or '<slug>'}::"
-                    "<qualname>', view='placed')",
+                    next=f"{render_verb('get', 'python', id=f'ws-{run_ws or "<slug>"}::<qualname>', view='placed')}",
                 )
             frames = doc["frames"]
             by_key = {f["key"]: f for f in frames if f.get("key") is not None}

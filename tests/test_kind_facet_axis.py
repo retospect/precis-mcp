@@ -29,6 +29,7 @@ from precis.handlers.job import JobHandler
 from precis.handlers.memory import MemoryHandler
 from precis.handlers.quest import QuestHandler
 from precis.handlers.todo import TodoHandler
+from precis.mcpd.calls import parse as parse_call
 from precis.store import Store, Tag
 
 _FILTER = {
@@ -151,8 +152,7 @@ def test_job_overflow_names_job_type_groups(store: Store) -> None:
     # live tags= filter rides along so the pasted call reproduces
     # this list's scope.
     assert (
-        "narrow: search(kind='job', tags=['STATUS:queued'], "
-        "args={'job_type': 'graph_garden'})"
+        'narrow: search {"t": "job", "tags": ["STATUS:queued"], "job_type": "graph_garden"}'
     ) in body
 
 
@@ -198,16 +198,12 @@ def test_page_that_fits_has_no_facet_line(store: Store, kind, handler, label) ->
 
 
 def _paste_narrow(h: JobHandler, body: str) -> Any:
-    """Run the ``narrow: search(...)`` hint the way an agent pastes it."""
+    """Run the ``narrow: search {...}`` hint the way an agent pastes it."""
     call = body.split("narrow: ", 1)[1].splitlines()[0]
-    assert call.startswith("search(")
-
-    def search(*, kind: str, **kw: Any) -> Any:
-        assert kind == "job"
-        args = kw.pop("args", {})
-        return h.search(**kw, **args)
-
-    return eval(call, {"search": search})
+    tool, path, params = parse_call(call)
+    assert (tool, path) == ("search", None)
+    assert params.pop("t") == "job"
+    return h.search(**params)
 
 
 def _seed_jobs(store: Store) -> list[Any]:
@@ -230,8 +226,8 @@ def test_job_narrow_keeps_id_bounds_and_ref_scope(store: Store) -> None:
         id_min=ids[1],
         exclude_ref_ids=[ids[3]],
     ).body
-    assert f"'id_min': {ids[1]}" in body
-    assert f"'exclude_ref_ids': [{ids[3]}]" in body
+    assert f'"id_min": {ids[1]}' in body
+    assert f'"exclude_ref_ids": [{ids[3]}]' in body
     narrowed = _paste_narrow(h, body)
     # Bound drops garden 0, exclusion drops the fix job: two garden
     # rows remain (unconstrained, the hint would match three).

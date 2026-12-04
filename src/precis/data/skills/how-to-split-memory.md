@@ -8,7 +8,7 @@ answers:
   - should I shorten a memory or make summary and detail nodes?
   - how do I preserve evidence and links when splitting notes?
   - where does each claim go when I decompose a grab-bag memory?
-applies-to: get/put/edit/link (kind='memory')
+applies-to: memory/get, memory/put, memory/edit, memory/link
 tags: [workflow, drafting]
 kinds: [memory]
 status: active
@@ -29,9 +29,9 @@ handle with the memory being split. Follow any continuation until complete;
 a clipped body or bounded eye is insufficient evidence for a rewrite.
 
 ```python
-get(kind='memory', id='me12', view='body')
-get(kind='memory', id='me12', view='meta')
-get(kind='memory', id='me12', view='links')
+get {"path": "memory/get", "id": "me12", "view": "body"}
+get {"path": "memory/get", "id": "me12", "view": "meta"}
+get {"path": "memory/get", "id": "me12", "view": "links"}
 ```
 
 List its claims, their evidence, scope and dependencies before editing.
@@ -66,9 +66,8 @@ not only atomize: place each claim by its subject, not under the node it
 was found in. Find the home before any write.
 
 ```python
-search(kind='memory', q='<the claim: subject and property>',
-       tags=['SPACE:repo-dev'])
-get(kind='memory', id='<candidate handle>', extent='fisheye+1hop')
+search {"t": "memory", "q": "<the claim: subject and property>", "tags": ["SPACE:repo-dev"]}
+get {"path": "memory/get", "id": "<candidate handle>", "extent": "fisheye+1hop"}
 ```
 
 - **The home claim exists.** No-op, or extend it with the missing
@@ -101,10 +100,7 @@ copy its `qualifies` edges onto children. A claim homed elsewhere takes
 its one `part-of` edge to its home hub instead.
 
 ```python
-put(kind='memory', title='<atomic claim, at most 12 words>',
-    text='<claim, context, evidence anchor, UTC date>',
-    tags=['SPACE:repo-dev', 'section:reference'],
-    link='me12', rel='part-of')
+create {"path": "memory/put", "title": "<atomic claim, at most 12 words>", "text": "<claim, context, evidence anchor, UTC date>", "tags": ["SPACE:repo-dev", "section:reference"], "link": "me12", "rel": "part-of"}
 ```
 
 Use the returned handle, not an invented one, to read each new child in
@@ -113,10 +109,8 @@ than creating them again. Only after every moved passage is preserved,
 trim the original with a unique anchored edit; keep unrelated content.
 
 ```python
-edit(kind='memory', id='me12', mode='find-replace',
-     find='<exact passage now preserved in a child>',
-     text='<remaining claim or concise overview>')
-get(kind='memory', id='me12', view='body')
+create {"path": "memory/edit", "id": "me12", "mode": "find-replace", "find": "<exact passage now preserved in a child>", "text": "<remaining claim or concise overview>"}
+get {"path": "memory/get", "id": "me12", "view": "body"}
 ```
 
 Add `dry_run=True` to preview the trim before writing — it works on a
@@ -134,10 +128,9 @@ Do not copy every edge indiscriminately or remove a link still needed by
 the parent. Inspect dependants before changing references others rely on.
 
 ```python
-get(kind='memory', id='me12', view='dependants', args={'depth': 2})
-link(kind='memory', id='<returned child handle>', target='<source handle>',
-     rel='cites')
-get(kind='memory', id='me12', extent='fisheye+1hop')
+get {"path": "memory/get", "id": "me12", "view": "dependants", "depth": 2}
+create {"path": "memory/link", "id": "<returned child handle>", "target": "<source handle>", "rel": "cites"}
+get {"path": "memory/get", "id": "me12", "extent": "fisheye+1hop"}
 ```
 
 Check every child's body and links too. Confirm one parent per detail,

@@ -849,20 +849,20 @@ def test_next_call_summary() -> None:
     assert ncs(
         "[error:BadInput] keys ['x'] not accepted\n"
         "  options: a, b\n"
-        "  next: get(kind='skill', id='precis-search-help')"
+        '  next: get {"path": "skill/get", "id": "precis-search-help"}'
     ) == (False, None, None)
     # A corrected call leads — the skill pointer after it never counts.
     assert ncs(
         "[error:BadInput] keys ['scop'] not accepted\n"
-        "  next: search(kind='paper', q='x', scope='pa1')\n"
-        "  next: get(kind='skill', id='precis-search-help')"
+        '  next: search {"t": "paper", "q": "x", "scope": "pa1"}\n'
+        '  next: get {"path": "skill/get", "id": "precis-search-help"}'
     ) == (True, "search", "paper")
     # The gripe standing-order hint is prose wrapping a call — not a
     # call line (it does not start with the verb).
     assert ncs(
         "[error:BadInput] nope\n"
         "  next: if a skill or doc showed this call, file a gripe — "
-        "put(kind='gripe', text='x')"
+        'create {"path": "gripe/put", "text": "x"}'
     ) == (False, None, None)
     # A call with no kind= keeps the verb.
     assert ncs("[error:BadInput] nope\n  next: get(id='/recent')") == (

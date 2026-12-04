@@ -2881,7 +2881,7 @@ def test_handler_epro_verify_passes_on_a_native_board(pcb, tmp_path):
 def test_handler_epro_without_verify_points_at_it(pcb, tmp_path):
     slug = _seed(pcb)
     body = pcb.get(id=slug, view="epro", args={"dir": str(tmp_path)}).body
-    assert "args={'verify': true} re-reads it" in body
+    assert '"verify": true re-reads it' in body
     assert "## verify" not in body
 
 
@@ -2931,8 +2931,8 @@ def test_import_epro_refuses_a_board_copy_and_names_fork(pcb):
             pcb.put(id="eprotest-copy", args=args)
         nxt = exc.value.next
         assert isinstance(nxt, str)
-        assert "'op':'fork'" in nxt
-        assert "'from':'eprotest'" in nxt
+        assert '"op": "fork"' in nxt
+        assert '"from_": "eprotest"' in nxt
     assert pcb.store.get_ref(kind="pcb", id="eprotest-copy") is None
 
     from precis.ingest import pcb_epro

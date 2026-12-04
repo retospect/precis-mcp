@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING
 from precis._result_budget import size_cell
 from precis.errors import NotFound
 from precis.format import render_agent_table
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.store._draft_ops import DraftReviewRow
 
@@ -98,9 +99,9 @@ def render_review_view(store: Store, ref: Ref) -> Response:
     else:
         trailer += "\n✓ nothing dirty-for-human"
     trailer += (
-        "\n\nNext: edit(kind='draft', id='dc<id>', review='human') to approve "
-        "a chunk at its current sha; get(kind='draft', id='dc<id>', "
-        "view='review-diff') to see what changed since human last approved."
+        '\n\nNext: create {"path": "draft/edit", "id": "dc<id>", "review": "human"} to approve '
+        'a chunk at its current sha; get {"path": "draft/get", "id": "dc<id>", "view": "review-diff"}'
+        " to see what changed since human last approved."
     )
     return Response(body=f"{header}\n\n{table}{trailer}")
 
@@ -112,8 +113,8 @@ def render_review_diff_view(store: Store, handle: str) -> Response:
     if chunk is None:
         raise NotFound(
             f"draft chunk {handle!r} not found",
-            next="get(kind='draft', id='<slug>', view='toc') lists live chunk "
-            "handles; then get(kind='draft', id='dc<N>', view='review-diff')",
+            next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists live chunk '
+            'handles; then get {"path": "draft/get", "id": "dc<N>", "view": "review-diff"}',
         )
     statuses = store.drafts.review_status_for_chunk(chunk.chunk_id)
     human = next((s for s in statuses if s.checker == _HUMAN), None)
@@ -121,7 +122,7 @@ def render_review_diff_view(store: Store, handle: str) -> Response:
     if human is None:
         return Response(
             body=f"{header}\n\nnever approved by human — nothing to diff against.\n\n"
-            f"Next: edit(kind='draft', id='{chunk.dc}', review='human') to approve "
+            f"Next: {render_verb('edit', 'draft', id=str(chunk.dc), review='human')} to approve "
             "the current text."
         )
     assert human.approved_sha is not None  # human always has an approved_sha

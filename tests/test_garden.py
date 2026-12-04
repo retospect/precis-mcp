@@ -10,6 +10,7 @@ driven through a stub context with a monkeypatched proposer.
 from __future__ import annotations
 
 import json
+import re
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -41,6 +42,13 @@ from precis.store.types import Tag
 
 _EMB = MockEmbedder(dim=1024)
 _EMBEDDER = "bge-m3"  # the migration-seeded default embedder
+
+
+def _receipt_id(body: str) -> int:
+    """The numeric ``id`` key of the first v1 next-call hint in a put receipt."""
+    m = re.search(r'"id": (\d+)', body)
+    assert m, body
+    return int(m[1])
 
 
 def _ref(
@@ -1143,7 +1151,7 @@ def handler(hub: Hub) -> TodoHandler:
 
 
 def _id_of(body: str) -> int:
-    return int(body.split("id=")[1].split()[0].rstrip(",.()"))
+    return _receipt_id(body)
 
 
 def _set_last_tick(store: Store, ref_id: int, when: datetime) -> None:

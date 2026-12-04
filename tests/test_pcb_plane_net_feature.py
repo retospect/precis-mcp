@@ -146,9 +146,9 @@ def test_plane_net_feature_naming_an_absent_net_refuses_the_put(pcb, store):
     the design is not even created."""
     with pytest.raises(BadInput, match="no net 'NOPE'") as exc:
         pcb.put(id="pnf-absent", args=_batch({**_PLANE, "net": "NOPE"}))
-    assert "'op':'plane_net'" in str(exc.value.next)
-    assert "'layer':'In1.Cu'" in str(exc.value.next)
-    assert "'net':'NOPE'" in str(exc.value.next)
+    assert '"op": "plane_net"' in str(exc.value.next)
+    assert '"layer": "In1.Cu"' in str(exc.value.next)
+    assert '"net": "NOPE"' in str(exc.value.next)
     assert store.get_ref(kind="pcb", id="pnf-absent") is None
 
 

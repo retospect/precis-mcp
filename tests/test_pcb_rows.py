@@ -651,7 +651,7 @@ def test_catalog_footer_wrapped_response(monkeypatch: pytest.MonkeyPatch) -> Non
     payload = {"lcsc": "C1", "part_id": "pn1", **_CATALOG_FP, "sha": "a1"}
 
     def wrapped(*a: Any, **kw: Any) -> str:
-        return json.dumps(payload) + "\nNext: get(kind='pcb', view='check')"
+        return json.dumps(payload) + '\nNext: get {"path": "pcb/get", "view": "check"}'
 
     monkeypatch.setitem(sys.modules, "precis_client", _fake_client(wrapped))
     w = pcb.Board("w")

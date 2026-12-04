@@ -32,6 +32,5 @@ tasks:
             args: {prio: 3}
       record: {kind: todo}
       answer: >
-        put(kind='todo', text='Review section 3 of abazari2024design.',
-        args={'prio': 3}) — the server assigns the td<id> handle and
+        create {"path": "todo/put", "text": "Review section 3 of abazari2024design.", "prio": 3} — the server assigns the td<id> handle and
         defaults STATUS:open.

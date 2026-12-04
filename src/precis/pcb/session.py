@@ -110,8 +110,8 @@ def outline_from_features(features: list[dict[str, Any]]) -> list[list[float]] |
 
 
 OUTLINE_FIX_HINT = (
-    "put(kind='pcb', id='<slug>', args={'features':[{'ftype':'outline',"
-    "'geom':{'path':[[0,0],[40,0],[40,30],[0,30]]}}]}) — a closed polygon of "
+    'create {"path": "pcb/put", "id": "<slug>", "features": [{"ftype": "outline", "geom": {"path": [[0, 0], [40, 0], [40, 30], [0, 30]]}}]}'
+    " — a closed polygon of "
     "at least 3 points that does not cross itself"
 )
 
@@ -861,7 +861,7 @@ def pin_name_mismatch_note(
         )
     return (
         "\n".join(lines) + "\n\nNext: rename each pin to the footprint's name with "
-        "put(args={'op':'pin_rename','refdes':...,'pin':...,'to':...}), or, "
+        'create {"path": "pcb/put", "op": "pin_rename", "refdes": "<refdes>", "pin": "<pin>", "to": "<to>"}, or, '
         "when that name already exists, op='pin_remove' the wrong pin and "
         "re-put its connection on the right one.\n"
     )

@@ -39,6 +39,7 @@ import numpy as np
 
 from precis.cad import dsl as cad_dsl
 from precis.errors import BadInput
+from precis.mcpd.verbcall import render_verb
 from precis.structure import Atom as StructAtom
 from precis.structure import Bond as StructBond
 from precis.structure import Scene as StructScene
@@ -255,8 +256,8 @@ def prepare_generate(
             f"{struct_slug!r} — generate never overwrites an existing "
             "design (the minted slug is always "
             f"'{design_slug}-<block name>'); pick a different block "
-            "'name', or delete(kind='structure', id="
-            f"{struct_slug!r}) first if this is a genuine re-generate"
+            f"'name', or {render_verb('delete', 'structure', id=struct_slug)}"
+            f" first if this is a genuine re-generate"
         )
 
     # Mint the structure Scene + every atom's label up front (ordinal i =
@@ -875,8 +876,8 @@ def prepare_realize_chain(
     ):
         raise BadInput(
             f"realize_chain: a structure design already exists at "
-            f"{struct_slug!r} — never overwritten; delete(kind='structure', "
-            f"id={struct_slug!r}) first if this is a genuine re-realize"
+            f"{struct_slug!r} — never overwritten; {render_verb('delete', 'structure', id=struct_slug)}"
+            f" first if this is a genuine re-realize"
         )
 
     try:

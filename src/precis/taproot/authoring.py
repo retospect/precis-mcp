@@ -296,7 +296,8 @@ def resolve_supporters(
                     next=(
                         "mint with establishes/corroborates supporters, then "
                         "file the conflict as a non-blocking `disputes` link "
-                        "(link(rel='disputes'))"
+                        '(create {"path": "<kind>/link", "id": "<id>", '
+                        '"target": "<target>", "rel": "disputes"})'
                     ),
                 )
             paper_ref_id = resolve_paper_ref_id(store, paper)

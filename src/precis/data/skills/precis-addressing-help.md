@@ -44,7 +44,7 @@ chunk), never a bare id.
 
 When two refs are found to be duplicates (paper dedup) or a memory is
 consolidated, the loser is soft-deleted and stamped `meta.superseded_by =
-<survivor>`. Its handle still works: `get(id='pa36264')` or `link=` on a merged
+<survivor>`. Its handle still works: `get {"path": "paper/get", "id": "pa36264"}` or `link=` on a merged
 handle **transparently resolves to the survivor**. Write calls (`link`, `edit`,
 `put`, `tag`) return a hint-footer receipt once per request:
 `[info] resolved pa36264 -> pa44457 (superseded)`.
@@ -58,8 +58,8 @@ handle so you stop carrying the stale one. This is one universal behavior across
 every kind — there is no per-kind variant to learn.
 
 - **The type code tells you what it is** — `pa…` → a paper. So
-  `get(id='pa5')` needs no `kind=`; the prefix infers it. (`kind=` stays
-  required for `put` / `search`, which name a *class*, not a record.)
+  `get {"path": "paper/get", "id": "pa5"}` takes its kind from the prefix. (A call
+  without a path is refused with the kind the handle names; `create` paths and `search` `t` name a *class*, not a record.)
 - **Computed, not stored.** A handle is a pure function of `(kind, id)` — there
   is no separate "handle" to mint or look up. `pc10` *is* chunk 10.
 - **Flat & stable identity.** The handle names the row, not a position; unlike
@@ -71,7 +71,7 @@ every kind — there is no per-kind variant to learn.
   See `precis-memory-help` / `precis-draft-help`.
 
 - **Read once, write by handle.** After a successful exact-handle `get` in the
-  same MCP session, `put`/`edit` accepts `text={'$ref': 'dc123'}`. The server
+  same MCP session, `put`/`edit` accepts `"text": {"$ref": "dc123"}`. The server
   writes the handle's current stored text and acknowledges length + SHA-256,
   without echoing it. Chunk handles expand to one chunk; record handles join
   live body chunks with a blank line. Missing/cross-session reads are `Denied`.
@@ -132,9 +132,9 @@ agent-facing copy.
 
 - **`skill`** anchors round-trip as `sk<ref_id>` in `get` and `link`; the
   canonical `skill:<slug>` form also works. **`python` / `tag`** keep their
-  slug/path or `kind=`+id addressing — bare `py…`/`tg…` is not resolvable.
+  slug/path or kind-plus-id addressing — bare `py…`/`tg…` is not resolvable.
 - **`draft`** refs are `dr<id>` and their chunks `dc<id>` — the live, current
-  forms (every `put(kind='draft', …)` returns `dc`-form handles). The
+  forms (every `create {"path": "draft/put"}` returns `dc`-form handles). The
   ADR-0033 legacy `¶<base58>` form still *resolves* as an accepted alias
   during the transition, but write new references in `dc` form.
 - **Fetch-cache providers** (`wikipedia` → `wp`, `semanticscholar` → `ss`,
@@ -148,10 +148,9 @@ agent-facing copy.
 - **Stateless tools** (`calc`, `math`, `provenance`, `random`) have
   **no handle** — addressed by query / compute.
 - **A string with no handle** (a long URL, an external id, a path you keep
-  re-sending) can get a durable short name through `kind='alias'`:
-  `put(kind='alias', args={'a': 'crossref-x', 'b': '<url>', 'rel':
-  'short-for'})`, then `get(kind='alias', id='crossref-x')` returns the URL
-  and `get(kind='alias', id='<url>')` returns the short name. See
+  re-sending) can get a durable short name through the `alias` kind:
+  `create {"path": "alias/put", "a": "crossref-x", "b": "<url>", "rel": "short-for"}`, then `get {"path": "alias/get", "id": "crossref-x"}` returns the URL
+  and `get {"path": "alias/get", "id": "<url>"}` returns the short name. See
   `precis-alias-help`.
 
 ## The `[[…]]` wikilink — skill-to-skill links
@@ -160,7 +159,7 @@ Inside a skill's markdown body, `[[precis-overview]]` (double brackets
 around a skill slug) is a lateral cross-reference to another skill —
 the graph-derived successor to a prose `## See also` list.
 It renders as
-`get(kind='skill', id='precis-overview')` in a full-skill or `~N`
+`get {"path": "skill/get", "id": "precis-overview"}` in a full-skill or `~N`
 section serve, and a raw `[[precis-overview]]` in a search snippet
 means the same thing. The target must resolve — either a real file
 slug or a synthesised meta-skill (`precis-help`/`precis-status`/
@@ -174,14 +173,14 @@ the `python`/`md` kinds), prefixing a skill id with a git-worktree alias
 serves that checkout's corpus instead of the shipped one:
 
 ```python
-get(kind="skill", id="wt-<tree>")                      # list the tree's skill slugs
-get(kind="skill", id="wt-<tree>/precis-foo-help")      # the section index (body: extent='verbatim')
-get(kind="skill", id="wt-<tree>/precis-foo-help/toc")  # toc
-get(kind="skill", id="wt-<tree>/precis-foo-help~3")    # one block
+get {"path": "skill/get", "id": "wt-<tree>"}                      # list the tree's skill slugs
+get {"path": "skill/get", "id": "wt-<tree>/precis-foo-help"}      # the section index (body: extent='verbatim')
+get {"path": "skill/get", "id": "wt-<tree>/precis-foo-help/toc"}  # toc
+get {"path": "skill/get", "id": "wt-<tree>/precis-foo-help~3"}    # one block
 ```
 
 This is the preview lane for an unlanded skill: the shipped
-`get(kind='skill', id='<slug>')` only shows the file once it
+`get {"path": "skill/get", "id": "<slug>"}` only shows the file once it
 is merged, released and deployed. Worktree serves are read-only and
 never enter the search fan-out. If the alias does not resolve, fall
 back to reading the file directly.
@@ -189,11 +188,11 @@ back to reading the file directly.
 ## Skill revisions — `have=`
 
 Open an H2 section with `id='<slug>~<heading>'`: case and whitespace are ignored; exact names precede unique prefixes, and aliases match individually.
-Example: `get(kind='skill', id='precis-memory-help~Working a memory-review todo')`.
+Example: `get {"path": "skill/get", "id": "precis-memory-help~Working a memory-review todo"}`.
 
 Every whole-skill serve ends with one line, `skill rev <sha8>`. To
 re-read a skill whose text is unchanged, pass it back:
-`get(kind='skill', id='<slug>', args={'have': '<sha8>'})` returns a
+`get {"path": "skill/get", "id": "<slug>", "have": "<sha8>"}` returns a
 short stub (section list) instead of the body. Pass `have=<rev>` only if
 that skill's full text is still in your context; if unsure, omit it. A
 stale or malformed `have=` just returns the default serve (a skill

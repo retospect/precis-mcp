@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 from precis.dispatch import Hub
 from precis.errors import NotFound
 from precis.handlers.citation import CitationHandler
+from precis.mcpd.verbcall import render_verb
 
 if TYPE_CHECKING:
     from precis.store.store import Store
@@ -87,8 +88,8 @@ def mint_citation(
     if paper_ref is None or not paper_ref.slug:
         raise NotFound(
             f"mint_citation: paper_ref_id={paper_ref_id!r} does not resolve "
-            "to a live kind='paper' ref",
-            next=f"get(kind='paper', id={paper_ref_id!r})",
+            "to a live paper ref",
+            next=f"{render_verb('get', 'paper', id=paper_ref_id)}",
         )
 
     handler = CitationHandler(hub=Hub(store=store))

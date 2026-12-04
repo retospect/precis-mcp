@@ -29,7 +29,7 @@ def test_parse_strict_status_error_teaches_search_wildcard() -> None:
     with pytest.raises(BadInput) as exc:
         Tag.parse_strict("STATUS:any", kind="gripe")
     nxt = exc.value.next
-    assert isinstance(nxt, str) and "status='*'" in nxt
+    assert isinstance(nxt, str) and '"status": "*"' in nxt
 
 
 def _seed_gripe(store: Store, status: str) -> int:
@@ -67,7 +67,7 @@ def test_search_status_comma_list_rejected_with_wildcard_hint(
         h.search(status="triaged,ready_for_fix")
     assert "takes one value" in str(exc.value)
     nxt = exc.value.next
-    assert isinstance(nxt, str) and "status='*'" in nxt
+    assert isinstance(nxt, str) and '"status": "*"' in nxt
 
 
 def test_search_status_pipe_list_rejected_naming_valid_values(
@@ -84,7 +84,7 @@ def test_search_status_pipe_list_rejected_naming_valid_values(
     assert "takes one value" in str(exc.value)
     assert "ready_for_fix" in str(exc.value)
     nxt = exc.value.next
-    assert isinstance(nxt, str) and "status='*'" in nxt
+    assert isinstance(nxt, str) and '"status": "*"' in nxt
 
 
 def test_search_status_invalid_value_names_wildcard(hub: Any, store: Store) -> None:

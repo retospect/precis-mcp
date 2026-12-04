@@ -55,6 +55,7 @@ from precis.handlers._numeric_ref import (
 )
 from precis.handlers._prio_tag import prio_display, validate_prio
 from precis.handlers._tag_redirect import redirect_long_tag_values
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import KindSpec
 from precis.response import Response
 from precis.store import Tag
@@ -593,14 +594,14 @@ _CLAIM_MAX_RUNNING_MAX = 64
 _CLAIM_SETTING_SOURCES: frozenset[str] = frozenset({"cli"})
 
 _CLAIM_SETTING_NEXT = (
-    "put(kind='job', mode='setting', args={'key': "
-    "'claim.max_running.<job_type>' | 'claim.slicing.<executor>' | "
-    "'claim.slice_s.<executor>' | 'claim.executor_cap.<executor>[.<host>]' | "
-    "'claim.reserve.<executor>[.<host>]' | "
-    "'claim.footprint.<work>.cpu_milli' | "
-    "'census.resident.<host>:<owner>:<name>' (value True), "
-    "'value': <v>, 'reason': '<why>'}; "
-    "clear with args={'key': ..., 'unset': True, 'reason': ...})"
+    'create {"path": "job/put", "mode": "setting", "key": "<key>", '
+    '"value": "<v>", "reason": "<why>"} — key one of '
+    "claim.max_running.<job_type>, claim.slicing.<executor>, "
+    "claim.slice_s.<executor>, claim.executor_cap.<executor>[.<host>], "
+    "claim.reserve.<executor>[.<host>], claim.footprint.<work>.cpu_milli "
+    "or census.resident.<host>:<owner>:<name> (a census value is true); "
+    'clear with create {"path": "job/put", "mode": "setting", '
+    '"key": "<key>", "unset": true, "reason": "<reason>"}'
 )
 
 #: Ceiling on a ``claim.footprint.<work>.cpu_milli`` override — 256 cores;
@@ -721,8 +722,7 @@ def _claim_setting_value(key: str, value: Any) -> str:
     if key.startswith("census.resident."):
         if value is not True:
             raise BadInput(
-                f"{key!r} takes value True (declare) — or args={{'unset': "
-                "True} to withdraw it",
+                f'{key!r} takes value True (declare) — or "unset": true to withdraw it',
                 next=_CLAIM_SETTING_NEXT,
             )
         return "true"
@@ -824,10 +824,10 @@ _EXTEND_MAX_SECONDS = 7 * 86400
 _EXTEND_GROUP_CAP = 64
 
 _EXTEND_NEXT = (
-    "put(kind='job', id=<job>, mode='extend', args={'seconds': "
-    "<1..604800>, 'reason': '<why>'}) — or a group: "
+    'create {"path": "job/put", "id": "<job>", "mode": "extend", "seconds": "<1..604800>", "reason": "<why>"}'
+    " — or a group: "
     "args={'under': '<ref>', 'seconds': ..., 'reason': ...} "
-    "(narrow with args={'job_type': '<type>'})"
+    '(narrow with "job_type": "<type>")'
 )
 
 # ── id='/garden/proposals' + put(mode='garden-reject') — the pending
@@ -837,12 +837,10 @@ _EXTEND_NEXT = (
 _GARDEN_PROPOSALS_DEFAULT_LIMIT = 20
 _GARDEN_PROPOSALS_MAX_LIMIT = 200
 
-_GARDEN_REJECT_NEXT = (
-    "put(kind='job', mode='garden-reject', args={'review_id': N, 'reason': '<why>'})"
-)
+_GARDEN_REJECT_NEXT = 'create {"path": "job/put", "mode": "garden-reject", "review_id": "<N>", "reason": "<why>"}'
 
 _GARDEN_PROPOSALS_NEXT = (
-    "get(kind='job', id='/garden/proposals', args={'action': 'merge', 'limit': 20})"
+    'get {"path": "job/get", "id": "/garden/proposals", "action": "merge", "limit": 20}'
 )
 
 
@@ -861,8 +859,8 @@ def _extend_seconds(value: Any) -> int:
                 n = 0
     if not 1 <= n <= _EXTEND_MAX_SECONDS:
         raise BadInput(
-            f"mode='extend' takes args={{'seconds': <int 1.."
-            f"{_EXTEND_MAX_SECONDS}>}}, got {value!r}",
+            f'mode=\'extend\' takes "seconds": "<int 1..{_EXTEND_MAX_SECONDS}>"'
+            f", got {value!r}",
             next=_EXTEND_NEXT,
         )
     return n
@@ -893,27 +891,25 @@ def _job_search_call(
     view: str | None = None,
     group_by: Any = None,
 ) -> str:
-    """``search(kind='job', …)`` call text for a refusal's ``next=``.
+    """The ``search`` call on the job kind for a refusal's ``next=``.
 
     Renders only keys the dated listing / job_type-filtered search
     provably applies — ``sort=``/``mode=`` are deliberately absent and
     callers pass ``view=``/``group_by=`` only
     when ``view == 'count'`` — so the rendered call is one that works
-    (mcp-authoring rule 2). ``since``/``until``/``link``/``job_type``/
-    ``group_by``/``id_min``/``id_max`` ride ``args=`` on the wire — the
-    one location for every non-core key (gr608575); the core params
-    stay top-level.
+    (mcp-authoring rule 2). Every key is a flat argument of the call.
     """
-    parts = ["kind='job'"]
-    for k, v in (
-        ("under", under),
-        ("status", status),
-        ("q", q),
-        ("tags", tags),
-        ("view", view),
-    ):
-        if v is not None:
-            parts.append(f"{k}={v!r}")
+    core = {
+        k: v
+        for k, v in (
+            ("under", under),
+            ("status", status),
+            ("q", q),
+            ("tags", tags),
+            ("view", view),
+        )
+        if v is not None
+    }
     extras = {
         k: (v.isoformat() if isinstance(v, datetime) else v)
         for k, v in (
@@ -927,9 +923,7 @@ def _job_search_call(
         )
         if v is not None
     }
-    if extras:
-        parts.append(f"args={extras!r}")
-    return f"search({', '.join(parts)})"
+    return render_verb("search", "job", **core, **extras)
 
 
 def _norm_error_head(text: str | None) -> str:
@@ -1142,7 +1136,10 @@ def _tool_call_digest(name: str, args: dict[str, Any]) -> str:
     """
     verb = name.removeprefix("mcp__precis__")
     parts = [verb]
-    for key in ("kind", "id"):
+    if name.startswith("mcp__precis__") and isinstance(args.get("path"), str):
+        parts.append(args["path"])
+    selector = "t" if verb == "search" and "t" in args else "kind"
+    for key in (selector, "id"):
         if args.get(key) is not None:
             parts.append(f"{key}={args[key]!r}")
     if len(parts) > 1:
@@ -1251,9 +1248,8 @@ def _run_file_content(payload: Any) -> str:
 
 
 _SETTINGS_PUT_NEXT = (
-    "put(kind='job', id='/settings', args={'key': 'inbound_chase.enabled', "
-    "'value': True, 'reason': '...', 'motivating_ref': 'td489406', "
-    "'confirmed_by_user': True, 'user_said': '<user words>'}); "
+    'create {"path": "job/put", "id": "/settings", "key": "inbound_chase.enabled", "value": true, "reason": "...", "motivating_ref": "td489406", "confirmed_by_user": true, "user_said": "<user words>"}'
+    "; "
     "revert: args={'key': ..., 'revert': True, 'reason': ..., 'motivating_ref': ..., "
     "'confirmed_by_user': True, 'user_said': ...}"
 )
@@ -1409,7 +1405,7 @@ class JobHandler(NumericRefHandler):
             if not (isinstance(id, str) and id.strip() == "/settings"):
                 raise BadInput(
                     "history= only applies to id='/settings'",
-                    next="get(kind='job', id='/settings', args={'history': '<key>'})",
+                    next='get {"path": "job/get", "id": "/settings", "history": "<key>"}',
                 )
             return self._render_settings_history(history)
         # ``/logs`` takes its filters from the id's query string; a
@@ -1458,7 +1454,7 @@ class JobHandler(NumericRefHandler):
                     next=(
                         _GARDEN_PROPOSALS_NEXT
                         if proposals_view
-                        else f"get(kind='job', id='{gate_path}', args={{'since': '7d'}})"
+                        else f"{render_verb('get', 'job', id=str(gate_path), since='7d')}"
                     ),
                 )
             if proposals_view:
@@ -1472,7 +1468,7 @@ class JobHandler(NumericRefHandler):
             return self._render_garden_view(id.partition("?")[2], since=since)
         if action is not None:
             raise BadInput(
-                "action= only applies to get(kind='job', id='/garden/proposals')",
+                'action= only applies to get {"path": "job/get", "id": "/garden/proposals"}',
                 next=_GARDEN_PROPOSALS_NEXT,
             )
         if isinstance(id, str) and _is_logs_path(id):
@@ -1486,9 +1482,9 @@ class JobHandler(NumericRefHandler):
             q = None
         elif logs_args:
             raise BadInput(
-                f"{sorted(logs_args)} only apply to get(kind='job', "
-                "id='/logs[?<filters>]') — the worker_logs read",
-                next="get(kind='job', id='/logs?handler=<name>&level=INFO&since=24')",
+                f'{sorted(logs_args)} only apply to get {{"path": "job/get", "id": "/logs[?<filters>]"}}'
+                " — the worker_logs read",
+                next='get {"path": "job/get", "id": "/logs?handler=<name>&level=INFO&since=24"}',
             )
         if (r := self._route_find(id=id, view=view, q=q)) is not None:
             return r
@@ -1517,7 +1513,7 @@ class JobHandler(NumericRefHandler):
             if sha is not None:
                 raise BadInput(
                     "sha= only applies to the /builds view",
-                    next="get(kind='job', id='/builds', args={'sha': '<commit>'})",
+                    next='get {"path": "job/get", "id": "/builds", "sha": "<commit>"}',
                 )
             if view in {"list", "ids", "titles"}:
                 return super().get(id=id, view=view, q=q, max_bytes=max_bytes, **_kw)
@@ -1548,7 +1544,7 @@ class JobHandler(NumericRefHandler):
         if point is not None or frames is not None:
             raise BadInput(
                 "point= / frames= only apply to view='geometry'",
-                next="get(kind='job', id=<job>, view='geometry')",
+                next='get {"path": "job/get", "id": "<job>", "view": "geometry"}',
             )
         # ``sha=`` is the ``/builds`` ancestry question (gr463592). It is
         # declared here, not read off the query string alone, so
@@ -1559,7 +1555,7 @@ class JobHandler(NumericRefHandler):
             if path != "builds" and not path.startswith("builds?"):
                 raise BadInput(
                     "sha= only applies to the /builds view",
-                    next="get(kind='job', id='/builds', args={'sha': '<commit>'})",
+                    next='get {"path": "job/get", "id": "/builds", "sha": "<commit>"}',
                 )
             _, _, query_string = path.partition("?")
             return interpreted(
@@ -1617,7 +1613,7 @@ class JobHandler(NumericRefHandler):
         if set(params) - {"since"}:
             raise BadInput(
                 "unknown /garden filter",
-                next="get(kind='job', id='/garden', args={'since': '7d'})",
+                next='get {"path": "job/get", "id": "/garden", "since": "7d"}',
             )
         raw = params.get("since", since if since is not None else "7d")
         now = datetime.now(UTC)
@@ -1625,7 +1621,7 @@ class JobHandler(NumericRefHandler):
         if cutoff is None or cutoff >= now:
             raise BadInput(
                 "since= must name a past time or positive age",
-                next="get(kind='job', id='/garden', args={'since': '7d'})",
+                next='get {"path": "job/get", "id": "/garden", "since": "7d"}',
             )
         with self.store.pool.connection() as conn:
             rows = conn.execute(
@@ -1701,7 +1697,7 @@ class JobHandler(NumericRefHandler):
         if set(params) - {"since"}:
             raise BadInput(
                 "unknown /garden/merges filter",
-                next="get(kind='job', id='/garden/merges', args={'since': '30d'})",
+                next='get {"path": "job/get", "id": "/garden/merges", "since": "30d"}',
             )
         raw = params.get("since", since if since is not None else "30d")
         now = datetime.now(UTC)
@@ -1709,7 +1705,7 @@ class JobHandler(NumericRefHandler):
         if cutoff is None or cutoff >= now:
             raise BadInput(
                 "since= must name a past time or positive age",
-                next="get(kind='job', id='/garden/merges', args={'since': '30d'})",
+                next='get {"path": "job/get", "id": "/garden/merges", "since": "30d"}',
             )
         from precis.graph.garden.proposals import merge_ledger
 
@@ -1799,7 +1795,7 @@ class JobHandler(NumericRefHandler):
                     ev = ev[:400] + "…"
                 lines.append(f"  evidence: {ev}")
             lines.append(
-                f"  audit: get(kind={e.target_kind!r}, id='{loser_h}', view='retired')"
+                f"  audit: {render_verb('get', e.target_kind, id=str(loser_h), view='retired')}"
             )
         if not entries:
             lines.append("no merge proposals in the window")
@@ -1906,7 +1902,7 @@ class JobHandler(NumericRefHandler):
         if params:
             raise BadInput(
                 f"unknown /secrets filter {sorted(params)}",
-                next="get(kind='job', id='/secrets')",
+                next='get {"path": "job/get", "id": "/secrets"}',
             )
         from precis import secret_status
         from precis.workers.secret_check import pending_status_check
@@ -1938,7 +1934,7 @@ class JobHandler(NumericRefHandler):
                 "the /secrets page's 'Check now' mints one on demand"
             )
         lines.append(
-            "related: search(kind='job', args={'job_type': 'secret_status'}) "
+            'related: search {"t": "job", "job_type": "secret_status"} '
             "lists the checker runs"
         )
         return Response(body="\n".join(lines), result_count=len(snap.entries))
@@ -1972,7 +1968,7 @@ class JobHandler(NumericRefHandler):
         if params:
             raise BadInput(
                 f"unknown /facts filter {sorted(params)}",
-                next="get(kind='job', id='/facts')",
+                next='get {"path": "job/get", "id": "/facts"}',
             )
         from precis.format import render_agent_table
 
@@ -2102,11 +2098,11 @@ class JobHandler(NumericRefHandler):
             render_next_section(
                 [
                     (
-                        "get(kind='skill', id='precis-status')",
+                        'get {"path": "skill/get", "id": "precis-status"}',
                         "build staleness, migrations, latency",
                     ),
                     (
-                        "search(kind='paper', view='count')",
+                        'search {"t": "paper", "view": "count"}',
                         "filtered totals on the numeric-ref kinds",
                     ),
                 ]
@@ -2193,7 +2189,7 @@ class JobHandler(NumericRefHandler):
                 raise BadInput(
                     f"job {ref.id} has no run file {name!r}",
                     options=sorted(files),
-                    next=f"get(kind='job', id={ref.id}, view='run-files')",
+                    next=f"{render_verb('get', 'job', id=ref.id, view='run-files')}",
                 )
             return Response(body=_run_file_content(files[name]), result_count=1)
         lines = [f"# job {ref.id} run files", ""]
@@ -2241,8 +2237,7 @@ class JobHandler(NumericRefHandler):
             if frames is not None:
                 raise BadInput(
                     "frames= needs point=",
-                    next=f"get(kind='job', id={ref.id}, view='geometry', "
-                    "args={'point': '<id>', 'frames': True})",
+                    next=f"{render_verb('get', 'job', id=ref.id, view='geometry', point='<id>', frames=True)}",
                 )
             n_failed = sum(1 for p in points if p["failed"])
             lines = [
@@ -2263,8 +2258,8 @@ class JobHandler(NumericRefHandler):
                 )
             lines += [
                 "",
-                f"one point: get(kind='job', id={ref.id}, view='geometry', "
-                "args={'point': '<id>'}) — add 'frames': True for a failed "
+                f"one point: {render_verb('get', 'job', id=ref.id, view='geometry', point='<id>')}"
+                " — add 'frames': True for a failed "
                 "point's relax trajectory",
             ]
             return Response(body="\n".join(lines), result_count=len(points))
@@ -2279,15 +2274,14 @@ class JobHandler(NumericRefHandler):
             raise BadInput(
                 f"job {ref.id} has no scan point {point!r}",
                 options=ids,
-                next=f"get(kind='job', id={ref.id}, view='geometry')",
+                next=f"{render_verb('get', 'job', id=ref.id, view='geometry')}",
             )
         text = scan_geometry.fetch_point(self.store, ref.id, point, part)
         if text is None:
             raise BadInput(
                 f"scan point {point!r} has no {part} geometry stored"
                 + (" (only failed points keep frames)" if want_frames else ""),
-                next=f"get(kind='job', id={ref.id}, view='geometry', "
-                f"args={{'point': {point!r}}})",
+                next=f"{render_verb('get', 'job', id=ref.id, view='geometry', point=point)}",
             )
         return Response(body=text, result_count=1)
 
@@ -2330,7 +2324,7 @@ class JobHandler(NumericRefHandler):
             raise NotFound(
                 f"no cadence {name!r} in scheduler_leases",
                 options=[ln.name for ln in leases],
-                next="get(kind='job', id='/cadence') lists every cadence",
+                next='get {"path": "job/get", "id": "/cadence"} lists every cadence',
             )
         now = datetime.now(UTC)
         due = lease.next_fire_at - now
@@ -2348,7 +2342,7 @@ class JobHandler(NumericRefHandler):
         if lease.last_host:
             lines.append(f"last host: {lease.last_host}")
         lines.append(
-            "related: search(kind='job', args={'job_type': '<type>'}) for the "
+            'related: search {"t": "job", "job_type": "<type>"} for the '
             "jobs a fire mints"
         )
         return Response(body="\n".join(lines), result_count=1)
@@ -2364,7 +2358,7 @@ class JobHandler(NumericRefHandler):
         if spec is None or not spec.agent_settable or spec.type != "bool":
             raise BadInput(
                 "history is available for agent-settable bool flags",
-                next="get(kind='job', id='/settings')",
+                next='get {"path": "job/get", "id": "/settings"}',
             )
         try:
             rows = _settings.audit_history(key, store=self.store, limit=10)
@@ -2447,7 +2441,7 @@ class JobHandler(NumericRefHandler):
         except _settings.NoSettingHistory as exc:
             raise BadInput(
                 f"no audit history for {k} to revert",
-                next=f"get(kind='job', id='/settings', args={{'history': '{k}'}})",
+                next=f"{render_verb('get', 'job', id='/settings', history=str(k))}",
             ) from exc
         except psycopg.Error as exc:
             raise Upstream(
@@ -2765,7 +2759,7 @@ class JobHandler(NumericRefHandler):
         if params:
             raise BadInput(
                 f"/claim takes no filters (got {sorted(params)})",
-                next="get(kind='job', id='/claim')",
+                next='get {"path": "job/get", "id": "/claim"}',
             )
         with self.store.pool.connection() as conn:
             stored = {
@@ -2823,8 +2817,8 @@ class JobHandler(NumericRefHandler):
             f"(PRECIS_JOB_SLICE_S, else {DEFAULT_SLICE_S:g}s). "
             "claim.footprint.<work>.cpu_milli: spawn-ledger CPU one "
             "factory launch reserves. Write: "
-            "put(kind='job', mode='setting', args={'key': ..., "
-            "'value': <v>, 'reason': '<why>'}) or args={'key': ..., "
+            'create {"path": "job/put", "mode": "setting", "key": "<key>", "value": "<v>", "reason": "<why>"}'
+            " or args={'key': ..., "
             "'unset': True, 'reason': ...}.",
             "",
             "## claim.max_running.<job_type>",
@@ -3028,9 +3022,8 @@ class JobHandler(NumericRefHandler):
             "launching user ('*' = any) AND the exact process name on that "
             "host (containers: owner '*', exact container name or exact "
             "image). Read every heartbeat, no restart. Declare: "
-            "put(kind='job', mode='setting', args={'key': "
-            "'census.resident.<host>:<owner>:<name>', 'value': True, "
-            "'reason': '<why>'}); withdraw with 'unset': True. Every "
+            'create {"path": "job/put", "mode": "setting", "key": "census.resident.<host>:<owner>:<name>", "value": true, "reason": "<why>"}'
+            "; withdraw with 'unset': True. Every "
             "resident declared through the setting lists here.",
         ]
         res_out = []
@@ -3221,7 +3214,7 @@ class JobHandler(NumericRefHandler):
         if unknown:
             raise BadInput(
                 f"{sorted(unknown)} don't apply to /leases",
-                next="get(kind='job', id='/leases?host=<db-host>')",
+                next='get {"path": "job/get", "id": "/leases?host=<db-host>"}',
             )
         host = (params.get("host") or "").strip() or None
 
@@ -3379,13 +3372,13 @@ class JobHandler(NumericRefHandler):
             body = (
                 f"{header}\n"
                 "no job in this window carries a lease stamp — either nothing "
-                "was claimed (check get(kind='job', id='/logs?level=INFO')) or "
+                'was claimed (check get {"path": "job/get", "id": "/logs?level=INFO"}) or '
                 "every claimant predates the lease-code stamp."
             )
             body += render_next_section(
                 [
                     (
-                        "get(kind='job', id='/builds?since=168')",
+                        'get {"path": "job/get", "id": "/builds?since=168"}',
                         "widen the window to a full week",
                     )
                 ]
@@ -3423,7 +3416,7 @@ class JobHandler(NumericRefHandler):
             + (
                 "."
                 if sha is not None
-                else " — pass args={'sha': '<commit>'} to have git answer that "
+                else ' — pass "sha": "<commit>" to have git answer that '
                 "per row (contains_sha=yes|no|unknown)."
             )
         )
@@ -3537,7 +3530,7 @@ class JobHandler(NumericRefHandler):
             if handler not in (None, "todo_dispatch", "precis.workers.todo_dispatch"):
                 raise BadInput(
                     "todo requires a todo_dispatch report",
-                    next="get(kind='job', id='/logs?todo=td123')",
+                    next='get {"path": "job/get", "id": "/logs?todo=td123"}',
                 )
             handler = "todo_dispatch"
             limit = 1
@@ -3674,11 +3667,11 @@ class JobHandler(NumericRefHandler):
             body += render_next_section(
                 [
                     (
-                        "get(kind='job', id='/logs?since=168')",
+                        'get {"path": "job/get", "id": "/logs?since=168"}',
                         "widen the window to a full week",
                     ),
                     (
-                        "get(kind='job', id='/logs?level=INFO')",
+                        'get {"path": "job/get", "id": "/logs?level=INFO"}',
                         "widen the level floor",
                     ),
                 ]
@@ -3730,7 +3723,7 @@ class JobHandler(NumericRefHandler):
         (newest ``meta.reclaims`` entry, else start) + ``wall_seconds`` when
         recorded, else ``updated_at`` for a terminal job, else now.
         """
-        hint = "job=jo<N> — a job id from search(kind='job') (jo123 or 123)"
+        hint = 'job=jo<N> — a job id from search {"t": "job"} (jo123 or 123)'
         digits = raw[2:] if raw.lower().startswith("jo") else raw
         try:
             job_id = int(digits)
@@ -3748,7 +3741,7 @@ class JobHandler(NumericRefHandler):
             if not meta.get("lease_host"):
                 raise BadInput(
                     f"job jo{job_id} was never claimed — no worker logs exist for it",
-                    next=f"get(kind='job', id={job_id}) to check its status",
+                    next=f"{render_verb('get', 'job', id=job_id)} to check its status",
                 )
             started = as_utc(ref.created_at)
         if started is None:
@@ -3898,11 +3891,11 @@ class JobHandler(NumericRefHandler):
             body += render_next_section(
                 [
                     (
-                        "get(kind='job', id='/limits')",
+                        'get {"path": "job/get", "id": "/limits"}',
                         "every named provider",
                     ),
                     (
-                        "get(kind='job', id='/limits?hosts=1')",
+                        'get {"path": "job/get", "id": "/limits?hosts=1"}',
                         "include the per-host host:<netloc> pacing rows",
                     ),
                 ]
@@ -4289,7 +4282,7 @@ class JobHandler(NumericRefHandler):
         ):
             raise BadInput(
                 "motivating_ref=/confirmed_by_user=/user_said=/revert= only "
-                "apply to put(kind='job', id='/settings')",
+                'apply to create {"path": "job/put", "id": "/settings"}',
                 next=_SETTINGS_PUT_NEXT,
             )
         # Retry surface: ``put(kind='job', id=N, mode='retry')`` re-runs a
@@ -4305,19 +4298,19 @@ class JobHandler(NumericRefHandler):
         # ``mode`` rejections below.
         if force is not None and mode != "wake":
             raise BadInput(
-                "force= only applies to put(mode='wake')",
-                next="put(kind='job', id=<waiting_job_id>, mode='wake')",
+                'force= only applies to create {"path": "job/put", "mode": "wake"}',
+                next='create {"path": "job/put", "id": "<waiting_job_id>", "mode": "wake"}',
             )
         if (seconds is not None or under is not None) and mode != "extend":
             raise BadInput(
-                "seconds=/under= only apply to put(mode='extend')",
+                'seconds=/under= only apply to create {"path": "job/put", "mode": "extend"}',
                 next=_EXTEND_NEXT,
             )
         if mode != "setting" and (
             key is not None or value is not None or unset is not None
         ):
             raise BadInput(
-                "key=/value=/unset= only apply to put(mode='setting')",
+                'key=/value=/unset= only apply to create {"path": "job/put", "mode": "setting"}',
                 next=_CLAIM_SETTING_NEXT,
             )
         if reason is not None and mode not in (
@@ -4327,15 +4320,15 @@ class JobHandler(NumericRefHandler):
             "garden-reject",
         ):
             raise BadInput(
-                "reason= only applies to put(mode='setting'), "
-                "put(mode='wake'), put(mode='extend') or "
-                "put(mode='garden-reject')",
+                'reason= only applies to create {"path": "job/put", "mode": "setting"}, '
+                'create {"path": "job/put", "mode": "wake"}, create {"path": "job/put", "mode": "extend"} or '
+                'create {"path": "job/put", "mode": "garden-reject"}',
                 next="use reason= with mode='setting', mode='wake', "
                 "mode='extend' or mode='garden-reject'",
             )
         if review_id is not None and mode != "garden-reject":
             raise BadInput(
-                "review_id= only applies to put(mode='garden-reject')",
+                'review_id= only applies to create {"path": "job/put", "mode": "garden-reject"}',
                 next=_GARDEN_REJECT_NEXT,
             )
         if mode in (
@@ -4347,9 +4340,9 @@ class JobHandler(NumericRefHandler):
             "garden-reject",
         ) and (prio is not None or origin is not None):
             raise BadInput(
-                f"prio=/origin= are mint-time stamps; put(mode={mode!r}) "
+                f"prio=/origin= are mint-time stamps; {render_verb('put', 'job', mode=mode)} "
                 "does not mint a row",
-                next="to reorder a queued job: tag(kind='job', id=<job>, prio=<1..10>)",
+                next='to reorder a queued job: create {"path": "job/tag", "id": "<job>", "prio": "<1..10>"}',
             )
         if mode == "retry":
             return self._retry_job(
@@ -4450,10 +4443,10 @@ class JobHandler(NumericRefHandler):
             raise BadInput(
                 f"put on existing job id={id!r} is not supported",
                 next=(
-                    f"to re-run a failed job: put(kind='job', id={id}, "
-                    "mode='retry'[, model='sonnet']). "
-                    f"to mutate id={id}: tag(kind='job', id=N, add=[...]) / "
-                    f"link(kind='job', id=N, target=..., mode='add'|'remove')"
+                    f"to re-run a failed job: {render_verb('put', 'job', id=id, mode='retry')} "
+                    '(optionally with "model": "sonnet"). '
+                    f'to mutate id={id}: create {{"path": "job/tag", "id": "<N>", "add": []}} / '
+                    f'create {{"path": "job/link", "id": "<N>", "target": "<target>", "mode": "<add|remove>"}}'
                 ),
             )
         # mode= is fully handled above: KindSpec.modes covers every
@@ -4464,19 +4457,19 @@ class JobHandler(NumericRefHandler):
         if untags is not None or unlink is not None:
             raise BadInput(
                 "untags= / unlink= are not accepted on job put",
-                next="use tag() / link() / delete() against an existing job",
+                next='use create {"path": "job/tag"} / create {"path": "job/link"} / destroy {"path": "job/delete"} against an existing job',
             )
         if job_type is None or not str(job_type).strip():
             raise BadInput(
-                "put(kind='job') requires job_type=",
+                'create {"path": "job/put"} requires job_type=',
                 next=(
-                    "put(kind='job', job_type='fix_gripe', link='gripe:N', rel='fixes')"
+                    'create {"path": "job/put", "job_type": "fix_gripe", "link": "gripe:N", "rel": "fixes"}'
                 ),
             )
         if str(job_type).strip() == "halt_heal":
             raise BadInput(
                 "halt_heal is reserved for the halted cadence supervisor",
-                next="get(kind='alert', id='halt_heal/<halt_key>')",
+                next='get {"path": "alert/get", "id": "halt_heal/<halt_key>"}',
             )
         spec = get_job_type(str(job_type))
         if spec is None:
@@ -4556,8 +4549,7 @@ class JobHandler(NumericRefHandler):
                 raise BadInput(
                     "fix_gripe requires link='gripe:N' rel='fixes'",
                     next=(
-                        "put(kind='job', job_type='fix_gripe', "
-                        "link='gripe:42', rel='fixes')"
+                        'create {"path": "job/put", "job_type": "fix_gripe", "link": "gripe:42", "rel": "fixes"}'
                     ),
                 )
 
@@ -4587,7 +4579,7 @@ class JobHandler(NumericRefHandler):
                 raise BadInput(
                     err,
                     next="fix what the message names, then retry the same put; "
-                    "job submit contract: get(kind='skill', id='precis-job-help')",
+                    'job submit contract: get {"path": "skill/get", "id": "precis-job-help"}',
                 )
 
         # Idempotency check moves inside the write transaction below,
@@ -4607,14 +4599,14 @@ class JobHandler(NumericRefHandler):
         # tests that exercise them — only happy-path puts need parent_id.
         if parent_id is None:
             raise BadInput(
-                "put(kind='job') requires parent_id — the todo this job "
+                'create {"path": "job/put"} requires parent_id — the todo this job '
                 "executes, or the artifact a derived job builds",
                 next=(
-                    "canonical pattern: put(kind='todo', "
-                    "meta={'executor': ..., 'job_type': ...}) then let "
+                    'canonical pattern: create {"path": "todo/put", "meta": {"executor": "<executor>", "job_type": "<job_type>"}}'
+                    " then let "
                     "the dispatch worker mint the job under it. For an "
-                    "ad-hoc submit: put(kind='job', parent_id=<todo_id>, "
-                    "job_type=..., link='gripe:N', rel='fixes'). A derived "
+                    'ad-hoc submit: create {"path": "job/put", "parent_id": "<todo_id>", "job_type": "<job_type>", "link": "gripe:N", "rel": "fixes"}'
+                    ". A derived "
                     "build parents on its subject ref (e.g. a structure)."
                 ),
             )
@@ -4838,7 +4830,7 @@ class JobHandler(NumericRefHandler):
                 f"job_type={spec.name!r}, executor={resolved_executor!r}, "
                 f"origin={meta['origin']!r}"
                 + (f", prio={prio_display(prio)}" if prio is not None else "")
-                + f"). poll: get(kind='job', id={ref.id})."
+                + f"). poll: {render_verb('get', 'job', id=ref.id)}."
             ),
             ref_id=ref.id,
             reused=False,
@@ -4925,11 +4917,11 @@ class JobHandler(NumericRefHandler):
                 next=(
                     # a queued job is never claimed, so cancel_requested
                     # would strand it (gr494725): cancel it directly
-                    f"tag(kind='job', id={job_id}, add=['STATUS:cancelled']) "
+                    f"{render_verb('tag', 'job', id=job_id, add=['STATUS:cancelled'])} "
                     "- a queued job was never claimed; then delete"
                     if status == "queued"
-                    else f"tag(kind='job', id={job_id}, "
-                    "add=['STATUS:cancel_requested']) to stop it, then "
+                    else f"{render_verb('tag', 'job', id=job_id, add=['STATUS:cancel_requested'])}"
+                    " to stop it, then "
                     "delete once it is STATUS:cancelled"
                 ),
             )
@@ -4957,7 +4949,9 @@ class JobHandler(NumericRefHandler):
         **_kw: Any,
     ) -> Response:
         """Wake a time-parked job through the runner's lease-clearing transition."""
-        next_wake = "put(kind='job', id=<waiting_job_id>, mode='wake')"
+        next_wake = (
+            'create {"path": "job/put", "id": "<waiting_job_id>", "mode": "wake"}'
+        )
         stray = sorted(k for k, v in _kw.items() if v is not None)
         if stray:
             raise BadInput(
@@ -4966,7 +4960,10 @@ class JobHandler(NumericRefHandler):
                 next=next_wake,
             )
         if id is None:
-            raise BadInput("put(mode='wake') requires id=", next=next_wake)
+            raise BadInput(
+                'create {"path": "job/put", "mode": "wake"} requires id=',
+                next=next_wake,
+            )
         job_id = self._coerce_id(id)
         ref = self._resolve_live_ref(job_id)
         status = _status_of(self.store.tags_for(job_id))
@@ -4976,7 +4973,7 @@ class JobHandler(NumericRefHandler):
                 "only STATUS:waiting_time can be woken",
                 next=(
                     "to re-run a failed job: "
-                    f"put(kind='job', id={job_id}, mode='retry')"
+                    f"{render_verb('put', 'job', id=job_id, mode='retry')}"
                 ),
             )
         meta = ref.meta or {}
@@ -4999,8 +4996,7 @@ class JobHandler(NumericRefHandler):
                 f"job id={job_id} has a protected quota/pause wait: "
                 f"{why or f'{pause_parks} pause park(s)'}",
                 next=(
-                    f"put(kind='job', id={job_id}, mode='wake', "
-                    "args={'force': true, 'reason': '<why override the pause>'})"
+                    f"{render_verb('put', 'job', id=job_id, mode='wake', force='<true>', reason='<why override the pause>')}"
                 ),
             )
         source = todo_guards._caller_source()
@@ -5010,7 +5006,7 @@ class JobHandler(NumericRefHandler):
             body=(
                 f"woke jo{job_id}: STATUS:waiting_time → STATUS:queued ({wake_reason})"
                 + render_next_section(
-                    [(f"get(kind='job', id={job_id})", "check the job")]
+                    [(f"{render_verb('get', 'job', id=job_id)}", "check the job")]
                 )
             )
         )
@@ -5062,9 +5058,7 @@ class JobHandler(NumericRefHandler):
             )
         if not isinstance(key, str) or not key.strip():
             raise BadInput(
-                "mode='setting' requires args={'key': "
-                "'claim.<family>.<name>' | "
-                "'census.resident.<host>:<owner>:<name>'}",
+                'mode=\'setting\' requires "key": "<claim.<family>.<name>|census.resident.<host>:<owner>:<name>>"',
                 next=_CLAIM_SETTING_NEXT,
             )
         key = key.strip()
@@ -5080,15 +5074,15 @@ class JobHandler(NumericRefHandler):
         if unset_flag:
             if value is not None:
                 raise BadInput(
-                    "args={'unset': True} and 'value' are mutually exclusive",
+                    "\"unset\": true and 'value' are mutually exclusive",
                     next=_CLAIM_SETTING_NEXT,
                 )
             stored: str | None = None
         else:
             if value is None:
                 raise BadInput(
-                    "mode='setting' requires args={'value': <v>} — or "
-                    "args={'unset': True} to clear the override",
+                    'mode=\'setting\' requires "value": "<v>" — or '
+                    '"unset": true to clear the override',
                     next=_CLAIM_SETTING_NEXT,
                 )
             stored = _claim_setting_value(key, value)
@@ -5155,7 +5149,7 @@ class JobHandler(NumericRefHandler):
                     if key.startswith("census.resident.")
                     else "effective on the next claim cycle; "
                 )
-                + "current: get(kind='job', id='/claim')"
+                + 'current: get {"path": "job/get", "id": "/claim"}'
             )
         )
 
@@ -5192,7 +5186,7 @@ class JobHandler(NumericRefHandler):
             rid = review_id
         if rid is None:
             raise BadInput(
-                "mode='garden-reject' requires args={'review_id': N} — "
+                'mode=\'garden-reject\' requires "review_id": "<N>" — '
                 "the pending proposal's review id",
                 next=_GARDEN_REJECT_NEXT,
             )
@@ -5218,7 +5212,7 @@ class JobHandler(NumericRefHandler):
         if row is None:
             raise NotFound(
                 f"no pending garden proposal review_id={rid}",
-                next="get(kind='job', id='/garden/proposals')",
+                next='get {"path": "job/get", "id": "/garden/proposals"}',
             )
         suffix = (
             " — retryable after the held issue is fixed"
@@ -5246,10 +5240,9 @@ class JobHandler(NumericRefHandler):
         """
         if id is None:
             raise BadInput(
-                "put(kind='job', mode='retarget') requires id= (the queued job)",
+                'create {"path": "job/put", "mode": "retarget"} requires id= (the queued job)',
                 next=(
-                    "put(kind='job', id=<queued_job_id>, mode='retarget', "
-                    "params={'target_node': '<host>'}, text='<why>')"
+                    'create {"path": "job/put", "id": "<queued_job_id>", "mode": "retarget", "params": {"target_node": "<host>"}, "text": "<why>"}'
                 ),
             )
         job_id = self._coerce_id(id)
@@ -5261,8 +5254,7 @@ class JobHandler(NumericRefHandler):
                 "mode='retarget' takes exactly params={'target_node': '<host>'}"
                 + (f"; got extra keys {extra}" if extra else ""),
                 next=(
-                    f"put(kind='job', id={job_id}, mode='retarget', "
-                    "params={'target_node': '<host>'}, text='<why>')"
+                    f"{render_verb('put', 'job', id=job_id, mode='retarget', params={'target_node': '<host>'}, text='<why>')}"
                 ),
             )
         node = node.strip()
@@ -5272,8 +5264,7 @@ class JobHandler(NumericRefHandler):
                 "mode='retarget' requires text= (why the job moves); it is "
                 "recorded with the change",
                 next=(
-                    f"put(kind='job', id={job_id}, mode='retarget', "
-                    f"params={{'target_node': {node!r}}}, text='<why>')"
+                    f"{render_verb('put', 'job', id=job_id, mode='retarget', params={'target_node': node}, text='<why>')}"
                 ),
             )
         status = _status_of(self.store.tags_for(job_id))
@@ -5283,7 +5274,7 @@ class JobHandler(NumericRefHandler):
                 "job can be retargeted",
                 next=(
                     "a running job finishes where it is; to move failed work "
-                    f"use put(kind='job', id={job_id}, mode='retry')"
+                    f"use {render_verb('put', 'job', id=job_id, mode='retry')}"
                 ),
             )
         meta = ref.meta or {}
@@ -5337,7 +5328,7 @@ class JobHandler(NumericRefHandler):
             if row is None or still_queued is None:
                 raise BadInput(
                     f"job id={job_id} left STATUS:queued while retargeting",
-                    next=f"get(kind='job', id={job_id})",
+                    next=f"{render_verb('get', 'job', id=job_id)}",
                 )
             new_params = {**((row[0] or {}).get("params") or {}), "target_node": node}
             self.store.stamp_ref_meta(job_id, {"params": new_params}, conn=conn)
@@ -5351,7 +5342,7 @@ class JobHandler(NumericRefHandler):
         return Response(
             body=(
                 f"retargeted job #{job_id}: {old} -> {node} (queued; recorded "
-                f"by {actor}: {reason}). poll: get(kind='job', id={job_id})."
+                f"by {actor}: {reason}). poll: {render_verb('get', 'job', id=job_id)}."
             )
         )
 
@@ -5406,7 +5397,7 @@ class JobHandler(NumericRefHandler):
             )
         if id is None and under is None:
             raise BadInput(
-                "mode='extend' requires id=<job> or args={'under': '<ref>'}",
+                'mode=\'extend\' requires id=<job> or "under": "<ref>"',
                 next=_EXTEND_NEXT,
             )
         n_seconds = _extend_seconds(seconds)
@@ -5444,7 +5435,7 @@ class JobHandler(NumericRefHandler):
                     "job has no active deadline to extend",
                     next=(
                         "to re-run it with a larger budget: "
-                        f"put(kind='job', id={job_id}, mode='retry')"
+                        f"{render_verb('put', 'job', id=job_id, mode='retry')}"
                     ),
                 )
             target_ids = [job_id]
@@ -5481,7 +5472,7 @@ class JobHandler(NumericRefHandler):
                     f"{_UNDER_JOB_CAP}-row cap — the resolved job set "
                     "would be incomplete",
                     next=(
-                        "narrow with args={'job_type': '<type>'} or a "
+                        'narrow with "job_type": "<type>" or a '
                         "deeper root, or extend one job per call with id="
                     ),
                 )
@@ -5492,7 +5483,7 @@ class JobHandler(NumericRefHandler):
                     f"{len(target_ids)} live jobs under {under!r} "
                     f"exceeds the per-call bound of {_EXTEND_GROUP_CAP}",
                     next=(
-                        "narrow with args={'job_type': '<type>'}, or "
+                        'narrow with "job_type": "<type>", or '
                         "extend one job per call with id="
                     ),
                 )
@@ -5605,9 +5596,9 @@ class JobHandler(NumericRefHandler):
                 lines.append(f"  skipped {why}: {shown}{tail}")
         next_calls = [
             (
-                f"get(kind='job', id={job_id})"
+                f"{render_verb('get', 'job', id=job_id)}"
                 if under is None
-                else f"search(kind='job', under={under!r})",
+                else f"{render_verb('search', 'job', under=under)}",
                 "check the result",
             )
         ]
@@ -5676,8 +5667,8 @@ class JobHandler(NumericRefHandler):
         """
         if id is None:
             raise BadInput(
-                "put(kind='job', mode='retry') requires id= (the failed job)",
-                next="put(kind='job', id=<failed_job_id>, mode='retry', model='sonnet')",
+                'create {"path": "job/put", "mode": "retry"} requires id= (the failed job)',
+                next='create {"path": "job/put", "id": "<failed_job_id>", "mode": "retry", "model": "sonnet"}',
             )
         job_id = self._coerce_id(id)
         # Validates the job exists and is live (not soft-deleted).
@@ -5892,16 +5883,16 @@ class JobHandler(NumericRefHandler):
                 f". Todo #{parent_id} carries no executor "
                 "(meta.executor/meta.llm_tier/OPEN:executor:* tag), so "
                 "nothing re-mints — resubmit the work directly with "
-                f"put(kind='job', parent_id={parent_id}, "
-                f"meta={{'job_type': {jt or '<job_type>'!r}, 'params': {{...}}}}) "
+                f"{render_verb('put', 'job', parent_id=parent_id, meta={'job_type': (jt or '<job_type>'), 'params': {}})}"
+                f" "
                 f"or set an executor on the todo first"
             )
         return Response(
             body=(
                 f"retry queued: cleared child-failed:{job_id} on todo "
                 f"#{parent_id}{model_note}{final_note}{outcome}; the failed "
-                f"job #{job_id} stays for forensics. poll: get(kind='todo', "
-                f"id={parent_id})."
+                f"job #{job_id} stays for forensics. poll: {render_verb('get', 'todo', id=parent_id)}"
+                f"."
             )
         )
 
@@ -5958,9 +5949,9 @@ class JobHandler(NumericRefHandler):
                     f"STATUS:{t.value} by hand",
                     options=sorted(allowed),
                     next=(
-                        "to stop a job: tag(kind='job', id="
-                        f"{ref_id}, add=['STATUS:cancel_requested']); to re-run "
-                        f"a failed one: put(kind='job', id={ref_id}, mode='retry'). "
+                        f"to stop a job: {render_verb('tag', 'job', id=ref_id, add=['STATUS:cancel_requested'])}"
+                        f"; to re-run "
+                        f"a failed one: {render_verb('put', 'job', id=ref_id, mode='retry')}. "
                         "Workers own running/succeeded/failed."
                         if not allowed
                         else f"from STATUS:{current} an agent may only tag "
@@ -6633,8 +6624,8 @@ class JobHandler(NumericRefHandler):
         elif not hold:
             lines.append(
                 f"queue: nothing running on {executor!r}; if this stays queued, "
-                "no worker is claiming that executor (get(kind='job', "
-                "id='/throughput') shows which hosts are claiming)"
+                'no worker is claiming that executor (get {"path": "job/get", "id": "/throughput"}'
+                " shows which hosts are claiming)"
             )
             lines.extend(f"queue: {line}" for line in lane_lines)
         pin = (meta.get("params") or {}).get("target_node")
@@ -6824,13 +6815,13 @@ class JobHandler(NumericRefHandler):
             if extra := sorted(k for k, v in unsupported.items() if v is not None):
                 raise BadInput(
                     f"view='sim-queue' does not apply {extra!r}",
-                    next="search(kind='job', view='sim-queue', under='<quest>')",
+                    next='search {"t": "job", "view": "sim-queue", "under": "<quest>"}',
                 )
             return self._search_sim_queue(under, page, page_size)
         if job_type is not None and not str(job_type).strip():
             raise BadInput(
                 "job_type= must be a non-empty job_type name",
-                next="search(kind='job', args={'job_type': 'fix_gripe'})",
+                next='search {"t": "job", "job_type": "fix_gripe"}',
             )
         if str(kw.get("sort")).strip().lower() in {"oldest", "newest"}:
             raise BadInput(
@@ -6906,7 +6897,7 @@ class JobHandler(NumericRefHandler):
             if leftover:
                 raise BadInput(
                     f"{leftover!r} not applied by a job_type-filtered job "
-                    "search (search(kind='job', args={'job_type': …}) takes "
+                    'search (search {"t": "job", "job_type": "<job_type>"} takes '
                     "q/tags/link/status/since/until/id_min/id_max only)",
                     next=_job_search_call(
                         job_type=str(job_type).strip(),
@@ -6961,7 +6952,7 @@ class JobHandler(NumericRefHandler):
             if leftover:
                 raise BadInput(
                     f"{leftover!r} not applied by the dated job listing "
-                    "(kind='job' with since=/until= takes q/tags/link/"
+                    "(the job kind with since=/until= takes q/tags/link/"
                     "status/id_min/id_max only)",
                     next=_job_search_call(
                         q=forwarded.get("q"),
@@ -7020,7 +7011,7 @@ class JobHandler(NumericRefHandler):
         """Read active simulation jobs for the quest and its served structures."""
         from precis.quest import COMPUTE_LANE_META_KEY, SIM_JOB_TYPES
 
-        retry = "search(kind='job', view='sim-queue', under='<quest>')"
+        retry = 'search {"t": "job", "view": "sim-queue", "under": "<quest>"}'
         if under is None:
             raise BadInput("view='sim-queue' requires under=<quest>", next=retry)
         root = self._resolve_under_root(under)
@@ -7133,8 +7124,7 @@ class JobHandler(NumericRefHandler):
                 render_next_section(
                     [
                         (
-                            f"search(kind='job', view='sim-queue', under='{label}', "
-                            f"page_size={page_size}, args={{'page': {page + 1}}})",
+                            f"{render_verb('search', 'job', view='sim-queue', under=str(label), page_size=page_size, page=(page + 1))}",
                             "more active simulation jobs",
                         )
                     ]
@@ -7165,17 +7155,16 @@ class JobHandler(NumericRefHandler):
         (the job's ``created_at``) and ``job_type=`` narrow it like the
         plain listing; the order is the wake time's, so ``sort=`` is
         refused rather than ignored."""
-        retry = "search(kind='job', view='parked')"
+        retry = 'search {"t": "job", "view": "parked"}'
         if under is not None or depth is not None or axis is not None:
             raise BadInput(
                 "under=/depth=/axis= are not supported with view='parked'",
-                next="search(kind='job', under='<ref>', status='waiting_time')",
+                next='search {"t": "job", "under": "<ref>", "status": "waiting_time"}',
             )
         if group_by is not None:
             raise BadInput(
                 "group_by= applies only to view='count'",
-                next="search(kind='job', view='count', "
-                "args={'group_by': 'meta.job_type,state'})",
+                next='search {"t": "job", "view": "count", "group_by": "meta.job_type,state"}',
             )
         if status is not None and str(status).strip() not in ("*", "waiting_time"):
             raise BadInput(
@@ -7316,8 +7305,7 @@ class JobHandler(NumericRefHandler):
                 + render_next_section(
                     [
                         (
-                            "search(kind='job', view='count', "
-                            "args={'group_by': 'meta.job_type,state'})",
+                            'search {"t": "job", "view": "count", "group_by": "meta.job_type,state"}',
                             "every job_type by status",
                         )
                     ]
@@ -7386,8 +7374,7 @@ class JobHandler(NumericRefHandler):
                 render_next_section(
                     [
                         (
-                            f"search(kind='job', view='parked', page={page + 1}, "
-                            f"page_size={page_size})",
+                            f"{render_verb('search', 'job', view='parked', page=(page + 1), page_size=page_size)}",
                             "the next parked jobs",
                         )
                     ]
@@ -7475,12 +7462,12 @@ class JobHandler(NumericRefHandler):
         if axis is not None:
             raise BadInput(
                 "axis= applies only when under= names a taxon",
-                next="drop axis=, or search(kind='finding', under='tn42')",
+                next='drop axis=, or search {"t": "finding", "under": "tn42"}',
             )
         if under is None:
             raise BadInput(
                 "depth= needs under=",
-                next="search(kind='job', under='qu164903', depth=3)",
+                next='search {"t": "job", "under": "qu164903", "depth": 3}',
             )
         n_depth = _UNDER_DEFAULT_DEPTH
         if depth is not None:
@@ -7495,15 +7482,14 @@ class JobHandler(NumericRefHandler):
                 )
         if view not in (None, "count", "tree"):
             raise BadInput(
-                f"unknown view {view!r} for search(kind='job', under=…)",
+                f'unknown view {view!r} for search {{"t": "job", "under": "<under>"}}',
                 options=["count", "tree"],
-                next="search(kind='job', under='<ref>', view='tree')",
+                next='search {"t": "job", "under": "<ref>", "view": "tree"}',
             )
         if group_by is not None and view != "count":
             raise BadInput(
                 "group_by= applies only to view='count'",
-                next="search(kind='job', under='<ref>', view='count', "
-                "args={'group_by': 'meta.job_type,state'})",
+                next='search {"t": "job", "under": "<ref>", "view": "count", "group_by": "meta.job_type,state"}',
             )
 
         root = self._resolve_under_root(under)
@@ -7808,22 +7794,19 @@ class JobHandler(NumericRefHandler):
                 f"unknown view {view!r} for {label}",
                 options=["count", "parked"],
                 next=(
-                    "search(kind='job', view='count', "
-                    "args={'job_type': '<type>', 'group_by': 'state'})"
+                    'search {"t": "job", "view": "count", "job_type": "<type>", "group_by": "state"}'
                     if job_type is not None
-                    else "search(kind='job', view='count', "
-                    "args={'since': '<ISO>', 'group_by': 'state'})"
+                    else 'search {"t": "job", "view": "count", "since": "<ISO>", "group_by": "state"}'
                 ),
             )
         if sort is not None and str(sort).strip().lower() not in _JOB_RECENT_SORTS:
             raise BadInput(
                 f"sort= doesn't apply to {label} (the listing is recency-ordered)",
                 next=(
-                    "search(kind='job', args={'job_type': '<type>'})"
+                    'search {"t": "job", "job_type": "<type>"}'
                     if job_type is not None
                     else "drop sort=, or add q= for a ranked dated search: "
-                    "search(kind='job', q='…', sort='relevance', "
-                    "args={'since': '…'})"
+                    'search {"t": "job", "q": "…", "sort": "relevance", "since": "…"}'
                 ),
             )
         if mode is not None and str(mode).strip().lower() != "lexical":
@@ -7834,8 +7817,7 @@ class JobHandler(NumericRefHandler):
                     "drop mode=, or drop job_type= for the hybrid ranked path"
                     if job_type is not None
                     else "drop mode=, or take the hybrid ranked path — q= "
-                    "without sort='recent': search(kind='job', q='…', "
-                    "mode='semantic', args={'since': '…'})"
+                    'without sort=\'recent\': search {"t": "job", "q": "…", "mode": "semantic", "since": "…"}'
                 ),
             )
         effective_tags, status_note, excluded = self._apply_status_default(
@@ -7943,12 +7925,11 @@ class JobHandler(NumericRefHandler):
                 render_next_section(
                     [
                         (
-                            "search(kind='job', view='count', "
-                            "args={'group_by': 'meta.job_type,state'})",
+                            'search {"t": "job", "view": "count", "group_by": "meta.job_type,state"}',
                             "which job_types exist, counted by status",
                         ),
                         (
-                            "get(kind='job', id='/recent')",
+                            'get {"path": "job/get", "id": "/recent"}',
                             "recent jobs of any type",
                         ),
                     ]
@@ -7961,11 +7942,9 @@ class JobHandler(NumericRefHandler):
                 [
                     (
                         (
-                            "search(kind='job', view='count', args={'job_type': "
-                            f"'{job_type}', 'group_by': 'state'}})"
+                            f"{render_verb('search', 'job', view='count', job_type=str(job_type), group_by='state')}"
                             if job_type is not None
-                            else "search(kind='job', view='count', "
-                            "args={'group_by': 'state'})"
+                            else 'search {"t": "job", "view": "count", "group_by": "state"}'
                         ),
                         "the same set counted by status",
                     ),
@@ -8034,12 +8013,11 @@ class JobHandler(NumericRefHandler):
             render_next_section(
                 [
                     (
-                        f"search(kind='job', under='{root_label}', view='tree')",
+                        f"{render_verb('search', 'job', under=str(root_label), view='tree')}",
                         "the hierarchy this count came from",
                     ),
                     (
-                        f"search(kind='job', under='{root_label}', "
-                        "view='count', args={'group_by': 'meta.job_type,state'})",
+                        f"{render_verb('search', 'job', under=str(root_label), view='count', group_by='meta.job_type,state')}",
                         "counts by job_type × STATUS",
                     ),
                 ]
@@ -8987,7 +8965,7 @@ def _lane_dark_lines(
     else:
         lines.append(
             "  no open alert or gripe names this lane — file one: "
-            "put(kind='gripe', text='<lane> executor not claiming')"
+            'create {"path": "gripe/put", "text": "<lane> executor not claiming"}'
         )
     return lines
 

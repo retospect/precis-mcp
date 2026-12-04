@@ -42,7 +42,7 @@ cd "${_proj:-$(dirname "$0")/../..}" 2>/dev/null || exit 0
 note() {
     echo "⏳ PreCompact — persist anything that must outlive this context (free text won't):"
     echo "   • residual bugs / next steps → a docs/backlog/ item or a gripe/todo (not the transcript)"
-    echo "   • in-flight work → update your section:threads node IN PLACE: edit(kind='memory', id=…, mode='replace') — not a fresh put"
+    echo "   • in-flight work → update your section:threads node IN PLACE: create {\"path\": \"memory/edit\", \"id\": \"<threads node id>\", \"mode\": \"replace\"} — not a fresh put"
 
     # Surface hygiene drift so it can be cleaned before context is lost (advisory).
     scripts/memory-lint 2>/dev/null | grep -iE 'issue|DUE' | sed 's/^/   • memory: /' || true

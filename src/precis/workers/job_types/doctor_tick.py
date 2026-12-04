@@ -62,7 +62,7 @@ from typing import Any
 
 from precis.utils.llm.router import Tier
 from precis.utils.secret_scan import mask_secrets
-from precis.workers.review import _REVIEWER_DISALLOWED_TOOLS
+from precis.workers.review import _REVIEWER_DISALLOWED_TOOLS, reviewer_env_overlay
 
 log = logging.getLogger(__name__)
 
@@ -212,6 +212,9 @@ def run(
     # Run attribution (gr540852): the agentlog id rides the overlay so the
     # doctor's tool_calls rows carry agentlog_id; ``source`` below names the
     # job. Best-effort — ``None`` on a failed write, the tick runs anyway.
+    # The overlay also carries the reviewer's server-side verb deny
+    # (``PRECIS_MCP_DENY_VERBS``): under the dispatch profile ``create``
+    # carries edit/tag/link, so the tool-name deny alone no longer holds.
     from precis import agentlog
 
     log_id = agentlog.open_run(
@@ -225,7 +228,7 @@ def run(
         LlmRequest(
             tier=_TIER,
             source="doctor_tick",
-            env_overlay=agentlog.run_env(log_id) or None,
+            env_overlay=reviewer_env_overlay(log_id),
             prompt=prompt,
             tools_needed=True,
             mcp_config=os.path.abspath(mcp_config) if mcp_config else None,

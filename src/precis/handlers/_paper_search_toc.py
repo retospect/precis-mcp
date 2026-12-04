@@ -15,11 +15,8 @@ from typing import Any
 from precis.bench import switches
 from precis.errors import BadInput
 from precis.format import render_agent_table
-from precis.handlers._paper_search import (
-    BlockSearchResult,
-    PaperSearchResultRenderer,
-    _hint_args_suffix,
-)
+from precis.handlers._paper_search import BlockSearchResult, PaperSearchResultRenderer
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.utils.keyword_toc import clean_keyword, cluster_pool
 from precis.utils.next_block import render_next_section
@@ -35,12 +32,12 @@ def validate_navigation(
     if kind != "paper" or not q or good or title or author:
         raise BadInput(
             "keyword navigation needs an inline paper q= search",
-            next="search(kind='paper', q='catalysis', view='toc')",
+            next='search {"t": "paper", "q": "catalysis", "view": "toc"}',
         )
     if not switches.current().kwd:
         raise BadInput(
             "keyword navigation is unavailable under no-kwd",
-            next="search(kind='paper', q='catalysis')",
+            next='search {"t": "paper", "q": "catalysis"}',
         )
     if kw is not None and (
         not isinstance(kw, (str, list))
@@ -52,7 +49,7 @@ def validate_navigation(
     ):
         raise BadInput(
             "kw must be a nonempty keyword string or list of strings (AND)",
-            next="search(kind='paper', q='catalysis', args={'kw': 'photocatalysis'})",
+            next='search {"t": "paper", "q": "catalysis", "kw": "photocatalysis"}',
         )
 
 
@@ -222,12 +219,20 @@ def render_navigation(
     cohort_note = f" — {result.cohort_note}" if result.cohort_note else ""
     for label in [c.label for c in clusters] + (["(none)"] if none else []):
         args = {**echo_args, "kw": [*filters, label]}
-        call = f"search(kind='paper', q={result.q!r}, view='toc'{_hint_args_suffix(args, echo_kwargs)})"
+        call = f"{
+            render_verb(
+                'search', 'paper', q=result.q, view='toc', args=args, **echo_kwargs
+            )
+        }"
         nav.append((call, "drill kw:" + label + cohort_note))
     tightened = f"{result.q} {clusters[0].label}"
     nav.append(
         (
-            f"search(kind='paper', q={tightened!r}{_hint_args_suffix(echo_args, echo_kwargs)})",
+            f"{
+                render_verb(
+                    'search', 'paper', q=tightened, args=echo_args, **echo_kwargs
+                )
+            }",
             "refine the query" + cohort_note,
         )
     )

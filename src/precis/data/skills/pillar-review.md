@@ -43,9 +43,9 @@ Kimi maps commands via `/skill:<name>`.
   (`grep '^roster: active'` over the thread files).
 - `scripts/inflight` — which threads actually have a session today; a
   mismatch with the fleet roster’s declared active set is a finding, not a fix.
-- `get(kind='quest', id=459585, view='tree')` — the paper cadence: is this
+- `get {"path": "quest/get", "id": 459585, "view": "tree"}` — the paper cadence: is this
   month's todo on track, and which decision blocks it.
-- `search(kind='gripe', status='open', page_size=100)` paged to the end —
+- `search {"t": "gripe", "status": "open", "page_size": 100}` paged to the end —
   **no `q=`** (a query turns the enumeration into a ranked filter).
 
 ## 2. Poll the owners (parallel, one message each)
@@ -62,7 +62,7 @@ them to start step 3.
 Dispatch one `Explore` agent per pillar in one message, each with the
 pillar's end-state paragraph verbatim and this brief: enumerate the
 spec roots and open slices relevant to the pillar
-(`search(kind='memory', tags=['spec:*'], view='toc')`, then the plan
+(`search {"t": "memory", "tags": ["spec:*"], "view": "toc"}`, then the plan
 todos) plus the gripes nothing specs yet — handle, status, prio, threaded
 or not, spec/slice/small, one-line intent — list the runtime surface that
 exists (skills, kinds, paths), and list the gaps between the end state

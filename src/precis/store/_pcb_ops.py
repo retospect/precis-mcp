@@ -85,6 +85,7 @@ from precis.pcb.rows import (
 from precis.pcb.snapshot import ALIASES as _SNAPSHOT_ALIASES
 from precis.store.ownership import require_owner
 from precis.store.types import ActorSlug, Ref
+from precis.utils.callform import render_verb
 
 log = logging.getLogger(__name__)
 
@@ -111,9 +112,16 @@ def _pcb_environment_meta(meta: dict[str, Any] | None) -> dict[str, Any]:
             if not isinstance(value, str) or value not in vocabulary:
                 raise BadInput(
                     f"meta.{key} {value!r} is not supported",
-                    next=f"put(kind='pcb', id=..., args={{'meta': {{'{key}': "
-                    f"'{vocabulary[0]}'}}}}); {key} takes one of: "
-                    + ", ".join(vocabulary),
+                    next=(
+                        render_verb(
+                            "put",
+                            "pcb",
+                            id="<id>",
+                            args={"meta": {key: vocabulary[0]}},
+                        )
+                        + f"; {key} takes one of: "
+                        + ", ".join(vocabulary)
+                    ),
                 )
             patch[key] = value
     if meta is not None and "enclosure" in meta:
@@ -127,7 +135,7 @@ def _pcb_environment_meta(meta: dict[str, Any] | None) -> dict[str, Any]:
         ):
             raise BadInput(
                 f"meta.enclosure {enclosure!r} is not a bool or short string",
-                next="put(kind='pcb', id=..., args={'meta': {'enclosure': False}}); "
+                next='create {"path": "pcb/put", "id": "<id>", "args_meta": {"enclosure": false}}; '
                 "enclosure takes True, False, or a nonblank single-line string "
                 "of at most 120 characters",
             )
@@ -5987,7 +5995,10 @@ class PcbMixin:
             raise BadInput(
                 "stackup: " + "; ".join(clashes) + " — a layer is one sheet "
                 "of copper, so drop the plane_net here or reassign the layer",
-                next="put(args={'op':'plane_net','layer':'In1.Cu','net':'GND'})",
+                next=(
+                    'create {"path": "pcb/put", "op": "plane_net", '
+                    '"layer": "In1.Cu", "net": "GND"}'
+                ),
             )
         # CHECKED before any of it is WRITTEN. `pcb_assign_plane` returns 0
         # for a net that does not resolve, so assigning-and-checking in one
@@ -6024,10 +6035,15 @@ class PcbMixin:
                     else ""
                 ),
                 next=(
-                    f"put(args={{'op':'stackup','preset':'{preset_name}',"
-                    "'ground':'<your ground net>'})"
+                    render_verb(
+                        "put",
+                        "pcb",
+                        op="stackup",
+                        preset=str(preset_name),
+                        ground="<your ground net>",
+                    )
                     if preset_name
-                    else f"get(kind='pcb', id='{slug}')"
+                    else f"{render_verb('get', 'pcb', id=str(slug))}"
                 ),
             )
         return declared
@@ -6071,8 +6087,8 @@ class PcbMixin:
                     "not be applied — that net stopped existing during this "
                     "call (a concurrent edit retired it)",
                     next=(
-                        f"put(args={{'op':'plane_net','layer':'{layer}',"
-                        f"'net':'{net}'}}) once the net is back"
+                        f"{render_verb('put', 'pcb', op='plane_net', layer=str(layer), net=str(net))} "
+                        "once the net is back"
                     ),
                 )
 
@@ -6128,8 +6144,8 @@ class PcbMixin:
                 "before declaring a plane for it, or drop the declaration; "
                 "nothing was stored",
                 next=(
-                    f"put(args={{'op':'plane_net','layer':'{first['layer']}',"
-                    f"'net':'{first['net']}'}}) once the net exists"
+                    f"{render_verb('put', 'pcb', op='plane_net', layer=str(first['layer']), net=str(first['net']))} "
+                    "once the net exists"
                 ),
             )
         # One whole-board net per layer, as `op='plane_net'` holds it: among
@@ -6174,8 +6190,8 @@ class PcbMixin:
                     "could not be applied — it stopped existing during this "
                     "call (a concurrent edit retired it); nothing was stored",
                     next=(
-                        f"put(args={{'op':'plane_net','layer':'{row['layer']}',"
-                        f"'net':'{row['net']}'}}) once the net is back"
+                        f"{render_verb('put', 'pcb', op='plane_net', layer=str(row['layer']), net=str(row['net']))} "
+                        "once the net is back"
                     ),
                 )
         return len(rows)
@@ -7227,7 +7243,7 @@ class PcbMixin:
             if row is None and not uncatalogued_ok:
                 raise NotFound(
                     f"part {key} is not in the catalog and has no ref",
-                    next="search(kind='part', q='...') for a catalog C-number",
+                    next='search {"t": "part", "q": "..."} for a catalog C-number',
                 )
             title = (
                 " — ".join(s for s in (row[0], row[1]) if s) if row is not None else ""

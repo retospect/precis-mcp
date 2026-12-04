@@ -356,7 +356,7 @@ def _measurand_allow(store: Store, raw: Any) -> list[int] | None:
             f"survey_extract: unknown measurand(s) {missing}",
             next=(
                 "pass live taxon slugs, tn<id> handles or ref_ids — "
-                "search(kind='taxon', q='<name>') lists them"
+                'search {"t": "taxon", "q": "<name>"} lists them'
             ),
         )
     return sorted(found_ids)

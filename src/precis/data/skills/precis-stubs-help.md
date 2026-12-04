@@ -10,7 +10,7 @@ answers:
   - why did a stub disappear from the backlog without a PDF landing?
   - how do I find papers on a topic we don't already have?
   - how do I exclude a draft's cites from a discovery search?
-applies-to: search(kind='paper', view='stubs'|'chase-queue', exclude=), get(kind='semanticscholar'), put (kind='paper')
+applies-to: search {"t": "paper"} with view "stubs" or "chase-queue" and exclude, semanticscholar/get, paper/put
 status: active
 tags: external-sources, workflow
 kinds: paper, semanticscholar
@@ -28,8 +28,8 @@ add new ones.
 ## Show the acquisition backlog
 
 ```python
-search(kind="paper", view="stubs")
-search(kind="paper", view="stubs", page_size=50)  # default 25
+search {"t": "paper", "view": "stubs"}
+search {"t": "paper", "view": "stubs", "page_size": 50}  # default 25
 ```
 
 Each row shows the ref id, the best external identifier, the cite key,
@@ -45,21 +45,20 @@ mis-ranked. Within each priority step, higher stored score percentiles
 come first, followed by stubs without a score. Ties use oldest request
 first. `q=` narrows by metadata match
 (stub title / cite_key / identifier — stubs have no body to search);
-`args={'exhausted': True}` narrows to the fetch-exhausted ones — still
+`"exhausted": true` narrows to the fetch-exhausted ones — still
 retrying after a publisher 403 or cooled as no-OA, the stubs only a human can still get; with `page_size=50` the
 top of that list is the hand-fetch queue, in prio/score order;
-`args={'since'}`/`args={'until'}` bound when the stub was requested;
-`args={'uncited': <draft>}` / `args={'cited': <draft>}` /
-`args={'hubbed': …}` filter by cite facets as on a plain search.
+`since` / `until` bound when the stub was requested;
+`"uncited": "<draft>"` / `"cited": "<draft>"` /
+`"hubbed": "<hubbed>"` filter by cite facets as on a plain search.
 
 ```python
-search(kind="paper", view="stubs", args={"exhausted": True}, page_size=50)
+search {"t": "paper", "view": "stubs", "exhausted": true, "page_size": 50}
 ```
 
 ```python
-search(kind="paper", view="stubs", q="nitrate reduction",
-       args={"since": "2026-01-01"})
-search(kind="paper", view="stubs", args={"uncited": "dr348633"})
+search {"t": "paper", "view": "stubs", "q": "nitrate reduction", "since": "2026-01-01"}
+search {"t": "paper", "view": "stubs", "uncited": "dr348633"}
 ```
 
 Stubs scoring in the uncertain middle of the ranking additionally carry
@@ -74,8 +73,8 @@ it. Query labeled stubs directly: `refs.meta->>'llm_label'` (reason in
 ## Just the DOI stubs nobody has tried fetching yet
 
 ```python
-search(kind="paper", view="chase-queue")
-search(kind="paper", view="chase-queue", page_size=50)  # default 25
+search {"t": "paper", "view": "chase-queue"}
+search {"t": "paper", "view": "chase-queue", "page_size": 50}  # default 25
 ```
 
 A tighter slice of the same backlog: DOI-only (the identifier kind the
@@ -101,7 +100,7 @@ and its unacquired stubs. List the whole hand-fetch class with one
 search (convention: `precis-user-queue-help`):
 
 ```python
-search(kind="todo", tags=["want-paper"], status="open")
+search {"t": "todo", "tags": ["want-paper"], "status": "open"}
 ```
 
 The stub itself is untouched by the give-up — it stays in this backlog
@@ -111,12 +110,12 @@ reminder that the claim is waiting on a manual download.
 ## See just the papers a dream decided to chase
 
 ```python
-search(kind='*', tags=['DREAM:acquire'])
+search {"tags": ["DREAM:acquire"]}
 ```
 
 `view='stubs'` is the whole backlog (chase-worker stubs included);
 the `DREAM:acquire` tag marks only the ones a dream explicitly wanted.
-`search(kind='paper', tags=['DREAM:acquire'])` alone also works
+`search {"t": "paper", "tags": ["DREAM:acquire"]}` alone also works
 (single-kind paper search has a tags-only, recency-ordered path);
 the cross-kind form above is only needed when the tag might also be
 set on a non-paper kind.
@@ -124,7 +123,7 @@ set on a non-paper kind.
 ## Open a stub to see where it came up
 
 ```python
-get(kind='paper', id='pa<N>')  # handle from the mint reply
+get {"path": "paper/get", "id": "pa<N>"}  # handle from the mint reply
 ```
 
 A stub has no body yet. `get` shows its metadata and inbound links —
@@ -136,26 +135,26 @@ the finding or paper that cited it lives on the other end of a
 ## Request a paper the library doesn't have
 
 ```python
-put(kind="paper", args={"doi": "10.1038/nature10352"})  # best — resolvable id
-put(kind="paper", title="…", args={"arxiv": "2401.00001"})  # or an arXiv id
-put(kind="paper", args={"identifier": "s2:<id>"})  # or a Semantic Scholar id
-put(kind="paper", args={"identifier": "pubmed:<pmid>"})  # or a PubMed id
-put(kind="paper", args={"identifier": "pmcid:PMC11089570"})  # or a PMC id
-put(kind="paper", title="Some Paper With No DOI Yet")  # title-only backlog stub
-put(kind="paper", args={"doi": ["10.1038/nature10352", "10.1126/…"]})  # bulk: one ingest job per DOI
+create {"path": "paper/put", "doi": "10.1038/nature10352"}  # best — resolvable id
+create {"path": "paper/put", "title": "…", "arxiv": "2401.00001"}  # or an arXiv id
+create {"path": "paper/put", "identifier": "s2:<id>"}  # or a Semantic Scholar id
+create {"path": "paper/put", "identifier": "pubmed:<pmid>"}  # or a PubMed id
+create {"path": "paper/put", "identifier": "pmcid:PMC11089570"}  # or a PMC id
+create {"path": "paper/put", "title": "Some Paper With No DOI Yet"}  # title-only backlog stub
+create {"path": "paper/put", "doi": ["10.1038/nature10352", "10.1126/…"]}  # bulk: one ingest job per DOI
 ```
 
-`put(kind='paper', …)` mints a **stub only** — it requests the paper
+`create {"path": "paper/put"}` mints a **stub only** — it requests the paper
 into this backlog; it never writes a body (paper bodies are
 import-only, via `.acatome` ingest). Idempotent: a paper already held
 or already wanted is a no-op. An identifier already held by a paper whose
 stored title shares nothing with the `title=` you pass (both ≥4 content
 words) is refused as an identifier/title conflict naming `pa<N>` — the
 stub is not minted and the held row is left for repair; check
-`get(kind='paper', id='pa<N>')`. Placeholder or sparse titles never trip it.
+`get {"path": "paper/get", "id": "pa<N>"}`. Placeholder or sparse titles never trip it.
 
 A **DOI / arXiv / S2 / PubMed / PMC id is strongly preferred** — the stub carries the
-id, and an explicit `put` jumps the fetch queue: the stub is pinned to
+id, and an explicit `paper/put` jumps the fetch queue: the stub is pinned to
 the front (`prio=1`) so `fetch_oa` tries it on its very next pass —
 re-requesting a still-pending stub re-pins it, including one
 immediate retry for a stub deep in fetch backoff — an explicit ask
@@ -183,13 +182,13 @@ the DOI before you request. Walk a held paper's citation graph or
 search by topic on Semantic Scholar — each hit carries a DOI to stub:
 
 ```python
-get(kind="semanticscholar", id="refs:<held-doi>")  # papers it cites
-get(kind="semanticscholar", id="cites:<held-doi>")  # papers citing it
-get(kind="semanticscholar", id="<title or topic>")  # search → ranked hits + DOIs
-search(kind="semanticscholar", q="<title or topic>")  # re-query rows already cached above — no live S2 call
+get {"path": "semanticscholar/get", "id": "refs:<held-doi>"}  # papers it cites
+get {"path": "semanticscholar/get", "id": "cites:<held-doi>"}  # papers citing it
+get {"path": "semanticscholar/get", "id": "<title or topic>"}  # search → ranked hits + DOIs
+search {"t": "semanticscholar", "q": "<title or topic>"}  # re-query rows already cached above — no live S2 call
 ```
 
-A free-text `search(kind='semanticscholar', …)` never calls S2 — it's a
+A free-text `search {"t": "semanticscholar"}` never calls S2 — it's a
 lexical/semantic re-query over whatever `get` has already fetched and
 cached, so a topic never `get`-searched before returns nothing. An
 identifier-shaped query (a DOI or arXiv id) is the exception: it is a
@@ -211,7 +210,7 @@ A plain topic search **always** diffs its hits against the held corpus
 so you don't have to eyeball each title against a separate search:
 
 ```python
-get(kind="semanticscholar", id="wang tile guided self assembly")
+get {"path": "semanticscholar/get", "id": "wang tile guided self assembly"}
 ```
 
 **Skip what a draft already cites.** `exclude=` accepts a mixed list of
@@ -222,8 +221,8 @@ claim hub's grounding/supporter papers). The canonical "find sources
 this draft doesn't already have" query:
 
 ```python
-get(kind="semanticscholar", id="wang tile guided self assembly", args={"exclude": ["dr42995"]})
-search(kind="paper", q="wang tile guided self assembly", exclude=["dr42995"])
+get {"path": "semanticscholar/get", "id": "wang tile guided self assembly", "exclude": ["dr42995"]}
+search {"t": "paper", "q": "wang tile guided self assembly", "exclude": ["dr42995"]}
 ```
 
 The first widens the net to the open literature (flagged); the second
@@ -235,7 +234,7 @@ closure instead of the whole draft.
 one-step way as any other stub, using the DOI/arXiv id the hit carries:
 
 ```python
-put(kind="paper", args={"doi": "<doi from the NEW hit>"})
+create {"path": "paper/put", "doi": "<doi from the NEW hit>"}
 ```
 
 ## Why did a stub disappear from the backlog without a PDF?
@@ -248,8 +247,7 @@ copy for: the worker stamps `retraction_status='retracted'`, drops a
 of concern** is only a flag: the worker stamps the status (so the reader
 banner shows it) but still fetches the PDF — so those stubs stay in the
 backlog until acquired, and the gate re-checks them each pass to catch a
-later escalation to `retracted`. Confirm via `get(kind='paper',
-id='pa<N>')`, which shows the status on the ref.
+later escalation to `retracted`. Confirm via `get {"path": "paper/get", "id": "pa<N>"}`, which shows the status on the ref.
 
 ## See also
 

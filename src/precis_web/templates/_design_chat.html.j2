@@ -160,7 +160,7 @@
     // Called by the 3D viewer's pick panel: a level's citable token
     // (``<se:UID#ATOM>``, ``<se:UID@3>``, …) lands at the caret as plain
     // text. Not a handle — handles are block names; a token resolves
-    // through get(kind='se', view='pick', args={'token': …}).
+    // through get {"path": "se/get", "view": "pick", "token": "…"}.
     window.designChatAddToken = function (token) {
       if (!token) { return; }
       const start = ta.selectionStart != null ? ta.selectionStart : ta.value.length;

@@ -1913,7 +1913,7 @@ def judge_containment(
         raise Upstream(
             f"containment judge failed on {len(errored)}/{len(out)} neighbours "
             f"after retry ({errored[0]['rationale']}); hub not minted — retry",
-            next="retry the same put() (the judge is transient; nothing was "
+            next='retry the same create {"path": "finding/put"} (the judge is transient; nothing was '
             "written). If it keeps failing, dedup='force' mints without the "
             "neighbour check, or dedup=False skips dedup entirely — use "
             "either only once you have looked for the duplicate yourself",

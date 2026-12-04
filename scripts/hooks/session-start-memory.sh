@@ -4,7 +4,7 @@
 # command that shows the list. The thread list itself moved behind that
 # on-demand command — hook output is injected once and then carried on every
 # later turn, so it pays for a pointer, not a roster (gr499042; the list
-# returned via `precis memory index`, recall via search(kind='memory')).
+# returned via `precis memory index`, recall via search {"t": "memory", ...}).
 # me690866.
 #
 # Wired as a SessionStart hook in .claude/settings.json. It prints only once
@@ -31,7 +31,7 @@
 #
 # Gripe line: after a good render the hook appends one `gripes: N open · M
 # older than 3d · oldest grX (D days)` line (`precis gripes --summary`, the
-# same numbers as get(kind='gripe', id='/open')). It is part of the saved
+# same numbers as get {"path": "gripe/get", "id": "/open"}). It is part of the saved
 # copy, which is where scripts/inflight reads it from. A failed gripe call
 # drops the line and nothing else.
 #

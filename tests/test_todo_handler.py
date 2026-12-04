@@ -28,10 +28,10 @@ def test_under_without_doable_points_at_tree(handler: TodoHandler) -> None:
         handler.search(view="active", args={"under": 7})
     for exc in (kwarg_exc, args_exc):
         text = str(exc.value)
-        assert "view='tree'" in text
-        assert "args={'under'" in text
+        assert 'get {"path": "todo/get", "id": 7, "view": "tree"}' in text
+        assert 'search {"t": "todo", "view": "doable", "under": 7}' in text
         assert "under='<todo id>'" not in text
         assert exc.value.next == [
-            "get(kind='todo', id=7, view='tree')",
-            "search(kind='todo', view='doable', args={'under': 7})",
+            'get {"path": "todo/get", "id": 7, "view": "tree"}',
+            'search {"t": "todo", "view": "doable", "under": 7}',
         ]

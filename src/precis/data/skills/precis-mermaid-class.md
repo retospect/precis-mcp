@@ -6,7 +6,7 @@ summary: a mermaid class diagram — UML classes, fields, methods, and inheritan
 answers:
   - how do I draw a UML class diagram or object model?
   - how do I show inheritance between classes in mermaid?
-applies-to: kind='mermaid'
+applies-to: mermaid/put, mermaid/edit
 tags: [orientation, drafting]
 kinds: [mermaid]
 status: active

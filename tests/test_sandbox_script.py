@@ -210,7 +210,7 @@ class TestScriptSubmit:
         params = _script_params(code_ref="markdown:notes--fit", block=block)
         del params["code"]
         err = sandbox_run.validate_submit(None, params=params)
-        assert err is not None and "args={'block'" in err
+        assert err is not None and '"block"' in err
 
     @pytest.mark.parametrize(
         "entry",
@@ -220,7 +220,7 @@ class TestScriptSubmit:
         params = _script_params(code_ref="fo12", entry=entry)
         del params["code"]
         err = sandbox_run.validate_submit(None, params=params)
-        assert err is not None and "args={'entry'" in err, entry
+        assert err is not None and '"entry"' in err, entry
 
     def test_rejects_empty_code(self) -> None:
         err = sandbox_run.validate_submit(None, params=_script_params(code="  \n"))

@@ -26,7 +26,7 @@ def _h(store):
 
 
 def _ref_id(body: str) -> int:
-    m = re.search(r"id=(\d+)", body)
+    m = re.search(r'"id": (\d+)', body)
     assert m is not None
     return int(m.group(1))
 

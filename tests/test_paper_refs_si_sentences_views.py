@@ -83,7 +83,7 @@ def test_refs_view_renders_parsed_bib_entries(store: Store) -> None:
     assert held_pa in out
     assert "ChemCatChem 2020" in out
     # The view points back at the INBOUND list so the two never blur.
-    assert "view='bibliography'" in out
+    assert '"view": "bibliography"' in out
 
 
 def test_refs_view_references_alias_matches_refs(store: Store) -> None:
@@ -220,7 +220,7 @@ def test_si_view_none_points_at_fetch_si(store: Store) -> None:
     assert resp.result_count == 0
     out = resp.body
     assert "none ingested" in out
-    assert "mode='fetch-si'" in out
+    assert '"mode": "fetch-si"' in out
 
 
 def test_si_view_path_form(store: Store) -> None:

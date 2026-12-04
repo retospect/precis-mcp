@@ -45,7 +45,7 @@ class TestNumericRefBareGetLinksCap:
         assert f"Links ({DEFAULT_LINK_ROW_CAP} of 80):" in resp.body
         # The overflow line points at the full-graph escape hatch.
         assert f"+{80 - DEFAULT_LINK_ROW_CAP} more ·" in resp.body
-        assert "view='links')" in resp.body
+        assert '"view": "links"' in resp.body
         # Only a fraction of the 80 targets/sources are enumerated —
         # bare get must not render all of them.
         rendered_titles = sum(

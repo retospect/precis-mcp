@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import re
 from pathlib import Path
 from typing import Any
@@ -16,6 +15,7 @@ from precis.graph.garden.candidates import dangling_mention_candidates
 from precis.handlers.md import MdHandler
 from precis.handlers.memory import MemoryHandler
 from precis.handlers.python import PythonHandler
+from precis.mcpd.calls import extract as extract_calls
 from precis.runtime import PrecisRuntime
 from precis.store import ChunkInsert, Store
 from precis.utils.handle_registry import format_handle
@@ -53,22 +53,12 @@ def _snapshot(store: Store, ref_id: int) -> tuple[Any, ...]:
 
 
 def _edit_calls(ack: str) -> list[dict[str, Any]]:
-    calls: list[dict[str, Any]] = []
-    for line in ack.splitlines():
-        start = line.find("edit(")
-        if start < 0:
-            continue
-        expression = ast.parse(line[start:].strip().strip("`"), mode="eval").body
-        assert isinstance(expression, ast.Call)
-        values: dict[str, Any] = {}
-        for keyword in expression.keywords:
-            assert keyword.arg is not None
-            value = keyword.value
-            values[keyword.arg] = (
-                value.id if isinstance(value, ast.Name) else ast.literal_eval(value)
-            )
-        calls.append(values)
-    return calls
+    """The memory edit calls an ack prints, as their arguments plus ``kind``."""
+    return [
+        {"kind": path.split("/")[0], **params}
+        for _span, _tool, path, params in extract_calls(ack, tools=("create",))
+        if path == "memory/edit"
+    ]
 
 
 def test_unlinked_live_mention_refuses_with_both_ways_out(hub: Hub) -> None:
@@ -119,7 +109,7 @@ def test_delete_requires_id_with_next_step(hub: Hub) -> None:
     with pytest.raises(BadInput, match="delete requires id=") as exc:
         MemoryHandler(hub=hub).delete()
 
-    assert exc.value.next == "delete(kind='memory', id=N)"
+    assert exc.value.next == 'destroy {"path": "memory/delete", "id": "<N>"}'
 
 
 @pytest.mark.parametrize("id_form", ["handle", "integer", "numeric_string"])
@@ -257,8 +247,8 @@ def test_multiple_inbound_successors_require_explicit_choice(
     with pytest.raises(BadInput, match="multiple live successors") as exc:
         handler.delete(id=old, dry_run=dry_run)
 
-    assert f"superseded_by='me{first}'" in str(exc.value.next)
-    assert f"superseded_by='me{second}'" in str(exc.value.next)
+    assert f'"superseded_by": "me{first}"' in str(exc.value.next)
+    assert f'"superseded_by": "me{second}"' in str(exc.value.next)
     assert _snapshot(store, old) == before
 
 
@@ -889,5 +879,5 @@ def test_codeless_inbound_edges_do_not_hide_coded_successors(
         with pytest.raises(BadInput, match="multiple live successors") as exc:
             handler.delete(id=old)
         for successor in successors:
-            assert f"superseded_by='me{successor}'" in str(exc.value.next)
+            assert f'"superseded_by": "me{successor}"' in str(exc.value.next)
         assert _snapshot(store, old) == before

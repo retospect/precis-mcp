@@ -378,7 +378,7 @@ def test_upload_tree_stages_tar_and_answers_sha(
     sha = r.json()["sha256"]
     assert (staging_dir / f"50-{sha}.tar").read_bytes() == body
     assert r.json()["bytes"] == len(body)
-    assert "'staged'" in r.json()["next"]
+    assert '"staged"' in r.json()["next"]
 
 
 def test_upload_tree_pdf_token_403(runtime: FakeRuntime, staging_dir, tmp_path) -> None:
@@ -497,7 +497,7 @@ def test_upload_batch_stages_json_and_answers_the_put(
     assert r.status_code == 200
     assert r.json()["sha256"] == sha
     assert (staging_dir / f"50-{sha}.json").read_bytes() == _BATCH_BYTES
-    assert f"'batch_ref': '{sha}'" in r.json()["next"]
+    assert f'"batch_ref": "{sha}"' in r.json()["next"]
 
 
 def test_upload_batch_other_door_tokens_403(

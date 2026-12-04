@@ -1,0 +1,7 @@
+fstring-expr:adjacent fields
+fstring-expr:field in a key
+fstring-expr:conversion
+kind-not-str
+fstring-expr:repr inside quotes
+fstring-expr:complex
+id-not-handle

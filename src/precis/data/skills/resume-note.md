@@ -26,15 +26,12 @@ this skill makes it durable. Run it on "ready to compact", and alongside
 
 ## Find, then update or create
 
-1. `search(kind='memory', tags=['SPACE:repo-dev', 'resume-note'],
-   q='<this session's task>', view='index')`. A note for this same work
-   exists → update it with anchored `edit(...)`, never a second note.
+1. `search {"t": "memory", "tags": ["SPACE:repo-dev", "resume-note"], "q": "<this session's task>", "view": "index"}`. A note for this same work
+   exists → update it with anchored `memory/edit`, never a second note.
    All resume-notes are the nodes carrying the `resume-note` tag.
-2. None → `put(kind='memory', tags=['SPACE:repo-dev', 'resume-note',
-   'section:threads'], title='Resume: <task in at most 10 words>',
-   meta={'hook': '<status + first step>'}, text=…)`. Link it
+2. None → `create {"path": "memory/put", "tags": ["SPACE:repo-dev", "resume-note", "section:threads"], "title": "Resume: <task in at most 10 words>", "meta": {"hook": "<status + first step>"}, "text": "<text>"}`. Link it
    `part-of` the threads hub the `Next:` line suggests ([[remember]]).
-3. Name yourself on the write: `args={'writer': {'model': '<model id>'}}`.
+3. Name yourself on the write: `writer={"model": "<model id>"}`.
 
 ## Body — fixed headings, in this order
 
@@ -44,17 +41,16 @@ this skill makes it durable. Run it on "ready to compact", and alongside
   worktree path, todo/gripe/round handles, what blocks it, who must act.
   Handles, not restated state: their current state is on their refs.
 - **Memories** — one `me…` handle per line with a few words on why, for
-  every note the new session must read. Also `link(kind='memory',
-  id=<note>, target='me…', rel='cites')` each one, so the graph carries it.
+  every note the new session must read. Also `create {"path": "memory/link", "id": "<note>", "target": "me…", "rel": "cites"}` each one, so the graph carries it.
 - **Files** — python-kind refs, one per line, in the form
-  `get(kind='python', id='<alias>::pkg.mod.Symbol')` (or the `py` path
+  `get {"path": "python/get", "id": "<alias>::pkg.mod.Symbol"}` (or the `py` path
   form [[precis-python-help]] documents), for every file the next step touches.
 - **Repos** — the checkouts or worktree aliases that must be in context
   (`PRECIS_PYTHON_WORKTREES`) for the Files refs to resolve; name the alias
   and branch. A missing alias means the refs fail, so say so.
 - **Transient** — instructions that only matter for this resume: do-not-do
   lists, the order of next steps, a ruling Reto gave in chat (mark it
-  `args={'writer': {'model': '<model id>', 'human': 'reto'}}`), state to
+  `writer={"model": "<model id>", "human": "reto"}`), state to
   re-verify before trusting it.
 
 ## Rules

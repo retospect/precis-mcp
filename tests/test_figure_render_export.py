@@ -5,6 +5,7 @@ failing render surfaces as an export warning instead of a silent fallback."""
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,13 @@ _GOOD_SRC = (
     "       + chunk(b'IEND', b''))\n"
     "open(out, 'wb').write(png)\n"
 )
+
+
+def _receipt_id(body: str) -> int:
+    """The numeric ``id`` key of the first v1 next-call hint in a put receipt."""
+    m = re.search(r'"id": (\d+)', body)
+    assert m, body
+    return int(m[1])
 
 
 def test_pathway_source_renders_lazily(
@@ -207,13 +215,7 @@ def test_quest_frontier_source_renders_lazily(hub: Hub) -> None:
 
 
 def _pending_figure(hub: Hub, src: str):
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     d = DraftHandler(hub=hub)
     d.put(id="g", title="T", project=pid)
     d.put(

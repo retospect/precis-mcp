@@ -54,6 +54,7 @@ from collections.abc import Callable
 from typing import Any
 
 from precis.errors import BadInput, ResultBudgetExceeded
+from precis.mcpd.verbcall import render_verb
 
 #: Not a default cap any more — the size budget handlers pre-trim to, and
 #: the value opt-in context limiting is usually set to.
@@ -231,27 +232,30 @@ def coerce_stated_cap(value: Any) -> int:
     if isinstance(value, bool):
         raise BadInput(
             f"max_bytes= must be a positive integer, got {value!r}",
-            next="get(kind=…, id=[...], args={'max_bytes': 65536})",
+            next='get {"path": "<kind>/get", "id": ["<id>"], "max_bytes": 65536}',
         )
     try:
         n_bytes = int(str(value).strip())
     except ValueError:
         raise BadInput(
             f"max_bytes= must be a positive integer, got {value!r}",
-            next="get(kind=…, id=[...], args={'max_bytes': 65536})",
+            next='get {"path": "<kind>/get", "id": ["<id>"], "max_bytes": 65536}',
         ) from None
     if n_bytes <= 0:
         raise BadInput(
             f"max_bytes= must be a positive integer, got {value!r}",
-            next="get(kind=…, id=[...], args={'max_bytes': 65536})",
+            next='get {"path": "<kind>/get", "id": ["<id>"], "max_bytes": 65536}',
         )
     if n_bytes > MAX_STATED_BODY_BYTES:
         raise BadInput(
             f"max_bytes={n_bytes} exceeds the stated-read ceiling "
             f"{MAX_STATED_BODY_BYTES} — page by ids instead",
-            next=(
-                f"get(kind=…, id=[<the rest>], view=…, "
-                f"args={{'max_bytes': {MAX_STATED_BODY_BYTES}}})"
+            next=render_verb(
+                "get",
+                "<kind>",
+                id=["<the rest>"],
+                view="<view>",
+                args={"max_bytes": MAX_STATED_BODY_BYTES},
             ),
         ) from None
     return n_bytes
@@ -347,6 +351,7 @@ def fit_result_body(
     structured_fit: Callable[[int], str] | None = None,
     suffix: str = "",
     stated_max_bytes: int | None = None,
+    searchable: bool = True,
 ) -> str:
     """Fit ``body`` to the budgets that bind this read; return the result.
 
@@ -359,6 +364,11 @@ def fit_result_body(
     N}``, validated by the batch handler); it
     replaces the frame cap for **explicit** reads only — the
     acknowledgement binds open-ended shapes never (gr676312).
+
+    ``searchable`` is the kind's ``KindSpec.supports_search``: a kind with
+    no search has no search wrapper, so the generic recovery names none
+    and the trailer drops its ``next:`` / ``rest:`` line unless the
+    handler supplied a ``targeted_hint``.
     """
     size = len(body.encode("utf-8"))
     # Unset = no context cap: the transport cap is the only default
@@ -436,12 +446,18 @@ def fit_result_body(
             if block_lines:
                 outline_block = "\n\noutline:\n" + "\n".join(block_lines)
 
-    def _next_call() -> str:
-        return targeted_hint or (
-            f"search(kind={kind!r}, q='<more specific terms>', page_size=5)"
+    def _next_call() -> str | None:
+        if targeted_hint:
+            return targeted_hint
+        if not searchable:
+            return None
+        return (
+            f"{render_verb('search', kind, q='<more specific terms>', page_size=5)}"
             if kind
-            else "search(q='<more specific terms>', page_size=5)"
+            else 'search {"q": "<more specific terms>", "page_size": 5}'
         )
+
+    next_line = "\nnext: {next_call}" if _next_call() else ""
 
     marker = "\n\n… truncated: showing {shown} of {total} bytes"
     if read == "list":
@@ -450,22 +466,20 @@ def fit_result_body(
         # the honest count is lines.
         tail_fmt = marker + "\n{more} more lines not shown; narrow q or lower page_size"
     elif read == "extent":
-        tail_fmt = (
-            marker + "\ndropped {more} rows: {dropped} — read one: get(id='{first}')"
-        )
+        tail_fmt = marker + "\ndropped {more} rows: {dropped} — read one: {first_call}"
         if targeted_hint:
             # A handler-supplied hint is a resumable listing call
             # (memory's paged member listing on a hub — gr538449); the
             # generic search fallback is not a continuation, so only the
             # targeted hint earns a ``next:`` line.
-            tail_fmt += "\nnext: {next_call}"
+            tail_fmt += next_line
     elif read == "explicit":
         tail_fmt = (
-            f"\n\n… truncated: showing {{shown}} of {{total}} bytes; cap {cap_name}\n"
-            "rest: {next_call}"
+            f"\n\n… truncated: showing {{shown}} of {{total}} bytes; cap {cap_name}"
+            + ("\nrest: {next_call}" if _next_call() else "")
         )
     else:
-        tail_fmt = marker + "{outline}\nnext: {next_call}"
+        tail_fmt = marker + "{outline}" + next_line
 
     # Treat the original closer as an indivisible part of the trailer.
     tail_fmt += "{close}"
@@ -484,10 +498,11 @@ def fit_result_body(
                 shown=shown,
                 total=size,
                 outline=outline_block,
-                next_call=_next_call(),
+                next_call=_next_call() or "",
                 more=len([ln for ln in dropped if ln.strip()]),
                 dropped=_name_dropped(dropped)[0],
                 first=_name_dropped(dropped)[1],
+                first_call=render_verb("get", None, id=_name_dropped(dropped)[1]),
             )
             head, dropped = _fit_head(body, max(0, cap - len(tail.encode("utf-8"))))
             shown = len(head.encode("utf-8"))
@@ -497,10 +512,11 @@ def fit_result_body(
             shown=shown,
             total=size,
             outline=outline_block,
-            next_call=_next_call(),
+            next_call=_next_call() or "",
             more=len([ln for ln in dropped if ln.strip()]),
             dropped=names,
             first=first,
+            first_call=render_verb("get", None, id=first),
         )
         if len((head + tail).encode("utf-8")) > cap:
             # ``shown`` gained a digit after the head was cut — re-cut once
@@ -513,10 +529,11 @@ def fit_result_body(
                 shown=shown,
                 total=size,
                 outline=outline_block,
-                next_call=_next_call(),
+                next_call=_next_call() or "",
                 more=len([ln for ln in dropped if ln.strip()]),
                 dropped=names,
                 first=first,
+                first_call=render_verb("get", None, id=first),
             )
         if shown < max(1, opening_bytes):
             return None

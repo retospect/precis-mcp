@@ -465,7 +465,9 @@ class TestGateChangeRequest:
         assert "endpoint_tol_ev → 0.08" in payload["text"]
         assert "quest-tick" in payload["text"]
         assert "human method ruling" in payload["text"]
-        assert "put(kind='gripe'" not in payload["text"]  # builder never writes
+        assert (
+            'create {"path": "gripe/put"' not in payload["text"]
+        )  # builder never writes
 
     def test_unknown_parameter_refused(self) -> None:
         with pytest.raises(ValueError, match="unknown gate parameter"):

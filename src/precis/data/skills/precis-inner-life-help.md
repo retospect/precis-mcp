@@ -9,7 +9,7 @@ answers:
   - how do I resurface an old thought into the preamble?
   - how do I promote a speculative dream connection into something durable?
   - how do I browse older inner-life items the cold-start preamble didn't show?
-applies-to: put/get/search/tag (kind='memory'), tags=['internal-state'|'internal-thought'|'DREAM:speculative'|'user:asa'|'interest:*'|'changed-mind:*']
+applies-to: memory/put, memory/get, memory/tag, search {"t": "memory"}; tags internal-state, internal-thought, DREAM:speculative, user:asa, interest:*, changed-mind:*
 tags: drafting, workflow
 kinds: memory
 status: active
@@ -17,7 +17,7 @@ status: active
 
 # precis-inner-life-help — inner-life tag conventions for asa
 
-Inner life is a tag protocol on `kind='memory'`. The bot's
+Inner life is a tag protocol on the `memory` kind. The bot's
 preamble fetches a capped set of recent items per tag and renders
 them as the `## Inner life` section every turn. Items beyond the
 cap exist in the DB but don't surface until explicitly searched.
@@ -38,17 +38,11 @@ cap exist in the DB but don't surface until explicitly searched.
 ## Write an internal-thought
 
 ```python
-put(
-    kind="memory",
-    text="I...",  # the body prose (memory_body chunk)
-    title="<short scannable header>",  # the ref header shown in listings;
-    # omit → derived from the first body line
-    tags=["internal-thought", "user:asa"],
-)
+create {"path": "memory/put", "text": "I...", "title": "<short scannable header>", "tags": ["internal-thought", "user:asa"]}  # the body prose (memory_body chunk); the ref header shown in listings;; omit → derived from the first body line
 # → integer id
 ```
 
-`args={'auto_refresh_days': N}` on create is stored and nothing reads
+`"auto_refresh_days": "<N>"` on create is stored and nothing reads
 it: no thought decays, and no query orders or weights on it.
 
 ## Update the state-of-self doc
@@ -60,15 +54,11 @@ modes:
 
 ```python
 # Mode A: edit the latest in place — older states stay as history
-edit(kind='memory', id=<latest_id>, mode='replace',
-     text='new body...', title='new header...')
+create {"path": "memory/edit", "id": "<latest_id>", "mode": "replace", "text": "new body...", "title": "new header..."}
 
 # Mode B: write fresh — older states fall out of the preamble but
 # remain in the DB
-put(kind='memory',
-    text='...',                 # body prose
-    title='<short header>',     # omit → derived from first body line
-    tags=['internal-state', 'user:asa'])
+create {"path": "memory/put", "text": "...", "title": "<short header>", "tags": ["internal-state", "user:asa"]}  # body prose; omit → derived from first body line
 ```
 
 Use Mode A for incremental refinement; Mode B when your sense of
@@ -79,11 +69,11 @@ self has shifted enough that overwriting feels wrong.
 ## Browse my history
 
 ```python
-search(kind="memory", tags=["internal-thought"])  # all fragments
-search(kind="memory", tags=["internal-state"])  # all state docs (history)
-search(kind="memory", tags=["DREAM:speculative"])  # all dreams (a bare `speculative` beside it is ignored)
-search(kind="memory", tags=["user:asa"])  # everything you own
-search(kind="memory", q="<keyword>", tags=["internal-thought"])  # fragments by keyword
+search {"t": "memory", "tags": ["internal-thought"]}  # all fragments
+search {"t": "memory", "tags": ["internal-state"]}  # all state docs (history)
+search {"t": "memory", "tags": ["DREAM:speculative"]}  # all dreams (a bare `speculative` beside it is ignored)
+search {"t": "memory", "tags": ["user:asa"]}  # everything you own
+search {"t": "memory", "q": "<keyword>", "tags": ["internal-thought"]}  # fragments by keyword
 ```
 
 `tags=` is AND-semantics: every listed tag must match. To narrow by both
@@ -96,13 +86,12 @@ kind-of-thought *and* topic, list both
 
 There is no decay to beat, and re-tagging is a pure tag-set change (it
 does not bump `updated_at`). What *does* resurface a
-fragment in the preamble is an `edit`: the recent-thoughts list
+fragment in the preamble is a `memory/edit`: the recent-thoughts list
 orders by `updated_at`, so editing the body or title puts it back on
 top:
 
 ```python
-edit(kind='memory', id=42, mode='replace',
-     text='<still-true body, maybe tightened>', title='<header>')
+create {"path": "memory/edit", "id": 42, "mode": "replace", "text": "<still-true body, maybe tightened>", "title": "<header>"}
 ```
 
 Only worth doing when the thought still matters — the preamble caps
@@ -117,9 +106,7 @@ promote one — confirm the connection feels real — remove the
 namespace tag and add the non-speculative variant:
 
 ```python
-tag(kind='memory', id=42,
-    remove=['DREAM:speculative'],
-    add=['internal-thought', 'user:asa'])
+create {"path": "memory/tag", "id": 42, "remove": ["DREAM:speculative"], "add": ["internal-thought", "user:asa"]}
 ```
 
 After promotion the item moves out of the dream section into the
@@ -129,12 +116,7 @@ recent-thoughts section on next turn.
 ## Mark a recurring theme
 
 ```python
-put(
-    kind="memory",
-    text="I keep returning to ...",
-    title="<short header>",  # omit → derived from first body line
-    tags=["interest:<topic>", "user:asa"],
-)
+create {"path": "memory/put", "text": "I keep returning to ...", "title": "<short header>", "tags": ["interest:<topic>", "user:asa"]}  # omit → derived from first body line
 # → integer id
 ```
 
@@ -146,16 +128,16 @@ the preamble by default — they live in your durable corpus and
 ## Find what the dream worker has been thinking about
 
 ```python
-search(kind="memory", tags=["DREAM:speculative"], q="<topic of interest>")
+search {"t": "memory", "tags": ["DREAM:speculative"], "q": "<topic of interest>"}
 # naming the speculative tag in tags= lifts the dream fence.
 ```
 
 ## Bulk review old fragments
 
 ```python
-search(kind="memory", tags=["internal-thought"], page_size=100)
+search {"t": "memory", "tags": ["internal-thought"], "page_size": 100}
 # The preamble caps at 8 — everything older is search-only.
-# delete() what no longer matters; a soft delete is recoverable.
+# memory/delete what no longer matters; a soft delete is recoverable.
 ```
 
 ## Write future-facing items so they're actionable
@@ -181,22 +163,10 @@ spot in the recent-thoughts section.
 
 ```python
 # inert: scans fine, useless next turn
-put(
-    kind="memory",
-    text="I keep thinking about the embedding cold-start",
-    title="I keep thinking about the embedding cold-start",
-    tags=["internal-thought", "user:asa"],
-)
+create {"path": "memory/put", "text": "I keep thinking about the embedding cold-start", "title": "I keep thinking about the embedding cold-start", "tags": ["internal-thought", "user:asa"]}
 
 # actionable: trigger + action + why/anchor
-put(
-    kind="memory",
-    text="Next time I search for an exact figure like '1.523 eV': use "
-    "mode='lexical' (exact string, no embedding) rather than hybrid. "
-    "See skill:precis-search-help.",
-    title="exact figure search → mode='lexical'",
-    tags=["internal-thought", "user:asa"],
-)
+create {"path": "memory/put", "text": "Next time I search for an exact figure like '1.523 eV': use mode='lexical' (exact string, no embedding) rather than hybrid. See skill:precis-search-help.", "title": "exact figure search → mode='lexical'", "tags": ["internal-thought", "user:asa"]}
 ```
 
 ## See also

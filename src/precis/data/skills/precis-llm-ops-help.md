@@ -11,7 +11,7 @@ answers:
   - how do I add a hosted provider account or profile, and enable it?
   - how do I list llm accounts?
   - which model would the router choose for a task kind, without making a call?
-applies-to: get/search (kind='llm'); reason_class; deferred_llm_call job; /budget
+applies-to: llm/get, search t="llm"; reason_class; deferred_llm_call job; /budget
 tags: troubleshooting, workflow
 kinds: llm
 status: active
@@ -24,9 +24,9 @@ the owner door for provider accounts and profiles below. Choosing a model is [[p
 
 ## Read an operation's stored model route
 
-`get(kind='llm', id='/ops')` lists registered operations and stored
+`get {"path": "llm/get", "id": "/ops"}` lists registered operations and stored
 `llm.op.*` overrides, including unregistered rows marked inert.
-`get(kind='llm', id='graph_garden:propose')` (or `id='llm_summarize'`)
+`get {"path": "llm/get", "id": "graph_garden:propose"}` (or `id='llm_summarize'`)
 shows the code default, stored primary/fallback rungs in order, model
 ids, max_tokens, reasoning knobs, quota_fallback and the UTC last-set
 time. Without an override it says so; this is stored configuration,
@@ -72,8 +72,8 @@ failure is never stored as the assistant's answer.
 alert surface: `budget/cap-<window>` (`cap-hourly`, `cap-daily`) when a
 dollar spend-cap window trips, and `budget:quota/quota-<window>`
 (`quota-five_hour`, `quota-seven_day`) when a Claude subscription
-rate-limit window is exhausted. `get(kind='llm', id='/pools')` is the
-live view; `get(kind='llm', id='/breaker')` says whether the dollar breaker
+rate-limit window is exhausted. `get {"path": "llm/get", "id": "/pools"}` is the
+live view; `get {"path": "llm/get", "id": "/breaker"}` says whether the dollar breaker
 is tripped, the window, spend against cap, since when, and whether a resume
 override is active. Paid work resumes when the window rolls off, a human
 raises the cap, or a human resumes on the budget page; free local work
@@ -88,7 +88,7 @@ and is refused in that slot.
 
 ## Why is background Claude work paused? Pool pacing
 
-`get(kind='llm', id='/pools')` shows each pool's `pacing`: `behind`,
+`get {"path": "llm/get", "id": "/pools"}` shows each pool's `pacing`: `behind`,
 `on-pace` (within one point under target), `ahead`, `exhausted` (used up,
 or parked until its `retry_at`) or `unknown` (no usage report, or no reset
 or expiry ahead). A pool may use 95 % of its limit until six hours before
@@ -109,7 +109,7 @@ provider-reported balances, so both read `pacing=unknown` by design.
 
 ## What would the router choose for a task kind? /preview
 
-`get(kind='llm', id='/preview', args={'task_kind': 'claim.verify'})`
+`get {"path": "llm/get", "id": "/preview", "task_kind": "claim.verify"}`
 ranks the offerings for that kind the way the router does and places no
 LLM call. It prints the demand it assumed, the decide mode in force for
 the kind (in `legacy` and `shadow` the legacy ladder executes, in `on`
@@ -121,7 +121,7 @@ filter that dropped them (`entitlement`, `privacy`, `capability`,
 The last lines give the legacy ladder for the same demand.
 
 The kind's recipe names the source and the source's operation the tier.
-`args={'source': '<source>'}` picks one source when several share the
+`"source": "<source>"` picks one source when several share the
 kind; `'tier'` (`small`, `medium`, `big`, `frontier`) is needed when no
 source of the kind is a registered operation, and otherwise asks "what if
 this ran at another tier". `'tools': true`, `'privacy': 'local-only'` and
@@ -130,10 +130,10 @@ keyword rules and the gates a real call meets are not modelled.
 
 ## How healthy is each path? /health and /decide-modes
 
-`get(kind='llm', id='/health', args={'window_days': 7})` groups calls that
+`get {"path": "llm/get", "id": "/health", "window_days": 7}` groups calls that
 ran by executed path (`legacy` when no decision was stamped), model and
 transport: calls, error share and p95 latency; default 7 days, at most 30,
-top 30 rows. `get(kind='llm', id='/decide-modes')` shows the decide mode in
+top 30 rows. `get {"path": "llm/get", "id": "/decide-modes"}` shows the decide mode in
 force for each recently logged task kind and the global default. The modes
 are `legacy`, `shadow`, and `on`, plus `embedding` for `claim.dedup`.
 That kind defaults to `embedding`: Taproot skips distant ANN pairs and
@@ -142,7 +142,7 @@ the chooser routes remaining LLM calls with legacy fallback. The exact
 
 ## What would the new router have chosen? /decisions
 
-`get(kind='llm', id='/decisions')` groups calls by task kind —
+`get {"path": "llm/get", "id": "/decisions"}` groups calls by task kind —
 agreement between the new chooser and the legacy ladder, legacy and
 shadow Claude-window counts, actual and projected USD. Agreement compares
 model, adapter family and account. It measures routing choices. Comparing
@@ -150,7 +150,7 @@ claim verdict quality requires judging outputs on the same pairs.
 
 ## Which offerings suit which task kinds? /suitability
 
-`get(kind='llm', id='/suitability')` shows the suitability ledger — the
+`get {"path": "llm/get", "id": "/suitability"}` shows the suitability ledger — the
 stored Beta posteriors over validated outcomes, rolled up nightly per `model@adapter` × task kind × difficulty
 band (`low`/`mid`/`high` from the recipe's `difficulty_prior`, else
 `any`). One line per bucket: label, `n`, the posterior's 90% lower bound
@@ -186,7 +186,7 @@ exploration share and outcomes per task kind.
 ## Add a hosted OpenAI-compatible provider
 ## How do I add or enable an llm provider account or profile?
 
-`put(kind='llm', args={'account': {...}})` is the owner door for a hosted
+`create {"path": "llm/put", "account": {}}` is the owner door for a hosted
 provider (Groq, OpenRouter, Cerebras). One put carries the whole ledger
 entry: `endpoint={'base_url': 'https://<provider host>/v1'}` (the door
 writes the matching `llm.profiles` entry itself — the endpoint host must
@@ -209,7 +209,7 @@ privacy class rejects its offerings unless `training_use` is `no`.
 
 The recorded limits are evidence, not enforcement: nothing meters them
 yet, so the pools read `pacing=unknown` until a usage report lands.
-`get(kind='llm', id='/accounts')` lists the account names.
+`get {"path": "llm/get", "id": "/accounts"}` lists the account names.
 
 ## See also
 

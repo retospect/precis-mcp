@@ -38,6 +38,7 @@ from precis.identity import (
     normalize_text_for_hash,
 )
 from precis.ingest.provenance import check_ref_retraction
+from precis.mcpd.verbcall import render_verb
 from precis.store._draft_ops import content_sha
 from precis.store._links_ops import claim_link_door
 from precis.store._refs_ops import CITE_HANDLE, CITE_LIST_SEP, fi_cite_pattern
@@ -2553,11 +2554,7 @@ class MergeBlockedEdge:
     @property
     def remove_call(self) -> str:
         """The MCP call that removes this edge."""
-        return (
-            f"link(kind='finding', id='fi{self.src_ref_id}', "
-            f"target='fi{self.dst_ref_id}', rel='{self.relation}', "
-            "mode='remove')"
-        )
+        return f"{render_verb('link', 'finding', id=f'fi{self.src_ref_id}', target=f'fi{self.dst_ref_id}', rel=str(self.relation), mode='remove')}"
 
     def __str__(self) -> str:
         return (
@@ -2741,7 +2738,7 @@ def _build_merge_plan(
             " - a hypothesis is promoted or withdrawn through its own door, "
             "never merged",
             next=(
-                "get(kind='skill', id='precis-nanopub-help')  # 'Record a "
+                'get {"path": "skill/get", "id": "precis-nanopub-help"}  # \'Record a '
                 "rejection' withdraws a hypothesis; a reviewer's approve on "
                 "its claim page promotes it"
             ),
@@ -2969,10 +2966,7 @@ def supersede_call(duplicate: str, survivor: str) -> str:
     """The agent call that retires the hub ``duplicate`` and records
     ``survivor`` as its successor -- the only route for a pair a merge
     refuses."""
-    return (
-        f"delete(kind='finding', id='{duplicate}', superseded_by='{survivor}', "
-        "reason='<why they are the same claim>')"
-    )
+    return f"{render_verb('delete', 'finding', id=str(duplicate), superseded_by=str(survivor), reason='<why they are the same claim>')}"
 
 
 #: The ``delete(kind='finding', args={...})`` key that opts into the hub
@@ -2984,10 +2978,13 @@ def retire_published_call(hub: str, successor: str | None, reason: str) -> str:
     """The agent call of the hub retirement procedure: retire the hub past
     ``'candidate'`` named ``hub``, superseded by ``successor`` (or retracted
     when ``None``), with the publish record kept (gr760607)."""
-    sup = f"superseded_by='{successor}', " if successor else ""
-    return (
-        f"delete(kind='finding', id='{hub}', {sup}reason='{reason}', "
-        f"args={{'{RETIRE_PUBLISHED_ARG}': True}})"
+    return render_verb(
+        "delete",
+        "finding",
+        id=str(hub),
+        superseded_by=None if successor is None else str(successor),
+        reason=str(reason),
+        args={RETIRE_PUBLISHED_ARG: True},
     )
 
 

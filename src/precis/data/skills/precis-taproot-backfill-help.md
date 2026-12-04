@@ -5,7 +5,7 @@ title: precis-taproot-backfill-help — convert a draft's [pc]/[pa] cites into h
 summary: batch-convert a draft's legacy [pc<id>]/[pa<id>] cites into hub [fi<id>] cites via the taproot_backfill job — scope, chunk-grounding, the whole-paper [pa] re-ground arm, and outcome/retry guidance
 answers:
   - how do I convert a draft's legacy [pc<id>] cites into hub [fi<id>] cites?
-applies-to: put(kind='job', job_type='taproot_backfill') for draft backfill; precis taproot backfill (CLI equivalent)
+applies-to: create {"path": "job/put", "job_type": "taproot_backfill"} for draft backfill; precis taproot backfill (CLI equivalent)
 status: active
 tags: workflow, verbs
 kinds: todo, job, citation
@@ -27,21 +27,12 @@ verb only mints the job:
 
 ```python
 # Canonical: write the intent as a todo; the dispatch worker mints the job.
-put(
-    kind="todo",
-    text="taproot backfill my-draft-slug",
-    meta={
-        "executor": "claude_inproc",
-        "job_type": "taproot_backfill",
-        "params": {"scope": "my-draft-slug"},
-    },
-)
+create {"path": "todo/put", "text": "taproot backfill my-draft-slug", "meta": {"executor": "claude_inproc", "job_type": "taproot_backfill", "params": {"scope": "my-draft-slug"}}}
 # → the dispatch worker mints the taproot_backfill job under it (one tick).
 # Ad-hoc submit skips the intent layer — parent on the draft's numeric ref_id
 # (its subject ref, ADR 0044) or a todo's; parent_id is an int, not a slug:
-#   put(kind="job", parent_id=<draft ref_id>, job_type="taproot_backfill",
-#       params={"scope": "my-draft-slug"})
-get(kind="job", id="jo<id>")  # poll: job_event stream + [pc]→[fi] as it runs
+#   create {"path": "job/put", "parent_id": "<draft ref_id>", "job_type": "taproot_backfill", "params": {"scope": "my-draft-slug"}}
+get {"path": "job/get", "id": "jo<id>"}  # poll: job_event stream + [pc]→[fi] as it runs
 ```
 
 `params.scope` is a draft slug (every body chunk), a `dc<id>` heading
@@ -133,23 +124,14 @@ claim is whatever a citation grounds*), source = the located chunk, tagged
 a paragraph and that judgement is lost, leaving a later reader to re-derive
 it. No `verifier_confidence` is stored: the locate returns a decision, not a
 score. The record is best-effort — a failure is noted on the plan and never
-blocks the prose rewrite — so read `search(kind='citation',
-tags=['origin:draft-backfill'])` as an audit trail, not as a guarantee of
+blocks the prose rewrite — so read `search {"t": "citation", "tags": ["origin:draft-backfill"]}` as an audit trail, not as a guarantee of
 one-per-`[pc]`. The quote stored is the whole passage; pinning verbatim words
 (what a nanopub mint needs) is still the promote's job.
 
 ```python
 # the [pa] arm rides the same job; ref_level=True promotes a fetched [pa]
 # whole-paper instead of re-grounding it to a [pc] passage
-put(
-    kind="todo",
-    text="taproot backfill dc1652005 (ref-level)",
-    meta={
-        "executor": "claude_inproc",
-        "job_type": "taproot_backfill",
-        "params": {"scope": "dc1652005", "ref_level": True},
-    },
-)
+create {"path": "todo/put", "text": "taproot backfill dc1652005 (ref-level)", "meta": {"executor": "claude_inproc", "job_type": "taproot_backfill", "params": {"scope": "dc1652005", "ref_level": true}}}
 ```
 
 CLI equivalent: `precis taproot backfill --chunk dc1652005 --apply [--ref-level]`.

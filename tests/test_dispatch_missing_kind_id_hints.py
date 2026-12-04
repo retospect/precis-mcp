@@ -54,7 +54,9 @@ def rooted_runtime(store: Store, tmp_path: Path) -> PrecisRuntime:
 
 
 def _todo_id(runtime: PrecisRuntime, text: str) -> int:
-    m = re.search(r"id=(\d+)", runtime.dispatch("put", {"kind": "todo", "text": text}))
+    m = re.search(
+        r'"id": (\d+)', runtime.dispatch("put", {"kind": "todo", "text": text})
+    )
     assert m is not None
     return int(m.group(1))
 
@@ -113,7 +115,7 @@ class TestBareNumericIdDiagnosis:
         out = runtime.dispatch("link", {"id": 987654321, "target": f"todo:{dst}"})
         assert "missing kind" in out
         assert "names no ref" in out
-        assert "link(kind=" in out  # gr518636 shape hint still present
+        assert 'create {"path": "<source kind>/link"' in out  # gr518636 shape hint
 
 
 class TestFileShapeDiagnosis:

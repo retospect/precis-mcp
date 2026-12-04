@@ -82,6 +82,7 @@ import psycopg
 
 from precis._result_budget import size_cell
 from precis.errors import BadInput, NotFound
+from precis.mcpd.verbcall import render_verb
 from precis.store.types import _CLOSED_VOCAB, Tag
 from precis.utils import handle_registry
 from precis.utils.entity_courtesy import (
@@ -597,8 +598,7 @@ def _skill_first_hop(slug: str, groups: dict[str, tuple[str, ...]]) -> str:
         if len(slugs) > _NEIGHBOR_GROUP_CAP:
             lines.append(
                 f"    … +{len(slugs) - _NEIGHBOR_GROUP_CAP} more · "
-                f"get(kind='skill', id={slug!r}, "
-                f"extent='fisheye+1hop', q={label!r})"
+                f"{render_verb('get', 'skill', id=slug, extent='fisheye+1hop', q=label)}"
             )
     return "\n".join(lines) if len(lines) > 1 else ""
 
@@ -701,7 +701,7 @@ def _skill_section_map(slug: str, text: str) -> str:
     rows, loose = _skill_section_rows(slug, text)
     shown = rows[:_MAP_SECTION_CAP]
     lines = [
-        f"— {len(rows)} sections (drill: get(kind='skill', id='{slug}~N') "
+        f"— {len(rows)} sections (drill: {render_verb('get', 'skill', id=f'{slug}~N')} "
         f"or focus sk:{slug}~N) —"
     ]
     if loose:
@@ -981,12 +981,9 @@ def _cluster_map(kind: str, clusters: list[tuple[list[Any], list[str]]]) -> str:
     if handle_registry.try_format(kind, 0, chunk=True) is not None:
         drill = "focus a chunk handle to open one"
     elif shown:
-        drill = (
-            f"read a row with get(kind={kind!r}, "
-            f"id='{_chunk_handle(kind, shown[0][0][0])}')"
-        )
+        drill = f"read a row with {render_verb('get', kind, id=str(_chunk_handle(kind, shown[0][0][0])))}"
     else:
-        drill = f"read a row with get(kind={kind!r}, id='<ref>~<ord>')"
+        drill = f"read a row with {render_verb('get', kind, id='<ref>~<ord>')}"
     lines = [f"— {len(clusters)} clusters ({drill}) —"]
     lines.extend(_cluster_label(kind, bucket, kws) for bucket, kws in shown)
     if len(clusters) > len(shown):
@@ -1323,15 +1320,15 @@ def _cut_marker(kind: str, handle: str, shown: int, total: int) -> str:
     """The line closing a body the eye cut at ``_VERBATIM_CAP``: the call that
     returns it whole, and for a memory the way to stop it recurring."""
     call = (
-        f"get(kind={kind!r}, id={handle!r}, view='body')"
+        f"{render_verb('get', kind, id=handle, view='body')}"
         if kind in _BODY_VIEW_KINDS
-        else f"get(kind={kind!r}, id={handle!r})"
+        else f"{render_verb('get', kind, id=handle)}"
     )
     line = f"… cut: {shown} of {total} chars — full body: {call}"
     if kind == "memory":
         line += (
             " · split it: home each claim in the memory that owns it "
-            "(get(kind='skill', id='how-to-split-memory'))"
+            '(get {"path": "skill/get", "id": "how-to-split-memory"})'
         )
     return line
 
@@ -1763,7 +1760,7 @@ def _more_hint_factory(
         # The scope's own verdicts overflow into their ledger — current
         # verdicts, the reopen queue and the judgment history — not into
         # another ring page (gr662069).
-        ledger_hint = f" · get(kind={kind!r}, id={handle!r}, view='considerations')"
+        ledger_hint = f" · {render_verb('get', kind, id=handle, view='considerations')}"
     else:
         ledger_hint = None
     space = None
@@ -1781,14 +1778,11 @@ def _more_hint_factory(
         if label == "considered" and ledger_hint is not None:
             return ledger_hint
         out = (
-            f" · get(kind={kind!r}, id={handle!r}, extent='fisheye+1hop', q={label!r})"
+            f" · {render_verb('get', kind, id=handle, extent='fisheye+1hop', q=label)}"
         )
         if kind == "memory" and label == _HUB_MEMBER_LABEL:
             # a summary node's part-of children: search the subtree itself
-            out += (
-                f" · or search(kind='memory', q='<terms>', "
-                f"args={{'under': {handle!r}}})"
-            )
+            out += f" · or {render_verb('search', 'memory', q='<terms>', under=handle)}"
         elif kind == "memory" and space is not None:
             tagged = store.ref_tags_bulk([n.ref_id for n in ns])
             shared = set.intersection(
@@ -1803,7 +1797,9 @@ def _more_hint_factory(
             )
             if shared:
                 tags = [space, sorted(shared)[0]]
-                out += f" · or search(kind='memory', tags={tags!r}, q='<terms>')"
+                out += (
+                    f" · or {render_verb('search', 'memory', tags=tags, q='<terms>')}"
+                )
         return out
 
     return hint
@@ -2638,8 +2634,7 @@ def _render_first_hop(
                 if len(live_ids) > len(listed):
                     lines.append(
                         f"    … +{len(live_ids) - len(listed)} more · "
-                        f"get(kind='memory', id='{hub_handle}', "
-                        f"extent='fisheye+1hop', q='{label}')"
+                        f"{render_verb('get', 'memory', id=str(hub_handle), extent='fisheye+1hop', q=str(label))}"
                     )
             continue
         if len(live_ids) == 1 and live_ids[0].edges == 1:
@@ -2677,8 +2672,7 @@ def _render_first_hop(
             )
     if hub_handle is not None and heading is not None:
         lines.append(
-            f"search within: search(kind='memory', q='<terms>', "
-            f"args={{'under': '{hub_handle}'}})"
+            f"search within: {render_verb('search', 'memory', q='<terms>', under=str(hub_handle))}"
         )
     return "\n".join(lines) if heading is not None else ""
 
@@ -2953,14 +2947,13 @@ def _recall_promote(ref_id: int, kind: str, hits: list[Any]) -> str:
         ident = handle or str(getattr(ref, "slug", None) or rid)
         calls.append(
             (
-                f"link(kind={kind!r}, id='{focus}', "
-                f"target='{hkind}:{ident}', rel='related-to')",
+                f"{render_verb('link', kind, id=str(focus), target=f'{hkind}:{ident}', rel='related-to')}",
                 f"promote {handle or ident} to a real edge",
             )
         )
     calls.append(
         (
-            "get(kind='skill', id='precis-relations')",
+            'get {"path": "skill/get", "id": "precis-relations"}',
             "a sharper rel than 'related-to' when one applies "
             "(derived-from, entails, qualifies, …)",
         )
@@ -3190,10 +3183,10 @@ def _rings(
                         filters["space"] = sorted(ring.spaces)
                     if ring.tags is not None:
                         filters["tags"] = sorted(ring.tags)
-                args = f", args={{'ring': {filters!r}}}" if filters else ""
+                args = {"ring": filters} if filters else {}
                 message += (
-                    f"; wider: get(kind={kind!r}, id={focus!r}, "
-                    f"extent='fisheye+{hops}hop+recall'{args})"
+                    "; wider: "
+                    f"{render_verb('get', kind, id=focus, extent=f'fisheye+{hops}hop+recall', args=args)}"
                 )
             sections[-1] = message
     courtesy = courtesy_lines(handles, states, cap=_NEIGHBOR_GROUP_CAP)

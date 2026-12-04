@@ -81,14 +81,10 @@ def _tool_identity(name: str, args: dict) -> tuple[str, str | None, str | None, 
         inner = args.get("arguments")
         payload = inner if isinstance(inner, dict) else {}
         tool_name = args.get("tool_name")
-        verb = tool_name if tool_name in schema.VERBS else None
-        kind = payload.get("kind")
-        return (
-            name,
-            verb,
-            kind if isinstance(kind, str) else None,
-            payload,
+        verb, kind = schema.call_identity(
+            f"{schema.PRECIS_TOOL_PREFIX}{tool_name}", payload
         )
+        return name, verb, kind, payload
     return name, None, None, args
 
 

@@ -841,7 +841,7 @@ SERVICES: tuple[ServiceSpec, ...] = (
         category="jobs",
         kind=ServiceKind.JOB,
         one_line="Placement-only anneal over a pcb design's graph — "
-        "minted by put(kind='pcb', args={'op':'place'}).",
+        'minted by create {"path": "pcb/put", "op": "place"}.',
         doc_skill="precis-pcb-help",
     ),
     ServiceSpec(
@@ -853,7 +853,7 @@ SERVICES: tuple[ServiceSpec, ...] = (
         category="jobs",
         kind=ServiceKind.JOB,
         one_line="Fetch, ingest and link the datasheet of a part a pcb "
-        "design uses — minted by put(kind='pcb').",
+        'design uses — minted by create {"path": "pcb/put"}.',
         doc_skill="precis-pcb-help",
     ),
     ServiceSpec(
@@ -872,7 +872,7 @@ SERVICES: tuple[ServiceSpec, ...] = (
         uses_model=True,
         cost_sources=("pcb-argue",),
         one_line="Answer a pcb design's open argument notes in place — "
-        "minted by put(kind='job', job_type='pcb_argue', parent_id=<pcb>).",
+        'minted by create {"path": "job/put", "job_type": "pcb_argue", "parent_id": "<pcb>"}.',
         doc_skill="precis-pcb-help",
     ),
     ServiceSpec(
@@ -905,7 +905,7 @@ SERVICES: tuple[ServiceSpec, ...] = (
         uses_model=True,
         cost_sources=("pcb-review",),
         one_line="Re-check a pcb design against pcb-tapeout — minted by "
-        "put(kind='pcb', args={'op':'review'}).",
+        'create {"path": "pcb/put", "op": "review"}.',
         doc_skill="precis-pcb-review-help",
     ),
     ServiceSpec(
@@ -916,7 +916,7 @@ SERVICES: tuple[ServiceSpec, ...] = (
         category="jobs",
         kind=ServiceKind.JOB,
         one_line="Fetch an agent-supplied PDF URL into the inbox for a "
-        "body-less paper stub - minted by put(kind='paper', args={'pdf_url'}).",
+        'body-less paper stub - minted by create {"path": "paper/put", "pdf_url": "<pdf_url>"}.',
         doc_skill="precis-paper-help",
     ),
     ServiceSpec(
@@ -932,7 +932,7 @@ SERVICES: tuple[ServiceSpec, ...] = (
         kind=ServiceKind.JOB,
         uses_external=("youtube",),
         one_line="Serialised transcript fetch for a list of video ids — "
-        "minted by put(kind='youtube', args={'op':'fetch_many'}).",
+        'minted by create {"path": "youtube/put", "op": "fetch_many"}.',
         doc_skill="precis-youtube-help",
     ),
     ServiceSpec(

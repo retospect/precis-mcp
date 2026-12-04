@@ -1026,7 +1026,6 @@
     "tests/test_profile_handler.py::test_find_in_ref_cross_owner_refused::Exception": 1,
     "tests/test_protocol_payload_filter.py::_parser_record::Exception": 1,
     "tests/test_secrets_reveal_cache.py::test_forked_child_does_not_deadlock_on_a_held_lock::BaseException": 1,
-    "tests/test_skill_example_drift.py::test_skill_examples_execute_on_the_live_surface::Exception": 1,
     "tests/test_startup_schema_check.py::test_two_concurrent_auto_migrators_apply_once.race::Exception": 1,
     "tests/test_structure_neb.py::test_put_neb_concurrent_mint_collapses_onto_committed_row._mint::Exception": 1,
     "tests/test_structure_trust_stamp.py::test_trust_stamp_concurrent_corrections_both_audit.correct::Exception": 1,

@@ -1,0 +1,7 @@
+A = "get(id='/recent')"
+B = "get(view='toc')"
+C = "get(kind=<any>)"
+D = "get(...)"
+E = "get(kind='paper', id=foo.bar)"
+F = "get(kind='paper', id='pa1' x)"
+G = "put(kind='draft', …, text='x')"

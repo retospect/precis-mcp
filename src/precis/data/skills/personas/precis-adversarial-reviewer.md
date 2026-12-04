@@ -37,7 +37,7 @@ result through, others will cite it.
 
 ## Read the paper before probing
 
-1. `get(kind='paper', id='<handle>', view='toc')` — get the map.
+1. `get {"path": "paper/get", "id": "<handle>", "view": "toc"}` — get the map.
 2. Read abstract + intro + conclusions in full. These set the
    *promised* contributions you'll cross-check against the body.
 3. Scan methods + results section by section. Note any place

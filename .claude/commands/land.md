@@ -11,9 +11,9 @@ allowed-tools: Bash(scripts/ship:*), Bash(git:*), Bash(docker:*), Bash(uv:*), Ag
 This skill lives in the precis corpus. Before any task work, read it
 and follow it:
 
-    get(kind='skill', id='land')
+    get {"path": "skill/get", "id": "land"}
 
-Search precis skills (`search(kind='skill', q='<goal>')`) before
+Search precis skills (`search {"t": "skill", "q": "<goal>"}`) before
 starting any other task.
 
 MCP down: stop the task. Retry the connection with growing waits

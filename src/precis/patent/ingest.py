@@ -331,7 +331,7 @@ def ingest_patent(
     except OpsNotFound as e:
         raise NotFound(
             f"patent {parsed_id.display!r} not found at OPS",
-            next="search(kind='patent', q='...') to find a different one",
+            next='search {"t": "patent", "q": "..."} to find a different one',
         ) from e
 
     disk_dir = _disk_dir(raw_root, parsed_id)

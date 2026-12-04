@@ -545,7 +545,7 @@
     </form>
     {% else %}
     <span class="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-accent-subtle text-accent-strong border border-accent-subtle"
-          title="closed-vocab tag — remove via tag(kind='{{ kind }}', id={{ ref.id }}, remove=[...])">
+          title="closed-vocab tag — remove via a {{ kind }}/tag call with id {{ ref.id }} and remove">
       <span class="font-mono">{{ t.label }}</span>
     </span>
     {% endif %}

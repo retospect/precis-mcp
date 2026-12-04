@@ -71,6 +71,7 @@ from precis.cad.vec import as_vec3 as cad_as_vec3
 from precis.cad.vec import euler_rad_from_matrix
 from precis.cad.vec import pose as cad_pose
 from precis.cad.vec import rotation as cad_rotation
+from precis.mcpd.verbcall import render_verb
 from precis.structure import Scene as StructScene
 from precis.structure.validate import findings_cached as struct_findings_cached
 from precis.utils.units import format_quantity
@@ -1590,7 +1591,7 @@ def _bound_structure_findings(
                 errors.setdefault(f.rule, []).append(f)
             else:
                 warns[f.rule] = warns.get(f.rule, 0) + 1
-        pointer = f"see get(kind='structure', id='{node.bound}', view='validate')"
+        pointer = f"see {render_verb('get', 'structure', id=str(node.bound), view='validate')}"
         for rule, rows in errors.items():
             first = rows[0]
             out.append(

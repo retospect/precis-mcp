@@ -2,17 +2,17 @@
 id: precis-alert-help
 family: work
 title: precis — the alert kind (machine-detected ops/health conditions)
-summary: kind='alert' — background passes raise deduped, auto-resolving alerts for spin loops, stale claims, stalled recurrings; surfaced by the /alerts web tab
+summary: the alert kind — background passes raise deduped, auto-resolving alerts for spin loops, stale claims, stalled recurrings; surfaced by the /alerts web tab
 answers:
   - is the embedder (or any subsystem) healthy right now?
-  - what does an alert on kind='alert' mean and who raised it?
+  - what does an alert mean and who raised it?
   - is a specific failure id open, and has it come back before?
   - how do I triage or resolve an open alert?
   - how do I ack an alert for a few hours without resolving it?
   - why did an alert I resolved come back under a new id?
   - which background passes raise alerts, and for what conditions?
   - does an alert show up in normal search?
-applies-to: kind='alert'; precis.alerts.raise_alert / resolve_stale_alerts / resolve_alert; /alerts web tab
+applies-to: alert/get, alert/search; precis.alerts.raise_alert / resolve_stale_alerts / resolve_alert; /alerts web tab
 status: active
 tags: [troubleshooting]
 kinds: [alert]
@@ -36,7 +36,7 @@ condition clears.
 ## Shape
 
 ```
-kind='alert'                     # numeric id, NOT embedded
+kind: alert                      # numeric id, NOT embedded
 title='[<category>] <headline>'
 alert_source='<producer>'        # e.g. nursery:spin-loop, sweeper, quota
 fingerprint='<stable condition id>'
@@ -53,12 +53,11 @@ The **failure id** is `<source>/<fingerprint>` — `alert_source` plus
 sources never do). Every id belongs to a registered **rule**: a source
 pattern plus a subject pattern (`watchdog:discovery/embed`,
 `nursery:dead-worker/dead-worker:{host}:{process}`), with its meaning,
-budget, owning service and a triage line. `get(kind='alert',
-id='/rules')` lists them all; `meta.rule_id` on a row names the one it
+budget, owning service and a triage line. `get {"path": "alert/get", "id": "/rules"}` lists them all; `meta.rule_id` on a row names the one it
 belongs to.
 
 Alerts are **not embedded** — no `card_combined` chunk, so they never
-reach `search(kind='*', like=...)`. Read them by tag / view / the web
+reach `search {"like": "<like>"}`. Read them by tag / view / the web
 tab, not by semantic neighbourhood.
 
 ## Health questions: read the panel, never improvise
@@ -66,8 +65,8 @@ tab, not by semantic neighbourhood.
 "Is X healthy / up / working?" has one first move:
 
 ```
-get(kind='alert', id='/health')                     # every check's verdict, one call
-get(kind='alert', id='watchdog:discovery/embed')    # one failure id: open? recurrence? check verdict
+get {"path": "alert/get", "id": "/health"}                     # every check's verdict, one call
+get {"path": "alert/get", "id": "watchdog:discovery/embed"}    # one failure id: open? recurrence? check verdict
 ```
 
 `/health` is `health_digest`'s last eval (hourly snapshot, age shown)
@@ -111,22 +110,22 @@ rows never appear in these sections (they stay in the check lists below).
 ## Reading (agent side)
 
 ```
-get(kind='alert', id='/health')        # per-subsystem health panel (above)
-get(kind='alert', id='/rules')         # the failure-id catalogue: meaning, budget, service, triage
-get(kind='alert', id='<source>/<fingerprint>')  # one failure id: state + recurrence + rule
-get(kind='alert', id='/open')          # currently-open alerts (acked ones listed with expiry)
-get(kind='alert', id='/recent')        # recent (open + resolved)
-get(kind='alert', id=42)               # one alert + tags
-get(kind='alert', id=42, view='detail')  # triage shape (below); 'full' is an alias
-get(kind='alert', id=42, view='context') # detail + worker_logs window (below)
-get(kind='alert', id=42, view='links')   # link graph to/from this alert
-get(kind='alert', id=42, view='raw')     # verbatim record — every meta key (oversized values elide; args={'meta_key': '<key>'} → one whole)
-get(kind='alert', id=[42, 43, 44])       # several at once: one summary block per id (≤50)
-get(kind='alert', id=[42, 43], view='titles')  # full titles, never cut; pages with a next: id list
-get(kind='alert', id=[42, 43], view='detail')  # the view maps over the batch (any single-id view)
-search(kind='alert', q='spin loop')    # lexical over titles
-search(kind='alert', tags=['alert-source:nursery:spin-loop'])
-search(kind='alert', tags=['severity:critical'])
+get {"path": "alert/get", "id": "/health"}        # per-subsystem health panel (above)
+get {"path": "alert/get", "id": "/rules"}         # the failure-id catalogue: meaning, budget, service, triage
+get {"path": "alert/get", "id": "<source>/<fingerprint>"}  # one failure id: state + recurrence + rule
+get {"path": "alert/get", "id": "/open"}          # currently-open alerts (acked ones listed with expiry)
+get {"path": "alert/get", "id": "/recent"}        # recent (open + resolved)
+get {"path": "alert/get", "id": 42}               # one alert + tags
+get {"path": "alert/get", "id": 42, "view": "detail"}  # triage shape (below); 'full' is an alias
+get {"path": "alert/get", "id": 42, "view": "context"} # detail + worker_logs window (below)
+get {"path": "alert/get", "id": 42, "view": "links"}   # link graph to/from this alert
+get {"path": "alert/get", "id": 42, "view": "raw"}     # verbatim record — every meta key (oversized values elide; "meta_key": "<key>" → one whole)
+get {"path": "alert/get", "id": [42, 43, 44]}       # several at once: one summary block per id (≤50)
+get {"path": "alert/get", "id": [42, 43], "view": "titles"}  # full titles, never cut; pages with a next: id list
+get {"path": "alert/get", "id": [42, 43], "view": "detail"}  # the view maps over the batch (any single-id view)
+search {"t": "alert", "q": "spin loop"}    # lexical over titles
+search {"t": "alert", "tags": ["alert-source:nursery:spin-loop"]}
+search {"t": "alert", "tags": ["severity:critical"]}
 ```
 
 `view='detail'` (alias `'full'`) is the one-call triage shape: body +
@@ -140,12 +139,11 @@ raw SQL for: bounded log lines (80 max, secrets masked) around the
 alert's first/last seen, scoped to the owning pass. The scope resolves
 itself — the registered rule's service names the `pass`, `host`/
 `process` come from the fingerprint's `{host}`/`{process}` subject vars
-when the rule encodes them — and overrides ride `args=`:
+when the rule encodes them — and overrides are plain arguments of `alert/get`:
 
 ```
-get(kind='alert', id=42, view='context')                          # ±10m, owning pass
-get(kind='alert', id=42, view='context',
-    args={'host': 'node1', 'log_pass': 'dispatch', 'minutes': 60}) # widen/steer
+get {"path": "alert/get", "id": 42, "view": "context"}                          # ±10m, owning pass
+get {"path": "alert/get", "id": 42, "view": "context", "host": "node1", "log_pass": "dispatch", "minutes": 60} # widen/steer
 ```
 
 Empty means the guess missed the producer's pass — widen `minutes` or
@@ -168,7 +166,7 @@ producer's next pass hasn't confirmed it yet — either use the
 **dismiss** button on the `/alerts` web tab or flip the tags:
 
 ```
-tag(kind='alert', id=42, add=['alert-state:resolved'])
+create {"path": "alert/tag", "id": 42, "add": ["alert-state:resolved"]}
 ```
 
 `alert-state:` is a mutually exclusive axis, like `STATUS:`: adding one
@@ -202,8 +200,8 @@ a new row: it does not inherit the old row's ack.
 still-failing id for a while, ack it with a TTL:
 
 ```
-tag(kind='alert', id=42, add=['ack:6h'])   # ack:<N>m|h|d, 1 minute to 90 days
-tag(kind='alert', id=42, remove=['ack'])   # clear the ack
+create {"path": "alert/tag", "id": 42, "add": ["ack:6h"]}   # ack:<N>m|h|d, 1 minute to 90 days
+create {"path": "alert/tag", "id": 42, "remove": ["ack"]}   # clear the ack
 ```
 
 `ack:` is not stored as a tag: it sets `meta.acked_until` (the `/alerts`
@@ -219,7 +217,7 @@ returns to them when the ack expires.
 
 ## Producers
 
-`get(kind='alert', id='/rules')` is the live, complete list — every
+`get {"path": "alert/get", "id": "/rules"}` is the live, complete list — every
 rule any producer can emit, grouped by source. The families:
 
 | source family | raised by | what |
@@ -255,7 +253,7 @@ The scheduled passes and one-off sweeps raise into the same router:
 The producer surface is generic (`precis.alerts.raise_alert`); a new
 condition is a new registry rule plus a raise site — the registry's
 totality test refuses an unregistered source. The LLM reviewers'
-*digests* stay on `kind='memory'` (their output is *reflection*, not a
+*digests* stay in `memory` (their output is *reflection*, not a
 detected condition), but their failure modes DO raise alerts and
 auto-resolve on the next real digest.
 

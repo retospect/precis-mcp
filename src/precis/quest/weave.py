@@ -41,6 +41,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, cast
 
 from precis.errors import BadInput, NotFound
+from precis.mcpd.verbcall import render_verb
 from precis.quest.citation_mint import mint_citation
 from precis.quest.claims import extract_claims, own_chunks
 from precis.store.types import Relation
@@ -293,7 +294,7 @@ def weave_section(
     if heading is None:
         raise NotFound(
             f"weave_section: unknown section handle {section_handle!r}",
-            next=f"get(kind='draft', id={dossier_ref_id!r}, view='toc')",
+            next=f"{render_verb('get', 'draft', id=dossier_ref_id, view='toc')}",
         )
 
     refs_map = store.fetch_refs_by_ids(list(paper_ref_ids)) if paper_ref_ids else {}

@@ -10,7 +10,7 @@ answers:
   - how do I sharpen a claim without losing the original wording?
   - what's the difference between rewording, refining, and merging a hub?
   - how do I retire a claim hub that is already reviewed, signed or published?
-applies-to: link/edit(kind='finding') hub-editing doors; precis taproot refine (CLI equivalent)
+applies-to: finding/link, finding/edit hub-editing doors; precis taproot refine (CLI equivalent)
 status: active
 tags: workflow, design
 kinds: finding
@@ -26,11 +26,11 @@ hub from a sourced claim, see [[precis-taproot-mint-help]].
 ## Attach evidence to an existing hub
 
 To add a supporter to a hub that already exists (not at mint time),
-`link(kind='finding', ...)` is the write door — no CLI equivalent, this
+`create {"path": "finding/link"}` is the write door — no CLI equivalent, this
 is MCP-only:
 
 ```python
-link(kind="finding", id="fi42", rel="corroborates", target="pc293")
+create {"path": "finding/link", "id": "fi42", "rel": "corroborates", "target": "pc293"}
 ```
 
 `rel` ∈ `establishes` / `corroborates` / `contradicts`; `target` is the
@@ -38,11 +38,11 @@ supporting paper/chunk handle — `pc<id>` grounds the edge at that
 passage, `pa<id>` lands it ref-level. Don't hand-file `rel='contradicts'`
 here — it's adjudication-derived (Part 2, not built) and a live one
 blocks the hub's nanopub mint; a source that disagrees with the claim
-is a `link(rel='disputes')` between the two claim hubs (see
+is a `create {"path": "finding/link", "rel": "disputes"}` between the two claim hubs (see
 [[precis-taproot-mint-help]]'s dispute-filing note), not an
 evidence-role attach on this one. `rel` is a conservative write-time
 label only — the originator/corroborator split is **derived** at read
-time (`get(id='fi42', view='evidence')`), same as every other door here.
+time (`get {"path": "finding/get", "id": "fi42", "view": "evidence"}`), same as every other door here.
 `id` must resolve to a live `TAPROOT:claim` hub (`fi<id>`, a pub_id, or a
 bare ref_id); anything else, or `mode='remove'`, falls through to the
 generic finding-link door. Two more refusals, here and at mint
@@ -58,12 +58,7 @@ empty intensifier, TeX→UTF-8 notation) rewords the hub, it doesn't mint a
 new one:
 
 ```python
-edit(
-    kind="finding",
-    id="fi42",
-    title="Hybridization of fullerenes with 2D materials has been pursued "
-    "across graphene, g-C₃N₄, TMDs, h-BN, and black phosphorus.",
-)
+create {"path": "finding/edit", "id": "fi42", "title": "Hybridization of fullerenes with 2D materials has been pursued across graphene, g-C₃N₄, TMDs, h-BN, and black phosphorus."}
 ```
 
 Retitles the hub in place: `refs.title` updates (full length, never
@@ -103,10 +98,10 @@ hub unfindable by a later mint of the corrected claim (which then forks a
 duplicate). Fix the scope through the same door:
 
 ```python
-edit(kind="finding", id="fi42", meta={"scope": {"material": "C60", "method": "cage-cage"}})
-edit(kind="finding", id="fi42", meta={"scope": {}})        # clear it
-edit(kind="finding", id="fi42", title="…reworded…", meta={"scope": {...}})
-edit(kind="finding", id="fi42", meta={"scope": {...}}, dry_run=True)   # preview
+create {"path": "finding/edit", "id": "fi42", "meta": {"scope": {"material": "C60", "method": "cage-cage"}}}
+create {"path": "finding/edit", "id": "fi42", "meta": {"scope": {}}}        # clear it
+create {"path": "finding/edit", "id": "fi42", "title": "…reworded…", "meta": {"scope": {"<key>": "<value>"}}}
+create {"path": "finding/edit", "id": "fi42", "meta": {"scope": {"<key>": "<value>"}}, "dry_run": true}   # preview
 ```
 
 `scope` replaces the entire scope and maps strings to strings. Supply
@@ -126,9 +121,8 @@ mint + `refines` link, below, not a retitle.
 
 Every hub carries a sort, `measurement | calculation | definition |
 capability | mechanism | landscape`, set by the extractor at mint (or
-the backfill classifier) and shown on `get(kind='finding',
-view='evidence')` as `claim type: <type> (llm|human)`.
-`edit(kind="finding", meta={"claim_type": …})` is **refused**: this
+the backfill classifier) and shown on `get {"path": "finding/get", "view": "evidence"}` as `claim type: <type> (llm|human)`.
+`create {"path": "finding/edit", "meta": {"claim_type": "<claim_type>"}}` is **refused**: this
 door cannot tell a human from an agent, so reclassifying is a human
 act — the type form on `/claim/<head>`, or `precis taproot classify
 --hub fi<N> --set <type> --apply`. A human choice is never overwritten
@@ -165,9 +159,9 @@ Three different operations on an existing hub:
 
 ```python
 # 1. mint the sharper claim (its own hub / fi<id>)
-out = put(kind="finding", title="…sharper wording…", args={"scope": {}, "supporters": […]})
-# 2. link sharper --refines--> original
-link(kind="finding", id=f"fi{out['hub_ref_id']}", rel="refines", target="fi<original>")
+create {"path": "finding/put", "title": "…sharper wording…", "scope": {}, "supporters": [{"paper": "pa<id>", "source_handle": "pc<id>"}]}
+# 2. link sharper --refines--> original (id: the new hub's fi<id> from the reply)
+create {"path": "finding/link", "id": "fi<sharper>", "rel": "refines", "target": "fi<original>"}
 ```
 
 `id`/`target` each accept an `fi<id>` handle, a pub_id, or a bare
@@ -186,7 +180,7 @@ Prevention first: a put that is the same as, a component of, or a
 broader/narrower form of an existing hub is refused at mint time with
 options attach (`dedup='attach:fi<N>'`), refine (the reword above — not
 offered once the hub is past `candidate`) and force (`dedup='force'`); see
-`precis-taproot-mint-help` "Search before you mint". Duplicates that got
+`precis-taproot-mint-help` "Search before you mint" and "Judge each near hit". Duplicates that got
 through are merged as follows.
 
 Pick the survivor (better wording / more evidence). `id` is the duplicate
@@ -194,18 +188,9 @@ that retires, `merge_into` the survivor:
 
 ```python
 # 1. preview: the plan, nothing written
-edit(
-    kind="finding",
-    id="fi<dup>",
-    args={"merge_into": "fi<survivor>", "reason": "same claim, minted twice"},
-    dry_run=True,
-)
+create {"path": "finding/edit", "id": "fi<dup>", "merge_into": "fi<survivor>", "reason": "same claim, minted twice", "dry_run": true}
 # 2. apply: the same call without dry_run
-edit(
-    kind="finding",
-    id="fi<dup>",
-    args={"merge_into": "fi<survivor>", "reason": "same claim, minted twice"},
-)
+create {"path": "finding/edit", "id": "fi<dup>", "merge_into": "fi<survivor>", "reason": "same claim, minted twice"}
 ```
 
 The plan lists the edges repointed to the survivor, the edges dropped
@@ -224,9 +209,7 @@ Refusals:
   and the operator CLI (`precis taproot merge`) both refuse. Supersede
   instead, and the hub past `candidate` is always the one kept, whichever
   of `id` / `merge_into` you named; the refusal prints the call:
-  `delete(kind='finding', id='fi<candidate-state dup>',
-  superseded_by='fi<past-candidate hub>', reason='<why they are the same
-  claim>')`. It retires the dup, records the redirect and moves the dup's
+  `destroy {"path": "finding/delete", "id": "fi<candidate-state dup>", "superseded_by": "fi<past-candidate hub>", "reason": "<why they are the same claim>"}`. It retires the dup, records the redirect and moves the dup's
   other links to the kept hub (see `precis-delete-help`). Add
   `dry_run=True` to preview. If both hubs are past `candidate`, the
   refusal prints the retirement procedure call for the dup instead (next
@@ -234,7 +217,7 @@ Refusals:
 - **A link on the dup that the survivor may not hold** (a `disputes`
   link when the survivor is a landscape claim, an `explains` link that
   would close a cycle): both modes refuse, name the link as it stands
-  and give the `link(..., mode='remove')` call that removes it. Run that
+  and give the `create {"path": "finding/link", "mode": "remove"}` call that removes it. Run that
   call, then retry.
 - **A draft chunk cites the dup and cannot be rewritten**: the refusal
   lists the citing chunks; repoint those cites in the draft, then retry.
@@ -247,23 +230,21 @@ The plan without the edit door (it also shows a blocked pair instead of
 refusing):
 
 ```python
-get(kind="finding", id="fi<survivor>", view="merge-plan", args={"loser": "fi<dup>"})
+get {"path": "finding/get", "id": "fi<survivor>", "view": "merge-plan", "loser": "fi<dup>"}
 ```
 
 ## Retire a hub past candidate
 
-The plain `delete(kind='finding', ...)` refuses a hub past `candidate`
+The plain `destroy {"path": "finding/delete"}` refuses a hub past `candidate`
 (reviewed, signed, anchored, published, or any terminal publish row): its
 identity is frozen. It retires only through the retirement procedure, an
 explicit flag on the same door:
 
 ```python
 # a duplicate: superseded by another finding hub
-delete(kind="finding", id="fi<N>", superseded_by="fi<M>",
-       reason="same claim as fi<M>", args={"retire_published": True})
+destroy {"path": "finding/delete", "id": "fi<N>", "superseded_by": "fi<M>", "reason": "same claim as fi<M>", "retire_published": true}
 # withdrawn, no successor: retracted
-delete(kind="finding", id="fi<N>", reason="the source retracted the value",
-       args={"retire_published": True})
+destroy {"path": "finding/delete", "id": "fi<N>", "reason": "the source retracted the value", "retire_published": true}
 ```
 
 `reason` is required and `superseded_by` must name a live finding. Add
@@ -277,7 +258,7 @@ delete(kind="finding", id="fi<N>", reason="the source retracted the value",
 - Links move to the successor and draft `[fi<N>]` cites become
   `[fi<M>]`. Without a successor a live draft cite refuses: remove it
   first.
-- `get(kind='finding', id=<N>)` reads a tombstone line, `retired:
+- `get {"path": "finding/get", "id": "<N>"}` reads a tombstone line, `retired:
   superseded by fi<M> — <reason>` or `retracted: <reason>`; a superseded
   hub's `fi<N>` handle redirects to `fi<M>`.
 - A hub that was signed, anchored or published gets one owner todo

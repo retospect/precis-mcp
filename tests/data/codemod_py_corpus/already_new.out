@@ -1,0 +1,3 @@
+NEW = 'get {"path": "paper/get", "id": "pa1"}'
+MIX = 'see get {"path": "paper/get"} and get {"path": "todo/get", "id": "td1"}'
+OTHER = ["link(s) and x.get(1)", "tag(s)", "get(self, url: str)"]

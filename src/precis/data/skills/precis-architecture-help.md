@@ -99,7 +99,7 @@ memory is a plain open tag: writable and searchable
 never checks it and it suppresses nothing:
 
 ```python
-tag(kind="memory", id=42, add=["pinned"])
+create {"path": "memory/tag", "id": 42, "add": ["pinned"]}
 ```
 
 `CACHE:pinned` is real only on cache-backed kinds, and it is a
@@ -114,8 +114,8 @@ the memory stays in the corpus.
 
 ## How does memory decay work — does a decayed memory get deleted?
 
-The decay fields are write-only today. `put` accepts
-`args={'auto_refresh_days': N}` and stamps `refreshed_at` at insert;
+The decay fields are write-only today. `memory/put` accepts
+`auto_refresh_days` and stamps `refreshed_at` at insert;
 DREAM-tagged writes get a default window (60 days, 90 for thread
 dreams) when the writer set none. But nothing ranks or expires on
 these fields — that sentence is about `refreshed_at` alone, not the
@@ -134,10 +134,10 @@ A background dreaming pass writes `DREAM:speculative` memories — fenced out of
 `search` unless you name the tag:
 
 ```python
-search(kind="memory", tags=["DREAM:speculative"], q="<topic>")
+search {"t": "memory", "tags": ["DREAM:speculative"], "q": "<topic>"}
 ```
 
-`DREAM:consolidated`/`acquire` are system-set (agent `tag`/`put` of
+`DREAM:consolidated`/`acquire` are system-set (agent `memory/tag`/`memory/put` of
 them is refused; `speculative` is writable). Dreams are not retired
 automatically — they stay; their links are the point. Manual
 episodic→semantic consolidation: [[precis-self-consolidation-help]].
@@ -169,13 +169,12 @@ graph's corpus, held on `finding`), `scratch` (opt-in throwaway space —
 its nodes self-retire past a 7-day TTL, `meta.expires` overrides).
 Recall stays inside the focus's own space — a `repo-dev` node never
 recalls a `research` one, and `+recall` and ring narrowing
-(`args={'ring': {'space': 'repo-dev'}}`) honour it too. Per-space
-counts: `search(kind='memory', view='count', args={'group_by':
-'tag:SPACE'})`. → [[precis-tags]] · [[precis-memory-help]]
+(`ring={"space": "repo-dev"}`) honour it too. Per-space
+counts: `search {"t": "memory", "view": "count", "group_by": "tag:SPACE"}`. → [[precis-tags]] · [[precis-memory-help]]
 
 ## What is append-only in precis?
 
-Body chunks are append-only — an `edit` rewrite deletes and reinserts
+Body chunks are append-only — a `memory/edit` rewrite deletes and reinserts
 its chunks rather than updating in place, the old body stays readable
 in `view='log'`, and `retired_at` tombstones keep every soft-deleted
 ref recoverable. The things that do expire have their own clocks —
@@ -189,8 +188,7 @@ A `gripe` is intake — friction, bugs, annoyances, filed in one line; a
 `todo` is the task substrate work actually runs against. The gripe
 `STATUS:` ladder (`triaged` → `fixing` → `auto_verify`/`user_verify` →
 `done`) tracks fix state; the fix lands as a `job` linked `fixes` →
-the gripe, and builder waves drive it with `edit(kind='gripe',
-mode='fix')`. Open work that outlives a retired thread node becomes a
+the gripe, and builder waves drive it with `gripe/edit` `mode="fix"`. Open work that outlives a retired thread node becomes a
 todo minted from its `Left:` line. → [[precis-gripe-help]] ·
 [[precis-gripe-loop-help]] · [[precis-todo-tree-help]]
 
@@ -198,7 +196,7 @@ todo minted from its `Left:` line. → [[precis-gripe-help]] ·
 
 In the deployment, not the corpus: per-service switches (a cadence lit or
 dark, a sweep's dry-run lever) are set by the operator. Read the live set
-with `get(kind='job', id='/settings')` ([[precis-job-observe-help]]
+with `get {"path": "job/get", "id": "/settings"}` ([[precis-job-observe-help]]
 §"Is a live switch set? — /settings") — there is no agent write verb.
 Per-ref values an agent *can* write: `auto_refresh_days` (a decay
 marker nothing reads yet), `sticky:*`, `meta.until` on a parked
@@ -206,7 +204,7 @@ gripe.
 
 ## See also
 
-- [[precis-overview]] — the seven verbs and kind table
+- [[precis-overview]] — the tools and kind table
 - [[precis-memory-help]] — the full memory verb surface
 - [[precis-inner-life-help]] — decay windows and the dream tag protocol
 - [[precis-self-consolidation-help]] — the manual consolidation pass

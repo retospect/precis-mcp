@@ -53,10 +53,14 @@ for pat in (WHAT_RE, REMIND_RE, BARE_RE):
 
 if term is None:
     sys.exit(0)
-print(
-    "twin: Reto asked what '%s' is — after answering, "
-    "put(kind='concept', text='%s: <one-line definition>', tags=['twin:asked'])"
-    % (term, term)
+call = json.dumps(
+    {
+        "path": "concept/put",
+        "text": "%s: <one-line definition>" % term,
+        "tags": ["twin:asked"],
+    },
+    ensure_ascii=False,
 )
+print("twin: Reto asked what '%s' is — after answering, create %s" % (term, call))
 PYEOF
 exit 0

@@ -24,6 +24,8 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+from precis.mcpd.verbcall import render_verb
+
 log = logging.getLogger(__name__)
 
 
@@ -354,8 +356,15 @@ def manifest_text(meta: dict[str, Any]) -> str:
     lines.append("")
     if not runs:
         lines.append(
-            "re-validations: none — put(kind='pathway', id=<handle>, mode='revalidate', "
-            f"args={{'manifest': '{mid}'}})"
+            f"re-validations: none — {
+                render_verb(
+                    'put',
+                    'pathway',
+                    id='<handle>',
+                    mode='revalidate',
+                    args={'manifest': str(mid)},
+                )
+            }"
         )
     else:
         lines.append("re-validations:")

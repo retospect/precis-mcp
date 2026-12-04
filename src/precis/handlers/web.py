@@ -53,6 +53,7 @@ from precis.handlers._web_repo import (
 from precis.handlers._web_repo import (
     content_sha256 as _repo_sha256,
 )
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import KindSpec
 from precis.response import Response
 from precis.store.types import ChunkInsert
@@ -88,11 +89,11 @@ class WebHandler(CacheBackedHandler):
             "Fetch a web page and return its readable content as markdown. "
             "A GitHub/GitLab repo-root URL instead snapshots the source "
             "archive: LICENSE/README/packaging files land as chunks "
-            "(get(id='web:<id>~<path>') reads one file, view='tree' lists "
+            '(get {"path": "web/get", "id": "<id>~<path>"} reads one file, view=\'tree\' lists '
             "every path) with the resolved commit sha in meta. Cached for "
             "7 days; tracking params and fragments collapse onto a single "
             "cache row. Fetched pages are block-parsed and embedded so "
-            "search(kind='web', q=...) lands hits inside page content. "
+            'search {"t": "web", "q": "<q>"} lands hits inside page content. '
             "Tag to bookmark (e.g. add=['bookmark']) and link to memory / "
             "paper refs for cross-referencing."
         ),
@@ -127,12 +128,12 @@ class WebHandler(CacheBackedHandler):
         except ValueError as exc:
             raise BadInput(
                 f"not a valid URL: {query!r}",
-                next="get(kind='web', id='https://example.com/article')",
+                next='get {"path": "web/get", "id": "https://example.com/article"}',
             ) from exc
         if not is_http_url(url):
             raise BadInput(
                 f"web kind requires http(s) URL; got: {query!r}",
-                next="get(kind='web', id='https://example.com/article')",
+                next='get {"path": "web/get", "id": "https://example.com/article"}',
             )
         return url
 
@@ -206,10 +207,10 @@ class WebHandler(CacheBackedHandler):
             f"already holds {stored!r} (ref {ref.id}). Refusing to "
             "overwrite it.",
             next=(
-                f"get(kind={self.spec.kind!r}, id={ref.slug!r}, "
-                "view='body') reads the existing snapshot; "
-                f"get(kind={self.spec.kind!r}, id={ref.slug!r}, "
-                "mode='refresh') re-fetches that URL in place",
+                f"{render_verb('get', self.spec.kind, id=ref.slug, view='body')}"
+                " reads the existing snapshot; "
+                f"{render_verb('get', self.spec.kind, id=ref.slug, mode='refresh')}"
+                " re-fetches that URL in place",
             ),
         )
 
@@ -247,12 +248,12 @@ class WebHandler(CacheBackedHandler):
                 and not (isinstance(id, str) and not id.strip())
             ):
                 raise BadInput(
-                    "get(kind='web'): q= (find-in-ref) doesn't combine "
+                    'get {"path": "web/get"}: q= (find-in-ref) doesn\'t combine '
                     "with view='tree' — drop view= for the find, or "
                     "drop q= to read the repo tree",
                     next=(
-                        "get(kind='web', id=<repo>, view='tree') — "
-                        "the tree read; get(kind='web', id=<ref>, q=<term>) "
+                        'get {"path": "web/get", "id": "<repo>", "view": "tree"} — '
+                        'the tree read; get {"path": "web/get", "id": "<ref>", "q": "<term>"} '
                         "— the find"
                     ),
                 )
@@ -411,18 +412,17 @@ class WebHandler(CacheBackedHandler):
             raise Upstream(
                 f"could not extract text from the PDF at {key}",
                 next=(
-                    "mint a stub then queue the pull: put(kind='paper', "
-                    "title='<title>') then put(kind='paper', id='<slug>', "
-                    f"args={{'pdf_url': '{key}'}})"
+                    'mint a stub then queue the pull: create {"path": "paper/put", "title": "<title>"}'
+                    f" then {render_verb('put', 'paper', id='<slug>', pdf_url=str(key))}"
                 ),
             ) from exc
 
         if not body_text:
             body_text = (
                 f"(scanned/image-only PDF at {key} — no extractable text "
-                "layer; for the OCR-capable ingest door: put(kind='paper', "
-                "title='<title>') then put(kind='paper', id='<slug>', "
-                f"args={{'pdf_url': '{key}'}}))"
+                'layer; for the OCR-capable ingest door: create {"path": "paper/put", "title": "<title>"}'
+                f" then {render_verb('put', 'paper', id='<slug>', pdf_url=str(key))}"
+                f")"
             )
 
         return FetchResult(
@@ -504,10 +504,10 @@ class WebHandler(CacheBackedHandler):
             f"{resolved.ref_label} · commit {resolved.sha}\n"
             f"{len(listing)} files · {len(held_paths)} held as chunks · "
             f"archive {len(tarball)} bytes\n\n"
-            "Held files — read one with get(kind='web', "
-            "id='web:<id>~<path>'):\n"
+            'Held files — read one with get {"path": "web/get", "id": "web:<id>~<path>"}'
+            ":\n"
             f"{held_lines}\n\n"
-            "Every path + size: get(kind='web', id='web:<id>', view='tree') "
+            'Every path + size: get {"path": "web/get", "id": "web:<id>", "view": "tree"} '
             "or id='web:<id>~tree'"
         )
         blocks.insert(0, ChunkInsert(ord=0, text=summary, meta={REPO_BLOCK_META: True}))
@@ -581,7 +581,7 @@ class WebHandler(CacheBackedHandler):
             raise NotFound(
                 f"web {(id if isinstance(id, str) else q)!r} is not cached yet",
                 next=(
-                    "get(kind='web', id=<repo-url>) fetches the snapshot "
+                    'get {"path": "web/get", "id": "<repo-url>"} fetches the snapshot '
                     "first, then view='tree' lists it"
                 ),
             )
@@ -590,7 +590,7 @@ class WebHandler(CacheBackedHandler):
             raise BadInput(
                 f"view='tree' applies to a fetched repository snapshot — "
                 f"{ref.slug!r} is a page fetch",
-                next="get(kind='web', id=<github-or-gitlab repo url>)",
+                next='get {"path": "web/get", "id": "<github-or-gitlab repo url>"}',
             )
         self._apply_tag_ops_if_any(ref.id, tags, untags)
         return self._render_named_section(

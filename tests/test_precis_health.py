@@ -20,7 +20,7 @@ from asa_bot.precis_client import PrecisClient
 def _client_with_fake_request(handler) -> PrecisClient:
     client = PrecisClient(PrecisConfig())
 
-    async def _fake_request(method, params):
+    async def _fake_request(method, params, *, legacy_call=False):
         return handler(method, params)
 
     # Bypass the real subprocess + MCP handshake entirely.

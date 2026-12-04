@@ -23,6 +23,7 @@ from precis.store import ChunkInsert, Store
 from precis.taproot.canon import CanonicalClaim
 from precis.taproot.hub import attach_evidence, mint_hub
 from precis.utils import handle_registry
+from tests.conftest import id_of
 
 # Shared query for every test below — chosen so a plain lexical match hits
 # every seeded paper (all share these three words), letting the tests
@@ -32,7 +33,7 @@ _Q = "nitrate reduction catalyst"
 
 def _proj(hub: Hub) -> int:
     t = TodoHandler(hub=hub).put(text="proj", meta={"rotation_root": True})
-    return int(t.body.split("id=")[1].split()[0].rstrip(",.()"))
+    return id_of(t.body)
 
 
 def _mk_paper(store: Store, *, slug: str, title: str, text: str) -> tuple[int, int]:
@@ -412,13 +413,7 @@ def test_uncited_still_works_with_folder_scope(
     runtime_with_store: PrecisRuntime,
 ) -> None:
     rt = runtime_with_store
-    fid = int(
-        FolderHandler(hub=rt.hub)
-        .put(text="Uncited scope")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    fid = id_of(FolderHandler(hub=rt.hub).put(text="Uncited scope").body)
     token = _mk_empty_draft(rt, "uc-folder")
     body, is_error = rt.dispatch_with_status(
         "search", {"kind": "paper", "q": _Q, "uncited": token, "folder": fid}

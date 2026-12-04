@@ -302,7 +302,7 @@ def test_shape_refusals(runtime_with_store: PrecisRuntime, store: Store) -> None
             "search",
             {"kind": "memory", "view": "shape", **extra},
         )
-        assert "view='shape'" in out, (extra, out)
+        assert '"view": "shape"' in out, (extra, out)
 
 
 def test_shape_sweep_ready_children(

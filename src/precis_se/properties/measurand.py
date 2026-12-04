@@ -145,8 +145,8 @@ def measurand_resolver(store: Any) -> MeasurandResolver:
                 f"({node.title!r}), which is not under the "
                 f"{MEASURAND_ROOT!r} start node (reaches: "
                 f"{', '.join(sorted(starts)) or 'none'}) — a measure needs "
-                "a measurable quantity; search(kind='taxon', "
-                "under='measurand', q='...') lists them"
+                'a measurable quantity; search {"t": "taxon", "under": "measurand", "q": "..."}'
+                " lists them"
             )
         out = measurand_from_meta(ref_id, dict(node.meta or {}))
         cache[key] = out

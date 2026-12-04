@@ -65,7 +65,7 @@ def test_local_place_refuses_negative_outline_before_solving(
         placer(batch)
     assert "minimum at" in str(exc.value)
     assert "lands on (0,0)" in str(exc.value.next)
-    assert "'ftype':'outline'" in str(exc.value.next)
+    assert '"ftype": "outline"' in str(exc.value.next)
 
 
 @pytest.mark.parametrize("x,y", [(0, 0), (1, 2)])

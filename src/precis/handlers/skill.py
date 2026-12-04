@@ -68,6 +68,7 @@ import difflib
 import hashlib
 import importlib
 import importlib.util
+import json
 import logging
 import os
 import platform
@@ -91,6 +92,7 @@ from precis.dispatch import Hub
 from precis.errors import BadInput, NotFound
 from precis.format import render_agent_table
 from precis.handlers._python_worktrees import WorktreeRegistry
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import _ALL_VERBS, Handler, KindSpec
 from precis.response import Response
 from precis.runtime.scope import current_domain, current_scope
@@ -254,7 +256,7 @@ def _resolve_skill_heading(display: str, text: str, selector: str) -> tuple[int,
     raise BadInput(
         message,
         options=[f"{display}~{i} {chunks[i].heading}" for i in candidates],
-        next=f"get(kind='skill', id='{display}/toc') lists headings",
+        next=f"{render_verb('get', 'skill', id=f'{display}/toc')} lists headings",
     )
 
 
@@ -436,8 +438,8 @@ def _slug_with_aliases(slug: str) -> str:
 def _result_budget_hint(slug: str) -> str:
     """Targeted recovery for an oversized whole-skill read."""
     return (
-        f"get(kind='skill', id='{slug}/toc') lists this skill's sections; "
-        f"get(kind='skill', id='{slug}~N') fetches only section N "
+        f"{render_verb('get', 'skill', id=f'{slug}/toc')} lists this skill's sections; "
+        f"{render_verb('get', 'skill', id=f'{slug}~N')} fetches only section N "
         f"(a range ~A..B fetches several)"
     )
 
@@ -531,18 +533,21 @@ def _skill_index_body(display: str, text: str) -> str:
         render_next_section(
             [
                 (
-                    f"get(kind='skill', id='{display}~0')",
+                    f"{render_verb('get', 'skill', id=f'{display}~0')}",
                     "read one section (any ~N handle above)",
                 ),
                 (
-                    f"get(kind='skill', id='{display}~0..2')",
+                    f"{render_verb('get', 'skill', id=f'{display}~0..2')}",
                     "read a range of sections",
                 ),
                 (
-                    f"get(kind='skill', id={display!r}, extent='verbatim')",
+                    f"{render_verb('get', 'skill', id=display, extent='verbatim')}",
                     "the full body verbatim",
                 ),
-                (f"get(kind='skill', id='{display}/toc')", "the smart TOC"),
+                (
+                    f"{render_verb('get', 'skill', id=f'{display}/toc')}",
+                    "the smart TOC",
+                ),
             ]
         )
     )
@@ -1013,7 +1018,7 @@ def _render_fused_table(
     )
     if overflow:
         body += "\n\nAdditional query winners within capped skills:\n" + "\n".join(
-            f"- {attribution}: get(kind='skill', id={_section_handle(key)!r})"
+            f"- {attribution}: {render_verb('get', 'skill', id=_section_handle(key))}"
             for key, _row, attribution in overflow
         )
     return body
@@ -1094,10 +1099,9 @@ def _normalise_fused_queries(queries: Any, q: str | None) -> list[str] | None:
         raw = list(queries)
     else:
         raise BadInput(
-            f"search(kind='skill'): queries= takes a list of phrasing "
+            f'search {{"t": "skill"}}: queries= takes a list of phrasing '
             f"strings, got {type(queries).__name__}",
-            next="search(kind='skill', args={'queries': ['<goal in your "
-            "own words>', '<another phrasing>']})",
+            next='search {"t": "skill", "queries": ["<goal in your own words>", "<another phrasing>"]}',
         )
     legs: list[str] = []
     seen: set[str] = set()
@@ -1108,10 +1112,10 @@ def _normalise_fused_queries(queries: Any, q: str | None) -> list[str] | None:
     for pos, item in enumerate(raw):
         if not isinstance(item, str):
             raise BadInput(
-                f"search(kind='skill'): queries=[{pos}] must be a string, "
+                f'search {{"t": "skill"}}: queries=[{pos}] must be a string, '
                 f"got {type(item).__name__}",
-                next="search(kind='skill', args={'queries': ['<goal in your "
-                "own words>', '<another phrasing>']}) — every entry is one "
+                next='search {"t": "skill", "queries": ["<goal in your own words>", "<another phrasing>"]}'
+                " — every entry is one "
                 "phrasing string",
             )
         phrase = item.strip()
@@ -1125,7 +1129,7 @@ def _normalise_fused_queries(queries: Any, q: str | None) -> list[str] | None:
         legs.append(phrase)
     if len(legs) > _FUSED_QUERIES_CAP:
         raise BadInput(
-            f"search(kind='skill'): queries= takes at most "
+            f'search {{"t": "skill"}}: queries= takes at most '
             f"{_FUSED_QUERIES_CAP} phrasings, got {len(legs)} after "
             "dropping near-duplicates",
             next="queries= is ONE intent in several phrasings, not a batch "
@@ -1134,9 +1138,8 @@ def _normalise_fused_queries(queries: Any, q: str | None) -> list[str] | None:
     if not has_query_phrase:
         if not legs:
             raise BadInput(
-                "search(kind='skill'): queries= carried no usable phrasings",
-                next="search(kind='skill', args={'queries': ['<goal in your "
-                "own words>']})",
+                'search {"t": "skill"}: queries= carried no usable phrasings',
+                next='search {"t": "skill", "queries": ["<goal in your own words>"]}',
             )
         return None
     return legs
@@ -1583,7 +1586,7 @@ class SkillHandler(Handler):
                 raise BadInput(
                     "view= doesn't combine with a bare-q get — the q is a "
                     "search query here",
-                    next=f"search(kind='skill', q={str(q).strip()!r})",
+                    next=f"{render_verb('search', 'skill', q=str(q).strip())}",
                 )
             if q is None or not str(q).strip():
                 return self._render_index()
@@ -1600,7 +1603,7 @@ class SkillHandler(Handler):
             raise BadInput(
                 "find-in-ref covers the whole skill body — selectors and "
                 "view paths don't combine with q=",
-                next=f"get(kind='skill', id={slug!r}, q={str(q).strip()!r})",
+                next=f"{render_verb('get', 'skill', id=slug, q=str(q).strip())}",
             )
         if not _SLUG_RE.match(slug):
             raise BadInput(
@@ -1621,11 +1624,11 @@ class SkillHandler(Handler):
             if (repo_dev := self._repo_dev_skill_next(slug)) is not None:
                 next_lines.append(repo_dev)
             next_lines += [
-                "search(kind='skill', q='<what you want to do>')",
+                'search {"t": "skill", "q": "<what you want to do>"}',
                 (
                     "skills ship with the server build — a slug merged "
                     "on main but not yet deployed raises this same "
-                    "error; get(kind='skill', id='precis-status') shows "
+                    'error; get {"path": "skill/get", "id": "precis-status"} shows '
                     "the running build"
                 ),
             ]
@@ -1747,9 +1750,9 @@ class SkillHandler(Handler):
         if "args" in _kw:
             raise BadInput(
                 "skill.get takes no args= dict: dispatch flattens "
-                "args={'k': v} into kwargs before the handler runs",
-                next="pass the key as a kwarg — get(id='toc', family='x') "
-                "— or exercise the args= path through dispatch",
+                '"k": "<v>" into kwargs before the handler runs',
+                next='pass the key as a kwarg — get {"path": "skill/get", "id": "toc", '
+                '"family": "x"} — or exercise the args= path through dispatch',
             )
         # find-in-ref (gr486840): ``q`` on a concrete id is the shared
         # find; ``id=None`` keeps its older meaning below (delegate to
@@ -1844,7 +1847,7 @@ class SkillHandler(Handler):
                     f"unknown skill view {effective_view!r}",
                     options=accepted,
                     next=(
-                        f"view= for kind='skill' accepts: {accepted}; "
+                        f"view= for the skill kind accepts: {accepted}; "
                         f"omit view= for the markdown body"
                     ),
                 )
@@ -1859,7 +1862,9 @@ class SkillHandler(Handler):
         if isinstance(chunk_spec, str):
             text = _load_skill(slug, corpus=corpus)
             if text is None:
-                raise NotFound(f"skill {slug!r} not found", next="get(kind='skill')")
+                raise NotFound(
+                    f"skill {slug!r} not found", next='get {"path": "skill/get"}'
+                )
             text, _ = scope_render(text, conn_scope)
             display = f"{root_alias}/{slug}" if root_alias else slug
             chunk_spec = _resolve_skill_heading(display, text, chunk_spec)
@@ -1945,15 +1950,15 @@ class SkillHandler(Handler):
                 next_lines.append(repo_dev)
             next_lines += [
                 (
-                    "search(kind='skill', q='<what you want to do>') — "
+                    'search {"t": "skill", "q": "<what you want to do>"} — '
                     "it ranks on each skill's summary and its 'answers' "
                     "list, so describe the goal rather than guessing a "
-                    "slug; get(kind='skill', id='toc') lists every skill"
+                    'slug; get {"path": "skill/get", "id": "toc"} lists every skill'
                 ),
                 (
                     "skills ship with the server build — a slug merged "
                     "on main but not yet deployed raises this same "
-                    "error; get(kind='skill', id='precis-status') shows "
+                    'error; get {"path": "skill/get", "id": "precis-status"} shows '
                     "the running build"
                 ),
             ]
@@ -2060,9 +2065,21 @@ class SkillHandler(Handler):
         # text-only gripe channel — a read scope gets the channel-legal
         # ``text=``-only variant (gr512233).
         misled = (
-            _MISLED_LINE.format(slug=slug)
+            _MISLED_LINE
+            + render_verb(
+                "put",
+                "gripe",
+                text="<what misled you, what is actually true, where you checked>",
+                link=f"skill:{slug}",
+                rel="raises-concern-about",
+            )
             if conn_scope == "write"
-            else _MISLED_LINE_READ.format(slug=slug)
+            else _MISLED_LINE_READ
+            + render_verb(
+                "put",
+                "gripe",
+                text=f"skill {slug}: <what misled you, what is actually true, where you checked>",
+            )
         )
         if slug != _GRIPE_GUIDE_SLUG:
             misled += _GRIPE_GUIDE_PTR
@@ -2120,37 +2137,38 @@ class SkillHandler(Handler):
         # (and its psycopg/store chain) out of its module imports —
         # md.py's convention for the same helpers.
         from precis._result_budget import body_bytes, coerce_stated_cap
-        from precis.handlers._numeric_ref import (
-            BATCH_ID_CAP,
-            _id_batch_next,
-            batch_view_page_cap,
-        )
+        from precis.handlers._numeric_ref import BATCH_ID_CAP, batch_view_page_cap
 
         if not ids:
             raise BadInput(
                 "id=[] is empty",
-                next="get(kind='skill', id=['<slug>', ...])",
+                next='get {"path": "skill/get", "id": ["<slug>"]}',
             )
         # The split hints re-issue the call verbatim — ``view=`` and
         # ``q=`` ride along, same order the batch header prints them.
-        extra = (f", view={view!r}" if view is not None else "") + (
-            f", q={str(q).strip()!r}" if q is not None else ""
-        )
-        if max_bytes is not None:
-            # The cursor must keep the acknowledgement or the next page
-            # would cut back to the frame cap.
-            extra += f", args={{'max_bytes': {max_bytes!r}}}"
         if len(ids) > BATCH_ID_CAP:
+            batches = []
+            for pos in range(0, len(ids), BATCH_ID_CAP):
+                params: dict[str, Any] = {"id": ids[pos : pos + BATCH_ID_CAP]}
+                if view is not None:
+                    params["view"] = view
+                if q is not None:
+                    params["q"] = str(q).strip()
+                if max_bytes is not None:
+                    # The cursor must keep the acknowledgement or the next page
+                    # would cut back to the frame cap.
+                    params["max_bytes"] = max_bytes
+                batches.append(render_verb("get", "skill", **params))
             raise BadInput(
                 f"id=[...] takes at most {BATCH_ID_CAP} ids, got {len(ids)}",
-                next=_id_batch_next("get", "skill", ids, extra=extra),
+                next="; ".join(batches),
             )
         addr: list[str] = []
         for pos, raw in enumerate(ids):
             if isinstance(raw, bool) or not isinstance(raw, (str, int)):
                 raise BadInput(
                     f"id[{pos}] must be a skill id string, got {type(raw).__name__}",
-                    next="get(kind='skill', id=['<slug>', ...])",
+                    next='get {"path": "skill/get", "id": ["<slug>"]}',
                 )
             a = str(raw).strip()
             if a not in addr:
@@ -2179,8 +2197,8 @@ class SkillHandler(Handler):
         body += ")\n\n" + "\n\n".join(shown)
         if rest:
             body += (
-                f"\n\n{len(rest)} more — next: get(kind='skill', "
-                f"id=[{', '.join(repr(a) for a in rest)}]{extra})"
+                f"\n\n{len(rest)} more — next: "
+                f"{render_verb('get', 'skill', id=rest, view=view, q=str(q).strip() if q is not None else None, args={'max_bytes': max_bytes} if max_bytes is not None else None)}"
             )
         return Response(body=body, result_count=len(shown), stated_max_bytes=stated_cap)
 
@@ -2203,7 +2221,7 @@ class SkillHandler(Handler):
         lines.append(
             f"you passed have={rev}: unchanged since you read it. "
             "If you cannot quote this skill now, call "
-            f"get(kind='skill', id='{slug}', extent='verbatim')."
+            f"{render_verb('get', 'skill', id=str(slug), extent='verbatim')}."
         )
         return Response(body="\n".join(lines))
 
@@ -2239,19 +2257,19 @@ class SkillHandler(Handler):
             if len(neighbours) > len(capped):
                 rows.append(
                     (
-                        f"search(kind='skill', q={slug!r})",
+                        f"{render_verb('search', 'skill', q=slug)}",
                         f"linked: {shown} (+{len(neighbours) - len(capped)} more)",
                     )
                 )
             else:
                 rows.append(
-                    (f"get(kind='skill', id={capped[0]!r})", f"linked: {shown}")
+                    (f"{render_verb('get', 'skill', id=capped[0])}", f"linked: {shown}")
                 )
 
         if fm.tags:
             rows.append(
                 (
-                    f"get(kind='skill', id='toc', tag={fm.tags[0]!r})",
+                    f"{render_verb('get', 'skill', id='toc', tag=fm.tags[0])}",
                     f"tags: {', '.join(fm.tags)}",
                 )
             )
@@ -2259,7 +2277,7 @@ class SkillHandler(Handler):
         if fm.kinds:
             rows.append(
                 (
-                    f"get(kind='skill', id='toc', kinds={fm.kinds[0]!r})",
+                    f"{render_verb('get', 'skill', id='toc', kinds=fm.kinds[0])}",
                     f"kinds: {', '.join(kind_label(k) for k in fm.kinds)}",
                 )
             )
@@ -2271,7 +2289,7 @@ class SkillHandler(Handler):
             shown_siblings = ", ".join(siblings)
             rows.append(
                 (
-                    f"get(kind='skill', id={siblings[0]!r})",
+                    f"{render_verb('get', 'skill', id=siblings[0])}",
                     f"see also: {shown_siblings}",
                 )
             )
@@ -2307,7 +2325,7 @@ class SkillHandler(Handler):
             raise NotFound(
                 f"skill root {alias!r} needs worktree aliases — "
                 "PRECIS_PYTHON_WORKTREES is not configured on this server",
-                next="get(kind='skill') reads the shipped corpus",
+                next='get {"path": "skill/get"} reads the shipped corpus',
             )
         listing, _gone = wts.listing()
         wt = listing.get(alias)
@@ -2317,13 +2335,13 @@ class SkillHandler(Handler):
                 "not exist (or is not a registered git worktree under "
                 "the mapped prefix)",
                 options=sorted(listing) or None,
-                next="get(kind='skill') reads the shipped corpus",
+                next='get {"path": "skill/get"} reads the shipped corpus',
             )
         skills_dir = wt.path / "src" / "precis" / "data" / "skills"
         if not skills_dir.is_dir():
             raise NotFound(
                 f"worktree {alias!r} has no skill corpus at {skills_dir}",
-                next="get(kind='skill') reads the shipped corpus",
+                next='get {"path": "skill/get"} reads the shipped corpus',
             )
         corpus: dict[str, str] = {}
         try:
@@ -2332,7 +2350,7 @@ class SkillHandler(Handler):
             raise NotFound(
                 f"worktree {alias!r} skill corpus unreadable: "
                 f"{skills_dir} ({type(exc).__name__})",
-                next="get(kind='skill') reads the shipped corpus",
+                next='get {"path": "skill/get"} reads the shipped corpus',
             ) from exc
         return corpus
 
@@ -2419,11 +2437,11 @@ class SkillHandler(Handler):
             body += render_next_section(
                 [
                     (
-                        f"get(kind='skill', id='{alias}/{first}')",
+                        f"{render_verb('get', 'skill', id=f'{alias}/{first}')}",
                         "preview a skill from this worktree",
                     ),
                     (
-                        f"get(kind='skill', id='{alias}/{first}/toc')",
+                        f"{render_verb('get', 'skill', id=f'{alias}/{first}/toc')}",
                         "or its TOC / ~N blocks",
                     ),
                 ]
@@ -2461,14 +2479,12 @@ class SkillHandler(Handler):
         queries_legs = _normalise_fused_queries(queries, q)
         if queries_legs is not None and scope is not None:
             raise BadInput(
-                "search(kind='skill'): scope= (find inside one skill) "
+                'search {"t": "skill"}: scope= (find inside one skill) '
                 "doesn't combine with queries= (fuse phrasings across the "
                 "whole catalogue)",
                 next=[
-                    f"search(kind='skill', q={str(q).strip()!r}, "
-                    f"scope={str(scope).strip()!r})",
-                    "search(kind='skill', args={'queries': ['<goal>', "
-                    "'<another phrasing>']})",
+                    f"{render_verb('search', 'skill', q=str(q).strip(), scope=str(scope).strip())}",
+                    'search {"t": "skill", "queries": ["<goal>", "<another phrasing>"]}',
                 ],
             )
         # gr573037: the slim search schema advertises ``scope=`` on
@@ -2482,15 +2498,15 @@ class SkillHandler(Handler):
             scope_s = str(scope).strip()
             if not scope_s:
                 raise BadInput(
-                    "search(kind='skill'): scope= is empty — name the "
+                    'search {"t": "skill"}: scope= is empty — name the '
                     "skill slug to search inside",
-                    next="search(kind='skill', q='<text>', scope='<slug>')",
+                    next='search {"t": "skill", "q": "<text>", "scope": "<slug>"}',
                 )
             if q is None or not str(q).strip():
                 raise BadInput(
-                    "search(kind='skill'): scope= narrows the find to one "
+                    'search {"t": "skill"}: scope= narrows the find to one '
                     "skill — it needs q= (the text to find inside it)",
-                    next=f"search(kind='skill', q='<text>', scope={scope_s!r})",
+                    next=f"{render_verb('search', 'skill', q='<text>', scope=scope_s)}",
                 )
             return self.find_in_ref(id=scope_s, q=str(q).strip())
         # ``view=`` is advertised the same way (11 refused calls on the
@@ -2507,16 +2523,18 @@ class SkillHandler(Handler):
                 view = None
             else:
                 raise BadInput(
-                    f"search(kind='skill') takes no view={view_s!r} — "
+                    f'search {{"t": "skill"}} takes no view={view_s!r} — '
                     "the search itself is the listing view",
                     next=[
-                        "search(kind='skill', q='your goal') — ranked skills",
-                        "search(kind='skill', q='text', scope='<slug>') — "
-                        "find inside one skill",
-                        "get(kind='skill') — the grouped catalogue",
-                        "get(kind='skill', id='toc') — the table of contents",
-                        "get(kind='skill', id='<slug>', view='toc') — "
-                        "one skill's section map",
+                        f"{render_verb('search', 'skill', q='your goal')}"
+                        " — ranked skills",
+                        f"{render_verb('search', 'skill', q='text', scope='<slug>')}"
+                        " — find inside one skill",
+                        f"{render_verb('get', 'skill')} — the grouped catalogue",
+                        f"{render_verb('get', 'skill', id='toc')}"
+                        " — the table of contents",
+                        f"{render_verb('get', 'skill', id='<slug>', view='toc')}"
+                        " — one skill's section map",
                     ],
                 )
         # ``mode=`` (gr488917, silently ignored before): ``hybrid`` (the
@@ -2526,7 +2544,7 @@ class SkillHandler(Handler):
         mode_norm = (mode or "hybrid").strip().lower()
         if mode_norm not in _SKILL_SEARCH_MODES:
             raise BadInput(
-                f"search(kind='skill'): mode={mode!r} not recognized",
+                f'search {{"t": "skill"}}: mode={mode!r} not recognized',
                 options=list(_SKILL_SEARCH_MODES),
             )
         # ``page_size`` stays None until here so "caller asked for N" is
@@ -2550,12 +2568,12 @@ class SkillHandler(Handler):
         if queries_legs is not None:
             if page > 1:
                 raise BadInput(
-                    "search(kind='skill'): the fused queries= form never "
+                    'search {"t": "skill"}: the fused queries= form never '
                     "paginates — its fisheye caps are the whole page "
                     f"(page={page} has no continuation)",
-                    next="narrow by section instead: get(kind='skill', "
-                    "id='<slug>~N') reads one section, "
-                    "get(kind='skill', id='<slug>/toc') maps the rest",
+                    next='narrow by section instead: get {"path": "skill/get", "id": "<slug>~N"}'
+                    " reads one section, "
+                    'get {"path": "skill/get", "id": "<slug>/toc"} maps the rest',
                 )
             total_rows = (
                 _FUSED_TOTAL_ROWS
@@ -2638,11 +2656,11 @@ class SkillHandler(Handler):
                         [
                             *_family_rows_for_query(q, family),
                             (
-                                "get(kind='skill')",
+                                'get {"path": "skill/get"}',
                                 "browse the grouped catalogue",
                             ),
                             (
-                                "get(kind='skill', id='toc')",
+                                'get {"path": "skill/get", "id": "toc"}',
                                 "table of contents with synopses",
                             ),
                         ]
@@ -2818,7 +2836,7 @@ class SkillHandler(Handler):
             )
             nav.append(
                 (
-                    f"search(kind='skill', q={q!r}, args={{'family': {ranked[0][0]!r}}})",
+                    f"{render_verb('search', 'skill', q=q, family=ranked[0][0])}",
                     "narrow to a family",
                 )
             )
@@ -2829,36 +2847,34 @@ class SkillHandler(Handler):
         # keeps the historical shape (headline already says "N of M").
         remaining = max(0, total_wired - offset - len(visible))
         if remaining and (page > 1 or first_len < page_size):
-            call = f"search(kind='skill', q={q!r}"
+            call_params: dict[str, Any] = {"q": q}
             if mode is not None:
-                call += f", mode={mode_norm!r}"
+                call_params["mode"] = mode_norm
             if page_size_explicit:
-                call += f", page_size={page_size}"
+                call_params["page_size"] = page_size
             if tag is not None:
-                call += f", tag={tag!r}"
+                call_params["tag"] = tag
             if tags is not None:
-                call += f", tags={tags!r}"
+                call_params["tags"] = tags
             if kinds is not None:
-                call += f", kinds={kinds!r}"
-            args_extra: dict[str, Any] = {}
+                call_params["kinds"] = kinds
             if family is not None:
-                args_extra["family"] = family
+                call_params["family"] = family
             if configured_only:
-                args_extra["configured_only"] = True
-            if args_extra:
-                call += f", args={args_extra!r}"
-            call += f", page={page + 1})"
+                call_params["configured_only"] = True
+            call_params["page"] = page + 1
+            call = render_verb("search", "skill", **call_params)
             body += f"\n\n…and {remaining} more — {call}"
         if visible:
             nav.append(
                 (
-                    f"get(kind='skill', id={visible[0].slug!r})",
+                    f"{render_verb('get', 'skill', id=visible[0].slug)}",
                     "read the full skill (top hit above)",
                 )
             )
         nav.append(
             (
-                f"search(kind='skill', q={q!r}, page_size=25)",
+                f"{render_verb('search', 'skill', q=q, page_size=25)}",
                 "widen to more hits",
             )
         )
@@ -2975,9 +2991,9 @@ class SkillHandler(Handler):
                 + f"\n\n{tip}"
                 + render_next_section(
                     [
-                        ("get(kind='skill')", "browse the grouped catalogue"),
+                        ('get {"path": "skill/get"}', "browse the grouped catalogue"),
                         (
-                            "get(kind='skill', id='toc')",
+                            'get {"path": "skill/get", "id": "toc"}',
                             "table of contents with synopses",
                         ),
                     ]
@@ -2990,8 +3006,8 @@ class SkillHandler(Handler):
         if n_more:
             body += (
                 f"\n\n…and {n_more} more section matches — narrow by "
-                "section: get(kind='skill', id='<slug>~N') reads one, "
-                "get(kind='skill', id='<slug>/toc') maps the rest "
+                'section: get {"path": "skill/get", "id": "<slug>~N"} reads one, '
+                'get {"path": "skill/get", "id": "<slug>/toc"} maps the rest '
                 "(the fused form never paginates)"
             )
         top_key = final[0][0]
@@ -3000,15 +3016,15 @@ class SkillHandler(Handler):
         body += render_next_section(
             [
                 (
-                    f"get(kind='skill', id={top_handle!r})",
+                    f"{render_verb('get', 'skill', id=top_handle)}",
                     "read the top match",
                 ),
                 (
-                    f"get(kind='skill', id={top_toc!r})",
+                    f"{render_verb('get', 'skill', id=top_toc)}",
                     "map the top skill's sections",
                 ),
                 (
-                    "get(kind='skill', id='precis-search-help')",
+                    'get {"path": "skill/get", "id": "precis-search-help"}',
                     "the queries= mechanics: fusion, floors, caps",
                 ),
             ]
@@ -3048,7 +3064,7 @@ class SkillHandler(Handler):
         mode_norm = (mode or "hybrid").strip().lower()
         if mode_norm not in _SKILL_SEARCH_MODES:
             raise BadInput(
-                f"search_hits(kind='skill'): mode={mode!r} not recognized",
+                f"search_hits for the skill kind: mode={mode!r} not recognized",
                 options=list(_SKILL_SEARCH_MODES),
             )
         rows, _per_slug, _hidden = self._ranked_rows(
@@ -3605,11 +3621,11 @@ class SkillHandler(Handler):
         body += render_next_section(
             [
                 (
-                    f"get(kind='skill', id={display!r})",
+                    f"{render_verb('get', 'skill', id=display)}",
                     "read the skill's card + chunk overview",
                 ),
                 (
-                    f"get(kind='skill', id='{display}~{first_pos}')",
+                    f"{render_verb('get', 'skill', id=f'{display}~{first_pos}')}",
                     "read a specific chunk (use any handle from above)",
                 ),
             ]
@@ -3640,7 +3656,7 @@ class SkillHandler(Handler):
             next_lines: list[str] = []
             if (repo_dev := self._repo_dev_skill_next(slug)) is not None:
                 next_lines.append(repo_dev)
-            next_lines.append("get(kind='skill') for the catalogue")
+            next_lines.append('get {"path": "skill/get"} for the catalogue')
             raise NotFound(
                 f"skill {display!r} not found",
                 next=next_lines,
@@ -3656,23 +3672,28 @@ class SkillHandler(Handler):
             raise BadInput(
                 f"skill {display!r} has {len(chunks)} chunks; "
                 f"range ~{lo}..{hi} is out of bounds",
-                next=(f"get(kind='skill', id='{display}/toc') for valid handles"),
+                next=(
+                    f"{render_verb('get', 'skill', id=f'{display}/toc')} for valid handles"
+                ),
             )
 
         trailer = render_next_section(
             [
                 *(
-                    (f"get(kind='skill', id='{handle}')", "section referenced above")
+                    (
+                        f"{render_verb('get', 'skill', id=str(handle))}",
+                        "section referenced above",
+                    )
                     for handle in _mentioned_chunk_handles(
                         slug, chunks, (lo, hi), display=display, corpus=corpus
                     )
                 ),
                 (
-                    f"get(kind='skill', id='{display}/toc')",
+                    f"{render_verb('get', 'skill', id=f'{display}/toc')}",
                     "table of contents for this skill",
                 ),
                 (
-                    f"get(kind='skill', id={display!r})",
+                    f"{render_verb('get', 'skill', id=display)}",
                     "skill card + chunk overview",
                 ),
             ]
@@ -3720,7 +3741,7 @@ class SkillHandler(Handler):
                 nxt = last + 1
                 kept.append(
                     f"… cut at PRECIS_MAX_BODY_BYTES — rest: "
-                    f"get(kind='skill', id='{slug}~{nxt}..{hi}')"
+                    f"{render_verb('get', 'skill', id=f'{slug}~{nxt}..{hi}')}"
                 )
                 body = "\n\n".join(kept)
         body += trailer
@@ -3751,7 +3772,9 @@ class SkillHandler(Handler):
             next_lines: list[str] = []
             if (repo_dev := self._repo_dev_skill_next(slug)) is not None:
                 next_lines.append(repo_dev)
-            next_lines.append("get(kind='skill', id='toc') lists every skill slug")
+            next_lines.append(
+                'get {"path": "skill/get", "id": "toc"} lists every skill slug'
+            )
             raise NotFound(
                 f"skill {slug!r} not found",
                 next=next_lines,
@@ -3949,19 +3972,19 @@ class SkillHandler(Handler):
             render_agent_table(
                 [
                     {
-                        "command": "get(kind='skill', id='precis-overview')",
-                        "purpose": "orientation: seven verbs, one address scheme",
+                        "command": 'get {"path": "skill/get", "id": "precis-overview"}',
+                        "purpose": "orientation: four tools, one address scheme",
                     },
                     {
-                        "command": "get(kind='skill', id='precis-help')",
+                        "command": 'get {"path": "skill/get", "id": "precis-help"}',
                         "purpose": "active kinds + verbs on this server",
                     },
                     {
-                        "command": "get(kind='skill', id='toc')",
+                        "command": 'get {"path": "skill/get", "id": "toc"}',
                         "purpose": "table of contents with synopses",
                     },
                     {
-                        "command": "search(kind='skill', q='your goal in plain language')",
+                        "command": 'search {"t": "skill", "q": "your goal in plain language"}',
                         "purpose": "fuzzy lookup by topic",
                     },
                 ],
@@ -4040,7 +4063,7 @@ class SkillHandler(Handler):
             raise BadInput(
                 f"unknown toc grouping by={by!r}",
                 options=["family"],
-                next="get(kind='skill', id='toc', args={'by': 'family'})",
+                next='get {"path": "skill/get", "id": "toc", "by": "family"}',
             )
         wanted = _axis_filter_set(
             tag=tag,
@@ -4109,10 +4132,7 @@ class SkillHandler(Handler):
                 raise BadInput(
                     f"unknown toc category {category!r}",
                     options=names,
-                    next=(
-                        f"get(kind='skill', id='toc', "
-                        f"args={{'category': {names[0] if names else 'orientation'}}})"
-                    ),
+                    next=f"{render_verb('get', 'skill', id='toc', category=names[0] if names else 'orientation')}",
                 )
             chosen = hits[0]
             if chosen == "Other":
@@ -4128,7 +4148,7 @@ class SkillHandler(Handler):
                 f"# precis-toc — {chosen} ({total_active} "
                 f"{'skill' if total_active == 1 else 'skills'})",
                 "",
-                "all categories: get(kind='skill', id='toc')",
+                'all categories: get {"path": "skill/get", "id": "toc"}',
                 "",
             ]
         else:
@@ -4164,7 +4184,7 @@ class SkillHandler(Handler):
                 {
                     "category": name,
                     "skills": str(len(slugs)),
-                    "open": f"args={{'category': {name.split(' ', 1)[0].lower()!r}}}",
+                    "open": f'"category": {json.dumps(name.split(" ", 1)[0].lower(), ensure_ascii=False, default=str)}',
                 }
                 for name, slugs in groups
             ]
@@ -4173,7 +4193,7 @@ class SkillHandler(Handler):
                     {
                         "category": "Other",
                         "skills": str(len(uncategorised)),
-                        "open": "args={'category': 'other'}",
+                        "open": '"category": "other"',
                     }
                 )
             lines.append("## Categories")
@@ -4188,8 +4208,8 @@ class SkillHandler(Handler):
         if big and by != "family":
             lines.append(
                 "families: " + " · ".join(big) + " — narrow with "
-                "args={'family': '<f>'} / args={'tag': '<t>'}, or group with "
-                "args={'by': 'family'}"
+                '"family": "<f>" / "tag": "<t>", or group with '
+                '"by": "family"'
             )
             lines.append("")
 
@@ -4257,7 +4277,7 @@ class SkillHandler(Handler):
             render_agent_table(
                 [
                     {
-                        "command": "search(kind='skill', q='your goal in plain language')",
+                        "command": 'search {"t": "skill", "q": "your goal in plain language"}',
                         "purpose": "fuzzy lookup by topic",
                     },
                     {
@@ -4266,7 +4286,7 @@ class SkillHandler(Handler):
                         # unless substituted; ``_SKILL_ID_RE`` rejects
                         # ``<``/``>``). Use a real, always-valid slug
                         # instead, same as the index's suggestion table.
-                        "command": "get(kind='skill', id='toc')",
+                        "command": 'get {"path": "skill/get", "id": "toc"}',
                         "purpose": "fetch a skill by slug (any row above works too)",
                     },
                 ],
@@ -4313,8 +4333,8 @@ class SkillHandler(Handler):
         compact.append(
             "Slugs only (the full listing exceeds the response budget). "
             "Titles and synopses: open a category with "
-            "get(kind='skill', id='toc', args={'category': '<c>'}) from the "
-            "Categories table, or search(kind='skill', q='<goal>')."
+            'get {"path": "skill/get", "id": "toc", "category": "<c>"} from the '
+            'Categories table, or search {"t": "skill", "q": "<goal>"}.'
         )
         compact.append("")
         footer = lines[len(head_lines) + len(full_sections) :]
@@ -4375,7 +4395,7 @@ class SkillHandler(Handler):
         lines.append(
             f"**{len(rows)} kinds active.** "
             "For deeper docs on any kind, try "
-            "`get(kind='skill', id='precis-<kind>-help')`."
+            '`get {"path": "skill/get", "id": "precis-<kind>-help"}`.'
         )
         return "\n".join(lines)
 
@@ -5675,7 +5695,7 @@ def _render_ann_indexes(store: Store | None) -> list[str]:
         "_per-kind index `chunk_embeddings_vec_hnsw_<kind>_idx` = fast "
         "path for that kind's semantic search; everything else shares "
         "the global `chunk_embeddings_vec_hnsw_idx` (see "
-        "search(view='plan'))_",
+        'search {"view": "plan"})_',
     ]
 
 
@@ -5877,20 +5897,22 @@ def _collect_embedder_info(embedder: Any) -> list[tuple[str, str]]:
 
 #: The MCP reads that answer what agents used to ask prod-psql for.
 _INTROSPECTION_POINTERS: tuple[str, ...] = (
-    "- meta keys a kind carries: `search(kind=K, view='meta')` "
-    "(`args={'key': K2}` drills one level)",
-    "- tag axes and values in use: `search(kind=K, view='tags')`; "
-    "the refs carrying one: `search(kind=K, tags=['<value>'])`",
-    "- passages inside one ref: `get(kind=K, id=N, q='<text>' | 're:<regex>')`",
-    "- totals and facets: `search(kind=K, view='count')` "
+    '- meta keys a kind carries: `search {"t": "<kind>", "view": "meta"}` '
+    '(`"key": "<K2>"` drills one level)',
+    '- tag axes and values in use: `search {"t": "<kind>", "view": "tags"}`; '
+    'the refs carrying one: `search {"t": "<kind>", "tags": ["<value>"]}`',
+    '- passages inside one ref: `get {"path": "<kind>/get", "id": "<id>", '
+    '"q": "<text>"}` or `get {"path": "<kind>/get", "id": "<id>", '
+    '"q": "re:<regex>"}`',
+    '- totals and facets: `search {"t": "<kind>", "view": "count"}` '
     "(every kind — block-search kinds count live refs)",
     "- opens/closes per bucket + time-to-close percentiles: "
-    "`search(kind=K, view='flow', since=…)` "
+    '`search {"t": "<kind>", "view": "flow", "since": "<since>"}` '
     "(STATUS tag set-times; `args={'bucket','closed'}`)",
-    "- corpus storage facts: `get(kind='job', id='/facts')` "
+    '- corpus storage facts: `get {"path": "job/get", "id": "/facts"}` '
     "(refs per kind, chunk coverage, PDF bytes, DB size)",
     "- live database tables, columns, foreign keys and aggregate profiles "
-    "(no rows): `get(kind='schema')`, then `get(kind='schema', id='<table>')`",
+    '(no rows): `get {"path": "schema/get"}`, then `get {"path": "schema/get", "id": "<table>"}`',
 )
 
 #: ``(import name, display label, kinds it backs, pip install hint)``.
@@ -5920,7 +5942,7 @@ _OPTIONAL_DEP_PROBES: tuple[tuple[str, str, str, str], ...] = (
     (
         "sympy",
         "sympy",
-        "calc",
+        "calc/eval",
         "pip install --force-reinstall 'precis-mcp'",
     ),
     (
@@ -6313,24 +6335,17 @@ _FOOTER_LINK_CAP = 6
 _CONCERN_LIST_CAP = 3
 
 #: Last line of every whole-skill render: the feedback loop into gripes.
-_MISLED_LINE = (
-    "misled by this skill? put(kind='gripe', text='<what misled you, what is "
-    "actually true, where you checked>', link='skill:{slug}', "
-    "rel='raises-concern-about')"
-)
+_MISLED_LINE = "misled by this skill? "
 
 #: The read-scope variant (gr512233): ``link=``/``rel=`` are refused by
 #: the write:none channel's text-only gripe path, so the read line
 #: drops them and carries the slug inside ``text=`` instead — the
 #: per-skill dedupe (``was_shown``) and the filed gripe both need it.
-_MISLED_LINE_READ = (
-    "misled by this skill? put(kind='gripe', text='skill {slug}: <what "
-    "misled you, what is actually true, where you checked>')"
-)
+_MISLED_LINE_READ = "misled by this skill? "
 
 #: Appended to the misled line so the existing footer also says where the
 #: filing guide lives; dropped when serving that guide itself.
-_GRIPE_GUIDE_PTR = " — guide: get(kind='skill', id='precis-gripe-help')"
+_GRIPE_GUIDE_PTR = ' — guide: get {"path": "skill/get", "id": "precis-gripe-help"}'
 _GRIPE_GUIDE_SLUG = "precis-gripe-help"
 
 
@@ -6356,7 +6371,9 @@ def _expand_wikilinks(text: str) -> str:
     ``[[slug]]`` form — documented once in ``precis-addressing-help``,
     which covers both conventions.
     """
-    return WIKILINK_RE.sub(lambda m: f"`get(kind='skill', id='{m.group(1)}')`", text)
+    return WIKILINK_RE.sub(
+        lambda m: f"`{render_verb('get', 'skill', id=str(m.group(1)))}`", text
+    )
 
 
 def _mentioned_chunk_handles(
@@ -6531,7 +6548,7 @@ def _write_only_stub(slug: str, *, corpus: dict[str, str] | None = None) -> str:
     lines.append(
         "(write recipes omitted: this connection is read-only. "
         f'"{slug}" is a write-only skill; to report a problem: '
-        "put(kind='gripe', text='...'))"
+        'create {"path": "gripe/put", "text": "..."})'
     )
     return "\n".join(lines)
 
@@ -6559,7 +6576,7 @@ def _family_header(slug: str, *, corpus: dict[str, str] | None = None) -> str:
     if fm.tags:
         line += f" · tags: {', '.join(fm.tags)}"
     if len(_get_skill_graph().by_family(fam)) > 1:
-        line += f"\nsiblings: get(kind='skill', id='toc', args={{'family': {fam!r}}})"
+        line += f"\nsiblings: {render_verb('get', 'skill', id='toc', family=fam)}"
     return line
 
 
@@ -6580,12 +6597,12 @@ def _family_rows_for_query(q: str, family: str | None) -> list[tuple[str, str]]:
         if qtokens & set(slug.split("-")):
             scores[fam] += 1
     rows = [
-        (f"search(kind='skill', q={q!r}, args={{'family': {f!r}}})", "try this family")
+        (f"{render_verb('search', 'skill', q=q, family=f)}", "try this family")
         for f, _n in scores.most_common(2)
     ]
     return rows or [
         (
-            "get(kind='skill', id='toc', args={'by': 'family'})",
+            'get {"path": "skill/get", "id": "toc", "by": "family"}',
             "browse skills grouped by family",
         )
     ]
@@ -6610,9 +6627,9 @@ def _domain_hidden_note(hidden: set[str] | list[str], domain_name: str) -> str:
     """
     fams = sorted({_skill_family_of(s) for s in hidden})
     door = (
-        f"args={{'family': {fams[0]!r}}}"
+        f'"family": {json.dumps(fams[0], ensure_ascii=False, default=str)}'
         if len(fams) == 1
-        else "args={'family': '<family>'}"
+        else '"family": "<family>"'
     )
     n = len(hidden)
     return (
@@ -6681,7 +6698,7 @@ def _axis_filter_set(
             raise BadInput(
                 f"unknown tag {tag_value!r} — valid governs values: "
                 + ", ".join(f"governs:{v}" for v in VALID_GOVERNS),
-                next="get(kind='skill', id='toc', tag='governs:factory')",
+                next='get {"path": "skill/get", "id": "toc", "tag": "governs:factory"}',
             )
         remapped = tag_value if is_known_kind(tag_value) else None
         if remapped is None:
@@ -6693,9 +6710,9 @@ def _axis_filter_set(
             raise BadInput(
                 f"unknown tag {tag_value!r} — valid tags: {', '.join(VALID_TAGS)}",
                 next=(
-                    "get(kind='skill', id='toc', tag='workflow') — or, to "
+                    'get {"path": "skill/get", "id": "toc", "tag": "workflow"} — or, to '
                     "filter by the kind a skill is about: "
-                    "get(kind='skill', id='toc', kinds='<kind>')"
+                    'get {"path": "skill/get", "id": "toc", "kinds": "<kind>"}'
                 ),
             )
         kind_axes.append(remapped)
@@ -6705,20 +6722,20 @@ def _axis_filter_set(
         except KeyError:
             raise BadInput(
                 f"unknown kind {kinds!r} for kinds=",
-                next="get(kind='skill', id='toc') — each row's kinds are"
+                next='get {"path": "skill/get", "id": "toc"} — each row\'s kinds are'
                 " listed in the skill itself",
             ) from None
         raise BadInput(
             f"kinds= takes the long kind name, not the short handle code"
             f" — {kinds!r} is the code for {long_kind!r}",
-            next=f"get(kind='skill', id='toc', kinds='{long_kind}')",
+            next=f"{render_verb('get', 'skill', id='toc', kinds=str(long_kind))}",
         )
     graph = _get_skill_graph()
     if family is not None and family.strip().lower() not in graph.families:
         raise BadInput(
             f"unknown family {family!r}",
             options=sorted(graph.families),
-            next="get(kind='skill', id='toc', args={'by': 'family'}) groups skills by family",
+            next='get {"path": "skill/get", "id": "toc", "by": "family"} groups skills by family',
         )
     sets: list[frozenset[str]] = []
     if family is not None:
@@ -6854,7 +6871,7 @@ _APPLIES_TO_KIND_RE = re.compile(r"""kind\s*=\s*['"]([a-z][a-z0-9_-]*)['"]""")
 # the availability gate finds no kind ``'get'`` in the hub, and every
 # verb-help skill gets a misleading "kind='get' not wired" banner —
 # the same banner cascades into the TOC's Hidden section. We treat the
-# seven verbs as non-kinds explicitly so the slug-derived fallback
+# seven path verbs as non-kinds explicitly so the slug-derived fallback
 # only fires for genuine kind-help skills (``precis-markdown-help``,
 # ``precis-paper-help``, etc.) where the gate is actually meaningful.
 # Broad-pass usability finding 2026-05-30 (#1 + #2).

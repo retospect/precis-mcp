@@ -738,7 +738,7 @@ def test_ambiguous_legacy_hold_digest_carries_reject_recommendation(
         ).fetchall()
     body = "\n".join(str(row[0]) for row in rows)
     assert "recommend: reject" in body
-    assert "get(kind='paper'" in body
+    assert 'get {"path": "paper/get"' in body
     consume_proposals(store, review=judge)
     assert judge.seen == [review_id]
 

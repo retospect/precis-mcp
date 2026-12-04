@@ -88,6 +88,7 @@ from precis.store.types import (
     S2Neighbor,
 )
 from precis.utils import handle_registry
+from precis.utils.callform import render_verb
 from precis.utils.inject_scan import cache_body_notice
 
 if TYPE_CHECKING:
@@ -122,7 +123,7 @@ def _resolve_chunk_id_for_link(
         raise BadInput(
             f"no chunk at (ref_id={ref_id}, ord={ord_}) — "
             "can't link to a chunk that doesn't exist",
-            next=f"check chunks: get(kind=..., id={ref_id})",
+            next=f"check chunks: {render_verb('get', '<kind>', id=ref_id)}",
         )
     return chunk_id
 
@@ -231,12 +232,12 @@ def _reraise_link_fk_violation(
     if constraint == "links_src_ref_id_fkey":
         return BadInput(
             f"link source ref_id={src_ref_id} does not exist",
-            next=f"check it exists: get(id={src_ref_id})",
+            next=f"check it exists: {render_verb('get', '<kind>', id=src_ref_id)}",
         )
     if constraint == "links_dst_ref_id_fkey":
         return BadInput(
             f"link target ref_id={dst_ref_id} does not exist",
-            next=f"check it exists: get(id={dst_ref_id})",
+            next=f"check it exists: {render_verb('get', '<kind>', id=dst_ref_id)}",
         )
     return BadInput(
         f"link write rejected: {what} does not exist",
@@ -319,7 +320,7 @@ def _refuse_retired_represents_concept(
             "the edge would leave the card syncing to Anki with no live "
             "concept listing it",
             next=(
-                "re-point the card at a live concept — put(kind='concept') "
+                're-point the card at a live concept — create {"path": "concept/put"} '
                 "a replacement first if the old one was deleted — then "
                 "link again"
             ),
@@ -350,7 +351,7 @@ def _refuse_retired_represents_concept(
                 "retired; re-homing it cannot bring it back and the next "
                 "anki_sync is already slated to remove its note",
                 next=(
-                    "put(kind='anki') a fresh card against the live "
+                    'create {"path": "anki/put"} a fresh card against the live '
                     "concept instead of re-homing the retired one"
                 ),
             )
@@ -1056,11 +1057,13 @@ def _machine_edge_admission(
             f"machine-edge-structural: a machine writer may not write "
             f"'{relation}' directly — structural edges from machines are "
             "proposals, not writes",
-            next="the link() verb door files the gardener-ledger proposal "
-            "for you: carry the machine evidence contract on the call — "
-            "meta={'model': …, 'prompt_version': …, 'run_id': …, "
-            "'why': …, 'evidence': ['pc<chunk id>', …]} — and it returns "
-            "a proposal receipt for the judge to decide (gr723211)",
+            next="the link verb door files the gardener-ledger proposal "
+            'for you: create {"path": "<kind>/link", "id": "<id>", '
+            '"target": "<target>", "rel": "<rel>", "meta": '
+            '{"model": "<model>", "prompt_version": "<prompt_version>", '
+            '"run_id": "<run_id>", "why": "<why>", "evidence": '
+            '["pc<chunk id>"]}} — and it returns a proposal receipt for '
+            "the judge to decide (gr723211)",
         )
     pins = _edge_evidence_pins(meta)
     if relation != "explains" and not pins:
@@ -1380,7 +1383,7 @@ class LinksMixin:
         Space/subtree constraints apply to the selected stored endpoint.
         Non-string reason payloads are unsupported review states, not missing.
         """
-        restart = "get(kind='memory', id='/links')"
+        restart = 'get {"path": "memory/get", "id": "/links"}'
         if direction not in ("out", "in", "both") or endpoint not in (
             "src",
             "dst",
@@ -1845,7 +1848,11 @@ class LinksMixin:
             if not isinstance(reason, str) or not reason.strip():
                 raise BadInput(
                     "rejects requires a non-empty meta.reason",
-                    next="link(..., rel='rejects', meta={'reason': 'why this part was rejected'})",
+                    next=(
+                        'create {"path": "<kind>/link", "id": "<id>", '
+                        '"target": "<target>", "rel": "rejects", '
+                        '"meta": {"reason": "why this part was rejected"}}'
+                    ),
                 )
 
         if relation == "considered":
@@ -1939,8 +1946,7 @@ class LinksMixin:
                     next=(
                         "a finding in a quest's service links with "
                         "rel='serves', finding → quest: "
-                        "link(kind='finding', id='fi<N>', target='qu<M>', "
-                        "rel='serves')"
+                        'create {"path": "finding/link", "id": "fi<N>", "target": "qu<M>", "rel": "serves"}'
                     ),
                 )
 

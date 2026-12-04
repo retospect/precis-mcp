@@ -14,7 +14,9 @@ from precis.utils.next_block import render_next_section
 
 
 def _hint() -> str:
-    return render_next_section([("get(kind='gripe', id=1)", "open the gripe")])
+    return render_next_section(
+        [('get {"path": "gripe/get", "id": 1}', "open the gripe")]
+    )
 
 
 def test_sessionless_always_shows() -> None:
@@ -41,8 +43,8 @@ def test_different_sessions_each_see_it() -> None:
 def test_different_text_in_same_session_still_shows() -> None:
     _clear_for_tests()
     with serve_ledger.session_scope(object()):
-        one = render_next_section([("get(kind='gripe', id=1)", "open one")])
-        two = render_next_section([("get(kind='gripe', id=2)", "open two")])
+        one = render_next_section([('get {"path": "gripe/get", "id": 1}', "open one")])
+        two = render_next_section([('get {"path": "gripe/get", "id": 2}', "open two")])
     assert one != "" and two != ""
 
 
@@ -63,14 +65,14 @@ def test_trust_footer_recipe_shown_once_per_session(
         first = runtime_with_store.dispatch("get", {"id": f"me{mids[0]}"})
         second = runtime_with_store.dispatch("get", {"id": f"me{mids[1]}"})
         again = runtime_with_store.dispatch("get", {"id": f"me{mids[0]}"})
-    assert "mode='trust'" in first
+    assert '"mode": "trust"' in first
     for later in (second, again):
         assert "trust:" in later
         assert " · sha " in later
-        assert "mode='trust'" not in later
+        assert '"mode": "trust"' not in later
     # Sessionless callers always get the full runnable line.
     plain = runtime_with_store.dispatch("get", {"id": f"me{mids[1]}"})
-    assert "mode='trust'" in plain
+    assert '"mode": "trust"' in plain
 
 
 def test_trust_footer_recipe_once_per_session_across_kinds(
@@ -90,9 +92,9 @@ def test_trust_footer_recipe_once_per_session_across_kinds(
     with serve_ledger.session_scope(object()):
         first = runtime_with_store.dispatch("get", {"id": f"me{mid}"})
         second = runtime_with_store.dispatch("get", {"kind": "gripe", "id": gid})
-    assert "mode='trust'" in first
+    assert '"mode": "trust"' in first
     assert "trust:" in second and " · sha " in second
-    assert "mode='trust'" not in second
+    assert '"mode": "trust"' not in second
 
 
 def test_schema_compression() -> None:

@@ -70,7 +70,7 @@ def test_unknown_verb_rejected(runtime: PrecisRuntime) -> None:
     BadInput naming the supported verbs — agents otherwise bounce
     against every kind hoping for one that works.
     """
-    out = runtime.dispatch("move", {"kind": "calc", "id": "x", "after": "y"})
+    out = runtime.dispatch("move", {"kind": "handle", "id": "x", "after": "y"})
     assert "[error:BadInput]" in out
     assert "unknown verb: move" in out
     # Options should enumerate the live verb surface.
@@ -88,14 +88,14 @@ def test_unsupported_verb_lists_supported_verbs(runtime: PrecisRuntime) -> None:
     shape for a verb the kind supports — picking ``get`` when
     available, since every kind ships ``get``.
     """
-    out = runtime.dispatch("link", {"kind": "calc", "id": "foo", "target": "x:y"})
+    out = runtime.dispatch("link", {"kind": "handle", "id": "foo", "target": "x:y"})
     assert "[error:Unsupported]" in out
-    assert "calc does not support link" in out
-    # Options enumerate calc's supported verbs (only ``get``).
-    assert "options: get" in out
+    assert "handle does not support link" in out
+    # Options enumerate handle's supported verbs.
+    assert "options: get, put" in out
     # ``next`` is a *callable* recovery shape — copy-paste-runnable.
     # No '...' placeholders that would prevent immediate retry.
-    assert "next: try get(kind='calc')" in out
+    assert 'next: try get {"path": "handle/get"}' in out
     assert "..." not in out
 
 
@@ -815,10 +815,10 @@ class TestSoftDeleteGoneEnvelope:
 
         h = MemoryHandler(hub=Hub(store=store))
         out = h.put(text="probe — will be deleted")
-        # Ack shape is "created memory id=N …" (_render_create_ack).
+        # Ack shape is "created memory me<N>." (_render_create_ack).
         import re
 
-        m = re.search(r"id=(\d+)", out.body)
+        m = re.search(r"created memory me(\d+)\b", out.body)
         assert m is not None, f"unexpected put body shape: {out.body!r}"
         ref_id = int(m.group(1))
 
@@ -844,7 +844,7 @@ class TestSoftDeleteGoneEnvelope:
         )
         import re
 
-        m = re.search(r"id=(\d+)", out_put)
+        m = re.search(r"created memory me(\d+)\b", out_put)
         assert m is not None
         ref_id = int(m.group(1))
         runtime_with_store.dispatch("delete", {"kind": "memory", "id": ref_id})
@@ -1012,11 +1012,11 @@ def test_instructions_lead_with_skill_search_cta() -> None:
 
     text = server._INSTRUCTIONS
     assert "Discover:" in text
-    assert "args={'queries':" in text
+    assert '"queries": [' in text
     assert "own words" in text
     # Full-index pointer remains so an agent can list rather than
     # search when it doesn't have a query in mind.
-    assert "get(kind='skill', id='toc')" in text
+    assert 'get {"path": "skill/get", "id": "toc"}' in text
 
 
 def test_kinds_loaded_line_renders_sorted_set() -> None:
@@ -1032,6 +1032,21 @@ def test_kinds_loaded_line_renders_sorted_set() -> None:
 
     rt_empty = _runtime_with_root(None, file_kinds=())
     assert server._kinds_loaded_line(rt_empty) == "Kinds: (none)"
+
+
+def test_kinds_line_names_the_static_kinds_under_the_dispatch_profile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """calc and time are precis-static plugins on the dispatch host, not hub
+    handlers; the dispatch profile's banner must still name them, the typed
+    profile (which does not serve them) must not."""
+    from precis import server
+
+    rt = _runtime_with_root(None, file_kinds=("todo", "paper"))
+    monkeypatch.setattr(server, "_dispatch_profile", lambda: True)
+    assert server._kinds_loaded_line(rt) == "Kinds: calc, paper, time, todo."
+    monkeypatch.setattr(server, "_dispatch_profile", lambda: False)
+    assert server._kinds_loaded_line(rt) == "Kinds: paper, todo."
 
 
 # ── cold-start discoverability: sandbox preamble in serverInfo.instructions ─
@@ -1179,7 +1194,7 @@ def test_build_instructions_ignores_unregistered_kinds(tmp_path) -> None:
     assert "1 markdown" in out
     assert "tex" not in out.split(server._INSTRUCTIONS, 1)[0]
     assert "'markdown'" in out
-    assert "get(kind='tex')" not in out
+    assert 'get {"path": "tex/get"}' not in out
 
 
 def test_build_instructions_handles_missing_root_directory() -> None:
@@ -1342,7 +1357,7 @@ def test_dispatch_with_status_flags_errors() -> None:
         config=PrecisConfig(database_url=None, embedder="mock"),
         hub=Hub(),
     )
-    body, is_error = rt.dispatch_with_status("get", {"kind": "calc"})
+    body, is_error = rt.dispatch_with_status("get", {"kind": "handle"})
     assert is_error is True
     assert "[error:" in body
 
@@ -1354,13 +1369,13 @@ def test_dispatch_with_status_flags_errors() -> None:
 
 def test_chunk_view_combo_recovery_hint_is_parseable() -> None:
     """The recovery hint emitted when a caller mixes ``~A..B`` with
-    ``view=`` must round-trip through ``ast.parse`` — the previous form
-    quoted only the slug, leaving the chunk suffix outside the quotes
-    and producing a SyntaxError when copied. (MCP critic MAJOR.)"""
-    import ast
-    import re
-
+    ``view=`` must parse back as one call carrying the whole address —
+    the previous form quoted only the slug, leaving the chunk suffix
+    outside the quotes and producing a SyntaxError when copied. (MCP
+    critic MAJOR.)"""
     from precis.handlers.paper import PaperHandler, _parse_paper_id  # noqa: F401
+    from precis.mcpd.calls import parse
+    from precis.mcpd.verbcall import render_verb
 
     # Drive the BadInput path directly via the parser/error renderer.
     pytest.importorskip("psycopg")
@@ -1370,26 +1385,14 @@ def test_chunk_view_combo_recovery_hint_is_parseable() -> None:
     slug = "wang2020state"
     chunk = (38, 38)
     recovery_id = f"{slug}~{chunk[0]}..{chunk[1]}/toc"
-    next_hint = f"get(kind='paper', id={recovery_id!r})"
-    # Strip the leading "get(" and trailing ")" via regex, keep the
-    # arg list parseable.
-    m = re.match(r"^get\((.+)\)$", next_hint)
-    assert m, f"next hint should look like get(...): {next_hint!r}"
-    # ast.parse on the arg list as a function call — it must parse.
-    ast.parse(next_hint, mode="eval")
-
-
-def test_calc_humanises_sympy_constants() -> None:
-    """``1/0`` → ``zoo`` was opaque; now we surface plain English so a
-    7B model doesn't misread it as a typo. (MCP critic MINOR.)"""
-    from precis.handlers.calc import CalcHandler
-
-    h = CalcHandler(hub=Hub())
-    out = h.get(id="1/0").body
-    assert "complex infinity" in out
-
-    out = h.get(id="oo + 1").body
-    assert "+infinity" in out or "infinity" in out
+    next_hint = render_verb("get", "paper", id=recovery_id)
+    # It must parse as one get call, and the id must be the whole
+    # address (chunk suffix and /toc inside the quoted value).
+    tool, path, params = parse(next_hint)
+    assert (tool, path) == ("get", "paper/get"), (
+        f"next hint should be a get call: {next_hint!r}"
+    )
+    assert params == {"id": recovery_id}, next_hint
 
 
 def test_toc_renders_single_block_section_as_tilde_n() -> None:
@@ -1445,10 +1448,10 @@ def test_skill_index_hides_power_user_skill_for_unwired_kind() -> None:
     class _NoPatentHub:
         @property
         def kinds(self) -> list[str]:
-            return ["calc", "paper", "memory"]
+            return ["handle", "paper", "memory"]
 
         loadabilities: dict[str, _Loadability] = {
-            "calc": _Loadability(True),
+            "handle": _Loadability(True),
             "paper": _Loadability(True),
             "memory": _Loadability(True),
             "patent": _Loadability(False),
@@ -1999,42 +2002,6 @@ def test_search_default_kind_annotates_error_path(
     assert "[error:Internal]" in out2
 
 
-# ── MINOR (Apr 2026): calc recovery hint uses q=, not id= ─────────────
-
-
-def test_calc_recovery_hint_uses_q_kwarg() -> None:
-    """precis-overview / precis-help show ``q='2+3*4'`` as the canonical
-    calc shape.  The handler still accepts ``id=`` for symmetry, but
-    the recovery hint must teach ``q=`` so a caller scraping the
-    next: trailer doesn't start emitting ``id=`` for tool-kinds and
-    trip over the q= vs id= split everywhere else.  (MCP critic
-    MINOR — calc recovery hint uses id= while canonical example
-    uses q=.)
-    """
-    from precis.handlers.calc import CalcHandler
-
-    handler = CalcHandler(hub=Hub())
-
-    # Unparseable expression → BadInput with a recovery hint.
-    with pytest.raises(BadInput) as exc_info:
-        handler.get(q="2+")
-    assert exc_info.value.next is not None
-    assert "q=" in exc_info.value.next, (
-        f"calc recovery hint must teach q=, got: {exc_info.value.next!r}"
-    )
-    assert "id=" not in exc_info.value.next, (
-        f"calc recovery hint must not teach id= (canonical example uses q=), "
-        f"got: {exc_info.value.next!r}"
-    )
-
-    # Missing-expression error path.
-    with pytest.raises(BadInput) as exc_info2:
-        handler.get()
-    assert exc_info2.value.next is not None
-    assert "q=" in exc_info2.value.next
-    assert "id=" not in exc_info2.value.next
-
-
 # ── MINOR (Apr 2026): empty numeric-ref search has Next: trailer ──────
 
 
@@ -2058,7 +2025,7 @@ def test_empty_numeric_ref_search_has_next_trailer(store: Store) -> None:
         "empty memory search must carry a Next: trailer with at least "
         "one runnable suggestion"
     )
-    assert "search(kind='memory'" in out.body
+    assert 'search {"t": "memory"' in out.body
     assert "/recent" in out.body
 
     todo = TodoHandler(hub=hub)
@@ -2066,7 +2033,7 @@ def test_empty_numeric_ref_search_has_next_trailer(store: Store) -> None:
     out_todo = todo.search(q="probe-zzz-quux")
     assert "no todo entries match" in out_todo.body
     assert "Next:" in out_todo.body
-    assert "search(kind='todo'" in out_todo.body
+    assert 'search {"t": "todo"' in out_todo.body
 
 
 def test_empty_numeric_ref_search_with_tags_suggests_dropping_filter(
@@ -2118,7 +2085,7 @@ def test_paper_search_preview_strips_image_markers(store: Store) -> None:
         kind="paper",
         slug="markerleak2026probe",
         title="Search-preview marker leak regression",
-        meta={"abstract": "minimal corpus to drive the search() render path"},
+        meta={"abstract": "minimal corpus to drive the search render path"},
     )
     from precis.store import ChunkInsert
 

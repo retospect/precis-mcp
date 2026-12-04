@@ -84,9 +84,7 @@ For each gap your persona finds:
   reviewer does:
 
   ```python
-  put(kind='todo',
-      meta={'anchor': 'dc<id>'},
-      text='<what is missing> — <the source or evidence needed>')
+  create {"path": "todo/put", "meta": {"anchor": "dc<id>"}, "text": "<what is missing> — <the source or evidence needed>"}
   ```
 
 Uncertainty is not a reason to guess; it is the signal to flag. A gap you
@@ -100,11 +98,7 @@ will read as finished and ship. **When in doubt, flag.**
    door confirms the source exists in the corpus):
 
    ```python
-   put(kind='citation',
-       text='<the claim, verbatim as you will write it>',   # claim → refs.title
-       source_handle='pc<id>',            # the grounding chunk
-       source_quote='<the verbatim span that supports it>',
-       verifier_confidence=<0..1>)         # your honest confidence
+   create {"path": "citation/put", "text": "<the claim, verbatim as you will write it>", "source_handle": "pc<id>", "source_quote": "<the verbatim span that supports it>", "verifier_confidence": 0.8}  # text → refs.title; source_handle is the grounding chunk; verifier_confidence is your honest confidence, a number 0..1
    ```
 
    Set `verifier_confidence` to what you actually believe after reading
@@ -118,23 +112,21 @@ will read as finished and ship. **When in doubt, flag.**
 
    - **Extend an existing paragraph** when it is under-supported — add the
      grounded supporting sentence(s) to that chunk, stamping the edit event
-     via `source=` (not `meta=` — `meta=` on `edit(kind='draft', ...)` is
+     via `source=` (not `meta=` — `meta=` on `create {"path": "draft/edit"}` is
      reserved for the term-attribute patch and would silently swallow your
      `text=`):
 
      ```python
-     edit(kind='draft', id='dc<id>', text='<the extended paragraph>',
-          args={'source': {'authored_by': 'review:<persona>'}})
+     create {"path": "draft/edit", "id": "dc<id>", "text": "<the extended paragraph>", "source": {"authored_by": "review:<persona>"}}
      ```
 
    - **Add a new paragraph/subsection** only when the content is genuinely
      missing (not merely thin) — insert a new chunk in place, stamping it
-     via `meta=` (safe here — `meta=` on `put(kind='draft', ...)` is stored
+     via `meta=` (safe here — `meta=` on `create {"path": "draft/put"}` is stored
      verbatim on the new chunk):
 
      ```python
-     put(kind='draft', id='<draft>', at={'into': 'dc<parent>'} | {'after': 'dc<id>'},
-         text='<the new paragraph>', meta={'authored_by': 'review:<persona>'})
+     create {"path": "draft/put", "id": "<draft>", "at": {"into": "dc<parent>"}, "text": "<the new paragraph>", "meta": {"authored_by": "review:<persona>"}}  # "at" may be {"after": "dc<id>"} instead
      ```
 
    Prefer extending over adding: a new chunk is for a real structural

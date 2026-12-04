@@ -12,7 +12,6 @@ scope honouring the same filter, and the cadence lease read.
 
 from __future__ import annotations
 
-import ast
 import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -25,6 +24,7 @@ from precis.errors import BadInput, NotFound
 from precis.handlers.job import JobHandler
 from precis.runtime import PrecisRuntime
 from precis.store import Store, Tag
+from tests.hintcheck import parse_hint
 
 pytestmark = pytest.mark.db
 
@@ -64,19 +64,12 @@ def _cad() -> str:
 
 
 def _run_search_hint(runtime: PrecisRuntime, call_text: str) -> str:
-    """Run a ``search(kind='job', …)`` ``next=`` hint through dispatch —
+    """Run a ``search`` on the job kind ``next=`` hint through dispatch —
     the ``next=``-is-a-working-call rule verified by executing it, not
     by matching its text. ``args={…}`` re-nests into ``__extras__``."""
-    call = ast.parse(call_text, mode="eval").body
-    assert isinstance(call, ast.Call)
-    payload: dict[str, Any] = {}
-    for kwarg in call.keywords:
-        assert kwarg.arg is not None  # ``**kw`` unpacks carry no name
-        value = ast.literal_eval(kwarg.value)
-        if kwarg.arg == "args":
-            payload["__extras__"] = value
-        else:
-            payload[kwarg.arg] = value
+    verb, kwargs = parse_hint(call_text)
+    assert verb == "search", call_text
+    payload = {("__extras__" if k == "args" else k): v for k, v in kwargs.items()}
     return runtime.dispatch("search", payload)
 
 
@@ -225,7 +218,7 @@ class TestJobTypeListing:
         hint = err.next
         assert isinstance(hint, str)
         assert "chunk_scope" not in hint
-        assert "'job_type': 'sweep'" in hint
+        assert '"job_type": "sweep"' in hint
         out = _run_search_hint(runtime_with_store, hint)
         assert "[error" not in out, out
 
@@ -335,7 +328,7 @@ class TestJobTypeCount:
         cases: list[tuple[dict[str, Any], str, str]] = [
             ({"sort": "relevance"}, "sort=", "q="),
             ({"mode": "semantic"}, "mode=", "q="),
-            ({"view": "tree"}, "unknown view", "view='count'"),
+            ({"view": "tree"}, "unknown view", '"view": "count"'),
         ]
         for kwargs, marker, want_next in cases:
             with pytest.raises(BadInput, match=marker) as exc_info:
@@ -767,7 +760,7 @@ class TestParkedView:
             "search", {"kind": "job", "view": "parked", "page_size": 1}
         )
         assert _listed_ids(paged)[:1] == [c], paged
-        assert "page=2" in paged, paged
+        assert '"page": 2' in paged, paged
 
     def test_empty_says_no_parked_jobs(
         self, runtime_with_store: PrecisRuntime, store: Store

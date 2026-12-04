@@ -162,7 +162,7 @@ def test_handler_title_returns_record_row(store: Store) -> None:
     assert f"pa{rid}" in out.body
     assert "Vaswani" in out.body  # citation line
     assert "2017" in out.body
-    assert "view='bibtex'" in out.body  # cite affordance
+    assert '"view": "bibtex"' in out.body  # cite affordance
 
 
 def test_handler_author_returns_record_row(store: Store) -> None:
@@ -181,7 +181,7 @@ def test_handler_author_returns_record_row(store: Store) -> None:
 def test_handler_title_miss_suggests_stub(store: Store) -> None:
     out = _handler(store).search(title="a paper we do not hold")
     assert "no paper matches" in out.body
-    assert "put(kind='paper'" in out.body  # request-it affordance
+    assert 'create {"path": "paper/put"' in out.body  # request-it affordance
 
 
 def test_handler_title_and_author_together_rejected(store: Store) -> None:
@@ -207,8 +207,8 @@ def test_handler_title_has_more_offers_page_size_not_page(store: Store) -> None:
             authors=["A. Researcher"],
         )
     out = _handler(store).search(title="catalyst screening", page_size=10)
-    assert "page=" not in out.body
-    assert "page_size=20" in out.body
+    assert '"page":' not in out.body
+    assert '"page_size": 20' in out.body
 
 
 def test_handler_title_page_size_doubling_clamps_at_cap(store: Store) -> None:
@@ -224,8 +224,8 @@ def test_handler_title_page_size_doubling_clamps_at_cap(store: Store) -> None:
             authors=["A. Researcher"],
         )
     out = _handler(store).search(title="catalyst screening", page_size=51)
-    assert "page_size=100" in out.body
-    assert "page_size=102" not in out.body
+    assert '"page_size": 100' in out.body
+    assert '"page_size": 102' not in out.body
     at_cap = _handler(store).search(title="catalyst screening", page_size=100)
     assert "raise page_size" not in at_cap.body
 
@@ -431,8 +431,8 @@ def test_byline_see_more_echoes_every_filter(hub: Hub, store: Store) -> None:
         )
     h = PaperHandler(hub=hub)
     out = h.search(title="sweep cohort title probe", unread=True, page_size=10)
-    assert "page_size=20" in out.body
-    assert "'unread': True" in out.body
+    assert '"page_size": 20' in out.body
+    assert '"unread": true' in out.body
     wider = h.search(title="sweep cohort title probe", unread=True, page_size=20)
     for rid in ids:
         assert f"pa{rid}" in wider.body

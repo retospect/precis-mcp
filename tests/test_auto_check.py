@@ -11,6 +11,7 @@ Three layers:
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -42,7 +43,9 @@ def handler(hub: Hub) -> TodoHandler:
 
 
 def _id_of(body: str) -> int:
-    return int(body.split("id=")[1].split()[0].rstrip(",.()"))
+    m = re.search(r'"id": (\d+)', body)
+    assert m is not None, body
+    return int(m.group(1))
 
 
 # ── validator ──────────────────────────────────────────────────────

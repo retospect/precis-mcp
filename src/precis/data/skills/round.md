@@ -136,7 +136,7 @@ peer messaging), use your runtime's equivalent or `fleet say`.
 6. **Verify, in this order.** With a release, `DEPLOY_EXIT=3` means rollout
    returned success and runtime proof is pending; without one, require exit 0.
    The `origin/prod →` and
-   `prod clone →` lines name the sha; `get(kind='skill', id='precis-status')`
+   `prod clone →` lines name the sha; `get {"path": "skill/get", "id": "precis-status"}`
    reports that `git_sha`, the expected migration, and the registered kinds
    you had before. Verify every required daemon boot SHA and readiness too,
    including the serving worker. Once observed on the pinned SHA, record compact

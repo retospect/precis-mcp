@@ -247,7 +247,7 @@ def test_missing_node_error_names_the_listing(plan: PlanHandler, hub: Hub) -> No
     plan.put(id="p1", title="P", project=proj)
     with pytest.raises(NotFound, match="plan node 'pe999999' not found") as ei:
         plan.edit(id="pe999999", text="x")
-    assert "get(kind='plan'" in str(ei.value.next)
+    assert 'get {"path": "plan/get"' in str(ei.value.next)
 
 
 def test_cursor_to_a_missing_node_names_the_listing(
@@ -257,4 +257,4 @@ def test_cursor_to_a_missing_node_names_the_listing(
     plan.put(id="p1", title="P", project=proj)
     with pytest.raises(NotFound, match="is not a plan node") as ei:
         plan.edit(id="p1", cursor="pe999999")
-    assert "get(kind='plan'" in str(ei.value.next)
+    assert 'get {"path": "plan/get"' in str(ei.value.next)

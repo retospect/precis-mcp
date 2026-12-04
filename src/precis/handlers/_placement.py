@@ -24,6 +24,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from precis.errors import BadInput, NotFound
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.utils import handle_registry
 from precis.utils.link_tag_ops import validate_link_mode
@@ -54,14 +55,14 @@ def check_parent_is_folder(store: Store, parent_id: int) -> None:
     if row is None or row[1] is not None:
         raise NotFound(
             f"folder id={parent_id} not found",
-            next="get(kind='folder') to list folders",
+            next='get {"path": "folder/get"} to list folders',
         )
     if row[0] != "folder":
         raise BadInput(
             f"placement target id={parent_id} is a {row[0]!r} ref, not a folder",
             next=(
                 "rel='parent' places into a folder - pass target='folder:N' "
-                "(put(kind='folder', text='<name>') creates one)"
+                '(create {"path": "folder/put", "text": "<name>"} creates one)'
             ),
         )
 
@@ -139,10 +140,10 @@ def place_ref(
 
     if target is None:
         raise BadInput(
-            f"link(kind={kind!r}, id=..., rel='parent') requires target=",
+            f"{render_verb('link', kind, id='<id>', rel='parent')} requires target=",
             next=(
-                f"link(kind={kind!r}, id=..., target='folder:N', rel='parent') "
-                "- get(kind='folder') lists folders"
+                f"{render_verb('link', kind, id='<id>', target='folder:N', rel='parent')} "
+                '- get {"path": "folder/get"} lists folders'
             ),
         )
     parent = parse_link_target(target, store=store)

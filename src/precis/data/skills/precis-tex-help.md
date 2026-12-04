@@ -8,7 +8,7 @@ answers:
   - how do I see the section hierarchy across included .tex files?
   - how do I edit literal LaTeX source without breaking the surrounding structure?
   - how do I create a new .tex file?
-applies-to: get/search/put/edit/delete (kind='tex')
+applies-to: tex/get, tex/search, tex/put, tex/edit, tex/delete
 status: active
 tags: addressing, verbs
 kinds: tex
@@ -16,7 +16,7 @@ kinds: tex
 
 # precis-tex-help — `.tex` files, section-aware
 
-Project prose lives in the memory mesh: find the project hub with `search(kind='memory', tags=['project:<slug>'])`, then read its navigation links. Write linked memories or the bound draft; file kinds are import/export only. `meta.workspace` is the export home. Compile/export a draft only when requested. See [[precis-memory-help]] and [[precis-draft-help]].
+Project prose lives in the memory mesh: find the project hub with `search {"t": "memory", "tags": ["project:<slug>"]}`, then read its navigation links. Write linked memories or the bound draft; file kinds are import/export only. `meta.workspace` is the export home. Compile/export a draft only when requested. See [[precis-memory-help]] and [[precis-draft-help]].
 
 For shared address grammar, write modes, and root config, read
 `precis-files-help` first. This skill covers what's tex-specific:
@@ -28,16 +28,14 @@ against LaTeX syntax.
 ## Path form vs slug — what's the difference?
 
 ```python
-get(kind="tex", id="chapters/intro.tex")  # path form
-get(kind="tex", id="chapters--intro")  # slug form (path / → --)
-get(
-    kind="tex", id="chapters/intro.tex~3"
-)  # block by pos (output shows handle xc<id>; get(id='xc<id>') works too)
-get(kind="tex", id="chapters/intro.tex~kinetics")  # block by name
-get(kind="tex", id="chapters/intro.tex~L42-58")  # block by line range
-get(kind="tex", id="chapters/intro.tex/toc")  # TOC view
-get(kind="tex", id="chapters/intro.tex/raw")  # full source
-get(kind="tex")  # index of all .tex files
+get {"path": "tex/get", "id": "chapters/intro.tex"}  # path form
+get {"path": "tex/get", "id": "chapters--intro"}  # slug form (path / → --)
+get {"path": "tex/get", "id": "chapters/intro.tex~3"}  # block by pos (output shows handle xc<id>; get {"path": "tex/get", "id": "xc<id>"} works too)
+get {"path": "tex/get", "id": "chapters/intro.tex~kinetics"}  # block by name
+get {"path": "tex/get", "id": "chapters/intro.tex~L42-58"}  # block by line range
+get {"path": "tex/get", "id": "chapters/intro.tex/toc"}  # TOC view
+get {"path": "tex/get", "id": "chapters/intro.tex/raw"}  # full source
+get {"path": "tex/get"}  # index of all .tex files
 ```
 
 **The `.tex` extension is load-bearing in path form.** `id='chapters/intro.tex'`
@@ -77,17 +75,17 @@ Fitting Michaelis–Menten gave \(K_M = 1.2\) mM.
 Source is preserved verbatim — no macro expansion, no environment
 grouping. `\begin{equation}...\end{equation}` stays in one block only
 if it has no internal blank lines. `\cite{...}` keys are opaque text;
-for citation-graph navigation use `kind='paper'`.
+for citation-graph navigation use the `paper` kind.
 
 ## Citations in a `.tex` file are literal source
 
 A `.tex` file's `\cite{key}` / `\citep{key}` / `\citequote{...}` are
 **ordinary LaTeX source** — you write, edit, and preserve them verbatim
-like any other markup. `kind='tex'` never interprets or rewrites a cite
+like any other markup. `tex` never interprets or rewrites a cite
 key. For citation-graph navigation (who cites a paper, what supports a
-claim) work with `kind='paper'`, not by reading keys here.
+claim) work with `paper`, not by reading keys here.
 
-This is a different layer from a **draft** (`kind='draft'`), the
+This is a different layer from a **draft** (`draft`), the
 chunk-native document a project *authors* into. There you never
 hand-write `\cite{}`: you cite by the finding-hub handle `[fi<id>]`
 and the export engine generates the `\cite` + bibliography. That model
@@ -99,9 +97,9 @@ import it here: editing a `.tex` file is editing literal LaTeX.
 ## What sections does main.tex contain?
 
 ```python
-get(kind="tex", id="main.tex", view="toc")
-get(kind="tex", id="main.tex", view="outline")  # headings only
-get(kind="tex", id="main.tex/toc")  # path form
+get {"path": "tex/get", "id": "main.tex", "view": "toc"}
+get {"path": "tex/get", "id": "main.tex", "view": "outline"}  # headings only
+get {"path": "tex/get", "id": "main.tex/toc"}  # path form
 ```
 
 The TOC walks sections in source order. When it hits `\input{path}`
@@ -134,8 +132,8 @@ Views: `toc` (sections + keywords, recursive across `\input`),
 ## Drill into part of a file with a sub-TOC
 
 ```python
-get(kind="tex", id="<slug>~Methods", view="toc")  # TOC of one section
-get(kind="tex", id="<slug>~L100-300", view="toc")  # TOC of a line range
+get {"path": "tex/get", "id": "<slug>~Methods", "view": "toc"}  # TOC of one section
+get {"path": "tex/get", "id": "<slug>~L100-300", "view": "toc"}  # TOC of a line range
 ```
 
 Same shape as the file-level TOC, scoped to one section or range.
@@ -143,9 +141,9 @@ Same shape as the file-level TOC, scoped to one section or range.
 ## Search across the project
 
 ```python
-search(kind="tex", q="activation energy")
-search(kind="tex", q="kcat", scope="chapters--intro")  # one file
-search(q="activation energy")  # cross-kind
+search {"t": "tex", "q": "activation energy"}
+search {"t": "tex", "q": "kcat", "scope": "chapters--intro"}  # one file
+search {"q": "activation energy"}  # cross-kind
 ```
 
 Each hit row carries the block's `xc<id>` **handle**; order is the
@@ -157,13 +155,7 @@ relevance signal. Search mechanics: `precis-search-help`.
 work directly.
 
 ```python
-edit(
-    kind="tex",
-    id="chapters/intro.tex",
-    mode="find-replace",
-    find=r"\citep{Smith2020}",
-    text=r"\citep{Smith2020,Jones2021}",
-)
+create {"path": "tex/edit", "id": "chapters/intro.tex", "mode": "find-replace", "find": "\\citep{Smith2020}", "text": "\\citep{Smith2020,Jones2021}"}
 ```
 
 ## Strip a single command without rewriting the paragraph
@@ -171,13 +163,7 @@ edit(
 `text=''` is the canonical span-delete.
 
 ```python
-edit(
-    kind="tex",
-    id="chapters/intro.tex",
-    mode="find-replace",
-    find=r"\todo{check this}",
-    text="",
-)
+create {"path": "tex/edit", "id": "chapters/intro.tex", "mode": "find-replace", "find": "\\todo{check this}", "text": ""}
 ```
 
 ## Create a new .tex file
@@ -189,16 +175,9 @@ layout routes it to the right path for you (a `tex` section lands under
 `name=` form:
 
 ```python
-put(
-    kind="tex",
-    name="discussion",
-    text=r"""\section{Discussion}
-
-Our results corroborate \citet{Smith2020}, but extend the operating
-window from 5 to 25 bar.""",
-)
+create {"path": "tex/put", "name": "discussion", "text": "\\section{Discussion}\n\nOur results corroborate \\citet{Smith2020}, but extend the operating\nwindow from 5 to 25 bar."}
 # read it back by slug (the layout prefix is part of the slug):
-get(kind="tex", id="tex--discussion")
+get {"path": "tex/get", "id": "tex--discussion"}
 ```
 
 Common mistakes (all observed in prod):
@@ -206,19 +185,14 @@ Common mistakes (all observed in prod):
   prefix; pass just `name='discussion'`.
 - `id='projects/<proj>/tex/discussion'` (extensionless path) → collapses to
   a bogus view/slug. Use `name=` inside a workspace; don't hand-build paths.
-- `put(..., mode='find-replace', ...)` → `put` is **create-only**. To modify
-  an existing file use `edit(kind='tex', id=..., mode='find-replace', ...)`.
+- `"mode": "find-replace"` on `tex/put` → refused: `tex/put` is **create-only**. To modify
+  an existing file use `create {"path": "tex/edit", "id": "<id>", "mode": "find-replace"}`.
 
 **Outside a workspace — explicit path form** (keep the `.tex` extension and
 pass `mode='create'`):
 
 ```python
-put(
-    kind="tex",
-    id="chapters/discussion.tex",
-    text=r"\section{Discussion} ...",
-    mode="create",
-)
+create {"path": "tex/put", "id": "chapters/discussion.tex", "text": "\\section{Discussion} ...", "mode": "create"}
 ```
 
 ## See also
@@ -232,10 +206,10 @@ put(
 
 ## Preview a deletion
 
-`delete(kind='tex', id='doc~L1-3', dry_run=True)` previews the region and line count without writing. Omit the selector to preview the whole-file delete — a preview needs no confirmation:
+`destroy {"path": "tex/delete", "id": "doc~L1-3", "dry_run": true}` previews the region and line count without writing. Omit the selector to preview the whole-file delete — a preview needs no confirmation:
 
 ```text
-delete(kind='tex', id='doc', dry_run=True)
+destroy {"path": "tex/delete", "id": "doc", "dry_run": true}
 → would delete file 'doc' and retire ref 42 (3 chunks)
 ```
 

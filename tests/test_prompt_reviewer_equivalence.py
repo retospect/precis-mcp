@@ -51,8 +51,8 @@ _LEGACY_STRUCTURAL_TEMPLATE = """STRUCTURAL REVIEW — {today}
 You are reviewing the asa todo tree for *structural* problems that
 SQL can't detect. Below is a snapshot of the strategic + tactical
 layer and the currently-open nursery alerts. If you need to drill in,
-use the `precis` MCP tool (`get(kind='todo', id=N, view='tree')` to
-read a subtree; `search(kind='todo', view='doable')` for next
+use the `precis` MCP tool (`get {{"path": "todo/get", "id": "<N>", "view": "tree"}}` to
+read a subtree; `search {{"t": "todo", "view": "doable"}}` for next
 actions).
 
 ## Strategic + tactical layer (snapshot)
@@ -107,7 +107,7 @@ IS the digest body.
 
 Exception: if a precis tool itself errored or returned wrong results
 while you were reviewing (tooling friction, not a tree finding), you
-may `put(kind='gripe', text=…)` — search existing gripes first. That
+may `create {{"path": "gripe/put", "text": "<text>"}}` — search existing gripes first. That
 is the only `put` you may make; your digest still goes to stdout, not
 to a memory.
 """
@@ -118,7 +118,7 @@ You are reviewing the asa todo tree at the weekly cadence (Allen's
 "deep review" tier). Below is the strategic dashboard with 7d
 picks accounting and a summary of the last week's nursery +
 structural digests. Use the `precis` MCP tool to drill into any
-subtree you need to look at (`get(kind='todo', id=N, view='tree')`).
+subtree you need to look at (`get {{"path": "todo/get", "id": "<N>", "view": "tree"}}`).
 
 ## Strategic dashboard
 
@@ -136,7 +136,7 @@ section with no recommendations):
 1. **Archive candidates** — strategics whose work is functionally
    done. Name the strategic id and the evidence (last done leaf,
    no open descendants, etc.). Suggest the operator close them
-   with `tag(id=N, add=['STATUS:done'])`.
+   with `create {{"path": "todo/tag", "id": "<N>", "add": ["STATUS:done"]}}`.
 
 2. **Pruning candidates** — branches whose subtree is stale,
    irrelevant, or duplicates work elsewhere. Suggest soft-deletes
@@ -173,7 +173,7 @@ the digest body.
 
 Exception: if a precis tool itself errored or returned wrong results
 while you were reviewing (tooling friction, not a tree finding), you
-may `put(kind='gripe', text=…)` — search existing gripes first. That
+may `create {{"path": "gripe/put", "text": "<text>"}}` — search existing gripes first. That
 is the only `put` you may make; your digest still goes to stdout, not
 to a memory.
 """
@@ -290,7 +290,8 @@ def test_gripe_carveout_survives_in_shared_footer() -> None:
     ):
         prompt = _assemble(reviewer, **fixture)
         assert (
-            "may `put(kind='gripe', text=…)` — search existing gripes first." in prompt
+            'may `create {"path": "gripe/put", "text": "<text>"}` — search existing gripes first.'
+            in prompt
         )
         assert "is the only `put` you may make" in prompt
         assert f"memory tagged `{tag}`" in prompt

@@ -132,7 +132,7 @@ def test_a_measured_row_is_stored_and_readable_but_withheld_from_rows(
     measured = _measured_z(N=10, seam_radius=22)
     cat.put(measured)
 
-    assert cat.get(measured.key) == measured, "get() must not hide a measured row"
+    assert cat.get(measured.key) == measured, "cat.get must not hide a measured row"
     assert cat.measured("edge") == [measured]
     assert measured not in cat.rows("edge"), (
         "rows() feeds resolve_edge and must withhold measured rows by default"

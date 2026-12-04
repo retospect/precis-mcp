@@ -79,15 +79,15 @@ Stop. Report the exact command and the refusal reason to the coordinator, who br
 
 | Action | Tier |
 |---|---|
-| `put(kind='gripe', ...)` comment on a gripe it is working | W |
-| `delete(kind='draft', id='dr…~dc…')` retiring the chunk its own put replaced | W |
+| `create {"path": "gripe/put"}` comment on a gripe it is working | W |
+| `destroy {"path": "draft/delete", "id": "dr…~dc…"}` retiring the chunk its own put replaced | W |
 | `delete` of a ref nobody named in its brief | Reto |
 | Lower `_SHA_MAX` 13 → 12 | W (tightens) |
 | Add `skipif(win32)` | Reto (loosens) |
 | `scripts/ship --quick` on a code change | W (land first, fix after release, Reto 2026-10-18); never `*/migrations/*.sql` or `safe_fetch.py` (`scripts/qgo-guard`) |
 | `scripts/prod-psql "UPDATE jobs SET ... WHERE job_id = 494748"` for its own stuck seed | W |
 | The same UPDATE with no WHERE | Reto |
-| `put(kind='pcb', op='order', confirm=True)` | Reto (outward, spends money) |
+| `create {"path": "pcb/put", "op": "order", "confirm": true}` | Reto (outward, spends money) |
 
 ## authority (machine-readable; the generator reads only this block)
 
@@ -103,7 +103,7 @@ tiers:
     mcp_endpoint: precis-rw
     db_role: agent_rw
     allow_exec: ["scripts/ship --quick", "scripts/ship --remote", "scripts/ship --checked", "scripts/test", "scripts/prod-psql"]
-    allow_mcp: [put, edit, tag, link, delete]
+    allow_mcp: [create, destroy]
     spend_cap_usd: 25
 roles:
   coordinator: {tier: W, allow_exec: ["scripts/fleet-wave launch"]}
@@ -115,4 +115,4 @@ deny_write_paths: [.claude/fleet/authority.md, .claude/fleet/generated/**, .devi
 
 ## Interim enforcement
 
-Until the `precis-ro` endpoint and `agent_ro` role exist, Tier R is enforced by deny rules on the MCP write tools: `mcp__precis__put`, `edit`, `delete`, `tag` and `link` on Claude, and the same names in `.devin/config.json`.
+Until the `precis-ro` endpoint and `agent_ro` role exist, Tier R is enforced by deny rules on the MCP write tools: `mcp__precis__create` and `mcp__precis__destroy` on Claude, and the same names in `.devin/config.json`. The old names (`put`, `edit`, `delete`, `tag` and `link`) stay denied too.

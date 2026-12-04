@@ -12,7 +12,7 @@ answers:
   - how do I embed a pathway energy profile with kinetics in a draft?
   - how do I edit one cell of a table chunk without rewriting the whole grid?
   - how do I add a calculated column, footer total, or column stats to a draft table?
-applies-to: put/edit (kind='draft')
+applies-to: draft/put, draft/edit
 status: active
 tags: [drafting]
 kinds: [draft]
@@ -27,15 +27,7 @@ stored separately (never in `text`): `chunk_kind='figure'`, image
 **base64** in `image=`, plus `origin=`:
 
 ```python
-put(
-    kind="draft",
-    id="nanotrans",
-    chunk_kind="figure",
-    text="Fig 1. Device cross-section.",
-    image="<base64>",
-    origin="original",
-    at={"after": "dc12"},
-)  # our own diagram/schematic
+create {"path": "draft/put", "id": "nanotrans", "chunk_kind": "figure", "text": "Fig 1. Device cross-section.", "image": "<base64>", "origin": "original", "at": {"after": "dc12"}}  # our own diagram/schematic
 ```
 
 `origin` ∈ `{original, own_graph, third_party}` drives a **clearance
@@ -43,10 +35,9 @@ gate**: a `third_party` figure needs a **granted, unexpired**
 `permission={'publisher', 'permission_id', 'status', 'granted_at',
 'source_paper'}` (also accepts `requested_at`/`scope`/`required_credit`;
 `status` ∈ `requested|granted|denied`) or **export fails**. `mime=` is
-sniffed when omitted. Set clearance later with `edit(kind='draft',
-id='dc<id>', origin='third_party', permission={…})` — caption/image
+sniffed when omitted. Set clearance later with `create {"path": "draft/edit", "id": "dc<id>", "origin": "third_party", "permission": {"publisher": "<publisher>", "permission_id": "<permission_id>", "status": "granted", "granted_at": "<granted_at>", "source_paper": "<source_paper>"}}` — caption/image
 bytes stay put. The caption **is** the figure's `text`, so it edits like
-any other prose: `edit(kind='draft', id='dc<id>', text='…')`.
+any other prose: `create {"path": "draft/edit", "id": "dc<id>", "text": "…"}`.
 
 A figure's **medium** is separate from `origin`: a static **blob**
 (`image=` above), a data-driven **graph** (`own_graph` + a render recipe,
@@ -61,22 +52,10 @@ draws it) instead of `image=`, and **`plots=[dc<id>]`** (the data/table
 chunks it reads):
 
 ```python
-put(
-    kind="draft",
-    id="nanotrans",
-    chunk_kind="figure",
-    text="Fig 2. Band gap vs lattice constant.",
-    plots=["dc42"],  # the data/table chunk(s) it renders
-    render=(
-        "import matplotlib.pyplot as plt\n"
-        't = data["tables"][0]\n'  # plotted chunks arrive as data["tables"]
-        'plt.scatter([r[0] for r in t["rows"]], [r[1] for r in t["rows"]])'
-    ),
-    at={"last": True},
-)
+create {"path": "draft/put", "id": "nanotrans", "chunk_kind": "figure", "text": "Fig 2. Band gap vs lattice constant.", "plots": ["dc42"], "render": "import matplotlib.pyplot as plt\nt = data[\"tables\"][0]\nplt.scatter([r[0] for r in t[\"rows\"]], [r[1] for r in t[\"rows\"]])", "at": {"last": true}}  # the data/table chunk(s) it renders; plotted chunks arrive as data["tables"]
 ```
 
-The render code runs **sandboxed, lazily** (never at `put` time): the first
+The render code runs **sandboxed, lazily** (never at `draft/put` time): the first
 export (docx/LaTeX) or reader view of the figure renders it, saves the PNG,
 and later exports reuse it. It receives `data={'tables': [...]}` and `out`
 (the PNG path). A render error shows up as an export warning (the figure
@@ -87,13 +66,11 @@ re-renders on mismatch, so editing a plotted table refreshes the graph (the
 `plots` edge is the one reactive recompute). A graph is otherwise an ordinary `figure` chunk — clearance,
 caption, export all apply identically.
 
-**Check the render before export.** `get(kind='draft', id='dc<figure>',
-view='render')` executes the render NOW: on success the PNG comes back
+**Check the render before export.** `get {"path": "draft/get", "id": "dc<figure>", "view": "render"}` executes the render NOW: on success the PNG comes back
 in the result itself (an image block on the MCP surface — you see the
 rendered figure, not just its byte count; the reader also serves it at
 `/drafts/blob/<dc>`, exports embed it as-is), on failure the error tag
-plus the sandbox's stderr — the traceback. `get(kind='draft',
-id='<slug>', view='render')` is the same
+plus the sandbox's stderr — the traceback. `get {"path": "draft/get", "id": "<slug>", "view": "render"}` is the same
 check across every figure in the draft (pending/stale figures render;
 fresh and known-failed ones just report their stamp) — run it before
 `draft_export` so a broken recipe surfaces there, not mid-job. The
@@ -108,12 +85,7 @@ picture of a `structure` design, rendered server-side (no image bytes
 needed). Pass the recipe in `meta={'view': {...}}`:
 
 ```python
-put(kind="draft", id="nanotrans", chunk_kind="figure",
-    text="Fig 3. (8,8) nanobud, bud22.",
-    meta={"view": {"source": "structure:nanobud-review-figs-bud22",
-                   "camera": {"azimuth_deg": 30, "elevation_deg": 15},
-                   "refine": 2}},   # refine 0 wire | 1 shaded | 2 gradients
-    at={"last": True})
+create {"path": "draft/put", "id": "nanotrans", "chunk_kind": "figure", "text": "Fig 3. (8,8) nanobud, bud22.", "meta": {"view": {"source": "structure:nanobud-review-figs-bud22", "camera": {"azimuth_deg": 30, "elevation_deg": 15}, "refine": 2}}, "at": {"last": true}}  # refine 0 wire | 1 shaded | 2 gradients
 ```
 
 `camera` takes `azimuth_deg`, `elevation_deg`, `twist_deg`, `projection`
@@ -129,7 +101,7 @@ structure with no stored bonds — metal slabs never record any — renders
 its nearest-neighbour coordination detected by distance (MIC, covalent
 cutoff), not floating balls. Rendering is lazy like a graph: first export/view
 renders, and a later geometry edit to the structure re-renders on the next
-export. Limits: values are validated at `put` (zoom 0.1-20, `stick_radius`
+export. Limits: values are validated at `draft/put` (zoom 0.1-20, `stick_radius`
 0.01-2 Å, `ball_scale` 0.05-3, `refine` an int); structures over 20000
 atoms are refused, and large ones render at reduced `refine`. **Bonds that
 cross a periodic cell wall are not drawn** (a periodic sheet shows missing
@@ -137,23 +109,23 @@ bonds at the edges). It pins the live slug.
 
 From an `se` design, name the block instead of the structure:
 `meta={'view': {'source': 'se:nanobud-review-figs', 'block': 'bud22', ...}}`.
-The block's bound structure is resolved at `put` and pinned (`block` may
+The block's bound structure is resolved at `draft/put` and pinned (`block` may
 be omitted when exactly one block is bound; the error lists the bound
 blocks otherwise). A generated block's structure is `<design>-<block>`;
 re-generating it (delete that structure, then `generate`) re-mints the
 same slug, and the figure re-renders on the next export. Rebinding the
 block to a structure with a different slug does not move the figure — put
-a new one. The `put` reply names the provenance (`se:<design> block '<b>' ->
+a new one. The `draft/put` reply names the provenance (`se:<design> block '<b>' ->
 structure:<slug> v<N>, generator <g>`); copy what the reader needs into
 the caption, nothing is added to it for you. One block per figure; a
 composite of several posed blocks is not supported.
 
-**Editing a recipe in place.** `edit(kind='draft', id='dc<figure>', …)`
+**Editing a recipe in place.** `create {"path": "draft/edit", "id": "dc<figure>"}`
 rewrites a computed figure's recipe on the live chunk — the `dc<id>`
 handle (and every cross-ref into it) is kept:
-`args={'view': {'source': 'structure:<slug>', …}}` for a structure view
+`"view": {"source": "structure:<slug>", …}` for a structure view
 (the put-side `meta={'view': …}` spelling works too),
-`args={'render': '…', 'plots': ['dc<id>', …]}` for a graph — `render=`
+`"render": "…", "plots": ["dc<id>", …]` for a graph — `render=`
 alone re-codes, `plots=` alone re-targets the data (the edge set is
 replaced wholesale). A rewrite marks the figure render-pending, so the
 next export/view re-rasterises; `view=` doesn't combine with
@@ -175,11 +147,7 @@ moved or removed.
 Use a stored pathway directly; no copied energies or Python recipe needed:
 
 ```python
-put(kind="draft", id="report", chunk_kind="figure",
-    text="Main-route energy profile and stored kinetics.",
-    meta={"view": {"source": "pathway:<slug>#profile",
-                   "route_only": True, "hide_supply": True,
-                   "kinetics": True, "size": [8, 5]}})
+create {"path": "draft/put", "id": "report", "chunk_kind": "figure", "text": "Main-route energy profile and stored kinetics.", "meta": {"view": {"source": "pathway:<slug>#profile", "route_only": true, "hide_supply": true, "kinetics": true, "size": [8, 5]}}}
 ```
 
 `pathway:<slug>` defaults to `#profile`; `#graph` draws the network.
@@ -204,11 +172,7 @@ decluttered text views and kinetics reads.
 ## Figure from a quest frontier
 
 ```python
-put(kind="draft", id="<draft>", chunk_kind="figure",
-    text="Candidate frontier across two objectives.",
-    meta={"view": {"source": "quest:<id>#frontier",
-                   "x": "barrier", "y": "energy",
-                   "trusted_only": False, "top_n": 12, "label": "handles"}})
+create {"path": "draft/put", "id": "<draft>", "chunk_kind": "figure", "text": "Candidate frontier across two objectives.", "meta": {"view": {"source": "quest:<id>#frontier", "x": "barrier", "y": "energy", "trusted_only": false, "top_n": 12, "label": "handles"}}}
 ```
 
 Use the quest handle for `<id>`. Give `x` and `y` together as two distinct
@@ -229,17 +193,7 @@ export (`lstlisting` in the PDF, monospace in docx). Pass the source as
 `text=` and tag its language in `meta`:
 
 ```python
-put(
-    kind="draft",
-    id="nanotrans",
-    chunk_kind="code",
-    text=(
-        "search(kind='python', q='render_figure')\n\n"
-        "get(kind='draft', id='dc42')"
-    ),
-    meta={"language": "python"},
-    at={"after": "dc12"},
-)
+create {"path": "draft/put", "id": "nanotrans", "chunk_kind": "code", "text": "<the exact call list, one call per line>", "meta": {"language": "python"}, "at": {"after": "dc12"}}
 ```
 
 The payload is **verbatim, one chunk**: no blank-line split, no
@@ -250,7 +204,7 @@ house style) never look inside. `meta.language` is the `listings`
 language name (`python`, `bash`, `sql`, `c++`, …) the PDF export passes
 to `lstlisting` for highlighting; an unrecognised name still renders,
 just unhighlighted. Edit the payload in place like any chunk —
-`edit(kind='draft', id='dc<id>', text='…')` or `find=`/`insert` — under
+`create {"path": "draft/edit", "id": "dc<id>", "text": "…"}` or `find=`/`insert` — under
 the same verbatim rules.
 
 `chunk_kind='listing'` (migration 0031) is the older sibling: same export
@@ -266,27 +220,14 @@ markdown you read back is *derived* (regenerated on every write), so the
 numbers stay the source of truth and numerics-indexable.
 
 ```python
-put(
-    kind="draft",
-    id="nanotrans",
-    chunk_kind="table",
-    table={"header": ["element", "gap_eV"], "rows": [["Si", 1.12], ["Ge", 0.67]]},
-    caption="Measured band gaps",  # the legend (optional); rides in the derived text
-    regen={"source": "dft", "cmd": "vasp relax"},  # inert provenance metadata
-    at={"last": True},
-)
+create {"path": "draft/put", "id": "nanotrans", "chunk_kind": "table", "table": {"header": ["element", "gap_eV"], "rows": [["Si", 1.12], ["Ge", 0.67]]}, "caption": "Measured band gaps", "regen": {"source": "dft", "cmd": "vasp relax"}, "at": {"last": true}}  # the legend (optional); rides in the derived text; inert provenance metadata
 ```
 
 Already holding the grid as **markdown**? `text=` accepts it — an
 optional `**…**` caption line, then the pipe grid:
 
 ```python
-put(
-    kind="draft",
-    id="nanotrans",
-    chunk_kind="table",
-    text="**Band gaps**\n| element | gap_eV |\n|---|---|\n| Si | 1.12 |",
-)
+create {"path": "draft/put", "id": "nanotrans", "chunk_kind": "table", "text": "**Band gaps**\n| element | gap_eV |\n|---|---|\n| Si | 1.12 |"}
 ```
 
 Cells get Excel-style typing (`1.12` lands a number, `true` a bool), so
@@ -294,7 +235,7 @@ stats and formulas work the same. Three rules: the whole `text=` must
 be the table (a stray prose line refuses — put prose in its own
 paragraph chunk), `text=` never rides with `table=`/`columns=`/`rows=`/
 `footer=` (one data source per write; the legend is `caption=`), and
-`text=` is a *create* input only — on `edit` it's still rejected, use
+`text=` is a *create* input only — on `draft/edit` it's still rejected, use
 the edit forms below. The create reply names the cells whose stored
 value no longer prints back as the literal sent (up to five) —
 `row 1 zip: '02134' stored as 2134` — so a silent coercion is visible
@@ -304,7 +245,7 @@ verbatim.
 Editing: change the data, not the rendered text (`text=` is rejected on a
 table chunk); the four forms are `table={'header':…, 'rows':…}` (whole
 grid), `cell='<row-id>.<col-id>'` + `text=` (one cell — every row and
-column carries a stable 4-char id minted at creation; `get` prints them
+column carries a stable 4-char id minted at creation; `draft/get` prints them
 on an `ids:` line under the grid, and `id='dc<id>~<rowid>.<colid>'`
 reads the one cell; the column side may
 also be the column's name; `text=` carries the new value — or write the
@@ -324,13 +265,13 @@ edit. Column renames go through the column schema (`rename_column=`),
 not `cell=` — the header row carries no id.
 
 For anything beyond single-cell edits use the **toon surface**
-(precis-table-help): `get(id='dc<id>', view='toon')` renders the grid
+(precis-table-help): `get {"path": "draft/get", "id": "dc<id>", "view": "toon"}` renders the grid
 with `#` row ids and `<id>:<name>` header cells plus a `hash:` line;
 `patch=` edits a subset (`''`=unchanged, `null`=clear,
 `mode='update'|'upsert'`), `toon=` replaces the whole grid, `base=<hash>`
 guards against clobbering a concurrent write, and `add_column=`/
 `drop_column=`/`rename_column=`/`move_column=`/`move_row=`/`rows=`+`at=`/
-`drop_rows=`/`sort=` reshape by stable id — all via `args={…}`.
+`drop_rows=`/`sort=` reshape by stable id — all as plain arguments.
 
 ## LaTeX-imported tables
 
@@ -375,18 +316,7 @@ A column can carry a **formula** — declare it in `columns=` (the split-arg
 form of `table=`):
 
 ```python
-put(
-    kind="draft",
-    id="nanotrans",
-    chunk_kind="table",
-    columns=[
-        {"name": "qty"},
-        {"name": "unit_price"},
-        {"name": "line_cost", "formula": "qty*unit_price"},
-    ],
-    rows=[[2, 0.5], [4, 1.25]],
-    footer={"line_cost": "sum"},
-)
+create {"path": "draft/put", "id": "nanotrans", "chunk_kind": "table", "columns": [{"name": "qty"}, {"name": "unit_price"}, {"name": "line_cost", "formula": "qty*unit_price"}], "rows": [[2, 0.5], [4, 1.25]], "footer": {"line_cost": "sum"}}
 ```
 
 Rows may omit all formula columns on create, whole-table replacement, and
@@ -420,7 +350,7 @@ operand propagates to dependents — the first error operand wins, so
 `#REF` stays `#REF`. The reply's warning names the faulting cells, and
 for a cycle names the loop's columns with the way out.
 
-On an **existing** table, `edit` has no `columns=` kwarg:
+On an **existing** table, `draft/edit` has no `columns=` kwarg:
 `add_column={'name': 'total', 'formula': 'a*2'}` adds a formula column;
 `table={'columns': [...], 'rows': [...]}` (the whole schema) changes or
 removes one. `toon=` can't write a formula either — a header
@@ -431,7 +361,7 @@ re-declaring the stored formula round-trips, any other refuses.
 `sum mean median std min max count` (`std` is the SAMPLE std, like
 spreadsheet STDEV; `count` counts non-empty cells). Every write recomputes
 them; the
-reply notes how many rows a footer skipped as empty/non-numeric. `edit`
+reply notes how many rows a footer skipped as empty/non-numeric. `draft/edit`
 accepts `footer=` by itself to set or replace the spec (`footer={}`
 clears it) — it still counts as the edit's one selector, so it can't ride
 with `table=`/`cell=`/`find=`/`sub=`. The write reply shows the footer
@@ -441,7 +371,7 @@ table grid; `dry_run=True` previews exactly that reply (never a "no
 change") and writes nothing. Read the results on the `footer:`
 line under the grid, next to `ids:`.
 
-**`view='stats'`**: `get(kind='draft', id='dc<id>', view='stats')` reports
+**`view='stats'`**: `get {"path": "draft/get", "id": "dc<id>", "view": "stats"}` reports
 per-column `n` (numeric cells), `nonempty`, `empty`, mean, sample std and
 range — computed on read, never stored.
 

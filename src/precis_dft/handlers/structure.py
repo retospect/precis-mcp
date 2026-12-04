@@ -155,7 +155,7 @@ class StructureHandler(Handler):
             return Response(body=str(views[view]))
         if view == "poscar":
             return Response(body=poscar)
-        return Response(body=f"unknown view {view!r} for kind='structure'")
+        return Response(body=f"unknown view {view!r} for the structure kind")
 
     # ── tag / link / search ──────────────────────────────────────
 

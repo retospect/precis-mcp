@@ -84,6 +84,7 @@ from precis.errors import BadInput
 from precis.format import render_agent_table
 from precis.handlers._interpret import interpreted
 from precis.handlers._slice_args import slice_window
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.taproot.seniority import derive_evidence_bulk
 from precis.utils import handle_registry
@@ -560,24 +561,26 @@ def render_citations_diff(
     slug_b = str(other.slug or other.id)
 
     offset, size, readings = slice_window(
-        args, where="get(kind='draft', view='citations')", coerce=True
+        args, where='get {"path": "draft/get", "view": "citations"}', coerce=True
     )
     if size is not None and size < 1:
         raise BadInput(
             f"args page_size must be ≥ 1, got {size}",
-            next="get(kind='draft', id='<slug>', view='citations', "
-            "args={'against': '<draft>', 'page_size': 50})",
+            next='get {"path": "draft/get", "id": "<slug>", "view": "citations", "against": "<draft>", "page_size": 50}',
         )
     cap = size if size is not None else _DIFF_ROW_CAP
     nxt_off = offset + cap
     page_args = (
-        f"'page': {nxt_off // cap + 1}, 'page_size': {cap}"
+        {"page": nxt_off // cap + 1, "page_size": cap}
         if nxt_off % cap == 0
-        else f"'offset': {nxt_off}, 'limit': {cap}"
+        else {"offset": nxt_off, "limit": cap}
     )
-    next_call = (
-        f"get(kind='draft', id={slug_a!r}, view='citations', "
-        f"args={{'against': {slug_b!r}, {page_args}}})"
+    next_call = render_verb(
+        "get",
+        "draft",
+        id=slug_a,
+        view="citations",
+        args={"against": slug_b, **page_args},
     )
 
     a_union = a_direct | a_via.keys()

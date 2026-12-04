@@ -9,7 +9,7 @@ answers:
   - which questions should a pre-build question round ask?
   - what do I do with the questions when nobody is there to answer?
   - how do I flag a task for a grill-me pass?
-applies-to: search(kind='memory'|'conv'|'paper'); put(kind='gripe'|'todo', id=N, text='grill: …')
+applies-to: search {"t": "memory,conv,paper"}; gripe/put and todo/put (id, text="grill: …")
 tags: [workflow]
 kinds: [memory, conv, paper, gripe, todo]
 status: active
@@ -39,8 +39,8 @@ the pass before edits begin.
 Flag one on the item itself so the next agent sees it:
 
 ```python
-put(kind="todo", id=540848, text="grill: run a question round before building")
-put(kind="gripe", id=541348, text="grill: run a question round before building")
+create {"path": "todo/put", "id": 540848, "text": "grill: run a question round before building"}
+create {"path": "gripe/put", "id": 541348, "text": "grill: run a question round before building"}
 ```
 
 ## Check the corpus before asking anything
@@ -52,9 +52,9 @@ never asking what a lookup would answer. Search the task's keywords
 across the three stores that hold prior decisions:
 
 ```python
-search(kind="memory", q="md-index refresh", view="index")
-search(kind="conv", q="md-index refresh")
-search(kind="paper", q="incremental index invalidation")
+search {"t": "memory", "q": "md-index refresh", "view": "index"}
+search {"t": "conv", "q": "md-index refresh"}
+search {"t": "paper", "q": "incremental index invalidation"}
 ```
 
 - `memory` holds recorded decisions and gotchas — the first stop.
@@ -96,13 +96,7 @@ does not block: it files the open questions **and the default each one
 is proceeding on** as a `grill:` comment on the item, then builds:
 
 ```python
-put(
-    kind="todo",
-    id=540848,
-    text="grill: unanswered — deploy target assumed main-only; "
-    "back-compat assumed: existing callers unchanged. "
-    "Answered by corpus: trust boundary per co73 (safe_fetch).",
-)
+create {"path": "todo/put", "id": 540848, "text": "grill: unanswered — deploy target assumed main-only; back-compat assumed: existing callers unchanged. Answered by corpus: trust boundary per co73 (safe_fetch)."}
 ```
 
 The comment carries every asked question verbatim with its assumed

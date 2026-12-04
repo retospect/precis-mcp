@@ -8,7 +8,7 @@ answers:
   - how do I refine a design without breaking what's already checked?
   - how do I get proposed geometry/components and accept or override them?
   - how do I express and resolve tradeoffs in a design?
-applies-to: get/edit/put (kind='se'); read precis-se-help first for the op grammar
+applies-to: se/get, se/edit, se/put; read precis-se-help first for the op grammar
 status: active
 tags: workflow, design
 kinds: se
@@ -102,11 +102,7 @@ those. Model the `boom` child as one integral cylinder envelope — spar,
 tie and pivots abstracted into a single block:
 
 ```python
-edit(kind="se", id="lamp1", ops=[
-  {"op": "add_block", "name": "boom", "parent": "mount",
-   "envelope": "cyl:r0.012h0.4"},
-  {"op": "set_mode", "block": "boom", "mode": "fdm/pla"},
-])
+create {"path": "se/edit", "id": "lamp1", "ops": [{"op": "add_block", "name": "boom", "parent": "mount", "envelope": "cyl:r0.012h0.4"}, {"op": "set_mode", "block": "boom", "mode": "fdm/pla"}]}
 ```
 
 Read it with `view='tree'`, then `view='stability'` to see what that

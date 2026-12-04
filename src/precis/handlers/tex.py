@@ -36,6 +36,7 @@ from typing import Any, ClassVar
 
 from precis.errors import PrecisError, Upstream
 from precis.handlers.plaintext import PlaintextHandler
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import KindSpec
 from precis.response import Response
 from precis.store import Ref
@@ -204,19 +205,22 @@ class TexHandler(PlaintextHandler):
             lines.append("")
             lines.append(
                 f"{len(budget.pending)} file(s) not yet indexed — re-run the "
-                "toc view (or get() them) to index more."
+                'toc view (or get {"path": "tex/get"} them) to index more.'
             )
         handle = handle_registry.format_handle(self._KIND, ref.id)
         body = "\n".join(lines)
         body += render_next_section(
             [
-                (f"get(kind='{self._KIND}', id='{ref.slug}/raw')", "full source"),
-                (f"get(id='{handle}')", "overview"),
+                (
+                    f"{render_verb('get', self._KIND, id=f'{ref.slug}/raw')}",
+                    "full source",
+                ),
+                (f"{render_verb('get', None, id=str(handle))}", "overview"),
                 # ``scope=`` is a FILE SLUG, not a handle — tex resolves
                 # search scope via ``ensure_ingested`` (path + cite_key
                 # lookup), so the ``tx42`` handle form raises NotFound.
                 (
-                    f"search(kind='{self._KIND}', q='...', scope='{ref.slug}')",
+                    f"{render_verb('search', self._KIND, q='...', scope=str(ref.slug))}",
                     "search inside this file",
                 ),
             ]
@@ -449,7 +453,7 @@ class TexHandler(PlaintextHandler):
                     f"failed to index \\input child {child_slug!r} "
                     f"(from {parent_ref.slug!r}): {exc}",
                     next=(
-                        f"get(kind='{self._KIND}', id='{child_slug}') to see "
+                        f"{render_verb('get', self._KIND, id=str(child_slug))} to see "
                         "the file directly, or retry the toc view"
                     ),
                 ) from exc

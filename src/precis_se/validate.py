@@ -45,6 +45,7 @@ solve). In-band designs go through unscaled, bit-identical.
 
 from __future__ import annotations
 
+import json
 import math
 import time
 from collections.abc import Callable
@@ -783,7 +784,7 @@ def validate(
                     detail=(
                         f"ray {ray.name!r} reads differently since the previous "
                         f"version ({changed.get('summary')}) — view='ray' "
-                        f"args={{'name': {ray.name!r}}} for the events now"
+                        f'"name": {json.dumps(ray.name, ensure_ascii=False, default=str)} for the events now'
                     ),
                     severity="warn",
                 )

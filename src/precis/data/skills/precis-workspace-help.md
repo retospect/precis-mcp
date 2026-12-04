@@ -7,12 +7,12 @@ answers:
   - how do I build a macro mechanical design by script workspace?
   - what do out.run / o.block / o.instance / o.connect / o.ray write to the manifest?
   - which keys does a manifest entry take (blocks, instances, connects, rays)?
-  - how do I import scratch/out/<run> into a dev design and get() views on it?
+  - how do I import scratch/out/<run> into a dev design and read se/get views on it?
   - what frame do cyl / box / polar / rot land a cad shape in?
   - why does view='trace' show no frames for my cad blocks?
   - can a workspace script set material, binding or a BOM?
   - how do I build and decorate a molecule by workspace script (fragments, functional groups, collapse check)?
-applies-to: workspace scripts that build se/cad geometry (precis_geom out.* → the import_workspace op → get(kind='se'))
+applies-to: workspace scripts that build se/cad geometry (precis_geom out.* → the import_workspace op → se/get)
 status: active
 tags: [design]
 kinds: [se, cad]
@@ -256,16 +256,16 @@ connects don't care.
 them (`with trace("<name>"):` from `precis_geom.trace` names a user
 frame without a function boundary — optional sugar); the importer
 stores `trace.json` once as a `ws_trace` chunk on the run job. The
-asks, all under `get(kind='se', id=…, view='trace', args=…)`:
+asks, all under `se/get` with `"view": "trace"`:
 
 ```python
-get(kind='se', id='uni', view='trace')                                # run summary
-get(kind='se', id='uni', view='trace', args={'atom': 'p/w3/(2,1,A)'}) # who placed it
-get(kind='se', id='uni', view='trace', args={'atom': 'p/s1/s1', 'touched': True})
-get(kind='se', id='uni', view='trace', args={'atoms': ['p/a', 'p/b']})  # LCA frame
-get(kind='se', id='uni', view='trace', args={'frame': '<key>'})         # frame card
-get(kind='se', id='uni', view='trace', args={'against': <run_job>})     # run diff
-get(kind='se', id='uni', view='parameterize', args={'frame': '<key>', 'arg': '<name>'})
+get {"path": "se/get", "id": "uni", "view": "trace"}  # run summary
+get {"path": "se/get", "id": "uni", "view": "trace", "atom": "p/w3/(2,1,A)"}  # who placed it
+get {"path": "se/get", "id": "uni", "view": "trace", "atom": "p/s1/s1", "touched": true}  # modifier frames too
+get {"path": "se/get", "id": "uni", "view": "trace", "atoms": ["p/a", "p/b"]}  # LCA frame
+get {"path": "se/get", "id": "uni", "view": "trace", "frame": "<key>"}  # frame card
+get {"path": "se/get", "id": "uni", "view": "trace", "against": "<run_job>"}  # run diff
+get {"path": "se/get", "id": "uni", "view": "parameterize", "frame": "<key>", "arg": "<name>"}
 ```
 
 `frame:<key>` then doubles as a region selector (datums, pockets, the
@@ -283,7 +283,7 @@ earliest frame's stamp).
 call argument: a unified diff adding `NAME=<literal>` to the call site
 def's signature (or a module-level assignment), replacing the literal
 and listing (never rewriting) its other occurrences in the def.
-Read-only; apply via `edit(kind='plaintext', id='ws-<ws>--<file>')`
+Read-only; apply via `plaintext/edit` on `ws-<ws>--<file>`
 and re-run. Refuses when the arg is already a name/expression, the call
 moved, or the frame carries no `src`.
 
@@ -307,7 +307,6 @@ the decision lives:
 ```python
 r_pu = b.part("R_PU_SDA", label="RES-0402-4k7")  # fi349615 (I2C pull-up sizing at 400 kHz)
 vbus = b.net("VBUS", cls="power", current=5.0)   # gr513665 (PDO table: 20 V fixed)
-u1 = b.part("U1", lcsc="C14877")                 # pa481516~chunk3 (sleep current vs rail budget)
 ```
 
 Annotate a part choice, a value taken from a datasheet (decoupling,
@@ -334,20 +333,13 @@ write the same convention.
 
 ## Import a run — the `import_workspace` op
 
-One `edit(kind='se')` carries the run's `out/` tree inline as
+One `se/edit` call carries the run's `out/` tree inline as
 `{relpath: text}` — nothing on prod needs a host path:
 
 ```python
-get(kind='se', id='<design>')               # precheck: expect not-found
-put(kind='se', id='<design>', title='…', text='{}')
-edit(kind='se', id='<design>', ops=[{
-    'op': 'import_workspace',
-    'workspace': '<workspace-slug>',
-    'run': {'manifest.json': '…', 'trace.json': '…',
-            'blocks/p.extxyz': '…', 'blocks/p.bonds.json': '…'},
-    'files': {'main.py': '…'},   # optional — syncs the code folder
-    # 'dry_run': True           — the plan, nothing written
-}])
+get {"path": "se/get", "id": "<design>"}  # precheck: expect not-found
+create {"path": "se/put", "id": "<design>", "title": "…", "text": "{}"}
+create {"path": "se/edit", "id": "<design>", "ops": [{"op": "import_workspace", "workspace": "<workspace-slug>", "run": {"manifest.json": "…", "trace.json": "…", "blocks/p.extxyz": "…", "blocks/p.bonds.json": "…"}, "files": {"main.py": "…"}}]}  # "files" is optional; op key "dry_run": true returns the plan only
 ```
 
 `run` is the whole `out/` verbatim (`manifest.json` + `trace.json` +
@@ -355,12 +347,11 @@ edit(kind='se', id='<design>', ops=[{
 files' bytes are verified: a declared `sha`/`bonds_sha` that does not
 match the uploaded file refuses the import, an empty bonds list or a
 `files` `.py` that does not compile refuses naming file:line
-(gr517643). `edit(ops=[...])` is the canonical call form — `ops=` is a
-declared kwarg of `edit`, not a deprecated spelling.
+(gr517643).
 
 **Staged door.** Multi-KB `out/` trees should never ride the inline
-map: `ops=[{'op': 'workspace_upload_link'}]` (sole op, same
-`edit(kind='se')` door) mints a single-use signed URL; `tar cf
+map: `"ops": [{"op": "workspace_upload_link"}]` (sole op, same
+`se/edit` door) mints a single-use signed URL; `tar cf
 run.tar -C out .` then `curl -f --data-binary @run.tar` POSTs the
 bytes straight to precis_web — they never pass through model tokens.
 The answer's sha256 then goes in as `'staged': '<sha256>'` instead of
@@ -368,8 +359,7 @@ The answer's sha256 then goes in as `'staged': '<sha256>'` instead of
 is what `sha`/`bonds_sha` were made to vouch for). `files` syncs
 the workspace's code: a `folder` ref `part-of` the design plus
 `plaintext` children slugged `ws-<workspace>--<path>` — the
-`ws-<workspace>` python root then serves them (`get(kind='python',
-id='ws-<workspace>::<qualname>')`). Absent `files` leaves the folder
+`ws-<workspace>` python root then serves them (`python/get` with `"id": "ws-<workspace>::<qualname>"`). Absent `files` leaves the folder
 untouched; `files={}` retires every file.
 
 **Main/prod drift.** The manifest surface on main can be ahead of the
@@ -379,9 +369,9 @@ fresh `out/` refuses on prod naming a key this table lists, that key
 is post-release: strip it for the prod import (it is run-record only)
 or wait for the next release.
 
-The op rides alone — the sole op of its `edit`, refused in `put` (put
+The op rides alone — the sole op of its `se/edit`, refused in `se/put` (put
 builds a fresh tree). An unknown design's error `next=` points at
-`put(kind='se')`. On `target='design'` (the default) a design holding
+`se/put`. On `target='design'` (the default) a design holding
 blocks this workspace did not make is refused outright;
 `target='fork'` imports into a copy `<design>--<workspace>` linked
 `derived-from` instead, when the existing design must stay untouched.

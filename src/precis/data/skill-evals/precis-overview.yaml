@@ -20,6 +20,5 @@ cases:
         - {verb: search, kind: paper, args: {q: "perovskite solar-cell stability"}}
       record: null
       answer: >
-        Content by topic is a search: search(kind='paper', q='perovskite
-        solar-cell stability'). Names go through get, so the paper skill is
-        get(kind='skill', id='precis-paper-help').
+        Content by topic is a search: search {"t": "paper", "q": "perovskite solar-cell stability"}. Names go through get, so the paper skill is
+        get {"path": "skill/get", "id": "precis-paper-help"}.

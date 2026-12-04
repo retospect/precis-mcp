@@ -224,7 +224,7 @@ def test_stored_report_labelled_stale_after_edit(
     body = handler.get(id="ws-fit", view="fit").body
     assert body.startswith("# view='fit' — stored report")
     assert "# stale: design edited after this report" in body
-    assert "recompute: args={'recompute': true}" in body
+    assert 'recompute: "recompute": true' in body
 
 
 def test_bad_min_clearance_value_refuses_at_vet(store: Store, tmp_path: Path) -> None:

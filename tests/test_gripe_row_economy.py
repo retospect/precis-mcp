@@ -20,6 +20,7 @@ import pytest
 from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers.gripe import GripeHandler
+from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from precis.store import Tag
 from tests._refs import insert_gripe
@@ -112,7 +113,7 @@ def test_batch_get_footer_names_view_full(hub: Hub) -> None:
     a = id_of(handler.put(text="batch probe a").body)
     b = id_of(handler.put(text="batch probe b").body)
     body = handler.get(id=[a, b]).body
-    assert f"get(kind='gripe', id={a}, view='full')" in body
+    assert f"{render_verb('get', 'gripe', id=a, view='full')}" in body
 
 
 @pytest.mark.parametrize("view", [None, "list"])

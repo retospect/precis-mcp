@@ -5,6 +5,7 @@ browser with every handle linked to its own focus page."""
 from __future__ import annotations
 
 import base64
+import html
 import re
 from typing import Any
 
@@ -20,6 +21,8 @@ from precis.utils import handle_registry
 from precis_web.app import create_app
 from precis_web.config import WebConfig
 from precis_web.routes.eye import linkify_handles
+from tests._mcpd import calls_in, run_example
+from tests._mcpd_drycall import DryCall
 from tests.conftest import unframe
 
 pytestmark = pytest.mark.db
@@ -73,6 +76,48 @@ def test_focus_page_renders_the_mcp_eye_with_linked_handles(
     for rung in ("kwd", "summary", "verbatim", "fisheye", "fisheye+2hop", "+recall"):
         assert f">{rung}</a>" in page.text
     assert f"/todo/{todo.id}" in page.text  # the native reader link
+
+
+def _shown_call(page_text: str) -> dict[str, Any]:
+    """The one call the focus header shows, read back from the page."""
+    (example,) = (
+        e
+        for e in calls_in(html.unescape(re.sub(r"<[^>]+>", "", page_text)))
+        if e.arguments.get("extent")
+    )
+    assert not example.placeholder, example.arguments
+    assert not run_example(example, dry=DryCall()).is_error
+    return example.arguments
+
+
+def test_focus_page_header_shows_a_call_that_runs(
+    client: TestClient, store: Any
+) -> None:
+    """The header names the handle's own kind and the rung and filters of the
+    page, not ``<kind>/get``. If this fails a reader copies a call that cannot
+    run. Every focus the route renders has a known kind: a handle whose kind is
+    unknown is the 404 "Not a handle" page, which has no header call."""
+    todo, _quest = _seed(store)
+    shown = _shown_call(client.get(f"/eye/td{todo.id}").text)
+    assert shown == {
+        "path": "todo/get",
+        "id": f"td{todo.id}",
+        "extent": "fisheye+1hop",
+    }
+    ringed = _shown_call(
+        client.get(
+            f"/eye/td{todo.id}",
+            params={"extent": "kwd", "q": "serves", "kind": "quest"},
+        ).text
+    )
+    assert ringed["path"] == "todo/get" and ringed["extent"] == "kwd"
+    assert ringed["q"] == "serves" and ringed["ring"] == {"kinds": ["quest"]}
+    skill = _shown_call(
+        client.get("/eye/sk:precis-fisheye-help", params={"extent": "kwd"}).text
+    )
+    assert skill["path"] == "skill/get" and skill["id"] == "precis-fisheye-help"
+    page = client.get(f"/eye/td{todo.id}").text
+    assert "&lt;kind&gt;" not in page and "<kind>" not in page
 
 
 def test_focus_page_takes_the_rung_and_the_group_filter(

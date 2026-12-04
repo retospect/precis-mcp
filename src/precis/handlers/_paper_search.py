@@ -51,6 +51,7 @@ from precis.handlers._exclude_closure import resolve_exclude_paper_ids
 from precis.handlers._paper_format import _format_authors
 from precis.handlers._paper_text import _chunk_keywords_or_caption, _scrub_block_text
 from precis.handlers._slug_ref_shared import resolve_live_slug_ref
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.store import SEMANTIC_DISTANCE_FLOOR, Tag
 from precis.store._chunks_ops import _or_retry
@@ -284,12 +285,12 @@ def _coerce_search_year(value: int | str | None, param: str) -> int | None:
     except ValueError:
         raise BadInput(
             f"{param}= must be a 4-digit year, got {value!r}",
-            next="search(kind='paper', q='…', after=2019, before=2023)",
+            next='search {"t": "paper", "q": "…", "after": 2019, "before": 2023}',
         ) from None
     if not (1500 <= iv <= 2100):
         raise BadInput(
             f"{param}={iv} out of plausible range (1500..2100)",
-            next="search(kind='paper', q='…', after=2019, before=2023)",
+            next='search {"t": "paper", "q": "…", "after": 2019, "before": 2023}',
         )
     return iv
 
@@ -484,14 +485,14 @@ class BylineSearch:
                 body += f" in the min_quartile={min_quartile} venue cohort"
             fallback: list[tuple[str, str]] = [
                 (
-                    f"search(kind='paper', q={q!r})",
+                    f"{render_verb('search', 'paper', q=q)}",
                     "fall back to full-text search across paper bodies",
                 ),
             ]
             if field == "title":
                 fallback.append(
                     (
-                        f"put(kind='paper', title={q!r})",
+                        f"{render_verb('put', 'paper', title=q)}",
                         "request the paper if the library doesn't hold it yet",
                     )
                 )
@@ -533,11 +534,11 @@ class BylineSearch:
         top = rows[0]["handle"]
         nav: list[tuple[str, str]] = [
             (
-                f"get(id='{top}', view='bibtex')",
+                f"{render_verb('get', None, id=str(top), view='bibtex')}",
                 "cite it — BibTeX (also view='ris' / 'endnote')",
             ),
             (
-                f"get(kind='paper', id='{top}', view='toc')",
+                f"{render_verb('get', 'paper', id=str(top), view='toc')}",
                 "open the paper — the TOC reading entry point",
             ),
         ]
@@ -558,13 +559,12 @@ class BylineSearch:
                 cont_args = {field: q, **(echo_args or {})}
                 cont_kwargs = dict(echo_kwargs or {})
                 cont_kwargs["page_size"] = min(100, page_size * 2)
-                kw_bits = ", ".join(f"{k}={v!r}" for k, v in cont_kwargs.items())
                 note = "see more matching papers (raise page_size)"
                 if scope_note:
                     note += f" — {scope_note}"
                 nav.append(
                     (
-                        f"search(kind='paper', args={cont_args!r}, {kw_bits})",
+                        f"{render_verb('search', 'paper', args=cont_args, **cont_kwargs)}",
                         note,
                     )
                 )
@@ -1008,7 +1008,7 @@ class FusedBlockSearch:
         if year_from is not None and year_to is not None and year_from > year_to:
             raise BadInput(
                 f"after={year_from} is later than before={year_to}",
-                next=f"search(kind='{kind}', q='…', after=2019, before=2023)",
+                next=f"{render_verb('search', kind, q='…', after=2019, before=2023)}",
             )
 
         # Validate the filter at the agent boundary. Same canonical-form
@@ -1045,7 +1045,7 @@ class FusedBlockSearch:
                 # suggestions, which don't apply to a dead numeric handle.
                 raise NotFound(
                     f"{kind} handle {str(scope)!r} not found",
-                    next=f"search(kind={kind!r}, q='...') to find one",
+                    next=f"{render_verb('search', kind, q='...')} to find one",
                 )
             else:
                 scope_slug = _maybe_resolve_doi(self.store, str(scope), kind=kind)
@@ -1053,7 +1053,7 @@ class FusedBlockSearch:
                     self.store,
                     kind=kind,
                     id=scope_slug,
-                    next_hint=f"search(kind='{kind}', q='...') to find one",
+                    next_hint=f"{render_verb('search', kind, q='...')} to find one",
                     options=lambda: _suggest_paper_slugs(
                         scope, store=self.store, kind=kind
                     ),
@@ -1587,7 +1587,6 @@ class PaperSearchResultRenderer:
         # lists before the handler sees them — nothing to respell —
         # so ``cohort_note`` names them on the hint's description for
         # the caller to re-add by hand.
-        cohort_suffix = _hint_args_suffix(result.cohort_args, result.cohort_kwargs)
         cohort_note = f" — {result.cohort_note}" if result.cohort_note else ""
 
         if not hits:
@@ -1628,18 +1627,20 @@ class PaperSearchResultRenderer:
                         k: v for k, v in result.cohort_args.items() if k != "chunk_kind"
                     },
                 }
-                bl_call = f"search(kind='{kind}', args={bl_args!r}"
-                bl_call += "".join(
-                    f", {k}={v!r}" for k, v in result.cohort_kwargs.items()
-                )
-                bl_call += ")"
+                bl_call = f"{
+                    render_verb(
+                        'search',
+                        kind,
+                        args=bl_args,
+                        **result.cohort_kwargs,
+                    )
+                }"
                 return Response(
                     body=body
                     + render_next_section(
                         [
                             (
-                                f"get(kind='{kind}', "
-                                f"id='{result.title_matches[0][0]}', view='toc')",
+                                f"{render_verb('get', kind, id=str(result.title_matches[0][0]), view='toc')}",
                                 open_desc,
                             ),
                             (
@@ -1680,7 +1681,7 @@ class PaperSearchResultRenderer:
                     + render_next_section(
                         [
                             (
-                                f"get(id='{result.doi_resolved_id}')",
+                                f"{render_verb('get', None, id=str(result.doi_resolved_id))}",
                                 "open the paper record directly",
                             ),
                         ]
@@ -1710,20 +1711,18 @@ class PaperSearchResultRenderer:
                 body += render_next_section(
                     [
                         (
-                            f"put(kind='paper', args={{'doi': '{doi}'}})",
+                            f"{render_verb('put', 'paper', doi=str(doi))}",
                             "mint a stub for this DOI — the fetcher "
                             "(Unpaywall/arXiv/S2) tries an OA pull next pass",
                         ),
                         (
-                            "put(kind='finding', title='<short claim>', "
-                            "body='<claim + setup>', "
-                            "args={'cited_in': '<slug-once-fetched>~0'})",
+                            'create {"path": "finding/put", "title": "<short claim>", "body": "<claim + setup>", "cited_in": "<slug-once-fetched>~0"}',
                             "once the stub is ingested, register the claim "
                             "against its first chunk — cited_in wants a "
                             "corpus chunk handle, not a bare 'doi:'",
                         ),
                         (
-                            "search(view='stubs')",
+                            'search {"view": "stubs"}',
                             "list stub backlog the fetcher will work on",
                         ),
                     ]
@@ -1742,12 +1741,20 @@ class PaperSearchResultRenderer:
                 body += render_next_section(
                     [
                         (
-                            f"search(kind='{kind}', q={q!r}"
-                            f"{cohort_suffix}, page_size=50)",
+                            f"{
+                                render_verb(
+                                    'search',
+                                    kind,
+                                    q=q,
+                                    args=result.cohort_args,
+                                    **result.cohort_kwargs,
+                                    page_size=50,
+                                )
+                            }",
                             "widen the lexical net" + cohort_note,
                         ),
                         (
-                            "get(kind='skill', id='precis-search-help')",
+                            'get {"path": "skill/get", "id": "precis-search-help"}',
                             "broad retrieval: add queries=/answers= "
                             "rephrasings so a missed phrasing still hits",
                         ),
@@ -1952,7 +1959,7 @@ class PaperSearchResultRenderer:
             top_paper = result.title_matches[0][0]
             nav.append(
                 (
-                    f"get(kind='{kind}', id='{top_paper}', view='toc')",
+                    f"{render_verb('get', kind, id=str(top_paper), view='toc')}",
                     "open the matched paper — TOC reading entry point"
                     if result.doi_match
                     else "open the title-matched paper — TOC reading entry point",
@@ -1978,17 +1985,30 @@ class PaperSearchResultRenderer:
             # no cluster) and a code-less kind's ``slug~ord`` fallback
             # (no universal handle, no eye door).
             if handle_registry.parse(first_handle) is not None and block0.ord >= 0:
+                # In paper rows the first column is the best chunk and the
+                # paper's own handle sits in the ``paper`` column. The call
+                # below names the kind next to a chunk handle, which reads
+                # as "this handle is the paper" (T6 trial: an assistant
+                # reported the chunk handles as the papers), so the label
+                # says which is which.
+                paste = "paste any handle above"
+                if paper_rows:
+                    paste = (
+                        f"paste any {first_handle[: handle_registry.CODE_LEN]}<N>"
+                        " handle above: each is a chunk, its paper is in the"
+                        " paper column"
+                    )
                 nav.append(
                     (
-                        f"get(id='{first_handle}', extent='fisheye')",
+                        f"{render_verb('get', None, id=str(first_handle), extent='fisheye')}",
                         "read a hit with its surrounding context "
-                        "(paste any handle above; drop extent= for the block alone)",
+                        f"({paste}; drop extent= for the block alone)",
                     )
                 )
             else:
                 nav.append(
                     (
-                        f"get(id='{first_handle}')",
+                        f"{render_verb('get', None, id=str(first_handle))}",
                         "read the full text of any hit (paste any handle above)",
                     )
                 )
@@ -2022,11 +2042,6 @@ class PaperSearchResultRenderer:
         # ``unique_per`` is NOT echoed here: the one hint that changes it
         # (the chunk drill below) sets it explicitly, and an omitted knob
         # re-resolves to the same shape on the next call.
-        context_suffix = _hint_args_suffix(hint_args, result.cohort_kwargs)
-        if result.scope is not None:
-            context_suffix += f", scope={result.scope!r}"
-        if result.mode is not None:
-            context_suffix += f", mode={result.mode!r}"
         # More-hint gate (gr311338): prefer the exact ``total`` when the
         # mode produced one; fall back to the probe-based ``*_has_more``
         # signal when it didn't (broad fusion, or mode='semantic' single-
@@ -2044,8 +2059,19 @@ class PaperSearchResultRenderer:
         if more_available and kind == "paper":
             nav.append(
                 (
-                    f"search(kind='paper', q={q!r}, view='toc'"
-                    f"{context_suffix}, page_size={result.page_size})",
+                    f"{
+                        render_verb(
+                            'search',
+                            'paper',
+                            q=q,
+                            view='toc',
+                            args=hint_args,
+                            **result.cohort_kwargs,
+                            scope=result.scope,
+                            mode=result.mode,
+                            page_size=result.page_size,
+                        )
+                    }",
                     "navigate keyword clusters in the retrieved pool" + cohort_note,
                 )
             )
@@ -2071,7 +2097,7 @@ class PaperSearchResultRenderer:
                     top_title = top_title[:57] + "..."
                 nav.append(
                     (
-                        f"search(kind='{kind}', q={q!r}, scope='{top_handle}')",
+                        f"{render_verb('search', kind, q=q, scope=str(top_handle))}",
                         f"narrow to blocks inside {top_handle} ({top_title})",
                     )
                 )
@@ -2083,8 +2109,18 @@ class PaperSearchResultRenderer:
                 # the hint itself, not ``context_suffix``.
                 nav.append(
                     (
-                        f"search(kind='{kind}', q={q!r}"
-                        f"{context_suffix}, unique_per='chunk')",
+                        f"{
+                            render_verb(
+                                'search',
+                                kind,
+                                q=q,
+                                args=hint_args,
+                                **result.cohort_kwargs,
+                                scope=result.scope,
+                                mode=result.mode,
+                                unique_per='chunk',
+                            )
+                        }",
                         "see every matching chunk, one row per hit" + cohort_note,
                     )
                 )
@@ -2108,7 +2144,17 @@ class PaperSearchResultRenderer:
                 tighten_note = "tighten the query with the top hit's keyword"
             nav.append(
                 (
-                    f"search(kind='{kind}', q={tightened_q!r}{context_suffix})",
+                    f"{
+                        render_verb(
+                            'search',
+                            kind,
+                            q=tightened_q,
+                            args=hint_args,
+                            **result.cohort_kwargs,
+                            scope=result.scope,
+                            mode=result.mode,
+                        )
+                    }",
                     tighten_note + cohort_note,
                 )
             )
@@ -2123,7 +2169,7 @@ class PaperSearchResultRenderer:
             ):
                 nav.append(
                     (
-                        "get(kind='skill', id='precis-search-help')",
+                        'get {"path": "skill/get", "id": "precis-search-help"}',
                         "broaden recall: fuse rephrasings + "
                         "hypothetical answers (queries=/answers=)"
                         + (

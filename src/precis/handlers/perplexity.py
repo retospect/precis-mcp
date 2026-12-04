@@ -60,6 +60,7 @@ from precis.handlers._cache_base import (
     FetchResult,
     dedupe_overlap_join,
 )
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import KindSpec
 from precis.response import Response
 from precis.utils.http import (
@@ -133,7 +134,7 @@ _SOURCES_TAIL_RE = re.compile(
 _TAIL_AFTER_SOURCES_RE = re.compile(r"- |Next\s*:|\{")
 
 #: Longest query echoed verbatim into a Next-tier escalation call's
-#: ``id=``. Past this the hint renders the ``'<same query>'`` template
+#: ``id``. Past this the hint renders the ``<same query>`` template
 #: placeholder instead — echoing a many-KB prompt into the ``Next:``
 #: trailer would re-spend the render budget the heading clip just freed
 #: (gr625863). Generous enough that any realistic query stays a
@@ -141,16 +142,16 @@ _TAIL_AFTER_SOURCES_RE = re.compile(r"- |Next\s*:|\{")
 _NAV_QUERY_CHARS = 500
 
 
-def _nav_query_repr(query: str) -> str:
-    """The ``id=`` literal for a ``Next:`` tier-escalation hint.
+def _nav_query_id(query: str) -> str:
+    """The ``id`` value for a ``Next:`` tier-escalation hint.
 
-    Verbatim ``repr`` while the query is hint-sized; the angle-bracket
+    The query verbatim while it is hint-sized; the angle-bracket
     template placeholder past ``_NAV_QUERY_CHARS`` (parse-only per the
     hint grammar — the agent fills in the query it already wrote).
     """
     if len(query) <= _NAV_QUERY_CHARS:
-        return repr(query)
-    return "'<same query>'"
+        return query
+    return "<same query>"
 
 
 def _drop_sources_block(body: str) -> str:
@@ -201,7 +202,7 @@ def _coerce_max_bytes(value: int | None, *, kind: str) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise BadInput(
             f"{kind}: args['max_bytes'] must be a positive int (got {value!r})",
-            next=(f"get(kind={kind!r}, id='<query>', args={{'max_bytes': 4096}})"),
+            next=(f"{render_verb('get', kind, id='<query>', max_bytes=4096)}"),
         )
     return value
 
@@ -329,7 +330,7 @@ class _PerplexityBase(CacheBackedHandler):
         if not q:
             raise BadInput(
                 f"{self.spec.kind} requires a non-empty query",
-                next=f"get(kind={self.spec.kind!r}, id='your question')",
+                next=f"{render_verb('get', self.spec.kind, id='your question')}",
             )
         # A bare integer is almost never a real web-search query — it's a
         # ref-id an agent tried to *retrieve* (a gripe number, a prior
@@ -351,10 +352,9 @@ class _PerplexityBase(CacheBackedHandler):
                 f'number").',
                 next=(
                     f"to RETRIEVE an existing ref by that number, it is a "
-                    f"ref-id — get(id='<kind>:{q}') with the right kind (e.g. "
-                    f"gripe:{q}, todo:{q}), or search(q='…') to find it",
-                    "to REALLY web-search the literal number, pass "
-                    "args={'literal': True}",
+                    f"ref-id — {render_verb('get', '<kind>', id=str(q))} with the right kind (e.g. "
+                    f'gripe:{q}, todo:{q}), or search {{"q": "…"}} to find it',
+                    'to REALLY web-search the literal number, pass "literal": true',
                 ),
             )
         if not literal and _BLOCK_HANDLE_RE.search(q):
@@ -363,10 +363,10 @@ class _PerplexityBase(CacheBackedHandler):
                 f"{self.spec.kind}: {q!r} reads as a search block handle, "
                 "not a query. Refusing a fresh paid Sonar call.",
                 next=(
-                    f"get(kind={self.spec.kind!r}, id={report_slug!r}, "
-                    "args={'no_fetch': True}) to retrieve the cached report; "
+                    f"{render_verb('get', self.spec.kind, id=report_slug, no_fetch=True)}"
+                    " to retrieve the cached report; "
                     "if absent, find the original query",
-                    "to search this text literally, pass args={'literal': True}",
+                    'to search this text literally, pass "literal": true',
                 ),
             )
         # Cache key includes the model so same query under different
@@ -431,8 +431,8 @@ class _PerplexityBase(CacheBackedHandler):
             f"already holds a different report: {str(stored)!r} (ref "
             f"{ref.id}). Refusing to overwrite it.",
             next=(
-                f"get(kind={self.spec.kind!r}, id={ref.slug!r}, "
-                "args={'no_fetch': True}) to read the existing report",
+                f"{render_verb('get', self.spec.kind, id=ref.slug, no_fetch=True)}"
+                " to read the existing report",
                 "rephrase the query — the slug carries a hash of the full "
                 "query text, so a same-slug match on different text is a "
                 "real collision",
@@ -514,13 +514,13 @@ class _PerplexityBase(CacheBackedHandler):
             )
             if shaping:
                 raise BadInput(
-                    f"get(kind={self.spec.kind!r}): q= (find-in-ref) "
+                    f"{render_verb('get', self.spec.kind)}: q= (find-in-ref) "
                     f"doesn't combine with {shaping!r} — they shape a "
                     "fetched body's render; a find returns matching "
                     "passages only",
                     next=(
-                        f"get(kind={self.spec.kind!r}, id=<ref>, "
-                        f"q={q.strip()!r}) — drop the shaping args"
+                        f"{render_verb('get', self.spec.kind, id='<ref>', q=q.strip())}"
+                        f" — drop the shaping args"
                     ),
                 )
         cap = _coerce_max_bytes(max_bytes, kind=self.spec.kind)
@@ -610,7 +610,7 @@ class _PerplexityBase(CacheBackedHandler):
                     f"Perplexity {self.TIER.model} timed out after "
                     f"{self.TIER.timeout}s",
                     next=(
-                        "try a shorter query, or use kind='perplexity-research' "
+                        "try a shorter query, or use the perplexity-research kind "
                         "for slow-paced multi-step work"
                     ),
                 ) from exc
@@ -622,7 +622,7 @@ class _PerplexityBase(CacheBackedHandler):
             raise Upstream(
                 f"Perplexity {self.TIER.model} timed out after {self.TIER.timeout}s",
                 next=(
-                    "try a shorter query, or use kind='perplexity-research' for "
+                    "try a shorter query, or use the perplexity-research kind for "
                     "slow-paced multi-step work"
                 ),
             ) from exc
@@ -712,21 +712,21 @@ class _PerplexityBase(CacheBackedHandler):
         if self.spec.kind == "websearch" and query:
             nav.append(
                 (
-                    f"get(kind='perplexity-reasoning', id={_nav_query_repr(query)})",
+                    f"{render_verb('get', 'perplexity-reasoning', id=_nav_query_id(query))}",
                     "deeper analytical answer (~$0.005/call)",
                 )
             )
         elif self.spec.kind == "perplexity-reasoning" and query:
             nav.append(
                 (
-                    f"get(kind='perplexity-research', id={_nav_query_repr(query)})",
+                    f"{render_verb('get', 'perplexity-research', id=_nav_query_id(query))}",
                     "multi-step deep research (~$0.50/call)",
                 )
             )
         if citations:
             nav.append(
                 (
-                    f"get(kind='web', id={citations[0]!r})",
+                    f"{render_verb('get', 'web', id=citations[0])}",
                     "fetch the first cited source directly",
                 )
             )
@@ -762,13 +762,13 @@ class _PerplexityBase(CacheBackedHandler):
         # still the recovery there.
         result_budget_hint = (
             resp.result_budget_hint
-            or f"search(kind={self.spec.kind!r}, "
-            "q='<a narrower question>', page_size=1) requests a "
+            or f"{render_verb('search', self.spec.kind, q='<a narrower question>', page_size=1)}"
+            " requests a "
             "focused answer"
         )
         result_budget_hint += (
-            "; args={'max_bytes': N} bounds the return, "
-            "args={'no_sources': True} drops the Sources block"
+            '; "max_bytes": "<N>" bounds the return, '
+            '"no_sources": true drops the Sources block'
         )
         if max_bytes is not None:
             body = self._cap_return_bytes(
@@ -793,9 +793,7 @@ class _PerplexityBase(CacheBackedHandler):
         the head ran out instead of restarting at ``~0``.
         """
         sel = f"~{cut_ord}" if cut_ord == last_ord else f"~{cut_ord}..{last_ord}"
-        return (
-            f"get(kind={self.spec.kind!r}, id='{slug}{sel}') — the rest of the answer"
-        )
+        return f"{render_verb('get', self.spec.kind, id=f'{slug}{sel}')} — the rest of the answer"
 
     def _cap_return_bytes(
         self,
@@ -926,12 +924,11 @@ class _PerplexityBase(CacheBackedHandler):
             body += render_next_section(
                 [
                     (
-                        f"get(kind={self.spec.kind!r}, id='<query>')",
+                        f"{render_verb('get', self.spec.kind, id='<query>')}",
                         f"run a fresh query (paid API, ~${self.TIER.cost_per_call_usd:.4f}/call)",
                     ),
                     (
-                        f"put(kind={self.spec.kind!r}, id='<query>', "
-                        "text='<report>', mode='import')",
+                        f"{render_verb('put', self.spec.kind, id='<query>', text='<report>', mode='import')}",
                         "register a pre-generated answer at $0",
                     ),
                 ]
@@ -964,7 +961,7 @@ class _PerplexityBase(CacheBackedHandler):
         body += render_next_section(
             [
                 (
-                    f"get(kind={self.spec.kind!r}, id='<slug>', no_fetch=True)",
+                    f"{render_verb('get', self.spec.kind, id='<slug>', no_fetch=True)}",
                     "read one listed row (never triggers a fresh, billable fetch)",
                 ),
             ]
@@ -1016,16 +1013,16 @@ class _PerplexityBase(CacheBackedHandler):
             raise BadInput(
                 f"tags=/untags= are not accepted on put for kind={self.spec.kind!r}",
                 next=(
-                    f"import first with put(mode='import'), then "
-                    f"tag(kind={self.spec.kind!r}, id='<slug>', add=[...])"
+                    f"import first with {render_verb('put', self.spec.kind, mode='import')}, then "
+                    f"{render_verb('tag', self.spec.kind, id='<slug>', add=[])}"
                 ),
             )
         if link is not None or unlink is not None or rel is not None:
             raise BadInput(
                 f"link=/unlink=/rel= are not accepted on put for kind={self.spec.kind!r}",
                 next=(
-                    f"import first with put(mode='import'), then "
-                    f"link(kind={self.spec.kind!r}, id='<slug>', target=...)"
+                    f"import first with {render_verb('put', self.spec.kind, mode='import')}, then "
+                    f"{render_verb('link', self.spec.kind, id='<slug>', target='<target>')}"
                 ),
             )
         if mode != "import":
@@ -1033,24 +1030,21 @@ class _PerplexityBase(CacheBackedHandler):
                 f"{self.spec.kind} put accepts only mode='import'",
                 options=["import"],
                 next=(
-                    f"put(kind={self.spec.kind!r}, id='<the query>', "
-                    "text='<paste report>', mode='import')"
+                    f"{render_verb('put', self.spec.kind, id='<the query>', text='<paste report>', mode='import')}"
                 ),
             )
         if not isinstance(id, str) or not id.strip():
             raise BadInput(
                 "import requires id= (the original Perplexity query)",
                 next=(
-                    f"put(kind={self.spec.kind!r}, id='<query>', "
-                    "text='...', mode='import')"
+                    f"{render_verb('put', self.spec.kind, id='<query>', text='...', mode='import')}"
                 ),
             )
         if not isinstance(text, str) or not text.strip():
             raise BadInput(
                 "import requires text= (the report body)",
                 next=(
-                    f"put(kind={self.spec.kind!r}, id='<query>', "
-                    "text='<paste report>', mode='import')"
+                    f"{render_verb('put', self.spec.kind, id='<query>', text='<paste report>', mode='import')}"
                 ),
             )
 
@@ -1156,7 +1150,7 @@ class WebsearchHandler(_PerplexityBase):
             "PAID (~$0.001/call): Perplexity Sonar - fast factual web "
             "search with inline citations (2–5s). Use for definitions, "
             "current events, quick lookups. Also accepts "
-            "put(mode='import') to register a free, web-UI-generated "
+            'create {"path": "websearch/put", "mode": "import"} to register a free, web-UI-generated '
             "answer as a $0 cache entry for the same query."
         ),
         supports_get=True,
@@ -1194,7 +1188,7 @@ class ThinkHandler(_PerplexityBase):
             "PAID (~$0.005/call): Perplexity Sonar Reasoning Pro - "
             "detailed analysis with explicit reasoning (5–30s). Use "
             "for comparisons, nuanced questions, multi-source synthesis. "
-            "Also accepts put(mode='import') to register a free, "
+            'Also accepts create {"path": "perplexity-reasoning/put", "mode": "import"} to register a free, '
             "web-UI-generated answer as a $0 cache entry."
         ),
         supports_get=True,
@@ -1238,7 +1232,7 @@ class ResearchHandler(_PerplexityBase):
             "Research - multi-step investigation with extensive "
             "citation. Use only when the question justifies the wait "
             "and spend. Pro subscribers can run the same query free "
-            "in the web UI, then put(mode='import') the result here "
+            'in the web UI, then create {"path": "perplexity-research/put", "mode": "import"} the result here '
             "to populate the cache at $0."
         ),
         supports_get=True,
@@ -1381,8 +1375,8 @@ def _readback_hint(kind: str, query: str, slug: str) -> str:
     names the slug + ``no_fetch=True`` form, which always resolves.
     """
     if _BARE_REFID_RE.match(query) or _BLOCK_HANDLE_RE.search(query):
-        return f"get(kind={kind!r}, id={slug!r}, no_fetch=True)"
-    return f"get(kind={kind!r}, id={query!r})"
+        return f"{render_verb('get', kind, id=slug, no_fetch=True)}"
+    return f"{render_verb('get', kind, id=query)}"
 
 
 _REASONING_TAG_RE = re.compile(

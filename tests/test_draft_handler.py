@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import base64
 import re
 from typing import Any
@@ -13,6 +12,7 @@ from precis.dispatch import Hub
 from precis.draft import lint as _draft_lint
 from precis.errors import BadInput, Gone, NotFound, ResultBudgetExceeded, Unsupported
 from precis.handlers.draft import DraftHandler
+from precis.mcpd import calls
 from precis.store.store import Store
 from tests.conftest import denonce
 from tests.factories import insert_gist
@@ -112,7 +112,7 @@ def test_recent_list_path_redirects_to_search(draft: DraftHandler, hub: Hub) -> 
     # names the real recovery path (search) instead of a bogus NotFound.
     with pytest.raises(BadInput, match="no '/recent' list view") as ei:
         draft.get(id="/recent")
-    assert "search(kind='draft'" in (ei.value.next or "")
+    assert 'search {"t": "draft"' in (ei.value.next or "")
 
 
 def test_dry_run_previews_text_edit_without_writing(
@@ -249,7 +249,7 @@ def test_put_code_chunk_kind_is_verbatim(draft: DraftHandler, hub: Hub) -> None:
         id="nt",
         chunk_kind="code",
         text=(
-            "put(kind='draft', id='dc999999999')  # ZQWX\n"
+            'create {"path": "draft/put", "id": "dc999999999"}  # ZQWX\n'
             f"**not bold** -- verbatim -- memory:{mem}\n\n"
             "second block stays in ONE chunk"
         ),
@@ -812,7 +812,7 @@ def test_delete_ref_level_id_soft_deletes_whole_draft(
     # whole-draft delete is confirm-gated like file kinds (gr494831 A4)
     with pytest.raises(BadInput) as ei:
         draft.delete(id="nt")
-    assert "confirm='delete-draft-nt'" in str(ei.value.next)
+    assert '"confirm": "delete-draft-nt"' in str(ei.value.next)
     with pytest.raises(BadInput):
         draft.delete(id="nt", confirm="delete-draft-other")
     assert hub.live_store.get_ref(kind="draft", id="nt") is not None
@@ -990,8 +990,8 @@ def test_span_cut_names_last_chunk_and_continuation(
     assert response.budget_fit is not None
     body = response.budget_fit(2048)
     assert "window cut at dc" in body
-    assert "get(kind='draft', id='dc" in body.split("next:")[-1]
-    assert f"id='{intro}+" in body.split("next:")[-1]
+    assert 'get {"path": "draft/get", "id": "dc' in body.split("next:")[-1]
+    assert f'"id": "{intro}+' in body.split("next:")[-1]
     assert "truncated: showing" not in body
 
 
@@ -1083,10 +1083,10 @@ def test_plain_list_budget_continuation(
     assert len(body.encode("utf-8")) <= 1600
     assert body.endswith(suffix)
     assert "truncated: showing" not in body
-    resume = re.search(r"next: get\(kind='draft', id='([^']+)'\)", body)
+    resume = _next_get_id(body)
     assert resume is not None
     shown = [int(cid) for cid in re.findall(r"^dc(\d+)  \[", body, re.M)]
-    remaining = hub.live_store.drafts.draft_relative_chunk_ids(resume[1])
+    remaining = hub.live_store.drafts.draft_relative_chunk_ids(resume)
     subtree = set(hub.live_store.drafts.draft_subtree_chunk_ids(container.dc))
     expected = [c.chunk_id for c in chunks if c.chunk_id in subtree]
     assert remaining is not None
@@ -1131,10 +1131,10 @@ def test_span_continuation_preserves_window_across_nested_heading(
         assert response.budget_fit is not None
         body = response.budget_fit(1300)
         shown.extend(int(cid) for cid in re.findall(r"^dc(\d+)  \[", body, re.M))
-        continuation = re.search(r"next: get\(kind='draft', id='([^']+)'\)", body)
+        continuation = _next_get_id(body)
         if continuation is None:
             break
-        handle = continuation[1]
+        handle = continuation
         continuations.append(handle)
         assert handle.startswith(anchor)
     else:
@@ -1180,7 +1180,7 @@ def test_heading_selector_resolves_to_its_chunk(draft: DraftHandler, hub: Hub) -
 
     with pytest.raises(BadInput, match="no live heading") as ei:
         draft.get(id="nt~No Such Heading")
-    assert "view='toc'" in str(ei.value.next)
+    assert '"view": "toc"' in str(ei.value.next)
 
 
 def test_heading_selector_ambiguous_names_handles(
@@ -1208,7 +1208,7 @@ def test_chunk_handle_in_view_points_at_id_form(draft: DraftHandler, hub: Hub) -
     dc = _order(hub, "nt")[0].dc
     with pytest.raises(BadInput, match="not a draft view") as ei:
         draft.get(id="nt", view=dc)
-    assert f"id='{dc}'" in str(ei.value.next)
+    assert f'"id": "{dc}"' in str(ei.value.next)
 
 
 def test_chunk_read_names_live_children(draft: DraftHandler, hub: Hub) -> None:
@@ -1230,7 +1230,7 @@ def test_chunk_read_names_live_children(draft: DraftHandler, hub: Hub) -> None:
 
     body = draft.get(id=intro).body
     assert "2 live child chunk(s)" in body
-    assert f"id='{intro}-0..2'" in body
+    assert f'"id": "{intro}-0..2"' in body
     # and the span read the hint names really does cover the subtree
     span = draft.get(id=f"{intro}-0..2").body
     assert "lead" in span and "tail" in span
@@ -1263,7 +1263,7 @@ def test_put_via_chunk_anchor_inserts_after(draft: DraftHandler, hub: Hub) -> No
     with pytest.raises(BadInput) as ei:
         draft.put(id=a, chunk_kind="paragraph", text="x", mode="import")
     assert "no modes" in str(ei.value)
-    assert "at={'after': 'dc<id>'}" in (ei.value.next or "")
+    assert '"at": {"after": "dc<id>"}' in (ei.value.next or "")
 
     # An explicit at= still wins placement; the anchor then only names
     # the draft. ``after:`` queues behind the anchor's queue (gr592767) —
@@ -1528,9 +1528,9 @@ def test_retired_chunk_read_names_event_and_restore(
     assert "mode=cascade" in out
     assert "Restore" in out
     # the restore call names the real draft slug and the chunk's own kind
-    assert "id='nt'" in out
-    assert "chunk_kind='paragraph'" in out
-    assert f"at={{'into': restored_{sec_h}, 'last': True}}" in out
+    assert '"id": "nt"' in out
+    assert '"chunk_kind": "paragraph"' in out
+    assert f'"at": {{"into": "restored_{sec_h}", "last": true}}' in out
 
 
 def test_retired_chunk_restore_targets_recreated_parent(
@@ -1555,9 +1555,9 @@ def test_retired_chunk_restore_targets_recreated_parent(
     out = draft.get(id=para_h).body
     assert "nested body" in out
     assert f"its ancestor {inner_h}" in out
-    assert f"id={inner_h!r}) to recover the parent first" in out
-    assert f"at={{'into': restored_{inner_h}, 'last': True}}" in out
-    assert f"at={{'after': '{para_h}'}}" not in out
+    assert f'"id": "{inner_h}"}} to recover the parent first' in out
+    assert f'"at": {{"into": "restored_{inner_h}", "last": true}}' in out
+    assert f'"at": {{"after": "{para_h}"}}' not in out
 
 
 def test_retired_chunk_under_live_parent_restores_into_ghost_slot(
@@ -1582,8 +1582,8 @@ def test_retired_chunk_under_live_parent_restores_into_ghost_slot(
     out = draft.get(id=para_h).body
     assert "drop me" in out
     # parent (sec) is live → after-self ghost slot, not an ``into`` anchor
-    assert f"at={{'after': '{para_h}'}}" in out
-    assert "'into'" not in out
+    assert f'"at": {{"after": "{para_h}"}}' in out
+    assert '"into"' not in out
 
 
 def test_retired_list_read_shows_items_and_restore(
@@ -1610,7 +1610,7 @@ def test_retired_list_read_shows_items_and_restore(
     assert "⚠ RETIRED" in out
     assert "mode=cascade" in out
     assert "Restore" in out
-    assert f"at={{'after': '{ulist.dc}'}}" in out  # root chunk → ghost slot
+    assert f'"at": {{"after": "{ulist.dc}"}}' in out  # root chunk → ghost slot
 
 
 def test_retired_heading_lists_retired_children(draft: DraftHandler, hub: Hub) -> None:
@@ -1641,8 +1641,8 @@ def test_retired_heading_lists_retired_children(draft: DraftHandler, hub: Hub) -
 
     out = draft.get(id=sec_h).body
     assert "⚠ RETIRED" in out
-    assert f"at={{'into': restored_{sec_h}, 'last': True}}" in out
-    assert f"at={{'into': restored_{sub_h}, 'last': True}}" in out
+    assert f'"at": {{"into": "restored_{sec_h}", "last": true}}' in out
+    assert f'"at": {{"into": "restored_{sub_h}", "last": true}}' in out
     assert p1_h in out and "first body" in out
     assert sub_h in out and "Sub" in out
     assert p2_h in out and "sub body" in out
@@ -1651,34 +1651,30 @@ def test_retired_heading_lists_retired_children(draft: DraftHandler, hub: Hub) -
     assert "Restore" in child and "first body" in child
 
 
+def _next_get_id(body: str) -> str | None:
+    """The id of the first ``get`` call after ``next:`` in a budget-cut body."""
+    for _span, _tool, _path, params in calls.extract(
+        body.partition("next:")[2], ("get",)
+    ):
+        return str(params["id"])
+    return None
+
+
 def _execute_restore(draft: DraftHandler, body: str) -> dict[str, str]:
     """Run the displayed calls with the handles returned by previous puts."""
     handles: dict[str, str] = {}
     for line in body.splitlines():
         if not line.startswith("restored_"):
             continue
-        assignment = ast.parse(line).body[0]
-        assert isinstance(assignment, ast.Assign)
-        target = assignment.targets[0]
-        call = assignment.value
-        assert isinstance(target, ast.Name) and isinstance(call, ast.Call)
+        name, _, text = line.partition(" = ")
+        _tool, path, params = calls.parse(text)
+        assert path == "draft/put"
         # Only placement values can refer to earlier acknowledgments.
-        for kwarg in call.keywords:
-            if kwarg.arg == "at":
-                assert isinstance(kwarg.value, ast.Dict)
-                kwarg.value.values = [
-                    ast.Constant(handles[value.id])
-                    if isinstance(value, ast.Name)
-                    else value
-                    for value in kwarg.value.values
-                ]
-        kwargs = {
-            kwarg.arg: ast.literal_eval(kwarg.value)
-            for kwarg in call.keywords
-            if kwarg.arg is not None
+        params["at"] = {
+            key: handles[value] if str(value).startswith("restored_") else value
+            for key, value in params["at"].items()
         }
-        assert kwargs.pop("kind") == "draft"
-        handles[target.id] = _dc(draft.put(**kwargs).body)
+        handles[name] = _dc(draft.put(**params).body)
     return handles
 
 
@@ -1712,8 +1708,8 @@ def test_retired_wrapper_restores_mixed_content_in_cascade_order(
 
     out = draft.get(id=sec).body
     assert "Previously removed" not in out
-    assert out.index("chunk_kind='olist'") < out.index("chunk_kind='code'")
-    assert out.index("chunk_kind='code'") < out.index("text='Final prose'")
+    assert out.index('"chunk_kind": "olist"') < out.index('"chunk_kind": "code"')
+    assert out.index('"chunk_kind": "code"') < out.index('"text": "Final prose"')
     handles = _execute_restore(draft, out)
     order = _order(hub, "nt")
     new_heading = next(c for c in order if c.dc == handles[f"restored_{sec}"])
@@ -1774,7 +1770,7 @@ def test_retired_list_recipe_preserves_nested_and_single_item_lists(
     assert heading is not None
     drafts.retire_chunk(heading.handle, mode="cascade")
     list_out = draft.get(id=sec).body
-    assert "text='- top\\n  - nested a\\n  - nested b\\n- second'" in list_out
+    assert '"text": "- top\\n  - nested a\\n  - nested b\\n- second"' in list_out
 
     handles = _execute_restore(draft, list_out)
     order = _order(hub, "nt")
@@ -1790,7 +1786,7 @@ def test_retired_list_recipe_preserves_nested_and_single_item_lists(
     assert lone_chunk is not None
     drafts.retire_chunk(lone_chunk.handle, mode="cascade")
     out = draft.get(id=lone_h).body
-    assert "chunk_kind='ulist', text='- stays alone'" in out
+    assert '"chunk_kind": "ulist", "text": "- stays alone"' in out
     handles = _execute_restore(draft, out)
     order = _order(hub, "nt")
     container = next(c for c in order if c.dc == handles[f"restored_{lone_h}"])
@@ -2298,7 +2294,7 @@ def test_promote_hint_on_inline_definition(draft: DraftHandler, hub: Hub) -> Non
     ).body
     # Inline def detected → promote hint, not an 'undefined' nag.
     assert "inline definition" in out
-    assert "chunk_kind='term'" in out and "MTVM" in out
+    assert '"chunk_kind": "term"' in out and "MTVM" in out
 
 
 def test_no_promote_hint_when_already_a_term(draft: DraftHandler, hub: Hub) -> None:
@@ -4521,15 +4517,15 @@ def test_delete_unknown_chunk_names_the_toc_listing(
     draft.put(id="nt", title="T", project=_proj(hub))
     with pytest.raises(NotFound, match="draft chunk 'dc999999' not found") as ei:
         draft.delete(id="dc999999")
-    assert "view='toc'" in str(ei.value.next)
-    assert "get(kind='draft'" in str(ei.value.next)
+    assert '"view": "toc"' in str(ei.value.next)
+    assert 'get {"path": "draft/get"' in str(ei.value.next)
 
 
 def test_get_unknown_chunk_names_the_toc_listing(draft: DraftHandler, hub: Hub) -> None:
     draft.put(id="nt", title="T", project=_proj(hub))
     with pytest.raises(NotFound, match="draft chunk 'dc999999' not found") as ei:
         draft.get(id="dc999999")
-    assert "view='toc'" in str(ei.value.next)
+    assert '"view": "toc"' in str(ei.value.next)
 
 
 def test_svg_figure_errors_carry_a_next(draft: DraftHandler, hub: Hub) -> None:

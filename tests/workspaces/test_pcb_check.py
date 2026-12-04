@@ -262,7 +262,7 @@ def test_source_read_failures_classify_as_unchecked(
     errors: dict[str, BaseException] = {
         "da404": RuntimeError("[error:NotFound] no such ref 'da404~dk0'"),
         "da500": RuntimeError(
-            "[error:BadInput] get(kind='datasheet') is not served by the "
+            '[error:BadInput] get {"path": "datasheet/get"} is not served by the '
             "sandbox read-only MCP: it answers corpus and local kinds only, "
             "never live-fetch or paid kinds\n  options: calc, cad, …"
         ),

@@ -1059,7 +1059,7 @@ def _draft_prose_kind_gate(store: Store, parent_ref_id: int) -> tuple[str, str] 
     kind = "markdown" if fmt.lower() in ("md", "markdown") else "tex"
     hint = (
         f"this project's deliverable is draft '{ident}' — write prose with "
-        f"put(kind='draft' ...) or edit(id='dc<id>') as the '## Draft' block "
+        f'create {{"path": "draft/put"}} or create {{"path": "draft/edit", "id": "dc<id>"}} as the \'## Draft\' block '
         f"in your prompt describes; the {kind} file kind is export-only output "
         f"here"
     )

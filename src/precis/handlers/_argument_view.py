@@ -31,6 +31,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from precis.errors import BadInput
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.utils import handle_registry
 
@@ -246,9 +247,9 @@ def render_argument_view(store: Store, ref: Ref) -> Response:
             f"view='argument' only applies to a memory tagged "
             f"'kind:lemma' or 'kind:inference' (id={ref.id} has neither)",
             next=(
-                "tag(kind='memory', id="
-                f"{ref.id}, add=['kind:inference']) if this is a reasoning "
-                "step, or see get(kind='skill', id='precis-argument-help')"
+                f"{render_verb('tag', 'memory', id=ref.id, add=['kind:inference'])}"
+                f" if this is a reasoning "
+                'step, or see get {"path": "skill/get", "id": "precis-argument-help"}'
             ),
         )
 

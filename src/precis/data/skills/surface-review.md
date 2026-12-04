@@ -43,12 +43,11 @@ The territory is already well-populated — this pass's job is to put
 
 - First `git fetch origin main` and rebase: every "is it unfixed?" check
   below reads this tree, and a stale tree files fixed bugs.
-- `search(kind='gripe', status='open', page_size=100)` — **no `q=`**. Adding
+- `search {"t": "gripe", "status": "open", "page_size": 100}` — **no `q=`**. Adding
   one turns a complete enumeration into a ranked filter and the count
   silently drops. Not `tags=['STATUS:open']`: that is the literal untriaged
   cohort, which auto-triage keeps empty.
-- the spec graph's surface family (`search(kind='memory', tags=['spec:*'],
-  view='toc')`): `mcp-surface-economy`,
+- the spec graph's surface family (`search {"t": "memory", "tags": ["spec:*"], "view": "toc"}`): `mcp-surface-economy`,
   `capability-discovery-on-a-sprawling-surface`, `vocab-compaction`,
   `token-review-hook-gaps`, `llm-prompt-surface-audit`,
   `tick-tool-lists-and-discovery-reflex`, `skill-eval-executed-runner`;
@@ -114,9 +113,9 @@ finding you are about to file:
 ## 6. File — attach first, mint last
 
 - **Default:** append the measurement to the existing item. A spec section
-  takes the measurement in its body (one claim, `edit(kind='memory', …)`);
+  takes the measurement in its body (one claim, `create {"path": "memory/edit"}`);
   a gripe gets a comment via
-  `put(kind='gripe', id=N, text='…')` (there is no `edit(kind='gripe')`).
+  `create {"path": "gripe/put", "id": "<N>", "text": "…"}` (there is no `create {"path": "gripe/edit"}`).
 - **Mint a gripe** only for a confirmed-live cause nothing covers, and route
   it through the `gripe-filer` agent so its dedup step runs.
 - **Fix in-session** the cheap ones: error wording, a skill's vocabulary, a

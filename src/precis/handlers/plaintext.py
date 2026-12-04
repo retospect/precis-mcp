@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import datetime
 import hashlib
+import json
 import logging
 import os
 import re
@@ -45,6 +46,7 @@ from precis.handlers._readonly_fs import is_readonly_fs_error
 from precis.handlers._readonly_fs import translate_readonly_fs as _translate_readonly_fs
 from precis.handlers._roots import MirrorRoot
 from precis.handlers._slug_ref_shared import reject_chunk_or_path_view
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import ArgsSpec, Handler, KindSpec
 from precis.response import Response
 from precis.store import SEMANTIC_DISTANCE_FLOOR, Ref
@@ -262,8 +264,8 @@ def _listing_truncation_notice(kind: str, count: int, budget_s: float) -> str:
     return (
         f"\n\n⚠ listing truncated at {count} file(s) (walk budget "
         f"{budget_s:.0f}s) — PRECIS_ROOT is too large to list in full. "
-        f"Narrow with search(kind='{kind}', q='...') to find a file by "
-        "content, or get(id='<slug>') directly if you already know it."
+        f"Narrow with {render_verb('search', kind, q='...')} to find a file by "
+        f"content, or {render_verb('get', kind, id='<slug>')} directly if you already know it."
     )
 
 
@@ -530,7 +532,7 @@ class PlaintextHandler(Handler):
         if alias is not None and self.mirrors[alias].ro:
             raise Unsupported(
                 f"{self._KIND} root {alias!r} is read-only: {slug!r} is a mirror",
-                next=f"get(kind='{self._KIND}', id={slug!r}) reads it; "
+                next=f"{render_verb('get', self._KIND, id=slug)} reads it; "
                 "link/tag it from the graph instead",
             )
 
@@ -563,7 +565,7 @@ class PlaintextHandler(Handler):
         if path_view is not None:
             raise BadInput(
                 f"q= (find-in-ref) doesn't combine with a /{path_view} path",
-                next=f"get(kind='{self._KIND}', id='{slug}', q={str(q).strip()!r})",
+                next=f"{render_verb('get', self._KIND, id=str(slug), q=str(q).strip())}",
             )
         ref = self._require_existing_file(slug)
         blocks = self.store.chunks.list_chunks_for_ref(ref.id)
@@ -603,7 +605,7 @@ class PlaintextHandler(Handler):
                 raise NotFound(
                     f"no block intersects L{sel.line_start}-{sel.line_end} "
                     f"in {ref.slug!r}",
-                    next=f"get(kind='{self._KIND}', id='{ref.slug}/raw')",
+                    next=f"{render_verb('get', self._KIND, id=f'{ref.slug}/raw')}",
                 )
             return scoped
         if sel.is_pos:
@@ -612,7 +614,7 @@ class PlaintextHandler(Handler):
             except ValueError as exc:
                 raise BadInput(
                     f"unparseable pos selector: {sel.value!r}",
-                    next=f"get(kind='{self._KIND}', id='{ref.slug}~SLUG')",
+                    next=f"{render_verb('get', self._KIND, id=f'{ref.slug}~SLUG')}",
                 ) from exc
             block = self.store.chunks.get_chunk(ref.id, pos=pos)
         else:
@@ -624,7 +626,7 @@ class PlaintextHandler(Handler):
         if block is None:
             raise NotFound(
                 f"no {self._block_noun()} at ~{sel.value} in {ref.slug!r}",
-                next=f"get(kind='{self._KIND}', id='{ref.slug}')",
+                next=f"{render_verb('get', self._KIND, id=str(ref.slug))}",
             )
         return [block]
 
@@ -677,7 +679,7 @@ class PlaintextHandler(Handler):
         if sel is not None and effective_view is not None:
             raise BadInput(
                 f"cannot combine block selector with view={effective_view!r}",
-                next=f"get(kind='{self._KIND}', id='{slug}~SLUG') or '{slug}/raw'",
+                next=f"{render_verb('get', self._KIND, id=f'{slug}~SLUG')} or '{slug}/raw'",
             )
 
         if sel is not None:
@@ -727,7 +729,7 @@ class PlaintextHandler(Handler):
                 limit=a.get("limit"),
                 cursor=a.get("cursor"),
             )
-        nexts = [f"get(kind='{self._KIND}', id='{slug}/raw')"]
+        nexts = [f"{render_verb('get', self._KIND, id=f'{slug}/raw')}"]
         # A very common cause of "unknown view": the caller passed an
         # extensionless *path* (e.g. id='tex/graphene'), which the id
         # parser split into slug='tex' + view='graphene'. When the
@@ -776,7 +778,7 @@ class PlaintextHandler(Handler):
         if q is None or not q.strip():
             raise BadInput(
                 "search requires q=",
-                next=f"search(kind='{self._KIND}', q='your query')",
+                next=f"{render_verb('search', self._KIND, q='your query')}",
             )
 
         scope_ref_id: int | None = None
@@ -788,7 +790,7 @@ class PlaintextHandler(Handler):
             if self._tombstone(scope) is not None:
                 raise Gone(
                     f"{self._KIND} file {scope!r} is deleted",
-                    next=f"search(kind='{self._KIND}', q={q.strip()!r}) "
+                    next=f"{render_verb('search', self._KIND, q=q.strip())} "
                     "to search live files",
                 )
             scope_ref = self.ensure_ingested(scope, missing_ok=True)
@@ -817,11 +819,11 @@ class PlaintextHandler(Handler):
             body += render_next_section(
                 [
                     (
-                        f"search(kind='{self._KIND}', q={q!r}, page_size=50)",
+                        f"{render_verb('search', self._KIND, q=q, page_size=50)}",
                         "widen the lexical net",
                     ),
                     (
-                        f"search(kind='{self._KIND}', q={q!r}, scope='<file-slug>')",
+                        f"{render_verb('search', self._KIND, q=q, scope='<file-slug>')}",
                         "search inside a specific file",
                     ),
                 ]
@@ -938,7 +940,7 @@ class PlaintextHandler(Handler):
             raise BadInput(
                 f"mode={mode!r} is not accepted on put for kind={self._KIND!r}",
                 next=(
-                    f"use edit(kind='{self._KIND}', id=..., mode={new_mode!r}, ...) "
+                    f"use {render_verb('edit', self._KIND, id='<id>', mode=new_mode)} "
                     "for region edits"
                 ),
             )
@@ -946,7 +948,7 @@ class PlaintextHandler(Handler):
             raise BadInput(
                 f"mode='delete' is not accepted on put for kind={self._KIND!r}",
                 next=(
-                    f"use delete(kind='{self._KIND}', id='slug~SLUG') for region "
+                    f"use {render_verb('delete', self._KIND, id='slug~SLUG')} for region "
                     "deletes"
                 ),
             )
@@ -961,7 +963,7 @@ class PlaintextHandler(Handler):
             raise BadInput(
                 f"mode= is required and must be 'create' (got {mode!r})",
                 options=["create"],
-                next=f"put(kind='{self._KIND}', name='foo', text='...')  # mode defaults to create when name= is passed",
+                next=f"{render_verb('put', self._KIND, name='foo', text='...')}  # mode defaults to create when name= is passed",
             )
         # Slug-only convention path: when the caller passes ``name=``
         # AND a workspace is ambient (``PRECIS_WORKSPACE`` env), the
@@ -975,7 +977,7 @@ class PlaintextHandler(Handler):
         if id is None:
             raise BadInput(
                 "put requires id= (the file path / slug) or name= (workspace-routed)",
-                next=f"put(kind='{self._KIND}', name='<short>', text='...', mode='create')",
+                next=f"{render_verb('put', self._KIND, name='<short>', text='...', mode='create')}",
             )
         # Extension hint: the caller's raw id (e.g. ``./references.bib``)
         # tells us which extension they want. ``_parse_file_id`` strips
@@ -1021,12 +1023,12 @@ class PlaintextHandler(Handler):
             raise BadInput(
                 f"file already exists: {slug!r}",
                 next=(
-                    f"get(kind='{self._KIND}', id='{slug}/toc') to list "
+                    f"{render_verb('get', self._KIND, id=f'{slug}/toc')} to list "
                     "block slugs, then "
-                    f"edit(kind='{self._KIND}', id='{slug}~<block>', "
-                    "mode='replace', text='...') to rewrite one block, or "
-                    f"edit(kind='{self._KIND}', id={slug!r}, "
-                    "mode='find-replace', find='old', text='new') for a "
+                    f"{render_verb('edit', self._KIND, id=f'{slug}~<block>', mode='replace', text='...')}"
+                    " to rewrite one block, or "
+                    f"{render_verb('edit', self._KIND, id=slug, mode='find-replace', find='old', text='new')}"
+                    " for a "
                     "surgical splice"
                 ),
             )
@@ -1113,7 +1115,7 @@ class PlaintextHandler(Handler):
             raise BadInput(
                 "append requires text=",
                 next=(
-                    f"edit(kind='{self._KIND}', id={slug!r}, text='...', mode='append')"
+                    f"{render_verb('edit', self._KIND, id=slug, text='...', mode='append')}"
                 ),
             )
         path = self._resolve_path(slug, must_exist=True)
@@ -1153,18 +1155,16 @@ class PlaintextHandler(Handler):
                 "mode='replace' requires a block selector - "
                 "id='slug~BLOCK' (or id='slug~L42-58' for a line range)",
                 next=(
-                    f"get(kind='{self._KIND}', id='{slug}/toc') to list "
+                    f"{render_verb('get', self._KIND, id=f'{slug}/toc')} to list "
                     "block slugs, then "
-                    f"edit(kind='{self._KIND}', id='{slug}~<block>', "
-                    "mode='replace', text='...')"
+                    f"{render_verb('edit', self._KIND, id=f'{slug}~<block>', mode='replace', text='...')}"
                 ),
             )
         if text is None:
             raise BadInput(
                 "replace requires text=",
                 next=(
-                    f"edit(kind='{self._KIND}', id='{slug}~{sel.value}', "
-                    "mode='replace', text='...')"
+                    f"{render_verb('edit', self._KIND, id=f'{slug}~{sel.value}', mode='replace', text='...')}"
                 ),
             )
         path = self._resolve_path(slug, must_exist=True)
@@ -1190,7 +1190,7 @@ class PlaintextHandler(Handler):
             raise NotFound(
                 msg,
                 options=options or None,
-                next=f"get(kind='{self._KIND}', id='{slug}')",
+                next=f"{render_verb('get', self._KIND, id=str(slug))}",
             )
         new_lines = text.rstrip("\n").split("\n")
         _replace_lines(path, target.line_start, target.line_end, new_lines)
@@ -1222,7 +1222,7 @@ class PlaintextHandler(Handler):
         if sel is None:
             raise BadInput(
                 "delete requires a block selector - id='slug~BLOCK'",
-                next=f"delete(kind='{self._KIND}', id='{slug}~BLOCK')",
+                next=f"{render_verb('delete', self._KIND, id=f'{slug}~BLOCK')}",
             )
         path = self._resolve_path(slug, must_exist=True)
         blocks = self._parse_blocks(path.read_text(encoding="utf-8"))
@@ -1232,7 +1232,7 @@ class PlaintextHandler(Handler):
             raise NotFound(
                 f"{self._block_noun()} {sel.value!r} not found in {slug!r}",
                 options=options or None,
-                next=f"get(kind='{self._KIND}', id='{slug}')",
+                next=f"{render_verb('get', self._KIND, id=str(slug))}",
             )
         deleted_pos = target.pos
         deleted_slug = target.slug
@@ -1259,10 +1259,13 @@ class PlaintextHandler(Handler):
         ``args={'confirm': …}`` hint would retire the ref with no
         reason recorded (td740049 review of gr676962).
         """
-        call = f"delete(kind='{self._KIND}', id={slug!r}"
-        if reason and reason.strip():
-            call += f", reason={reason.strip()!r}"
-        return call + f", args={{'confirm': 'delete-file-{slug}'}})"
+        return render_verb(
+            "delete",
+            self._KIND,
+            id=slug,
+            reason=reason.strip() if reason and reason.strip() else None,
+            confirm=f"delete-file-{slug}",
+        )
 
     def _delete_file(
         self, slug: str, *, dry_run: bool = False, reason: str | None = None
@@ -1322,7 +1325,7 @@ class PlaintextHandler(Handler):
         if ref is not None and ref.retired_at is not None:
             raise Gone(
                 f"{self._KIND} file {slug!r} is already deleted",
-                next=f"get(kind='{self._KIND}') to list live files",
+                next=f"{render_verb('get', self._KIND)} to list live files",
             )
         file_existed = path.exists()
         if not file_existed and ref is None:
@@ -1368,7 +1371,7 @@ class PlaintextHandler(Handler):
                 raise Gone(
                     f"{self._KIND} file {slug!r} was already deleted "
                     f"(ref id={ref.id} retired concurrently)",
-                    next=f"get(kind='{self._KIND}') to list live files",
+                    next=f"{render_verb('get', self._KIND)} to list live files",
                 ) from None
         if file_existed:
             try:
@@ -1395,7 +1398,7 @@ class PlaintextHandler(Handler):
                         f"rolled back either: {restore_exc}. The ref is "
                         "retired while the file remains on disk — "
                         "investigate before re-deleting",
-                        next=f"get(kind='{self._KIND}', id={slug!r}) to "
+                        next=f"{render_verb('get', self._KIND, id=slug)} to "
                         "inspect the ref state",
                     ) from exc
                 if restored:
@@ -1534,7 +1537,7 @@ class PlaintextHandler(Handler):
                 raise NotFound(
                     f"{self._block_noun()} {sel.value!r} not found in {slug!r}",
                     options=options or None,
-                    next=f"get(kind='{self._KIND}', id='{slug}')",
+                    next=f"{render_verb('get', self._KIND, id=str(slug))}",
                 )
             op = EditOp(
                 op=op.op,
@@ -1748,10 +1751,12 @@ class PlaintextHandler(Handler):
             # would silently drop it (td740049 review of gr676962).
             # The hint replays the caller's own selector and preview
             # flag so the retry drops only reason= (td740049 review).
-            retry = f"delete(kind='{self._KIND}', id={f'{slug}~{sel.value}'!r}"
-            if dry_run:
-                retry += ", dry_run=True"
-            retry += ")"
+            retry = render_verb(
+                "delete",
+                self._KIND,
+                id=f"{slug}~{sel.value}",
+                dry_run=True if dry_run else None,
+            )
             raise BadInput(
                 f"reason= applies to whole-file delete on {self._KIND} — "
                 "a region delete rewrites the file and retires no ref, "
@@ -1770,7 +1775,7 @@ class PlaintextHandler(Handler):
                 raise NotFound(
                     f"{self._block_noun()} {sel.value!r} not found in {slug!r}",
                     options=self._block_miss_options(blocks, sel) or None,
-                    next=f"get(kind={self._KIND!r}, id={slug!r})",
+                    next=f"{render_verb('get', self._KIND, id=slug)}",
                 )
             return Response(
                 body=(
@@ -1785,11 +1790,11 @@ class PlaintextHandler(Handler):
                 raise BadInput(
                     (
                         f"delete on {self._KIND} requires a block selector - "
-                        f"id='{slug}~SLUG' - or args={{'confirm': {expected_confirm!r}}} "
+                        f"id='{slug}~SLUG' - or \"confirm\": {json.dumps(expected_confirm, ensure_ascii=False, default=str)} "
                         "to remove the whole file"
                     ),
                     next=(
-                        f"delete(kind='{self._KIND}', id='{slug}~SLUG') "
+                        f"{render_verb('delete', self._KIND, id=f'{slug}~SLUG')} "
                         "to remove a paragraph, or "
                         f"{self._delete_file_call(slug, reason)} to remove the file"
                     ),
@@ -2118,9 +2123,9 @@ class PlaintextHandler(Handler):
         candidates = list(slug_map)
         suggestions = nearest_slugs(slug, candidates)
         next_hint = (
-            f"get(kind='{self._KIND}', id={suggestions[0]!r})"
+            f"{render_verb('get', self._KIND, id=suggestions[0])}"
             if suggestions
-            else f"get(kind='{self._KIND}') to list every known file"
+            else f"{render_verb('get', self._KIND)} to list every known file"
         )
         kind_prefix = f"{self._KIND}--"
         if slug.startswith(kind_prefix) and slug[len(kind_prefix) :]:
@@ -2168,12 +2173,10 @@ class PlaintextHandler(Handler):
         if h_chunk and h_kind in _no_chunk_handle_read_kinds():
             recovery = (
                 f"{h_kind} chunks have no handle read — they show "
-                f"under the owning ref (get(kind={h_kind!r}, id=<ref>))"
+                f"under the owning ref ({render_verb('get', h_kind, id='<ref>')})"
             )
         else:
-            recovery = (
-                f"get(id={slug!r}) resolves the handle to its own kind (no kind=)"
-            )
+            recovery = f"{render_verb('get', None, id=slug)} resolves the handle to its own kind (no kind=)"
         raise BadInput(
             f"{slug!r} is a {h_kind} {'chunk ' if h_chunk else ''}handle, "
             f"not a {self._KIND} file slug",
@@ -2230,7 +2233,7 @@ class PlaintextHandler(Handler):
         if self._tombstone(slug) is not None:
             raise Gone(
                 f"{self._KIND} file {slug!r} is deleted",
-                next=f"get(kind='{self._KIND}') to list live files",
+                next=f"{render_verb('get', self._KIND)} to list live files",
             )
         ref = self.ensure_ingested(slug, missing_ok=True)
         if ref is None:
@@ -2256,7 +2259,7 @@ class PlaintextHandler(Handler):
         if self._tombstone(slug) is not None:
             raise Gone(
                 f"{self._KIND} file {slug!r} is deleted",
-                next=f"get(kind='{self._KIND}') to list live files",
+                next=f"{render_verb('get', self._KIND)} to list live files",
             )
         ref = self.store.get_ref(kind=self._KIND, id=slug)
         if ref is None:
@@ -2320,8 +2323,7 @@ class PlaintextHandler(Handler):
             return Response(
                 body=(
                     f"no {self._KIND} files in workspace\n"
-                    f"create one with put(kind='{self._KIND}', id='SLUG', "
-                    "text='...', mode='create')"
+                    f"create one with {render_verb('put', self._KIND, id='SLUG', text='...', mode='create')}"
                 )
             )
 
@@ -2348,10 +2350,10 @@ class PlaintextHandler(Handler):
             )
         body += render_next_section(
             [
-                (f"get(kind='{self._KIND}', id='<slug>')", "open a file"),
-                (f"get(kind='{self._KIND}', id='<slug>/raw')", "full source"),
+                (f"{render_verb('get', self._KIND, id='<slug>')}", "open a file"),
+                (f"{render_verb('get', self._KIND, id='<slug>/raw')}", "full source"),
                 (
-                    f"search(kind='{self._KIND}', q='...', scope='<slug>')",
+                    f"{render_verb('search', self._KIND, q='...', scope='<slug>')}",
                     "search inside one file",
                 ),
             ]
@@ -2443,13 +2445,13 @@ class PlaintextHandler(Handler):
             (first_block[0].slug or first_block[0].ord) if first_block else "SLUG"
         )
         return [
-            (f"get(kind='{self._KIND}', id='{ref.slug}/raw')", "full source"),
+            (f"{render_verb('get', self._KIND, id=f'{ref.slug}/raw')}", "full source"),
             (
-                f"get(kind='{self._KIND}', id='{ref.slug}~{sample_selector}')",
+                f"{render_verb('get', self._KIND, id=f'{ref.slug}~{sample_selector}')}",
                 "read one paragraph by slug",
             ),
             (
-                f"search(kind='{self._KIND}', q='...', scope='{ref.slug}')",
+                f"{render_verb('search', self._KIND, q='...', scope=str(ref.slug))}",
                 "search inside this file",
             ),
         ]
@@ -2463,14 +2465,14 @@ class PlaintextHandler(Handler):
             except ValueError as exc:
                 raise BadInput(
                     f"unparseable pos selector: {sel.value!r}",
-                    next=f"get(kind='{self._KIND}', id='{ref.slug}~SLUG')",
+                    next=f"{render_verb('get', self._KIND, id=f'{ref.slug}~SLUG')}",
                 ) from exc
             block = self.store.chunks.get_chunk(ref.id, pos=pos)
             if block is None:
                 raise NotFound(
                     f"no {self._block_noun()} at ~{pos} in {ref.slug!r}",
                     next=(
-                        f"get(id='{handle_registry.format_handle(self._KIND, ref.id)}')"
+                        f"{render_verb('get', None, id=str(handle_registry.format_handle(self._KIND, ref.id)))}"
                     ),
                 )
         else:
@@ -2505,8 +2507,7 @@ class PlaintextHandler(Handler):
                         msg,
                         options=options or None,
                         next=(
-                            "get(id="
-                            f"'{handle_registry.format_handle(self._KIND, ref.id)}')"
+                            f"{render_verb('get', None, id=str(handle_registry.format_handle(self._KIND, ref.id)))}"
                         ),
                     )
         handle = (
@@ -2521,18 +2522,17 @@ class PlaintextHandler(Handler):
         body += render_next_section(
             [
                 (
-                    f"get(id='{record_handle}')",
+                    f"{render_verb('get', None, id=str(record_handle))}",
                     "back to overview",
                 ),
                 (
                     (
-                        f"edit(kind='{self._KIND}', id='{handle}', "
-                        "text='...', mode='replace')"
+                        f"{render_verb('edit', self._KIND, id=str(handle), text='...', mode='replace')}"
                     ),
                     "edit this paragraph",
                 ),
                 (
-                    f"delete(kind='{self._KIND}', id='{handle}')",
+                    f"{render_verb('delete', self._KIND, id=str(handle))}",
                     "delete this paragraph",
                 ),
             ]
@@ -2584,7 +2584,9 @@ class PlaintextHandler(Handler):
         if not matched:
             raise NotFound(
                 (f"no block intersects L{line_start}-{line_end} in {ref.slug!r}"),
-                next=(f"get(id='{handle_registry.format_handle(self._KIND, ref.id)}')"),
+                next=(
+                    f"{render_verb('get', None, id=str(handle_registry.format_handle(self._KIND, ref.id)))}"
+                ),
             )
         pieces: list[str] = []
         for b in matched:
@@ -2604,11 +2606,11 @@ class PlaintextHandler(Handler):
         body += render_next_section(
             [
                 (
-                    f"get(kind='{self._KIND}', id='{ref.slug}~{first_name}')",
+                    f"{render_verb('get', self._KIND, id=f'{ref.slug}~{first_name}')}",
                     "re-fetch the first matched block by slug",
                 ),
                 (
-                    f"get(kind='{self._KIND}', id='{ref.slug}/raw')",
+                    f"{render_verb('get', self._KIND, id=f'{ref.slug}/raw')}",
                     "full source",
                 ),
             ]
@@ -2678,7 +2680,7 @@ class PlaintextHandler(Handler):
             raise BadInput(
                 f"{workspace_relpath!r} is workspace-generated, not writable via put",
                 next=(
-                    "refs.bib regenerates from kind='citation' refs; mint "
+                    "refs.bib regenerates from citation refs; mint "
                     "citations instead of writing the bib directly"
                 ),
             )
@@ -2798,7 +2800,7 @@ class PlaintextHandler(Handler):
             raise NotFound(
                 f"{self._KIND} file {slug!r} not found on disk",
                 next=(
-                    f"put(kind='{self._KIND}', id='<slug>', text='...', mode='create')"
+                    f"{render_verb('put', self._KIND, id='<slug>', text='...', mode='create')}"
                 ),
             )
         return path

@@ -130,9 +130,9 @@ def render_brief(chain_root: Ref, jobs: list[dict[str, Any]]) -> str:
             f"status={job['status']} wall={meta.get('wall_s', '?')}s"
         )
     lines.append(
-        "\nHow to read: get(kind='job', id=<id>) shows the launch event and the "
-        "summary; get(kind='job', id=<id>, view='events') shows the full event log "
-        "where offered; get(kind='agentlog', id='/recent') lists session logs. "
+        '\nHow to read: get {"path": "job/get", "id": "<id>"} shows the launch event and the '
+        'summary; get {"path": "job/get", "id": "<id>", "view": "events"} shows the full event log '
+        'where offered; get {"path": "agentlog/get", "id": "/recent"} lists session logs. '
         "First-run rule: if a job's transcript (tool calls and their results) is "
         'not reachable through the MCP, file ONE gripe titled "transcript audit: '
         '<lane> job transcript not reachable through the MCP (jo<id>)" with what '
@@ -145,13 +145,13 @@ def render_brief(chain_root: Ref, jobs: list[dict[str, Any]]) -> str:
         "caused by harness or environment, not by the code. Threshold: a pattern "
         "must have cost five or more tool calls or two or more identical retries. "
         "At most three gripes per audit.\n\n"
-        "Dedup: search(kind='gripe', q='<the pattern>') first; skip a pattern an "
+        'Dedup: search {"t": "gripe", "q": "<the pattern>"} first; skip a pattern an '
         "open gripe already names.\n\n"
-        "Gripe shape: put(kind='gripe', title='<skill or MCP affordance>: <what "
-        "wasted the calls>', text=<body>), body carrying the job handle and turn "
+        'Gripe shape: create {"path": "gripe/put", "title": "<skill or MCP affordance>: <what wasted the calls>", "text": "<body>"}'
+        ", body carrying the job handle and turn "
         "range, what the agent did, what the surface should have offered, and "
         "the fix shape (file or skill name); tag audit:transcript; then "
-        "link(kind='gripe', id=<gid>, target='job:<id>', rel='supported-by').\n\n"
+        'create {"path": "gripe/link", "id": "<gid>", "target": "job:<id>", "rel": "supported-by"}.\n\n'
         'Close: append a comment to this todo starting "handoff: audit read <n> '
         'jobs, filed <k> gripes: gr..." and end the session. No commits.'
     )

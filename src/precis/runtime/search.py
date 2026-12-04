@@ -61,6 +61,7 @@ from precis.errors import (
     Unsupported,
     Upstream,
 )
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import Handler
 from precis.response import Response
 from precis.runtime._shared import CROSS_KIND_ALIASES as _CROSS_KIND_ALIASES
@@ -472,7 +473,7 @@ _NON_PRODUCTION_EMBEDDER_MARKER = (
     "_(⚠ embedder={backend!r} is non-production — the semantic leg ran "
     "against a deterministic mock vector, not a trained model; treat any "
     "apparent absence here as unproven, not confirmed. See "
-    "get(kind='skill', id='precis-status') for the active backend.)_"
+    'get {{"path": "skill/get", "id": "precis-status"}} for the active backend.)_'
 )
 
 #: Variant for the cross-kind fan-out's up-front leg skip (gr628278):
@@ -482,7 +483,7 @@ _NON_PRODUCTION_EMBEDDER_MARKER = (
 _NON_PRODUCTION_EMBEDDER_SKIPPED_MARKER = (
     "_(⚠ embedder={backend!r} is non-production — the semantic leg was "
     "skipped up front (a mock vector can only rank hash noise); results "
-    "are lexical-only. See get(kind='skill', id='precis-status') for "
+    'are lexical-only. See get {{"path": "skill/get", "id": "precis-status"}} for '
     "the active backend.)_"
 )
 
@@ -529,21 +530,21 @@ def _stamp_non_production_embedder(
 
 
 def _search_call_text(kind: str | None, args: dict[str, Any], drop: set[str]) -> str:
-    """Render ``search(…)`` over ``args`` minus ``drop``.
+    """Render the search call over ``args`` minus ``drop``, in the call form.
 
     Builds the literal ``next=`` hint — a copy-pasteable call that works
-    (mcp-authoring rule 2), not prose. ``kind`` is the kind the
-    interception ran under (popped off ``args`` before dispatch — ``None``
-    when the call omitted it).
+    (mcp-authoring rule 2), not prose: ``search {"t": "<kind>", "q": …}``.
+    ``kind`` is the kind the interception ran under (popped off ``args``
+    before dispatch — ``None`` when the call omitted it, which leaves ``t``
+    out); :func:`precis.mcpd.verbcall.render_verb` owns that rule.
 
-    Only the slim-advertised core params
-    (:data:`~precis.runtime.dispatch.CORE_PARAMS` for ``search``) render
-    top-level; every other key — a dispatch-payload key, a nested
-    ``args=`` key or a resolved-facet origin alike — renders inside one
-    ``args={…}`` dict (gr608575). The slim wrapper deprecates the
-    top-level spelling of every non-core param, so a hint that
-    re-rendered them top-level aimed the caller back at the deprecated
-    form its own note named.
+    ``args`` is the dispatch payload, so the old split survives: the
+    slim-advertised core params (:data:`~precis.runtime.dispatch.CORE_PARAMS`
+    for ``search``) are top-level keys and every other key — a
+    dispatch-payload key, a nested ``args=`` key or a resolved-facet origin
+    alike — travels as one nested ``args`` dict that ``render_verb`` writes
+    flat (a key nested in the old ``args`` keeps its own spelling, for
+    example the resume ``offset``).
 
     Two things never render: ``__``-prefixed dispatch-internal keys and
     the ``exclude_ref_ids``/``include_ref_ids`` channel when a facet
@@ -558,12 +559,12 @@ def _search_call_text(kind: str | None, args: dict[str, Any], drop: set[str]) ->
     top_level = frozenset(CORE_PARAMS["search"]) - {"kind", "args"}
     resolved = args.get(RESOLVED_FACETS_KEY)
     resolved_map = resolved if isinstance(resolved, dict) else {}
-    parts = [f"kind={kind!r}"] if kind is not None else []
+    flat: dict[str, Any] = {}
     nested: dict[str, Any] = {}
 
     def _emit(k: str, v: Any) -> None:
         if k in top_level:
-            parts.append(f"{k}={v!r}")
+            flat[k] = v
         else:
             nested[k] = v
 
@@ -590,8 +591,8 @@ def _search_call_text(kind: str | None, args: dict[str, Any], drop: set[str]) ->
             if k not in drop and v is not None:
                 _emit(k, v)
     if nested:
-        parts.append(f"args={nested!r}")
-    return f"search({', '.join(parts)})"
+        flat["args"] = nested
+    return render_verb("search", kind, **flat)
 
 
 #: A hit row on the markdown render starts ``\n## <rank>. `` — the
@@ -698,7 +699,7 @@ class SearchMixin(RuntimeShape):
             if value is not None and args.get("exhausted") is not None:
                 raise BadInput(
                     "exhausted was passed twice",
-                    next="search(kind='paper', view='stubs', args={'exhausted': True})",
+                    next='search {"t": "paper", "view": "stubs", "exhausted": true}',
                 )
             args = {**args, "__extras__": remaining}
             if value is not None:
@@ -708,7 +709,7 @@ class SearchMixin(RuntimeShape):
             args,
             consumed=_STUBS_VIEW_CONSUMED,
             shape="a view='stubs' backlog listing",
-            next="search(kind='paper', view='stubs')",
+            next='search {"t": "paper", "view": "stubs"}',
             tolerated=_PAGE_TOLERATED,
         )
         store = self.hub.store
@@ -722,7 +723,7 @@ class SearchMixin(RuntimeShape):
         if exhausted is not None and not isinstance(exhausted, bool):
             raise BadInput(
                 "args['exhausted'] must be a boolean",
-                next="search(kind='paper', view='stubs', args={'exhausted': True})",
+                next='search {"t": "paper", "view": "stubs", "exhausted": true}',
             )
         exhausted = bool(exhausted)
         stub_filters: dict[str, Any] = {
@@ -737,24 +738,24 @@ class SearchMixin(RuntimeShape):
         if normalized == "datasheet":
             if exhausted:
                 raise BadInput(
-                    "args={'exhausted': True} is paper-only — datasheet "
+                    '"exhausted": true is paper-only — datasheet '
                     "stubs have no fetch state (their fill is a manual "
                     "named drop)",
-                    next=(
-                        "search(kind='paper', view='stubs', args={'exhausted': True})"
-                    ),
+                    next=('search {"t": "paper", "view": "stubs", "exhausted": true}'),
                 )
             return self._datasheet_stubs(args, store=store, stub_filters=stub_filters)
         if normalized != "paper" and normalized not in _CROSS_KIND_ALIASES:
             raise BadInput(
                 f"view='stubs' has no {normalized!r} backlog",
                 options=["paper", "datasheet"],
-                next="search(kind='datasheet', view='stubs')",
+                next='search {"t": "datasheet", "view": "stubs"}',
             )
 
         n = int(args.get("n") or args.get("page_size") or self._STUBS_DEFAULT_N)
         if n < 1:
-            raise BadInput("n must be >= 1", next="search(view='stubs', page_size=25)")
+            raise BadInput(
+                "n must be >= 1", next='search {"view": "stubs", "page_size": 25}'
+            )
 
         rows = store.stub_backlog(limit=n, exhausted=exhausted, **stub_filters)
         filtered = (
@@ -773,7 +774,7 @@ class SearchMixin(RuntimeShape):
                     body=(
                         "no stub papers match those filters — the "
                         "unfiltered backlog may still be non-empty "
-                        "(search(view='stubs'))."
+                        '(search {"view": "stubs"}).'
                     )
                 )
             return Response(
@@ -814,7 +815,7 @@ class SearchMixin(RuntimeShape):
         body += render_next_section(
             [
                 (
-                    f"get(kind='paper', id='{top_handle}')",
+                    f"{render_verb('get', 'paper', id=str(top_handle))}",
                     "open a stub to see what links to it",
                 ),
                 (
@@ -825,17 +826,17 @@ class SearchMixin(RuntimeShape):
                     # cross-kind wildcard fan-out anymore —
                     # ``DREAM:acquire`` is only ever set on paper stubs
                     # (PaperHandler.acquire) anyway.
-                    "search(kind='paper', tags=['DREAM:acquire'])",
+                    'search {"t": "paper", "tags": ["DREAM:acquire"]}',
                     "just the papers a dream wanted",
                 ),
                 (
                     # gr763209: the hand-fetch slice — provider-blocked
                     # retries + cooled no-OA, in prio/score order.
-                    "search(kind='paper', view='stubs', args={'exhausted': True})",
+                    'search {"t": "paper", "view": "stubs", "exhausted": true}',
                     "just the ones auto-fetch can't get (hand-fetch list)",
                 ),
                 (
-                    "get(kind='skill', id='precis-stubs-help')",
+                    'get {"path": "skill/get", "id": "precis-stubs-help"}',
                     "how the backlog works",
                 ),
             ]
@@ -868,7 +869,7 @@ class SearchMixin(RuntimeShape):
         if n < 1:
             raise BadInput(
                 "n must be >= 1",
-                next="search(kind='datasheet', view='stubs', page_size=25)",
+                next='search {"t": "datasheet", "view": "stubs", "page_size": 25}',
             )
 
         rows = store.stub_backlog(kind="datasheet", limit=n, **stub_filters)
@@ -882,7 +883,7 @@ class SearchMixin(RuntimeShape):
                     body=(
                         "no datasheet stubs match those filters — the "
                         "unfiltered backlog may still be non-empty "
-                        "(search(kind='datasheet', view='stubs'))."
+                        '(search {"t": "datasheet", "view": "stubs"}).'
                     )
                 )
             return Response(
@@ -909,20 +910,20 @@ class SearchMixin(RuntimeShape):
         top_part = rows[0]["part_lcsc"]
         hints = [
             (
-                f"get(kind='datasheet', id='{top_handle}')",
+                f"{render_verb('get', 'datasheet', id=str(top_handle))}",
                 "open a stub",
             ),
         ]
         if top_part:
             hints.append(
                 (
-                    f"get(kind='part', id='{top_part}')",
+                    f"{render_verb('get', 'part', id=str(top_part))}",
                     "the part it documents",
                 )
             )
         hints.append(
             (
-                "get(kind='skill', id='precis-datasheet-help')",
+                'get {"path": "skill/get", "id": "precis-datasheet-help"}',
                 "how datasheet ingest works",
             )
         )
@@ -953,7 +954,7 @@ class SearchMixin(RuntimeShape):
             consumed=_STUBS_CONSUMED,
             ignored={"q"},
             shape="a view='chase-queue' listing",
-            next="search(kind='paper', view='chase-queue')",
+            next='search {"t": "paper", "view": "chase-queue"}',
             tolerated=_PAGE_TOLERATED,
         )
         normalized = str(kind or "").strip().lower()
@@ -961,7 +962,7 @@ class SearchMixin(RuntimeShape):
             raise BadInput(
                 f"view='chase-queue' is paper-only (kind={normalized!r})",
                 options=["paper"],
-                next="search(kind='paper', view='chase-queue')",
+                next='search {"t": "paper", "view": "chase-queue"}',
             )
 
         store = self.hub.store
@@ -970,7 +971,9 @@ class SearchMixin(RuntimeShape):
 
         n = int(args.get("n") or args.get("page_size") or self._STUBS_DEFAULT_N)
         if n < 1:
-            raise BadInput("n must be >= 1", next="search(view='chase-queue', n=25)")
+            raise BadInput(
+                "n must be >= 1", next='search {"view": "chase-queue", "n": 25}'
+            )
 
         rows = store.stub_backlog(id_kinds=("doi",), sort="last-tried", limit=n)
         if not rows:
@@ -995,15 +998,15 @@ class SearchMixin(RuntimeShape):
         body += render_next_section(
             [
                 (
-                    f"get(kind='paper', id='{top_handle}')",
+                    f"{render_verb('get', 'paper', id=str(top_handle))}",
                     "open a stub to see what links to it",
                 ),
                 (
-                    "search(kind='paper', view='stubs')",
+                    'search {"t": "paper", "view": "stubs"}',
                     "the full acquisition backlog (every id kind)",
                 ),
                 (
-                    "get(kind='skill', id='precis-stubs-help')",
+                    'get {"path": "skill/get", "id": "precis-stubs-help"}',
                     "how the backlog works",
                 ),
             ]
@@ -1230,12 +1233,12 @@ class SearchMixin(RuntimeShape):
             missing = [k for k in _CROSS_KIND_SOURCE_KINDS if k not in eligible_set]
             if missing:
                 raise BadInput(
-                    f"kind='source' needs {list(_CROSS_KIND_SOURCE_KINDS)!r} "
+                    f"the source kind needs {list(_CROSS_KIND_SOURCE_KINDS)!r} "
                     f"search-hits-capable in this build — missing {missing!r}",
                     options=eligible,
                     next=(
-                        "use kind='paper' or kind='finding' directly, or "
-                        "kind='*' for the full cross-kind fan-out"
+                        'use "t": "paper" or "t": "finding" directly, or '
+                        '"t": "*" for the full cross-kind fan-out'
                     ),
                 )
             search_trace.resolved_kinds(list(_CROSS_KIND_SOURCE_KINDS))
@@ -1268,7 +1271,7 @@ class SearchMixin(RuntimeShape):
                     next=(
                         "the listed kinds opt into the merge via "
                         "supports_search_hits; the others keep their "
-                        "single-kind search() contract - call them one at a time"
+                        'single-kind search {"t": "<kind>"} contract - call them one at a time'
                     ),
                 )
         # Preserve caller order (first-occurrence) so the output
@@ -1302,7 +1305,7 @@ class SearchMixin(RuntimeShape):
             raise BadInput(
                 f"domain={key!r} names no registered domain",
                 options=sorted(DOMAINS),
-                next="pass args={'domain': 'all'} for the unrestricted surface",
+                next='pass "domain": "all" for the unrestricted surface',
             ) from None
 
     def _domain_fan_out_fence(
@@ -1335,14 +1338,14 @@ class SearchMixin(RuntimeShape):
                 f"domain {domain.name!r} leaves no cross-kind-searchable "
                 f"kinds — all {len(skipped)} eligible kinds sit outside it",
                 next=(
-                    'args={"domain": "all"} for the unrestricted fan-out, '
+                    '"domain": "all" for the unrestricted fan-out, '
                     "or kind=<list> to name kinds directly"
                 ),
             )
         search_trace.resolved_kinds(kept)
         footer = (
             f"{len(skipped)} kinds outside domain {domain.name} not searched; "
-            'args={"domain": "all"} or '
+            '"domain": "all" or '
             f"kind='{','.join(skipped)}'"
         )
         return kept, footer
@@ -1996,12 +1999,11 @@ class SearchMixin(RuntimeShape):
             if include_ref_ids is None:
                 raise BadInput(
                     f"source search ({SOURCE_SEARCH_TRIGGER_LABEL}) requires "
-                    "q= — or a named cohort (args={'serves': 'quest:<id>'}) "
+                    'q= — or a named cohort ("serves": "quest:<id>") '
                     "for a filtered listing",
                     next=[
-                        "search(kind='paper,patent', q='mof co2', sort='recency')",
-                        "search(kind='paper', args={'since': '2026-01-01', "
-                        "'serves': 'quest:<id>'})",
+                        'search {"t": "paper,patent", "q": "mof co2", "sort": "recency"}',
+                        'search {"t": "paper", "since": "2026-01-01", "serves": "quest:<id>"}',
                     ],
                 )
             ranking_only = [
@@ -2789,7 +2791,7 @@ class SearchMixin(RuntimeShape):
         if self._is_cross_kind_request(kind):
             return [
                 "narrow to one kind for per-kind filters: "
-                "search(kind='<one kind>', q='…', <key>=…); a kind's own "
+                'search {"t": "<one kind>", "q": "<q>", "<key>": "<value>"}; a kind\'s own '
                 "args= keys apply there too"
             ]
         hints = ["drop the refused keys: " + _search_call_text(kind, args, set(strays))]
@@ -2816,7 +2818,7 @@ class SearchMixin(RuntimeShape):
         if kind is None or self._is_cross_kind_request(kind):
             return [
                 "narrow to one kind for per-kind filters: "
-                "search(kind='<one kind>', q='…', <key>=…); a kind's own "
+                'search {"t": "<one kind>", "q": "<q>", "<key>": "<value>"}; a kind\'s own '
                 "args= keys apply there too"
             ]
         hints = ["drop the refused keys: " + _search_call_text(kind, args, set(strays))]
@@ -2857,13 +2859,13 @@ class SearchMixin(RuntimeShape):
                 raise BadInput(
                     "uncited= requires q= (it filters a ranked search, not "
                     "the tags-only sweep)",
-                    next=f"search(kind={kind!r}, q='your query', args={{'uncited': '…'}})",
+                    next=f"{render_verb('search', kind, q='your query', uncited='…')}",
                 )
             if args.get("include_ref_ids") is not None:
                 raise BadInput(
                     "cited= requires q= (it filters a ranked search, not "
                     "the tags-only sweep)",
-                    next=f"search(kind={kind!r}, q='your query', args={{'cited': '…'}})",
+                    next=f"{render_verb('search', kind, q='your query', cited='…')}",
                 )
             if not tags_in:
                 # The missing filter is the first problem, not any stray
@@ -2905,9 +2907,9 @@ class SearchMixin(RuntimeShape):
                 else:
                     message = "cross-kind search requires q= or tags="
                     nexts = [
-                        f"search(kind={kind!r}, q='your query') - cross-kind merge "
+                        f"{render_verb('search', kind, q='your query')} - cross-kind merge "
                         "fans out via search_hits, which needs a non-empty query; "
-                        f"or search(kind={kind!r}, tags=['<tag>']) for a tags-only sweep"
+                        f"or {render_verb('search', kind, tags=['<tag>'])} for a tags-only sweep"
                     ]
                 if single_kind_folder and self._kind_search_takes(
                     kind, args, {"folder"}
@@ -2981,7 +2983,7 @@ class SearchMixin(RuntimeShape):
                 "no kinds available for cross-kind search",
                 next=(
                     "this build has no kinds that opt into cross-kind merge; "
-                    "use single-kind search() against the kind you want"
+                    'use single-kind search {"t": "<kind>"} against the kind you want'
                 ),
             )
         # Domain fence (gr572720): the default expansion — omitted kind
@@ -3297,7 +3299,7 @@ class SearchMixin(RuntimeShape):
                 f"timed out or errored; nothing matched {q!r}{scope_suffix} in "
                 f"the {attempted - len(errored)} kinds that answered. "
                 "Retry, or narrow by kind "
-                f"(search(kind='quest,todo,memory', q={q!r}), …)."
+                f"({render_verb('search', 'quest,todo,memory', q=q)}, …)."
                 + (
                     " Semantic leg also degraded to lexical-only this turn."
                     if semantic_degraded
@@ -3548,8 +3550,8 @@ class SearchMixin(RuntimeShape):
             lines = response.body.splitlines()
             lines.append(
                 f"_({lcsc_q} looks like an LCSC/JLCPCB part number — "
-                f"search(kind='part', q='{lcsc_q}') or "
-                f"get(kind='part', id='{lcsc_q}') resolves it, live on a "
+                f"{render_verb('search', 'part', q=str(lcsc_q))} or "
+                f"{render_verb('get', 'part', id=str(lcsc_q))} resolves it, live on a "
                 "catalog miss)_"
             )
             response = Response(
@@ -3569,7 +3571,7 @@ class SearchMixin(RuntimeShape):
                 f"# ⚠ search incomplete — {len(errored)} of {attempted} kinds "
                 "timed out or errored; the list below covers only the kinds "
                 "that answered. Retry, or narrow by kind "
-                f"(search(kind='quest,todo,memory', q={q!r}), …).",
+                f"({render_verb('search', 'quest,todo,memory', q=q)}, …).",
             )
             response = Response(
                 body="\n".join(lines),
@@ -3706,13 +3708,13 @@ class SearchMixin(RuntimeShape):
             else:
                 raise NotFound(
                     f"no folder named {raw!r}",
-                    next="get(kind='folder') lists folders with their ids",
+                    next='get {"path": "folder/get"} lists folders with their ids',
                 )
         ref = store.get_ref(kind="folder", id=ref_id)
         if ref is None:
             raise NotFound(
                 f"folder id={ref_id} not found",
-                next="get(kind='folder') lists folders with their ids",
+                next='get {"path": "folder/get"} lists folders with their ids',
             )
         label = f"{ref.title!r} (folder:{ref.id})"
         return store.folder_subtree_ids(ref.id), label

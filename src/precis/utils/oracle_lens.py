@@ -85,7 +85,7 @@ def resolve_lens_traditions(lens_names: list[str]) -> set[str]:
             raise BadInput(
                 f"unknown oracle lens {name!r}",
                 options=sorted(LENS_REGISTRY),
-                next="get(kind='oracle', args={'lens': ['sci']})",
+                next='get {"path": "oracle/get", "lens": ["sci"]}',
             )
         favoured.update(traditions)
     return favoured

@@ -51,9 +51,9 @@ def read_scope(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_instructions_name_the_gripe_filing_call() -> None:
     from precis import server
 
-    assert "put(kind='gripe'" in server._INSTRUCTIONS
+    assert 'create {"path": "gripe/put"' in server._INSTRUCTIONS
     assert server._INSTRUCTIONS.index("Discover:") < server._INSTRUCTIONS.index(
-        "put(kind='gripe'"
+        'create {"path": "gripe/put"'
     )
 
 
@@ -101,7 +101,7 @@ def test_non_argument_errors_carry_no_gripe_hint(err_cls: type[PrecisError]) -> 
 def test_gripe_hint_survives_read_scope(read_scope: None) -> None:
     """The create-only gripe filing is the read-only carve-out — a
     scoped-down reader still gets told to file."""
-    err = BadInput("nope", next="get(kind='skill', id='precis-get-help')")
+    err = BadInput("nope", next='get {"path": "skill/get", "id": "precis-get-help"}')
     body = _render(err)
     assert f"next: {_ARG_SHAPE_GRIPE_HINT}" in body
 
@@ -110,7 +110,7 @@ def test_gripe_hint_dedups_against_the_read_scope_pointer(read_scope: None) -> N
     """When every ``next=`` drops under read scope the GENERIC_POINTER
     already names the gripe filing — the standing-order line does not
     stack a second gripe pointer on top."""
-    err = BadInput("nope", next=["put(kind='memory', text='x')"])
+    err = BadInput("nope", next=['create {"path": "memory/put", "text": "x"}'])
     body = _render(err)
     assert "write recipe omitted" in body
     assert body.count("next:") == 1
@@ -125,4 +125,4 @@ def test_gripe_help_skill_states_the_standing_order() -> None:
     text = skill_path("precis-gripe-help").read_text(encoding="utf-8")
     preamble = text.split("\n## ", 1)[0]
     assert "Standing order" in preamble
-    assert "put(kind='gripe'" in preamble
+    assert 'create {"path": "gripe/put"' in preamble

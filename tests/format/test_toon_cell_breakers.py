@@ -87,7 +87,14 @@ def test_non_tab_separator_still_escapes_and_quotes() -> None:
 
 
 @pytest.mark.parametrize(
-    "cell", [r"\alpha", r"\nu", r"C:\temp", "put(text='a\\nb')", "trailing\\"]
+    "cell",
+    [
+        r"\alpha",
+        r"\nu",
+        r"C:\temp",
+        'create {"path": "memory/put", "text": "a\\nb"}',
+        "trailing\\",
+    ],
 )
 def test_cell_without_a_breaker_is_emitted_unchanged(cell: str) -> None:
     # No backslash doubling: a call recipe or a LaTeX command reaches

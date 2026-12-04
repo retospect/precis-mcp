@@ -8,7 +8,7 @@ answers:
   - how do I recover a handle from a spoken name?
   - how do I turn word handles on for this session?
   - what happens when two refs share the same two words?
-applies-to: voice chat, general agent chat, draft or podcast narration; get(kind='handle'); put(kind='handle')
+applies-to: voice chat, general agent chat, draft or podcast narration; get {"path": "handle/get"}; create {"path": "handle/put"}
 tags: [addressing]
 kinds: [handle]
 status: active
@@ -36,9 +36,9 @@ Use a word handle only as a fallback when there is nothing useful to describe,
 or when the user asks for them (below).
 
 To recover a reference from a spoken phrase or transcript snippet, start with
-`search(kind='paper', q='Miller ammonia')` (substitute the reference kind).
+`search {"t": "paper", "q": "Miller ammonia"}` (substitute the reference kind).
 For a compact candidate list, use
-`get(kind='handle', q='the Miller paper', args={'kind':'paper'})`.
+`get {"path": "handle/get", "q": "the Miller paper", "candidate_kind": "paper"}`.
 Supported scopes are paper, gripe, todo and memory. The resolver returns up to
 five `handle | spoken name | summary` lines. Compare candidates using the
 conversation's topic, year and author; when ambiguous, ask which one rather than
@@ -56,8 +56,8 @@ Off by default, so normal agent traffic pays no tokens. Turn it on and
 off again for text:
 
 ```python
-put(kind='handle', text='on')
-put(kind='handle', text='off')
+create {"path": "handle/put", "text": "on"}
+create {"path": "handle/put", "text": "off"}
 ```
 
 The ack names the scope: "for this session" on a live MCP session, or "for
@@ -65,7 +65,7 @@ this connector credential" on stateless HTTP, where the switch follows the
 authenticated OAuth grant (it survives token refresh and never leaks to other
 credentials). With neither a live session nor a dedicated credential (for
 example the shared installation bearer) the put raises `BadInput`; reconnect
-through OAuth, or convert one-off with `get(kind='handle', id=...)`. An
+through OAuth, or convert one-off with `get {"path": "handle/get", "id": "<id>"}`. An
 explicit switch beats auto-enable.
 
 While on, search and list rows gain a `word` column, so a whole page can
@@ -78,16 +78,16 @@ switch is already on.
 ## Convert both ways and resolve a clash
 
 ```python
-get(kind='handle', id=674030)
-get(kind='handle', id=[674030, 674040])
-get(kind='handle', q='gentle beacon')
+get {"path": "handle/get", "id": 674030}
+get {"path": "handle/get", "id": [674030, 674040]}
+get {"path": "handle/get", "q": "gentle beacon"}
 ```
 
 - `id=` returns `674030 = gentle beacon`; a list returns one `id = words`
   line per id (a clash note rides on that id's own line).
 - `q=` on two words lists the live refs sharing the pair, newest first:
-  handle, three-word form, kind, size, summary. `args={'of_kind': 'memory'}`
-  narrows by kind, `args={'page': N}` pages, and the header reports the true
+  handle, three-word form, kind, size, summary. `"of_kind": "memory"`
+  narrows by kind, `"page": "<N>"` pages, and the header reports the true
   total. Only refs you may read are listed.
 - `q=` on three words returns the exact id. The words are never accepted
   as `id=` on other kinds: resolve to the number or handle here first.

@@ -32,7 +32,7 @@ def test_matching_prompt_prints_the_line() -> None:
     r = _run("what is entropy?")
     assert r.returncode == 0
     assert "twin: Reto asked what 'entropy' is" in r.stdout
-    assert "tags=['twin:asked']" in r.stdout
+    assert '"tags": ["twin:asked"]' in r.stdout
 
 
 def test_remind_me_form_prints_the_term() -> None:

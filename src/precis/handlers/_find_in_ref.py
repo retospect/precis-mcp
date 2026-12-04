@@ -39,6 +39,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from precis.errors import BadInput
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.utils import handle_registry
 
@@ -141,38 +142,38 @@ def find_preflight(
     """
     if q is None or not str(q).strip():
         raise BadInput(
-            f"get(kind={kind!r}): q= is empty — find-in-ref matches literal "
+            f"{render_verb('get', kind)}: q= is empty — find-in-ref matches literal "
             "text case-insensitively, or q='re:<regex>' for a bounded pattern",
-            next=f"get(kind={kind!r}, id=<ref>, q='text to find')",
+            next=f"{render_verb('get', kind, id='<ref>', q='text to find')}",
         )
     if view is not None:
         raise BadInput(
-            f"get(kind={kind!r}): q= (find-in-ref) doesn't combine with "
+            f"{render_verb('get', kind)}: q= (find-in-ref) doesn't combine with "
             f"view={view!r} — drop view=, or use an eye-ladder extent "
             "where q= keeps its ring-expansion meaning",
-            next=f"get(kind={kind!r}, id=<ref>, q={str(q).strip()!r})",
+            next=f"{render_verb('get', kind, id='<ref>', q=str(q).strip())}",
         )
     if id is None:
         raise BadInput(
-            f"get(kind={kind!r}, q=...) is find-in-ref — it needs the ref "
+            f"{render_verb('get', kind, q='<q>')} is find-in-ref — it needs the ref "
             "to search inside",
             next=(
-                f"get(kind={kind!r}, id=<ref>, q={str(q).strip()!r}) — or "
-                f"search(kind={kind!r}, q=...) to rank refs by content"
+                f"{render_verb('get', kind, id='<ref>', q=str(q).strip())} — or "
+                f"{render_verb('search', kind, q='<q>')} to rank refs by content"
             ),
         )
     if isinstance(id, (list, tuple)):
         raise BadInput(
-            f"get(kind={kind!r}): find-in-ref is one ref at a time",
-            next=f"get(kind={kind!r}, id=<ref>, q={str(q).strip()!r})",
+            f"{render_verb('get', kind)}: find-in-ref is one ref at a time",
+            next=f"{render_verb('get', kind, id='<ref>', q=str(q).strip())}",
         )
     if isinstance(id, str) and id.strip().startswith("/"):
         raise BadInput(
-            f"get(kind={kind!r}): q= finds inside one ref, not inside a "
+            f"{render_verb('get', kind)}: q= finds inside one ref, not inside a "
             f"list view {id!r}",
             next=(
-                f"get(kind={kind!r}, id=<ref>, q={str(q).strip()!r}) — or "
-                f"search(kind={kind!r}, q=...) to rank the listed refs"
+                f"{render_verb('get', kind, id='<ref>', q=str(q).strip())} — or "
+                f"{render_verb('search', kind, q='<q>')} to rank the listed refs"
             ),
         )
     return str(q).strip()
@@ -185,7 +186,7 @@ def _clamp_context(context: Any) -> int:
         n = int(context)
     except (TypeError, ValueError):
         raise BadInput(
-            f"args={{'context': …}} takes an int, got {context!r}",
+            f'"context": "<context>" takes an int, got {context!r}',
             next="drop it for the default ±3 lines",
         ) from None
     return max(0, min(n, _MAX_CONTEXT_LINES))

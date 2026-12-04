@@ -77,9 +77,29 @@ def test_write_none_denies_mutate_verbs_and_fs_writes() -> None:
     assert "Edit" in deny
 
 
+def test_write_none_names_both_tool_generations() -> None:
+    """A deny of a tool the active profile does not serve matches nothing, so
+    the list names the legacy tools (``typed``) and ``destroy``/``share``
+    (``dispatch``). ``put`` and ``create`` stay callable (gripe carve-out;
+    a tool-name deny cannot split ``create`` by path, dispatch's verb deny
+    does it server-side)."""
+    deny = disallowed_tools(Envelope(write="none"))
+    for name in ("edit", "delete", "tag", "link", "destroy", "share"):
+        assert f"mcp__precis__{name}" in deny
+    assert "mcp__precis__put" not in deny
+    assert "mcp__precis__create" not in deny
+
+
 def test_write_scoped_denies_only_delete() -> None:
     deny = disallowed_tools(Envelope(write="scoped"))
-    assert deny == ("mcp__precis__delete",)
+    assert deny == (
+        "mcp__precis__delete",
+        "mcp__precis__destroy",
+        "mcp__precis__share",
+    )
+    # Scoped still writes: never the create door.
+    assert "mcp__precis__create" not in deny
+    assert "mcp__precis__put" not in deny
 
 
 def test_egress_none_denies_fetch_tools() -> None:

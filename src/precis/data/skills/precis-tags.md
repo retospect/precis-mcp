@@ -9,7 +9,7 @@ answers:
   - how do I browse every tag in use across the corpus?
   - is there already a tag for a topic like sustainability — how do I check semantically?
   - which closed UPPERCASE axes apply to which kind?
-applies-to: tag (add=, remove=), search (tags=), put (tags= on create), get/search (kind='tag')
+applies-to: <kind>/tag (add, remove), search (tags), <kind>/put (tags on create), tag/get, search (t=tag)
 status: active
 tags: verbs, orientation
 kinds: tag
@@ -32,15 +32,7 @@ UPPERCASE replaces within its prefix. Lowercase and bare accumulate.
 ## How do I mark a todo as high priority?
 
 ```python
-tag(
-    kind="todo",
-    id=48,
-    add=[
-        "PRIO:high",  # alias → sets prio=3 on the column, stored as no tag
-        "topic:co2-capture",  # adds (lowercase tags accumulate)
-        "star",  # bare flag set
-    ],
-)
+create {"path": "todo/tag", "id": 48, "add": ["PRIO:high", "topic:co2-capture", "star"]}  # PRIO:high sets prio=3 (stored as no tag); lowercase tags accumulate; star is a flag
 ```
 
 On the workflow kinds (`todo` / `gripe` / `quest`) `PRIO:` is an
@@ -48,7 +40,7 @@ On the workflow kinds (`todo` / `gripe` / `quest`) `PRIO:` is an
 `low`→8, lower = hotter — or the number itself, `PRIO:3` → `prio=3`):
 translated on write and stripped, so priority lives in one sortable
 place. The direct kwarg is the same axis —
-`tag(kind='todo', id=48, prio=3)` / `put(..., args={'prio': 3})`. Don't filter
+`create {"path": "todo/tag", "id": 48, "prio": 3}` / `create {"path": "todo/put", "text": "<text>", "prio": 3}`. Don't filter
 by `tags=['PRIO:...']`; nothing stores it.
 
 Closed prefixes are **kind-gated** — `PRIO:` applies to workflow kinds;
@@ -56,7 +48,7 @@ Closed prefixes are **kind-gated** — `PRIO:` applies to workflow kinds;
 free-form kinds reject both. `STATUS:` is one closed axis but each kind
 accepts only its own lifecycle subset (a `quest` is active / dormant /
 abandoned; a `todo` open / done / …); the union (37 values) is what
-`get(kind='tag', id='STATUS:done')` lists as siblings. See the per-kind
+`get {"path": "tag/get", "id": "STATUS:done"}` lists as siblings. See the per-kind
 axis matrix below.
 
 ## How do I remove a tag?
@@ -64,20 +56,12 @@ axis matrix below.
 ## How do I clear STATUS:done on a todo?
 
 ```python
-tag(
-    kind="todo",
-    id=48,
-    remove=[
-        "topic:co2-capture",  # remove this lowercase tag
-        "star",  # clear the flag
-        "STATUS:done",  # remove only if STATUS is currently 'done'
-    ],
-)
+create {"path": "todo/tag", "id": 48, "remove": ["topic:co2-capture", "star", "STATUS:done"]}  # removes a lowercase tag, a flag, and STATUS only if currently 'done'
 ```
 
 `remove=` is value-matched for closed prefixes — `remove=['STATUS:open']`
 against a `STATUS:done` ref is a silent no-op. To switch axes, prefer
-the overwrite form `tag(add=['STATUS:open'])` — atomic, no separate
+the overwrite form `create {"path": "todo/tag", "id": "<id>", "add": ["STATUS:open"]}` — atomic, no separate
 remove needed. `remove=` runs the same canonical-form validation as
 `add=` — `remove=['urgent']` still raises (guarded `PRIO:` axis),
 while `remove=['speculative']` on a memory removes the
@@ -90,20 +74,13 @@ removes exactly the stored open row it names.
 ## Restrict search to refs that carry tag X
 ## Combine search with a tag filter
 
-`search(tags=...)` narrows results to refs that carry **all** the
+`search {"tags": ["<tag>"]}` narrows results to refs that carry **all** the
 listed tags (AND semantics). Combine with `q=` for ranked search
 inside the filtered set:
 
 ```python
-search(kind="paper", q="photocatalysis", tags=["topic:co2-capture"])
-```
-
-```python
-search(kind="todo", q="write", tags=["STATUS:open", "project:precis-v2"])
-```
-
-```python
-search(kind="memory", q="kwargs vs modes", tags=["confidence-strong"])
+search {"t": "paper", "q": "photocatalysis", "tags": ["topic:co2-capture"]}
+search {"t": "todo", "q": "write", "tags": ["STATUS:open", "project:precis-v2"]}
 ```
 
 `tags=` runs canonical-form validation. A flag that resolves to one plain
@@ -124,7 +101,7 @@ and with `q=`; a bare `'!'` is refused.
 ## Which lowercase prefixes alias a closed axis in filters?
 ## Why did tags=['studytype:review'] match a STUDYTYPE row?
 
-`search(tags=...)` accepts the lowercase spelling of the paper facet
+`search {"tags": ["<tag>"]}` accepts the lowercase spelling of the paper facet
 axes documented in `precis-paper-tag-axes` — `domain:`, `scale:`,
 `dim:`, `transport:`, `studytype:`, `material:`, and `property:`. The classifier
 pass stores the closed UPPERCASE row (`STUDYTYPE:review`); the
@@ -150,8 +127,8 @@ this exact filter, including its negated form `!=OPEN:studytype:review`.
 ## What tags exist across the corpus?
 
 ```python
-get(kind="tag", args={"page_size": 20})  # top 20, most-used first
-get(kind="tag", args={"scope": "paper"})  # tags used on papers only
+get {"path": "tag/get", "page_size": 20}  # top 20, most-used first
+get {"path": "tag/get", "scope": "paper"}  # tags used on papers only
 ```
 
 Output is a TOON table with `tag / count / axis`. Each row is
@@ -162,9 +139,8 @@ addressable — paste the `tag` slug back as `id=` to drill in.
 ## Is there already a tag for "sustainability"?
 
 ```python
-search(kind="tag", q="carbon capture")  # hybrid lexical + semantic
-search(kind="tag", q="sustainability")
-search(kind="tag", q="photocatalysis water splitting", page_size=10)
+search {"t": "tag", "q": "carbon capture"}  # hybrid lexical + semantic
+search {"t": "tag", "q": "sustainability"}
 ```
 
 **Before coining a new tag, search for an existing one.** Fragmentation
@@ -181,15 +157,14 @@ than inventing a new neighbour.
 ## Who uses topic:co2-capture?
 
 ```python
-get(kind="tag", id="topic:co2-capture")  # count, first/last seen, sample refs
-get(kind="tag", id="STATUS:done")  # closed axis — also shows sibling values
-get(kind="tag", id="pinned")  # bare flag (probes FLAG and OPEN)
+get {"path": "tag/get", "id": "topic:co2-capture"}  # count, first/last seen, sample refs
+get {"path": "tag/get", "id": "STATUS:done"}  # closed axis — also shows sibling values
 ```
 
 Shows usage count, when the tag was first/last attached, up to 5
-sample refs carrying it, and (for closed axes) the sibling values
-in the same prefix. To enumerate **every** ref carrying a tag, use
-`search(q='', tags=['<tag>'])` with the appropriate `kind=`.
+sample refs carrying it, and (closed axes) the sibling values
+in the same prefix; a bare flag such as `pinned` probes FLAG and OPEN. To enumerate **every** ref carrying a tag, use
+`search {"q": "", "tags": ["<tag>"]}` with the appropriate `t`.
 
 ## What are the closed UPPERCASE axes?
 ## Which UPPERCASE prefixes does the runtime know?
@@ -213,7 +188,7 @@ the canonical list:
 | `SRC:` | `primary` / `secondary` | agent |
 | `CACHE:` | `fresh` / `stale` / `pinned` | system |
 | `WATCH:` | `hourly` / `daily` / `weekly` / `monthly` | agent (cache-backed refs) |
-| `DREAM:` | `consolidated` / `speculative` / `acquire` | dreaming worker; `consolidated` (supersede) and `acquire` (paper stubs) are system-set -- agent `put`/`tag` of them on a memory is refused, `speculative` is writable |
+| `DREAM:` | `consolidated` / `speculative` / `acquire` | dreaming worker; `consolidated` (supersede) and `acquire` (paper stubs) are system-set -- agent `memory/put`/`memory/tag` of them on a memory is refused, `speculative` is writable |
 | `DENSITY:` | `dense` / `medium` / `sparse` | chunk pipeline (chunk-level — not applied to refs) |
 | `AUDIT:` | `missing-citation` / `empty-stub` / `unsupported-claim` / `citation-drift` / `missing-data` / `ungrounded-number` / `spliced-ref` / `spec-root-parent` / `stale` | content-QA audit (on the anchored change-request `todo`/`finding`); on a `memory`, `ungrounded-number` is derived: a number beside a citation is not in the cited text (write-time gate; a clean rewrite clears it); on a `paper`, `spliced-ref` is the `bib_parse` spliced-bibliography-entry flag (`precis-cite-resolve-help`); `spec-root-parent` is **retired** (gr631890) — the write-time spec-root placement audit it marked was replaced by generated `view='toc'` listings; rows stamped while it ran stay filterable; `stale` is the skill_audit pass's docs-currency mark (gr690436) — set on a `skill` ref (and its `fix:docs` gripe) when the doc carries a falsifiably-stale claim (a verb example the dispatch gates refuse, a path/env var/handle that no longer resolves). A complete clean re-audit clears the skill ref's tag. The gripe keeps its tag through human review |
 | `ATTEMPT:` | `open` / `active` / `tried` / `ruled-out` / `idea` | quest tick (chunk-level — on a dossier's ledger-node chunks, not refs); **deprecated** with the dossier — attempts now live as direction todos `part-of` the quest on the todo `STATUS` axis (`precis-quest-help`) |
@@ -224,9 +199,9 @@ Any UPPERCASE prefix outside that table, the categorizer table below,
 or the declared bookkeeping set is rejected — coin concepts
 as lowercase tags (`density:dense`, `confidence:strong`) instead.
 
-One read-only exception: `search(kind='paper', tags=['ACCESS:open'])` and
+One read-only exception: `search {"t": "paper", "tags": ["ACCESS:open"]}` and
 `tags=['ACCESS:arxiv']` (either may be negated with `!`) filter papers by
-current metadata. They are never stored, so `tag(add=['ACCESS:open'])`
+current metadata. They are never stored, so `create {"path": "paper/tag", "id": "<id>", "add": ["ACCESS:open"]}`
 is still refused (`precis-paper-help`).
 
 ## What are the machine categorizer axes?
@@ -262,12 +237,11 @@ classifier rows such as `ROLE3:own` cannot satisfy that filter. An unknown
 value is refused with close matches.
 
 `JUNK:` is the one exception (gr520915): the axis stays chunk-level,
-but `tag(kind='paper', add=['JUNK:junk'])` is the manual whole-paper
+but `create {"path": "paper/tag", "add": ["JUNK:junk"]}` is the manual whole-paper
 verdict — furniture-only, never worth surfacing. A `JUNK:junk` ref
 drops out of default paper search, the `tags=` browse, `view='count'`,
 the stub-chase backlog and the metadata-enrich sweep. To see or count
-the bucket, pin the axis yourself — `search(kind='paper',
-tags=['JUNK:junk'])` — an explicit `JUNK:` filter disables the default
+the bucket, pin the axis yourself — `search {"t": "paper", "tags": ["JUNK:junk"]}` — an explicit `JUNK:` filter disables the default
 exclusion.
 
 ## Which axes are bookkeeping namespaces?
@@ -277,7 +251,7 @@ markers (`<NS>CASCADE:<version>` done-markers,
 `<NS>CASCADEATTEMPT:1` failure brakes, `TOPICCASCADE:<v>-<hash>`,
 `CHASETRIG:`, `BIBMARK:`, `BIBPARSEATTEMPT:`, `TAPROOT_DUE:`,
 `TAPROOT_REFINE_ATTEMPT:`) and the orphaned review axes `SEV:` /
-`NOTE:` (no live writer). They parse so `search(tags=...)` on them
+`NOTE:` (no live writer). They parse so `search {"tags": ["<tag>"]}` on them
 works; don't write them — the passes own those rows.
 
 ### `STATUS:` value subsets per lifecycle
@@ -299,8 +273,7 @@ the union (37 values). Pick the row that matches the ref you're tagging:
 
 The runtime rejects unknown values at write time with the options list
 for that kind (for `todo`/`gripe`/`quest`/`job`/`finding`) or the union (37 values)
-for other kinds. To see the live set without triggering a write, `get(kind='tag',
-id='STATUS:open')` — the `sibling values` line surfaces the full closed
+for other kinds. To see the live set without triggering a write, `get {"path": "tag/get", "id": "STATUS:open"}` — the `sibling values` line surfaces the full closed
 vocabulary for the axis (`precis-status-help` is unrelated — build/DB
 introspection, not tag axes).
 
@@ -330,7 +303,7 @@ Free-form kinds (`memory` etc.) express the same semantics with open
 tags:
 
 ```python
-tag(kind="memory", id=48, add=["prio:high"])  # lowercase = OK
+create {"path": "memory/tag", "id": 48, "add": ["prio:high"]}  # lowercase = OK
 ```
 
 (`PRIO:high` on memory would be rejected — the runtime error names the
@@ -340,38 +313,32 @@ allowed axes and suggests the lowercase form.)
 ## I got a BadInput on tag — what's the recovery?
 
 ```text
-put(kind='todo', text='...', tags=['urgent'])
+create {"path": "todo/put", "text": "...", "tags": ["urgent"]}
 [error:BadInput] bare flag 'urgent' collides with closed value 'PRIO:urgent'
   next: use tags=['PRIO:urgent'] instead of tags=['urgent']
   # that retry is right for put/tag on todo/gripe/quest (it sets the prio
   # column); as a search filter `PRIO:urgent` matches nothing — browse
-  # with search(kind='todo', args={'sort': 'prio'}) (lower = hotter) and
+  # with search {"t": "todo", "sort": "prio"} (lower = hotter) and
   # keep the other tags, e.g. tags=['STATUS:open']
 
-tag(kind='todo', id=40, add=['STATUS:bogus'])
+create {"path": "todo/tag", "id": 40, "add": ["STATUS:bogus"]}
 [error:BadInput] invalid STATUS value for kind 'todo': 'bogus'
   options: ['auto-timeout', 'blocked', 'doing', 'done', 'open', 'paused',
             'won't-do']
-
-tag(kind='todo', id=40, add=['STATUS:abandoned'])
-[error:BadInput] invalid STATUS value for kind 'todo': 'abandoned'
-  # 'abandoned' is quest vocabulary — the options are the todo set above
+  # 'abandoned' is quest vocabulary — the options above are the todo set
 ```
 
 ## Tag a ref at creation time
 ## Add tags in the same put call (no second round-trip)
 
-`put` accepts `tags=[...]` on creation:
+`<kind>/put` accepts `tags=[...]` on creation:
 
 ```python
-put(kind="memory", text="...", tags=["topic:co2-capture", "confidence-strong"])
+create {"path": "memory/put", "text": "...", "tags": ["topic:co2-capture", "confidence-strong"]}
+create {"path": "todo/put", "text": "...", "tags": ["PRIO:high", "project:precis-v2"]}
 ```
 
-```python
-put(kind="todo", text="...", tags=["PRIO:high", "project:precis-v2"])
-```
-
-After creation, use `tag(...)` to mutate.
+After creation, use `<kind>/tag` to mutate.
 
 ## Common lowercase prefixes and bare flags
 
@@ -388,12 +355,12 @@ Lowercase prefixes (coin new ones freely):
 Bare flags (coin freely as long as they don't collide with a closed
 value on the same kind): `wip`, `star`, `draft`, `private`, `pinned`.
 
-The collision check is kind-scoped: `tag(kind='memory', add=['pinned'])`
-works (memory has no `CACHE:` axis), but `tag(kind='paper', add=['pinned'])`
+The collision check is kind-scoped: `create {"path": "memory/tag", "add": ["pinned"]}`
+works (memory has no `CACHE:` axis), but `create {"path": "paper/tag", "add": ["pinned"]}`
 is rejected — a `CACHE:` row is rendered cache state, not a knob. When the
 kind narrows a colliding flag to one plain axis the spelling is *read as
 the closed form* rather than refused:
-`put(kind='memory', tags=['speculative'])` stores `DREAM:speculative`,
+`create {"path": "memory/put", "tags": ["speculative"]}` stores `DREAM:speculative`,
 `tags=['personal']` stores `SPACE:personal`.
 
 ## See also

@@ -21,8 +21,17 @@ from precis.handlers.pcb import PcbHandler
 from precis.store import Store
 from precis.workers.job_types import pcb_place
 from tests._pcb_outline import closed_outline
+from tests.hintcheck import extract_hints, parse_hint
 
 pytestmark = pytest.mark.db
+
+
+def _hinted_args(text: str) -> dict[str, Any]:
+    """Arguments of the first call a text advertises, ``args`` folded in."""
+    hints = extract_hints(text, whole_body=True)
+    assert hints, f"no call advertised in: {text!r}"
+    kwargs = parse_hint(hints[0])[1]
+    return {**kwargs, **kwargs.get("args", {})}
 
 
 class _FakeCtx:
@@ -111,7 +120,7 @@ def test_pcb_place_refuses_unset_current(store: Store, placer: str | None) -> No
     with pytest.raises(BadInput) as exc:
         _dispatch(ctx)
     assert "N2" in str(exc.value.next)
-    assert "put(kind='pcb'" in str(exc.value.next)
+    assert 'create {"path": "pcb/put"' in str(exc.value.next)
     assert not ctx.summaries
 
 
@@ -145,7 +154,8 @@ def test_pcb_place_job_refuses_negative_outline_without_writing(
     with pytest.raises(BadInput, match="negative coordinates") as exc:
         _dispatch(ctx)
     assert "lands on (0,0)" in str(exc.value.next)
-    assert "'ftype':'outline'" in str(exc.value.next)
+    features = _hinted_args(str(exc.value.next))["features"]
+    assert [f["ftype"] for f in features] == ["outline"]
     assert not ctx.summaries
     assert "topo_run" not in ctx.meta and "run_record" not in ctx.meta
     after = pcb_place.pcb_session_store.load_snapshot(store, ref_id)

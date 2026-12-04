@@ -46,6 +46,7 @@ from precis.dispatch import Hub
 from precis.errors import BadInput, NotFound, Unsupported
 from precis.handlers.paper import _STATUS_MAX_IDS, PaperHandler, _args_truthy
 from precis.ingest.kind_convert import DATASHEET_SUBTYPES as _DATASHEET_SUBTYPES
+from precis.mcpd.verbcall import render_verb
 from precis.pcb import jlc_api
 from precis.pcb._http import VendorError
 from precis.pcb.datasheets import (
@@ -164,19 +165,16 @@ class DatasheetHandler(PaperHandler):
         kind="datasheet",
         title="Datasheet",
         description=(
-            "Component datasheet — an ingested PDF read "
-            "in the same two-pane reader as a paper (embeddings / keywords / "
-            "TOC / in-doc search), addressable by slug. Evidence role: citable "
-            "as a part's source, but scoped out of academic paper search. One "
-            "kind for the whole electronics-doc family (app-note / errata via a "
-            "meta sub-type). Attach one with put(args={'part': 'C…', 'url': "
-            "'https://…pdf'}) (url optional: the catalog's), which also queues "
-            "the part's fact extraction. A part with no C-number (consigned) "
-            "uses args={'mfr_part', 'manufacturer'?, 'url'} — it lands on a "
-            "component ref. Link a datasheet to a part with "
-            "link(rel='datasheet-of'). "
-            "Use get(view='toc') to read the pinout / sections. "
-            "See precis-datasheet-help."
+            "Component datasheet — an ingested PDF read in the same two-pane reader as a paper "
+            "(embeddings / keywords / TOC / in-doc search), addressable by slug. Evidence role: "
+            "citable as a part's source, but scoped out of academic paper search. One kind for "
+            "the whole electronics-doc family (app-note / errata via a meta sub-type). Attach "
+            'one with create {"path": "datasheet/put", "part": "C…", "url": "https://…pdf"} '
+            "(url optional: the catalog's), which also queues the part's fact extraction. A "
+            'part with no C-number (consigned) uses "mfr_part", "manufacturer" (optional) and "url" — '
+            'it lands on a component ref. Link a datasheet to a part with create {"path": '
+            '"datasheet/link", "rel": "datasheet-of"}. Use get {"path": "datasheet/get", '
+            '"view": "toc"} to read the pinout / sections. See precis-datasheet-help.'
         ),
         supports_get=True,
         supports_search=True,
@@ -220,7 +218,7 @@ class DatasheetHandler(PaperHandler):
             raise Unsupported(
                 f"datasheet view={view!r} mints a signed URL and is not "
                 "served by the read-only MCP",
-                next="get(kind='datasheet', id='<handle>', view='toc') "
+                next='get {"path": "datasheet/get", "id": "<handle>", "view": "toc"} '
                 "to read stored evidence; request image/PDF links outside the sandbox",
             )
         return super()._render_view(ref, view, args=args)
@@ -233,7 +231,7 @@ class DatasheetHandler(PaperHandler):
             raise Unsupported(
                 "datasheet health checks require live DOI lookup and are not "
                 "served by the read-only MCP",
-                next="get(kind='datasheet', id='<handle>', view='toc') "
+                next='get {"path": "datasheet/get", "id": "<handle>", "view": "toc"} '
                 "to read stored evidence; check health outside the sandbox",
             )
         return super()._render_health(ref)
@@ -286,31 +284,30 @@ class DatasheetHandler(PaperHandler):
         if want_stub and mfr_part:
             raise BadInput(
                 "stub= is the C-number door's manual-fill path",
-                next="put(kind='datasheet', args={'part': 'C…', 'stub': True})",
+                next='create {"path": "datasheet/put", "part": "C…", "stub": true}',
             )
         if want_stub and url:
             raise BadInput(
                 "stub and url don't combine: a stub is the manual-fill "
                 "door, a url is a pull",
-                next="put(kind='datasheet', args={'part': 'C…', 'stub': True}) "
-                "or put(kind='datasheet', args={'part': 'C…', "
-                "'url': 'https://…/x.pdf'})",
+                next='create {"path": "datasheet/put", "part": "C…", "stub": true} '
+                'or create {"path": "datasheet/put", "part": "C…", "url": "https://…/x.pdf"}',
             )
         if extras.get("path") or kw.get("path"):
             raise BadInput(
-                "put(kind='datasheet') takes a url, not a local path: the pull "
+                'create {"path": "datasheet/put"} takes a url, not a local path: the pull '
                 "runs on a worker that cannot read your sandbox",
-                next="host the PDF and pass args={'url': …, 'part': 'C…'}, or "
+                next='host the PDF and pass "url": "<url>", "part": "C…", or '
                 "ask an operator to drop it in <inbox>/datasheets/",
             )
         if not part and not mfr_part:
             raise BadInput(
-                "put(kind='datasheet') needs part= or mfr_part= (url= is "
+                'create {"path": "datasheet/put"} needs part= or mfr_part= (url= is '
                 "optional on the part= door: without it the catalog's "
                 "datasheet URL is pulled)",
-                next="put(kind='datasheet', args={'url': 'https://…/x.pdf', "
-                "'part': 'C19191684'}), or args={'mfr_part': 'FC0V474ZFTBR24', "
-                "'manufacturer': 'KEMET', 'url': 'https://…/x.pdf'} for a "
+                next='create {"path": "datasheet/put", "url": "https://…/x.pdf", "part": "C19191684"}'
+                ', or "mfr_part": "FC0V474ZFTBR24", "manufacturer": "KEMET", "url": "https://…/x.pdf"'
+                " for a "
                 "non-LCSC part",
             )
         if url:
@@ -320,23 +317,25 @@ class DatasheetHandler(PaperHandler):
                 raise BadInput(
                     f"url refused: {exc}",
                     next="use a public http(s) URL: "
-                    "put(kind='datasheet', args={'url': 'https://…/x.pdf', "
-                    "'part': 'C19191684'})",
+                    'create {"path": "datasheet/put", "url": "https://…/x.pdf", "part": "C19191684"}',
                 ) from exc
             except OSError as exc:  # DNS failure/timeout: not a verdict on the URL
                 raise BadInput(
                     f"url could not be resolved: {exc}",
                     next="retry with a reachable host: "
-                    "put(kind='datasheet', args={'url': 'https://…/x.pdf', "
-                    "'part': 'C19191684'})",
+                    'create {"path": "datasheet/put", "url": "https://…/x.pdf", "part": "C19191684"}',
                 ) from exc
         if mfr_part:
             if not url:
                 raise BadInput(
                     "a non-LCSC part has no catalog datasheet URL — "
                     "mfr_part= needs url= (the pull fetches exactly that)",
-                    next="put(kind='datasheet', args={'mfr_part': "
-                    f"{mfr_part!r}, 'url': 'https://…/x.pdf'" + "})",
+                    next=render_verb(
+                        "put",
+                        "datasheet",
+                        mfr_part=mfr_part,
+                        url="https://…/x.pdf",
+                    ),
                 )
             return self._put_component_datasheet(mfr_part, manufacturer, url)
         lcsc = self._resolve_part(part)
@@ -365,10 +364,10 @@ class DatasheetHandler(PaperHandler):
             "extracted": "facts already extracted",
             "no_datasheet": "no datasheet to extract facts from",
             "capped": "facts extraction skipped — daily cap reached; "
-            "get(kind='part', id=…) after the window clears",
+            'get {"path": "part/get", "id": "<id>"} after the window clears',
         }.get(enqueue_facts_one(self.store, job, lcsc), "facts queue failed")
         return Response(
-            body=f"{pull}; {facts}. Outcome: get(kind='part', id='{lcsc}') "
+            body=f"{pull}; {facts}. Outcome: {render_verb('get', 'part', id=str(lcsc))} "
             "(datasheet line; view='facts' for the fact block)."
         )
 
@@ -441,7 +440,7 @@ class DatasheetHandler(PaperHandler):
         return Response(
             body=f"datasheet stub {handle} minted for part:{lcsc} [{slug}] — "
             f"drop the PDF as <inbox>/datasheets/{handle}.pdf to fill it. "
-            f"Backlog: search(kind='datasheet', view='stubs')."
+            f'Backlog: search {{"t": "datasheet", "view": "stubs"}}.'
         )
 
     def _put_component_datasheet(
@@ -541,8 +540,8 @@ class DatasheetHandler(PaperHandler):
         return Response(
             body=f"{verb} component {comp_slug} (non-LCSC part {mfr_part}"
             + (f", {manufacturer}" if manufacturer else "")
-            + f"); datasheet pull {queued}. Outcome: get(kind='component', "
-            f"id='{comp_slug}') — the pulled sheet lands as a "
+            + f"); datasheet pull {queued}. Outcome: {render_verb('get', 'component', id=str(comp_slug))}"
+            f" — the pulled sheet lands as a "
             "datasheet-of link."
         )
 
@@ -561,7 +560,7 @@ class DatasheetHandler(PaperHandler):
                 if not found:
                     raise NotFound(
                         f"part {lcsc} not in the catalog",
-                        next="check the C-number: search(kind='part', q='…')",
+                        next='check the C-number: search {"t": "part", "q": "…"}',
                     )
             return lcsc
         with self.store.pool.connection() as conn:
@@ -575,7 +574,7 @@ class DatasheetHandler(PaperHandler):
                 f"part {part!r}: "
                 + ("no catalog row has that mpn" if not rows else "several match")
                 + "; pass the LCSC C-number",
-                next="search(kind='part', q=<mpn>) for the C-number",
+                next='search {"t": "part", "q": "<mpn>"} for the C-number',
             )
         return str(rows[0][0])
 
@@ -610,8 +609,7 @@ class DatasheetHandler(PaperHandler):
         if not ids:
             raise BadInput(
                 "view='status' needs ids= (da handles, slugs or C-numbers)",
-                next="search(kind='datasheet', view='status', "
-                "ids=['da519921', 'C2895249'])",
+                next='search {"t": "datasheet", "view": "status", "ids": ["da519921", "C2895249"]}',
             )
         if len(ids) > _STATUS_MAX_IDS:
             raise BadInput(
@@ -684,11 +682,11 @@ class DatasheetHandler(PaperHandler):
             render_next_section(
                 [
                     (
-                        "search(kind='datasheet', view='stubs')",
+                        'search {"t": "datasheet", "view": "stubs"}',
                         "datasheets still needing a PDF",
                     ),
                     (
-                        "get(kind='datasheet', id='<handle>', view='log')",
+                        'get {"path": "datasheet/get", "id": "<handle>", "view": "log"}',
                         "full event log",
                     ),
                 ]
@@ -718,15 +716,15 @@ class DatasheetHandler(PaperHandler):
         if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= 90:
             raise BadInput(
                 f"days must be an integer 1..90, got {days!r}",
-                next="search(kind='datasheet', view='ingest', args={'days': 14})",
+                next='search {"t": "datasheet", "view": "ingest", "days": 14}',
             )
         since = datetime.now(UTC) - timedelta(days=n)
         rows = self.store.datasheet_ingest_list(since=since)
         lines = [f"datasheets landed, last {n} days ({len(rows)}):", ""]
         if not rows:
             lines.append(
-                "  none — put(kind='datasheet', args={'part': 'C…', "
-                "'url': …}) pulls one, or a named da<N>.pdf drop fills a stub"
+                '  none — create {"path": "datasheet/put", "part": "C…", "url": "<url>"}'
+                " pulls one, or a named da<N>.pdf drop fills a stub"
             )
         for r in rows:
             h = handle_registry.format_handle("datasheet", r["ref_id"])
@@ -740,13 +738,16 @@ class DatasheetHandler(PaperHandler):
         body = "\n".join(lines)
         hints = [
             (
-                "search(kind='datasheet', view='stubs')",
+                'search {"t": "datasheet", "view": "stubs"}',
                 "datasheets still needing a PDF",
             ),
         ]
         if rows:
             top = handle_registry.format_handle("datasheet", rows[0]["ref_id"])
-            hints.insert(0, (f"get(kind='datasheet', id='{top}')", "open the latest"))
+            hints.insert(
+                0,
+                (f"{render_verb('get', 'datasheet', id=str(top))}", "open the latest"),
+            )
         body += render_next_section(hints)
         return Response(body=body, result_count=len(rows))
 
@@ -833,7 +834,7 @@ class DatasheetHandler(PaperHandler):
                     f"args= keys {smuggled!r} are paper-only edit doors — "
                     f"a datasheet takes {sorted(_DATASHEET_EDIT_DOORS)} "
                     "(+ 'reason')",
-                    next=f"run it under kind='paper', or use one of "
+                    next=f"run it under the paper kind (`paper/edit`), or use one of "
                     f"{sorted(_DATASHEET_EDIT_DOORS)}",
                 )
             if any(k in _DATASHEET_EDIT_DOORS for k in forward):
@@ -871,8 +872,8 @@ class DatasheetHandler(PaperHandler):
         revision context."""
         if not meta_patch and not bib:
             raise BadInput(
-                "edit(kind='datasheet') needs at least one field to change",
-                next="edit(kind='datasheet', id=<slug>, vendor='Espressif')",
+                'create {"path": "datasheet/edit"} needs at least one field to change',
+                next='create {"path": "datasheet/edit", "id": "<slug>", "vendor": "Espressif"}',
             )
 
         if normalize_dry_run(dry_run):
@@ -956,7 +957,7 @@ class DatasheetHandler(PaperHandler):
                 raise BadInput(
                     f"unknown datasheet subtype {sub!r}; "
                     f"expected one of {sorted(_DATASHEET_SUBTYPES)}",
-                    next="edit(kind='datasheet', id=<slug>, subtype='app-note')",
+                    next='create {"path": "datasheet/edit", "id": "<slug>", "subtype": "app-note"}',
                 )
             patch["subtype"] = sub
         if part_lcsc is not None:

@@ -307,7 +307,7 @@ def test_every_registry_name_appears_in_a_skill() -> None:
                 missing.append(f"  [{registry}] {name}")
     assert not missing, (
         f"{len(missing)} registry name(s) appear in no skill — "
-        "search(kind='skill', q=<name>) can't reach the doc. Document each "
+        'search {"t": "skill", "q": "<name>"} can\'t reach the doc. Document each '
         "in the skill that owns it (a short line or H2), or allowlist it "
         "here with a reason if it is genuinely internal:\n" + "\n".join(missing)
     )
@@ -497,5 +497,6 @@ def test_skill_rel_examples_use_seeded_relation_slugs() -> None:
         "— an agent copying one gets a refusal. Pick a seeded slug "
         "(precis-relations lists the vocabulary; the reserved virtual "
         "'parent' is legal for folder placement; put-level fold spellings "
-        "are scoped to their put(kind=…) call in _PUT_FOLD_RELS):\n" + "\n".join(bad)
+        'are scoped to their create {"path": "<kind>/put"} call in _PUT_FOLD_RELS):\n'
+        + "\n".join(bad)
     )

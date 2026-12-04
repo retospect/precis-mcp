@@ -36,10 +36,10 @@ kinds: [paper]
 
 A *ref* is the record a `pa<id>` handle names. Finding and reading
 papers: [[precis-paper-help]]; the still-to-acquire backlog:
-[[precis-stubs-help]]. Every door below is `edit(kind='paper', id=…)`
-unless noted — `dry_run` previews each, and the `args=` doors require a
-`reason` that lands in a ref_event. Three doors also run on
-`kind='datasheet'` — `clear`, `move_identifier_to`, `pdf_pointer` — a
+[[precis-stubs-help]]. Every door below is `create {"path": "paper/edit", "id": "<id>"}`
+unless noted — `dry_run` previews each, and the repair doors require an
+`args_reason` that lands in a ref_event. Three doors also run on
+`datasheet/edit` — `clear`, `move_identifier_to`, `pdf_pointer` — a
 converted paper's leftover byline/year, identifier rows and pdf pointer
 share the same `refs` machinery.
 
@@ -47,46 +47,42 @@ share the same `refs` machinery.
 
 | I want to … | call |
 |---|---|
-| fix a wrong/missing author | `edit(id=…, authors=["Family, Given [iD]"])` |
-| repair stub metadata | `edit(id=…, title=/doi=/arxiv=/year=/journal=/entry_type=/abstract=/volume=/issue=/pages=/url=)` |
-| put a chapter in its book | `edit(id=…, booktitle=/editors=/publisher=)` — `journal=` stays the series name |
-| remove one wrong identifier row | `args={'drop_identifier': {'scheme': 'pubmed', 'value': '…'}, 'reason': …}` |
-| re-home one identifier row | `args={'move_identifier_to': {'scheme': '…', 'value': '…', 'to': '<ref>'}, 'reason': …}` |
-| clear a wrong byline or year | `args={'clear': ['authors','year'], 'reason': …}` — what `authors=[]`/`year=` can't spell |
-| fold a duplicate pair | `args={'merge_into': '<survivor>', 'reason': …}` |
-| re-point a merged stub | `args={'redirect_to': '<pa>', 'reason': …}` |
-| retire a phantom stub | `args={'retire': True, 'reason': …}` (`retire: False` restores) |
-| retire an unwanted paper with body/PDF | `args={'retire': True, 'force': True, 'reason': …}` (same undo) |
-| re-home a wrong body | `args={'drop_body'/'move_body_to'/'split_body'/'clear_abstract': …, 'reason': …}` (drop_body takes `'keep_pdf': True` to keep the stored pdf) |
-| re-extract from the stored pdf | `args={'reextract': True, 'reason': …}` — keeps the pdf, queues a `paper_reextract` job; `'pdf_sha256': '<sha>'` names the file when several are attached |
-| re-home a stored pdf / adopt an orphan | `args={'move_pdf_to': '<pa>'/'attach_pdf': '<sha>', 'reason': …}` — identity-gated on the target's title/DOI |
-| re-seat the pdf pointer on a held sha | `args={'pdf_pointer': '<sha>', 'reason': …}` — no body change, no re-extract |
-| export a ref's full state (undo) | `get(id=…, view='ops')` |
-| rebuild a ref from its dump | `put(id=…, args={'restore': <slice>, 'reason': …})` |
-| download a held PDF | `get(id=…, view='pdf_link')` — signed URL, no bytes over MCP |
-| upload a local PDF (needs a client that can POST a file) | `args={'pdf_upload_link': True}` → POST the file to the URL → `args={'pdf_upload': '<sha>', 'reason': …}` — single-use link |
-| convert a misfiled datasheet | `args={'convert_to': 'datasheet', 'subtype'?: …, 'reason': …}` |
-| re-arm a worker pass | `args={'clear_stamp': '<key>'}` (allow-listed keys only) |
-| attach a legal PDF (no HTTP client needed — the worker fetches) | `put(id=…, args={'pdf_url': '<url>'})` |
-| declare a record as SI | `args={'supplement_of': '<parent>'}` — the SI section in [[precis-paper-help]] |
+| fix a wrong/missing author | `"authors": ["Family, Given [iD]"]` |
+| repair stub metadata | `"title"`, `"doi"`, `"arxiv"`, `"year"`, `"journal"`, `"entry_type"`, `"abstract"`, `"volume"`, `"issue"`, `"pages"` or `"url"` |
+| put a chapter in its book | `"booktitle"`, `"editors"`, `"publisher"` — `"journal"` stays the series name |
+| remove one wrong identifier row | `"drop_identifier": {"scheme": "pubmed", "value": "<value>"}, "args_reason": "<why>"` |
+| re-home one identifier row | `"move_identifier_to": {"scheme": "<scheme>", "value": "<value>", "to": "<ref>"}, "args_reason": "<why>"` |
+| clear a wrong byline or year | `"clear": ["authors", "year"], "args_reason": "<why>"` — what `"authors": []`/`"year"` can't spell |
+| fold a duplicate pair | `"merge_into": "<survivor>", "args_reason": "<why>"` |
+| re-point a merged stub | `"redirect_to": "<pa>", "args_reason": "<why>"` |
+| retire a phantom stub | `"retire": true, "args_reason": "<why>"` (`"retire": false` restores) |
+| retire an unwanted paper with body/PDF | `"retire": true, "force": true, "args_reason": "<why>"` (same undo) |
+| re-home a wrong body | `"drop_body": true`, `"move_body_to": "<pa>"`, `"split_body": {...}` or `"clear_abstract": true`, each with `"args_reason": "<why>"` (drop_body takes `"keep_pdf": true` to keep the stored pdf) |
+| re-extract from the stored pdf | `"reextract": true, "args_reason": "<why>"` — keeps the pdf, queues a `paper_reextract` job; `"pdf_sha256": "<sha>"` names the file when several are attached |
+| re-home a stored pdf / adopt an orphan | `"move_pdf_to": "<pa>"` or `"attach_pdf": "<sha>"`, with `"args_reason": "<why>"` — identity-gated on the target's title/DOI |
+| re-seat the pdf pointer on a held sha | `"pdf_pointer": "<sha>", "args_reason": "<why>"` — no body change, no re-extract |
+| export a ref's full state (undo) | `get {"path": "paper/get", "id": "<pa>", "view": "ops"}` |
+| rebuild a ref from its dump | `create {"path": "paper/put", "id": "<pa>", "restore": {"window": 1}, "reason": "<why>"}` |
+| download a held PDF | `get {"path": "paper/get", "id": "<pa>", "view": "pdf_link"}` — signed URL, no bytes over MCP |
+| upload a local PDF (needs a client that can POST a file) | `create {"path": "paper/put", "id": "<pa>", "pdf_upload_link": true}` → POST the file to the URL → `create {"path": "paper/put", "id": "<pa>", "pdf_upload": "<sha>", "reason": "<why>"}` — single-use link |
+| convert a misfiled datasheet | `"convert_to": "datasheet", "args_reason": "<why>"`, optionally `"subtype": "<subtype>"` |
+| re-arm a worker pass | `"clear_stamp": "<key>"` (allow-listed keys only) |
+| attach a legal PDF (no HTTP client needed — the worker fetches) | `create {"path": "paper/put", "id": "<pa>", "pdf_url": "<url>"}` |
+| declare a record as SI | `"supplement_of": "<parent>"` — the SI section in [[precis-paper-help]] |
 
 ## See a paper's full byline with identity links
 ## Get ORCID / OpenAlex / Google Scholar links for a paper's authors
 ## Fix a wrong or missing author, and record the fix as verified
 
 ```python
-get(kind="paper", id="pa40", view="authors")  # position, source, links, verified tick
-edit(
-    kind="paper",
-    id="pa40",
-    authors=["Goldsmith, Bryan R. [0000-0002-1825-0097]", "Zywucka, N."],
-)
+get {"path": "paper/get", "id": "pa40", "view": "authors"}  # position, source, links, verified tick
+create {"path": "paper/edit", "id": "pa40", "authors": ["Goldsmith, Bryan R. [0000-0002-1825-0097]", "Zywucka, N."]}
 ```
 
 `view='authors'` renders one row per byline position: the display name,
 the tier that wrote it, a `✓ verified <date>` mark once ORCID has
 cross-checked the row, and up to three links — ORCID (`orcid.org/<iD>`
-plus the `oi<id>` node handle when a `kind='orcid'` identity node is
+plus the `oi<id>` node handle when an `orcid` identity node is
 linked), OpenAlex, and a Google Scholar name search (links-only —
 Scholar has no API). A paper-level Scholar lookup (DOI-keyed when a DOI
 is on file, else title) follows the table.
@@ -94,7 +90,7 @@ is on file, else title) follows the table.
 **Tier ladder** (a write only ever raises the paper toward a more
 authoritative source): `orcid` (the ORCID cross-check — verifies the row
 and stamps its source, but never rewrites the printed byline; the
-profile name stays on the `kind='orcid'` node) > `crossref`/`openalex`/`s2`
+profile name stays on the `orcid` node) > `crossref`/`openalex`/`s2`
 (publisher/index metadata) > `pdf`/`legacy`
 (scraped from the PDF) — but `human` (a manual `edit`) always wins over
 every later re-resolution. An author with a one-word name on a cited
@@ -102,7 +98,7 @@ paper is flagged by the draft hygiene line (`⚠ … one-word author name`,
 [[precis-draft-review-help]]) — check the printed article before citing
 it.
 
-`edit(kind='paper', authors=[…])` accepts the same tolerant name shapes
+`create {"path": "paper/edit", "id": "<pa>", "authors": ["<name>"]}` accepts the same tolerant name shapes
 `author=` search does, **plus** an optional bracketed ORCID iD per line
 — the row grammar `Family, Given Middle [0000-0002-1825-0097]` (the
 bracket is optional; an invalid iD is dropped silently and the name is
@@ -123,9 +119,8 @@ of an issue-page PDF. Heed the edit warning when the proposed title or DOI lacks
 body support; a multi-article record needs the split route below.
 
 A paper whose metadata is missing (a bad-import stub) can be
-unfindable; repair it with `edit(kind='paper', id='<slug>', title=…,
-authors=[…])`, which rebuilds the card. A title-only stub's *identifier* is
-repairable the same way — `edit(kind='paper', id='<slug>', doi='10.…')` (or
+unfindable; repair it with `create {"path": "paper/edit", "id": "<slug>", "title": "<title>", "authors": ["<name>"]}`, which rebuilds the card. A title-only stub's *identifier* is
+repairable the same way — `create {"path": "paper/edit", "id": "<slug>", "doi": "10.…"}` (or
 `arxiv=`) upgrades it in place, so prefer that over minting a second,
 DOI-bearing stub and orphaning the first. A *wrong* identifier is removable
 the same door — `doi=''` (empty string, not omitted) clears this ref's own
@@ -134,8 +129,8 @@ Both are whole-scheme clears: every row of the scheme goes and the
 `cleared_identifiers` marker stops sweeps re-deriving it. When the ref
 holds a wrong value *next to* right ones — a merge that left the donor's
 ids on the survivor — the surgical door is
-`args={'drop_identifier': {'scheme': 'pubmed', 'value': '24970080'},
-'reason': …}` (any scheme but cite_key; the value normalises like the
+`"drop_identifier": {"scheme": "pubmed", "value": "24970080"},
+"args_reason": "<why>"` (any scheme but cite_key; the value normalises like the
 identifier lookups, so `'PMID:…'` forms work). One row goes, the rest of
 the scheme stays, no cleared marker is stamped — instead the pair is
 suppressed under `meta.dropped_identifiers`, so enrichment can't re-add
@@ -144,13 +139,13 @@ re-add of the same pair lifts it) — and an `identifier_dropped`
 ref_event carries
 the reason. It refuses with the ref's actual rows when the named pair
 isn't held. A row that belongs on *another* live ref moves rather than
-drops — `args={'move_identifier_to': {'scheme': '…', 'value': '…',
-'to': '<ref>'}, 'reason': …}` re-homes it (an `identifier_moved` event
+drops — `"move_identifier_to": {"scheme": "<scheme>", "value": "<value>",
+"to": "<ref>"}, "args_reason": "<why>"` re-homes it (an `identifier_moved` event
 on both refs); a ref's own pdf pointer row refuses — the file moves
 with `move_pdf_to`, or re-seat the pointer first with `pdf_pointer`.
 Where no field spelling can blank a column — `authors=[]` reads as
 "set an empty byline" and `year=` has no empty value —
-`args={'clear': ['authors','year'], 'reason': …}` is the removal door
+`"clear": ["authors", "year"], "args_reason": "<why>"` is the removal door
 (`authors` also drops `meta.authors_source` and every `paper_authors`
 row; the cards rebuild; a `metadata_cleared` event carries the
 reason). Clearing `authors` has one prerequisite when the paper's
@@ -170,8 +165,7 @@ book chapter's *container* is three more fields —
 
 ## Re-key a paper's cite_key — aliases and auto re-mints
 
-Re-key a paper with `edit(kind='paper', id='pa<N>', args={'cite_key':
-'smith24', 'reason': '<why>'})`, alone (`^[a-z0-9]+$`); `dry_run=True`
+Re-key a paper with `create {"path": "paper/edit", "id": "pa<N>", "cite_key": "smith24", "args_reason": "<why>"}`, alone (`^[a-z0-9]+$`); `dry_run=True`
 previews. A key held by another live ref or kept as another ref's alias
 is refused; a `cite_key_changed` ref_event records old → new and the
 reason, and the stored PDF moves to the new key's shard
@@ -225,7 +219,7 @@ error's `next=` line is the paste-ready `dry_run` call — not a retry.
 ## Two live refs are the same paper — how do I merge them?
 
 ```python
-edit(kind="paper", id="pa498282", args={"merge_into": "pa508953", "reason": "same paper, stub vs held twin"})
+create {"path": "paper/edit", "id": "pa498282", "merge_into": "pa508953", "args_reason": "same paper, stub vs held twin"}
 ```
 
 Folds the `id=` loser into the `merge_into` survivor (a `pa<id>` handle,
@@ -267,7 +261,7 @@ fix the disagreeing field with `edit` and retry.
 ## A merged stub resolves to the wrong paper — how do I re-point the redirect?
 
 ```python
-edit(kind="paper", id="pa42495", args={"redirect_to": "pa2997", "reason": "mis-merge gr501446"})
+create {"path": "paper/edit", "id": "pa42495", "redirect_to": "pa2997", "args_reason": "mis-merge gr501446"}
 ```
 
 A retired/merged ref's `meta.superseded_by` + `supersedes` edge are what
@@ -282,7 +276,7 @@ targets; undo is the same call aimed back at the old target.
 ## Retire a phantom citation stub or an unwanted uploaded paper
 
 ```python
-edit(kind="paper", id="pa454024", args={"retire": True, "reason": "invented citation, gr509441"})
+create {"path": "paper/edit", "id": "pa454024", "retire": true, "args_reason": "invented citation, gr509441"}
 ```
 
 Soft-deletes a stub that should never have been minted; `reason` lands
@@ -297,7 +291,7 @@ For an unwanted paper that carries body chunks, a PDF, identifiers or
 inbound citations, explicitly override those phantom-only checks:
 
 ```python
-edit(kind="paper", id="pa560323", args={"retire": True, "force": True, "reason": "unwanted upload"})
+create {"path": "paper/edit", "id": "pa560323", "retire": true, "force": true, "args_reason": "unwanted upload"}
 ```
 
 A missing or blank `reason` refuses. This sets `retired_at` and records
@@ -306,7 +300,7 @@ the paper. Chunks, stored PDF, identifiers and links stay stored. The
 receipt reports the number of inbound links and the undo call:
 
 ```python
-edit(kind="paper", id="pa560323", args={"retire": False, "reason": "undo retirement"})
+create {"path": "paper/edit", "id": "pa560323", "retire": false, "args_reason": "undo retirement"}
 ```
 
 Undo restores the whole ref with its retained content and logs a
@@ -323,7 +317,7 @@ published version of record *with its body* (arXiv, ChemRxiv,
 Research Square and kin):
 
 ```python
-edit(kind="paper", id="pa601234", args={"retire": True, "force": True, "reason": "preprint of pa602345, published version held"})
+create {"path": "paper/edit", "id": "pa601234", "retire": true, "force": true, "args_reason": "preprint of pa602345, published version held"}
 ```
 
 Never `merge_into` the pair instead — a preprint and its version of
@@ -332,23 +326,23 @@ refuse. Until the published body lands keep both live and point the
 preprint at the published ref:
 
 ```python
-link(kind="paper", id="pa601234", target="pa602345", rel="related-to")
+create {"path": "paper/link", "id": "pa601234", "target": "pa602345", "rel": "related-to"}
 ```
 
 ## A ref holds the wrong paper's body — how do I detach or re-home it?
 
 ```python
-edit(kind="paper", id="pa506039", args={"drop_body": True, "reason": "wrong pdf"})
-edit(kind="paper", id="pa254044", args={"drop_body": True, "keep_pdf": True, "pdf_sha256": "<sha to keep>", "reason": "body is another paper's; re-extract own pdf"})
-edit(kind="paper", id="pa990", args={"reextract": True, "reason": "garbled extraction of the right pdf"})
-edit(kind="paper", id="pa1108", args={"move_body_to": "pa42053", "reason": "it's 42053's"})
-edit(kind="paper", id="pa41", args={"split_body": {"title": "Companion paper"}, "reason": "different work"})
-edit(kind="paper", id="pa174214", args={"clear_abstract": True, "reason": "junk abstract"})
+create {"path": "paper/edit", "id": "pa506039", "drop_body": true, "args_reason": "wrong pdf"}
+create {"path": "paper/edit", "id": "pa254044", "drop_body": true, "keep_pdf": true, "pdf_sha256": "<sha to keep>", "args_reason": "body is another paper's; re-extract own pdf"}
+create {"path": "paper/edit", "id": "pa990", "reextract": true, "args_reason": "garbled extraction of the right pdf"}
+create {"path": "paper/edit", "id": "pa1108", "move_body_to": "pa42053", "args_reason": "it's 42053's"}
+create {"path": "paper/edit", "id": "pa41", "split_body": {"title": "Companion paper"}, "args_reason": "different work"}
+create {"path": "paper/edit", "id": "pa174214", "clear_abstract": true, "args_reason": "junk abstract"}
 ```
 
-`reason` required, `dry_run` previews, one DELETE+INSERT transaction.
-Judge the body before you drop it — `get(view='tables')` renders table
-chunks as parsed grids and `search(args={'chunk_kind': 'table'})`
+`args_reason` required, `dry_run` previews, one DELETE+INSERT transaction.
+Judge the body before you drop it — `"view": "tables"` renders table
+chunks as parsed grids and `search {"t": "paper", "chunk_kind": "table"}`
 restricts hits to them.
 `drop_body` deletes body chunks + embeddings, clears `pdf_sha256` and
 content ids, keeps metadata — a live stub, refetchable via `pdf_url`.
@@ -368,7 +362,7 @@ old body for new — the old body survives any failure.
 `keep_pdf`; the job re-points `refs.pdf_sha256` to it (the ack names
 the pending switch). The job is idempotent on
 `reextract:<ref>:<sha>` — a repeat call reuses the queued job. The receipt
-offers `get(kind='job', id=…)` if you can read jobs. Otherwise it asks you
+offers `get {"path": "job/get", "id": "<id>"}` if you can read jobs. Otherwise it asks you
 to retry the paper read in a few minutes. The outcome lands on `meta.reextract`, and a
 non-extracted verdict (missing file, unreadable, preview,
 identity_mismatch) also logs `reextract_failed`.
@@ -387,16 +381,16 @@ naming its ref — the move case. `clear_abstract` drops `meta.abstract`
 re-point on move/split, count on drop.
 
 Each door's `dry_run` ends with an `undo:` line naming the export to
-take first: `get(id='<pa>', view='ops')` dumps the ref's stored state —
+take first: `get {"path": "paper/get", "id": "<pa>", "view": "ops"}` dumps the ref's stored state —
 ref row, identifiers, tags, links (with chunk ords) and every chunk —
 as a fenced `precis-paper-dump/1` block, paged by
-`args={'page': N, 'page_size': K}` (default 100, cap 500, 0 = the rest;
+`"page": "<N>", "page_size": "<K>"` (default 100, cap 500, 0 = the rest;
 concatenate the slices' `chunks` arrays).
 
 ## A stored PDF sits on the wrong ref — how do I move it?
 
 ```python
-edit(kind="paper", id="pa506039", args={"move_pdf_to": "pa42053", "reason": "the file is 42053's"})
+create {"path": "paper/edit", "id": "pa506039", "move_pdf_to": "pa42053", "args_reason": "the file is 42053's"}
 ```
 
 `move_pdf_to` re-homes the sha a *bodiless* donor holds — a donor
@@ -417,7 +411,7 @@ first. On `doi`/`title` the write lands in one transaction — the
 donor's pointer clears, the `pdf_sha256` identifier row re-homes,
 `pdf_moved` ref_events journal on both refs — and `paper_reextract` is
 queued so the moved file becomes the target's body. When the move queues
-an identity check, the receipt offers `get(kind='job', id=…)` if you can
+an identity check, the receipt offers `get {"path": "job/get", "id": "<id>"}` if you can
 read jobs. Otherwise it asks you to retry the paper read in a few minutes.
 The outcome lands on `meta.pdf_attach` and a
 failure also logs `pdf_attach_failed`.
@@ -425,7 +419,7 @@ failure also logs `pdf_attach_failed`.
 ## Adopt an orphaned PDF the corpus still holds
 
 ```python
-edit(kind="paper", id="pa42053", args={"attach_pdf": "<sha>", "reason": "drop_body left it orphaned"})
+create {"path": "paper/edit", "id": "pa42053", "attach_pdf": "<sha>", "args_reason": "drop_body left it orphaned"}
 ```
 
 `attach_pdf` adopts a `pdfs` row no live ref owns — the orphan a plain
@@ -443,14 +437,14 @@ the target's metadata fixed first). On a
 `doi`/`title` verdict the job sets the pointer, re-homes the
 `pdf_sha256` identifier row, journals `pdf_moved` and queues
 `paper_reextract` so the adopted file becomes the target's body. The receipt
-offers `get(kind='job', id=…)` if you can read jobs. Otherwise it asks you
+offers `get {"path": "job/get", "id": "<id>"}` if you can read jobs. Otherwise it asks you
 to retry the paper read in a few minutes. The outcome lands on `meta.pdf_attach` and a
 failure also logs `pdf_attach_failed`.
 
 ## The pdf pointer names the wrong file — how do I re-seat it?
 
 ```python
-edit(kind="paper", id="pa549144", args={"pdf_pointer": "93f1…", "reason": "pointer names the donor's pdf; body is the other work's"})
+create {"path": "paper/edit", "id": "pa549144", "pdf_pointer": "93f1…", "args_reason": "pointer names the donor's pdf; body is the other work's"}
 ```
 
 `pdf_pointer` sets `refs.pdf_sha256` to another `pdf_sha256` identifier
@@ -470,7 +464,7 @@ would dangle. Naming the current pointer is a no-change ack; a
 ## Undo a body door — restore a ref from its dump
 
 ```python
-put(kind="paper", id="pa174214", args={"restore": <one dump slice>, "reason": "undo drop_body gr513878"})
+create {"path": "paper/put", "id": "pa174214", "restore": {"window": 1}, "reason": "undo drop_body gr513878"}
 ```
 
 The write half of `view='ops'`: send the dump's slices back **in window
@@ -516,7 +510,7 @@ re-exported under a new `body_sha` (that resend refuses naming this
 door):
 
 ```python
-put(kind="paper", id="pa174214", args={"restore_abort": True, "reason": "dump went stale"})
+create {"path": "paper/put", "id": "pa174214", "restore_abort": true, "reason": "dump went stale"}
 ```
 
 Clears `meta.restore` so a fresh slice 0 can start over *and* deletes
@@ -524,10 +518,10 @@ the chunk rows the run inserted — nothing half-restored stays behind.
 Chunks that predate the restore stay, and a retired (or just-minted)
 target stays retired. `dry_run` previews the counts.
 
-`get(id=…, view='pdf_link')` is the way a held PDF leaves the corpus:
+`get {"path": "paper/get", "id": "<pa>", "view": "pdf_link"}` is the way a held PDF leaves the corpus:
 it returns a signed `GET /files/pdf/<sha>?t=<token>` URL (sha, byte
 size and page count, expiry, and the `curl` line), never the bytes.
-The link is reusable until it expires — `args={'ttl_s': N}` (default
+The link is reusable until it expires — `"ttl_s": "<N>"` (default
 600 s, cap 3600 s). A ref with no PDF refuses and points at
 `pdf_url`. When the deployment's web origin is unset the view refuses
 naming the missing setting (`PRECIS_WEB_BASE_URL`) — an operator fix
@@ -537,7 +531,7 @@ the caller can route around.
 ## A worker stamped a paper as done/failed — how do I re-run it?
 
 ```python
-edit(kind="paper", id=[101, 102, 103], args={"clear_stamp": "s2_enriched_at"})
+create {"path": "paper/edit", "id": [101, 102, 103], "clear_stamp": "s2_enriched_at"}
 ```
 
 Some worker passes stamp a converged/skip key into `refs.meta` and stop
@@ -554,7 +548,7 @@ allowed set. There is no generic `refs.meta` delete door, and
 ## I found a legal PDF for a body-less stub — how do I attach it?
 
 ```python
-put(kind="paper", id="smith2023", args={"pdf_url": "https://host/paper.pdf"})
+create {"path": "paper/put", "id": "smith2023", "pdf_url": "https://host/paper.pdf"}
 ```
 
 Queues a `paper_pull` job: a worker fetches the URL (SSRF-guarded, 50 MB cap,
@@ -606,16 +600,13 @@ keeps the existing body and canonical PDF in place. Use the replacement
 SHA recorded as `meta.paper_pull.sha256` in the re-extraction request.
 
 ```python
-edit(kind='paper', id='pa990', args={
-    'reextract': True, 'pdf_sha256': '<replacement sha>',
-    'reason': 'repair PDF page coverage mismatch',
-})
+create {"path": "paper/edit", "id": "pa990", "reextract": true, "pdf_sha256": "<replacement sha>", "args_reason": "repair PDF page coverage mismatch"}
 ```
 
 Successful repair promotes the replacement PDF, swaps in its body,
 clears `meta.needs_refinement`, and saves independent page-image table
 readings in `meta.table_vision_readings` with PDF SHA, page index,
-extractor, version, and model. Review `get(kind='paper', id=…, view='dependants')`
+extractor, version, and model. Review `get {"path": "paper/get", "id": "<id>", "view": "dependants"}`
 after repair and update affected work. Supersede any affected signed finding
 with a new finding.
 
@@ -632,8 +623,8 @@ client can do:
   POST the file to it, then attach the sha256 the POST answers:
 
 ```python
-put(kind="paper", id="smith2023", args={"pdf_upload_link": True})
-put(kind="paper", id="smith2023", args={"pdf_upload": "<sha256>", "reason": "person supplied the PDF"})
+create {"path": "paper/put", "id": "smith2023", "pdf_upload_link": true}
+create {"path": "paper/put", "id": "smith2023", "pdf_upload": "<sha256>", "reason": "person supplied the PDF"}
 ```
 
 Both doors refuse naming the missing setting when the deployment's
@@ -647,15 +638,15 @@ publisher-preview body counts — refuses; clear the body first, then
 upload:
 
 ```python
-edit(kind="paper", id="pa123", args={"drop_body": True, "reason": "preview body; uploaded full text replaces it"})
+create {"path": "paper/edit", "id": "pa123", "drop_body": true, "args_reason": "preview body; uploaded full text replaces it"}
 ```
 
 ## A datasheet/manual was ingested as a paper — how do I convert it?
 
 ```python
-edit(kind="paper", id="pa1429", args={"convert_to": "datasheet", "reason": "it's a datasheet"})
-edit(kind="paper", id="pa2494", args={"convert_to": "datasheet", "subtype": "reference-manual", "reason": "ref manual"})
-edit(kind="paper", id="pa1003", args={"convert_to": "datasheet", "subtype": "app-note", "reason": "AN175"}, dry_run=True)
+create {"path": "paper/edit", "id": "pa1429", "convert_to": "datasheet", "args_reason": "it's a datasheet"}
+create {"path": "paper/edit", "id": "pa2494", "convert_to": "datasheet", "subtype": "reference-manual", "args_reason": "ref manual"}
+create {"path": "paper/edit", "id": "pa1003", "convert_to": "datasheet", "subtype": "app-note", "args_reason": "AN175", "dry_run": true}
 ```
 
 `refs.kind` flips; every ref-keyed row follows untouched — body chunks,
@@ -672,7 +663,7 @@ a retired/merged ref, an SI record, a paper with live SI children, and
 links whose relation's endpoint-kind constraint excludes `'datasheet'`.
 `pa<id>`/`pc<chunk>` keep resolving via the converted_from_kind
 redirect — the record also answers `da<id>` and the same cite_key slug
-under `get(kind='datasheet', id=…)`.
+under `get {"path": "datasheet/get", "id": "<id>"}`.
 
 ## See also
 

@@ -11,6 +11,7 @@ from uuid import uuid4
 import pytest
 
 from precis.errors import BadInput
+from precis.mcpd.verbcall import render_verb
 from precis.store import Store
 from precis.utils.pathway_kinetics_summary import kinetics_summary
 
@@ -214,7 +215,7 @@ def test_pagination_is_numeric_id_order_with_replayable_next(store: Store) -> No
     first = kinetics_summary(store, args={"class": "kinetics_method=chain"})
     assert _ids(first) == expected[:20]
     assert "23 total; 20 shown; offset 0" in first
-    assert "'page_size': 20, 'offset': 20" in first
+    assert '"page_size": 20, "offset": 20' in first
     last = kinetics_summary(
         store, args={"class": "kinetics_method=chain", "offset": 20}
     )
@@ -301,7 +302,7 @@ def test_no_v2_row_is_outside_summary_value_limit(
     }
     assert "other: 1 values, 0 pathways" in body
     offset = 11
-    assert f"'axis': 'environment_basis', 'offset': {offset}" in body
+    assert f'"axis": "environment_basis", "offset": {offset}' in body
     remainder = _counts(
         kinetics_summary(store, args={"axis": "environment_basis", "offset": offset})
     )
@@ -342,9 +343,9 @@ def test_high_cardinality_summary_is_bounded_and_axis_pages_are_complete(
         assert sum(values.values()) + (int(other[2]) if other else 0) == 754
         if other:
             assert int(other[1]) > 0
-            assert "get(kind='pathway', view='kinetics-summary'" in section
-            assert f"'axis': '{axis}'" in section
-            assert "'offset':" in section
+            assert 'get {"path": "pathway/get", "view": "kinetics-summary"' in section
+            assert f'"axis": "{axis}"' in section
+            assert '"offset":' in section
     assert list(counts["environment_basis"]) == [
         *[basis[:12] for basis in sorted(bases)[:10]],
         "no v2 solve",
@@ -368,9 +369,11 @@ def test_high_cardinality_summary_is_bounded_and_axis_pages_are_complete(
         assert "other:" not in page
         seen.extend(page_counts["environment_basis"].items())
         if offset + 100 < len(expected):
-            assert "next: get(kind='pathway', view='kinetics-summary'" in page
-            assert "'axis': 'environment_basis'" in page
-            assert f"'offset': {offset + 100}" in page
+            assert (
+                'next: get {"path": "pathway/get", "view": "kinetics-summary"' in page
+            )
+            assert '"axis": "environment_basis"' in page
+            assert f'"offset": {offset + 100}' in page
         else:
             assert "next:" not in page
             assert f"environment_basis={sorted(bases)[-1][:12]} | 1" in page
@@ -504,8 +507,11 @@ def test_quest_membership_and_handler_scope(store: Store) -> None:
         handler.get(view="kinetics-summary")
     body = handler.get(id=quest.id, view="kinetics-summary", args=args).body
     assert body == kinetics_summary(store, quest_id=quest.id, args=args)
-    assert f"next: get(kind='quest', id='qu{quest.id}'" in body
-    assert "'cursor':" in body
+    assert (
+        f"next: {render_verb('get', 'quest', id=f'qu{quest.id}').removesuffix('}')}"
+        in body
+    )
+    assert '"cursor":' in body
     ids = _ids(kinetics_summary(store, quest_id=quest.id, args={**args, "limit": 20}))
     assert ids == sorted([by_candidate, by_forward, by_reverse, direct])
     assert outside not in ids and retired_candidate not in ids
@@ -514,11 +520,11 @@ def test_quest_membership_and_handler_scope(store: Store) -> None:
     assert axis_page == kinetics_summary(store, quest_id=quest.id, args=axis_args)
     assert _counts(axis_page) == {"kinetics_method": {"no v2 solve": 4}}
     assert (
-        f"next: get(kind='quest', id='qu{quest.id}', view='kinetics-summary'"
+        f"next: {render_verb('get', 'quest', id=f'qu{quest.id}', view='kinetics-summary').removesuffix('}')}"
         in axis_page
     )
-    assert "'axis': 'kinetics_method'" in axis_page
-    assert "'offset': 1" in axis_page
+    assert '"axis": "kinetics_method"' in axis_page
+    assert '"offset": 1' in axis_page
 
 
 def test_quest_where_accepts_displayed_basis_prefix(store: Store) -> None:

@@ -22,6 +22,7 @@ import pytest
 from precis.dispatch import Hub
 from precis.errors import BadInput, Unsupported
 from precis.handlers.quest import QuestHandler
+from precis.mcpd.calls import parse as parse_call
 from precis.quest import compute as compute_mod
 from precis.quest.frontier import quest_frontier
 from precis.quest.results_table import (
@@ -478,7 +479,7 @@ class TestSeriesView:
         body = handler.get(id=qid, view="series").body
         assert "(2 controlled series" in body
         tight = handler.get(id=qid, view="series", args={"budget": 1}).body
-        assert "(+1 series omitted — args={'budget': N} widens)" in tight
+        assert '(+1 series omitted — "budget": "<N>" widens)' in tight
 
     def test_numeric_axis_levels_sort_numerically(self) -> None:
         """``n_dopant`` is an int column — 10 must not sort before 2."""
@@ -590,7 +591,7 @@ class TestViewBudget:
         full = h.get(id=qid, view="frontier").body
         assert "omitted" not in full
         tight = h.get(id=qid, view="frontier", args={"limit": 1}).body
-        assert "next: get(kind='quest'" in tight
+        assert 'next: get {"path": "quest/get"' in tight
         assert tight.startswith("# frontier — quest")
         assert len(re.findall(r"^  st\d+ ", tight, re.M)) == 1
 
@@ -1286,13 +1287,14 @@ class TestResultsTableLens:
             seen += [
                 r["handle"] for r in rows if re.search(rf"\b{r['handle']}\b", body)
             ]
-            m = re.search(r"next: (get\(kind='quest'.*\))", body)
+            m = re.search(r"next: (get \{.*\})", body)
             if m is None:
                 break
-            assert "view='results'" in m.group(1)
-            cursor = re.search(r"'cursor': '([^']+)'", m.group(1))
+            _tool, _path, params = parse_call(m.group(1))
+            assert params["view"] == "results"
+            cursor = params.get("cursor")
             assert cursor is not None
-            body = h.get(id=qid, view="results", args={"cursor": cursor.group(1)}).body
+            body = h.get(id=qid, view="results", args={"cursor": cursor}).body
             assert pages < 40
         assert pages > 1
         assert sorted(seen) == sorted(r["handle"] for r in rows)
@@ -1493,7 +1495,7 @@ class TestFrontierTableLens:
             body = h.get(id=qid, view="frontier", args=args).body
             assert "── provisional" in body
             seen += re.findall(r"^  (st\d+) ", body, flags=re.M)
-            m = re.search(r"'cursor': '([^']+)'", body)
+            m = re.search(r'"cursor": "([^"]+)"', body)
             if m is None:
                 break
             args = {**args, "cursor": m.group(1)}
@@ -1522,7 +1524,7 @@ class TestFrontierTableLens:
         assert "  barrier=0.5" in body
         assert not re.search(r"\bst\d+\b", body)
         assert "Candidate " not in body
-        assert "next: get(kind='quest'" in body
+        assert 'next: get {"path": "quest/get"' in body
 
 
 # ── environment columns (td568641) ────────────────────────────────────

@@ -369,7 +369,7 @@ _SITE_HINT = (
     "omit 'anchors' and precis picks a free top/bridge/fcc/hcp site on the "
     "top layer; 'near': <label or element> picks the free one beside that "
     "atom (give 'anchors' or 'near', not both). "
-    "Recipe: get(kind='skill', id='precis-structure-slab-help')"
+    'Recipe: get {"path": "skill/get", "id": "precis-structure-slab-help"}'
 )
 
 #: The keys a site object reads; any other is refused, so a typo
@@ -1482,7 +1482,7 @@ _SLAB_KEYS = ("element", "size", "vacuum", "fix_layers", "a")
 _SLAB_EXAMPLE = (
     '{"op":"slab","element":"Cu","size":[3,3,4],"vacuum":10.0,"fix_layers":2}'
 )
-_SLAB_HINT = "recipe: get(kind='skill', id='precis-structure-slab-help')"
+_SLAB_HINT = 'recipe: get {"path": "skill/get", "id": "precis-structure-slab-help"}'
 
 
 def _check_slab_fields(op: dict[str, Any]) -> tuple[str, Sequence[Any]]:

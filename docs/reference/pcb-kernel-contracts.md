@@ -11,7 +11,7 @@ owning implementation. The module docstrings retain the API map and core why.
 ``pcb-mech-env`` judgment ledgers through the same checklist sync/status/write
 path. Mechanical review is declaration-driven (flex process, fab features or
 board metadata), so a plain rigid board gains no implicit mechanical gate.
-Batch ``put(args={'meta': ...})`` and workspace ``Board(meta=...)`` validate
+Batch ``pcb/put`` with ``args_meta`` and workspace ``Board(meta=...)`` validate
 ``coating``/``enclosure``/``environment`` and merge them into the board row
 in the batch transaction. Reference metadata alone is insufficient because
 checklist applicability and revisions read ``pcb_boards.meta``. Explicit
@@ -79,7 +79,7 @@ carry `cost_mm`/`prior_cost_mm`, which `format_warm_start` renders into
   :mod:`~precis.pcb.datasheets` (the ``datasheet_pull`` trigger + read
   side) and :mod:`~precis.pcb.datasheet_facts` (the extracted pin table /
   required externals / conditional-table block on the part ref —
-  ``get(kind='part', view='facts')`` reads it, the ``datasheet_facts``
+  ``get {"path": "part/get", "view": "facts"}`` reads it, the ``datasheet_facts``
   job writes it).
 
 ## Intake and pad contracts

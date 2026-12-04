@@ -19,6 +19,6 @@ cases:
         - {verb: get, kind: pcb, args: {id: taz15, view: stackup}}
       record: null
       answer: >
-        get(kind='pcb', id='taz15', view='stackup') prints layer, role,
+        get {"path": "pcb/get", "id": "taz15", "view": "stackup"} prints layer, role,
         plane and routable/pourable flags as the router sees them;
-        put(args={'op':'stackup'}) is the write path.
+        a pcb/put call with op "stackup" is the write path.

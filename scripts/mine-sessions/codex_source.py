@@ -12,7 +12,6 @@ individual MCP calls nested inside JavaScript.
 from __future__ import annotations
 
 import json
-import re
 from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,8 +19,6 @@ from pathlib import Path
 import redact
 import schema
 from schema import Event
-
-_KIND_RE = re.compile(r"kind\s*=\s*['\"]([^'\"]+)['\"]")
 
 
 def read_rows(path: Path, coverage: Counter):
@@ -183,15 +180,7 @@ def parse(path: Path, meta: dict, coverage: Counter) -> list[Event]:
                         args = {"input": args}
                 if not isinstance(args, dict):
                     args = {"input": args}
-                verb = schema.verb_of(tool, args)
-                item_kind = args.get("kind") if verb else None
-                if (
-                    verb
-                    and tool.endswith("__precis")
-                    and isinstance(args.get("command"), str)
-                ):
-                    match = _KIND_RE.search(args["command"])
-                    item_kind = match.group(1) if match else None
+                verb, item_kind = schema.call_identity(tool, args)
                 call = event(
                     row,
                     tool=tool,

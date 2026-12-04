@@ -24,6 +24,7 @@ from collections.abc import Callable
 from typing import Any
 
 from precis.errors import Unsupported
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 
 READONLY_FS_HINT = (
@@ -63,7 +64,7 @@ def translate_readonly_fs(
             raise Unsupported(
                 READONLY_FS_HINT,
                 next=(
-                    f"reads still work: get(kind='{self.spec.kind}', ...); "
+                    f"reads still work: {render_verb('get', self.spec.kind)}; "
                     "writes need the operator to mount the workspace rw"
                 ),
             ) from exc

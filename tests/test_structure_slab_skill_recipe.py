@@ -14,11 +14,11 @@ from __future__ import annotations
 
 import copy
 import json
-import re
 
 import numpy as np
 import pytest
 
+from precis.mcpd.calls import extract
 from precis.structure import Scene, apply_ops, validate
 from precis.structure.cell import Cell
 
@@ -35,20 +35,33 @@ def _recipe_section() -> str:
     return text.split("## Worked example — bridging-O Cu(111) CH4 TS", 1)[1]
 
 
+def _text_payloads(section: str) -> list[list[dict]]:
+    """The ``ops`` of every ``structure/put`` call in ``section`` that
+    carries its scene as a JSON ``"text"`` string, exactly as printed."""
+    return [
+        json.loads(params["text"])["ops"]
+        for _, _, path, params in extract(section)
+        if path == "structure/put"
+        and isinstance(params.get("text"), str)
+        and params["text"].lstrip().startswith("{")
+    ]
+
+
 def _is_ops() -> list[dict]:
-    """The IS payload, exactly as the skill's ``text='{…}'`` prints it."""
-    section = _recipe_section()
-    payloads = re.findall(r"text='(\{.*?\})'", section, re.DOTALL)
+    """The IS payload, exactly as the skill's call prints it."""
+    payloads = _text_payloads(_recipe_section())
     assert len(payloads) == 1, "the recipe must print exactly one IS payload"
-    return json.loads(payloads[0])["ops"]
+    return payloads[0]
 
 
 def _derive_ops(slug: str) -> list[dict]:
-    """The ``ops`` array of the recipe's ``put(..., id=<slug>, ...)``,
-    JSON-decoded exactly as printed."""
-    chunk = _recipe_section().split(f'id="{slug}"', 1)[1]
-    start = chunk.index("[", chunk.index('"ops":'))
-    ops, _end = json.JSONDecoder().raw_decode(chunk[start:])
+    """The ``ops`` array of the recipe's ``structure/put`` call for
+    ``<slug>``, JSON-decoded exactly as printed."""
+    (ops,) = [
+        params["ops"]
+        for _, _, path, params in extract(_recipe_section())
+        if path == "structure/put" and params.get("id") == slug and "ops" in params
+    ]
     return ops
 
 
@@ -113,10 +126,10 @@ def test_adatom_recipe_passes_preflight() -> None:
 
     text = skill_path("precis-structure-slab-help").read_text(encoding="utf-8")
     section = text.split("## Adsorbates on a dopant adatom", 1)[1].split("\n## ", 1)[0]
-    payloads = re.findall(r"text='(\{.*?\})'", section, re.DOTALL)
+    payloads = _text_payloads(section)
     assert len(payloads) == 1
     scene = Scene(cell=Cell(np.eye(3)))
-    apply_ops(scene, json.loads(payloads[0])["ops"])
+    apply_ops(scene, payloads[0])
     assert _errors(scene) == []
     verdict = pf.preflight(scene)
     assert verdict.ok is True, verdict.reasons
@@ -139,9 +152,9 @@ def test_anchor_free_recipe_validates_and_passes_preflight() -> None:
     text = skill_path("precis-structure-slab-help").read_text(encoding="utf-8")
     section = text.split("## Let precis pick the site — no anchors", 1)[1]
     section = section.split("\n## ", 1)[0]
-    payloads = re.findall(r"text='(\{.*?\})'", section, re.DOTALL)
+    payloads = _text_payloads(section)
     assert len(payloads) == 1
-    ops = json.loads(payloads[0])["ops"]
+    ops = payloads[0]
     assert not any("anchors" in (op.get("site") or {}) for op in ops)
     scene = Scene(cell=Cell(np.eye(3)))
     apply_ops(scene, ops)

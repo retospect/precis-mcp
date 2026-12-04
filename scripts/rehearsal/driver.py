@@ -2,8 +2,8 @@
 
 Everything here talks to the scratch database through ``precis.store.Store``
 (the product's own API: ``plans.templates.mint_spec_build`` mints the build
-task with its pre-land review exactly as ``put(kind='todo', mode='plan',
-args={'template': 'spec-build', ...})`` does) and to the world's repositories
+task with its pre-land review exactly as ``create {"path": "todo/put", "mode": "plan",
+"template": "spec-build", ...}`` does) and to the world's repositories
 through plain git. It does not run the engine itself: a tick is a
 ``plan_dispatch`` job the real worker claims through its ``job_inproc`` pass.
 (An in-process ``run_pass`` was removed: it ran the engine in the harness's

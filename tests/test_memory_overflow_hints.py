@@ -9,6 +9,7 @@ import pytest
 
 from precis.cli.memory import SPACE_TAG, _created_id
 from precis.handlers.memory import MemoryHandler
+from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from precis.store import Store
 from precis.utils import handle_registry
@@ -47,10 +48,12 @@ def test_overflow_line_carries_a_call_that_lists_the_whole_group(
     out = render_eye(store, _h(thread), "fisheye+1hop")
 
     more = next(ln for ln in out.splitlines() if "… +3 more" in ln)
-    assert f"get(kind='memory', id='{_h(thread)}'" in more
-    assert "q='qualified-by'" in more
     assert (
-        "search(kind='memory', tags=['SPACE:repo-dev', 'section:gotchas'], q='<terms>')"
+        f"{render_verb('get', 'memory', id=str(_h(thread))).removesuffix('}')}" in more
+    )
+    assert '"q": "qualified-by"' in more
+    assert (
+        'search {"t": "memory", "tags": ["SPACE:repo-dev", "section:gotchas"], "q": "<terms>"}'
         in more
     )
 
@@ -85,11 +88,11 @@ def test_cut_body_names_the_full_read_and_the_split(
 
     out = render_eye(store, _h(big), "fisheye")
 
+    full_read = re.escape(render_verb("get", "memory", id=_h(big)))
+    split_skill = re.escape(render_verb("get", "skill", id="how-to-split-memory"))
     assert re.search(
-        rf"… cut: {_VERBATIM_CAP} of \d+ chars — full body: "
-        rf"get\(kind='memory', id='{_h(big)}'\) · split it: home each claim in "
-        r"the memory that owns it "
-        r"\(get\(kind='skill', id='how-to-split-memory'\)\)$",
+        rf"… cut: {_VERBATIM_CAP} of \d+ chars — full body: {full_read} · "
+        rf"split it: home each claim in the memory that owns it \({split_skill}\)$",
         out,
         flags=re.M,
     )
@@ -146,13 +149,13 @@ def test_body_read_over_cap_pages_to_end(
         if view is not None:
             args["view"] = view
         whole = runtime.dispatch("get", args)
-        assert f"next: get(kind='memory', id='{_h(big)}~body')" in whole
-        assert "q='<more specific terms>'" not in whole
+        assert f"next: {render_verb('get', 'memory', id=f'{_h(big)}~body')}" in whole
+        assert '"q": "<more specific terms>"' not in whole
 
     out = runtime.dispatch("get", {"kind": "memory", "id": f"{_h(big)}~body"})
-    assert "args={'offset':" in out
+    assert '"offset":' in out
     alias = runtime.dispatch("get", {"kind": "memory", "id": _h(big), "view": "body"})
-    assert re.search(r"rest: get\(kind='memory'.*args=\{'offset': \d+\}\)", alias)
+    assert re.search(r'rest: get \{"path": "memory/get".*"offset": \d+\}', alias)
 
     parts: list[str] = []
     offset = 0
@@ -173,7 +176,7 @@ def test_body_read_over_cap_pages_to_end(
         if "rest: " not in out:
             break
         nxt = re.search(
-            r"rest: get\(kind='memory', id='[^']+', args=\{'offset': (\d+)\}\)", out
+            r'rest: get \{"path": "memory/get", "id": "[^"]+", "offset": (\d+)\}', out
         )
         assert nxt is not None, out
         assert int(nxt[1]) == end

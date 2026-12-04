@@ -894,7 +894,7 @@ def render_brief(facts: PartFacts | None, *, lcsc: str) -> str:
         return (
             f"no brief for {lcsc} yet — a brief rides the datasheet_facts "
             "extraction, which runs after the datasheet pull; "
-            "get(kind='part', id=…) queues both, recheck shortly "
+            'get {"path": "part/get", "id": "<id>"} queues both, recheck shortly '
             "(view='facts' shows the machine-shaped extraction)"
         )
     out = [f"# {lcsc} — {brief.one_line}"]

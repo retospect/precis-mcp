@@ -159,7 +159,10 @@ class ProteinFold:
             lines.append(f"ranking score: {self.ranking_score:.3f}")
         lines += ["", "sequence:", self._wrapped_sequence()]
         if self.folded:
-            lines += ["", "structure: mmCIF available — get(view='cif')"]
+            lines += [
+                "",
+                'structure: mmCIF available — get {"path": "protein/get", "id": "<id>", "view": "cif"}',
+            ]
         return "\n".join(lines)
 
     def _wrapped_sequence(self, width: int = 60) -> str:

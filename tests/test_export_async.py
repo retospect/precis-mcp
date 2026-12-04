@@ -35,6 +35,13 @@ from precis_web.config import WebConfig
 N_PAPERS = 6
 
 
+def _receipt_id(body: str) -> int:
+    """The new ref's numeric id, read from the receipt's v1 next-call hint."""
+    m = re.search(r'"id": (\d+)', body)
+    assert m, body
+    return int(m.group(1))
+
+
 @pytest.fixture
 def seeded(runtime_with_store: Any) -> tuple[Any, Any]:
     hub = runtime_with_store.hub
@@ -49,13 +56,7 @@ def seeded(runtime_with_store: Any) -> tuple[Any, Any]:
         )
         r = store.get_ref(kind="paper", id=f"asyncp{i}")
         store.chunks.insert_chunks(r.id, [ChunkInsert(ord=0, text="b", slug=f"ab{i}")])
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft = DraftHandler(hub=hub)
     draft.put(id="asyncd", title="Async draft", project=pid)
     out = draft.put(

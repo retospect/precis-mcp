@@ -11,6 +11,7 @@ import pytest
 from precis.dispatch import Hub
 from precis.errors import BadInput, Unsupported
 from precis.handlers.gripe import GripeHandler
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from tests.conftest import denonce
 
@@ -48,8 +49,8 @@ def test_link_only_comment_put_links_and_names_the_reading(hub: Hub) -> None:
     h, a, b = _two(hub)
     resp = h.put(id=a, link=f"gripe:{b}", rel="related-to")
     assert _first(resp) == (
-        f"interpreted: put(kind='gripe', id={a}) with no text= read as "
-        f"link(kind='gripe', id={a}, target='gripe:{b}', rel='related-to')"
+        f"interpreted: {render_verb('put', 'gripe', id=a)} with no text= read as "
+        f"{render_verb('link', 'gripe', id=a, target=f'gripe:{b}', rel='related-to')}"
     )
     assert "linked" in _rest(resp)
     assert any(lk.dst_ref_id == b for lk in h.store.links_for(a, direction="out"))
@@ -60,8 +61,8 @@ def test_tags_only_comment_put_tags_and_names_the_reading(hub: Hub) -> None:
     h, a, _ = _two(hub)
     resp = h.put(id=a, tags=["area:search"])
     assert _first(resp) == (
-        f"interpreted: put(kind='gripe', id={a}) with no text= read as "
-        f"tag(kind='gripe', id={a}, add=['area:search'])"
+        f"interpreted: {render_verb('put', 'gripe', id=a)} with no text= read as "
+        f"{render_verb('tag', 'gripe', id=a, add=['area:search'])}"
     )
     assert "area:search" in {str(t) for t in h.store.tags_for(a)}
     assert _comments(h, a) == []

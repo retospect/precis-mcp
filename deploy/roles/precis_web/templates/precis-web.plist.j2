@@ -88,7 +88,7 @@
        retrosynth compute to the pinned node. precis_chem is bundled in precis-mcp
        (no install; the plugin migration applies at deploy). The gateway never
        runs the engine — a route node is required — so with no chem_route the
-       kind stays visible but every put() reports "needs a route node".
+       kind stays visible but every create reports "needs a route node".
        Topology: chem_plugin / chem_route. #}
     <key>PRECIS_CHEM_ENABLED</key>
     <string>1</string>
@@ -102,7 +102,7 @@
        + route fold compute to the pinned GPU node. precis_bio is bundled in
        precis-mcp (no install; the plugin migration applies at deploy). The
        gateway never runs the engine — a fold node is required — so with no
-       bio_fold the kind stays visible but every put() reports "needs a fold
+       bio_fold the kind stays visible but every create reports "needs a fold
        node". Topology: bio_plugin / bio_fold. #}
     <key>PRECIS_BIO_ENABLED</key>
     <string>1</string>

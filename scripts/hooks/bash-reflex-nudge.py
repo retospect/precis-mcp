@@ -25,7 +25,7 @@ Rule E's unquoted glob, and a bare ``timeout`` on macOS.
   glob silences it; unscoped defaults to code-ish, mirroring the Grep hook;
   a target outside the session tree or inside a venv/site-packages silences
   it too — the index can't see those, gr520146). The nudge names the right
-  tool per intent: ``search(kind='python', mode='lexical'|'semantic')`` for
+  tool per intent: ``search {"t": "python", "mode": "lexical"|"semantic"}`` for
   where/concept, ``mode='literal'`` for a string VALUE, ``coderef callers``
   for who-calls. On a src-scoped grep it also runs the bounded lookup
   itself (``_pykind_hits.py`` → ``scripts/coderef find``, hard 1s) and
@@ -358,7 +358,7 @@ def _rule_a(command: str, cwd: str = "") -> str | None:
     note = (
         f"[pykind] grepping (via Bash) for the symbol `{tok}` — the "
         "python kind usually answers in one call: "
-        f"search(kind='python', mode='lexical'|'semantic', q='{tok}') "
+        f'search {{"t": "python", "mode": "<lexical|semantic>", "q": "{tok}"}} '
         f"finds where it lives, mode='literal' finds every use of "
         f"'{tok}' as a string VALUE, and `scripts/coderef callers "
         f"<file.py::{tok}>` is the exact who-calls once it's named. "

@@ -12,12 +12,27 @@ from precis.errors import BadInput, Gone, NotFound
 from precis.handlers import _comment_timeline as tl
 from precis.handlers import todo as todo_mod
 from precis.handlers.todo import TodoHandler
+from precis.mcpd.verbcall import render_verb
+from precis.response import Response
 from precis.runtime import PrecisRuntime
 
 
 @pytest.fixture
 def handler(hub: Hub) -> TodoHandler:
     return TodoHandler(hub=hub)
+
+
+def _hint_id(hint: str) -> str:
+    """The id an advertised call addresses, as the bare number."""
+    from tests.hintcheck import parse_hint
+
+    return str(parse_hint(hint)[1].get("id")).removeprefix("td")
+
+
+def _id_of(r: Response) -> int:
+    """The id a put receipt created, from its structured ``ref_id``."""
+    assert r.ref_id is not None
+    return r.ref_id
 
 
 # ── put: create ──────────────────────────────────────────────────────
@@ -80,8 +95,9 @@ def test_put_with_existing_id_rejects_instead_of_duplicating(
     before = handler.store.list_refs(kind="todo", limit=10)
     with pytest.raises(BadInput, match="put on existing todo") as ei:
         handler.put(id=tid, text="mutate me", prio=2)
-    assert "edit(kind='todo'" in (ei.value.next or "")
-    assert "mode='replace'" in (ei.value.next or "")
+    assert render_verb("edit", "todo", id=tid, mode="replace", text="<text>") in (
+        ei.value.next or ""
+    )
     assert "appended comment" in handler.put(id=tid, text="a comment").body
     after = handler.store.list_refs(kind="todo", limit=10)
     # No duplicate row was minted.
@@ -658,11 +674,11 @@ def test_edit_gate_landed_by_names_the_build(handler: TodoHandler) -> None:
 
 def test_edit_gate_requires_a_valid_sha(handler: TodoHandler) -> None:
     tid = _put_sha_gate(handler)
-    with pytest.raises(BadInput, match="requires args="):
+    with pytest.raises(BadInput, match='requires "sha"'):
         handler.edit(id=tid, mode="gate")
-    with pytest.raises(BadInput, match="requires args="):
+    with pytest.raises(BadInput, match='requires "sha"'):
         handler.edit(id=tid, mode="gate", sha="not-hex!")
-    with pytest.raises(BadInput, match="requires args="):
+    with pytest.raises(BadInput, match='requires "sha"'):
         handler.edit(id=tid, mode="gate", sha="abc")  # too short
 
 
@@ -709,7 +725,7 @@ def test_edit_gate_dry_run_writes_nothing(handler: TodoHandler) -> None:
 def test_edit_gate_rejects_prose_and_anchor_kwargs(handler: TodoHandler) -> None:
     tid = _put_sha_gate(handler)
     for kw in ({"text": "x"}, {"body": "x"}, {"meta": {"op": "y"}}, {"find": "x"}):
-        with pytest.raises(BadInput, match="takes args="):
+        with pytest.raises(BadInput, match='takes "sha"'):
             handler.edit(id=tid, mode="gate", sha="abc1234", **kw)
 
 
@@ -828,7 +844,7 @@ def test_edit_gate_concurrent_same_sha_acks(
 def test_status_done_replaces_open(handler: TodoHandler) -> None:
     """STATUS: is a closed prefix → setting STATUS:done must drop STATUS:open."""
     r = handler.put(text="task")
-    todo_id = int(r.body.split("id=")[1].split()[0].rstrip(",.()"))
+    todo_id = _id_of(r)
     handler.tag(id=todo_id, add=["STATUS:done"])
     tags = {str(t) for t in handler.store.tags_for(todo_id)}
     assert "STATUS:done" in tags
@@ -837,7 +853,7 @@ def test_status_done_replaces_open(handler: TodoHandler) -> None:
 
 def test_can_transition_to_doing(handler: TodoHandler) -> None:
     r = handler.put(text="task")
-    todo_id = int(r.body.split("id=")[1].split()[0].rstrip(",.()"))
+    todo_id = _id_of(r)
     handler.tag(id=todo_id, add=["STATUS:doing"])
     tags = {str(t) for t in handler.store.tags_for(todo_id)}
     assert "STATUS:doing" in tags
@@ -853,7 +869,7 @@ def test_tag_remove_accepts_displayed_open_prefix(handler: TodoHandler) -> None:
     ``remove=['OPEN:child-failed:N']`` as an unregistered closed axis.
     ``tag(remove=...)`` must accept the displayed form too."""
     r = handler.put(text="task")
-    todo_id = int(r.body.split("id=")[1].split()[0].rstrip(",.()"))
+    todo_id = _id_of(r)
     handler.tag(id=todo_id, add=["child-failed:999"])
     assert "child-failed:999" in {str(t) for t in handler.store.tags_for(todo_id)}
 
@@ -865,14 +881,14 @@ def test_tag_remove_response_says_untagged(handler: TodoHandler) -> None:
     """A pure removal reports "untagged", distinct from an add's
     "tagged" — the old response read "tagged todo id=N" for both."""
     r = handler.put(text="task", tags=["topic:x"])
-    todo_id = int(r.body.split("id=")[1].split()[0].rstrip(",.()"))
+    todo_id = _id_of(r)
     resp = handler.tag(id=todo_id, remove=["topic:x"])
     assert resp.body.startswith("untagged ")
 
 
 def test_tag_add_and_remove_together_names_both_verbs(handler: TodoHandler) -> None:
     r = handler.put(text="task", tags=["topic:x"])
-    todo_id = int(r.body.split("id=")[1].split()[0].rstrip(",.()"))
+    todo_id = _id_of(r)
     resp = handler.tag(id=todo_id, add=["topic:y"], remove=["topic:x"])
     assert "tagged" in resp.body
     assert "untagged" in resp.body
@@ -883,7 +899,7 @@ def test_tag_remove_noop_reports_no_such_tag(handler: TodoHandler) -> None:
     — a bulk cleanup driven by the response shape needs to see that
     nothing actually changed."""
     r = handler.put(text="task")
-    todo_id = int(r.body.split("id=")[1].split()[0].rstrip(",.()"))
+    todo_id = _id_of(r)
     resp = handler.tag(id=todo_id, remove=["topic:never-set"])
     assert "no such tag" in resp.body
     assert "no change" in resp.body
@@ -896,7 +912,7 @@ def test_tag_status_flip_reports_truthfully(handler: TodoHandler) -> None:
     unchanged: STATUS:open)" — actively lying about the remove= half of a
     call that fully succeeded. Pins the honest wording."""
     r = handler.put(text="task")  # default_tags_on_create seeds STATUS:open
-    todo_id = int(r.body.split("id=")[1].split()[0].rstrip(",.()"))
+    todo_id = _id_of(r)
     resp = handler.tag(id=todo_id, add=["STATUS:done"], remove=["STATUS:open"])
     assert resp.body == (
         f"tagged/untagged todo id={todo_id} (replaced STATUS:open -> STATUS:done) "
@@ -915,7 +931,7 @@ def test_tag_status_flip_genuine_noop_still_reports_no_such_tag(
     (typo'd STATUS value the ref never carried) — must still read as a
     genuine no-op, not get swept into the subsumed bucket."""
     r = handler.put(text="task")  # seeds STATUS:open, not STATUS:blocked
-    todo_id = int(r.body.split("id=")[1].split()[0].rstrip(",.()"))
+    todo_id = _id_of(r)
     resp = handler.tag(id=todo_id, add=["STATUS:done"], remove=["STATUS:blocked"])
     assert resp.body == (
         f"tagged todo id={todo_id} (replaced STATUS:open -> STATUS:done) "
@@ -929,7 +945,7 @@ def test_tag_status_flip_genuine_noop_still_reports_no_such_tag(
 
 def test_get_single(handler: TodoHandler) -> None:
     r = handler.put(text="finish the report")
-    todo_id = int(r.body.split("id=")[1].split()[0].rstrip(",.()"))
+    todo_id = _id_of(r)
     out = handler.get(id=todo_id)
     assert "finish the report" in out.body
     assert "STATUS:open" in out.body  # tags rendered
@@ -948,8 +964,8 @@ def test_get_absent_id_offers_recent_and_search(handler: TodoHandler) -> None:
     with pytest.raises(NotFound) as ei:
         handler.get(id=99999)
     nxt = str(ei.value.next)
-    assert "id='/recent'" in nxt
-    assert "search(kind='todo'" in nxt
+    assert 'get {"path": "todo/get", "id": "/recent"}' in nxt
+    assert 'search {"t": "todo"' in nxt
 
 
 def test_get_foreign_id_names_the_real_kind(handler: TodoHandler) -> None:
@@ -963,7 +979,7 @@ def test_get_foreign_id_names_the_real_kind(handler: TodoHandler) -> None:
     assert "not found" in ei.value.cause
     assert "'memory'" in ei.value.cause
     nxt = str(ei.value.next)
-    assert f"get(kind='memory', id={mem.id})" in nxt
+    assert f"{render_verb('get', 'memory', id=mem.id)}" in nxt
 
 
 def test_get_foreign_tombstone_raises_gone(handler: TodoHandler) -> None:
@@ -976,7 +992,7 @@ def test_get_foreign_tombstone_raises_gone(handler: TodoHandler) -> None:
         handler.get(id=mem.id)
     assert "soft-deleted" in ei.value.cause
     assert "'memory'" in ei.value.cause
-    assert "view='retired'" in str(ei.value.next)
+    assert render_verb("get", "memory", id=mem.id, view="retired") in str(ei.value.next)
 
 
 def test_tree_view_miss_names_the_real_kind(handler: TodoHandler) -> None:
@@ -989,7 +1005,7 @@ def test_tree_view_miss_names_the_real_kind(handler: TodoHandler) -> None:
     assert "'memory'" in ei.value.cause
     with pytest.raises(NotFound) as ei2:
         handler.get(id=99999, view="tree")
-    assert "id='/recent'" in str(ei2.value.next)
+    assert 'get {"path": "todo/get", "id": "/recent"}' in str(ei2.value.next)
 
 
 # ── get: args={'wait': <seconds>} (gr570506) ────────────────────────
@@ -1086,9 +1102,9 @@ def test_list_recent(handler: TodoHandler) -> None:
 
 def test_list_open_filters_by_status(handler: TodoHandler) -> None:
     r1 = handler.put(text="open one")
-    id1 = int(r1.body.split("id=")[1].split()[0].rstrip(",.()"))
+    id1 = _id_of(r1)
     r2 = handler.put(text="finished one")
-    id2 = int(r2.body.split("id=")[1].split()[0].rstrip(",.()"))
+    id2 = _id_of(r2)
     handler.tag(id=id2, add=["STATUS:done"])
 
     out = handler.get(id="/open")
@@ -1102,7 +1118,7 @@ def test_list_open_filters_by_status(handler: TodoHandler) -> None:
 def test_list_done_only_shows_done(handler: TodoHandler) -> None:
     r1 = handler.put(text="will-finish")
     r2 = handler.put(text="still-open")
-    id1 = int(r1.body.split("id=")[1].split()[0].rstrip(",.()"))
+    id1 = _id_of(r1)
     handler.tag(id=id1, add=["STATUS:done"])
     out = handler.get(id="/done")
     assert "will-finish" in out.body
@@ -1125,7 +1141,7 @@ def test_bare_get_lists_recent(handler: TodoHandler) -> None:
 
 def test_delete(handler: TodoHandler) -> None:
     r = handler.put(text="ephemeral")
-    todo_id = int(r.body.split("id=")[1].split()[0].rstrip(",.()"))
+    todo_id = _id_of(r)
     handler.delete(id=todo_id)
     # MCP critic MINOR-C (round 1): soft-deleted refs raise ``Gone``
     # (distinct from ``NotFound`` for never-existed ids) so the LLM
@@ -1203,7 +1219,7 @@ def test_recent_list_hint_round_trips(handler: TodoHandler) -> None:
     on EVERY numeric-ref kind's
     ``/recent`` list. It now interpolates the first listed row's real
     id (todo exercises the base-class fallback for 'recent')."""
-    from tests.hintcheck import assert_hints_round_trip
+    from tests.hintcheck import assert_hints_round_trip, parse_hint
 
     handler.put(text="first todo")
     handler.put(text="second todo")
@@ -1218,16 +1234,16 @@ def test_recent_list_hint_round_trips(handler: TodoHandler) -> None:
         return getattr(handler, verb)(**kwargs)
 
     hints = assert_hints_round_trip(resp.body, dispatch, whole_body=True)
-    get_hints = [h for h in hints if h.startswith("get(")]
-    assert get_hints, f"expected a get(...) hint: {hints!r}"
-    assert f"id={top_row_id}" in get_hints[0]
+    get_hints = [h for h in hints if parse_hint(h)[0] == "get"]
+    assert get_hints, f'expected a get {{"path": "todo/get"}} hint: {hints!r}'
+    assert _hint_id(get_hints[0]) == str(top_row_id)
 
 
 def test_status_list_hints_round_trip(handler: TodoHandler) -> None:
     """``_render_status_list``'s two hints used to advertise a
     bareword ``id=N`` — a ``CommandParseError`` on copy-paste. Both
     now interpolate the first row's real id."""
-    from tests.hintcheck import assert_hints_round_trip
+    from tests.hintcheck import assert_hints_round_trip, parse_hint
 
     r = handler.put(text="an open todo")
     rid = r.ref_id
@@ -1239,9 +1255,9 @@ def test_status_list_hints_round_trip(handler: TodoHandler) -> None:
         return getattr(handler, verb)(**kwargs)
 
     hints = assert_hints_round_trip(resp.body, dispatch, whole_body=True)
-    assert any(f"id={rid}" in h for h in hints), hints
-    tag_hints = [h for h in hints if h.startswith("tag(")]
-    assert tag_hints and f"id={rid}" in tag_hints[0]
+    assert any(_hint_id(h) == str(rid) for h in hints), hints
+    tag_hints = [h for h in hints if parse_hint(h)[0] == "tag"]
+    assert tag_hints and _hint_id(tag_hints[0]) == str(rid)
 
 
 def test_create_ack_states_minter_latency_only_for_executor_todos(
@@ -1268,7 +1284,7 @@ def test_search_under_without_doable_names_the_combo(handler: TodoHandler) -> No
     with pytest.raises(BadInput, match="requires view='doable'") as exc:
         handler.search(under=1)
     assert exc.value.next is not None
-    assert "view='doable'" in str(exc.value.next)
+    assert 'search {"t": "todo", "view": "doable", "under": 1}' in str(exc.value.next)
 
 
 def test_delete_without_id_names_search_then_delete(handler: TodoHandler) -> None:
@@ -1279,7 +1295,7 @@ def test_delete_without_id_names_search_then_delete(handler: TodoHandler) -> Non
     with pytest.raises(BadInput, match="requires id=") as exc:
         handler.delete()
     assert exc.value.next is not None
-    assert "delete(kind='todo', id=" in str(exc.value.next)
+    assert 'destroy {"path": "todo/delete", "id": ' in str(exc.value.next)
 
 
 @pytest.mark.parametrize("nested", [False, True])

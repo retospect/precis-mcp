@@ -1,0 +1,11 @@
+from precis.mcpd.verbcall import render_verb
+
+def f(pid, kind, ws, slug, n, q):
+    a = f"{render_verb('get', 'paper', id=pid)}"
+    b = f"{render_verb('get', kind, id=str(pid), view='toc')}"
+    c = f"{render_verb('get', 'draft', id=f'ws-{ws}--{slug}')}"
+    d = f"{render_verb('search', 'memory', q=q, limit=n)}"
+    e = f"{render_verb('edit', 'quest', id=f'qu{n}', title=q, k='v')}"
+    g = f"{render_verb('get', None, id=pid)}"
+    h = f'literal {{braces}} and get {{"path": "paper/get", "id": "pa1"}}'
+    return a, b, c, d, e, g, h

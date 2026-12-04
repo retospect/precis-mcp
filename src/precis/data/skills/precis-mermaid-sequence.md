@@ -5,7 +5,7 @@ title: precis — sequence diagram / interaction diagram / message flow / call f
 summary: a mermaid sequence diagram — actors exchanging messages over time
 answers:
   - how do I diagram a sequence of messages exchanged between actors over time?
-applies-to: kind='mermaid'
+applies-to: mermaid/put, mermaid/edit
 tags: [orientation, drafting]
 kinds: [mermaid]
 status: active

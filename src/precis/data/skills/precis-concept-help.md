@@ -4,8 +4,8 @@ family: memory
 title: precis — concept kind (personal knowledge-graph nodes)
 summary: capture, read and link a concept — one node per term in the learner's knowledge graph: a canonical name, a definition, aliases, a mastery field the anki cards feed, and typed edges (has-prerequisite / analogy-of / contrasts-with); most nodes are promoted from paper glossaries
 answers:
-  - how do I create or capture a concept (kind='concept') with a name and definition?
-  - what does get(kind='concept') show — name, definition, aliases, mastery, state?
+  - how do I create or capture a concept (concept/put) with a name and definition?
+  - what does concept/get show — name, definition, aliases, mastery, state?
   - how do I link two concepts (prerequisite, analogy, contrast)?
   - where do concepts come from, and what is meta.cohorts?
   - how do I rename or reword a concept?
@@ -29,8 +29,8 @@ is a term *you* are learning.
 ## Capture a concept
 
 ```python
-put(kind="concept", text="overpotential — the extra voltage beyond equilibrium a reaction needs")
-put(kind="concept", text="activity — the thermodynamic effective concentration", args={"dry_run": True})
+create {"path": "concept/put", "text": "overpotential — the extra voltage beyond equilibrium a reaction needs"}
+create {"path": "concept/put", "text": "activity — the thermodynamic effective concentration", "dry_run": true}
 ```
 
 `text` is `<name> — <definition>`: an em-dash, a whitespace-surrounded
@@ -52,9 +52,9 @@ already-carded ones.
 ## Read and search
 
 ```python
-get(kind="concept", id="cn12")
-search(kind="concept", q="the extra voltage a reaction needs")
-get(kind="concept", id="cn12", extent="fisheye+1hop")
+get {"path": "concept/get", "id": "cn12"}
+search {"t": "concept", "q": "the extra voltage a reaction needs"}
+get {"path": "concept/get", "id": "cn12", "extent": "fisheye+1hop"}
 ```
 
 `get` renders name, definition, `aka:` aliases, `mastery` (0–1) and the
@@ -68,7 +68,7 @@ renders the typed edges as a `Concepts:` ring ([[precis-fisheye-help]]).
 | `name`, `norm_name` | the canonical name and its normalized dedup anchor |
 | `definition` | the one-line gloss the card embeds |
 | `aliases` | alternate names folded into the card text (`aka:` on get); present on richer promoted nodes |
-| `mastery`, `mastery_updated_at` | the 0–1 field and its stamp — written by the mastery pass, never by `put` |
+| `mastery`, `mastery_updated_at` | the 0–1 field and its stamp — written by the mastery pass, never by `concept/put` |
 | `state` | derived: `candidate` → `active` → `mastered` (mastery ≥ 0.7) |
 | `cohorts` | the reading cohorts the node serves — a list; one node serves several |
 | `source_glossary_version` | provenance stamp on a glossary-promoted node |
@@ -77,11 +77,11 @@ renders the typed edges as a `Concepts:` ring ([[precis-fisheye-help]]).
 ## Link concepts — the typed edges
 
 ```python
-link(kind="concept", id="cn9", target="cn4", rel="has-prerequisite")  # learn cn4 before cn9
-link(kind="concept", id="cn9", target="cn7", rel="contrasts-with")    # a confusable pair
-link(kind="concept", id="cn9", target="cn8", rel="analogy-of")        # structurally analogous
-link(kind="concept", id="cn9", target="quest:7", rel="serves")        # an objective
-put(kind="anki", text="…{{c1::…}}…", link="cn9", rel="represented-by")  # card renders cn9
+create {"path": "concept/link", "id": "cn9", "target": "cn4", "rel": "has-prerequisite"}  # learn cn4 before cn9
+create {"path": "concept/link", "id": "cn9", "target": "cn7", "rel": "contrasts-with"}    # a confusable pair
+create {"path": "concept/link", "id": "cn9", "target": "cn8", "rel": "analogy-of"}        # structurally analogous
+create {"path": "concept/link", "id": "cn9", "target": "quest:7", "rel": "serves"}        # an objective
+create {"path": "anki/put", "text": "…{{c1::…}}…", "link": "cn9", "rel": "represented-by"}  # card renders cn9
 ```
 
 `has-prerequisite` is the learning DAG (`prerequisite-of` reads the
@@ -108,23 +108,23 @@ senses must stay separate.
 ## Change a concept — there is no edit door
 
 Bodies are immutable and `meta.mastery` moves only through the mastery
-pass. To reword a definition or fix a name, `delete` the node and
-re-`put` it; carry the old name inside the new definition or aliases if
+pass. To reword a definition or fix a name, `concept/delete` the node and
+re-`concept/put` it; carry the old name inside the new definition or aliases if
 the old spelling should keep resolving — a rename preserves nothing on
-its own. Retire a wrong node with `delete(kind='concept', id='cn…')`.
+its own. Retire a wrong node with `destroy {"path": "concept/delete", "id": "cn…"}`.
 
-`delete` cascades to cards (gr742735): a live precis-authored `anki`
+`concept/delete` cascades to cards (gr742735): a live precis-authored `anki`
 card bound to the node by `represents`/`represented-by` retires with it,
 and the next `anki_sync` removes its notes from the mirror — one
 exception: a card that *also* represents another still-live concept
 keeps that home and stays live. That includes the delete-and-recreate
-reword path — the re-`put` node is a new `cn<id>` and the old cards do
+reword path — the re-`concept/put` node is a new `cn<id>` and the old cards do
 not follow, so recreate means re-authoring or re-linking cards, not just
 re-minting the concept. Concept-less cards that survive (never linked,
 or orphans from before the cascade) list under *No live concept* on
 `/learning`. A `represents` link onto a retired concept is refused —
 re-point the card at a live `cn<id>` instead — and so is one onto a
-retired card: re-homing cannot un-retire it, so `put` a fresh card.
+retired card: re-homing cannot un-retire it, so `anki/put` a fresh card.
 
 ## See also
 

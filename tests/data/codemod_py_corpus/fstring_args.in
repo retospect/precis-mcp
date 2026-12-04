@@ -1,0 +1,7 @@
+def f(a, c, n, t, kind):
+    x = f"get(kind='se', id='se1', args={{'from': {a!r}}})"
+    y = f"search(kind='memory', q='x', args={{'offset': {n}}})"
+    z = f"get(kind='paper', id='pa1', args={{'class': {c!r}}})"
+    w = f"put(kind='memory', args={{'title': {t!r}, 'more': 1}})"
+    v = f"edit(kind='{kind}', id='pa1', args={{'retire': True, 'reason': '<why>'}})"
+    return x, y, z, w, v

@@ -314,7 +314,7 @@ def test_body_edit_invalidates_old_artifacts_but_retains_unchanged_header(
     assert _stage(report, "embed:", "card_combined").state == "complete"
     assert hashlib.sha256(replacement.encode("utf-8")).hexdigest() in report.render()
     assert f"pc{old['memory_body']}:" not in report.render()
-    assert receipt.body.count("view='processing'") == 1
+    assert receipt.body.count('"view": "processing"') == 1
 
 
 def test_existing_put_link_has_no_processing_hint_when_artifacts_are_ready(
@@ -331,11 +331,11 @@ def test_existing_put_link_has_no_processing_hint_when_artifacts_are_ready(
     )
     # A body edit produces a new chunk revision; finish it before linking.
     assert processing_report(store, ref_id).outstanding
-    assert "view='processing'" in receipt.body
+    assert '"view": "processing"' in receipt.body
     _finish(store, ref_id)
     linked = handler.put(id=ref_id, link=f"memory:{target_id}", rel="related-to")
     assert not processing_report(store, ref_id).outstanding
-    assert "view='processing'" not in linked.body
+    assert '"view": "processing"' not in linked.body
 
 
 def test_stale_hashes_on_current_chunk_do_not_count_as_complete(
@@ -444,10 +444,10 @@ def test_receipts_hint_once_and_previews_do_not_hint(
     handler: MemoryHandler,
 ) -> None:
     preview = handler.put(text=BODY, title="Receipt note", dry_run=True)
-    assert "view='processing'" not in preview.body
+    assert '"view": "processing"' not in preview.body
     created = handler.put(text=BODY, title="Receipt note")
     ref_id = id_of(created.body)
-    assert created.body.count("view='processing'") == 1
+    assert created.body.count('"view": "processing"') == 1
     preview_edit = handler.edit(
         id=ref_id,
         mode="find-replace",
@@ -455,16 +455,16 @@ def test_receipts_hint_once_and_previews_do_not_hint(
         text="Semantic retrieval",
         dry_run=True,
     )
-    assert "view='processing'" not in preview_edit.body
+    assert '"view": "processing"' not in preview_edit.body
     edited = handler.edit(
         id=ref_id,
         mode="find-replace",
         find="Memory retrieval",
         text="Semantic retrieval",
     )
-    assert edited.body.count("view='processing'") == 1
+    assert edited.body.count('"view": "processing"') == 1
     metadata = handler.edit(id=ref_id, hook="A changed search header")
-    assert metadata.body.count("view='processing'") == 1
+    assert metadata.body.count('"view": "processing"') == 1
 
 
 def test_old_categorization_marker_cannot_certify_edited_body(
@@ -534,7 +534,7 @@ def test_batch_edit_receipt_names_outstanding_memories_once(
         text="Semantic retrieval",
         dry_run=True,
     )
-    assert "view='processing'" not in preview.body
+    assert '"view": "processing"' not in preview.body
     assert events == ["begin", "committed"]
     events.clear()
     edited = handler.edit(
@@ -544,7 +544,7 @@ def test_batch_edit_receipt_names_outstanding_memories_once(
         text="Semantic retrieval",
     )
     assert events == ["begin", "committed", *ids]
-    assert edited.body.count("view='processing'") == 1
+    assert edited.body.count('"view": "processing"') == 1
     hint = edited.body.split("Check processing for ", 1)[1]
     for ref_id in ids:
         assert str(ref_id) in edited.body

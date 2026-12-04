@@ -7,7 +7,7 @@ answers:
   - how do I author a parametric solid model as text?
   - how do I export a CAD design to STL / STEP / SCAD?
   - how do I probe a design — find a point, section, or volume?
-applies-to: get/search/put/delete (kind='cad')
+applies-to: cad/get, cad/put, cad/delete, search (t="cad")
 status: active
 tags: [design]
 kinds: [cad]
@@ -30,7 +30,7 @@ with a retry hint (the zero-counting / silent-exponent-slip guard). Reads
 (`2.3 mm`, `1.2 kN`) — never a bare, unit-implied number; answers come
 back **in the units you wrote** (respond-in-kind), and a homogeneous
 table column carries one unit in its header (`measure (mm)`) with bare
-cells. `args={'prefunits': 'nm,deg'}` on a `get` forces display units
+cells. `"prefunits": "nm,deg"` on a `get` forces display units
 per call; a top-level `prefunits: nm,deg` directive in the source makes
 it the design's sticky preference (`meta.prefunits`, per-call wins, a
 unit you just typed wins over both). Display only — storage stays SI.
@@ -38,12 +38,12 @@ Transforms are
 **rigid** (translate + rotate, no scale), so every probe is **exact** (only
 volume/centroid are sampled).
 
-Four verbs, no new ones: `put` (create/replace a design), `get` (list /
+Four verbs, no new ones: `cad/put` (create/replace a design), `cad/get` (list /
 node tree / one node / a probe), `search` (by **intent** — see below),
-`delete`
+`cad/delete`
 (soft-retire).
 
-## Author a design — `put(id=<slug>, text=<source>)`
+## Author a design — `create {"path": "cad/put", "id": "<slug>", "text": "<source>"}`
 
 The `text` is a small line language, **one node per line**:
 
@@ -72,19 +72,10 @@ back in degrees; at the text boundary every angle still needs its own
 explicit unit (`deg` or `rad`), stored internally as radians. Lengths need
 an explicit unit too (any of `mm`/`cm`/`m`/`in`/`Å`/…, stored internally as
 metres) and read back through the neat formatter (`2.3 mm`, not a bare
-float). (The `calc` kind defaults to degrees too — see the tip below.)
+float).
 
 ```python
-put(
-    kind="cad",
-    id="flange",
-    text="""
-component flange
-plate     add  cyl:r25mmh8mm
-hub_bore  cut  cyl:r8mmh10mm    @0mm,0mm,-1mm
-bolts     cut  cyl:r2.5mmh10mm  @18mm,0mm,-1mm  polar:n6r18mm
-""",
-)
+create {"path": "cad/put", "id": "flange", "text": "component flange\nplate     add  cyl:r25mmh8mm\nhub_bore  cut  cyl:r8mmh10mm    @0mm,0mm,-1mm\nbolts     cut  cyl:r2.5mmh10mm  @18mm,0mm,-1mm  polar:n6r18mm\n"}
 ```
 
 ### Reuse a design — `use <slug> as <name>`
@@ -93,17 +84,7 @@ A design can **instance another design** as a sub-assembly, so a machine is
 built from parts you already authored instead of one flat node list:
 
 ```python
-put(
-    kind="cad",
-    id="deck",
-    text="""
-component base
-slab  add  box:w60mmd60mmh4mm
-use standoff as sw  @-20mm,-20mm,4mm
-use standoff as se  @20mm,-20mm,4mm
-use standoff as nw  @-20mm,20mm,4mm  rot:0deg,0deg,90deg
-""",
-)
+create {"path": "cad/put", "id": "deck", "text": "\ncomponent base\nslab  add  box:w60mmd60mmh4mm\nuse standoff as sw  @-20mm,-20mm,4mm\nuse standoff as nw  @-20mm,20mm,4mm  rot:0deg,0deg,90deg"}
 ```
 
 `use` is a **top-level directive** like `component` — it doesn't join or
@@ -118,9 +99,9 @@ that is what every probe answers in: `standoff`'s `post` component becomes
 it is, and the exports carry it as a named body like any other component.
 
 - The **stored** design keeps the one compact `use:` line (that's what
-  `get(id='deck')` shows); the inlining happens on the way into every
+  `get {"path": "cad/get", "id": "deck"}` shows); the inlining happens on the way into every
   probe/export.
-- Instancing a design that doesn't exist — or was `delete`d — is a hard
+- Instancing a design that doesn't exist — or was deleted — is a hard
   error, never a silently-missing part. Put the sub-design first.
 - Cycles (`a` uses `b` uses `a`) are refused by name.
 - Edit the sub-design and every assembly using it picks the change up on
@@ -136,7 +117,7 @@ An analysis number (FEA stress, a multiphysics result — stored as a
 `finding`, later `estimate`) attaches to the design it describes:
 
 ```python
-link(kind="cad", id="bracket", target="finding:189542", rel="analyzed-by")
+create {"path": "cad/link", "id": "bracket", "target": "finding:189542", "rel": "analyzed-by"}
 ```
 
 The attach **pins the design version** (a content sha of the source) into
@@ -145,8 +126,7 @@ and the system says so loudly: `view='links'` appends
 `⚠ STALE analyses (re-run or detach): …`, and the hourly `analysis-stale`
 condition check files/auto-closes an alert per stale attachment. Re-run
 the analysis and re-attach (same call — the pin refreshes), or
-`mode='remove'` to detach. A whitespace-only re-save does not trip it —
-staleness is content-driven. Put the analysis's assumptions in the finding's `scope=` dict — that is
+`mode='remove'` to detach. A whitespace-only re-save does not trip it. Put the analysis's assumptions in the finding's `scope=` dict — that is
 the validity boundary a reuser checks. Recommended keys: `fidelity`
 (analytic|fea|multiphysics|mlp|dft…), `engine`, `loads`/`constraints`
 (named by port where possible), `temp_range`. Keep values short and
@@ -168,25 +148,15 @@ Add free-text lines so the design is findable by purpose, not just by
 shape (they're folded into the one search card, ADR 0041 Amendment 1):
 
 ```python
-put(
-    kind="cad",
-    id="bracket",
-    text="""
-desc: L-shaped mounting bracket for a temperature sensor
-use:  bolts the sensor housing to the reactor backplate
-component bracket
-base  add  box:w40mmd40mmh5mm
-hole  cut  cyl:r3mmh6mm  @10mm,10mm,-1mm
-""",
-)
+create {"path": "cad/put", "id": "bracket", "text": "\ndesc: L-shaped mounting bracket for a temperature sensor\nuse:  bolts the sensor housing to the reactor backplate\ncomponent bracket\nbase  add  box:w40mmd40mmh5mm\n"}
 ```
 
 `desc:` = what it is; `use:` = what it's for. Both are optional and may
 appear anywhere in the source.
 
-`put` builds the design eagerly, so a bad shape or geometry surfaces
+`cad/put` builds the design eagerly, so a bad shape or geometry surfaces
 immediately, and the result echoes the node tree plus any
-**interference** warning between parts. Re-`put`ting the same slug
+**interference** warning between parts. Re-putting the same slug
 **replaces** it (old nodes soft-retired, recoverable).
 
 If an overlap is *intended* (a welded assembly, not a defect), declare it
@@ -243,7 +213,7 @@ that width, a fillet-*like* seam that is **not an exact radius** (the
 render says so; `cut`/`intersect` and a part's first node refuse it).
 Either key switches `stl`/`3mf` export from the analytic mesh to the
 **sampled-field backend** (narrow-band marching cubes over the exact
-SDF at `args={'pitch': '0.2mm'}` — pass the layer height you'll print
+SDF at `"pitch": "0.2mm"` — pass the layer height you'll print
 at; default ≈ 1/256 of the design's diagonal; a pitch whose band would
 exceed the sample budget is refused, never coarsened). Sharp designs
 export exactly as before; `step` has no field route yet.
@@ -282,7 +252,7 @@ dims, poses like any node, and folds into `add`/`cut`/`intersect` with
 analytic nodes exactly at the surface (`body add field:3f9a…` then
 `bore cut cyl:…` gives a bore at the exact radius). The grid is never in
 the source: a Python caller stores it (`store.put_field(ref_id, field)`
-→ the sha), the DSL names it, `>= 12` hex chars resolve on `put` and
+→ the sha), the DSL names it, `>= 12` hex chars resolve on `cad/put` and
 the full hash is what the design keeps. The tree row shows shape @
 pitch (`~` = sign-correct, not re-distanced); the field is trusted only
 inside its own box. Rounding a field is done on the grid before it is
@@ -315,26 +285,25 @@ into the cavity configs verbatim — a mold never derives them.
 ## Read the design — `get`
 
 ```python
-get(kind="cad")  # list all designs
-get(kind="cad", id="flange")  # the node tree (TOON: handle name part op config pose)
-get(kind="cad", id="ca7")  # one node as JSON (handle = ca<chunk_id>)
+get {"path": "cad/get"}  # list all designs
+get {"path": "cad/get", "id": "flange"}  # the node tree (TOON: handle name part op config pose)
 ```
 
-A node is addressed by its **`ca<chunk_id>` handle** (shown in the tree).
+A node is addressed by its **`ca<chunk_id>` handle** (shown in the tree; `"id": "ca7"` reads one as JSON).
 The bare get also appends the design's **one-hop links** (assembly
 `contains`, attached analyses, make-trees, `realized-by` parts — capped)
 plus a `⚠ STALE analyses` warning when a pinned analysis has drifted —
 `view='links'` has the uncapped detail + coverage lints.
 
-## Probe it — `get(view=…, args={…})`
+## Probe it — `get {"path": "cad/get", "id": "<slug>", "view": "<view>"}`
 
-**Joint travel:** `get(kind='cad', id='rig', view='sweep')` reports
+**Joint travel:** `get {"path": "cad/get", "id": "rig", "view": "sweep"}` reports
 collision windows in the joint's unit, edge tolerance, exact/total
 gap-call counts, and conservative swept envelopes across `limits:`.
-`args={'joint': 'arm'}` selects one drive with gear/belt followers;
+`"joint": "arm"` selects one drive with gear/belt followers;
 independent joints stay neutral. Cylindrical joints sweep angle at slide=0.
 
-`args.n` caps **exact gap calls per pair**, including edge refinement
+`n` caps **exact gap calls per pair**, including edge refinement
 (default 512, range 1..1000000); AABB-only probes have a separate 20000 cap.
 Either cap refuses without a partial verdict: narrow `limits:`, or raise
 `n` for exact calls. Initially touching pairs get 64 evenly spaced probes
@@ -349,69 +318,51 @@ separate check. Joint grammar and examples:
 [[precis-cad-assembly-help]].
 
 All probes are full-DOF (any origin / direction / orientation). Pass the
-geometry in `args=`. `args.component` scopes to one part (default: the
+geometry as flat arguments. `component` scopes to one part (default: the
 whole design). **Positions carry an explicit unit per component** (`p`,
 `o`, `c`, `z`, the scalar `r`); **directions don't** (`d`, `axis` — bare
 numbers, no length scale of their own, normalized internally).
 
 ```python
 # 0D — classify a point: containing node(s), or (if carved) the blocker + nearest
-get(kind="cad", id="flange", view="point", args={"p": ["0mm", "0mm", "4mm"]})
+get {"path": "cad/get", "id": "flange", "view": "point", "p": ["0mm", "0mm", "4mm"]}
 
 # 1D — ray: material/void intervals, each void attributed to the node that removed it
-get(kind="cad", id="flange", view="ray",
-    args={"o": ["-30mm", "0mm", "4mm"], "d": [1, 0, 0]})
+get {"path": "cad/get", "id": "flange", "view": "ray", "o": ["-30mm", "0mm", "4mm"], "d": [1, 0, 0]}
 
 # 1D — arc: angular intervals around an axis (bolt circles, radial features)
-get(
-    kind="cad",
-    id="flange",
-    view="arc",
-    args={"c": ["0mm", "0mm", "4mm"], "axis": [0, 0, 1], "r": "18mm"},
-)
+get {"path": "cad/get", "id": "flange", "view": "arc", "c": ["0mm", "0mm", "4mm"], "axis": [0, 0, 1], "r": "18mm"}
 
 # 2D — section at z=const: feature-attributed loops (outer / hole)
-get(kind="cad", id="flange", view="section", args={"z": "4mm"})
-
-# bulk — geometric volume + centroid (SAMPLED, labelled with ±error)
-get(kind="cad", id="flange", view="volume")
+get {"path": "cad/get", "id": "flange", "view": "section", "z": "4mm"}
 ```
 
-A carved region reads **empty** and **names the blocking node** ("empty;
+`view='volume'` gives the geometric volume + centroid (SAMPLED, labelled
+with ±error). A carved region reads **empty** and **names the blocking node** ("empty;
 removed by hub_bore") — subtraction is visible without ever merging the
 solid.
 
 ## Find a design — `search`
 
 ```python
-search(kind="cad", q="6-bolt flange")  # by intent (hybrid)
-search(kind="cad", q="sensor bracket", mode="semantic")  # by meaning
-search(kind="cad", q="flange", mode="lexical")  # keyword
+search {"t": "cad", "q": "6-bolt flange"}  # by intent (hybrid); "mode": "semantic" | "lexical" narrows
 ```
 
 Each design carries **one** embeddable summary card (title + component +
 node names + your `desc:`/`use:` text + bbox), so search lands on intent,
-not geometry — and `cad` joins the cross-kind fan-out `search(kind='*',
-q='…')`. Hits are design-level: the handle is the design ref `cd<id>`
-(open it with `get(id='<slug>')`), never a node.
+not geometry — and `cad` joins the cross-kind fan-out `search {"q": "<q>"}`. Hits are design-level: the handle is the design ref `cd<id>`
+(open it with `get {"path": "cad/get", "id": "<slug>"}`), never a node.
 
-## Export — `get(view='scad'|'stl'|'3mf'|'step'|'density-3mf')`
+## Export — `get {"path": "cad/get", "id": "<slug>", "view": "<scad|stl|3mf|step|density-3mf>"}`
 
-Meshing happens only at export. Set `args={'path': '/abs/out.<ext>'}` to
+Meshing happens only at export. Set `"file_path": "/abs/out.<ext>"` to
 override the default temporary file. For SIMP infill modifiers see
 [[precis-se-print-help]].
 
 ```python
-get(kind="cad", id="flange", view="scad")  # OpenSCAD source (text; always available)
-get(
-    kind="cad", id="flange", view="stl", args={"path": "/tmp/flange.stl"}
-)  # printable mesh
-get(
-    kind="cad", id="flange", view="3mf", args={"path": "/tmp/flange.3mf"}
-)  # printable (modern slicer fmt)
-get(
-    kind="cad", id="flange", view="step", args={"path": "/tmp/flange.step"}
-)  # exact B-rep for CAD apps
+get {"path": "cad/get", "id": "flange", "view": "scad"}  # OpenSCAD source (text; always available)
+get {"path": "cad/get", "id": "flange", "view": "stl", "file_path": "/tmp/flange.stl"}  # printable mesh; "3mf" likewise
+get {"path": "cad/get", "id": "flange", "view": "step", "file_path": "/tmp/flange.step"}  # exact B-rep for CAD apps
 ```
 
 - **`scad`** — pure text, zero deps; drop into the OpenSCAD GUI. Renders
@@ -423,7 +374,7 @@ get(
 - **`stl` / `3mf`** — in-process mesh (manifold3d CSG, a core dependency —
   works with no extra). 3MF carries units/metadata; STL is universal. A
   design with `rd`/`blend:`/`field:` meshes from its signed-distance field
-  instead (`args={'pitch': '0.2mm'}` sets the sample spacing — see
+  instead (`"pitch": "0.2mm"` sets the sample spacing — see
   *Rounding* above); the reply names which route ran.
 - **`step`** — *exact* ISO-10303 B-rep via OpenCASCADE (true cylinders/
   cones, not facets) for mechanical CAD (FreeCAD / Fusion / SolidWorks).
@@ -463,7 +414,7 @@ landing page). It mirrors the DFT editor (`/structure`):
 ## Retire a design
 
 ```python
-delete(kind="cad", id="flange")  # soft-retire the whole design (recoverable)
+destroy {"path": "cad/delete", "id": "flange"}  # soft-retire the whole design (recoverable)
 ```
 
 One limit worth knowing: a design whose node is *both* patterned and

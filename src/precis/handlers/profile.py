@@ -41,6 +41,7 @@ from precis.handlers._numeric_ref import (
     NumericRefHandler,
     plain_listing_view,
 )
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import KindSpec
 from precis.response import Response
 from precis.store import Tag
@@ -65,8 +66,8 @@ class ProfileHandler(NumericRefHandler):
         description=(
             "An owner-scoped branding profile for poster/deck drafts: "
             "palette (role→hex), allowed font, logo strip (figure ids), "
-            "sponsor line. put(kind='profile', name=…, palette={…}, "
-            "fonts={…}, logos=[…], sponsor_line=…, owner=<login>) creates; "
+            'sponsor line. create {"path": "profile/put", "name": "<name>", "palette": {}, "fonts": {}, "logos": [], "sponsor_line": "<sponsor_line>", "owner": "<login>"}'
+            " creates; "
             "edit patches fields; get lists / renders; delete retires. "
             "Export resolves a draft's meta.workspace.poster.profile, else "
             "the draft owner's default profile, else the product palette. "
@@ -93,7 +94,7 @@ class ProfileHandler(NumericRefHandler):
         if owner and login and login != owner:
             raise NotFound(
                 f"profile id={ref.id} not found",
-                next="get(kind='profile') lists your own profiles",
+                next='get {"path": "profile/get"} lists your own profiles',
             )
 
     def _check_write(self, ref: Ref | None = None, *, owner: str | None = None) -> None:
@@ -105,7 +106,7 @@ class ProfileHandler(NumericRefHandler):
         if ref is not None and ref.owner_login and ref.owner_login != login:
             raise NotFound(
                 f"profile id={ref.id} not found",
-                next="get(kind='profile') lists your own profiles",
+                next='get {"path": "profile/get"} lists your own profiles',
             )
         if owner is not None and owner != login:
             raise BadInput(
@@ -150,7 +151,7 @@ class ProfileHandler(NumericRefHandler):
             if ref is None:
                 raise NotFound(
                     f"no profile named {s!r}",
-                    next="get(kind='profile') lists profiles; pass its id or pf handle",
+                    next='get {"path": "profile/get"} lists profiles; pass its id or pf handle',
                 )
         self._check_read(ref)
         return ref
@@ -165,7 +166,7 @@ class ProfileHandler(NumericRefHandler):
         if id is None or id == []:
             raise BadInput(
                 "this verb requires id=",
-                next="pass id=N|'pf<N>'|'<name>' — get(kind='profile') lists yours",
+                next="pass id=N|'pf<N>'|'<name>' — get {\"path\": \"profile/get\"} lists yours",
             )
         ids = id if isinstance(id, list) else [id]
         out: list[int] = []
@@ -222,10 +223,10 @@ class ProfileHandler(NumericRefHandler):
             )
             if view is None and link is not None and str(link).strip():
                 raise BadInput(
-                    "search(kind='profile', link=…) is not available to a "
+                    'search {"t": "profile", "link": "<link>"} is not available to a '
                     "signed-in user",
-                    next="search(kind='profile', q='<name>') or "
-                    "get(kind='profile') to list yours",
+                    next='search {"t": "profile", "q": "<name>"} or '
+                    'get {"path": "profile/get"} to list yours',
                 )
             if view is None and (has_q or tags):
                 return self._owned_listing(
@@ -313,8 +314,8 @@ class ProfileHandler(NumericRefHandler):
             # identity is the only 'me' the wire should resolve.
             if view is not None:
                 raise Unsupported(
-                    f"get(kind='profile', id='me') takes no view= (got {view!r})",
-                    next="drop view= and re-issue: get(kind='profile', id='me')",
+                    f'get {{"path": "profile/get", "id": "me"}} takes no view= (got {view!r})',
+                    next='drop view= and re-issue: get {"path": "profile/get", "id": "me"}',
                 )
             from precis import whoami
 
@@ -325,10 +326,10 @@ class ProfileHandler(NumericRefHandler):
             # (the ``/<x>`` refusal's id=None twin).
             if plain_listing_view(view, ()) is not None:
                 raise Unsupported(
-                    f"bare get(kind='profile') takes no view= (got {view!r}); "
+                    f'bare get {{"path": "profile/get"}} takes no view= (got {view!r}); '
                     "view= applies to a concrete profile id",
                     options=["raw", *_BASE_VIEWS],
-                    next="drop view= and re-issue: get(kind='profile')",
+                    next='drop view= and re-issue: get {"path": "profile/get"}',
                 )
             return self._render_index()
         ref = self._resolve_ref(id)
@@ -381,7 +382,7 @@ class ProfileHandler(NumericRefHandler):
             body += render_next_section(
                 [
                     (
-                        "put(kind='profile', name='lab', palette={…}, owner='<login>')",
+                        'create {"path": "profile/put", "name": "lab", "palette": {}, "owner": "<login>"}',
                         "create your first branding profile",
                     ),
                 ]
@@ -434,9 +435,9 @@ class ProfileHandler(NumericRefHandler):
         owner = (owner or acting or "").strip()
         if not owner:
             raise BadInput(
-                "put(kind='profile') needs owner=<web login> when the call "
+                'create {"path": "profile/put"} needs owner=<web login> when the call '
                 "carries no user identity",
-                next="put(kind='profile', name='lab', owner='you', palette={…})",
+                next='create {"path": "profile/put", "name": "lab", "owner": "you", "palette": {}}',
             )
         self._check_write(owner=owner)
         if self.store.get_web_user(owner) is None:
@@ -467,11 +468,11 @@ class ProfileHandler(NumericRefHandler):
         body += render_next_section(
             [
                 (
-                    f"get(kind='profile', id={ref.id})",
+                    f"{render_verb('get', 'profile', id=ref.id)}",
                     "read it back",
                 ),
                 (
-                    f"edit(kind='profile', id={ref.id}, palette={{…}})",
+                    f"{render_verb('edit', 'profile', id=ref.id, palette={})}",
                     "patch a field",
                 ),
             ]
@@ -494,7 +495,7 @@ class ProfileHandler(NumericRefHandler):
         if id is None:
             raise BadInput(
                 "edit requires id=",
-                next="edit(kind='profile', id=N|'pf<N>'|'<name>', palette={…})",
+                next='create {"path": "profile/edit", "id": "<N|pf<N>|name>", "palette": {}}',
             )
         ref = self._resolve_ref(id)
         self._check_write(ref)
@@ -534,7 +535,7 @@ class ProfileHandler(NumericRefHandler):
         if id is None:
             raise BadInput(
                 "delete requires id=",
-                next="delete(kind='profile', id=N)",
+                next='destroy {"path": "profile/delete", "id": "<N>"}',
             )
         ref = self._resolve_ref(id)
         self._check_write(ref)

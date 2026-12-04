@@ -94,7 +94,7 @@ COMPATIBLE_EXECUTORS = frozenset({"job_inproc"})
 REQUIRES: frozenset[str] = frozenset()
 DESCRIPTION = (
     "Serialised transcript fetch for a list of YouTube ids — minted by "
-    "put(kind='youtube', args={'op': 'fetch_many', 'ids': [...]})."
+    'create {"path": "youtube/put", "op": "fetch_many", "ids": []}.'
 )
 
 #: Sentinel per-id status: the backoff wait woke on a worker drain —

@@ -28,10 +28,7 @@ from precis_se.ops import OpError, SeTree, apply_ops
 if TYPE_CHECKING:
     from precis.store import Store
 
-_PARAMS_NEXT = (
-    "edit(kind='se', id='<design>', args={'ops': "
-    "[{'op': 'enclosure_box', 'params': {'x': 80, 'y': 50, 'z': 25}}]})"
-)
+_PARAMS_NEXT = 'create {"path": "se/edit", "id": "<design>", "ops": [{"op": "enclosure_box", "params": {"x": 80, "y": 50, "z": 25}}]}'
 
 
 @dataclass(frozen=True)
@@ -102,15 +99,13 @@ def prepare_enclosure_box(
             raise BadInput(
                 f"enclosure_box: block {part.block_name!r} already exists and "
                 "is not this op's owned root part",
-                next="put(kind='se', title='New enclosure', args={'ops': "
-                "[{'op': 'enclosure_box', 'params': {'x': 80, 'y': 50, 'z': 25}}]})",
+                next='create {"path": "se/put", "title": "New enclosure", "ops": [{"op": "enclosure_box", "params": {"x": 80, "y": 50, "z": 25}}]}',
             )
         if node is None and store.get_ref(kind="cad", id=part.cad_slug) is not None:
             raise BadInput(
                 f"enclosure_box: CAD slug {part.cad_slug!r} already exists "
                 "without this op's owning block",
-                next="put(kind='se', title='New enclosure', args={'ops': "
-                "[{'op': 'enclosure_box', 'params': {'x': 80, 'y': 50, 'z': 25}}]})",
+                next='create {"path": "se/put", "title": "New enclosure", "ops": [{"op": "enclosure_box", "params": {"x": 80, "y": 50, "z": 25}}]}',
             )
 
     ops: list[dict[str, Any]] = []

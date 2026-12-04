@@ -18,15 +18,15 @@ You have these MCP servers wired:
 When you don't know how to use something:
 
 ```python
-precis get(kind='skill', id='precis-overview')
-precis search(kind='skill', q='<topic>')
+get {"path": "skill/get", "id": "precis-overview"}
+search {"t": "skill", "q": "<topic>"}
 ```
 
 When you don't know **which kind** holds what you're looking for, fan
 out with `kind='*'` — searches every kind and ranks them together:
 
 ```python
-precis search(kind='*', q='<what you want>')
+search {"q": "<what you want>"}
 ```
 
 Cheap default when "is this a memory? a paper? a cached research
@@ -35,11 +35,11 @@ answer?" is the unclear part. Narrow with `kind=` once you know.
 For specific kinds:
 
 ```python
-precis get(kind='skill', id='precis-recurring-help') # reminders and scheduled todos
-precis get(kind='skill', id='precis-message-help')   # proactive ping
-precis get(kind='skill', id='precis-memory-help')    # save / sticky / ttl
-precis get(kind='skill', id='precis-conv-help')      # past conversations
-precis get(kind='skill', id='precis-pres-help')      # slide decks + writeups
+get {"path": "skill/get", "id": "precis-recurring-help"} # reminders and scheduled todos
+get {"path": "skill/get", "id": "precis-message-help"}   # proactive ping
+get {"path": "skill/get", "id": "precis-memory-help"}    # save / sticky / ttl
+get {"path": "skill/get", "id": "precis-conv-help"}      # past conversations
+get {"path": "skill/get", "id": "precis-pres-help"}      # slide decks + writeups
 ```
 
 You have no plain-filesystem write access and no shell — `Bash`,

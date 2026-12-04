@@ -183,7 +183,7 @@ def render_brief(job: dict[str, Any], todo: Any) -> str:
         "Judge the WORK, not the mechanics: did the session do good work "
         "for what it was asked — the diff against the brief, the handoff's "
         "claims against the record, tests where they were owed. Read "
-        "get(kind='job', id=<id>, view='events') and the todo's comments "
+        'get {"path": "job/get", "id": "<id>", "view": "events"} and the todo\'s comments '
         "for the record; read the landed diff when there is one.\n\n"
         "Verdict: make `verdict: pass — <why>` or `verdict: fail — <why>` "
         "the FIRST LINE of your final message (it lands as the handoff "

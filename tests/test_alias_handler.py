@@ -73,7 +73,7 @@ def test_scope_filters_lookup(handler) -> None:
 
 def test_miss_suggests_put(handler) -> None:
     body = handler.get(id="nothing-here").body
-    assert "no live alias" in body and "put(kind='alias'" in body
+    assert "no live alias" in body and 'create {"path": "alias/put"' in body
 
 
 def test_handle_read_and_bare_pk(handler) -> None:

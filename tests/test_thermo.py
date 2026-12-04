@@ -405,6 +405,7 @@ def test_public_temperature_range_diagnostic_preserves_rejected_value(
     name: str,
 ) -> None:
     from mcp.server.fastmcp import FastMCP
+    from mcp.types import TextContent
 
     from precis.tools import core
 
@@ -427,7 +428,12 @@ def test_public_temperature_range_diagnostic_preserves_rejected_value(
 
     rejected_T = max_T + 0.001
     args["T"] = rejected_T
-    rejected = str(asyncio.run(server.call_tool("get", call)))
+    # The text itself, not the result's repr: the error's gripe hint holds both
+    # quote kinds, so repr escapes the apostrophe in "species'" below.
+    result = asyncio.run(server.call_tool("get", call))
+    content = result[0] if isinstance(result, tuple) else result
+    assert isinstance(content, list)
+    rejected = "\n".join(b.text for b in content if isinstance(b, TextContent))
     assert "[error:BadInput]" in rejected
     assert (
         f"{name} NASA-7 fit supports 200..{max_T:g} K; T={rejected_T!r} is out of range"

@@ -56,6 +56,7 @@ from precis.anki.work_tracking import (
 from precis.errors import BadInput, NotFound
 from precis.format import render_agent_table
 from precis.handlers._numeric_ref import NumericRefHandler
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import KindSpec
 from precis.response import Response
 from precis.store import Ref, Tag
@@ -118,7 +119,7 @@ def _hint_lead_dupes(text: str) -> list[str]:
             out.append(
                 f"hint '{hint}' is announced by the preceding word "
                 f"'{hit}' — cut the lead-in scaffolding "
-                "(get(kind='skill', id='precis-cloze'), rule 4)"
+                '(get {"path": "skill/get", "id": "precis-cloze"}, rule 4)'
             )
     return out
 
@@ -213,7 +214,7 @@ class AnkiHandler(NumericRefHandler):
             if id is None:
                 raise BadInput(
                     "delete requires id=",
-                    next=f"delete(kind={self.kind!r}, id=N)",
+                    next=f"{render_verb('delete', self.kind, id='<N>')}",
                 )
             ref_id = self._coerce_id(id)
             self._resolve_ref_for_delete(ref_id)
@@ -312,8 +313,8 @@ class AnkiHandler(NumericRefHandler):
                 "an anki card needs at least one cloze deletion, e.g. "
                 "{{c1::the hidden answer}}",
                 next=(
-                    "put(kind='anki', text='Paris is the {{c1::capital}} of "
-                    "France.') — see get(kind='skill', id='precis-anki-help')"
+                    'create {"path": "anki/put", "text": "Paris is the {{c1::capital}} of '
+                    'France."} — see get {"path": "skill/get", "id": "precis-anki-help"}'
                 ),
             )
         return cloze_text
@@ -438,8 +439,8 @@ class AnkiHandler(NumericRefHandler):
                 "tracks project work.",
                 next=(
                     "Use a factual source for any underlying concept, write "
-                    "the concept in isolation, and run search(kind='anki', "
-                    "q='<concept and fact>') before put."
+                    'the concept in isolation, and run search {"t": "anki", "q": "<concept and fact>"}'
+                    " before put."
                 ),
             )
 
@@ -515,7 +516,7 @@ class AnkiHandler(NumericRefHandler):
             return Response(
                 body=(
                     "no bad-recall anki cards yet — needs review history from a "
-                    "sync (get(kind='anki', id='/recent') to browse instead)"
+                    'sync (get {"path": "anki/get", "id": "/recent"} to browse instead)'
                 )
             )
         lines = [

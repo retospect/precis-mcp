@@ -21,6 +21,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_REPO_ROOT / "scripts" / "mine-sessions"))
 
@@ -200,7 +202,23 @@ def test_local_sidechain_glob_and_flag(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_command_profile_kind_parsing() -> None:
+def _legacy_command(verb: str, **kwargs: object) -> str:
+    """A historical transcript's command string: ``verb(key=literal, ...)``.
+
+    Built from keywords, not written as a literal, so the call-form codemod
+    leaves this input alone: old session logs hold only this form.
+    """
+    return f"{verb}({', '.join(f'{k}={v!r}' for k, v in kwargs.items())})"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(_legacy_command("search", kind="skill", q="foo"), id="legacy"),
+        pytest.param('search {"t": "skill", "q": "foo"}', id="call-form"),
+    ],
+)
+def test_command_profile_kind_parsing(command: str) -> None:
     session = "s3"
     lines = [
         json.dumps(
@@ -208,7 +226,7 @@ def test_command_profile_kind_parsing() -> None:
                 session,
                 "toolu_cmd",
                 "mcp__precis__precis",
-                {"command": "search(kind='skill', q='foo')"},
+                {"command": command},
             )
         ),
         json.dumps(_tool_result_event(session, "toolu_cmd", "ok")),
@@ -972,6 +990,29 @@ def _mine_local_and_ledger(
         if item.strip()
     ]
     return [r for r in rows if r["verb"]]
+
+
+def test_dispatch_calls_match_legacy_ledger_twins(tmp_path: Path, monkeypatch) -> None:
+    ts = "2026-09-20T10:00:00Z"
+    calls = _mine_local_and_ledger(
+        tmp_path,
+        monkeypatch,
+        [
+            ("mcp__precis__create", {"path": "memory/edit", "id": "me7"}, ts),
+            ("mcp__precis__destroy", {"path": "todo/delete", "id": "td7"}, ts),
+            ("mcp__precis__search", {"t": "skill", "q": "abc"}, ts),
+        ],
+        [
+            _ledger_row("edit", "memory", ts, '{"id":"me7"}'),
+            _ledger_row("delete", "todo", ts, '{"id":"td7"}'),
+            _ledger_row("search", "skill", ts, '{"q":"abc"}'),
+        ],
+    )
+    assert [(r["corpus"], r["verb"], r["kind"]) for r in calls] == [
+        ("local", "edit", "memory"),
+        ("local", "delete", "todo"),
+        ("local", "search", "skill"),
+    ]
 
 
 def test_ledger_row_matching_local_call_is_dropped(tmp_path: Path, monkeypatch) -> None:

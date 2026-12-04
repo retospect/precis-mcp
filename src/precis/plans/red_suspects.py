@@ -59,6 +59,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from precis.mcpd.verbcall import render_verb
 from precis.plans import gates as _gates
 from precis.plans import red_waiver as _waiver
 
@@ -636,8 +637,7 @@ def render_block(
         lines.append(
             "symbol fan-out (callers/importers/tests of the range's "
             "changed symbols): "
-            f"get(kind='python', id='main', view='impact', "
-            f"args={{'base': '{base}', 'head': '{head}'}})"
+            f"{render_verb('get', 'python', id='main', view='impact', base=str(base), head=str(head))}"
         )
     kept = len(lines)
     sym_rows = [(r, c) for r in rows for c in r.symbols]

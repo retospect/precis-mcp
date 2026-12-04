@@ -29,6 +29,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from precis.mcpd.verbcall import render_verb
 from precis.python_index import RepoIndex
 
 log = logging.getLogger(__name__)
@@ -461,16 +462,14 @@ def render_runtrace(
 
     nxt = [
         (
-            f"get(kind='python', id={alias!r}, view='callgraph', "
-            f"args={{'entry': {entry!r}}})",
+            f"{render_verb('get', 'python', id=alias, view='callgraph', entry=entry)}",
             "static call graph for the same entry",
         )
     ]
     if collapsed:
         nxt.append(
             (
-                f"get(kind='python', id={alias!r}, view='runtrace', "
-                f"args={{'entry': {entry!r}, 'expand_stdlib': True}})",
+                f"{render_verb('get', 'python', id=alias, view='runtrace', entry=entry, expand_stdlib=True)}",
                 "re-trace with stdlib frames",
             )
         )

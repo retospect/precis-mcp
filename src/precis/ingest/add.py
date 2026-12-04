@@ -457,9 +457,9 @@ def _precis_add(
             raise DraftExportRefused(
                 f"{input.pdf_path.name}: {refusal}",
                 next="this PDF is a precis draft export, not a paper — "
-                "read the draft instead (get kind='draft', id=<slug>, "
-                "view='pdf'); a paper already minted from it should be "
-                "deleted (delete kind='paper', id=<id>)",
+                'read the draft instead (get {"path": "draft/get", "id": "<slug>", '
+                '"view": "pdf"}); a paper already minted from it should be '
+                'deleted (destroy {"path": "paper/delete", "id": "<id>"})',
             )
         with store.pool.connection() as conn:
             existing_ref_id = probe_existing(pdf_sha256=pdf_sha256, conn=conn)

@@ -2,12 +2,12 @@
 id: precis-doi-extract-help
 family: paper
 title: precis — extract DOIs from research output, queue paper stubs
-summary: LLM-extract DOIs and arXiv IDs from perplexity/search results, mint kind=paper stubs for the fetch_oa worker
+summary: LLM-extract DOIs and arXiv IDs from perplexity/search results, mint paper stubs for the fetch_oa worker
 answers:
   - how do I pull DOIs or arXiv ids out of a Perplexity/search result and mint stubs?
   - why does DOI extraction use an LLM instead of a regex?
   - when should I skip DOI extraction entirely?
-applies-to: planner step after perplexity-research / web search; put(kind='paper', args={identifier|doi|arxiv}, title=)
+applies-to: planner step after perplexity-research / web search; paper/put with identifier, doi or arxiv, and title
 status: active
 tags: [workflow]
 kinds: [paper]
@@ -26,43 +26,35 @@ for fetch.
 
 ```python
 # After a gather tick that produced perplexity-research notes:
-notes = get(kind="perplexity-research", id="<id>")
+notes = get {"path": "perplexity-research/get", "id": "<id>"}
 
 # You (the planner) read the notes and identify cited papers — DOIs,
 # arXiv IDs, paper titles with authors. For each one not yet in
-# corpus, put() a stub so the fetch_oa worker enriches it — the
-# kind-specific fields ride args={...}:
-put(
-    kind="paper",
-    args={
-        "identifier": "10.1038/nature10352",
-        "title": "Graphene field-effect transistors",
-        "reason": "cited by perplexity-research:847 on CNT mobility",
-        "context_ref_id": 847,
-    },
-)
+# corpus, paper/put a stub so the fetch_oa worker enriches it — the
+# kind-specific fields are plain arguments:
+create {"path": "paper/put", "identifier": "10.1038/nature10352", "args_title": "Graphene field-effect transistors", "reason": "cited by perplexity-research:847 on CNT mobility", "context_ref_id": 847}
 ```
 
-This is `put(kind='paper', ...)` — the real MCP verb, not a special
+This is `paper/put` — the real MCP verb, not a special
 tool. `PaperHandler.put` is a thin adapter over the handler's own
 `acquire()` method (`identifier`/`doi`/`arxiv` args keys all fold to
 the same call); `doi`/`arxiv` are shorthand for `identifier` — either
 of these works too:
 
 ```python
-put(kind="paper", args={"doi": "10.1038/nature10352"})
-put(kind="paper", args={"arxiv": "2401.00001"}, title="…")
+create {"path": "paper/put", "doi": "10.1038/nature10352"}
+create {"path": "paper/put", "arxiv": "2401.00001", "title": "…"}
 ```
 
-`put(kind='paper', args={...})` accepts:
+`paper/put` accepts:
 
 - `identifier` — `'doi:10.1038/...'`, `'arxiv:2401.00001'`,
   `'s2:<id>'`, `'pubmed:<id>'`, or bare DOI / arXiv ID (`'10.…'` and
   `'2401.…'` are inferred).
-- `title` — best-known title string. Used when no identifier resolves
+- `args_title` — best-known title string. Used when no identifier resolves
   to a stub the worker can fetch; the operator can still recognise it
-  in the "Papers we need" tab and upload by hand. (Also a verb-level
-  `title=` param — either spelling works.)
+  in the "Papers we need" tab and upload by hand. (The plain
+  `title` argument is the verb-level spelling — either works.)
 - `reason` — one-line "why we want this" — appears in the stub's
   meta and helps the operator decide whether the auto-fetch is worth
   paywall-paying for.
@@ -96,7 +88,7 @@ The text you're reading has noisy citation forms — bracketed
 strings, full URLs, and titles without identifiers. A regex catches
 some but misses many; the LLM reads sentence context, knows
 "Javey et al. 2003 Nature 424:654" is one paper, and emits the
-right `identifier=` / `title=` to `put(kind='paper', …)`. Default to
+right `identifier=` / `title=` to `paper/put`. Default to
 that.
 
 ## When to call vs when to skip
@@ -112,19 +104,16 @@ that.
 ## Verify the corpus before re-acquiring
 
 ```python
-# Cheap check before minting a stub — DOI / arXiv both resolve in get():
+# Cheap check before minting a stub — DOI / arXiv both resolve in paper/get:
 try:
-    get(kind='paper', id='10.1038/nature10352')
+    get {"path": "paper/get", "id": "10.1038/nature10352"}
     # Already in corpus; skip put.
 except NotFound:
-    put(
-        kind='paper',
-        args={'identifier': '10.1038/nature10352', 'reason': '...'},
-    )
+    create {"path": "paper/put", "identifier": "10.1038/nature10352", "reason": "..."}
 ```
 
-`put(kind='paper', …)` also dedups via DOI aliases, but the explicit
-`get` short-circuit avoids the fetch_oa pass touching a stub it'll just
+`paper/put` also dedups via DOI aliases, but the explicit
+`paper/get` short-circuit avoids the fetch_oa pass touching a stub it'll just
 collapse into the existing ref.
 
 ## See also

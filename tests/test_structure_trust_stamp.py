@@ -85,8 +85,8 @@ def test_trust_stamp_corrects_key_and_writes_audit_log(structure, store):
     assert "barrier_trusted: True -> False" in resp.body
     assert "st" + str(ref_id) in resp.body  # the printed handle
     assert "quest logbook: no serving quest linked" in resp.body
-    assert "reverse: put(kind='structure'" in resp.body
-    assert "'barrier_trusted': True" in resp.body  # the exact reverse call
+    assert 'reverse: create {"path": "structure/put"' in resp.body
+    assert '"barrier_trusted": true' in resp.body  # the exact reverse call
 
 
 def test_trust_stamp_leaves_geometry_and_version_untouched(structure, store):
@@ -205,7 +205,7 @@ def test_trust_stamp_on_unstamped_key_records_from_none(structure, store):
     assert entry["from"] is None and entry["to"] is False
     assert entry["evidence"] is None
     # The reverse of stamping a previously unset key is the audited unset.
-    assert "'kinetics_trusted': None" in resp.body
+    assert '"kinetics_trusted": null' in resp.body
     assert "unsets the key" in resp.body
 
 
@@ -230,7 +230,7 @@ def test_trust_stamp_unset_removes_key_and_audits(structure, store):
     assert entry["reason"] == "harvest misfire"
     assert "-> unset" in resp.body
     # The reverse of an unset is re-stamping the removed value.
-    assert "'barrier_trusted': True" in resp.body
+    assert '"barrier_trusted": true' in resp.body
     assert "unsets the key" not in resp.body
 
 

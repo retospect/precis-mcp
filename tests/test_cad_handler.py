@@ -16,6 +16,7 @@ from precis.cad.scene import parse_source
 from precis.dispatch import Hub
 from precis.errors import BadInput, NotFound
 from precis.handlers.cad import CadHandler
+from precis.mcpd.calls import extract
 
 # Whole module is the CAD kernel's heavy path: every test here ran 24s+ in the
 # 2026-09-26 gate profile, and the two sweep tests were 161s and 156s. See the
@@ -69,18 +70,15 @@ def test_put_bad_source_rejected(cad):
 
 
 def _extract_put_text(hint: str) -> str:
-    """Pull the ``text=`` payload out of a suggested ``put(kind='cad', ...)``
-    call string (as shown in a retry/onboarding hint). A triple-quoted
-    payload's ``\\n`` are literal escape *characters* in the hint text —
-    exactly as they'd read if the agent pasted the call verbatim into
-    Python, where they become real newlines when the literal is evaluated —
-    so mirror that here before feeding the result to the real parser."""
-    m = re.search(r"text='''(.*?)'''", hint, re.DOTALL)
-    if m:
-        return m.group(1).replace("\\n", "\n")
-    m = re.search(r"text='([^']*)'", hint)
-    assert m, f"no text= found in hint: {hint!r}"
-    return m.group(1)
+    """Pull the ``text`` payload out of the suggested ``cad/put`` call in a
+    retry/onboarding hint (as shown to an agent that is already failing). The
+    call's JSON is decoded the way the agent's tool layer decodes it, so a
+    multi-line payload arrives with real newlines."""
+    for _span, _tool, path, params in extract(hint):
+        text = params.get("text")
+        if path == "cad/put" and isinstance(text, str):
+            return text
+    raise AssertionError(f"no cad/put text in hint: {hint!r}")
 
 
 def test_retry_and_onboarding_hints_parse_under_boundary_grammar(cad):
@@ -90,7 +88,7 @@ def test_retry_and_onboarding_hints_parse_under_boundary_grammar(cad):
     failure instead of resolving it (units cutover regression guard)."""
     # empty-store onboarding hint (handlers/cad.py `_render_list`)
     body = cad.get().body
-    assert "Next: put(" in body
+    assert 'Next: create {"path": "cad/put"' in body
     parse_source(_extract_put_text(body))
 
     # missing id= retry hint
@@ -1044,7 +1042,7 @@ def test_delete_without_slug_names_the_delete_call(cad):
     with pytest.raises(BadInput, match="requires id=") as exc:
         cad.delete()
     assert exc.value.next is not None
-    assert "delete(kind='cad', id=" in str(exc.value.next)
+    assert 'destroy {"path": "cad/delete", "id": ' in str(exc.value.next)
 
 
 def test_empty_design_names_a_working_put(cad):
@@ -1056,4 +1054,4 @@ def test_empty_design_names_a_working_put(cad):
     with pytest.raises(BadInput, match="no nodes") as exc:
         cad.put(id="empty", text="# just a comment\n")
     assert exc.value.next is not None
-    assert "put(kind='cad'" in str(exc.value.next)
+    assert 'create {"path": "cad/put"' in str(exc.value.next)

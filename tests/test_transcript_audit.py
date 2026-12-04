@@ -238,7 +238,11 @@ def test_brief(store: Store) -> None:
         in brief
     )
     assert "At most three gripes per audit." in brief
-    assert "rel='supported-by'" in brief and "No commits." in brief
+    assert (
+        'create {"path": "gripe/link", "id": "<gid>", "target": "job:<id>", "rel": "supported-by"}'
+        in brief
+    )
+    assert "No commits." in brief
 
 
 def test_cadence() -> None:

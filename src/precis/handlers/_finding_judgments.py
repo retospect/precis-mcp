@@ -16,6 +16,7 @@ import json
 from typing import TYPE_CHECKING, Any
 
 from precis.errors import BadInput
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.store.types import Ref
 from precis.taproot.hub import (
@@ -102,21 +103,19 @@ def render_judgments_view(
     except (TypeError, ValueError) as err:
         raise BadInput(
             f"page must be a positive integer, got {page!r}",
-            next="get(kind='finding', id=<id>, view='judgments', args={'page': 2})",
+            next='get {"path": "finding/get", "id": "<id>", "view": "judgments", "page": 2}',
         ) from err
     try:
         size = JUDGMENTS_PAGE_SIZE if page_size is None else int(page_size)
     except (TypeError, ValueError) as err:
         raise BadInput(
             f"page_size must be a positive integer, got {page_size!r}",
-            next="get(kind='finding', id=<id>, view='judgments', "
-            "args={'page_size': 25})",
+            next='get {"path": "finding/get", "id": "<id>", "view": "judgments", "page_size": 25}',
         ) from err
     if size < 1:
         raise BadInput(
             f"page_size must be a positive integer, got {page_size!r}",
-            next="get(kind='finding', id=<id>, view='judgments', "
-            "args={'page_size': 25})",
+            next='get {"path": "finding/get", "id": "<id>", "view": "judgments", "page_size": 25}',
         )
     lo = (pg - 1) * size
     shown = entries[lo : lo + size]
@@ -161,7 +160,6 @@ def render_judgments_view(
     if more > 0:
         lines += [
             "",
-            f"… {more} older entries — get(kind='finding', id={ref.id}, "
-            f"view='judgments', args={{'page': {pg + 1}}})",
+            f"… {more} older entries — {render_verb('get', 'finding', id=ref.id, view='judgments', page=(pg + 1))}",
         ]
     return Response(body="\n".join(lines))

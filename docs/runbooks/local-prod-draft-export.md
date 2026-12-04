@@ -30,4 +30,4 @@ what the cluster actually runs, see
 [`cluster-deploy`](./cluster-deploy.md) (venv `direct_url.json`).
 
 Compiling the export to PDF locally (the Mac's tectonic cannot run biber):
-skill `draft-pdf-local` — `get(kind='skill', id='draft-pdf-local')`.
+skill `draft-pdf-local` — `get {"path": "skill/get", "id": "draft-pdf-local"}`.

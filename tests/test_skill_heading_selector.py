@@ -93,5 +93,5 @@ def test_guessed_param_points_at_heading_selector(key: str, nested: bool) -> Non
         },
     )
     assert "BadInput" in out
-    assert "id='precis-memory-help~<heading>'" in out
-    assert "id='precis-memory-help/toc'" in out
+    assert '"id": "precis-memory-help~<heading>"' in out
+    assert '"id": "precis-memory-help/toc"' in out

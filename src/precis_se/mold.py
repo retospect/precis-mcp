@@ -33,6 +33,7 @@ from precis.cad.mold import (
 from precis.cad.primitives import CylRelief
 from precis.cad.scene import SceneError, SceneSpec, build_design, expand_instances
 from precis.cad_resolve import design_resolver
+from precis.mcpd.verbcall import render_verb
 from precis_se.modes import ModeError, parse_mode
 from precis_se.ops import OpError, SeBlock, SeTree, apply_ops
 from precis_se.realize import _unique_cad_slug
@@ -93,9 +94,9 @@ def findings(store: Any, tree: SeTree, ref_id: int) -> list[ValidationIssue]:
                         f"checked surface "
                         f"(~{check.undercut_area * 1e6:.3g} mm²) "
                         f"leans out of the release cone; {clears}. "
-                        f"get(kind='cad', id={node.bound!r}, view='mold') "
+                        f"{render_verb('get', 'cad', id=node.bound, view='mold')} "
                         "shows the undercut image; "
-                        "args={'relief_fit': 'clip'} lowers only the "
+                        '"relief_fit": "clip" lowers only the '
                         "overhung relief"
                     ),
                     measured=check.undercut_fraction * 100.0,
@@ -265,7 +266,7 @@ def _undercut_op_error(exc: MoldUndercut, key: str) -> OpError:
         f"phi={layout.phi:.4g} layout — "
         + "; ".join(exc.reasons)
         + ". view='mold' on the part shows the undercut image; clip the "
-        "relief (args={'relief_fit':'clip'}) or choose a layout that clears it"
+        'relief ("relief_fit": "clip") or choose a layout that clears it'
     )
     # Picked up by the dispatch's ``next=getattr(exc, 'next', None)``;
     # setattr because the shared OpError type declares no ``next``.

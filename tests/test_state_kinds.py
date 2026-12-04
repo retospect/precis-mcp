@@ -8,6 +8,7 @@ addressing, view paths.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -29,6 +30,29 @@ from tests._refs import insert_gripe
 from tests.conftest import _active_dsn, chunk_handle, record_handle
 
 # ── GripeHandler — first-class bug tracker ──────────────────────────
+
+
+def _hint_calls(text: str | list[str] | None) -> list[tuple[str, dict[str, Any]]]:
+    """Every call ``text`` advertises, as ``(verb, kwargs)`` in the handler's words.
+
+    Reads either call form through ``tests.hintcheck.parse_hint``, so an
+    assert on a hint holds whatever text the product renders it in.
+    """
+    from tests.hintcheck import extract_hints, parse_hint
+
+    body = "\n".join([text] if isinstance(text, str) else text or [])
+    return [parse_hint(h) for h in extract_hints(body, whole_body=True)]
+
+
+def _fix_gripe_offers(text: str) -> list[dict[str, Any]]:
+    """The ``fix_gripe`` hand-off calls ``text`` advertises (their kwargs)."""
+    return [
+        kw
+        for verb, kw in _hint_calls(text)
+        if verb == "put"
+        and kw.get("kind") == "job"
+        and kw.get("job_type") == "fix_gripe"
+    ]
 
 
 class TestGripe:
@@ -187,7 +211,10 @@ class TestGripe:
 
         with pytest.raises(BadInput, match="always has one STATUS") as exc:
             gripe.tag(id=gid, remove=["STATUS:open"])
-        assert "add=['STATUS:wontfix']" in (exc.value.next or "")
+        assert (
+            "tag",
+            {"kind": "gripe", "id": gid, "add": ["STATUS:wontfix"]},
+        ) in _hint_calls(exc.value.next)
 
         gripe.tag(id=gid, remove=["STATUS:open"], add=["STATUS:triaged"])
         tags = {str(t) for t in gripe.store.tags_for(gid)}
@@ -253,7 +280,10 @@ class TestGripe:
             gripe.put(id=gid, text="oops", mode="create")
         # The next= hint must name the branch id= actually selected —
         # the comment form, carrying the caller's id.
-        assert f"id={gid}" in (ei.value.next or "")
+        assert (
+            "put",
+            {"kind": "gripe", "id": gid, "text": "..."},
+        ) in _hint_calls(ei.value.next)
 
     def test_put_mode_comment_without_id_is_a_mismatch(
         self, gripe: GripeHandler
@@ -261,7 +291,7 @@ class TestGripe:
         with pytest.raises(BadInput, match="id-presence selects the branch") as ei:
             gripe.put(text="oops", mode="comment")
         # No id= given, so the hint must show the create form (no id=).
-        assert "id=" not in (ei.value.next or "")
+        assert _hint_calls(ei.value.next) == [("put", {"kind": "gripe", "text": "..."})]
 
     def test_search_status_star_widens(self, gripe: GripeHandler) -> None:
         """status='*' drops the implicit STATUS filter — every status."""
@@ -361,7 +391,7 @@ class TestGripe:
         assert "drop q" in body
         # The scope is the live cohort, so the drop-q enumeration is the
         # queryless browse — not a STATUS:open pin (gr530682).
-        assert "search(kind='gripe')" in body
+        assert 'search {"t": "gripe"}' in body
 
     def test_search_no_cue_when_q_matches_whole_tag_set(
         self, gripe: GripeHandler
@@ -575,12 +605,15 @@ class TestGripe:
             return getattr(gripe, verb)(**kwargs)
 
         hints = assert_hints_round_trip(resp.body, dispatch, whole_body=True)
-        job_hints = [h for h in hints if h.startswith("put(kind='job'")]
+        from tests.hintcheck import parse_hint
+
+        parsed = [parse_hint(h) for h in hints]
+        job_hints = [kw for verb, kw in parsed if verb == "put" and kw["kind"] == "job"]
         assert job_hints, f"expected the fix_gripe hand-off hint: {hints!r}"
-        assert f"link='gripe:{gid}'" in job_hints[0]
-        link_hints = [h for h in hints if h.startswith("link(")]
+        assert job_hints[0]["link"] == f"gripe:{gid}"
+        link_hints = [kw for verb, kw in parsed if verb == "link"]
         assert link_hints, f"expected the supersedes hint: {hints!r}"
-        assert "target='<gripe-handle>'" in link_hints[0]
+        assert link_hints[0]["target"] == "<gripe-handle>"
 
     def test_create_ack_drops_fix_gripe_offer_when_lane_cannot_run(
         self, gripe: GripeHandler, monkeypatch: pytest.MonkeyPatch
@@ -596,7 +629,7 @@ class TestGripe:
         ):
             monkeypatch.delenv(var, raising=False)
         resp = gripe.put(text="lane-off hand-off suppression fixture")
-        assert "job_type='fix_gripe'" not in resp.body
+        assert _fix_gripe_offers(resp.body) == []
         assert "append a comment" in resp.body
         assert "supersedes" in resp.body
 
@@ -611,7 +644,7 @@ class TestGripe:
         for var in ("PRECIS_FIX_REPO_DIR", "PRECIS_FIX_REPOS", "ANTHROPIC_API_KEY"):
             monkeypatch.delenv(var, raising=False)
         resp = gripe.put(text="armed lane, unverified submit")
-        assert "job_type='fix_gripe'" in resp.body
+        assert _fix_gripe_offers(resp.body)
 
     def test_create_ack_offer_never_calls_get_job_type(
         self, gripe: GripeHandler, monkeypatch: pytest.MonkeyPatch
@@ -626,7 +659,7 @@ class TestGripe:
         monkeypatch.setattr(job_types, "get_job_type", _boom)
         monkeypatch.setenv("PRECIS_FIX_WORK_DIR", "/tmp/precis-fix-work")
         resp = gripe.put(text="offer stays off the loader")
-        assert "job_type='fix_gripe'" in resp.body
+        assert _fix_gripe_offers(resp.body)
 
     def test_create_ack_does_not_import_fix_gripe_chain(self, store: Store) -> None:
         """r185 regression, runtime leg: filing a gripe must not import
@@ -640,6 +673,7 @@ class TestGripe:
         ``handlers._eye`` imports them at module level regardless.)"""
         code = textwrap.dedent(
             """
+            import json
             import os
             import sys
 
@@ -660,8 +694,7 @@ class TestGripe:
                 if m.startswith("precis.workers.job_types.")
             )
             assert not heavy, f"ack pulled a job_types module: {heavy}"
-            assert "job_type='fix_gripe'" in resp.body
-            print("ok")
+            print(json.dumps(resp.body))
             """
         )
         env = dict(os.environ)
@@ -677,7 +710,7 @@ class TestGripe:
             env=env,
         )
         assert run.returncode == 0, run.stderr
-        assert "ok" in run.stdout
+        assert _fix_gripe_offers(json.loads(run.stdout.splitlines()[-1]))
 
     def test_kindspec_is_first_class(self) -> None:
         """Regression guard: the v0 write-only KindSpec was inverted

@@ -12,7 +12,8 @@ executive summary, no motivational preamble — the internals are the payload.
 
 **Sibling, opposite cut-list**: `docs/conventions/skill-authoring-style.md`
 governs the **product** surface (`src/precis/data/skills/`) — docs read by a
-cluster agent that can only call the seven verbs. This is a deliberate
+cluster agent that can only call the four tools (`get`, `search`,
+`create`, `destroy`). This is a deliberate
 **fork**, not a shared kernel: the tone rules match, but the cut-list
 **inverts**. There, internal names are noise (cut them). Here, **internals
 are the payload** — name `chunks`, worker names, ADR numbers, migration
@@ -20,7 +21,7 @@ files precisely, with a pointer to the code. Don't apply the product
 cut-list to a dev doc; it deletes the point.
 
 That product surface lives at `src/precis/data/skills/precis-*-help.md`,
-served via `get(kind='skill')`. Entry points: `precis-toolpath-help`
+served via `get {"path": "skill/get"}`. Entry points: `precis-toolpath-help`
 (canonical call sequences per scenario) and `precis-overview` (master kinds
 table + skill index — it, plus the synthesised `precis-help`, is the
 authoritative kind catalogue; the README lists only a sample).
@@ -50,7 +51,7 @@ Duplication is N rot sites for one fact.
 | **Orientation** | `docs/codebase.md` | invariants, lifecycle, subsystem map, seams |
 | **Reference** | package docstrings, product skills | present-state per subsystem |
 | **Rationale** | the owning package docstring's "why" lines | why a decision, what was rejected |
-| **Vocabulary** | taxa under `tn559460` (`search(kind='taxon', q='<term>', args={'under': 'tn559460'})`) | coined term → best entry-point file |
+| **Vocabulary** | taxa under `tn559460` (`search {"t": "taxon", "q": "<term>", "under": "tn559460"}`) | coined term → best entry-point file |
 
 Put a fact in the wrong altitude and it rots: status in the orientation doc,
 rationale in the router, etc.

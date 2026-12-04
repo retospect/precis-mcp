@@ -58,6 +58,7 @@ from typing import Any
 
 from precis.errors import BadInput
 from precis.format import toon as _toon
+from precis.mcpd.verbcall import render_verb
 from precis.utils.fractional import even_keys, key_between
 from precis.utils.table_data import (
     TABLE_CTRL_RE,
@@ -220,19 +221,19 @@ def _toon_records(text: str) -> tuple[list[str], list[list[str]]]:
         raise BadInput(
             "empty TOON — the doc is a {#\tcol…} header line plus one "
             "tab-separated line per row",
-            next="get(kind='draft', id='dc<id>', view='toon') shows the shape",
+            next='get {"path": "draft/get", "id": "dc<id>", "view": "toon"} shows the shape',
         )
     records = _toon._tokenise(text, sep="\t")
     if not records:
         raise BadInput(
             "no TOON rows found",
-            next="get(kind='draft', id='dc<id>', view='toon') shows the shape",
+            next='get {"path": "draft/get", "id": "dc<id>", "view": "toon"} shows the shape',
         )
     header = list(records[0])
     if not header or not header[0].startswith("{") or not header[-1].endswith("}"):
         raise BadInput(
             "the first TOON line must be the {…} header",
-            next="get(kind='draft', id='dc<id>', view='toon') shows the shape",
+            next='get {"path": "draft/get", "id": "dc<id>", "view": "toon"} shows the shape',
         )
     header[0] = header[0][1:]
     header[-1] = header[-1][:-1]
@@ -240,7 +241,7 @@ def _toon_records(text: str) -> tuple[list[str], list[list[str]]]:
         raise BadInput(
             "a table TOON doc's first column must be '#' — it carries the "
             "row ids (patch keys)",
-            next="get(kind='draft', id='dc<id>', view='toon') shows the shape",
+            next='get {"path": "draft/get", "id": "dc<id>", "view": "toon"} shows the shape',
         )
     for rec in records:
         for cell in rec:
@@ -277,7 +278,7 @@ def _resolve_col_list(columns: list[dict[str, Any]], refs: Any) -> list[int]:
             raise BadInput(
                 f"no column id/name {ref!r} in this table",
                 options=[str(c.get("id") or c.get("name")) for c in columns[:20]],
-                next="get(kind='draft', id='dc<id>', view='toon') lists them",
+                next='get {"path": "draft/get", "id": "dc<id>", "view": "toon"} lists them',
             )
         return i
 
@@ -319,7 +320,7 @@ def _resolve_row_list(rowmeta: list[dict[str, Any]], refs: Any) -> list[int]:
             raise BadInput(
                 f"no row id {ref!r} in this table",
                 options=[str(r.get("id")) for r in rowmeta[:20] if r.get("id")],
-                next="get(kind='draft', id='dc<id>', view='toon') lists them",
+                next='get {"path": "draft/get", "id": "dc<id>", "view": "toon"} lists them',
             )
         return i
 
@@ -587,7 +588,7 @@ def check_table_base(
     collides only when that column is listed (or none are, meaning all).
     """
     curh = table_content_hash(cur)
-    nxt = f"get(kind='draft', id={dc!r}, view='toon') for the current table + hash"
+    nxt = f"{render_verb('get', 'draft', id=dc, view='toon')} for the current table + hash"
     if base == curh:
         return
     recent = [e for e in (cur.get("recent") or []) if isinstance(e, dict)]
@@ -788,7 +789,7 @@ def apply_patch(
     if not columns:
         raise BadInput(
             "this table has no column schema/ids to patch against",
-            next="edit(kind='draft', id='dc<id>', table={…}) stores a grid first",
+            next='create {"path": "draft/edit", "id": "dc<id>", "table": {}} stores a grid first',
         )
     head_cells, raw_rows = _toon_records(text)
     specs = [parse_header_cell(c) for c in head_cells]
@@ -961,8 +962,8 @@ def table_from_toon(cur: dict[str, Any], text: str) -> dict[str, Any]:
             if not keeps:
                 raise BadInput(
                     "toon= headers can't write a column formula",
-                    next="edit(kind='draft', id='dc<id>', add_column="
-                    "{'name': 'total', 'formula': 'a*2'}) for a new "
+                    next='create {"path": "draft/edit", "id": "dc<id>", "add_column": {"name": "total", "formula": "a*2"}}'
+                    " for a new "
                     "column, or table={'columns': [...]} to change an "
                     "existing one (edit has no columns= kwarg)",
                 )
@@ -974,7 +975,7 @@ def table_from_toon(cur: dict[str, Any], text: str) -> dict[str, Any]:
             raise BadInput(
                 f"toon= column {spec.get('id') or '?'!r} needs a name",
                 next="header cells are <id>:<name> — "
-                "get(kind='draft', id='dc<id>', view='toon') shows the shape",
+                'get {"path": "draft/get", "id": "dc<id>", "view": "toon"} shows the shape',
             )
         col["name"] = name
         for k in ("unit", "from", "formula"):
@@ -1100,7 +1101,7 @@ def _col_index(columns: list[dict[str, Any]], ref: Any, *, what: str = "column")
     if not isinstance(ref, str):
         raise BadInput(
             f"{what} ref must be a column id or name, got {ref!r}",
-            next="get(kind='draft', id='dc<id>', view='toon') lists them",
+            next='get {"path": "draft/get", "id": "dc<id>", "view": "toon"} lists them',
         )
     i = next((i for i, c in enumerate(columns) if c.get("id") == ref), None)
     if i is None:
@@ -1109,7 +1110,7 @@ def _col_index(columns: list[dict[str, Any]], ref: Any, *, what: str = "column")
         raise BadInput(
             f"no {what} id/name {ref!r} in this table",
             options=[str(c.get("id") or c.get("name")) for c in columns[:20]],
-            next="get(kind='draft', id='dc<id>', view='toon') lists them",
+            next='get {"path": "draft/get", "id": "dc<id>", "view": "toon"} lists them',
         )
     return i
 
@@ -1118,14 +1119,14 @@ def _row_index(rowmeta: list[dict[str, Any]], ref: Any) -> int:
     if not isinstance(ref, str):
         raise BadInput(
             f"row ref must be a row id, got {ref!r}",
-            next="get(kind='draft', id='dc<id>', view='toon') lists them",
+            next='get {"path": "draft/get", "id": "dc<id>", "view": "toon"} lists them',
         )
     i = next((i for i, r in enumerate(rowmeta) if r.get("id") == ref), None)
     if i is None:
         raise BadInput(
             f"no row id {ref!r} in this table",
             options=[str(r.get("id")) for r in rowmeta[:20] if r.get("id")],
-            next="get(kind='draft', id='dc<id>', view='toon') lists them",
+            next='get {"path": "draft/get", "id": "dc<id>", "view": "toon"} lists them',
         )
     return i
 
@@ -1163,7 +1164,7 @@ def _insert_at(
                     raise BadInput(
                         f"at={at!r}: no {what} id {at[key]!r} in this table",
                         options=[str(e.get("id")) for e in items[:20] if e.get("id")],
-                        next="get(kind='draft', id='dc<id>', view='toon') lists ids",
+                        next='get {"path": "draft/get", "id": "dc<id>", "view": "toon"} lists ids',
                     )
                 j = i + idx
                 return (

@@ -18,7 +18,7 @@ Node id = the skeleton path from `process` (children/topics keys dropped), e.g.
 
 Per node:
 1. Write the query text (template below) to `<drafts>/run3/q/<slug>.txt` with the Write tool.
-2. Call `get(kind='perplexity-reasoning', q=<exactly the same text>)`. Note the `[cost: ~$X]` trailer if
+2. Call `get {"path": "perplexity-reasoning/get", "q": "<exactly the same text>"}`. Note the `[cost: ~$X]` trailer if
    visible. Do NOT call more().
 3. Run (one plain command):
    `python3 <drafts>/pilot/dump_by_query.py <repo> <drafts>/run3 <slug>`
@@ -55,7 +55,7 @@ Record = pilot Stage 1 format with these changes:
 Output: `<drafts>/run3/draft/<batch>.yaml` (a YAML list of records) and `<batch>.log`
 (`<node id>\t<pplx id>\t<cost>`). Quote every YAML string that contains `:` `,` `[` `]` `{` `}` or `#`;
 run `uv run --with pyyaml python3 -c "import yaml,sys; yaml.safe_load(open(sys.argv[1]))" <file>`.
-Hard rules: the only precis calls allowed are get(kind='perplexity-reasoning', q=...). No test calls.
+Hard rules: the only precis calls allowed are get {"path": "perplexity-reasoning/get", "q": "<q>"}. No test calls.
 No put/edit/tag/link/delete, no deep research, no git. Our own words only.
 
 ## Stage 2: verify (a different agent per batch)

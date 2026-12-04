@@ -11,6 +11,7 @@ from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers import _memory_shape
 from precis.handlers.memory import MemoryHandler
+from precis.mcpd.calls import parse as parse_call
 from precis.store import ActorSlug, Store, Tag
 from tests.conftest import _active_dsn, id_of
 
@@ -426,7 +427,7 @@ def test_edit_audit_refuses_content_args(
     handler: MemoryHandler, store: Store, kw: dict[str, Any]
 ) -> None:
     ref_id = id_of(handler.put(title=_CLEAN_TITLE, text=_CLEAN_BODY).body)
-    with pytest.raises(BadInput, match="mode='audit'"):
+    with pytest.raises(BadInput, match='"mode": "audit"'):
         handler.edit(id=ref_id, mode="audit", **kw)
 
 
@@ -526,9 +527,9 @@ def test_audit_tagged_search_names_the_reaudit_door(
     out = handler.search(tags=["AUDIT:missing-route"])
     assert str(ref_id) in out.body
     assert "Next:" in out.body
-    assert "mode='audit'" in out.body
+    assert '"mode": "audit"' in out.body
     unrelated = handler.search(tags=["section:reference"])
-    assert "mode='audit'" not in unrelated.body
+    assert '"mode": "audit"' not in unrelated.body
 
 
 def test_edit_audit_applies_the_locked_recheck_not_the_preflight(
@@ -711,9 +712,7 @@ def test_changed_git_context_preserves_concurrent_old_sha_flag(
     assert "AUDIT:old-sha" in _tags(store, ref_id)
 
 
-_GRIPE_ROUTE = (
-    "put(kind='gripe', link='skill:precis-notation-canon', rel='raises-concern-about'"
-)
+_GRIPE_ROUTE = 'create {"path": "gripe/put", "link": "skill:precis-notation-canon", "rel": "raises-concern-about"'
 
 
 def test_notation_warning_names_every_spot_and_never_blocks(
@@ -779,16 +778,14 @@ def test_notation_exempt_and_clean_text_gets_no_warning(
 def test_audit_search_next_line_parses_as_a_literal_call(
     handler: MemoryHandler, store: Store
 ) -> None:
-    """The ``Next:`` example must survive the command parser: ids are
+    """The ``Next:`` example must parse as one call: ids are JSON
     literals, so a bare ``me123`` is rejected."""
-    from precis.tools.command_parser import parse_command
-
     ref_id, _ = _unrouted_reference(handler)
     out = handler.search(tags=["AUDIT:missing-route"])
-    line = next(ln for ln in out.body.splitlines() if "mode='audit'" in ln)
-    call = line[line.index("edit(") :].strip()
-    verb, kwargs = parse_command(call)
-    assert verb == "edit"
+    line = next(ln for ln in out.body.splitlines() if '"mode": "audit"' in ln)
+    call = line[line.index("create {") :].strip()
+    tool, path, kwargs = parse_call(call)
+    assert (tool, path) == ("create", "memory/edit")
     assert kwargs["mode"] == "audit"
     assert str(kwargs["id"]).endswith(str(ref_id))
 

@@ -130,7 +130,7 @@ if TYPE_CHECKING:
 _FANOUT_ONLY_BRIEFS: dict[str, str] = {
     "structure": (
         "Section-structure review of the draft section anchored at {h}. "
-        "Load `get(kind='skill', id='precis-review-section-structure')` and "
+        'Load `get {{"path": "skill/get", "id": "precis-review-section-structure"}}` and '
         "apply it: does the section have a clear intro -> body -> "
         "conclusion arc, or does it read as an unordered list of "
         "paragraph-level facts? File concrete anchored change requests for "
@@ -138,7 +138,7 @@ _FANOUT_ONLY_BRIEFS: dict[str, str] = {
     ),
     "adversarial": (
         "Adversarial review of the draft section anchored at {h}. Load "
-        "`get(kind='skill', id='precis-review-paper-help')` and apply its "
+        '`get {{"path": "skill/get", "id": "precis-review-paper-help"}}` and apply its '
         "adversarial-reader lens: which claims are unsupported, which "
         "counterarguments are missing, where would a skeptical reviewer "
         "push back? File concrete anchored change requests."
@@ -236,7 +236,7 @@ def _draft_project_parent(store: Store, draft_ref_id: int) -> int:
         raise BadInput(
             f"draft {draft_ref_id} has no live draft-of project link — cannot "
             "resolve an owning project todo to parent review-todos on",
-            next="a draft created via put(kind='draft', ...) always binds "
+            next='a draft created via create {"path": "draft/put"} always binds '
             "draft-of at creation; this draft is missing that link",
         )
     return owner

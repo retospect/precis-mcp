@@ -16,6 +16,8 @@ import re
 from typing import Any
 
 from precis.errors import BadInput, Denied, NotFound, PrecisError, Unsupported
+from precis.mcpd.calls import extract
+from precis.mcpd.verbcall import render_verb
 from precis.runtime._shared import RuntimeShape
 
 #: Kind → skill alias map for the auto-discovery hint.
@@ -168,7 +170,7 @@ class HintsMixin(RuntimeShape):
         live_kinds = set(self.hub.kinds) if self.hub is not None else set()
         hint: str | None = None
         if _is_table_request(verb, args, self.hub):
-            hint = "get(kind='skill', id='precis-table-help')"
+            hint = 'get {"path": "skill/get", "id": "precis-table-help"}'
         elif isinstance(kind, str) and kind in live_kinds:
             # ``kind='skill'`` has no ``precis-skill-help`` — skills ARE
             # the help system, so the auto-generated breadcrumb points at
@@ -178,13 +180,15 @@ class HintsMixin(RuntimeShape):
             # Route to the live catalogue instead so the recovery hint
             # is always runnable.
             if kind == "skill":
-                hint = "get(kind='skill', id='toc')"
+                hint = 'get {"path": "skill/get", "id": "toc"}'
             elif kind in _KIND_SKILL_ALIASES:
                 # Kinds whose `precis-{kind}-help` doesn't exist —
                 # renamed kinds (skill kept the provider-rooted name)
                 # or a task-named skill (`part`). Mapped here so the
                 # auto-hint stays runnable.
-                hint = f"get(kind='skill', id='{_KIND_SKILL_ALIASES[kind]}')"
+                hint = (
+                    f"{render_verb('get', 'skill', id=str(_KIND_SKILL_ALIASES[kind]))}"
+                )
             else:
                 # gr332020 item 2: only point at ``precis-{kind}-help``
                 # if that skill actually ships — a kind whose skill is
@@ -195,7 +199,7 @@ class HintsMixin(RuntimeShape):
 
                 candidate = f"precis-{kind}-help"
                 if skill_exists(candidate):
-                    hint = f"get(kind='skill', id='{candidate}')"
+                    hint = f"{render_verb('get', 'skill', id=str(candidate))}"
         if hint is None and verb in {
             "get",
             "search",
@@ -205,9 +209,9 @@ class HintsMixin(RuntimeShape):
             "tag",
             "link",
         }:
-            hint = f"get(kind='skill', id='precis-{verb}-help')"
+            hint = f"{render_verb('get', 'skill', id=f'precis-{verb}-help')}"
         elif hint is None:
-            hint = "get(kind='skill', id='precis-overview')"
+            hint = 'get {"path": "skill/get", "id": "precis-overview"}'
 
         if isinstance(err, NotFound) and "not ingested" in err.cause:
             # A DOI miss — the shared paper resolver serves the
@@ -227,10 +231,10 @@ class HintsMixin(RuntimeShape):
                 return
             gate = _KIND_GATE.get()
             if gate is not None:
-                linked = re.search(r"id='([^']+)'", hint)
-                if linked is not None:
+                linked = extract(hint)
+                if linked:
                     try:
-                        gate("get", {"kind": "skill", "id": linked.group(1)})
+                        gate("get", {"kind": "skill", "id": linked[0][3].get("id")})
                     except Denied:
                         return
 

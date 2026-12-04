@@ -852,7 +852,7 @@ def test_put_neb_blocked_pair_refuses_with_the_gate_next(
     with pytest.raises(BadInput) as exc:
         _neb(structure)
     assert "blocked" in str(exc.value)
-    assert "'op': 'relax'" in str(exc.value.next)
+    assert '"op": "relax"' in str(exc.value.next)
     is_ref = _ref(store, "ch_is")
     assert store.struct_neb_runs_for(is_ref.id) == []
     assert _child_jobs2(store, is_ref.id) == []
@@ -1001,7 +1001,7 @@ def test_put_neb_caller_model_must_cover_both_endpoints(
     _pin_nodes(monkeypatch)
     with pytest.raises(BadInput, match="chgnet") as exc:
         _neb(structure, model="chgnet")
-    assert "'op': 'relax'" in str(exc.value.next)
+    assert '"op": "relax"' in str(exc.value.next)
     assert store.struct_neb_runs_for(_ref(store, "ch_is").id) == []
 
 
@@ -1046,7 +1046,7 @@ def test_view_neb_empty_then_lists_the_minted_run(
 ) -> None:
     _put_is_fs(structure)
     resp = structure.get(id="ch_is", view="neb")
-    assert "no NEB runs" in resp.body and "view='pair'" in resp.body
+    assert "no NEB runs" in resp.body and '"view": "pair"' in resp.body
 
     _relax_both(store)
     _pin_nodes(monkeypatch)

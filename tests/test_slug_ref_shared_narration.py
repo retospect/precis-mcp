@@ -17,12 +17,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
+from unittest.mock import create_autospec
 
 import pytest
 
 from precis.errors import NotFound
 from precis.handlers._slug_ref_shared import resolve_live_slug_ref
 from precis.hints import Hint
+from precis.store import Store
 
 
 @dataclass
@@ -116,3 +118,25 @@ def test_draft_numeric_id_miss_names_slug_addressing() -> None:
     store = _FakeStore(string_ref=None, int_ref=None)
     with pytest.raises(NotFound, match="slug-addressed"):
         resolve_live_slug_ref(store, kind="draft", id="3467177")  # type: ignore[arg-type]
+
+
+# ── a kind with no search names no search in its miss hint ───────────
+
+
+def _empty_store() -> Store:
+    """A Store whose global id space holds nothing (autospec: the real API)."""
+    mock = create_autospec(Store, instance=True)
+    mock.fetch_refs_by_ids.return_value = {}
+    store: Store = mock
+    return store
+
+
+def test_ref_miss_names_search_only_for_a_searchable_kind() -> None:
+    from precis.utils.ref_miss import raise_ref_miss
+
+    with pytest.raises(NotFound) as searchable:
+        raise_ref_miss(_empty_store(), kind="todo", ref_id=7)
+    assert "search" in str(searchable.value.next)
+    with pytest.raises(NotFound) as plain:
+        raise_ref_miss(_empty_store(), kind="fleet", ref_id=7, searchable=False)
+    assert plain.value.next is None

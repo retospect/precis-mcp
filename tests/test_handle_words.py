@@ -211,7 +211,7 @@ def test_pair_candidates_paginate() -> None:
     assert "size [kB] (default 1kB)" in page1.body
     assert "2.5kB" in page1.body
     assert page1.result_count == 20
-    assert "args={'page': 2, 'page_size': 20}" in page1.body
+    assert '"page": 2, "page_size": 20}' in page1.body
 
     page2 = h.get(q="gentle beacon", page=2)
     assert "page 2 of 2" in page2.body
@@ -266,7 +266,7 @@ def test_spoken_name_resolver(
         refs, ["Miller 2023 ammonia", "Miller 2024 catalyst"], strict=True
     ):
         assert f"pa{ref.id} | {name} | {ref.title}" in body
-    with pytest.raises(NotFound, match="search\\(kind='paper'"):
+    with pytest.raises(NotFound, match='search \\{"t": "paper"'):
         HandleHandler(hub=Hub(store=store)).get(
             q="xylophoniczz", args={"kind": "paper"}
         )
@@ -307,7 +307,7 @@ def test_pair_mcp_paging(
         kind="handle", q="gentle beacon", args={"page_size": 2, "of_kind": "memory"}
     )
     assert "page 1 of 3" in first
-    assert "args={'page': 2, 'page_size': 2, 'of_kind': 'memory'}" in first
+    assert '"page": 2, "page_size": 2, "of_kind": "memory"}' in first
     second = core.get(
         kind="handle",
         q="gentle beacon",

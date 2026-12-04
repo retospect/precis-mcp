@@ -178,7 +178,7 @@ roots) lives with the node that owns the capability — topology:
 | `PRECIS_CORPUS_DIR` | Ingested-PDF corpus root | Per-host corpus, resolved by `corpus_reconcile`. NAS paths differ by OS. |
 | `PRECIS_WATCH_INBOX` | Inbox ingest dir | Multiple hosts watching one shared inbox is supported (race handled). |
 | `PRECIS_PATENT_RAW_ROOT` | Patent raw store | Config-defaulted path — no longer the `patent` kind gate (see §1 kind-gating note). |
-| `PRECIS_STRUCT_BUNDLE_DIR` | MOF bundle indexes (`<dir>/<source>.json`) that `get(kind='structure', args={'source': 'qmof'\|'core-mof', 'config_id': …})` reads one record through | Default `~/.cache/precis/struct-bundles`. Point it at the NAS dir the bundle was downloaded to; `precis structure index-bundle <source> <bundle>` writes the index there. Missing index → the get refuses with that command. |
+| `PRECIS_STRUCT_BUNDLE_DIR` | MOF bundle indexes (`<dir>/<source>.json`) that `get {"path": "structure/get", "source": "qmof", "config_id": "…"}` (or `"source": "core-mof"`) reads one record through | Default `~/.cache/precis/struct-bundles`. Point it at the NAS dir the bundle was downloaded to; `precis structure index-bundle <source> <bundle>` writes the index there. Missing index → the get refuses with that command. |
 | `PRECIS_ROOT` | md/plaintext/tex root (gates trio) | Unset ⇒ the file-trio kinds are hidden. Set it for file-backed notes. |
 | `PRECIS_PYTHON_ROOTS` | python-kind repos | Empty/unset ⇒ `python` kind hidden. |
 | `PRECIS_PODCAST_DIR` / `PRECIS_PODCAST_BASE_URL` | Podcast output + feed URL | |
@@ -198,7 +198,7 @@ env is `PRECIS_UNPAYWALL_EMAIL`.
 | Var | Resolves via | Notes |
 |-----|--------------|-------|
 | `PRECIS_LLM_API_KEY`, `PRECIS_CORE_API_KEY`, `PRECIS_ELSEVIER_API_KEY`, `PRECIS_WILEY_TDM_TOKEN`, `PRECIS_OPENALEX_CONTENT_KEY`, `PRECIS_EPO_KEY`, `PRECIS_SUMMARIZE_LLM_KEY` | DB vault | Off-env is the ADR-0055 posture. |
-| `PRECIS_MP_API_KEY` | DB vault (process env first) | Materials Project key for the `pourbaix_bulk` job's Pourbaix entry fetch and for `get(kind='structure', id='mp-<n>', args={'source':'materials-project'})`. Unset → the job fails `failure_class=config`, the lookup refuses with `next=`; never a silent result. |
+| `PRECIS_MP_API_KEY` | DB vault (process env first) | Materials Project key for the `pourbaix_bulk` job's Pourbaix entry fetch and for `get {"path": "structure/get", "id": "mp-<n>", "source": "materials-project"}`. Unset → the job fails `failure_class=config`, the lookup refuses with `next=`; never a silent result. |
 | `PRECIS_CATHUB_API_KEY` | DB vault (process env first) | Catalysis-Hub key, sent as `X-API-Key` on `structure` `source='catalysis-hub'` fetches. Optional: unset → keyless request; a 401/403 refuses with `next=`. |
 | `PRECIS_SECRETS_FILE_DIR` | file fallback (`~/.secrets/pw`) | Local-dev fallback; the vault wins when both resolve. |
 | `PRECIS_WEB_BASE_URL` | DB vault (env/file override) | Public precis_web origin minted file links (`page_image`/`pdf_link`/upload doors) are joined onto. Unset → `pdf_link`/`pdf_upload_link` refuse naming it (gr681313); `page_image` still answers path-only; a KNOWN_SECRETS entry tracks presence on /secrets. |

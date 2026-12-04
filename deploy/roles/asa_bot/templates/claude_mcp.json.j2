@@ -51,6 +51,17 @@
 {# Same pass-through, same rationale: the run's cascade tier so the spawned
    `serve` records it as tool_calls.source (the ledger's per-tier split). #}
         "PRECIS_CURRENT_MODEL": "${PRECIS_CURRENT_MODEL:-}",
+{# T4/S1 probe (mcpd-cutover): the verb-level deny a worker sets per run
+   (envelope.DENY_VERBS_ENV, dream_agent / review env_overlay) must reach
+   this stdio `serve`, or the dispatch-profile box (`create` carries
+   put/edit/tag/link, so no tool-name deny can split it) is open. Whether
+   Claude Code hands a stdio server the parent env is unproven for the
+   deployed CLI (a probe on 2.1.332 showed it does; the deploy README and
+   gr540852 say it does not), so the pass-through is explicit. `:-` ⇒ empty when the run sets none, which
+   dispatch reads as unset. The exemption rides with it: a deny without its
+   scoped exemption would break the dream's own-memory correction flow. #}
+        "PRECIS_MCP_DENY_VERBS": "${PRECIS_MCP_DENY_VERBS:-}",
+        "PRECIS_MCP_DENY_EXEMPT": "${PRECIS_MCP_DENY_EXEMPT:-}",
 {# gr478548: asa sets the Discord speaker's account abbrev per turn so this
    stdio `serve` writes as user:<abbrev> (precis.acting_user). Empty ⇒ the
    generic `agent` — every non-asa run and every unmapped speaker. #}

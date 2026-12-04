@@ -90,6 +90,7 @@ from hexfold.report import Severity as HxSeverity
 from precis.blocktree.types import no_block_msg
 from precis.cad.vec import euler_rad_from_matrix
 from precis.errors import BadInput, NotFound
+from precis.mcpd.verbcall import render_verb
 from precis.structure import Atom as StructAtom
 from precis.structure import Bond as StructBond
 from precis.structure import Scene as StructScene
@@ -211,8 +212,8 @@ def _select_relaxer(
         raise BadInput(
             f"join.rung: {a_block} is on rung {rung_a!r} but {b_block} is on "
             f"rung {rung_b!r} -- relax both blocks on the same rung before "
-            "joining (edit(kind='structure', id=..., ops=[{'op':'relax', "
-            "'fidelity':'geo'}]) on whichever is behind), or pass an "
+            'joining (create {"path": "structure/edit", "id": "<id>", "ops": [{"op": "relax", "fidelity": "geo"}]}'
+            " on whichever is behind), or pass an "
             "explicit 'rung': 'stick'|'geo' to force one"
         )
     finding: HxFinding | None = None
@@ -737,8 +738,8 @@ def _hexfold_join(
     if store.get_ref(kind="structure", id=struct_slug) is not None:
         raise BadInput(
             f"join: a structure design already exists at {struct_slug!r} — "
-            f"pick a different 'name', or delete(kind='structure', "
-            f"id={struct_slug!r}) first"
+            f"pick a different 'name', or {render_verb('delete', 'structure', id=struct_slug)}"
+            f" first"
         )
 
     R, t = composite.transform

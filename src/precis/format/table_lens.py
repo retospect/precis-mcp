@@ -103,7 +103,7 @@ def _decode_cursor(token: str) -> tuple[int, str]:
     except ValueError as exc:
         raise BadInput(
             "invalid table cursor",
-            next="repeat the call without args={'cursor': ...}",
+            next='repeat the call without "cursor": "<cursor>"',
         ) from exc
 
 
@@ -141,8 +141,8 @@ def parse_lens_args(
         where = {_col(k, "where"): v for k, v in where_raw.items()}
     else:
         raise BadInput(
-            f"args={{'where': {where_raw!r}}}: where must be {{column: value}}",
-            next="args={'where': {'trusted': 'yes'}}",
+            f'"where": {json.dumps(where_raw, ensure_ascii=False, default=str)}: where must be {{column: value}}',
+            next='"where": {"trusted": "yes"}',
         )
     for key, condition in where.items():
         if isinstance(condition, Mapping) and (
@@ -171,7 +171,7 @@ def parse_lens_args(
     sort_raw = a.get("sort") if parse_sort else None
     if sort_raw is not None:
         if not isinstance(sort_raw, (str, list, tuple)):
-            raise BadInput("invalid table sort", next="use args={'sort': ['-column']}")
+            raise BadInput("invalid table sort", next='use "sort": ["-column"]')
         items = [sort_raw] if isinstance(sort_raw, str) else list(sort_raw)
         for it in items:
             if isinstance(it, str):
@@ -183,14 +183,14 @@ def parse_lens_args(
                 d = str(it[1]).lower()
                 if d not in ("asc", "desc"):
                     raise BadInput(
-                        f"args={{'sort': ...}}: direction {it[1]!r} must be asc or desc",
-                        next="args={'sort': [['energy', 'desc']]}",
+                        f'"sort": "<sort>": direction {it[1]!r} must be asc or desc',
+                        next='"sort": [["energy", "desc"]]',
                     )
                 sort.append((_col(it[0], "sort"), d))
             else:
                 raise BadInput(
-                    f"args={{'sort': {it!r}}}: sort entries are '-col' or [col, asc|desc]",
-                    next="args={'sort': ['-energy']}",
+                    f"\"sort\": {json.dumps(it, ensure_ascii=False, default=str)}: sort entries are '-col' or [col, asc|desc]",
+                    next='"sort": ["-energy"]',
                 )
 
     cols_raw = a.get("columns")
@@ -198,8 +198,8 @@ def parse_lens_args(
     if cols_raw is not None:
         if not isinstance(cols_raw, (list, tuple)) or not cols_raw:
             raise BadInput(
-                f"args={{'columns': {cols_raw!r}}}: columns must be a list of names",
-                next=f"args={{'columns': {literal(cols[:3])}}}",
+                f'"columns": {json.dumps(cols_raw, ensure_ascii=False, default=str)}: columns must be a list of names',
+                next=f'"columns": {literal(cols[:3])}',
             )
         sel = tuple(_col(c, "columns") for c in cols_raw)
 
@@ -208,15 +208,15 @@ def parse_lens_args(
         raw = a["limit"]
         if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
             raise BadInput(
-                f"args={{'limit': {raw!r}}}: limit must be an integer >= 1",
-                next=f"args={{'limit': {default_limit}}}",
+                f'"limit": {json.dumps(raw, ensure_ascii=False, default=str)}: limit must be an integer >= 1',
+                next=f'"limit": {default_limit}',
             )
         limit = raw
     cur = a.get("cursor")
     if cur is not None and (not isinstance(cur, str) or not cur or len(cur) > 48):
         raise BadInput(
-            f"args={{'cursor': {cur!r}}}: cursor is the token a previous page gave",
-            next="repeat the call without args={'cursor': ...}",
+            f'"cursor": {json.dumps(cur, ensure_ascii=False, default=str)}: cursor is the token a previous page gave',
+            next='repeat the call without "cursor": "<cursor>"',
         )
     return LensSpec(where, tuple(sort), sel, limit, cur)
 

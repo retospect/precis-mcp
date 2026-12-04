@@ -11,12 +11,15 @@ from psycopg.rows import dict_row
 from precis.dispatch import Hub, InitError
 from precis.errors import BadInput, NotFound, Upstream
 from precis.format import render_agent_table
+from precis.mcpd.calls import parse as parse_call
+from precis.mcpd.calls import render as render_call
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import ArgsSpec, Handler, KindSpec
 from precis.response import Response
 from precis.store.pool import checkout_budget_cap_ms
 from precis.utils.next_block import render_next_section
 
-_LIST = "get(kind='schema')"
+_LIST = 'get {"path": "schema/get"}'
 _RELATIONS = """
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm')
@@ -113,9 +116,9 @@ class SchemaHandler(Handler):
         kind="schema",
         title="Database schema",
         description=(
-            "Live read-only PostgreSQL introspection. get(kind='schema') lists public relations; "
+            'Live read-only PostgreSQL introspection. get {"path": "schema/get"} lists public relations; '
             "id='refs' shows structure and foreign keys in both directions; view='profile' "
-            "shows aggregate statistics; view='jsonb', args={'column': 'meta'} counts top-level "
+            'shows aggregate statistics; view=\'jsonb\', "column": "meta" counts top-level '
             "keys on one JSONB column. List and key counts accept args page and page_size."
         ),
         supports_get=True,
@@ -139,10 +142,8 @@ class SchemaHandler(Handler):
         page_size: int = 25,
         **_kw: Any,
     ) -> Response:
-        detail_call = "get(kind='schema', id='refs')"
-        json_call = (
-            "get(kind='schema', id='refs', view='jsonb', args={'column': 'meta'})"
-        )
+        detail_call = 'get {"path": "schema/get", "id": "refs"}'
+        json_call = 'get {"path": "schema/get", "id": "refs", "view": "jsonb", "column": "meta"}'
         if view not in (None, "profile", "jsonb") or (id is None and view is not None):
             raise BadInput(
                 "Choose a relation for profile or jsonb views", next=detail_call
@@ -188,7 +189,14 @@ class SchemaHandler(Handler):
                         + ' ORDER BY c.relname COLLATE "C" LIMIT %s OFFSET %s',
                         bounds,
                     ).fetchall()
-                    return _page("Public relations", rows, _LIST, {}, page, page_size)
+                    return _page(
+                        "Public relations",
+                        rows,
+                        render_verb("get", "schema"),
+                        {},
+                        page,
+                        page_size,
+                    )
                 relation = cur.execute(
                     "SELECT c.oid, c.relname, c.relkind, obj_description(c.oid, 'pg_class') AS comment, "
                     "CASE WHEN c.relkind IN ('v', 'm') THEN pg_get_viewdef(c.oid) END AS view_definition "
@@ -210,12 +218,12 @@ class SchemaHandler(Handler):
         except psycopg.errors.QueryCanceled as exc:
             raise Upstream(
                 "Schema query exceeded the statement time limit",
-                next="Retry once or use get(kind='schema', id='refs', view='profile')",
+                next='Retry once or use get {"path": "schema/get", "id": "refs", "view": "profile"}',
             ) from exc
         except psycopg.Error as exc:
             # PostgreSQL diagnostics can contain row contents and connection details.
             raise Upstream(
-                "Database schema query failed", next="Retry get(kind='schema')"
+                "Database schema query failed", next='Retry get {"path": "schema/get"}'
             ) from exc
 
 
@@ -225,7 +233,6 @@ def _section(title: str, rows: list[dict[str, Any]]) -> str:
 
 def _definition(conn: Connection, relation: dict[str, Any]) -> Response:
     name, oid = relation["relname"], relation["oid"]
-    call = f"get(kind='schema', id={name!r}"
     with conn.cursor(row_factory=dict_row) as cur:
         columns = cur.execute(_COLUMNS, (oid,)).fetchall()
         constraints = cur.execute(_CONSTRAINTS, (oid,)).fetchall()
@@ -259,9 +266,14 @@ def _definition(conn: Connection, relation: dict[str, Any]) -> Response:
     neighbors = sorted(
         {fk["target"] if fk["outgoing"] else fk["source"] for fk in fks} - {name}
     )
-    nexts = [(call + ", view='profile')", "inspect table, column and index statistics")]
+    nexts = [
+        (
+            render_verb("get", "schema", id=name, view="profile"),
+            "inspect table, column and index statistics",
+        )
+    ]
     nexts.extend(
-        (f"get(kind='schema', id={other!r})", "follow a foreign key")
+        (f"{render_verb('get', 'schema', id=other)}", "follow a foreign key")
         for other in neighbors
     )
     return Response(body=body + render_next_section(nexts), result_count=1)
@@ -286,12 +298,15 @@ def _profile(conn: Connection, relation: dict[str, Any]) -> Response:
     body += _section("Table (timestamps UTC)", table)
     body += _section("Columns", columns) + _section("Indexes", indexes)
     nexts = [
-        (f"get(kind='schema', id={name!r})", "show the definition and foreign keys")
+        (
+            f"{render_verb('get', 'schema', id=name)}",
+            "show the definition and foreign keys",
+        )
     ]
     if relation["relkind"] == "r":
         nexts.extend(
             (
-                f"get(kind='schema', id={name!r}, view='jsonb', args={{'column': {c['column']!r}}})",
+                f"{render_verb('get', 'schema', id=name, view='jsonb', column=c['column'])}",
                 "count top-level JSONB keys",
             )
             for c in columns
@@ -309,9 +324,11 @@ def _json_profile(
     bounds: tuple[int, int],
 ) -> Response:
     name = relation["relname"]
-    call = f"get(kind='schema', id={name!r}"
     if relation["relkind"] != "r":
-        raise BadInput("Choose a JSONB column on an ordinary table", next=call + ")")
+        raise BadInput(
+            "Choose a JSONB column on an ordinary table",
+            next=render_verb("get", "schema", id=name),
+        )
     table = sql.Identifier("public", name)
     with conn.cursor(row_factory=dict_row) as cur:
         # Keep validation and the identifier-based scan on the same relation
@@ -330,7 +347,8 @@ def _json_profile(
         ).fetchone()
         if is_jsonb is None:
             raise BadInput(
-                "Choose a JSONB column on an ordinary table", next=call + ")"
+                "Choose a JSONB column on an ordinary table",
+                next=render_verb("get", "schema", id=name),
             )
         identifier = sql.Identifier(column)
         rows = cur.execute(
@@ -340,7 +358,7 @@ def _json_profile(
     return _page(
         "Top-level JSONB keys (exact counts of visible rows in this table)",
         rows,
-        call + ", view='jsonb')",
+        render_verb("get", "schema", id=name, view="jsonb"),
         {"column": column},
         page,
         page_size,
@@ -361,7 +379,9 @@ def _page(
     )
     if len(rows) > page_size:
         next_args = {**args, "page": page + 1, "page_size": page_size}
+        tool, path, params = parse_call(call)
+        params.update(next_args)
         body += render_next_section(
-            [(f"{call[:-1]}, args={next_args!r})", "show the next page")]
+            [(render_call(tool, path, **params), "show the next page")]
         )
     return Response(body=body, result_count=len(visible))

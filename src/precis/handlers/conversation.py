@@ -37,6 +37,7 @@ from precis.handlers._slug_ref_shared import (
     render_slug_ref_list,
     resolve_live_slug_ref,
 )
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import Handler, KindSpec
 from precis.response import Response
 from precis.store.types import ChunkInsert, ChunkRow, Ref
@@ -104,10 +105,10 @@ def _deny_scoped_write(verb: str, bound: str) -> None:
     call is well-formed, the surface forbids it.
     """
     raise Denied(
-        f"{verb}(kind='conv') is not available on this surface — "
+        f"{verb} on the conv kind is not available on this surface — "
         "conv is read-only here; turns are captured by the chat bridge, "
         "not written by agents",
-        next=f"get(kind='conv', id={bound!r}) to read this conversation",
+        next=f"{render_verb('get', 'conv', id=bound)} to read this conversation",
     )
 
 
@@ -118,7 +119,7 @@ def _deny_out_of_scope_read(slug: str, bound: str) -> None:
     raise Denied(
         f"conv {slug!r} is not readable on this surface — reads "
         "are limited to this surface's own conversation",
-        next=f"get(kind='conv', id={bound!r})",
+        next=f"{render_verb('get', 'conv', id=bound)}",
     )
 
 
@@ -208,7 +209,7 @@ class ConversationHandler(Handler):
         description=(
             "Durable conversation transcript - slug-addressed, one "
             "block per message turn. Body is capture-on-write via "
-            "put(id=<slug>, text=..., author=..., msg_id=...) from "
+            'create {"path": "conv/put", "id": "<slug>", "text": "<text>", "author": "<author>", "msg_id": "<msg_id>"} from '
             "the chat-bridge; use tag / link to cross-link to papers, "
             "memory, todos."
         ),
@@ -266,7 +267,7 @@ class ConversationHandler(Handler):
                 raise Denied(
                     "conv on this surface is limited to its own "
                     "conversation — there is no cross-conv list here",
-                    next=f"get(kind='conv', id={bound!r})",
+                    next=f"{render_verb('get', 'conv', id=bound)}",
                 )
             return self._render_list()
 
@@ -303,7 +304,7 @@ class ConversationHandler(Handler):
                 f"unknown conv view {effective_view!r}",
                 next=[
                     "try '/transcript', '~N', or view='last-meta'",
-                    "get(kind='skill', id='precis-conv-help') for the full surface",
+                    'get {"path": "skill/get", "id": "precis-conv-help"} for the full surface',
                 ],
             )
         # Default: overview.
@@ -321,7 +322,7 @@ class ConversationHandler(Handler):
         if q is None or not q.strip():
             raise BadInput(
                 "search requires q=",
-                next="search(kind='conv', q='your query')",
+                next='search {"t": "conv", "q": "your query"}',
             )
         bound = _read_scope_slug()
         if bound is not None:
@@ -330,7 +331,7 @@ class ConversationHandler(Handler):
                     f"conv {scope!r} is not searchable on this surface — "
                     "searches are limited to this surface's own "
                     "conversation",
-                    next=f"search(kind='conv', q={q!r}, scope={bound!r})",
+                    next=f"{render_verb('search', 'conv', q=q, scope=bound)}",
                 )
             scope = bound
         scope_ref_id: int | None = None
@@ -339,7 +340,7 @@ class ConversationHandler(Handler):
                 self.store,
                 kind="conv",
                 id=scope,
-                next_hint="search(kind='conv', q='...')",
+                next_hint='search {"t": "conv", "q": "..."}',
             )
             scope_ref_id = scope_ref.id
         hits = self.store.chunks.search_chunks_fused(
@@ -427,7 +428,7 @@ class ConversationHandler(Handler):
             self.store,
             kind="conv",
             id=slug,
-            next_hint="search(kind='conv', q='...') to find existing slugs",
+            next_hint='search {"t": "conv", "q": "..."} to find existing slugs',
         )
         return slug, ref.id
 
@@ -472,19 +473,16 @@ class ConversationHandler(Handler):
             _deny_scoped_write("put", bound)
         if id is None or not str(id).strip():
             raise BadInput(
-                "put(kind='conv') requires id= (the conv slug)",
+                'create {"path": "conv/put"} requires id= (the conv slug)',
                 next=(
-                    "put(kind='conv', id='discord/<guild>/<channel>/"
-                    "<thread>', text='...', author='<user>', "
-                    "msg_id='<platform-id>')"
+                    'create {"path": "conv/put", "id": "discord/<guild>/<channel>/<thread>", "text": "...", "author": "<user>", "msg_id": "<platform-id>"}'
                 ),
             )
         if text is None or not str(text).strip():
             raise BadInput(
-                "put(kind='conv') requires text= (the message body)",
+                'create {"path": "conv/put"} requires text= (the message body)',
                 next=(
-                    "put(kind='conv', id='<slug>', text='hello', "
-                    "author='alice', msg_id='1234')"
+                    'create {"path": "conv/put", "id": "<slug>", "text": "hello", "author": "alice", "msg_id": "1234"}'
                 ),
             )
         slug = str(id).strip()
@@ -689,7 +687,7 @@ class ConversationHandler(Handler):
             empty_body="no conversations recorded yet",
             empty_next=[
                 (
-                    "get(kind='skill', id='precis-overview')",
+                    'get {"path": "skill/get", "id": "precis-overview"}',
                     "see what kinds this server has",
                 ),
             ],
@@ -709,12 +707,15 @@ class ConversationHandler(Handler):
         body += render_next_section(
             [
                 (
-                    f"get(id='{handle}/transcript')",
+                    f"{render_verb('get', None, id=f'{handle}/transcript')}",
                     "read the whole transcript",
                 ),
-                (f"get(id='{handle}~0')", "read the first turn"),
                 (
-                    f"search(kind='conv', q='...', scope='{handle}')",
+                    f"{render_verb('get', None, id=f'{handle}~0')}",
+                    "read the first turn",
+                ),
+                (
+                    f"{render_verb('search', 'conv', q='...', scope=str(handle))}",
                     "search this thread",
                 ),
             ]
@@ -738,7 +739,7 @@ class ConversationHandler(Handler):
         if not blocks:
             raise NotFound(
                 f"no turn at ~{pos} in conv {slug!r}",
-                next=f"get(kind='conv', id='{slug}/transcript')",
+                next=f"{render_verb('get', 'conv', id=f'{slug}/transcript')}",
             )
         b = blocks[0]
         chunk_handle = handle_registry.chunk_head_label("conv", b.id, pos, slug)

@@ -163,7 +163,7 @@
 
 {% macro figure_upload_form(ident, handle) %}
 {# Add a figure after ``handle``. Bytes upload multipart →
-   /drafts/{ident}/figure → put(chunk_kind='figure'). A third-party image
+   /drafts/{ident}/figure → create {"path": "draft/put", "chunk_kind": "figure"}. A third-party image
    reveals the permission paper-trail (required to clear). #}
 <div x-data="{ figopen: false, org: 'original' }">
   <button type="button" @click="figopen = !figopen"

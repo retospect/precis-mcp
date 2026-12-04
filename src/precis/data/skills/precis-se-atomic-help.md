@@ -13,7 +13,7 @@ answers:
   - where are the nm molecular blocks (the old kind='nm')? — merged into se atomic mode; there is no separate nm kind or precis-nm-help
   - what does view='mechanics' actually check, and why is it never a gate?
   - why did my atomic design's `envelope_fit` check fail even though the atoms look fine?
-applies-to: get/edit (kind='se'); read precis-se-help first for the op grammar
+applies-to: se/get, se/edit; read precis-se-help first for the op grammar
 status: active
 tags: verbs, design
 kinds: se
@@ -28,9 +28,9 @@ thread macrocycles, declare degrees of freedom, bind ports to atoms in a
 
 ## Completion reads
 
-`get(kind='se', id='<design>', view='completion')` returns the shared lossless
+`get {"path": "se/get", "id": "<design>", "view": "completion"}` returns the shared lossless
 v1 all-block envelope; `completion_digest` summarizes it. Optional
-`args={'shown_design_token':'<captured-token>'}` detects a stale shown scene.
+`"shown_design_token": "<captured-token>"` detects a stale shown scene.
 The read includes hidden/isolated blocks and dangling bindings. Unsupported
 instancing or an inventory above 256 blocks is explicitly incomplete; an empty
 design cannot finish. Independent block evidence never establishes physical
@@ -140,7 +140,7 @@ binding on a block whose mode says otherwise) is a `mode_binding_mismatch`
 a design that can be mid-thought about its own realization. The
 six-level block tree — nested envelopes/poses/ports/connects, L2
 threading + declared dof, an L5 binding into a real `structure` design for
-the filled chemistry — is authored through `kind='se'` with **no
+the filled chemistry — is authored through `se/edit` with **no
 separate units convention**: atomic-mode `envelope`/`pose`/`rot` are the
 same bare-metres/bare-radians numbers every other `se` block uses — see
 [[precis-se-help]]'s "Units and geometry conventions". The one
@@ -163,12 +163,7 @@ above), plus `add_port`'s `expected_element`/`expected_hybridization` and
 In a workspace script the same generators are `mol.generate(name, **params)` and `mol.prism(…)`, cached and decoratable — [[precis-workspace-mol-help]].
 
 ```python
-put(kind="se", id="tube1", text='''{"ops": [
-    {"op": "generate", "generator": "cnt",
-     "params": {"n": 10, "m": 10, "length_A": 40}, "name": "axle"},
-    {"op": "generate", "generator": "fullerene", "params": {"atoms": 60},
-     "name": "stopper"}
-]}''')
+create {"path": "se/put", "id": "tube1", "text": "{\"ops\": [\n    {\"op\": \"generate\", \"generator\": \"cnt\",\n     \"params\": {\"n\": 10, \"m\": 10, \"length_A\": 40}, \"name\": \"axle\"},\n    {\"op\": \"generate\", \"generator\": \"fullerene\", \"params\": {\"atoms\": 60},\n     \"name\": \"stopper\"}\n]}"}
 ```
 
 `cnt` (chiral index `n ≥ m ≥ 0`, radius `a√(n²+nm+m²)/2π`; rim atoms
@@ -201,8 +196,8 @@ and every number carries the pristine-lattice caveat.
 ### `view='literature'` — deterministic (no-LLM) paper search
 
 ```python
-get(kind="se", id="rotax1", view="literature", args={"block": "hub"})  # one block
-get(kind="se", id="rotax1", view="literature")                          # whole design
+get {"path": "se/get", "id": "rotax1", "view": "literature", "block": "hub"}  # one block
+get {"path": "se/get", "id": "rotax1", "view": "literature"}                          # whole design
 ```
 
 Builds a paper-search query from the target block's `name`/`desc`/`use`,
@@ -215,8 +210,8 @@ design instead.
 
 ### `view='catalogue'` — which catalogue row a join's seam numbers came from
 
-`get(kind='se', id=…, view='catalogue')` (optional `args={'block': '<label
-or #uid>'}`) lists the `se_hexfold_catalogue` edge rows a join can see
+`get {"path": "se/get", "id": "<id>", "view": "catalogue"}` (optional `"block": "<label or #uid>"`)
+lists the `se_hexfold_catalogue` edge rows a join can see
 (`preferred`) and the `source='measured'` rows the measured-row gate
 withholds from `resolve_edge` (`withheld`), then for every `join` block
 and each side `a`/`b`: the row consulted with its resolution label as
@@ -231,12 +226,8 @@ Read-only, no geometry; the dry-run for `join` is a later slice.
 ## Atomic mode — `view='clearance'` on a bound pair (vdW gap, rotor sweep, pockets)
 
 ```python
-get(kind="se", id="valve", view="clearance",
-    args={"a": "shell6", "b": "pillbox"})
-get(kind="se", id="valve", view="clearance", args={
-    "a": "shell6", "b": "pillbox",
-    "sweep": {"axis": "b", "step": "15 deg", "range": "360 deg"},
-    "pocket_gap_A": 3.5})
+get {"path": "se/get", "id": "valve", "view": "clearance", "a": "shell6", "b": "pillbox"}
+get {"path": "se/get", "id": "valve", "view": "clearance", "a": "shell6", "b": "pillbox", "sweep": {"axis": "b", "step": "15 deg", "range": "360 deg"}, "pocket_gap_A": 3.5}
 ```
 
 When `a` and `b` are both bound to `structure` designs, `view='clearance'`
@@ -277,16 +268,9 @@ minimum; trust rung `geo`/`ml` numbers for placement decisions.
 In a workspace script `mol.sites(geom, 'open & face:out & every:3')` runs this enumeration with a token grammar, and `mol.decorate` bonds a group at each site — [[precis-workspace-mol-help]].
 
 ```python
-get(kind="se", id="valve", view="sites", args={"block": "pillbox"})
-get(kind="se", id="valve", view="sites",
-    args={"a": "shell6", "b": "pillbox", "pocket_gap_A": 3.5})
-get(kind="se", id="valve", view="clearance", args={
-    "a": "shell6", "b": "pillbox",
-    "sweep": {"axis": "a", "step": "30 deg"},
-    "cargo_A3": 120, "pocket_gap_A": 3.5,
-    "lining": {"shell6": [{"site": 137, "group": "OH"},
-                          {"site": "ring:6-ring", "group": "CH3"}],
-               "pillbox": [{"site": "ring:open-edge", "group": "OH"}]}})
+get {"path": "se/get", "id": "valve", "view": "sites", "block": "pillbox"}
+get {"path": "se/get", "id": "valve", "view": "sites", "a": "shell6", "b": "pillbox", "pocket_gap_A": 3.5}
+get {"path": "se/get", "id": "valve", "view": "clearance", "a": "shell6", "b": "pillbox", "sweep": {"axis": "a", "step": "30 deg"}, "cargo_A3": 120, "pocket_gap_A": 3.5, "lining": {"shell6": [{"site": 137, "group": "OH"}, {"site": "ring:6-ring", "group": "CH3"}], "pillbox": [{"site": "ring:open-edge", "group": "OH"}]}}
 ```
 
 `view='sites'` enumerates the carbons that can take a substituent on a
@@ -304,7 +288,7 @@ exposure still report, z/θ/r blank); `exposure` is the free fraction of
 a probe sphere `exposure_A` (default 3.0 Å) out along the free direction
 — 1.0 is wide open; `z`, `θ`, `r` are the same axis frame as the
 clearance pocket report. Wall carbons show once per face.
-`args={'block'}` lists a block alone; `args={'a','b'}` lists only the
+`"block"` lists a block alone; `"a"` with `"b"` lists only the
 sites that FACE the other block within `pocket_gap_A` — for the valve,
 the rotor's `out` rows and the shell's `in` rows; read-only.
 `face: 'in'|'out'|'axial'|'both'` filters (default both); `page_size`

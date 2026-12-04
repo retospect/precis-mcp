@@ -2,7 +2,7 @@
 id: precis-job-types-help
 family: work
 title: precis — the job_type registry (agent + internal lanes)
-summary: registered job_type table for kind='job' — fix_gripe, diagnose_gripe, plan_tick, news/briefing, draft_export, conflict_sweep, quest/doctor ticks, remarkable sends, paper_ingest, embed_batch/derived_drain — plus memory processing via mode='process'
+summary: registered job_type table for job/put — fix_gripe, diagnose_gripe, plan_tick, news/briefing, draft_export, conflict_sweep, quest/doctor ticks, remarkable sends, paper_ingest, embed_batch/derived_drain — plus memory processing via mode='process'
 answers:
   - what job types are available / which job_type do I pick?
   - what does a given job_type do and which executor runs it?
@@ -17,14 +17,14 @@ status: active
 
 # precis-job-types-help — the job_type registry
 
-Every `job_type` a `kind='job'` submit may name, minus the two
+Every `job_type` a `job/put` submit may name, minus the two
 families with their own skills: the dark-factory / PR
 lanes live in [[precis-job-factory-help]], the release lanes in
 [[precis-job-release-help]], the compute and code
 lanes (`struct_relax`, `pourbaix_bulk`, `surface_coverage_scan`,
 `sandbox_run`, pathway/pcb/retrosynth) in
-[[precis-job-observe-help]]. The submit shape — `parent_id` via
-`args=`, idempotency, rejection reasons — is
+[[precis-job-observe-help]]. The submit shape — `parent_id`,
+idempotency, rejection reasons — is
 [[precis-job-help]]; a `job_type` here submits the same way.
 
 ## What job types are available?
@@ -57,7 +57,7 @@ including repeated coordinator resumes only once per tick.
 
 | `job_type`          | Executor        | What it does                                  |
 |---------------------|-----------------|-----------------------------------------------|
-| `good_search`       | `coordinator`   | Deep paper-search campaign — normally minted for you by `search(kind='paper', q=…, good=True)`, not submitted by hand (see `precis-search-help`) |
+| `good_search`       | `coordinator`   | Deep paper-search campaign — normally minted for you by `search {"t": "paper", "q": "<q>", "good": true}`, not submitted by hand (see `precis-search-help`) |
 | `good_search_triage`| `claude_inproc` | A `good_search` triage batch (internal — the campaign spawns these itself) |
 | `conflict_sweep`    | `claude_inproc` | One claim hub hunts its opposition: negated-paraphrase ANN over the corpus, `paper_rank`-budgeted LLM verify, `disputes` edge on a confirmed contradicts, `meta.conflict_search` coverage ledger stamped. Minted for you at claim mint and by the approve page's freshness check (dark unless the `conflict_search` service is lit); by hand: params `hub_id` (the `fi<id>` ref_id), optional `refresh` (sweep even if already current — covered passages are still skipped). See `precis-taproot-help`. |
 | `deferred_llm_call` | `coordinator`   | A synchronous surface's LLM call run later, after a Claude quota or budget window (internal — the web follow-up mints it when the model is paused; it sleeps until `retry_at`, then appends the real answer to the conv) |
@@ -116,13 +116,12 @@ contributes up to 300 words from that chunk.
 
 ```python
 # After the memory put/edit:
-get(kind='memory', id=N, view='processing')
-put(kind='memory', id=N, mode='process',
-    args={'stages': ['embeddings'], 'action': 'promote', 'wait_s': 5})
-get(kind='job', id=J)  # returned handle
-get(kind='memory', id=N, view='processing')
+get {"path": "memory/get", "id": "<N>", "view": "processing"}
+create {"path": "memory/put", "id": "<N>", "mode": "process", "stages": ["embeddings"], "action": "promote", "wait_s": 5}
+get {"path": "job/get", "id": "<J>"}  # returned handle
+get {"path": "memory/get", "id": "<N>", "view": "processing"}
 # Test only after current body/header embeddings are ready.
-search(kind='memory', q='<future recall question>', view='index')
+search {"t": "memory", "q": "<future recall question>", "view": "index"}
 ```
 
 Use the memory write to create the embedding request; a generic queue-drain
@@ -173,7 +172,7 @@ rule and rejection list are in [[precis-job-help]].
 
 ## See also
 
-- [[precis-job-help]] — submit shape, `args=` channel, dispatch recipes
+- [[precis-job-help]] — submit shape, arguments, dispatch recipes
 - [[precis-job-factory-help]] — run_slice / land_slice / plan ticks / release / PR lanes
 - [[precis-job-observe-help]] — compute job types + the `/…` fleet views
 - [[precis-job-ops-help]] — cancel / retry / reprioritise a minted job

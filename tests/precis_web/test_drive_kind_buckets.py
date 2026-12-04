@@ -58,7 +58,7 @@ def test_every_registered_kind_has_exactly_one_rendered_bucket(
         assert len(inventory.inputs[kind]) == 1
     # gr664402 — an "Other" kind renders a chip only when it can return a
     # row: ref-backed (the fake's ``ref_kinds`` seed) or already selected.
-    # Compute/file-backed kinds (calc/random/time/skill/md/python/…)
+    # Compute/file-backed kinds (handle/random/provenance/skill/md/python/…)
     # register and land in "other" but store no refs, so they offer
     # nothing; ``tag`` keeps its chip via its own row source (_tag_rows).
     row_kinds = runtime.store.ref_kinds | {"tag"}
@@ -73,34 +73,34 @@ def test_every_registered_kind_has_exactly_one_rendered_bucket(
 
 def test_selected_rowless_kind_keeps_its_chip(runtime_with_store, runtime, client):
     """gr664402 — a deep-linked ``k=`` scope stays serializable: an
-    explicit ``k=calc`` still renders its chip (checked) even though calc
+    explicit ``k=handle`` still renders its chip (checked) even though handle
     can never return a row; unselected, it is not offered at all."""
     runtime.hub = runtime_with_store.hub
-    if "calc" not in runtime.hub.kinds:
-        pytest.skip("calc kind not registered in this build")
-    assert "calc" in _kind_buckets(runtime.hub)["other"]
-    response = client.get("/drive?k=calc&submitted=1")
+    if "handle" not in runtime.hub.kinds:
+        pytest.skip("handle kind not registered in this build")
+    assert "handle" in _kind_buckets(runtime.hub)["other"]
+    response = client.get("/drive?k=handle&submitted=1")
     assert response.status_code == 200
     inventory = _Kinds()
     inventory.feed(response.text)
-    assert len(inventory.inputs["calc"]) == 1
-    assert "checked" in inventory.inputs["calc"][0]
-    assert inventory.inputs["calc"][0]["data-kind-bucket"] == "other"
-    # A typed ``/calc`` token selects the same dead kind — ``_split_kind_tokens``
+    assert len(inventory.inputs["handle"]) == 1
+    assert "checked" in inventory.inputs["handle"][0]
+    assert inventory.inputs["handle"][0]["data-kind-bucket"] == "other"
+    # A typed ``/handle`` token selects the same dead kind — ``_split_kind_tokens``
     # reassigns ``selected_kinds`` before the facet filter runs, so the chip
     # must still render (and serialize through the next submit).
-    response = client.get("/drive", params={"q": "/calc"})
+    response = client.get("/drive", params={"q": "/handle"})
     assert response.status_code == 200
     inventory = _Kinds()
     inventory.feed(response.text)
-    assert len(inventory.inputs["calc"]) == 1
-    assert "checked" in inventory.inputs["calc"][0]
-    assert inventory.inputs["calc"][0]["data-kind-bucket"] == "other"
+    assert len(inventory.inputs["handle"]) == 1
+    assert "checked" in inventory.inputs["handle"][0]
+    assert inventory.inputs["handle"][0]["data-kind-bucket"] == "other"
     response = client.get("/drive?k=paper&submitted=1")
     assert response.status_code == 200
     inventory = _Kinds()
     inventory.feed(response.text)
-    assert "calc" not in inventory.inputs
+    assert "handle" not in inventory.inputs
 
 
 def test_future_kinds_join_author_or_visible_other():

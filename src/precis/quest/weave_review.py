@@ -98,15 +98,15 @@ class OrphanedParentError(RuntimeError):
 _PERSONA_BRIEFS: dict[str, str] = {
     "flow": (
         "Paragraph-flow review of the draft section anchored at {h} (just "
-        "woven). Load `get(kind='skill', id='precis-review-paragraph-flow')` "
+        'woven). Load `get {{"path": "skill/get", "id": "precis-review-paragraph-flow"}}` '
         "and apply it: does every paragraph have a topic sentence, a single "
         "developed claim, and a transition into the next? File concrete "
         "anchored change requests for what to fix."
     ),
     "cites": (
         "Citation-faithfulness review of the draft section anchored at {h} "
-        "(just woven). Load `get(kind='skill', "
-        "id='precis-review-citation-faithfulness')` and apply it, checking "
+        '(just woven). Load `get {{"path": "skill/get", '
+        '"id": "precis-review-citation-faithfulness"}}` and apply it, checking '
         "THREE things: (1) sufficiency — every non-obvious claim carries a "
         "cite, not just the ones that already have one; (2) correctness — "
         "each cite actually and strongly supports the claim it's attached "

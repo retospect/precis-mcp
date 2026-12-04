@@ -10,7 +10,7 @@ answers:
   - when does reading a paper earn a new memory instead of an edit?
   - how do I avoid re-reading a paper someone already processed?
   - should reading a paper also extract its numbers as measures?
-applies-to: get/search (kind='paper'|'memory'|'finding'|'taxon'), put/edit/link/tag (kind='memory'|'finding'|'paper')
+applies-to: paper/get, memory/get, finding/get, taxon/get, search, memory/put, memory/edit, memory/link, memory/tag, finding/put, finding/link, paper/put
 status: active
 tags: [workflow, drafting]
 kinds: [paper, memory, finding, taxon]
@@ -39,9 +39,9 @@ it shares this skill's hub door. Use this one when the paper itself is the job.
 ## Make a re-run add nothing
 
 ```python
-get(kind="paper", id="pa<id>", view="comments")  # a prior "read-paper:" note?
-get(kind="paper", id="pa<id>", view="claims")    # hubs already grounded on it
-get(kind="paper", id="pa<id>", view="links")     # setup memories, cites, disputes
+get {"path": "paper/get", "id": "pa<id>", "view": "comments"}  # a prior "read-paper:" note?
+get {"path": "paper/get", "id": "pa<id>", "view": "claims"}    # hubs already grounded on it
+get {"path": "paper/get", "id": "pa<id>", "view": "links"}     # setup memories, cites, disputes
 ```
 
 `view='links'` also shows prior verdicts (`<-considered: me… — not useful
@@ -56,10 +56,10 @@ so a second run on the same paper should write nothing new.
 ## Map the paper before reading it
 
 ```python
-get(kind="paper", id="pa<id>", view="toc")
-get(kind="paper", id="pa<id>", view="summaries")
-get(id="pc<id>", view="sentences")  # sentences labelled s0, s1, … within that chunk
-get(kind="paper", id="pa<id>", view="measures")  # numbers extraction already caught
+get {"path": "paper/get", "id": "pa<id>", "view": "toc"}
+get {"path": "paper/get", "id": "pa<id>", "view": "summaries"}
+get {"path": "paper/get", "id": "pc<id>", "view": "sentences"}  # sentences labelled s0, s1, … within that chunk
+get {"path": "paper/get", "id": "pa<id>", "view": "measures"}  # numbers extraction already caught
 ```
 
 Fewer than about twenty body chunks: read whole. Otherwise read methods,
@@ -80,7 +80,7 @@ supplementary equivalents. Then:
 already exist.
 
 ```python
-search(kind="memory", tags=["paper-setup"], q="<method, code, model, key parameters>")
+search {"t": "memory", "tags": ["paper-setup"], "q": "<method, code, model, key parameters>"}
 ```
 
 Same conditions in substance → reuse that node: link it to this paper's
@@ -92,23 +92,8 @@ an experimental part has two. The title names the controlled method
 term; the body lists the parameters, each with the chunk that states it:
 
 ```python
-put(kind="memory", tags=["SPACE:research", "paper-setup"],
-    title="Setup: DFT PBE+U (VASP) — pa<id>",
-    text="method: DFT, PBE+U, U(Fe)=3.5 eV [pc<a>]\n"
-         "code: VASP 6.3, PAW potentials, 520 eV cutoff [pc<a>]\n"
-         "sampling: 4x4x1 Γ-centred k-mesh; forces < 0.02 eV/Å [pc<b>]\n"
-         "model: 4-layer slab, bottom two fixed, 15 Å vacuum [pc<b>]",
-    link="pc<a>", rel="derived-from",
-    meta={"model": "<your model id>", "prompt_version": "<prompt version>",
-          "run_id": "<run id>",
-          "why": "<one sentence a reader can't get from the pin>",
-          "evidence": ["pc<a>"]},
-    args={"writer": {"model": "<your model id>"}})
-link(kind="memory", id="me<setup>", target="pc<b>", rel="derived-from",
-     meta={"model": "<your model id>", "prompt_version": "<prompt version>",
-           "run_id": "<run id>",
-           "why": "<one sentence a reader can't get from the pin>",
-           "evidence": ["pc<b>"]})
+create {"path": "memory/put", "tags": ["SPACE:research", "paper-setup"], "title": "Setup: DFT PBE+U (VASP) — pa<id>", "text": "method: DFT, PBE+U, U(Fe)=3.5 eV [pc<a>]\ncode: VASP 6.3, PAW potentials, 520 eV cutoff [pc<a>]\nsampling: 4x4x1 Γ-centred k-mesh; forces < 0.02 eV/Å [pc<b>]\nmodel: 4-layer slab, bottom two fixed, 15 Å vacuum [pc<b>]", "link": "pc<a>", "rel": "derived-from", "meta": {"model": "<your model id>", "prompt_version": "<prompt version>", "run_id": "<run id>", "why": "<one sentence a reader can't get from the pin>", "evidence": ["pc<a>"]}, "writer": {"model": "<your model id>"}}
+create {"path": "memory/link", "id": "me<setup>", "target": "pc<b>", "rel": "derived-from", "meta": {"model": "<your model id>", "prompt_version": "<prompt version>", "run_id": "<run id>", "why": "<one sentence a reader can't get from the pin>", "evidence": ["pc<b>"]}}
 ```
 
 Write only what the paper states, at its precision; a parameter it does
@@ -119,8 +104,7 @@ worth the read: the main text often omits the one that matters.
 legend whose numbers depend on this setup:
 
 ```python
-link(kind="memory", id="me<setup>", target="pc<result>", rel="qualifies",
-     reason="<method, code, functional or parameters that scope this result>")
+create {"path": "memory/link", "id": "me<setup>", "target": "pc<result>", "rel": "qualifies", "reason": "<method, code, functional or parameters that scope this result>"}
 ```
 
 Keep `qualifies`; the reason names the setup conditions that scope this
@@ -137,12 +121,8 @@ edges stay readable.
 paper that uses it; the setup note says how *this* paper used it.
 
 ```python
-search(kind="taxon", q="<the method or model, described by meaning>")
-link(kind="memory", id="me<setup>", target="taxon:<id>", rel="instance-of",
-     meta={"model": "<your model id>", "prompt_version": "<prompt version>",
-           "run_id": "<run id>",
-           "why": "<one sentence a reader can't get from the pin>",
-           "evidence": ["pc<a>"]})
+search {"t": "taxon", "q": "<the method or model, described by meaning>"}
+create {"path": "memory/link", "id": "me<setup>", "target": "taxon:<id>", "rel": "instance-of", "meta": {"model": "<your model id>", "prompt_version": "<prompt version>", "run_id": "<run id>", "why": "<one sentence a reader can't get from the pin>", "evidence": ["pc<a>"]}}
 ```
 
 With a worker model identity, this files a garden proposal and returns
@@ -164,20 +144,18 @@ fork hubs.
 
 For each key result, write a proposal to the admissibility test
 (falsifiable, self-contained, method-attributed, one assertion, the
-source's precision — `get(kind='skill', id='precis-taproot-mint-help')`),
+source's precision — `get {"path": "skill/get", "id": "precis-taproot-mint-help"}`),
 then call the hub door, which converges onto an existing hub when one
 already states the claim:
 
 ```python
-put(kind="finding", title="<sentence>",
-    args={"scope": {"method": "DFT/PBE+U", "material": "<term>"},
-          "supporters": [{"paper": "pa<id>", "source_handle": "pc<result>"}]})
+create {"path": "finding/put", "title": "<sentence>", "scope": {"method": "DFT/PBE+U", "material": "<term>"}, "supporters": [{"paper": "pa<id>", "source_handle": "pc<result>"}]}
 ```
 
 Act on the door's reply: minted, converged, or minted with a review todo
 naming the nearest hub. A number that disagrees with an existing hub is
-a new hub plus `link(rel='disputes')`; a sharper statement is a new hub
-plus `link(rel='refines')`. Group your own proposals by claim before the
+a new hub plus a `finding/link` with `rel="disputes"`; a sharper statement is a new hub
+plus a `finding/link` with `rel="refines"`. Group your own proposals by claim before the
 door — it cannot see hubs you minted minutes ago (the step-4 rule in
 `precis-read-for-question`).
 
@@ -189,21 +167,13 @@ restatement of prior work is not a hub.
 ## Make every key value searchable by range
 
 A hub is found by its sentence; a measure is found by value
-(`search(kind='measure', property=…, min=…)`). Each key result that
+(`search {"t": "measure", "property": "<property>", "min": 0.5}`). Each key result that
 states a number gets one measure run, unless step 1's
 `view='measures'` already lists it. Write it while the chunk is in hand,
 with the hub as its group and the setup's conditions as input rows:
 
 ```python
-put(kind="measure", text="-0.42",
-    meta={"measurand": "<taxon path, from search(kind='taxon')>",
-          "subject": "pa<id>", "subject_label": "<material/site>",
-          "subject_group": "fi<hub>", "reported_unit": "eV",
-          "tier": "computed", "model": "<your model id>",
-          "anchor": {"chunk": "pc<result>", "anchor_scheme": "sentence", "span": "s2"}},
-    args={"reason": "read-paper pa<id>",
-          "items": [{"measurand": "<condition taxon>", "literal": "<value>",
-                     "condition": "<label>"}]})
+create {"path": "measure/put", "text": "-0.42", "meta": {"measurand": "<taxon path, from a taxon search>", "subject": "pa<id>", "subject_label": "<material/site>", "subject_group": "fi<hub>", "reported_unit": "eV", "tier": "computed", "model": "<your model id>", "anchor": {"chunk": "pc<result>", "anchor_scheme": "sentence", "span": "s2"}}, "reason": "read-paper pa<id>", "items": [{"measurand": "<condition taxon>", "literal": "<value>", "condition": "<label>"}]}
 ```
 
 One run per value and condition set ("95% at −0.5 V and 61% at −0.9 V"
@@ -218,12 +188,11 @@ paper, skips what you wrote as duplicates, and queues its own sampled
 review:
 
 ```python
-put(kind="job", job_type="survey_extract", params={"paper": "pa<id>"})
+create {"path": "job/put", "job_type": "survey_extract", "params": {"paper": "pa<id>"}}
 ```
 
-Rows are append-only: a wrong value is corrected by a new `put` with
-`meta.supersedes`, never an edit (`get(kind='skill',
-id='precis-measure-help')`).
+Rows are append-only: a wrong value is corrected by a new `measure/put` with
+`meta.supersedes`, never an edit (`get {"path": "skill/get", "id": "precis-measure-help"}`).
 
 ## Step 4 — update the memories that care
 ## Put the specific fact where it will be used
@@ -234,26 +203,22 @@ table, a material's running dossier. For each key result, find those
 nodes by subject, not by the new value, so contradictions surface:
 
 ```python
-search(kind="memory", tags=["SPACE:research"], page_size=5, args={"batch": [
-    {"key": "r1", "q": "<subject of result 1: the material, reaction, property>"},
-    {"key": "r2", "q": "<subject of result 2>"},
-]})
+search {"calls": [{"t": "memory", "tags": ["SPACE:research"], "page_size": 5, "q": "<subject of result 1: the material, reaction, property>"}, {"t": "memory", "tags": ["SPACE:research"], "page_size": 5, "q": "<subject of result 2>"}]}
 ```
 
 Read each plausible hit's body before deciding. Then apply the
-reconciliation policy in `get(kind='skill', id='precis-make-memory')`;
+reconciliation policy in `get {"path": "skill/get", "id": "precis-make-memory"}`;
 for papers it comes out as:
 
 - **About the subject and missing the fact** → one anchored edit adding
   the specific input: the number, the setup, the hub.
   `"PBE+U puts the O* binding at −0.42 eV on Fe(110) [fi<id>, me<setup>]"`
   — not "a new paper discusses binding". Then
-  `link(kind="memory", id="me<n>", target="pc<result>", rel="cites",
-  reason="<what this paper adds for me<n>>")`.
+  `create {"path": "memory/link", "id": "me<n>", "target": "pc<result>", "rel": "cites", "reason": "<what this paper adds for me<n>>"}`.
 - **Already holds the fact** → no edit; add the `cites` link if this
   paper is new evidence for it.
 - **Holds a conflicting value** → do not overwrite. Edit in the
-  discrepancy with both setups named, and `link(rel='disputes')` to the
+  discrepancy with both setups named, and a `memory/link` with `rel="disputes"` to the
   chunk. Different setups often explain the gap; say which.
 - **Mentions the topic in passing** → leave it; not every keyword hit is
   interested. Cheap triage of hits you did not read never writes a verdict.
@@ -267,15 +232,13 @@ judged the paper does not serve that node, record the negative half so
 the next reader and `novel_for` searches skip it:
 
 ```python
-link(kind="memory", id="me<n>", target="pa<id>", rel="considered",
-     meta={"verdict": "not-useful", "reason": "<why not, for this node>",
-           "depth": "fulltext"})  # or abstract, partial, …
+create {"path": "memory/link", "id": "me<n>", "target": "pa<id>", "rel": "considered", "meta": {"verdict": "not-useful", "reason": "<why not, for this node>", "depth": "fulltext"}}  # or abstract, partial, …
 ```
 
 A **new memory** is earned when a result matters to ongoing work and no
 node can hold it: a new design consequence, a new open question the
 paper raises, or a subject that now has two or more papers and no
-dossier. Write it per `get(kind='skill', id='precis-memory-help')`, cite
+dossier. Write it per `get {"path": "skill/get", "id": "precis-memory-help"}`, cite
 the chunk, link its hub. A memory that only restates a hub is a
 duplicate; cite the hub instead.
 
@@ -283,19 +246,18 @@ duplicate; cite the hub instead.
 ## The cheap edges that make the paper reachable
 
 - **Facet tags** — `MATERIAL:`, `DOMAIN:`, `STUDYTYPE:` per
-  `get(kind='skill', id='precis-paper-tag-axes')`. These reach the paper
+  `get {"path": "skill/get", "id": "precis-paper-tag-axes"}`. These reach the paper
   from queries no phrasing ranks.
 - **Cited primaries** — for each key comparison the paper draws against
   prior work, resolve the cited paper
-  (`get(kind='skill', id='precis-cite-resolve-help')`). A review, or a
+  (`get {"path": "skill/get", "id": "precis-cite-resolve-help"}`). A review, or a
   result the paper attributes to someone else, yields the primary's DOI:
-  use `put(kind='paper', args={'doi': '<primary DOI>', 'context_ref_id':
-  'pa<source>', 'reason': 'cited primary'})`. `pa<source>` is the paper
+  use `create {"path": "paper/put", "doi": "<primary DOI>", "context_ref_id": "pa<source>", "reason": "cited primary"}`. `pa<source>` is the paper
   being read. The context records which paper prompted the stub request
   and gives approval review the source handle for any per-paper count.
   Ground the hub on the primary passage once it is available.
 - **Quests** — a hub that serves an open quest attaches to it
-  (`get(kind='skill', id='precis-quest-help')`).
+  (`get {"path": "skill/get", "id": "precis-quest-help"}`).
 - **Cross-paper inference** — this paper's A plus another's B suggesting
   C is a hypothesis finding, at most one per paper
   (`precis-read-for-question` step 6). When the paper was read for a
@@ -306,12 +268,7 @@ duplicate; cite the hub instead.
 ## Leave one note that says what was done
 
 ```python
-put(kind="paper", id="pa<id>",
-    text="read-paper: setup me<a>; hubs fi<1> (new), fi<2> (converged); "
-         "measures mx<p>, mx<q>; survey_extract jb<j>; "
-         "memories edited me<x>, me<y>; new me<z>; considered: me<q>, me<r>; "
-         "gaps: SI not ingested; classify pending me<a> → taxon:<id> "
-         "review <r>")
+create {"path": "paper/put", "id": "pa<id>", "text": "read-paper: setup me<a>; hubs fi<1> (new), fi<2> (converged); measures mx<p>, mx<q>; survey_extract jb<j>; memories edited me<x>, me<y>; new me<z>; considered: me<q>, me<r>; gaps: SI not ingested; classify pending me<a> → taxon:<id> review <r>"}
 ```
 
 This note is step 0's marker for the next reader. Report the same list
@@ -320,17 +277,17 @@ to the caller, with each hub labelled new or existing.
 ## Guards
 
 - **Ground on the full chunk.** Fisheye previews pick neighbours; judge
-  on `get(kind='paper', id='<slug>~A..B')` reads.
+  on `get {"path": "paper/get", "id": "<slug>~A..B"}` reads.
 - **Machine-writer edges.** Run as a worker with a model identity,
   `related-to` and `see-also` are refused outright; `instance-of` and the
   other structural rels file a judge-reviewed proposal when the call
   carries `meta.evidence` plus `meta.{model,prompt_version,run_id,why}`
   (step 2), and are refused `machine-edge-structural` without it; the
   typed edges above write directly with the same contract
-  (`get(kind='skill', id='precis-relations')`, machine-written
+  (`get {"path": "skill/get", "id": "precis-relations"}`, machine-written
   edges). On an inline
-  `put(link=…, rel='derived-from', meta={…})` those five keys land on the
-  edge, not the node; `link(…, meta={…})` takes them the same way.
+  `link` argument of `memory/put` (with `rel="derived-from"` and `meta`) those five keys land on the
+  edge, not the node; `memory/link` with `meta` takes them the same way.
 - **Write nothing to the body.** Body chunks are the paper; notes,
   memories, hubs and links are the reading.
 - **Caps keep approvals cheap.** Every hub and every new memory is a

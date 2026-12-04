@@ -20,6 +20,7 @@ from __future__ import annotations
 import ast
 import inspect
 import json
+import re
 import textwrap
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -96,7 +97,9 @@ def handler(hub: Hub) -> TodoHandler:
 
 
 def _id_of(body: str) -> int:
-    return int(body.split("id=")[1].split()[0].rstrip(",.()"))
+    m = re.search(r'"id": (\d+)', body)
+    assert m is not None, body
+    return int(m[1])
 
 
 def _backdate_ref(store: Store, ref_id: int, hours: float) -> None:
@@ -756,9 +759,9 @@ def test_child_failed_parked_detail_names_real_reads(
     (finding,) = [f for f in _detect_child_failed_parked(store) if f.ref_id == rid]
     assert "view='attention'" not in finding.detail
     assert "view='result'" in finding.detail
-    assert "get(kind='job', id=<job>)" in finding.detail
+    assert 'get {"path": "job/get", "id": "<job>"}' in finding.detail
     assert "ref_events" in finding.detail
-    assert "mode='retry'" in finding.detail
+    assert '"mode": "retry"' in finding.detail
 
 
 def test_child_failed_parked_detector_excludes_child_failed_final(

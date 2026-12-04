@@ -30,6 +30,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from precis.errors import BadInput, NotFound
+from precis.mcpd.verbcall import render_verb
 from precis.store import Store, Tag
 from precis.store._links_ops import canonical_relation
 from precis.store.types import EdgeProposal, Relation, RelationConstraint
@@ -57,8 +58,8 @@ def require_tag_ops(kind: str, add: list[str] | None, remove: list[str] | None) 
     """
     if not add and not remove:
         raise BadInput(
-            f"tag(kind={kind!r}, id=...) requires add= or remove=",
-            next=f"tag(kind={kind!r}, id=<id>, add=['topic-...'])",
+            f"{render_verb('tag', kind, id='<id>')} requires add= or remove=",
+            next=f"{render_verb('tag', kind, id='<id>', add=['topic-...'])}",
         )
 
 
@@ -70,8 +71,8 @@ def require_link_target(kind: str, target: str | None) -> str:
     """
     if target is None:
         raise BadInput(
-            f"link(kind={kind!r}, id=...) requires target=",
-            next=f"link(kind={kind!r}, id=<id>, target='pa5')",
+            f"{render_verb('link', kind, id='<id>')} requires target=",
+            next=f"{render_verb('link', kind, id='<id>', target='pa5')}",
         )
     return target
 
@@ -269,18 +270,18 @@ def _contract_required_key_next(
     a fresh put that carries it, since ``edit`` refuses those keys.
     """
     if child_id is None:
-        link = f", link='{target_raw}', rel='specialises'" if target_raw else ""
+        link = {"link": str(target_raw), "rel": "specialises"} if target_raw else {}
         return (
             "same put with the key in meta= (node keys aren't read from "
-            f"text): put(kind='taxon', text='<name> — <definition>', "
-            f"meta={{{key!r}: '<value>'}}{link})"
+            "text): "
+            f"{render_verb('put', 'taxon', text='<name> — <definition>', meta={key: '<value>'}, **link)}"
         )
     from precis.taxonomy.nodes import EDITABLE_KEYS
 
     if key in EDITABLE_KEYS | {"canonical_unit", "display_unit"}:
         return (
-            f"edit(kind='taxon', id='{child_handle}', "
-            f"meta={{{key!r}: '<value>'}}), then re-link"
+            f"{render_verb('edit', 'taxon', id=str(child_handle), meta={key: '<value>'})}, "
+            "then re-link"
         )
     return (
         f"{key!r} is set at mint and not editable — {child_handle} can't "
@@ -477,8 +478,9 @@ def _check_functional(
         f"{rc.slug!r} is functional: {_ref_label(d_id, kinds.get(d_id, '?'))} "
         f"already has {_ref_label(held, kinds.get(held, '?'))}",
         next=(
-            f"unlink the existing one first (link(..., rel={rc.slug!r}, "
-            "mode='remove')), or work on the existing one"
+            "unlink the existing one first ("
+            f"{render_verb('link', '<kind>', id='<id>', target='<target>', rel=rc.slug, mode='remove')}"
+            "), or work on the existing one"
         ),
     )
 
@@ -578,8 +580,8 @@ def check_relation_constraints(
                 f"{label} is kind {kind!r}{why}",
                 next=(
                     f"link a {allowed_s} ref as the {end} of {rc.slug!r}, "
-                    f"or pick another rel= (get(kind='skill', "
-                    f"id='precis-relations') lists each relation's kinds)"
+                    f'or pick another rel= (get {{"path": "skill/get", "id": "precis-relations"}}'
+                    f" lists each relation's kinds)"
                 ),
             )
     if s_id == d_id:

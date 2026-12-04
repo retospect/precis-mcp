@@ -9,7 +9,7 @@ answers:
   - can I look up a molecular formula?
   - what does DCM / TEA / Boc2O mean as a structure?
   - why did my chemical name come back ambiguous?
-applies-to: get/tag/link (kind='chem')
+applies-to: chem/get, chem/tag, chem/link
 tags: [external-sources]
 kinds: [chem, rxn, route]
 status: active
@@ -17,18 +17,18 @@ status: active
 
 # precis-chem-help — chemical identifier to SMILES
 
-`get(kind='chem', id='<name | formula | CAS | abbreviation>')` returns canonical
+`get {"path": "chem/get", "id": "<name | formula | CAS | abbreviation>"}` returns canonical
 SMILES and the InChIKey for one compound. Use it before you write a
-SMILES by hand into `put(kind='rxn', rxn_smiles=...)` or
-`put(kind='route', target=...)`: a SMILES written from memory is the
+SMILES by hand into `create {"path": "rxn/put", "rxn_smiles": "<rxn_smiles>"}` or
+`create {"path": "route/put", "target": "<target>"}`: a SMILES written from memory is the
 most common silent error in a chemistry record.
 
 ```
-get(kind='chem', id='aspirin')
-get(kind='chem', id='50-78-2')            # CAS number, check digit verified
-get(kind='chem', id='2-acetyloxybenzoic acid')
-get(kind='chem', id='DCM')                # lab shorthand
-get(kind='chem', id='C4H10')              # formula, refused if multiple CIDs match
+get {"path": "chem/get", "id": "aspirin"}
+get {"path": "chem/get", "id": "50-78-2"}            # CAS number, check digit verified
+get {"path": "chem/get", "id": "2-acetyloxybenzoic acid"}
+get {"path": "chem/get", "id": "DCM"}                # lab shorthand
+get {"path": "chem/get", "id": "C4H10"}              # formula, refused if multiple CIDs match
 ```
 
 A resolved answer looks like this:
@@ -119,11 +119,13 @@ The structured answer is stored in the cache meta as `smiles`,
 `inchikey`, `status`, `candidates` and `tiers`. Resolved lookups can also
 cache PubChem CID `synonyms` for narration. Synonym enrichment is
 best-effort, so a structure can still resolve when synonyms are unavailable.
-Bare `get(kind='chem')` lists recent lookups.
+Bare `get {"path": "chem/get"}` lists recent lookups.
 
 ## Limits
 
 - One compound per call. Mixtures and reaction SMILES are not parsed.
+- To tell whether two SMILES are one molecule, or get a formula or mass of a SMILES
+  you already hold, see [[compare-molecules]].
 - Salts and hydrates come back as PubChem stores them (a
   dot-separated SMILES).
 - OPSIN runs on EBI's public web service, because the image has no Java

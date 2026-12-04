@@ -17,7 +17,7 @@ answers:
   - how do I write a measure run (an output and its input conditions) with put?
   - how do I review a measure row, and why is a review with no model refused?
   - how is a batch of claims extracted into reviewed measures?
-applies-to: put / edit of kind=measure; extraction passes that write measures; reading and searching measures
+applies-to: measure/put and measure/edit; extraction passes that write measures; reading and searching measures
 tags: design, external-sources
 kinds: material, component, taxon, measure, quest
 status: active
@@ -27,7 +27,7 @@ status: active
 
 A **measure** is one sourced number about a subject ref: a paper, a material,
 a component, a structure, a design. `material` and `component` values are
-measures; their `put` verbs are unchanged and write the same record. Measures written for a
+measures; their `material/put` and `component/put` verbs are unchanged and write the same record. Measures written for a
 material or component subject appear in those value views only when the measurand
 was seeded from the legacy registry.
 
@@ -46,19 +46,17 @@ id (`12`, or the handle `mx12` that search lines print).
 
 
 ```python
-get(kind="measure", id=12)  # one row, with everything a review needs
-search(kind="measure", property="measurand/faradaic-efficiency", min=90, unit="%",
-       q="product=NH3 potential<-0.5 V")
-search(kind="measure", property="tn42", min=1.4, max=2.0, unit="Å")
-search(kind="measure", q="quant=Q4 decode", property="measurand/decode-speed")
-search(kind="measure", args={"paper": "pa40"})  # rows printed in one paper
-search(kind="measure", args={"serves": "quest:500066"})  # papers serving a quest
-search(kind="measure", property="measurand/activation-barrier", min=50,
-       unit="kJ/mol", args={"serves": "quest:500066"})  # filters compose
-get(kind="quest", id=7, view="measures")  # best live value per measurand, one line per group
+get {"path": "measure/get", "id": 12}  # one row, with everything a review needs
+search {"t": "measure", "property": "measurand/faradaic-efficiency", "min": 90, "unit": "%", "q": "product=NH3 potential<-0.5 V"}
+search {"t": "measure", "property": "tn42", "min": 1.4, "max": 2.0, "unit": "Å"}
+search {"t": "measure", "q": "quant=Q4 decode", "property": "measurand/decode-speed"}
+search {"t": "measure", "paper": "pa40"}  # rows printed in one paper
+search {"t": "measure", "serves": "quest:500066"}  # papers serving a quest
+search {"t": "measure", "property": "measurand/activation-barrier", "min": 50, "unit": "kJ/mol", "serves": "quest:500066"}  # filters compose
+get {"path": "quest/get", "id": 7, "view": "measures"}  # best live value per measurand, one line per group
 ```
 
-**`get(kind='measure', id=N)`** shows the literal (and its reported unit), the
+**`get {"path": "measure/get", "id": "<N>"}`** shows the literal (and its reported unit), the
 value in the display unit with the SI value beside it, the measurand (taxon
 handle, name and path), the subject (ref handle and title), its label and run
 key, the run's **conditions** (its input rows, each in its own display unit),
@@ -72,7 +70,7 @@ Table-derived anchors also show the logical table, cell row and column, and
 header from `meta.table`. A transformed table value shows its transform and
 printed value (for example, `transform: log10 (printed 13)`).
 
-**`search(kind='measure', …)`** takes:
+**`search {"t": "measure"}`** takes:
 
 | arg | meaning |
 |---|---|
@@ -80,14 +78,14 @@ printed value (for example, `transform: log10 (printed 13)`).
 | `min=` / `max=` | numbers, in `unit=` (else the taxon's `display_unit`, else SI); converted to SI, then matched by **interval overlap** on low/high (a point is a one-value interval, `<x` reaches down from x, `>x` up). Need `property=` |
 | `unit=` | the unit of `min`/`max` **and of the output**; a unit of another kind than the measurand is refused, naming both. A currency unit (`unit='EUR/t'`, `unit='USD2015/t'`) bounds within that one currency **and price year** only — no year is its own group. With **no** `unit=` the taxon's currency bounds across *every* price year and each row labels its own (`USD(2010)/t`); either way rows in another currency are left out of the range and counted in a footer line |
 | `q=` | condition terms and subject words (below) |
-| `args={'paper': …}` | subject or anchor chunk belongs to this paper; handle, id or cite-key slug |
-| `args={'serves': 'quest:<id>'}` | subject or anchor paper serves the quest, directly or through sub-quests |
+| `"paper": "<paper>"` | subject or anchor chunk belongs to this paper; handle, id or cite-key slug |
+| `"serves": "quest:<id>"` | subject or anchor paper serves the quest, directly or through sub-quests |
 | `status=` | `'live'` limits results to live rows. `'all'` also includes superseded, ambiguous, escalated and anchor-lost rows, each marked. Omit for live rows plus escalated rows in paper-scoped searches, marked `escalated: <rule>` |
 
 These scope args work without `property=` or `q=` and intersect with each
 other, measurand, range and condition filters.
 
-`get(kind='paper', id=…, view='measures')` also lists escalated rows with
+`get {"path": "paper/get", "id": "<id>", "view": "measures"}` also lists escalated rows with
 their flag reasons.
 
 ## Filter by conditions and subject text
@@ -104,7 +102,7 @@ each: `mx12 | subject | measurand: value | conditions | tier | paper handle`.
 
 ## Rank measures for a quest
 
-`get(kind='quest', id=Q, view='measures')` lists, for everything that serves
+`get {"path": "quest/get", "id": "<Q>", "view": "measures"}` lists, for everything that serves
 the quest at any depth, the best live value per `(measurand, reference,
 normalization, currency, price_year)` group — a NULL year is its own group —
 further partitioned by the measurand's
@@ -285,12 +283,12 @@ are listed in `meta.extra_anchors` as `{link_id, anchor_scheme, span}`.
   A sentence range with either endpoint outside the chunk flags `anchor_mismatch`.
 - A sentence span is `s<N>` naming the chunk's N-th sentence under the anchor
   splitter, numbered from `s0`. Read a chunk's sentence ids before writing:
-  `get(kind='paper', id='pc<id>', view='sentences')` (or
-  `get(id='<pa>~<ord>', view='sentences')`) renders the block as numbered
+  `get {"path": "paper/get", "id": "pc<id>", "view": "sentences"}` (or
+  `get {"path": "paper/get", "id": "<pa>~<ord>", "view": "sentences"}`) renders the block as numbered
   `s0: …`, `s1: …` lines — pick the `s<N>` whose text prints your literal,
   then write `anchor={'chunk': 'pc<id>', 'anchor_scheme': 'sentence',
   'span': 's<N>'}`. Follow a fitted page's
-  `rest: get(id='<pa>~<ord>/sentences/s<K>..<M>')` to continue with the
+  `rest: get {"path": "paper/get", "id": "<pa>~<ord>/sentences/s<K>..<M>"}` to continue with the
   same numbering. If the response marks a sentence as an excerpt, verify
   any literal beyond the excerpt against the stored chunk text.
 
@@ -326,8 +324,8 @@ measures onto the survivor is not built yet.
 
 ## Write a run
 
-`put(kind='measure')` writes one run: the output's printed literal in `text=`,
-its fields in `meta=`, the input rows in `args={'items': [...]}`. All in one transaction; a
+`create {"path": "measure/put"}` writes one run: the output's printed literal in `text=`,
+its fields in `meta=`, the input rows in `items`. All in one transaction; a
 refusal writes nothing. One more refusal: a live output row with the same
 measurand, subject, anchor scheme, span, value **and input condition set** is
 a **duplicate** — the same number under the same conditions is already
@@ -339,16 +337,7 @@ conditions — a number measured under different conditions is a new run, not
 a supersession.
 
 ```python
-put(kind="measure", text="95",
-    meta={"measurand": "measurand/faradaic-efficiency", "subject": "pa12",
-          "subject_label": "Cu NWA", "subject_group": "fi345",
-          "reported_unit": "%", "reference": "RHE", "tier": "measured",
-          "anchor": {"chunk": "pc678", "anchor_scheme": "sentence", "span": "s3"}},
-    args={"reason": "qu202467 pilot extraction",
-          "items": [{"measurand": "measurand/potential", "literal": "-0.5",
-                     "reported_unit": "V", "reference": "RHE"},
-                    {"measurand": "measurand/reaction-product", "literal": "NH3",
-                     "condition": "product"}]})
+create {"path": "measure/put", "text": "95", "meta": {"measurand": "measurand/faradaic-efficiency", "subject": "pa12", "subject_label": "Cu NWA", "subject_group": "fi345", "reported_unit": "%", "reference": "RHE", "tier": "measured", "anchor": {"chunk": "pc678", "anchor_scheme": "sentence", "span": "s3"}}, "reason": "qu202467 pilot extraction", "items": [{"measurand": "measurand/potential", "literal": "-0.5", "reported_unit": "V", "reference": "RHE"}, {"measurand": "measurand/reaction-product", "literal": "NH3", "condition": "product"}]}
 ```
 
 - **`meta`** (the output): `measurand` (taxon handle, path or id) and
@@ -372,7 +361,7 @@ put(kind="measure", text="95",
   `direction` is `input` (default) or `covariate`. Items take `note` too.
 - **Errors** are `BadInput` naming the field (`items[1].measurand: ...`) with a
   `next:` example; an unknown field is refused with the accepted list.
-- **`args={'reason': ...}`** goes to the revision context like `edit`'s.
+- **`reason`** goes to the revision context like `measure/edit`'s.
 - **Answer**: the run key, one line per written row (`mx12 output ...`), then
   `flagged:` lines for anything flagged, each with its reason: a
   `meta.escalation` entry — a missing required condition, no molar mass, an
@@ -395,21 +384,20 @@ named papers regardless of run token (a re-run's dup-skipped rows keep
 their older token, so a token-scoped re-accept never reaches them):
 
 ```python
-put(kind="job", job_type="measure_accept", executor="coordinator",
-    params={"papers": ["pa452964", "pa1820"], "sample_n": 60, "bar": 0.05})
+create {"path": "job/put", "job_type": "measure_accept", "executor": "coordinator", "params": {"papers": ["pa452964", "pa1820"], "sample_n": 60, "bar": 0.05}}
 ```
 
 The paper-scoped verdict reviews rows but never counts as a token-batch
 verdict. While a `survey_extract` job still carries the token a run-level
 accept is refused.
 
-`put(kind='measure', mode='recheck', args={'papers': [...]})` is the
+`create {"path": "measure/put", "mode": "recheck", "papers": []}` is the
 deterministic counterpart — a hand-run dry run, never a cadence: the
 current `table_recipe` extraction guards (count-column, sub-header,
 anchor-cell, label/correction/enumeration/unit refusals) are re-run over
 the papers' live recipe rows, and each row that would now be refused is
 listed with its reasons. `dry_run` defaults to True; with
-`args={'dry_run': False}` each refused row gets a `rejected` ledger
+`"dry_run": false` each refused row gets a `rejected` ledger
 review — the measure kind's retraction, which drops it from rankings.
 A refused row whose newest current review is an approval or already a
 rejection is kept, not re-reviewed, and counted as `kept: approved` /
@@ -417,36 +405,32 @@ rejection is kept, not re-reviewed, and counted as `kept: approved` /
 second time.
 
 ```python
-put(kind="measure", mode="recheck", args={"papers": ["pa452964"]})
-put(kind="measure", mode="recheck", args={"papers": [452964], "dry_run": False})
+create {"path": "measure/put", "mode": "recheck", "papers": ["pa452964"]}
+create {"path": "measure/put", "mode": "recheck", "papers": [452964], "dry_run": false}
 ```
 
 ## Review a row
 
 ```python
-edit(kind="measure", id="mx12", text="95 is printed in the anchor sentence",
-     args={"review": "model", "verdict": "approved",
-           "meta": {"model": "claude-opus-5-5"}})
+create {"path": "measure/edit", "id": "mx12", "text": "95 is printed in the anchor sentence", "review": "model", "verdict": "approved", "meta": {"model": "claude-opus-5-5"}}
 ```
 
-- `args={'review': ...}` is the reviewer's kind, `human` or `model`; `'verdict'` is `approved`
+- `"review": "<review>"` is the reviewer's kind, `human` or `model`; `'verdict'` is `approved`
   or `rejected` (required, no default); `text=` is the
-  note; `args={'meta': {'model': ...}}` names the model (`version` optional).
+  note; `"meta": {"model": "<model>"}` names the model (`version` optional).
 - The review is taken at the row's sha now: a later change to a fixed field
   makes it `STALE` in `get`. Reviews append; a second one never replaces the first.
 - **A model review must name its model** (`meta.model`), or it is refused.
 - **A human review** is a sign-off the session relays, as with
-  `edit(kind='draft', review='human')`: `edit(kind='measure', id=12,
-  args={'review': 'human', 'verdict': 'approved', 'meta': {'actor': 'reto'}})`. The actor is
+  `create {"path": "draft/edit", "review": "human"}`: `create {"path": "measure/edit", "id": 12, "review": "human", "verdict": "approved", "meta": {"actor": "reto"}}`. The actor is
   `meta.actor`, else `human`; the model is always NULL, and a `meta.model` on a
   human review is refused ("a human review has no model").
 - The ledger's actor is plain text, so an agent could claim to be a person.
   Relay a human sign-off only when the person gave it; the record is a claim,
   not proof.
-- The answer is the review id, the verdict and the sha. `get(kind='measure',
-  id=12)` lists it under `reviews:`.
-- **No other edit exists.** `edit(kind='measure')` without `args={'review': ...}` is
-  refused: rows are append-only. Correct a number with a new `put` carrying
+- The answer is the review id, the verdict and the sha. `get {"path": "measure/get", "id": 12}` lists it under `reviews:`.
+- **No other edit exists.** `create {"path": "measure/edit"}` without `"review": "<review>"` is
+  refused: rows are append-only. Correct a number with a new `measure/put` carrying
   `meta.supersedes=<mx id>` (same measurand, subject, label).
 
 The review ledger is the shared one (target kind `measure`) and covers the fixed
@@ -458,27 +442,26 @@ How a corpus of claims becomes reviewed measures.
 
 1. **Propose.** Read one finding with its anchored chunk text and write the
    runs you see: one run per claim and condition set ("95% at -0.5 V and 61%
-   at -0.9 V" is two runs), each holding exactly the `put` arguments above.
-   The measurand is a taxon from `search(kind='taxon', ...)`; one that is
+   at -0.9 V" is two runs), each holding exactly the `measure/put` arguments above.
+   The measurand is a taxon from `search {"t": "taxon"}`; one that is
    missing is minted first.
 2. **Check.** Test every proposal before any write: the literal occurs in the
    chunk text on number boundaries, the measurand and subject resolve, the
    unit fits the taxon's `canonical_unit`, a `measured` run has its anchor.
    Failures go back to the proposer; nothing is written.
-3. **Write.** `put(kind='measure')` each checked proposal with
-   `args={'reason': '<quest id> pilot extraction'}`, one call per run. Keep the
+3. **Write.** `create {"path": "measure/put"}` each checked proposal with
+   `"reason": "<quest id> pilot extraction"`, one call per run. Keep the
    returned `mx` ids and flags.
 4. **Review.** A reviewer on a larger model reads each written row
-   with `get(kind='measure', id=N)` and its chunk, then `edit`s it with
-   `args={'review': 'model', 'verdict': ...}` and a one-line note. Rows it rejects are
-   corrected by a new `put` with `meta.supersedes`; anything it cannot decide
+   with `get {"path": "measure/get", "id": "<N>"}` and its chunk, then edits it (`measure/edit`) with
+   `"review": "model", "verdict": "<verdict>"` and a one-line note. Rows it rejects are
+   corrected by a new `measure/put` with `meta.supersedes`; anything it cannot decide
    goes to a person.
 
 Report what was left out (claims with no anchor, no number) rather than
 extracting them.
 
-The same pass also runs as two jobs. `put(kind='job', job_type='survey_extract',
-params={'paper': <id>})` reads one paper's chunks, writes the checked runs
+The same pass also runs as two jobs. `create {"path": "job/put", "job_type": "survey_extract", "params": {"paper": "<id>"}}` reads one paper's chunks, writes the checked runs
 tagged with a batch token in `meta.extraction_run`, then spawns
 `measure_accept`. `measure_accept` has a frontier model review a stratified
 sample of that batch and accepts or fails the batch (default bar 5%); the

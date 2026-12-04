@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 from precis import principal, serve_ledger
 from precis.handlers._interpret import PREFIX as _INTERPRETED_PREFIX
+from precis.mcpd.verbcall import render_verb
 from precis.private_kinds import private_kind_of
 from precis.runtime.handle_deref import TEXT_PAYLOAD_MAX_BYTES
 from precis.store.types import _CATEGORIZER_AXES, _KIND_ALLOWED_AXES
@@ -530,7 +531,7 @@ def _personal_call_allowed(
     """Apply PAT's private-kind boundary or an OAuth app's capabilities.
 
     Any authenticated caller additionally gets one read regardless of
-    scope: ``get(kind='memory', id=<own key memory>)``, the hub the
+    scope: ``get {"path": "memory/get", "id": "<own key memory>"}``, the hub the
     startup text names.
     """
     from precis import private_kinds
@@ -616,12 +617,13 @@ def _require_personal_scope(
         )
         calls = "; ".join(entry.permit_hint or entry.next_hint for entry in entries)
         reads = "; ".join(
-            f"get(kind='skill', id='{entry.help_skill}')" for entry in published
+            f"{render_verb('get', 'skill', id=str(entry.help_skill))}"
+            for entry in published
         )
         hints = "; ".join(part for part in (calls, reads) if part)
         raise Denied(
             f"personal MCP tokens permit {permits} only",
-            next=f"{hints}; get(kind='profile', id='me')",
+            next=f'{hints}; get {{"path": "profile/get", "id": "me"}}',
         )
 
 
@@ -858,7 +860,7 @@ def _coerce_str_arg(
     bridges auto-parse a JSON-shaped string argument before the tool's
     pydantic schema sees it, so the declared ``str`` field fails with
     ``Input should be a valid string … input_type=list`` (gr650516:
-    ``get(kind='provenance', view='verify', q='[{"doi": …}]')`` was
+    a ``provenance`` read with ``view='verify'`` and a JSON-list ``q`` was
     uncallable from such a client). ``q`` is a string on every kind, so a
     container here is always the bridge's auto-parse — re-serializing
     restores the literal the caller authored. No ``$ref`` passthrough:
@@ -1191,11 +1193,11 @@ def get(
 
     `id=` is the canonical handle (`pa5`, `mc42`), a slug, or a numeric
     id — a bare number is a paper's cite_key, not its id; papers also
-    accept a DOI. `view=` picks a display variant (kind-specific, e.g.
+    accept a DOI. `view=` picks a display variant (kind-specific:
     'abstract', 'bibtex'). `q=` is a free-text query for compute-style
     kinds — and expands a `fisheye+2hop` group (`extent=` below).
-    `args=` holds typed extras for views that need them; an
-    unknown key fails the call with `[error:BadInput]` listing the keys.
+    `args=` holds typed extras; an unknown key fails the call with
+    `[error:BadInput]` listing the keys.
     `extent=` is a fisheye rung: 'fisheye' (node +
     surroundings), 'fisheye+1hop' (linked neighbours), 'fisheye+2hop'
     (second hop as counts; expand with `q='<kind>:<label>'`); any rung
@@ -1206,7 +1208,7 @@ def get(
     "unknown kind" with "routes through
     the <role> node": see the full reference.
 
-    Full reference: get(kind='skill', id='precis-get-help').
+    Full reference: get {"path": "skill/get", "id": "precis-get-help"}.
     """
     session = _ctx_session(ctx)
     token = serve_ledger.bind(session, _ctx_raw_args(ctx))
@@ -1511,7 +1513,7 @@ def search(
     memory: `batch=[{key, q, ...}]` runs 1–8 labelled independent
     searches in one call — a JSON envelope, never fused.
 
-    Full docs: get(kind='skill', id='precis-search-help').
+    Full docs: get {"path": "skill/get", "id": "precis-search-help"}.
     """
     # A bridge-coerced dict/list q restores to the JSON string the
     # caller authored before anything downstream reads it (gr650516).
@@ -1563,7 +1565,7 @@ def search(
         return _validation_error(
             runtime.render_error(
                 BadInput(
-                    "search() got conflicting page_size/k/limit values: "
+                    "search {} got conflicting page_size/k/limit values: "
                     + ", ".join(f"{name}={value}" for name, value in _psize_given),
                     next="pass one — page_size= is the canonical name",
                 )
@@ -1585,7 +1587,7 @@ def search(
             runtime.render_error(
                 BadInput(
                     f"page_size must be a positive integer, got {page_size!r}",
-                    next=f"search(kind={_next_kind!r}, q='...', page_size=10)",
+                    next=f"{render_verb('search', _next_kind, q='...', page_size=10)}",
                 )
             )
         )
@@ -1597,7 +1599,7 @@ def search(
                     f"page_size={page_size} exceeds maximum {_SEARCH_PAGE_SIZE_MAX}",
                     next=(
                         f"retry with page_size={_SEARCH_PAGE_SIZE_MAX}; "
-                        "use args={'under': '<taxon>', 'depth': 1, 'axis': '<axis>'} "
+                        'use "under": "<taxon>", "depth": 1, "axis": "<axis>" '
                         "to narrow descendants, or refine q="
                         if kind == "taxon"
                         else f"narrow with scope= or refine q=; "
@@ -1620,7 +1622,7 @@ def search(
                 runtime.render_error(
                     BadInput(
                         f"offset must be a non-negative integer, got {offset!r}",
-                        next=f"search(kind={_next_kind!r}, q='…', page_size=10)",
+                        next=f"{render_verb('search', _next_kind, q='…', page_size=10)}",
                     )
                 )
             )
@@ -1631,8 +1633,7 @@ def search(
                         f"offset={offset} asks for results past the "
                         "bounded top-N set — search no longer paginates",
                         next=(
-                            f"search(kind={_next_kind!r}, "
-                            "q='<more specific terms>', page_size=10)"
+                            f"{render_verb('search', _next_kind, q='<more specific terms>', page_size=10)}"
                         ),
                     )
                 )
@@ -1695,14 +1696,14 @@ def search(
         # recipe was wrong advice for kinds with handler-owned sorts
         # (cfp's 'deadline'/'opens_on'; gr484229-era mining).
         next_call = (
-            "search(kind='memory', view='reads', args={'sort': 'reads'}) "
+            'search {"t": "memory", "view": "reads", "sort": "reads"} '
             "— sort accepts reads, size or score"
             if memory_reads
             else f"sort= accepts {sorted(sorts)} for this call — e.g. "
-            f"search(kind={kind!r}, sort='prio')"
+            f"{render_verb('search', kind, sort='prio')}"
             if browse
             else f"sort= accepts {sorted(sorts)} for kind={kind!r} — e.g. "
-            "search(kind='paper,patent', q='your query', sort='recency') "
+            'search {"t": "paper,patent", "q": "your query", "sort": "recency"} '
             "or sort='relevance' with q="
         )
         return _validation_error(
@@ -1771,7 +1772,7 @@ def search(
             runtime.render_error(
                 BadInput(
                     f"good=True is a paper-only deep search (kind={kind!r})",
-                    next="search(kind='paper', q='…', good=True)",
+                    next='search {"t": "paper", "q": "…", "good": true}',
                 )
             )
         )
@@ -1881,9 +1882,9 @@ def search(
         return _validation_error(
             runtime.render_error(
                 BadInput(
-                    "kind='skill' has no tags= filter — the topic axis "
+                    "the skill kind has no tags= filter — the topic axis "
                     "is the singular tag=",
-                    next="search(kind='skill', q='…', tag='drafting')",
+                    next='search {"t": "skill", "q": "…", "tag": "drafting"}',
                 )
             )
         )
@@ -2125,7 +2126,7 @@ def put(
     # template= names the plan template, gripe_id=/section=/board= are its
     # arguments, lane= the optional build-lane pin of the gripe-fix forms,
     # iterations=/after=/context= the route-loop's, repo=/slices=/glue=/bump=
-    # the repo-batch's, summary=/vendor=/head= the hand-land's
+    # the repo-batch's, pr= the pr-intake's, summary=/vendor=/head= the hand-land's
     # (scripts/ship --factory-review; its title= arg is the finding
     # title= declared above — a todo's title is text='s first line).
     # Declared at the verb level (the gr262482 pattern) so strict-schema MCP
@@ -2142,6 +2143,7 @@ def put(
     slices: str | list[Any] | None = None,
     glue: str | list[Any] | None = None,
     bump: str | None = None,
+    pr: int | str | None = None,
     summary: str | None = None,
     vendor: str | None = None,
     head: str | None = None,
@@ -2384,7 +2386,7 @@ def put(
 
     Finding `mode='directed_mint'` previews a claim against an evidence chunk.
 
-    Full reference: get(kind='skill', id='precis-put-help').
+    Full reference: get {"path": "skill/get", "id": "precis-put-help"}.
     """
     text = _coerce_text_body(text)
     err = _check_text_payload_size("put", text if isinstance(text, str) else None)
@@ -2486,6 +2488,7 @@ def put(
                 "slices": slices,
                 "glue": glue,
                 "bump": bump,
+                "pr": pr,
                 "summary": summary,
                 "vendor": vendor,
                 "head": head,
@@ -2845,13 +2848,12 @@ def edit(
     # clients (``skip_names``).
     ctx: Context | None = None,
 ) -> str:
-    """Edit content within an existing ref.
+    """Edit a ref's content.
 
-    File modes — **Required**: `find-replace` (default): `find=` + `text=`
-    (`text=''` deletes the matched span);
-    `insert` needs `find=`, `text=`, `where='before'|'after'`;
-    `append` / `replace` need `text=`.
-    `replace` with `id='slug~selector'` rewrites one chunk.
+    File modes (**Required**): `find-replace` (default): `find=` + `text=`
+    (`text=''` deletes the span); `insert`: `find=`, `text=`,
+    `where='before'|'after'`; `append` / `replace`: `text=`.
+    `replace` with `id='slug~selector'` rewrites a chunk.
 
     todo: `mode='replace', body=...` updates details; `text=` updates title.
     quest needs explicit `mode='replace'`. memory: `ops=`, or `mode='audit'` (no `text=`).
@@ -2862,7 +2864,7 @@ def edit(
     against stale edits. `dry_run=True` previews; `reason=` records why.
     `text={'$ref': '<handle>'}` uses the body from a recent exact `get`.
 
-    Full reference: get(kind='skill', id='precis-edit-help').
+    Full reference: get {"path": "skill/get", "id": "precis-edit-help"}.
     """
     text = _coerce_text_body(text)
     err = _check_text_payload_size("edit", text if isinstance(text, str) else None)
@@ -3012,16 +3014,16 @@ def delete(
     For markdown/plaintext/tex, no selector plus
     `args={'confirm': 'delete-file-<slug>'}` removes the file and retires
     its ref. Use `dry_run=True` to preview and `reason=` to audit ref retirement.
-    Use `edit(mode='find-replace', find='…', text='')` to delete a matched
-    span. To empty a markdown/plaintext/tex file, pass its complete
-    `/raw` source, including any final newline, as `find=` and omit the
-    selector. `base_sha=` (python line
+    Use `create {"path": "<kind>/edit", "mode": "find-replace", "find": "…",
+    "text": ""}` to delete a matched span. To empty a markdown/plaintext/tex
+    file, pass its complete `/raw` source, including any final newline, as
+    `find=` and omit the selector. `base_sha=` (python line
     ranges, the `range:` line's `sha=`) pins the delete to the read's
     content; it refuses if the lines changed.
 
     Cache-backed kinds refuse deletion. Paper accepts only `args={'comment': K}`.
 
-    Full reference: get(kind='skill', id='precis-delete-help').
+    Full reference: get {"path": "skill/get", "id": "precis-delete-help"}.
     """
     payload: dict[str, Any] = {
         "kind": kind,
@@ -3092,8 +3094,8 @@ def tag(
     `meta=` (todo only) promotes allowlisted keys such as `llm_tier`.
     `prio=` (todo/gripe/quest/job) sets priority (1..10, lower=hotter).
 
-    get(kind='skill', id='precis-tag-help') for recipes or
-    search(kind='skill', q='add remove tags refs') for discovery.
+    get {"path": "skill/get", "id": "precis-tag-help"} for recipes or
+    search {"t": "skill", "q": "add remove tags refs"} for discovery.
     `precis-tags` has the full axis matrix.
     """
     session = _ctx_session(ctx)
@@ -3186,8 +3188,8 @@ def link(
     links use `note=` for provenance. Use `reason=` for the edge's why
     on memory, paper, taxon, and gripe links.
 
-    Full reference: get(kind='skill', id='precis-link-help'), or
-    search(kind='skill', q='typed links between refs') for a topical lookup.
+    Full reference: get {"path": "skill/get", "id": "precis-link-help"}, or
+    search {"t": "skill", "q": "typed links between refs"} for a topical lookup.
     `precis-relations` lists the rels agents write by hand (cites, blocks, ...).
     """
     session = _ctx_session(ctx)

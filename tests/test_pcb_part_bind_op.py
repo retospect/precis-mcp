@@ -197,7 +197,7 @@ def test_op_part_catalog_miss_names_get_first(pcb, store):
             id="bind6",
             args={"op": "part", "refdes": "R1", "part": "C999999"},
         )
-    assert "get(kind='part'" in str(exc.value.next or exc.value)
+    assert 'get {"path": "part/get"' in str(exc.value.next or exc.value)
 
 
 def test_op_part_judge_refuses_and_rolls_back_on_new_violation(pcb, store):

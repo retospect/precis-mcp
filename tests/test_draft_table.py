@@ -12,6 +12,7 @@ from precis.dispatch import Hub
 from precis.errors import BadInput, NotFound
 from precis.export import latex
 from precis.handlers.draft import DraftHandler
+from precis.mcpd.verbcall import render_verb
 from precis.utils.table_data import (
     _CAPTION_CMD_RE,
     _blank_balanced_command,
@@ -973,7 +974,7 @@ def test_edit_table_cell_on_latex_source_converts_then_refuses_with_ids(
 
     with pytest.raises(BadInput, match="DID convert") as exc:
         draft.edit(id=tc.dc, cell="r2k7.k5f9", text="order")
-    assert "cell='" in str(exc.value.next)  # offers a real address
+    assert '"cell": "' in str(exc.value.next)  # offers a real address
 
     # The conversion landed despite the refusal — canonical grid with ids,
     # derived markdown text, review flag cleared.
@@ -1128,7 +1129,7 @@ def test_latex_table_structured_read_points_to_plain_read(
     for view in ("toon", "table"):
         with pytest.raises(BadInput, match="no stable row/column ids") as exc:
             draft.get(id=tc.dc, view=view)
-        assert f"get(kind='draft', id={tc.dc!r})" in str(exc.value.next)
+        assert f"{render_verb('get', 'draft', id=tc.dc)}" in str(exc.value.next)
         assert "converts recovered LaTeX to Markdown" in str(exc.value.next)
         assert "edit(" not in str(exc.value.next)
     chunk = hub.live_store.drafts.get_draft_chunk(tc.dc)
@@ -1328,7 +1329,7 @@ def test_edit_table_latex_cell_converts_full_wrapped_chunk(
     tc = _flagged_latex_chunk(draft, hub, _POC_ROLES_LATEX)
     with pytest.raises(BadInput, match="DID convert") as exc:
         draft.edit(id=tc.dc, cell="r2k7.k5f9", text="BEACON2")
-    assert "cell='" in str(exc.value.next)
+    assert '"cell": "' in str(exc.value.next)
     meta = hub.live_store.drafts.draft_chunk_meta(tc.handle)
     tbl = meta["table"]
     assert tbl["header"] == ["Role", "$\\lambda$", "Cassette", "Count"]
@@ -1462,7 +1463,7 @@ def test_edit_table_latex_caption_regen_rejected_alongside_data_edit(
     # agent retries with the right verb — a wrong name here (the
     # cell/find ternary picking the wrong branch) would send it to retry
     # with cell= or sub= instead of find=.
-    assert ", find=…" in (exc.value.next or "")
+    assert '"find": "<find>"' in (exc.value.next or "")
 
 
 def test_edit_table_latex_caption_alone_rejected_alongside_cell_edit(
@@ -1883,7 +1884,7 @@ def test_edit_table_structural_op_dry_run_still_rejects_with_table_aware_hint(
     with pytest.raises(BadInput, match="dry_run has no preview") as exc:
         draft.edit(id=tc.dc, move={"before": title_h}, dry_run=True)
     assert exc.value.next is not None
-    assert "find=" in exc.value.next and "text=" in exc.value.next
+    assert '"find"' in exc.value.next and '"text"' in exc.value.next
     assert tc.dc in exc.value.next
 
 
@@ -2047,7 +2048,7 @@ def test_table_select_on_preschema_points_to_plain_read(
     tc = _preschema_table_chunk(draft, hub, "d")
     with pytest.raises(BadInput, match="no stable row/column ids") as exc:
         draft.get(id=f"{tc.dc}~r2k7")
-    assert f"get(kind='draft', id={tc.dc!r})" in str(exc.value.next)
+    assert f"{render_verb('get', 'draft', id=tc.dc)}" in str(exc.value.next)
     assert "edit(" not in str(exc.value.next)
     draft.edit(id=tc.dc, caption="mints me")
     rows, _ = _table_ids(hub, tc)

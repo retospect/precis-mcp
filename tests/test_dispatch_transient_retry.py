@@ -31,9 +31,12 @@ def _no_sleep(monkeypatch: pytest.MonkeyPatch) -> list[int]:
 
 
 def _flaky(runtime: PrecisRuntime, handler_verb: str, failures: int, exc: Exception):
-    """Make calc.<verb> raise ``exc`` ``failures`` times, then answer."""
-    calc = runtime.hub.handler_for("calc")
-    assert calc is not None
+    """Make provenance.<verb> raise ``exc`` ``failures`` times, then answer.
+
+    ``provenance`` rather than ``handle``: only kinds in
+    ``_LOCAL_READ_KINDS`` are replay-safe, and ``handle`` is not one."""
+    provenance = runtime.hub.handler_for("provenance")
+    assert provenance is not None
     calls = {"n": 0}
 
     def fn(**_kw: object) -> Response:
@@ -42,7 +45,7 @@ def _flaky(runtime: PrecisRuntime, handler_verb: str, failures: int, exc: Except
             raise exc
         return Response(body="ok-after-retry")
 
-    setattr(calc, handler_verb, fn)
+    setattr(provenance, handler_verb, fn)
     return calls
 
 
@@ -51,14 +54,14 @@ def test_read_retries_and_succeeds(
     runtime: PrecisRuntime, exc: Exception, _no_sleep: list[int]
 ) -> None:
     calls = _flaky(runtime, "get", 2, exc)
-    out = runtime.dispatch("get", {"kind": "calc", "id": "1+1"})
+    out = runtime.dispatch("get", {"kind": "provenance", "id": "10.1000/x"})
     assert "ok-after-retry" in out
     assert calls["n"] == 3 and _no_sleep == [1, 2]
 
 
 def test_persistent_failure_names_the_retry_count(runtime: PrecisRuntime) -> None:
     calls = _flaky(runtime, "get", 99, pge.LockNotAvailable("lock"))
-    out = runtime.dispatch("get", {"kind": "calc", "id": "1+1"})
+    out = runtime.dispatch("get", {"kind": "provenance", "id": "10.1000/x"})
     assert calls["n"] == d._RETRY_ATTEMPTS
     assert "[error:Upstream]" in out
     assert f"retried {d._RETRY_ATTEMPTS - 1} times" in out
@@ -197,5 +200,5 @@ def test_paid_or_external_reads_are_not_replayed() -> None:
 
 def test_non_transient_error_is_not_retried(runtime: PrecisRuntime) -> None:
     calls = _flaky(runtime, "get", 99, KeyError("zz"))
-    out = runtime.dispatch("get", {"kind": "calc", "id": "1+1"})
+    out = runtime.dispatch("get", {"kind": "provenance", "id": "10.1000/x"})
     assert calls["n"] == 1 and "[error:Internal]" in out

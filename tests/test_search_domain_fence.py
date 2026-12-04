@@ -81,7 +81,7 @@ def test_pcb_domain_fan_out_never_dispatches_outside_kinds(
     skipped = eligible - domain.kinds
     assert skipped, "test build has no eligible kinds outside pcb"
     assert f"{len(skipped)} kinds outside domain pcb not searched" in resp.body
-    assert 'args={"domain": "all"}' in resp.body
+    assert '"domain": "all"' in resp.body
     assert (
         f"kind='{','.join(k for k in rt._cross_kind_kinds() if k in skipped)}'"
         in resp.body
@@ -243,6 +243,6 @@ def test_source_search_budget_fit_keeps_the_fence_footer(
         DOMAINS["pcb"].kinds or set()
     )
     assert f"{len(skipped)} kinds outside domain pcb not searched" in body
-    assert 'args={"domain": "all"}' in body
+    assert '"domain": "all"' in body
     # …and it sits past the resume call, where the unfitted page puts it.
-    assert body.index("kinds outside domain pcb") > body.index("next: search(")
+    assert body.index("kinds outside domain pcb") > body.index("next: search {")

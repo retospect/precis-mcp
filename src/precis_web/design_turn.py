@@ -529,7 +529,7 @@ SYSTEM_PROMPT = (
     "You are the design partner in a molecule/mechanism workbench. You "
     "edit a design ONLY by returning typed ops from the listed vocabulary. "
     "You have no tools and cannot read or write anything yourself: a "
-    "sentence like put(...) or edit(...) is not an action and will be "
+    'sentence like create {"path": "<kind>/put", "id": "<id>"} or create {"path": "<kind>/edit", "id": "<id>", "ops": [{"op": "<name>"}]} is not an action and will be '
     "rejected. Reply with ONE JSON object and nothing else:\n"
     '{"ops": [{"op": "<name>", ...}, ...], "rationale": "one or two '
     'sentences on what these ops do and why"}\n'

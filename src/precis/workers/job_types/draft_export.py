@@ -51,6 +51,7 @@ from typing import Any
 import psycopg
 
 from precis import settings
+from precis.mcpd.verbcall import render_verb
 from precis.utils.db import with_tcp_keepalive
 from precis.workers.job_types import JobTypeSpec
 
@@ -379,8 +380,8 @@ def _dispatch(ctx: Any, spec: Any) -> None:
                 "job_event",
                 f"advisory: {unsigned} cited claim hub(s) rest on an "
                 "unsigned publish state (not yet signed/anchored/"
-                "published) — see get(kind='draft', id=<slug>, "
-                "view='hygiene').",
+                'published) — see get {"path": "draft/get", "id": "<slug>", "view": "hygiene"}'
+                ".",
             )
 
     # Conditions-completeness advisory (claim-conditions-completeness.md
@@ -394,8 +395,8 @@ def _dispatch(ctx: Any, spec: Any) -> None:
                 "job_event",
                 f"advisory: {len({c.chunk_id for c in gap_cites})} bullet(s) cite "
                 f"{len({c.hub_ref_id for c in gap_cites})} claim hub(s) whose "
-                "statement omits must-state conditions — see get(kind='draft', "
-                f"id='dr{ref.id}', view='hygiene'); fix with precis taproot "
+                f"statement omits must-state conditions — see {render_verb('get', 'draft', id=f'dr{ref.id}', view='hygiene')}"
+                f"; fix with precis taproot "
                 f"conditions-sweep --draft {ref.id}.",
             )
     except Exception:  # an advisory must never fail an export

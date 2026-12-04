@@ -26,6 +26,7 @@ from precis.alerts import (
 from precis.dispatch import Hub
 from precis.errors import Unsupported
 from precis.handlers.alert import AlertHandler
+from precis.mcpd.verbcall import render_verb
 from precis.store import Store
 from precis.store.types import Tag
 from tests.conftest import id_of
@@ -1143,7 +1144,7 @@ def test_handler_composite_id_open_shows_live_row_and_recurrence(
     assert f"open: alert {aid} · severity critical · seen_count 1" in body
     assert "no heartbeat 40min" in body
     assert "recurrence: 1 row(s)" in body
-    assert f"get(kind='alert', id={aid}, view='detail')" in body
+    assert f"{render_verb('get', 'alert', id=aid, view='detail')}" in body
 
 
 def test_handler_composite_id_splits_on_first_slash(hub: Hub, store: Store) -> None:
@@ -1261,7 +1262,7 @@ def test_handler_health_view_terse_ok_rows(hub: Hub, monkeypatch: Any) -> None:
     assert "- watchdog:reading/card_forge [warn, 82.1h of 170h]" in body
     # gr489194: the critical count names its alerts; the cap overflow points on
     assert "## open critical (2)\n- al489172 cedar host-dark" in body
-    assert "- more: get(kind='alert', id='/open')" in body
+    assert '- more: get {"path": "alert/get", "id": "/open"}' in body
 
 
 def test_tag_verb_add_resolved_replaces_open(hub: Hub, store: Store) -> None:

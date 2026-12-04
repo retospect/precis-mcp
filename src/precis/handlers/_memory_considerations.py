@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.store import Store
 from precis.store.types import Ref
@@ -107,8 +108,8 @@ def _stale_line(v: Any, titles: dict[int, str]) -> str:
     else:
         note = (
             f"REOPEN — {v.stale} changed since the judgment; re-judge "
-            "it through rel='considered', or link(mode='remove') to "
-            "withdraw"
+            "it through rel='considered', or "
+            'create {"path": "memory/link", "mode": "remove"} to withdraw'
         )
     return f"{head}\n  {note}"
 
@@ -136,10 +137,7 @@ def render_considerations(
     if not verdicts:
         sections.append(
             "\nNo considered verdicts yet. Record one:\n"
-            f"  link(kind={ref.kind!r}, id={handle}, target='<source>', "
-            "rel='considered', reason='why it does (not) fit', "
-            "meta={'verdict': 'useful|not-useful|uncertain', "
-            "'depth': 'abstract'})"
+            f"  {render_verb('link', ref.kind, id=handle, target='<source>', rel='considered', reason='why it does (not) fit', meta={'verdict': 'useful|not-useful|uncertain', 'depth': 'abstract'})}"
         )
     else:
         if current:
@@ -174,10 +172,7 @@ def render_considerations(
         last = offset + len(history)
         window = f"{first}–{last} of {total}"
         if total > len(history):
-            window += (
-                f" — page with get(kind={ref.kind!r}, id={handle}, "
-                "view='considerations', args={'limit': <n>, 'offset': <m>})"
-            )
+            window += f" — page with {render_verb('get', ref.kind, id=handle, view='considerations', limit='<n>', offset='<m>')}"
         sections.append(
             f"\nJudgment history ({window} — every judgment is kept; "
             "the edge shows only the newest):\n"

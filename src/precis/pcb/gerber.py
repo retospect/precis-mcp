@@ -1001,7 +1001,7 @@ def synthesized_pad_reasons(model: dict[str, Any]) -> list[str]:
 #: the rows :func:`synthesized_pad_reasons` named, then the preview
 #: escape.
 SYNTHESIZED_PAD_FIX = (
-    "Fix: put(kind='pcb', args={'op':'footprint','part':'<lcsc>'}) pulls or "
+    'Fix: create {"path": "pcb/put", "op": "footprint", "part": "<lcsc>"} pulls or '
     "authors the real footprint (args.footprint takes a {pads, pin_map} "
     "row); or pass allow_synthesized=True for a preview-only export."
 )

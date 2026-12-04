@@ -15,15 +15,14 @@ Origin: the 2026-10-17 misuse audit and gr494831 (umbrella), gr494725.
    names it.
 2. **A refusal names the fix.** Every `raise <PrecisError>` in a handler
    carries `next=` (one copy-pasteable call) or `options=` (the closed
-   vocabulary), or its message already points at `get(kind='skill', ...)`.
+   vocabulary), or its message already points at `get {"path": "skill/get"}`.
    `next=` is a call that works, not prose ("try again" is not a next).
 3. **Scope by kind.** Ids share one global ref space. A verb on
    `kind=X` never touches a ref of another kind: resolve it through the
    kind-scoped lookup first, so a foreign id is `NotFound`/`Gone` with
    options, not a success message about the wrong object.
 4. **Wider blast radius, explicit door.** Anything that retires a whole
-   document or ends a lifecycle needs its own confirm (`args={'confirm':
-   ...}`) or lifecycle door, not a default path.
+   document or ends a lifecycle needs its own confirm (`"confirm": "<confirm>"`) or lifecycle door, not a default path.
 5. **Validate before writing.** Parse tags/args and check preconditions
    before the first write; a call that raises changed nothing.
 6. **No silent drops.** An accepted kwarg is read; an unread one is
@@ -64,7 +63,7 @@ never a cursor to page through (`src/precis/_result_budget.py`,
 
 A `get` with an ID list is an explicit read and bypasses the context cap.
 Batch block readers page at `PRECIS_MAX_BODY_BYTES` by default. Dispatch
-checks the allowlist for `args={'max_bytes': N}` before routing. Batch
+checks the allowlist for `"max_bytes": "<N>"` before routing. Batch
 handlers pass their validated cap through `Response.stated_max_bytes`.
 
 Every row requires an explicit `kind`. Batch rows require a nonempty ID
@@ -200,7 +199,7 @@ A `slice:`-shaped principal that fails the grammar is refused
   `error_type='SliceScopeWouldRefuse'` carrying the verdict's k=v line
   (`role= rule= verb= kind= target=`) in `error_head`, plus a
   `precis.slice_scope` log line. Same `Denied`-row shape under enforce,
-  so `get(kind='agentlog', id='/scope?…')` reads both identically.
+  so `get {"path": "agentlog/get", "id": "/scope?…"}` reads both identically.
 - `enforce` — the write refuses with `Denied` whose first line is the
   same k=v line; `next=` tells the slice to put it in its final message
   (the worker records it) and `options=` lists what the role may write
@@ -236,7 +235,7 @@ Low ok% means the `next=` did not land.
 `dispatch` retries lock-not-available, pool-timeout, serialization and
 deadlock faults up to 3 tries with jittered backoff, only for calls that
 are safe to replay: `get`/`search` on local-database kinds (not kinds that
-call a paid or outside service), and `put(kind='job', idem_key=...)` (job
+call a paid or outside service), and `create {"path": "job/put", "idem_key": "<idem_key>"}` (job
 puts dedupe on an active key). `edit`/`delete`/`tag`/`link` and any other
 `put` never replay, since a handler may have committed one step before the
 fault.

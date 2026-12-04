@@ -1,0 +1,9 @@
+def f(pid, kind, ws, slug, n, q):
+    a = f"get(kind='paper', id={pid!r})"
+    b = f"get(kind={kind!r}, id='{pid}', view='toc')"
+    c = f"get(kind='draft', id='ws-{ws}--{slug}')"
+    d = f"search(kind='memory', q={q!r}, limit={n})"
+    e = f"edit(kind='quest', id='qu{n}', args={{'title': {q!r}, 'k': 'v'}})"
+    g = f"get(id={pid!r})"
+    h = f"literal {{braces}} and get(kind='paper', id='pa1')"
+    return a, b, c, d, e, g, h

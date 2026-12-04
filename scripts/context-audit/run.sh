@@ -128,7 +128,7 @@ Follow scripts/context-audit/PROCEDURE.md exactly, Step 1 through the final
 tally (Step 0 — capture — has already run; out/manifest.json under
 scripts/context-audit/ lists this run's artifacts). Apply
 scripts/context-audit/RUBRIC.md to every non-skipped artifact. Dedup-check
-before filing any gripe (search(kind='gripe', ...)) and file only genuinely
+before filing any gripe (search {\"t\": \"gripe\", ...}) and file only genuinely
 new defects, tagged as PROCEDURE.md Step 1c specifies. Read
 scripts/context-audit/CATALOG.md if you need the catalog's 'why' for a
 row.

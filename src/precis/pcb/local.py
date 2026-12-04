@@ -417,7 +417,7 @@ FOOTPRINT_CACHE_NAME = "footprints.json"
 #: The export call a footprint-cache miss names — the read-only door that
 #: produces the document ``footprints.json`` holds.
 FOOTPRINT_EXPORT_CALL = (
-    "get(kind='pcb', id={slug!r}, view='footprints', args={{'format':'json'}})"
+    'get {{"path": "pcb/get", "id": {slug}, "view": "footprints", "format": "json"}}'
 )
 
 
@@ -637,7 +637,7 @@ def _design(board: Any, catalog: dict[str, dict[str, Any]] | None) -> _Design:
             "set %s=<path>)",
             len(missing),
             ", ".join(missing),
-            FOOTPRINT_EXPORT_CALL.format(slug=slug),
+            FOOTPRINT_EXPORT_CALL.format(slug=json.dumps(slug, ensure_ascii=False)),
             FOOTPRINT_CACHE_NAME,
             FOOTPRINT_CACHE_ENV,
         )

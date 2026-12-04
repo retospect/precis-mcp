@@ -87,7 +87,7 @@ def test_quest_log_group_uses_existing_cap_and_expansion(store: Any) -> None:
     out = render_eye(store, f"st{structure.id}", "fisheye+1hop")
     assert "  quest log — why (10):" in out
     assert "… +2 more" in out
-    assert "q='quest log — why'" in out
+    assert '"q": "quest log — why"' in out
     assert f"ql{entries[9]}" not in out
 
     expanded = render_eye(

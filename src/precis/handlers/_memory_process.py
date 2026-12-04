@@ -47,6 +47,7 @@ from precis.handlers._memory_processing import (
     _categorization,
     _keywords,
 )
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import Response
 from precis.store import Store
 from precis.store._chunks_ops import header_card_text
@@ -86,14 +87,11 @@ class _Receipt:
 
 
 def _inspect(ref_id: int) -> str:
-    return f"get(kind='memory', id={ref_id}, view='processing')"
+    return f"{render_verb('get', 'memory', id=ref_id, view='processing')}"
 
 
 def _call(ref_id: int, action: str) -> str:
-    return (
-        f"put(kind='memory', id={ref_id}, mode='process', "
-        f"args={{'stages': ['embeddings'], 'action': '{action}'}})"
-    )
+    return f"{render_verb('put', 'memory', id=ref_id, mode='process', stages=['embeddings'], action=str(action))}"
 
 
 def _rows(conn: Connection, ref_id: int) -> list[dict[str, Any]]:
@@ -333,7 +331,7 @@ def process_memory(
         ).fetchone()
         if ref is None:
             raise NotFound(
-                "live memory not found", next="search(kind='memory', q='<topic>')"
+                "live memory not found", next='search {"t": "memory", "q": "<topic>"}'
             )
         # Workers claim chunks with FOR UPDATE; taking the same lock closes
         # the check/invalidate race without deleting their durable leases.
@@ -393,7 +391,7 @@ def process_memory(
             if receipt.job_id is not None:
                 hints.append(
                     (
-                        f"get(kind='job', id={receipt.job_id})",
+                        f"{render_verb('get', 'job', id=receipt.job_id)}",
                         "inspect the worker request; job success alone is not readiness",
                     )
                 )
@@ -426,7 +424,7 @@ def process_memory(
                 )
                 hints.append(
                     (
-                        "get(kind='skill', id='precis-job-help')",
+                        'get {"path": "skill/get", "id": "precis-job-help"}',
                         "processing controls and unsupported stage next steps",
                     )
                 )

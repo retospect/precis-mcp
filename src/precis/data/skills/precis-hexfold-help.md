@@ -9,7 +9,7 @@ answers:
   - how do I check a hexfold spec without minting a block?
   - what do the hexfold check codes mean?
   - how do I tile an authored smooth surface (sheet with tube features) with carbon?
-applies-to: put/edit (kind='se', op='generate')
+applies-to: se/put, se/edit (op='generate')
 status: active
 tags: verbs, design
 kinds: se
@@ -94,9 +94,9 @@ not bond/seam/terminate lines (`opening.combined`) or `fit` (`opening.fit`).
 
 ## Iterating: check, then edit
 
-`fidelity="check"` on a `put` still creates the (empty) design row, and
-a second `put` on the same id is a **full replace** that drops the minted
-block. Iterate with `edit(kind='se', id=..., ops=[...])` once the design
+`fidelity="check"` on an `se/put` still creates the (empty) design row, and
+a second `se/put` on the same id is a **full replace** that drops the minted
+block. Iterate with `create {"path": "se/edit", "id": "<id>", "ops": []}` once the design
 exists. A refused spec comes back as `line:col: message` (ParseError —
 including `unknown parameter 'length' for tube — known: hand, len, m, n`
 for an unknown keyword) or as the rendered report (ERROR findings);
@@ -104,8 +104,7 @@ for an unknown keyword) or as the rendered report (ERROR findings);
 spec.
 
 After minting, the build report (`extent.snap`, `fit.propagated`,
-`seam.rings`, …) is under `get(kind='se', id=..., view='block',
-args={'block': '<block>'})` → "## generated". It is build-time evidence —
+`seam.rings`, …) is under `get {"path": "se/get", "id": "<id>", "view": "block", "block": "<block>"}` → "## generated". It is build-time evidence —
 the bound structure's CURRENT validator read shows beside it (`validator:`
 in the se tree, `view='block'`, `/se/<slug>`); a clean report does not
 certify the geometry. Before minting, run the same spec with
@@ -245,11 +244,12 @@ either is absent or the pair has no registered joiner — today only
 `("sp2-hex", "sp2-hex")`, two hexfold rims, is wired).
 
 **Probe without minting:** add `"dry_run": true` to the join and send it
-alone in an `edit` call. It resolves, composes and reports exactly as the
+alone in an `se/edit` call. It resolves, composes and reports exactly as the
 real join would, then writes nothing — no composite, no structure, no
 revision, the design byte-identical. The reply carries the build-report
 table and the per-side catalogue resolution in the same form
-`get(view='report')` / `get(view='catalogue')` show for the minted block,
+`get {"path": "se/get", "id": "<id>", "view": "report"}` /
+`get {"path": "se/get", "id": "<id>", "view": "catalogue"}` show for the minted block,
 so a green dry run predicts what those views will say. Errors
 (`join.lattice`, `seam.mismatch`, an ERROR finding) raise as for a real
 join.
@@ -314,8 +314,7 @@ across a part-graph *cycle* is a later slice (joins chain linearly).
 
 ## Relax a block — `fidelity='xtb'`
 
-GFN2-xTB, the relaxer of record: `edit(kind='structure',
-id='<design>-<block>', ops=[{'op':'relax','fidelity':'xtb'}])` on the bound
+GFN2-xTB, the relaxer of record: `create {"path": "structure/edit", "id": "<design>-<block>", "ops": [{"op": "relax", "fidelity": "xtb"}]}` on the bound
 structure (the block's `realization:` slug); `view='block'` then reports
 the rung, not `fidelity=stick`. The rung never runs inside the call: it
 always mints a `struct_relax` job on the compute group and returns its id
@@ -324,8 +323,7 @@ failing `infra` with "no backend" means the node lacks the tblite wheel.
 
 An **assembled** block (tunnel-reservoirs, fuse/opening builds) instead
 takes the `hexfold_relax` job (plugin spec, `ssh_node`): mint it with
-`put(kind='job', job_type='hexfold_relax', parent_id=<structure ref>,
-params={'structure_ref_id': <id>})` — it polishes the whole block
+`create {"path": "job/put", "job_type": "hexfold_relax", "parent_id": "<structure ref>", "params": {"structure_ref_id": "<id>"}}` — it polishes the whole block
 (`polish`, `ml` default), relaxes each junction as an H-capped fragment
 with a frozen buffer (`fragment`, `xtb` default — GFN2 only where the
 physics matters), writes the geometry as

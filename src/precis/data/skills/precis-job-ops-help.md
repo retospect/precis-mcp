@@ -12,7 +12,7 @@ answers:
   - how do I extend a live job's wall budget or wake a waiting_time job?
   - how do I retry a failed job and clear its child-failed tag?
   - what job statuses are there and what does waiting_ask_user mean?
-applies-to: put/tag (kind='job'); tag (kind='todo') for child-failed parks
+applies-to: job/put, job/tag; todo/tag for child-failed parks
 tags: workflow, verbs, troubleshooting
 kinds: job, todo
 status: active
@@ -20,8 +20,8 @@ status: active
 
 # precis-job-ops-help — steer, cancel and unpark a job
 
-Lifecycle operations on a `kind='job'` ref once it exists: the
-`tag`-driven cancel, mint-time `prio=`/`origin=` scheduling,
+Lifecycle operations on a `job` ref once it exists: the
+`job/tag`-driven cancel, mint-time `prio=`/`origin=` scheduling,
 `mode='retarget'`/`'setting'`/`'extend'`/`'wake'`/`'retry'`/
 `'garden-reject'` modes,
 sweeper guards, and the full `STATUS:` vocabulary including
@@ -32,7 +32,7 @@ reading the queue in [[precis-job-find-help]].
 ## Stop a job that's taking too long
 
 ```python
-tag(kind="job", id=101, add=["STATUS:cancel_requested"])
+create {"path": "job/tag", "id": 101, "add": ["STATUS:cancel_requested"]}
 # worker SIGTERMs at the next safe point; final tag is STATUS:cancelled
 # a still-queued (never claimed) job goes straight to STATUS:cancelled
 # a parked job (STATUS:waiting_*) is cancelled where it sits by the wake runner
@@ -50,7 +50,7 @@ gone — its process slot recycled or the host rebooted — cancels after
 the poll finds no outcome to record. The remote process is never stopped
 by tagging alone.
 
-Agents drive only these `tag` edges: queued|yielded ->
+Agents drive only these `job/tag` edges: queued|yielded ->
 cancel_requested|cancelled;
 running/submitted/waiting_* -> cancel_requested|failed; cancel_requested ->
 cancelled. Any other STATUS (running, succeeded, queued) is
@@ -75,14 +75,10 @@ was promoted starts that class fresh. Among jobs without a score, the
 lane deficit and age decide. The
 `queue:` lines on a queued job report position from the same rank keys
 minus the deficit, so a shown position is advisory. Two mint-time
-knobs (both ride `args=` on the advertised `put` schema):
+knobs (both are plain arguments of `job/put`):
 
 ```python
-put(kind='job',
-    args={'parent_id': <todo>, 'job_type': 'survey_extract',
-          'origin': 'background',   # meta.origin scheduling class:
-                                    # human > agent > recurring > background
-          'prio': 8})               # refs.prio, 1..10 — lower = hotter (NULL reads 5)
+create {"path": "job/put", "parent_id": "<todo>", "job_type": "survey_extract", "origin": "background", "prio": 8}  # origin: scheduling class, human > agent > recurring > background; prio: refs.prio, 1..10 — lower = hotter (NULL reads 5)
 ```
 
 * `origin=` overrides the context-derived class. An agent's put derives
@@ -96,7 +92,7 @@ put(kind='job',
   background). Inside a class, an aged job gains one prio band per
   ~10 min queued, so a high-number prio still can't starve — it just
   claims after fresher work first.
-* Reprioritise a live job with `tag(kind='job', id=N, prio=M)` — works
+* Reprioritise a live job with `create {"path": "job/tag", "id": "<N>", "prio": 3}` — works
   on any non-terminal job (queued, running, `waiting_*`; the write
   lands on the row's next claim/re-queue). A terminal job refuses:
   nothing claims it again. `prio=`/`origin=` on `mode='retry'` /
@@ -109,8 +105,7 @@ A queued job pinned by `params.target_node` waits for that node even when
 another is idle. Move the pin (queued jobs only):
 
 ```python
-put(kind='job', id=<queued_job_id>, mode='retarget',
-    args={'params': {'target_node': '<host>'}}, text='<why>')
+create {"path": "job/put", "id": "<queued_job_id>", "mode": "retarget", "params": {"target_node": "<host>"}, "text": "<why>"}
 ```
 
 It refuses a job that is not `STATUS:queued` or not pinned, a node whose
@@ -158,18 +153,11 @@ the audited setter — `reason=` is required and the change (who, old →
 new, why) lands in `worker_logs`:
 
 ```python
-put(kind='job', mode='setting',
-    args={'key': 'claim.max_running.derived_drain', 'value': 4,
-          'reason': '<why>'})
-put(kind='job', mode='setting',
-    args={'key': 'claim.slicing.job_inproc', 'unset': True,
-          'reason': '<why>'})
+create {"path": "job/put", "mode": "setting", "key": "claim.max_running.derived_drain", "value": 4, "reason": "<why>"}
+create {"path": "job/put", "mode": "setting", "key": "claim.slicing.job_inproc", "unset": true, "reason": "<why>"}
 # a person's own VM ruled a permanent resident (its sibling under
 # another user still counts):
-put(kind='job', mode='setting',
-    args={'key': 'census.resident.gate:reto:'
-                 'com.example.VirtualMachine',
-          'value': True, 'reason': '<why>'})
+create {"path": "job/put", "mode": "setting", "key": "census.resident.gate:reto:com.example.VirtualMachine", "value": true, "reason": "<why>"}
 ```
 
 The key must name a real job_type / executor (`claim.*`) or parse as
@@ -178,7 +166,7 @@ type (`census.resident.*` takes only `True`; the key is checked for its shape on
 Web sources, every worker source (`precis-worker*`, `asa-*`), and calls
 inside a background pass are denied.
 Read the live overrides next to their code defaults with
-`get(kind='job', id='/claim')` ([[precis-job-observe-help]]), which also
+`get {"path": "job/get", "id": "/claim"}` ([[precis-job-observe-help]]), which also
 lists every resident declared through the setting with who declared it
 and why.
 
@@ -208,7 +196,7 @@ control-class waits past the bound (gr592211: a ~50-deep
 and `factory_rescue_tick` queued a full drain per turnover). The fix is
 the per-host `claim.max_running.<job_type>` cap — `derived_drain`
 defaults to 2 running per host — so the alert means the cap isn't
-holding (check `get(kind='job', id='/claim')` and the host's claimants)
+holding (check `get {"path": "job/get", "id": "/claim"}` and the host's claimants)
 or the lane is otherwise wedged.
 
 ## Extend a live job's wall budget and deadline
@@ -219,14 +207,11 @@ from `params.resources.wall_seconds` + the executor margin). To give a
 live job more time **without resetting elapsed time or restarting the
 compute**, extend both stored fields in place — one job, or every live
 job under a tree (`under=` resolves the same member+link set as
-`search(kind='job', under=…)`):
+`search {"t": "job", "under": "<under>"}`):
 
 ```python
-put(kind='job', id=<job>, mode='extend',
-    args={'seconds': 86400, 'reason': '<why>'})
-put(kind='job', mode='extend',
-    args={'under': 'qu164903', 'job_type': 'autocatpath_seed',
-          'seconds': 86400, 'reason': '<why>'})
+create {"path": "job/put", "id": "<job>", "mode": "extend", "seconds": 86400, "reason": "<why>"}
+create {"path": "job/put", "mode": "extend", "under": "qu164903", "job_type": "autocatpath_seed", "seconds": 86400, "reason": "<why>"}
 ```
 
 Each call adds `seconds` (1..604800 — a week; a bigger push takes a
@@ -241,18 +226,18 @@ named (`under=`); a live job with neither field has nothing to extend.
 itself truncates rather than extending a silently incomplete set
 (narrow the root or use `job_type=`). The response lists every job's
 old→new `wall_seconds` and
-`deadline`; both fields also ride the `get(kind='job', id=N)` status
+`deadline`; both fields also ride the `get {"path": "job/get", "id": "<N>"}` status
 card as `resources.wall_seconds:` / `deadline:`.
 
 ## Wake a time-parked job now
 
-`put(kind='job', id=N, mode='wake', args={'reason': '<why>'})` re-queues a
+`create {"path": "job/put", "id": "<N>", "mode": "wake", "reason": "<why>"}` re-queues a
 `STATUS:waiting_time` job immediately, clearing its stale lease and recording
 the caller and reason in a job event.
 It refuses other statuses and mint arguments; use `mode='retry'` for a failed job.
 Waits whose `wake_when.payload.why` contains `quota` or `pause` (case-insensitive)
-are protected unless you explicitly pass `args={'force': True,
-'reason': '<why>'}`.
+are protected unless you explicitly pass `"force": true,
+"reason": "<why>"`.
 
 ## Why is my hand-minted job queued forever?
 
@@ -267,11 +252,11 @@ running on the executor, no log line, and the job card does not name
 the parent's tag. Inspect the parent before minting another job:
 
 ```python
-get(kind='todo', id=<parent>, view='raw')
+get {"path": "todo/get", "id": "<parent>", "view": "raw"}
 # Clear a failed-child park before minting (preferred: retry the failed job).
-put(kind='job', id=<failed_job>, mode='retry')
+create {"path": "job/put", "id": "<failed_job>", "mode": "retry"}
 # Manual alternative for a child-failed:<job> park:
-tag(kind='todo', id=<parent>, remove=['child-failed:<job>'])
+create {"path": "todo/tag", "id": "<parent>", "remove": ["child-failed:<job>"]}
 ```
 
 Retry details below cover `child-failed-final`; other exclusion tags
@@ -288,7 +273,7 @@ don't keep getting re-picked. The sweeper auto-unparks bounded
 *now* rather than *eventually*
 — and mandatory only once `child-failed-final` is latched.
 
-Before calling `put(kind='job', id=<failed_job_id>, mode='retry')`,
+Before calling `create {"path": "job/put", "id": "<failed_job_id>", "mode": "retry"}`,
 verify that the root cause has cleared or that your retry settings
 address it. For example, after a planner service outage, look for a
 recent `plan_tick` with `STATUS:succeeded` on the affected route. If
@@ -302,7 +287,7 @@ the cause persists, the fresh attempt will fail again.
 # sweeper), retry strips that latch too and resets the unpark budget
 # in the same call — so this is the one recipe that unparks a
 # child-failed-final leaf without knowing the tag names.
-put(kind='job', id=<failed_job_id>, mode='retry')
+create {"path": "job/put", "id": "<failed_job_id>", "mode": "retry"}
 
 # Change the model at the same time (opus | sonnet | haiku). This
 # swaps the parent todo's meta.llm_tier before clearing the bubble,
@@ -312,15 +297,13 @@ put(kind='job', id=<failed_job_id>, mode='retry')
 # model. The web Todo tab exposes the same thing as a "Retry" button
 # (with a model dropdown) on failed job rows — turn on "+ show closed
 # jobs" to see them.
-put(kind='job', id=<failed_job_id>, mode='retry',
-    args={'model': 'sonnet'})
+create {"path": "job/put", "id": "<failed_job_id>", "mode": "retry", "model": "sonnet"}
 
 # The parent's meta.llm_select pin (placement/thinking/effort/
 # temperature) survives a plain retry — the ack names it when it
 # does. A surviving placement='local' pin re-mints the same failure;
 # override it in the same call:
-put(kind='job', id=<failed_job_id>, mode='retry',
-    args={'placement': 'cloud'})
+create {"path": "job/put", "id": "<failed_job_id>", "mode": "retry", "placement": "cloud"}
 # select={...} is the full-knob form; placement= is its one-key
 # shorthand and wins the placement key when both are given.
 
@@ -331,7 +314,7 @@ put(kind='job', id=<failed_job_id>, mode='retry',
 # Option B (manual equivalent): clear the bubble by hand. A failed
 # child is terminal, so it does NOT block re-mint — deleting it is
 # optional cleanup, not required.
-tag(kind='todo', id=<parent_id>, remove=['child-failed:<failed_job_id>'])
+create {"path": "todo/tag", "id": "<parent_id>", "remove": ["child-failed:<failed_job_id>"]}
 # If the leaf is terminally parked (has child-failed-final too), you
 # MUST remove BOTH tags in ONE call — removing child-failed-final
 # alone does not stick: the sweeper re-latches it on its next cycle
@@ -340,9 +323,8 @@ tag(kind='todo', id=<parent_id>, remove=['child-failed:<failed_job_id>'])
 # the unpark budget; the manual two-tag removal leaves unpark_attempts
 # at the cap, so one more failure re-latches child-failed-final
 # immediately.
-tag(kind='todo', id=<parent_id>,
-    remove=['child-failed-final', 'child-failed:<failed_job_id>'])
-# (optionally) delete(kind='job', id=<failed_job_id>)
+create {"path": "todo/tag", "id": "<parent_id>", "remove": ["child-failed-final", "child-failed:<failed_job_id>"]}
+# (optionally) destroy {"path": "job/delete", "id": "<failed_job_id>"}
 # Dispatch worker mints a fresh job on the next tick.
 ```
 
@@ -404,7 +386,7 @@ the matching tag to disappear and re-queues the job to `STATUS:queued`
 so the next slice resumes from the checkpoint.
 
 Answer the pending question by clearing the matching tag on the job
-(`tag(kind='job', id=42, remove=['ask-user:<phase>:<slug>'])`) once
+(`create {"path": "job/tag", "id": 42, "remove": ["ask-user:<phase>:<slug>"]}`) once
 you've decided. This is the job-level sibling of the todo-level
 `ask-user`/`ask-user:<question>` open tag a dispatched agent tags on
 its own todo to yield the same way — see `precis-todo-tree-help`,

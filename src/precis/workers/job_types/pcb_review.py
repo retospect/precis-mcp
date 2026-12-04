@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any
 from precis.checklist.pcb import MECH_ENV_CHECKLIST, MECH_ENV_INPUT, PcbBridge
 from precis.checklist.status import NOT_CHECKABLE
 from precis.errors import BadInput
+from precis.mcpd.verbcall import render_verb
 from precis.pcb import check_run, review
 from precis.workers.job_types import JobTypeSpec
 
@@ -194,7 +195,7 @@ def _dispatch(ctx: DispatchContext, spec: JobTypeSpec) -> None:
         + (f"; {'; '.join(tail)}" if tail else "")
         + f"\n{check_line}\n"
         + "\n".join(f"- {line}" for line in lines)
-        + f"\nNext: get(kind='checklist', target='pcb:{slug}')\n",
+        + f"\nNext: {render_verb('get', 'checklist', target=f'pcb:{slug}')}\n",
     )
 
 

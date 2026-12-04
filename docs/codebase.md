@@ -17,8 +17,9 @@
 A **dark factory for research**: it ingests literature (papers, patents,
 books), builds a queryable knowledge substrate, and runs perpetual
 agent-driven work over it across a small Mac/Linux cluster. The repo *is*
-an MCP server — `precis serve` exposes seven verbs over ~50 content kinds;
-cluster agents operate the product through those verbs. (That product
+an MCP server — `precis serve` exposes four tools (`get`, `search`, `create`,
+`destroy`) over ~50 content kinds, each operation a `<kind>/<verb>` path;
+cluster agents operate the product through those tools. (That product
 surface is **not** a dev aid for this repo — see the "Two surfaces" note in
 `CLAUDE.md`.)
 
@@ -83,7 +84,7 @@ available during a database outage.
 `AUTO_MIGRATE_LOCK_KEY`), `PRECIS_SKIP_SCHEMA_CHECK` is the emergency
 bypass.
 
-`get(kind='schema')` browses the deployed public catalog. Relation definitions
+`get {"path": "schema/get"}` browses the deployed public catalog. Relation definitions
 link both directions of foreign keys. Separate views report aggregate
 statistics and count top-level keys for a selected JSONB column.
 
@@ -405,7 +406,8 @@ The script-side ``Board.check()`` runs the stdlib ``precis_geom.pcb_motifs``
 registry on declared netlist topology; motif checks share ``CheckFinding``
 with the builder's pin checks and require no server or copper geometry.
 
-Surfaces on top: the **MCP server** (`precis serve`, the 7 verbs — the
+Surfaces on top: the **MCP server** (`precis serve`, the four-tool `dispatch`
+surface, `typed` (the seven verb tools) until the switch — the
 product; network transports gate on `PRECIS_MCP_TOKEN`; `PRECIS_MCP_PROFILE=command`
 swaps the typed surface for one `precis(command, text=)` tool over the same
 dispatcher — `tools/command_parser.py`; on this dev machine every Claude Code
@@ -587,7 +589,7 @@ PDF stays with the batch, and the presentation reader shows the OCR text.
 If Crossref is unavailable, the watcher keeps the marker so startup
 backfill can retry the reference harvest from the stored slides.
 From an interactive session, attach a source talk to its draft section
-with `link(kind="draft", id="dc123", target="pres:pr456", rel="derived-from")`.
+with `create {"path": "draft/link", "id": "dc123", "target": "pres:pr456", "rel": "derived-from"}`.
 Use the section's live chunk handle from the draft's TOC and the talk's
 presentation handle.
 
@@ -632,7 +634,7 @@ Most work lands at one of these. Each has a convention that bites:
   transaction. `src/precis/workers/memory_retirement.py::run_memory_retirement_pass`
   backfills prior retirements and files a memory rewrite todo with the
   successor context and lexical query to replay at pickup.
-- **Qualify a proposed claim** → `put(kind='finding', mode='directed_mint')`
+- **Qualify a proposed claim** → `create {"path": "finding/put", "mode": "directed_mint"}`
   previews qualification and placement against a live evidence chunk.
   See `src/precis/taproot/directed.py::directed_mint`.
 - **Ingest needs worker-side follow-up** → `precis.ingest` may not
@@ -662,7 +664,7 @@ Most work lands at one of these. Each has a convention that bites:
 ## Where to go deeper
 
 - Present-state + why per subsystem → the owning package's `__init__.py` docstring (map above)
-- Coined/overloaded terms → the repo-dev vocabulary taxonomy, `search(kind='taxon', q='<term>', args={'under': 'tn559460'})`
+- Coined/overloaded terms → the repo-dev vocabulary taxonomy, `search {"t": "taxon", "q": "<term>", "under": "tn559460"}`
 - Why a decision is the way it is → the owning package docstring's "why" lines (history: `git log`)
 - Schema → `docs/reference/schema.md` (generated from the live DB by
   `scripts/gen-schema`, whose `--check` counts the migrations it lags;

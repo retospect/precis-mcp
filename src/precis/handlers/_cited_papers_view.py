@@ -31,6 +31,7 @@ from precis.export.citation_table import (
     check_citations,
 )
 from precis.format import render_agent_table
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.utils import handle_registry
 
@@ -51,24 +52,24 @@ _SCHEMA = [
 ]
 
 
-def _view_call(slug: str, extra: str) -> str:
-    return f"get(kind='draft', id={slug!r}, view='cited-papers', args={{{extra}}})"
+def _view_call(slug: str, **extra: Any) -> str:
+    return render_verb("get", "draft", id=slug, view="cited-papers", args=extra)
 
 
 def _next_check(row: CitationRow, slug: str) -> str:
     if not row.checkable:
         paper_id = row.paper.slug or row.handle
-        return f"edit(kind='paper', id={paper_id!r}, doi='<doi>')"
-    return _view_call(slug, f"'check': {row.handle!r}")
+        return f"{render_verb('edit', 'paper', id=paper_id, doi='<doi>')}"
+    return _view_call(slug, check=row.handle)
 
 
 def _next_fetch(row: CitationRow) -> str:
     if row.fulltext:
         return ""
     if row.paper.doi:
-        return f"put(kind='paper', doi={row.paper.doi!r})"
+        return f"{render_verb('put', 'paper', doi=row.paper.doi)}"
     paper_id = row.paper.slug or row.handle
-    return f"put(kind='paper', id={paper_id!r}, args={{'pdf_url': '<url>'}})"
+    return f"{render_verb('put', 'paper', id=paper_id, pdf_url='<url>')}"
 
 
 def _row(row: CitationRow, slug: str) -> dict[str, str]:
@@ -99,7 +100,7 @@ def _parse_check(raw: Any) -> str | int | None:
     if parsed is None or parsed[0] != "paper" or parsed[1]:
         raise BadInput(
             f"check={raw!r} is neither 'unchecked' nor a paper handle",
-            next="args={'check': 'pa<id>'} or args={'check': 'unchecked'}",
+            next='"check": "pa<id>" or "check": "unchecked"',
         )
     return parsed[2]
 
@@ -152,5 +153,5 @@ def render_cited_papers_view(
     )
     if counts["unchecked"]:
         lines.append("")
-        lines.append("next: " + _view_call(slug, "'check': 'unchecked'"))
+        lines.append("next: " + _view_call(slug, check="unchecked"))
     return Response(body="\n".join(lines).rstrip() + "\n")

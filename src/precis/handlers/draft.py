@@ -10,7 +10,8 @@ addresses are the immutable ``chunk_id`` (hierarchy in
 touches text, and a text edit bumps ``content_sha`` so derived rows
 re-derive instead of going stale. The handler wraps the
 :class:`~precis.store._draft_ops.DraftStore` store ops (``store.drafts``)
-behind the existing seven verbs — **no new verbs**:
+behind the existing path verbs (``draft/put``, ``draft/get``, …) — **no new
+verbs**:
 
 - ``put``   — create a draft (`project=`, born with a title heading) or
   add a chunk (`chunk_kind=`, `text=`, placed by `at=`; `id=` may be a
@@ -86,6 +87,7 @@ from precis.handlers._slug_ref_shared import (
     render_slug_ref_list,
     resolve_live_slug_ref,
 )
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import ArgsSpec, Handler, KindSpec
 from precis.response import Response, ResponseImage
 from precis.store import SEMANTIC_DISTANCE_FLOOR, Link, Ref
@@ -245,7 +247,7 @@ def _table_has_stable_ids(table: Any) -> bool:
 
 def _table_read_hint(dc: str) -> str:
     return (
-        f"get(kind='draft', id={dc!r}, view='table', args={{'limit': 10}}); "
+        f"{render_verb('get', 'draft', id=dc, view='table', limit=10)}; "
         "use cols=['<column>'] to project columns or "
         "where='<column> == <value>' to filter rows"
     )
@@ -450,7 +452,7 @@ def _sanitize_svg_bytes(raw: bytes) -> bytes:
         raise BadInput(
             f"invalid SVG figure: {err}",
             next="fix the SVG markup at the error named above, then retry the "
-            "same put(kind='draft', …, image=<b64>)",
+            'same create {"path": "draft/put", "image": "<b64>"}',
         )
     try:
         return sanitize_svg(text).encode("utf-8")
@@ -458,7 +460,7 @@ def _sanitize_svg_bytes(raw: bytes) -> bytes:
         raise BadInput(
             f"invalid SVG figure: {exc}",
             next="fix the SVG markup at the error named above, then retry the "
-            "same put(kind='draft', …, image=<b64>)",
+            'same create {"path": "draft/put", "image": "<b64>"}',
         ) from exc
 
 
@@ -479,7 +481,7 @@ def _coerce_authoring(v: bool | str) -> bool:
         return False
     raise BadInput(
         f"authoring={v!r} not understood",
-        next="edit(kind='draft', id=<slug>, authoring='on')  # or 'off' / True / False",
+        next='create {"path": "draft/edit", "id": "<slug>", "authoring": "on"}  # or \'off\' / True / False',
     )
 
 
@@ -502,12 +504,12 @@ def _coerce_language(v: str) -> str | None:
     if len(tag) > 255:
         raise BadInput(
             "language tag must be at most 255 characters",
-            next="edit(kind='draft', id=<slug>, args={'language': 'en-GB'})",
+            next='create {"path": "draft/edit", "id": "<slug>", "language": "en-GB"}',
         )
     if not _LANGUAGE_TAG.fullmatch(tag):
         raise BadInput(
             f"language={v!r} is not a language tag like 'en-GB'",
-            next="edit(kind='draft', id=<slug>, language='en-GB')",
+            next='create {"path": "draft/edit", "id": "<slug>", "language": "en-GB"}',
         )
     return tag
 
@@ -578,8 +580,7 @@ def _coerce_draft_refresh_meta(raw: Any, current: Any) -> dict[str, Any] | None:
         raise BadInput(
             "meta['draft_refresh'] must be a non-empty dict like "
             "{'enabled': False} — None clears the whole subdict",
-            next="edit(kind='draft', id=<slug>, "
-            "meta={'draft_refresh': {'enabled': False}})",
+            next='create {"path": "draft/edit", "id": "<slug>", "meta": {"draft_refresh": {"enabled": false}}}',
         )
     merged = dict(current) if isinstance(current, dict) else {}
     for key, val in raw.items():
@@ -587,8 +588,7 @@ def _coerce_draft_refresh_meta(raw: Any, current: Any) -> dict[str, Any] | None:
             raise BadInput(
                 f"meta['draft_refresh'] has no key {key!r} — accepts "
                 f"{sorted(_DRAFT_REFRESH_META_KEYS)}",
-                next="edit(kind='draft', id=<slug>, "
-                "meta={'draft_refresh': {'enabled': False}})",
+                next='create {"path": "draft/edit", "id": "<slug>", "meta": {"draft_refresh": {"enabled": false}}}',
             )
         if val is None:
             merged.pop(key, None)  # clear-a-key: reset to the default
@@ -608,7 +608,7 @@ def _coerce_word_target(
     if not isinstance(raw, dict):
         raise BadInput(
             f"{what} must be a dict like {{'min':200,'max':400}}",
-            next=f"edit(id='dc<heading>', {what}={{'min':200,'max':400}})",
+            next=f"{render_verb('edit', 'draft', id='dc<heading>', **{what: {'min': 200, 'max': 400}})}",
         )
     if not raw:
         return None
@@ -622,17 +622,17 @@ def _coerce_word_target(
     except (TypeError, ValueError):
         raise BadInput(
             f"{what} min/max must be integers",
-            next=f"edit(id='dc<heading>', {what}={{'min':200,'max':400}})",
+            next=f"{render_verb('edit', 'draft', id='dc<heading>', **{what: {'min': 200, 'max': 400}})}",
         ) from None
     if lo < 0 or hi < 0:
         raise BadInput(
             f"{what} min/max must be non-negative",
-            next=f"edit(id='dc<heading>', {what}={{'min':200,'max':400}})",
+            next=f"{render_verb('edit', 'draft', id='dc<heading>', **{what: {'min': 200, 'max': 400}})}",
         )
     if lo > hi:
         raise BadInput(
             f"{what} min={lo} exceeds max={hi}",
-            next=f"edit(id='dc<heading>', {what}={{'min':200,'max':400}})",
+            next=f"{render_verb('edit', 'draft', id='dc<heading>', **{what: {'min': 200, 'max': 400}})}",
         )
     return (lo, hi)
 
@@ -653,9 +653,7 @@ def _cell_write_value(cell: Any, text: Any, dc: str) -> Any:
             raise BadInput(
                 "the new value was supplied twice — 'value' inside "
                 "the cell dict and text=; pass one",
-                next=f"edit(kind='draft', id={dc!r}, "
-                "cell={'row': '<row-id>', 'col': '<col-id>', "
-                "'value': '…'})",
+                next=f"{render_verb('edit', 'draft', id=dc, cell={'row': '<row-id>', 'col': '<col-id>', 'value': '…'})}",
             )
         cell_scalar(cell["value"])  # validates; set_cell applies it again
         return cell["value"]
@@ -663,9 +661,7 @@ def _cell_write_value(cell: Any, text: Any, dc: str) -> Any:
         raise BadInput(
             "cell= addresses one field and needs its new value "
             "— text=, or 'value' inside the cell dict",
-            next=f"edit(kind='draft', id={dc!r}, "
-            "cell={'row': '<row-id>', 'col': '<col-id>', "
-            "'value': '…'})",
+            next=f"{render_verb('edit', 'draft', id=dc, cell={'row': '<row-id>', 'col': '<col-id>', 'value': '…'})}",
         )
     return str(text)
 
@@ -710,8 +706,7 @@ def _stored_ctrl_hint(
         for rid, cid, raw in hits
     ]
     repairs = [
-        f"edit(kind='draft', id={dc!r}, cell={f'{rid}.{cid}'!r}, "
-        f"text={TABLE_CTRL_RE.sub('', raw)!r})"
+        f"{render_verb('edit', 'draft', id=dc, cell=f'{rid}.{cid}', text=TABLE_CTRL_RE.sub('', raw))}"
         for rid, cid, raw in hits
     ]
     if len(hits) == 1:
@@ -913,7 +908,7 @@ class DraftHandler(Handler):
                 if chunk is None or src_pos is None:
                     raise NotFound(
                         f"draft chunk {handle!r} not found",
-                        next="get(kind='draft', id='<slug>', view='toc') lists "
+                        next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists '
                         "live chunk handles",
                     )
                 src_ref_id, ref_label = chunk.ref_id, chunk.dc
@@ -960,7 +955,7 @@ class DraftHandler(Handler):
                 if chunk is None or src_pos is None:
                     raise NotFound(
                         f"live draft chunk {handle!r} not found",
-                        next="get(kind='draft', id='<slug>', view='toc') lists "
+                        next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists '
                         "live chunk handles",
                     )
                 src_ref_id, ref_label = chunk.ref_id, chunk.dc
@@ -976,9 +971,8 @@ class DraftHandler(Handler):
                         f"draft {ref_label} already has a live "
                         f"draft-of owner (todo {owners[0]}); draft-of is 1:1",
                         next=[
-                            f"link(kind='draft', id='{ref_label}', "
-                            f"target='todo:{owners[0]}', rel='draft-of', "
-                            "mode='remove') then add the new owner",
+                            f"{render_verb('link', 'draft', id=str(ref_label), target=f'todo:{owners[0]}', rel='draft-of', mode='remove')}"
+                            " then add the new owner",
                         ],
                     )
             n_added, n_removed, proposals = apply_link_ops(
@@ -1008,21 +1002,21 @@ class DraftHandler(Handler):
             "rel='derived-from' (record a draft chunk's provenance), or "
             "rel='related-to' with mode='remove' (drop a kept mention edge)",
             next=[
-                "link(kind='draft', id='<slug>', target='folder:N', "
-                "rel='parent') places; mode='remove' unfiles",
-                "link(kind='draft', id='<slug>', target='quest:N', "
-                "rel='serves') marks this draft as serving that quest",
-                "link(kind='draft', id='<slug>', target='todo:N', "
-                "rel='draft-of', mode='remove') unbinds the owner; mode='add' "
+                'create {"path": "draft/link", "id": "<slug>", "target": "folder:N", "rel": "parent"}'
+                " places; mode='remove' unfiles",
+                'create {"path": "draft/link", "id": "<slug>", "target": "quest:N", "rel": "serves"}'
+                " marks this draft as serving that quest",
+                'create {"path": "draft/link", "id": "<slug>", "target": "todo:N", "rel": "draft-of", "mode": "remove"}'
+                " unbinds the owner; mode='add' "
                 "binds one when none is live",
-                "link(kind='draft', id='dc<N>', target='memory:me<N>', "
-                "rel='derived-from') records the chunk's provenance",
+                'create {"path": "draft/link", "id": "dc<N>", "target": "memory:me<N>", "rel": "derived-from"}'
+                " records the chunk's provenance",
                 "cross-references live in prose, not the link verb: "
-                "edit(kind='draft', id='dc<src>', text='…existing… "
-                "[dc<target>]') and the autolinker materialises the "
+                'create {"path": "draft/edit", "id": "dc<src>", "text": "…existing… [dc<target>]"}'
+                " and the autolinker materialises the "
                 "related-to backlink",
-                "link(kind='draft', id='dc<N>', target='<handle>', "
-                "rel='related-to', mode='remove') drops a kept mention edge",
+                'create {"path": "draft/link", "id": "dc<N>", "target": "<handle>", "rel": "related-to", "mode": "remove"}'
+                " drops a kept mention edge",
             ],
         )
 
@@ -1048,7 +1042,7 @@ class DraftHandler(Handler):
         if not head:
             raise BadInput(
                 f"unknown draft selector {sel!r} in id={s!r} — nothing before the '~'",
-                next="get(kind='draft', id='<slug>~dc<N>')",
+                next='get {"path": "draft/get", "id": "<slug>~dc<N>"}',
             )
         owner = resolve_live_slug_ref(self.store, kind="draft", id=head)
         if not _is_draft_chunk_handle(sel):
@@ -1057,7 +1051,7 @@ class DraftHandler(Handler):
         if chunk is None or int(chunk.ref_id) != int(owner.id):
             raise NotFound(
                 f"draft chunk {sel!r} not found in draft {head!r}",
-                next=f"get(kind='draft', id={head!r}, view='toc') lists "
+                next=f"{render_verb('get', 'draft', id=head, view='toc')} lists "
                 "its live chunk handles",
             )
         return owner, sel
@@ -1090,12 +1084,12 @@ class DraftHandler(Handler):
                 f"{len(hits)} live headings named {sel!r} in draft "
                 f"{label!r} (selector in id={s!r})",
                 next="address the section by its chunk handle: "
-                "get(kind='draft', id='dc<N>')",
+                'get {"path": "draft/get", "id": "dc<N>"}',
                 options=[e.dc for e in hits[:10]],
             )
         raise BadInput(
             f"no live heading {sel!r} in draft {label!r} (selector in id={s!r})",
-            next=f"get(kind='draft', id={label!r}, view='toc') lists "
+            next=f"{render_verb('get', 'draft', id=label, view='toc')} lists "
             "headings with their dc<N> handles",
         )
 
@@ -1160,7 +1154,7 @@ class DraftHandler(Handler):
             if only is None or only.retired:
                 raise NotFound(
                     f"draft chunk {head!r} not found",
-                    next="get(kind='draft', id='<slug>', view='toc') lists a "
+                    next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists a '
                     "draft's live dc<id> chunk handles",
                 )
             ref_id = int(only.ref_id)
@@ -1173,7 +1167,7 @@ class DraftHandler(Handler):
             if only is None or only.retired:
                 raise NotFound(
                     f"draft chunk {dc!r} not found in draft {head!r}",
-                    next=f"get(kind='draft', id={head!r}, view='toc') lists "
+                    next=f"{render_verb('get', 'draft', id=head, view='toc')} lists "
                     "its live chunk handles",
                 )
             ref_id = int(ref.id)
@@ -1191,8 +1185,8 @@ class DraftHandler(Handler):
             if idx is None:
                 raise NotFound(
                     f"draft chunk {root_id} not found",
-                    next="re-list live handles first: get(kind='draft', "
-                    "id='<slug>', view='toc') (the chunk may have been retired)",
+                    next='re-list live handles first: get {"path": "draft/get", "id": "<slug>", "view": "toc"}'
+                    " (the chunk may have been retired)",
                 )
             base = chunks[idx]
             subtree = [base]
@@ -1232,16 +1226,14 @@ class DraftHandler(Handler):
             ):
                 raise BadInput(
                     "view='cites' needs a single whole draft",
-                    next="get(kind='draft', id='<slug>', view='cites', "
-                    "args={'handles': ['fi123']})",
+                    next='get {"path": "draft/get", "id": "<slug>", "view": "cites", "handles": ["fi123"]}',
                 )
             ref = resolve_live_slug_ref(self.store, kind="draft", id=str(id).strip())
             return self._render_cite_counts(ref.id, args or {})
         if args and {"handles", "by_section"}.intersection(args):
             raise BadInput(
                 "handles and by_section apply only to view='cites'",
-                next="get(kind='draft', id='<slug>', view='cites', "
-                "args={'handles': ['fi123']})",
+                next='get {"path": "draft/get", "id": "<slug>", "view": "cites", "handles": ["fi123"]}',
             )
         if isinstance(id, list):
             return self._get_batch(id, view=view, q=q)
@@ -1256,9 +1248,9 @@ class DraftHandler(Handler):
             # todo via the ``draft-of`` link create_draft() mints.
             if id is not None:
                 raise BadInput(
-                    "get(kind='draft') accepts id= or project=, not both",
-                    next="get(kind='draft', project=<todo-id>)  # OR "
-                    "get(kind='draft', id='<slug>')",
+                    'get {"path": "draft/get"} accepts id= or project=, not both',
+                    next='get {"path": "draft/get", "project": "<todo-id>"}  # OR '
+                    'get {"path": "draft/get", "id": "<slug>"}',
                 )
             return self._render_by_project(project)
         if id is None or (isinstance(id, str) and id.strip() in ("", "/")):
@@ -1270,7 +1262,7 @@ class DraftHandler(Handler):
             # the address — it goes in id=.
             raise BadInput(
                 f"{view!r} is a chunk handle, not a draft view — the chunk goes in id=",
-                next=f"get(kind='draft', id={view!r}')",
+                next=f"{render_verb('get', 'draft', id=view)}",
             )
         if "~" in s:
             # ``dc<N>~<sel>`` — a table chunk's stable row/column/cell id
@@ -1420,8 +1412,8 @@ class DraftHandler(Handler):
                 self.store,
                 kind="draft",
                 id=str(against),
-                next_hint="get(kind='draft') lists drafts; pass one as "
-                "args={'against': '<slug|dr<id>>'}",
+                next_hint='get {"path": "draft/get"} lists drafts; pass one as '
+                '"against": "<slug|dr<id>>"',
             )
             return render_citations_diff(self.store, ref, other, args)
         if view == "cited-papers":
@@ -1451,7 +1443,7 @@ class DraftHandler(Handler):
             raise BadInput(
                 f"{view} targets a chunk (dc<id>), not a whole draft",
                 next="point it at a chunk handle: "
-                f"get(kind='draft', id='dc123', view='{view}')",
+                f"{render_verb('get', 'draft', id='dc123', view=str(view))}",
             )
         if view == "render":
             # gr592765 — the pre-export figure render check: every live
@@ -1505,12 +1497,12 @@ class DraftHandler(Handler):
         if q is not None:
             raise BadInput(
                 "q= (find-in-ref) takes one draft id, not an id list",
-                next="get(kind='draft', id='<slug|dc<id>>', q='…')",
+                next='get {"path": "draft/get", "id": "<slug|dc<id>>", "q": "…"}',
             )
         if not ids:
             raise BadInput(
                 "id=[] is empty",
-                next="get(kind='draft', id=['dc<id>', …])",
+                next='get {"path": "draft/get", "id": ["dc<id>"]}',
             )
         if len(ids) > BATCH_ID_CAP:
             raise BadInput(
@@ -1523,7 +1515,7 @@ class DraftHandler(Handler):
                 raise BadInput(
                     f"id[{pos}] must be a draft slug, dr<N> or dc<id> "
                     f"handle, got {type(elem).__name__}",
-                    next="get(kind='draft', id=['dc<id>', …])",
+                    next='get {"path": "draft/get", "id": ["dc<id>"]}',
                 )
             try:
                 blocks.append(self.get(id=elem, view=view).body)
@@ -1566,8 +1558,8 @@ class DraftHandler(Handler):
         q = fold_match_all_q(q)
         if q is None or not str(q).strip():
             raise BadInput(
-                "search(kind='draft') requires q=",
-                next="search(kind='draft', q='topic', mode='semantic')",
+                'search {"t": "draft"} requires q=',
+                next='search {"t": "draft", "q": "topic", "mode": "semantic"}',
             )
         q = str(q)
         # ``id='¶…'`` is accepted as a scope alias — the sigil already
@@ -1580,7 +1572,7 @@ class DraftHandler(Handler):
         if (mode or "").strip() == "regex":
             if tags:
                 raise BadInput(
-                    "search(kind='draft', mode='regex') does not take tags=",
+                    'search {"t": "draft", "mode": "regex"} does not take tags=',
                     next="scope= a draft slug, or drop mode='regex' to filter by tags",
                 )
             return self._regex_find(
@@ -1595,7 +1587,7 @@ class DraftHandler(Handler):
                 if not chunk_ids:
                     raise NotFound(
                         f"draft chunk {raw_scope} not found",
-                        next="get(kind='draft', id='<slug>', view='toc') lists "
+                        next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists '
                         "live chunk handles usable as scope=",
                     )
                 root = self.store.drafts.get_draft_chunk(raw_scope)
@@ -1715,7 +1707,9 @@ class DraftHandler(Handler):
                     first = first[:89] + "…"
                 lines.append(f"draft:{draft}  {handle}  [{block.chunk_kind}] {first}")
             lines.append("")
-        lines.append("Next: get(id='dc<chunk_id>') to read any hit in full.")
+        lines.append(
+            'Next: get {"path": "draft/get", "id": "dc<chunk_id>"} to read any hit in full.'
+        )
         return Response(body="\n".join(lines))
 
     def search_hits(
@@ -1804,7 +1798,7 @@ class DraftHandler(Handler):
                 raise BadInput(
                     "substitute needs a scope — a draft slug or a dc<id> "
                     "(no corpus-wide rewrite)",
-                    next="edit(kind='draft', id='<slug>', sub={'find':…,'replace':…})",
+                    next='create {"path": "draft/edit", "id": "<slug>", "sub": {"find": "<find>", "replace": "<replace>"}}',
                 )
             pairs: list[tuple[str, Any]] = []
             for ref in self.store.list_refs(kind="draft", limit=10_000):
@@ -1817,14 +1811,14 @@ class DraftHandler(Handler):
             if not ids:
                 raise NotFound(
                     f"draft chunk {raw} not found",
-                    next="get(kind='draft', id='<slug>', view='toc') lists "
+                    next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists '
                     "live chunk handles usable as scope",
                 )
             root = self.store.drafts.get_draft_chunk(raw)
             if root is None:
                 raise NotFound(
                     f"draft chunk {raw} not found",
-                    next="get(kind='draft', id='<slug>', view='toc') lists "
+                    next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists '
                     "live chunk handles usable as scope",
                 )
             ref_id = int(root.ref_id)
@@ -1891,9 +1885,9 @@ class DraftHandler(Handler):
                     f"  … +{len(ms) - self._RX_MATCHES_PER_CHUNK} more in this chunk"
                 )
         lines.append(
-            "\nNext: get(id='dc<id>') to read a hit; substitute with "
-            "edit(kind='draft', id='<slug|dc<id>>', sub={'find':"
-            f"{pattern!r}, 'replace':'…'}}) (dry-run unless apply=True)."
+            '\nNext: get {"path": "draft/get", "id": "dc<id>"} to read a hit; substitute with '
+            f"{render_verb('edit', 'draft', id='<slug|dc<id>>', sub={'find': pattern, 'replace': '…'})}"
+            f" (dry-run unless apply=True)."
         )
         return Response(body="\n".join(lines))
 
@@ -2083,10 +2077,19 @@ class DraftHandler(Handler):
         if scope_hint == "all drafts":
             scope_hint = "<slug>"
         lines.append(
-            f"\nApply: edit(kind='draft', id={scope_hint!r}, "
-            f"sub={{'find': {find!r}, 'replace': {replace!r}"
-            + (f", 'flags': {flags!r}" if flags else "")
-            + "}, apply=True)"
+            f"\nApply: {
+                render_verb(
+                    'edit',
+                    'draft',
+                    id=scope_hint,
+                    sub={
+                        'find': find,
+                        'replace': replace,
+                        **({'flags': flags} if flags else {}),
+                    },
+                    apply=True,
+                )
+            }"
         )
         return Response(body="\n".join(lines))
 
@@ -2130,9 +2133,10 @@ class DraftHandler(Handler):
         # rejection that leaves the agent guessing at ``at=``.
         if mode not in (None, "create"):
             raise BadInput(
-                f"put(kind='draft') has no modes, got mode={mode!r}",
-                next="add a chunk: put(kind='draft', id='<slug|dc<anchor>>', "
-                "chunk_kind='item', text='…'[, at={'after': 'dc<id>'}]) "
+                f'create {{"path": "draft/put"}} has no modes, got mode={mode!r}',
+                next="add a chunk: "
+                'create {"path": "draft/put", "id": "<slug|dc<anchor>>", '
+                '"chunk_kind": "item", "text": "…", "at": {"after": "dc<id>"}} '
                 "— no mode= needed",
             )
         if args is not None:
@@ -2171,8 +2175,7 @@ class DraftHandler(Handler):
                 raise BadInput(
                     f"args= (the cite-gap dismiss door) doesn't combine with "
                     f"{conflicts}",
-                    next="put(kind='draft', id='<slug>', "
-                    "args={'cite_gap_dismiss': 'pa<N>', 'reason': '…'})",
+                    next='create {"path": "draft/put", "id": "<slug>", "cite_gap_dismiss": "pa<N>", "reason": "…"}',
                 )
             return self._cite_gap_dismiss(id=id, args=args)
         if copy_of is not None:
@@ -2180,13 +2183,13 @@ class DraftHandler(Handler):
                 raise BadInput(
                     "copy_of= does not combine with terms= (a fork mints a "
                     "new draft; a terms batch writes into an existing one)",
-                    next="put(kind='draft', id='<slug>', chunk_kind='term', terms=[...])",
+                    next='create {"path": "draft/put", "id": "<slug>", "chunk_kind": "term", "terms": []}',
                 )
             if chunks is not None:
                 raise BadInput(
                     "copy_of= does not combine with chunks= (a fork mints a "
                     "new draft; a chunks batch writes into an existing one)",
-                    next="put(kind='draft', id='<slug>', chunks=[{'text': '…'}, …])",
+                    next='create {"path": "draft/put", "id": "<slug>", "chunks": [{"text": "…"}]}',
                 )
             # Draft fork/deep-copy primitive: put(kind='draft',
             # copy_of='<src-slug>', project=<todo>) deep-copies the WHOLE
@@ -2197,8 +2200,8 @@ class DraftHandler(Handler):
 
         if id is None or not str(id).strip():
             raise BadInput(
-                "put(kind='draft') requires id= (the draft slug)",
-                next="put(kind='draft', id='nanotrans', title='…', project=<todo-id>)",
+                'create {"path": "draft/put"} requires id= (the draft slug)',
+                next='create {"path": "draft/put", "id": "nanotrans", "title": "…", "project": "<todo-id>"}',
             )
         slug = str(id).strip()
         # A draft slug becomes a filesystem path segment at export time
@@ -2208,24 +2211,22 @@ class DraftHandler(Handler):
         # depth behind draft_export's own containment check.
         if "/" in slug or "\\" in slug or "\x00" in slug or slug in {".", ".."}:
             raise BadInput(
-                f"put(kind='draft') slug {slug!r} may not contain a path "
+                f'create {{"path": "draft/put"}} slug {slug!r} may not contain a path '
                 "separator or be a '.'/'..' segment",
-                next="use a plain slug, e.g. put(kind='draft', id='nanotrans', …)",
+                next='use a plain slug, e.g. create {"path": "draft/put", "id": "nanotrans"}',
             )
 
         if chunks is not None and terms is not None:
             raise BadInput(
                 "chunks= does not combine with terms= (terms= is the "
                 "chunk_kind='term' batch; chunks= takes any kind)",
-                next="put(kind='draft', id='<slug>', chunks=[{'text': '…', "
-                "'chunk_kind': 'term', 'meta': {'short': '…'}}, …])",
+                next='create {"path": "draft/put", "id": "<slug>", "chunks": [{"text": "…", "chunk_kind": "term", "meta": {"short": "…"}}]}',
             )
         if chunks is not None and _CHUNK_HANDLE.match(slug):
             raise BadInput(
                 f"chunks= takes the draft slug as id=, got the chunk handle {slug!r} "
                 "(place entries with per-entry at={'after': 'dc<id>'})",
-                next="put(kind='draft', id='<slug>', chunks=[{'text': '…', "
-                "'at': {'after': 'dc<id>'}}, …])",
+                next='create {"path": "draft/put", "id": "<slug>", "chunks": [{"text": "…", "at": {"after": "dc<id>"}}]}',
             )
 
         if _CHUNK_HANDLE.match(slug):
@@ -2244,7 +2245,7 @@ class DraftHandler(Handler):
                 if ref is None:
                     raise NotFound(
                         f"draft chunk {slug!r} belongs to a retired draft",
-                        next="get(kind='draft') lists live drafts",
+                        next='get {"path": "draft/get"} lists live drafts',
                     )
                 slug = str(ref.slug or ref.id)
                 if at is None:
@@ -2255,7 +2256,7 @@ class DraftHandler(Handler):
                 # handle was the intent.
                 raise NotFound(
                     f"draft chunk {slug!r} not found",
-                    next="get(kind='draft', id='<slug>', view='toc') lists "
+                    next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists '
                     "live chunk handles",
                 )
 
@@ -2371,9 +2372,7 @@ class DraftHandler(Handler):
             raise BadInput(
                 f"columns=/rows=/footer= are table-chunk args, got "
                 f"chunk_kind={chunk_kind!r}",
-                next="put(kind='draft', id='<slug>', chunk_kind='table', "
-                "columns=[{'name': 'qty'}, {'name': 'cost', "
-                "'formula': 'qty*price'}], rows=[[2, 0.5]])",
+                next='create {"path": "draft/put", "id": "<slug>", "chunk_kind": "table", "columns": [{"name": "qty"}, {"name": "cost", "formula": "qty*price"}], "rows": [[2, 0.5]]}',
             )
         if (
             chunk_kind is not None
@@ -2407,7 +2406,7 @@ class DraftHandler(Handler):
             ):
                 raise BadInput(
                     "adding a draft chunk requires text=",
-                    next="put(kind='draft', id='nanotrans', chunk_kind='paragraph', text='…', at={'after': 'dc<chunk_id>'})",
+                    next='create {"path": "draft/put", "id": "nanotrans", "chunk_kind": "paragraph", "text": "…", "at": {"after": "dc<chunk_id>"}}',
                 )
             kind = chunk_kind or "paragraph"
             text = text or ""
@@ -2425,7 +2424,7 @@ class DraftHandler(Handler):
                 except ValueError as exc:
                     raise BadInput(
                         str(exc),
-                        next="voices: get(kind='skill', id='precis-audio-help')",
+                        next='voices: get {"path": "skill/get", "id": "precis-audio-help"}',
                     ) from exc
                 meta = {**(meta or {}), "voice": _v, "lang": _lg}
             # A registry ``term`` leaf (glossary / parts / components)
@@ -2494,7 +2493,7 @@ class DraftHandler(Handler):
                     + f" holding {items} item{'' if items == 1 else 's'}, "
                     "each individually addressable, citable and exported as a "
                     "real (nested) list. Meant a literal hyphen-led paragraph? "
-                    "edit(kind='draft', id='<dc>', list_kind='normal') dissolves "
+                    'create {"path": "draft/edit", "id": "<dc>", "list_kind": "normal"} dissolves '
                     "it back."
                 )
             # Hint the LLM about abbreviations it just wrote (skip when the
@@ -2536,7 +2535,7 @@ class DraftHandler(Handler):
         if project is None:
             raise BadInput(
                 "creating a draft requires project= (the owning project todo id)",
-                next="put(kind='draft', id='nanotrans', title='…', project=<todo-id>)",
+                next='create {"path": "draft/put", "id": "nanotrans", "title": "…", "project": "<todo-id>"}',
             )
         project_ref_id = self._resolve_project(project)
         owned = self.store.functional_conflict("draft-of", project_ref_id)
@@ -2545,9 +2544,8 @@ class DraftHandler(Handler):
                 f"project {project_ref_id} already has a draft — "
                 "a project owns at most one",
                 next=(
-                    f"get(kind='draft', project={project_ref_id}) to see it and "
-                    "add chunks there, or put(kind='draft', id=…, title=…, "
-                    "project=<a fresh project todo>)"
+                    f"{render_verb('get', 'draft', project=project_ref_id)} to see it and "
+                    'add chunks there, or create {"path": "draft/put", "id": "<id>", "title": "<title>", "project": "<a fresh project todo>"}'
                 ),
             )
         try:
@@ -2563,7 +2561,7 @@ class DraftHandler(Handler):
                     f"project {project_ref_id} already has a draft — "
                     "a project owns at most one",
                     next=(
-                        f"get(kind='draft', project={project_ref_id}) to see "
+                        f"{render_verb('get', 'draft', project=project_ref_id)} to see "
                         "it and add chunks there"
                     ),
                 ) from exc
@@ -2620,7 +2618,7 @@ class DraftHandler(Handler):
                 f"{', '.join(f'{k}=' for k in conflicts)} — per-chunk fields "
                 "go inside each entry ({'text': …, 'chunk_kind': …, "
                 "'meta': {…}, 'at': {…}})",
-                next=f"put(kind='draft', id=…, {self._CHUNKS_SHAPE})",
+                next=f"{render_verb('put', 'draft', id='<id>', chunks=[{'text': '…', 'chunk_kind': 'paragraph', 'meta': {}, 'at': {}}])}",
             )
         entries = self._coerce_chunks(chunks)
         lines: list[str] = []
@@ -2729,7 +2727,7 @@ class DraftHandler(Handler):
                 raise BadInput(
                     f"at[{key!r}] anchor {handle!r} must resolve to a chunk "
                     "in this draft at this point in the batch",
-                    next="get(kind='draft', id='<slug>', view='toc') lists chunk handles",
+                    next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists chunk handles',
                 )
 
     def _coerce_chunks(self, chunks: list[Any]) -> list[dict[str, Any]]:
@@ -2740,11 +2738,12 @@ class DraftHandler(Handler):
         if not isinstance(chunks, list):
             raise BadInput(
                 f"chunks= takes a list of entries, got {type(chunks).__name__}",
-                next=f"put(kind='draft', id=…, {shape})",
+                next=f"{render_verb('put', 'draft', id='<id>', chunks=[{'text': '…', 'chunk_kind': 'paragraph', 'meta': {}, 'at': {}}])}",
             )
         if not chunks:
             raise BadInput(
-                "chunks=[] is empty", next=f"put(kind='draft', id=…, {shape})"
+                "chunks=[] is empty",
+                next=f"{render_verb('put', 'draft', id='<id>', chunks=[{'text': '…', 'chunk_kind': 'paragraph', 'meta': {}, 'at': {}}])}",
             )
         if len(chunks) > BATCH_ID_CAP:
             raise BadInput(
@@ -2832,8 +2831,7 @@ class DraftHandler(Handler):
             raise BadInput(
                 f"terms= is the batch form of chunk_kind='term', "
                 f"got chunk_kind={chunk_kind!r}",
-                next="put(kind='draft', id=…, chunk_kind='term', "
-                "terms=[{'text': '…', 'meta': {'short': '…'}}, …])",
+                next='create {"path": "draft/put", "id": "<id>", "chunk_kind": "term", "terms": [{"text": "…", "meta": {"short": "…"}}]}',
             )
         conflicts = sorted(k for k, v in extras.items() if v is not None)
         if conflicts:
@@ -2841,7 +2839,7 @@ class DraftHandler(Handler):
                 f"terms= does not combine with "
                 f"{', '.join(f'{k}=' for k in conflicts)} — per-term fields "
                 "go inside each entry ({'text': …, 'meta': {…}, 'at': {…}})",
-                next="put(kind='draft', id=…, chunk_kind='term', terms=[{…}, …])",
+                next='create {"path": "draft/put", "id": "<id>", "chunk_kind": "term", "terms": [{}]}',
             )
         entries = self._coerce_terms(terms)
         lines: list[str] = []
@@ -2902,14 +2900,12 @@ class DraftHandler(Handler):
             raise BadInput(
                 "terms= takes a list of {'text': …, 'meta': {…}} entries, "
                 f"got {type(terms).__name__}",
-                next="put(kind='draft', id=…, chunk_kind='term', "
-                "terms=[{'text': '…', 'meta': {'short': '…'}}, …])",
+                next='create {"path": "draft/put", "id": "<id>", "chunk_kind": "term", "terms": [{"text": "…", "meta": {"short": "…"}}]}',
             )
         if not terms:
             raise BadInput(
                 "terms=[] is empty",
-                next="put(kind='draft', id=…, chunk_kind='term', "
-                "terms=[{'text': '…', 'meta': {'short': '…'}}, …])",
+                next='create {"path": "draft/put", "id": "<id>", "chunk_kind": "term", "terms": [{"text": "…", "meta": {"short": "…"}}]}',
             )
         if len(terms) > BATCH_ID_CAP:
             raise BadInput(
@@ -2992,8 +2988,7 @@ class DraftHandler(Handler):
         if not slug or slug in ("", "/") or _is_draft_chunk_handle(slug):
             raise BadInput(
                 "cite_gap_dismiss needs the draft's slug in id=",
-                next="put(kind='draft', id='<slug>', "
-                "args={'cite_gap_dismiss': 'pa<N>', 'reason': '…'})",
+                next='create {"path": "draft/put", "id": "<slug>", "cite_gap_dismiss": "pa<N>", "reason": "…"}',
             )
         ref = resolve_live_slug_ref(self.store, kind="draft", id=slug)
         self._refuse_if_machine_owned(ref.id)
@@ -3002,8 +2997,7 @@ class DraftHandler(Handler):
         if m is None:
             raise BadInput(
                 f"args.cite_gap_dismiss must be a paper/patent handle, got {token!r}",
-                next="put(kind='draft', id='<slug>', "
-                "args={'cite_gap_dismiss': 'pa<N>'})",
+                next='create {"path": "draft/put", "id": "<slug>", "cite_gap_dismiss": "pa<N>"}',
             )
         paper = self.store.get_ref(
             kind="paper" if m.group(1) == "pa" else "patent",
@@ -3012,7 +3006,7 @@ class DraftHandler(Handler):
         if paper is None:
             raise NotFound(
                 f"{token} not found",
-                next="search(kind='paper', q='…') finds live papers",
+                next='search {"t": "paper", "q": "…"} finds live papers',
             )
         reason = args.get("reason")
         if reason is not None and (not isinstance(reason, str) or not reason.strip()):
@@ -3036,8 +3030,7 @@ class DraftHandler(Handler):
                 f"dismissed {token} for {slug}: recorded "
                 f"'{DISMISS_RELATION}'{why} — it stays out of "
                 "view='cite-gap' and the dossier PENDING set; the edge is "
-                "removable via link(kind='paper', id='<pa|pt>', "
-                f"target='{slug}', mode='remove', rel='{DISMISS_RELATION}')"
+                f"removable via {render_verb('link', 'paper', id='<pa|pt>', target=str(slug), mode='remove', rel=str(DISMISS_RELATION))}"
             )
         )
 
@@ -3061,14 +3054,14 @@ class DraftHandler(Handler):
         if not src_slug:
             raise BadInput(
                 "copy_of= must name the source draft's slug",
-                next="put(kind='draft', copy_of='<src-slug>', project=<todo-id>)",
+                next='create {"path": "draft/put", "copy_of": "<src-slug>", "project": "<todo-id>"}',
             )
         src = resolve_live_slug_ref(self.store, kind="draft", id=src_slug)
         if project is None:
             raise BadInput(
-                "put(kind='draft', copy_of=…) requires project= "
+                'create {"path": "draft/put", "copy_of": "<copy_of>"} requires project= '
                 "(an existing project todo id/handle, or a NEW project's title)",
-                next=f"put(kind='draft', copy_of='{src_slug}', project=<todo-id>)",
+                next=f"{render_verb('put', 'draft', copy_of=str(src_slug), project='<todo-id>')}",
             )
         project_ref_id = self._resolve_or_create_project(project)
         if self.store.functional_conflict("draft-of", project_ref_id) is not None:
@@ -3076,7 +3069,7 @@ class DraftHandler(Handler):
                 f"project {project_ref_id} already has a draft — "
                 "a project owns at most one",
                 next=(
-                    f"get(kind='draft', project={project_ref_id}) to see it, "
+                    f"{render_verb('get', 'draft', project=project_ref_id)} to see it, "
                     "or pick a fresh project todo for the fork"
                 ),
             )
@@ -3122,11 +3115,10 @@ class DraftHandler(Handler):
         resp: Response = hub.sibling("todo").put(text=raw, meta={"rotation_root": True})
         if resp.ref_id is None:  # pragma: no cover - defensive; contract broken
             raise BadInput(
-                f"minted project {raw!r} but its put() returned no ref_id: "
+                f'minted project {raw!r} but its create {{"path": "todo/put"}} returned no ref_id: '
                 f"{resp.body!r}",
                 next="a broken todo-mint contract is a server bug, not your "
-                "input — file it: put(kind='gripe', text='draft project mint "
-                "returned no ref_id')",
+                'input — file it: create {"path": "gripe/put", "text": "draft project mint returned no ref_id"}',
             )
         return resp.ref_id
 
@@ -3167,7 +3159,7 @@ class DraftHandler(Handler):
         if caption is None or not str(caption).strip():
             raise BadInput(
                 "a figure requires text= (the caption)",
-                next="put(kind='draft', id='…', chunk_kind='figure', text='Fig 1. …', image=<b64>, origin='original')",
+                next='create {"path": "draft/put", "id": "…", "chunk_kind": "figure", "text": "Fig 1. …", "image": "<b64>", "origin": "original"}',
             )
         org = (origin or "").strip()
         if org not in _FIGURE_ORIGINS:
@@ -3263,9 +3255,8 @@ class DraftHandler(Handler):
         meta: dict[str, Any] | None = None,
     ) -> tuple[DraftChunk, str]:
         nxt = (
-            "put(kind='draft', id='…', chunk_kind='figure', text='Fig 1. …', "
-            "meta={'view': {'source': 'structure:<slug>', "
-            "'camera': {'azimuth_deg': 30, 'elevation_deg': 15}}})  "
+            'create {"path": "draft/put", "id": "…", "chunk_kind": "figure", "text": "Fig 1. …", "meta": {"view": {"source": "structure:<slug>", "camera": {"azimuth_deg": 30, "elevation_deg": 15}}}}'
+            "  "
             "or meta={'view': {'source': 'se:<design>', 'block': '<block>'}}  "
             "or meta={'view': {'source': 'quest:<id>#frontier'}}"
         )
@@ -3335,7 +3326,7 @@ class DraftHandler(Handler):
             if quest is None:
                 raise NotFound(
                     f"quest {src_slug!r} not found",
-                    next="search(kind='quest', q='<topic>') then use a live "
+                    next='search {"t": "quest", "q": "<topic>"} then use a live '
                     "quest handle (qu<id>)",
                 )
             try:
@@ -3358,7 +3349,7 @@ class DraftHandler(Handler):
             if self.store.get_ref(kind="pathway", id=recipe["source"]["slug"]) is None:
                 raise NotFound(
                     f"pathway {src_slug!r} not found",
-                    next="search(kind='pathway', q='<topic>') then use a live slug",
+                    next='search {"t": "pathway", "q": "<topic>"} then use a live slug',
                 )
             return recipe, f"pathway:{src_slug}"
         if kind not in ("structure", "se") or not src_slug:
@@ -3381,8 +3372,8 @@ class DraftHandler(Handler):
         if sref is None:
             raise NotFound(
                 f"structure {src_slug!r} not found",
-                next="find a live structure slug: search(kind='structure', "
-                "q='<topic>'), then meta={'view': {'source': 'structure:<slug>'}}",
+                next='find a live structure slug: search {"t": "structure", "q": "<topic>"}'
+                ", then meta={'view': {'source': 'structure:<slug>'}}",
             )
         try:
             recipe = view_recipe(
@@ -3430,7 +3421,7 @@ class DraftHandler(Handler):
         if not bound:
             raise BadInput(
                 f"se design {design!r} has no block bound to a structure",
-                next=f"get(kind='se', id={design!r}) — generate or bind a block first",
+                next=f"{render_verb('get', 'se', id=design)} — generate or bind a block first",
             )
         if block is None:
             if len(bound) != 1:
@@ -3466,9 +3457,7 @@ class DraftHandler(Handler):
             raise BadInput(
                 "a graph figure requires render= (the Python that draws it)",
                 next=(
-                    "put(kind='draft', id='…', chunk_kind='figure', "
-                    "render='import matplotlib.pyplot as plt; …', "
-                    "plots=['dc<data-id>'], text='Fig 1. …')"
+                    'create {"path": "draft/put", "id": "…", "chunk_kind": "figure", "render": "import matplotlib.pyplot as plt; …", "plots": ["dc<data-id>"], "text": "Fig 1. …"}'
                 ),
             )
         if not plots:
@@ -3479,7 +3468,7 @@ class DraftHandler(Handler):
         if caption is None or not str(caption).strip():
             raise BadInput(
                 "a figure requires text= (the caption)",
-                next="put(kind='draft', …, chunk_kind='figure', render=…, plots=[…], text='Fig 1. …')",
+                next='create {"path": "draft/put", "id": "<id>", "chunk_kind": "figure", "render": "<render>", "plots": ["dc<data-id>"], "text": "Fig 1. …"}',
             )
         targets = self._resolve_plot_targets(ref_id, slug, plots)
 
@@ -3522,7 +3511,7 @@ class DraftHandler(Handler):
             if c is None:
                 raise NotFound(
                     f"plots target {p!r} not found",
-                    next="get(kind='draft', id='<slug>', view='toc') lists "
+                    next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists '
                     "this draft's live chunk handles for plots=",
                 )
             if int(c.ref_id) != ref_id:
@@ -3598,38 +3587,34 @@ class DraftHandler(Handler):
         if view is None and render is None and plots is None:
             raise BadInput(
                 "a figure recipe edit needs view=, render= or plots=",
-                next="edit(kind='draft', id='dc<id>', "
-                "args={'render': '…', 'plots': ['dc<data-id>']})",
+                next='create {"path": "draft/edit", "id": "dc<id>", "render": "…", "plots": ["dc<data-id>"]}',
             )
         if base.chunk_kind != "figure":
             raise BadInput(
                 f"view=/render=/plots= rewrite a figure chunk's render "
                 f"recipe; {base.dc} is a {base.chunk_kind}",
-                next="get(kind='draft', id='<slug>', view='toc') lists the "
+                next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists the '
                 "draft's figure handles; a caption rewrites with text=",
             )
         if view is not None and (render is not None or plots is not None):
             raise BadInput(
                 "view= doesn't combine with render=/plots= — a structure "
                 "view recipe has no code or plotted data",
-                next="edit(kind='draft', id='dc<id>', "
-                "args={'view': {'source': 'structure:<slug>'}})",
+                next='create {"path": "draft/edit", "id": "dc<id>", "view": {"source": "structure:<slug>"}}',
             )
         if text is not None or find is not None:
             raise BadInput(
                 "a recipe edit doesn't combine with a text edit — rewrite "
                 "the caption separately",
-                next=f"edit(kind='draft', id={base.dc!r}, text='Fig 1. …')",
+                next=f"{render_verb('edit', 'draft', id=base.dc, text='Fig 1. …')}",
             )
         if view is not None:
             recipe, prov = self._validated_view_recipe(
                 view,
                 nxt=(
-                    "edit(kind='draft', id='dc<id>', args={'view': "
-                    "{'source': 'structure:<slug>', 'camera': {'azimuth_deg': "
-                    "30, 'elevation_deg': 15}}})  or args={'view': {'source': "
-                    "'se:<design>', 'block': '<block>'}}  or args={'view': "
-                    "{'source': 'quest:<id>#frontier'}}"
+                    'create {"path": "draft/edit", "id": "dc<id>", "view": {"source": "structure:<slug>", "camera": {"azimuth_deg": 30, "elevation_deg": 15}}}'
+                    '  or "view": {"source": "se:<design>", "block": "<block>"}'
+                    '  or "view": {"source": "quest:<id>#frontier"}'
                 ),
             )
             with self.store.drafts.tx() as conn:
@@ -3657,22 +3642,19 @@ class DraftHandler(Handler):
             raise BadInput(
                 "render= must be non-empty Python source (to retire the "
                 "figure instead, delete the chunk)",
-                next="edit(kind='draft', id='dc<id>', "
-                "args={'render': 'import …', 'plots': ['dc<data-id>']})",
+                next='create {"path": "draft/edit", "id": "dc<id>", "render": "import …", "plots": ["dc<data-id>"]}',
             )
         if plots is not None and render is None and bundle is None:
             raise BadInput(
                 "plots= re-targets a graph's data — this figure has no "
                 "render recipe yet; pass render= with it",
-                next="edit(kind='draft', id='dc<id>', "
-                "args={'render': 'import …', 'plots': ['dc<data-id>']})",
+                next='create {"path": "draft/edit", "id": "dc<id>", "render": "import …", "plots": ["dc<data-id>"]}',
             )
         if render is not None and plots is None and n_plotted == 0:
             raise BadInput(
                 "a graph figure requires plots=[dc<id>] — the data "
                 "chunk(s) it renders; this figure has none yet",
-                next="edit(kind='draft', id='dc<id>', "
-                "args={'render': 'import …', 'plots': ['dc<data-id>']})",
+                next='create {"path": "draft/edit", "id": "dc<id>", "render": "import …", "plots": ["dc<data-id>"]}',
             )
         # Resolve the plots targets BEFORE any write (td593639 — the
         # recipe used to commit first, so a missing or cross-draft
@@ -3841,15 +3823,9 @@ class DraftHandler(Handler):
         def _reject_dry_run(op: str, chunk: Any = None) -> None:
             if dry_mode is not None:
                 if chunk is not None and chunk.chunk_kind == "table":
-                    hint = (
-                        f"for a table preview: edit(kind='draft', id={chunk.dc!r}, "
-                        "find='…', text='…', dry_run=True)"
-                    )
+                    hint = f"for a table preview: {render_verb('edit', 'draft', id=chunk.dc, find='…', text='…', dry_run=True)}"
                 else:
-                    hint = (
-                        "for a text preview: edit(kind='draft', id='dc<id>', "
-                        "text='…', dry_run=True)"
-                    )
+                    hint = 'for a text preview: create {"path": "draft/edit", "id": "dc<id>", "text": "…", "dry_run": true}'
                 raise BadInput(
                     f"dry_run has no preview for the '{op}' draft op — only "
                     "text edits (whole-chunk rewrite + find-replace) render a "
@@ -4049,7 +4025,7 @@ class DraftHandler(Handler):
                 raise BadInput(
                     "dry_run is not used with sub= — the regex substitution op "
                     "previews by default (apply=False) and commits on apply=True.",
-                    next="edit(kind='draft', id=<scope>, sub={...})  # preview; "
+                    next='create {"path": "draft/edit", "id": "<scope>", "sub": {}}  # preview; '
                     "add apply=True to commit",
                 )
             # A ``sub=`` addressed straight at a chunk_kind='table' chunk (not
@@ -4082,14 +4058,14 @@ class DraftHandler(Handler):
             unknown = sorted(set(meta) - self._REF_META_EDITABLE_KEYS)
             if unknown:
                 raise BadInput(
-                    f"edit(kind='draft', id=<slug>, meta=…) doesn't patch "
+                    f'create {{"path": "draft/edit", "id": "<slug>", "meta": "<meta>"}} doesn\'t patch '
                     f"{unknown} at the ref level",
                     next=(
                         "ref-level meta= accepts "
                         f"{sorted(self._REF_META_EDITABLE_KEYS)} (e.g. "
                         "meta={'pronunciation': {'boxel': 'BOX-ell'}}); to "
                         "patch a TERM chunk's attribute bag instead, address "
-                        "the chunk: edit(kind='draft', id='dc<id>', meta={...})"
+                        'the chunk: create {"path": "draft/edit", "id": "dc<id>", "meta": {}}'
                     ),
                 )
             ref = self._resolve_draft_any(id)
@@ -4122,7 +4098,7 @@ class DraftHandler(Handler):
         if _base is None:
             raise NotFound(
                 f"draft chunk {handle!r} not found",
-                next="get(kind='draft', id='<slug>', view='toc') lists live "
+                next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists live '
                 "chunk handles",
             )
         self._refuse_if_machine_owned(int(_base.ref_id))
@@ -4211,7 +4187,7 @@ class DraftHandler(Handler):
             except ValueError as exc:
                 raise BadInput(
                     str(exc),
-                    next="voices: get(kind='skill', id='precis-audio-help')",
+                    next='voices: get {"path": "skill/get", "id": "precis-audio-help"}',
                 ) from exc
             self.store.drafts.patch_chunk_meta(handle, {"voice": _v, "lang": _lg})
             return Response(body=f"set narration on {_base.dc}: voice={_v} lang={_lg}")
@@ -4238,8 +4214,7 @@ class DraftHandler(Handler):
                 if extra:
                     raise BadInput(
                         f"on a figure chunk meta= carries only 'view' — got {extra}",
-                        next="edit(kind='draft', id='dc<id>', "
-                        "args={'view': {'source': 'structure:<slug>'}})",
+                        next='create {"path": "draft/edit", "id": "dc<id>", "view": {"source": "structure:<slug>"}}',
                     )
                 return self._edit_figure_recipe(handle, _base, view=meta["view"])
             # Patch a registry ``term`` leaf's attribute bag / hover surfaces
@@ -4258,7 +4233,7 @@ class DraftHandler(Handler):
                 return Response(
                     body=(
                         f"set char target on {dc} → {lo}–{hi} characters "
-                        f"(check with get(kind='draft', view='wordcount'))"
+                        f'(check with get {{"path": "draft/get", "view": "wordcount"}})'
                     )
                 )
             return Response(body=f"cleared char target on {dc}")
@@ -4289,7 +4264,7 @@ class DraftHandler(Handler):
                 return Response(
                     body=(
                         f"set word target on {dc} → {lo}–{hi} words "
-                        f"(check with get(kind='draft', view='wordcount'))"
+                        f'(check with get {{"path": "draft/get", "view": "wordcount"}})'
                     )
                 )
             return Response(body=f"cleared word target on {dc}")
@@ -4361,11 +4336,11 @@ class DraftHandler(Handler):
             raise BadInput(
                 "mode='insert' needs find= (the anchor text inside the chunk) "
                 "plus where='before'|'after'; it never adds a new chunk. To add "
-                "a paragraph next to this chunk use put(kind='draft', ..., "
-                "args={'at': {'before': 'dc…'}})",
+                "a paragraph next to this chunk use "
+                'create {"path": "draft/put", "id": "<slug>", "chunk_kind": "paragraph", '
+                '"text": "<text>", "at": {"before": "dc…"}}',
                 next=(
-                    f"edit(kind='draft', id={_base.dc!r}, mode='insert', "
-                    "find='anchor text', text='…', where='after')"
+                    f"{render_verb('edit', 'draft', id=_base.dc, mode='insert', find='anchor text', text='…', where='after')}"
                 ),
             )
         if find is not None:
@@ -4374,8 +4349,7 @@ class DraftHandler(Handler):
                     "find= must be a non-empty string (the exact text to "
                     "locate within the chunk)",
                     next=(
-                        f"edit(kind='draft', id={_base.dc!r}, "
-                        "find='old text', text='new text')"
+                        f"{render_verb('edit', 'draft', id=_base.dc, find='old text', text='new text')}"
                     ),
                 )
             # ``mode='insert'`` keeps the matched ``find=`` span verbatim and
@@ -4393,8 +4367,7 @@ class DraftHandler(Handler):
                         "mode='insert' requires where='before' or where='after'",
                         options=["before", "after"],
                         next=(
-                            f"edit(kind='draft', id={_base.dc!r}, mode='insert', "
-                            f"find={find!r}, text='…', where='after')"
+                            f"{render_verb('edit', 'draft', id=_base.dc, mode='insert', find=find, text='…', where='after')}"
                         ),
                     )
             elif where is not None:
@@ -4407,8 +4380,8 @@ class DraftHandler(Handler):
                     "find-replace requires text=. Pass text='' to DELETE the "
                     "matched span, or text='<replacement>' to substitute it.",
                     next=(
-                        f"edit(kind='draft', id={_base.dc!r}, find={find!r}, "
-                        "text='')  # delete the span"
+                        f"{render_verb('edit', 'draft', id=_base.dc, find=find, text='')}"
+                        "  # delete the span"
                     ),
                 )
             prior = self.store.drafts.get_draft_chunk(str(handle))
@@ -4417,7 +4390,7 @@ class DraftHandler(Handler):
                 raise NotFound(
                     f"find= text not present in {_base.dc} — nothing replaced, "
                     "the chunk was left unchanged. Re-read the exact current text.",
-                    next=f"get(kind='draft', id={_base.dc!r})",
+                    next=f"{render_verb('get', 'draft', id=_base.dc)}",
                 )
             occurrences = old_text.count(find)
             if insert_mode:
@@ -4574,12 +4547,12 @@ class DraftHandler(Handler):
                 body += _landed_sha_line(c.text)
             return Response(body=body)
         raise BadInput(
-            "edit(kind='draft') requires text= (rewrite), move= (reorder/reparent), "
+            'create {"path": "draft/edit"} requires text= (rewrite), move= (reorder/reparent), '
             "style= (set a heading's section style), word_target= (set a heading's "
             "word limit), authors= (set the byline + affiliations), sub= (regex "
             "substitute across a draft/section), not_abbrev= (silence the "
             "abbrev hint), or is_abbrev= (un-silence it)",
-            next="edit(kind='draft', id='dc<chunk_id>', text='…')",
+            next='create {"path": "draft/edit", "id": "dc<chunk_id>", "text": "…"}',
         )
 
     def _edit_replace_content(
@@ -4611,8 +4584,7 @@ class DraftHandler(Handler):
                 f"mode='replace-content' takes only id=, text= and "
                 f"base_sha= — unexpected kwarg(s): "
                 f"{', '.join(f'{k}=' for k in bad)}",
-                next="edit(kind='draft', id='dc<id>', mode='replace-content', "
-                "text='…')",
+                next='create {"path": "draft/edit", "id": "dc<id>", "mode": "replace-content", "text": "…"}',
             )
         s = str(id or "").strip()
         if "~" in s:
@@ -4623,14 +4595,14 @@ class DraftHandler(Handler):
             raise BadInput(
                 f"mode='replace-content' targets one block — id='dc<chunk_id>'"
                 f" or '<slug>~<heading>', got {s!r}",
-                next="get(kind='draft', id='<slug>', view='toc') lists live "
+                next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists live '
                 "heading handles",
             )
         chunk = self.store.drafts.get_draft_chunk(addr)
         if chunk is None or chunk.retired:
             raise NotFound(
                 f"draft chunk {addr!r} not found",
-                next="get(kind='draft', id='<slug>', view='toc') lists live "
+                next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists live '
                 "chunk handles",
             )
         self._refuse_if_machine_owned(int(chunk.ref_id))
@@ -4638,14 +4610,13 @@ class DraftHandler(Handler):
             raise BadInput(
                 f"{chunk.dc} is a table chunk — its text re-derives from "
                 "meta.table and is never hand-edited",
-                next=f"edit(kind='draft', id={chunk.dc!r}, table={{...}}) "
+                next=f"{render_verb('edit', 'draft', id=chunk.dc, table={})} "
                 "— or cell=/find= for field edits",
             )
         if text is None or not str(text).strip():
             raise BadInput(
                 "mode='replace-content' requires text= (the replacement markdown)",
-                next=f"edit(kind='draft', id={chunk.dc!r}, "
-                "mode='replace-content', text='…')",
+                next=f"{render_verb('edit', 'draft', id=chunk.dc, mode='replace-content', text='…')}",
             )
         new_raw = str(text)
         own = self.store.drafts.block_own_chunks(chunk)
@@ -4806,16 +4777,16 @@ class DraftHandler(Handler):
         raw = str(id).strip() if id is not None else ""
         if not raw:
             raise BadInput(
-                "delete(kind='draft') needs a target — a chunk "
+                'destroy {"path": "draft/delete"} needs a target — a chunk '
                 "(id='dc<chunk_id>') or the whole draft (id='<slug>')",
-                next="delete(kind='draft', id='dc42')",
+                next='destroy {"path": "draft/delete", "id": "dc42"}',
             )
         r = (reason or "").strip()
         if "~" in raw and _is_draft_chunk_handle(raw.partition("~")[0].strip()):
             raise BadInput(
                 f"{raw!r} carries a table row/column selector — delete "
                 "targets a chunk (dc<id>) or a whole draft, not a row",
-                next="delete(kind='draft', id='dc42')  # dropping rows "
+                next='destroy {"path": "draft/delete", "id": "dc42"}  # dropping rows '
                 "arrives with drop_rows= in a later slice",
             )
         if not _is_draft_chunk_handle(raw):
@@ -4828,9 +4799,9 @@ class DraftHandler(Handler):
                     f"pass confirm={expected!r} to proceed, or address one "
                     "chunk with id='dc<chunk_id>'",
                     next=(
-                        f"delete(kind='draft', id={raw!r}, "
-                        f"confirm={expected!r}) to remove the whole draft, or "
-                        "delete(kind='draft', id='dc42') for one chunk"
+                        f"{render_verb('delete', 'draft', id=raw, confirm=expected)}"
+                        f" to remove the whole draft, or "
+                        'destroy {"path": "draft/delete", "id": "dc42"} for one chunk'
                     ),
                 )
             retired = self.store.drafts.retire_draft(ref.id)
@@ -4847,7 +4818,7 @@ class DraftHandler(Handler):
         if chunk is None:
             raise NotFound(
                 f"draft chunk {handle!r} not found",
-                next="get(kind='draft', id='<slug>', view='toc') lists live "
+                next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists live '
                 "chunk handles",
             )
         self._refuse_if_machine_owned(int(chunk.ref_id))
@@ -4945,14 +4916,14 @@ class DraftHandler(Handler):
             if chunk is None:
                 raise NotFound(
                     f"draft chunk {s} not found",
-                    next="get(kind='draft', id='<slug>', view='toc') lists a "
+                    next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists a '
                     "draft's live chunk handles",
                 )
             ref = self.store.get_ref(kind="draft", id=int(chunk.ref_id))
             if ref is None:
                 raise NotFound(
                     f"draft for chunk {s} not found",
-                    next="get(kind='draft') lists live drafts — the chunk's "
+                    next='get {"path": "draft/get"} lists live drafts — the chunk\'s '
                     "owning draft is retired or gone",
                 )
         elif s.isdigit():
@@ -4963,7 +4934,7 @@ class DraftHandler(Handler):
             if ref is None:
                 raise NotFound(
                     f"draft ref id {s} not found",
-                    next="get(kind='draft') lists live drafts (slugs and "
+                    next='get {"path": "draft/get"} lists live drafts (slugs and '
                     "numeric ref ids)",
                 )
         else:
@@ -5014,8 +4985,8 @@ class DraftHandler(Handler):
         raise BadInput(
             f"chunk_kind={kind!r} is not a draft chunk kind; one of: "
             + ", ".join(live),
-            next="put(kind='draft', id='<slug>', chunk_kind='paragraph', "
-            "text='…') — cite a paper inline with [slug] in the text",
+            next='create {"path": "draft/put", "id": "<slug>", "chunk_kind": "paragraph", "text": "…"}'
+            " — cite a paper inline with [slug] in the text",
         )
 
     def _refuse_if_machine_owned(self, ref_id: int) -> None:
@@ -5061,14 +5032,16 @@ class DraftHandler(Handler):
             "not authoring debt — a generic 'clean this up' pass must "
             "stop here rather than retry a different edit shape. "
             f"put/edit/delete are refused on this draft through this handler.",
-            next=(f"inspect the owning process instead: get(id={owner_handle!r})"),
+            next=(
+                f"inspect the owning process instead: {render_verb('get', None, id=owner_handle)}"
+            ),
         )
 
     def _require_chunk_id(self, id: str | int | None, *, verb: str) -> str:
         if id is None or not _is_draft_chunk_handle(str(id)):
             raise BadInput(
-                f"{verb}(kind='draft') targets a chunk — id='dc<chunk_id>'",
-                next=f"{verb}(kind='draft', id='dc42', …)",
+                f"{verb} on the draft kind targets a chunk — id='dc<chunk_id>'",
+                next=render_verb(verb, "draft", id="dc42"),
                 options=self._chunk_id_options(id),
             )
         return str(id)
@@ -5576,8 +5549,7 @@ class DraftHandler(Handler):
             sentences.append(
                 f"{subject} came from {mention} you just removed: "
                 f"{', '.join(handles)}. Keep {pronoun} (default) or drop "
-                f"{pronoun}: link(kind='draft', id={src_id!r}, "
-                "target='<handle>', rel='related-to', mode='remove')"
+                f"{pronoun}: {render_verb('link', 'draft', id=src_id, target='<handle>', rel='related-to', mode='remove')}"
             )
         return " ".join(sentences)
 
@@ -5697,11 +5669,12 @@ class DraftHandler(Handler):
                         "pipe grid (header, |---| separator, rows)",
                         # + concat, not an f-string: a '|' grid inside a
                         # JoinedStr trips the render-DRY guard.
-                        next=(
-                            "put(kind='draft', id="
-                            + repr(slug)
-                            + ", chunk_kind='table', "
-                            "text='| x | y |\\n|---|---|\\n| 1 | 2 |')"
+                        next=render_verb(
+                            "put",
+                            "draft",
+                            id=slug,
+                            chunk_kind="table",
+                            text="| x | y |\n|---|---|\n| 1 | 2 |",
                         ),
                     )
                 tobj = {
@@ -5725,9 +5698,7 @@ class DraftHandler(Handler):
                     "a table chunk requires table={header, rows}, "
                     "columns=+rows=, or a markdown table in text=",
                     next=(
-                        f"put(kind='draft', id={slug!r}, chunk_kind='table', "
-                        "table={'header': ['x','y'], 'rows': [[1,2],[3,4]]}, "
-                        "caption='…', at={'last': True})"
+                        f"{render_verb('put', 'draft', id=slug, chunk_kind='table', table={'header': ['x', 'y'], 'rows': [[1, 2], [3, 4]]}, caption='…', at={'last': True})}"
                     ),
                 )
         elif text is not None and str(text).strip():
@@ -5852,7 +5823,7 @@ class DraftHandler(Handler):
             raise BadInput(
                 "table=/cell=/find=/sub=/caption=/regen=/footer= apply only "
                 "to a chunk_kind='table' chunk",
-                next="edit(kind='draft', id='dc<chunk_id>', table={…})",
+                next='create {"path": "draft/edit", "id": "dc<chunk_id>", "table": {}}',
             )
         # Exactly one *mutation selector* per edit — table=/cell=/find=/sub=
         # each pick a different data-mutation path (full replace / one field
@@ -5890,7 +5861,7 @@ class DraftHandler(Handler):
                 f"conflicting table edit selectors: {', '.join(s + '=' for s in _selectors)} "
                 "— pass only one of table=/cell=/find=/sub=/footer=/patch=/toon= "
                 "or a structure op per edit",
-                next=f"edit(kind='draft', id={chunk.dc!r}, {_selectors[0]}=…)  "
+                next=f"{render_verb('edit', 'draft', id=chunk.dc, **{_selectors[0]: f'<{_selectors[0]}>'})}  "
                 "# one selector at a time",
             )
         if at is not None and not (
@@ -5902,8 +5873,7 @@ class DraftHandler(Handler):
             raise BadInput(
                 "at= positions a row/column insert or move — it needs "
                 "rows=, add_column=, move_column= or move_row=",
-                next="edit(kind='draft', id='dc<id>', rows=[[…]], "
-                "at={'after': '<row id>'})",
+                next='create {"path": "draft/edit", "id": "dc<id>", "rows": [[]], "at": {"after": "<row id>"}}',
             )
         cur = self.store.drafts.draft_chunk_meta(handle)
         cur_table = cur.get("table")
@@ -6004,7 +5974,7 @@ class DraftHandler(Handler):
             )
         no_data_err = BadInput(
             "this table chunk has no stored data — pass table={header, rows}",
-            next="edit(kind='draft', id='dc<chunk_id>', table={'header': […], 'rows': […]})",
+            next='create {"path": "draft/edit", "id": "dc<chunk_id>", "table": {"header": [], "rows": []}}',
         )
         _structure_op = next(
             (
@@ -6047,8 +6017,8 @@ class DraftHandler(Handler):
                     raise BadInput(
                         "caption=/regen= don't apply together with a cell= "
                         "edit on this LaTeX-sourced table chunk",
-                        next=f"edit(kind='draft', id={chunk.dc!r}, cell=…, "
-                        "text='…')  # then caption=/regen= separately",
+                        next=f"{render_verb('edit', 'draft', id=chunk.dc, cell='<cell>', text='…')}"
+                        "  # then caption=/regen= separately",
                     )
                 # Cheap gates BEFORE the lossy conversion: an A1
                 # ('B2') or otherwise malformed address can never match
@@ -6103,10 +6073,9 @@ class DraftHandler(Handler):
                     f"rows={row_ids[:12]}, cols={col_ids}. Raw LaTeX "
                     "layout was dropped (caption/label kept in meta).",
                     next=f"retry with a real address: "
-                    f"edit(kind='draft', id={chunk.dc!r}, "
-                    f"cell='{row_ids[0]}.{col_ids[0]}', text='…')"
+                    f"{render_verb('edit', 'draft', id=chunk.dc, cell=f'{row_ids[0]}.{col_ids[0]}', text='…')}"
                     if row_ids and col_ids
-                    else f"get(kind='draft', id={chunk.dc!r})",
+                    else f"{render_verb('get', 'draft', id=chunk.dc)}",
                 )
             if _structure_op is not None:
                 # Spreadsheet-tables 1b: patch= and the structure ops need
@@ -6120,9 +6089,8 @@ class DraftHandler(Handler):
                         f"caption=/regen= don't apply together with a "
                         f"{_structure_op}= edit on this LaTeX-sourced table "
                         "chunk",
-                        next=f"edit(kind='draft', id={chunk.dc!r}, "
-                        f"{_structure_op}=…)  # then caption=/regen= "
-                        "separately",
+                        next=f"{render_verb('edit', 'draft', id=chunk.dc, **{_structure_op: f'<{_structure_op}>'})}  "
+                        "# then caption=/regen= separately",
                     )
                 norm_conv = cur_table
                 cap_c = cur.get("caption") or recovered_caption or None
@@ -6162,7 +6130,7 @@ class DraftHandler(Handler):
                     f"canonical grid: rows={row_ids[:12]}, cols={col_ids}. "
                     "Raw LaTeX layout was dropped (caption/label kept in "
                     "meta).",
-                    next=f"get(kind='draft', id={chunk.dc!r}, view='toon') "
+                    next=f"{render_verb('get', 'draft', id=chunk.dc, view='toon')} "
                     "for the id-addressed grid, then retry",
                 )
             # Non-destructive path for a LaTeX-sourced chunk (gripe 271129):
@@ -6201,7 +6169,7 @@ class DraftHandler(Handler):
             raise BadInput(
                 f"mode={mode!r} applies to patch= — it has no meaning "
                 "for the other table ops",
-                next="edit(kind='draft', id='dc<id>', patch='<toon>', mode='upsert')",
+                next='create {"path": "draft/edit", "id": "dc<id>", "patch": "<toon>", "mode": "upsert"}',
             )
         replace_count: int | None = None
         patch_report: dict[str, Any] | None = None
@@ -6333,15 +6301,13 @@ class DraftHandler(Handler):
                     raise BadInput(
                         "find= must be a non-empty string (the exact cell "
                         "text to locate)",
-                        next=f"edit(kind='draft', id={chunk.dc!r}, "
-                        "find='old', text='new')",
+                        next=f"{render_verb('edit', 'draft', id=chunk.dc, find='old', text='new')}",
                     )
                 if text is None:
                     raise BadInput(
                         "find-replace requires text= (the replacement "
                         "value; pass '' to blank the matched cell content)",
-                        next=f"edit(kind='draft', id={chunk.dc!r}, "
-                        f"find={find!r}, text='')",
+                        next=f"{render_verb('edit', 'draft', id=chunk.dc, find=find, text='')}",
                     )
                 pattern, replacement, is_regex = find, str(text), False
             else:
@@ -6369,7 +6335,7 @@ class DraftHandler(Handler):
                     )
                 raise BadInput(
                     f"no cell matches /{pattern}/ in {chunk.dc}{mint_note}",
-                    next=f"get(kind='draft', id={chunk.dc!r})",
+                    next=f"{render_verb('get', 'draft', id=chunk.dc)}",
                 )
         elif patch is not None:
             # spreadsheet-tables 1b §9: TOON subset patch — columns by id
@@ -6563,7 +6529,7 @@ class DraftHandler(Handler):
                 "a table chunk's text is derived from its data — pass "
                 "find=, cell=, table=, footer=, patch=, toon=, a structure "
                 "op, or caption= (not text=)",
-                next=f"edit(kind='draft', id={chunk.dc!r}, find='old', text='new')",
+                next=f"{render_verb('edit', 'draft', id=chunk.dc, find='old', text='new')}",
             )
         if not norm:
             raise no_data_err
@@ -6772,8 +6738,8 @@ class DraftHandler(Handler):
                 body
                 + "\n"
                 + table_toon(norm, rows=sel)
-                + f"\n… {n} rows — get(kind='draft', id='{dc}', "
-                "view='toon') for the rest"
+                + f"\n… {n} rows — {render_verb('get', 'draft', id=str(dc), view='toon')}"
+                " for the rest"
             )
         try:
             return body + "\n" + table_toon(norm, rows=rows, cols=cols)
@@ -6858,7 +6824,7 @@ class DraftHandler(Handler):
                 "— meta.table is never written here, so they wouldn't be "
                 "read back",
                 next=(
-                    f"edit(kind='draft', id={chunk.dc!r}, {selector}=…)  "
+                    f"{render_verb('edit', 'draft', id=chunk.dc, **{selector: f'<{selector}>'})}  "
                     "# then set caption=/regen= in a separate call, or "
                     "pass table={…} to replace the whole chunk with "
                     "canonical data"
@@ -6870,13 +6836,13 @@ class DraftHandler(Handler):
             if not find:
                 raise BadInput(
                     "find= must be a non-empty string (the exact cell text to locate)",
-                    next=f"edit(kind='draft', id={chunk.dc!r}, find='old', text='new')",
+                    next=f"{render_verb('edit', 'draft', id=chunk.dc, find='old', text='new')}",
                 )
             if text is None:
                 raise BadInput(
                     "find-replace requires text= (the replacement "
                     "value; pass '' to blank the matched cell content)",
-                    next=f"edit(kind='draft', id={chunk.dc!r}, find={find!r}, text='')",
+                    next=f"{render_verb('edit', 'draft', id=chunk.dc, find=find, text='')}",
                 )
             # Literal find ⇒ literal replace. `subn` treats a str
             # replacement as a *template*, so an unescaped `\cite{…}`
@@ -6897,8 +6863,7 @@ class DraftHandler(Handler):
             raise BadInput(
                 f"invalid regex {pattern_src!r}: {exc}",
                 next="fix the regex named above (or edit with a literal "
-                "find= — no escaping needed): edit(kind='draft', "
-                "id=<chunk>, find='old', text='new')",
+                'find= — no escaping needed): create {"path": "draft/edit", "id": "<chunk>", "find": "old", "text": "new"}',
             ) from exc
         try:
             new_raw, replace_count = patch_latex_table_text(raw, rx, replacement)
@@ -6910,8 +6875,8 @@ class DraftHandler(Handler):
                 "in sub= the replacement is a regex template, so a "
                 "backslash starts an escape (\\1 is a group). Double it "
                 "(\\\\cite) to emit a literal backslash.",
-                next=f"edit(kind='draft', id={chunk.dc!r}, "
-                "find='old', text='new')  # literal, no escaping needed",
+                next=f"{render_verb('edit', 'draft', id=chunk.dc, find='old', text='new')}"
+                "  # literal, no escaping needed",
             ) from exc
         if replace_count == 0:
             shown = find if find is not None else pattern_src
@@ -6919,7 +6884,7 @@ class DraftHandler(Handler):
                 f"no cell, caption or note matches /{shown}/ in "
                 f"{chunk.dc} — nothing replaced, the table was left "
                 "unchanged.",
-                next=f"get(kind='draft', id={chunk.dc!r})",
+                next=f"{render_verb('get', 'draft', id=chunk.dc)}",
             )
         if dry_mode is not None:
             return self._render_draft_dry_run(chunk.dc, raw, new_raw, mode=dry_mode)
@@ -6957,7 +6922,7 @@ class DraftHandler(Handler):
         if ref is None:
             raise NotFound(
                 f"project todo {pid} not found",
-                next="search(kind='todo', view='projects') lists project todos",
+                next='search {"t": "todo", "view": "projects"} lists project todos',
             )
         return ref.id
 
@@ -6977,7 +6942,7 @@ class DraftHandler(Handler):
         if not refs:
             raise NotFound(
                 f"no draft bound to project {pid} (draft-of link)",
-                next=f"put(kind='draft', id='<slug>', title='…', project={pid})",
+                next=f"{render_verb('put', 'draft', id='<slug>', title='…', project=pid)}",
             )
         if len(refs) == 1:
             ref = refs[0]
@@ -6992,7 +6957,7 @@ class DraftHandler(Handler):
             self.store,
             kind="draft",
             label_plural="draft(s)",
-            empty_body="no drafts yet — put(kind='draft', id='…', project=<todo>)",
+            empty_body='no drafts yet — create {"path": "draft/put", "id": "…", "project": "<todo>"}',
         )
 
     #: Default row cap on the default outline (``_render_outline``). The
@@ -7020,7 +6985,7 @@ class DraftHandler(Handler):
             if scope_root is None:
                 raise NotFound(
                     f"draft chunk {root_handle!r} not found",
-                    next="get(kind='draft', id='<slug>', view='toc') lists "
+                    next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists '
                     "live chunk handles",
                 )
             idx = next(
@@ -7031,7 +6996,7 @@ class DraftHandler(Handler):
                 raise NotFound(
                     f"draft chunk {scope_root.dc} is retired — it is not part "
                     "of the draft's live tree",
-                    next="get(kind='draft', id='<slug>', view='toc') lists "
+                    next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists '
                     "live chunk handles",
                 )
             base_depth = chunks[idx].depth
@@ -7094,12 +7059,12 @@ class DraftHandler(Handler):
         # offset → an absolute row index stay as one-release aliases
         # announced on the interpreted: line (gr514469).
         offset, size, readings = slice_window(
-            args, where="get(kind='draft')", coerce=True
+            args, where='get {"path": "draft/get"}', coerce=True
         )
         if size is not None and size < 1:
             raise BadInput(
                 f"args page_size must be ≥ 1, got {size}",
-                next="get(kind='draft', id='<slug>', args={'page_size': 200})",
+                next='get {"path": "draft/get", "id": "<slug>", "page_size": 200}',
             )
         cap = size if size is not None else self._OUTLINE_ROW_CAP
         shown = rows[offset : offset + cap]
@@ -7113,11 +7078,11 @@ class DraftHandler(Handler):
             if withheld:
                 nxt_off = offset + len(shown)
                 nxt_args = (
-                    f"{{'page': {nxt_off // cap + 1}, 'page_size': {cap}}}"
+                    {"page": nxt_off // cap + 1, "page_size": cap}
                     if nxt_off % cap == 0
-                    else f"{{'offset': {nxt_off}, 'limit': {cap}}}"
+                    else {"offset": nxt_off, "limit": cap}
                 )
-                nxt = f" — next: get(kind='draft', id={slug!r}, args={nxt_args})"
+                nxt = f" — next: {render_verb('get', 'draft', id=slug, args=nxt_args)}"
             lines.append(
                 f"\n({span}{nxt} · view='toc' for the heading skeleton · "
                 "id='dc<heading>' reads one section)"
@@ -7125,7 +7090,7 @@ class DraftHandler(Handler):
         if collapsed:
             lines.append(
                 f"\n({collapsed} list{'' if collapsed == 1 else 's'} collapsed — "
-                "get(kind='draft', id='dc<container>') renders its items in full)"
+                'get {"path": "draft/get", "id": "dc<container>"} renders its items in full)'
             )
         lines.extend(self._cite_gap_lines(ref))
         lines.extend(self._work_lines(ref.id))
@@ -7157,9 +7122,9 @@ class DraftHandler(Handler):
                 # the hint names the row-window continuation.
                 budget_outline="\n".join(heading_rows) or None,
                 result_budget_hint=(
-                    f"get(kind='draft', id={slug!r}, args={{'offset': <row>}})"
+                    f"{render_verb('get', 'draft', id=slug, offset='<row>')}"
                     " continues the outline · "
-                    f"get(kind='draft', id={slug!r}, view='toc') is the "
+                    f"{render_verb('get', 'draft', id=slug, view='toc')} is the "
                     "heading skeleton"
                 ),
             ),
@@ -7341,13 +7306,13 @@ class DraftHandler(Handler):
             foot = [
                 *foot[: self._LEVEL_FOOTER_LINES],
                 f"(+{len(foot) - self._LEVEL_FOOTER_LINES} more — "
-                f"get(kind='draft', id={slug!r}, view='hygiene') lists "
-                "every hygiene item; get(kind='todo', id=<id>) reads a "
+                f"{render_verb('get', 'draft', id=slug, view='hygiene')} lists "
+                'every hygiene item; get {"path": "todo/get", "id": "<id>"} reads a '
                 "work item)",
             ]
         foot.append(
-            f"\n(expand a section: get(kind='draft', id='{slug}~dc<N>', "
-            "view='outline') · a 'dc<N>-0..K' row reads that window "
+            f"\n(expand a section: {render_verb('get', 'draft', id=f'{slug}~dc<N>', view='outline')}"
+            " · a 'dc<N>-0..K' row reads that window "
             "inline — already sized to fit · every heading: view='toc')"
         )
 
@@ -7388,9 +7353,9 @@ class DraftHandler(Handler):
             body = "\n".join(
                 [
                     head,
-                    f"(map does not fit — get(kind='draft', id={slug!r}, "
-                    "view='toc') lists every heading · get(kind='draft', "
-                    f"id='{slug}~dc<N>', view='outline') expands one "
+                    f"(map does not fit — {render_verb('get', 'draft', id=slug, view='toc')}"
+                    f" lists every heading · {render_verb('get', 'draft', id=f'{slug}~dc<N>', view='outline')}"
+                    f" expands one "
                     "section)",
                 ]
             )
@@ -7399,7 +7364,7 @@ class DraftHandler(Handler):
                 body=body,
                 budget_outline="\n".join(rows) or None,
                 result_budget_hint=(
-                    f"get(kind='draft', id='{slug}~dc<N>', view='outline') "
+                    f"{render_verb('get', 'draft', id=f'{slug}~dc<N>', view='outline')} "
                     "expands one section"
                 ),
             ),
@@ -7416,20 +7381,20 @@ class DraftHandler(Handler):
             raise BadInput(
                 "an outline scopes one chunk, not a window/relative "
                 f"address ({handle!r})",
-                next="get(kind='draft', id='dc<heading>', view='outline')",
+                next='get {"path": "draft/get", "id": "dc<heading>", "view": "outline"}',
             )
         chunk = self.store.drafts.get_draft_chunk(handle)
         if chunk is None:
             raise NotFound(
                 f"draft chunk {handle!r} not found",
-                next="get(kind='draft', id='<slug>', view='toc') lists "
+                next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists '
                 "live chunk handles",
             )
         ref = self.store.get_ref(kind="draft", id=chunk.ref_id)
         if ref is None:
             raise NotFound(
                 f"draft chunk {chunk.dc}'s draft is gone",
-                next="get(kind='draft') lists live drafts",
+                next='get {"path": "draft/get"} lists live drafts',
             )
         return self._render_outline(
             str(ref.slug or ref.id), ref, args, root_handle=chunk.dc
@@ -7550,15 +7515,15 @@ class DraftHandler(Handler):
             shown = ", ".join(undefined if limit is None else undefined[:limit])
             tail = (
                 f" (+{len(undefined) - limit} more — see "
-                "get(kind='draft', id=<slug>, view='hygiene') for the full list)"
+                'get {"path": "draft/get", "id": "<slug>", "view": "hygiene"} for the full list)'
                 if limit is not None and len(undefined) > limit
                 else ""
             )
             out.append(
                 f"⚠ {len(undefined)} undefined abbreviation(s): {shown}{tail}. "
-                "put(kind='draft', chunk_kind='term', text='<expansion>', "
-                "meta={'short': '<ABBR>'}) to define, or "
-                "edit(not_abbrev=['<ABBR>']) to silence."
+                'create {"path": "draft/put", "chunk_kind": "term", "text": "<expansion>", "meta": {"short": "<ABBR>"}}'
+                " to define, or "
+                'create {"path": "draft/edit", "not_abbrev": ["<ABBR>"]} to silence.'
             )
 
         from precis.utils.abbreviations import find as find_abbrev_definitions
@@ -7575,7 +7540,7 @@ class DraftHandler(Handler):
             shown_authored = authored if limit is None else authored[:limit]
             hint = _draft_lint.authored_abbrev_hint(shown_authored).strip()
             if limit is not None and len(authored) > limit:
-                hint += " More entries: get(kind='draft', id=<slug>, view='hygiene')."
+                hint += ' More entries: get {"path": "draft/get", "id": "<slug>", "view": "hygiene"}.'
             out.append(hint)
 
         whole_pairs: list[tuple[Any, str]] = []
@@ -7598,15 +7563,15 @@ class DraftHandler(Handler):
             shown = ", ".join(whole_refs if limit is None else whole_refs[:limit])
             tail = (
                 f" (+{len(whole_refs) - limit} more — see "
-                "get(kind='draft', id=<slug>, view='hygiene') for the full list)"
+                'get {"path": "draft/get", "id": "<slug>", "view": "hygiene"} for the full list)'
                 if limit is not None and len(whole_refs) > limit
                 else ""
             )
             out.append(
                 f"⚠ {len(whole_refs)} whole-paper (non-chunk) citation(s): "
                 f"{shown}{tail}. Drill to the supporting chunk when "
-                "precision matters — [pc<id>] via search(kind='paper', …) "
-                "or get(kind='paper', id='<slug>~lo..hi', view='toc')."
+                'precision matters — [pc<id>] via search {"t": "paper"} '
+                'or get {"path": "paper/get", "id": "<slug>~lo..hi", "view": "toc"}.'
             )
 
         out.extend(self._hygiene_dead_pin_lines(chunks, limit=limit))
@@ -7767,7 +7732,7 @@ class DraftHandler(Handler):
         shown = ", ".join(entries if limit is None else entries[:limit])
         tail = (
             f" (+{len(entries) - limit} more — see "
-            "get(kind='draft', id=<slug>, view='hygiene') for the full list)"
+            'get {"path": "draft/get", "id": "<slug>", "view": "hygiene"} for the full list)'
             if limit is not None and len(entries) > limit
             else ""
         )
@@ -7819,14 +7784,14 @@ class DraftHandler(Handler):
         shown = ", ".join(bad if limit is None else bad[:limit])
         tail = (
             f" (+{len(bad) - limit} more — see "
-            "get(kind='draft', id=<slug>, view='hygiene') for the full list)"
+            'get {"path": "draft/get", "id": "<slug>", "view": "hygiene"} for the full list)'
             if limit is not None and len(bad) > limit
             else ""
         )
         return [
             f"⚠ {len(bad)} figure(s) not export-ready: {shown}{tail}. "
-            "Run the render check now — get(kind='draft', id='<slug>', "
-            "view='render') for all, or id='dc<figure>' for one — a "
+            'Run the render check now — get {"path": "draft/get", "id": "<slug>", "view": "render"}'
+            " for all, or id='dc<figure>' for one — a "
             "failure otherwise surfaces inside the draft_export job."
         ]
 
@@ -7858,7 +7823,7 @@ class DraftHandler(Handler):
         shown = ", ".join(bad if limit is None else bad[:limit])
         tail = (
             f" (+{len(bad) - limit} more — see "
-            "get(kind='draft', id=<slug>, view='hygiene') for the full list)"
+            'get {"path": "draft/get", "id": "<slug>", "view": "hygiene"} for the full list)'
             if limit is not None and len(bad) > limit
             else ""
         )
@@ -7913,14 +7878,14 @@ class DraftHandler(Handler):
             if root is None:
                 raise NotFound(
                     f"draft heading {root_handle} not found",
-                    next="get(kind='draft', id='<slug>', view='toc') lists "
+                    next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists '
                     "live heading handles",
                 )
             if root.chunk_kind != "heading":
                 raise BadInput(
                     f"hygiene scope must be a heading; {root.dc} is a "
                     f"{root.chunk_kind}",
-                    next="get(kind='draft', id='<slug>', view='hygiene')",
+                    next='get {"path": "draft/get", "id": "<slug>", "view": "hygiene"}',
                 )
             chunks = self.store.drafts.reading_order(root.ref_id)
             # gr725421 review: the "AI contributions" line describes the
@@ -7991,14 +7956,14 @@ class DraftHandler(Handler):
         if chunk is None:
             raise NotFound(
                 f"draft chunk {handle!r} not found",
-                next="get(kind='draft', id='<slug>', view='toc') lists "
+                next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists '
                 "live chunk handles",
             )
         if chunk.chunk_kind != "figure":
             raise BadInput(
                 f"view='render' executes a figure chunk's render recipe; "
                 f"{chunk.dc} is a {chunk.chunk_kind}",
-                next="get(kind='draft', id='<slug>', view='toc') lists the "
+                next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists the '
                 "draft's figure handles",
             )
         head = f"{chunk.dc} [figure]{'  ⚠ RETIRED' if chunk.retired else ''}"
@@ -8039,11 +8004,9 @@ class DraftHandler(Handler):
             )
         detail = outcome.detail.strip()
         fix = (
-            f"edit(kind='draft', id='{chunk.dc}', "
-            "args={'render': '…', 'plots': ['dc<id>']})"
+            f"{render_verb('edit', 'draft', id=str(chunk.dc), render='…', plots=['dc<id>'])}"
             if what == "graph"
-            else f"edit(kind='draft', id='{chunk.dc}', "
-            "args={'view': {'source': 'structure:<slug>', …}})"
+            else f"{render_verb('edit', 'draft', id=str(chunk.dc), view={'source': 'structure:<slug>'})}"
         )
         return Response(
             body=(
@@ -8104,9 +8067,9 @@ class DraftHandler(Handler):
         if n_fail:
             body += (
                 "\n→ per-figure traceback + a forced re-run: "
-                "get(kind='draft', id='dc<id>', view='render'). Fix the "
-                "recipe with edit(kind='draft', id='dc<id>', "
-                "args={'render': '…', 'plots': ['dc<id>']}) or "
+                'get {"path": "draft/get", "id": "dc<id>", "view": "render"}. Fix the '
+                'recipe with create {"path": "draft/edit", "id": "dc<id>", "render": "…", "plots": ["dc<id>"]}'
+                " or "
                 "args={'view': {'source': 'structure:<slug>', …}}."
             )
         return Response(body=body, result_count=len(figures))
@@ -8190,7 +8153,7 @@ class DraftHandler(Handler):
             shown = ", ".join(dead if limit is None else dead[:limit])
             tail = (
                 f" (+{len(dead) - limit} more — see "
-                "get(kind='draft', id=<slug>, view='hygiene') for the full list)"
+                'get {"path": "draft/get", "id": "<slug>", "view": "hygiene"} for the full list)'
                 if limit is not None and len(dead) > limit
                 else ""
             )
@@ -8198,14 +8161,14 @@ class DraftHandler(Handler):
                 f"⚠ {len(dead)} dead chunk pin(s): {shown}{tail}. The "
                 "pinned passage is gone (its paper merged with no "
                 "same-text survivor) — re-ground the sentence: "
-                "search(kind='paper', q=…) for the passage and re-pin "
+                'search {"t": "paper", "q": "<q>"} for the passage and re-pin '
                 "its pc<id>."
             )
         if moved:
             shown = ", ".join(moved if limit is None else moved[:limit])
             tail = (
                 f" (+{len(moved) - limit} more — see "
-                "get(kind='draft', id=<slug>, view='hygiene') for the full list)"
+                'get {"path": "draft/get", "id": "<slug>", "view": "hygiene"} for the full list)'
                 if limit is not None and len(moved) > limit
                 else ""
             )
@@ -8257,7 +8220,7 @@ class DraftHandler(Handler):
         shown = ", ".join(entries if limit is None else entries[:limit])
         tail = (
             f" (+{len(entries) - limit} more — see "
-            "get(kind='draft', id=<slug>, view='hygiene') for the full list)"
+            'get {"path": "draft/get", "id": "<slug>", "view": "hygiene"} for the full list)'
             if limit is not None and len(entries) > limit
             else ""
         )
@@ -8306,7 +8269,7 @@ class DraftHandler(Handler):
             if limit is not None and len(drifted) > limit:
                 out.append(
                     f"ℹ +{len(drifted) - limit} more drifted cite(s) — see "
-                    "get(kind='draft', id=<slug>, view='hygiene') for the full list."
+                    'get {"path": "draft/get", "id": "<slug>", "view": "hygiene"} for the full list.'
                 )
         if unstamped:
             out.append(
@@ -8352,8 +8315,8 @@ class DraftHandler(Handler):
             )
         if limit is not None and len(cites) > limit:
             out.append(
-                f"ℹ (+{len(cites) - limit} more — see get(kind='draft', "
-                "id=<slug>, view='hygiene') for the full list)."
+                f'ℹ (+{len(cites) - limit} more — see get {{"path": "draft/get", "id": "<slug>", "view": "hygiene"}}'
+                " for the full list)."
             )
         return out
 
@@ -8455,7 +8418,7 @@ class DraftHandler(Handler):
         shown = ", ".join(stale if limit is None else stale[:limit])
         tail = (
             f" (+{len(stale) - limit} more — see "
-            "get(kind='draft', id=<slug>, view='hygiene') for the full list)"
+            'get {"path": "draft/get", "id": "<slug>", "view": "hygiene"} for the full list)'
             if limit is not None and len(stale) > limit
             else ""
         )
@@ -8520,14 +8483,16 @@ class DraftHandler(Handler):
         shown = ", ".join(incomplete if limit is None else incomplete[:limit])
         tail = (
             f" (+{len(incomplete) - limit} more — see "
-            "get(kind='draft', id=<slug>, view='hygiene') for the full list)"
+            'get {"path": "draft/get", "id": "<slug>", "view": "hygiene"} for the full list)'
             if limit is not None and len(incomplete) > limit
             else ""
         )
         return (
             f"⚠ {len(incomplete)} cited paper(s) lack author/year/venue on "
-            f"their record: {shown}{tail}. Repair with edit(kind='paper', id=<slug>, "
-            "authors=[...], year=…, journal=… / booktitle=…, publisher=…)."
+            f"their record: {shown}{tail}. Repair with "
+            'create {"path": "paper/edit", "id": "<slug>", "authors": ["<author>"], '
+            '"year": "<year>", "journal": "<journal>", "booktitle": "<booktitle>", '
+            '"publisher": "<publisher>"}.'
         )
 
     def _hygiene_mononym_line(
@@ -8572,7 +8537,7 @@ class DraftHandler(Handler):
         shown = ", ".join(flagged if limit is None else flagged[:limit])
         tail = (
             f" (+{len(flagged) - limit} more — see "
-            "get(kind='draft', id=<slug>, view='hygiene') for the full list)"
+            'get {"path": "draft/get", "id": "<slug>", "view": "hygiene"} for the full list)'
             if limit is not None and len(flagged) > limit
             else ""
         )
@@ -8582,7 +8547,7 @@ class DraftHandler(Handler):
             "lost surname (e.g. a mononymic ORCID profile written over the "
             'printed name, gr732612) prints as "…; Jedeok; …" in the '
             "bibliography. Check the record against the article and repair "
-            "with edit(kind='paper', id=<slug>, authors=[…])."
+            'with create {"path": "paper/edit", "id": "<slug>", "authors": []}.'
         )
 
     def _work_lines(self, ref_id: int) -> list[str]:
@@ -8607,7 +8572,7 @@ class DraftHandler(Handler):
             suffix = f" — {jobs}" if jobs else ""
             out.append(f"{mark}  todo:{it.todo_id}  {it.title}{suffix}")
         out.append(
-            "\nNext: get(kind='todo', id=<id>) to inspect; a blocked todo "
+            '\nNext: get {"path": "todo/get", "id": "<id>"} to inspect; a blocked todo '
             "carries a child-failed:<job> bubble — retry, split, or drop it "
             "(tag remove the bubble + STATUS:done) to unblock the parent."
         )
@@ -8632,28 +8597,26 @@ class DraftHandler(Handler):
         default 50-row cap, up to 500 (``limit`` the deprecated alias,
         gr514469)."""
         _off, size, readings = slice_window(
-            args, where="get(kind='draft', view='history')", coerce=True
+            args, where='get {"path": "draft/get", "view": "history"}', coerce=True
         )
         if (args or {}).get("page") is not None or (args or {}).get(
             "offset"
         ) is not None:
             raise BadInput(
                 "view='history' is a newest-N window — 'page'/'offset' don't apply",
-                next=f"get(kind='draft', id='{handle}', view='history', "
-                "args={'page_size': 100})",
+                next=f"{render_verb('get', 'draft', id=str(handle), view='history', page_size=100)}",
             )
         limit = 50 if size is None else size
         if not 1 <= limit <= 500:
             raise BadInput(
                 f"history page_size must be an int in 1..500, got {limit!r}",
-                next=f"get(kind='draft', id='{handle}', view='history', "
-                "args={'page_size': 100})",
+                next=f"{render_verb('get', 'draft', id=str(handle), view='history', page_size=100)}",
             )
         chunk = self.store.drafts.get_draft_chunk(handle)
         if chunk is None:
             raise NotFound(
                 f"draft chunk {handle!r} not found",
-                next="get(kind='draft', id='<slug>', view='toc') lists live "
+                next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists live '
                 "chunk handles",
             )
         events = self.store.drafts.chunk_events(chunk.chunk_id, limit=limit)
@@ -8681,7 +8644,7 @@ class DraftHandler(Handler):
             rows, schema=["ts", "event", "source", "sha", "prev"]
         )
         more = (
-            f"\n\nshowing the newest {limit}; args={{'page_size': N}} (≤500) for more"
+            f'\n\nshowing the newest {limit}; "page_size": "<N>" (≤500) for more'
             if len(events) == limit
             else ""
         )
@@ -8696,16 +8659,24 @@ class DraftHandler(Handler):
         if chunk is None:
             raise NotFound(
                 f"draft chunk {handle!r} not found",
-                next="get(kind='draft', id='<slug>', view='toc') lists live "
+                next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists live '
                 "chunk handles",
             )
         props = self.store.drafts.open_proposals(chunk.chunk_id)
         header = f"# {chunk.dc} — proposals  sha:{content_sha(chunk.text)[:12]}"
         if not props:
             return Response(
-                body=f"{header}\n\nno open proposals. File one: put(kind='todo', "
-                f"text='<why>', meta={{'anchor': '{chunk.dc}', "
-                "'proposed_text': '<replacement>'}})"
+                body=(
+                    f"{header}\n\nno open proposals. File one: "
+                    f"{
+                        render_verb(
+                            'put',
+                            'todo',
+                            text='<why>',
+                            meta={'anchor': chunk.dc, 'proposed_text': '<replacement>'},
+                        )
+                    }"
+                )
             )
         blocks = []
         for p in props:
@@ -8719,9 +8690,9 @@ class DraftHandler(Handler):
         return Response(
             body=f"{header}\n\n"
             + "\n\n".join(blocks)
-            + "\n\nAccept: edit(kind='draft', "
-            f"id='{chunk.dc}', text=<proposed>, base_sha=<sha above>), then close "
-            "the todo with tag(kind='todo', id='td<N>', add=['STATUS:done'])."
+            + f"\n\nAccept: {render_verb('edit', 'draft', id=str(chunk.dc), text='<proposed>', base_sha='<sha above>')}"
+            f", then close "
+            'the todo with create {"path": "todo/tag", "id": "td<N>", "add": ["STATUS:done"]}.'
         )
 
     def _render_table_select(self, dc: str, sel: str, raw: str) -> Response:
@@ -8735,7 +8706,7 @@ class DraftHandler(Handler):
         from precis.utils.table_data import cell_text
 
         nxt = (
-            f"get(kind='draft', id={dc!r}) lists the table's row/col ids "
+            f"{render_verb('get', 'draft', id=dc)} lists the table's row/col ids "
             "on the 'ids:' line under the grid"
         )
         chunk = self.store.drafts.get_draft_chunk(dc)
@@ -8753,7 +8724,7 @@ class DraftHandler(Handler):
             raise BadInput(
                 f"{dc} has no stable row/column ids (a pre-schema table "
                 "or a recovered LaTeX grid)",
-                next=f"get(kind='draft', id={dc!r}) for the plain read. "
+                next=f"{render_verb('get', 'draft', id=dc)} for the plain read. "
                 "A structured edit can mint IDs. Setting caption= replaces "
                 "the caption and converts recovered LaTeX to Markdown, "
                 "dropping layout such as multicolumn spans.",
@@ -8855,14 +8826,14 @@ class DraftHandler(Handler):
         if chunk is None or chunk.retired:
             raise NotFound(
                 f"draft chunk {handle!r} not found",
-                next="get(kind='draft', id='<slug>', view='toc') lists "
+                next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists '
                 "live chunk handles",
             )
         if chunk.chunk_kind != "table":
             raise BadInput(
                 f"view={view!r} applies to a chunk_kind='table' chunk — "
                 f"{chunk.dc} is {chunk.chunk_kind!r}",
-                next=f"get(kind='draft', id={chunk.dc!r}) for the plain read",
+                next=f"{render_verb('get', 'draft', id=chunk.dc)} for the plain read",
             )
         meta = chunk.meta or {}
         tbl = meta.get("table") or {}
@@ -8870,7 +8841,7 @@ class DraftHandler(Handler):
             raise BadInput(
                 f"{chunk.dc} has no stable row/column ids (a pre-schema "
                 "table or a recovered LaTeX grid)",
-                next=f"get(kind='draft', id={chunk.dc!r}) for the plain read. "
+                next=f"{render_verb('get', 'draft', id=chunk.dc)} for the plain read. "
                 "Setting caption= replaces the caption and converts recovered "
                 "LaTeX to Markdown, dropping layout such as multicolumn spans.",
             )
@@ -8903,8 +8874,7 @@ class DraftHandler(Handler):
         ):
             raise BadInput(
                 "table offset must be a nonnegative integer and limit a positive integer",
-                next=f"get(kind='draft', id={dc!r}, view='table', "
-                "args={'offset': 0, 'limit': 10})",
+                next=f"{render_verb('get', 'draft', id=dc, view='table', offset=0, limit=10)}",
             )
         columns = tbl["columns"]
         rowmeta = tbl.get("rowmeta") or []
@@ -8937,7 +8907,7 @@ class DraftHandler(Handler):
                 next_args = {**selection, "offset": end}
                 continuation = (
                     f"\n… showing rows {offset + 1}–{end} of {len(ri)} selected rows"
-                    f"\nnext: get(kind='draft', id={dc!r}, view='table', args={next_args!r})"
+                    f"\nnext: {render_verb('get', 'draft', id=dc, view='table', args=next_args)}"
                 )
             ids_line = f"\n{ids}" if ids else ""
             return f"{dc}\n{md}{ids_line}{continuation}\nhash: {h}"
@@ -8968,14 +8938,14 @@ class DraftHandler(Handler):
         if chunk is None or chunk.retired:
             raise NotFound(
                 f"draft chunk {handle!r} not found",
-                next="get(kind='draft', id='<slug>', view='toc') lists "
+                next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists '
                 "live chunk handles",
             )
         if chunk.chunk_kind != "table":
             raise BadInput(
                 f"view='stats' applies to a chunk_kind='table' chunk — "
                 f"{chunk.dc} is {chunk.chunk_kind!r}",
-                next=f"get(kind='draft', id={chunk.dc!r})",
+                next=f"{render_verb('get', 'draft', id=chunk.dc)}",
             )
         tbl = (chunk.meta or {}).get("table")
         if not isinstance(tbl, dict):
@@ -8985,7 +8955,7 @@ class DraftHandler(Handler):
             if not recovered or not recovered.get("header"):
                 raise BadInput(
                     f"{chunk.dc} has no recoverable table grid",
-                    next=f"get(kind='draft', id={chunk.dc!r})",
+                    next=f"{render_verb('get', 'draft', id=chunk.dc)}",
                 )
             tbl = normalize_table(
                 {"header": recovered["header"], "rows": recovered["rows"]}
@@ -9021,7 +8991,7 @@ class DraftHandler(Handler):
                     f"draft chunk {handle!r} resolves to nothing "
                     "(out of range, or no enclosing heading)",
                     next="drop the relative suffix (^ / +N / -B..A) and read "
-                    "the plain handle: get(kind='draft', id='dc<id>')",
+                    'the plain handle: get {"path": "draft/get", "id": "dc<id>"}',
                 )
             window = []
             for i, cid in enumerate(rel):
@@ -9031,7 +9001,7 @@ class DraftHandler(Handler):
             if not window:
                 raise NotFound(
                     f"draft chunk {handle!r} resolves to nothing (chunks vanished)",
-                    next="re-read: get(kind='draft', id='dc<id>')",
+                    next='re-read: get {"path": "draft/get", "id": "dc<id>"}',
                 )
         else:
             m = _CHUNK_HANDLE.match(handle)
@@ -9046,7 +9016,7 @@ class DraftHandler(Handler):
             if chunk is None:
                 raise NotFound(
                     f"draft chunk {handle!r} not found",
-                    next="get(kind='draft', id='<slug>', view='toc') lists "
+                    next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists '
                     "live chunk handles",
                 )
             window = [chunk]
@@ -9144,8 +9114,7 @@ class DraftHandler(Handler):
                     + notices(window[:keep])
                     + f"\n\n… window cut at {last.dc}: showed {keep} of "
                     f"{len(window)} chunks\nnext: "
-                    f"get(kind='draft', id='{span_anchor}{span_start + nxt:+d}.."
-                    f"{span_start + last_index}')"
+                    f"{render_verb('get', 'draft', id=f'{span_anchor}{span_start + nxt:+d}..{span_start + last_index}')}"
                 )
                 if body_bytes(candidate) <= cap:
                     return candidate
@@ -9157,7 +9126,7 @@ class DraftHandler(Handler):
                 else (
                     "increase PRECIS_MAX_BODY_BYTES and "
                     "PRECIS_TOOL_RESULT_CONTEXT_BYTES, then retry "
-                    f"get(kind='draft', id={handle!r})"
+                    f"{render_verb('get', 'draft', id=handle)}"
                 ),
             )
 
@@ -9219,18 +9188,18 @@ class DraftHandler(Handler):
                 )
             ):
                 lines.append(
-                    f"Read get(kind={chunk.kind!r}, id={parent.dc!r}) for "
+                    f"Read {render_verb('get', chunk.kind, id=parent.dc)} for "
                     "the recovery recipe for this textless parent and its contents."
                 )
                 return "\n\n" + "\n".join(lines)
             lines.append(
-                f"Read get(kind={chunk.kind!r}, id={parent.dc!r}) to recover the "
+                f"Read {render_verb('get', chunk.kind, id=parent.dc)} to recover the "
                 f"parent first. Use its live replacement handle as restored_{parent.dc} "
                 "below. If its recipe already includes this chunk, follow that recipe once."
             )
-            at = f"{{'into': restored_{parent.dc}, 'last': True}}"
+            at: dict[str, Any] = {"into": f"restored_{parent.dc}", "last": True}
         else:
-            at = f"{{'after': {chunk.dc!r}}}"
+            at = {"after": chunk.dc}
 
         descendants = drafts.cascade_retired_descendants(chunk) if cascade else []
         lines.extend(
@@ -9243,7 +9212,7 @@ class DraftHandler(Handler):
         chunk: DraftChunk,
         descendants: list[DraftChunk],
         draft_id: str | int,
-        at: str,
+        at: dict[str, Any],
     ) -> list[str]:
         """Emit typed puts in source order, with children attached to new handles."""
         children: dict[int, list[DraftChunk]] = {}
@@ -9269,7 +9238,7 @@ class DraftHandler(Handler):
                         lines.extend(list_markdown(sub, depth + 1))
             return lines
 
-        def restore(node: DraftChunk, placement: str) -> str:
+        def restore(node: DraftChunk, placement: dict[str, Any]) -> dict[str, Any]:
             kids = children.get(node.chunk_id, [])
             text = node.text
             if node.chunk_kind in ("ulist", "olist"):
@@ -9282,13 +9251,19 @@ class DraftHandler(Handler):
                 block = "\n".join(bullets)
                 new_handle = f"restored_{node.dc}"
                 steps.append(
-                    f"{new_handle} = put(kind={node.kind!r}, id={draft_id!r}, "
-                    f"chunk_kind={node.chunk_kind!r}, "
-                    f"text={block!r}, at={placement})"
+                    f"{new_handle} = "
+                    + render_verb(
+                        "put",
+                        node.kind,
+                        id=draft_id,
+                        chunk_kind=node.chunk_kind,
+                        text=block,
+                        at=placement,
+                    )
                 )
                 # Anything under the container that is not an item or a
                 # nested list would be lost with the markdown; put it after.
-                after = f"{{'after': {new_handle}}}"
+                after: dict[str, Any] = {"after": new_handle}
                 for child in kids:
                     if child.chunk_kind not in ("item", "ulist", "olist"):
                         after = restore(child, after)
@@ -9305,13 +9280,20 @@ class DraftHandler(Handler):
             if text:
                 new_handle = f"restored_{node.dc}"
                 steps.append(
-                    f"{new_handle} = put(kind={node.kind!r}, id={draft_id!r}, "
-                    f"chunk_kind={node.chunk_kind!r}, text={text!r}, at={placement})"
+                    f"{new_handle} = "
+                    + render_verb(
+                        "put",
+                        node.kind,
+                        id=draft_id,
+                        chunk_kind=node.chunk_kind,
+                        text=text,
+                        at=placement,
+                    )
                 )
-                child_at = f"{{'into': {new_handle}, 'last': True}}"
+                child_at: dict[str, Any] = {"into": new_handle, "last": True}
                 for child in kids:
                     child_at = restore(child, child_at)
-                return f"{{'after': {new_handle}}}"
+                return {"after": new_handle}
 
             # A textless wrapper has no payload to put. Its children take its slot.
             for child in kids:
@@ -9342,7 +9324,7 @@ class DraftHandler(Handler):
             return ""
         return (
             f"\n\n→ {chunk.dc} has {len(kids)} live child chunk(s) not shown "
-            f"here — get(kind='draft', id='{chunk.dc}-0..{len(kids)}') reads "
+            f"here — {render_verb('get', 'draft', id=f'{chunk.dc}-0..{len(kids)}')} reads "
             "the whole subtree inline"
         )
 
@@ -9431,7 +9413,7 @@ class DraftHandler(Handler):
             if chunk is None:
                 raise NotFound(
                     f"draft heading {root_handle} not found",
-                    next="get(kind='draft', id='<slug>', view='toc') lists "
+                    next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists '
                     "live heading handles",
                 )
             entries = self.store.drafts.draft_toc(chunk.ref_id, root_handle=root_handle)
@@ -9485,8 +9467,7 @@ class DraftHandler(Handler):
             raise BadInput(
                 "view='cites' needs a nonempty handles list of fi handles "
                 "and optionally a by_section dc heading handle",
-                next="get(kind='draft', id='<slug>', view='cites', "
-                "args={'handles': ['fi123'], 'by_section': 'dc456'})",
+                next='get {"path": "draft/get", "id": "<slug>", "view": "cites", "handles": ["fi123"], "by_section": "dc456"}',
             )
 
         counts = dict.fromkeys(handles, 0)
@@ -9512,7 +9493,7 @@ class DraftHandler(Handler):
         if section is not None and not section_found:
             raise BadInput(
                 f"{section} is not a live heading in this draft",
-                next="get(kind='draft', id='<slug>', view='toc') lists live headings",
+                next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists live headings',
             )
         rows = []
         for handle, total in counts.items():
@@ -9552,14 +9533,14 @@ class DraftHandler(Handler):
             if root is None:
                 raise NotFound(
                     f"draft heading {root_handle} not found",
-                    next="get(kind='draft', id='<slug>', view='toc') lists "
+                    next='get {"path": "draft/get", "id": "<slug>", "view": "toc"} lists '
                     "live heading handles",
                 )
             if root.chunk_kind != "heading":
                 raise BadInput(
                     f"wordcount scope must be a heading; {root.dc} is a "
                     f"{root.chunk_kind}",
-                    next="get(kind='draft', id='<slug>', view='wordcount')",
+                    next='get {"path": "draft/get", "id": "<slug>", "view": "wordcount"}',
                 )
             ref_id = root.ref_id
             header = f"# words under {root.dc}: {root.text}"

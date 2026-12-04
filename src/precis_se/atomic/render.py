@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from precis.errors import NotFound
 from precis.format import render_agent_table
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.structure import Scene as StructScene
 from precis_se.atomic import mechanics as se_mechanics
@@ -556,7 +557,7 @@ def render_literature(
             body=f"{head}\n\nno matching papers\n\n"
             "Next: enrich the block's desc=/use= (or the design's "
             "description=) for a sharper query, or "
-            f"search(kind='paper', q={query!r}) by hand for a wider net."
+            f"{render_verb('search', 'paper', q=query)} by hand for a wider net."
         )
     rows = [
         {

@@ -21,9 +21,11 @@ import pytest
 
 from precis import settings as psettings
 from precis.errors import BadInput
+from precis.mcpd.calls import render
 from precis.plans import pr_class as P
 from precis.plans import templates as T
 from precis.plans.nodes import node_kind, validate_plan_meta
+from precis.runtime import PrecisRuntime
 from precis.store import Store
 from precis.store.types import ChunkInsert, Tag
 from precis.workers import factory_git as _fg
@@ -32,6 +34,7 @@ from precis.workers.job_types import get_job_type, known_job_types
 from precis.workers.job_types import plan_dispatch as pd
 from precis.workers.job_types import pr_action as pa
 from precis.workers.job_types import pr_poll as pp
+from tests._mcpd import calls_in, outcome_class, run_example
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).parent / "fixtures" / "github_pr"
@@ -341,6 +344,24 @@ def _hygiene(store: Store, mint: T.PlanMint) -> None:
         assert validate_plan_meta(meta) == [], key
         assert "llm_tier" not in meta, key
         assert f"plan:{mint.root_id}" in _tags(store, todo_id), key
+
+
+@pytest_db
+def test_todo_put_wrapper_mints_pr_intake(
+    store: Store, runtime_with_store: PrecisRuntime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``create {"path": "todo/put", "template": "pr-intake", "pr": 73}`` goes
+    through the registered wrapper and mints the plan. If this fails the
+    refusal's call (``needs args ['pr']``) cannot be followed by hand. GitHub is
+    faked: the facts come from the fixture, nothing leaves the process."""
+    monkeypatch.setattr(T, "_pr_facts", lambda _store, number: _facts(number=number))
+    (example,) = calls_in(
+        render("create", "todo/put", mode="plan", template="pr-intake", pr=73)
+    )
+    outcome = run_example(example, runtime=runtime_with_store)
+    assert outcome_class(outcome) == "ok", outcome.text
+    assert "minted plan 'pr-intake'" in outcome.text
+    assert P.existing_intake(store, 73) is not None
 
 
 @pytest_db

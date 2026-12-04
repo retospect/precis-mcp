@@ -11,6 +11,8 @@ place job (or ``pcb.local.route`` offline).
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from precis.dispatch import Hub
@@ -20,8 +22,18 @@ from precis.pcb import ROUTE_RETIRED_NEXT
 from precis.store import Store
 from precis.workers.job_types import get_job_type, known_job_types
 from tests._pcb_outline import closed_outline
+from tests.hintcheck import extract_hints, parse_hint
 
 pytestmark = pytest.mark.db
+
+
+def _hinted_args(text: str) -> dict[str, Any]:
+    """Arguments of the first call a text advertises, ``args`` folded in."""
+    hints = extract_hints(text, whole_body=True)
+    assert hints, f"no call advertised in: {text!r}"
+    kwargs = parse_hint(hints[0])[1]
+    return {**kwargs, **kwargs.get("args", {})}
+
 
 _DESIGN = {
     "components": [
@@ -46,9 +58,10 @@ def test_op_route_refuses_with_next_and_mints_no_job(store: Store) -> None:
     with pytest.raises(BadInput, match="routing is retired") as exc:
         pcb.put(id="retired-route", args={"op": "route"})
     next_text = str(exc.value.next)
-    assert "op':'place'" in next_text
-    assert "'placer':'topo'" in next_text
-    assert "'route':True" in next_text
+    advertised = _hinted_args(next_text)
+    assert advertised["op"] == "place"
+    assert advertised["placer"] == "topo"
+    assert advertised["route"] is True
 
     with store.pool.connection() as conn:
         row = conn.execute(
@@ -62,8 +75,9 @@ def test_route_retired_next_names_the_topo_place_route_call() -> None:
     """gr538473: the refusal's ``next=`` must name the live route path —
     an agent reading it finds ``placer='topo'`` + ``route=True``, not a
     dead end."""
-    assert "'placer':'topo'" in ROUTE_RETIRED_NEXT
-    assert "'route':True" in ROUTE_RETIRED_NEXT
+    advertised = _hinted_args(ROUTE_RETIRED_NEXT)
+    assert advertised["placer"] == "topo"
+    assert advertised["route"] is True
 
 
 def test_pcb_route_is_gone_from_the_job_type_registry() -> None:

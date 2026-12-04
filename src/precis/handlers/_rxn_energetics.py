@@ -20,10 +20,7 @@ from precis.thermo import (
     reaction_energetics,
 )
 
-_NEXT = (
-    "get(kind='rxn', view='energetics', q='NO + 5/2 H2 -> NH3 + H2O', "
-    "args={'T': 298.15, 'n_electrons': 5})"
-)
+_NEXT = 'get {"path": "rxn/get", "view": "energetics", "q": "NO + 5/2 H2 -> NH3 + H2O", "T": 298.15, "n_electrons": 5}'
 
 _SPECIES_SCHEMA = [
     "species",

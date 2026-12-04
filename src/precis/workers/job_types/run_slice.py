@@ -430,6 +430,7 @@ from precis.alerts import (
     raise_alert,
     resolve_stale_alerts,
 )
+from precis.mcpd.verbcall import render_verb
 from precis.plans import governs as _governs
 from precis.plans import lanes as _lanes
 from precis.plans import outcome as _outcome
@@ -2771,17 +2772,16 @@ def _generator_close(todo_id: int, models: tuple[str, ...] = ()) -> list[str]:
         "",
         "This todo is a generator: your work is the child todos, not a land.",
         "",
-        "For a source gripe, read it with `get(kind='gripe', id='gr<N>')`.",
+        'For a source gripe, read it with `get {"path": "gripe/get", "id": "gr<N>"}`.',
         "",
-        "1. Create each child with `put(kind='todo', text=..., body=..., "
-        "meta={'llm_tier': None, ...}, "
-        f"args={{'parent_id': {todo_id}}})`.{pin} Title each child in the "
+        f"1. Create each child with `{render_verb('put', 'todo', text='<text>', body='<body>', meta={'llm_tier': None}, parent_id=todo_id)}"
+        f"`.{pin} Title each child in the "
         "summary-title house style — `<object> · <behaviour> · <role>`, "
         "middot-separated, telegraphic.",
         "2. Each put receipt starts with `created todo td<N>`. Copy the "
         "`td<N>` handles directly into the link call. For a child that waits "
-        "on another, call `link(kind='todo', id='td<waiting id>', "
-        "target='td<prerequisite id>', rel='blocked-by')`. "
+        'on another, call `create {"path": "todo/link", "id": "td<waiting id>", "target": "td<prerequisite id>", "rel": "blocked-by"}'
+        "`. "
         "Order lives in those links alone: never write sequencing prose "
         "(`depends on`, `step N of M`, `after <sibling>`) into a title or "
         "body.",
@@ -2974,7 +2974,7 @@ def _brief_close(todo_id: int, mcp: bool = True) -> list[str]:
         "from it alone. Its final message's SECOND line is exactly "
         "`Read: td<source id> at <updated_at>` — the source todo's handle "
         "and the `updated_at` you read, copied verbatim from a "
-        "`get(kind='todo', id=<source>, view='raw')` (a wrong or missing "
+        '`get {"path": "todo/get", "id": "<source>", "view": "raw"}` (a wrong or missing '
         "line is a failed attempt) — and the brief after it names:",
         "",
         "- the files to change;",
@@ -3948,13 +3948,13 @@ def _no_mcp_lines(
             "",
             "This lane has a read-only precis MCP (get and search). "
             "Before grepping or reading a whole .py file: "
-            "search(kind='python', mode='pattern', q='<name>'), then "
-            "get(kind='python', id='main::<qualname>', view='source'). "
+            'search {"t": "python", "mode": "pattern", "q": "<name>"}, then '
+            'get {"path": "python/get", "id": "main::<qualname>", "view": "source"}. '
             "main:: is the shared checkout and may lag your branch; your "
             "own clone is not indexed, read your files directly. Repo "
-            "prose: get(kind='md', id='main/docs/...'). "
-            "Your task's comments: get(kind='todo', id='td<id>', "
-            "view='comments'). Skills: search(kind='skill', q='<task>'). "
+            'prose: get {"path": "md/get", "id": "main/docs/..."}. '
+            'Your task\'s comments: get {"path": "todo/get", "id": "td<id>", "view": "comments"}'
+            '. Skills: search {"t": "skill", "q": "<task>"}. '
             "Nothing else is served and nothing is writable; your "
             "hand-off is still your final message." + report_suffix,
         ]
@@ -3962,21 +3962,21 @@ def _no_mcp_lines(
         return [
             "",
             "This lane's precis MCP is scoped to structure reads and "
-            "gripe triage. Reads: search(kind='python', mode='pattern', "
-            "q='<name>'), then get(kind='python', id='main::<qualname>', "
-            "view='source'); main:: is the shared checkout and may "
+            'gripe triage. Reads: search {"t": "python", "mode": "pattern", "q": "<name>"}'
+            ', then get {"path": "python/get", "id": "main::<qualname>", "view": "source"}'
+            "; main:: is the shared checkout and may "
             "lag your branch; your own clone is not indexed, read your "
-            "files directly. Repo prose: get(kind='md', "
-            "id='main/docs/...'). Your task's comments: get(kind='todo', "
-            "id='td<id>', view='comments'). Skills: search(kind='skill', "
-            "q='<task>'). Gripes: search(kind='gripe', q='STATUS:open') "
-            "and get(kind='gripe', id='gr<id>') on any gripe to pick one. "
-            "Writes: put(kind='todo', id='td<id>', text='…') comments on "
-            "your own todo and put(kind='gripe', id='gr<id>', text='…') "
-            "on any gripe; tag(kind=..., id=..., add=[...]) with "
+            'files directly. Repo prose: get {"path": "md/get", "id": "main/docs/..."}'
+            '. Your task\'s comments: get {"path": "todo/get", "id": "td<id>", "view": "comments"}'
+            '. Skills: search {"t": "skill", "q": "<task>"}'
+            '. Gripes: search {"t": "gripe", "q": "STATUS:open"} '
+            'and get {"path": "gripe/get", "id": "gr<id>"} on any gripe to pick one. '
+            'Writes: create {"path": "todo/put", "id": "td<id>", "text": "…"} comments on '
+            'your own todo and create {"path": "gripe/put", "id": "gr<id>", "text": "…"} '
+            'on any gripe; create {"path": "<kind>/tag", "id": "<id>", "add": ["<add>"]} with '
             "STATUS: or claimed-by: values on those; and "
-            "link(kind='todo', id='td<id>', target='gr<id>', "
-            "rel='fixes') for the gripe you pick. Everything else "
+            'create {"path": "todo/link", "id": "td<id>", "target": "gr<id>", "rel": "fixes"}'
+            " for the gripe you pick. Everything else "
             "refuses; your hand-off is still your final message." + report_suffix,
         ]
     else:
@@ -4462,7 +4462,7 @@ def render_brief(
         lines += [
             "",
             "For live MCP evidence, record `served_sha` and `source_path` from "
-            "`get(kind='skill', id='precis-status')`. If you use Python source "
+            '`get {"path": "skill/get", "id": "precis-status"}`. If you use Python source '
             "to explain that evidence, inspect the alias's root and revision "
             "and use `expected_root` to assert the served path. A checkout "
             "at a different path or revision cannot establish what the MCP serves.",
@@ -4478,7 +4478,7 @@ def render_brief(
             "results and what you fixed. Edit only what diverges. Never edit a "
             "governs:factory skill: flag it to Reto.",
             "Before weakening or deleting a rule, open its ruling from rulings: "
-            "frontmatter (get(kind='skill', id='<skill>', view='rulings')). "
+            'frontmatter (get {"path": "skill/get", "id": "<skill>", "view": "rulings"}). '
             "Keep only the rule in visible prose; link its ruling in frontmatter. "
             "Only Reto may change or drop his say-so rulings (his words and date). "
             "An incident-born ruling names its gripe and cause: loosen it only "
@@ -5381,7 +5381,7 @@ def _todo_rejection(store: Any, todo_id: Any) -> str | None:
     if status is not None:
         return (
             f"run_slice: todo {todo_id} is closed (STATUS:{status}); next: "
-            f"reopen it with tag(kind='todo', id={todo_id}, add=['STATUS:open']) "
+            f"reopen it with {render_verb('tag', 'todo', id=todo_id, add=['STATUS:open'])} "
             "or launch another slice"
         )
     return None
@@ -7482,15 +7482,21 @@ async def _validation_mcp_sha(url: str, token: str) -> str | None:
     from mcp.client.streamable_http import streamablehttp_client
     from mcp.types import TextContent
 
+    from precis.mcpd.wire import Refusal, to_wire
+
     async with asyncio.timeout(15):
         async with streamablehttp_client(
             url, headers={"Authorization": f"Bearer {token}"}
         ) as (read, write, _):
             async with ClientSession(read, write) as session:
                 await session.initialize()
-                result = await session.call_tool(
-                    "get", {"kind": "skill", "id": "precis-status"}
-                )
+                name, arguments = "get", {"kind": "skill", "id": "precis-status"}
+                if any(t.name == "create" for t in (await session.list_tools()).tools):
+                    wire = to_wire(name, arguments)
+                    if isinstance(wire, Refusal):
+                        raise ValueError(wire.reason)
+                    name, arguments = wire
+                result = await session.call_tool(name, arguments)
     if not result.isError:
         for item in result.content:
             if isinstance(item, TextContent):

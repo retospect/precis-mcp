@@ -196,4 +196,4 @@ def test_stamp_non_numeric_id_names_the_put_form(hub: Hub, store: Store) -> None
     with pytest.raises(BadInput) as exc:
         h.put(id="not-a-number", status="sent")
     assert exc.value.next is not None
-    assert "put(kind='message', id=" in str(exc.value.next)
+    assert 'create {"path": "message/put", "id": ' in str(exc.value.next)

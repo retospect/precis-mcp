@@ -17,6 +17,7 @@ import pytest
 from precis.dispatch import Hub
 from precis.embedder import MockEmbedder
 from precis.handlers.memory import MemoryHandler
+from precis.mcpd.verbcall import render_verb
 from precis.store import Store
 from precis.workers.memory_retirement import run_memory_retirement_pass
 from tests.conftest import id_of
@@ -186,8 +187,8 @@ def test_sweep_replay_pages_to_the_pass_set(store: Store) -> None:
         "args": {"include_speculative": True},
     }
     assert (
-        f"`search(kind='memory', q={handle!r}, mode='lexical', "
-        "args={'include_speculative': True})`"
+        f"`{render_verb('search', 'memory', q=handle, mode='lexical', include_speculative=True)}"
+        "`"
     ) in text
     page_size = 10
     seen: set[int] = set()

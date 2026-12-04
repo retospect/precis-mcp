@@ -77,7 +77,7 @@ def compile_pattern(pattern: str, flags: str = "") -> re.Pattern[str]:
     if pattern is None or pattern == "":
         raise BadInput(
             "find/sub requires a non-empty pattern",
-            next="search(kind='draft', mode='regex', q='\\*\\*\\w+\\*\\*', scope='<slug>')",
+            next='search {"t": "draft", "mode": "regex", "q": "\\\\*\\\\*\\\\w+\\\\*\\\\*", "scope": "<slug>"}',
         )
     if len(pattern) > MAX_PATTERN_LEN:
         raise BadInput(

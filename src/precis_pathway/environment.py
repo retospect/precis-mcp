@@ -33,7 +33,7 @@ from urllib.parse import urlencode
 from precis.errors import BadInput
 from precis.quest.environment_basis import basis_tuple, environment_basis
 
-_NEXT = "get(kind='skill', id='precis-pathway-help')"
+_NEXT = 'get {"path": "skill/get", "id": "precis-pathway-help"}'
 _EC_COORDINATES = {"U_vs_RHE", "U_vs_SHE", "pH", "ion_conc_M"}
 _EC_KEYS = _EC_COORDINATES | {"provider", "sigma_uC_cm2", "U_pzc", "cation"}
 

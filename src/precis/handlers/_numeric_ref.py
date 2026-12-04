@@ -91,6 +91,7 @@ from precis.handlers._raw_render import _RAW_META_ELIDE_CHARS as _RAW_META_ELIDE
 from precis.handlers._raw_render import render_raw
 from precis.handlers._request_state import RequestState
 from precis.handlers._tag_redirect import redirect_long_tag_values
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import Handler, KindSpec
 from precis.response import Response
 from precis.store import (
@@ -289,14 +290,14 @@ def _parse_id_range(
         except ValueError:
             raise BadInput(
                 f"{name}= must be an integer id, got {value!r}",
-                next=f"search(kind={kind!r}, args={{{name!r}: <id>}})",
+                next=f"{render_verb('search', kind, **{name: '<id>'})}",
             ) from None
 
     lo, hi = _bound(id_min, "id_min"), _bound(id_max, "id_max")
     if lo is not None and hi is not None and lo > hi:
         raise BadInput(
             f"id_min={lo} is greater than id_max={hi}",
-            next=f"search(kind={kind!r}, args={{'id_min': {hi}, 'id_max': {lo}}})",
+            next=f"{render_verb('search', kind, id_min=hi, id_max=lo)}",
         )
     return lo, hi
 
@@ -370,7 +371,7 @@ def _parse_count_facets(group_by: Any) -> list[tuple[str, str]]:
                 f"unknown group_by term {t!r}",
                 options=["state", "meta.<key>", "tag:<axis>", "fulltext", "touched"],
                 next=(
-                    "e.g. args={'group_by': 'meta.job_type,state'} or "
+                    'e.g. "group_by": "meta.job_type,state" or '
                     "'tag:area' — comma-separated, max "
                     f"{_COUNT_MAX_FACETS} facets"
                 ),
@@ -1044,7 +1045,7 @@ class NumericRefHandler(Handler):
                     f"{self._sense()} id={ref_id} was soft-deleted "
                     f"(superseded by {handle}; row retained for audit, "
                     "no MCP undo)",
-                    next=f"get(kind={skind!r}, id={sid})\n{sql_note}",
+                    next=f"{render_verb('get', skind, id=sid)}\n{sql_note}",
                 )
             words = " ".join((tombstone.title or "").split()[:6]) or "..."
             space = next(
@@ -1056,11 +1057,21 @@ class NumericRefHandler(Handler):
                 ),
                 None,
             )
-            tags_bit = f", tags=[{space!r}]" if space else ""
             raise Gone(
                 f"{self._sense()} id={ref_id} was soft-deleted "
                 "(row retained for audit; no MCP undo)",
-                next=(f"search(kind={self.kind!r}, q={words!r}{tags_bit})\n{sql_note}"),
+                next=(
+                    f"{
+                        render_verb(
+                            'search',
+                            self.kind,
+                            q=words,
+                            tags=[space] if space else None,
+                        )
+                    }\n{sql_note}"
+                    if self.spec.supports_search
+                    else sql_note
+                ),
             )
         # Third probe, in the shared miss classifier (gr593339): the
         # id space is global across kinds, so the miss may be a
@@ -1074,6 +1085,7 @@ class NumericRefHandler(Handler):
             ref_id=ref_id,
             sense=self._sense(),
             list_view=("recent" if "recent" in self._supported_list_views() else None),
+            searchable=self.spec.supports_search,
         )
 
     def _live_kind_of(self, ref_id: int) -> str | None:
@@ -1316,19 +1328,19 @@ class NumericRefHandler(Handler):
         ):
             raise BadInput(
                 "event_id= and its payload_offset= require a single-ref log read",
-                next=f"get(kind={self.kind!r}, id=<ref>, view='log')",
+                next=f"{render_verb('get', self.kind, id='<ref>', view='log')}",
             )
         missing_queue = id == "/links" or (view == "links" and reason == "missing")
         if reason is not None and (reason != "missing" or not missing_queue):
             raise BadInput(
                 "reason='missing' requires view='links' or id='/links'",
-                next=f"get(kind={self.kind!r}, id={id!r}, view='links', args={{'reason': 'missing'}})",
+                next=f"{render_verb('get', self.kind, id=id, view='links', reason='missing')}",
             )
         if missing_queue:
             if q is not None or of_kind is not None:
                 raise BadInput(
                     "missing reasons take src_kind/dst_kind, not q/of_kind",
-                    next="get(kind='memory', id='/links', args={'src_kind': 'memory'})",
+                    next='get {"path": "memory/get", "id": "/links", "src_kind": "memory"}',
                 )
             if id == "/links":
                 self._check_list_id_view(id, view)
@@ -1363,8 +1375,7 @@ class NumericRefHandler(Handler):
                 "args={'closed_since'/'closed_until'} bound a closure list "
                 "view (id='/<view>') — a single-ref read has no closure "
                 "window to filter",
-                next=f"get(kind={self.kind!r}, id='/done', "
-                "args={'closed_since': '<ISO>', 'closed_until': '<ISO>'})",
+                next=f"{render_verb('get', self.kind, id='/done', closed_since='<ISO>', closed_until='<ISO>')}",
             )
         # find-in-ref (gr486840): ``q`` on a concrete get is the shared
         # find, never silently dropped. Eye views keep their own ``q``
@@ -1373,11 +1384,10 @@ class NumericRefHandler(Handler):
             return r
         if meta_key is not None and (view != "raw" or isinstance(id, list)):
             raise BadInput(
-                "args={'meta_key': '<key>'} selects one meta key inside a "
+                '"meta_key": "<key>" selects one meta key inside a '
                 f"single-ref view='raw', not id={id!r} view={view!r}",
                 next=(
-                    f"get(kind={self.kind!r}, id=<id>, view='raw', "
-                    f"args={{'meta_key': {meta_key!r}}})"
+                    f"{render_verb('get', self.kind, id='<id>', view='raw', meta_key=meta_key)}"
                 ),
             )
         if (depth is not None or limit is not None or cursor is not None) and (
@@ -1387,8 +1397,7 @@ class NumericRefHandler(Handler):
                 "args={'depth'|'limit'|'cursor'} bound a single-ref "
                 f"view='dependants' walk, not id={id!r} view={view!r}",
                 next=(
-                    f"get(kind={self.kind!r}, id=<id>, view='dependants', "
-                    "args={'depth': 2, 'limit': 25})"
+                    f"{render_verb('get', self.kind, id='<id>', view='dependants', depth=2, limit=25)}"
                 ),
             )
         if isinstance(id, list):
@@ -1432,7 +1441,7 @@ class NumericRefHandler(Handler):
                 return list_resp
             raise BadInput(
                 f"{self._sense()} get requires id=",
-                next=f"get(kind={self.kind!r}, id=<int>)",
+                next=f"{render_verb('get', self.kind, id='<int>')}",
             )
 
         if id is None and view is not None and view in self._search_view_names():
@@ -1442,7 +1451,7 @@ class NumericRefHandler(Handler):
             # the wrong verb. Redirect to search explicitly (gr48523).
             raise BadInput(
                 f"{view!r} is a search view for kind={self.kind!r}, not a get view",
-                next=f"search(kind={self.kind!r}, view={view!r})",
+                next=f"{render_verb('search', self.kind, view=view)}",
             )
 
         if is_eye_view(view):
@@ -1458,7 +1467,11 @@ class NumericRefHandler(Handler):
             if ref is None:
                 raise NotFound(
                     f"{self._sense()} id={ref_id} not found",
-                    next=f"search(kind={self.kind!r}, q='...') to find existing",
+                    next=(
+                        f"{render_verb('search', self.kind, q='...')} to find existing"
+                        if self.spec.supports_search
+                        else None
+                    ),
                 )
             from precis.handlers._retired_view import render_retired_ref
 
@@ -1472,7 +1485,7 @@ class NumericRefHandler(Handler):
                 raise Unsupported(
                     f"view='titles' reads many {self._sense()} at once, "
                     f"not one (id={ref.id})",
-                    next=f"get(kind={self.kind!r}, id=[{ref.id}], view='titles')",
+                    next=f"{render_verb('get', self.kind, id=[ref.id], view='titles')}",
                 )
             if view not in _BASE_VIEWS:
                 # gr613469: lead with the corrected call — the caller's
@@ -1522,8 +1535,7 @@ class NumericRefHandler(Handler):
                         f"direction= must be 'out', 'in' or 'both', got {direction!r}",
                         options=["out", "in", "both"],
                         next=(
-                            f"get(kind={self.kind!r}, id={ref.id}, "
-                            "view='links', args={'direction': 'out'})"
+                            f"{render_verb('get', self.kind, id=ref.id, view='links', direction='out')}"
                         ),
                     )
                 resp = self._render_links_view(
@@ -1648,13 +1660,13 @@ class NumericRefHandler(Handler):
         if not isinstance(value, str) or not value.strip():
             raise BadInput(
                 "tag_prefixes must be a non-empty comma-separated string",
-                next="use args={'tag_prefixes': 'thread,fix,reto'}",
+                next='use "tag_prefixes": "thread,fix,reto"',
             )
         parts = [part.strip().removesuffix(":") for part in value.split(",")]
         if not all(parts):
             raise BadInput(
                 "tag_prefixes must name non-empty prefixes",
-                next="use args={'tag_prefixes': 'thread,fix,reto'}",
+                next='use "tag_prefixes": "thread,fix,reto"',
             )
         return tuple(dict.fromkeys(part + ":" for part in parts))
 
@@ -1779,7 +1791,7 @@ class NumericRefHandler(Handler):
             raise BadInput(
                 "page=/page_size= must be integers, got "
                 f"page={page!r}, page_size={page_size!r}",
-                next=f"search(kind={self.kind!r}, page_size=100)",
+                next=f"{render_verb('search', self.kind, page_size=100)}",
             ) from None
 
         # Resolve the per-kind STATUS default (e.g. gripe → 'open') into
@@ -1849,7 +1861,7 @@ class NumericRefHandler(Handler):
             if since is not None or until is not None:
                 raise BadInput(
                     "gripe exports take closure bounds, not creation bounds",
-                    next="use args={'closed_since': '30d'} or drop since=/until=",
+                    next='use "closed_since": "30d" or drop since=/until=',
                 )
             filters = {
                 "exclude_tags": excluded or None,
@@ -1899,16 +1911,16 @@ class NumericRefHandler(Handler):
         if comments is not None or cohort_offset is not None:
             raise BadInput(
                 "comments and offset search args belong to queryless gripe exports",
-                next="search(kind='gripe', status='needs_spec', view='full')",
+                next='search {"t": "gripe", "status": "needs_spec", "view": "full"}',
             )
         if view is not None:
             if view != "count":
                 raise BadInput(
-                    f"unknown view {view!r} for search(kind={self.kind!r})",
+                    f"unknown view {view!r} for {render_verb('search', self.kind)}",
                     options=["count", "meta", "tags", *self.extra_search_views],
                     next=(
-                        f"search(kind={self.kind!r}, view='count', "
-                        "args={'group_by': 'state'}) · view='meta' "
+                        f"{render_verb('search', self.kind, view='count', group_by='state')}"
+                        " · view='meta' "
                         "(meta-key inventory) · view='tags' (tag counts)"
                     ),
                 )
@@ -1953,9 +1965,9 @@ class NumericRefHandler(Handler):
                 "since=/until= require a queryless listing without link= "
                 "or view='count'",
                 next=(
-                    f"search(kind={self.kind!r}, view='count', "
-                    "args={'since': '<ISO>', 'until': '<ISO>'}) — or a dated "
-                    "cross-kind search: search(q='…', args={'since': '…'})"
+                    f"{render_verb('search', self.kind, view='count', since='<ISO>', until='<ISO>')}"
+                    " — or a dated "
+                    'cross-kind search: search {"q": "…", "since": "…"}'
                 ),
             )
         if closed_given and (
@@ -1966,8 +1978,7 @@ class NumericRefHandler(Handler):
                 f"clock on a queryless {self._sense()} listing or "
                 "view='count' — they don't narrow a ranked or link= search",
                 next=(
-                    f"search(kind={self.kind!r}, status='done', "
-                    "args={'closed_since': '<ISO>', 'closed_until': '<ISO>'})"
+                    f"{render_verb('search', self.kind, status='done', closed_since='<ISO>', closed_until='<ISO>')}"
                 ),
             )
 
@@ -1987,7 +1998,7 @@ class NumericRefHandler(Handler):
                 raise BadInput(
                     "id_min=/id_max= do not narrow a link= listing — "
                     "the edge query has no ref-id filter",
-                    next=f"search(kind={self.kind!r}, link={link!r})",
+                    next=f"{render_verb('search', self.kind, link=link)}",
                 )
             if (
                 normalized_tags
@@ -2068,9 +2079,9 @@ class NumericRefHandler(Handler):
             raise BadInput(
                 "search requires q= or tags= or link=",
                 next=(
-                    f"search(kind={self.kind!r}, q='your query') or "
-                    f"search(kind={self.kind!r}, tags=['<tag>']) or "
-                    f"search(kind={self.kind!r}, link='<kind>:<id>')"
+                    f"{render_verb('search', self.kind, q='your query')} or "
+                    f"{render_verb('search', self.kind, tags=['<tag>'])} or "
+                    f"{render_verb('search', self.kind, link='<kind>:<id>')}"
                 ),
             )
 
@@ -2170,20 +2181,20 @@ class NumericRefHandler(Handler):
             nav: list[tuple[str, str]] = []
             nav.append(
                 (
-                    f"search(kind={self.kind!r}, q='broader term')",
+                    f"{render_verb('search', self.kind, q='broader term')}",
                     "loosen the query",
                 )
             )
             if normalized_tags:
                 nav.append(
                     (
-                        f"search(kind={self.kind!r}, q={q!r})",
+                        f"{render_verb('search', self.kind, q=q)}",
                         "drop the tag filter",
                     )
                 )
             nav.append(
                 (
-                    f"get(kind={self.kind!r}, id='/recent')",
+                    f"{render_verb('get', self.kind, id='/recent')}",
                     f"list recent {self._sense()} entries",
                 )
             )
@@ -2358,9 +2369,9 @@ class NumericRefHandler(Handler):
         other kind refuses rather than silently dropping the filter.
         """
         raise BadInput(
-            f"search(kind={self.kind!r}) takes no args={{'project': …}} — "
+            f'{render_verb("search", self.kind)} takes no "project": "<project>" — '
             "only gripe carries a project axis",
-            next="search(kind='gripe', args={'project': '<slug>'})",
+            next='search {"t": "gripe", "project": "<slug>"}',
         )
 
     def _apply_status_default(
@@ -2426,7 +2437,7 @@ class NumericRefHandler(Handler):
                         f"invalid status= value for kind {self.kind!r}: '{bad[0]}'",
                         options=sorted(vocab_set) if vocab_set else None,
                         next=(
-                            f"search(kind={self.kind!r}, status='*') for every "
+                            f"{render_verb('search', self.kind, status='*')} for every "
                             "status, or status='!<value>' to exclude one"
                         ),
                     )
@@ -2440,7 +2451,7 @@ class NumericRefHandler(Handler):
             if state not in {"open", "resolved"}:
                 raise BadInput(
                     "alert status must be open, resolved, closed or *",
-                    next="search(kind='alert', status='*')",
+                    next='search {"t": "alert", "status": "*"}',
                 )
             alert_tags = [
                 t for t in (tags or []) if not _tag_names_axis(t, "alert-state")
@@ -2471,7 +2482,7 @@ class NumericRefHandler(Handler):
             raise BadInput(
                 f"status= takes one value, got {status!r}{vocab}",
                 next=(
-                    f"search(kind={self.kind!r}, status='*') for every "
+                    f"{render_verb('search', self.kind, status='*')} for every "
                     "status, run one search per value, or "
                     "status='!<value>' to exclude a status"
                 ),
@@ -2504,7 +2515,7 @@ class NumericRefHandler(Handler):
                 options=sorted(kind_values),
                 next=(
                     f"status='*' (or 'any') covers all statuses — "
-                    f"search(kind={self.kind!r}, status='*')"
+                    f"{render_verb('search', self.kind, status='*')}"
                 ),
             )
         if resolved and resolved != "*" and (explicit or not has_status_tag):
@@ -2583,19 +2594,25 @@ class NumericRefHandler(Handler):
         # call carrying them filters a different set (gr802627 review).
         echo = [tag_filter_echo(t) for t in tags or []]
         scope = f" tagged {echo}" if echo else ""
-        args = f"tags={echo!r}" if echo else ""
+        status_values = None
         if exclude_tags and set(exclude_tags) != set(_live_excluded_tags(self.kind)):
             # An exclusion the plain browse doesn't already apply (a
             # caller's status='!v' — even a subset of the terminals —
             # selects a different set than the live browse) must ride
             # along or the drop-q enumeration would change scope.
-            vals = "|".join(f"!{t.split(':', 1)[1]}" for t in exclude_tags)
-            args = f"{args + ', ' if args else ''}status='{vals}'"
+            status_values = "|".join(f"!{t.split(':', 1)[1]}" for t in exclude_tags)
         query_note = fallback_note or "here q filters, it does not just order"
         return (
             f"⚠ {matched_total} of {scope_total} {self._sense()} entries{scope} "
             f"also match q={q!r} — {query_note}. To enumerate all {scope_total}, drop q: "
-            f"search(kind={self.kind!r}{', ' + args if args else ''})"
+            f"{
+                render_verb(
+                    'search',
+                    self.kind,
+                    tags=echo or None,
+                    status=status_values,
+                )
+            }"
         )
 
     def _count_view(
@@ -2655,7 +2672,7 @@ class NumericRefHandler(Handler):
             raise BadInput(
                 "sort= doesn't apply to view='count' — groups order by "
                 "count, descending",
-                next=f"search(kind={self.kind!r}, view='count', args={{'group_by': 'state'}})",
+                next=f"{render_verb('search', self.kind, view='count', group_by='state')}",
             )
         facets = _parse_count_facets(group_by)
         aggs = _parse_count_aggs(agg, facets)
@@ -2753,7 +2770,7 @@ class NumericRefHandler(Handler):
                 raise BadInput(
                     "page=/page_size= must be positive integers on "
                     f"view='count', got page={page!r}, page_size={page_size!r}",
-                    next=f"search(kind={self.kind!r}, view='count', page_size=100)",
+                    next=f"{render_verb('search', self.kind, view='count', page_size=100)}",
                 )
             parts.append("")
             pages = max(1, -(-len(groups) // ps))
@@ -2813,12 +2830,11 @@ class NumericRefHandler(Handler):
                 render_next_section(
                     [
                         (
-                            f"search(kind={self.kind!r}, view='count', "
-                            "args={'group_by': 'state'})",
+                            f"{render_verb('search', self.kind, view='count', group_by='state')}",
                             "same filter, counted by STATUS",
                         ),
                         (
-                            "args={'group_by': 'meta.<key>'} or 'tag:<axis>'",
+                            '"group_by": "meta.<key>" or \'tag:<axis>\'',
                             "facet by a meta field or a tag axis",
                         ),
                         (
@@ -2990,11 +3006,14 @@ class NumericRefHandler(Handler):
             args.pop(key, None)
         args.update(extra_args or {})
         args["page"] = page
-        parts = [f"kind={self.kind!r}", "view='count'"]
-        parts += [f"{k}={v!r}" for k, v in top.items()]
-        parts.append(f"args={args!r}")
-        parts.append(f"page_size={page_size}")
-        return f"search({', '.join(parts)})"
+        return render_verb(
+            "search",
+            self.kind,
+            view="count",
+            **top,
+            args=args,
+            page_size=page_size,
+        )
 
     def _count_groups_overflow(
         self,
@@ -3066,8 +3085,7 @@ class NumericRefHandler(Handler):
                 "too many to bound a ranked search",
                 next=(
                     f"narrow the range, or enumerate it: "
-                    f"search(kind={self.kind!r}, view={listing_view!r}, "
-                    "args={'id_min': …, 'id_max': …})"
+                    f"{render_verb('search', self.kind, view=listing_view, id_min='<id_min>', id_max='<id_max>')}"
                 ),
             )
         in_range = (
@@ -3289,7 +3307,7 @@ class NumericRefHandler(Handler):
                 body += f"\n{note}"
             nav = [
                 (
-                    f"get(kind={self.kind!r}, id='/recent')",
+                    f"{render_verb('get', self.kind, id='/recent')}",
                     f"recent {self._sense()} entries (no tag filter)",
                 )
             ]
@@ -3311,17 +3329,23 @@ class NumericRefHandler(Handler):
             if kept_echo:
                 nav.append(
                     (
-                        f"search(kind={self.kind!r}, q='topic', tags={kept_echo!r})",
+                        f"{render_verb('search', self.kind, q='topic', tags=kept_echo)}",
                         "start a fresh ranked search with the remaining tags"
                         if prio_pin
                         else "rank within the tagged set",
                     )
                 )
             if prio_pin:
-                tag_arg = f"tags={kept_echo!r}, " if kept_echo else ""
                 nav.append(
                     (
-                        f"search(kind={self.kind!r}, {tag_arg}args={{'sort': 'prio'}})",
+                        f"{
+                            render_verb(
+                                'search',
+                                self.kind,
+                                tags=kept_echo or None,
+                                sort='prio',
+                            )
+                        }",
                         "PRIO: writes set the prio column. Start a fresh browse "
                         "with default scope and any remaining tags, sorted by "
                         "prio (lower = hotter).",
@@ -3406,7 +3430,7 @@ class NumericRefHandler(Handler):
             else:
                 line += (
                     " · narrow with tags=/status=, or bound the range with "
-                    "args={'id_min': N, 'id_max': M}"
+                    '"id_min": "<N>", "id_max": "<M>"'
                 )
             parts.append(line)
         return Response(
@@ -3521,17 +3545,12 @@ class NumericRefHandler(Handler):
             # q=, tags= (resolved exclusions folded in as ``!`` entries,
             # as the count view's next: call does), the id range and
             # the ref-id include/exclude channels.
-            narrow = f"search(kind={self.kind!r}"
-            if q and q.strip():
-                narrow += f", q={q!r}"
             replay_tags = [
                 # ``tags`` arrives normalized — caller spellings only
                 # replay (:func:`tag_filter_echo`, gr802627 review).
                 *(tag_filter_echo(t) for t in tags),
                 *(f"!{t}" for t in exclude_tags or []),
             ]
-            if replay_tags:
-                narrow += f", tags={replay_tags!r}"
             narrow_args: dict[str, Any] = {}
             if id_min is not None:
                 narrow_args["id_min"] = id_min
@@ -3546,7 +3565,13 @@ class NumericRefHandler(Handler):
                     {int(i) for i in exclude_ref_ids}
                 )
             narrow_args[meta_key] = named[0][0]
-            narrow += f", args={narrow_args!r})"
+            narrow = render_verb(
+                "search",
+                self.kind,
+                q=q if q and q.strip() else None,
+                tags=replay_tags or None,
+                args=narrow_args,
+            )
         else:
             narrow = f"tags={[*(tag_filter_echo(t) for t in tags), named[0][0]]!r}"
         return f"{header}: {' · '.join(cells)} — narrow: {narrow}"
@@ -3633,7 +3658,7 @@ class NumericRefHandler(Handler):
             body += render_next_section(
                 [
                     (
-                        f"get(kind={target.kind!r}, id={label!r})",
+                        f"{render_verb('get', target.kind, id=label)}",
                         "check what IS linked to it",
                     ),
                 ]
@@ -4195,7 +4220,7 @@ class NumericRefHandler(Handler):
             f"── {speculative_hidden} speculative entr"
             f"{'y' if speculative_hidden == 1 else 'ies'} hidden by the "
             "DREAM:speculative fence — include with "
-            "args={'include_speculative': True} ──"
+            '"include_speculative": true ──'
             if speculative_hidden
             else ""
         )
@@ -4242,15 +4267,18 @@ class NumericRefHandler(Handler):
                 if pointer:
                     body += f"\n{pointer}"
             nav: list[tuple[str, str]] = [
-                (f"search(kind={self.kind!r}, q='broader term')", "loosen the query")
+                (
+                    f"{render_verb('search', self.kind, q='broader term')}",
+                    "loosen the query",
+                )
             ]
             if tags:
                 nav.append(
-                    (f"search(kind={self.kind!r}, q={q!r})", "drop the tag filter")
+                    (f"{render_verb('search', self.kind, q=q)}", "drop the tag filter")
                 )
             nav.append(
                 (
-                    f"get(kind={self.kind!r}, id='/recent')",
+                    f"{render_verb('get', self.kind, id='/recent')}",
                     f"list recent {self._sense()} entries",
                 )
             )
@@ -4509,15 +4537,15 @@ class NumericRefHandler(Handler):
             opts = []
             if self.spec.supports_edit:
                 opts.append(
-                    f"edit(kind={self.kind!r}, id={idr}, mode='replace', text='<new body>')"
+                    f"{render_verb('edit', self.kind, id=idr, mode='replace', text='<new body>')}"
                 )
             if self.spec.supports_link:
                 opts.append(
-                    f"link(kind={self.kind!r}, id={idr}, target='kind:slug', rel='related-to')"
+                    f"{render_verb('link', self.kind, id=idr, target='kind:slug', rel='related-to')}"
                 )
             if self.spec.supports_tag:
-                opts.append(f"tag(kind={self.kind!r}, id={idr}, add=['...'])")
-            opts.append(f"delete(kind={self.kind!r}, id={idr})")
+                opts.append(f"{render_verb('tag', self.kind, id=idr, add=['...'])}")
+            opts.append(f"{render_verb('delete', self.kind, id=idr)}")
             raise BadInput(
                 f"put on existing {self._sense()} id={id!r} is not supported{note}",
                 next="to mutate it: " + " / ".join(opts),
@@ -4527,26 +4555,27 @@ class NumericRefHandler(Handler):
                 f"mode= is not accepted on put for kind={self.kind!r}",
                 next=(
                     "put creates a new ref; for delete use "
-                    f"delete(kind={self.kind!r}, id=N)"
+                    f"{render_verb('delete', self.kind, id='<N>')}"
                 ),
             )
         if untags is not None:
             raise BadInput(
                 "untags= is not accepted on put",
-                next=f"use tag(kind={self.kind!r}, id=N, remove=[...])",
+                next=f"use {render_verb('tag', self.kind, id='<N>', remove=[])}",
             )
         if unlink is not None:
             raise BadInput(
                 "unlink= is not accepted on put",
                 next=(
-                    f"use link(kind={self.kind!r}, id=N, target='kind:slug', "
-                    "mode='remove')"
+                    f"use {render_verb('link', self.kind, id='<N>', target='kind:slug', mode='remove')}"
                 ),
             )
         if rel is not None and link is None:
             raise BadInput(
                 "rel= requires link= on create",
-                next=(f"put(kind={self.kind!r}, text='...', link='pa5', rel='cites')"),
+                next=(
+                    f"{render_verb('put', self.kind, text='...', link='pa5', rel='cites')}"
+                ),
             )
 
     def put(
@@ -4603,7 +4632,7 @@ class NumericRefHandler(Handler):
                 next=(
                     f"kind={self.kind!r} does not support tagging; "
                     f"omit tags= or see "
-                    f"get(kind='skill', id='precis-{self.kind}-help')"
+                    f"{render_verb('get', 'skill', id=f'precis-{self.kind}-help')}"
                 ),
             )
         if link is not None and not self.spec.supports_link:
@@ -4612,7 +4641,7 @@ class NumericRefHandler(Handler):
                 next=(
                     f"kind={self.kind!r} does not support linking; "
                     f"omit link= or see "
-                    f"get(kind='skill', id='precis-{self.kind}-help')"
+                    f"{render_verb('get', 'skill', id=f'precis-{self.kind}-help')}"
                 ),
             )
         create_kw: dict[str, Any] = {}
@@ -4690,7 +4719,7 @@ class NumericRefHandler(Handler):
                 # unstamped and the retry unsafe — rolling the atomic
                 # scope back here writes nothing at all.
                 raise Internal(
-                    f"put(kind={self.kind!r}) created a ref but reported "
+                    f"{render_verb('put', self.kind)} created a ref but reported "
                     "no ref_id — idem_key cannot be recorded; nothing "
                     "was written",
                     next=f"retry without idem_key, or file a gripe on kind={self.kind!r}",
@@ -4915,7 +4944,7 @@ class NumericRefHandler(Handler):
 
         if not self.link_meta and (meta is not None or reason is not None):
             raise BadInput(
-                f"link(kind={self.kind!r}) does not accept meta=/reason=",
+                f"{render_verb('link', self.kind)} does not accept meta=/reason=",
                 next="link without meta=/reason= (see precis-link-help)",
             )
         meta = merge_link_reason(meta, reason, mode=mode)
@@ -4999,15 +5028,14 @@ class NumericRefHandler(Handler):
             if rel is not None:
                 raise BadInput(
                     f"rel= needs link= (or unlink=) when appending a {what}",
-                    next=f"put(kind={self.kind!r}, id={id}, text=..., "
-                    "link='kind:id', rel='...')",
+                    next=f"{render_verb('put', self.kind, id=id, text='<text>', link='kind:id', rel='...')}",
                 )
             assert append is not None, "edges-only call with no edge or tag op"
             return append()
         if link is not None and unlink is not None:
             raise BadInput(
                 f"link= and unlink= together are not accepted when appending a {what}",
-                next=f"pass one of them, or use link(kind={self.kind!r}, id={id}, ...)",
+                next=f"pass one of them, or use {render_verb('link', self.kind, id=id)}",
             )
         extras: list[str] = []
         with self.store.atomic():
@@ -5201,7 +5229,7 @@ class NumericRefHandler(Handler):
         if text is None or not text.strip():
             raise BadInput(
                 f"creating a {self._sense()} requires text=",
-                next=f"put(kind={self.kind!r}, text='your content')",
+                next=f"{render_verb('put', self.kind, text='your content')}",
             )
         relation = validate_relation(rel, store=self.store)
 
@@ -5315,7 +5343,7 @@ class NumericRefHandler(Handler):
             return (
                 "first line reads as a topic, not a conclusion - lead with "
                 "what you'd say if asked. "
-                "See get(kind='skill', id='precis-firstline-help')."
+                'See get {"path": "skill/get", "id": "precis-firstline-help"}.'
             )
         return None
 
@@ -5459,8 +5487,8 @@ class NumericRefHandler(Handler):
                     f"{self._sense()} id={ref_id} not found - that id is a "
                     f"live {actual.kind!r} ref, nothing was deleted",
                     next=(
-                        f"get(kind={actual.kind!r}, id={ref_id}) to inspect it, "
-                        f"or search(kind={self.kind!r}, q='...') for the "
+                        f"{render_verb('get', actual.kind, id=ref_id)} to inspect it, "
+                        f"or {render_verb('search', self.kind, q='...')} for the "
                         "right id"
                     ),
                 ) from None
@@ -5476,7 +5504,7 @@ class NumericRefHandler(Handler):
         if id is None:
             raise BadInput(
                 "delete requires id=",
-                next=f"delete(kind={self.kind!r}, id=N)",
+                next=f"{render_verb('delete', self.kind, id='<N>')}",
             )
         ref_id = self._coerce_id(id)
         self._resolve_ref_for_delete(ref_id)
@@ -5551,7 +5579,7 @@ class NumericRefHandler(Handler):
         if id is None:
             raise BadInput(
                 f"{cls._sense()} operations require id=",
-                next=f"put(kind={cls.kind!r}, id=<int>, ...)",
+                next=f"{render_verb('put', cls.kind, id='<int>')}",
             )
         if isinstance(id, int):
             return id
@@ -5565,7 +5593,7 @@ class NumericRefHandler(Handler):
                 f"got {type(id).__name__}",
                 next=(
                     "pass one call per ref for this view or operation; "
-                    f"plain get(kind={cls.kind!r}, id=[...]) accepts a list, "
+                    f"plain {render_verb('get', cls.kind, id=[])} accepts a list, "
                     "but not every view or operation does"
                     if cls.batch_ids
                     else "pass one call per ref (id= is not a list)"
@@ -5600,12 +5628,12 @@ class NumericRefHandler(Handler):
                         f"{s!r} is a {h_kind} chunk handle — {h_kind} "
                         "chunks have no handle read; they show under "
                         "the owning ref's views "
-                        f"(get(kind={h_kind!r}, id=<ref>) lists them)"
+                        f"({render_verb('get', h_kind, id='<ref>')} lists them)"
                     )
                 elif h_chunk:
                     hint = (
                         f"{s!r} is a {h_kind} chunk handle — "
-                        f"get(id={s!r}) reads the chunk directly "
+                        f"{render_verb('get', None, id=s)} reads the chunk directly "
                         "(pc<N> paper text, dc<N> draft node, "
                         "pe<N> plan node, …)"
                     )
@@ -5617,7 +5645,7 @@ class NumericRefHandler(Handler):
                     )
                 else:
                     hint = (
-                        f"{s!r} is a {h_kind} handle — get(id={s!r}) "
+                        f"{s!r} is a {h_kind} handle — {render_verb('get', None, id=s)} "
                         "resolves it to its kind, no kind= needed"
                     )
                 raise BadInput(
@@ -5625,7 +5653,7 @@ class NumericRefHandler(Handler):
                     next=(
                         hint
                         + f". A {cls.kind} id instead: "
-                        + f"search(kind={cls.kind!r}, q='...')"
+                        + f"{render_verb('search', cls.kind, q='...')}"
                     ),
                 ) from None
             # gr48523-adjacent: agents repeatedly pass a slug/filename-style
@@ -5639,7 +5667,7 @@ class NumericRefHandler(Handler):
                 f"{cls._sense()} id must be an integer, got {id!r}",
                 next=(
                     f"{cls.kind} has no slug lookup - ids are integers assigned "
-                    f"on create. Use search(kind={cls.kind!r}, q='...') to find "
+                    f"on create. Use {render_verb('search', cls.kind, q='...')} to find "
                     "the numeric id first, then retry with that id."
                 ),
             ) from None
@@ -5682,8 +5710,8 @@ class NumericRefHandler(Handler):
             raise BadInput(
                 f"{cls.kind} does not take id=[...]",
                 next=(
-                    f"one call per ref: get(kind={cls.kind!r}, id={first!r}); "
-                    f"search(kind={cls.kind!r}, q='...') lists many in one "
+                    f"one call per ref: {render_verb('get', cls.kind, id=first)}; "
+                    f"{render_verb('search', cls.kind, q='...')} lists many in one "
                     f"call; kinds that take id=[...]: {', '.join(takers)}"
                 ),
             )
@@ -5693,7 +5721,7 @@ class NumericRefHandler(Handler):
                 next=(
                     "Retry tag with at least one ref ID and the same tag changes."
                     if for_tag
-                    else f"get(kind={cls.kind!r}, id=[<int>, ...])"
+                    else f"{render_verb('get', cls.kind, id=['<int>'])}"
                 ),
             )
         if len(ids) > cap:
@@ -5721,7 +5749,7 @@ class NumericRefHandler(Handler):
                     if kind != cls.kind or is_chunk:
                         raise BadInput(
                             f"id[{pos}]={raw!r} is a {kind} handle, not {cls.kind}",
-                            next=f"get(kind={kind!r}, id={raw!r})",
+                            next=f"{render_verb('get', kind, id=raw)}",
                         )
                     ref_id = pk
                 else:
@@ -5731,7 +5759,7 @@ class NumericRefHandler(Handler):
             else:
                 raise BadInput(
                     f"id[{pos}] must be an integer or handle, got {type(raw).__name__}",
-                    next=f"get(kind={cls.kind!r}, id=[<int>, ...])",
+                    next=f"{render_verb('get', cls.kind, id=['<int>'])}",
                 )
             if ref_id not in out:
                 out.append(ref_id)
@@ -5865,12 +5893,12 @@ class NumericRefHandler(Handler):
         if not live:
             return Response(body=body, result_count=len(ref_ids))
         first_live = next(rid for rid in ref_ids if rid in live)
-        read_call = f"get(kind={self.kind!r}, id={first_live}"
-        if self.complete_get_view is not None:
-            read_call += f", view={self.complete_get_view!r}"
+        read_call = render_verb(
+            "get", self.kind, id=first_live, view=self.complete_get_view
+        )
         nexts = [
             (
-                read_call + ")",
+                read_call,
                 f"read one {self._sense()} in full",
             ),
         ]
@@ -5881,13 +5909,13 @@ class NumericRefHandler(Handler):
             # was cut: no hint pointing at a read the caller doesn't need.
             nexts.append(
                 (
-                    f"get(kind={self.kind!r}, id={ref_ids!r}, view='titles')",
+                    f"{render_verb('get', self.kind, id=ref_ids, view='titles')}",
                     "full titles for these ids, untruncated",
                 )
             )
         nexts.append(
             (
-                f"tag(kind={self.kind!r}, id=[...], add=[...])",
+                f"{render_verb('tag', self.kind, id=[], add=[])}",
                 "tag these in one transaction",
             )
         )
@@ -5940,8 +5968,7 @@ class NumericRefHandler(Handler):
         if rest:
             body += (
                 f"\n\n{len(rest)} more — next: "
-                f"get(kind={self.kind!r}, "
-                f"id=[{', '.join(str(i) for i in rest)}], view='titles')"
+                f"{render_verb('get', self.kind, id=rest, view='titles')}"
             )
         return Response(body=body, result_count=shown)
 
@@ -6036,8 +6063,7 @@ class NumericRefHandler(Handler):
         self, ids: list[int], view: str, selectors: dict[str, Any]
     ) -> str:
         args = {k: v for k, v in selectors.items() if v is not None}
-        cont = f", args={args!r}" if args else ""
-        return f"get(kind={self.kind!r}, id={ids!r}, view={view!r}{cont})"
+        return f"{render_verb('get', self.kind, id=ids, view=view, args=args)}"
 
     def _batch_block(self, rid: int, *, view: str, **kw: Any) -> str:
         return self.get(id=rid, view=view, **kw).body
@@ -6157,12 +6183,19 @@ class NumericRefHandler(Handler):
             end = offset + count
             if end >= total:
                 return "complete"
-            status_arg = f"status={status!r}, " if status is not None else ""
-            tag_arg = f"tags={original_tags!r}, " if original_tags else ""
             args = {"offset": end, **selectors}
             return (
-                f"next: search(kind={self.kind!r}, {status_arg}{tag_arg}"
-                f"view={view!r}, args={args!r})"
+                "next: "
+                f"{
+                    render_verb(
+                        'search',
+                        self.kind,
+                        status=status,
+                        tags=original_tags or None,
+                        view=view,
+                        args=args,
+                    )
+                }"
             )
 
         render_args = (
@@ -6301,8 +6334,7 @@ class NumericRefHandler(Handler):
             # that here so the LLM doesn't mix the two idioms when
             # later adding links to refs the caller already has.
             lines.append(
-                f"add one with: link(kind={self.kind!r}, id={ref.id}, "
-                "target='kind:identifier', rel='related-to')"
+                f"add one with: {render_verb('link', self.kind, id=ref.id, target='kind:identifier', rel='related-to')}"
             )
             return Response(body="\n".join(lines), result_count=0)
 
@@ -6326,8 +6358,7 @@ class NumericRefHandler(Handler):
             if not out_links and not in_links:
                 lines += ["", "(no links)", ""]
                 lines.append(
-                    f"add one with: link(kind={self.kind!r}, id={ref.id}, "
-                    "target='kind:identifier', rel='related-to')"
+                    f"add one with: {render_verb('link', self.kind, id=ref.id, target='kind:identifier', rel='related-to')}"
                 )
                 return Response(body="\n".join(lines), result_count=0)
 
@@ -6693,15 +6724,15 @@ class NumericRefHandler(Handler):
         """
         return [
             (
-                f"get(kind={self.kind!r}, id={ref_id})",
+                f"{render_verb('get', self.kind, id=ref_id)}",
                 f"read this {self._sense()}",
             ),
             (
-                f"tag(kind={self.kind!r}, id={ref_id}, add=[...])",
+                f"{render_verb('tag', self.kind, id=ref_id, add=[])}",
                 "add tags",
             ),
             (
-                f"delete(kind={self.kind!r}, id={ref_id})",
+                f"{render_verb('delete', self.kind, id=ref_id)}",
                 f"delete this {self._sense()}",
             ),
         ]
@@ -6729,8 +6760,8 @@ class NumericRefHandler(Handler):
             f"applies to a concrete {self._sense()} id",
             options=list(views),
             next=(
-                f"drop view= and re-issue: get(kind={self.kind!r}, "
-                f"id={id!r}); the list selectors live in id=: "
+                f"drop view= and re-issue: {render_verb('get', self.kind, id=id)}"
+                f"; the list selectors live in id=: "
                 + ", ".join(f"'/{v}'" for v in views)
             ),
         )
@@ -6788,7 +6819,7 @@ class NumericRefHandler(Handler):
         if n < 1:
             raise BadInput(
                 f"page must be a positive integer, got {page!r}",
-                next=f"get(kind={self.kind!r}, id='/{view}', args={{'page': 1}})",
+                next=f"{render_verb('get', self.kind, id=f'/{view}', page=1)}",
             )
         ps: int | None = None
         if page_size is not None:
@@ -6799,8 +6830,7 @@ class NumericRefHandler(Handler):
             if ps < 1:
                 raise BadInput(
                     f"page_size must be a positive integer, got {page_size!r}",
-                    next=f"get(kind={self.kind!r}, id='/{view}', "
-                    "args={'page_size': 20})",
+                    next=f"{render_verb('get', self.kind, id=f'/{view}', page_size=20)}",
                 )
         if view in self.paged_list_views:
             return n, ps
@@ -6828,8 +6858,8 @@ class NumericRefHandler(Handler):
             raise BadInput(
                 f"id='/{view}' on kind={self.kind!r} has no pages ({bad})",
                 next=[
-                    f"search(kind={self.kind!r}, q='<query>', page_size=100)",
-                    f"search(kind={self.kind!r}, tags=['<tag>'], page_size=100)",
+                    f"{render_verb('search', self.kind, q='<query>', page_size=100)}",
+                    f"{render_verb('search', self.kind, tags=['<tag>'], page_size=100)}",
                 ],
             )
         return n, ps
@@ -6892,7 +6922,7 @@ class NumericRefHandler(Handler):
                 body += render_next_section(
                     [
                         (
-                            f"put(kind={self.kind!r}, text='...')",
+                            f"{render_verb('put', self.kind, text='...')}",
                             f"create your first {self._sense()}",
                         ),
                     ]
@@ -6928,11 +6958,11 @@ class NumericRefHandler(Handler):
             body += render_next_section(
                 [
                     (
-                        f"get(kind={self.kind!r}, id={refs[0].id})",
+                        f"{render_verb('get', self.kind, id=refs[0].id)}",
                         f"read full {self._sense()} text + tags",
                     ),
                     (
-                        f"put(kind={self.kind!r}, text='...')",
+                        f"{render_verb('put', self.kind, text='...')}",
                         f"capture a new {self._sense()}",
                     ),
                 ]

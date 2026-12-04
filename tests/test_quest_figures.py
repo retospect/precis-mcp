@@ -12,6 +12,7 @@ belongs to the frontier/compute tests, not here.
 from __future__ import annotations
 
 import argparse
+import re
 from dataclasses import dataclass, field
 from typing import Any, cast
 
@@ -512,13 +513,10 @@ def _created_quest_id(resp: Any) -> int:
 def _new_project(hub: Any) -> int:
     from precis.handlers.todo import TodoHandler
 
-    return int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    receipt = TodoHandler(hub=hub).put(text="proj").body
+    match = re.search(r'"id": (\d+)', receipt)
+    assert match, receipt
+    return int(match[1])
 
 
 class TestCmdFigure:

@@ -15,31 +15,27 @@ status: active
 
 # precis-plaintext-help — `.txt` and `.log` files
 
-Project prose lives in the memory mesh: find the project hub with `search(kind='memory', tags=['project:<slug>'])`, then read its navigation links. Write linked memories or the bound draft; file kinds are import/export only. `meta.workspace` is the export home. Compile/export a draft only when requested. See [[precis-memory-help]] and [[precis-draft-help]].
+Project prose lives in the memory mesh: find the project hub with `search {"t": "memory", "tags": ["project:<slug>"]}`, then read its navigation links. Write linked memories or the bound draft; file kinds are import/export only. `meta.workspace` is the export home. Compile/export a draft only when requested. See [[precis-memory-help]] and [[precis-draft-help]].
 
 Unstructured prose: notes, log captures, pasted fragments. No
 headings, no fenced code, no tables. For shared address grammar,
 two-track addressing, and write modes, see `precis-files-help`.
 
-If you want headings or code fences, use `kind='markdown'` instead.
+If you want headings or code fences, use `markdown/put` instead.
 
 ## What does a plaintext id look like?
 ## Address a `.txt` or `.log` file
 ## How do I point at a paragraph in a log?
 
 ```python
-get(
-    kind="plaintext", id="lc481"
-)  # one paragraph by handle — canonical (prefix infers kind)
-get(kind="plaintext", id="logs/2026-05.txt")  # whole file by path (file-backed address)
-get(kind="plaintext", id="logs--2026-05")  # whole file by slug
-get(
-    kind="plaintext", id="logs/2026-05.txt~3"
-)  # paragraph by pos (output shows the lc<id> handle to paste)
-get(kind="plaintext", id="logs/2026-05.txt~opened-laptop-at-0915")  # by content slug
-get(kind="plaintext", id="logs/2026-05.txt~L42-58")  # by line range
-get(kind="plaintext", id="logs/2026-05.txt/raw")  # full source
-get(kind="plaintext", id="logs/2026-05.txt", view="links")  # graph links
+get {"path": "plaintext/get", "id": "lc481"}  # one paragraph by handle — canonical (prefix infers kind)
+get {"path": "plaintext/get", "id": "logs/2026-05.txt"}  # whole file by path (file-backed address)
+get {"path": "plaintext/get", "id": "logs--2026-05"}  # whole file by slug
+get {"path": "plaintext/get", "id": "logs/2026-05.txt~3"}  # paragraph by pos (output shows the lc<id> handle to paste)
+get {"path": "plaintext/get", "id": "logs/2026-05.txt~opened-laptop-at-0915"}  # by content slug
+get {"path": "plaintext/get", "id": "logs/2026-05.txt~L42-58"}  # by line range
+get {"path": "plaintext/get", "id": "logs/2026-05.txt/raw"}  # full source
+get {"path": "plaintext/get", "id": "logs/2026-05.txt", "view": "links"}  # graph links
 ```
 
 A paragraph's canonical address is its **handle** `lc<chunk_id>` (e.g.
@@ -72,19 +68,13 @@ current handle to paste next time.
 ## Open a log and see its contents
 
 ```python
-get(kind="plaintext")  # index of all files
-get(kind="plaintext", id="logs/2026-05.txt")  # overview
-get(
-    kind="plaintext", id="logs/2026-05.txt~3"
-)  # one paragraph (output shows handle lc<id>; get(id='lc<id>') works too)
-get(
-    kind="plaintext", id="logs/2026-05.txt", view="links"
-)  # the file's graph links; args={'limit'|'cursor'} pages
-get(
-    kind="plaintext", id="logs/2026-05.txt", view="log"
-)  # the file ref's event trail
-search(kind="plaintext", q="deployment issue")
-search(kind="plaintext", q="deployment issue", scope="logs/2026-05.txt")  # one file
+get {"path": "plaintext/get"}  # index of all files
+get {"path": "plaintext/get", "id": "logs/2026-05.txt"}  # overview
+get {"path": "plaintext/get", "id": "logs/2026-05.txt~3"}  # one paragraph (output shows handle lc<id>; get {"path": "plaintext/get", "id": "lc<id>"} works too)
+get {"path": "plaintext/get", "id": "logs/2026-05.txt", "view": "links"}  # the file's graph links; `limit` or `cursor` pages
+get {"path": "plaintext/get", "id": "logs/2026-05.txt", "view": "log"}  # the file ref's event trail
+search {"t": "plaintext", "q": "deployment issue"}
+search {"t": "plaintext", "q": "deployment issue", "scope": "logs/2026-05.txt"}  # one file
 ```
 
 `/raw` returns the file bytes verbatim. `view="links"` lists the
@@ -99,23 +89,9 @@ argument when the id is a path.
 ## Drop a log capture into the corpus
 
 ```python
-put(
-    kind="plaintext",
-    id="captures/session-2026-05-01",
-    text="""Opened laptop at 09:15.
+create {"path": "plaintext/put", "id": "captures/session-2026-05-01", "text": "Opened laptop at 09:15.\n\nInvestigated the PRECIS_ROOT gating issue.\n\nWrapped up at 11:00.", "mode": "create"}
 
-Investigated the PRECIS_ROOT gating issue.
-
-Wrapped up at 11:00.""",
-    mode="create",
-)
-
-edit(
-    kind="plaintext",
-    id="captures/session-2026-05-01",
-    text="Follow-ups filed.",
-    mode="append",
-)
+create {"path": "plaintext/edit", "id": "captures/session-2026-05-01", "text": "Follow-ups filed.", "mode": "append"}
 ```
 
 Writes go through verbatim after a UTF-8 encode check — no parse
@@ -126,13 +102,7 @@ gate, no formatter. Whatever bytes you send are what lands on disk.
 ## Fix a timestamp without rewriting the block
 
 ```python
-edit(
-    kind="plaintext",
-    id="captures/session-2026-05-01~opened-laptop-at-0915",
-    mode="find-replace",
-    find="09:15",
-    text="09:20",
-)
+create {"path": "plaintext/edit", "id": "captures/session-2026-05-01~opened-laptop-at-0915", "mode": "find-replace", "find": "09:15", "text": "09:20"}
 ```
 
 Scope the edit by passing `~<slug>` or `~L<n>-<m>` in `id=` so the
@@ -151,10 +121,10 @@ anchored deletes with `before=`/`after=`, use `find-replace` with
 
 ## Preview a deletion
 
-`delete(kind='plaintext', id='doc~L1-3', dry_run=True)` previews the region and line count without writing. Omit the selector to preview the whole-file delete — a preview needs no confirmation:
+`destroy {"path": "plaintext/delete", "id": "doc~L1-3", "dry_run": true}` previews the region and line count without writing. Omit the selector to preview the whole-file delete — a preview needs no confirmation:
 
 ```text
-delete(kind='plaintext', id='doc', dry_run=True)
+destroy {"path": "plaintext/delete", "id": "doc", "dry_run": true}
 → would delete file 'doc' and retire ref 42 (3 chunks)
 ```
 

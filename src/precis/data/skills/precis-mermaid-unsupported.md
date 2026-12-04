@@ -6,7 +6,7 @@ summary: in-process render coverage for sankey-beta and block-beta, plus the quo
 answers:
   - can precis render a sankey or block diagram?
   - what should I use instead of an unsupported mermaid diagram type?
-applies-to: kind='mermaid'
+applies-to: mermaid/put, mermaid/edit
 tags: [troubleshooting]
 kinds: [mermaid]
 status: active

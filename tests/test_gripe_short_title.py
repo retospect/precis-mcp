@@ -24,6 +24,7 @@ from precis.errors import BadInput
 from precis.handlers import _gripe_title
 from precis.handlers._gripe_title import TITLE_MAX, short_title
 from precis.handlers.gripe import GripeHandler
+from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from precis.store.revision_context import revision_context
 from precis.tools import core as tools_core
@@ -227,9 +228,9 @@ def test_a_clause_boundary_inside_parens_or_quotes_is_not_a_cut() -> None:
     comma inside its own parentheses/quotes."""
     assert (
         short_title(
-            "get(kind='job', id='/logs', q=) refused; the skill puts q inside the id"
+            '(get {"path": "job/get", "id": "/logs", "q": "<q>"}) refused; the skill puts q inside the id'
         )
-        == "get(kind='job', id='/logs', q=) refused"
+        == '(get {"path": "job/get", "id": "/logs", "q": "<q>"}) refused'
     )
     # A comma inside quotes alone is likewise part of the clause.
     line = "logs say 'timeout, retrying' on every pass of the nightly sweep"
@@ -375,7 +376,7 @@ def test_edit_verdict_names_the_resolution_recipe(gripe: GripeHandler) -> None:
     nxt = exc.value.next
     assert isinstance(nxt, str)
     assert "draft" in nxt
-    assert f"put(kind='gripe', id={gid}" in nxt
+    assert f"{render_verb('put', 'gripe', id=gid).removesuffix('}')}" in nxt
     assert "resolved: <sha>" in nxt
     assert "STATUS:done" in nxt
 

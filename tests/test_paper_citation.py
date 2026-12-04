@@ -272,8 +272,8 @@ def test_put_citation_returns_no_match_without_positive_scores(
     assert "Pick one" not in resp.body
     assert "doi:10.1/zero0" not in resp.body
     assert "semanticscholar" in resp.body
-    assert "search(kind='paper'" in resp.body
-    assert "put(kind='paper', args={'doi': '<doi>'})" in resp.body
+    assert 'search {"t": "paper"' in resp.body
+    assert 'create {"path": "paper/put", "doi": "<doi>"}' in resp.body
 
 
 def test_store_locator_returns_all_live_rows(store: Store) -> None:

@@ -4,7 +4,9 @@ Second consumer of :mod:`precis.tools.command_parser` (the frontier
 MCP profile, ``PRECIS_MCP_PROFILE=command``, is the first) — lets an
 operator run ``precis eval "get(kind='skill', id='toc')"`` without
 building the eight-flag ``precis tools <verb> --flag value`` command
-line. Routes through the same ``TOOL_REGISTRY[verb]['func']`` call
+line. It also accepts dispatch syntax such as ``get {"path": "memory/get",
+"id": "me1"}``, independently of the server profile.
+Routes through the same ``TOOL_REGISTRY[verb]['func']`` call
 every other surface uses, so validation and error rendering match.
 
 ``--json`` makes stdout exactly one JSON object —
@@ -21,11 +23,14 @@ import json
 import re
 import sys
 from pathlib import Path
+from typing import Any, NamedTuple
 
 from precis.cli._common import REFUSAL_EXIT, is_refusal
+from precis.mcpd.wire import legacy_payload
 from precis.tools import TOOL_REGISTRY
 from precis.tools.cli_adapter import _is_call_tool_result
 from precis.tools.command_parser import CommandParseError, parse_command
+from precis.tools.mcp_slim import fold_call
 from precis.utils import handle_registry
 
 #: The leading line of a create receipt, in the three shapes handlers emit:
@@ -46,13 +51,13 @@ _ERROR_CLASS_RE = re.compile(r"^\[error:(?P<cls>[A-Za-z]\w*)\]")
 def add_parser(sub: argparse._SubParsersAction) -> None:
     p = sub.add_parser(
         "eval",
-        help="Execute one verb call, e.g. eval \"get(kind='skill', id='toc')\".",
+        help='Execute one verb call, e.g. eval \'get {"path": "skill/get", "id": "toc"}\'.',
         description=__doc__,
     )
     p.add_argument(
         "command",
-        help="Call expression with keyword-literal args, "
-        "e.g. get(kind='skill', id='toc').",
+        help="Call expression such as get(kind='skill', id='toc') or a dispatch "
+        'call such as get {"path": "skill/get", "id": "toc"}.',
     )
     p.add_argument(
         "--text",
@@ -111,6 +116,44 @@ def _error_class(text: str) -> str | None:
     return m["cls"] if m else None
 
 
+class _Parsed(NamedTuple):
+    """A parsed command. ``routed`` marks a dispatch call whose arguments are
+    not yet folded into the verb's keyword form: the fold looks a handler up
+    and so boots the runtime, which :func:`run` leaves until it executes."""
+
+    verb: str
+    kind: str | None
+    args: dict[str, Any]
+    routed: bool
+
+
+def _parse_eval(command: str, text: str | None) -> _Parsed:
+    head, _, body = command.lstrip().partition(" ")
+    if not head.isidentifier() or not body.lstrip().startswith("{"):
+        verb, kwargs = parse_command(command, text=text)
+        return _Parsed(verb, None, kwargs, False)
+
+    from precis.mcpd.calls import parse
+    from precis.mcpd.wire import Refusal
+    from precis.utils.llm.precis_tools import route_tool_call
+
+    try:
+        tool, path, params = parse(command)
+    except ValueError as exc:
+        raise CommandParseError(str(exc)) from exc
+    if path is not None:
+        params["path"] = path
+    if text is not None:
+        if "text" in params:
+            raise CommandParseError("text given both inside the command and separately")
+        params["text"] = text
+    routed = route_tool_call(tool, params)
+    if isinstance(routed, Refusal):
+        raise CommandParseError(routed.reason)
+    verb, kind, flat = routed
+    return _Parsed(verb, kind, flat, True)
+
+
 def run(args: argparse.Namespace) -> None:
     as_json = bool(getattr(args, "json", False))
     text = args.text
@@ -123,7 +166,16 @@ def run(args: argparse.Namespace) -> None:
         text = args.text_file.read_text(encoding="utf-8")
 
     try:
-        verb, kwargs = parse_command(args.command, text=text)
+        with (
+            contextlib.redirect_stdout(sys.stderr)
+            if as_json
+            else contextlib.nullcontext()
+        ):
+            parsed = _parse_eval(args.command, text)
+            verb, kwargs = parsed.verb, parsed.args
+            if parsed.routed:
+                folded = fold_call(parsed.verb, parsed.kind, parsed.args, refuse=False)
+                kwargs = legacy_payload(parsed.kind, folded.call)
     except CommandParseError as e:
         if as_json:
             _emit_json(

@@ -46,7 +46,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -152,8 +152,13 @@ def scan_skill_dir(
     includer: Includer | None = None,
     chunk_budget_chars: int = DEFAULT_CHUNK_BUDGET_CHARS,
     resolve_ruling: Callable[[str], bool] | None = None,
+    served_slugs: Collection[str] = (),
 ) -> ScanResult:
     """Walk ``root`` recursively for ``*.md`` files; return plans + failures.
+
+    ``served_slugs`` are skills the corpus serves that are not files under
+    ``root`` (the precis-static guides, ``skill_common.static_guide_texts``):
+    valid ``[[wikilink]]`` targets, not scanned.
 
     The scan is deterministic — files are processed in lexicographic
     order so failure messages are stable across runs. Declared
@@ -190,7 +195,9 @@ def scan_skill_dir(
     # Wikilinks resolve against every *scanned* slug, including ones a
     # prior gate failed: a broken file still exists as a link target, and
     # one bad file must not cascade an unrelated [[link]] into "dangling".
-    corpus_slugs = {p.slug for p in plans} | {f.slug for f in failures}
+    corpus_slugs = (
+        {p.slug for p in plans} | {f.slug for f in failures} | set(served_slugs)
+    )
     plans, failures, graph_warnings = _validate_graph_gates(
         plans, failures, corpus_slugs
     )

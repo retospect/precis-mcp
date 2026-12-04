@@ -181,7 +181,7 @@ def test_restore_cli_refuses_invalid_target(
         "wrong-kind": "not paper",
     }[state] in err
     if state == "retired":
-        assert "'retire': False" in err
+        assert '"retire": false' in err
     assert _ref(store, ref_id) == before
     assert store.events_for(ref_id) == events
 

@@ -6,15 +6,15 @@
 # the child only — it never appears on a command line or in output.
 #
 # ⚠ agent_rw is WRITE-capable and this is PRODUCTION. The `precis tools`
-# subcommands are the CLI mirror of the MCP seven-verb API (same
+# subcommands are the CLI mirror of the MCP call surface (get/search/create/destroy; same
 # handlers, same gates); use those, not raw SQL.
 #
 # Usage:
 #   /tmp/prod-precis tools get --id fi237847
 #   /tmp/prod-precis tools edit --kind draft --id dc123 --find '…' --text '…'
 #   /tmp/prod-precis taproot mint --dry-run --spec spec.json
-#   /tmp/prod-precis eval "get(kind='todo', id='td1')"
-#   /tmp/prod-precis eval --json "put(kind='todo', text='…')"   # stdout is one
+#   /tmp/prod-precis eval 'get {"path": "todo/get", "id": "td1"}'
+#   /tmp/prod-precis eval --json 'create {"path": "todo/put", "text": "…"}'   # stdout is one
 #       JSON object: {"ok", "text", "created": "<new handle>" | null, "error"}
 #
 # `uv run precis` executes THIS tree's code, so a tree that is not a
@@ -26,8 +26,8 @@
 # subcommand counts as a write. The table is the single source (gr514998):
 # to mark a new subcommand read-only, add one entry there. One rule sits
 # beside the table: `eval` is a read when its expression (the first argument,
-# past any `--json`) starts with `get(` or `search(`; any other `eval` is a
-# write. Emergency override (silent, skips the fetch):
+# past any `--json`) starts with `get(`, `search(`, `get {` or `search {` (the
+# legacy and the call form); any other `eval` is a write. Emergency override (silent, skips the fetch):
 # PRECIS_ALLOW_STALE_PROD_TREE=1.
 # Fix instead: rebase onto origin/prod (`git rebase origin/prod`), or run
 # from a tree that is.
@@ -58,15 +58,16 @@ is_read_only() {
     for a in "$@"; do
         case "$a" in --dry-run | -h | --help) return 0 ;; esac
     done
-    # `eval "<call>"` runs one verb call: a get(/search( expression is a read,
-    # anything else (put, edit, …) a write. `--json` only shapes the output.
+    # `eval "<call>"` runs one verb call: a get/search expression, in either
+    # call form (`get(`, `get {`), is a read, anything else (put, edit,
+    # create, …) a write. `--json` only shapes the output.
     if [[ ${1:-} == eval ]]; then
         local expr
         shift
         [[ ${1:-} == --json ]] && shift
         expr="${1:-}"
         expr="${expr#"${expr%%[![:space:]]*}"}"
-        case "$expr" in get\(* | search\(*) return 0 ;; esac
+        case "$expr" in get\(* | search\(* | "get {"* | "search {"*) return 0 ;; esac
         return 1
     fi
     local pat

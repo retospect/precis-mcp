@@ -16,6 +16,7 @@ import precis.handlers.paper as paper_mod
 from precis.dispatch import Hub
 from precis.errors import BadInput, Unsupported
 from precis.handlers.paper import _NOTE_KIND, _NOTE_ORD_BASE, PaperHandler
+from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from precis.store import ChunkInsert, Store
 
@@ -72,7 +73,7 @@ def test_append_then_get_shows_newest_note(handler: PaperHandler, store: Store) 
     assert "## comment 2" in out and "second note" in out
     assert "comment 1" in out and "first note" in out
     assert "3 blocks" in out
-    assert "view='comments'" in out
+    assert '"view": "comments"' in out
 
 
 def test_notes_view_lists_all_and_selects(handler: PaperHandler, store: Store) -> None:
@@ -123,7 +124,7 @@ def test_note_range_out_of_bounds_gives_a_call(
         handler.get(id="wang2020state", view="comments", args={"comments": "5-9"})
     assert "3 comments" in str(exc.value) and "1..3" in str(exc.value)
     assert str(exc.value.next) == (
-        f"get(kind='paper', id='pa{rid}', view='comments', args={{'comments': '1-3'}})"
+        f"{render_verb('get', 'paper', id=f'pa{rid}', view='comments', comments='1-3')}"
     )
     out = handler.get(id="wang2020state", view="comments", args={"comments": "1-3"})
     assert "note-1" in out.body

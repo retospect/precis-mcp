@@ -480,7 +480,9 @@ def test_against_missing_revision_or_digest_refuses(a2: SeHandler) -> None:
     _edit(a2, SLUG, [AXIS])
     with pytest.raises(BadInput, match="no rev-9") as exc:
         _ray(a2, SLUG, name="axis", against="v9")
-    assert "view='revisions'" in (exc.value.next or "")
+    assert 'get {"path": "se/get", "id": "hcol-a2r", "view": "revisions"}' in (
+        exc.value.next or ""
+    )
     with pytest.raises(BadInput, match="no digest for ray"):
         _ray(a2, SLUG, name="axis", against="v1")
 

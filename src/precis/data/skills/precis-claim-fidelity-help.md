@@ -11,7 +11,7 @@ answers:
   - the draft would be unreadable if every claim carried all its conditions — what's the rule?
   - what does it mean for a cited source to support my sentence?
   - may I cite a review instead of the primary paper?
-applies-to: put/edit (kind='draft'), get (kind='finding', view='evidence')
+applies-to: draft/put, draft/edit, finding/get (view="evidence")
 status: active
 tags: [drafting, workflow]
 kinds: [draft, finding]
@@ -62,7 +62,7 @@ abstract.
 Read the hub before writing the sentence:
 
 ```python
-get(id="fi42", view="evidence")  # originators / corroborators / disputes / trust
+get {"path": "finding/get", "id": "fi42", "view": "evidence"}  # originators / corroborators / disputes / trust
 ```
 
 | hub state | how the sentence may speak |

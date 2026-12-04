@@ -7,26 +7,44 @@ a wrong example is a footgun for every first-time caller.
 The tests are deliberately *structural* rather than literally executing
 every fenced block: many examples illustrate error paths, fictional
 ids, or hypothetical APIs that can't run in isolation. Instead we
-parse each fenced ``python`` block out of every shipped skill and
-check the specific invariants the critic flagged (kind/axis pairing
-+ python repo alias resolution).
+read every call out of every shipped skill (the call form,
+``create {"path": "memory/tag", ...}``) and check the specific
+invariants the critic flagged (kind/axis pairing + python repo alias
+resolution).
 
-Adding a new invariant: extend ``_check_python_block`` with another
-matcher and a one-line per-violation message — the existing two
-patterns illustrate the shape.
+Adding a new invariant: extend ``_check_call`` with another matcher and a
+one-line per-violation message — the existing two patterns illustrate the
+shape.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from precis.cad.dsl import _ALIAS_KEYS
 from precis.cad.dsl import parse as cad_dsl_parse
 from precis.skill_audit import (
+    call_kind as _call_kind,
+)
+from precis.skill_audit import (
+    call_kwargs as _call_kwargs,
+)
+from precis.skill_audit import (
+    call_members as _call_members,
+)
+from precis.skill_audit import (
     is_aspirational as _is_aspirational,
+)
+from precis.skill_audit import (
+    iter_calls as _iter_calls,
+)
+from precis.skill_audit import (
+    kind_parts as _kind_parts,
 )
 from precis.skill_audit import (
     strip_negative_lines as _strip_negative_lines,
@@ -60,66 +78,72 @@ def _extract_python_blocks(text: str) -> list[str]:
     return out
 
 
-# Pull the bracket-content out of ``add=[...]`` / ``remove=[...]`` /
-# ``tags=[...]`` / ``untags=[...]`` even when the list spans newlines.
-# Used in conjunction with ``_KIND_RE`` per-call to attribute tags to
-# their owning kind.
-_KIND_RE = re.compile(r"kind=['\"](?P<kind>[a-z0-9_-]+)['\"]")
-_TAGS_RE = re.compile(
-    r"(?P<key>tags|untags|add|remove)\s*=\s*\[(?P<body>[^\]]*)\]",
-    re.DOTALL,
-)
-_CLOSED_TAG_RE = re.compile(r"['\"](?P<prefix>[A-Z]+):(?P<value>[^'\"]+)['\"]")
+# The tag keys of the call form: ``tags``/``untags`` on a put or edit, ``add``/
+# ``remove`` on a tag. The entries are strings; a closed one is ``PREFIX:value``.
+_TAG_KEYS = ("tags", "untags", "add", "remove")
+_CLOSED_TAG_RE = re.compile(r"(?P<prefix>[A-Z]+):(?P<value>.+)")
 
 
-def _check_kind_axis_pairing(block: str, *, file: str) -> list[str]:
-    """Yield error messages when a ``kind=X`` call uses a closed
-    prefix the kind isn't allowed to carry.
+def _python_calls(text: str) -> Iterator[tuple[str, dict[str, Any], int]]:
+    """The calls of the text's fenced ``python`` blocks, as ``(tool,
+    arguments, line)``. Calls in prose (inline code) are not read: a
+    sentence may quote a refused call to say it is refused."""
+    for m in re.finditer(r"```(?:python|py)\n(.*?)\n```", text, re.DOTALL):
+        first = text.count("\n", 0, m.start()) + 2
+        for tool, arguments, line in _iter_calls(f"```python\n{m.group(1)}\n```"):
+            yield tool, arguments, first + line - 2
 
-    The matcher is intentionally local to one fenced block: cross-
-    block kind reuse (e.g. setting up a kind in one block and tagging
-    it in another) is rare in our skills, and treating each block as
-    self-contained eliminates a swathe of false positives.
+
+def _single_kind(tool: str, arguments: dict[str, Any]) -> str | None:
+    """The one kind a call is about (its path's package, or ``t`` on a
+    search); ``None`` for a batch, a bare search or a comma list."""
+    kind = _call_kind(tool, arguments)
+    parts = _kind_parts(kind) if kind is not None else None
+    return parts[0] if parts is not None and len(parts) == 1 else None
+
+
+def _check_kind_axis_pairing(text: str, *, file: str) -> list[str]:
+    """Yield error messages when a call uses a closed prefix the kind
+    isn't allowed to carry.
+
+    Every call of the text's python blocks is read with the audit's own
+    reader, ``# rejected`` lines blanked.
     """
     errors: list[str] = []
-    cleaned = _strip_negative_lines(block)
-    if "kind=" not in cleaned:
-        return errors
-
-    # Each call statement (best-effort split): a call ends at the
-    # first top-level ``)`` after a ``kind=``. We split on bare
-    # ``\n\n`` between calls and walk each fragment.
-    fragments = re.split(r"\n\s*\n", cleaned)
-    for frag in fragments:
-        kind_match = _KIND_RE.search(frag)
-        if not kind_match:
-            continue
-        kind = kind_match.group("kind")
-        allowed = _KIND_ALLOWED_AXES.get(kind)
-        if allowed is None:
-            # Kind isn't gated — every closed prefix is fine.
-            continue
-        for tags_match in _TAGS_RE.finditer(frag):
-            body = tags_match.group("body")
-            for tm in _CLOSED_TAG_RE.finditer(body):
-                prefix = tm.group("prefix")
-                if (
-                    f"{prefix}:{tm.group('value')}" in PAPER_ACCESS_FILTERS
-                    and tags_match.group("key") == "tags"
-                    and re.search(r"\bsearch\s*\(", frag)
-                ):
-                    # ACCESS:open / ACCESS:arxiv are search filters, not
-                    # tag axes (gr659753) — the store passes them through
-                    # ahead of the axis check. Only ``search(..., tags=[...])`` is
-                    # exempt: ``add=``/``remove=``/``untags=`` or a ``tag``/``put``
-                    # write of them is the invalid write the test must catch.
-                    continue
-                if prefix not in allowed:
-                    errors.append(
-                        f"{file}: kind={kind!r} call uses '{prefix}:' tag "
-                        f"but kind {kind!r} only accepts axes {sorted(allowed)} "
-                        f"(line context: {tm.group(0)!r})"
+    for tool, request, line in _python_calls(text):
+        for arguments in _call_members(request):
+            kind = _single_kind(tool, arguments)
+            allowed = _KIND_ALLOWED_AXES.get(kind) if kind is not None else None
+            if allowed is None:
+                continue  # the kind isn't gated — every closed prefix is fine
+            flat = _call_kwargs(arguments)
+            for key in _TAG_KEYS:
+                entries = flat.get(key)
+                for entry in entries if isinstance(entries, list) else []:
+                    closed = (
+                        _CLOSED_TAG_RE.fullmatch(entry)
+                        if isinstance(entry, str)
+                        else None
                     )
+                    if closed is None:
+                        continue
+                    if (
+                        entry in PAPER_ACCESS_FILTERS
+                        and key == "tags"
+                        and tool == "search"
+                    ):
+                        # ACCESS:open / ACCESS:arxiv are search filters, not
+                        # tag axes (gr659753) — the store passes them through
+                        # ahead of the axis check. Only a search's ``tags`` is
+                        # exempt: ``add``/``remove``/``untags`` or a ``tag``/``put``
+                        # write of them is the invalid write the test must catch.
+                        continue
+                    if closed["prefix"] not in allowed:
+                        errors.append(
+                            f"{file}:{line}: kind {kind!r} call uses "
+                            f"'{closed['prefix']}:' tag but kind {kind!r} only "
+                            f"accepts axes {sorted(allowed)} (entry: {entry!r})"
+                        )
     return errors
 
 
@@ -129,41 +153,40 @@ def _check_kind_axis_pairing(block: str, *, file: str) -> list[str]:
 # outside this allowlist, it's almost certainly wrong (the MCP critic
 # flagged exactly this for ``precis-mcp::``).
 _KNOWN_PYTHON_ALIASES = {"precis"}
-_PYTHON_ID_RE = re.compile(
-    r"id=['\"](?P<alias>[a-z0-9_-]+)::(?P<rest>[a-z0-9_.]+)['\"]"
-)
+_PYTHON_ID_RE = re.compile(r"(?P<alias>[a-z0-9_-]+)::(?P<rest>[a-z0-9_.]+)")
 
 
-def _check_python_aliases(block: str, *, file: str) -> list[str]:
-    """Yield error messages when ``kind='python', id='X::...'`` uses
-    an alias outside :data:`_KNOWN_PYTHON_ALIASES` and is not a
-    documented placeholder alias.
+def _check_python_aliases(text: str, *, file: str) -> list[str]:
+    """Yield error messages when a call on the ``python`` kind carries an
+    ``id`` ``X::...`` with an alias outside :data:`_KNOWN_PYTHON_ALIASES`
+    that is not a documented placeholder alias.
 
-    The check fires only when the same fragment that pins
-    ``kind='python'`` carries an ``id=`` with the ``alias::`` shape.
     Placeholder aliases (``r``) are exempt — they teach the grammar
     rather than reference a real repo.
     """
     errors: list[str] = []
-    cleaned = _strip_negative_lines(block)
-    if "kind='python'" not in cleaned and 'kind="python"' not in cleaned:
-        return errors
-
-    fragments = re.split(r"\n\s*\n", cleaned)
-    for frag in fragments:
-        if "kind='python'" not in frag and 'kind="python"' not in frag:
+    members = [
+        (tool, member, line)
+        for tool, request, line in _python_calls(text)
+        for member in _call_members(request)
+    ]
+    for tool, arguments, line in members:
+        if _single_kind(tool, arguments) != "python":
             continue
-        for m in _PYTHON_ID_RE.finditer(frag):
-            alias = m.group("alias")
-            if alias in _PLACEHOLDER_PYTHON_ALIASES:
-                continue
-            if alias not in _KNOWN_PYTHON_ALIASES:
-                errors.append(
-                    f"{file}: kind='python' example uses alias {alias!r} "
-                    f"(known aliases: {sorted(_KNOWN_PYTHON_ALIASES)}, "
-                    f"placeholders: {sorted(_PLACEHOLDER_PYTHON_ALIASES)}); "
-                    f"the precis-mcp repo is configured as 'precis'"
-                )
+        ident = arguments.get("id")
+        found = _PYTHON_ID_RE.fullmatch(ident) if isinstance(ident, str) else None
+        if found is None:
+            continue
+        alias = found["alias"]
+        if alias in _PLACEHOLDER_PYTHON_ALIASES:
+            continue
+        if alias not in _KNOWN_PYTHON_ALIASES:
+            errors.append(
+                f"{file}:{line}: python example uses alias {alias!r} "
+                f"(known aliases: {sorted(_KNOWN_PYTHON_ALIASES)}, "
+                f"placeholders: {sorted(_PLACEHOLDER_PYTHON_ALIASES)}); "
+                f"the precis-mcp repo is configured as 'precis'"
+            )
     return errors
 
 
@@ -171,13 +194,13 @@ def _check_python_aliases(block: str, *, file: str) -> list[str]:
 
 
 def test_every_skill_kind_axis_pair_is_legal() -> None:
-    """No shipped skill carries a fenced ``kind='X'`` example that
-    pairs a closed-prefix tag with a kind that doesn't allow it.
+    """No shipped skill carries a call that pairs a closed-prefix tag with a
+    kind that doesn't allow it.
 
-    Repro of the MCP critic MAJOR-C finding: ``precis-tags`` had
-    ``tag(kind='memory', add=['PRIO:high'])`` — runtime rejects with
-    ``axis not allowed on kind 'memory'``. This test catches the
-    same shape across every shipped skill.
+    Repro of the MCP critic MAJOR-C finding: ``precis-tags`` had a ``tag`` of
+    ``PRIO:high`` on a memory — runtime rejects with ``axis not allowed on
+    kind 'memory'``. This test catches the same shape across every shipped
+    skill.
 
     Aspirational skills (``status: planned`` / ``aspirational``) are
     skipped by design — they reference unregistered prefixes like
@@ -189,19 +212,18 @@ def test_every_skill_kind_axis_pair_is_legal() -> None:
         text = path.read_text(encoding="utf-8")
         if _is_aspirational(text):
             continue
-        for block in _extract_python_blocks(text):
-            errors.extend(_check_kind_axis_pairing(block, file=path.name))
+        errors.extend(_check_kind_axis_pairing(text, file=path.name))
     assert not errors, "skill examples have illegal kind/axis pairings:\n" + "\n".join(
         errors
     )
 
 
 def test_every_python_kind_example_uses_known_alias() -> None:
-    """No shipped skill uses a ``kind='python'`` alias outside the
+    """No shipped skill uses a ``python`` kind alias outside the
     canonical set (and not also a documented placeholder).
 
     Repro of the MCP critic MAJOR-C finding: ``precis-overview`` had
-    ``id='precis-mcp::precis.cli.main'`` — runtime answered NotFound
+    ``id="precis-mcp::precis.cli.main"`` — runtime answered NotFound
     (only ``precis`` is configured).
     """
     errors: list[str] = []
@@ -209,11 +231,59 @@ def test_every_python_kind_example_uses_known_alias() -> None:
         text = path.read_text(encoding="utf-8")
         if _is_aspirational(text):
             continue
-        for block in _extract_python_blocks(text):
-            errors.extend(_check_python_aliases(block, file=path.name))
+        errors.extend(_check_python_aliases(text, file=path.name))
     assert not errors, "skill examples use unknown python aliases:\n" + "\n".join(
         errors
     )
+
+
+def test_kind_axis_check_flags_a_closed_prefix_the_kind_refuses() -> None:
+    """The matcher itself: a write of ``PRIO:`` on a memory is flagged, the
+    workflow kinds carry it, a search's ``ACCESS:`` filter is not a tag, and a
+    ``# rejected`` counter-example is not read."""
+    text = (
+        "```python\n"
+        'create {"path": "memory/tag", "id": 48, "add": ["PRIO:high"]}\n'
+        'create {"path": "todo/tag", "id": 48, "add": ["PRIO:high"]}\n'
+        'search {"t": "paper", "q": "x", "tags": ["ACCESS:open"]}\n'
+        'create {"path": "paper/tag", "id": 1, "add": ["ACCESS:open"]}\n'
+        'create {"path": "memory/tag", "id": 9, "add": ["PRIO:low"]}  # rejected\n'
+        "```\n"
+    )
+    errors = _check_kind_axis_pairing(text, file="x.md")
+    assert [e.split(" call uses ")[0] for e in errors] == [
+        "x.md:2: kind 'memory'",
+        "x.md:5: kind 'paper'",
+    ]
+
+
+def test_kind_axis_check_reads_the_members_of_a_batch() -> None:
+    text = (
+        "```python\n"
+        'create {"calls": [{"path": "todo/tag", "id": 1, "add": ["PRIO:high"]},'
+        ' {"path": "memory/tag", "id": 2, "add": ["PRIO:high"]}]}\n'
+        "```\n"
+    )
+    (error,) = _check_kind_axis_pairing(text, file="x.md")
+    assert error.startswith("x.md:2: kind 'memory'")
+
+
+def test_python_alias_check_flags_an_unknown_alias() -> None:
+    text = (
+        "```python\n"
+        'get {"path": "python/get", "id": "precis-mcp::precis.cli.main"}\n'
+        'get {"path": "python/get", "id": "precis::precis.cli.main"}\n'
+        'get {"path": "python/get", "id": "r::pkg.mod"}\n'
+        'get {"path": "memory/get", "id": "other::x"}\n'
+        "```\n"
+    )
+    errors = _check_python_aliases(text, file="x.md")
+    assert len(errors) == 1
+    assert errors[0].startswith("x.md:2: python example uses alias 'precis-mcp'")
+    batch = (
+        '```python\nget {"calls": [{"path": "python/get", "id": "nope::a.b"}]}\n```\n'
+    )
+    assert len(_check_python_aliases(batch, file="x.md")) == 1
 
 
 def test_negative_marker_filter_works() -> None:
@@ -222,13 +292,13 @@ def test_negative_marker_filter_works() -> None:
     examples). Without this, the per-kind axis matrix in precis-tags
     would itself trip the test."""
     block = """
-tag(kind='memory', id=48, add=['prio:high'])      # OK
-tag(kind='memory', id=48, add=['PRIO:high'])      # rejected
+create {"path": "todo/tag", "id": 48, "add": ["prio:high"]}      # OK
+create {"path": "memory/tag", "id": 48, "add": ["PRIO:high"]}      # rejected
 """
     cleaned = _strip_negative_lines(block)
     # Negative line dropped; good line kept.
-    assert "'prio:high'" in cleaned
-    assert "'PRIO:high'" not in cleaned
+    assert '"prio:high"' in cleaned
+    assert '"PRIO:high"' not in cleaned
 
 
 def test_skills_directory_exists_and_has_content() -> None:
@@ -243,6 +313,8 @@ def test_skills_directory_exists_and_has_content() -> None:
             has_any_python = True
             break
     assert has_any_python, "no python-fenced examples found in any skill"
+    # The reader the invariants share must find calls in them.
+    assert any(list(_iter_calls(p.read_text(encoding="utf-8"))) for p in paths)
 
 
 @pytest.mark.parametrize(
@@ -262,13 +334,14 @@ def test_specific_critic_findings_are_fixed(skill_name: str) -> None:
     text = path.read_text(encoding="utf-8")
 
     if skill_name == "precis-tags":
-        # The original "Set tags" example must use a workflow kind.
-        # We can't easily check the *exact* line, but assert the
-        # canonical-form example carries 'todo' (or 'gripe')
-        # rather than 'memory' near the first PRIO:high reference.
-        assert "tag(kind='memory', id=48, add=[\n    'PRIO:high'" not in text, (
-            "precis-tags 'Set tags' example still uses kind='memory' with PRIO:"
-        )
+        # The original "Set tags" example must use a workflow kind: no call
+        # on a memory may add a PRIO: tag.
+        for tool, arguments, line in _iter_calls(text):
+            if _single_kind(tool, arguments) == "memory":
+                added = _call_kwargs(arguments).get("add") or []
+                assert not [t for t in added if str(t).startswith("PRIO:")], (
+                    f"precis-tags:{line}: 'Set tags' example uses a memory with PRIO:"
+                )
 
     if skill_name == "precis-overview":
         # The python row example must not use the unknown 'precis-mcp'

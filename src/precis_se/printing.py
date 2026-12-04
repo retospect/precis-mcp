@@ -71,6 +71,7 @@ own handle; it never exports itself.
 
 from __future__ import annotations
 
+import json
 import math
 import time
 from collections.abc import Callable
@@ -674,7 +675,7 @@ def report_for(
     def not_run(what: str) -> str:
         return (
             f"{what} not run: budget exceeded — view='print' "
-            f"args={{'block': {block!r}}} runs it unbounded"
+            f'"block": {json.dumps(block, ensure_ascii=False, default=str)} runs it unbounded'
         )
 
     if expired():

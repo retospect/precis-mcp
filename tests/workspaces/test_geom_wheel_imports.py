@@ -87,6 +87,7 @@ _SHIPPED_FILES = [
     _SE_STUB,
     _SRC / "precis" / "utils" / "text.py",
     _SRC / "precis" / "utils" / "coerce.py",
+    _SRC / "precis" / "utils" / "callform.py",
 ]
 
 #: Excluded inside a shipped dir (fetch paths, dead under --network none;
@@ -135,6 +136,7 @@ _ALLOW = (
     "precis.utils.units",
     "precis.utils.text",
     "precis.utils.coerce",
+    "precis.utils.callform",
     "precis.component_series",
     "precis.fit_classes",
     "precis_chain",

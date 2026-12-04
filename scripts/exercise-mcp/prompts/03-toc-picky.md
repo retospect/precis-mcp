@@ -45,7 +45,7 @@ Search hits now render as TOON too: `{handle, chunk_keywords}` for
 paper, `{slug, section, keywords}` for skill. The paper search's
 `Next:` trailer should include a **cluster-context line** pointing
 at the segment that contains the top hit
-(`get(kind='paper', id='<slug>~A..B', view='toc')`).
+(`get {"path": "paper/get", "id": "<slug>~A..B", "view": "toc"}`).
 
 The `view=` argument on paper/skill is gated: unknown values raise
 `[error:BadInput]` with the per-kind accepted list.
@@ -60,17 +60,16 @@ The `view=` argument on paper/skill is gated: unknown values raise
   Paste the verbatim row that confused you and say what an agent
   reading it would conclude vs the truth.
 - **Run every `Next:` line you see.** If the trailer says
-  `get(kind='paper', id='cai23~63..89', view='toc')`, fire it and
+  `get {"path": "paper/get", "id": "cai23~63..89", "view": "toc"}`, fire it and
   confirm the sub-TOC actually segments. Self-referentially broken
   trailers (a recipe pointing at its own breakage) are BLOCKER.
 - **Run heuristics on natural inputs.** Don't just probe with
-  technical jargon — try `q='ecology'`, `q='topic'`, `q='link'`,
+  technical jargon — try `"q": "ecology"`, `"q": "topic"`, `"q": "link"`,
   realistic agent queries. If RAKE keywords on a TOC segment are
   paper-wide jargon that doesn't disambiguate from the next row,
   call it out.
-- **Test sub-range zoom.** `get(kind='paper', id='<slug>~A..B',
-  view='toc')` should recursively segment. Confirm.
-- **Test the cache** — pick a paper, fire `view='toc'` twice in
+- **Test sub-range zoom.** `get {"path": "paper/get", "id": "<slug>~A..B", "view": "toc"}` should recursively segment. Confirm.
+- **Test the cache** — pick a paper, fire `"view": "toc"` twice in
   quick succession, time them. Second should be much faster
   (cache hit).
 - **Watch for cross-rendering bias.** When the cluster trailer
@@ -94,9 +93,9 @@ out-of-band reading of this prompt or the source), trace your
 path:
 
 1. Where does the server *first* mention a TOC capability?
-   (initialize.instructions? a verb description? a skill?)
-2. Try `search(kind='skill', q='table of contents')` and
-   `search(kind='skill', q='how do I navigate a paper')` — does
+   (initialize.instructions? a tool description? a skill?)
+2. Try `search {"t": "skill", "q": "table of contents"}` and
+   `search {"t": "skill", "q": "how do I navigate a paper"}` — does
    one of these surface `precis-toc-help`? What rank?
 3. If you find `precis-toc-help`, does it explain enough that you
    could immediately use the `slug~A..B/toc` form without
@@ -112,31 +111,31 @@ learn about the TOC machinery was the prompt-supplied hint, that's
 a HIGH finding — the new feature has to be self-documenting.
 
 **TOC machinery:**
-- `get(kind='paper', id='<slug>', view='toc')` on at least 3 papers
+- `get {"path": "paper/get", "id": "<slug>", "view": "toc"}` on at least 3 papers
   — pick one well-sectioned (lots of H2s), one un-sectioned
   (`newville01` is one), one large (>100 chunks). Compare layouts.
-- `get(kind='paper', id='<slug>~A..B', view='toc')` for recursive
+- `get {"path": "paper/get", "id": "<slug>~A..B", "view": "toc"}` for recursive
   sub-segmentation. Verify the sub-TOC actually contains the range.
-- `get(kind='skill', id='precis-overview/toc')` — verify H2 mode
+- `get {"path": "skill/get", "id": "precis-overview/toc"}` — verify H2 mode
   on a heavily-sectioned skill.
-- `get(kind='skill', id='precis-toc-help/toc')` — sub-skill TOC.
-- Single-chunk drill-in: `get(kind='paper', id='<slug>~N')` — does
+- `get {"path": "skill/get", "id": "precis-toc-help/toc"}` — sub-skill TOC.
+- Single-chunk drill-in: `get {"path": "paper/get", "id": "<slug>~N"}` — does
   it include the "Part of segment ~A..B" header?
 
 **Search:**
-- `search(kind='paper', q='photocatalysis')` (or any real corpus
+- `search {"t": "paper", "q": "photocatalysis"}` (or any real corpus
   query) — verify the TOON shape, the cluster-context Next: line,
   every nav line is runnable.
 - Follow the cluster trailer's Next: line — does the destination
   TOC actually include the top hit's chunk position?
-- `search(kind='skill', q='reading a paper')` — verify TOON shape,
+- `search {"t": "skill", "q": "reading a paper"}` — verify TOON shape,
   `[unwired]` prefix on disabled-kind hits.
 
 **Address grammar:**
-- Confirm `slug/toc` and `view='toc'` produce identical output.
-- Confirm `slug~A..B/toc` and `view='toc'` + `id='slug~A..B'`
+- Confirm `slug/toc` and `"view": "toc"` produce identical output.
+- Confirm `slug~A..B/toc` and `"view": "toc"` + `"id": "slug~A..B"`
   produce identical output.
-- Try `get(kind='paper', id='<slug>~99999')` (out-of-bounds) —
+- Try `get {"path": "paper/get", "id": "<slug>~99999"}` (out-of-bounds) —
   expect a useful BadInput pointing at valid range.
 
 **Abbreviation legend:**
@@ -154,14 +153,14 @@ a HIGH finding — the new feature has to be self-documenting.
   in the rows).
 
 **View enum hint:**
-- `get(kind='paper', id='<slug>', view='bogus')` — expect
+- `get {"path": "paper/get", "id": "<slug>", "view": "bogus"}` — expect
   `[error:BadInput] unknown paper view 'bogus' options: …`
 - Same on skill.
-- `get(kind='paper', id='<slug>', view='')` — does empty string
+- `get {"path": "paper/get", "id": "<slug>", "view": ""}` — does empty string
   do the right thing?
 
 **Cache + determinism:**
-- Same paper, `view='toc'` twice — second call's response
+- Same paper, `"view": "toc"` twice — second call's response
   identical to first. (Idempotence proves the cache key is
   correct, not just that the cache exists.)
 - Different scope on same paper — cache miss expected, distinct
@@ -175,8 +174,9 @@ a HIGH finding — the new feature has to be self-documenting.
 - **Run RAKE keyword columns on natural English queries.** If you
   see RAKE phrases that are clearly garbage (long dash runs,
   isolated punctuation, common-noun-only), call it out.
-- **Test missing-kwarg envelopes.** Every verb called with no
-  kind=, with empty kind='', with missing required args — should
+- **Test missing-argument envelopes.** Every tool and path verb called
+  with no `path`, with an empty `"path": ""`, with an unknown kind in the
+  path, with missing required args — should
   return `[error:BadInput]` envelope, never raw pydantic dumps,
   never traceback leaks.
 - **Sub-K_MIN papers.** Find or create a tiny paper (3-5 chunks).
@@ -216,7 +216,7 @@ distinguishing rows or repeating shared jargon?>
 where the wrong mode kicked in?>
 
 ### Address grammar consistency
-<do `slug/toc` and `view='toc'` produce identical output? Do
+<do `slug/toc` and `"view": "toc"` produce identical output? Do
 `slug~A..B` ranges resolve correctly?>
 
 ### Recursive sub-TOC
@@ -240,7 +240,7 @@ TOC contain the top hit's chunk position?>
   | cache | render | error-envelope | other
 - **Severity**: blocker | high | medium | low (LOW is reserved for
   true nitpicks; partial fixes that break new paths are BLOCKER)
-- **Where**: verb + args + verbatim call
+- **Where**: tool + path + args + verbatim call
 - **Observed**: verbatim quote
 - **Expected**: what an agent following the docs would expect
 - **Suggested fix**: optional one-liner
@@ -256,5 +256,5 @@ you created and cleaned up>
 ## Cleanup
 
 Reap memories tagged `topic:picky-toc-throwaway`. Confirm
-`search(kind='memory', tags=['topic:picky-toc-throwaway'])` returns
+`search {"t": "memory", "tags": ["topic:picky-toc-throwaway"]}` returns
 empty.

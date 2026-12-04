@@ -161,7 +161,7 @@ def resolve_account_pin(store: Store, account: str, model: str) -> AccountPin:
     if acct is None:
         raise BadInput(
             f"unknown llm account {account!r}",
-            next="list accounts: get(kind='llm', id='/accounts')",
+            next='list accounts: get {"path": "llm/get", "id": "/accounts"}',
         )
     if acct.adapter != "openai_compat":
         raise BadInput(
@@ -173,7 +173,7 @@ def resolve_account_pin(store: Store, account: str, model: str) -> AccountPin:
         raise BadInput(
             f"account {account!r} binds no llm.profiles entry",
             next="set profile on the account: "
-            "put(kind='llm', args={'account': {'name': ..., 'profile': ...}})",
+            'create {"path": "llm/put", "account": {"name": "<name>", "profile": "<profile>"}}',
         )
     profile = resolve_profile(acct.profile)
     if profile is None:
@@ -212,8 +212,7 @@ def resolve_account_pin(store: Store, account: str, model: str) -> AccountPin:
     if store.find_ref_by_meta(kind=LLM_KIND, key="model_id", value=model) is None:
         raise BadInput(
             f"no llm card for model {model!r}",
-            next="mint it: put(kind='llm', args={'model_id': '<id>', "
-            "'text': '<capability prose>'})",
+            next='mint it: create {"path": "llm/put", "model_id": "<id>", "text": "<capability prose>"}',
         )
     pools = [
         p
@@ -223,8 +222,7 @@ def resolve_account_pin(store: Store, account: str, model: str) -> AccountPin:
     if not pools:
         raise BadInput(
             f"no calls pool with a known limit applies to {account!r}/{model!r}",
-            next="record limits on the account: put(kind='llm', "
-            "args={'account': {'name': ..., 'limits': [{...}]}})",
+            next='record limits on the account: create {"path": "llm/put", "account": {"name": "<name>", "limits": [{}]}}',
         )
     min_gap_s = 0.0
     caps: list[WindowCap] = []

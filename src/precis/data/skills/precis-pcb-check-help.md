@@ -11,7 +11,7 @@ answers:
   - how do I declare pin electrical types and rail/voltage bounds for ERC?
   - view='drc' reports synthesized_footprint — how do I fix it?
   - how do I rename a wrong pin or annotate pin semantics (op='pin_rename'/'pins')?
-applies-to: get/put (kind='pcb')
+applies-to: pcb/get, pcb/put
 status: active
 tags: [design]
 kinds: [pcb]
@@ -33,11 +33,11 @@ bridges; multi-terminal passives use every distinct-net terminal pair.
 Each `Motif` has a name, eligibility predicate and check callback;
 findings name the violating pin and net. High-side gate checks are deferred.
 
-- `args={'rule':'a,b'}`/`{'severity':'error'}` filter the table;
-  `{'phase':'netlist|placed|routed|fab'}` judges AT that phase:
+- `"rule": "a,b"`/`"severity": "error"` filter the table;
+  `"phase": "<netlist|placed|routed|fab>"` judges AT that phase:
   `netlist` runs only geometry-free rules and never reads copper;
   `placed` is pads-only; `routed`/`fab` the full pass. Only a claimed
-  phase (`args.phase` or `op='phase'`) scopes the run — a derived
+  phase (`phase` or `op='phase'`) scopes the run — a derived
   `placed` board that carries copper still gets it checked.
   `connectivity` judges nets that have copper; a net with none is
   `unrouted` only.
@@ -45,9 +45,9 @@ findings name the violating pin and net. High-side gate checks are deferred.
   before `routed`, `error` after; a netless pin warns below `fab`,
   errors at it (`todo` is a display tier; stored rows keep `error|warn`).
   At `netlist` the per-net `unrouted` rows collapse to one head line —
-  expected before routing — `args={'rule':'unrouted'}` expands them.
+  expected before routing — `"rule": "unrouted"` expands them.
 - The phase derives from board state; `fab` can only be claimed:
-  `put(args={'op':'phase','phase':'fab'})`, `phase: null` clears it.
+  `create {"path": "pcb/put", "id": "<id>", "op": "phase", "phase": "fab"}`, `phase: null` clears it.
 - ERC joins DRC here: `pin_conflict`, `no_driver`, `over_voltage`,
   `rail_crossing` (`roles:['level_shifter']` translates), `no_decoupling`,
   `over_current`, `passive_rating` — fed by `pins[].etype`, `rail`,
@@ -86,8 +86,8 @@ the same pair at a different margin after a nudge is the SAME finding.
 `view='check'`, `view='drc'` and `view='gerber'` are read-only: they
 compute the run and write nothing (Reto 2026-10-16). To record one — the
 durable run `netlist_drc_clean`, review and checklists read — call
-`put(kind='pcb', id='<slug>', args={'op':'check'})` (takes the same
-`phase`/`severity`/`rule` args; `op='review'` records one too). A read's
+`create {"path": "pcb/put", "id": "<slug>", "op": "check"}` (takes the same
+`phase`/`severity`/`rule` arguments; `op='review'` records one too). A read's
 head says `unrecorded run`; a recorded run (clean runs too) shows its id.
 Either way the head reports the delta against the last recorded run
 **of the same phase** on that board: `vs run b13770b5: 3 new, 127 still (2 worse), 5 gone` — new and
@@ -103,7 +103,7 @@ the head adds `stale baseline: that run was recorded <time> at revision
 <a>; the board is now at revision <b>`. Every reader of the latest run
 (the `netlist_drc_clean` gate, the checklist's drc-clean item, argue, the
 quest board) says `stale, re-check` instead of a verdict, and a stale run
-never counts as clean. Re-record with `args={'op':'check'}` to clear it.
+never counts as clean. Re-record with `"op": "check"` to clear it.
 
 A recorded run's findings persist in `pcb_drc_findings` with `finding_key`, `margin_mm`
 and `first_seen_at` (the lifetime start — surviving a clean run in
@@ -115,7 +115,7 @@ the head adds a `by rule:` tally (rule, count, severity) and a `by net:`
 rollup — the top nets by finding count (each net counted once per finding
 that names it, both nets of a pair finding), so the nets driving the
 violation count are visible without re-aggregating the rows. Narrow the
-table with `args={'severity': 'error'|'warn'|'todo', 'rule': 'via_pad_keepout'}`
+table with `"severity": "<error|warn|todo>", "rule": "via_pad_keepout"`
 (`rule` takes a comma list; an unknown rule or severity is refused with
 the valid options). The head counts stay board-wide and a
 `filtered: showing N of M` line says the table is cut.
@@ -151,9 +151,9 @@ not its real footprint, so every other finding on that refdes is a guess.
 Pull the real one:
 
 ```python
-get(kind="pcb", id="s", view="drc")  # -> synthesized_footprint: part U1
-put(kind="pcb", id="s", args={"op": "footprint", "part": "C639448"})
-get(kind="pcb", id="s", view="footprints")  # confirm U1's C-number is cached
+get {"path": "pcb/get", "id": "s", "view": "drc"}  # -> synthesized_footprint: part U1
+create {"path": "pcb/put", "id": "s", "op": "footprint", "part": "C639448"}
+get {"path": "pcb/get", "id": "s", "view": "footprints"}  # confirm U1's C-number is cached
 ```
 
 `parts=[...]` pulls several C-numbers in one call; a failed pull reports
@@ -179,9 +179,9 @@ count therefore equals the footprint's pad count, however many nets touch
 the part; `view='drc'` names an unwired pad it hits by its footprint label.
 
 Since Slice 2 (pcb-lazy-netlist-and-checks.md) **every footprint pad is
-also a declared pin**: `put` completes a component's pin list from the
+also a declared pin**: `pcb/put` completes a component's pin list from the
 cached footprint's `pin_map` (the reply's `pins_completed` counts them; a
-re-`put` completes a part whose footprint arrived later). A declared pin
+re-`pcb/put` completes a part whose footprint arrived later). A declared pin
 with no net and no marker is an `unconnected_pin` finding — `warn` while
 the board is being worked, `error` at fab phase; `nc`/`unused` silence it,
 `must_terminate` upgrades it to an error. A footprint pad no pin claims at
@@ -191,22 +191,18 @@ NOT-CHECKED — never a clean pass.
 `pin_name_mismatch` is a different finding: the footprint IS cached, but
 a declared pin name matches none of its pads, so that pin still sits at a
 synthesized bound. Re-pulling cannot fix it; rename the pin. A design
-`put` and `view='footprints'` both list the declared names beside the
+`pcb/put` and `view='footprints'` both list the declared names beside the
 footprint's own (`U_TEMP: declared VDD; the footprint names ADD0, ALERT,
 GND, SCL, SDA, V+`).
 
-## Author a footprint the vendor lacks — `args.footprint`
+## Author a footprint the vendor lacks — `footprint`
 
 When the vendor has nothing for a C-number, author the footprint directly
-instead — same pad shape as `footprints:[...]` in `put`'s design-authoring
-args:
+instead — same pad shape as `footprints:[...]` in `pcb/put`'s design-authoring
+arguments:
 
 ```python
-put(
-    kind="pcb", id="s",
-    args={"op": "footprint", "part": "C999999",
-          "footprint": {"pads": [{"pin": "1", "shape": "rect", "x": -0.5, "y": 0, "w": 0.6, "h": 0.8}, ...]}},
-)
+create {"path": "pcb/put", "id": "s", "op": "footprint", "part": "C999999", "footprint": {"pads": [{"pin": "1", "shape": "rect", "x": -0.5, "y": 0, "w": 0.6, "h": 0.8}]}}
 ```
 
 A footprint dict takes `name`, `pads`, `pin_map`, `courtyard`, `centroid`,
@@ -214,12 +210,12 @@ A footprint dict takes `name`, `pads`, `pin_map`, `courtyard`, `centroid`,
 non-plated standoff/peg holes `{x, y, dia_mm}` in footprint-local mm (same
 frame as the pads): they move, rotate and flip with their part, and reach
 the drill file and DRC at the part's current pose. A
-`put footprints` entry replaces the whole footprint: omit `holes` (or the
+`pcb/put` `footprints` entry replaces the whole footprint: omit `holes` (or the
 courtyard) and the stored ones are cleared, so re-send them with every edit.
 Pad `shape` is `circle`/`rect`/`obround`/`polygon`; vendor spellings map
 on input (`oval` → `obround`, `ellipse` → `circle`), so a
-`view='footprints' args={'format':'json'}` row — or a vendor-decoded one —
-authors back through `args.footprint` verbatim.
+`"view": "footprints", "format": "json"` row — or a vendor-decoded one —
+authors back through `footprint` verbatim.
 For a drilled pad, `drill` is the cutter diameter and optional `slot={w,h}`
 is the full hole extent in the unrotated pad frame. Optional
 `drill_offset={x,y}` locates the hole relative to the copper origin in that
@@ -232,7 +228,7 @@ use their bbox centre as the routing representative.
 `view='footprints'` lists every catalog-part instance on the board
 (refdes, C-number, cached?, source, pad count, authored `op='pad'`
 overrides) — the read-side counterpart, and where to check before
-trusting a `view='drc'` pass on that part. Its `args={'format':'json'}`
+trusting a `view='drc'` pass on that part. Its `"format": "json"`
 export emits each cached row already normalized for authoring (canonical
 shapes, `pin_map` always populated), so export → `op='footprint'` →
 export round-trips byte-identically.
@@ -241,13 +237,13 @@ export round-trips byte-identically.
 
 A connection pin that is a pad NUMBER of a cached footprint is wired to
 that pad's pin name. A pin already declared wrong:
-`args={'op':'pin_rename','refdes':'U1','pin':'8','to':'GND'}` keeps its
+`"op": "pin_rename", "refdes": "U1", "pin": "8", "to": "GND"` keeps its
 connection; if `to` exists, `op='pin_remove'` the wrong pin (its
 connection goes too) and re-put the connection.
 
 ## Annotate pin semantics on an existing part — `op='pins'`
 
-A re-`put` never edits pins (create-or-extend only), so the pin facts the
+A re-`pcb/put` never edits pins (create-or-extend only), so the pin facts the
 ERC rules read — `etype`, `rail`, `max_voltage_v`, `vih`, `vil`,
 `max_current_a`, `est_current_a`, `fmax_hz`, `current_role`
 (`series`|`shunt`|`signal`), `nc`, `unused`, `must_terminate`,
@@ -259,11 +255,7 @@ batch-authored board is made scriptable — a `board_batch` → `emit`
 script runs only when every tied pin answers its class.
 
 ```python
-put(kind="pcb", id="s", args={
-    "op": "pins", "refdes": "U7", "source": "datasheet p.12",
-    "pins": [{"name": "VDD", "etype": "power_in", "rail": "3v3",
-              "max_voltage_v": 3.6, "max_current_a": 0.5},
-             {"name": "SDA", "etype": "bidi", "rail": "3v3"}]})
+create {"path": "pcb/put", "id": "s", "op": "pins", "refdes": "U7", "source": "datasheet p.12", "pins": [{"name": "VDD", "etype": "power_in", "rail": "3v3", "max_voltage_v": 3.6, "max_current_a": 0.5}, {"name": "SDA", "etype": "bidi", "rail": "3v3"}]}
 ```
 
 `name` must be one of the component's real pins — a bad one refuses the
@@ -271,7 +263,7 @@ call and lists them. Re-sending the same values is a no-op
 ("already as declared"); `null` clears a field, `pad` is refused (pad
 binding stays with canonical-name authoring). `source` says who or what
 asserted the fact (a datasheet page, `import`, a hand check) and is
-recorded per pin; the `args.source` above applies to pins without one.
+recorded per pin; the `source` argument above applies to pins without one.
 Annotating `max_current_a` without `current_role` still checks it against
 the net's `current` — `shunt` is the only exemption (a tap, not the
 through-path). `min_dielectric` (`x7r`, `c0g`, …) on a `power_in` pin is
@@ -287,7 +279,7 @@ land revision, a hand-solder enlargement) is a per-instance override,
 not a footprint re-pull — the shared row is never written, so other
 designs and other instances keep catalog geometry while this part's
 rendered pads, DRC and gerber use the override.
-`args={'op':'pad','refdes':'J1','pad':'3','dx':0.2,'dy':-0.1}` shifts the
+`"op": "pad", "refdes": "J1", "pad": "3", "dx": 0.2, "dy": -0.1` shifts the
 pad's centre in footprint-local mm; `'w'`/`'h'` resize to an absolute
 extent; `'drill'` re-drills a plated through-hole pad to an absolute
 diameter (refused on an SMD land). `add:true` + `pad:'9'` +

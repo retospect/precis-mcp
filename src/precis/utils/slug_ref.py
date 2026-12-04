@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from precis.errors import BadInput, NotFound
 from precis.hints import bare_numeric_hint
+from precis.mcpd.verbcall import render_verb
 from precis.utils import handle_registry
 
 if TYPE_CHECKING:
@@ -35,6 +36,7 @@ def resolve_live_slug_ref(
     id: str | int,
     next_hint: str | None = None,
     options: Sequence[str] | Callable[[], Sequence[str] | None] | None = None,
+    searchable: bool = True,
 ) -> Ref:
     """Coerce a ``(kind, slug)`` pair to a live :class:`Ref` or raise.
 
@@ -76,6 +78,10 @@ def resolve_live_slug_ref(
               returning either) are normalised to ``None`` so the
               envelope stays tidy.
 
+        searchable: The kind's ``KindSpec.supports_search``. A kind with
+              no search has no search wrapper, so the default hints do
+              not name one (a handler's own ``next_hint`` is its call).
+
     Raises:
         NotFound: the ref does not exist (or was soft-deleted and
                   is therefore unreachable through ``get_ref``).
@@ -91,7 +97,12 @@ def resolve_live_slug_ref(
     if slug.startswith("/"):
         raise BadInput(
             f"{kind!r} has no {slug!r} list view — it is addressed by slug/handle",
-            next=next_hint or f"search(kind={kind!r}, q='...') to find refs",
+            next=next_hint
+            or (
+                f"{render_verb('search', kind, q='...')} to find refs"
+                if searchable
+                else None
+            ),
         )
     # accept the universal record handle (e.g. ``or123``) — the
     # form output now emits — resolving it by ref_id; else the slug path.
@@ -141,7 +152,12 @@ def resolve_live_slug_ref(
             )
         raise NotFound(
             cause,
-            next=next_hint or f"search(kind={kind!r}, q='...') to find existing",
+            next=next_hint
+            or (
+                f"{render_verb('search', kind, q='...')} to find existing"
+                if searchable
+                else None
+            ),
             options=list(opts) if opts else None,
         )
     return ref

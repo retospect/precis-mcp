@@ -772,7 +772,10 @@ def test_command_form_checked(runtime_with_store: PrecisRuntime, store: Store) -
     own = _mk_todo(runtime_with_store)
     other = _mk_todo(runtime_with_store, "not mine")
     ctx = _slice_ctx(f"td{own}j4")
-    command = f"put(kind='todo', id={other}, text='forged verdict')"
+    # Built from keywords: the command profile parses only the legacy
+    # verb(key=literal) form, which the call-form codemod would rewrite.
+    params = {"kind": "todo", "id": other, "text": "forged verdict"}
+    command = "put(" + ", ".join(f"{k}={v!r}" for k, v in params.items()) + ")"
     tools_core._runtime = runtime_with_store
     try:
         settings.set_setting("mcp.slice_scope", "observe", store=store)

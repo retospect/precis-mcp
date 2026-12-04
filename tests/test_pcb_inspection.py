@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import math
 from typing import Any
 
@@ -12,6 +11,7 @@ from shapely.geometry import box
 from precis.dispatch import Hub
 from precis.errors import BadInput, NotFound
 from precis.handlers.pcb import PcbHandler
+from precis.mcpd.calls import extract
 from precis.pcb import drc, inspection
 from precis.store import Store
 
@@ -260,6 +260,13 @@ def test_snippet_intersects_tracks_not_just_endpoints_and_has_census() -> None:
     assert "finding error clearance" in body
 
 
+def _next_args(body: str) -> dict[str, Any]:
+    """The paging arguments the body's ``next:`` call carries."""
+    _span, tool, path, params = extract(body)[-1]
+    assert (tool, path) == ("get", "pcb/get"), body
+    return {k: v for k, v in params.items() if k not in ("id", "view")}
+
+
 def test_pagination_is_utf8_bounded_and_next_preserves_filters() -> None:
     lines = [f"pad {i} " + "\u00e9" * 80 for i in range(100)]
     args: dict[str, Any] = {"bbox": [0, 0, 5, 5], "net": "S*"}
@@ -270,7 +277,7 @@ def test_pagination_is_utf8_bounded_and_next_preserves_filters() -> None:
         seen.extend(line for line in body.splitlines() if line.startswith("pad "))
         if "\nnext:" not in body:
             break
-        args = ast.literal_eval(body.split("args=", 1)[1].removesuffix(")"))
+        args = _next_args(body)
         assert args["bbox"] == [0, 0, 5, 5] and args["net"] == "S*"
     assert seen == lines
 
@@ -289,7 +296,7 @@ def test_long_row_continues_without_dropping_text() -> None:
         )
         if "\nnext:" not in body:
             break
-        args = ast.literal_eval(body.split("args=", 1)[1].removesuffix(")"))
+        args = _next_args(body)
     assert "".join(seen) == original
 
 

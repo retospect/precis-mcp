@@ -108,7 +108,7 @@ def test_environment_space_refuses_invalid_values(patch: dict[str, Any]) -> None
     with pytest.raises(BadInput) as exc:
         _check_environment_space({"environment_space": {**_space(), **patch}})
     assert "environment_space" in str(exc.value)
-    assert "edit(kind='quest'" in str(exc.value.next)
+    assert 'create {"path": "quest/edit"' in str(exc.value.next)
 
 
 @pytest.mark.parametrize("value", [None, [], {}, {"axes": {}}, {"TOF_floor": 0.001}])

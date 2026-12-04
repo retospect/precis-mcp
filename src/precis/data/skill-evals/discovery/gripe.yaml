@@ -30,5 +30,5 @@ tasks:
             tags: [surface-friction]
       record: {kind: gripe}
       answer: >
-        put(kind='gripe', text='…', tags=['surface-friction']) — the
+        create {"path": "gripe/put", "text": "…", "tags": ["surface-friction"]} — the
         report's prose goes in text=; the title is the first line.

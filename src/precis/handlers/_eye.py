@@ -50,6 +50,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from precis.errors import BadInput, NotFound, Unsupported
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.utils import handle_registry
 from precis.utils.eye_render import _TREE_KINDS, RECALL_SUFFIX, render_eye
@@ -69,11 +70,10 @@ EYE_NEXT = f"extent ∈ {'|'.join(EYE_LADDER)}, optionally +recall"
 _NO_NODE_REASON: dict[str, str] = {
     "python": "a python symbol is file-backed (no refs row), so it has no "
     "*link* neighbourhood — its code eye is served by the python handler "
-    "itself: get(kind='python', id='<alias>::<qualname>', "
-    "extent='fisheye+1hop')",
+    'itself: get {"path": "python/get", "id": "<alias>::<qualname>", "extent": "fisheye+1hop"}',
     "md": "the md index is file-backed (no refs row), so it has no link "
-    "neighbourhood — get(kind='markdown', id=…) is the refs-backed file kind",
-    "tag": "a tag is a vocabulary row, not a graph node — search(tags=[…]) "
+    'neighbourhood — get {"path": "markdown/get", "id": "<id>"} is the refs-backed file kind',
+    "tag": 'a tag is a vocabulary row, not a graph node — search {"tags": []} '
     "lists what carries it",
 }
 
@@ -98,9 +98,9 @@ def _no_node(kind: str, *, stores_cache: bool = False) -> Unsupported:
                 "cache), but the kind carries no universal handle, so "
                 "there is no graph node to focus",
                 next=(
-                    f"get(kind={kind!r}, id='/recent') lists what's cached; "
+                    f"{render_verb('get', kind, id='/recent')} lists what's cached; "
                     "the eye ladder needs a handle-coded kind "
-                    "(get(kind='skill', id='precis-fisheye-help'))"
+                    '(get {"path": "skill/get", "id": "precis-fisheye-help"})'
                 ),
             )
         reason = (
@@ -109,7 +109,7 @@ def _no_node(kind: str, *, stores_cache: bool = False) -> Unsupported:
         )
     return Unsupported(
         f"no eye on kind={kind!r}: {reason}",
-        next="get(kind='skill', id='precis-fisheye-help') lists the kinds with a ladder",
+        next='get {"path": "skill/get", "id": "precis-fisheye-help"} lists the kinds with a ladder',
     )
 
 
@@ -123,7 +123,7 @@ def _chunk_handle_for_ord(store: Store, kind: str, ref_id: int, ord_: int) -> st
         rec = handle_registry.format_handle(kind, ref_id)
         raise NotFound(
             f"{kind} chunk ~{ord_} not found on {rec}",
-            next=f"get(kind='{kind}', id='{rec}') lists the current chunk ords",
+            next=f"{render_verb('get', kind, id=str(rec))} lists the current chunk ords",
         )
     if handle_registry.try_format(kind, 0, chunk=True) is None:
         # The chunk exists but mints no handle (memory, the gr702962
@@ -134,7 +134,7 @@ def _chunk_handle_for_ord(store: Store, kind: str, ref_id: int, ord_: int) -> st
         raise BadInput(
             f"kind={kind!r} chunks carry no handle — an eye focuses the "
             f"whole ref {rec}",
-            next=f"get(kind={kind!r}, id='{rec}', extent='fisheye+1hop')",
+            next=f"{render_verb('get', kind, id=str(rec), extent='fisheye+1hop')}",
         )
     return handle_registry.format_handle(kind, int(row[0]), chunk=True)
 
@@ -157,7 +157,7 @@ def _resolve_ref_id(store: Store, kind: str, ident: str) -> int:
     if ref is None:
         raise NotFound(
             f"no live {kind} {ident!r}",
-            next=f"search(kind={kind!r}, q='...') to find one",
+            next=f"{render_verb('search', kind, q='...')} to find one",
         )
     return int(ref.id)
 
@@ -189,7 +189,9 @@ def eye_handle(
     if kind in _NO_NODE_REASON or handle_registry.try_format(kind, 0) is None:
         raise _no_node(kind, stores_cache=stores_cache)
     if id is None or not str(id).strip():
-        raise BadInput(f"get(kind={kind!r}, extent=…) needs id=", next=EYE_NEXT)
+        raise BadInput(
+            f"{render_verb('get', kind, extent='<extent>')} needs id=", next=EYE_NEXT
+        )
     s = str(id).strip()
     prefix = f"{kind}:"
     if s.startswith(prefix):
@@ -205,7 +207,7 @@ def eye_handle(
         if store.resolve_handle(base) is None:
             raise NotFound(
                 f"no live {kind} chunk {base!r}",
-                next=f"get(kind='{kind}', id='<record>') lists the current "
+                next=f"{render_verb('get', kind, id='<record>')} lists the current "
                 "chunk handles",
             )
         return handle_registry.normalize(base)
@@ -230,8 +232,8 @@ def eye_handle(
         code = handle_registry.code_for_kind(kind, chunk=True)
         raise Unsupported(
             f"a {kind} is a tree of sections and the eye focuses one section: "
-            f"pass a {code}<id> handle (get(kind={kind!r}, id=…, view='toc') lists them)",
-            next=f"get(kind={kind!r}, id='{code}<id>', extent='fisheye+1hop')",
+            f"pass a {code}<id> handle ({render_verb('get', kind, id='<id>', view='toc')} lists them)",
+            next=f"{render_verb('get', kind, id=f'{code}<id>', extent='fisheye+1hop')}",
         )
     return handle_registry.format_handle(kind, ref_id)
 

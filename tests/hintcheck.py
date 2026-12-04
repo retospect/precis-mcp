@@ -13,6 +13,12 @@ Conventions:
 - Only read verbs (``get``/``search``) are executed by default — a write
   hint executing against the fixture store would mutate state mid-test;
   pass ``execute_verbs`` to widen when the test wants that.
+- A hint is either call form: the contract-v1 text (``get {"path":
+  "memory/get", "id": "me1"}``) or the legacy ``get(kind='memory', ...)``
+  shape. :func:`parse_hint` reads both into the ``(verb, kwargs)`` the
+  dispatch callbacks take; a v1 call's kwargs are the handler's: ``t`` and
+  the path name the kind, the wrapper renames are undone and the keys the
+  handler reads from ``args`` are folded into it (``fold_call``).
 - Hints are pulled from the first ``Next:`` marker onwards by default;
   pass ``whole_body=True`` for views that hand-roll hint lines elsewhere
   in the body.
@@ -32,9 +38,13 @@ import re
 from collections.abc import Callable, Sequence
 from typing import Any
 
+from precis.mcpd.calls import extract
+from precis.mcpd.calls import parse as parse_call
+from precis.mcpd.renames import RENAMES
 from precis.tools.command_parser import parse_command
+from precis.tools.mcp_slim import fold_call
 
-# One-level-nested parens is enough for every hint shape in the codebase
+# Legacy shape. One-level-nested parens is enough for every hint shape in the codebase
 # (args={'page': 2} has braces, not parens; no hint nests calls).
 _CALL_RE = re.compile(
     r"\b(?:get|search|put|edit|delete|tag|link)"
@@ -43,13 +53,53 @@ _CALL_RE = re.compile(
 
 
 def extract_hints(body: str, *, whole_body: bool = False) -> list[str]:
-    """Return every advertised verb-call snippet in ``body``'s trailer."""
+    """Return every advertised call snippet in ``body``'s trailer, in order."""
     if whole_body:
         text = body
     else:
         idx = body.find("Next:")
         text = body[idx:] if idx != -1 else ""
-    return _CALL_RE.findall(text)
+    found: list[tuple[int, str]] = [
+        (span[0], text[span[0] : span[1]]) for span, *_ in extract(text)
+    ]
+    found += [(m.start(), m.group(0)) for m in _CALL_RE.finditer(text)]
+    return [hint for _, hint in sorted(found)]
+
+
+#: ``create`` verbs by the path's verb word; ``destroy`` is ``delete``
+_TOOL_VERB = {"get": "get", "search": "search", "destroy": "delete"}
+
+
+def parse_hint(hint: str) -> tuple[str, dict[str, Any]]:
+    """``(verb, kwargs)`` of one hint, in the handler's words.
+
+    A contract-v1 call becomes the legacy verb and the keyword arguments a
+    handler takes (``kind`` included, ``args`` folded); a legacy call goes
+    through the command parser. Raises when the text is neither.
+    """
+    try:
+        tool, path, params = parse_call(hint)
+    except ValueError:
+        return parse_command(hint)
+    if path is not None and path.endswith("?"):
+        return "help", {}
+    kind, _, word = (path or "").partition("/")
+    verb = word if tool == "create" else _TOOL_VERB[tool]
+    if tool == "search":
+        kind = params.get("t") or kind
+    flat = {k: v for k, v in params.items() if k not in ("path", "t")}
+    nested: dict[str, Any] = {}
+    for wrapper, handler_key in RENAMES.get(kind, {}).get(verb, {}).items():
+        if wrapper in flat:
+            value = flat.pop(wrapper)
+            if handler_key.startswith("args."):
+                nested[handler_key[len("args.") :]] = value
+            else:
+                flat[handler_key] = value
+    folded = fold_call(verb, kind or None, flat).call
+    if nested:
+        folded["args"] = {**folded.get("args", {}), **nested}
+    return verb, folded
 
 
 def is_template(hint: str) -> bool:
@@ -84,7 +134,7 @@ def assert_hints_round_trip(
             f"cannot run: {leaked}\nbody:\n{body}"
         )
     for hint in hints:
-        verb, kwargs = parse_command(hint)  # raises on non-literal args
+        verb, kwargs = parse_hint(hint)  # raises on a hint neither parser reads
         if is_template(hint) or verb not in execute_verbs:
             continue
         result = dispatch(verb, kwargs)

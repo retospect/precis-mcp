@@ -153,8 +153,7 @@ re-driven from memory each session:
 ## 5. Workspace aids
 
 - **Structural code search** — the product's own `python` kind
-  (`search(kind='python', mode='pattern', q=...)`, `get(kind='python',
-  id='main::<qualname>')` for signature, callers and callees) indexes the
+  (`search {"t": "python", "mode": "pattern", "q": "<q>"}`, `get {"path": "python/get", "id": "main::<qualname>"}` for signature, callers and callees) indexes the
   **MAIN checkout**, so one index serves every worktree; a worktree queries
   its own tree as `wt-<name>::<qualname>`. `rg` (Bash) is truth for uncommitted
   edits. A separate vector-store stack (Milvus + a `claude-context` MCP) was
@@ -317,7 +316,7 @@ Design the surface so an LLM drives it with minimal priming:
   verbs accept a handle with **no `kind=`** (prefix → table → row); search/get
   output *emit* handles. The LLM round-trips ids it sees; it never constructs them.
 - **Discoverable skills via embeddings.** Ship runtime how-to docs as a searchable
-  `skill` kind — `search(kind='skill', q='<goal>')` + a `toc`/overview entry
+  `skill` kind — `search {"t": "skill", "q": "<goal>"}` + a `toc`/overview entry
   point + per-kind `*-help` skills + one call-sequence "toolpath" skill. The agent
   finds the procedure by semantic search, not by reading a manual up front.
 - **Skills ARE the docs.** Editing the skill files is the agent-facing channel —
@@ -328,5 +327,5 @@ Design the surface so an LLM drives it with minimal priming:
   raw FK columns — relations are queryable and reversible.
 - **Graceful degrade** — a read embeds the query but falls back to lexical if the
   embedder is down; never hard-fail a read.
-- **Self-describing status** — `get(kind='skill', id='precis-status')` returns
+- **Self-describing status** — `get {"path": "skill/get", "id": "precis-status"}` returns
   build/sha/DB so the agent can orient itself.

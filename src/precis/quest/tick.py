@@ -42,6 +42,7 @@ from typing import TYPE_CHECKING, Any, Literal, overload
 
 import numpy as np
 
+from precis.mcpd.verbcall import render_verb
 from precis.quest import commits as commits_mod
 from precis.quest import dossier as dossier_mod
 from precis.quest import gaps as gaps_mod
@@ -837,7 +838,7 @@ _CITE_INSTRUCTION = (
     "awaiting fetch) — do not cite it. A paper that is not listed at all was "
     "cut for space, not left unfetched: the count line says how many of the "
     "unlisted papers are held. "
-    "See `get(kind='skill', id='precis-cite-paper-help')`.\n"
+    'See `get {"path": "skill/get", "id": "precis-cite-paper-help"}`.\n'
 )
 
 
@@ -2197,7 +2198,7 @@ _GENERIC_NEB_CONTEXT = (
     'SUBSTITUTION is {"op":"set_element","element":"<dopant>","site":'
     '{"type":"top"}} (or "subsurface"). To bind an adsorbate to the adatom '
     "itself, name the adatom's label among its `anchors`. "
-    "Recipe: get(kind='skill', id='precis-structure-slab-help').\n"
+    'Recipe: get {"path": "skill/get", "id": "precis-structure-slab-help"}.\n'
     "2. FS: a second proposal CLONED off the IS so atom labels match — "
     '"structure": {"derive_from": "<is-slug or st<id>>", "ops": [...]}. '
     "`transfer` moves one atom onto an acceptor (the bond-swap step); "
@@ -2372,7 +2373,7 @@ def _reaction_context(store: Store, quest: Ref, *, fr: Any | None = None) -> str
         "add_atom_site/add_adsorbate op — any composition op works on the "
         "clone; no cell/slab key. Worked recipes "
         "(dopant adatoms, co-adsorbates, IS/FS pairs): "
-        "get(kind='skill', id='precis-structure-slab-help').\n"
+        'get {"path": "skill/get", "id": "precis-structure-slab-help"}.\n'
     )
     # PBC ground rules (qu164903 corner saga): without these the model treats
     # supercell positions as physical sites ("corner" vs "central"), proposes
@@ -2892,7 +2893,7 @@ rerun. An optional `"seeds"` list names the seed set the rerun dispatches \
 give the endpoint_agreement trust check new basins to compare — a neb-tier \
 barrier is dispatched on ≥2 seeds up front, and reused numbers add nothing \
 new — read \
-`get(kind='pathway', view='trust')` for each gate's verdict, the `anchor:` \
+`get {{\"path\": \"pathway/get\", \"view\": \"trust\"}}` for each gate's verdict, the `anchor:` \
 line a barrier is credited through, and the \
 per-state `delta_meV` versus the recorded `tol_eV`). \
 `neb` (0–{neb_cap}) queues one CI-NEB edge between two NAMED, already-relaxed \
@@ -4591,8 +4592,7 @@ class _TickRun:
         lit_why = (
             "lit lane is off for this quest (meta.lit_lane=off), so "
             "lit-search is skipped on its ticks — re-arm with "
-            f"edit(kind='quest', id={self.quest_id}, "
-            "meta={'lit_lane': 'on'})"
+            f"{render_verb('edit', 'quest', id=self.quest_id, meta={'lit_lane': 'on'})}"
         )
         if not quest_lit_enabled(self.store, self.quest_id):
             self._refuse_searches(planned, lit_why)

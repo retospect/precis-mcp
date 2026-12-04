@@ -152,13 +152,16 @@ def test_mcp_view_rows_and_next_calls(
     body = view.render_cited_papers_view(_NO_STORE, ref, None).body
     assert "4 cited" in body and "unresolved cites: ghost" in body
     assert (
-        "get(kind='draft', id='nt', view='cited-papers', args={'check': 'pa4'})" in body
+        'get {"path": "draft/get", "id": "nt", "view": "cited-papers", "check": "pa4"}'
+        in body
     )
-    assert "edit(kind='paper', id='p2', doi='<doi>')" in body
-    assert "put(kind='paper', id='p2', args={'pdf_url': '<url>'})" in body
-    assert "put(kind='paper', doi='10.1/d')" in body
+    assert 'create {"path": "paper/edit", "id": "p2", "doi": "<doi>"}' in body
+    assert 'create {"path": "paper/put", "id": "p2", "pdf_url": "<url>"}' in body
+    assert 'create {"path": "paper/put", "doi": "10.1/d"}' in body
     assert "dc2(fi9)" in body
-    assert "next: get(kind='draft', id='nt', view='cited-papers', " in body
+    assert (
+        'next: get {"path": "draft/get", "id": "nt", "view": "cited-papers", ' in body
+    )
 
     only = view.render_cited_papers_view(_NO_STORE, ref, {"only": "retracted"}).body
     assert (

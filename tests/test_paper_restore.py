@@ -566,7 +566,7 @@ class TestMintTarget:
 
         with pytest.raises(BadInput, match="already belongs to live") as exc:
             _restore(store, dump)
-        assert exc.value.next and "get(kind='paper'" in exc.value.next
+        assert exc.value.next and 'get {"path": "paper/get"' in exc.value.next
         # the refusal rolled the mint back: no ref holds the dump's slug
         # and the doi never moved.
         assert _cite_key_owner(store, "resdoi2020") is None
@@ -1208,7 +1208,7 @@ class TestCompletionWiring:
 
         with pytest.raises(BadInput, match="malformed") as exc:
             _restore(store, first)
-        assert exc.value.next and "view='ops'" in exc.value.next
+        assert exc.value.next and '"view": "ops"' in exc.value.next
         assert _meta_restore(store, ref) is None
         assert _all_chunks(store, ref) == []
 

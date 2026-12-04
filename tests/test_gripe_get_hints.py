@@ -18,6 +18,7 @@ import pytest
 from precis.dispatch import Hub
 from precis.errors import BadInput, Unsupported
 from precis.handlers.gripe import GripeHandler
+from precis.mcpd.verbcall import render_verb
 
 
 def _gripe(handler: GripeHandler, comments: int = 3) -> int:
@@ -65,8 +66,8 @@ def test_selectors_on_other_views_refuse_naming_full(hub: Hub) -> None:
     for view in ("body", "links", "log"):
         with pytest.raises(BadInput) as exc:
             handler.get(id=rid, view=view, comments=2)
-        assert "view='full'" in str(exc.value.next)
-        assert "view='comments'" in str(exc.value.next)
+        assert '"view": "full"' in str(exc.value.next)
+        assert '"view": "comments"' in str(exc.value.next)
 
 
 # ── gr503549: abstract/tags spellings read as gripe views ────────────
@@ -95,7 +96,7 @@ def test_unknown_view_leads_with_the_nearest(hub: Hub) -> None:
     rid = _gripe(handler)
     with pytest.raises(Unsupported) as near:
         handler.get(id=rid, view="bodys")
-    assert "view='body'" in str(near.value.next)
+    assert '"view": "body"' in str(near.value.next)
     with pytest.raises(Unsupported) as exc:
         handler.get(id=rid, view="bogus")
     assert exc.value.options is not None and "full" in exc.value.options
@@ -119,7 +120,7 @@ def test_card_names_the_universal_handles_the_body_quotes(hub: Hub) -> None:
     rid = next(r.id for r in handler.store.list_refs(kind="gripe"))
     body = handler.get(id=rid).body
     assert "refs in text: pc5155615, jo512227, pa509706" in body
-    assert "get(id='<handle>')" in body
+    assert 'get {"path": "<kind>/get", "id": "<handle>"}' in body
     assert "zz99" not in body.split("refs in text:")[1].split("—")[0]
 
 
@@ -160,8 +161,8 @@ def test_handle_in_wrong_kinds_id_names_the_direct_get(hub: Hub) -> None:
     with pytest.raises(BadInput) as exc:
         handler.get(id="pc5155615")
     nxt = str(exc.value.next)
-    assert "get(id='pc5155615')" in nxt
-    assert "search(kind='gripe'" in nxt
+    assert 'get {"path": "paper/get", "id": "pc5155615"}' in nxt
+    assert 'search {"t": "gripe"' in nxt
 
 
 def test_record_handle_in_wrong_kind_names_the_direct_get(hub: Hub) -> None:
@@ -169,7 +170,7 @@ def test_record_handle_in_wrong_kind_names_the_direct_get(hub: Hub) -> None:
     with pytest.raises(BadInput) as exc:
         handler.get(id="jo512227")
     nxt = str(exc.value.next)
-    assert "get(id='jo512227')" in nxt
+    assert 'get {"path": "job/get", "id": "jo512227"}' in nxt
     assert "no kind=" in nxt
 
 
@@ -190,7 +191,7 @@ def test_same_kind_chunk_handle_names_the_owning_ref(hub: Hub) -> None:
         handler.get(id="gc42")
     nxt = str(exc.value.next)
     assert "owning ref" in nxt
-    assert "get(id='gc42')" not in nxt
+    assert 'get {"path": "gripe/get", "id": "gc42"}' not in nxt
 
 
 def test_other_numeric_chunk_handle_also_names_the_owning_ref(hub: Hub) -> None:
@@ -201,7 +202,7 @@ def test_other_numeric_chunk_handle_also_names_the_owning_ref(hub: Hub) -> None:
         handler.get(id="jc42")
     nxt = str(exc.value.next)
     assert "owning ref" in nxt
-    assert "get(id='jc42')" not in nxt
+    assert 'get {"path": "job/get", "id": "jc42"}' not in nxt
 
 
 def test_no_chunk_handle_read_kinds_is_the_numeric_chunk_kinds() -> None:
@@ -226,8 +227,8 @@ def test_non_handle_still_names_the_search_path(hub: Hub) -> None:
     handler = GripeHandler(hub=hub)
     with pytest.raises(BadInput) as exc:
         handler.get(id="backlog_foo")
-    assert "search(kind='gripe'" in str(exc.value.next)
-    assert "get(id=" not in str(exc.value.next)
+    assert 'search {"t": "gripe"' in str(exc.value.next)
+    assert 'get {"path"' not in str(exc.value.next)
 
 
 # ── gr547802: a comment selector past the last names count + window ──
@@ -247,9 +248,9 @@ def test_comment_selector_past_the_last_names_count_and_window(
     assert f"gripe {rid} has no comment 9" in str(exc.value)
     assert "3 comments" in str(exc.value) and "1..3" in str(exc.value)
     nxt = str(exc.value.next)
-    assert nxt.startswith("get(")
-    assert f"id={rid}" in nxt and "view='comments'" in nxt
-    assert "args={'comment': 3}" in nxt
+    assert nxt.startswith("get {")
+    assert f'"id": {rid}' in nxt and '"view": "comments"' in nxt
+    assert '"comment": 3' in nxt
     assert "comment number 3" in handler.get(id=rid, view="comments", comment=3).body
 
 
@@ -268,8 +269,8 @@ def test_comment_selector_on_a_commentless_gripe_still_gives_a_call(
     nxt = str(exc.value.next)
     assert "0 comments" in str(exc.value)
     assert "stop requesting comment numbers" in str(exc.value)
-    assert nxt == f"get(kind='gripe', id={rid}, view='full')"
-    assert "view='comments'" not in nxt
+    assert nxt == f"{render_verb('get', 'gripe', id=rid, view='full')}"
+    assert '"view": "comments"' not in nxt
     assert "hint fixture body" in handler.get(id=rid, view="full").body
 
 
@@ -285,7 +286,7 @@ def test_comment_range_out_of_bounds_gives_a_call(hub: Hub) -> None:
     assert "3 comments" in str(exc.value) and "1..3" in str(exc.value)
     nxt = str(exc.value.next)
     assert nxt == (
-        f"get(kind='gripe', id={rid}, view='comments', args={{'comments': '1-3'}})"
+        f"{render_verb('get', 'gripe', id=rid, view='comments', comments='1-3')}"
     )
     assert (
         "comment number 3" in handler.get(id=rid, view="comments", comments="1-3").body
@@ -301,8 +302,8 @@ def test_comment_range_on_a_commentless_gripe_gives_the_full_read(hub: Hub) -> N
         handler.get(id=rid, view="comments", comments="1-2")
     assert "0 comments" in str(exc.value)
     nxt = str(exc.value.next)
-    assert nxt == f"get(kind='gripe', id={rid}, view='full')"
-    assert "view='comments'" not in nxt
+    assert nxt == f"{render_verb('get', 'gripe', id=rid, view='full')}"
+    assert '"view": "comments"' not in nxt
 
 
 def test_comment_selector_gapped_numbers_list_what_exists(hub: Hub) -> None:
@@ -318,7 +319,9 @@ def test_comment_selector_gapped_numbers_list_what_exists(hub: Hub) -> None:
     assert "2 comments" in str(exc.value)
     assert "valid numbers: 1, 3" in str(exc.value)
     assert "valid: 1..3" not in str(exc.value)
-    assert str(exc.value.next) == f"get(kind='gripe', id={rid}, view='comments')"
+    assert (
+        str(exc.value.next) == f"{render_verb('get', 'gripe', id=rid, view='comments')}"
+    )
 
 
 # ── gr819219: cohort-list and kind names spelled in view= ──────────
@@ -416,7 +419,7 @@ def test_gripe_owned_list_ids_keep_their_own_view_guards(hub: Hub) -> None:
     with pytest.raises(BadInput) as exc:
         handler.get(id="/match", view="flow")
     assert "id='/match' takes no view=" in str(exc.value)
-    assert "args={'trace':" in str(exc.value.next)
+    assert '"trace":' in str(exc.value.next)
     with pytest.raises(BadInput) as exc:
         handler.get(id="/queue", view="flow")
     assert "id='/queue' takes no view=" in str(exc.value)
@@ -442,7 +445,7 @@ def test_match_view_on_concrete_id_names_the_trace_arg(hub: Hub) -> None:
     handler = GripeHandler(hub=hub)
     with pytest.raises(Unsupported) as exc:
         handler.get(id=_gripe(handler), view="match")
-    assert "args={'trace':" in str(exc.value.next)
+    assert '"trace":' in str(exc.value.next)
 
 
 def test_list_name_in_view_with_id_refuses_naming_the_path(hub: Hub) -> None:
@@ -454,7 +457,7 @@ def test_list_name_in_view_with_id_refuses_naming_the_path(hub: Hub) -> None:
     with pytest.raises(Unsupported) as exc:
         handler.get(id=rid, view="open")
     assert "unknown view 'open'" in str(exc.value)
-    assert str(exc.value.next).find("id='/open'") >= 0
+    assert str(exc.value.next).find('"id": "/open"') >= 0
 
 
 def test_kind_name_in_view_names_the_kind_call(hub: Hub) -> None:
@@ -469,9 +472,9 @@ def test_kind_name_in_view_names_the_kind_call(hub: Hub) -> None:
         handler.get(id=rid, view="alert")
     assert "unknown view 'alert'" in str(exc.value)
     nxt = str(exc.value.next)
-    assert "search(kind='alert'" in nxt
-    assert "get(kind='alert', id=<alert id>)" in nxt
-    assert f"id={rid}" not in nxt.split("get(kind='gripe'")[0]
+    assert 'search {"t": "alert"' in nxt
+    assert 'get {"path": "alert/get", "id": "<alert id>"}' in nxt
+    assert f'"id": {rid}' not in nxt.split('get {"path": "gripe/get"')[0]
 
 
 def test_search_view_name_in_view_redirects_to_search(hub: Hub) -> None:
@@ -481,7 +484,7 @@ def test_search_view_name_in_view_redirects_to_search(hub: Hub) -> None:
     with pytest.raises(BadInput) as exc:
         handler.get(id=_gripe(handler), view="count")
     assert "search view" in str(exc.value)
-    assert "search(kind='gripe', view='count')" in str(exc.value.next)
+    assert 'search {"t": "gripe", "view": "count"}' in str(exc.value.next)
 
 
 def test_status_and_detail_spellings_fold(hub: Hub) -> None:
@@ -498,31 +501,39 @@ def test_status_and_detail_spellings_fold(hub: Hub) -> None:
 
 
 def test_get_only_kind_in_view_gets_no_search_hint(hub: Hub) -> None:
-    """``view='calc'``: calc has no search, so the refusal must not
-    recommend ``search(kind='calc')``."""
-    from precis.handlers.calc import CalcHandler
+    """``view='provenance'``: provenance has no search, so the refusal
+    must not recommend ``search(kind='provenance')``."""
+    from precis.protocol import KindSpec
 
-    hub.register_handler("calc", CalcHandler(hub=hub))
+    class _GetOnlyProvenance:
+        spec = KindSpec(
+            kind="provenance",
+            title="Provenance fixture",
+            description="get-only test fixture",
+            supports_get=True,
+        )
+
+    hub.register_handler("provenance", _GetOnlyProvenance())
     handler = GripeHandler(hub=hub)
     with pytest.raises(Unsupported) as exc:
-        handler.get(id=_gripe(handler), view="calc")
+        handler.get(id=_gripe(handler), view="provenance")
     nxt = str(exc.value.next)
-    assert "search(kind='calc'" not in nxt
-    assert "get(kind='calc'" in nxt
+    assert 'search {"t": "provenance"' not in nxt
+    assert 'get {"path": "provenance/get"' in nxt
 
 
 def test_unregistered_kind_in_view_is_reported_unavailable(hub: Hub) -> None:
-    """Review td819547: the handle registry knows 'calc' even when boot
-    dropped the kind (missing optional dep, failed plugin import), so
+    """Review td819547: the handle registry knows 'provenance' even when
+    boot dropped the kind (missing optional dep, failed plugin import), so
     with no handler registered the refusal must report the kind
     unavailable — not point at a search that dead-ends on dispatch."""
     handler = GripeHandler(hub=hub)
     with pytest.raises(Unsupported) as exc:
-        handler.get(id=_gripe(handler), view="calc")
+        handler.get(id=_gripe(handler), view="provenance")
     nxt = str(exc.value.next)
-    assert "search(kind='calc'" not in nxt
-    assert "get(kind='calc'" not in nxt
-    assert "kind='calc' is not available in this build" in nxt
+    assert 'search {"t": "provenance"' not in nxt
+    assert 'get {"path": "provenance/get"' not in nxt
+    assert "kind='provenance' is not available in this build" in nxt
 
 
 def test_unavailable_kind_hint_carries_the_boot_reason(hub: Hub) -> None:
@@ -530,14 +541,15 @@ def test_unavailable_kind_hint_carries_the_boot_reason(hub: Hub) -> None:
     recorded one (``loadabilities``), matching the dispatch refusal."""
     from precis.kind_gate import Loadability
 
-    hub.loadabilities["calc"] = Loadability(
-        kind="calc", loaded=False, reason="optional dep not installed"
+    hub.loadabilities["provenance"] = Loadability(
+        kind="provenance", loaded=False, reason="optional dep not installed"
     )
     handler = GripeHandler(hub=hub)
     with pytest.raises(Unsupported) as exc:
-        handler.get(id=_gripe(handler), view="calc")
+        handler.get(id=_gripe(handler), view="provenance")
     nxt = str(exc.value.next)
     assert (
-        "kind='calc' is not available in this build (optional dep not installed)" in nxt
+        "kind='provenance' is not available in this build (optional dep not installed)"
+        in nxt
     )
-    assert "search(kind='calc'" not in nxt
+    assert 'search {"t": "provenance"' not in nxt

@@ -8,7 +8,7 @@ answers:
   - how do I get the list of strands to order, with their sequences (format='order')?
   - why does the order export refuse my design?
   - why don't the exported helix indices match my caDNAno file?
-applies-to: get(kind='se', view='export')
+applies-to: get {"path": "se/get", "view": "export"}
 status: active
 tags: verbs, design
 kinds: se
@@ -20,7 +20,7 @@ Declaring helices, strands and domains, and filling staple sequences
 (`fill_complement`), are in [[precis-se-chain-help]]; atoms for a region
 (the PDB format's input) are in [[precis-se-chain-atoms-help]].
 
-`view='export'`, `args={'format': 'scadnano'|'cadnano'|'oxdna'|'pdb'|'order'}` —
+`view='export'`, `"format": "<scadnano|cadnano|oxdna|pdb|order>"` —
 the only accepted arg (`precis_se.chain.export`). One direction, no
 import.
 
@@ -42,7 +42,7 @@ import.
   not an equilibrium one.
 - **pdb** — every `realize_chain`-bound segment, world-posed, one chain
   id per segment, `TER` between. `Unsupported` when nothing is realized
-  yet. `get(kind='structure', id=<slug>, view='pdb')` on one minted
+  yet. `get {"path": "structure/get", "id": "<slug>", "view": "pdb"}` on one minted
   structure writes just that region, with residue names.
 
 - **order** — the oligo order form: CSV `Name,Sequence`, one row per

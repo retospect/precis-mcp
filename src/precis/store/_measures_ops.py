@@ -814,7 +814,7 @@ def _span_claim(anchor: MeasureAnchor) -> tuple[str, int, int]:
             "anchor scheme 'sentence' wants span 's<N>' (the "
             "view='sentences' numbering) or '<chunk>.<n>', "
             f"got {span!r}",
-            next="get(id='pc<id>', view='sentences') numbers the chunk's "
+            next='get {"path": "paper/get", "id": "pc<id>", "view": "sentences"} numbers the chunk\'s '
             "sentences; anchor={'chunk': 'pc<id>', 'anchor_scheme': "
             "'sentence', 'span': 's<N>'}",
         )
@@ -856,7 +856,7 @@ def _span_claim(anchor: MeasureAnchor) -> tuple[str, int, int]:
     raise BadInput(
         f"anchor_scheme {scheme!r} is not one of {', '.join(ANCHOR_SCHEMES)}",
         next="anchor={'chunk': 'pc<id>', 'anchor_scheme': 'sentence', "
-        "'span': 's<N>'} — get(id='pc<id>', view='sentences') numbers "
+        '\'span\': \'s<N>\'} — get {"path": "paper/get", "id": "pc<id>", "view": "sentences"} numbers '
         "the chunk's sentences",
     )
 
@@ -926,15 +926,15 @@ class MeasuresMixin:
             if kind != "taxon" or retired:
                 raise BadInput(
                     f"measurand ref {ref_id} is not a live taxon (kind={kind!r})",
-                    next="mint the measurand: put(kind='taxon', text='<name> — <definition>', "
-                    "meta={'canonical_unit': ..., 'dimension_kind': ...}) under 'measurand'",
+                    next='mint the measurand: create {"path": "taxon/put", "text": "<name> — <definition>", "meta": {"canonical_unit": "<canonical_unit>", "dimension_kind": "<dimension_kind>"}}'
+                    " under 'measurand'",
                 )
             out[int(ref_id)] = meta or {}
         missing = set(ids) - set(out)
         if missing:
             raise NotFound(
                 f"measurand taxon ref {sorted(missing)[0]} not found",
-                next="search(kind='taxon', q='...') for the node, then pass its id",
+                next='search {"t": "taxon", "q": "..."} for the node, then pass its id',
             )
         return out
 
@@ -1257,7 +1257,7 @@ class MeasuresMixin:
                     "already carries this measurand's value on the same "
                     "anchor span",
                     next="the number is already written: "
-                    "get(kind='measure', id=…) reads it; to replace it, put "
+                    'get {"path": "measure/get", "id": "<id>"} reads it; to replace it, put '
                     "the corrected run with meta={'supersedes': …}",
                 )
         return supersede
@@ -2602,7 +2602,7 @@ class MeasuresMixin:
         if not rows:
             raise NotFound(
                 f"measure {measure_id} not found",
-                next="search(kind='measure', property='<measurand>') to find one",
+                next='search {"t": "measure", "property": "<measurand>"} to find one',
             )
         r = rows[0]
         r["conditions"] = self._conditions_by_run([r["run_key"]], live_only=False)[

@@ -276,7 +276,12 @@ def test_impact_hints_round_trip(repo: Path) -> None:
     base = _git(repo, "rev-parse", "HEAD")
     _commit_v2(repo)
     body = handler.get(id="r", view="impact", base=base).body
-    assert_hints_round_trip(body, lambda verb, kw: getattr(handler, verb)(**kw).body)
+
+    def dispatch(verb: str, kwargs: dict) -> str:
+        kwargs.pop("kind", None)  # the handler is already the kind
+        return getattr(handler, verb)(**kwargs).body
+
+    assert_hints_round_trip(body, dispatch)
 
 
 def test_impact_no_source_execution(repo: Path, monkeypatch) -> None:

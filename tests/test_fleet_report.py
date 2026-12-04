@@ -858,11 +858,29 @@ def test_last_active_is_iso_utc_and_matches_quiet(env):
     assert abs((datetime.now(UTC) - la).total_seconds() / 60 - row["quiet_min"]) < 1
 
 
+LEGACY_TOOLS = [
+    {"name": "get", "inputSchema": {"type": "object", "properties": {"kind": {}}}},
+    {"name": "put", "inputSchema": {"type": "object", "properties": {"kind": {}}}},
+]
+DISPATCH_TOOLS = [
+    {"name": "get", "inputSchema": {"type": "object", "properties": {"path": {}}}},
+    {"name": "create", "inputSchema": {"type": "object", "properties": {"path": {}}}},
+]
+LISTINGS = {"legacy": LEGACY_TOOLS, "dispatch": DISPATCH_TOOLS}
+
+
+@pytest.fixture(params=["legacy", "dispatch"])
+def form(request) -> str:
+    """The tool surface the fake server lists: legacy `put` or dispatch `create`."""
+    return request.param
+
+
 class FakeMcp:
     """Minimal streamable-HTTP MCP: records every POST."""
 
-    def __init__(self, sse: bool) -> None:
+    def __init__(self, sse: bool, form: str) -> None:
         self.sse = sse
+        self.form = form
         self.posts: list[tuple[dict, dict]] = []
         outer = self
 
@@ -881,6 +899,8 @@ class FakeMcp:
                 result: dict[str, Any]
                 if body["method"] == "initialize":
                     result = {"protocolVersion": "2025-03-26", "capabilities": {}}
+                elif body["method"] == "tools/list":
+                    result = {"tools": LISTINGS[outer.form]}
                 else:
                     result = {"content": [{"type": "text", "text": "reported ok"}]}
                 msg = json.dumps({"jsonrpc": "2.0", "id": body["id"], "result": result})
@@ -908,35 +928,61 @@ class FakeMcp:
         self.server.shutdown()
         self.server.server_close()
 
+    def call(self) -> dict:
+        """Params of the one tools/call POST, selected by JSON-RPC method."""
+        (params,) = [b["params"] for _, b in self.posts if b["method"] == "tools/call"]
+        return params
+
+    def report_write(self) -> dict:
+        """The report write, checked against the form the server listed.
+
+        Returns the flat `{host, report}` payload in either wire form.
+        """
+        call = self.call()
+        args = call["arguments"]
+        assert args["mode"] == "report"
+        if self.form == "legacy":
+            assert call["name"] == "put"
+            assert args["kind"] == "fleet"
+            assert "path" not in args and set(args["args"]) == {"host", "report"}
+            return args["args"]
+        assert call["name"] == "create"
+        assert args["path"] == "fleet/put"
+        assert "kind" not in args and "args" not in args
+        assert {"host", "report"} <= set(args)
+        return {"host": args["host"], "report": args["report"]}
+
 
 @pytest.mark.parametrize("sse", [False, True])
-def test_push_runs_the_mcp_handshake_and_puts_the_report(env, monkeypatch, sse):
+def test_push_runs_the_mcp_handshake_and_puts_the_report(env, monkeypatch, sse, form):
     write_jsonl(
         env.transcript_dir / "a.jsonl", [assistant([{"type": "text"}], "end_turn", 5)]
     )
-    with FakeMcp(sse) as mcp:
+    with FakeMcp(sse, form) as mcp:
         monkeypatch.setenv("PRECIS_FLEET_MCP_URL", mcp.url)
         monkeypatch.setenv("PRECIS_MCP_TOKEN", "tok-secret")
         out = run_script(env, "--push")
     assert out.strip() == "local: reported ok"
     assert "tok-secret" not in out
     methods = [b["method"] for _, b in mcp.posts]
-    assert methods == ["initialize", "notifications/initialized", "tools/call"]
+    assert methods == [
+        "initialize",
+        "notifications/initialized",
+        "tools/list",
+        "tools/call",
+    ]
     for headers, _ in mcp.posts:
         assert headers["Authorization"] == "Bearer tok-secret"
     assert "Mcp-Session-Id" not in mcp.posts[0][0]
     assert mcp.posts[1][0]["Mcp-Session-Id"] == "sess-1"
-    assert mcp.posts[2][0]["Mcp-Session-Id"] == "sess-1"
-    call = mcp.posts[2][1]["params"]
-    assert call["name"] == "put"
-    assert call["arguments"]["kind"] == "fleet"
-    assert call["arguments"]["mode"] == "report"
-    sent = call["arguments"]["args"]
+    for headers, _ in mcp.posts[1:]:
+        assert headers["Mcp-Session-Id"] == "sess-1"
+    sent = mcp.report_write()
     assert sent["host"] == sent["report"]["host"]
     assert sent["report"]["rows"][0]["last_active"]
 
 
-def test_push_reads_the_token_from_a_file(env, monkeypatch, tmp_path):
+def test_push_reads_the_token_from_a_file(env, monkeypatch, tmp_path, form):
     write_jsonl(
         env.transcript_dir / "a.jsonl", [assistant([{"type": "text"}], "end_turn", 5)]
     )
@@ -944,11 +990,12 @@ def test_push_reads_the_token_from_a_file(env, monkeypatch, tmp_path):
     token_file.write_text("tok-from-file\n", encoding="utf-8")
     monkeypatch.delenv("PRECIS_MCP_TOKEN", raising=False)
     monkeypatch.setenv("PRECIS_MCP_TOKEN_FILE", str(token_file))
-    with FakeMcp(False) as mcp:
+    with FakeMcp(False, form) as mcp:
         monkeypatch.setenv("PRECIS_FLEET_MCP_URL", mcp.url)
         out = run_script(env, "--push")
     assert out.strip() == "local: reported ok"
     assert mcp.posts[0][0]["Authorization"] == "Bearer tok-from-file"
+    mcp.report_write()
 
 
 def test_push_failure_exits_nonzero_without_leaking_token(env, monkeypatch):
@@ -965,7 +1012,7 @@ def test_push_failure_exits_nonzero_without_leaking_token(env, monkeypatch):
     assert "tok-secret" not in r.stdout + r.stderr
 
 
-def test_remote_runs_script_over_ssh_and_pushes_that_report(env, monkeypatch):
+def test_remote_runs_script_over_ssh_and_pushes_that_report(env, monkeypatch, form):
     fake_ssh = env.bindir / "ssh"
     # Stands in for the remote: ignores host/command, runs the script from stdin.
     fake_ssh.write_text(
@@ -973,11 +1020,11 @@ def test_remote_runs_script_over_ssh_and_pushes_that_report(env, monkeypatch):
     )
     fake_ssh.chmod(0o755)
     monkeypatch.setenv("FAKE_REPO", str(env.repo))
-    with FakeMcp(False) as mcp:
+    with FakeMcp(False, form) as mcp:
         monkeypatch.setenv("PRECIS_FLEET_MCP_URL", mcp.url)
         out = run_script(env, "--remote", "someone@remote")
     assert out.strip() == "someone@remote: reported ok"
-    sent = mcp.posts[2][1]["params"]["arguments"]["args"]
+    sent = mcp.report_write()
     assert sent["report"]["rows"] == [] and sent["host"]
 
 
@@ -1066,9 +1113,9 @@ def test_hook_ctx_from_the_claude_transcript(env, monkeypatch):
     assert row["ctx_pct"] == 60.0 and row["state"] == "idle"
 
 
-def test_hook_push_sends_the_partial_report(env, monkeypatch):
+def test_hook_push_sends_the_partial_report(env, monkeypatch, form):
     monkeypatch.delenv("TMUX_PANE", raising=False)
-    with FakeMcp(False) as mcp:
+    with FakeMcp(False, form) as mcp:
         monkeypatch.setenv("PRECIS_FLEET_MCP_URL", mcp.url)
         monkeypatch.setenv("PRECIS_MCP_TOKEN", "tok-secret")
         r = run_hook(
@@ -1082,7 +1129,7 @@ def test_hook_push_sends_the_partial_report(env, monkeypatch):
         )
     assert r.returncode == 0, r.stderr
     assert r.stdout == ""  # hooks stay silent on stdout
-    sent = mcp.posts[2][1]["params"]["arguments"]["args"]["report"]
+    sent = mcp.report_write()["report"]
     assert sent["partial"] is True
     (row,) = sent["rows"]
     assert (row["via"], row["state"], row["vendor"]) == ("hook", "idle", "devin")

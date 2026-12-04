@@ -254,7 +254,7 @@ fact; a dated sentence or one already carrying the handle is a record,
 never a claim, and the detector does not flag it. evidence.hosts carries
 each named machine ref's current role fact and both timestamps: when the
 memory is newer than the ref's fact, payload.machine_put names the
-put(kind='machine', ...) that moves the verified fact onto the ref — fill
+create {"path": "machine/put"} that moves the verified fact onto the ref — fill
 its role from the verified current truth, never from the stale sentence.
 text=null is unresolved, never delete. Preserve base_sha, evidence_sha and
 spans; never refine to merge or prune.

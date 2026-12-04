@@ -17,17 +17,17 @@ not. ``put``/``edit`` stay kind-required (get-only inference).
 
 from __future__ import annotations
 
-import ast
 import re
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from precis.config import PrecisConfig
 from precis.dispatch import boot
+from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from precis.store import Store
+from tests.hintcheck import parse_hint
 
 DOI = "10.1021/ja01019a011"
 SKILLS = Path(__file__).resolve().parents[1] / "src/precis/data/skills"
@@ -106,16 +106,16 @@ class TestSkillSlugAndDoi:
         assert "[error" not in out
         assert f"{DOI}: not held" in out
         if read_only:
-            assert "search(kind='paper', q='<title>')" in out
-            assert "put(kind=" not in out
+            assert 'search {"t": "paper", "q": "<title>"}' in out
+            assert '/put"' not in out
             # The queueing get is omitted under read scope — there the
             # job mint is refused and the hint would loop.
             assert "queue" not in out
         else:
             # gr819220: the doors are the viewless get that queues the
             # bounded ingest and the write-side mint.
-            assert f"get(kind='paper', id='{DOI}')" in out
-            assert f"put(kind='paper', args={{'doi': '{DOI}'}})" in out
+            assert f"{render_verb('get', 'paper', id=str(DOI))}" in out
+            assert f"{render_verb('put', 'paper', doi=str(DOI))}" in out
 
     def test_unknown_string_still_reaches_missing_kind(
         self, runtime: PrecisRuntime
@@ -150,27 +150,25 @@ class TestDisabledKindPrefix:
     def test_live_kind_prefix_untouched(self, runtime: PrecisRuntime) -> None:
         """A ``kind:`` prefix for a live kind still splits normally."""
         tid = runtime.dispatch("put", {"kind": "todo", "text": "prefix probe"})
-        m = re.search(r"id=(\d+)", tid)
+        m = re.search(r'"id": (\d+)', tid)
         assert m is not None
         out = runtime.dispatch("get", {"id": f"todo:{m.group(1)}"})
         assert "[error" not in out
         assert "prefix probe" in out
 
 
+#: how a refusal prints the memory search and the todo ``tag`` park call
+_NEXT_PREFIX = {"search": "search {", "tag": 'create {"path": "todo/tag"'}
+
+
 def _next_calls(out: str, verb: str) -> list[str]:
-    """The ``next:`` lines of a rendered refusal that are a ``verb(`` call."""
+    """The ``next:`` lines of a rendered refusal that are a ``verb`` call."""
+    prefix = f"  next: {_NEXT_PREFIX[verb]}"
     return [
         line.removeprefix("  next: ").strip()
         for line in out.splitlines()
-        if line.startswith(f"  next: {verb}(")
+        if line.startswith(prefix)
     ]
-
-
-def _call_args(call: str) -> dict[str, Any]:
-    """Keyword args of a printed ``verb(k=v, …)`` call, as dispatch takes them."""
-    node = ast.parse(call, mode="eval").body
-    assert isinstance(node, ast.Call)
-    return {kw.arg: ast.literal_eval(kw.value) for kw in node.keywords if kw.arg}
 
 
 class TestDisabledFileKindWorkerNext:
@@ -199,11 +197,11 @@ class TestDisabledFileKindWorkerNext:
         assert "missing PRECIS_ROOT" in out
         assert "do not retry" in out
         assert _next_calls(out, "search") == [
-            "search(kind='memory', tags=['project:<project>'])"
+            'search {"t": "memory", "tags": ["project:<project>"]}'
         ]
         assert _next_calls(out, "tag") == [
-            "tag(kind='todo', id=<todo id>, add=['STATUS:blocked'], "
-            "reason='tex disabled on this host')"
+            'create {"path": "todo/tag", "id": "<todo id>", '
+            '"add": ["STATUS:blocked"], "reason": "tex disabled on this host"}'
         ]
         assert "precis-kinds-disabled-help" in out
 
@@ -214,16 +212,14 @@ class TestDisabledFileKindWorkerNext:
         (search_call,) = _next_calls(out, "search")
         (tag_call,) = _next_calls(out, "tag")
         made = runtime.dispatch("put", {"kind": "todo", "text": "tex section fix"})
-        m = re.search(r"id=(\d+)", made)
+        m = re.search(r'"id": (\d+)', made)
         assert m is not None
 
-        found = runtime.dispatch(
-            "search", _call_args(search_call.replace("<project>", "nox"))
-        )
+        search_verb, search_kwargs = parse_hint(search_call.replace("<project>", "nox"))
+        found = runtime.dispatch(search_verb, search_kwargs)
         assert "[error" not in found
-        parked = runtime.dispatch(
-            "tag", _call_args(tag_call.replace("<todo id>", m.group(1)))
-        )
+        tag_verb, tag_kwargs = parse_hint(tag_call.replace('"<todo id>"', m.group(1)))
+        parked = runtime.dispatch(tag_verb, tag_kwargs)
         assert "[error" not in parked
         assert "STATUS:blocked" in parked
 
@@ -237,7 +233,7 @@ class TestDisabledFileKindWorkerNext:
         skill = (SKILLS / "precis-kinds-disabled-help.md").read_text(encoding="utf-8")
         assert "## I am a worker and the kind my task needs is off" in skill
         for call in _next_calls(out, "search") + _next_calls(out, "tag"):
-            assert call.replace("'", '"') in skill
+            assert call in skill
 
     def test_kindless_file_id_says_do_not_retry(self, runtime: PrecisRuntime) -> None:
         """``get(id='tex--x')`` with no ``kind=`` bounces on "missing kind=";
@@ -272,7 +268,7 @@ class TestDisabledFileKindWorkerNext:
         from precis.runtime.dispatch import _disabled_kind_next
 
         hints = _disabled_kind_next(
-            "tex", "write prose with put(kind='draft')", all_files_off=True
+            "tex", 'write prose with create {"path": "draft/put"}', all_files_off=True
         )
         assert len(hints) == 1
         assert "precis-kinds-disabled-help" in hints[0]
@@ -397,7 +393,7 @@ class TestDisabledPythonKindNext:
         assert "do not retry" in out
         assert "your own file and search tools" in out
         assert _next_calls(out, "search") == [
-            "search(kind='memory', tags=['project:<project>'])"
+            'search {"t": "memory", "tags": ["project:<project>"]}'
         ]
         assert not _next_calls(out, "tag")
         assert "precis-kinds-disabled-help" in out

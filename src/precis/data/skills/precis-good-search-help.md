@@ -8,7 +8,7 @@ answers:
   - how do I start a good_search campaign and read its results?
   - what do want, budget_usd, pool size, batch size and fan-out control?
   - does good_search create a parent todo or write citations?
-applies-to: search (kind='paper'), put/get (kind='job', job_type='good_search')
+applies-to: search t="paper", job/put, job/get (job_type="good_search")
 status: active
 tags: [workflow]
 kinds: [paper, job]
@@ -25,11 +25,9 @@ can triage yourself, use the inline broad search in [[precis-search-help]].
 ## Start and poll a campaign
 
 ```python
-search(kind="paper", q="How has urban tree canopy affected nighttime heat?",
-       queries=["nighttime cooling from urban trees", "canopy and nocturnal heat island"],
-       args={"good": True})
+search {"t": "paper", "q": "How has urban tree canopy affected nighttime heat?", "queries": ["nighttime cooling from urban trees", "canopy and nocturnal heat island"], "good": true}
 # deep search queued: job=8123 status=queued
-get(kind="job", id=8123)
+get {"path": "job/get", "id": 8123}
 ```
 
 Supply the main question in `q`. Optional `queries` are alternate
@@ -53,13 +51,7 @@ coordinator. To attach a campaign to an existing todo, submit a job
 directly with the live todo's numeric ID:
 
 ```python
-put(kind="job", args={
-    "parent_id": 123,
-    "job_type": "good_search",
-    "executor": "coordinator",
-    "params": {"q": "How has urban tree canopy affected nighttime heat?",
-               "want": "papers", "max_children": 2},
-})
+create {"path": "job/put", "parent_id": 123, "job_type": "good_search", "executor": "coordinator", "params": {"q": "How has urban tree canopy affected nighttime heat?", "want": "papers", "max_children": 2}}
 ```
 
 - `want` defaults to `chunks`. `papers` also returns a deduplicated paper
@@ -83,7 +75,7 @@ put(kind="job", args={
 
 The coordinator's job summary shows up to 50 kept hits. Read the
 structured result with
-`get(kind='job', id=8123, view='raw', args={'meta_key': 'result'})`.
+`get {"path": "job/get", "id": 8123, "view": "raw", "meta_key": "result"}`.
 Each entry in `meta.result.chunks` carries a chunk handle, paper,
 relevance, rationale (`why`), and optional `best_quote`. Ranking
 combines model relevance with the fused retrieval rank. Check
@@ -91,7 +83,7 @@ combines model relevance with the fused retrieval rank. Check
 before treating the shortlist as coverage. A successful campaign can
 still be partial.
 
-Open the returned handle with `get(kind='paper', id='<handle>')`.
+Open the returned handle with `get {"path": "paper/get", "id": "<handle>"}`.
 Treat the rationale and suggested quote as leads. Verify the wording
 and claim against the source passage before citing it. The campaign
 writes no citation records, including with `want='citations'`. Use

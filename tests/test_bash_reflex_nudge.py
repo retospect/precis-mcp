@@ -868,7 +868,7 @@ def test_rule_a_falls_back_to_plain_nudge(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(_mod, "pykind_hits", lambda tok, cwd, **kw: [])
     note = _rule_a("grep Store src/", str(tmp_path))
     assert note is not None
-    assert "search(kind='python'" in note
+    assert 'search {"t": "python"' in note
     assert "Top hits" not in note
 
 

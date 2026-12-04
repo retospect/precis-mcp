@@ -15,6 +15,7 @@ from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers.memory import MemoryHandler
 from precis.handlers.paper import PaperHandler
+from precis.mcpd.verbcall import render_verb
 from precis.store import Store
 
 
@@ -58,8 +59,8 @@ class TestNumericRefView:
         assert "shown 3 of 5" in resp.body
         assert "INCOMPLETE" in resp.body
         assert (
-            f"get(kind='memory', id='{target}', view='dependants', "
-            f"args={{'depth': 2, 'limit': 3, 'cursor': 'dep:3'}})" in resp.body
+            f"{render_verb('get', 'memory', id=str(target), view='dependants', depth=2, limit=3, cursor='dep:3')}"
+            in resp.body
         )
         # page 2 completes
         resp2 = _mem(hub).get(id=target, view="dependants", limit=3, cursor="dep:3")
@@ -73,7 +74,7 @@ class TestNumericRefView:
             _mem(hub).get(id=target, view="dependants", cursor="bogus")
         nxt = ei.value.next
         nxt_s = nxt if isinstance(nxt, str) else " ".join(nxt or [])
-        assert "view='dependants'" in nxt_s
+        assert '"view": "dependants"' in nxt_s
         assert "cursor" not in nxt_s
 
     def test_out_of_range_cursor_refused(self, hub: Hub, store: Store) -> None:
@@ -131,5 +132,5 @@ class TestPaperView:
             id="paperview2026b", view="dependants", args={"limit": 2}
         )
         assert "shown 2 of 4" in resp.body
-        assert "id='paperview2026b'" in resp.body
-        assert "'cursor': 'dep:2'" in resp.body
+        assert '"id": "paperview2026b"' in resp.body
+        assert '"cursor": "dep:2"' in resp.body

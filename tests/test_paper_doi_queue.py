@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
@@ -17,6 +18,8 @@ from precis.dispatch import Hub
 from precis.embedder import MockEmbedder
 from precis.errors import BadInput, NotFound
 from precis.handlers.paper import PaperHandler
+from precis.mcpd.calls import parse as parse_call
+from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from precis.store import ChunkInsert, Store
 from precis.store.types import Tag
@@ -204,21 +207,15 @@ def test_unheld_doi_hint_still_parses_for_apostrophe_suffix(
     """A DOI suffix can legally carry an apostrophe — the not-held doors
     and the resolver's mint offers interpolate with ``!r`` so every
     ``next:`` call still parses back into the resubmit."""
-    from precis.tools.command_parser import parse_command
-
     doi = "10.1234/o'brien"
     resp = handler.get(id=doi, view="abstract")
     assert "not held" in resp.body
-    get_offer = f"get(kind='paper', id={doi!r})"
-    put_offer = f"put(kind='paper', args={{'doi': {doi!r}}})"
+    get_offer = f'get {{"path": "paper/get", "id": {json.dumps(doi)}}}'
+    put_offer = f'create {{"path": "paper/put", "doi": {json.dumps(doi)}}}'
     assert get_offer in resp.body
     assert put_offer in resp.body
-    verb, kwargs = parse_command(get_offer)
-    assert verb == "get"
-    assert kwargs == {"kind": "paper", "id": doi}
-    verb, kwargs = parse_command(put_offer)
-    assert verb == "put"
-    assert kwargs == {"kind": "paper", "args": {"doi": doi}}
+    assert parse_call(get_offer) == ("get", "paper/get", {"id": doi})
+    assert parse_call(put_offer) == ("create", "paper/put", {"doi": doi})
 
 
 def test_scope_doi_miss_keeps_mint_led_hint(
@@ -232,7 +229,7 @@ def test_scope_doi_miss_keeps_mint_led_hint(
         handler.search(q="anything", scope=DOI)
     nxt = excinfo.value.next
     assert isinstance(nxt, list)
-    assert nxt[0] == f"put(kind='paper', args={{'doi': '{DOI}'}})"
+    assert nxt[0] == f"{render_verb('put', 'paper', doi=str(DOI))}"
     assert "queue" not in "\n".join(nxt)
 
 
@@ -252,18 +249,18 @@ def test_inherited_kind_doi_miss_keeps_mint_led_hint(store: Store) -> None:
                 h.get(id=DOI, **kwargs)
             nxt = miss.value.next
             assert isinstance(nxt, list), (cls.__name__, kwargs)
-            assert nxt[0] == f"put(kind='paper', args={{'doi': '{DOI}'}})"
+            assert nxt[0] == f"{render_verb('put', 'paper', doi=str(DOI))}"
             assert "queue" not in "\n".join(nxt)
             # The read-side fallback searches the requested corpus, not
             # paper — the caller asked for this kind (gr790191 review).
-            assert nxt[-1] == f"search(kind='{cls.spec.kind}', q='<title>')"
+            assert nxt[-1] == f"{render_verb('search', cls.spec.kind, q='<title>')}"
         # The shared resolver's ``scope=`` door searches the requested
         # kind too.
         with pytest.raises(NotFound, match="not ingested") as miss:
             h.search(q="term", scope=DOI)
         nxt = miss.value.next
         assert isinstance(nxt, list), cls.__name__
-        assert nxt[-1] == f"search(kind='{cls.spec.kind}', q='<title>')"
+        assert nxt[-1] == f"{render_verb('search', cls.spec.kind, q='<title>')}"
         assert _jobs(store) == []
 
 
@@ -291,8 +288,8 @@ def test_inherited_kind_read_capability_single_miss_owns_its_fallback(
         joined = "\n".join(nxt)
         assert "put(" not in joined
         assert "queue" not in joined
-        assert "search(kind='paper'" not in joined
-        assert f"search(kind='{cls.spec.kind}', q='<title>')" in nxt
+        assert 'search {"t": "paper"' not in joined
+        assert f"{render_verb('search', cls.spec.kind, q='<title>')}" in nxt
         assert _jobs(store) == []
 
 
@@ -316,8 +313,10 @@ def test_inherited_kind_read_capability_batch_miss_owns_its_fallback(
         with _capability_gate((scope,)):
             resp = h.get(id=dois)
         assert resp.body.count("not ingested") == len(dois), cls.__name__
-        assert resp.body.count(f"search(kind='{kind}', q='<title>')") == len(dois)
-        assert "search(kind='paper'" not in resp.body
+        assert resp.body.count(f"{render_verb('search', kind, q='<title>')}") == len(
+            dois
+        )
+        assert 'search {"t": "paper"' not in resp.body
         assert "put(" not in resp.body
         assert _jobs(store) == []
 
@@ -333,8 +332,8 @@ def test_doi_miss_renders_no_unfollowable_skill_link(
         with _capability_gate((f"read:{kind}",)):
             out = runtime_with_store.dispatch("get", {"kind": kind, "id": DOI})
         assert f"[error:NotFound] paper with DOI '{DOI}' not ingested" in out, kind
-        assert f"search(kind='{kind}', q='<title>')" in out, kind
-        assert "get(kind='skill'" not in out, kind
+        assert f"{render_verb('search', kind, q='<title>')}" in out, kind
+        assert 'get {"path": "skill/get"' not in out, kind
         assert "put(" not in out
         assert "queue" not in out
 
@@ -360,7 +359,7 @@ def test_doi_miss_skill_link_survives_when_followable(
     (gr819220)."""
     with _capability_gate(scopes):
         out = runtime_with_store.dispatch("get", {"kind": kind, "id": DOI})
-    assert f"get(kind='skill', id='{linked}')" in out
+    assert f"{render_verb('get', 'skill', id=str(linked))}" in out
 
 
 def test_doi_miss_on_paper_queues_for_a_write_token(
@@ -436,7 +435,7 @@ class TestUnheldDoiGetQueues:
         assert f"not ingested yet; queued ingest job jo{jobs[0]['id']}" in resp.body
         assert f"for {DOI}" in resp.body
         assert "retry get in a few minutes" in resp.body
-        assert f"get(kind='job', id={jobs[0]['id']})" in resp.body
+        assert f"{render_verb('get', 'job', id=jobs[0]['id'])}" in resp.body
 
     def test_repeat_get_reuses_the_job(
         self, store: Store, handler: PaperHandler
@@ -509,7 +508,7 @@ class TestUnheldDoiGate:
         assert f"jo{job_id}" in resp.body
         assert "not requeueing" in resp.body
         assert "did not resolve" in resp.body
-        assert f"get(kind='job', id={job_id})" in resp.body
+        assert f"{render_verb('get', 'job', id=job_id)}" in resp.body
 
     def test_stale_failure_requeues(self, store: Store, handler: PaperHandler) -> None:
         _mint_terminal_job(
@@ -546,8 +545,8 @@ class TestViewGetDoesNotQueue:
         resp = handler.get(id=DOI, view="bibtex")
         assert resp.result_count == 0
         assert "not held" in resp.body
-        assert f"get(kind='paper', id='{DOI}')" in resp.body
-        assert f"put(kind='paper', args={{'doi': '{DOI}'}})" in resp.body
+        assert f"{render_verb('get', 'paper', id=str(DOI))}" in resp.body
+        assert f"{render_verb('put', 'paper', doi=str(DOI))}" in resp.body
         assert _jobs(store) == []
 
     def test_view_path_alias_does_not_queue(
@@ -563,8 +562,8 @@ class TestViewGetDoesNotQueue:
     ) -> None:
         resp = handler.get(id=DOI, view=view)
         assert "not held" in resp.body
-        assert f"get(kind='paper', id='{DOI}')" in resp.body
-        assert f"put(kind='paper', args={{'doi': '{DOI}'}})" in resp.body
+        assert f"{render_verb('get', 'paper', id=str(DOI))}" in resp.body
+        assert f"{render_verb('put', 'paper', doi=str(DOI))}" in resp.body
         assert _jobs(store) == []
 
     def test_find_in_ref_with_view_does_not_queue(
@@ -603,9 +602,9 @@ class TestViewGetDoesNotQueue:
         for doi in dois:
             assert (
                 f"{doi}  not ingested — request with a viewless "
-                f"get(kind='paper', id={doi!r})" in resp.body
+                f"{render_verb('get', 'paper', id=doi)}" in resp.body
             )
-        assert f"get(kind='paper', id={dois[0]!r}, view='full')" in resp.body
+        assert f"{render_verb('get', 'paper', id=dois[0], view='full')}" in resp.body
         assert _jobs(store) == []
 
     def test_batch_opt_in_without_view_queues(
@@ -692,7 +691,10 @@ class TestDispatch:
         assert event == "fail"
         assert failure["failure_class"] == "input"
         assert f"held by retired paper pa{ref_id}" in failure["reason"]
-        assert f"edit(kind='paper', id='pa{ref_id}'" in failure["reason"]
+        assert (
+            f"{render_verb('edit', 'paper', id=f'pa{ref_id}').removesuffix('}')}"
+            in failure["reason"]
+        )
 
     def test_s2_hit_mints_pinned_stub(
         self, store: Store, monkeypatch: pytest.MonkeyPatch
@@ -904,7 +906,7 @@ class TestGetQueueBounds:
             )
         resp = handler.get(id=dois[3], args={"queue": "bounded"})
         assert "daily get-queue cap reached" in resp.body
-        assert f"put(kind='paper', args={{'doi': '{dois[3]}'}})" in resp.body
+        assert f"{render_verb('put', 'paper', doi=str(dois[3]))}" in resp.body
         jobs = _jobs(store)
         assert len(jobs) == 3
         assert all(j["meta"].get("discovered_via") == "get" for j in jobs)
@@ -919,8 +921,8 @@ class TestGetQueueBounds:
         handler.get(id="10.1021/capmsg0", args={"queue": "bounded"})
         resp = handler.get(id="10.1021/capmsg1", args={"queue": "bounded"})
         assert "daily get-queue cap reached" in resp.body
-        assert "args={'queue': 'explicit'}" in resp.body
-        assert "put(kind='paper', args={'doi': '10.1021/capmsg1'})" in resp.body
+        assert '"queue": "explicit"' in resp.body
+        assert 'create {"path": "paper/put", "doi": "10.1021/capmsg1"}' in resp.body
 
     def test_explicit_resubmit_queues_past_the_daily_cap(
         self, store: Store, handler: PaperHandler, monkeypatch: pytest.MonkeyPatch
@@ -1082,7 +1084,7 @@ class TestGetQueueBounds:
         joined = "\n".join(nxt)
         assert "put(" not in joined
         assert "queue" not in joined
-        assert "search(kind='paper'" in joined
+        assert 'search {"t": "paper"' in joined
         assert _jobs(store) == []
 
     def test_denied_opt_in_miss_does_not_repeat_queue_get(
@@ -1102,7 +1104,7 @@ class TestGetQueueBounds:
             handler.get(id=DOI, args={"queue": "bounded"})
         nxt = excinfo.value.next
         assert isinstance(nxt, list)
-        assert nxt[0] == f"put(kind='paper', args={{'doi': '{DOI}'}})"
+        assert nxt[0] == f"{render_verb('put', 'paper', doi=str(DOI))}"
         assert "queue" not in "\n".join(nxt)
         assert _jobs(store) == []
 
@@ -1125,7 +1127,7 @@ class TestGetQueueBounds:
             joined = "\n".join(nxt)
             assert "put(" not in joined
             assert "queue" not in joined
-            assert "search(kind='paper'" in joined
+            assert 'search {"t": "paper"' in joined
             with pytest.raises(NotFound, match="not ingested"):
                 handler.get(id=DOI, args={"queue": "bounded"})
         assert _jobs(store) == []
@@ -1148,13 +1150,13 @@ class TestGetQueueBounds:
                 joined = "\n".join(nxt)
                 assert "put(" not in joined
                 assert "queue" not in joined
-                assert "search(kind='paper'" in joined
+                assert 'search {"t": "paper"' in joined
             else:
                 resp = handler.get(id=DOI, view=view)
                 assert "not held" in resp.body
                 assert "put(" not in resp.body
                 assert "queue" not in resp.body
-                assert "search(kind='paper'" in resp.body
+                assert 'search {"t": "paper"' in resp.body
         assert _jobs(store) == []
 
     @pytest.mark.parametrize(
@@ -1200,7 +1202,7 @@ class TestGetQueueBounds:
         assert "put(" not in resp.body
         assert "queue" not in resp.body
         assert "confirm_bulk" not in resp.body
-        assert resp.body.count("search(kind='paper', q='<title>')") == size
+        assert resp.body.count('search {"t": "paper", "q": "<title>"}') == size
         assert _jobs(store) == []
 
     def test_write_paper_capability_token_still_queues(
@@ -1226,7 +1228,7 @@ class TestGetQueueBounds:
         job_id = _jobs(store)[0]["id"]
         assert f"queued ingest job jo{job_id}" in resp.body
         assert "retry get in a few minutes" in resp.body
-        assert "get(kind='job'" not in resp.body
+        assert 'get {"path": "job/get"' not in resp.body
 
     def test_write_paper_capability_token_reuse_omits_job_link(
         self, store: Store, handler: PaperHandler
@@ -1238,7 +1240,7 @@ class TestGetQueueBounds:
         job_id = _jobs(store)[0]["id"]
         assert "already queued/running" in resp.body
         assert f"jo{job_id}" in resp.body
-        assert "get(kind='job'" not in resp.body
+        assert 'get {"path": "job/get"' not in resp.body
 
     def test_write_paper_capability_token_blocked_omits_job_link(
         self, store: Store, handler: PaperHandler
@@ -1257,7 +1259,7 @@ class TestGetQueueBounds:
         assert "not requeueing" in resp.body
         assert "did not resolve" in resp.body
         assert "retry get later" in resp.body
-        assert "get(kind='job'" not in resp.body
+        assert 'get {"path": "job/get"' not in resp.body
 
     def test_job_read_capability_token_keeps_job_link(
         self, store: Store, handler: PaperHandler
@@ -1268,7 +1270,7 @@ class TestGetQueueBounds:
             resp = handler.get(id=DOI, args={"queue": "bounded"})
         job_id = _jobs(store)[0]["id"]
         assert "queued ingest job" in resp.body
-        assert f"get(kind='job', id={job_id})" in resp.body
+        assert f"{render_verb('get', 'job', id=job_id)}" in resp.body
 
     def test_retired_doi_does_not_queue(
         self, store: Store, handler: PaperHandler
@@ -1393,7 +1395,7 @@ class TestExplicitResubmitThroughDispatch:
         out = runtime_with_store.dispatch("get", request)
         assert out.count("queued ingest job") == 5
         assert out.count("retry capped IDs in batches of at most 5") == 2
-        assert "put(kind='paper'" not in out
+        assert 'create {"path": "paper/put"' not in out
         assert len(_jobs(store)) == 5
 
         out = runtime_with_store.dispatch("get", {**request, "id": dois[5:]})
@@ -1464,9 +1466,11 @@ class TestPutDoiBatch:
         assert "2 already queued" in reused.body
         for body in (resp.body, reused.body):
             if can_read_jobs:
-                assert f"get(kind='job', id={[j['id'] for j in jobs]})" in body
+                assert (
+                    f"{render_verb('get', 'job', id=[j['id'] for j in jobs])}" in body
+                )
             else:
-                assert "get(kind='job'" not in body
+                assert 'get {"path": "job/get"' not in body
                 assert "Retry the paper read in a few minutes." in body
 
     def test_args_doi_list_is_the_same_door(

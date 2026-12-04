@@ -86,8 +86,8 @@ def test_big_default_read_serves_index_not_body(
     assert _DEEP_2 not in out
     # The body stays one call away — the canonical extent spelling
     # (gr568808), not the deprecated full=true — and ranges are taught.
-    assert "get(kind='skill', id='a', extent='verbatim')" in out
-    assert "get(kind='skill', id='a~0..2')" in out
+    assert 'get {"path": "skill/get", "id": "a", "extent": "verbatim"}' in out
+    assert 'get {"path": "skill/get", "id": "a~0..2"}' in out
     assert "a/toc" in out
     # The rev contract (gr477798) is unchanged.
     assert out.rstrip().splitlines()[-1].startswith("skill rev ")
@@ -121,7 +121,7 @@ def test_full_view_batch_serves_full_body_per_element(
     assert _DEEP_2 in out
     assert out.count("interpreted: view='full' read as full=True") == 1
     # The unread tail names the same spelling, not the dropped alias.
-    assert "id=['b'], view='full'" in out
+    assert '"id": ["b"], "view": "full"' in out
 
 
 def test_under_threshold_serves_verbatim(
@@ -292,13 +292,13 @@ def test_whole_skill_eye_summary_rung_is_the_synopsis(
 
 _WRITE_SKILL = (
     "---\nid: w-put\ntitle: W\nsummary: write things\nscope: write\n---\n"
-    "# W\n\n## Mutate\n\nhow to write a ref: put(kind='x', text='y')\n"
+    '# W\n\n## Mutate\n\nhow to write a ref: create {"path": "x/put", "text": "y"}\n'
 )
 _MIXED_SKILL = (
     "---\nid: mixed\ntitle: M\n---\n"
     "# M\n\n## Read part\n\nhow to read a ref safely\n\n"
     "## Secret write part {write}\n\n"
-    "how to write a ref: put(kind='x', text='y')\n"
+    'how to write a ref: create {"path": "x/put", "text": "y"}\n'
 )
 
 
@@ -339,10 +339,10 @@ def test_skill_eye_read_scope_stubs_write_only_skill(
     for rung in ("summary", "verbatim", "fisheye", "fisheye+1hop"):
         out = render_eye(None, "sk:w-put", rung)
         assert "write recipes omitted" in out, rung
-        assert "put(kind='x'" not in out, rung
+        assert 'create {"path": "x/put"' not in out, rung
     out = render_eye(None, "sk:w-put~1", "verbatim")
     assert "write recipes omitted" in out
-    assert "put(kind='x'" not in out
+    assert 'create {"path": "x/put"' not in out
     # The bookmark rung stays a bookmark — the stub itself only ever
     # shows title + summary, so the one line leaks nothing.
     assert render_eye(None, "sk:w-put", "kwd").startswith("· sk:w-put [skill]")
@@ -353,7 +353,7 @@ def test_skill_eye_write_scope_serves_write_only_body(
 ) -> None:
     _scoped_corpus(monkeypatch)
     out = render_eye(None, "sk:w-put", "verbatim")
-    assert "put(kind='x'" in out
+    assert 'create {"path": "x/put"' in out
     assert "write recipes omitted" not in out
 
 
@@ -368,17 +368,17 @@ def test_skill_eye_read_scope_drops_fenced_section_body(
     body = render_eye(None, "sk:mixed", "verbatim")
     assert "how to read a ref safely" in body
     assert "write recipe omitted" in body
-    assert "put(kind='x'" not in body
+    assert 'create {"path": "x/put"' not in body
     # ~2 is the fenced section: heading and address survive, the body
     # is the pointer.
     section = render_eye(None, "sk:mixed~2", "verbatim")
     assert "Secret write part" in section
     assert "write recipe omitted" in section
-    assert "put(kind='x'" not in section
+    assert 'create {"path": "x/put"' not in section
     # The map keeps the row (address stability) without quoting it.
     fmap = render_eye(None, "sk:mixed", "fisheye")
     assert "Secret write part" in fmap
-    assert "put(kind='x'" not in fmap
+    assert 'create {"path": "x/put"' not in fmap
 
 
 def test_skill_eye_write_scope_strips_markers(
@@ -386,7 +386,7 @@ def test_skill_eye_write_scope_strips_markers(
 ) -> None:
     _scoped_corpus(monkeypatch)
     body = render_eye(None, "sk:mixed~2", "verbatim")
-    assert "put(kind='x'" in body
+    assert 'create {"path": "x/put"' in body
     assert "{write}" not in body
     assert "write recipe omitted" not in body
 

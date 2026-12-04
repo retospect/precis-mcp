@@ -9,7 +9,7 @@ answers:
   - what's the dashboard view for my project's tree?
   - I'm stuck on a leaf — how do I decompose it?
   - how do I attach a longer spec or acceptance criteria to a todo?
-applies-to: get/search/put/delete/tag/link (kind='todo'; tree views)
+applies-to: todo/get, todo/put, todo/delete, todo/tag, todo/link, search of todo; tree views
 tags: [workflow, troubleshooting]
 kinds: [todo]
 status: active
@@ -17,10 +17,10 @@ status: active
 
 # precis-todo-tree-help — the hierarchical todo tree
 
-Built on top of `kind='todo'`. Every todo is a node; an optional
+Built on top of the todo kind. Every todo is a node; an optional
 `parent_id` wires it under another todo to form a tree. The tier is
 written as one enum — `meta={'tier': 'strategic'|'tactical'|'subtask'}`
-on `put()`/`tag()` — and stored as two boolean facet fields
+on `todo/put` or `todo/tag` — and stored as two boolean facet fields
 (`rotation_root` marks a strategic root, `worker_mintable=false` marks
 tactical; you may still write the booleans directly, but not together
 with `tier` in one call). The default (nothing set) is an ordinary
@@ -49,11 +49,7 @@ also covers the depth-10 wall and how to recover from it.
 ## Add a strategic root (owner only)
 
 ```python
-put(
-    kind="todo",
-    text="Build the nanocube AI compute platform.",
-    meta={"tier": "strategic"},
-)
+create {"path": "todo/put", "text": "Build the nanocube AI compute platform.", "meta": {"tier": "strategic"}}
 ```
 
 Strategic and tactical tiers are gated: workers (`PRECIS_SOURCE`
@@ -61,25 +57,20 @@ starting with `asa-` or `fleet-`) cannot create or mutate them. CLI
 sessions,
 interactive Python, and the precis-web UI (`web:owner`) pass through.
 Promoting/demoting an *existing* todo's facets after creation goes
-through `tag(meta={...})` (`tag()` already carries non-tag state via
+through `todo/tag` with `meta` (`todo/tag` already carries non-tag state via
 `prio=`, so this follows the same precedent), same owner-only gate.
 
 Workers may **propose** a tactical via the open `proposed-tactical`
 tag for owner triage:
 
 ```python
-put(
-    kind="todo",
-    text="Write the boxel paper",
-    parent_id=42,
-    tags=["proposed-tactical"],
-)
+create {"path": "todo/put", "text": "Write the boxel paper", "parent_id": 42, "tags": ["proposed-tactical"]}
 ```
 
 ## Add a child under an existing todo
 
 ```python
-put(kind="todo", text="Draft setup paragraph (4-6 sentences).", parent_id=98)
+create {"path": "todo/put", "text": "Draft setup paragraph (4-6 sentences).", "parent_id": 98}
 ```
 
 `parent_id` validates: the parent must exist, live (not soft-
@@ -88,7 +79,7 @@ deleted), and be a `todo`. Cycles are rejected at write time
 exceed 10 deep — if you hit the wall, attach a `waiting-for:*` tag
 or a `blocked-by` link instead of splitting further.
 
-**This can auto-dispatch real compute.** A parented `put` that doesn't
+**This can auto-dispatch real compute.** A parented `todo/put` that doesn't
 set `meta.llm_tier` / `meta.executor` / `meta.schedule` /
 `meta.auto_check` itself defaults to `meta.llm_tier='opus'` — a leaf
 with no auto-run signal would otherwise sit `open` forever, so a
@@ -96,12 +87,12 @@ generated child is made to actually run (the create ack states the
 stamp when it happens). `dispatch` mints a `plan_tick` job for any
 `llm_tier`-set todo, so the child above can start a real (billed)
 planner run before you've finished setting it up. Pass
-`meta={"llm_tier": None}` — or any explicit tier you want — to opt
-out deliberately, or `manual=True` on the create to suppress the
+`"meta": {"llm_tier": null}` — or any explicit tier you want — to opt
+out deliberately, or `"manual": true` on the create to suppress the
 default stamp in one flag (gr660003: the right shape for a hand-written
 backlog/review item that must stay inert); a bare `parent_id=` write
 does not opt out. Cancel a job already dispatched:
-`tag(kind='job', id=<job_id>, add=['STATUS:cancel_requested'])`
+`create {"path": "job/tag", "id": "<job_id>", "add": ["STATUS:cancel_requested"]}`
 (`precis-job-ops-help`).
 
 ## Attach a details body to a todo
@@ -109,34 +100,29 @@ does not opt out. Cancel a job already dispatched:
 The `text=` title is the header — keep it a short imperative. For
 longer context (a spec, acceptance criteria, a plan), pass an optional
 `body=`; it lands in a `todo_body` chunk (embedded + keyworded, so it's
-searchable) and renders under the title on `get(kind='todo', id=N)` —
+searchable) and renders under the title on `get {"path": "todo/get", "id": "<N>"}` —
 `view='body'` reads it alone, untruncated.
 The tree / doable / attention views still show only the title.
 
 ```python
-put(
-    kind="todo",
-    text="Wire the export endpoint.",
-    body="Accept ?format=csv|json. 404 on unknown format. "
-    "Stream for >10k rows. See the design note in me812.",
-)
+create {"path": "todo/put", "text": "Wire the export endpoint.", "body": "Accept ?format=csv|json. 404 on unknown format. Stream for >10k rows. See the design note in me812."}
 # rewrite it later:
-edit(kind="todo", id=42, mode="replace", body="updated acceptance criteria")
+create {"path": "todo/edit", "id": 42, "mode": "replace", "body": "updated acceptance criteria"}
 # or rewrite both at once:
-edit(kind="todo", id=42, mode="replace", text="new title", body="new body")
+create {"path": "todo/edit", "id": 42, "mode": "replace", "text": "new title", "body": "new body"}
 # text= alone retitles and keeps the body; clearing takes an explicit body='':
-edit(kind="todo", id=42, mode="replace", body="")
+create {"path": "todo/edit", "id": 42, "mode": "replace", "body": ""}
 ```
 
 ## Dashboard: strategic roots and 7d accounting
 
 ```python
-search(kind="todo", view="roots")  # one row per strategic
-search(kind="todo", view="strategic")  # strategic + tactical layer
-search(kind="todo", view="projects")  # strategics that own a workspace
-search(kind="todo", view="active")  # flat list: open+doing+blocked+paused
-search(kind="todo", view="doing")  # flat list: in-progress only
-search(kind="todo", view="done")  # flat list: completed
+search {"t": "todo", "view": "roots"}  # one row per strategic
+search {"t": "todo", "view": "strategic"}  # strategic + tactical layer
+search {"t": "todo", "view": "projects"}  # strategics that own a workspace
+search {"t": "todo", "view": "active"}  # flat list: open+doing+blocked+paused
+search {"t": "todo", "view": "doing"}  # flat list: in-progress only
+search {"t": "todo", "view": "done"}  # flat list: completed
 ```
 
 `view='roots'` shows past-tense accounting only: how many leaves
@@ -148,7 +134,7 @@ forecasts, no ETAs.
 
 A project is a strategic todo root. Its prose lives in a hub memory with
 section memories linked `part-of` the hub, or in a bound draft. Search
-`search(kind='memory', tags=['project:<slug>'])` and follow navigation links
+`search {"t": "memory", "tags": ["project:<slug>"]}` and follow navigation links
 before writing. See [[precis-memory-help]].
 
 `meta.workspace` is optional export-home metadata: a directory, format and
@@ -157,27 +143,14 @@ of project content. A root carrying it is auto-stamped `rotation_root=true`.
 Compile/export the bound draft only when requested. For example:
 
 ```python
-put(
-    kind="todo",
-    text="Write the nanotrans review.",
-    meta={
-        "llm_tier": "opus",
-        "workspace": {
-            "path": "projects/nanotrans_auto",  # relative to PRECIS_ROOT
-            "format": "tex",  # 'tex' | 'md'
-            "entrypoint": "main.tex",
-            "brief": "Terse, IEEE voice. Cite primary sources only. "
-            "Do NOT speculate beyond the corpus.",
-        },
-    },
-)
+create {"path": "todo/put", "text": "Write the nanotrans review.", "meta": {"llm_tier": "opus", "workspace": {"path": "projects/nanotrans_auto", "format": "tex", "entrypoint": "main.tex", "brief": "Terse, IEEE voice. Cite primary sources only. Do NOT speculate beyond the corpus."}}}  # relative to PRECIS_ROOT; 'tex' | 'md'
 ```
 
 What you get for free:
 
 * Every ref minted under the project (todos, citations, findings,
   files) is auto-tagged `project:<slug>` — so
-  `search(tags=['project:nanotrans_auto'])` returns the whole project
+  `search {"tags": ["project:nanotrans_auto"]}` returns the whole project
   surface across kinds. The slug is the basename of the workspace path.
   Stamped on the owner path too, not just inside a planner tick.
 * The `brief` rides into every descendant's planner context as a
@@ -186,19 +159,18 @@ What you get for free:
 * `view='projects'` lists every project with its open-todo count, file
   count, and the first line of its brief.
 
-Edit the brief later with `edit`/`put` on the root's `meta.workspace`;
+Edit the brief later with `todo/edit` or `todo/put` on the root's `meta.workspace`;
 new descendants inherit the updated block.
 
 ## Drill into a subtree
 
 ```python
-get(kind="todo", id=42, view="tree")  # ASCII subtree under td42
+get {"path": "todo/get", "id": 42, "view": "tree"}  # ASCII subtree under td42
 ```
 
 "Everything under this todo" is two different reads:
-`get(kind='todo', id=N, view='tree')` answers **the subtree** — every
-level, status icons, one call; `search(kind='todo', view='doable',
-args={'under': N})` answers **what can I claim under it** — the open
+`get {"path": "todo/get", "id": "<N>", "view": "tree"}` answers **the subtree** — every
+level, status icons, one call; `search {"t": "todo", "view": "doable", "under": "<N>"}` answers **what can I claim under it** — the open
 leaf set only. An `under=` on a search view that is not `doable`
 refuses with a next: list pointing at both (gr676953).
 
@@ -209,7 +181,7 @@ Tree icons: `○` doable · `▶` doing · `◀ claimed-by:<x>` claimed ·
 ## Read a todo's task scratch — view='scratch'
 
 ```python
-get(kind="todo", id=42, view="scratch")
+get {"path": "todo/get", "id": 42, "view": "scratch"}
 ```
 
 One line per live `SPACE:scratch` memory the todo owns through the
@@ -225,11 +197,11 @@ stay out — the owner tag is the partition. The harvest rule itself
 ## Doable leaves — what to pull next
 
 ```python
-search(kind="todo", view="doable")
-search(kind="todo", view="doable", under=67)  # within a subtree
-search(kind="todo", view="doable", under="me568215")  # a memory scope
-search(kind="todo", view="doable", tags=["spec:task-aware-routing"])  # one spec's leaves
-search(kind="todo", view="doable", tags=["!spec:old-quest"])  # exclude a tag
+search {"t": "todo", "view": "doable"}
+search {"t": "todo", "view": "doable", "under": 67}  # within a subtree
+search {"t": "todo", "view": "doable", "under": "me568215"}  # a memory scope
+search {"t": "todo", "view": "doable", "tags": ["spec:task-aware-routing"]}  # one spec's leaves
+search {"t": "todo", "view": "doable", "tags": ["!spec:old-quest"]}  # exclude a tag
 ```
 
 `tags=` filters the leaf set with the usual search grammar — positive
@@ -242,19 +214,19 @@ tagged (e.g. `spec:<slug>`).
 | `index`, `flat` | `tags=`, `q=` and `scope=` | |
 | `active`, `doing`, `done` | `tags=` and `q=` | `scope=` |
 | `doable` | `tags=` and `scope=` | `q=` |
-| `reto-queue` | `q=` and `args={'untriaged_only': True}` | `tags=` and `scope=` |
+| `reto-queue` | `q=` and `"untriaged_only": true` | `tags=` and `scope=` |
 | Other tree views | | `tags=`, `q=` and `scope=` |
 
 `under=` scopes by subtree: a todo id/handle lists that subtree's
 leaves; a memory handle (`me<N>`) resolves the `plan-of` todos of the
 memory and its `part-of` spec roots, then unions their subtrees — so
-`get(kind='memory', id='me<programme>')` plus this one search answers
+`get {"path": "memory/get", "id": "me<programme>"}` plus this one search answers
 "next doable slice in programme X" when each spec root's plan todo is
-bound with `link(kind='todo', id=<td>, target='me<spec>', rel='plan-of')`.
+bound with `create {"path": "todo/link", "id": "<td>", "target": "me<spec>", "rel": "plan-of"}`.
 
 `scope=` is the same subtree narrowing on the default `q=`/`tags=`
 search and the `count`, `index` and `flat` views:
-`search(kind="todo", q="…", scope="td<todo>")`
+`search {"t": "todo", "q": "…", "scope": "td<todo>"}`
 searches only that todo's subtree — a memory handle (`scope="me<N>"`)
 unions its `plan-of` subtrees, exactly as `under=` resolves them.
 Index and flat apply the subtree filter before the row limit.
@@ -275,21 +247,21 @@ preempts the 1/N rotation; cron-spawned subtasks default to PRIO 2.
 ## Claim a doable leaf before working it
 
 ```python
-tag(kind="todo", id=67, add=["claimed-by:asa-worker-3"])  # one claimed-by: tag per call
+create {"path": "todo/tag", "id": 67, "add": ["claimed-by:asa-worker-3"]}  # one claimed-by: tag per call
 ```
 
 This is a compare-and-set lease: if another handle already holds a
 live lease the call raises `BadInput` naming the holder — pull a
-different leaf from `search(kind="todo", view="doable")` instead.
+different leaf from `search {"t": "todo", "view": "doable"}` instead.
 The lease expires 4h after the last claim; re-issuing the same
 `claimed-by:` tag refreshes it.
 
 Release it one of three ways:
 
 ```python
-tag(kind="todo", id=67, add=["STATUS:done"], remove=["claimed-by:asa-worker-3"])
-tag(kind="todo", id=67, add=["STATUS:won't-do"])
-tag(kind="todo", id=67, remove=["claimed-by:asa-worker-3"])  # hand it back unfinished
+create {"path": "todo/tag", "id": 67, "add": ["STATUS:done"], "remove": ["claimed-by:asa-worker-3"]}
+create {"path": "todo/tag", "id": 67, "add": ["STATUS:won't-do"]}
+create {"path": "todo/tag", "id": 67, "remove": ["claimed-by:asa-worker-3"]}  # hand it back unfinished
 ```
 
 A lease left to expire releases itself after 4h and the leaf
@@ -304,8 +276,8 @@ poach live work.
 ## Pausing a subtree
 
 ```python
-tag(kind="todo", id=98, add=["STATUS:paused"])
-tag(kind="todo", id=98, add=["STATUS:open"])  # unpause
+create {"path": "todo/tag", "id": 98, "add": ["STATUS:paused"]}
+create {"path": "todo/tag", "id": 98, "add": ["STATUS:open"]}  # unpause
 ```
 
 Pause propagates at query time — every doable / strategic / picks
@@ -315,8 +287,7 @@ Nothing in the subtree gets touched; counts and decay continue.
 ## Keep a synthetic todo parked
 
 ```python
-put(kind="todo", text="Synthetic test question", body="Test details only.",
-    tags=["STATUS:paused", "halt", "test-fixture", "ask-user:test-question"])
+create {"path": "todo/put", "text": "Synthetic test question", "body": "Test details only.", "tags": ["STATUS:paused", "halt", "test-fixture", "ask-user:test-question"]}
 ```
 
 Keep `STATUS:paused` and `halt` while testing edits or removing the ask tag;
@@ -325,36 +296,36 @@ no executor, tier, schedule or parent is needed.
 ## Answer an ask-user todo
 
 ```python
-put(kind="todo", id=42, text="answer: use CSV for the export")
-tag(kind="todo", id=42, remove=["ask-user:which-format"], add=["STATUS:done"])  # copy the exact tag; bare may be "ask-user"
+create {"path": "todo/put", "id": 42, "text": "answer: use CSV for the export"}
+create {"path": "todo/tag", "id": 42, "remove": ["ask-user:which-format"], "add": ["STATUS:done"]}  # copy the exact tag; bare may be "ask-user"
 ```
 
-`put` with `id=` + `text=` appends a comment; a comment starting
+`todo/put` with `id=` + `text=` appends a comment; a comment starting
 `answer:` is the recorded reply the ask readers check (the release
 `release-review-wait:` gate, the deploy approval — `precis-work-help`,
 gr645663). Record it before removing the ask tag, which closes the row
 and releases the human-reply wait. Keeping the wording in the details
-body (`edit(mode='replace', body=…)`) is fine on top of the comment,
+body (`create {"path": "todo/edit", "id": "<N>", "mode": "replace", "body": "<body>"}`) is fine on top of the comment,
 not instead of it.
 
 ## Waiting, blocked, and asks
 
 ```python
-search(kind="todo", view="waiting")  # any waiting-for:* tagged leaf
-search(kind="todo", view="blocked")  # open blocked-by link or STATUS:blocked
-search(kind="todo", view="ask-user")  # parked-on-owner-reply leaves
+search {"t": "todo", "view": "waiting"}  # any waiting-for:* tagged leaf
+search {"t": "todo", "view": "blocked"}  # open blocked-by link or STATUS:blocked
+search {"t": "todo", "view": "ask-user"}  # parked-on-owner-reply leaves
 ```
 
 - `waiting-for:reviewer-x` — generic external wait. Open tag; any
   value lower-cased is fine.
 - `blocked-by` link — the wait target is another ref in the tree
-  (`link(rel='blocked-by', target='todo:104')`).
+  (`create {"path": "todo/link", "id": "<N>", "rel": "blocked-by", "target": "todo:104"}`).
 - `ask-user` — chatter renders these in her
   preamble so the owner sees pending asks at a glance.
 
 ## Walk-on-read ancestry
 
-Every `get(kind='todo', id=N)` reply includes the full chain from
+Every `get {"path": "todo/get", "id": "<N>"}` reply includes the full chain from
 the strategic root down to the leaf. Cheap (depth ≤ 10) and saves
 the agent a follow-up call to figure out why this leaf exists.
 
@@ -375,10 +346,10 @@ The level tier is `meta`, not a tag — write `tier=`, read the booleans:
 | `claimed-by:<handle>` | Claim lease (CAS) — see "Claim a doable leaf before working it" above. A live lease excludes the leaf from `doable`/dispatch; owner sources may take over a held lease | the claimer |
 | `waiting-for:<target>` | External wait | anyone |
 | `ask-user` / `ask-user:<question>` | Parked on a human's reply; bare = "any human", `ask-user:<text>` carries the question inline. Add `user:<who>` to address a specific person | anyone |
-| `child-failed:<job_id>` | A child `kind='job'` failed; the parent's owner must decide next move (retry / switch / give up). Doable view skips parents with this tag | written by the executor / `JobHandler.tag` on STATUS:failed |
+| `child-failed:<job_id>` | A child job failed; the parent's owner must decide next move (retry / switch / give up). Doable view skips parents with this tag | written by the executor / `JobHandler.tag` on STATUS:failed |
 | `halt` | Explicit "robot stay away" marker. Pulls the leaf out of `view='doable'` AND out of the dispatch worker's candidate query. Workers MAY add it (escalation: "I think this needs human eyes / I don't know how to proceed") but only the owner may remove it (the resume edge). Surfaces under `view='attention'` so halted leaves don't vanish. | anyone may add; owner only removes |
 
-Priority is set with the `prio=N` kwarg on `put`/`tag` (1..10, lower =
+Priority is set with the `prio=N` kwarg on `todo/put` and `todo/tag` (1..10, lower =
 hotter, default 5). `PRIO:urgent|high|normal|low` in `tags=`/`add=` is
 an accepted **alias** (`urgent`→1 · `high`→3 · `normal`→5 · `low`→8),
 and `PRIO:<1..10>` is the same axis spelled as the column number —
@@ -402,7 +373,7 @@ minted by the `deep_review` scheduler cadence.
 - [[precis-auto-todo-help]] — meta.auto_check leaves
 - [[precis-recurring-help]] — meta.schedule + Watches umbrella
 - [[precis-minter-help]] — meta.executor + minter worker
-- [[precis-job-help]] — the kind='job' substrate
+- [[precis-job-help]] — the job substrate
 - [[precis-nursery-help]] — hourly review digest tier
 - [[precis-tags]] — STATUS / PRIO vocabulary
 - [[precis-relations]] — blocked-by / blocks / note-for

@@ -848,7 +848,7 @@
   section: "The rule"
   title: "A skill describes the contract, not the implementation; cut what does not help call a verb."
   body: >-
-    Skills are read by an LLM that has only the seven verbs. One sentence per
+    Skills are read by an LLM that has only the four tools. One sentence per
     concept; inline code comments beat trailing prose.
   enforcers: []
 - id: skill-authoring-style/no-adr-or-backlog-refs
@@ -1083,10 +1083,10 @@
 - id: thresholds/api-stop-and-ask
   file: docs/conventions/thresholds.md
   section: "API thresholds"
-  title: "Stop and ask before removing a CLI flag, changing an MCP JSON shape, or touching the seven verbs."
+  title: "Stop and ask before removing a CLI flag, changing an MCP JSON shape, or touching the four tools."
   body: >-
     Add fields freely, never repurpose or delete. New functionality piggybacks
-    on existing verbs through kind= or mode=. Removals need a deprecation path.
+    on the existing tools through a new kind or an argument. Removals need a deprecation path.
   enforcers: []
 - id: thresholds/performance-stop-and-ask
   file: docs/conventions/thresholds.md

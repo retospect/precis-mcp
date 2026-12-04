@@ -40,13 +40,13 @@ def serves_quest_id(store: Store, serves: Any) -> int:
     else:
         raise BadInput(
             f"serves= takes a quest reference, got {serves!r}",
-            next="args={'serves': 'quest:164903'}",
+            next='"serves": "quest:164903"',
         )
     qref = store.get_ref(kind="quest", id=qid)
     if qref is None:
         raise NotFound(
             f"quest id={qid} not found",
-            next="search(kind='quest', q='...') to find the quest",
+            next='search {"t": "quest", "q": "..."} to find the quest',
         )
     return qref.id
 

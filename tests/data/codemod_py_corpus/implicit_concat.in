@@ -1,0 +1,12 @@
+MSG = (
+    "get(kind='x', "
+    "id='pa1', "
+    "view='toc')"
+)
+KEPT = ("link(kind='todo', id='td1', "  # why
+        "target='td2')")
+TAIL = (
+    "see "
+    "put(kind='memory', "
+    "text='done') now"
+)

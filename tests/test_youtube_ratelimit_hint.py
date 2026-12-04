@@ -42,7 +42,10 @@ def test_youtube_rate_limit_carries_a_retry_hint(
     )
     assert err
     assert "[error:Upstream]" in out and "RateLimited" in out
-    assert "wait about 60 s, then retry: get(kind='youtube', id='dQw4w9WgXcQ')" in out
+    assert (
+        'wait about 60 s, then retry: get {"path": "youtube/get", "id": "dQw4w9WgXcQ"}'
+        in out
+    )
     assert "one at a time" in out
 
 
@@ -52,7 +55,7 @@ def test_video_id_containing_429_is_not_a_throttle() -> None:
     plain = _upstream_error(
         RuntimeError("could not retrieve abc429xyz"),
         default_next="retry",
-        retry_call="get()",
+        retry_call='get {"path": "youtube/get"}',
     )
     assert plain.next == "retry"
     throttled = _upstream_error(

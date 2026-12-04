@@ -3,7 +3,6 @@ id-addressed draft tables (spreadsheet-tables slice 1b, spec §9)."""
 
 from __future__ import annotations
 
-import ast
 import copy
 import re
 import threading
@@ -17,6 +16,8 @@ from precis._result_budget import body_bytes, fit_result_body
 from precis.dispatch import Hub
 from precis.errors import BadInput, ResultBudgetExceeded
 from precis.handlers.draft import DraftHandler
+from precis.mcpd import calls
+from precis.mcpd.verbcall import render_verb
 from precis.utils.table_data import normalize_table
 from precis.utils.table_formula import compile_formula
 from precis.utils.table_toon import (
@@ -350,7 +351,7 @@ def test_large_table_read_continuation(
     assert plain.budget_fit is not None
     with pytest.raises(ResultBudgetExceeded) as refused:
         plain.budget_fit(1000)
-    assert "view='table'" in str(refused.value)
+    assert '"view": "table"' in str(refused.value)
     assert "cols=" in str(refused.value) and "where=" in str(refused.value)
 
     args: dict[str, Any] = {
@@ -378,7 +379,9 @@ def test_large_table_read_continuation(
         if "\nnext: " not in body:
             break
         next_call = body.split("\nnext: ", 1)[1].splitlines()[0]
-        continuation = ast.literal_eval(next_call.split("args=", 1)[1][:-1])
+        ((_span, _tool, path, params),) = calls.extract(next_call, ("get",))
+        assert path == "draft/get" and params["id"] == dc and params["view"] == "table"
+        continuation = {k: v for k, v in params.items() if k not in ("id", "view")}
         assert continuation == {**args, "offset": len(seen) + 2}
         assert continuation["offset"] > args["offset"]
         args = continuation
@@ -389,7 +392,7 @@ def test_table_limit_and_offset(draft: DraftHandler, hub: Hub) -> None:
     tc = _seed(draft, hub)
     first = draft.get(id=tc.dc, view="table", args={"limit": 1})
     assert "| Si |" in first.body and "| Ge |" not in first.body
-    assert "args={'limit': 1, 'offset': 1}" in first.body
+    assert '"limit": 1, "offset": 1' in first.body
     page = draft.get(id=tc.dc, view="table", args={"offset": 1, "limit": 1})
     assert "| Ge |" in page.body and "| Si |" not in page.body
     for args in ({"offset": -1}, {"limit": 0}, {"limit": True}, {"offset": "1"}):
@@ -409,7 +412,8 @@ def test_oversized_table_write_warnings(
     # The batch door warns like put(chunk_kind='table') — gr794781 review.
     batch = draft.put(id="d", chunks=[{"text": gfm, "chunk_kind": "table"}])
     assert "exceeds the 1000-byte read budget" in batch.body
-    assert "next: get(kind='draft'" in batch.body and "view='table'" in batch.body
+    assert 'next: get {"path": "draft/get"' in batch.body
+    assert '"view": "table"' in batch.body
     dc = re.search(r"(dc\d+) \(table\)", batch.body)
     assert dc is not None
 
@@ -424,7 +428,7 @@ def test_oversized_table_write_warnings(
     big = {"header": ["n", "label"], "rows": [[i, "é" * 80] for i in range(20)]}
     reply = draft.edit(id=tc_dc, table=big)
     assert "exceeds the 1000-byte read budget" in reply.body
-    assert f"id={tc_dc!r}" in reply.body and "view='table'" in reply.body
+    assert f'"id": "{tc_dc}"' in reply.body and '"view": "table"' in reply.body
 
 
 # ── handler: patch/toon/base/dry_run ──────────────────────────────────
@@ -997,8 +1001,8 @@ def test_edit_stored_ctrl_cell_names_the_cell_fix(
     # and next= names the exact repair call
     with pytest.raises(BadInput, match="predates the write gate") as e:
         draft.edit(id=tc.dc, rows=[["GaN", 3.4, 800]])
-    assert e.value.next == (
-        f"edit(kind='draft', id={tc.dc!r}, cell={f'{rows[0]}.{cols[0]}'!r}, text='ab')"
+    assert e.value.next == render_verb(
+        "edit", "draft", id=tc.dc, cell=f"{rows[0]}.{cols[0]}", text="ab"
     )
     # the named repair lands; the append it unblocked then lands too
     draft.edit(id=tc.dc, cell=f"{rows[0]}.{cols[0]}", text="ab")
@@ -1021,14 +1025,10 @@ def _store_meta(hub: Hub, tc: Any, meta: dict[str, Any]) -> None:
 
 def _run_cell_repair(draft: DraftHandler, call: str) -> None:
     """Execute the ``cell=`` repair a stored-ctrl refusal's ``next=``
-    names, parsing its id=/cell=/text= literals back out."""
-    m = re.fullmatch(r"edit\(kind='draft', id=(.+), cell=(.+), text=(.+)\)", call)
-    assert m, call
-    draft.edit(
-        id=ast.literal_eval(m.group(1)),
-        cell=ast.literal_eval(m.group(2)),
-        text=ast.literal_eval(m.group(3)),
-    )
+    names, parsing its id/cell/text values back out."""
+    _tool, path, params = calls.parse(call)
+    assert path == "draft/edit", call
+    draft.edit(id=params["id"], cell=params["cell"], text=params["text"])
 
 
 def test_edit_stored_ctrl_cells_lists_every_offender(
@@ -1050,8 +1050,8 @@ def test_edit_stored_ctrl_cells_lists_every_offender(
     assert f"{rows[0]}.{cols[0]}" in e.value.cause
     assert f"{rows[1]}.{cols[2]}" in e.value.cause
     assert e.value.next == [
-        f"edit(kind='draft', id={tc.dc!r}, cell='{rows[0]}.{cols[0]}', text='ab')",
-        f"edit(kind='draft', id={tc.dc!r}, cell='{rows[1]}.{cols[2]}', text='cd')",
+        f"{render_verb('edit', 'draft', id=tc.dc, cell=f'{rows[0]}.{cols[0]}', text='ab')}",
+        f"{render_verb('edit', 'draft', id=tc.dc, cell=f'{rows[1]}.{cols[2]}', text='cd')}",
     ]
     # the first named repair LANDS — the remaining stored offender is
     # not the caller's input — and the reply notes it with its repair

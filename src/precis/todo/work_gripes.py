@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import TYPE_CHECKING
 
+from precis.mcpd.verbcall import render_verb
 from precis.store._secret_scope import secret_fence, secret_fence_for
 from precis.todo import views
 from precis.todo.blocked import open_blocked_by
@@ -236,7 +237,7 @@ def root_gripes(store: Store, root_tags: list[str]) -> GripeBlock:
     return GripeBlock(
         rows=tuple(rows[:MAX_GRIPES_PER_ROOT]),
         hidden=max(0, len(rows) - MAX_GRIPES_PER_ROOT),
-        more=f"search(kind='gripe', tags=['{THREAD_PREFIX}{slugs[0]}'])",
+        more=f"{render_verb('search', 'gripe', tags=[f'{THREAD_PREFIX}{slugs[0]}'])}",
     )
 
 
@@ -292,7 +293,7 @@ def unplaced_gripes(store: Store, served: set[int]) -> GripeBlock:
     return GripeBlock(
         rows=tuple(_rows(store, unplaced[:UNPLACED_SHOWN])),
         hidden=max(0, len(unplaced) - UNPLACED_SHOWN),
-        more="get(kind='gripe', id='/open')",
+        more='get {"path": "gripe/get", "id": "/open"}',
     )
 
 
@@ -515,13 +516,12 @@ def render_stale_holds(
         "",
         f"holds to review ({shown} shown{overflow}) — {HOLD_TAG} older than "
         f"{HOLD_REVIEW_DAYS}d, oldest first; lift one with "
-        "tag(kind='gripe', id=N, remove=['hold:no-dispatch'])",
+        'create {"path": "gripe/tag", "id": "<N>", "remove": ["hold:no-dispatch"]}',
     ]
     if remaining:
         out.insert(
             2,
-            f"  more holds: get(kind='gripe', id='/holds', "
-            f"args={{'offset': {offset + shown}}})",
+            f"  more holds: {render_verb('get', 'gripe', id='/holds', offset=(offset + shown))}",
         )
     out.extend(lines[:shown])
     return out

@@ -90,8 +90,8 @@ def test_parse_disabled_reasons_empty() -> None:
 def test_parse_disabled_reasons_extracts_hint() -> None:
     from precis.kind_gate import parse_disabled_reasons
 
-    assert parse_disabled_reasons("tex:use put(kind='draft') here") == {
-        "tex": "use put(kind='draft') here"
+    assert parse_disabled_reasons('tex:use create {"path": "draft/put"} here') == {
+        "tex": 'use create {"path": "draft/put"} here'
     }
 
 

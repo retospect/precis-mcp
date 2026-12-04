@@ -357,7 +357,7 @@ def start_page_text(root: Path) -> str:
         "## If the precis MCP or the memory graph is unreachable",
         "",
         "- Skill bodies: `src/precis/data/skills/<slug>.md` — what",
-        "  `get(kind='skill', id='<slug>')` serves, minus the chrome.",
+        '  `get {"path": "skill/get", "id": "<slug>"}` serves, minus the chrome.',
         f"- Memory nodes: `{nodes}/` — `<handle>.md` is `# title` plus",
         "  body, `_sections.tsv` the manifest; stale scratch from the",
         "  last `memory index --export-dir` run — read it, never edit",
@@ -367,7 +367,7 @@ def start_page_text(root: Path) -> str:
         "  it for integration once the graph returns. No other memory",
         "  writes during an outage.",
         "- The outage contract — the MCP-down rule, verifying",
-        "  unconfirmed writes, the get() ModuleNotFoundError signature:",
+        '  unconfirmed writes, the get {"path": "<kind>/get", "id": "<id>"} ModuleNotFoundError signature:',
         "  `src/precis/data/skills/mcp-down.md`.",
         "- Restore: `docs/runbooks/memory-restore.md`.",
     ]

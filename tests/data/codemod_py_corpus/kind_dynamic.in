@@ -1,0 +1,9 @@
+class H:
+    kind = "paper"
+
+    def hint(self, i, verb, k):
+        a = f"get(kind={self.kind!r}, id={i!r})"
+        b = f"put(kind='{k}', id='{i}', text='x')"
+        c = f"{verb}(kind={k!r})"
+        d = f"get(id='{i}')"
+        return a, b, c, d

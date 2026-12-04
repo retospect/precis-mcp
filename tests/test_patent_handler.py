@@ -219,7 +219,7 @@ class TestGetIngestFlow:
             ),
             (
                 OpsHttpError(503, "opaque response"),
-                "get(kind='patent', id='us7480842b1')",
+                'get {"path": "patent/get", "id": "us7480842b1"}',
             ),
         ],
     )

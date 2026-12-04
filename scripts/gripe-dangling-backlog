@@ -1,8 +1,8 @@
 #!/usr/bin/env -S uv run --no-project --python >=3.12 python
 """List missing backlog citations in session-MCP gripe comment snapshots.
 
-Enumerate search(kind='gripe', status='*', page_size=100, page=N) through
-the last page, then get(kind='gripe', id=ID, view='comments') for each gripe.
+Enumerate search {"t": "gripe", "status": "*", "page_size": 100, "page": N} through
+the last page, then get {"path": "gripe/get", "id": ID, "view": "comments"} for each gripe.
 Save one JSON object per line: {"id": "gr123", "text": "<full response text>"}.
 Do not save search snippets or error responses. A subset checks only that subset.
 

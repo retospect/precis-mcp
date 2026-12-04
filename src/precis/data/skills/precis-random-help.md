@@ -7,7 +7,7 @@ answers:
   - how do I stumble into something in the corpus I didn't know to search for?
   - how do I sanity-check that a fresh corpus actually has content?
   - how do I mint a random short opaque identifier?
-applies-to: get(kind='random')
+applies-to: random/get
 kinds: [random]
 tags: orientation
 status: active
@@ -24,11 +24,11 @@ inspiration, sanity-checking a fresh corpus.
 ## Warm up by sampling whatever's in here
 
 ```python
-get(kind="random")
+get {"path": "random/get"}
 ```
 
 Returns the handle of one undeleted embedded block, a short preview,
-and a `get(...)` call that fetches the block in full. Repeat the call
+and a `get {"path": "paper/get", "id": "<handle>"}` call that fetches the block in full. Repeat the call
 to keep spinning.
 
 ```text
@@ -38,8 +38,8 @@ to keep spinning.
 Food security depends on resilient supply chains that …
 
 Next:
-  get(id='pc5')              — read this block
-  get(kind='random')         — another random pick
+  get {"path": "paper/get", "id": "pc5"}              — read this block
+  get {"path": "random/get"}         — another random pick
 ```
 
 The handle is copy-pasteable into any `link=` target or `id=`. For a
@@ -49,7 +49,7 @@ slug kind with a chunk code the pick is that chunk handle (paper →
 
 ## Sanity-check a fresh corpus
 
-If `get(kind='random')` raises `NotFound: corpus has no embedded
+If `get {"path": "random/get"}` raises `NotFound: corpus has no embedded
 blocks`, ingest hasn't run yet — ask the user to run the embed worker,
 or wait for the background job to land. A successful pick means the
 store is alive and at least one block has an embedding.
@@ -58,9 +58,9 @@ store is alive and at least one block has an embedding.
 ## Get a unique opaque handle for a tag or correlation id
 
 ```python
-get(kind="random", view="slug")  # 4-char default
-get(kind="random", view="slug", args={"len": 8})  # longer
-get(kind="random", view="slug", args={"alphabet": "alnum"})  # a-z + 0-9
+get {"path": "random/slug"}  # 4-char default
+get {"path": "random/slug", "len": 8}  # longer
+get {"path": "random/slug", "alphabet": "alnum"}  # a-z + 0-9
 ```
 
 Returns a fresh short string — no markdown wrapper. Use it as a tag

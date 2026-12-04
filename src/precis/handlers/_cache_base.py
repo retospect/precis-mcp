@@ -43,6 +43,7 @@ from precis.dispatch import Hub, InitError
 from precis.embedder import EmbedderUnavailable
 from precis.errors import BadInput, NotFound, Upstream
 from precis.handlers._slug_ref_shared import resolve_live_slug_ref
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import Handler
 from precis.response import Response
 from precis.store import SEMANTIC_DISTANCE_FLOOR
@@ -486,11 +487,12 @@ class CacheBackedHandler(Handler):
             isinstance(q, str) and q.strip() and id is not None
         ):
             raise BadInput(
-                f"get(kind={self.spec.kind!r}): args['context'] only "
-                "applies to find-in-ref — get(id=<ref>, q=<term>)",
+                f"{render_verb('get', self.spec.kind)}: args['context'] only "
+                "applies to find-in-ref — "
+                f"{render_verb('get', self.spec.kind, id='<ref>', q='<term>')}",
                 next=(
-                    f"get(kind={self.spec.kind!r}, id=<ref>, q=<term>, "
-                    "args={'context': 5}) widens the match window"
+                    f"{render_verb('get', self.spec.kind, id='<ref>', q='<term>', context=5)}"
+                    " widens the match window"
                 ),
             )
         # gr772063 — ``get(id=<cached ref>, q='…')`` is find-in-ref, never
@@ -531,7 +533,7 @@ class CacheBackedHandler(Handler):
                 f"unknown view {id!r} for kind={self.spec.kind!r}",
                 options=["/", "/recent"],
                 next=(
-                    f"get(kind={self.spec.kind!r}, id='/recent') to list recent refs"
+                    f"{render_verb('get', self.spec.kind, id='/recent')} to list recent refs"
                 ),
             )
 
@@ -565,7 +567,7 @@ class CacheBackedHandler(Handler):
             )
             nexts = [corrected] if corrected else []
             nexts.append(
-                f"get(kind={self.spec.kind!r}, id=<slug>, view='body') "
+                f"{render_verb('get', self.spec.kind, id='<slug>', view='body')} "
                 "reads a cached ref whole, without the context fold"
             )
             served = ["body", "links"]
@@ -626,10 +628,10 @@ class CacheBackedHandler(Handler):
                         f"a cached {self.spec.kind} ref, and a `~` id "
                         "never fires a fresh paid call.",
                         next=(
-                            f"get(kind={self.spec.kind!r}, id='/recent') "
+                            f"{render_verb('get', self.spec.kind, id='/recent')} "
                             "lists the cached slugs",
                             f"to query {sel_id!r} literally, pass it as "
-                            "q= with args={'literal': True}",
+                            'q= with "literal": true',
                         ),
                     )
                 # A free kind's id that merely contains ``~`` — fall
@@ -827,7 +829,7 @@ class CacheBackedHandler(Handler):
                 f"{self.spec.kind} {(id if isinstance(id, str) else q)!r} "
                 "is not cached yet",
                 next=(
-                    f"get(kind={self.spec.kind!r}, id='<query>') to fetch it "
+                    f"{render_verb('get', self.spec.kind, id='<query>')} to fetch it "
                     "(paid — not a read-only view)"
                 ),
             )
@@ -926,35 +928,35 @@ class CacheBackedHandler(Handler):
         )
         if strays:
             raise BadInput(
-                f"get(kind={self.spec.kind!r}): q= (find-in-ref) doesn't "
+                f"{render_verb('get', self.spec.kind)}: q= (find-in-ref) doesn't "
                 f"combine with {strays!r} — drop them, or drop q=",
                 next=(
-                    f"get(kind={self.spec.kind!r}, id=<ref>, q=<term>) "
+                    f"{render_verb('get', self.spec.kind, id='<ref>', q='<term>')} "
                     "finds inside one stored ref"
                 ),
             )
         if literal:
             raise BadInput(
-                f"get(kind={self.spec.kind!r}): args={{'literal': True}} "
+                f'{render_verb("get", self.spec.kind)}: "literal": true '
                 "doesn't combine with id= + q= — literal marks a lone "
                 "query input as verbatim text, but with both slots set "
                 "the pair is a find-in-ref (id= names the stored row, "
                 "q= the term) and can't read as one verbatim query",
                 next=(
-                    f"get(kind={self.spec.kind!r}, q={q!r}, "
-                    "args={'literal': True}) — drop id= to run q= "
+                    f"{render_verb('get', self.spec.kind, q=q, literal=True)}"
+                    " — drop id= to run q= "
                     "verbatim",
                 ),
             )
         if view is not None:
             raise BadInput(
-                f"get(kind={self.spec.kind!r}): q= (find-in-ref) doesn't "
+                f"{render_verb('get', self.spec.kind)}: q= (find-in-ref) doesn't "
                 f"combine with view={view!r} — drop view=, or drop q= for "
                 "the plain read",
                 next=(
-                    f"get(kind={self.spec.kind!r}, id=<ref>, view='body') "
+                    f"{render_verb('get', self.spec.kind, id='<ref>', view='body')} "
                     "reads the whole stored body",
-                    f"get(kind={self.spec.kind!r}, id='<slug>~<section>') "
+                    f"{render_verb('get', self.spec.kind, id='<slug>~<section>')} "
                     "reads one stored section",
                 ),
             )
@@ -969,11 +971,11 @@ class CacheBackedHandler(Handler):
             )
         if refresh or mode == "refresh":
             raise BadInput(
-                f"get(kind={self.spec.kind!r}): q= (find-in-ref) doesn't "
+                f"{render_verb('get', self.spec.kind)}: q= (find-in-ref) doesn't "
                 "combine with refresh — a refresh re-fetches upstream "
                 "(paid) while q= scans the stored row",
                 next=(
-                    f"get(kind={self.spec.kind!r}, id=<ref>, refresh=True) "
+                    f"{render_verb('get', self.spec.kind, id='<ref>', refresh=True)} "
                     "re-fetches first — then run the find on the new body",
                 ),
             )
@@ -1013,15 +1015,15 @@ class CacheBackedHandler(Handler):
                 )
         if entry is None:
             raise BadInput(
-                f"{self.spec.kind}: get(id={id!r}, q={q!r}) — id= resolves "
+                f"{self.spec.kind}: {render_verb('get', None, id=id, q=q)} — id= resolves "
                 f"to no cached {self.spec.kind} ref. q= is find-in-ref "
                 "only when id= addresses a stored row; with an unresolved "
                 "id= both slots read as the query, and picking one "
                 "silently can bill the wrong text.",
                 next=(
-                    f"get(kind={self.spec.kind!r}, q={q!r}) — run q= as "
+                    f"{render_verb('get', self.spec.kind, q=q)} — run q= as "
                     "the query alone (a fetch, billed on paid kinds)",
-                    f"get(kind={self.spec.kind!r}, id='/recent') — list "
+                    f"{render_verb('get', self.spec.kind, id='/recent')} — list "
                     "the cached refs a find can scope to",
                 ),
             )
@@ -1068,7 +1070,7 @@ class CacheBackedHandler(Handler):
         body += f"\n\n- {self.attribution}\n" + render_next_section(
             [
                 (
-                    f"get(kind={self.spec.kind!r}, id={display!r}, view='body')",
+                    f"{render_verb('get', self.spec.kind, id=display, view='body')}",
                     "read the whole stored report",
                 ),
             ]
@@ -1111,7 +1113,7 @@ class CacheBackedHandler(Handler):
             "never fires a fresh paid call.",
             options=handles[:_NAMED_SECTION_OPTIONS_MAX],
             next=(
-                f"get(kind={self.spec.kind!r}, id={prefix!r}, q=...) "
+                f"{render_verb('get', self.spec.kind, id=prefix, q='<q>')} "
                 "finds across the whole stored ref"
             ),
         )
@@ -1145,8 +1147,7 @@ class CacheBackedHandler(Handler):
                     f"kind={self.spec.kind!r} - pass q= "
                     f"with the original query",
                     next=(
-                        f"get(kind={self.spec.kind!r}, "
-                        f"q=<original query>, mode='refresh')"
+                        f"{render_verb('get', self.spec.kind, q='<original query>', mode='refresh')}"
                     ),
                 )
             return self._refetch(
@@ -1201,7 +1202,7 @@ class CacheBackedHandler(Handler):
             raise NotFound(
                 f"{self.spec.kind} {id!r} is not cached — view='log' reads "
                 "a stored ref and never fetches",
-                next=f"get(kind={self.spec.kind!r}, id='/recent') lists cached refs",
+                next=f"{render_verb('get', self.spec.kind, id='/recent')} lists cached refs",
             )
         return render_event_log(self.store, entry[0].id)
 
@@ -1213,7 +1214,7 @@ class CacheBackedHandler(Handler):
             raise NotFound(
                 f"{self.spec.kind} {id!r} is not cached — view='raw' reads "
                 "a stored ref and never fetches",
-                next=f"get(kind={self.spec.kind!r}, id='/recent') lists cached refs",
+                next=f"{render_verb('get', self.spec.kind, id='/recent')} lists cached refs",
             )
         ref = entry[0]
         from precis.handlers._raw_render import render_raw
@@ -1248,7 +1249,7 @@ class CacheBackedHandler(Handler):
             raise NotFound(
                 f"{self.spec.kind} {id!r} is not cached — view='links' reads "
                 "a stored ref and never fetches",
-                next=f"get(kind={self.spec.kind!r}, id='/recent') lists cached refs",
+                next=f"{render_verb('get', self.spec.kind, id='/recent')} lists cached refs",
             )
         return render_links_view(
             self.store,
@@ -1423,7 +1424,7 @@ class CacheBackedHandler(Handler):
         if cached is None:
             raise NotFound(
                 f"{self.spec.kind} {slug!r} not found",
-                next=f"get(kind={self.spec.kind!r}, id='/recent') to list cached refs",
+                next=f"{render_verb('get', self.spec.kind, id='/recent')} to list cached refs",
             )
         ref, cache = cached
         self._apply_tag_ops_if_any(ref.id, tags, untags)
@@ -1442,8 +1443,8 @@ class CacheBackedHandler(Handler):
                 f"{self.spec.kind} {slug!r} has no chunks in ~{lo}..{hi} "
                 f"(stored chunks run 0..{last})",
                 next=(
-                    f"get(kind={self.spec.kind!r}, id='{address}~0.."
-                    f"{min(_RANGE_PAGE_CHUNKS - 1, last)}') reads the first chunk range"
+                    f"{render_verb('get', self.spec.kind, id=f'{address}~0..{min(_RANGE_PAGE_CHUNKS - 1, last)}')}"
+                    f" reads the first chunk range"
                 ),
             )
         body_text = self._join_range_chunks(slug, blocks)
@@ -1476,7 +1477,7 @@ class CacheBackedHandler(Handler):
             # keeps the caller's own upper bound.
             def _continue(at: int) -> str:
                 return (
-                    f"get(kind={self.spec.kind!r}, id='{address}~{at}..{hi}') "
+                    f"{render_verb('get', self.spec.kind, id=f'{address}~{at}..{hi}')} "
                     f"— the rest of the ~{lo}..{hi} range"
                 )
 
@@ -1489,13 +1490,13 @@ class CacheBackedHandler(Handler):
                 page_hi = min(hi, lo + _RANGE_PAGE_CHUNKS - 1)
                 if page_hi < hi:
                     hint = (
-                        f"get(kind={self.spec.kind!r}, id='{address}~{lo}..{page_hi}') "
+                        f"{render_verb('get', self.spec.kind, id=f'{address}~{lo}..{page_hi}')} "
                         f"— first {page_hi - lo + 1} of the {hi - lo + 1} "
                         f"chunks in range"
                     )
                 else:
                     hint = (
-                        f"get(kind={self.spec.kind!r}, id='{address}~{lo}') "
+                        f"{render_verb('get', self.spec.kind, id=f'{address}~{lo}')} "
                         f"— single chunk of the ~{lo}..{hi} range"
                     )
 
@@ -1512,7 +1513,7 @@ class CacheBackedHandler(Handler):
             )
             nav.append(
                 (
-                    f"get(kind={self.spec.kind!r}, id='{nxt}')",
+                    f"{render_verb('get', self.spec.kind, id=str(nxt))}",
                     f"next {span} chunk{'s' if span > 1 else ''}",
                 )
             )
@@ -1564,8 +1565,8 @@ class CacheBackedHandler(Handler):
             "fresh paid call.",
             options=handles[:_NAMED_SECTION_OPTIONS_MAX],
             next=(
-                f"get(kind={self.spec.kind!r}, id={slug!r}, "
-                "args={'no_fetch': True}) reads the whole cached "
+                f"{render_verb('get', self.spec.kind, id=slug, no_fetch=True)}"
+                " reads the whole cached "
                 "report — the options list names the valid section "
                 "handles"
             ),
@@ -1741,7 +1742,7 @@ class CacheBackedHandler(Handler):
             return q.strip()
         raise BadInput(
             f"{self.spec.kind} requires a query as `id` or `q`",
-            next=(f"get(kind={self.spec.kind!r}, q={self.example_query!r})"),
+            next=(f"{render_verb('get', self.spec.kind, q=self.example_query)}"),
         )
 
     # ── response rendering ────────────────────────────────────────────
@@ -1846,7 +1847,7 @@ class CacheBackedHandler(Handler):
             sel = "~0"
             k = 1
         return (
-            f"get(kind={self.spec.kind!r}, id='{slug}{sel}') "
+            f"{render_verb('get', self.spec.kind, id=f'{slug}{sel}')} "
             f"— first {k} of {total_blocks} chunks"
         )
 
@@ -1903,7 +1904,7 @@ class CacheBackedHandler(Handler):
             body += render_next_section(
                 [
                     (
-                        f"get(kind={self.spec.kind!r}, q={self.example_query!r})",
+                        f"{render_verb('get', self.spec.kind, q=self.example_query)}",
                         "run a fresh query",
                     ),
                 ]
@@ -1942,7 +1943,7 @@ class CacheBackedHandler(Handler):
         body += render_next_section(
             [
                 (
-                    f"get(kind={self.spec.kind!r}, id='<slug>', no_fetch=True)",
+                    f"{render_verb('get', self.spec.kind, id='<slug>', no_fetch=True)}",
                     "read one listed row (never triggers a fresh fetch)",
                 ),
             ]
@@ -1978,7 +1979,7 @@ class CacheBackedHandler(Handler):
             raise BadInput(
                 f"{self.spec.kind} ops require id= (the slug)",
                 next=(
-                    f"tag(kind={self.spec.kind!r}, id='<slug>', add=['topic:<name>'])"
+                    f"{render_verb('tag', self.spec.kind, id='<slug>', add=['topic:<name>'])}"
                 ),
             )
         if self.handle_routes_by_ref_id:
@@ -1990,7 +1991,7 @@ class CacheBackedHandler(Handler):
             kind=self.spec.kind,
             id=slug,
             next_hint=(
-                f"get(kind={self.spec.kind!r}, id='<query>') first to "
+                f"{render_verb('get', self.spec.kind, id='<query>')} first to "
                 "populate the cache, then tag/link the resulting slug"
             ),
         )
@@ -2090,7 +2091,7 @@ class CacheBackedHandler(Handler):
         if q is None or not q.strip():
             raise BadInput(
                 f"search requires q= for kind={self.spec.kind!r}",
-                next=f"search(kind={self.spec.kind!r}, q='your query')",
+                next=f"{render_verb('search', self.spec.kind, q='your query')}",
             )
 
         query_vec = query_vec_for(self.embedder, q, mode)
@@ -2121,11 +2122,11 @@ class CacheBackedHandler(Handler):
             body += render_next_section(
                 [
                     (
-                        f"get(kind={self.spec.kind!r}, id='<{self.example_query}>')",
+                        f"{render_verb('get', self.spec.kind, id=f'<{self.example_query}>')}",
                         populate_desc,
                     ),
                     (
-                        f"search(kind={self.spec.kind!r}, q={q!r}, page_size=50)",
+                        f"{render_verb('search', self.spec.kind, q=q, page_size=50)}",
                         "widen the lexical net",
                     ),
                 ]

@@ -68,8 +68,8 @@ def test_slice1_pair_unrelaxed_fails_only_the_relaxed_gate() -> None:
     assert _verdict(verdict, "relaxed") == "fail"
     relaxed = _gate(verdict, "relaxed")
     # Both endpoints need a relax — both edits appear in the next=.
-    assert "'cu_is'" in relaxed.next and "'cu_fs'" in relaxed.next
-    assert "'op': 'relax'" in relaxed.next and "'fidelity': 'ml'" in relaxed.next
+    assert '"cu_is"' in relaxed.next and '"cu_fs"' in relaxed.next
+    assert '"op": "relax"' in relaxed.next and '"fidelity": "ml"' in relaxed.next
     for gate in verdict.gates:
         if gate.gate == "relaxed":
             continue
@@ -108,7 +108,7 @@ def test_shuffled_labels_fail_same_atoms_with_derive_next() -> None:
     g = _gate(verdict, "same atoms")
     assert g.verdict == "fail"
     assert "O43" in g.detail and "O37" in g.detail
-    assert "derive_from" in g.next and "'cu_is'" in g.next
+    assert "derive_from" in g.next and '"cu_is"' in g.next
     # Geometry gates that need a shared label set go n/a, not garbage.
     assert _verdict(verdict, "same fixed set") == "n/a"
     assert _verdict(verdict, "distinct basins") == "n/a"
@@ -145,7 +145,7 @@ def test_fixed_flag_mismatch_fails_with_constrain_next() -> None:
     verdict = evaluate_pair(scene_is, scene_fs, fs_slug="cu_fs")
     g = _gate(verdict, "same fixed set")
     assert g.verdict == "fail"
-    assert "'op': 'constrain'" in g.next and "'cu_fs'" in g.next
+    assert '"op": "constrain"' in g.next and '"cu_fs"' in g.next
 
 
 # -- slab anchored -----------------------------------------------------------
@@ -220,7 +220,7 @@ def test_relaxed_fails_on_wrong_version_and_model_mismatch() -> None:
     )
     g = _gate(verdict, "relaxed")
     assert g.verdict == "fail"
-    assert "'model': 'chgnet'" in g.next  # re-relax the FS at the IS's model
+    assert '"model": "chgnet"' in g.next  # re-relax the FS at the IS's model
 
 
 def test_unconverged_ml_run_does_not_count() -> None:
@@ -398,7 +398,7 @@ def test_view_pair_renders_the_gate_table(structure) -> None:
         assert gate in body
     # No runs yet: the relaxed gate fails and names both relax edits.
     assert "fail" in body
-    assert "'ch_is'" in body and "'ch_fs'" in body
+    assert '"ch_is"' in body and '"ch_fs"' in body
 
 
 def test_view_pair_all_pass_after_converged_ml_runs(structure, store) -> None:

@@ -581,7 +581,7 @@ def test_source_search_args_page_walks_the_window(
     }
     p1 = runtime_with_store.dispatch("search", base)
     assert "[error:" not in p1
-    assert "'page': 2" in p1  # the continuation names args={'page': 2}
+    assert '"page": 2' in p1  # the continuation names page 2
 
     p2 = runtime_with_store.dispatch("search", {**base, "__extras__": {"page": 2}})
     assert "[error:" not in p2
@@ -613,8 +613,8 @@ def _source_window_ids(body: str) -> set[int]:
 
 
 def _advertised_window(body: str) -> tuple[str, int] | None:
-    """The first ``args={'page'|'offset': N}`` a body names, else None."""
-    m = re.search(r"args=\{[^}]*'(page|offset)': (\d+)", body)
+    """The first ``"page"|"offset": N`` a body names, else None."""
+    m = re.search(r'"(page|offset)": (\d+)', body)
     return (m.group(1), int(m.group(2))) if m else None
 
 
@@ -638,7 +638,7 @@ def test_source_search_offset_window_and_validation(
     )
     assert _source_window_ids(by_offset) == _source_window_ids(by_page)
     # An offset window continues by offset, not page.
-    assert "'offset': 4" in by_offset
+    assert '"offset": 4' in by_offset
 
     out = runtime_with_store.dispatch("search", {**base, "__extras__": {"offset": -1}})
     assert "[error:BadInput]" in out
@@ -803,7 +803,7 @@ def test_source_search_serves_replays_caller_spelling(
         },
     )
     assert not is_error, body
-    assert "'serves': 'quest:" in body
+    assert '"serves": "quest:' in body
     assert "include_ref_ids" not in body
 
 
@@ -895,7 +895,7 @@ def test_source_search_queryless_without_cohort_still_refuses(
     assert "requires q=" in body
     assert "sort= / args={'since'/'until'}" in body
     assert "since='2026-01-01'" not in body
-    assert "'since': '2026-01-01'" in body
+    assert '"since": "2026-01-01"' in body
 
 
 def test_source_search_serves_listing_pages_and_replays(
@@ -919,7 +919,7 @@ def test_source_search_serves_listing_pages_and_replays(
 
     p1, is_error = runtime_with_store.dispatch_with_status("search", base)
     assert not is_error, p1
-    assert "'serves': 'quest:" in p1
+    assert '"serves": "quest:' in p1
     assert "include_ref_ids" not in p1
 
     p2, is_error = runtime_with_store.dispatch_with_status(

@@ -74,7 +74,7 @@ class AngleMixin(RuntimeShape):
             # test_uncited_search's unfiltered-shapes sweep.
             ignored={"q"},
             shape="a view='dreamable' region render",
-            next="search(view='dreamable', n=12)",
+            next='search {"view": "dreamable", "n": 12}',
             tolerated={"page": (1,)},
         )
         store = self.hub.store
@@ -83,7 +83,9 @@ class AngleMixin(RuntimeShape):
 
         n = int(args.get("n") or args.get("page_size") or self._DREAMABLE_DEFAULT_N)
         if n < 1:
-            raise BadInput("n must be >= 1", next="search(view='dreamable', n=12)")
+            raise BadInput(
+                "n must be >= 1", next='search {"view": "dreamable", "n": 12}'
+            )
 
         kinds = self._angle_target_kinds(kind)
         seed_id, region = store.chunks.dreamable_region(kinds=kinds, n=n)
@@ -142,7 +144,7 @@ class AngleMixin(RuntimeShape):
             args,
             consumed=_ANGLE_CONSUMED,
             shape="an angle=/like= spray",
-            next="search(q='…', angle=0.5, n=8) — the spray honours "
+            next='search {"q": "…", "angle": 0.5, "n": 8} — the spray honours '
             "angle/like/q/n only; other filters need a real search",
             tolerated={"page": (1,)},
         )
@@ -153,7 +155,9 @@ class AngleMixin(RuntimeShape):
         angle = self._angle_float(args.get("angle", 1.0))
         n = int(args.get("n") or args.get("top_k") or args.get("page_size") or 8)
         if n < 1:
-            raise BadInput("n must be >= 1", next="search(q='...', angle=0.5, n=8)")
+            raise BadInput(
+                "n must be >= 1", next='search {"q": "...", "angle": 0.5, "n": 8}'
+            )
 
         kinds = self._angle_target_kinds(kind)
         seed_vec, seed_chunk_id, label = self._resolve_angle_seed(
@@ -199,7 +203,7 @@ class AngleMixin(RuntimeShape):
         except (TypeError, ValueError) as exc:
             raise BadInput(
                 f"angle must be a number in [-1, 1], got {raw!r}",
-                next="search(q='...', angle=0.5)  # 1=near, 0=orthogonal, -1=opposite",
+                next='search {"q": "...", "angle": 0.5}  # 1=near, 0=orthogonal, -1=opposite',
             ) from exc
         if not -1.0 <= angle <= 1.0:
             raise BadInput(
@@ -283,5 +287,5 @@ class AngleMixin(RuntimeShape):
 
         raise BadInput(
             "angle search requires q= or like=",
-            next="search(q='topic', angle=0.5)  or  search(like='memory:42', angle=0)",
+            next='search {"q": "topic", "angle": 0.5}  or  search {"like": "memory:42", "angle": 0}',
         )

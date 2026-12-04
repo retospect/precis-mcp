@@ -32,6 +32,7 @@ from typing import Any, ClassVar
 from precis.dispatch import Hub, InitError
 from precis.errors import BadInput, NotFound
 from precis.format import render_agent_table
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import Handler, KindSpec
 from precis.response import Response
 from precis.store.types import _CLOSED_VOCAB
@@ -56,9 +57,9 @@ class TagHandler(Handler):
         title="Tag",
         description=(
             "Discover the tag vocabulary in use across the corpus. "
-            "get(kind='tag') lists every tag with usage counts; "
-            "get(kind='tag', id='topic:co2-capture') shows metadata "
-            "and sample refs; search(kind='tag', q='...') finds tags "
+            'get {"path": "tag/get"} lists every tag with usage counts; '
+            'get {"path": "tag/get", "id": "topic:co2-capture"} shows metadata '
+            'and sample refs; search {"t": "tag", "q": "..."} finds tags '
             "by name or meaning (hybrid lexical + semantic). Read-only."
         ),
         supports_get=True,
@@ -128,10 +129,10 @@ class TagHandler(Handler):
             if scope is not None:
                 return self._render_list(scope=scope, page=page, page_size=page_size)
             raise BadInput(
-                "search(kind='tag') requires q= or scope=",
+                'search {"t": "tag"} requires q= or scope=',
                 next=(
-                    "search(kind='tag', q='your query') or "
-                    "search(kind='tag', scope='paper') to list tags on papers"
+                    'search {"t": "tag", "q": "your query"} or '
+                    'search {"t": "tag", "scope": "paper"} to list tags on papers'
                 ),
             )
 
@@ -153,9 +154,9 @@ class TagHandler(Handler):
 
         if not lex_hits and not sem_hits:
             empty_next: list[tuple[str, str]] = [
-                ("get(kind='tag')", "browse the most-used tags"),
+                ('get {"path": "tag/get"}', "browse the most-used tags"),
                 (
-                    "get(kind='skill', id='precis-tags')",
+                    'get {"path": "skill/get", "id": "precis-tags"}',
                     "learn the tag axes and rules",
                 ),
             ]
@@ -182,7 +183,7 @@ class TagHandler(Handler):
                 + render_next_section(
                     [
                         (
-                            "get(kind='skill', id='precis-tags')",
+                            'get {"path": "skill/get", "id": "precis-tags"}',
                             "the tag system and axes",
                         ),
                     ]
@@ -205,13 +206,13 @@ class TagHandler(Handler):
         top_slug = _slug_from(top[0], top[1])
         nexts.append(
             (
-                f"get(kind='tag', id={top_slug!r})",
+                f"{render_verb('get', 'tag', id=top_slug)}",
                 "metadata + sample refs for the top tag",
             )
         )
         nexts.append(
             (
-                "search(kind='tag', q='your query')",
+                'search {"t": "tag", "q": "your query"}',
                 "find tags by name or meaning",
             )
         )
@@ -224,7 +225,7 @@ class TagHandler(Handler):
                 next_args["scope"] = scope
             nexts.append(
                 (
-                    f"get(kind='tag', args={next_args!r})",
+                    f"{render_verb('get', 'tag', args=next_args)}",
                     f"next {page_size} tags",
                 )
             )
@@ -251,7 +252,7 @@ class TagHandler(Handler):
         if meta is None or resolved is None:
             raise NotFound(
                 f"tag {slug!r} not found",
-                next=(f"search(kind='tag', q={slug!r}) to find similar tags"),
+                next=(f"{render_verb('search', 'tag', q=slug)} to find similar tags"),
             )
         ns_resolved, val_resolved = resolved
         canonical_slug = _slug_from(ns_resolved, val_resolved)
@@ -304,19 +305,19 @@ class TagHandler(Handler):
             handle0 = slug0 if slug0 else id0
             nexts.append(
                 (
-                    f"get(kind={kind0!r}, id={handle0!r})",
+                    f"{render_verb('get', kind0, id=handle0)}",
                     "open a ref that carries this tag",
                 )
             )
         nexts.append(
             (
-                f"search(q='', tags=[{canonical_slug!r}])",
+                f"{render_verb('search', None, q='', tags=[canonical_slug])}",
                 "find every ref carrying this tag",
             )
         )
         nexts.append(
             (
-                "get(kind='tag')",
+                'get {"path": "tag/get"}',
                 "browse the tag vocabulary",
             )
         )
@@ -379,7 +380,7 @@ class TagHandler(Handler):
             top_slug = _slug_from(lex[0][0], lex[0][1])
             nexts.append(
                 (
-                    f"get(kind='tag', id={top_slug!r})",
+                    f"{render_verb('get', 'tag', id=top_slug)}",
                     "metadata for the top hit",
                 )
             )
@@ -387,7 +388,7 @@ class TagHandler(Handler):
             top_slug = _slug_from(sem[0][0], sem[0][1])
             nexts.append(
                 (
-                    f"get(kind='tag', id={top_slug!r})",
+                    f"{render_verb('get', 'tag', id=top_slug)}",
                     "metadata for the top hit",
                 )
             )
@@ -411,7 +412,7 @@ def _parse_slug(slug: str) -> tuple[str, str]:
     s = slug.strip()
     if not s:
         raise BadInput(
-            "tag id is empty", next="get(kind='tag', id='topic:co2-capture')"
+            "tag id is empty", next='get {"path": "tag/get", "id": "topic:co2-capture"}'
         )
     if ":" not in s:
         return ("", s)

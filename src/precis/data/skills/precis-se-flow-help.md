@@ -10,7 +10,7 @@ answers:
   - how do I compute outlet conversion or per-patch wall selectivity?
   - how do I turn a catpath TOF into a wall-rate-constant measure?
   - why does my species measure return a reason instead of a number?
-applies-to: get/edit (kind='se'); the flow pocket and species measures; wall_rate needs a trusted catpath solve serving a quest
+applies-to: se/get, se/edit; the flow pocket and species measures; wall_rate needs a trusted catpath solve serving a quest
 status: active
 tags: design
 kinds: se, material, quest
@@ -28,13 +28,7 @@ number**.
 ## Declare the chamber
 
 ```python
-edit(kind='se', id='reactor', ops=[{
-    'op': 'add_pocket', 'block': 'cell', 'name': 'flow',
-    'shape': ('flow:in=patch:cell.side3@0,0+0.006x0.001;'
-              'out=patch:cell.side1@0,0+0.006x0.001;'
-              'dv=6;species=co'),
-    'regions': [{'selector': 'patch:cell.side1@0,0+0.006x0.001'},
-                {'selector': 'patch:cell.bottom@0,0+0.09x0.028'}]}])
+create {"path": "se/edit", "id": "reactor", "ops": [{"op": "add_pocket", "block": "cell", "name": "flow", "shape": "flow:in=patch:cell.side3@0,0+0.006x0.001;out=patch:cell.side1@0,0+0.006x0.001;dv=6;species=co", "regions": [{"selector": "patch:cell.side1@0,0+0.006x0.001"}, {"selector": "patch:cell.bottom@0,0+0.09x0.028"}]}]}
 ```
 
 Token keys (all `;`-separated, `in`/`out`/`dv` required):
@@ -47,7 +41,7 @@ Token keys (all `;`-separated, `in`/`out`/`dv` required):
   `parabolic` at this layer).
 - `zplane=` — tracer tracking plane, a fraction of the gap (default
   0.99).
-- `fluid=<slug>` — a `kind='material'` row the fluid's properties are
+- `fluid=<slug>` — a `material` row the fluid's properties are
   read from: `viscosity` (Pa·s), `diffusivity` (m²/s) so far.
 - `species=<name>[,<name>…]` — the transported species names. Species
   scope on measures is the name prefix `<species>/<prop>`.
@@ -101,10 +95,7 @@ envelope, so the design's floor holes play no part, and DRC warns
 ## wall_rate — a trusted catpath TOF → k_s
 
 ```python
-edit(kind='se', id='reactor', ops=[{
-    'op': 'wall_rate', 'block': 'cell',
-    'datum': 'patch:cell.bottom@0,0+0.09x0.028',
-    'source': 'quest:<quest_id>', 'species': 'co', 'roughness': 1.0}])
+create {"path": "se/edit", "id": "reactor", "ops": [{"op": "wall_rate", "block": "cell", "datum": "patch:cell.bottom@0,0+0.09x0.028", "source": "quest:<quest_id>", "species": "co", "roughness": 1.0}]}
 ```
 
 Finds the trusted catpath solve among the refs that `serves` the quest

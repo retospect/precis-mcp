@@ -259,6 +259,7 @@ class TestNamedEnvelopeFailClosed:
             gripe_rollback: Any,
             failure_class: str | None = None,
             open_tag: str | None = None,
+            event_detail: str = "",
         ) -> None:
             failures.append((ref_id, reason))
 
@@ -360,6 +361,7 @@ class TestDispatchContextClosures:
             gripe_rollback: Any,
             failure_class: str | None = None,
             open_tag: str | None = None,
+            event_detail: str = "",
         ) -> None:
             calls.append((ref_id, reason))
 
@@ -388,6 +390,7 @@ class TestDispatchContextClosures:
             gripe_rollback: Any,
             failure_class: str | None = None,
             open_tag: str | None = None,
+            event_detail: str = "",
         ) -> None:
             calls.append((ref_id, reason, failure_class))
 
@@ -417,6 +420,7 @@ class TestDispatchContextClosures:
             gripe_rollback: Any,
             failure_class: str | None = None,
             open_tag: str | None = None,
+            event_detail: str = "",
         ) -> None:
             calls.append((ref_id, reason, open_tag))
 
@@ -427,6 +431,35 @@ class TestDispatchContextClosures:
         ctx.record_failure("child killed", open_tag="infra:child-killed")
 
         assert calls == [(9, "child killed", "infra:child-killed")]
+
+    def test_record_failure_threads_event_detail(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``ctx.record_failure(reason, event_detail=...)`` must reach the
+        ``_common.record_failure`` helper: run_slice keeps an interrupted
+        attempt's result in the failure record through it (td839260)."""
+        calls: list[tuple[int, str, str]] = []
+
+        def _spy(
+            store: Any,
+            ref_id: int,
+            reason: str,
+            *,
+            gripe_rollback: Any,
+            failure_class: str | None = None,
+            open_tag: str | None = None,
+            event_detail: str = "",
+        ) -> None:
+            calls.append((ref_id, reason, event_detail))
+
+        monkeypatch.setattr(claude_inproc, "_record_failure", _spy)
+
+        store = _FakeStore()
+        ctx = claude_inproc._build_dispatch_context(store, ref_id=9, title="t", meta={})
+        ctx.record_failure("interrupted", event_detail="partial result")
+        ctx.record_failure("plain")
+
+        assert calls == [(9, "interrupted", "partial result"), (9, "plain", "")]
 
     def test_is_cancel_requested_uses_helper(
         self, monkeypatch: pytest.MonkeyPatch

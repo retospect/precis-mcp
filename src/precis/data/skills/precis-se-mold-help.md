@@ -15,7 +15,7 @@ answers:
   - how does the molded part relate to its sla-printed mold halves?
   - how do I export the mold halves to print them?
   - what do alpha=, shrink=, margin=, phi= on the mold op mean?
-applies-to: get/edit (kind='se'); get(kind='cad', view='mold'|'stl'|'3mf'|'step'); read precis-se-help first for the op grammar; precis-se-print-help for the fdm path a fit-test prototype takes instead
+applies-to: se/get, se/edit; get {"path": "cad/get", "view": "<mold|stl|3mf|step>"}; read precis-se-help first for the op grammar; precis-se-print-help for the fdm path a fit-test prototype takes instead
 status: active
 tags: workflow, design
 kinds: se
@@ -27,7 +27,7 @@ Molding an `se` part is two fabrications: the part itself, stamped
 `molding`, and the mold the `mold` op cuts from the part's cad geometry —
 one piece block per pull, prototyped as SLA-printed halves. Read
 `precis-se-help` first for the op grammar. Everything below is
-`edit(kind='se', id=…, ops=[…])` unless it says otherwise.
+`create {"path": "se/edit", "id": "<id>", "ops": []}` unless it says otherwise.
 
 ## 1 — Choose the mode and the pull layout
 
@@ -59,22 +59,20 @@ one piece block per pull, prototyped as SLA-printed halves. Read
 ## 2 — Read the release check on the part's cad design
 
 ```python
-get(kind="cad", id="<part design>", view="mold",
-    args={"layout": "k2", "alpha": "2deg"})      # or "k3"; alpha/phi optional
-get(kind="cad", id="<part design>", view="mold",
-    args={"layout": "k3", "alpha": "2deg", "relief_fit": "clip"})
+get {"path": "cad/get", "id": "<part design>", "view": "mold", "layout": "k2", "alpha": "2deg"}      # or "k3"; alpha/phi optional
+get {"path": "cad/get", "id": "<part design>", "view": "mold", "layout": "k3", "alpha": "2deg", "relief_fit": "clip"}
 ```
 
 One row per relief leaf: undercut fraction and area, `k=3 clears` or `no
 k clears`, and a verdict (`ok`, or `FAIL` with the fix named). A PNG is
-written only for a failing leaf — or whenever `args.path` is set; `path`
+written only for a failing leaf — or whenever `file_path` is set; `file_path`
 is honoured with exactly one leaf, otherwise the file lands in the temp
 dir as `<name>.mold.<leaf>.png` (map in grayscale, undercut pixels red,
 pull centres green). Analytic faces are their own table — rows of
 `(face, draft, verdict)`, `FAIL` when the face drafts less than `alpha`.
 The `face <label>: <draft>° draft < required` wording is the mold op's
 refusal, not this view. The stored-part twin of this report is the se DRC
-rule `mold.undercut` (error), rendered in `get(kind='se')`'s findings
+rule `mold.undercut` (error), rendered in `get {"path": "se/get"}`'s findings
 table — relief leaves only; run `view='mold'` for the face rows.
 
 Args: `layout` `'k2'|'k3'` (default each leaf's recorded pull) · `alpha`
@@ -85,7 +83,7 @@ A relief leaf is a `relief:` node — `relief:<tokens>map:<sha>`, tokens
 pulls, `a` draft angle, `p` parting angle, `t` twist, the map sha last —
 and a pull-aware generator (knurl/ribs/sketch/text) stamps `k`/`a`/`p` on
 the leaf. Storing the height map itself is a store-level call
-(`put_hmap`), not one of the seven verbs today (planned): reference an
+(`put_hmap`), not one of the four tools (get, search, create, destroy) today (planned): reference an
 already-stored `map:<sha>`.
 
 ## 3 — What the undercut fraction means
@@ -158,27 +156,18 @@ molds: later; cutter radius planned).
 The `sla` family is `implemented=False` in `precis_se/modes.py`
 (planned), so the halves don't export through `view='print'` — export a
 piece design through the cad kind instead:
-`get(kind='cad', id='<piece design>', view='3mf',
-args={'path': '…'})` (also `stl`, `step`, `scad`). Print both halves in
+`get {"path": "cad/get", "id": "<piece design>", "view": "3mf", "file_path": "…"}` (also `stl`, `step`, `scad`). Print both halves in
 resin and mold the part in them; sprue/gate/runner/vent/ejector/cooling
 design is out of scope (planned).
 
 ## 7 — Worked example: mold a knob grip
 
 ```python
-edit(kind="se", id="knob", ops=[
-  {"op": "add_block", "name": "grip", "envelope": "cyl:r0.02h0.04"},
-  {"op": "realize", "block": "grip", "mode": "molding"},
-])
-edit(kind="se", id="knob", ops=[
-  {"op": "mold", "block": "grip", "layout": "halves",
-   "alpha": 0.035, "shrink": 0.005},  # rad (2°); 0.5% cavity dilation
-])
-get(kind="se", id="knob")   # findings table — mold.undercut rows if any
-get(kind="cad", id="knob-grip", view="mold",
-    args={"layout": "k2", "alpha": "2deg"})   # undercut image per leaf
-get(kind="cad", id="knob-grip-mold-0", view="3mf",
-    args={"path": "/tmp/knob-grip-mold-0.3mf"})  # the half to print
+create {"path": "se/edit", "id": "knob", "ops": [{"op": "add_block", "name": "grip", "envelope": "cyl:r0.02h0.04"}, {"op": "realize", "block": "grip", "mode": "molding"}]}
+create {"path": "se/edit", "id": "knob", "ops": [{"op": "mold", "block": "grip", "layout": "halves", "alpha": 0.035, "shrink": 0.005}]}  # rad (2°); 0.5% cavity dilation
+get {"path": "se/get", "id": "knob"}   # findings table — mold.undercut rows if any
+get {"path": "cad/get", "id": "knob-grip", "view": "mold", "layout": "k2", "alpha": "2deg"}   # undercut image per leaf
+get {"path": "cad/get", "id": "knob-grip-mold-0", "view": "3mf", "file_path": "/tmp/knob-grip-mold-0.3mf"}  # the half to print
 ```
 
 The echo names what it cut: `mold('grip'): radial layout, 2 piece(s)

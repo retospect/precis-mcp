@@ -37,11 +37,11 @@ Intro paragraph.
 
 ## Read section
 
-search(kind='gripe', q='x')
+search {"t": "gripe", "q": "x"}
 
 ## Write section {write}
 
-put(kind='gripe', id=1, text='comment')
+create {"path": "gripe/put", "id": 1, "text": "comment"}
 
 ## Another read section
 
@@ -78,7 +78,7 @@ def test_marked_h2_drops_the_body_but_keeps_its_heading() -> None:
     body, dropped = render(MARKED, "read")
     assert "## Write section\n" in body  # the slot stays (~N stability)
     assert "{write}" not in body
-    assert "put(kind='gripe', id=1" not in body
+    assert 'create {"path": "gripe/put", "id": 1' not in body
     assert "## Read section" in body
     assert "## Another read section" in body
     assert dropped == ["Write section"]
@@ -134,7 +134,7 @@ def test_write_scope_strips_section_marker_and_keeps_body() -> None:
     body, dropped = render(MARKED, "write")
     assert dropped == []
     assert "{write}" not in body
-    assert "put(kind='gripe', id=1" in body  # content kept
+    assert 'create {"path": "gripe/put", "id": 1' in body  # content kept
     assert "## Write section\n" in body
 
 
@@ -147,12 +147,12 @@ def test_inline_fence_drops_lines_and_names_enclosing_heading() -> None:
         "## Mixed\n\n"
         "read lines\n\n"
         "<!-- write -->\n"
-        "tag(kind='gripe', id=1, add=['x'])\n"
+        'create {"path": "gripe/tag", "id": 1, "add": ["x"]}\n'
         "<!-- /write -->\n\n"
         "more read\n"
     )
     body, dropped = render(text, "read")
-    assert "tag(kind='gripe'" not in body
+    assert 'create {"path": "gripe/tag"' not in body
     assert "more read" in body
     assert dropped == ["Mixed"]
     assert '"Mixed"' in body
@@ -193,16 +193,16 @@ def test_code_comment_is_not_a_heading_and_does_not_end_a_drop() -> None:
         "# T\n\n"
         "## Write section {write}\n\n"
         "```python\n"
-        "put(kind='x', id=1)\n"
+        'create {"path": "x/put", "id": 1}\n'
         "# → created id=1\n"
-        "tag(kind='x', id=1)\n"
+        'create {"path": "x/tag", "id": 1}\n'
         "```\n\n"
         "still write content\n\n"
         "## After\n\n"
         "tail\n"
     )
     body, dropped = render(text, "read")
-    assert "tag(kind='x'" not in body  # the drop runs to ## After
+    assert 'create {"path": "x/tag"' not in body  # the drop runs to ## After
     assert "still write content" not in body
     assert "## After" in body
     assert dropped == ["Write section"]
@@ -218,7 +218,7 @@ def test_code_comment_does_not_name_an_inline_fence_pointer() -> None:
         "# → done\n"
         "```\n\n"
         "<!-- write -->\n"
-        "tag(kind='x', id=1)\n"
+        'create {"path": "x/tag", "id": 1}\n'
         "<!-- /write -->\n"
     )
     body, dropped = render(text, "read")
@@ -291,7 +291,8 @@ def test_doi_queue_write_scope_names_no_unfollowable_job_call() -> None:
 
     write, _ = render(_load_skills_map()["precis-paper-help"], "write")
     assert not any(
-        line.lstrip().startswith('get(kind="job"') for line in write.splitlines()
+        line.lstrip().startswith('get {"path": "job/get"')
+        for line in write.splitlines()
     )
 
 
@@ -325,29 +326,40 @@ def test_every_skill_renders_in_both_scopes(path: Path) -> None:
 
 
 def test_gripe_create_is_not_a_write_call() -> None:
-    assert is_write_call("put(kind='gripe', text='x')") is False
-    assert is_write_call('put(kind="gripe", text="x")') is False
+    assert is_write_call('create {"path": "gripe/put", "text": "x"}') is False
+    assert is_write_call('create {"path": "gripe/put", "text": "x"}') is False
     # Multi-line shape skills use.
-    assert is_write_call('put(\n    kind="gripe",\n    text="x",\n)') is False
+    assert is_write_call('create {"path": "gripe/put", "text": "x"}') is False
 
 
 def test_gripe_put_with_write_kwargs_is_a_write_call() -> None:
-    assert is_write_call("put(kind='gripe', id=42, text='x')") is True  # comment
-    assert is_write_call("put(kind='gripe', text='x', link='skill:y')") is True
-    assert is_write_call("put(kind='gripe', text='x', tags=['t'])") is True
+    assert (
+        is_write_call('create {"path": "gripe/put", "id": 42, "text": "x"}') is True
+    )  # comment
+    assert (
+        is_write_call('create {"path": "gripe/put", "text": "x", "link": "skill:y"}')
+        is True
+    )
+    assert (
+        is_write_call('create {"path": "gripe/put", "text": "x", "tags": ["t"]}')
+        is True
+    )
 
 
 def test_other_verbs_and_kinds_are_write_calls() -> None:
-    assert is_write_call("put(kind='memory', text='x')") is True
-    assert is_write_call("edit(kind='gripe', id=1, text='x')") is True
-    assert is_write_call("delete(kind='gripe', id=1)") is True
-    assert is_write_call("tag(kind='gripe', id=1, add=['a'])") is True
-    assert is_write_call("link(kind='gripe', id=1, target='gripe:2')") is True
+    assert is_write_call('create {"path": "memory/put", "text": "x"}') is True
+    assert is_write_call('create {"path": "gripe/edit", "id": 1, "text": "x"}') is True
+    assert is_write_call('destroy {"path": "gripe/delete", "id": 1}') is True
+    assert is_write_call('create {"path": "gripe/tag", "id": 1, "add": ["a"]}') is True
+    assert (
+        is_write_call('create {"path": "gripe/link", "id": 1, "target": "gripe:2"}')
+        is True
+    )
 
 
 def test_read_verbs_are_not_write_calls() -> None:
-    assert is_write_call("get(kind='gripe', id=1)") is False
-    assert is_write_call("search(kind='gripe', q='x')") is False
+    assert is_write_call('get {"path": "gripe/get", "id": 1}') is False
+    assert is_write_call('search {"t": "gripe", "q": "x"}') is False
 
 
 # ── markers survive chunk_by_h2 and the md indexer ──────────────────
@@ -390,7 +402,7 @@ def test_read_scope_filters_body_and_inserts_pointers(
 ) -> None:
     _install_corpus(monkeypatch, {"fixture": MARKED})
     body = _serve(skill, "fixture")
-    assert "put(kind='gripe', id=1" not in body
+    assert 'create {"path": "gripe/put", "id": 1' not in body
     assert "write recipe omitted" in body
     assert '"Write section"' in body
     assert "## Another read section" in body
@@ -435,10 +447,10 @@ def test_chunk_and_toc_paths_filter(
 ) -> None:
     _install_corpus(monkeypatch, {"fixture": MARKED})
     chunks_body = _serve(skill, "fixture~0..2")
-    assert "put(kind='gripe', id=1" not in chunks_body
+    assert 'create {"path": "gripe/put", "id": 1' not in chunks_body
     assert "write recipe omitted" in chunks_body
     toc_body = _serve(skill, "fixture/toc")
-    assert "put(kind='gripe', id=1" not in toc_body
+    assert 'create {"path": "gripe/put", "id": 1' not in toc_body
 
 
 def test_scope_write_skill_serves_a_stub(
@@ -446,19 +458,19 @@ def test_scope_write_skill_serves_a_stub(
 ) -> None:
     write_only = (
         "---\nid: w-skill\ntitle: W\nsummary: write things\nscope: write\n---\n"
-        "# W\n\nput(kind='x', text='y')\n"
+        '# W\n\ncreate {"path": "x/put", "text": "y"}\n'
     )
     _install_corpus(monkeypatch, {"w-skill": write_only})
     body = _serve(skill, "w-skill")
-    assert "put(kind='x'" not in body
+    assert 'create {"path": "x/put"' not in body
     assert "write recipes omitted" in body
     assert "summary: write things" in body
     # ~N and /toc take the same stub.
-    assert "put(kind='x'" not in _serve(skill, "w-skill~0")
-    assert "put(kind='x'" not in _serve(skill, "w-skill/toc")
+    assert 'create {"path": "x/put"' not in _serve(skill, "w-skill~0")
+    assert 'create {"path": "x/put"' not in _serve(skill, "w-skill/toc")
     # Write scope serves the real body.
     monkeypatch.delenv("PRECIS_MCP_DENY_VERBS")
-    assert "put(kind='x'" in _serve(skill, "w-skill")
+    assert 'create {"path": "x/put"' in _serve(skill, "w-skill")
 
 
 def test_toc_cache_is_scoped(

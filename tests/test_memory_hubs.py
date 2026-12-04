@@ -14,6 +14,8 @@ from precis.cli.memory import SPACE_TAG, _created_id, export_memory_nodes
 from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers.memory import MemoryHandler
+from precis.mcpd.calls import parse as parse_call
+from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from precis.store import Store
 from precis.utils import handle_registry
@@ -126,7 +128,11 @@ def test_first_hop_shape_does_not_count_hub_members_as_hidden(hub: Hub) -> None:
 
 
 def _next_calls(body: str) -> list[str]:
-    return [ln for ln in body.splitlines() if "link(kind=" in ln or "tag(kind=" in ln]
+    return [
+        ln
+        for ln in body.splitlines()
+        if '"path": "memory/link"' in ln or '"path": "memory/tag"' in ln
+    ]
 
 
 def test_put_hints_nearest_hubs_when_no_part_of(hub: Hub) -> None:
@@ -140,9 +146,10 @@ def test_put_hints_nearest_hubs_when_no_part_of(hub: Hub) -> None:
     )
     out, new = resp.body, _created_id(resp)
     assert (
-        f"link(kind='memory', id='{_h(new)}', target='{_h(h1)}', rel='part-of')" in out
+        f"{render_verb('link', 'memory', id=str(_h(new)), target=str(_h(h1)), rel='part-of')}"
+        in out
     )
-    assert out.count("rel='part-of')") <= 2
+    assert out.count('"rel": "part-of"') <= 2
     # once linked, the hint goes quiet (no part-of / type / length hints)
     _part_of(store, new, h1)
     assert link_hints(handler, new) == []
@@ -155,7 +162,7 @@ def test_edit_hints_and_quiet_cases(hub: Hub) -> None:
     lone = _note(handler, "Lone", "body", "section:threads")
     assert link_hints(handler, lone) == [
         (
-            f"get(kind='memory', id='{_h(lone)}', extent='fisheye+1hop+recall')",
+            f"{render_verb('get', 'memory', id=str(_h(lone)), extent='fisheye+1hop+recall')}",
             "see this node's link and recall neighbourhood",
         )
     ]
@@ -165,10 +172,12 @@ def test_edit_hints_and_quiet_cases(hub: Hub) -> None:
     node = _note(handler, "Untyped", "body")
     _part_of(store, node, root)
     calls = [c for c, _d in link_hints(handler, node)]
-    assert calls == [f"tag(kind='memory', id='{_h(node)}', add=['section:threads'])"]
+    assert calls == [
+        f"{render_verb('tag', 'memory', id=str(_h(node)), add=['section:threads'])}"
+    ]
     out = handler.edit(id=node, mode="replace", text="z" * (_VERBATIM_CAP + 10)).body
     assert f"Memory too large ({_VERBATIM_CAP + 10} > {_VERBATIM_CAP} goal)." in out
-    assert "get(kind='skill', id='how-to-split-memory')" in out
+    assert 'get {"path": "skill/get", "id": "how-to-split-memory"}' in out
     assert "text='<summary>'" not in out
     out = handler.edit(id=node, mode="replace", text="z" * _VERBATIM_CAP).body
     assert "Memory too large" not in out
@@ -199,7 +208,7 @@ def test_edit_hints_subhub_only_past_eight_live_children(
 
     out = handler.edit(id=summary, mode="replace", text="updated summary").body
 
-    hint = f"tag(kind='memory', id='{_h(summary)}', add=['section:index'])"
+    hint = f"{render_verb('tag', 'memory', id=str(_h(summary)), add=['section:index'])}"
     assert (hint in out) == (child_count > 8 and not is_hub), out
     if child_count > 8 and not is_hub:
         assert "9 part-of children — a hub lists them uncapped" in out, out
@@ -219,7 +228,10 @@ def test_link_hints_new_subhub_on_the_target(hub: Hub, batch: bool) -> None:
         id=[ninth] if batch else ninth, target=_h(summary), rel="part-of"
     ).body
 
-    assert f"tag(kind='memory', id='{_h(summary)}', add=['section:index'])" in out
+    assert (
+        f"{render_verb('tag', 'memory', id=str(_h(summary)), add=['section:index'])}"
+        in out
+    )
     assert "9 part-of children — a hub lists them uncapped" in out
     # the link ack carries only the sub-hub hint — no filing/typing extras
     assert "type this node" not in out
@@ -240,7 +252,10 @@ def test_link_hint_failure_does_not_refuse_a_committed_link(
     out = handler.link(id=source, target=_h(target), rel="part-of").body
 
     assert out.startswith("linked"), out
-    assert f"tag(kind='memory', id='{_h(source)}', add=['section:index'])" in out
+    assert (
+        f"{render_verb('tag', 'memory', id=str(_h(source)), add=['section:index'])}"
+        in out
+    )
     assert store.links_for(source, direction="out", relation="part-of")
 
 
@@ -302,17 +317,19 @@ def test_thread_hints_unlinked_gotchas_of_its_hub(hub: Hub) -> None:
     store.add_link(src_ref_id=linked, dst_ref_id=thread, relation="qualifies")
 
     calls = [c for c, _d in link_hints(handler, thread)]
-    qual = [c for c in calls if "rel='qualifies'" in c]
+    qual = [c for c in calls if '"rel": "qualifies"' in c]
 
     want = {
-        f"link(kind='memory', id='{_h(g)}', target='{_h(thread)}', rel='qualifies')"
+        f"{render_verb('link', 'memory', id=str(_h(g)), target=str(_h(thread)), rel='qualifies')}"
         for g in (dense, sparse, body_hit)
     }
     assert set(qual) == want
     # best match first: td703300 length-normalises the lexical rank, so the
     # short chunk that is exactly the query leads and a longer title that
     # merely repeats a word no longer outranks it
-    assert [c.split("'")[3] for c in qual] == [_h(g) for g in (body_hit, sparse, dense)]
+    assert [parse_call(c)[2]["id"] for c in qual] == [
+        _h(g) for g in (body_hit, sparse, dense)
+    ]
     for g in (off, partial, runbook, linked):
         assert not any(_h(g) in c for c in qual)
 
@@ -332,10 +349,10 @@ def test_part_of_child_gets_no_qualifies_hint(hub: Hub) -> None:
     _part_of(store, gotcha, root)
 
     child_calls = [c for c, _d in link_hints(handler, child)]
-    assert not any("rel='qualifies'" in c for c in child_calls)
+    assert not any('"rel": "qualifies"' in c for c in child_calls)
 
     parent_calls = [c for c, _d in link_hints(handler, summary)]
-    assert any(_h(gotcha) in c and "rel='qualifies'" in c for c in parent_calls)
+    assert any(_h(gotcha) in c and '"rel": "qualifies"' in c for c in parent_calls)
 
 
 def test_hubless_space_ack_offers_leads_dup_line_and_roundtrip(
@@ -361,11 +378,14 @@ def test_hubless_space_ack_offers_leads_dup_line_and_roundtrip(
     )
     out, new = resp.body, _created_id(resp)
     assert (
-        f"link(kind='memory', id='{_h(new)}', target='{_h(near)}', "
-        "rel='related-to')" in out
+        f"{render_verb('link', 'memory', id=str(_h(new)), target=str(_h(near)), rel='related-to')}"
+        in out
     )
-    assert f"get(kind='memory', id='{_h(new)}', extent='fisheye+1hop+recall')" in out
-    assert "search(kind='memory', q='Pitting', view='index')" in out
+    assert (
+        f"{render_verb('get', 'memory', id=str(_h(new)), extent='fisheye+1hop+recall')}"
+        in out
+    )
+    assert 'search {"t": "memory", "q": "Pitting", "view": "index"}' in out
 
     # A near-duplicate put flags the nearest existing memory.
     dup = handler.put(
@@ -394,13 +414,13 @@ def test_hubless_leads_skip_targets_already_linked(hub: Hub) -> None:
         tags=[space],
     )
     new = _created_id(resp)
-    assert f"target='{_h(near)}', rel='related-to'" in resp.body
+    assert f'"target": "{_h(near)}", "rel": "related-to"' in resp.body
     again = handler.edit(id=new, mode="append", text=f"See [{_h(near)}].")
     assert (
         f"added related-to {_h(new)} -> {_h(near)} (generated mention edge)"
         in again.body
     )
-    assert f"target='{_h(near)}', rel='related-to'" not in again.body
+    assert f'"target": "{_h(near)}", "rel": "related-to"' not in again.body
 
     put = handler.put(
         text=f"impeller wear under pressure. See [{_h(near)}].",
@@ -411,7 +431,7 @@ def test_hubless_leads_skip_targets_already_linked(hub: Hub) -> None:
         link.dst_ref_id == near and link.meta.get("auto") == "mention"
         for link in hub.live_store.links_for(_created_id(put), direction="out")
     )
-    assert f"target='{_h(near)}', rel='related-to'" not in put.body
+    assert f'"target": "{_h(near)}", "rel": "related-to"' not in put.body
 
 
 def test_hubless_fallback_leaves_repo_dev_hub_hints_first(hub: Hub) -> None:
@@ -423,11 +443,11 @@ def test_hubless_fallback_leaves_repo_dev_hub_hints_first(hub: Hub) -> None:
         text="a stray node", title="Stray", tags=[SPACE_TAG, "section:gotchas"]
     )
     out = resp.body
-    assert f"target='{_h(hub_id)}', rel='part-of'" in out
+    assert f'"target": "{_h(hub_id)}", "rel": "part-of"' in out
     # the hub part-of hint still leads the write-path advice — the
     # round-trip search line comes after it, no hub-less related-to
-    assert out.index("rel='part-of'") < out.index("view='index'")
-    assert "rel='related-to'" not in out
+    assert out.index('"rel": "part-of"') < out.index('"view": "index"')
+    assert '"rel": "related-to"' not in out
 
 
 def test_memory_edges_render_in_their_documented_rings(hub: Hub) -> None:
@@ -685,8 +705,11 @@ def test_hub_listing_is_capped_with_a_more_line_and_reads_hooks_in_one_query(
 
     assert "  contains (9):" in out
     assert out.count("    me") == 5
-    assert f"… +4 more · get(kind='memory', id='{_h(root)}'" in out
-    assert "q='contains')" in out
+    assert (
+        f"… +4 more · {render_verb('get', 'memory', id=str(_h(root))).removesuffix('}')}"
+        in out
+    )
+    assert '"q": "contains"' in out
     assert out.splitlines()[-1].startswith("search within:")
     assert "first line" in out
     # no per-member chunk reads; the focal node's own body is read at most once
@@ -736,7 +759,7 @@ def _member_rows(body: str) -> list[str]:
 
 
 def _next_offset(body: str) -> int:
-    m = re.search(r"args=\{'offset': (\d+)", body)
+    m = re.search(r'"offset": (\d+)', body)
     assert m is not None, body
     return int(m.group(1))
 
@@ -801,7 +824,7 @@ def test_members_view_args_are_validated_and_refused_elsewhere(hub: Hub) -> None
         handler.get(id=root, view="links", offset=2)
     out = handler.get(id=root, view="members", offset=99).body
     assert "no members past offset 99" in out
-    assert "next: get(kind='memory'" in out
+    assert 'next: get {"path": "memory/get"' in out
     leaf = _note(handler, "Leaf", "x")
     assert "has no part-of members" in handler.get(id=leaf, view="members").body
 
@@ -847,7 +870,7 @@ def test_hub_eye_over_cap_names_the_members_continuation(
         "get", {"kind": "memory", "id": root, "extent": "fisheye+1hop"}, fold=True
     )
     assert "… truncated" in out
-    assert f"next: get(kind='memory', id={root}, view='members')" in out
+    assert f"next: {render_verb('get', 'memory', id=root, view='members')}" in out
 
 
 def test_members_page_size(hub: Hub) -> None:
@@ -859,7 +882,7 @@ def test_members_page_size(hub: Hub) -> None:
     first = handler.get(id=root, view="members", page_size=3)
     assert len(_member_rows(first.body)) == 3
     assert _next_offset(first.body) == 3
-    assert "'page_size': 3" in first.body
+    assert '"page_size": 3' in first.body
     second = handler.get(id=root, view="members", page_size=3, offset=3)
     assert len(_member_rows(second.body)) == 2
     assert not set(first.result_ids or []) & set(second.result_ids or [])

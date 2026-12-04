@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from precis.errors import BadInput
 from precis.format import render_agent_table
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 
 if TYPE_CHECKING:
@@ -70,8 +71,8 @@ def render_revision_diff(store: Store, ref: Ref, since: Any) -> Response:
     if since is None or str(since).strip() == "":
         raise BadInput(
             "view='diff' needs the sha to diff from",
-            next=f"get(kind={ref.kind!r}, id={ref.id}, view='history') lists "
-            "the recorded shas; then view='diff', args={'since': <sha>}",
+            next=f"{render_verb('get', ref.kind, id=ref.id, view='history')} lists "
+            'the recorded shas; then view=\'diff\', "since": "<sha>"',
         )
     diff = store.revision_diff("ref", ref.id, str(since).strip())
     if diff == "":

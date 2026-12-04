@@ -63,8 +63,8 @@ def test_meta_tag_controls_render_open_and_closed_tags(
     assert 'name="add" placeholder="+ tag"' in forms[3]
     assert "bg-accent-subtle" in html
     assert (
-        f"closed-vocab tag — remove via tag(kind='{kind}', id={ref_id}, remove=[…])"
-        in html
+        f"closed-vocab tag — remove via "
+        f'create {{"path": "{kind}/tag", "id": {ref_id}, "remove": []}}' in html
     )
     assert ">STATUS:active</span>" in html
     assert ">pinned</span>" in html

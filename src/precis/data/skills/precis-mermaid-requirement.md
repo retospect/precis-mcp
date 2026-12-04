@@ -5,7 +5,7 @@ title: precis — requirement diagram / requirements traceability / verification
 summary: a mermaid requirement diagram — requirements and what satisfies/verifies them
 answers:
   - how do I diagram requirements and what verifies or satisfies them?
-applies-to: kind='mermaid'
+applies-to: mermaid/put, mermaid/edit
 tags: [orientation, drafting]
 kinds: [mermaid]
 status: active

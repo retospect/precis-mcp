@@ -167,8 +167,11 @@ def test_view_steer_is_read_only(
     body = h.get(id="amide", view="steer", q="avoid  acid chlorides").body
     assert "no rerank yet for strategy 'avoid acid chlorides'" in body
     # The hint repeats the plan's content address so the put is a cache hit.
-    assert "put(kind='route', id='amide', target='CC(=O)NC', engine=" in body
-    assert "strategy='avoid acid chlorides')" in body
+    assert (
+        'create {"path": "route/put", "id": "amide", "target": "CC(=O)NC", "engine": '
+        in body
+    )
+    assert '"strategy": "avoid acid chlorides"}' in body
     assert _route_meta(route_store, "amide") == before
     with pytest.raises(BadInput):
         h.get(id="amide", view="steer")

@@ -157,7 +157,7 @@ class TestExtractPythonBlock:
     def test_two_blocks_without_block_names_the_arg(self) -> None:
         with pytest.raises(ScriptRefError) as ei:
             _sandbox_inputs.extract_python_block(_TWO_BLOCKS, block=None, label="md:a")
-        assert "args={'block': N}" in str(ei.value) and "next:" in str(ei.value)
+        assert '"block": "<N>"' in str(ei.value) and "next:" in str(ei.value)
 
     def test_block_two_picks_the_second(self) -> None:
         out = _sandbox_inputs.extract_python_block(_TWO_BLOCKS, block=2, label="md:a")
@@ -207,7 +207,7 @@ class TestResolveCodeRef:
         t = _markdown(root, hub_, "two", _TWO_BLOCKS)
         with pytest.raises(ScriptRefError) as ei:
             _resolve(store, root, t)
-        assert "args={'block': N}" in str(ei.value) and "next:" in str(ei.value)
+        assert '"block": "<N>"' in str(ei.value) and "next:" in str(ei.value)
 
     def test_markdown_block_two(self, store: Store, root: Path, hub_: Hub) -> None:
         t = _markdown(root, hub_, "two", _TWO_BLOCKS)
@@ -228,7 +228,7 @@ class TestResolveCodeRef:
         t = _folder(store, root, tmp_path, ["run.py"])
         with pytest.raises(ScriptRefError) as ei:
             _resolve(store, root, t)
-        assert "args={'entry': '<file>'}" in str(ei.value)
+        assert '"entry": "<file>"' in str(ei.value)
         assert "next:" in str(ei.value)
 
     def test_folder_with_entry(self, store: Store, root: Path, tmp_path: Path) -> None:
@@ -358,7 +358,7 @@ class TestValidateSubmitWithStore:
     ) -> None:
         t = _markdown(submit_env, hub_, "two", _TWO_BLOCKS)
         err = sandbox_run.validate_submit(store, params=_script_params(code_ref=t))
-        assert err is not None and "args={'block'" in err and "next:" in err
+        assert err is not None and '"block"' in err and "next:" in err
 
     def test_block_two_passes(self, store: Store, hub_: Hub, submit_env: Path) -> None:
         t = _markdown(submit_env, hub_, "two", _TWO_BLOCKS)

@@ -188,7 +188,7 @@ def test_recompute_refuses_active_non_recompute_even_after_bulk_completion(
     assert f"{active_action} is active" in receipt
     assert _job_id(receipt) == first
     assert "to finish" in receipt
-    assert "'action': 'recompute'" in receipt.split("Next:", 1)[1]
+    assert '"action": "recompute"' in receipt.split("Next:", 1)[1]
     assert _jobs(store) == jobs
     assert _artifacts(store, ref_id) == before
 
@@ -274,8 +274,8 @@ def test_pending_work_refusal_points_to_promote(
     receipt = _request(handler, ref_id, action=action)
     assert _state(receipt) == "refused"
     next_section = receipt.split("Next:", 1)[1]
-    assert "'action': 'promote'" in next_section
-    assert "'action': 'retry'" not in next_section
+    assert '"action": "promote"' in next_section
+    assert '"action": "retry"' not in next_section
     assert _jobs(store) == []
 
 

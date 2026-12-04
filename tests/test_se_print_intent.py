@@ -252,7 +252,7 @@ def test_model_group_exports_one_3mf_with_the_fastener_stand_in_as_its_own_objec
     assert not re.search(r"^(clamp|bolt)\t", fab, flags=re.M)
     assert "print group (intent model)" in fab
     assert "2 member(s), 1 stand-in(s)" in fab
-    assert "view='print' args={'block': 'assy', 'fmt': '3mf'}" in fab
+    assert 'view=\'print\' "block": "assy", "fmt": "3mf"' in fab
     assert re.search(r"^rail\t", fab, flags=re.M)  # outside the group: its own row
 
     # view='print' on the group: one frame line + per-member findings

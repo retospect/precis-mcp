@@ -7,6 +7,8 @@ import pytest
 from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers.skill import SkillHandler
+from precis.mcpd.calls import extract
+from precis.mcpd.verbcall import render_verb
 from tests._skill_corpus import _install_corpus, _md
 
 
@@ -32,13 +34,15 @@ def test_search_trailer_interpolates_top_hit_slug(skill: SkillHandler) -> None:
     ``id='<slug-from-above>'`` — mirrors the ``tag.py``
     ``_render_search_body`` pattern (interpolate the real top hit's
     slug) instead of a template the reader has to fill in by hand."""
-    import re
-
     out = skill.search(q="kind")
-    assert "id='<slug-from-above>'" not in out.body
-    m = re.search(r"get\(kind='skill', id='([^']+)'\)", out.body)
-    assert m is not None
-    top_slug = m.group(1)
+    assert "<slug-from-above>" not in out.body
+    gets = [
+        params
+        for _, tool, path, params in extract(out.body)
+        if tool == "get" and path == "skill/get"
+    ]
+    assert gets
+    top_slug = gets[0]["id"]
     before_next = out.body.split("Next:")[0]
     assert top_slug in before_next, "hint slug must be a row shown above it"
 
@@ -88,7 +92,7 @@ def test_search_empty_query_degrades_to_index(skill: SkillHandler) -> None:
     for empty in (None, "", "   "):
         resp = skill.search(q=empty)
         assert resp.body == index.body, (
-            f"search(q={empty!r}) should match skill.get() index body; "
+            f"{render_verb('search', None, q=empty)} should match skill.get() index body; "
             f"got first-line {resp.body.splitlines()[0]!r}"
         )
 
@@ -158,7 +162,7 @@ def test_search_gap_cut_trims_dominant_top(
     assert "precis-link-help" not in table
     assert "precis-tag-help" not in table
     assert "…and 2 more" in out.body
-    assert f"search(kind='skill', q={_GAP_QUERY!r}, page=2)" in out.body
+    assert f"{render_verb('search', 'skill', q=_GAP_QUERY, page=2)}" in out.body
 
 
 def test_search_gap_cut_page2_returns_hidden_rows(

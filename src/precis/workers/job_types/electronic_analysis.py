@@ -134,13 +134,12 @@ def _validate(store: Any, params: dict[str, Any]) -> None:
     except (KeyError, TypeError, ValueError) as exc:
         raise BadInput(
             f"electronic_analysis needs params.structure_ref_id (int): {exc}",
-            next="mint via put(kind='structure', id='<slug>', mode='analyze', "
-            "args={'dopant': ['<label>'], 'bonds': [...]})",
+            next='mint via create {"path": "structure/put", "id": "<slug>", "mode": "analyze", "dopant": ["<label>"], "bonds": []}',
         ) from exc
     if store.get_ref(kind="structure", id=ref_id) is None:
         raise BadInput(
             f"no structure ref #{ref_id} — nothing to analyse",
-            next="check the handle with get(kind='structure', id='<slug>')",
+            next='check the handle with get {"path": "structure/get", "id": "<slug>"}',
         )
 
 

@@ -4,7 +4,7 @@
 Registered in ~/.kimi-code/config.toml (matcher ``^(Grep|Bash)$``) by
 scripts/kimi-setup. When the agent reaches for the Grep tool or a bare
 ``rg``/``grep`` shell command inside a precis-mcp checkout, this hook runs
-the SAME pattern through ``search(kind='python', mode='pattern', ...)`` on
+the SAME pattern through ``search {"t": "python", "mode": "pattern", ...}`` on
 the local precis MCP and prints the hits plus the repo convention
 ("structure first via precis, grep second — grep is truth for code you
 changed"). Exit 0 always: the stdout rides along as context and the call
@@ -28,7 +28,7 @@ MAX_HITS = 12
 TIMEOUT_S = 20
 
 CONVENTION = (
-    "precis python kind first: search(kind='python', mode='pattern', q=...) "
+    'precis python kind first: search {"t": "python", "mode": "pattern", "q": ...} '
     "answers over the indexed tree (signatures, callers, callees) — grep "
     "second, and grep is truth for code you changed. If the python kind "
     "missed what you needed, file a gripe for the missing feature."
@@ -87,7 +87,7 @@ def _post(payload: dict, token: str, session: str | None) -> dict | None:
 
 
 def _search_python_kind(pattern: str) -> list[str]:
-    """Run the pattern through search(kind='python', mode='pattern').
+    """Run the pattern through search {"t": "python", "mode": "pattern"}.
 
     Returns rendered hit lines; [] on any failure (fail-open).
     """
@@ -116,20 +116,30 @@ def _search_python_kind(pattern: str) -> list[str]:
         token,
         session,
     )
+    listed = _post(
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        token,
+        session,
+    )
+    tools = (listed or {}).get("result", {}).get("tools")
+    if not isinstance(tools, list):
+        return []
+    arguments = {
+        "kind": "python",
+        "mode": "pattern",
+        "q": pattern,
+        "page_size": MAX_HITS,
+    }
+    # This --no-project hook sends only this search. Its standalone
+    # equivalent of to_wire lifts the selector; every other field is flat.
+    if any(isinstance(t, dict) and t.get("name") == "create" for t in tools):
+        arguments["t"] = arguments.pop("kind")
     doc = _post(
         {
             "jsonrpc": "2.0",
-            "id": 1,
+            "id": 2,
             "method": "tools/call",
-            "params": {
-                "name": "search",
-                "arguments": {
-                    "kind": "python",
-                    "mode": "pattern",
-                    "q": pattern,
-                    "page_size": MAX_HITS,
-                },
-            },
+            "params": {"name": "search", "arguments": arguments},
         },
         token,
         session,

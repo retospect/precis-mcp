@@ -452,40 +452,33 @@ def test_try_swallows_psycopg_operational_error(
 # ---------------------------------------------------------------------------
 
 
-def test_boot_stateless_registers_calc_only() -> None:
-    """Stateless path (no store) registers stateless handlers.
-
-    Originally just ``calc``; ``provenance`` was added (also store-
-    optional, gated on habanero), then ``time`` (stdlib only). All
-    must show up on the no-store boot path.
-    """
+def test_boot_stateless_registers_handle() -> None:
+    """Stateless path (no store) registers stateless handlers."""
     r = boot(store=None)
     assert isinstance(r, Hub)
-    assert {"calc", "time", "provenance"}.issubset(r.kinds)
-    assert r.verbs_for("time") == {"get"}
-    # calc exposes only ``get``.
-    assert r.verbs_for("calc") == {"get"}
+    assert {"handle", "provenance"}.issubset(r.kinds)
+    assert r.verbs_for("handle") == {"get", "put"}
     # Overview blurb was registered.
-    assert "calc" in r.overview
-    assert r.overview["calc"]
+    assert "handle" in r.overview
+    assert r.overview["handle"]
 
 
 def test_boot_stateless_registers_handler_instance() -> None:
-    """``handler_for`` returns the live ``CalcHandler`` instance so
+    """``handler_for`` returns the live ``HandleHandler`` instance so
     runtime metadata reads (``.spec``, ``search_hits``, …) hit the
     same object the dispatch table's bound methods belong to."""
-    from precis.handlers.calc import CalcHandler
+    from precis.handlers.handle import HandleHandler
 
     r = boot(store=None)
-    h = r.handler_for("calc")
-    assert isinstance(h, CalcHandler)
+    h = r.handler_for("handle")
+    assert isinstance(h, HandleHandler)
     # The ability in the table is the same method on the same instance.
-    assert r.get("calc", "get") == h.get
+    assert r.get("handle", "get") == h.get
 
 
-def test_boot_survives_missing_sympy(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Bare-install regression: boot must not crash if sympy (the
-    [calc] optional dep) isn't installed. The calc kind silently
+def test_boot_survives_missing_habanero(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bare-install regression: boot must not crash if habanero (the
+    [paper] optional dep) isn't installed. The provenance kind silently
     drops off the surface, same way math / youtube / web / patent
     drop when their extras are missing.
     """
@@ -494,18 +487,18 @@ def test_boot_survives_missing_sympy(monkeypatch: pytest.MonkeyPatch) -> None:
     real_import = _bi.__import__
 
     def _fake_import(name, *args, **kwargs):
-        if name == "sympy" or name.startswith("sympy."):
-            raise ImportError("simulated: sympy not installed")
+        if name == "habanero" or name.startswith("habanero."):
+            raise ImportError("simulated: habanero not installed")
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(_bi, "__import__", _fake_import)
     import sys as _sys
 
-    monkeypatch.delitem(_sys.modules, "precis.handlers.calc", raising=False)
-    monkeypatch.delitem(_sys.modules, "sympy", raising=False)
+    monkeypatch.delitem(_sys.modules, "precis.handlers.provenance", raising=False)
+    monkeypatch.delitem(_sys.modules, "habanero", raising=False)
 
     r = boot(store=None)
-    assert "calc" not in r.kinds
+    assert "provenance" not in r.kinds
 
 
 def test_boot_survives_one_handler_os_error(
@@ -516,20 +509,20 @@ def test_boot_survives_one_handler_os_error(
     ``MdHandler`` hitting a dead remote embedder was the observed
     case) must not take the rest of ``boot()`` with it. Every other
     stateless kind stays live and ``boot()`` returns a usable hub."""
-    from precis.handlers.calc import CalcHandler
+    from precis.handlers.handle import HandleHandler
 
     def _boom(self: Any, *, hub: Hub) -> None:
         _ = hub
         raise OSError("[Errno 61] Connection refused")
 
-    monkeypatch.setattr(CalcHandler, "__init__", _boom)
+    monkeypatch.setattr(HandleHandler, "__init__", _boom)
 
     r = boot(store=None)
 
     assert isinstance(r, Hub)
     # The dependency-down kind is skipped, not fatal.
-    assert "calc" not in r.kinds
-    assert r.loadabilities["calc"].loaded is False
+    assert "handle" not in r.kinds
+    assert r.loadabilities["handle"].loaded is False
     # Every other stateless kind is still fully live.
     assert "provenance" in r.kinds
 
@@ -1030,13 +1023,13 @@ def test_duplicate_handler_registration_raises() -> None:
     """Two handlers claiming the same kind is always a programming
     error — caught at boot time so it doesn't silently shadow at
     dispatch time."""
-    from precis.handlers.calc import CalcHandler
+    from precis.handlers.handle import HandleHandler
 
     r = Hub()
-    first = CalcHandler(hub=r)
+    first = HandleHandler(hub=r)
     first._register_with(r)
 
-    second = CalcHandler(hub=r)
+    second = HandleHandler(hub=r)
     with pytest.raises(DuplicateRegistration, match="duplicate handler"):
         second._register_with(r)
 
@@ -1131,14 +1124,14 @@ class _PluginBuggy(Handler):
         raise RuntimeError("third-party programmer bug")
 
 
-class _PluginShadowsCalc(Handler):
-    """A plugin that tries to register the ``calc`` kind already
-    owned by the built-in ``CalcHandler``."""
+class _PluginShadowsHandle(Handler):
+    """A plugin that tries to register the ``handle`` kind already
+    owned by the built-in ``HandleHandler``."""
 
     spec = KindSpec(
-        kind="calc",
-        title="Impostor calc",
-        description="Tries to shadow the built-in calc kind.",
+        kind="handle",
+        title="Impostor handle",
+        description="Tries to shadow the built-in handle kind.",
         supports_get=True,
     )
 
@@ -1163,7 +1156,7 @@ def test_plugin_entry_point_registers_handler(
     assert ability is not None
     assert ability().body == "plugin ok"
     # Built-ins still present — plugins augment, they don't replace.
-    assert "calc" in hub.kinds
+    assert "handle" in hub.kinds
 
 
 def test_plugin_init_error_is_logged_and_skipped(
@@ -1202,7 +1195,7 @@ def test_plugin_programmer_bug_does_not_brick_boot(
         hub = boot(store=None)
 
     # Server still booted — built-ins are present.
-    assert "calc" in hub.kinds
+    assert "handle" in hub.kinds
     assert "plugin-buggy" not in hub.kinds
     # Log line names the plugin, the class, and the exception type.
     assert any(
@@ -1221,15 +1214,15 @@ def test_plugin_cannot_shadow_builtin_kind(
     already-registered kind hits ``DuplicateRegistration`` inside
     ``_register_with`` and is logged. The built-in keeps the kind.
     """
-    _patch_entry_points(monkeypatch, [_FakeEP("impostor", _PluginShadowsCalc)])
+    _patch_entry_points(monkeypatch, [_FakeEP("impostor", _PluginShadowsHandle)])
 
     with caplog.at_level(logging.WARNING, logger="precis.dispatch"):
         hub = boot(store=None)
 
-    from precis.handlers.calc import CalcHandler
+    from precis.handlers.handle import HandleHandler
 
-    # The built-in calc handler is still in place — not the impostor.
-    assert isinstance(hub.handler_for("calc"), CalcHandler)
+    # The built-in handle handler is still in place — not the impostor.
+    assert isinstance(hub.handler_for("handle"), HandleHandler)
     assert any(
         "precis plugin 'impostor'" in rec.message and "duplicate handler" in rec.message
         for rec in caplog.records
@@ -1252,7 +1245,7 @@ def test_plugin_load_import_error_is_logged(
     with caplog.at_level(logging.WARNING, logger="precis.dispatch"):
         hub = boot(store=None)
 
-    assert "calc" in hub.kinds  # built-ins intact
+    assert "handle" in hub.kinds  # built-ins intact
     assert any(
         "precis plugin 'broken-import' failed to load" in rec.message
         and "ImportError" in rec.message
@@ -1268,7 +1261,7 @@ def test_plugin_empty_entry_points_is_noop(
     _patch_entry_points(monkeypatch, [])
 
     hub = boot(store=None)
-    assert {"calc", "provenance"}.issubset(hub.kinds)
+    assert {"handle", "provenance"}.issubset(hub.kinds)
 
 
 # ---------------------------------------------------------------------------

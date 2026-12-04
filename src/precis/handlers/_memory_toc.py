@@ -44,6 +44,7 @@ from typing import TYPE_CHECKING, Any
 
 from precis._result_budget import result_context_cap
 from precis.errors import BadInput
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.store import Tag
 from precis.store._chunks_ops import _OR_TSQUERY, _or_retry
@@ -115,9 +116,9 @@ def _compile_tags(
             "view='toc' needs at least one positive tags= entry — "
             "the tag defines the forest",
             next=[
-                "get(kind='memory', id='/toc') — the whole-graph TOC "
+                'get {"path": "memory/get", "id": "/toc"} — the whole-graph TOC '
                 "(every root, no tag filter)",
-                "search(kind='memory', tags=['spec:*'], view='toc') — one tag's forest",
+                'search {"t": "memory", "tags": ["spec:*"], "view": "toc"} — one tag\'s forest',
             ],
         )
     return pos, neg
@@ -445,7 +446,7 @@ def render_tag_toc(
         raise BadInput(
             f"page=/page_size= must be integers, got page={page!r} "
             f"page_size={page_size!r}",
-            next="search(kind='memory', tags=['spec:*'], view='toc')",
+            next='search {"t": "memory", "tags": ["spec:*"], "view": "toc"}',
         ) from None
     forest = _forest(
         store,
@@ -458,21 +459,6 @@ def render_tag_toc(
     if active_q:
         matched = _q_roots(store, [root for root, _ in forest], active_q)
         forest = [(root, n) for root, n in forest if root in matched]
-    args_echo = [f"'page': {page + 1}", f"'page_size': {page_size}"]
-    if active_q:
-        args_echo.append(f"'q': {q!r}")
-    if under is not None:
-        args_echo.append(f"'under': {under!r}")
-        if depth is not None:
-            args_echo.append(f"'depth': {depth!r}")
-    elif include_ref_ids is not None:
-        args_echo.append(
-            f"'include_ref_ids': {sorted({int(i) for i in include_ref_ids})}"
-        )
-    if exclude_ref_ids:
-        args_echo.append(
-            f"'exclude_ref_ids': {sorted({int(i) for i in exclude_ref_ids})}"
-        )
     label = f" tagged {list(tags or [])}"
     empty = f"no memory entries tagged {list(tags or [])} start a tree"
     if active_q:
@@ -490,8 +476,29 @@ def render_tag_toc(
             # filter — ``~``/``=OPEN:`` emissions don't parse back,
             # so replaying them changed the filter and dropped the
             # rest of the results (gr802627 review).
-            f"search(kind='memory', tags={list(tags or [])!r}, view='toc', "
-            f"args={{{', '.join(args_echo)}}})"
+            f"{
+                render_verb(
+                    'search',
+                    'memory',
+                    tags=list(tags or []),
+                    view='toc',
+                    page=page + 1,
+                    page_size=page_size,
+                    q=q if active_q else None,
+                    under=under,
+                    depth=depth if under is not None else None,
+                    include_ref_ids=(
+                        sorted({int(i) for i in include_ref_ids})
+                        if under is None and include_ref_ids is not None
+                        else None
+                    ),
+                    exclude_ref_ids=(
+                        sorted({int(i) for i in exclude_ref_ids})
+                        if exclude_ref_ids
+                        else None
+                    ),
+                )
+            }"
         ),
     )
 
@@ -516,7 +523,7 @@ def render_kind_toc(
         raise BadInput(
             f"page=/page_size= must be integers, got page={page!r} "
             f"page_size={page_size!r}",
-            next="get(kind='memory', id='/toc')",
+            next='get {"path": "memory/get", "id": "/toc"}',
         ) from None
     forest = _forest(store, [], [], include_ref_ids=None, exclude_ref_ids=None)
     return _forest_page(
@@ -527,8 +534,7 @@ def render_kind_toc(
         page=n_page,
         page_size=n_size,
         more=(
-            "get(kind='memory', id='/toc', "
-            f"args={{'page': {n_page + 1}, 'page_size': {n_size}}})"
+            f"{render_verb('get', 'memory', id='/toc', page=(n_page + 1), page_size=n_size)}"
         ),
     )
 
@@ -653,7 +659,7 @@ def render_node_toc(
     rows under the byte budget. ``page_size`` caps the number of rows
     per page, as in ``view='members'``.
     """
-    next_call = f"get(kind='memory', id={ref.id}, view='toc')"
+    next_call = f"{render_verb('get', 'memory', id=ref.id, view='toc')}"
     off = _integer(offset, "offset", minimum=0, next_call=next_call)
     n_size = (
         _integer(page_size, "page_size", minimum=1, next_call=next_call)
@@ -667,7 +673,7 @@ def render_node_toc(
             "depth",
             minimum=1,
             next_call=(
-                f"{next_call}, args={{'depth': 1}}) — depth=1 lists the "
+                f'{next_call}, "depth": 1) — depth=1 lists the '
                 "node and its direct members"
             ),
         )
@@ -749,14 +755,19 @@ def render_node_toc(
     header = f"# memory {_handle(ref.id)} — TOC · {total} in subtree{depth_note}"
     body = header + "\n" + "\n".join(lines)
     if end < total:
-        args = f"'offset': {end}"
-        if n_size is not None:
-            args += f", 'page_size': {n_size}"
-        if n_depth is not None:
-            args += f", 'depth': {n_depth}"
         body += (
-            f"\n… {end} of {total} shown — next: get(kind='memory', "
-            f"id={ref.id}, view='toc', args={{{args}}})"
+            f"\n… {end} of {total} shown — next: "
+            f"{
+                render_verb(
+                    'get',
+                    'memory',
+                    id=ref.id,
+                    view='toc',
+                    offset=end,
+                    page_size=n_size,
+                    depth=n_depth,
+                )
+            }"
         )
     if non_memory:
         body += (

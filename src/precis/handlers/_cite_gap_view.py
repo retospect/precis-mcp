@@ -25,6 +25,7 @@ from precis.errors import BadInput
 from precis.format import render_agent_table
 from precis.handlers._interpret import interpreted
 from precis.handlers._slice_args import slice_window
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 
 if TYPE_CHECKING:
@@ -45,17 +46,15 @@ def render_cite_gap_view(
     if unknown:
         raise BadInput(
             f"view='cite-gap' doesn't take args keys {unknown}",
-            next="get(kind='draft', id='<slug>', view='cite-gap', "
-            "args={'page': 1, 'page_size': 25})",
+            next='get {"path": "draft/get", "id": "<slug>", "view": "cite-gap", "page": 1, "page_size": 25}',
         )
     offset, size, readings = slice_window(
-        a, where="get(kind='draft', view='cite-gap')", coerce=True
+        a, where='get {"path": "draft/get", "view": "cite-gap"}', coerce=True
     )
     if size is not None and size < 1:
         raise BadInput(
             f"args page_size must be ≥ 1, got {size}",
-            next="get(kind='draft', id='<slug>', view='cite-gap', "
-            "args={'page_size': 25})",
+            next='get {"path": "draft/get", "id": "<slug>", "view": "cite-gap", "page_size": 25}',
         )
 
     report = compute_cite_gap(store, ref)
@@ -83,7 +82,7 @@ def render_cite_gap_view(
     if not report.covers:
         lines.append(
             "(no coverage — nothing to audit against. Declare it: "
-            "edit(kind='draft', id='<slug>', meta={'covers': ['<slug>', …]}), "
+            'create {"path": "draft/edit", "id": "<slug>", "meta": {"covers": ["<slug>"]}}, '
             "or tag the draft topic:<slug>, or cite papers the classifier "
             "already tagged — ≥20% of cited papers sharing a category covers "
             "it)"
@@ -136,24 +135,24 @@ def render_cite_gap_view(
             if withheld:
                 nxt_off = offset + len(shown)
                 nxt_args = (
-                    f"{{'page': {nxt_off // cap + 1}, 'page_size': {cap}}}"
+                    {"page": nxt_off // cap + 1, "page_size": cap}
                     if nxt_off % cap == 0
-                    else f"{{'offset': {nxt_off}, 'limit': {cap}}}"
+                    else {"offset": nxt_off, "limit": cap}
                 )
-                nxt = (
-                    f" — next: get(kind='draft', id={slug!r}, "
-                    f"view='cite-gap', args={nxt_args})"
+                nxt_call = render_verb(
+                    "get", "draft", id=slug, view="cite-gap", args=nxt_args
                 )
+                nxt = f" — next: {nxt_call}"
             lines.append(f"\n({span}{nxt})")
 
     lines.append("")
     lines.append(
         "(score = classifier confidence × recency (730-day half-life) × "
         "corpus support · suggest = the section heading whose covers match "
-        "strongest · dismiss: put(kind='draft', id="
-        f"'{slug}', args={{'cite_gap_dismiss': 'pa<N>', 'reason': '…'}}) "
+        f"strongest · dismiss: {render_verb('put', 'draft', id=str(slug), cite_gap_dismiss='pa<N>', reason='…')}"
+        f" "
         "writes an off-topic-for verdict · per-section coverage: "
-        "edit(kind='draft', id='dc<heading>', covers=[…]) · the cite_gap "
+        'create {"path": "draft/edit", "id": "dc<heading>", "covers": []} · the cite_gap '
         "pass restamps this after classify_topics runs)"
     )
     return interpreted(Response(body="\n".join(lines)), readings)

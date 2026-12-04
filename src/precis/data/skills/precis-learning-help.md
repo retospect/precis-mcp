@@ -8,7 +8,7 @@ answers:
   - how do I see my study activity calendar?
   - how do I change my suggested study duration or timezone?
   - why does the shared agent MCP refuse private learning data?
-applies-to: get/put/edit (kind='learning')
+applies-to: learning/get, learning/put, learning/edit
 kinds: [learning]
 status: active
 tags: [workflow, addressing]
@@ -26,10 +26,10 @@ mint another if lost. Revoke an individual token from Account. An install-wide
 token, slice grant, stdio actor or owner argument does not identify a learner.
 
 A personal token permits calls to your own learning and GTD data. It also
-permits `get(kind='skill', id='precis-learning-help')`,
-`get(kind='profile', id='me')` (which shows your key-memory handle) and one
-read of your own key memory, `get(kind='memory', id='me<N>')`. These reads
-take no `view`, `args` or other keys.
+permits `get {"path": "skill/get", "id": "precis-learning-help"}`,
+`get {"path": "profile/get", "id": "me"}` (which shows your key-memory handle) and one
+read of your own key memory, `get {"path": "memory/get", "id": "me<N>"}`. These reads
+take no `view` or other keys.
 
 Personal calls use the streamable HTTP transport with SDK session ownership.
 Start a new MCP session when changing users or switching between an install
@@ -40,10 +40,10 @@ the check. Legacy SSE cannot carry private learning calls.
 ## Read your activity and settings
 
 ```python
-get(kind="learning")  # private activity, 84 days by default
-get(kind="learning", id="/activity", args={"days": 14})  # 1..90
-get(kind="learning", id="/settings")
-get(kind="learning", id="le123")  # an event handle returned by your check-in
+get {"path": "learning/get"}  # private activity, 84 days by default
+get {"path": "learning/get", "id": "/activity", "days": 14}  # 1..90
+get {"path": "learning/get", "id": "/settings"}
+get {"path": "learning/get", "id": "le123"}  # an event handle returned by your check-in
 ```
 
 The calendar counts answers submitted from **Current context** on the Learning
@@ -58,12 +58,7 @@ records have no general refs/chunks, tags, graph links or search index.
 ## Optionally record study or rest
 
 ```python
-put(kind="learning", id="/checkin", args={
-    "status": "studied",
-    "minutes": 12,
-    "note": "Read the methods section and tried explaining the main figure.",
-    "idempotency_key": "f3081257-60f1-4100-b269-0b0040449175",
-})
+create {"path": "learning/put", "id": "/checkin", "status": "studied", "minutes": 12, "note": "Read the methods section and tried explaining the main figure.", "idempotency_key": "f3081257-60f1-4100-b269-0b0040449175"}
 ```
 
 Omit date for today in your configured timezone; supply date="2026-11-04" to
@@ -77,22 +72,14 @@ the earlier entry in your history. Automatic counts stay with the day. Omit
 minutes for a rest check-in.
 
 ```python
-put(kind="learning", id="/checkin", args={
-    "status": "rest",
-    "idempotency_key": "d28c553d-d1f1-463b-8a59-f5cb8269bd22",
-})
+create {"path": "learning/put", "id": "/checkin", "status": "rest", "idempotency_key": "d28c553d-d1f1-463b-8a59-f5cb8269bd22"}
 ```
 
 ## Adjust guidance
 
 ```python
-edit(kind="learning", id="/settings", mode="replace", args={
-    "timezone": "Europe/Dublin",
-    "typical_session_minutes": 30,
-})
-edit(kind="learning", id="/settings", mode="replace", args={
-    "typical_session_minutes": None,
-})
+create {"path": "learning/edit", "id": "/settings", "mode": "replace", "timezone": "Europe/Dublin", "typical_session_minutes": 30}
+create {"path": "learning/edit", "id": "/settings", "mode": "replace"}
 ```
 
 Thirty minutes is an editable suggestion, never a quota, cutoff or requirement

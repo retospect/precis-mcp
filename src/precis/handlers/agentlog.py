@@ -217,7 +217,7 @@ class AgentLogHandler(NumericRefHandler):
         if kind is not None:
             raise BadInput(
                 "kind= filter applies only to id='/traces'",
-                next="get(kind='agentlog', id='/traces', args={'since': '90d'})",
+                next='get {"path": "agentlog/get", "id": "/traces", "since": "90d"}',
             )
         if (r := self._route_find(id=id, view=view, q=q)) is not None:
             return r
@@ -251,9 +251,9 @@ class AgentLogHandler(NumericRefHandler):
         elif limit is not None:
             raise BadInput(
                 "limit= only applies to "
-                "get(kind='agentlog', id=<N>, view='calls'), "
+                'get {"path": "agentlog/get", "id": "<N>", "view": "calls"}, '
                 "id='/calls?…', id='/sessions?…' or id='/scope?…'",
-                next="get(kind='agentlog', id=<N>, view='calls', limit=50)",
+                next='get {"path": "agentlog/get", "id": "<N>", "view": "calls", "limit": 50}',
             )
         return super().get(id=id, view=view, q=q, since=since, **_kw)
 
@@ -280,7 +280,7 @@ class AgentLogHandler(NumericRefHandler):
             raise BadInput(
                 f"unknown /traces filters: {', '.join(unknown)}",
                 options=["since", "kind", "page_size"],
-                next="get(kind='agentlog', id='/traces?since=90d&kind=memory')",
+                next='get {"path": "agentlog/get", "id": "/traces?since=90d&kind=memory"}',
             )
         hours = _parse_logs_int(
             params.get("since"),
@@ -298,7 +298,7 @@ class AgentLogHandler(NumericRefHandler):
         if hours <= 0 or limit <= 0:
             raise BadInput(
                 "since and page_size must be positive",
-                next="get(kind='agentlog', id='/traces?since=90d&page_size=50')",
+                next='get {"path": "agentlog/get", "id": "/traces?since=90d&page_size=50"}',
             )
         clauses = [
             "kind = 'agentlog'",
@@ -406,8 +406,7 @@ class AgentLogHandler(NumericRefHandler):
             raise BadInput(
                 f"unknown /calls filter(s): {', '.join(unknown)}",
                 options=sorted(_CALLS_FILTER_KEYS),
-                next="get(kind='agentlog', id='/calls?kind=paper"
-                "&view=toc&errors=1&since=168&limit=25')",
+                next='get {"path": "agentlog/get", "id": "/calls?kind=paper&view=toc&errors=1&since=168&limit=25"}',
             )
 
         since_hours = _parse_logs_int(
@@ -515,7 +514,7 @@ class AgentLogHandler(NumericRefHandler):
             body += render_next_section(
                 [
                     (
-                        "get(kind='agentlog', id='/calls?since=720')",
+                        'get {"path": "agentlog/get", "id": "/calls?since=720"}',
                         "widen the window to the 30d retention floor",
                     ),
                 ]
@@ -545,7 +544,7 @@ class AgentLogHandler(NumericRefHandler):
             raise BadInput(
                 f"unknown /sessions filter(s): {', '.join(unknown)}",
                 options=sorted(_SESSIONS_FILTER_KEYS),
-                next="get(kind='agentlog', id='/sessions?since=168&page_size=50')",
+                next='get {"path": "agentlog/get", "id": "/sessions?since=168&page_size=50"}',
             )
 
         since_hours = _parse_logs_int(
@@ -613,7 +612,7 @@ class AgentLogHandler(NumericRefHandler):
             body += render_next_section(
                 [
                     (
-                        "get(kind='agentlog', id='/sessions?since=720')",
+                        'get {"path": "agentlog/get", "id": "/sessions?since=720"}',
                         "widen the window to the 30d retention floor",
                     ),
                 ]
@@ -662,7 +661,7 @@ class AgentLogHandler(NumericRefHandler):
             raise BadInput(
                 f"unknown /scope filter(s): {', '.join(unknown)}",
                 options=sorted(_SCOPE_FILTER_KEYS),
-                next="get(kind='agentlog', id='/scope?since=24')",
+                next='get {"path": "agentlog/get", "id": "/scope?since=24"}',
             )
 
         since_hours = _parse_logs_int(
@@ -776,7 +775,7 @@ class AgentLogHandler(NumericRefHandler):
             body += render_next_section(
                 [
                     (
-                        "get(kind='agentlog', id='/scope?since=168')",
+                        'get {"path": "agentlog/get", "id": "/scope?since=168"}',
                         "widen the window before arming enforce",
                     ),
                 ]

@@ -1,0 +1,8 @@
+def render(ref, kind, handle):
+    return (
+        f"{kind} {ref.id} has no body. "
+        "Next: "
+        f"get(kind={kind!r}, id={handle!r}, view='toc')"
+        " or "
+        f"search(kind={kind!r}, q={ref.title!r}, limit=5)."
+    )

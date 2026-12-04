@@ -7,7 +7,7 @@ answers:
   - what does a TOON-formatted tool response look like?
   - how do I parse a TOON table programmatically?
   - when does a TOON cell get quoted?
-applies-to: tabular responses from search, get(view='toc'), and list views
+applies-to: tabular responses from search, view="toc" reads, and list views
 tags: [addressing, verbs]
 status: active
 ---
@@ -45,8 +45,8 @@ pc14	z-scheme, heterojunction, photocatalysis
 ```
 
 One row per hit. The `handle` column now carries the universal handle
-(`pc<chunk_id>`, e.g. `pc14`) — paste it straight into `get(id='<handle>')`
-(the `pc` prefix infers the kind). Order is the relevance signal.
+(`pc<chunk_id>`, e.g. `pc14`) — paste it straight into `get {"path": "paper/get", "id": "<handle>"}`
+(the `pc` prefix names the kind, `paper`, in the path). Order is the relevance signal.
 
 ## TOC shape
 
@@ -64,7 +64,7 @@ One row per cluster. The TOC `handle` column is a **cluster range**
 rendered in the legacy `slug~A..B` selector form — a TOC-specific
 shorthand for a span of chunks, not a universal chunk handle (those
 are the `pc<chunk_id>` handles search hits carry, above). Pass the
-range to `get` to read the span, or to `get(..., view='toc')` to drill
+range to `get` to read the span, or to `get {"path": "paper/get", "id": "<range>", "view": "toc"}` to drill
 further.
 
 ## Recovering an oversized table

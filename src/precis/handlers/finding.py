@@ -124,6 +124,7 @@ from precis.handlers._finding_common import (
     multi_article_advisory,
 )
 from precis.identity import make_finding_paper_id, make_pub_id
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import KindSpec
 from precis.response import Response
 from precis.store.types import (
@@ -218,7 +219,7 @@ def _refuse_hand_set_established(
                     options=["STATUS:tracing", "STATUS:acquiring"],
                     next=(
                         "register the source so the worker chases it: "
-                        "get(kind='skill', id='precis-finding-help') "
+                        'get {"path": "skill/get", "id": "precis-finding-help"} '
                         "(put a finding with its provenance/wants); the "
                         "worker sets STATUS:established once grounded"
                     ),
@@ -251,7 +252,7 @@ class FindingHandler(AuditedRetirementHandler):
             "Chain head over a citation chase to a primary source. Carries "
             "claim + setup context + the begat chain of derived-from links. "
             "Read for 'what evidence do we have for X under setup Y?'; "
-            "written by put() (initial cite) and extended by the chase "
+            'written by create {"path": "finding/put"} (initial cite) and extended by the chase '
             "worker. Never citable externally — pub_id is a placeholder "
             "that precis resolve substitutes for the primary paper's "
             "cite_key at finalisation."
@@ -290,8 +291,7 @@ class FindingHandler(AuditedRetirementHandler):
         if not text:
             raise BadInput(
                 "a finding dry run needs the claim — pass title= and/or body=",
-                next="put(kind='finding', title='claim', body='claim text', "
-                "dry_run=True)",
+                next='create {"path": "finding/put", "title": "claim", "body": "claim text", "dry_run": true}',
             )
         space = next((f"SPACE:{t.value}" for t in tags if t.prefix == "SPACE"), None)
         dups = _put_preview.nearest_duplicates(self, text, kind=self.kind, space=space)
@@ -468,7 +468,7 @@ class FindingHandler(AuditedRetirementHandler):
         if any(value is not None for value in (proposed, source_handle, demand, apply)):
             raise BadInput(
                 "proposed=, source_handle=, demand= and apply= require directed mint mode",
-                next="put(kind='finding', mode='directed_mint', proposed='...', source_handle='pc123')",
+                next='create {"path": "finding/put", "mode": "directed_mint", "proposed": "...", "source_handle": "pc123"}',
             )
         # A3 covers the ``tag`` verb; the same refusal applies to the
         # create-time ``tags=`` shortcut — otherwise ``put`` would mint
@@ -490,8 +490,7 @@ class FindingHandler(AuditedRetirementHandler):
             raise BadInput(
                 "STATUS:staged requires only cited_in=, without another creation "
                 "mode or STATUS tag",
-                next="put(kind='finding', title='claim', body='quoted text', "
-                "cited_in='https://example.org/source', tags=['STATUS:staged'])",
+                next='create {"path": "finding/put", "title": "claim", "body": "quoted text", "cited_in": "https://example.org/source", "tags": ["STATUS:staged"]}',
             )
 
         body_text = body if body is not None else text
@@ -542,9 +541,7 @@ class FindingHandler(AuditedRetirementHandler):
                     "evidence by definition, so it takes motivated_by= "
                     "rather than supporters=/cited_in=/wants=.",
                     next=(
-                        "put(kind='finding', hypothesis=True, title=<sentence>, "
-                        "motivation=..., testable_by=..., "
-                        "motivated_by=['pc293','fi1234'])"
+                        'create {"path": "finding/put", "hypothesis": true, "title": "<sentence>", "motivation": "<motivation>", "testable_by": "<testable_by>", "motivated_by": ["pc293", "fi1234"]}'
                     ),
                 )
             from precis.handlers import _finding_hypothesis
@@ -595,9 +592,7 @@ class FindingHandler(AuditedRetirementHandler):
                 raise BadInput(
                     "a claim hub needs its canonical claim sentence — pass "
                     "title=<claim> (or body=<claim>).",
-                    next="put(kind='finding', title='amine loading raises CO2 "
-                    "capacity', supporters=[{'paper':'pa5',"
-                    "'source_handle':'pc293'}])",
+                    next='create {"path": "finding/put", "title": "amine loading raises CO2 capacity", "supporters": [{"paper": "pa5", "source_handle": "pc293"}]}',
                 )
             if scope is not None and not isinstance(scope, dict):
                 raise BadInput(
@@ -697,17 +692,17 @@ class FindingHandler(AuditedRetirementHandler):
                         "the same put without cited_in. Find the source's "
                         "handle first: "
                         + (
-                            f"search(kind='paper', q={probe!r})"
+                            f"{render_verb('search', 'paper', q=probe)}"
                             if probe
-                            else "search(kind='paper', q='<words from the source title>')"
+                            else 'search {"t": "paper", "q": "<words from the source title>"}'
                         )
                         + " — then cite a handle from its hits: "
                         "cited_in='pc42' (chunk) or 'miller23a' (ref-level)"
                     ),
                     (
                         "source not in the corpus yet? "
-                        "put(kind='paper', args={'doi': '10.1/x'}) or "
-                        "put(kind='paper', args={'arxiv': '2401.00001'}) "
+                        'create {"path": "paper/put", "doi": "10.1/x"} or '
+                        'create {"path": "paper/put", "arxiv": "2401.00001"} '
                         "mints the "
                         "stub — cite the resulting handle once ingested; "
                         "or save a staged (draft) finding with "
@@ -717,26 +712,22 @@ class FindingHandler(AuditedRetirementHandler):
                     ),
                     (
                         "a canonical cross-paper claim mints a hub instead: "
-                        "put(kind='finding', title=<claim>, supporters="
-                        "[{'paper':'pa5','source_handle':'pc293'}]). Your "
+                        'create {"path": "finding/put", "title": "<claim>", "supporters": [{"paper": "pa5", "source_handle": "pc293"}]}'
+                        ". Your "
                         "own synthesis with no single source is not a "
                         "finding — write it into a draft or a memory"
                     ),
                 ]
             else:
                 next_hint = (
-                    "put(kind='finding', "
-                    "title='gate-bias 2.4 kV / 30 s on Si/SiO2', "
-                    "body='Device prep: 2.4 kV applied for 30 s on Si/SiO2 "
-                    "MOSCAPs with Cu top contact, N2 ambient.', "
-                    "scope={'electrode':'Cu','ambient':'N2'}, "
-                    "cited_in='pc42')  "
+                    'create {"path": "finding/put", "title": "gate-bias 2.4 kV / 30 s on Si/SiO2", "body": "Device prep: 2.4 kV applied for 30 s on Si/SiO2 MOSCAPs with Cu top contact, N2 ambient.", "scope": {"electrode": "Cu", "ambient": "N2"}, "cited_in": "pc42"}'
+                    "  "
                     "— cited_in is the frontier paper chunk the claim "
                     "starts from: a chunk handle like 'pc42' (legacy "
                     "'miller23a~42' / 'paper:miller23a' still resolve)"
                 )
             raise BadInput(
-                "put(kind='finding') requires " + ", ".join(missing),
+                'create {"path": "finding/put"} requires ' + ", ".join(missing),
                 next=next_hint,
             )
         if scope is not None and not isinstance(scope, dict):
@@ -999,7 +990,7 @@ class FindingHandler(AuditedRetirementHandler):
             stored = ", ".join(f"{k}={meta[k]!r}" for k in sorted(meta))
             meta_line = (
                 f"meta: stored {stored} — verify with "
-                f"get(id='fi{ref.id}', view='raw')\n"
+                f"{render_verb('get', None, id=f'fi{ref.id}', view='raw')}\n"
             )
         return self._facts_note(
             Response(
@@ -1151,11 +1142,11 @@ class FindingHandler(AuditedRetirementHandler):
             # (``_link_batch`` calls ``_link`` directly, skipping the
             # claim-hub role guards and ``meta=`` edge payload).
             raise BadInput(
-                "link(kind='finding') takes one source id per call — "
+                'create {"path": "finding/link"} takes one source id per call — '
                 "Taproot relations route per hub",
                 next=(
-                    "one call per source: link(kind='finding', id=<id>, "
-                    "target=..., rel=...); get and tag do take id=[...]"
+                    'one call per source: create {"path": "finding/link", "id": "<id>", "target": "<target>", "rel": "<rel>"}'
+                    "; get and tag do take id=[...]"
                 ),
             )
         # ``note=`` folds onto the ``reason=`` door before the shared
@@ -1225,7 +1216,7 @@ class FindingHandler(AuditedRetirementHandler):
                         body=(
                             f"evidence attached: {tgt} --{rel}--> "
                             f"fi{hub_ref_id} (originator split derived at read "
-                            f"time — get(id='fi{hub_ref_id}', view='evidence'))"
+                            f"time — {render_verb('get', None, id=f'fi{hub_ref_id}', view='evidence')})"
                             + multi_article_advisory(self.store, resolved.ref_id, tgt)
                         )
                     )
@@ -1516,9 +1507,9 @@ class FindingHandler(AuditedRetirementHandler):
             raise NotFound(
                 f"no finding with pub_id={s!r}",
                 next=(
-                    "pub_id is minted by put(kind='finding', ...) (chase or "
+                    'pub_id is minted by create {"path": "finding/put"} (chase or '
                     "hub mode) - check for a typo, or "
-                    "search(kind='finding', q='...') if you don't have the "
+                    'search {"t": "finding", "q": "..."} if you don\'t have the '
                     "exact token"
                 ),
             )
@@ -1664,12 +1655,9 @@ class FindingHandler(AuditedRetirementHandler):
             source = (ref.meta or {}).get("draft_source") if ref else None
             if not isinstance(source, dict):
                 raise BadInput(
-                    f"finding id={ref_id}: STATUS:staged is minted by put() "
+                    f'finding id={ref_id}: STATUS:staged is minted by create {{"path": "finding/put"}} '
                     "with a URL cited_in= — it needs meta.draft_source",
-                    next="put(kind='finding', title='<claim>', "
-                    "body='<verbatim quote>', "
-                    "cited_in='https://example.org/article', "
-                    "tags=['STATUS:staged'])",
+                    next='create {"path": "finding/put", "title": "<claim>", "body": "<verbatim quote>", "cited_in": "https://example.org/article", "tags": ["STATUS:staged"]}',
                 )
         staged = Tag.closed(_STATUS_NAMESPACE, "staged") in pre_tags
         if staged and new_status & {"tracing", "established"}:
@@ -1682,7 +1670,7 @@ class FindingHandler(AuditedRetirementHandler):
                     "anchor cannot jump to STATUS:tracing — promotion "
                     "re-anchors the quote on a paper chunk first",
                     next="import the source paper "
-                    "(put(kind='paper', args={'doi': '10.1/x'})) so promotion "
+                    '(create {"path": "paper/put", "doi": "10.1/x"}) so promotion '
                     "re-anchors the quote, then the chase worker moves it",
                 )
         return added
@@ -1876,7 +1864,7 @@ class FindingHandler(AuditedRetirementHandler):
                 f"unknown trust={trust!r}",
                 options=list(FINDING_TRUST_TIERS),
                 next=(
-                    "search(kind='finding', q='…', trust='signed') for claims "
+                    'search {"t": "finding", "q": "…", "trust": "signed"} for claims '
                     "a human key stands behind"
                 ),
             )
@@ -1884,11 +1872,10 @@ class FindingHandler(AuditedRetirementHandler):
         if view not in (None, "index"):
             if view != "count":
                 raise BadInput(
-                    f"unknown view {view!r} for search(kind={self.kind!r})",
+                    f"unknown view {view!r} for {render_verb('search', self.kind)}",
                     options=["count", "index"],
                     next=(
-                        f"search(kind={self.kind!r}, view='count', "
-                        "args={'group_by': 'state'})"
+                        f"{render_verb('search', self.kind, view='count', group_by='state')}"
                     ),
                 )
             return self._finding_count_view(
@@ -1946,10 +1933,10 @@ class FindingHandler(AuditedRetirementHandler):
                 )
                 return self._render_finding_table(refs, query=None, view=view)
             raise BadInput(
-                "search(kind='finding') requires q= or status=/tags=",
+                'search {"t": "finding"} requires q= or status=/tags=',
                 next=(
-                    "search(kind='finding', q='2.4 kV gate dielectric') or "
-                    "search(kind='finding', status='tracing')"
+                    'search {"t": "finding", "q": "2.4 kV gate dielectric"} or '
+                    'search {"t": "finding", "status": "tracing"}'
                 ),
             )
 
@@ -1972,11 +1959,11 @@ class FindingHandler(AuditedRetirementHandler):
 
             nav: list[tuple[str, str]] = [
                 (
-                    f"search(kind='finding', q={q!r}, status='*')",
+                    f"{render_verb('search', 'finding', q=q, status='*')}",
                     "drop the status filter",
                 ),
                 (
-                    f"search(kind='finding', q='broader term', status={resolved_status!r})",
+                    f"{render_verb('search', 'finding', q='broader term', status=resolved_status)}",
                     "loosen the query",
                 ),
             ]
@@ -1984,7 +1971,7 @@ class FindingHandler(AuditedRetirementHandler):
                 nav.insert(
                     0,
                     (
-                        f"search(kind='finding', q={q!r}, status={resolved_status!r})",
+                        f"{render_verb('search', 'finding', q=q, status=resolved_status)}",
                         "drop the trust filter",
                     ),
                 )
@@ -2095,11 +2082,11 @@ class FindingHandler(AuditedRetirementHandler):
 
             nav: list[tuple[str, str]] = [
                 (
-                    f"search(kind='finding', q={q!r}, status='*')",
+                    f"{render_verb('search', 'finding', q=q, status='*')}",
                     "drop the status filter",
                 ),
                 (
-                    "search(kind='finding', q='broader term', status='established')",
+                    'search {"t": "finding", "q": "broader term", "status": "established"}',
                     "loosen the query",
                 ),
             ]
@@ -2183,7 +2170,7 @@ class FindingHandler(AuditedRetirementHandler):
                 "trust= doesn't apply to view='count' — the census "
                 "already breaks hubs down by tier",
                 next=(
-                    "search(kind='finding', view='count') and read the 'trust:' line"
+                    'search {"t": "finding", "view": "count"} and read the \'trust:\' line'
                 ),
             )
         facets = _parse_count_facets(group_by)
@@ -2469,13 +2456,10 @@ class FindingHandler(AuditedRetirementHandler):
         if merge_into is not None:
             from precis.handlers import _finding_merge
 
-            door = (
-                "edit(kind='finding', id='fi<loser>', args={'merge_into': "
-                "'fi<winner>', 'reason': '<why>'})"
-            )
+            door = 'create {"path": "finding/edit", "id": "fi<loser>", "merge_into": "fi<winner>", "reason": "<why>"}'
             if isinstance(id, list):
                 raise BadInput(
-                    "args={'merge_into': ...} takes one loser per call, not id=[...]",
+                    '"merge_into": "<merge_into>" takes one loser per call, not id=[...]',
                     next=f"{door}  # once per duplicate",
                 )
             others = {
@@ -2501,7 +2485,7 @@ class FindingHandler(AuditedRetirementHandler):
                 given.append("match")
             if given:
                 raise BadInput(
-                    "args={'merge_into': ...} is exclusive with the other "
+                    '"merge_into": "<merge_into>" is exclusive with the other '
                     f"edit kwargs — got {', '.join(given)}",
                     next=f"{door}  # alone; dry_run=True previews",
                 )
@@ -2561,7 +2545,7 @@ class FindingHandler(AuditedRetirementHandler):
             ) or (match is not None and match != "unique"):
                 raise BadInput(
                     "refine='now' is exclusive with the other edit kwargs",
-                    next="edit(kind='finding', id='fi<N>', refine='now')  "
+                    next='create {"path": "finding/edit", "id": "fi<N>", "refine": "now"}  '
                     "# alone, no other kwargs",
                 )
             return self._refine_now(id, refine, dry_run)
@@ -2700,12 +2684,12 @@ class FindingHandler(AuditedRetirementHandler):
         if str(refine).strip().lower() != "now":
             raise BadInput(
                 "refine= accepts only 'now'",
-                next="edit(kind='finding', id='fi<N>', refine='now')",
+                next='create {"path": "finding/edit", "id": "fi<N>", "refine": "now"}',
             )
         if id is None:
             raise BadInput(
                 "refine='now' needs id=<claim hub>",
-                next="edit(kind='finding', id='fi<N>', refine='now')",
+                next='create {"path": "finding/edit", "id": "fi<N>", "refine": "now"}',
             )
         hub_id = resolve_hub_ref_id(self.store, id)
         dry = str(dry_run).strip().lower() in ("1", "true", "yes")
@@ -2807,7 +2791,7 @@ class FindingHandler(AuditedRetirementHandler):
         error instead of a silent confusion.
         """
         raise Unsupported(
-            "kind='finding' does not support cite — findings are "
+            "the finding kind does not support cite — findings are "
             "internal certainty records, not citable surfaces",
             next=(
                 "use precis resolve <document> to substitute "
@@ -3007,10 +2991,7 @@ class FindingHandler(AuditedRetirementHandler):
             if target.kind != "web" or target.pos is not None:
                 raise BadInput(
                     "STATUS:staged cited_in must be an HTTP(S) URL or web ref",
-                    next="put(kind='finding', title='<claim>', "
-                    "body='<verbatim quote>', "
-                    "cited_in='https://example.org/article', "
-                    "tags=['STATUS:staged'])",
+                    next='create {"path": "finding/put", "title": "<claim>", "body": "<verbatim quote>", "cited_in": "https://example.org/article", "tags": ["STATUS:staged"]}',
                 )
             cached = self.store.get_cache_entry_by_ref_id(
                 kind="web", ref_id=target.ref_id
@@ -3023,9 +3004,8 @@ class FindingHandler(AuditedRetirementHandler):
         if not isinstance(url, str) or not is_http_url(url):
             raise BadInput(
                 "the staged source needs an HTTP(S) URL",
-                next="put(kind='finding', title='<claim>', body='<quote>', "
-                "cited_in='https://example.org/article', "
-                "tags=['STATUS:staged']) — the web ref's meta carries no "
+                next='create {"path": "finding/put", "title": "<claim>", "body": "<quote>", "cited_in": "https://example.org/article", "tags": ["STATUS:staged"]}'
+                " — the web ref's meta carries no "
                 "http(s) url, so pass the URL itself",
             )
         try:
@@ -3040,9 +3020,7 @@ class FindingHandler(AuditedRetirementHandler):
         if not isinstance(quote, str) or not quote.strip():
             raise BadInput(
                 "meta.quote must be non-empty quoted source text",
-                next="put(kind='finding', title='<claim>', "
-                "body='<verbatim quote>', cited_in='<https url>', "
-                "tags=['STATUS:staged'], meta={'quote': '<verbatim quote>'})",
+                next='create {"path": "finding/put", "title": "<claim>", "body": "<verbatim quote>", "cited_in": "<https url>", "tags": ["STATUS:staged"], "meta": {"quote": "<verbatim quote>"}}',
             )
         verdict_keys = ("verdict", "verifier", "checked_at")
         if any(key in meta for key in verdict_keys) and not all(

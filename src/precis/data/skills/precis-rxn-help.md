@@ -9,7 +9,7 @@ answers:
   - how do I find precedent for a step in a route I am proposing?
   - why does one reaction show five different yields?
   - how is `rxn` different from `route` and `pathway`?
-applies-to: get/put/search (kind='rxn')
+applies-to: rxn/get, rxn/put, search t="rxn"
 status: active
 tags: orientation, verbs, external-sources
 kinds: rxn
@@ -42,15 +42,9 @@ either.
 ## Record a reaction, then add what sources report
 
 ```python
-put(kind='rxn', id='fischer-etoac',
-    title='Fischer esterification → ethyl acetate',
-    rxn_smiles='CC(=O)O.OCC>>CC(=O)OCC.O')
+create {"path": "rxn/put", "id": "fischer-etoac", "title": "Fischer esterification → ethyl acetate", "rxn_smiles": "CC(=O)O.OCC>>CC(=O)OCC.O"}
 
-put(kind='rxn', id='fischer-etoac',
-    property='yield', value=83, unit='%',
-    conditions={'solvent': 'toluene', 'catalyst': 'H2SO4',
-                'yield_type': 'isolated'},
-    method='measured', source='paper:my-paper', chunk='pc67890')
+create {"path": "rxn/put", "id": "fischer-etoac", "property": "yield", "value": 83, "unit": "%", "conditions": {"solvent": "toluene", "catalyst": "H2SO4", "yield_type": "isolated"}, "method": "measured", "source": "paper:my-paper", "chunk": "pc67890"}
 ```
 
 The second call is the whole point: **one sourced fact, chunk-precise**. Run it
@@ -68,7 +62,7 @@ Agents (catalyst, solvent) are recorded but excluded from identity — the same
 transformation with a different catalyst is the same transformation, and the
 catalyst belongs in a value's `conditions` where it can be compared.
 
-To get the SMILES of a named reagent, use `get(kind='chem', id='<name or CAS>')`
+To get the SMILES of a named reagent, use `get {"path": "chem/get", "id": "<name or CAS>"}`
 (`precis-chem-help`). Do not write it from memory.
 
 ## Reaction class
@@ -94,18 +88,18 @@ marks it `(given by caller)`. The classifier needs rdkit. Without rdkit the
 put says so and stores no class.
 
 ```python
-get(kind='rxn', view='classify', q='Brc1ccccc1.OB(O)c1ccccc1>>c1ccc(-c2ccccc2)cc1')
-get(kind='rxn', id='fischer-etoac', view='classify')   # re-check a stored one
+get {"path": "rxn/get", "view": "classify", "q": "Brc1ccccc1.OB(O)c1ccccc1>>c1ccc(-c2ccccc2)cc1"}
+get {"path": "rxn/get", "id": "fischer-etoac", "view": "classify"}   # re-check a stored one
 ```
 
 `view='classify'` only reads. It never relabels a stored reaction. Route steps
-(`kind='route'`) are classified the same way after planning.
+(`route` refs) are classified the same way after planning.
 
 ## Read it
 
 ```python
-get(kind='rxn', id='fischer-etoac')          # the page, grouped by property
-get(kind='rxn', view='properties')           # the registry
+get {"path": "rxn/get", "id": "fischer-etoac"}          # the page, grouped by property
+get {"path": "rxn/get", "view": "properties"}           # the registry
 ```
 
 Each property block says `sourced: N of M` — how much of what you are reading
@@ -115,8 +109,8 @@ nobody can check.
 ## Find precedent — the read this kind exists for
 
 ```python
-search(kind='rxn', q='amide coupling')
-search(kind='rxn', property='yield', min=70, reaction_class='RXNO:0000024')
+search {"t": "rxn", "q": "amide coupling"}
+search {"t": "rxn", "property": "yield", "min": 70, "reaction_class": "RXNO:0000024"}
 ```
 
 The second form is the one that matters when you are **proposing a route to a
@@ -177,7 +171,7 @@ deliberate — it keeps one citation ladder.
 round-trips intact, including the backslash in `C/C=C\C`. You do not need to
 escape anything on the way in. Pass the SMILES exactly as written.
 
-**Reading them back, they arrive in code spans.** `get` and `search` wrap every
+**Reading them back, they arrive in code spans.** `rxn/get` and `search` wrap every
 SMILES and every condition value in backticks. That is not decoration: a
 stereocentre followed by a branch — `C[C@H](N)C(=O)O`, alanine, and much of
 drug-like space — matches markdown's inline-link grammar `[text](target)` and
@@ -215,8 +209,7 @@ this read is stateless. The web form is `/rxn` (temperature defaults to
 explicit **Keep reaction record** action opening `/refs/rxn/<id>`.
 
 ```python
-get(kind='rxn', view='energetics', q='NO + 5/2 H2 -> NH3 + H2O',
-    args={'T': 298.15, 'n_electrons': 5})
+get {"path": "rxn/get", "view": "energetics", "q": "NO + 5/2 H2 -> NH3 + H2O", "T": 298.15, "n_electrons": 5}
 ```
 
 You get resolved name/CAS (or unavailable identity), neutral charge, NASA-7
@@ -256,10 +249,9 @@ Keep validated inputs and an archival computed ledger without inventing
 reaction SMILES, measured values or a catalyst run:
 
 ```python
-put(kind='rxn', id='no-nh3-ledger-300k', title='NO → NH3 ledger at 300 K',
-    meta={'energetics': {'q': 'NO + 1/2 H2 -> HNO; HNO + 1/2 H2 -> H2NO; H2NO + 1/2 H2 -> NH2OH; NH2OH + H2 -> NH3 + H2O', 'T': 300}})
-get(kind='rxn', id='no-nh3-ledger-300k')
-get(kind='rxn', id='no-nh3-ledger-300k', view='energetics', args={'T': 400})
+create {"path": "rxn/put", "id": "no-nh3-ledger-300k", "title": "NO → NH3 ledger at 300 K", "meta": {"energetics": {"q": "NO + 1/2 H2 -> HNO; HNO + 1/2 H2 -> H2NO; H2NO + 1/2 H2 -> NH2OH; NH2OH + H2 -> NH3 + H2O", "T": 300}}}
+get {"path": "rxn/get", "id": "no-nh3-ledger-300k"}
+get {"path": "rxn/get", "id": "no-nh3-ledger-300k", "view": "energetics", "T": 400}
 ```
 
 The reader recomputes from pinned sources; `meta.energetics_snapshot` is

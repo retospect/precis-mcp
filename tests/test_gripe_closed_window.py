@@ -18,6 +18,7 @@ import pytest
 from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers.gripe import GripeHandler
+from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from precis.store import Store, Tag
 
@@ -315,7 +316,7 @@ class TestDoneListView:
             _backdate_status(store, g, _day(5 - i))
         page1 = gripes.get(id="/done", page_size=2).body
         assert "page 1 of 3" in page1
-        assert "id='/done'" in page1  # the next-page call names the view
+        assert '"id": "/done"' in page1  # the next-page call names the view
         page2 = gripes.get(id="/done", page_size=2, page=2).body
         assert "page 2 of 3" in page2
 
@@ -341,8 +342,7 @@ class TestDoneListView:
         assert "next page:" in page1
         fb = page1.split("fallback:", 1)[1].strip().splitlines()[0]
         assert fb == (
-            "get(kind='gripe', id='/done', args={'page_size': 100, "
-            f"'closed_since': {since!r}, 'closed_until': {until!r}}})"
+            f"{render_verb('get', 'gripe', id='/done', page_size=100, closed_since=since, closed_until=until)}"
         )
         # The emitted call is replayable: same window, same order.
         replayed = gripes.get(
@@ -354,7 +354,7 @@ class TestDoneListView:
         # no bounds to drop, but the ordering survives only on this path.
         page1 = gripes.get(id="/done", page_size=2).body
         fb = page1.split("fallback:", 1)[1].strip().splitlines()[0]
-        assert fb == "get(kind='gripe', id='/done', args={'page_size': 100})"
+        assert fb == 'get {"path": "gripe/get", "id": "/done", "page_size": 100}'
 
         # /wontfix with a window keeps the window too.
         for _ in range(2):
@@ -363,7 +363,7 @@ class TestDoneListView:
         page1 = gripes.get(id="/wontfix", page_size=1, closed_since=since).body
         assert "next page:" in page1
         fb = page1.split("fallback:", 1)[1].strip().splitlines()[0]
-        assert "id='/wontfix'" in fb and f"'closed_since': {since!r}" in fb
+        assert '"id": "/wontfix"' in fb and f'"closed_since": "{since}"' in fb
 
 
 class TestClosedWindowDispatch:

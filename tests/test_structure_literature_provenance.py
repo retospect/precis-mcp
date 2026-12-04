@@ -159,7 +159,7 @@ def test_literature_view_no_match_gives_a_recovery_hint(structure):
     structure.put(id="pd_slab", text=_PD_ADSORBATE)
     resp = structure.get(id="pd_slab", view="literature")
     assert "no matching papers" in resp.body
-    assert "search(kind='paper'" in resp.body
+    assert 'search {"t": "paper"' in resp.body
 
 
 # ── Part B: paper-provenance links + rationale note ────────────────────

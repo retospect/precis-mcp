@@ -15,6 +15,14 @@ from precis.utils.skill_common import parse_frontmatter
 from tests._skill_roots import BUILTIN_SKILLS_DIR
 
 SKILL_PATH = BUILTIN_SKILLS_DIR / "precis-spec-help.md"
+#: The reading/consumers sections live in a companion skill (size cap split).
+CONSUME_PATH = BUILTIN_SKILLS_DIR / "precis-spec-consume-help.md"
+
+
+def _spec_text() -> str:
+    """The spec format and its consumer companion, as one text."""
+    return "\n".join(p.read_text(encoding="utf-8") for p in (SKILL_PATH, CONSUME_PATH))
+
 
 #: Memory/gripe handles the skill must name — one per source node or
 #: tracked defect the format sections depend on.
@@ -56,13 +64,13 @@ def test_spec_skill_declares_itself() -> None:
 
 
 def test_spec_skill_carries_every_source_handle() -> None:
-    text = SKILL_PATH.read_text(encoding="utf-8")
+    text = _spec_text()
     missing = [h for h in _REQUIRED_HANDLES if h not in text]
     assert not missing, f"precis-spec-help lost source handles: {missing}"
 
 
 def test_spec_skill_covers_every_asked_section() -> None:
-    text = SKILL_PATH.read_text(encoding="utf-8")
+    text = _spec_text()
     missing = [m for m in _REQUIRED_MARKERS if m not in text]
     assert not missing, f"precis-spec-help lost section markers: {missing}"
 
@@ -102,7 +110,7 @@ def test_spec_skill_examples_use_supported_memory_args() -> None:
                     ), "memory put example creates a node with no part-of parent edge"
             if "link(" in frag:
                 assert not re.search(r"\brel_intent\s*=", frag), (
-                    "link() example passes rel_intent top-level; "
+                    'create {"path": "<kind>/link"} example passes rel_intent top-level; '
                     "it belongs in meta={'rel_intent': ...}"
                 )
 
@@ -118,6 +126,6 @@ def test_spec_skill_tag_examples_pass_no_dropped_meta() -> None:
             if "tag(" not in frag or re.search(r"kind=[\"']todo[\"']", frag):
                 continue
             assert not re.search(r"\bmeta\s*=", frag), (
-                "tag() example passes meta= on a non-todo kind; it is "
-                "silently dropped — use put/edit(meta=…)"
+                'create {"path": "<kind>/tag"} example passes meta= on a non-todo kind; it is '
+                "silently dropped — use put or edit with meta="
             )

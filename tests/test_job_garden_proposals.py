@@ -394,5 +394,5 @@ def test_garden_reject_on_an_apply_refused_hold_reopens_the_key(
 
 def test_gardener_skill_names_proposals_view() -> None:
     text = (BUILTIN_SKILLS_DIR / "precis-gardener-help.md").read_text(encoding="utf-8")
-    assert "id='/garden/proposals'" in text
-    assert "mode='garden-reject'" in text
+    assert '"id": "/garden/proposals"' in text
+    assert '"mode": "garden-reject"' in text

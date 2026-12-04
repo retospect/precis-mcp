@@ -64,8 +64,6 @@ _NO_HANDLE_KINDS: frozenset[str] = frozenset(
         "learning",  # private non-ref records; leN stays local to the owned store
         "gtd",  # private non-ref records; gtN stays local to the owned store
         # stateless compute — addressed by the query/expression itself
-        "calc",
-        "time",
         "math",
         "provenance",
         "random",

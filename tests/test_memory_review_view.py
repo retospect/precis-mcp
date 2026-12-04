@@ -16,6 +16,7 @@ import pytest
 from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers.memory import MemoryHandler
+from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from precis.store import Store, Tag
 from precis.utils import handle_registry
@@ -65,7 +66,9 @@ def test_review_view_lists_open_review_todo_and_pending_processing(
     assert "A stalled node" not in under
 
     assert "A stalled node" in proc
-    assert f"get(kind='memory', id='me{stalled}', view='processing')" in proc
+    assert (
+        f"{render_verb('get', 'memory', id=f'me{stalled}', view='processing')}" in proc
+    )
     assert "A processed node" not in out
 
     # hours=6 is the default floor: a fresh write is expected to be
@@ -120,7 +123,7 @@ def test_hours_is_refused_off_the_review_view(store: Store, hub: Hub) -> None:
         h.get(id="/review", hours=-1)
     with pytest.raises(BadInput, match="hours= must be a non-negative integer"):
         h.get(id="/review", hours="later")
-    with pytest.raises(BadInput, match="takes only args=\\{'hours'"):
+    with pytest.raises(BadInput, match='takes only "hours"'):
         h.get(id="/review", hours=6, page=2)
 
 
@@ -130,4 +133,4 @@ def test_memory_skill_names_the_review_view() -> None:
         .joinpath("skills/precis-memory-help.md")
         .read_text(encoding="utf-8")
     )
-    assert "id='/review'" in text
+    assert '"id": "/review"' in text

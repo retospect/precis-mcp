@@ -33,9 +33,8 @@ mixed voices / languages: an `af_heart` (US) body, a `bf_emma` (UK) quote, a
 chunk** — first-class, validated:
 
 ```python
-put(kind='draft', id='mydraft', chunk_kind='paragraph', text='你好世界',
-    voice='zf_xiaoxiao', lang='cmn', at={'after': 'dc12'})
-edit(kind='draft', id='dc12', voice='ff_siwis', lang='fr-fr')   # retrofit an existing chunk
+create {"path": "draft/put", "id": "mydraft", "chunk_kind": "paragraph", "text": "你好世界", "voice": "zf_xiaoxiao", "lang": "cmn", "at": {"after": "dc12"}}
+create {"path": "draft/edit", "id": "dc12", "voice": "ff_siwis", "lang": "fr-fr"}   # retrofit an existing chunk
 ```
 
 Give `voice` and/or `lang`; the other is inferred (a voice knows its language; a
@@ -74,13 +73,11 @@ override — a *free* lexicon covering words that aren't glossary terms — at
 creation or any time after:
 
 ```python
-put(kind='draft', id='mydraft', title='…', project=<todo_id>,
-    meta={'pronunciation': {'boxel': 'BOX-ell'}})
-edit(kind='draft', id='mydraft',
-    meta={'pronunciation': {'boxel': 'BOX-ell', 'precis': 'PRAY-see'}})
+create {"path": "draft/put", "id": "mydraft", "title": "…", "project": "<todo_id>", "meta": {"pronunciation": {"boxel": "BOX-ell"}}}
+create {"path": "draft/edit", "id": "mydraft", "meta": {"pronunciation": {"boxel": "BOX-ell", "precis": "PRAY-see"}}}
 ```
 
-`edit`'s `meta=` here replaces the **whole** `pronunciation` dict (it isn't
+`draft/edit`'s `meta=` here replaces the **whole** `pronunciation` dict (it isn't
 merged entry-by-entry) — pass every entry you want kept; `meta={'pronunciation':
 None}` clears it. `id=` must be the draft's slug (or ref id), not a `dc<id>`
 chunk handle — that addresses a *chunk's* metadata instead (a registry term's

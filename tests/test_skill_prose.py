@@ -49,14 +49,14 @@ from tests._skill_roots import skill_files, skill_key, skill_path
 
 _ADR = re.compile(r"\bADR[ -]?\d{4}\b")
 _BACKLOG = re.compile(r"docs/backlog/")
-_MD_GET = re.compile(r"""kind=['"]md['"]""")
+_MD_GET = re.compile(r'"path": "md/get"')
 _OPERATOR = re.compile(
     r"\bPRECIS_[A-Z_]+="
     r"|\bprecis (jobs|worker|service|cast)\b"
     r"|\bINSERT INTO\b"
     r"|\bUPDATE\s+\w+\s+SET\b"
 )
-_VERB_LINE = re.compile(r"^\s*(get|search|put|edit|delete|tag|link)\(")
+_VERB_LINE = re.compile(r"^\s*(get|search|create|destroy)\s+\{")
 _H2 = re.compile(r"^## (.*)$")
 _FENCE = re.compile(r"^\s*(```|~~~)")
 
@@ -147,7 +147,7 @@ _FIX_HINT: dict[str, str] = {
     "adr": "delete the ADR number; keep the consequence, not the citation",
     "backlog": (
         "drop the path from prose, or make it a fenced "
-        "get(kind='md', id='docs/backlog/…') call"
+        'get {"path": "md/get", "id": "docs/backlog/…"} call'
     ),
     "operator": (
         "cut the env var / CLI / SQL line, or replace it with 'ask a human "
@@ -204,9 +204,7 @@ _ALLOWLIST: dict[str, dict[str, int]] = {
         "precis-recurring-help": 1,
         "precis-wikipedia-help": 1,
     },
-    "unfenced_verb": {
-        "precis-figure-help": 10,
-    },
+    "unfenced_verb": {},
     "alias_overrun": {
         "precis-anki-help": 1,
         "precis-status-help": 6,
@@ -310,11 +308,11 @@ See ADR 0042 and ADR-0043.
 Read docs/backlog/foo.md for the plan.
 
 ```python
-get(kind='md', id='docs/backlog/foo.md')
-get(kind='paper', id='<slug>')
+get {"path": "md/get", "id": "docs/backlog/foo.md"}
+get {"path": "paper/get", "id": "<slug>"}
 ```
 
-    put(kind='figure', id='m')   # indented block, no fence
+    create {"path": "figure/put", "id": "m"}   # indented block, no fence
 
 Set PRECIS_FOO=1 then run `precis worker --only x`; UPDATE chunks SET x=1.
 
@@ -332,7 +330,7 @@ body
 ## j
 
 ```python
-get(kind='x')
+get {"path": "x/get"}
 ```
 
 ## k

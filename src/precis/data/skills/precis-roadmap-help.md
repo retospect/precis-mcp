@@ -9,7 +9,7 @@ answers:
   - why was my rung write refused — "no number, no rung"?
   - why can't I tick a pathway or capability quest directly?
   - where does a capability's best-supply number live?
-applies-to: get/put/edit/tag/link (kind='quest', quest_body='roadmap'; kind='todo', meta.rung)
+applies-to: quest/get, quest/put, quest/edit, quest/tag, quest/link (quest_body="roadmap"); todo/get, todo/put, todo/edit, todo/tag, todo/link (meta.rung)
 tags: workflow
 kinds: quest, todo
 status: active
@@ -40,24 +40,7 @@ of its own to act on).
 ## The rung meta contract
 
 ```python
-put(
-    kind="todo",
-    text="…",
-    meta={
-        "rung": {
-            "pathway": "qu<id>",
-            "consumes": [{"capability": "qu<id>", "key": "axis", "value": 1.0}],
-            "produces": [
-                {
-                    "capability": "qu<id>",
-                    "key": "axis",
-                    "value": 2.0,
-                    "evidence": ["fi<id>"],
-                }
-            ],
-        }
-    },
-)
+create {"path": "todo/put", "text": "…", "meta": {"rung": {"pathway": "qu<id>", "consumes": [{"capability": "qu<id>", "key": "axis", "value": 1.0}], "produces": [{"capability": "qu<id>", "key": "axis", "value": 2.0, "evidence": ["fi<id>"]}]}}}
 ```
 
 `meta.rung` accepts `pathway`, `consumes`, `produces`, and `benign`
@@ -75,13 +58,11 @@ the requirement, never removes it from a rung the graph already derives
 as terminal.
 
 ```python
-put(kind="todo", text="…", meta={"rung": {"pathway": "qu1", "produces": [
-    {"capability": "qu2", "key": "accuracy_nm", "value": 3.0, "evidence": []}
-]}})
+create {"path": "todo/put", "text": "…", "meta": {"rung": {"pathway": "qu1", "produces": [{"capability": "qu2", "key": "accuracy_nm", "value": 3.0, "evidence": []}]}}}
 # → refused: no number, no rung
 ```
 
-`rung` is promotable on `tag()` too, so a rung's `produces` can be
+`rung` is promotable on `todo/tag` too, so a rung's `produces` can be
 updated on completion without a re-put.
 
 ## The three roles
@@ -116,7 +97,7 @@ adding `llm_tier`; minting it is the spend, working it is a separate act.
 A new pathway quest mints `STATUS:dormant`; a human activates it.
 
 ```python
-edit(kind="todo", id=<rung-id>, meta={"llm_tier": "big"})  # opt a rung into the rotation
+create {"path": "todo/edit", "id": "<rung-id>", "meta": {"llm_tier": "big"}}  # opt a rung into the rotation
 ```
 
 A rung whose `produces` appears in no other rung's `consumes` is
@@ -130,11 +111,7 @@ as an advisory only.
 `meta.supply` on the **capability** quest, keyed by axis:
 
 ```python
-edit(
-    kind="quest",
-    id=<capability-id>,
-    meta={"supply": {"accuracy_nm": {"value": 2.1, "evidence": ["fi189542"]}}},
-)
+create {"path": "quest/edit", "id": "<capability-id>", "meta": {"supply": {"accuracy_nm": {"value": 2.1, "evidence": ["fi189542"]}}}}
 ```
 
 Every entry needs `evidence` — a non-empty list of handles — or the
@@ -154,8 +131,8 @@ pinned into the root's dossier as one regenerated chunk, rewritten from
 the graph on every tick rather than appended.
 
 ```python
-get(kind="quest", id=<root-id>, view="tree")  # capability ledger table
-get(kind="quest", id=<root-id>, view="dossier")  # the pinned chunk, same table
+get {"path": "quest/get", "id": "<root-id>", "view": "tree"}  # capability ledger table
+get {"path": "quest/get", "id": "<root-id>", "view": "dossier"}  # the pinned chunk, same table
 ```
 
 ## Fail signals

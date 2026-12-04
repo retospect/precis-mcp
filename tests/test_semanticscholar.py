@@ -13,6 +13,8 @@ store — only the outbound S2 HTTP call is mocked.
 
 from __future__ import annotations
 
+import re
+
 import httpx
 import pytest
 
@@ -354,7 +356,7 @@ def test_topic_search_flags_held_stub_and_new(
     assert "_Corpus:_ NEW" in body
     assert "1 NEW, 1 held, 1 stub" in body
     # Accept-path nudge only shows up when a NEW hit is present.
-    assert "put(kind='paper', args={'doi':" in body
+    assert 'create {"path": "paper/put", "doi": ' in body
 
 
 def test_topic_search_no_new_hits_no_accept_nudge(
@@ -372,8 +374,8 @@ def test_topic_search_no_new_hits_no_accept_nudge(
     # No NEW hit → no accept-path nudge, under either spelling —
     # checking only the retired ``doi=`` form would wave the new
     # ``args={'doi': …}`` prompt through (gr799613 review).
-    assert "put(kind='paper', doi=" not in resp.body
-    assert "put(kind='paper', args={'doi':" not in resp.body
+    assert 'create {"path": "paper/put", "doi": ' not in resp.body
+    assert 'create {"path": "paper/put", "doi": ' not in resp.body
 
 
 def test_topic_search_exclude_drops_cited_hit(
@@ -390,7 +392,9 @@ def test_topic_search_exclude_drops_cited_hit(
         store, slug="cited-in-draft", doi="10.1234/cited-in-draft", held=True
     )
     proj = TodoHandler(hub=hub).put(text="proj", meta={"rotation_root": True})
-    proj_id = int(proj.body.split("id=")[1].split()[0].rstrip(",.()"))
+    proj_match = re.search(r'"id": (\d+)', proj.body)
+    assert proj_match is not None, proj.body
+    proj_id = int(proj_match[1])
     draft = DraftHandler(hub=hub)
     draft.put(id="s2-exclude-draft", title="Cites it", project=proj_id)
     handle = handle_registry.format_handle("paper", cited_id)
@@ -489,7 +493,9 @@ def test_topic_search_cache_hit_rediffs_on_state_change(
     # Now also exercise exclude= varying across cache-hit calls: exclude
     # the paper that just started matching, via a draft that cites it.
     proj = TodoHandler(hub=hub).put(text="proj", meta={"rotation_root": True})
-    proj_id = int(proj.body.split("id=")[1].split()[0].rstrip(",.()"))
+    proj_match = re.search(r'"id": (\d+)', proj.body)
+    assert proj_match is not None, proj.body
+    proj_id = int(proj_match[1])
     draft = DraftHandler(hub=hub)
     draft.put(id="rediff-exclude-draft", title="Cites rediff target", project=proj_id)
     handle = handle_registry.format_handle("paper", rediff_id)
@@ -579,7 +585,7 @@ def test_fetch_author_papers_default_shows_exact_capped_hint(
     )
     result = s2handler._fetch("author:1741101")
     body = result.body_blocks[0].text
-    assert "showing 50 of 120 — args={'complete': True} for all" in body
+    assert 'showing 50 of 120 — "complete": true for all' in body
     assert result.meta["result_count"] == 50
     assert result.meta["capped"] is True
     assert result.meta["complete"] is False
@@ -1108,7 +1114,7 @@ def test_s2_error_raises_carry_next() -> None:
     with pytest.raises(Upstream) as exc:
         SemanticScholarHandler._s2_parse_response(_FakeResp(404))
     assert exc.value.next is not None
-    assert "search(kind='paper'" in str(exc.value.next)
+    assert 'search {"t": "paper"' in str(exc.value.next)
 
 
 # ---------------------------------------------------------------------------

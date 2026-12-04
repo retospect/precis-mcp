@@ -10,7 +10,7 @@ answers:
   - when do I use ask-user instead of splitting further?
   - when do I use a halt:* tag instead of decomposing?
   - the tree hit the depth limit — how do I keep going?
-applies-to: put (kind='todo', parent_id=…), link (rel='blocked-by'|'parent')
+applies-to: todo/put (parent_id=…), todo/link (rel="blocked-by"|"parent")
 status: active
 tags: [workflow]
 kinds: [todo]
@@ -56,8 +56,8 @@ next action's *location* decides, not the work's size:
   → `halt:*` (both sections below).
 
 ```python
-link(kind="todo", id=67, target="todo:104", rel="blocked-by")  # wait on a ref
-tag(kind="todo", id=67, add=["waiting-for:reviewer-x"])        # wait outside the tree
+create {"path": "todo/link", "id": 67, "target": "todo:104", "rel": "blocked-by"}  # wait on a ref
+create {"path": "todo/tag", "id": 67, "add": ["waiting-for:reviewer-x"]}        # wait outside the tree
 ```
 
 Minting "wait for X" as a child instead of tagging the wait is
@@ -122,10 +122,10 @@ When you split, each child should be:
   judgement-heavy work. `meta.llm_tier='sonnet'` for filtered /
   pattern-matched / mid-difficulty work (gap analysis, classification,
   mid-length drafts). `meta.llm_tier='haiku'` rarely — only for trivial
-  reformatting. A parented `put` stamps `opus` by default; pass `meta={'llm_tier': 'sonnet'}`
+  reformatting. A parented `todo/put` stamps `opus` by default; pass `meta={'llm_tier': 'sonnet'}`
   (or `'haiku'`) to downgrade, `manual=True` to leave it unstamped.
 - **Right blocked-by.** If child B reads child A's output, mint
-  `link(kind="todo", id=B, target="todo:A", rel="blocked-by")`. Unlinked children run in
+  `create {"path": "todo/link", "id": "<B>", "target": "todo:A", "rel": "blocked-by"}`. Unlinked children run in
   parallel — that's the default. Use blocked-by only for genuine
   dependencies, not "I'd like to read A first."
 
@@ -182,7 +182,7 @@ broken."
 ## Recover from the depth-10 wall
 ## What to do when "depth limit hit" refuses a child
 
-Ancestry chains cap at 10 deep — a child `put` under a parent
+Ancestry chains cap at 10 deep — a child `todo/put` under a parent
 already at depth 9 refuses with `depth limit hit`, and a re-parent
 move that would push a subtree past it refuses the same way.
 Recovery, in order of preference:
@@ -196,8 +196,8 @@ Recovery, in order of preference:
    depth(new parent) + 1 + subtree height must stay under 10:
 
 ```python
-link(kind="todo", id=67, target="todo:98", rel="parent")  # move under td98
-link(kind="todo", id=67, rel="parent", mode="remove")     # detach to a root
+create {"path": "todo/link", "id": 67, "target": "todo:98", "rel": "parent"}  # move under td98
+create {"path": "todo/link", "id": 67, "rel": "parent", "mode": "remove"}     # detach to a root
 ```
 
 4. **Flatten the chain.** One-child-per-level runs are the usual

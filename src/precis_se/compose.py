@@ -86,6 +86,7 @@ import numpy as np
 from precis.cad import dsl as cad_dsl
 from precis.design import states as design_states
 from precis.errors import BadInput, NotFound
+from precis.mcpd.verbcall import render_verb
 from precis_se import kinematics as se_kinematics
 from precis_se import library, persist
 from precis_se.atomic.validate import _M_TO_A
@@ -201,7 +202,7 @@ def parse_compose(compose: dict[str, Any]) -> ComposeBox:
     example = "compose={'delta': [10, 12], 'span': [40, 50]}"
     if not isinstance(compose, dict):
         raise BadInput(
-            f"search(kind='se', compose=...) must be a JSON object, got {compose!r}",
+            f'search {{"t": "se", "compose": "<compose>"}} must be a JSON object, got {compose!r}',
             next=example,
         )
     unknown = sorted(set(compose) - _ALLOWED_KEYS)
@@ -301,7 +302,7 @@ def parse_requires(requires: Any, *, opname: str) -> dict[str, Any]:
     if "delta" not in requires and "span" not in requires and "swing" not in requires:
         raise BadInput(
             f"{opname}: requires= needs at least one of 'delta' (Å), "
-            "'span' (nm) or 'swing' (°); wants-only keys belong in search(wants=)"
+            '\'span\' (nm) or \'swing\' (°); wants-only keys belong in search {"t": "se", "wants": "<wants>"}'
         )
     out: dict[str, Any] = {}
     for key, unit in (("delta", "Å"), ("span", "nm"), ("swing", "°")):
@@ -443,7 +444,7 @@ def _merge_requires_wants(
     key, same as a caller trying to override a ``compose=`` box key."""
     if wants is not None and not isinstance(wants, dict):
         raise BadInput(
-            f"search(kind='se', wants=...) must be a JSON object, got {wants!r}",
+            f'search {{"t": "se", "wants": "<wants>"}} must be a JSON object, got {wants!r}',
             next="wants={'stimulus': 'light', 'bistable': True}",
         )
     caller = wants or {}
@@ -1612,8 +1613,8 @@ def render_compositions(
     if counts["skipped"]:
         facts += (
             f"; {counts['skipped']} block(s) carry no length facts — "
-            f"put(kind='material', id=<mat>, property='{LENGTH_KEY}', value=…, "
-            f"unit='nm') and link the design made-of it (property='{DELTA_KEY}' "
+            f"{render_verb('put', 'material', id='<mat>', property=str(LENGTH_KEY), value='<value>', unit='nm')}"
+            f" and link the design made-of it (property='{DELTA_KEY}' "
             "for a switch)"
         )
     if capped:
@@ -1639,7 +1640,7 @@ def render_compositions(
     if rows:
         lines.append("")
         lines.append(
-            f"Next: edit(kind='se', id='<your-design>', ops={ops_script(rows[0])!r})"
+            f"Next: {render_verb('edit', 'se', id='<your-design>', ops=ops_script(rows[0]))}"
         )
     return "\n".join(lines)
 
@@ -1725,9 +1726,8 @@ def render_compose(
                 f"{'  ' + narrow_note if narrow_note else ''}\n\n"
                 "Next: declare_states/declare_transitions with a "
                 "port_pose_overrides rot delta on a posed port, or "
-                f"put(kind='material', id='<mat>', "
-                f"property='{se_kinematics.STEP_ANGLE_KEY}', value=<rad>, "
-                "unit='rad') and link the block made-of it"
+                f"{render_verb('put', 'material', id='<mat>', property=str(se_kinematics.STEP_ANGLE_KEY), value='<rad>', unit='rad')}"
+                " and link the block made-of it"
             )
         levers, capped, counts["rotary_skipped"] = enumerate_levers(
             rotaries, spacers, box
@@ -1755,8 +1755,8 @@ def render_compose(
                 f"({counts['blocks']} block(s) inspected, {counts['spacers']} "
                 "spacer(s))"
                 f"{'  ' + narrow_note if narrow_note else ''}\n\n"
-                f"Next: put(kind='material', id='<mat>', property='{DELTA_KEY}', "
-                "value=<Å>, unit='Å') and link the switch's design or component "
+                f"Next: {render_verb('put', 'material', id='<mat>', property=str(DELTA_KEY), value='<Å>', unit='Å')}"
+                " and link the switch's design or component "
                 "made-of it"
             )
         comps, chain_capped = enumerate_compositions(switches, spacers, box)

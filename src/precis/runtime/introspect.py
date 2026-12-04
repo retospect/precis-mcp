@@ -47,6 +47,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from precis.errors import BadInput, Unsupported
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.runtime._shared import RuntimeShape
 from precis.store._secret_scope import secret_fence
@@ -118,7 +119,7 @@ class IntrospectionMixin(RuntimeShape):
             raise BadInput(
                 f"view='{view}' reports one kind at a time — pass kind=",
                 options=sorted(self.hub.kinds),
-                next=f"search(kind='job', view='{view}')",
+                next=f"{render_verb('search', 'job', view=str(view))}",
             )
         kind_s = self._expand_kind_code(kind_s)
         # The inventory reads store rows only, so a kind whose handler is
@@ -139,9 +140,9 @@ class IntrospectionMixin(RuntimeShape):
 
             if profiles.acting_login(self.store) is not None:
                 raise BadInput(
-                    f"view='{view}' is not available on kind='profile' for a "
+                    f"view='{view}' is not available on the profile kind for a "
                     "signed-in user — it spans every owner's profiles",
-                    next="get(kind='profile') lists your own profiles",
+                    next='get {"path": "profile/get"} lists your own profiles',
                 )
         raw_extras = args.get("__extras__")
         extras = raw_extras if isinstance(raw_extras, dict) else {}
@@ -158,7 +159,7 @@ class IntrospectionMixin(RuntimeShape):
         if bad is not None:
             raise BadInput(
                 f"{bad}= is not supported with view='{view}'",
-                next=f"search(kind={kind_s!r}, view='{view}')",
+                next=f"{render_verb('search', kind_s, view=str(view))}",
             )
         if view == "meta":
             return self._meta_view(kind_s, extras)
@@ -239,15 +240,15 @@ class IntrospectionMixin(RuntimeShape):
             render_next_section(
                 [
                     (
-                        "args={'key': '<object-key>'}",
+                        '"key": "<object-key>"',
                         "drill one level into an object-valued key",
                     ),
                     (
-                        f"search(kind='{kind}', view='tags')",
+                        f"{render_verb('search', kind, view='tags')}",
                         "tag axis/value counts on the same kind",
                     ),
                     (
-                        f"search(kind='{kind}', view='count')",
+                        f"{render_verb('search', kind, view='count')}",
                         "filtered totals + group_by facets",
                     ),
                 ]
@@ -325,11 +326,11 @@ class IntrospectionMixin(RuntimeShape):
             render_next_section(
                 [
                     (
-                        f"search(kind='{kind}', tags=['<value>'])",
+                        f"{render_verb('search', kind, tags=['<value>'])}",
                         "list the refs carrying a tag value",
                     ),
                     (
-                        f"search(kind='{kind}', view='meta')",
+                        f"{render_verb('search', kind, view='meta')}",
                         "meta keys in use on the same kind",
                     ),
                 ]
@@ -523,7 +524,7 @@ class IntrospectionMixin(RuntimeShape):
         if job_type is not None:
             if kind != "job":
                 raise BadInput(
-                    f"args.job_type filters kind='job' only, got kind={kind!r}",
+                    f"args.job_type filters the job kind only, got {kind!r}",
                     next="drop it, or filter the cohort with tags=",
                 )
             clauses.append("r.meta->>'job_type' = %s")
@@ -651,12 +652,11 @@ class IntrospectionMixin(RuntimeShape):
             render_next_section(
                 [
                     (
-                        f"search(kind={kind!r}, view='count', "
-                        "args={'group_by': 'state'})",
+                        f"{render_verb('search', kind, view='count', group_by='state')}",
                         "current STATUS snapshot, not the flow",
                     ),
                     (
-                        f"search(kind={kind!r}, view='tags')",
+                        f"{render_verb('search', kind, view='tags')}",
                         "tag axis/value counts on the same kind",
                     ),
                     (
@@ -718,7 +718,7 @@ class IntrospectionMixin(RuntimeShape):
         if not values:
             raise BadInput(
                 "args.closed needs at least one STATUS value",
-                next="args={'closed': ['done']} or drop it for the kind default",
+                next='"closed": ["done"] or drop it for the kind default',
             )
         if vocab is not None:
             bad = [v for v in values if v not in vocab]
@@ -816,8 +816,8 @@ class IntrospectionMixin(RuntimeShape):
                 f"{bad}= is not supported with view='count' on kind={kind!r} — "
                 "this kind counts live refs, not block matches",
                 next=(
-                    f"search(kind={kind!r}, view='count') for the ref total, "
-                    f"or search(kind={kind!r}, q='...') for the ranked blocks"
+                    f"{render_verb('search', kind, view='count')} for the ref total, "
+                    f"or {render_verb('search', kind, q='...')} for the ranked blocks"
                 ),
             )
         raw_extras = args.get("__extras__")
@@ -933,11 +933,11 @@ class IntrospectionMixin(RuntimeShape):
             render_next_section(
                 [
                     (
-                        f"search(kind={kind!r}, q='...')",
+                        f"{render_verb('search', kind, q='...')}",
                         "the ranked block search this kind serves",
                     ),
                     (
-                        "get(kind='job', id='/facts')",
+                        'get {"path": "job/get", "id": "/facts"}',
                         "storage facts: refs per kind, chunk coverage, PDF bytes",
                     ),
                 ]

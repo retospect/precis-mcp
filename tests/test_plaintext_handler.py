@@ -205,7 +205,7 @@ def test_index_truncated_listing_carries_marker(
     assert "⚠" in out.body
     assert "truncated at 1 file(s)" in out.body
     assert "walk budget" in out.body
-    assert "search(kind='plaintext'" in out.body
+    assert 'search {"t": "plaintext"' in out.body
 
 
 # ── overview + block reads ───────────────────────────────────────────
@@ -246,8 +246,8 @@ def test_overview_hints_round_trip_and_scope_is_a_slug(
         return getattr(handler, verb)(**kwargs)
 
     hints = assert_hints_round_trip(out.body, dispatch)
-    scope_hint = next(h for h in hints if h.startswith("search("))
-    assert "scope='foo'" in scope_hint
+    scope_hint = next(h for h in hints if h.startswith("search "))
+    assert '"scope": "foo"' in scope_hint
     # A handle form would 404 — prove the fixed hint form actually
     # dispatches (the round-trip helper above already executed it,
     # this re-asserts the specific regression it must not reintroduce).
@@ -1181,14 +1181,13 @@ def _delete_runtime(store: Store, root: Path) -> PrecisRuntime:
 
 def test_delete_refusal_hint_uses_args_confirm(store: Store, pt_root: Path) -> None:
     from precis.tools import core as tools_core
-    from precis.tools.command_parser import parse_command
-    from tests.hintcheck import extract_hints
+    from tests.hintcheck import extract_hints, parse_hint
 
     path = _write(pt_root, "doc.txt", "hello\n")
     runtime = _delete_runtime(store, pt_root)
     refusal = runtime.dispatch("delete", {"kind": "plaintext", "id": "doc"})
-    hint = next(h for h in extract_hints(refusal, whole_body=True) if "args=" in h)
-    verb, kwargs = parse_command(hint)
+    hint = next(h for h in extract_hints(refusal, whole_body=True) if "confirm" in h)
+    verb, kwargs = parse_hint(hint)
     assert verb == "delete"
     assert kwargs["args"] == {"confirm": "delete-file-doc"}
     # Replay the hint through the registered delete tool — the wrapper
@@ -1247,12 +1246,14 @@ def test_delete_region_refuses_reason(handler: PlaintextHandler, pt_root: Path) 
     # The retry hint replays the caller's own selector (not a literal
     # ~SLUG placeholder) and preview flag so the retry drops only
     # reason= (td740049 review of gr676962).
-    assert exc_info.value.next == "delete(kind='plaintext', id='doc~1')"
+    assert exc_info.value.next == 'destroy {"path": "plaintext/delete", "id": "doc~1"}'
     # The dry-run preview refuses it too — a preview of a call that
     # would refuse is itself a refusal.
     with pytest.raises(BadInput, match="reason=") as exc_info:
         handler.delete(id="doc~1", dry_run=True, reason="cleanup")
-    assert exc_info.value.next == ("delete(kind='plaintext', id='doc~1', dry_run=True)")
+    assert exc_info.value.next == (
+        'destroy {"path": "plaintext/delete", "id": "doc~1", "dry_run": true}'
+    )
 
 
 @pytest.mark.parametrize("ingested", [False, True])

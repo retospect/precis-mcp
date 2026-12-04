@@ -367,14 +367,14 @@ def test_native_handler_rows_and_database_read_only(board, store, monkeypatch):
 def test_pinout_requires_one_instance_without_dumping_boards(board, selector):
     with pytest.raises(BadInput) as exc:
         board.get(id=selector, view="pinout")
-    assert "view='pinout'" in str(exc.value.next)
+    assert '"view": "pinout"' in str(exc.value.next)
 
 
 def test_unknown_instance_and_board_are_typed_and_legacy_selectors_stay(board):
     assert "pinout" in board.spec.views
     with pytest.raises(NotFound) as exc:
         board.get(id="pinout-test#MISSING", view="pinout")
-    assert "id='pinout-test'" in str(exc.value.next)
+    assert '"id": "pinout-test"' in str(exc.value.next)
     with pytest.raises(NotFound):
         board.get(id="no-board#J1", view="pinout")
     logical = board.get(id="pinout-test#J_TOP").body
@@ -407,7 +407,7 @@ def test_catalog_provenance_and_missing_cache_does_not_use_local(board, store, s
         ],
     )
     missing = board.get(id="pinout-test#J_CATALOG", view="pinout").body
-    assert "geometry: unavailable" in missing and "'op':'footprint'" in missing
+    assert "geometry: unavailable" in missing and '"op": "footprint"' in missing
     store.part_footprint_put("C999999999", {**_footprint(), "source": source})
     read = board.get(id="pinout-test#J_CATALOG", view="pinout").body
     assert f"catalog-cache; source={source or 'unknown'}" in read
@@ -456,7 +456,7 @@ def test_footprint_view_requires_instance_and_refuses_bare_board(board):
         board.get(id="pinout-test#MISSING", view="footprint")
     with pytest.raises(BadInput) as exc:
         board.get(id="pinout-test", view="footprint")
-    assert "view='footprint'" in str(exc.value.next)
+    assert '"view": "footprint"' in str(exc.value.next)
 
 
 def test_footprint_view_lazy_decodes_cached_raw(board, store):

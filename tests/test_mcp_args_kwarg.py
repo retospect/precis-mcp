@@ -244,9 +244,9 @@ def test_get_without_args_still_works(server_runtime: PrecisRuntime) -> None:
     assert "[error:" not in out
 
 
-def test_calc_through_get_tool_unchanged(server_runtime: PrecisRuntime) -> None:
-    out = tools_core.get(kind="calc", id="2+3*4")
-    assert "14" in out
+def test_handle_through_get_tool_unchanged(server_runtime: PrecisRuntime) -> None:
+    out = tools_core.get(kind="handle", id=648264)
+    assert "sticky otter" in out
 
 
 def test_expected_root_crosses_mcp_boundary(server_runtime: PrecisRuntime) -> None:

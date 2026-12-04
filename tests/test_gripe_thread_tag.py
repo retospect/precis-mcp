@@ -17,6 +17,7 @@ import pytest
 from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers.gripe import GripeHandler
+from precis.mcpd.verbcall import render_verb
 from precis.utils import thread_files
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -97,7 +98,7 @@ def test_create_ack_asks_for_the_thread_unless_given(
     gripe: GripeHandler, threads: Path
 ) -> None:
     gid, body = _new(gripe)
-    assert f"tag(kind='gripe', id={gid}, add=['thread:<slug>'])" in body
+    assert f"{render_verb('tag', 'gripe', id=gid, add=['thread:<slug>'])}" in body
     gid2, body2 = _new(gripe, tags=["thread:pcb-platform"])
     assert "thread:<slug>" not in body2
     assert "thread:pcb-platform" in _tags(gripe, gid2)
@@ -130,7 +131,7 @@ def test_put_with_a_backlog_item_slug_gets_the_put_door(
     # 'md:main/...' is a DB-free index id and can never be a link target.
     assert "link='markdown:docs--backlog--graph-gardener'" in str(exc.value)
     assert isinstance(exc.value.next, str) and exc.value.next.startswith(
-        "put(kind='gripe'"
+        'create {"path": "gripe/put"'
     )
     assert "knowledge-mesh" in (exc.value.options or ())
 
@@ -212,7 +213,7 @@ def test_put_with_an_unknown_thread_corrects_the_put_with_nearest(
         gripe.put(text="should not file", tags=["thread:ship-gate"])
     assert "nearest: ship-gate-ci" in str(exc.value)
     assert isinstance(exc.value.next, str) and exc.value.next.startswith(
-        "put(kind='gripe'"
+        'create {"path": "gripe/put"'
     )
     assert "thread:ship-gate-ci" in exc.value.next
 
@@ -225,7 +226,7 @@ def test_tag_with_an_unknown_thread_keeps_the_tag_door(
         gripe.tag(id=gid, add=["thread:ship-gate"])
     assert "nearest: ship-gate-ci" in str(exc.value)
     assert isinstance(exc.value.next, str) and exc.value.next.startswith(
-        f"tag(kind='gripe', id={gid}"
+        f"{render_verb('tag', 'gripe', id=gid).removesuffix('}')}"
     )
 
 

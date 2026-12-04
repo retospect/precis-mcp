@@ -1855,7 +1855,9 @@ def _workspace_run_door(hub: Any) -> Any:
     it will live in: the hub answers for the ``workspace`` kind and its
     ``put`` takes ``mode='run'`` (structure-workspaces §The loop)."""
     if "workspace" not in hub or "run" not in hub.modes_for("workspace", "put"):
-        raise _NoWorkspaceRun("no put(kind='workspace', mode='run') on the hub")
+        raise _NoWorkspaceRun(
+            'no create {"path": "workspace/put", "mode": "run"} on the hub'
+        )
     return hub.handler_for("workspace")
 
 
@@ -1863,7 +1865,7 @@ def _workspace_run_door(hub: Any) -> Any:
     raises=_NoWorkspaceRun,
     strict=True,
     reason="structure-workspaces slice 1's run loop does not exist yet — "
-    "when put(kind='workspace', mode='run') lands this goes red and "
+    'when create {"path": "workspace/put", "mode": "run"} lands this goes red and '
     "_flow_workspace_run's scratch/tar stand-in is deleted with it",
 )
 def test_flow_workspace_run_to_player(runtime_with_store: Any, store: Any) -> None:

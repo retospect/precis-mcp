@@ -5,9 +5,9 @@ verb/kind list) and returns a TOON table via the canonical
 :func:`precis.format.render_agent_table` chokepoint — never hand-written.
 Four tables; three cached, one variable:
 
-* :func:`tools_table` (cached) — the verb surface, with examples.
+* :func:`tools_table` (cached) — the path verbs, with examples.
 * :func:`kinds_table` (cached) — the code↔name legend for reading
-  handles *and* choosing ``kind=``.
+  handles *and* naming the kind in a path.
 * :func:`doc_context_table` (variable) — the working set around an
   anchor: the window (ancestors ``^``, siblings ``±N``) + references,
   with a ``how`` disclosure column mapped onto already-computed gloss /
@@ -40,37 +40,37 @@ def _table(label: str, rows: list[dict[str, str]], schema: list[str]) -> str:
 
 # ── cached: tools + kinds ─────────────────────────────────────────────
 
-#: The agent-profile verb surface. Examples are part of the table. Cached — the
+#: The agent-profile path verbs. Examples are part of the table. Cached — the
 #: same across every tick of every agent.
 _TOOLS: list[dict[str, str]] = [
     {
         "verb": "get",
-        "example": "get(id=dc41)",
+        "example": 'get {"path": "draft/get", "id": "dc41"}',
         "what": "read a ref/chunk; dc41+1 / dc41^ for a neighbour or parent",
     },
     {
         "verb": "search",
-        "example": "search(kind=paper, q='…')",
+        "example": 'search {"t": "paper", "q": "<q>"}',
         "what": "find papers / skills / chunks by topic",
     },
     {
         "verb": "put",
-        "example": "put(kind=todo, text='…')",
+        "example": 'create {"path": "todo/put", "text": "<text>"}',
         "what": "mint a subtask, write a file (tex/pic/data), or cite",
     },
     {
         "verb": "edit",
-        "example": "edit(id=dc41, text='…')",
+        "example": 'create {"path": "draft/edit", "id": "dc41", "text": "<text>"}',
         "what": "rewrite a chunk / section in place",
     },
     {
         "verb": "tag",
-        "example": "tag(id=N, add=['STATUS:done'])",
+        "example": 'create {"path": "todo/tag", "id": "<N>", "add": ["STATUS:done"]}',
         "what": "set status, ask-user:<q>, or halt:<reason>",
     },
     {
         "verb": "link",
-        "example": "link(kind='todo', id=B, target='todo:A', rel='blocked-by')",
+        "example": 'create {"path": "todo/link", "id": "<B>", "target": "todo:A", "rel": "blocked-by"}',
         "what": "order or relate refs (B waits on A)",
     },
 ]
@@ -79,7 +79,7 @@ _TOOLS: list[dict[str, str]] = [
 def tools_table() -> str:
     """The cached ``tools`` table (verb · example · what)."""
     return _table(
-        "## Tools (the seven verbs; kind= picks the surface)",
+        "## Tools (get, search, create, destroy; the path <kind>/<verb> picks the operation)",
         _TOOLS,
         ["verb", "example", "what"],
     )
@@ -111,9 +111,10 @@ def kinds_table() -> str:
     """The cached ``kinds`` legend — code/name/what/ops.
 
     The single legend for **reading handles** (``dc41`` → a draft chunk)
-    *and* **choosing ``kind=``** — ``kind=`` accepts the record ``code``
-    *or* the long ``name`` (``kind='dr'`` ≡ ``kind='draft'``). Chunk codes (``dc``/``pc``) are address-only — you ``get``/
-    ``edit`` them but can't ``put(kind='dc', …)``."""
+    *and* **naming the kind in a path** — a path takes the long ``name``
+    (``draft/get``), not the record ``code`` (``dr/get`` is refused). Chunk
+    codes (``dc``/``pc``) are address-only — you read and edit them by id but
+    can't ``dc/put``."""
     rows: list[dict[str, str]] = []
     for kind, has_chunk, what, ops in _KIND_ROWS:
         code = code_for_kind(kind)
@@ -127,7 +128,7 @@ def kinds_table() -> str:
             }
         )
     return _table(
-        "## Kinds (legend for handles AND kind=; chunk codes are address-only)",
+        "## Kinds (legend for handles AND the <kind> in a path; chunk codes are address-only)",
         rows,
         ["code", "name", "what", "ops"],
     )
@@ -229,7 +230,7 @@ def doc_context_table(store: Store, anchor: str) -> str:
         )
 
     return _table(
-        "## doc_context (window + references; deepen any row with get(id=…))",
+        '## doc_context (window + references; deepen any row with get {"path": "<kind>/get", "id": "<id>"})',
         rows,
         ["id", "what", "how", "details"],
     )
@@ -284,7 +285,7 @@ def section_review_block(store: Store, anchor: str) -> str:
     if truncated:
         lines.append(
             f"(… {truncated} more chunks omitted — budget reached; "
-            "get(id=dc<id>) to read them)"
+            'get {"path": "draft/get", "id": "dc<id>"} to read them)'
         )
     return "\n".join(lines)
 

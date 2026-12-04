@@ -331,7 +331,7 @@ def test_facts_view_without_id_carries_next(store):
     h = PartHandler(hub=Hub(store=store))
     with pytest.raises(BadInput, match="requires id=") as ei:
         h.get(view="facts")
-    assert ei.value.next and "get(kind='part', id='C" in str(ei.value.next)
+    assert ei.value.next and 'get {"path": "part/get", "id": "C' in str(ei.value.next)
 
 
 # ── the part brief (gr520243) ─────────────────────────────────────────

@@ -11,7 +11,7 @@ answers:
   - may I cite a review or textbook instead of the primary paper?
   - how do I file a finding for each faithfulness problem I find?
   - the cited chunk contradicts the draft claim — do I fix the draft or flag it?
-applies-to: get (kind='draft'|'paper'), put (kind='finding'|'todo')
+applies-to: draft/get, paper/get, finding/put, todo/put
 tags: troubleshooting, workflow
 kinds: draft, paper, finding, todo
 status: active
@@ -54,8 +54,8 @@ at all (sufficiency) — file each as the missing-citation todo below,
 not a finding. Then, for each citation handle already present:
 
 1. Resolve the handle to the exact chunk(s): `[fi<id>]` →
-   `get(id='fi<id>', view='evidence')` for its grounding chunks, then
-   `get(id='pc<id>')` on each; a legacy `[pc<id>]` → `get(id='pc<id>')`.
+   `get {"path": "finding/get", "id": "fi<id>", "view": "evidence"}` for its grounding chunks, then
+   `get {"path": "paper/get", "id": "pc<id>"}` on each; a legacy `[pc<id>]` → `get {"path": "paper/get", "id": "pc<id>"}`.
 2. Read the linked chunks and compare them against the clause the
    citation backs in the draft. The linked passages are **provenance**
    — where the support was found and where you start reading — not the
@@ -89,7 +89,7 @@ not a finding. Then, for each citation handle already present:
    measured on a different sample, material, method or condition is a
    different finding, not a contradiction. Before a contradiction or
    disputes call, open the claim's own establishing passage
-   (`get(kind='finding', id=<hub>, view='evidence')`) and write down both
+   (`get {"path": "finding/get", "id": "<hub>", "view": "evidence"}`) and write down both
    setups (sample/material, method, conditions) — claim's vs passage's.
 9. If the cite is a bare `[pc<id>]`/`[pa<id>]` — file a change-request:
    it must become a hub cite. A `◆ taproot:` hint next to it names the
@@ -130,7 +130,7 @@ correction is cheap and the silent flag backlog is not.
 
 ## Output: one finding per problem
 
-Mint `kind='finding'` refs linked to the manuscript ref and the
+Mint `finding` refs linked to the manuscript ref and the
 cited paper. Each finding's body carries the precise diff so a
 single re-tick on the writer can fix it.
 
@@ -143,34 +143,15 @@ is a `todo` anchored to the draft chunk, not a finding and not a gripe.
 Anchor it with `meta.anchor='dc<id>'` and stamp an `AUDIT:<category>`
 tag (`missing-citation` / `empty-stub` / `unsupported-claim` /
 `citation-drift` / `missing-data`) so the draft reader badges the chunk
-by category and `search(kind='todo', tags=['AUDIT:missing-citation'])`
+by category and `search {"t": "todo", "tags": ["AUDIT:missing-citation"]}`
 enumerates the backlog:
 
 ```python
-put(
-    kind="todo",
-    text="dc1518518: algD operon claim for alginate EPS lacks a "
-    "gene-discovery citation — find + cite the foundational paper.",
-    meta={"anchor": "dc1518518"},
-    tags=["AUDIT:missing-citation"],
-)
+create {"path": "todo/put", "text": "dc1518518: algD operon claim for alginate EPS lacks a gene-discovery citation — find + cite the foundational paper.", "meta": {"anchor": "dc1518518"}, "tags": ["AUDIT:missing-citation"]}
 ```
 
 ```python
-put(
-    kind="finding",
-    title="Citation drift in dc207 (Results > Kinetics): 12% FE "
-    "claim vs pc1843's ~10%",
-    body="""The claim "we observed 12% Faradaic efficiency..." cites [pc1843].
-
-pc1843's actual text reads:
-"a Faradaic efficiency of approximately 10% was measured"
-
-Severity: SUBSTANTIVE — the cited chunk supports ~10%, not 12%. The
-claim's quantitative core breaks.""",
-    args={"cited_in": "pc1843"},
-    tags=["AUDIT:cited-without-support"],
-)
+create {"path": "finding/put", "title": "Citation drift in dc207 (Results > Kinetics): 12% FE claim vs pc1843's ~10%", "body": "The claim \"we observed 12% Faradaic efficiency...\" cites [pc1843].\n\npc1843's actual text reads:\n\"a Faradaic efficiency of approximately 10% was measured\"\n\nSeverity: SUBSTANTIVE — the cited chunk supports ~10%, not 12%. The\nclaim's quantitative core breaks.", "cited_in": "pc1843", "tags": ["AUDIT:cited-without-support"]}
 ```
 
 `title=`, `body=`, and `cited_in=` (the chunk handle the claim cites)
@@ -240,7 +221,7 @@ The rule you are reviewing against is [[precis-claim-fidelity-help]].
 ## Anti-patterns
 
 - "Looks similar" — not a support check. Pull the chunk with
-  `get(id='pc<id>')` and read it.
+  `get {"path": "paper/get", "id": "pc<id>"}` and read it.
 - Trusting the handle without resolving it. The linked chunk is where
   the evidence starts, not all of it.
 - Calling a cite wrong because one linked passage does not carry the

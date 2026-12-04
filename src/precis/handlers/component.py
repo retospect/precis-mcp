@@ -95,6 +95,7 @@ from precis.handlers._value_entity import (
 from precis.handlers._value_entity import (
     fmt_conditions as _fmt_conditions,
 )
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import ArgsSpec, KindSpec
 from precis.response import Response
 from precis.store._component_ops import (
@@ -145,32 +146,31 @@ class ComponentHandler(ValueEntityHandler):
         kind="component",
         title="Component",
         description=(
-            "General procurable-part store (bolt/hose/pipe/bearing/...) — "
-            "a slug entity (name/category/mpn/manufacturer) plus "
-            "per-spec sourced values. put(id=<slug>, title=..., "
-            "category=..., uom=..., meta={...}) upserts the entity "
-            "(category= required, mints a proposed category if unknown); "
-            "put(id=<slug>, spec=<spec_id>, value=..., unit=..., "
-            "conditions=..., maturity=..., source=..., chunk=..., "
-            "as_of=...) appends a sourced value — canonical-unit-only, "
-            "spec must apply to the component's category. "
-            "put(id=<slug>, made_of='material:<slug>') links the material "
-            "it's made of; put(id=<parent slug>, contains=<child component "
-            "ref>, qty=<int>=0, ref_designator=...) writes an assembly-tree "
-            "edge (qty=0 removes it). get(id=<slug>) is the component "
-            "page; view='specs'/'categories' list the registries; "
-            "view='tree' is the nested assembly tree; view='bom' is the "
-            "flattened BOM with cost/mass rollup (add spec=<spec_id> for a "
-            "cross-leaf consistency check). "
-            "put(id=<slug>, series=<series_id>, size='M6x30') MINTS the "
-            "entity from the standards series registry (id= optional — a "
-            "deterministic slug is derived). get(view='series') lists the "
-            "series; view='series' with id=<series_id> is its size table, "
-            "with q='<colloquial>' the ranked resolver; view='stock' is the "
-            "availability tier plus a live supplier quote. "
-            "search(spec=<spec_id>, min=, max=, maturity=, category=) is "
-            "the range filter read; plain q= matches name/mpn/manufacturer/"
-            "category. See precis-component-help."
+            "General procurable-part store (bolt/hose/pipe/bearing/...) — a slug entity "
+            '(name/category/mpn/manufacturer) plus per-spec sourced values. create {"path": '
+            '"component/put", "id": "<slug>", "title": "<title>", "category": "<category>", '
+            '"uom": "<uom>", "meta": {}} upserts the entity (category= required, mints a '
+            'proposed category if unknown); create {"path": "component/put", "id": "<slug>", '
+            '"spec": "<spec_id>", "value": "<value>", "unit": "<unit>", "conditions": '
+            '"<conditions>", "maturity": "<maturity>", "source": "<source>", "chunk": '
+            '"<chunk>", "as_of": "<as_of>"} appends a sourced value — canonical-unit-only, spec '
+            'must apply to the component\'s category. create {"path": "component/put", "id": '
+            '"<slug>", "made_of": "material:<slug>"} links the material it\'s made of; create '
+            '{"path": "component/put", "id": "<parent slug>", "contains": "<child component '
+            'ref>", "qty": "<int>", "ref_designator": "<ref_designator>"} writes an '
+            'assembly-tree edge (qty=0 removes it). get {"path": "component/get", "id": '
+            "\"<slug>\"} is the component page; view='specs'/'categories' list the registries; "
+            "view='tree' is the nested assembly tree; view='bom' is the flattened BOM with "
+            "cost/mass rollup (add spec=<spec_id> for a cross-leaf consistency check). create "
+            '{"path": "component/put", "id": "<slug>", "series": "<series_id>", "size": '
+            '"M6x30"} MINTS the entity from the standards series registry (id= optional — a '
+            'deterministic slug is derived). get {"path": "component/get", "view": "series"} '
+            "lists the series; view='series' with id=<series_id> is its size table, with "
+            "q='<colloquial>' the ranked resolver; view='stock' is the availability tier plus a "
+            'live supplier quote. search {"t": "component", "spec": "<spec_id>", "min": '
+            '"<min>", "max": "<max>", "maturity": "<maturity>", "category": "<category>"} is '
+            "the range filter read; plain q= matches name/mpn/manufacturer/category. See "
+            "precis-component-help."
         ),
         supports_get=True,
         supports_put=True,
@@ -232,15 +232,14 @@ class ComponentHandler(ValueEntityHandler):
             ):
                 raise BadInput(
                     "supplier-link requires a supplier source and no spec/series/size",
-                    next="put(kind='component', mode='supplier-link', id=<slug>, "
-                    "source='digikey', args={'supplier_part_number': '...'})",
+                    next='create {"path": "component/put", "mode": "supplier-link", "id": "<slug>", "source": "digikey", "supplier_part_number": "..."}',
                 )
             return self._put_supplier_link(id=id, source=source, args=args)
         if mode is not None:
             raise BadInput(
                 "component mode must be omitted or 'supplier-link'; API data import is not supported",
-                next="put(kind='component', id=<slug>, title='...', "
-                "category='...')  # omit mode=, or mode='supplier-link'",
+                next='create {"path": "component/put", "id": "<slug>", "title": "...", "category": "..."}'
+                "  # omit mode=, or mode='supplier-link'",
             )
         if series is not None or size is not None:
             return self._mint_from_series(
@@ -253,11 +252,9 @@ class ComponentHandler(ValueEntityHandler):
             )
         if id is None or not str(id).strip():
             raise BadInput(
-                "put(kind='component') requires id=<slug>",
+                'create {"path": "component/put"} requires id=<slug>',
                 next=(
-                    "put(kind='component', id='m6-a2-bolt', "
-                    "title='M6x20 A2 socket cap', category='fastener', "
-                    "uom='each', meta={'mpn': '...'})"
+                    'create {"path": "component/put", "id": "m6-a2-bolt", "title": "M6x20 A2 socket cap", "category": "fastener", "uom": "each", "meta": {"mpn": "..."}}'
                 ),
             )
         slug = str(id).strip()
@@ -307,23 +304,21 @@ class ComponentHandler(ValueEntityHandler):
         if id is None:
             raise BadInput(
                 "supplier-link requires an existing component id",
-                next="put(kind='component', mode='supplier-link', id=<slug>, "
-                "source='digikey', args={'supplier_part_number': '...'})",
+                next='create {"path": "component/put", "mode": "supplier-link", "id": "<slug>", "source": "digikey", "supplier_part_number": "..."}',
             )
         if args is not None and (
             not isinstance(args, dict) or set(args) - {"supplier_part_number"}
         ):
             raise BadInput(
                 "supplier-link args accept supplier_part_number only",
-                next="put(kind='component', mode='supplier-link', id=<slug>, "
-                "source='digikey', args={'supplier_part_number': '...'})",
+                next='create {"path": "component/put", "mode": "supplier-link", "id": "<slug>", "source": "digikey", "supplier_part_number": "..."}',
             )
         ref = self.store.get_ref(kind="component", id=str(id).strip())
         if ref is None:
             raise NotFound(
                 "supplier-link requires an existing component",
-                next=f"put(kind='component', id={str(id).strip()!r}, title='...', "
-                "category='...') to create it first",
+                next=f"{render_verb('put', 'component', id=str(id).strip(), title='...', category='...')}"
+                " to create it first",
             )
         confirmed = (args or {}).get("supplier_part_number")
         if confirmed is not None and (
@@ -331,8 +326,7 @@ class ComponentHandler(ValueEntityHandler):
         ):
             raise BadInput(
                 "supplier_part_number must be a nonempty string",
-                next="put(kind='component', mode='supplier-link', id=<slug>, "
-                "source='digikey', args={'supplier_part_number': '<part no.>'})",
+                next='create {"path": "component/put", "mode": "supplier-link", "id": "<slug>", "source": "digikey", "supplier_part_number": "<part no.>"}',
             )
         mpn = str(
             (ref.meta or {}).get("mpn") or (ref.meta or {}).get("designation") or ""
@@ -340,8 +334,7 @@ class ComponentHandler(ValueEntityHandler):
         if not mpn and not confirmed:
             raise BadInput(
                 "supplier-link needs recorded MPN or confirmed supplier part number",
-                next="put(kind='component', mode='supplier-link', id=<slug>, "
-                "source='digikey', args={'supplier_part_number': '<part no.>'})",
+                next='create {"path": "component/put", "mode": "supplier-link", "id": "<slug>", "source": "digikey", "supplier_part_number": "<part no.>"}',
             )
         adapter = supplier_adapter(source)
         try:
@@ -350,8 +343,7 @@ class ComponentHandler(ValueEntityHandler):
                 raise BadInput(
                     why,
                     next="configure the supplier adapter credentials, then "
-                    "put(kind='component', mode='supplier-link', id=<slug>, "
-                    "source='digikey')",
+                    'create {"path": "component/put", "mode": "supplier-link", "id": "<slug>", "source": "digikey"}',
                 )
             record = adapter.record(mpn, supplier_part_number=confirmed)
             link = identity_link(source, record, now())
@@ -361,8 +353,7 @@ class ComponentHandler(ValueEntityHandler):
             raise BadInput(
                 f"supplier link refused: {safe_error(exc)}",
                 next="check the supplier_part_number and credentials, then retry "
-                "put(kind='component', mode='supplier-link', id=<slug>, "
-                "source='digikey')",
+                'create {"path": "component/put", "mode": "supplier-link", "id": "<slug>", "source": "digikey"}',
             ) from None
         changed = self.store.component_supplier_link(ref.id, link)
         note = "no datasheet URL supplied"
@@ -396,27 +387,24 @@ class ComponentHandler(ValueEntityHandler):
     ) -> Response:
         if meta is not None and not isinstance(meta, dict):
             raise BadInput(
-                "put(kind='component') meta= must be a dict",
+                'create {"path": "component/put"} meta= must be a dict',
                 next=(
-                    "put(kind='component', id=..., category='fastener', "
-                    "meta={'mpn': '...', 'manufacturer': '...'})"
+                    'create {"path": "component/put", "id": "<id>", "category": "fastener", "meta": {"mpn": "...", "manufacturer": "..."}}'
                 ),
             )
         aliases = (meta or {}).get("aliases")
         if aliases is not None and not isinstance(aliases, list):
             raise BadInput(
                 "meta.aliases must be a list of strings",
-                next="put(kind='component', id=<slug>, meta={'aliases': "
-                "['M6-1.0', 'M6x1']})",
+                next='create {"path": "component/put", "id": "<slug>", "meta": {"aliases": ["M6-1.0", "M6x1"]}}',
             )
 
         existing = self.store.get_ref(kind="component", id=slug)
         if existing is None and not category:
             raise BadInput(
-                "put(kind='component') requires category= when creating the entity",
+                'create {"path": "component/put"} requires category= when creating the entity',
                 next=(
-                    "put(kind='component', id='m6-a2-bolt', "
-                    "title='M6x20 A2 socket cap', category='fastener')"
+                    'create {"path": "component/put", "id": "m6-a2-bolt", "title": "M6x20 A2 socket cap", "category": "fastener"}'
                 ),
             )
 
@@ -479,11 +467,10 @@ class ComponentHandler(ValueEntityHandler):
         from."""
         if not series:
             raise BadInput(
-                "put(kind='component', size=...) also needs series=",
+                'create {"path": "component/put", "size": "<size>"} also needs series=',
                 next=(
-                    "get(kind='component', view='series') to list the "
-                    "series, then put(kind='component', series='iso-4762', "
-                    "size='M6x30')"
+                    'get {"path": "component/get", "view": "series"} to list the '
+                    'series, then create {"path": "component/put", "series": "iso-4762", "size": "M6x30"}'
                 ),
             )
         srs = cseries.find_series(str(series).strip())
@@ -491,14 +478,14 @@ class ComponentHandler(ValueEntityHandler):
             known = ", ".join(s.series_id for s in cseries.load_series())
             raise BadInput(
                 f"unknown series {series!r}; known: {known}",
-                next="get(kind='component', view='series') for the registry",
+                next='get {"path": "component/get", "view": "series"} for the registry',
             )
         if not size:
             raise BadInput(
-                f"put(kind='component', series={srs.series_id!r}) needs size=",
+                f"{render_verb('put', 'component', series=srs.series_id)} needs size=",
                 next=(
-                    f"get(kind='component', id={srs.series_id!r}, "
-                    "view='series') for the size table"
+                    f"{render_verb('get', 'component', id=srs.series_id, view='series')}"
+                    " for the size table"
                 ),
             )
         size_key, length = cseries.split_designation(str(size).strip())
@@ -508,8 +495,8 @@ class ComponentHandler(ValueEntityHandler):
             raise BadInput(
                 f"{srs.series_id} has no size {size_key!r}; sizes: {keys}",
                 next=(
-                    f"get(kind='component', id={srs.series_id!r}, "
-                    "view='series') for the size table"
+                    f"{render_verb('get', 'component', id=srs.series_id, view='series')}"
+                    " for the size table"
                 ),
             )
         warn = cseries.check_length(srs, row, length)
@@ -519,8 +506,7 @@ class ComponentHandler(ValueEntityHandler):
             raise BadInput(
                 warn,
                 next=(
-                    f"put(kind='component', series={srs.series_id!r}, "
-                    f"size='{row.key}x20')"
+                    f"{render_verb('put', 'component', series=srs.series_id, size=f'{row.key}x20')}"
                 ),
             )
 
@@ -555,7 +541,7 @@ class ComponentHandler(ValueEntityHandler):
         )
         if warn is not None:
             lines.append(f"⚠ {warn}")
-        lines.append(f"Next: get(kind='component', id='{slug}')")
+        lines.append(f"Next: {render_verb('get', 'component', id=str(slug))}")
         return Response(body="\n".join(lines))
 
     def _write_series_specs(
@@ -635,7 +621,7 @@ class ComponentHandler(ValueEntityHandler):
             + render_agent_table(
                 rows, schema=["series", "designation", "category", "sizes", "name"]
             )
-            + "\n\nNext: get(kind='component', id='<series>', view='series') "
+            + '\n\nNext: get {"path": "component/get", "id": "<series>", "view": "series"} '
             "for a size table, or view='series' with q='M6x30 socket cap' "
             "to resolve a colloquial name."
         )
@@ -646,7 +632,7 @@ class ComponentHandler(ValueEntityHandler):
             known = ", ".join(s.series_id for s in cseries.load_series())
             raise NotFound(
                 f"unknown series {series_id!r}; known: {known}",
-                next="get(kind='component', view='series') for the registry",
+                next='get {"path": "component/get", "view": "series"} for the registry',
             )
         spec_ids: list[str] = []
         for row in srs.sizes:
@@ -684,17 +670,21 @@ class ComponentHandler(ValueEntityHandler):
             head.append(
                 "`stocked` is a curated house judgement of how widely a size "
                 "is held (universal | common | specialty), not a live number "
-                "— get(id=<slug>, view='stock') asks a supplier"
+                '— get {"path": "component/get", "id": "<slug>", "view": "stock"} asks a supplier'
             )
         tail = (
-            f"\n\nNext: put(kind='component', series='{srs.series_id}', "
-            f"size='{srs.sizes[0].key}"
-            + (
-                f"x{srs.sizes[0].lengths[0]:g}'"
-                if srs.length_spec is not None and srs.sizes[0].lengths
-                else "'"
+            "\n\nNext: "
+            + render_verb(
+                "put",
+                "component",
+                series=srs.series_id,
+                size=(
+                    f"{srs.sizes[0].key}x{srs.sizes[0].lengths[0]:g}"
+                    if srs.length_spec is not None and srs.sizes[0].lengths
+                    else srs.sizes[0].key
+                ),
             )
-            + ") to mint one."
+            + " to mint one."
             if srs.sizes
             else ""
         )
@@ -707,7 +697,7 @@ class ComponentHandler(ValueEntityHandler):
         if not hits:
             return Response(
                 body=f"no series matches {q!r}\n\n"
-                "Next: get(kind='component', view='series') to see the "
+                'Next: get {"path": "component/get", "view": "series"} to see the '
                 "registry — it is standards families only (ISO fasteners, "
                 "EN 10255 tube, cast acrylic sheet), not a supplier catalog."
             )
@@ -736,8 +726,7 @@ class ComponentHandler(ValueEntityHandler):
                 rows, schema=["series", "size", "name", "matched", "note"]
             )
             + "\n\nRanked, not picked — name the one you meant.\n"
-            f"Next: put(kind='component', series='{best.series.series_id}', "
-            f"size='{best_size}')"
+            f"Next: {render_verb('put', 'component', series=str(best.series.series_id), size=str(best_size))}"
         )
 
     def _put_made_of(self, slug: str, *, made_of: str, base: Response) -> Response:
@@ -746,7 +735,7 @@ class ComponentHandler(ValueEntityHandler):
             raise NotFound(
                 f"component {slug!r} not found - create the entity first",
                 next=(
-                    f"put(kind='component', id={slug!r}, title='...', category='...')"
+                    f"{render_verb('put', 'component', id=slug, title='...', category='...')}"
                 ),
             )
         target = parse_link_target(made_of, store=self.store)
@@ -754,7 +743,7 @@ class ComponentHandler(ValueEntityHandler):
             raise BadInput(
                 f"made_of={made_of!r} resolves to kind={target.kind!r}; "
                 "made_of= must resolve to a material ref",
-                next="put(kind='component', id=<slug>, made_of='material:<slug>')",
+                next='create {"path": "component/put", "id": "<slug>", "made_of": "material:<slug>"}',
             )
         self.store.component_link_made_of(
             component_ref_id=component_ref.id, material_ref_id=target.ref_id
@@ -782,7 +771,7 @@ class ComponentHandler(ValueEntityHandler):
             raise NotFound(
                 f"component {slug!r} not found - create the entity first",
                 next=(
-                    f"put(kind='component', id={slug!r}, title='...', category='...')"
+                    f"{render_verb('put', 'component', id=slug, title='...', category='...')}"
                 ),
             )
         target = parse_link_target(contains, store=self.store)
@@ -791,8 +780,7 @@ class ComponentHandler(ValueEntityHandler):
                 f"contains={contains!r} resolves to kind={target.kind!r}; "
                 "contains= must resolve to a component ref",
                 next=(
-                    "put(kind='component', id=<slug>, "
-                    "contains='component:<child slug>', qty=1)"
+                    'create {"path": "component/put", "id": "<slug>", "contains": "component:<child slug>", "qty": 1}'
                 ),
             )
         child_ref_id = target.ref_id
@@ -840,7 +828,8 @@ class ComponentHandler(ValueEntityHandler):
     _VE_PLURAL: ClassVar[str] = "specs"
     _VE_METHODS: ClassVar[tuple[str, ...]] = _METHODS
     _VE_CREATE_HINT: ClassVar[str] = (
-        "put(kind='component', id={slug}, title='...', category='...')"
+        'create {{"path": "component/put", "id": {slug}, "title": "...", '
+        '"category": "..."}}'
     )
 
     def _ve_registry_row(
@@ -896,8 +885,8 @@ class ComponentHandler(ValueEntityHandler):
                 f"value_type={value_type!r} conflicts with the registered "
                 "definition",
                 next=f"drop value_type= (it is registered as "
-                f"{spec_row['value_type']!r}), or get(kind='component', "
-                "view='specs') to pick a different spec",
+                f'{spec_row["value_type"]!r}), or get {{"path": "component/get", "view": "specs"}}'
+                " to pick a different spec",
             )
         if allowed_values is not None:
             registered = spec_row.get("allowed_values") or []
@@ -907,7 +896,7 @@ class ComponentHandler(ValueEntityHandler):
                     f"allowed_values={registered!r} - allowed_values="
                     f"{allowed_values!r} conflicts with the registered definition",
                     next=f"drop allowed_values= (it is registered as "
-                    f"{registered!r}), or get(kind='component', view='specs') "
+                    f'{registered!r}), or get {{"path": "component/get", "view": "specs"}} '
                     "to pick a different spec",
                 )
 
@@ -922,7 +911,7 @@ class ComponentHandler(ValueEntityHandler):
                 f"spec={spec_row['spec_id']!r} applies to category "
                 f"{spec_category!r}, not {component_category!r}",
                 next=(
-                    "get(kind='component', view='specs') to see specs "
+                    'get {"path": "component/get", "view": "specs"} to see specs '
                     "applicable to this component's category"
                 ),
             )
@@ -952,11 +941,9 @@ class ComponentHandler(ValueEntityHandler):
             raise NotFound(
                 f"unknown spec {spec_id!r}",
                 next=(
-                    "get(kind='component', view='specs') to see the "
+                    'get {"path": "component/get", "view": "specs"} to see the '
                     "registry, or mint a proposed spec by writing a "
-                    f"value: put(kind='component', id=<slug>, "
-                    f"spec={spec_id!r}, value=..., unit=<canonical unit "
-                    "or omit for dimensionless>)"
+                    f"value: {render_verb('put', 'component', id='<slug>', spec=spec_id, value='<value>', unit='<canonical unit or omit for dimensionless>')}"
                 ),
             )
         canonical_unit = None if unit is None else str(unit).strip() or None
@@ -969,10 +956,7 @@ class ComponentHandler(ValueEntityHandler):
                         f"minting {spec_id!r} as categorical requires a "
                         "non-empty allowed_values= list",
                         next=(
-                            f"put(kind='component', id=<slug>, "
-                            f"spec={spec_id!r}, value=..., "
-                            "value_type='categorical', "
-                            "allowed_values=['a', 'b'])"
+                            f"{render_verb('put', 'component', id='<slug>', spec=spec_id, value='<value>', value_type='categorical', allowed_values=['a', 'b'])}"
                         ),
                     )
                 if canonical_unit is not None:
@@ -980,9 +964,8 @@ class ComponentHandler(ValueEntityHandler):
                         f"cannot mint {spec_id!r} as categorical with "
                         f"unit={unit!r} - categorical specs are "
                         "dimensionless, drop unit=",
-                        next=f"put(kind='component', id=<slug>, spec={spec_id!r}, "
-                        "value=<cat>, value_type='categorical', "
-                        "allowed_values=['a', 'b'])  # omit unit=",
+                        next=f"{render_verb('put', 'component', id='<slug>', spec=spec_id, value='<cat>', value_type='categorical', allowed_values=['a', 'b'])}"
+                        "  # omit unit=",
                     )
                 dimension = "categorical"
                 canonical_unit = None
@@ -992,8 +975,8 @@ class ComponentHandler(ValueEntityHandler):
                         f"cannot mint {spec_id!r} as {value_type} with "
                         f"unit={unit!r} - {value_type} specs are "
                         "dimensionless, drop unit=",
-                        next=f"put(kind='component', id=<slug>, spec={spec_id!r}, "
-                        f"value=<value>, value_type={value_type!r})  # omit unit=",
+                        next=f"{render_verb('put', 'component', id='<slug>', spec=spec_id, value='<value>', value_type=value_type)}"
+                        f"  # omit unit=",
                     )
                 dimension = "dimensionless"
             else:  # quantity / ratio
@@ -1013,8 +996,8 @@ class ComponentHandler(ValueEntityHandler):
                 raise BadInput(
                     f"cannot mint {spec_id!r} as boolean with unit={unit!r} - "
                     "boolean specs are dimensionless, drop unit=",
-                    next=f"put(kind='component', id=<slug>, spec={spec_id!r}, "
-                    "value=true)  # omit unit=",
+                    next=f"{render_verb('put', 'component', id='<slug>', spec=spec_id, value='<true>')}"
+                    "  # omit unit=",
                 )
             inferred_type = "boolean"
             dimension = "dimensionless"
@@ -1064,8 +1047,8 @@ class ComponentHandler(ValueEntityHandler):
         if ref is None:
             raise NotFound(
                 f"component {slug!r} not found",
-                next="search(kind='component', q='...') or "
-                "get(kind='component') to list every component",
+                next='search {"t": "component", "q": "..."} or '
+                'get {"path": "component/get"} to list every component',
             )
         if view == "specs":
             return self._render_specs(category_id=(ref.meta or {}).get("category"))
@@ -1083,7 +1066,7 @@ class ComponentHandler(ValueEntityHandler):
             # valid view swapped in.
             near = nearest_option(view, _VIEWS)
             raise BadInput(
-                f"unknown view={view!r} for kind='component'",
+                f"unknown view={view!r} for the component kind",
                 options=list(_VIEWS),
                 next=(
                     retry_call("get", kind="component", id=slug, view=near)
@@ -1109,8 +1092,7 @@ class ComponentHandler(ValueEntityHandler):
         if not refs:
             return Response(
                 body="no components yet\n\n"
-                "Next: put(kind='component', id='m6-a2-bolt', "
-                "title='M6x20 A2 socket cap', category='fastener')"
+                'Next: create {"path": "component/put", "id": "m6-a2-bolt", "title": "M6x20 A2 socket cap", "category": "fastener"}'
             )
         rows = [
             {
@@ -1155,8 +1137,7 @@ class ComponentHandler(ValueEntityHandler):
             except ValueError as exc:
                 raise BadInput(
                     "supplier category id must be a positive integer",
-                    next="get(kind='component', view='supplier-categories', "
-                    "id=<positive int>, q=<optional name>)",
+                    next='get {"path": "component/get", "view": "supplier-categories", "id": "<positive int>", "q": "<optional name>"}',
                 ) from exc
         adapter = DigiKeyAdapter()
         why = adapter.configured()
@@ -1243,10 +1224,10 @@ class ComponentHandler(ValueEntityHandler):
                                     "More values omitted; narrow q= to a value label."
                                 )
             lines.append(
-                "Next: get(kind='component', view='supplier-categories', id=<category id>, q=<optional name/value>)"
+                'Next: get {"path": "component/get", "view": "supplier-categories", "id": "<category id>", "q": "<optional name/value>"}'
             )
             lines.append(
-                "Filter a part: get(kind='component', id=<component slug>, view='stock', args={'category_id': <id>, 'parameters': {'<parameter id>': ['<value id>']}})"
+                'Filter a part: get {"path": "component/get", "id": "<component slug>", "view": "stock", "category_id": "<id>", "parameters": {"<parameter id>": ["<value id>"]}}'
             )
             return Response(body="\n".join(lines), transient=True)
         except Exception as exc:
@@ -1357,9 +1338,7 @@ class ComponentHandler(ValueEntityHandler):
         ):
             raise BadInput(
                 "stock args accept only category_id and parameters",
-                next="get(kind='component', id=<slug>, view='stock', "
-                "args={'category_id': <id>, 'parameters': {'<param id>': "
-                "['<value id>']}})",
+                next='get {"path": "component/get", "id": "<slug>", "view": "stock", "category_id": "<id>", "parameters": {"<param id>": ["<value id>"]}}',
             )
         filters = {
             key: value for key, value in (args or {}).items() if value is not None
@@ -1369,9 +1348,7 @@ class ComponentHandler(ValueEntityHandler):
         except ValueError as exc:
             raise BadInput(
                 str(exc),
-                next="get(kind='component', id=<slug>, view='stock', "
-                "args={'category_id': <positive int>, 'parameters': "
-                "{'<param id>': ['<value id>']}})",
+                next='get {"path": "component/get", "id": "<slug>", "view": "stock", "category_id": "<positive int>", "parameters": {"<param id>": ["<value id>"]}}',
             ) from exc
         series_id = str(meta.get("series") or "")
         size = str(meta.get("size") or "")
@@ -1447,7 +1424,7 @@ class ComponentHandler(ValueEntityHandler):
             if spec_row is None:
                 raise BadInput(
                     f"unknown spec {spec!r}",
-                    next="get(kind='component', view='specs') to see the registry",
+                    next='get {"path": "component/get", "view": "specs"} to see the registry',
                 )
 
         leaves = self._bom_leaves(ref.id)
@@ -1530,8 +1507,7 @@ class ComponentHandler(ValueEntityHandler):
         if not values:
             return Response(
                 body=f"# {ref.title} ({ref.slug}) — no recorded values yet\n\n"
-                f"Next: put(kind='component', id={ref.slug!r}, "
-                "spec='mass', value=0.01, unit='kg')"
+                f"Next: {render_verb('put', 'component', id=ref.slug, spec='mass', value=0.01, unit='kg')}"
             )
         rows = [
             {
@@ -1588,8 +1564,7 @@ class ComponentHandler(ValueEntityHandler):
                 "",
                 "no recorded values yet",
                 "",
-                f"Next: put(kind='component', id={ref.slug!r}, "
-                "spec='mass', value=0.01, unit='kg')",
+                f"Next: {render_verb('put', 'component', id=ref.slug, spec='mass', value=0.01, unit='kg')}",
             ]
             return Response(body="\n".join(lines))
 
@@ -1641,9 +1616,8 @@ class ComponentHandler(ValueEntityHandler):
             )
         if id is None or not str(id).strip():
             raise BadInput(
-                "link(kind='component') requires id= (the component slug)",
-                next="link(kind='component', id=<slug>, rel='realized-by', "
-                "target='part:C25804')",
+                'create {"path": "component/link"} requires id= (the component slug)',
+                next='create {"path": "component/link", "id": "<slug>", "rel": "realized-by", "target": "part:C25804"}',
             )
         target = require_link_target("component", target)
         validate_link_mode(mode)
@@ -1692,10 +1666,10 @@ class ComponentHandler(ValueEntityHandler):
             )
         if q is None or not str(q).strip():
             raise BadInput(
-                "search(kind='component') requires q=, or the "
+                'search {"t": "component"} requires q=, or the '
                 "spec=/min=/max=/maturity= range filter",
-                next="search(kind='component', q='M6') or "
-                "search(kind='component', spec='max_working_pressure', min=20)",
+                next='search {"t": "component", "q": "M6"} or '
+                'search {"t": "component", "spec": "max_working_pressure", "min": 20}',
             )
         return self._search_entities(str(q).strip(), limit=page_size)
 
@@ -1728,14 +1702,14 @@ class ComponentHandler(ValueEntityHandler):
     ) -> Response:
         if not spec:
             raise BadInput(
-                "search(kind='component') spec= needs a non-empty spec_id",
-                next="get(kind='component', view='specs')",
+                'search {"t": "component"} spec= needs a non-empty spec_id',
+                next='get {"path": "component/get", "view": "specs"}',
             )
         spec_row = self.store.component_spec_get(spec)
         if spec_row is None:
             raise NotFound(
                 f"unknown spec {spec!r}",
-                next="get(kind='component', view='specs')",
+                next='get {"path": "component/get", "view": "specs"}',
             )
         if (min_val is not None or max_val is not None) and spec_row[
             "value_type"
@@ -1743,14 +1717,14 @@ class ComponentHandler(ValueEntityHandler):
             raise BadInput(
                 f"{spec!r} is a {spec_row['value_type']!r} spec - "
                 "min=/max= apply only to numeric (quantity/ratio) specs",
-                next=f"search(kind='component', spec={spec!r}) "
-                "without min=/max=, or search(kind='component', q='...')",
+                next=f"{render_verb('search', 'component', spec=spec)} "
+                'without min=/max=, or search {"t": "component", "q": "..."}',
             )
         if maturity is not None and maturity not in _MATURITIES:
             raise BadInput(
                 f"maturity={maturity!r} must be one of {list(_MATURITIES)}",
                 options=list(_MATURITIES),
-                next=f"search(kind='component', spec={spec!r}, maturity='lab')",
+                next=f"{render_verb('search', 'component', spec=spec, maturity='lab')}",
             )
         hits = self.store.component_search_values(
             spec_id=spec,
@@ -1789,8 +1763,8 @@ class ComponentHandler(ValueEntityHandler):
 
 #: Relations a component writes through ``put``, with the call to use.
 _PUT_DOOR_RELS: dict[str, str] = {
-    "made-of": "put(kind='component', id=<slug>, made_of='material:<slug>')",
-    "contains": "put(kind='component', id=<slug>, contains='component:<child>', qty=1)",
+    "made-of": 'create {"path": "component/put", "id": "<slug>", "made_of": "material:<slug>"}',
+    "contains": 'create {"path": "component/put", "id": "<slug>", "contains": "component:<child>", "qty": 1}',
 }
 
 
@@ -1826,7 +1800,7 @@ def _validate_qty(qty: Any) -> int:
     if isinstance(qty, bool) or not isinstance(qty, int) or qty < 0:
         raise BadInput(
             f"qty={qty!r} must be a non-negative integer",
-            next="put(kind='component', id=<slug>, contains=<child>, qty=1)",
+            next='create {"path": "component/put", "id": "<slug>", "contains": "<child>", "qty": 1}',
         )
     return qty
 

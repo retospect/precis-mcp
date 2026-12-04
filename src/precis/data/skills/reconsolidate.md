@@ -29,23 +29,20 @@ procedure is [[precis-gardener-memory-help]] § "An interactive gardening
 pass"; this skill adds the repo-dev routing.
 
 1. **Survey live.** Scope the repo-dev graph or the hub you were given, then
-   read `search(kind='memory', view='smells', args={'under': 'me474312'})`
+   read `search {"t": "memory", "view": "smells", "under": "me474312"}`
    and `view='shape'` the same way, the pending proposals
-   (`get(kind='job', id='/garden/proposals')`), the open memory-review todos
-   (`search(kind='todo', tags=['memory-review', 'STATUS:open'])`) and the open
+   (`get {"path": "job/get", "id": "/garden/proposals"}`), the open memory-review todos
+   (`search {"t": "todo", "tags": ["memory-review", "STATUS:open"]}`) and the open
    `project:memory` gripes. Every finding is a candidate: recheck it live
    before correcting it.
 2. **Mechanical findings — fix in the main loop:**
-   - `no-section` / `multi-parent` / orphan → `link(…, rel='part-of')` to the
-     one right hub; `link(…, mode='remove')` works on retired targets.
+   - `no-section` / `multi-parent` / orphan → `create {"path": "memory/link", "id": "<id>", "target": "<hub>", "rel": "part-of"}` to the
+     one right hub; `create {"path": "memory/link", "id": "<id>", "target": "<target>", "mode": "remove"}` works on retired targets.
    - `unqualified-thread` → link the hub's relevant gotchas with
-     `rel='qualifies'` — find them via `search(kind='memory',
-     tags=['SPACE:repo-dev', 'section:gotchas'], args={'under': 'me<hub>'},
-     q=…)`; if none applies, tag the thread `gotchas:none`.
-   - A memory-review todo open > 7 days → read it (`get(kind='todo',
-     id='td…')`), settle the memory yourself (edit with `reason='misled: …'`,
+     `rel='qualifies'` — find them via `search {"t": "memory", "tags": ["SPACE:repo-dev", "section:gotchas"], "under": "me<hub>", "q": "<q>"}`; if none applies, tag the thread `gotchas:none`.
+   - A memory-review todo open > 7 days → read it (`get {"path": "todo/get", "id": "td…"}`), settle the memory yourself (`memory/edit` with `reason='misled: …'`,
      caveat / `qualifies` gotcha, or retire), mark the todo done; if you
-     cannot, `tag(kind='todo', id='td…', add=['waiting-for:reto'])`.
+     cannot, `create {"path": "todo/tag", "id": "td…", "add": ["waiting-for:reto"]}`.
    - A hub with > 40 direct members → propose sub-hubs to Reto first.
 3. **Judgment findings — delegate verify-and-recommend, one read-only
    Sonnet agent per hub; the main loop applies the writes:** `grab-bag`,
@@ -58,7 +55,7 @@ pass"; this skill adds the repo-dev routing.
    missing affordance named. Brief each agent: never drop a still-true claim
    without moving it; check the repo before calling something history; cite
    `path.py::Qual.name` and bare shas; no repo doc edits. The main loop then
-   applies, in order: `edit`/`put` the moves, `delete` the retires
+   applies, in order: `memory/edit`/`memory/put` the moves, `memory/delete` the retires
    (`dry_run=True` first; a node with live mentions needs `superseded_by=`),
    the rewrites; never a pending proposal's payload by hand. (No subagent
    runtime? Do it yourself, one hub at a time, same read-only remit. Sonnet
@@ -85,7 +82,7 @@ Cadence: the SessionStart hook reports DUE; at most once a day.
 
 For a scoped request ("garden this hub"), skip the export and work live:
 
-1. **Scope.** Name the handles or the subtree (`args={'under': 'me<hub>'}`)
+1. **Scope.** Name the handles or the subtree (`"under": "me<hub>"`)
    up front.
 2. **Review.** Read-only agents (step 3's remit and fallback) verify each
    node's claims against git and prod and return evidence-backed

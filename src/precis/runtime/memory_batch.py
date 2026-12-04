@@ -23,10 +23,7 @@ _FILTERS = frozenset({"scope", "page_size", "mode", "view", "tags", "under", "de
 _ITEM_KEYS = _FILTERS | {"key", "q"}
 _OUTER_KEYS = _FILTERS | {"kind", "q", "page", "__extras__", "batch"}
 _VIEWS = frozenset({"index", "ids", "count"})
-_NEXT = (
-    "search(kind='memory', batch="
-    "[{'key': 'jane', 'q': 'Jane'}, {'key': 'bill', 'q': 'Bill'}])"
-)
+_NEXT = 'search {"t": "memory", "batch": [{"key": "jane", "q": "Jane"}, {"key": "bill", "q": "Bill"}]}'
 
 
 def _refuse(message: str) -> NoReturn:
@@ -73,7 +70,9 @@ def _children(args: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
     if kind != "memory":
         # gr568808: batch= is a verb-level param — a kind that doesn't
         # implement it refuses "not on <kind> yet", never a silent drop.
-        _refuse(f"batch= is not on kind={kind!r} yet — it only runs on kind='memory'")
+        _refuse(
+            f"batch= is not on the {kind} kind yet — it only runs on the memory kind"
+        )
     if args.get("q") is not None:
         _refuse("batch= cannot combine with an outer q; put q in each item")
     unknown = sorted(str(key) for key in args if key not in _OUTER_KEYS)
@@ -178,6 +177,6 @@ def fit_memory_batch_body(body: str, *, context_limited: bool) -> str:
             f"memory search batch result is {size} bytes, above the {cap}-byte result budget; "
             "the complete labelled envelope cannot be truncated",
             next="retry with fewer batch items or page_size=1; alternatively "
-            "search(kind='memory', q='<one original query>', page_size=5)",
+            'search {"t": "memory", "q": "<one original query>", "page_size": 5}',
         )
     return body

@@ -341,7 +341,7 @@ REGISTRY: dict[str, SettingSpec] = {
             "The idem_key carries engine version + environment "
             "fingerprint, so an unchanged re-aggregate mints nothing. "
             "Default off. Explicit autocatpath_kinetics jobs "
-            "(put(kind='pathway', mode='recompute_kinetics')) are "
+            '(create {"path": "pathway/put", "mode": "recompute_kinetics"}) are '
             "unaffected.",
         ),
         SettingSpec(

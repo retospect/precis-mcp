@@ -711,8 +711,8 @@ def _load_plugins(
     :class:`~precis.protocol.KindSpec` ClassVar, accept
     ``*, hub: Hub`` in ``__init__``, and raise
     :class:`InitError` from ``__init__`` when it can't usefully run.
-    The canonical minimal example is :class:`precis.handlers.calc.CalcHandler`
-    (~40 lines, stateless); the richest first-party example is the
+    A stateless example is :class:`precis.handlers.handle.HandleHandler`;
+    the richest first-party example is the
     ``precis_chem`` plugin package (entry points in ``pyproject.toml``).
 
     Failure semantics are deliberately **wider** than :func:`_try`:
@@ -983,7 +983,7 @@ def boot(
     handler import failed — a degraded spec set never reaches the
     ``kinds`` table.
 
-    Stateless handlers (calc, time) are always attempted. Store-backed
+    Stateless handlers (handle, provenance) are always attempted. Store-backed
     handlers (memory, todo, paper, ...) are skipped when ``store`` is
     ``None`` — this preserves the phase-1 stateless deployment mode
     from the old ``registry.builtins()`` — and each records a deferred
@@ -1060,17 +1060,6 @@ def boot(
 
     # --- Stateless handlers (no store) ---------------------------------
 
-    # Calc — local sympy-backed calculator. The handler raises
-    # InitError when sympy isn't installed.
-    from precis.handlers.calc import CalcHandler
-
-    _gated(CalcHandler)
-
-    # Time — stdlib clock / timestamp parse / zone convert. No deps.
-    from precis.handlers.time import TimeHandler
-
-    _gated(TimeHandler)
-
     # Handle — numeric id <-> spoken word handle converter. No deps.
     from precis.handlers.handle import HandleHandler
 
@@ -1080,8 +1069,7 @@ def boot(
     # Works with or without a store: when the parent paper is in
     # the store, write-through persists notice refs and STATUS tags;
     # otherwise the result is informational only. Handler raises
-    # InitError when habanero isn't installed (matches the calc →
-    # sympy missing-dep pattern).
+    # InitError when habanero isn't installed.
     from precis.handlers.provenance import ProvenanceHandler
 
     _gated(ProvenanceHandler)

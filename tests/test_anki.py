@@ -70,7 +70,7 @@ class TestAnkiCard:
             "Transferable across elements.",
             tags=["aixmat-2026"],
         )
-        ref_id = int(_search(r"id=(\d+)", created.body).group(1))
+        ref_id = int(_search(r'"id": (\d+)', created.body).group(1))
 
         result = handler.search(
             q="aixmat transferable foundation potential",
@@ -103,7 +103,9 @@ class TestAnkiCard:
         result = runtime_with_store.dispatch(
             "put", {"kind": "anki", "text": body, "__extras__": {"image": url}}
         )
-        ref = store.get_ref(kind="anki", id=int(_search(r"id=(\d+)", result).group(1)))
+        ref = store.get_ref(
+            kind="anki", id=int(_search(r'"id": (\d+)', result).group(1))
+        )
         assert ref is not None
         spec = spec_from_ref(ref)
         assert spec is not None
@@ -125,7 +127,7 @@ class TestAnkiCard:
     def test_put_emits_stripped_card_combined(self, store) -> None:
         h = _make_handler(store)
         resp = h.put(text="Paris is the {{c1::capital}} of France.")
-        ref_id = int(_search(r"id=(\d+)", resp.body).group(1))
+        ref_id = int(_search(r'"id": (\d+)', resp.body).group(1))
 
         with store.pool.connection() as conn:
             row = conn.execute(
@@ -141,7 +143,7 @@ class TestAnkiCard:
         h = _make_handler(store)
         cloze = "The mitochondrion is the {{c1::powerhouse}} of the cell."
         resp = h.put(text=cloze)
-        ref_id = int(_search(r"id=(\d+)", resp.body).group(1))
+        ref_id = int(_search(r'"id": (\d+)', resp.body).group(1))
 
         ref = store.get_ref(kind="anki", id=ref_id)
         assert ref is not None
@@ -155,7 +157,7 @@ class TestAnkiCard:
         h = _make_handler(store)
         body = "The {{c1::Krebs}} cycle occurs in the matrix.\n---\naka TCA cycle"
         resp = h.put(text=body)
-        ref_id = int(_search(r"id=(\d+)", resp.body).group(1))
+        ref_id = int(_search(r'"id": (\d+)', resp.body).group(1))
 
         ref = store.get_ref(kind="anki", id=ref_id)
         assert ref.meta["fields"]["Text"] == (
@@ -177,14 +179,14 @@ class TestAnkiCard:
         resp = h.put(
             text="Beijing is the {{c1::capital}} of China.", tags=["deck-chinese"]
         )
-        ref_id = int(_search(r"id=(\d+)", resp.body).group(1))
+        ref_id = int(_search(r'"id": (\d+)', resp.body).group(1))
         ref = store.get_ref(kind="anki", id=ref_id)
         assert ref.meta["deck"] == "Precis::chinese"
 
     def test_no_deck_tag_defaults_to_precis(self, store) -> None:
         h = _make_handler(store)
         resp = h.put(text="A {{c1::plain}} card.")
-        ref_id = int(_search(r"id=(\d+)", resp.body).group(1))
+        ref_id = int(_search(r'"id": (\d+)', resp.body).group(1))
         assert store.get_ref(kind="anki", id=ref_id).meta["deck"] == "Precis"
 
     def test_non_cloze_body_rejected(self, store) -> None:
@@ -239,7 +241,7 @@ class TestAnkiCard:
             link=f"memory:{source.id}",
             rel="derived-from",
         )
-        assert _search(r"id=(\d+)", response.body)
+        assert _search(r'"id": (\d+)', response.body)
 
 
 class TestDeckRetag:
@@ -249,7 +251,7 @@ class TestDeckRetag:
 
     def _put(self, h, tags: list[str]) -> int:
         resp = h.put(text="A {{c1::test}} card.", tags=tags)
-        return int(_search(r"id=(\d+)", resp.body).group(1))
+        return int(_search(r'"id": (\d+)', resp.body).group(1))
 
     def test_retag_moves_deck(self, store) -> None:
         h = _make_handler(store)
@@ -368,7 +370,7 @@ class TestLeeches:
 
 class TestAnkiDeleteSupersededBy:
     def _put_card(self, handler: AnkiHandler, text: str) -> int:
-        return int(_search(r"id=(\d+)", handler.put(text=text).body).group(1))
+        return int(_search(r'"id": (\d+)', handler.put(text=text).body).group(1))
 
     def test_delete_accepts_superseded_by(self, store: Store) -> None:
         handler = _make_handler(store)

@@ -78,7 +78,7 @@ def test_web_profile_omits_inner_life_and_clamps_hot() -> None:
     assert "You're an assistant replying in Web" in out
     assert "Keep this user text" in out
     for index in range(5, 12):
-        assert f"id='cc{index}'" in out
+        assert f'"id": "cc{index}"' in out
     assert len(out.encode("utf-8")) <= 12000 * 3
     assert "long answer " * 400 not in out
     searches = [args for name, args in caller.calls if name == "search"]
@@ -155,5 +155,5 @@ def test_all_sections_can_be_disabled() -> None:
 def test_web_clamps_legacy_turn_selectors(author: str) -> None:
     caller = Caller(f"~5 [{author}]\n" + "answer " * 4000)
     out = asyncio.run(build(precis=caller, profile=WEB_CHAT, **inputs()))
-    assert "id='discord/1/2/3~5'" in out
+    assert '"id": "discord/1/2/3~5"' in out
     assert "answer " * 600 not in out

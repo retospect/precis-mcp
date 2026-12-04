@@ -74,7 +74,7 @@ def test_candidate_list_render_marks_gaps() -> None:
 def test_candidate_list_render_empty() -> None:
     out = _render_candidate_list([])
     assert "no citable candidates found" in out
-    assert "search(kind='paper'" in out  # the plain next step (gr553420)
+    assert 'search {"t": "paper"' in out  # the plain next step (gr553420)
 
 
 def _cand(
@@ -819,7 +819,7 @@ def test_find_candidates_empty_result_hint(hub: Hub, plan: PlanHandler) -> None:
     assert out == []
     rendered = _render_candidate_list(out)
     assert "no citable candidates found" in rendered
-    assert "search(kind='paper'" in rendered
+    assert 'search {"t": "paper"' in rendered
 
 
 def test_find_candidates_never_suggests_an_unciteable_datasheet(

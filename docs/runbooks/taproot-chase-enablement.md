@@ -107,7 +107,7 @@ own floor) — leave it unless the slice shows it under-marking.
 
 ## Inbound citer chase (td489406)
 
-Read `get(kind='job', id='/settings')` for the effective
+Read `get {"path": "job/get", "id": "/settings"}` for the effective
 `inbound_chase.enabled` flag and its source. A DB override wins over the
 bootstrap `PRECIS_INBOUND_CHASE_ENABLED` environment variable, which falls
 back to false. Paper reads and worker passes pick up changes within the

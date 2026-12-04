@@ -82,6 +82,7 @@ pcb-kernel = [
 "../../src/precis/utils/units.py" = "precis/utils/units.py"
 "../../src/precis/utils/text.py" = "precis/utils/text.py"
 "../../src/precis/utils/coerce.py" = "precis/utils/coerce.py"
+"../../src/precis/utils/callform.py" = "precis/utils/callform.py"
 "../../src/precis/data/component_series.json" = "precis/data/component_series.json"
 "../../src/precis/data/fit_classes.json" = "precis/data/fit_classes.json"
 "../../src/precis_se/atomic/__init__.py" = "precis_se/atomic/__init__.py"

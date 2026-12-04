@@ -7,7 +7,7 @@ answers:
   - what does the `validate:` digest on a put/edit reply mean?
   - why does a check read "not run: budget exceeded" / check_not_run?
   - which follow-up check should I run on my se design?
-applies-to: get (kind='se', view='validate'|'drc'|'sweep')
+applies-to: se/get (view="validate"|"drc"|"sweep")
 status: active
 tags: design
 kinds: se
@@ -23,7 +23,7 @@ suggests.
 
 ## The `validate:` digest on every write
 
-**Every `put`/`edit` reply ends with a `validate:` digest** —
+**Every `se/put`/`se/edit` reply ends with a `validate:` digest** —
 `validate: clean`, or `validate: N error(s), M warning(s) — first:
 <rule> <detail>; see view='validate'` — and `/se/<slug>` shows it above
 the findings table — a write never refuses, but it no longer stays

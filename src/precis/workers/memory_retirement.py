@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import TYPE_CHECKING
 
+from precis.mcpd.verbcall import render_verb
 from precis.store import ChunkInsert, Tag
 from precis.store._secret_scope import secret_fence, viewing_public_refs
 from precis.utils.handle_registry import try_format
@@ -123,9 +124,7 @@ def _file_todo(
         "mode": "lexical",
         "args": {"include_speculative": True},
     }
-    replay = (
-        f"search(kind='memory', q={handle!r}, mode='lexical', args={search['args']!r})"
-    )
+    replay = f"{render_verb('search', 'memory', q=handle, mode='lexical', args=search['args'])}"
     body = "\n".join(
         [
             f"Retired handle: `{handle}`.",

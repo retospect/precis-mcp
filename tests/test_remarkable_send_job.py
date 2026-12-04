@@ -3,6 +3,7 @@ and the plugin dispatch guards against a fake DispatchContext."""
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -66,13 +67,10 @@ def _arm_paired_device(monkeypatch: Any, login: str = "reto") -> None:
 
 
 def _project_and_draft(hub: Hub) -> str:
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    receipt = TodoHandler(hub=hub).put(text="proj").body
+    match = re.search(r'"id": (\d+)', receipt)
+    assert match, receipt
+    pid = int(match[1])
     DraftHandler(hub=hub).put(id="d1", title="T", project=pid)
     DraftHandler(hub=hub).put(
         id="d1", chunk_kind="paragraph", text="prose.", at={"last": True}

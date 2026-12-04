@@ -35,10 +35,11 @@ Stop and ask before:
 - Changing the JSON shape of an MCP response. Agents in flight are
   using whatever is current. Add new fields freely; never repurpose
   or delete existing ones.
-- Changing the seven-verb surface (`get`, `search`, `put`, `edit`,
-  `delete`, `tag`, `link`). The verb count is a constitutional
-  promise. New functionality piggybacks on existing verbs through
-  `kind=` or `mode=` arguments.
+- Changing the four-tool surface (`get`, `search`, `create`, `destroy`)
+  or the path verbs (`put`, `edit`, `delete`, `tag`, `link`, `get`,
+  `search`). The tool count is a constitutional promise. New
+  functionality piggybacks on existing tools through a new `<kind>`
+  or an argument.
 
 ## Performance thresholds
 
@@ -100,8 +101,8 @@ session memories written before that date.
 
 **No ask needed:**
 
-- Additive or reversible writes through the verbs: `put`, `link`, `tag`,
-  `edit`, logbook entries, `meta` patches, gripes, findings, todos.
+- Additive or reversible writes through `create`: `<kind>/put`, `/link`,
+  `/tag`, `/edit`, logbook entries, `meta` patches, gripes, findings, todos.
 - Quest ticks, by hand or by the loop, and setting a quest `active`.
 - Re-placing or re-routing a design, re-running a pipeline step, an
   additive backfill. The old value survives in the event log or the

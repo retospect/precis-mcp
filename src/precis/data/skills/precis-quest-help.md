@@ -9,7 +9,7 @@ answers:
   - how do I log an entry in a quest's WORM logbook?
   - how is a quest different from a todo — why does it never go done?
   - how do I know a barrier number is trustworthy before I rank candidates or cite it?
-applies-to: get/search/put/delete/tag/link (kind='quest')
+applies-to: quest/get, quest/put, quest/delete, quest/tag, quest/link, search with t="quest"
 tags: workflow
 kinds: quest
 status: active
@@ -33,7 +33,7 @@ below it is the todo world you already have.
 The canonical address is the **handle** `qu<id>` (e.g. `qu7`) — copy it
 from search/get output. Logbook entries have their own handle `ql<id>`.
 
-This doc is the **verb reference** — put/tag/link/get mechanics. For
+This doc is the **verb reference** — quest/put, quest/tag, quest/link, quest/get mechanics. For
 the judgment call on *writing* a good striving (vision vs. BHAG vs.
 SMART goal, keeping jargon and paper detail out, keeping quests few),
 see [[precis-quest-writing-help]].
@@ -41,14 +41,10 @@ see [[precis-quest-writing-help]].
 ## Mint a striving
 
 ```python
-put(
-    kind="quest",
-    text="A NO→NH₃ catalyst with no external energy\n\n"
-    "Rubric: NH₃ selectivity · yield · stability",
-)
+create {"path": "quest/put", "text": "A NO→NH₃ catalyst with no external energy\n\nRubric: NH₃ selectivity · yield · stability"}
 # → created quest qu7 (STATUS:active).
 # Create dormant atomically; avoid activating a parked test even briefly.
-put(kind="quest", text="Synthetic parked striving", tags=["STATUS:dormant", "test-fixture"])
+create {"path": "quest/put", "text": "Synthetic parked striving", "tags": ["STATUS:dormant", "test-fixture"]}
 
 ```
 
@@ -64,14 +60,14 @@ rubric/how-to and belongs in a `skill`, not a quest.
 A quest has **no achieved state**. It moves along a perpetual lifecycle:
 
 ```python
-tag(kind="quest", id=7, add=["STATUS:dormant"])  # set aside (may reawaken)
-tag(kind="quest", id=7, add=["STATUS:abandoned"])  # renounced
+create {"path": "quest/tag", "id": 7, "add": ["STATUS:dormant"]}  # set aside (may reawaken)
+create {"path": "quest/tag", "id": 7, "add": ["STATUS:abandoned"]}  # renounced
 ```
 
 ## Pause / resume — park the strategic roots, not just the quest tag
 
-A plain `tag(..., add=["STATUS:dormant"])` sets the quest aside but leaves
-its served work live. `edit(kind="quest", id=7, mode="pause")` goes
+A plain `quest/tag` with `add=["STATUS:dormant"]` sets the quest aside but leaves
+its served work live. `create {"path": "quest/edit", "id": 7, "mode": "pause"}` goes
 further — it also parks every **live strategic root** serving the quest
 (a `serves`-linked todo with `meta.rotation_root` true, not already `done`
 or `won't-do`): each gets `STATUS:paused` plus a `paused-by:quest` tag, the
@@ -80,8 +76,8 @@ and which roots. A root already `STATUS:paused` by hand is left alone and
 never stamped `paused-by:quest`.
 
 ```python
-edit(kind="quest", id=7, mode="pause")   # park the quest + its roots
-edit(kind="quest", id=7, mode="resume")  # un-park only the roots it paused
+create {"path": "quest/edit", "id": 7, "mode": "pause"}   # park the quest + its roots
+create {"path": "quest/edit", "id": 7, "mode": "resume"}  # un-park only the roots it paused
 ```
 
 `resume` lifts `STATUS:paused` and the stamp only from roots carrying
@@ -116,8 +112,8 @@ A quest's **striving weight** is its priority, set with a `PRIO:` tag
 the ladder name with it — `priority: 3 (high)`):
 
 ```python
-tag(kind="quest", id=7, add=["PRIO:urgent"])  # prio 1 → weight 1.0
-put(kind="quest", text="…", tags=["PRIO:high"])  # at birth → prio 3 → 0.8
+create {"path": "quest/tag", "id": 7, "add": ["PRIO:urgent"]}  # prio 1 → weight 1.0
+create {"path": "quest/put", "text": "…", "tags": ["PRIO:high"]}  # at birth → prio 3 → 0.8
 ```
 
 Only **active** quests exert pull. This weight flows *down*
@@ -135,10 +131,10 @@ Any node — a project/todo, a concept, a paper, a draft, a structure, or
 a **sub-quest** — can serve a quest. It's one relation:
 
 ```python
-link(kind="todo", id=42, target="quest:7", rel="serves")
-link(kind="concept", id=91, target="quest:7", rel="serves")
-link(kind="draft", id="<slug>", target="quest:7", rel="serves")
-link(kind="quest", id=12, target="quest:7", rel="serves")  # sub-quest → grand quest
+create {"path": "todo/link", "id": 42, "target": "quest:7", "rel": "serves"}
+create {"path": "concept/link", "id": 91, "target": "quest:7", "rel": "serves"}
+create {"path": "draft/link", "id": "<slug>", "target": "quest:7", "rel": "serves"}
+create {"path": "quest/link", "id": 12, "target": "quest:7", "rel": "serves"}  # sub-quest → grand quest
 ```
 
 Either side works: `rel='serves'` from the server and `rel='served-by'`
@@ -176,64 +172,56 @@ A quest keeps an **append-only, dated logbook** (like a lab notebook):
 what happened, when, immutable. Append an entry with a type:
 
 ```python
-put(kind="quest", id=7, text="raised fi42", args={"entry": "note"})
-put(kind="quest", id=7, text="Second PCET barrier too high", args={"entry": "dead-end"})
-put(kind="quest", id=7, text="Dual-metal site clears both barriers", args={"entry": "milestone"})
-put(kind="quest", id=7, text="relax batch A", args={"entry": "result", "by": "agent", "cost": 1.5})
+create {"path": "quest/put", "id": 7, "text": "raised fi42", "entry": "note"}
+create {"path": "quest/put", "id": 7, "text": "Second PCET barrier too high", "entry": "dead-end"}
+create {"path": "quest/put", "id": 7, "text": "Dual-metal site clears both barriers", "entry": "milestone"}
+create {"path": "quest/put", "id": 7, "text": "relax batch A", "entry": "result", "by": "agent", "cost": 1.5}
 ```
 
-- `args={'entry': …}` is one of **note · observation · hypothesis ·
+- `"entry": "<entry>"` is one of **note · observation · hypothesis ·
   result · decision · dead-end · milestone · reflection · cost**
   (default `note`).
-- Mint the conjecture with `finding(hypothesis=True)` and link it with
+- Mint the conjecture with `finding/put` and `hypothesis=True`, and link it with
   `serves` to the quest. Record a dated logbook `note` naming the `fi`
   handle.
 - A **`milestone` is a deed** — the honest, medieval sense of progress.
   The deed ledger is a filtered view of the log, not a separate store.
 - **`dead-end` is first-class** — recording *what failed and why* stops
   the whole system re-treading it.
-- `args={'by': …}` is **human · agent · dream** (default `human`).
-- `args={'cost': …}` records spend; the **tote** (lifetime spend sunk
+- `"by": "<by>"` is **human · agent · dream** (default `human`).
+- `"cost": "<cost>"` records spend; the **tote** (lifetime spend sunk
   into the quest) is just a sum over the dated log — no separate cost
   store.
 
-The append path takes only `text` plus the `args` keys
-`entry`/`by`/`cost` (top-level `entry=`/`by=`/`cost=` still run but
-answer with a deprecation note); use `tag()` / `link()` on the quest
+The append path takes only `text` plus `entry`/`by`/`cost`; use
+`quest/tag` / `quest/link` on the quest
 itself for status and the serves-graph.
 
 ## Read a quest
 
 ```python
-get(kind="quest", id=7)  # statement + tote + logbook TAIL (last 10 entries)
-get(kind="quest", id=7, view="tree")  # rollup: servers + deed ledger + health + gaps
-get(kind="quest", id=7, view="gaps")  # just this quest's exploration queue
-get(kind="quest", id=7, view="dossier")  # deprecated — the retired synthesis draft
-get(kind="quest", id=7, view="frontier")  # Pareto frontier of candidate materials
-get(kind="quest", id=7, view="leaderboard")  # ranked servers by deeds contributed
-get(kind="quest", id=7, view="results")  # lineage-ordered results table (all bands)
-get(kind="quest", id=7, view="series")  # controlled series: one axis varied per block
-get(kind="quest", id=7, view="measures")  # best live measured value per measurand
-get(kind="quest", id=7, view="logbook")  # lab notebook — newest 50 entries + next: older page
-get(
-    kind="quest", id=7, view="logbook",
-    args={"since": "7d", "limit": 20}
-)  # bounded window: ISO or relative ('7d','12h','2w') since=/until=, entry limit
-get(
-    kind="quest", id=7, view="logbook", args={"q": "anchor"}
-)  # ranked matching entries (ql handles); args={"signal": "lit-search"}
+get {"path": "quest/get", "id": 7}  # statement + tote + logbook TAIL (last 10 entries)
+get {"path": "quest/get", "id": 7, "view": "tree"}  # rollup: servers + deed ledger + health + gaps
+get {"path": "quest/get", "id": 7, "view": "gaps"}  # just this quest's exploration queue
+get {"path": "quest/get", "id": 7, "view": "dossier"}  # deprecated — the retired synthesis draft
+get {"path": "quest/get", "id": 7, "view": "frontier"}  # Pareto frontier of candidate materials
+get {"path": "quest/get", "id": 7, "view": "leaderboard"}  # ranked servers by deeds contributed
+get {"path": "quest/get", "id": 7, "view": "results"}  # lineage-ordered results table (all bands)
+get {"path": "quest/get", "id": 7, "view": "series"}  # controlled series: one axis varied per block
+get {"path": "quest/get", "id": 7, "view": "measures"}  # best live measured value per measurand
+get {"path": "quest/get", "id": 7, "view": "logbook"}  # lab notebook — newest 50 entries + next: older page
+get {"path": "quest/get", "id": 7, "view": "logbook", "since": "7d", "limit": 20}  # bounded window: ISO or relative ('7d','12h','2w') since=/until=, entry limit
+get {"path": "quest/get", "id": 7, "view": "logbook", "args_q": "anchor"}  # ranked matching entries (ql handles); also "signal": "lit-search"
 # keeps only entries whose meta carries that signal — same window + paging
-search(kind="quest", q="trusted anchor", scope="qu7")  # same retrieval
-# rendered as a hit list — also args={"within": "qu7"}
-get(kind="quest", id=7, view="pourbaix")  # per-candidate surface-Pourbaix validity maps
-get(kind="quest", id=7, view="considerations")  # scoped verdict ledger — rel='considered' judgments, reopen queue + history
-get(
-    kind="quest", id=7, view="log"
-)  # raw ref-events audit trail (generic, not logbook-specific)
-get(kind="quest", id="/active")  # every active striving
-get(kind="quest", id="/gaps")  # cross-quest gaps
-search(kind="quest", view="roots")  # top-level strivings + serves DAG (id="/roots" too)
-get(kind="quest", id=7, q="perovskite")  # passages inside this quest (find-in-ref)
+search {"t": "quest", "q": "trusted anchor", "scope": "qu7"}  # same retrieval
+# rendered as a hit list — also "within": "qu7"
+get {"path": "quest/get", "id": 7, "view": "pourbaix"}  # per-candidate surface-Pourbaix validity maps
+get {"path": "quest/get", "id": 7, "view": "considerations"}  # scoped verdict ledger — rel='considered' judgments, reopen queue + history
+get {"path": "quest/get", "id": 7, "view": "log"}  # raw ref-events audit trail (generic, not logbook-specific)
+get {"path": "quest/get", "id": "/active"}  # every active striving
+get {"path": "quest/get", "id": "/gaps"}  # cross-quest gaps
+search {"t": "quest", "view": "roots"}  # top-level strivings + serves DAG (id="/roots" too)
+get {"path": "quest/get", "id": 7, "q": "perovskite"}  # passages inside this quest (find-in-ref)
 ```
 
 **The complete `view=` set is** `tree · gaps · synthesis · dossier · frontier ·
@@ -252,12 +240,11 @@ per group, see
 `precis-fisheye-help`. The table views (`results`, `frontier`, `series`,
 `measures`) live in the next section.
 A *deed* is not a view — the milestone-typed log slice. Bare
-`get(id=N)` digests the logbook **tail** (last 10 entries, cheap even on a
+`get {"path": "quest/get", "id": "qu<N>"}` digests the logbook **tail** (last 10 entries, cheap even on a
 quest with thousands); `view='logbook'` is the append-only
-notebook paged newest-first (default `limit` 50 — `args={'since': '7d',
-'until': '2026-10-01', 'limit': 100}` bounds the window, and each page's
-`next:` names the call for the older page); `args={'q': …}` ranks the
-matching entries, `args={'signal': …}` keeps only entries with that meta
+notebook paged newest-first (default `limit` 50 — `"since": "7d", "until": "2026-10-01", "limit": 100` bounds the window, and each page's
+`next:` names the call for the older page); `args_q=…` ranks the
+matching entries, `"signal": "<signal>"` keeps only entries with that meta
 signal (the tick's lit-search lines carry `signal: lit-search`) — both
 inside the same window and paging;
 `view='log'` is the raw
@@ -289,22 +276,22 @@ scalars + meta + a capped links section (`view='links'` is the full graph).
 calling a model or writing. For a roadmap body it shows the chosen role,
 gap and role prompt. Other bodies skip semantic skill matching and leave
 missing dossier and ledger state untouched. Legacy ledger text is read
-in place. `args={'budget': N}` caps the whole preview at four UTF-8 bytes
+in place. `"budget": "<N>"` caps the whole preview at four UTF-8 bytes
 per token (default 2500). Budgets below 23 tokens are refused. Increase
 the budget to see more of a truncated preview.
 
 ```python
-get(kind="quest", id="qu123", view="tick-dryrun")
+get {"path": "quest/get", "id": "qu123", "view": "tick-dryrun"}
 ```
 
 ## Read a quest — served refs, the tree and the web hub
 
 `view='served'` lists every live ref with an inbound `serves` edge, one
 row each with a `fulltext` flag (body chunks held), plus a count line.
-`args={'has_fulltext': True|False}` filters it:
+`has_fulltext=True|False` filters it:
 
 ```python
-get(kind="quest", id=164903, view="served", args={"has_fulltext": True})
+get {"path": "quest/get", "id": 164903, "view": "served", "has_fulltext": true}
 ```
 
 `view='tree'` is the map: it walks who serves the quest (grouped by
@@ -316,7 +303,7 @@ body root it also renders the capability ledger table — see
 All of this is on the web too: `/refs/quest/<id>` is a dedicated hub
 dashboard (header + momentum/tote, the graph neighbourhood + logbook
 tail, frontier/gaps panels, servers-lite) — readable without calling
-`get(view=…)`.
+`quest/get` with `view=…`.
 
 ## Competency questions — the nightly check
 
@@ -334,20 +321,17 @@ writes nothing. Search returns refs only, so a measure row never matches.
 
 `view='literature'` answers "what literature arrived for this quest this
 week": the inbound `serves` links whose link timestamp falls inside
-`args={'since': …, 'until': …}` (`until` exclusive, ISO or `'7d'`-style),
+`"since": "<since>", "until": "<until>"` (`until` exclusive, ISO or `'7d'`-style),
 newest first — the window sits on the *link* (when the ref entered the
 quest's service), so a paper minted last year but linked yesterday is an
 arrival too.
 
 ```python
-get(kind="quest", id=7, view="literature", args={"since": "7d"})
-get(
-    kind="quest", id=7, view="literature",
-    args={"since": "2026-11-01", "until": "2026-11-08", "kinds": "paper"},
-    # args={"kinds": "paper"|"finding"} narrows the serving ref's kind —
-    # absent, the view defaults to papers AND findings; structures and
-    # concepts in the quest's service are not literature arrivals
-)
+get {"path": "quest/get", "id": 7, "view": "literature", "since": "7d"}
+get {"path": "quest/get", "id": 7, "view": "literature", "since": "2026-11-01", "until": "2026-11-08", "kinds": "paper"}
+# "kinds": "paper" or "finding" narrows the serving ref's kind —
+# absent, the view defaults to papers AND findings; structures and
+# concepts in the quest's service are not literature arrivals
 ```
 
 One dated row per arrival: handle, kind, title, `linked_at` (UTC), the
@@ -361,9 +345,9 @@ Rows page at 100; when the window holds more, the trailer's
 a page that outgrows the result budget (multibyte titles, or a bound
 context cap) drops whole rows from the tail and the `next:` offset
 resumes at the first omitted row, so the window stays fully coverable.
-A date-windowed `search(…)` likewise dates its rows: each row header
+A date-windowed `search` likewise dates its rows: each row header
 ends with ` · created YYYY-MM-DD`, so a `since=`/`until=` filter is
-verifiable per row — the queryless `args={'serves': 'quest:<id>'}`
+verifiable per row — the queryless `"serves": "quest:<id>"`
 cohort listing included.
 
 ## Read a quest's numbers — results, frontier, series, measures
@@ -372,9 +356,9 @@ cohort listing included.
 *every* band (not just the frontier), grouped by lineage (dopant, then
 what varies) rather than band. It renders the compact agent table
 `precis-toon` documents by default;
-`args={'format': 'text'}` swaps in the fixed-width copy the tick
+`"format": "text"` swaps in the fixed-width copy the tick
 prompt embeds. That text copy uses a 2500-token budget, adjustable with
-`args={'format': 'text', 'budget': 8000}`.
+`"format": "text", "budget": 8000`.
 
 The `trusted` column reports structure-level trust. `gate` reports the
 newest linked NEB pathway's stored barrier verdict (`pass`, `blocked`,
@@ -390,7 +374,7 @@ as in `engine_energy`, `template_energy` and `stale_energy`.
 `network_basis_by_key['barrier'].version`, a `struct_neb` barrier stamps
 the selected NEB edge's `engine`. `—` marks a barrier with no engine
 stamp. It filters like any column:
-`args={'columns': ['name', 'engine'], 'where': {'engine': '0.31.0'}}`.
+`"columns": ["name", "engine"], "where": {"engine": "0.31.0"}`.
 
 In `view='leaderboard'`, `engine` shows the newest engine version stamped
 across the row's measures, falling back to the latest harvest's
@@ -401,20 +385,20 @@ cells are blank, and the column appears only when a row has a version.
 ## Page candidate tables
 
 The default results and frontier tables accept
-`args={'where': {'band': 'provisional'}, 'columns': ['handle'], 'limit': 10}`;
+`"where": {"band": "provisional"}, "columns": ["handle"], "limit": 10`;
 the leaderboard's identity column is `design`, so the same page there is
-`args={'where': {'band': 'provisional'}, 'columns': ['design'], 'limit': 10}`.
+`"where": {"band": "provisional"}, "columns": ["design"], "limit": 10`.
 Filters accept a value, list of values, or inclusive `{'min': x, 'max': y}`.
 Use `sort=[['energy', 'asc']]` for explicit order or `sort='-energy'` for
 descending order. Copy the footer's `next:` call to continue with its cursor.
 The footer reports total rows and aggregates for hidden rows. If the
 underlying results change, start again without the cursor.
-On results, `class` is shorthand for one equality filter, such as
-`args={'class': 'engine=0.50.0', 'where': {'gate': 'blocked'}}`.
+On results, `class_` is shorthand for one equality filter, such as
+`"class_": "engine=0.50.0", "where": {"gate": "blocked"}`.
 It accepts `trusted=yes|no`, `engine=<version>`, `gate=pass|blocked`,
 `tier=screening|neb|verify` and `band=<band>`.
-On frontier, `args={'axis': 'barrier'}` expands untrusted measurements
-into handles. Add `'class': 'trusted'` to list the trusted measurements
+On frontier, `"axis": "barrier"` expands untrusted measurements
+into handles. Add `"class_": "trusted"` to list the trusted measurements
 on that axis across all bands.
 
 The measure
@@ -426,19 +410,19 @@ empty row. On an
 says the body has no Pareto frontier — it never proposes, so nothing
 converges.
 `results`, `leaderboard` and `frontier` also take
-`args={'trusted': true}` — only candidates carrying an affirmative
+`"trusted": true` — only candidates carrying an affirmative
 trust verdict (the rows the `trusted` column reads `yes`: no flipped
 `*_trusted` flag, no `*_untrusted_value` stash, no network-stale mark)
-— and `args={'sort': '<measure>'}`, ranking rows by any carried
+— and `"sort": "<measure>"`, ranking rows by any carried
 measure on its declared objective sense (`min` when undeclared,
 unmeasured last). "Which candidate is trusted AND best" is
-`args={'trusted': true, 'sort': 'barrier'}`. When the confirmed
+`"trusted": true, "sort": "barrier"`. When the confirmed
 frontier is empty because everything measured is unconfirmed, the
 headline's per-axis counts name the ≤10 handles that DO carry it
 trusted (`barrier ×252 (trusted: st123)`). The results table's
 `assurance` column is separate: the barrier-assurance verdict
 (`PASS`/`WARN`/`FAIL`, `-` unstamped), filterable like any column
-(`args={'where': {'assurance': 'WARN'}}`).
+(`"where": {"assurance": "WARN"}`).
 ## Read series and measures
 
 `view='series'` re-cuts the same rows as **controlled comparisons**: one
@@ -481,15 +465,15 @@ labelled uncertain overlay, one map per footing (partitioned, never
 blended), the `needs_anchor` ranking, and a `dropped:` line per cause for
 anchors the sweep left out (detached configurations, uncorrected or
 other-footing models). Candidates without scans list as `no anchors`.
-Same map on a structure (`view='pourbaix'` on `kind='structure'`) and as
+Same map on a structure (`view='pourbaix'` on `structure/get`) and as
 an SVG at `/pourbaix/<handle>`.
 
 To judge a candidate's reaction staircase at one point on that map, pass
 the point to `view='staircase'` on the structure or its pathway:
 
 ```python
-get(kind="structure", id="pd111", view="staircase", args={"U": -0.3, "pH": 7})
-get(kind="pathway", id="pw483780", view="staircase", args={"point": "-0.3,7"})
+get {"path": "structure/get", "id": "pd111", "view": "staircase", "U": -0.3, "pH": 7}
+get {"path": "pathway/get", "id": "pw483780", "view": "staircase", "point": "-0.3,7"}
 ```
 
 Each rung line gains a state; a merged proton-electron step is judged
@@ -590,10 +574,10 @@ rotation fence keeps them out of `view='doable'`/`'queue'`, the nursery
 and the momentum counts, so minting one never queues a task.
 
 ```python
-put(kind="todo", text="Pd(111) subsurface-H co-doping")
-link(kind="todo", id=<td>, target="quest:7", rel="part-of")  # a root direction
-put(kind="todo", text="…", parent_id=<strand td>)            # refine under a strand
-tag(kind="todo", id=<td>, add=["STATUS:won't-do"])           # rule it out
+create {"path": "todo/put", "text": "Pd(111) subsurface-H co-doping"}
+create {"path": "todo/link", "id": "<td>", "target": "quest:7", "rel": "part-of"}  # a root direction
+create {"path": "todo/put", "text": "…", "parent_id": "<strand td>"}            # refine under a strand
+create {"path": "todo/tag", "id": "<td>", "add": ["STATUS:won't-do"]}           # rule it out
 ```
 
 **`ATTEMPT:` never goes on a ref** — it was chunk-level only, valid on
@@ -607,7 +591,7 @@ where (Reto 2026-11-13):
 | an idea / an approach | direction `todo` `part-of` the quest | `STATUS` open→doing→`done`/`won't-do` |
 | the idea's narrative | `memory` `part-of` the direction todo | prose, no state |
 | a check or research step — lit search, acquisition, test run, exploration | `todo` `part-of` the direction | its own `STATUS`; stays ordinary `doable` work |
-| a hypothesis / open question | `finding(hypothesis=True)` that `serves` the quest (and the direction, if branch-specific) | its own verdict and `supports`/`disputes` edges, updated in place. To record a rejection, link the hypothesis to the negative ruling with `retracted-by` or `superseded-by` and stamp the hypothesis `STATUS:refuted`. See "Record a rejection" in [[precis-nanopub-help]]. |
+| a hypothesis / open question | `finding/put` with `hypothesis=True` that `serves` the quest (and the direction, if branch-specific) | its own verdict and `supports`/`disputes` edges, updated in place. To record a rejection, link the hypothesis to the negative ruling with `retracted-by` or `superseded-by` and stamp the hypothesis `STATUS:refuted`. See "Record a rejection" in [[precis-nanopub-help]]. |
 | evidence — finding, paper, measure, structure | `serves` the quest | — |
 
 ## Directions — state rides `STATUS`, not tags
@@ -633,7 +617,7 @@ legs are the same move for papers.
 
 ## Linearise the quest graph
 
-The writer reads `get(kind='quest', id=<quest>, view='synthesis')` for
+The writer reads `get {"path": "quest/get", "id": "<quest>", "view": "synthesis"}` for
 directions, served evidence handles and numbered figure captions. The
 MCP response includes matching PNGs in caption order. Carry those
 images into the written synthesis with their source handles.
@@ -653,7 +637,7 @@ pinned `ATTEMPT:`-tagged ledger chunks — is being retired (Reto
 `view='dossier'` still renders it, and a tick
 still rewrites it on quests not yet converted, but it is no longer
 where open questions or synthesis live — read it as history.
-`put`/`edit`/`delete` on a `dossier-of` (or `paper-of`) draft remains
+`draft/put`/`draft/edit`/`draft/delete` on a `dossier-of` (or `paper-of`) draft remains
 refused with `Unsupported`; the tick owns its writes while it lasts.
 
 ## A research tick
@@ -682,9 +666,9 @@ skill, a spec section), file a gripe carrying the text; a session applies it.
 
 To re-measure ONE named candidate on demand — a deliberate rerun to test a
 credited pass's reproducibility — call
-`put(kind='structure', id=<st<id> or slug>, mode='rerun')`
-(`args={'tier': 'screening'|'neb'|'verify'}` overrides the rung; default is
-the candidate's highest completed rung; `args={'seeds': [<ints>]}`
+`create {"path": "structure/put", "id": "<id>", "mode": "rerun"}`
+(`"tier": "<screening|neb|verify>"` overrides the rung; default is
+the candidate's highest completed rung; `"seeds": ["<ints>"]`
 names the dispatched seed set — at most 8, default the reaction config's
 pinned seeds). The rerun mints a fresh seed+aggregate tree under a
 `rerun:` nonce so it never dedups onto the earlier result; the new
@@ -698,7 +682,7 @@ tick's tool surface: a tick emits
 (cap 2/tick); the compute stage runs each through the same path,
 recording per-entry refusals as logbook observations. Fresh seeds give
 the `endpoint_agreement` trust check new basins to compare;
-`get(kind='pathway', view='trust')` shows the whole trust gate — each
+`get {"path": "pathway/get", "view": "trust"}` shows the whole trust gate — each
 check's verdict, input and threshold — plus per-state `delta_meV`
 beside the `tol_eV` it was judged against (see `precis-pathway-help`).
 
@@ -781,7 +765,7 @@ milestone); `★ would lead` on a provisional row means it would top the
 frontier if its measurement were trusted. The loop dispatches **one
 proposal per tick** and waits for its sims before the next. When candidates
 stay **awaiting a sim**, call
-`search(kind='job', view='sim-queue', under='qu<N>')` for job states, queue
+`search {"t": "job", "view": "sim-queue", "under": "qu<N>"}` for job states, queue
 ages and recorded blockers. See [[precis-job-find-help]], “Why is a quest
 still awaiting a sim?”
 A tick's “Candidate jobs” block lists each candidate's latest job status
@@ -806,7 +790,7 @@ internals.
 
 ## Patch quest meta — lanes and bodies
 
-`edit(kind='quest', id=N, meta={...})` patch-merges an **allowlisted** key
+`create {"path": "quest/edit", "id": "<N>", "meta": {"<key>": "<value>"}}` patch-merges an **allowlisted** key
 into the quest's meta (siblings untouched — never a whole-dict clobber); an
 unknown key is refused, naming the allowlist. The write lands as a
 `meta_patched` row in `view='log'`. Values are JSON-decoded when
@@ -848,7 +832,7 @@ they parse, so `true`/`[...]` land typed — `off` stays the plain string
   Only the root quest ticks; see [[precis-roadmap-help]] for the rung
   meta contract and the three roles.
 
-`edit(kind='quest', id=N, text=...)` (the founding-statement rewrite) and
+`create {"path": "quest/edit", "id": "<N>", "text": "<text>"}` (the founding-statement rewrite) and
 `meta=` may be combined in one call, or `meta=` passed alone — no `text=`
 required for a meta-only patch.
 
@@ -889,9 +873,7 @@ required for a meta-only patch.
 
 - **`environment_space`** — human-set bounds and goals for the per-slab
   environment optimizer. Set with the same meta-edit door:
-  `edit(kind='quest', id=N, meta={'environment_space': {'axes':
-  {'T': [350, 900], 'p_total': [0.1, 100, 'log'],
-  'U_RHE': [-0.4, 0], 'pH': [7, 10]}, 'TOF_floor': 0.001}})`.
+  `create {"path": "quest/edit", "id": "<N>", "meta": {"environment_space": {"axes": {"T": [350, 900], "p_total": [0.1, 100, "log"], "U_RHE": [-0.4, 0], "pH": [7, 10]}, "TOF_floor": 0.001}}}`.
   `axes` and `TOF_floor` are required. Known axes are T (K), p_total,
   NO and H2 (bar), U_RHE (V), pH, and ion_conc_M (M). Each span is
   finite `[lo, hi]` with lo <= hi (equal fixes an axis); a third
@@ -913,7 +895,7 @@ required for a meta-only patch.
   TOF_floor defaults to 1e-3 /s and tau_s to 1 s; no selectivity floor
   or weights are inferred. Defaults are never persisted by a tick.
   Ticks cannot change either human-set conditions block. Default
-  `get(kind='quest', id=N)` and `view='meta'` show the declared space.
+  `get {"path": "quest/get", "id": "<N>"}` and `view='meta'` show the declared space.
   Declaring the space switches the frontier's ranking to each slab's own
   `env_best`: the frontier ranks on `env_best_J` (the bottleneck J at the
   rubric's pick, sense max) plus optional `env_pareto_fraction` (the
@@ -941,14 +923,14 @@ so a rerun re-using a seed re-verifies — or `seeds:unknown` without
 evidence; `barrier_independent_seeds` carries the count), and an older
 engine stamp (`engine:stale`; `engine:unknown` on an unstamped trusted
 edge). A stale edge re-runs on the current engine;
-`put(mode='rerun')` is the deliberate door. Seeds must agree:
+`structure/put` with `mode="rerun"` is the deliberate door. Seeds must agree:
 `endpoint:union-disagree` / `endpoint:union-not-run`. **A barrier near
 0 eV carries none of these flags** — a broken/degenerate NEB, not a
 record-low — treat as invalid until checked.
 
 A refused gate names its blockers (`barrier_seed_blocker`,
 `barrier_blocked_by` check + subject) and points at
-`view='neb' args={'run': N}` / `view='trust'`; logbook results carry
+`view='neb'` with `run=N` / `view='trust'`; logbook results carry
 the same digest. Every untrusted stamp also carries a
 `barrier_failure_class` (gr593138): **mechanical** — stale engine,
 seed shortfall, infra/timeout markers — re-queues automatically on the

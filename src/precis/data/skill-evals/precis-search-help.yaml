@@ -17,7 +17,7 @@ cases:
         - {verb: search, kind: paper, args: {q: '1.523 eV', mode: lexical}}
       record: null
       answer: >
-        search(kind='paper', q='1.523 eV', mode='lexical') — an exact
+        search {"t": "paper", "q": "1.523 eV", "mode": "lexical"} — an exact
         identifier or numeric is full-text match only; embeddings blur
         it and hybrid would only dilute the hit.
 
@@ -35,8 +35,7 @@ cases:
         - {verb: search, kind: paper, args: {q: 'photocatalysis', tags: ['topic:noxrr']}}
       record: null
       answer: >
-        search(kind='paper', q='photocatalysis',
-        tags=['topic:noxrr']) — tags= is a real kwarg with AND semantics;
+        search {"t": "paper", "q": "photocatalysis", "tags": ["topic:noxrr"]} — tags= is a real kwarg with AND semantics;
         the tag axis never goes inside q=.
 
   - id: scope-one-ref
@@ -55,7 +54,7 @@ cases:
         - {verb: search, kind: paper, args: {q: 'Z-scheme', scope: pa7}}
       record: null
       answer: >
-        search(kind='paper', q='Z-scheme', scope='pa7') restricts to one
+        search {"t": "paper", "q": "Z-scheme", "scope": "pa7"} restricts to one
         ref's blocks and flips the result to chunk rows inside it.
 
   - id: broad-high-recall
@@ -93,15 +92,13 @@ cases:
                   raises NH3 faradaic efficiency by weakening *NO binding.
       record: null
       answer: >
-        search(kind='paper', q='does single-atom Cu help
-        nitrate-to-ammonia selectivity?', page_size=30,
-        args={'queries': […rephrasings…], 'answers': […ideal passage…]})
+        search {"t": "paper", "q": "does single-atom Cu help nitrate-to-ammonia selectivity?", "page_size": 30, "queries": ["…rephrasings…"], "answers": ["…ideal passage…"]}
         fuses every phrasing into one ranked list — the async campaign form
-        is args={'good': True} for when the fused list is still too much.
+        is "good": true for when the fused list is still too much.
 
   - id: page-through-hits
     prompt: |
-      My earlier search(kind='paper', q='photocatalysis') returned the
+      My earlier search {"t": "paper", "q": "photocatalysis"} returned the
       top rows and there are many more hits. Show me the next batch —
       up to 30 rows.
     expect:
@@ -121,12 +118,12 @@ cases:
         There is no page 2 — search returns a bounded top-N set.
         Widen the bound with page_size= (max 100), or narrow q= when the
         head is already the gold:
-        search(kind='paper', q='photocatalysis', page_size=30).
+        search {"t": "paper", "q": "photocatalysis", "page_size": 30}.
 
   - id: missing-claim-retry
     prompt: |
       I know the corpus holds a chunk containing 'Li7La3Zr2O12' but
-      search(kind='paper', q='Li7La3Zr2O12') came back empty. Retry so the
+      search {"t": "paper", "q": "Li7La3Zr2O12"} came back empty. Retry so the
       exact identifier hits.
     expect:
       calls:
@@ -140,8 +137,7 @@ cases:
         - {verb: search, kind: paper, args: {q: 'Li7La3Zr2O12', mode: lexical}}
       record: null
       answer: >
-        Pin the ranking: search(kind='paper', q='Li7La3Zr2O12',
-        mode='lexical') — an exact string wants the deterministic
+        Pin the ranking: search {"t": "paper", "q": "Li7La3Zr2O12", "mode": "lexical"} — an exact string wants the deterministic
         full-text leg, not the embedding pass that blurs identifiers.
 
   - id: ascii-canon
@@ -161,8 +157,7 @@ cases:
         - {verb: search, kind: paper, args: {q: '40 kOhm gate resistance'}}
       record: null
       answer: >
-        Plain ASCII is fine: search(kind='paper', q='40 kOhm gate
-        resistance') — queries are auto-canonicalized, so '40 kOhm' finds
+        Plain ASCII is fine: search {"t": "paper", "q": "40 kOhm gate resistance"} — queries are auto-canonicalized, so '40 kOhm' finds
         a claim written '40 kΩ'.
 
   - id: exclude-draft-cited
@@ -187,8 +182,7 @@ cases:
           args: {q: 'wang tile guided self assembly', args: {exclude: ['dr173020']}}
       record: null
       answer: >
-        search(kind='paper', q='wang tile guided self assembly',
-        args={'exclude': ['dr173020']}) — a draft container in exclude=
+        search {"t": "paper", "q": "wang tile guided self assembly", "exclude": ["dr173020"]} — a draft container in exclude=
         resolves server-side to its whole cite closure.
 
   - id: uncited-draft-discovery
@@ -213,14 +207,14 @@ cases:
           args: {q: 'self-assembly kinetics', args: {uncited: 'dr173020'}}
       record: null
       answer: >
-        search(kind='paper', q='self-assembly kinetics',
-        args={'uncited': 'dr173020'}) drops everything the draft already
+        search {"t": "paper", "q": "self-assembly kinetics", "uncited": "dr173020"}
+        drops everything the draft already
         cites and names how many refs it excluded;
-        get(view='backfill') is the section-driven twin for sweeping a
+        get {"path": "draft/get", "id": "dr173020", "view": "backfill"} is the section-driven twin for sweeping a
         section without a phrased question.
 
   # source: tool_calls search|paper view='bibtex' BadInput
-  # "search(kind='paper') does not accept ['view']" (call 407874) —
+  # "search {"t": "paper"} does not accept ['view']" (call 407874) —
   # search ranks; the per-ref render view rides get.
   - id: search-then-bibtex
     prompt: |
@@ -239,6 +233,6 @@ cases:
         - {verb: get, kind: paper, args: {id: pa4112, view: bibtex}}
       record: null
       answer: >
-        search(kind='paper', q='…') ranks the corpus, then
-        get(kind='paper', id='pa4112', view='bibtex') renders the hit —
+        search {"t": "paper", "q": "…"} ranks the corpus, then
+        get {"path": "paper/get", "id": "pa4112", "view": "bibtex"} renders the hit —
         view= is a get knob, search takes no render view.

@@ -59,17 +59,18 @@ def test_schema_get(
         return runtime_with_store.dispatch("get", {"kind": "schema", **kwargs})
 
     index = get(__extras__={"page_size": 1})
-    assert "'page': 2" in index
+    # The json table format escapes the quotes of the hint inside its string.
+    assert r"\"page\": 2" in index
 
     parent = get(id="schema_probe_parent")
     assert "PRIMARY KEY" in parent and "category_present" in parent
     assert "JSON fixture" in parent and "'fixed'" in parent
     assert "schema_probe_child" in parent.split("## Referenced by", 1)[1]
-    assert "id='schema_probe_child'" in parent
+    assert r"\"id\": \"schema_probe_child\"" in parent
 
     child = get(id="schema_probe_child")
     assert "schema_probe_parent" in child.split("## Referenced by", 1)[0]
-    assert "id='schema_probe_parent'" in child
+    assert r"\"id\": \"schema_probe_parent\"" in child
 
     profile = get(id="schema_probe_parent", view="profile")
     assert '"estimated_distinct_nonnull": 1' in profile
@@ -82,7 +83,7 @@ def test_schema_get(
         __extras__={"column": "payload-key", "page_size": 1},
     )
     assert '"key": "common"' in keys and '"rows_with_key": 2' in keys
-    assert "'page': 2" in keys
+    assert r"\"page\": 2" in keys
     assert all(
         value not in keys
         for value in ("fixture_hidden_value", "nested", "array_member")
@@ -93,7 +94,7 @@ def test_schema_get(
         __extras__={"column": "payload-key", "page_size": 1, "page": 2},
     )
     assert '"key": "other"' in more and '"rows_with_key": 1' in more
-    assert "'page': 3" not in more
+    assert r"\"page\": 3" not in more
 
     assert "No visible public relation" in get(id="pg_catalog.pg_roles")
     assert "Choose a JSONB column" in get(

@@ -177,7 +177,9 @@ def _vet_limit(args: dict[str, Any]) -> tuple[int, int, list[str]]:
     deprecated ``page_size`` alias (gr514469). Returns ``(offset,
     limit, readings)`` — ``limit`` 0 lists every row."""
     offset, size, readings = slice_window(
-        args, where="get(kind='se', view='sites')", default_size=_LIMIT_DEFAULT
+        args,
+        where='get {"path": "se/get", "view": "sites"}',
+        default_size=_LIMIT_DEFAULT,
     )
     return offset, _LIMIT_DEFAULT if size is None else size, readings
 
@@ -207,7 +209,7 @@ def _fmt_sites(
     if len(shown) < len(sites):
         lines.append(
             f"showing {len(shown)} of {len(sites)} site rows, most exposed "
-            "first — args={'page_size': 0} lists every row; the summary below "
+            'first — "page_size": 0 lists every row; the summary below '
             "counts all of them"
         )
     if not sites:
@@ -375,7 +377,7 @@ def _stored_generated_lines(
         if len(shown) < len(entries):
             lines.append(
                 f"showing {len(shown)} of {len(entries)} stored site rows — "
-                "args={'page_size': 0} lists every row"
+                '"page_size": 0 lists every row'
             )
         lines.append(
             render_agent_table(
@@ -471,7 +473,7 @@ def render_sites(store: Store, tree: SeTree, args: dict[str, Any] | None) -> str
         raise BadInput("view='sites' takes either 'block' or the pair {'a','b'}")
     if not block_name and not (a_name and b_name):
         raise BadInput(
-            "view='sites' needs args={'block': <name>} for one block, or "
+            'view=\'sites\' needs "block": "<name>" for one block, or '
             "{'a','b'} for the pair view"
         )
 

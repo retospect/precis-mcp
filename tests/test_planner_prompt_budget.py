@@ -66,15 +66,15 @@ def test_skill_menu_carries_no_per_entry_descriptions() -> None:
     assert not prose_entries, (
         f"{len(prose_entries)} per-skill description line(s) are back in the "
         "planner menu — that is the 22 KB shape. Summaries belong behind "
-        "get(kind='skill', id=...)."
+        'get {"path": "skill/get", "id": "<id>"}.'
     )
 
 
 def test_skill_menu_keeps_the_discovery_affordances() -> None:
     """Cutting summaries is only safe because both discovery paths remain."""
     menu = _build_skill_index()
-    assert "get(kind='skill'" in menu
-    assert "search(kind='skill'" in menu
+    assert 'get {"path": "skill/get"' in menu
+    assert 'search {"t": "skill"' in menu
 
 
 def test_slugs_are_not_wrapped_mid_name() -> None:

@@ -113,9 +113,12 @@ def test_trailing_comma_period_quote(runtime_with_store: PrecisRuntime) -> None:
 def test_free_text_ids_untouched(
     runtime: PrecisRuntime, runtime_with_store: PrecisRuntime
 ) -> None:
-    """calc expressions and URL-ish ids keep their whitespace — no
+    """word handles and URL-ish ids keep their whitespace — no
     strip, so no 'read as' note ever lands on the result."""
-    body, _ = runtime.dispatch_with_status("get", {"kind": "calc", "id": "2 (3)"})
+    body, _ = runtime.dispatch_with_status(
+        "get", {"kind": "handle", "id": "saffron sticky otter"}
+    )
+    assert "648264" in body
     assert "read as" not in body
     body, _ = runtime_with_store.dispatch_with_status(
         "get", {"kind": "web", "id": "https://example.com/~user/a page"}

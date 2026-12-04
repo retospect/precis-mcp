@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -146,7 +147,7 @@ def test_navigation_visible_hint_and_near_misses() -> None:
         verb="get",
         kind="memory",
         is_error=True,
-        err_head="Next: get(kind='memory', id='me1', extent='fisheye+1hop')",
+        err_head='Next: get {"path": "memory/get", "id": "me1", "extent": "fisheye+1hop"}',
     )
     wrong = mk(
         seq=2,
@@ -169,6 +170,8 @@ def test_navigation_visible_hint_and_near_misses() -> None:
     assert (
         sum(len(evs) for key, evs in groups.items() if key[0] == "hint-followed") == 1
     )
+    hint.err_head = 'Next: get {"path":"memory/get","id":"me1","extent":"fisheye+1hop"}'
+    assert detect.navigation_groups([hint, wrong, followed]) == groups
     assert (
         detect.navigation_groups(
             [mk(verb="search", arg_keys=("extent",), arg_digest='{"extent":"fisheye"}')]
@@ -742,6 +745,15 @@ def test_d6_get_then_unrelated_search_is_not_narrowing() -> None:
     assert not any(c.signature.startswith("narrow-after-fat") for c in cands)
 
 
+def _legacy_command(verb: str, quote: Callable[[str], str], **kwargs: str) -> str:
+    """A historical transcript's command string: ``verb(key=literal, ...)``.
+
+    Built from keywords, not written as a literal, so the call-form codemod
+    leaves this input alone: old session logs hold only this form.
+    """
+    return f"{verb}({', '.join(f'{k}={quote(v)}' for k, v in kwargs.items())})"
+
+
 def test_extract_view_reads_json_digest() -> None:
     """The local extractor and the ledger's ``arg_sample`` both render
     ``arg_digest`` as JSON (``"view": "toc"``); the old ``view=``-only
@@ -750,15 +762,14 @@ def test_extract_view_reads_json_digest() -> None:
     assert detect._extract_view('{"id": 1, "view": "toc"}') == "toc"
     assert detect._extract_view('{"kind":"job","view":"tree"}') == "tree"
     assert detect._extract_view("kind='paper', id=5, view='full'") == "full"
-    # The command profile's call string, JSON-dumped by the local extractor.
-    assert (
-        detect._extract_view(json.dumps({"command": "get(kind='paper', view='toc')"}))
-        == "toc"
-    )
-    assert (
-        detect._extract_view(json.dumps({"command": 'get(kind="paper", view="toc")'}))
-        == "toc"
-    )
+    # The command profile's call string, JSON-dumped by the local extractor:
+    # the call form, and the legacy text of historical transcripts (built, not
+    # written, so the call-form codemod leaves it alone).
+    call_form = 'get {"path": "paper/get", "view": "toc"}'
+    single = _legacy_command("get", repr, kind="paper", view="toc")
+    double = _legacy_command("get", json.dumps, kind="paper", view="toc")
+    for command in (call_form, single, double):
+        assert detect._extract_view(json.dumps({"command": command})) == "toc", command
     assert detect._extract_view('{"id": 1, "kind": "paper"}') is None
     assert detect._extract_view("") is None
 

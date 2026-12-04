@@ -13,6 +13,7 @@ import re
 import pytest
 
 from precis.errors import BadInput
+from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from precis.runtime.trust_verb import producer_kwargs
 from precis.store import Store
@@ -55,6 +56,21 @@ def test_agent_put_is_generated_hunch_with_an_attributed_act(
     )
 
 
+def _consider_calls(text: str) -> list[dict[str, object]]:
+    """The ``mode='trust'`` edit calls ``text`` advertises (their kwargs).
+
+    Read through ``tests.hintcheck.parse_hint``, so the answer is the same
+    whichever call form the footer is rendered in.
+    """
+    from tests.hintcheck import extract_hints, parse_hint
+
+    return [
+        kw
+        for verb, kw in map(parse_hint, extract_hints(text, whole_body=True))
+        if verb == "edit" and kw.get("mode") == "trust"
+    ]
+
+
 def test_get_renders_the_trust_line_with_the_sha(
     runtime_with_store: PrecisRuntime, store: Store
 ) -> None:
@@ -65,9 +81,8 @@ def test_get_renders_the_trust_line_with_the_sha(
     # gr496226: the footer is a runnable consider call — real kind, ref
     # id and sha filled in; only the reason stays a quoted placeholder.
     assert (
-        f"edit(kind='memory', id={mid}, mode='trust', args={{'trust': "
-        f"{{'confidence': 'considered', 'reason': '<why you trust it>', "
-        f"'expected_sha': '{sha}'}}}})" in out
+        f"{render_verb('edit', 'memory', id=mid, mode='trust', trust={'confidence': 'considered', 'reason': '<why you trust it>', 'expected_sha': str(sha)})}"
+        in out
     )
 
 
@@ -91,10 +106,10 @@ def test_read_scope_footer_has_no_edit_recipe(
     out = runtime_with_store.dispatch("get", {"kind": "memory", "id": mid})
     sha = _sha(store, "ref", mid)
     assert f"trust: generated · hunch · sha {sha}" in out
-    assert "mode='trust'" not in out
+    assert _consider_calls(out) == []
     monkeypatch.delenv("PRECIS_MCP_READ_ONLY")
     out = runtime_with_store.dispatch("get", {"kind": "memory", "id": mid})
-    assert "mode='trust'" in out
+    assert [c["id"] for c in _consider_calls(out)] == [mid]
 
 
 def test_considered_on_put_needs_a_reason_and_returns_a_receipt(

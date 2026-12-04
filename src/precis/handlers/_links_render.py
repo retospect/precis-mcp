@@ -31,6 +31,7 @@ from precis import profiles
 from precis._result_budget import body_bytes, row_size_cell
 from precis.errors import BadInput, ResultBudgetExceeded
 from precis.handlers._capped_section import DEFAULT_CHILD_ROW_CAP, render_capped_section
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.utils import handle_registry, record_frame
 from precis.utils.link_tag_ops import link_why_suffix
@@ -242,7 +243,7 @@ def render_links_section(
         key=lambda _row: 0,
         render=render,
         overflow=lambda n: (
-            f"\n+{n} more · get(kind={ref.kind!r}, id={handle!r}, view='links')"
+            f"\n+{n} more · {render_verb('get', ref.kind, id=handle, view='links')}"
         ),
     )
 
@@ -479,15 +480,13 @@ def render_links_view(
                 body=(
                     f"# {noun} {self_id} - links{filt}\n\n"
                     f"(no links matching{filt})\n\n"
-                    f"drop the filter: get(kind={ref.kind!r}, id={self_id!r}, "
-                    "view='links')"
+                    f"drop the filter: {render_verb('get', ref.kind, id=self_id, view='links')}"
                 )
             )
         return Response(
             body=(
                 f"# {noun} {self_id} - links\n\n(no links)\n\n"
-                f"add one with: link(kind={ref.kind!r}, id={self_id!r}, "
-                "target='kind:identifier', rel='related-to')"
+                f"add one with: {render_verb('link', ref.kind, id=self_id, target='kind:identifier', rel='related-to')}"
             )
         )
     combined, endpoints, ref_sizes, chunk_sizes = prepared
@@ -542,8 +541,15 @@ def render_links_view(
                 next_args["of_kind"] = of_kind
             out += (
                 f"\nshown {end} of {total} — next: "
-                f"get(kind={ref.kind!r}, id={handle!r}, view='links', "
-                f"args={next_args!r})"
+                f"{
+                    render_verb(
+                        'get',
+                        ref.kind,
+                        id=handle,
+                        view='links',
+                        args=next_args,
+                    )
+                }"
             )
         else:
             out += f"\nshown {end} of {total} — complete"
@@ -594,8 +600,7 @@ def _links_view_fit(
                 f"get: links page is {total} bytes and even one link row "
                 f"does not fit under the {cap}-byte result budget",
                 next=(
-                    f"get(kind={ref.kind!r}, id={handle!r}, view='links', "
-                    "args={'limit': 1})"
+                    f"{render_verb('get', ref.kind, id=handle, view='links', limit=1)}"
                 ),
             )
         return render_page(lo)
@@ -616,7 +621,7 @@ def _links_page_size(limit: Any, ref: Ref) -> int:
     if n < 1:
         raise BadInput(
             f"links view limit must be a positive integer, got {limit!r}",
-            next=f"get(kind={ref.kind!r}, id={_addressable_id(ref)!r}, view='links')",
+            next=f"{render_verb('get', ref.kind, id=_addressable_id(ref), view='links')}",
         )
     return n
 
@@ -642,7 +647,7 @@ def _links_page_start(
         raise BadInput(
             "links cursor must be '<bucket>:<link_id>' with bucket 'out' "
             f"or 'in', got {cursor!r}",
-            next=f"get(kind={ref.kind!r}, id={_addressable_id(ref)!r}, view='links')",
+            next=f"{render_verb('get', ref.kind, id=_addressable_id(ref), view='links')}",
         )
     mark = (bucket != "out", link_id)
     for i, (lnk, d) in enumerate(ordered):
@@ -739,19 +744,19 @@ def _get_call_for(
     address falls back to the record-level get.
     """
     if ref is None:
-        return f"get(id={fallback_id})"
+        return f"{render_verb('get', None, id=fallback_id)}"
     if ref.kind == "checklist":
-        return f"get(id={handle_registry.format_handle(ref.kind, ref.id)!r})"
+        return f"{render_verb('get', None, id=handle_registry.format_handle(ref.kind, ref.id))}"
     ident = ref.slug if ref.slug is not None else ref.id
     if chunk_id is not None:
         if ref.kind in _CHUNK_HANDLE_GET_KINDS:
             chunk_handle = handle_registry.try_format(ref.kind, chunk_id, chunk=True)
             if chunk_handle is not None:
-                return f"get(kind={ref.kind!r}, id={chunk_handle!r})"
+                return f"{render_verb('get', ref.kind, id=chunk_handle)}"
         elif pos is not None and ref.slug is not None:
-            return f"get(kind={ref.kind!r}, id={f'{ref.slug}~{pos}'!r})"
+            return f"{render_verb('get', ref.kind, id=f'{ref.slug}~{pos}')}"
     ident_repr = repr(ident) if isinstance(ident, str) else str(ident)
-    return f"get(kind={ref.kind!r}, id={ident_repr})"
+    return f"{render_verb('get', ref.kind, id=ident_repr)}"
 
 
 __all__ = ["DEFAULT_LINK_ROW_CAP", "render_links_section", "render_links_view"]

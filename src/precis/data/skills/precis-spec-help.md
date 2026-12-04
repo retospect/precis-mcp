@@ -2,7 +2,7 @@
 id: precis-spec-help
 family: work
 title: precis — specifications live in graph memory: the spec-in-memory format
-summary: a specification is a hub of small linked memory nodes under the Specifications hub — hierarchy, spec root and section shapes, feature/ruling/gotcha/thread placement, slices as plan todos, link budget and lint, the transfer writer procedure, the prune pass against code, how each consumer reads a spec, and the supersede step on retirement
+summary: a specification is a hub of small linked memory nodes under the Specifications hub — hierarchy, spec root and section shapes, feature/ruling/gotcha/thread placement, slices as plan todos, link budget and lint, the transfer writer procedure, the prune pass against code, and the supersede step on retirement; reading a spec and how each consumer reads it are in precis-spec-consume-help
 answers:
   - how is a specification stored in the graph, and where does it live?
   - what does a spec root node look like, and what goes in its body?
@@ -12,9 +12,8 @@ answers:
   - what are the link budget, the lint checks and the size rules for a spec?
   - how do I write or transfer a spec into the graph?
   - how do I prune a transferred spec against the code?
-  - how do I read a spec, and how do the slicer, ready agent and builder each consume it?
   - how do I retire a file spec or a built section?
-applies-to: get/put/edit/delete/link/tag (kind='memory'), search(kind='memory', args={'under': …}), get/search (kind='todo'), get (kind='python')
+applies-to: memory/get, memory/put, memory/edit, memory/delete, memory/link, memory/tag, search {"t": "memory", "under": "<under>"}, todo/get, search {"t": "todo"}, python/get
 tags: [workflow]
 kinds: [memory, todo]
 status: active
@@ -42,10 +41,12 @@ Two ground rules run through everything below:
   by giving it a title or linking a paper. A source-derived design states
   the application inference and cites the source separately.
 
-Read one section with `get(kind='skill', id='precis-spec-help~<n>')`;
-list them with `get(kind='skill', id='precis-spec-help/toc')`. The
+Read one section with `get {"path": "skill/get", "id": "precis-spec-help~<n>"}`;
+list them with `get {"path": "skill/get", "id": "precis-spec-help/toc"}`. The
 transfer writer procedure is `precis-spec-help~8`; the prune pass is
-`precis-spec-help~9`; consumers are `precis-spec-help~11`.
+`precis-spec-help~9`; retirement is `precis-spec-help~10`. Reading a spec
+and how the slicer, the ready agent and a builder each consume it live in
+[[precis-spec-consume-help]].
 
 ## How is a spec organised in the graph?
 
@@ -62,7 +63,7 @@ its sections directly or through design sub-hubs.
   evidence and its other links.
 - Placement is free, listing is generated (gr631890): a spec root is
   defined by its tags, not its address, so nothing enforces where it
-  hangs. `search(kind='memory', tags=['spec:*'], view='toc')` lists
+  hangs. `search {"t": "memory", "tags": ["spec:*"], "view": "toc"}` lists
   every spec root wherever it sits — the tips of the `spec:` tag's
   forest — with keywords and member counts.
 - Tags are flat `axis:value` labels — hierarchy lives only in `part-of`
@@ -81,16 +82,13 @@ A spec root is `section:index`, part-of its programme root, tagged
 `spec:<slug>` and `SPACE:repo-dev`. Title form: `Spec: <slug>: <purpose>`.
 
 ```python
-put(kind="memory", text="Spec: routing: task-aware MCP tool routing",
-    link="memory:<programme root id>", rel="part-of",
-    tags=["section:index", "spec:routing", "SPACE:repo-dev"],
-    meta={"hook": "routing spec root"})
+create {"path": "memory/put", "text": "Spec: routing: task-aware MCP tool routing", "link": "memory:<programme root id>", "rel": "part-of", "tags": ["section:index", "spec:routing", "SPACE:repo-dev"], "meta": {"hook": "routing spec root"}}
 ```
 
 Body order: purpose; owner thread and quest handles; the plan todo
 `td<N>` that carries state ("state lives on plan todo td<N>"); scope
 exclusions; graph dependencies; source gripes and evidence. The
-generated outline — `get(kind='memory', id=<root>, view='toc')` —
+generated outline — `get {"path": "memory/get", "id": "<root>", "view": "toc"}` —
 renders the subtree as an indented tree, ordering children by
 `meta.order`, then by where each handle is first mentioned in the body,
 then by title. A body's "Sections in reading order: […]" list still
@@ -112,14 +110,10 @@ A section node is `section:reference`, part-of its spec root. The title
 is the section's **claim in at most 12 words**, with no slug prefix —
 the hook carries "<slug> section <n>", and the section's spec follows
 from its `part-of` ancestry (me631991: no `spec:<slug>` tag on
-sections; `spec:*` tags stay on spec roots only, now that tags+`under`
-search scopes correctly — gr621795 is fixed and pinned):
+sections; `spec:*` tags stay on spec roots only).
 
 ```python
-put(kind="memory", text="Routing prefers cache hits over model calls",
-    link="memory:<spec root id>", rel="part-of",
-    tags=["section:reference", "SPACE:repo-dev"],
-    meta={"hook": "routing section 3"})
+create {"path": "memory/put", "text": "Routing prefers cache hits over model calls", "link": "memory:<spec root id>", "rel": "part-of", "tags": ["section:reference", "SPACE:repo-dev"], "meta": {"hook": "routing section 3"}}
 ```
 
 - **One design claim per node**, prose only, under about **3500
@@ -143,25 +137,18 @@ cross-spec feature: a feature **spans specs**, and slices serve a feature
 
 **Single-spec variant.** A section node may stand in for the feature and
 slice todos serve it directly. Mint a feature node when a feature spans
-specs or surfaces, and re-point the `serves` edges then (first used by
-the task-aware routing spec `me568172`, 2026-11-05).
+specs or surfaces, and re-point the `serves` edges then (first used by `me568172`).
 
 **Ruling node** — tagged `ruling` with meta `ruled_by`, `ruled_on` and
 `review_by` ([[precis-memory-help]] §rulings), one decision per node,
 linked `related-to` what it decides with edge meta
-`rel_intent='decides'`. The meta lands only through `put(meta=…)` /
-`edit(args={'meta': …})` on a `ruling`-tagged node — `meta=` on `tag`
+`rel_intent='decides'`. The meta lands only through `memory/put` / `memory/edit` with `meta` on a `ruling`-tagged node — `meta=` on `tag`
 is refused (a todo-only door there). A ruling left in prose is what
 rots:
 
 ```python
-put(kind="memory", text="<the decision, one claim>",
-    link="memory:<spec root id>", rel="part-of",
-    tags=["ruling", "SPACE:repo-dev"],
-    meta={"ruled_by": "reto", "ruled_on": "2026-11-05",
-          "review_by": "2026-12-05"})
-link(kind="memory", id=<ruling id>, rel="related-to",
-     target="memory:<spec root id>", meta={"rel_intent": "decides"})
+create {"path": "memory/put", "text": "<the decision, one claim>", "link": "memory:<spec root id>", "rel": "part-of", "tags": ["ruling", "SPACE:repo-dev"], "meta": {"ruled_by": "reto", "ruled_on": "2026-11-05", "review_by": "2026-12-05"}}
+create {"path": "memory/link", "id": "<ruling id>", "rel": "related-to", "target": "memory:<spec root id>", "meta": {"rel_intent": "decides"}}
 ```
 
 **Gotcha node** — `section:gotchas`, `qualifies` the feature or section
@@ -194,17 +181,14 @@ Slices and tasks are **never memory nodes**: memory rejects the STATUS
 axis and the fleet dispatches todos. One **plan root todo per spec**,
 linked `plan-of` the spec root (functional — one plan per spec); slice
 todos are its children; sequence is `blocked-by` edges; every parented
-`put` carries `meta={'llm_tier': None}`, or a billed `plan_tick`
+`todo/put` carries `"meta": {"llm_tier": null}`, or a billed `plan_tick`
 auto-dispatches ([[precis-todo-tree-help]]). Tags `thread:<slug>` and
 `spec:<slug>`:
 
 ```python
-put(kind="todo", text="Routing spec — plan", parent_id=<programme todo root>,
-    tags=["thread:routing", "spec:routing"], meta={"llm_tier": None})
-link(kind="todo", id=<plan root id>, rel="plan-of", target="memory:<spec root id>")
-put(kind="todo", text="Slice: routing cache layer", parent_id=<plan root id>,
-    tags=["thread:routing", "spec:routing"], meta={"llm_tier": None})
-link(kind="todo", id=<slice A id>, rel="blocked-by", target="todo:<slice B id>")
+create {"path": "todo/put", "text": "Routing spec — plan", "parent_id": "<programme todo root>", "tags": ["thread:routing", "spec:routing"], "meta": {"llm_tier": null}}
+create {"path": "todo/link", "id": "<plan root id>", "rel": "plan-of", "target": "memory:<spec root id>"}
+create {"path": "todo/link", "id": "<slice A id>", "rel": "blocked-by", "target": "todo:<slice B id>"}
 ```
 
 - A slice todo **serves its feature node**, so the feature's fisheye
@@ -217,9 +201,9 @@ link(kind="todo", id=<slice A id>, rel="blocked-by", target="todo:<slice B id>")
 - Status, landed sha, lease and lane live on the todo (`STATUS:`,
   `landed:` comment, `claimed-by:` lease, lane comment); `factory:build`
   on a leaf is the ready step's offer to the build dispatcher
-  (`precis-spec-help~11`).
+  ([[precis-spec-consume-help]]).
 - Next doable slice for a programme:
-  `search(kind='todo', view='doable', args={'under': <programme todo root>})`.
+  `search {"t": "todo", "view": "doable", "under": "<programme todo root>"}`.
 
 ## What are the link budget, lint checks and size rules?
 
@@ -295,8 +279,7 @@ The prune pass keeps the spec graph free of things that are already
 built. Run it after a transfer and repeat it as code lands.
 
 - **Classify every section** `BUILT`, `PARTIAL`, `OPEN` or `REFERENCE`
-  against code **through the python kind** (`search(kind='python',
-  mode='pattern', …)`, `get(kind='python', id='<alias>::<qualname>')`).
+  against code **through the python kind** (`search {"t": "python", "mode": "pattern"}`, `get {"path": "python/get", "id": "<alias>::<qualname>"}`).
   Evidence rule: **no verified handle, no BUILT** — a section whose
   behaviour exists in code does not stay in the graph as design text.
 - **Apply**: a holding hub per spec carries the prune results. While
@@ -308,58 +291,9 @@ built. Run it after a transfer and repeat it as code lands.
   gotchas stay (memory holds gotchas); rulings on shipped decisions stay
   as `absorbed`.
 - **Verification caveat (`gr569538`)**: before trusting a BUILT verdict,
-  check `get(kind='python', id='<alias>', view='provenance')` against
+  check `get {"path": "python/get", "id": "<alias>", "view": "provenance"}` against
   the pyproject pin — a symbol that resolves against a stale engine is
   not evidence about the served code.
-
-## How do I read a spec?
-
-1. `get(kind='memory', id=<spec root>, view='toc')` — the generated
-   outline: the whole subtree as an indented tree with keywords,
-   ordered by `meta.order` then handle-mention position in the body
-   (`args={'depth': 2}` collapses below a level with counts).
-   `search(kind='memory', tags=['spec:*'], view='toc')` lists every
-   spec root across the graph (gr631890).
-2. `get(kind='memory', id=<spec root>, extent='fisheye')` for the root
-   body, then `get` each section in the TOC's order. Use `fisheye+1hop`
-   when you need a section's evidence and rulings ring; the extent
-   ladder is [[precis-fisheye-help]].
-3. For execution state, cross to the plan: `get(kind='todo', id=<plan
-   root>, view='tree')` shows the slices, their STATUS, leases and
-   `blocked-by` sequence.
-
-## How do the slicer, the ready agent and a builder each consume a spec?
-
-- **Slicer** — reads the spec root plus its sections, then cuts slice
-  todos under the plan root: one slice per section or feature, each
-  serving its feature node and pointing at the section's normative
-  acceptance contract, sequenced with `blocked-by` edges
-  (`precis-spec-help~6`). A slice whose diff adds a migration
-  (`src/<pkg>/migrations/NNNN_*.sql`) also gets the squawk rules verbatim
-  in its body — `IF NOT EXISTS` on CREATE/ADD, `bigint` never
-  `smallint`, seeds `ON CONFLICT DO NOTHING`, the `uvx squawk` and
-  `scripts/test` schema-design/docstring-lint acceptance lines — full
-  text at `precis-gripe-loop-help` "Migration DDL in a brief" (gr570072).
-- **Ready agent** — judges build-readiness against the section contract:
-  a concrete trigger, expected result and acceptance evidence. Missing
-  fixtures or thresholds must already be named decisions on the plan; if
-  they are hidden assumptions, the spec is not ready and the ready agent
-  says so instead of smoothing them over. Its verdict write also offers
-  the plan's leaves to the factory: each leaf todo it judges buildable —
-  code class, the body naming the scoped files and the test that proves
-  the slice, and no open question on it — gets `factory:build` in the
-  same write (`tag(kind='todo', id=<leaf>, add=['factory:build'])`), the
-  tag `workers/todo_dispatch.py` picks up. A leaf it does not pass gets
-  a one-line comment naming what is missing instead
-  (`put(kind='todo', id=<leaf>, text='not offered: <why>')`). The plan
-  root and its asks are never tagged, and neither is a leaf whose files
-  touch a lane deny path or a `governs: factory` skill — the
-  dispatcher's fenced-path refusal would spend an ask on it anyway.
-- **Builder** — reads its slice todo, follows it to the section node for
-  the acceptance contract, and works from a self-contained brief (a
-  named-revision snapshot) when the graph is unreachable. It records
-  status, lease and `landed:` sha on the todo. It never edits spec prose
-  to say "done" — retirement (`precis-spec-help~12`) is a separate step.
 
 ## How do I retire a file spec or a built section?
 
@@ -370,8 +304,7 @@ gone. A `supersedes` edge runs **from the spec root to the old thread
 node** so the file-era history stays reachable:
 
 ```python
-link(kind="memory", id=<spec root id>, rel="supersedes",
-     target="memory:<old thread node id>")
+create {"path": "memory/link", "id": "<spec root id>", "rel": "supersedes", "target": "memory:<old thread node id>"}
 ```
 
 Keep prior text and source-path provenance in revision history; it is
@@ -394,13 +327,14 @@ open design, opening with one Built sentence.
 done and its gripes are closed, the section retires — superseded by the
 skill or docstring anchor carrying the surviving truth; the spec root
 retires when its last section has. Retire with
-`delete(kind='memory', id=<id>, args={'superseded_by': '<handle>'})` after
+`destroy {"path": "memory/delete", "id": "<id>", "superseded_by": "<handle>"}` after
 review and preservation of still-true claims (full recipe:
 [[precis-delete-help]]); while `gr569350` blocks deletion, leave the
 retire-pending pointer node under the spec's holding hub instead.
 
 ## See also
 
+- [[precis-spec-consume-help]] — reading a spec; how the slicer, ready agent and builder consume it
 - [[precis-memory-help]] — hubs, part-of, rulings, retirement mechanics
 - [[precis-fisheye-help]] — the extent ladder for reading
 - [[precis-todo-tree-help]] — plan roots, slices, blocked-by, leases

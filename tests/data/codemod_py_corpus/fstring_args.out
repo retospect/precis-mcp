@@ -1,0 +1,9 @@
+from precis.mcpd.verbcall import render_verb
+
+def f(a, c, n, t, kind):
+    x = f"{render_verb('get', 'se', id='se1', args={'from': a})}"
+    y = f"{render_verb('search', 'memory', q='x', args={'offset': n})}"
+    z = f"{render_verb('get', 'paper', id='pa1', **{'class': c})}"
+    w = f"{render_verb('put', 'memory', title=t, more=1)}"
+    v = f"{render_verb('edit', kind, id='pa1', args={'retire': True, 'reason': '<why>'})}"
+    return x, y, z, w, v

@@ -33,6 +33,7 @@ import os
 from typing import TYPE_CHECKING
 
 from precis.errors import BadInput
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 
 if TYPE_CHECKING:
@@ -97,7 +98,7 @@ def _ack(job_id: int, *, todo_id: int | None, reused: bool) -> Response:
         )
     else:
         lines.append(f"deep search queued: job={job_id} status=queued")
-    lines.append(f"poll: get(kind='job', id={job_id})")
+    lines.append(f"poll: {render_verb('get', 'job', id=job_id)}")
     note = (
         "note: the campaign fuses q+queries+answers, fans out triage "
         "children, and lands a merged ranked verdict on the job "
@@ -144,7 +145,7 @@ def submit_good_search(
             f"{running} deep searches already in flight (cap {cap}) — "
             "retry later or poll a running one",
             next=(
-                "search(kind='job', q='good_search', tags=['STATUS:running']) "
+                'search {"t": "job", "q": "good_search", "tags": ["STATUS:running"]} '
                 "to find them, or re-issue this call in a few minutes"
             ),
         )
@@ -162,7 +163,7 @@ def submit_good_search(
     )
     if todo_ack.ref_id is None:  # pragma: no cover — contract broken
         raise RuntimeError(
-            f"good_search: todo put() returned no ref_id: {todo_ack.body!r}"
+            f'good_search: create {{"path": "todo/put"}} returned no ref_id: {todo_ack.body!r}'
         )
     todo_id = todo_ack.ref_id
 
@@ -179,7 +180,9 @@ def submit_good_search(
         },
     )
     if resp.ref_id is None:  # pragma: no cover — contract broken
-        raise RuntimeError(f"good_search: job put() returned no ref_id: {resp.body!r}")
+        raise RuntimeError(
+            f'good_search: create {{"path": "job/put"}} returned no ref_id: {resp.body!r}'
+        )
     job_id = resp.ref_id
 
     reused = resp.reused is True

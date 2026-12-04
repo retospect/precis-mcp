@@ -59,7 +59,7 @@ def test_toc_lists_every_skill_with_synopsis(skill: SkillHandler) -> None:
     # Discovery footer ("Suggested starting commands") and at least
     # one search recipe inside it.
     assert "Suggested starting commands" in body
-    assert "search(kind='skill'" in body
+    assert 'search {"t": "skill"' in body
 
 
 def test_toc_suggested_commands_paste_verbatim(skill: SkillHandler) -> None:
@@ -70,7 +70,7 @@ def test_toc_suggested_commands_paste_verbatim(skill: SkillHandler) -> None:
     always-valid slug (``toc``) that actually dispatches."""
     out = skill.get(id="toc")
     assert "id='<slug>'" not in out.body
-    assert "get(kind='skill', id='toc')" in out.body
+    assert 'get {"path": "skill/get", "id": "toc"}' in out.body
     # And it genuinely dispatches (the "paste verbatim" promise held).
     assert skill.get(id="toc").body
 
@@ -91,8 +91,8 @@ def test_scoped_toc_hint_uses_scope_lower_bound_not_hardcoded_zero(
     lo = nonzero[0]
 
     scoped = skill.get(id=f"precis-overview~{lo}..{lo}/toc").body
-    assert f"id='precis-overview~{lo}')" in scoped
-    assert "id='precis-overview~0')" not in scoped
+    assert f'"id": "precis-overview~{lo}"' in scoped
+    assert '"id": "precis-overview~0"' not in scoped
 
 
 def test_toc_listed_in_bare_index_hint(skill: SkillHandler) -> None:
@@ -100,7 +100,7 @@ def test_toc_listed_in_bare_index_hint(skill: SkillHandler) -> None:
     Next-Up trailer so an agent navigating the index lands on the
     TOC immediately rather than scrolling the raw slug list."""
     out = skill.get()
-    assert "id='toc'" in out.body
+    assert '"id": "toc"' in out.body
 
 
 def test_toc_opens_with_categories_menu(skill: SkillHandler) -> None:
@@ -113,7 +113,7 @@ def test_toc_opens_with_categories_menu(skill: SkillHandler) -> None:
     assert "## Categories" in head
     for name in ("Orientation", "Core verbs", "Drafting & figures"):
         assert name in head
-    assert "args={'category': 'drafting'}" in head
+    assert '"category": "drafting"' in head
 
 
 def test_toc_category_drill_serves_one_group(skill: SkillHandler) -> None:
@@ -173,7 +173,7 @@ def test_toc_decision_surface_fits_result_budget(skill: SkillHandler) -> None:
         f"Categories menu ends at byte {menu_end}, past the context budget "
         f"({DEFAULT_CONTEXT_BODY_BYTES})"
     )
-    drills = re.findall(r"args=\{'category': '([^']+)'\}", body[:menu_end])
+    drills = re.findall(r'"category": "([^"]+)"', body[:menu_end])
     assert drills, "Categories menu advertises no drill args"
     for drill in drills:
         page = skill.get(id="toc", category=drill).body
@@ -199,7 +199,7 @@ def test_unfiltered_toc_fits_budget_and_lists_every_slug(skill: SkillHandler) ->
     for synth in skill._SYNTHESIZED_SKILLS:
         assert synth in body
     assert "## Categories" in body
-    assert "<c>" in body and "search(kind='skill'" in body
+    assert "<c>" in body and 'search {"t": "skill"' in body
     # Compact form: no per-skill table columns.
     assert "synopsis" not in body
 
@@ -396,7 +396,7 @@ def test_toc_filter_short_code_redirects_to_long_name(
     with pytest.raises(BadInput) as excinfo:
         skill.get(id="toc", kinds="me")
     assert "'me' is the code for 'memory'" in str(excinfo.value)
-    assert "kinds='memory'" in str(excinfo.value.next)
+    assert '"kinds": "memory"' in str(excinfo.value.next)
 
 
 def test_toc_filter_known_tag_with_no_skills_is_empty_not_error(
@@ -482,7 +482,7 @@ def test_chunks_for_toc_unknown_skill_names_the_toc(skill: SkillHandler) -> None
     with pytest.raises(NotFound) as exc:
         skill.chunks_for_toc("no-such-skill-xyz")
     assert exc.value.next is not None
-    assert "get(kind='skill', id='toc')" in str(exc.value.next)
+    assert 'get {"path": "skill/get", "id": "toc"}' in str(exc.value.next)
 
 
 def test_rulings_view_lists_handles(

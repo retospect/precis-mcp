@@ -13,6 +13,7 @@ from precis.format.table_lens import (
     lens_response,
     parse_lens_args,
 )
+from precis.mcpd.verbcall import render_verb
 
 COLS = ["name", "energy", "trusted", "engine"]
 
@@ -40,7 +41,7 @@ def _run(args: dict[str, Any], rows: list[dict[str, Any]] | None = None) -> Lens
         spec,
         columns=COLS,
         render=_render,
-        call=lambda a: f"get(args={a!r})",
+        call=lambda a: f"{render_verb('get', '<kind>', args=a)}",
     )
 
 
@@ -134,13 +135,13 @@ def test_response_budget_accounts_for_header_and_footer() -> None:
         parse_lens_args({"limit": 40}, columns=COLS),
         columns=COLS,
         render=_render,
-        call=lambda args: f"get(args={args!r})",
+        call=lambda args: f"{render_verb('get', '<kind>', args=args)}",
         header="é" * 50 + "\n",
     )
     assert response.budget_fit is not None
     fitted = response.budget_fit(440)
     assert len(fitted.encode()) <= 440
-    assert "next: get(" in fitted
+    assert "next: get {" in fitted
     assert fitted.startswith("é" * 50)
     with pytest.raises(BadInput, match="complete row and footer"):
         response.budget_fit(100)
@@ -154,7 +155,7 @@ def test_oversized_row_refused_with_projection_recovery() -> None:
             parse_lens_args({}, columns=COLS),
             columns=COLS,
             render=_render,
-            call=lambda args: f"get(args={args!r})",
+            call=lambda args: f"{render_verb('get', '<kind>', args=args)}",
             max_bytes=300,
         )
 

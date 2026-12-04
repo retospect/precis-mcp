@@ -2,7 +2,7 @@
 id: precis-se-walker-help
 family: se
 title: precis — DNA walkers in se (foothold-occupancy states, station settles, per-state poses)
-summary: a walker is a plain se block with tethered legs (declare_strand anchor=/tether_nt=) that step along a track through declared stations — states whose occupancy=[{'<strand>.<ord>': '<helix>@<offset>'|null}] says which foothold each leg's foot domain sits on (declare_states, or the declare_stations sugar op for the common hand-over-hand gait); relax_chain(state={walker: name}) settles the walker as one more rigid body and stores the result in that state's own pose slot, so a later get(args={'state': ...}) or view='sweep' reads the station with no re-solve
+summary: a walker is a plain se block with tethered legs (declare_strand anchor=/tether_nt=) that step along a track through declared stations — states whose occupancy=[{'<strand>.<ord>': '<helix>@<offset>'|null}] says which foothold each leg's foot domain sits on (declare_states, or the declare_stations sugar op for the common hand-over-hand gait); relax_chain(state={walker: name}) settles the walker as one more rigid body and stores the result in that state's own pose slot, so a later get with the argument state, or view='sweep', reads the station with no re-solve
 answers:
   - how do I tether a walker leg to a rigid body instead of letting it float?
   - what does a walker state's occupancy map mean, and what does a null target do?
@@ -11,7 +11,7 @@ answers:
   - how do I read a design posed into one station (view='block'/'chain'/'drc'/'tree'/'clearance')?
   - why does view='sweep' report chain_state_unrelaxed, and what does it mean for a leg tether?
   - what walker features aren't built yet (transition guards, spectral budget, make_steps, cursor geometry)?
-applies-to: put/edit (kind='se', op=declare_strand(anchor=)|declare_states(occupancy=)|declare_stations|relax_chain(state=)) plus get(kind='se', view='sweep'|'block'|'chain'|'drc', args={'state': …})
+applies-to: se/put, se/edit (op=declare_strand(anchor=)|declare_states(occupancy=)|declare_stations|relax_chain(state=)); se/get (view='sweep'|'block'|'chain'|'drc', state='<state>')
 status: active
 tags: verbs, design
 kinds: se
@@ -93,11 +93,11 @@ one).
 `relax_chain` grows one key:
 
 ```python
-edit(kind='se', id='walk', ops=[{'op': 'relax_chain', 'state': {'w': 'st1'}}])
+create {"path": "se/edit", "id": "walk", "ops": [{"op": "relax_chain", "state": {"w": "st1"}}]}
 ```
 
-Needs a **saved** design — `put` first, then `edit` the settle (a fresh
-`put` can't resolve `state=` against states that don't exist in the store
+Needs a **saved** design — `se/put` first, then `se/edit` the settle (a fresh
+`se/put` can't resolve `state=` against states that don't exist in the store
 yet). This turns the settle into a **station settle**: the state's
 occupancy is applied to the domain rows for this run only, the walker
 joins the bundle as one more rigid body (its axis = the block's local `z`
@@ -116,7 +116,7 @@ which a station settle never touches — and **no `loop_curve` is written**
 ## Reads that pick up a station
 
 `view='block'|'chain'|'drc'|''|'tree'|'clearance'` all take
-`args={'state': {'<walker>': '<state name>'}}`: the state's stored
+`"state": {"<walker>": "<state name>"}`: the state's stored
 **pose** applies first (world pose recomposed, so children follow), then
 its merged **occupancy** rewrites the domain rows for this read only —
 pairing, the chain findings and `view='chain'` all report the station.
@@ -133,7 +133,7 @@ walker's default pose; a combination that IS settled runs
 `envelope_overlaps` plus the two chain rules `chain_loop_short`/
 `chain_clash` as usual. A walker's own tether is checked as
 `chain_loop_short` too (`subject` = `'<strand> tether'`) at the body's
-*current* pose (the state's stored pose once `args.state` applied it,
+*current* pose (the state's stored pose once `state` applied it,
 else the block's default) — with half a nucleotide of slack over the raw
 `(n+1)·c` reach, since a station settle's spring is one-sided and stops
 exactly at reach.
@@ -180,7 +180,7 @@ channels_available=4)` (`medium_index` is `set_optics`'s required key).
 ## `make_steps` — the transitions as a `make` tree
 
 `{'op': 'make_steps', 'block': 'w', 'start'?: 'st0', 'make'?: '<slug>'}`
-(an `edit` on a SAVED design) walks the block's stored transitions from
+(an `se/edit` on a SAVED design) walks the block's stored transitions from
 `start` (default: its current state, else `st0`, else the first declared
 edge's from-state), taking at each state the first declared edge to a
 state not yet visited — hand-over-hand stations give `st0 → st1 → st2`,
@@ -190,14 +190,14 @@ driver_kind, rxn?, design, block}` (`duration_s` only when the transition's
 `params.duration_s` authored it — never guessed), the tree linked
 `made-by` from the design. The slug defaults to `<design>-<block>-protocol`
 and an existing tree is refused (re-running would duplicate its steps):
-delete it or pass `make=`. Read it with `get(kind='make', id=...)`.
+delete it or pass `make=`. Read it with `get {"path": "make/get", "id": "<id>"}`.
 
 ## `view='stations'` — the cursor per station
 
-`get(kind='se', id=..., view='stations', args={'walker': 'w',
-'cursor'?: '<port on w>', 'target'?: '<block>.<port>'})` — one row per
+`get {"path": "se/get", "id": "<id>", "view": "stations", "walker": "w", "cursor": "<port on w>", "target": "<block>.<port>"}`
+(`cursor` and `target` are optional) — one row per
 declared state of the walker, posed from the state's **stored** pose
-(the same posing `args={'state': ...}` does): the walker's world
+(the same posing `"state": "<state>"` does): the walker's world
 position, the cursor port's world position (`cursor` defaults to a port
 named `cursor`; omit both and only the walker column shows), and against
 a target port the straight-line distance plus the **approach** angle
@@ -208,8 +208,7 @@ reach), but any posed port works. A station declared but never settled
 is an `UNRELAXED` row with no geometry — nothing is invented from the
 default pose — and the footer names the `relax_chain(state=)` that
 settles it. Surface gaps (cursor vs a foothold's tube) are
-`view='clearance'` with `args={'a': 'w', 'b': '<foothold>', 'state':
-{'w': 'st1'}}`, not repeated here.
+`view='clearance'` with `"a": "w", "b": "<foothold>", "state": {"w": "st1"}`, not repeated here.
 
 ## See also
 

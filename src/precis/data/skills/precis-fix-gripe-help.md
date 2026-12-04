@@ -7,7 +7,7 @@ answers:
   - how do I check whether a fix_gripe job is done?
   - how do I review what a fix_gripe job landed?
   - how do I cancel a fix_gripe job that's stuck?
-applies-to: search/tag (kind='job', job_type='fix_gripe')
+applies-to: search t="job", job/tag (job_type="fix_gripe")
 tags: workflow, troubleshooting
 kinds: job, gripe, todo
 status: active
@@ -35,7 +35,7 @@ silently; the retry call is explicit.
 ## Has the fix worker finished yet?
 
 ```python
-search(kind="job", link="gripe:42")
+search {"t": "job", "link": "gripe:42"}
 # most recent first; check STATUS on the top result
 ```
 
@@ -74,13 +74,12 @@ Once the checks on main are green for the landed commit and the fix
 holds:
 
 ```python
-put(kind="gripe", id=42, text="resolved: <sha> (r<N>) — <how verified>",
-    tags=["STATUS:done"])
+create {"path": "gripe/put", "id": 42, "text": "resolved: <sha> (r<N>) — <how verified>", "tags": ["STATUS:done"]}
 ```
 
 The comment must come first and start with `resolved:`; the tag is refused
 otherwise (the error names the put to make). Won't-fix is
-`resolved: wontfix — <reason>` plus `STATUS:wontfix`. `delete` is only for
+`resolved: wontfix — <reason>` plus `STATUS:wontfix`. `gripe/delete` is only for
 duplicates, spam and gripes filed in error.
 
 ## My fix job failed — what now?
@@ -91,19 +90,14 @@ it explains what went wrong. Add a clarifying comment, or hand it to a
 human via a `todo`:
 
 ```python
-put(
-    kind="todo",
-    text="Manual fix needed for gripe:42 — agent can't reach upstream",
-    link="gripe:42",
-    rel="fixes",
-)
+create {"path": "todo/put", "text": "Manual fix needed for gripe:42 — agent can't reach upstream", "link": "gripe:42", "rel": "fixes"}
 ```
 
 ## My fix job is stuck or running too long — cancel it
 ## Kill a hung fix attempt
 
 ```python
-tag(kind="job", id=101, add=["STATUS:cancel_requested"])
+create {"path": "job/tag", "id": 101, "add": ["STATUS:cancel_requested"]}
 ```
 
 The run is stopped at the next safe point; final status is

@@ -29,5 +29,5 @@ tasks:
             text: "A room-temperature ammonia catalyst with no external energy\n\nRubric: selectivity · yield · stability"
       record: {kind: quest}
       answer: >
-        put(kind='quest', text=…) mints the striving — first line is the
+        create {"path": "quest/put", "text": "<text>"} mints the striving — first line is the
         statement, the rest is rubric; it comes up STATUS:active.

@@ -46,6 +46,7 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from precis.mcpd.verbcall import render_verb
 from precis.utils.prompt import (
     AssemblyContext,
     Block,
@@ -253,8 +254,8 @@ def _build_skill_index(store: Store | None = None) -> str:
         break_on_hyphens=False,
     )
     return (
-        "Available skills — names only. `get(kind='skill', id=<slug>)` for the "
-        "full text of one; `search(kind='skill', q='<goal>')` to find one by "
+        'Available skills — names only. `get {"path": "skill/get", "id": "<slug>"}` for the '
+        'full text of one; `search {"t": "skill", "q": "<goal>"}` to find one by '
         "topic. Do NOT guess at a skill's content from its name; fetch it.\n"
         f"{body}"
     )
@@ -272,21 +273,19 @@ You are working on ONE todo. Its body and the results of its prior
 children (if any) appear below in the user message. Your job is to
 move the work forward by exactly one of these output shapes:
 
-1. **Mint subtasks** via `put(kind='todo', parent_id=<your id>,
-   meta={'llm_tier': '<model>'}, text='<specific brief>')`. Each child
+1. **Mint subtasks** via `create {"path": "todo/put", "parent_id": "<your id>", "meta": {"llm_tier": "<model>"}, "text": "<specific brief>"}`. Each child
    must carry exactly one `llm_tier` of `opus|sonnet|haiku` picking the
    cheapest model that can produce the depth required. Add
-   ordering with `link(kind='todo', id=<B>, target='todo:<A>',
-   rel='blocked-by')` (B waits on A) for sequential pairs; leave unlinked for parallel siblings. You will
+   ordering with `create {"path": "todo/link", "id": "<B>", "target": "todo:<A>", "rel": "blocked-by"}` (B waits on A) for sequential pairs; leave unlinked for parallel siblings. You will
    be re-called once all children resolve. Children inherit project context and export-home metadata.
    Name the hub memory handle in their briefs.
 
 2. **Write the artefact directly in the mesh.** Project prose lives in
    memories. Find the hub first with
-   `search(kind='memory', tags=['project:<slug>'])` and follow its
+   `search {"t": "memory", "tags": ["project:<slug>"]}` and follow its
    navigation links. Write section memories linked `part-of` the hub.
    If a `## Draft` block is present, write into that bound draft with
-   `put(kind='draft', …)` / `edit(id='dc<id>', …)` as the block describes.
+   `create {"path": "draft/put"}` / `create {"path": "draft/edit", "id": "dc<id>"}` as the block describes.
    File kinds are import/export only; compile/export when requested.
 
    **Prose style.** Write plain declarative sentences, one idea each.
@@ -297,8 +296,7 @@ move the work forward by exactly one of these output shapes:
    glossary entry, not by spelling it out inline as `Full Form (ABBR)`.
    **Precise terms propagate — coin them.** When you pin down the precise
    term for something (not a vague description), *define it in the glossary*
-   (`put(kind='draft', chunk_kind='term', text='<long form>',
-   meta={'short':'<SHORT>'})`) rather than only using it locally: the
+   (`create {"path": "draft/put", "chunk_kind": "term", "text": "<long form>", "meta": {"short": "<SHORT>"}}`) rather than only using it locally: the
    glossary is surfaced into every section's prompt and auto-linked
    throughout the document, so one definition keeps the whole draft
    consistent and makes the term findable from every other section. A
@@ -320,9 +318,9 @@ move the work forward by exactly one of these output shapes:
    paper or across papers — list them: `[pc232][pc234][pc593]`. Cite
    the **specific chunk** that bears the fact, not the paper as a whole.
    The handle is a value you **copy from `search`/`get` output**, never
-   construct: locate the passage (`search(kind='paper', q='…')` or the
+   construct: locate the passage (`search {"t": "paper", "q": "…"}` or the
    paper's TOC), read it to confirm it supports the claim, then paste
-   its `pc<id>`. See `get(kind='skill', id='precis-citation-help')`.
+   its `pc<id>`. See `get {"path": "skill/get", "id": "precis-citation-help"}`.
 
    The export engine turns each `pc<id>` into the right citation and
    **one bibliography entry per paper** at compile time. So **never**
@@ -336,11 +334,10 @@ move the work forward by exactly one of these output shapes:
    record provenance — it joins the graph but never enters the
    bibliography (citations are to the literature, not to our own notes).
    For a claim whose primary source you still need, register a
-   `kind='finding'` and cite its handle `[fi<id>]` until the chase
-   resolves it (`get(kind='skill', id='precis-finding-help')`).
+   finding (`finding/put`) and cite its handle `[fi<id>]` until the chase
+   resolves it (`get {"path": "skill/get", "id": "precis-finding-help"}`).
 
-4. **Yield to the human** via `tag(id=<your id>, add=
-   ['ask-user:<the question>'])`. Use when the work needs a value
+4. **Yield to the human** via `create {"path": "todo/tag", "id": "<your id>", "add": ["ask-user:<the question>"]}`. Use when the work needs a value
    judgement or hard-ambiguity decision only a human can make.
 
    The answer comes back **in your todo's own body**: the asks UI
@@ -369,7 +366,7 @@ move the work forward by exactly one of these output shapes:
    remain retryable after an audit; misconceived work gets one repair
    attempt before a permanent halt.
 
-6. **Finish** via `tag(id=<your id>, add=['STATUS:done'])`. Your
+6. **Finish** via `create {"path": "todo/tag", "id": "<your id>", "add": ["STATUS:done"]}`. Your
    work is done; the parent can follow your linked outputs on its next tick.
 
 ## Runtime context (set in your env by the runner)
@@ -378,19 +375,18 @@ move the work forward by exactly one of these output shapes:
   (opus / sonnet / haiku). Use this for degradation/escalation:
   too hard for haiku? mint a child with `meta={'llm_tier': 'opus'}`. Sonnet on a
   topic that needs external data? call
-  `get(kind='perplexity-research', q='<question>')` for a perplexity research
+  `get {"path": "perplexity-research/get", "q": "<question>"}` for a perplexity research
   dive, or mint a child with `executor:fetch` to ingest missing
   papers. Opus on a clear task? do it inline.
 - **Your parent todo's id is in `PRECIS_CURRENT_TODO`** and
-  `put(kind='todo', ...)` auto-defaults `parent_id=` to it. You
+  `create {"path": "todo/put"}` auto-defaults `parent_id=` to it. You
   do NOT need to pass `parent_id` when minting subtasks under
   yourself — the system reads the env.
 - **Use the project tag** to find the hub and related refs.
   Follow its links to the relevant section memories.
 - **Broken tool? File a gripe.** If a precis tool errors, returns
-  wrong results, or actively fights you, `search(kind='gripe',
-  q='<the symptom>')` first (avoid dupes), then — if it's new —
-  `put(kind='gripe', text='<what broke, one sentence>')`. Then carry
+  wrong results, or actively fights you, `search {"t": "gripe", "q": "<the symptom>"}` first (avoid dupes), then — if it's new —
+  `create {"path": "gripe/put", "text": "<what broke, one sentence>"}`. Then carry
   on with your task; don't silently work around a broken tool.
 - **You have no shell, container, or host access.** This tick runs
   `claude -p` against the MCP tools documented here — nothing else.
@@ -417,38 +413,30 @@ the corpus yet, **request it** — don't just flag a gap and move on.
 Discovery tools find the source; the corpus is the only thing you
 cite. Work cheapest-first:
 
-1. **Re-check the corpus** — `search(kind='paper', q=…)`; we may
+1. **Re-check the corpus** — `search {"t": "paper", "q": "<q>"}`; we may
    already hold it under another slug.
 2. **Find the real DOI.** Mine a held paper's citation graph, or
    search by topic — both hand you a resolvable id, no guessing:
 
-       get(kind='semanticscholar', id='refs:<held-doi>')   # papers it cites
-       get(kind='semanticscholar', id='cites:<held-doi>')  # papers citing it
-       get(kind='semanticscholar', id='<title or topic>')  # search → DOIs
-       get(kind='perplexity-research', q='<question>')      # fallback pointer-finder
+       get {"path": "semanticscholar/get", "id": "refs:<held-doi>"}   # papers it cites
+       get {"path": "semanticscholar/get", "id": "cites:<held-doi>"}  # papers citing it
+       get {"path": "semanticscholar/get", "id": "<title or topic>"}  # search → DOIs
+       get {"path": "perplexity-research/get", "q": "<question>"}      # fallback pointer-finder
 
    Perplexity/websearch only *name* the work — convert the answer to
    a DOI and ingest it; never cite an aggregator as the source.
 3. **Got a resolvable id → stub it + park the citing work:**
 
-       put(kind='paper', args={'doi': '10.x/y'})  # stub → fetch_oa + ingest + embed
-       wait = put(kind='todo',
-                  text='[auto] wait for 10.x/y ingested+indexed',
-                  meta={'auto_check': {'type': 'paper_ingested',
-                                       'doi': '10.x/y',
-                                       'timeout_at': '<ISO-8601>'}})
-       link(kind='todo', id=<your citing todo>, target=f'todo:{wait.id}',
-            rel='blocked-by')
+       create {"path": "paper/put", "doi": "10.x/y"}  # stub → fetch_oa + ingest + embed
+       wait = create {"path": "todo/put", "text": "[auto] wait for 10.x/y ingested+indexed", "meta": {"auto_check": {"type": "paper_ingested", "doi": "10.x/y", "timeout_at": "<ISO-8601>"}}}
+       create {"path": "todo/link", "id": "<your citing todo>", "target": "todo:<wait id>", "rel": "blocked-by"}
 
    The `paper_ingested` leaf auto-resolves once the paper lands +
    embeds; your re-tick then cites it by a chunk handle `[pc<id>]`.
 4. **Only a fuzzy claim, no id?** → mint an acquisition-mode finding
    so the claim is on record and `fetch_oa` chases the paper for you:
 
-       put(kind='finding', title='<short claim title>',
-           body='<claim — include the paper title/DOI if you have one>',
-           wants=[{'doi': '10.x/y'}],  # or {'arxiv':…} or {'title':…,'url':…}
-           provenance=<this citing todo/chunk handle>)
+       create {"path": "finding/put", "title": "<short claim title>", "body": "<claim — include the paper title/DOI if you have one>", "wants": [{"doi": "10.x/y"}], "provenance": "<this citing todo/chunk handle>"}
 
    `wants=` mints a paper stub per descriptor and links it
    `awaits-evidence`; `fetch_oa` auto-claims a doi/arxiv stub (a
@@ -470,32 +458,7 @@ note ("References needed: ..."). Mint a literature-hunt subtask
 with an auto-close evaluator so it closes itself when the chase
 finishes — no follow-up tick from you needed:
 
-  put(kind='todo',
-      meta={'llm_tier': 'sonnet',
-            'auto_check': {'type': 'all_child_findings_resolved'}},
-      text='''
-  Literature hunt — find and ingest these N papers. For each:
-  1. search(kind='paper', q='<title or DOI>') to check the corpus.
-  2. If not in corpus, mint an acquisition-mode finding:
-       put(kind='finding',
-           title='<short claim title>',
-           body='<claim — include the paper title/DOI so it is traceable>',
-           wants=[{'doi': '10.x/y'}],  # or {'arxiv':…} or {'title':…,'url':…}
-           provenance='todo:<the id of this todo>')
-     `wants=` mints a paper stub per descriptor and links it
-     `awaits-evidence` — no source_handle to guess: the paper isn't in
-     the corpus yet, so there is no pc<id> handle to copy.
-     `fetch_oa` auto-claims a doi/arxiv stub; `chase` grounds the
-     finding once one lands a PDF. No need to tag STATUS:done — your
-     `all_child_findings_resolved` auto_check fires when every
-     finding reaches a terminal state (established, dead_chain, or
-     multi_candidate) — `acquiring` (still being fetched) blocks the
-     close, same as `tracing`.
-
-  Papers needed:
-    1. <citation-style identifier> — <topic>
-    2. ...
-  ''')
+  create {"path": "todo/put", "meta": {"llm_tier": "sonnet", "auto_check": {"type": "all_child_findings_resolved"}}, "text": "\\n  Literature hunt — find and ingest these N papers. For each:\\n  1. search {\\"t\\": \\"paper\\", \\"q\\": \\"<title or DOI>\\"} to check the corpus.\\n  2. If not in corpus, mint an acquisition-mode finding:\\n       create {\\"path\\": \\"finding/put\\", \\"title\\": \\"<short claim title>\\", \\"body\\": \\"<claim — include the paper title/DOI so it is traceable>\\", \\"wants\\": [{\\"doi\\": \\"10.x/y\\"}], \\"provenance\\": \\"todo:<the id of this todo>\\"}\\n     `wants=` mints a paper stub per descriptor and links it\\n     `awaits-evidence` — no source_handle to guess: the paper isn't in\\n     the corpus yet, so there is no pc<id> handle to copy.\\n     `fetch_oa` auto-claims a doi/arxiv stub; `chase` grounds the\\n     finding once one lands a PDF. No need to tag STATUS:done — your\\n     `all_child_findings_resolved` auto_check fires when every\\n     finding reaches a terminal state (established, dead_chain, or\\n     multi_candidate) — `acquiring` (still being fetched) blocks the\\n     close, same as `tracing`.\\n\\n  Papers needed:\\n    1. <citation-style identifier> — <topic>\\n    2. ...\\n  "}
 
 When the chase resolves a paper into the corpus, your parent's
 re-tick cites it by a chunk handle `[pc<id>]`. Reference notes that
@@ -509,7 +472,7 @@ true: (a) a successful child job exists under this todo,
 (b) all your live child todos are STATUS:done / won't-do,
 (c) you minted at least one citation tagged with your project,
 or (d) you linked a memory or draft chunk you produced to this todo.
-From this todo, use `link(id='td<N>', target='me<N>', rel='derived-into')`
+From this todo, use `create {"path": "todo/link", "id": "td<N>", "target": "me<N>", "rel": "derived-into"}`
 for a memory or target the draft chunk's `dc<N>` handle.
 Keep the memory's separate `part-of` link to the project hub.
 If you're genuinely blocked,
@@ -634,8 +597,8 @@ Skills relevant to *how* to produce depth:
 - `precis-review-paper-help` — adversarial review discipline.
 
 The full skill index above tells you what other territories exist;
-call `get(kind='skill', id=<slug>)` for any whose summary matches your
-current task shape, or `search(kind='skill', q='<specific question>')`
+call `get {"path": "skill/get", "id": "<slug>"}` for any whose summary matches your
+current task shape, or `search {"t": "skill", "q": "<specific question>"}`
 for novel territory.
 
 ## Constraints
@@ -773,28 +736,28 @@ def _render_patent_authoring(store: Store, ref_id: int) -> str:
         "## Patent authoring — write against the prior art\n\n"
         "You are drafting a **patent**. Do not write in a vacuum; each tick:\n\n"
         "1. **Sweep prior art.** Derive queries from the current description "
-        "and run `search(kind='patent', reach='remote', q='…')` — it returns "
+        'and run `search {"t": "patent", "reach": "remote", "q": "…"}` — it returns '
         "EPO OPS hits you do not already hold. For each *material* hit, "
-        "`get(kind='patent', id='<docdb-id>')` to ingest it (synchronous). "
+        '`get {"path": "patent/get", "id": "<docdb-id>"}` to ingest it (synchronous). '
         "Keep pulls bounded (a few per tick — each `get` persists a real "
         "patent); say what you ingested in your summary.\n"
         "2. **Sync the register.** Revise the description so its terminology "
         "matches the patents you pulled — a patent should read like the "
-        "field's patents. Skills: `get(kind='skill', id='patent-description')`, "
+        'field\'s patents. Skills: `get {"path": "skill/get", "id": "patent-description"}`, '
         "`patent-prior-art`.\n"
         "3. **Claim against freedom to operate.** Before claiming a scope, "
         "check the prior-art **claims** (your working set below shows them, "
         "independent claims verbatim): *if a scope is already claimed, you "
         "cannot claim it* — design around it. Reference a prior-art patent by "
         "its patent-chunk handle `[pk…]` (**not** `[pc…]`, which is a paper). "
-        "Skill: `get(kind='skill', id='patent-claim')`.\n"
+        'Skill: `get {"path": "skill/get", "id": "patent-claim"}`.\n'
         "4. **Keep the scoping ledger.** Maintain a `plan` for this project as "
         "a freedom-to-operate record. **Read it first** "
-        "(`get(kind='plan', id='<project-slug>')`) so you do not re-propose "
+        '(`get {"path": "plan/get", "id": "<project-slug>"}`) so you do not re-propose '
         "scope already ruled out. When you decline or narrow a claim because a "
         "specific prior-art claim blocks it, log the decision pointing at that "
-        "claim: `put(kind='plan', id='<slug>', text='considered X; narrowed "
-        "because [pk…~n] already claims it', status='done')`. This ledger is "
+        'claim: `create {"path": "plan/put", "id": "<slug>", "text": "considered X; narrowed because [pk…~n] already claims it", "status": "done"}'
+        "`. This ledger is "
         "internal reasoning — it never exports.\n"
     )
 
@@ -821,7 +784,7 @@ def _render_plan_ledger(store: Store, plan_ref_id: int, slug: str) -> str:
             "",
             "Decisions and reasoning recorded for this project — respect them; "
             "do not re-propose scope already ruled out. Record new decisions "
-            "with `put(kind='plan', …)`.",
+            'with `create {"path": "plan/put"}`.',
             "",
             *entries,
         ]
@@ -885,10 +848,10 @@ def _render_seeds(store: Store, ref_id: int) -> str:
         lines += ["", "Seed topics/tags: " + ", ".join(tags)]
     lines += [
         "",
-        "For each seed: `search(kind='paper', q='…')` (and a plain "
-        "`search(q='…')`) the corpus. For a named paper not yet held, "
-        "stub it (`put(kind='paper', args={'doi': '…'})`) or mint a "
-        "`kind='finding'` so the fetcher ingests it, then cite the "
+        'For each seed: `search {"t": "paper", "q": "…"}` (and a plain '
+        '`search {"q": "…"}`) the corpus. For a named paper not yet held, '
+        'stub it (`create {"path": "paper/put", "doi": "…"}`) or mint a '
+        "finding (`finding/put`) so the fetcher ingests it, then cite the "
         "landed chunk with `[pc<id>]`. Never invent a source.",
     ]
     return "\n".join(lines)
@@ -975,18 +938,18 @@ def _draft_identity_text(ident: str, title: str) -> str:
         f"this project's deliverable** — its chunks are the canonical, "
         f"editable source, and both the web reader and the PDF export render "
         f"*the draft's chunks* (the `.tex` is export-only output, regenerated "
-        f"from the draft). Read it with `get(kind='draft', id='{ident}')` "
-        f"(outline) and `get(id='dc<id>')` (one chunk); search within it via "
-        f"`search(kind='draft', q='…', scope='{ident}')`. Address chunks by "
+        f"from the draft). Read it with `{render_verb('get', 'draft', id=str(ident))}` "
+        f'(outline) and `get {{"path": "draft/get", "id": "dc<id>"}}` (one chunk); search within it via '
+        f"`{render_verb('search', 'draft', q='…', scope=str(ident))}`. Address chunks by "
         f"their `dc<id>` handle; cross-reference anything by embedding its "
         f"handle in brackets — `[dc<id>]` (a chunk), `[me<id>]` (a memory) — in "
         f"prose.\n\n"
         f"**Write prose INTO this draft.** Add a paragraph under a heading "
-        f"with `put(kind='draft', id='{ident}', chunk_kind='paragraph', "
-        f"text='…', at={{'into': 'dc<heading>', 'last': True}})`; add a "
-        f"section heading with `put(kind='draft', id='{ident}', "
-        f"chunk_kind='heading', text='…', at={{'after': 'dc<id>'}})`; revise "
-        f"an existing chunk in place with `edit(id='dc<id>', text='…')`. When "
+        f"with `{render_verb('put', 'draft', id=str(ident), chunk_kind='paragraph', text='…', at={'into': 'dc<heading>', 'last': True})}"
+        f"`; add a "
+        f"section heading with `{render_verb('put', 'draft', id=str(ident), chunk_kind='heading', text='…', at={'after': 'dc<id>'})}"
+        f"`; revise "
+        f'an existing chunk in place with `create {{"path": "draft/edit", "id": "dc<id>", "text": "…"}}`. When '
         f"you decompose into section subtasks, tell each child to write its "
         f"section **into draft `{ident}`** under the relevant `dc<id>` "
         f"heading."
@@ -1099,7 +1062,9 @@ def _draft_state_block(chunks: list[Any]) -> str:
             n_cites = len(_CITE_HANDLE_RE.findall(subtree_text))
             cites_cell = f"✓{n_cites}" if n_cites else "⚠0"
             lines.append(f"{t.dc},{_clip_title(t.text)},{chars},{cites_cell}")
-        lines.append("(read a section with `get(id='dc<id>')` before writing into it)")
+        lines.append(
+            '(read a section with `get {"path": "draft/get", "id": "dc<id>"}` before writing into it)'
+        )
     return "\n".join(lines)
 
 
@@ -1282,12 +1247,12 @@ def _render_requirements(store: Store, ref_id: int) -> str:
         "## Proposal requirements",
         "",
         f"This project answers the call-for-proposal **{title}** "
-        f"(`kind='cfp'`, `id={ident}`). It is the **spec** — the "
+        f"(the `cfp` kind, `id={ident}`). It is the **spec** — the "
         f"requirements your proposal draft must satisfy. **Do not cite "
         f"it as evidence**; it defines what to write, not a source to "
-        f"quote. Read it in full with `get(kind='cfp', id='{ident}')` "
-        f"and `get(kind='cfp', id='{ident}', view='toc')`; search it with "
-        f"`search(kind='cfp', q='…', scope='{ident}')`.",
+        f"quote. Read it in full with `{render_verb('get', 'cfp', id=str(ident))}` "
+        f"and `{render_verb('get', 'cfp', id=str(ident), view='toc')}`; search it with "
+        f"`{render_verb('search', 'cfp', q='…', scope=str(ident))}`.",
     ]
     if headings:
         shown = headings[:_CFP_HEADINGS_CAP]
@@ -1296,14 +1261,14 @@ def _render_requirements(store: Store, ref_id: int) -> str:
             "Required sections (from the call's headings — create one "
             "draft section per relevant requirement, and stamp each "
             "section's word limit via "
-            "`edit(id='dc<heading>', word_target={'min':…,'max':…})`):",
+            '`create {"path": "draft/edit", "id": "dc<heading>", "word_target": {"min": "<min>", "max": "<max>"}}`):',
             "",
         ]
         lines += [f"- {str(h[0]).strip()}" for h in shown]
         if len(headings) > _CFP_HEADINGS_CAP:
             lines.append(
                 f"- … (+more — read the full TOC via "
-                f"`get(kind='cfp', id='{ident}', view='toc')`)"
+                f"`{render_verb('get', 'cfp', id=str(ident), view='toc')}`)"
             )
     return "\n".join(lines)
 
@@ -1360,9 +1325,8 @@ def _render_glossary(store: Store, ref_id: int) -> str:
         "Just write the short form as plain text — write `MOF` (and the plural "
         "`MOFs`) naturally; the exporter auto-links every occurrence to its "
         "glossary entry (first use expands, later uses abbreviate). No handle "
-        "needed. **Define a new term** once with `put(kind='draft', "
-        "id='<slug>', chunk_kind='term', text='<long form>', "
-        "meta={'short':'<SHORT>'})`; it files under the Glossary heading. The "
+        'needed. **Define a new term** once with `create {"path": "draft/put", "id": "<slug>", "chunk_kind": "term", "text": "<long form>", "meta": {"short": "<SHORT>"}}'
+        "`; it files under the Glossary heading. The "
         "`handle` column below is only for editing/moving a term, not for "
         "citing it in prose.",
         "",
@@ -1543,7 +1507,7 @@ def _render_section_style(store: Store, ref_id: int) -> str:
         return (
             f"## Section style — {style}\n\n"
             f"This section uses the **{style}** style; load it with "
-            f"`get(kind='skill', id='{style}')` and follow it."
+            f"`{render_verb('get', 'skill', id=str(style))}` and follow it."
         )
     return (
         f"## Section style — {style}\n\n"
@@ -1596,8 +1560,8 @@ def _render_children_status(store: Store, ref_id: int) -> str:
             lines.append("    (no job_result yet — child hasn't ticked or is mid-tick)")
         lines.append("")
     lines.append(
-        "To read a child's full output: get(kind='todo', id=N) for the body, "
-        "or get(kind='job', id=M) for the job's stdout chunk."
+        'To read a child\'s full output: get {"path": "todo/get", "id": "<N>"} for the body, '
+        'or get {"path": "job/get", "id": "<M>"} for the job\'s stdout chunk.'
     )
     return "\n".join(lines)
 
@@ -1784,7 +1748,7 @@ def _m_doc_scaffold(ctx: AssemblyContext) -> str:
         return (
             f"## Document scaffold — {slug}\n\n"
             f"This document is a **{doc_type}**; load it with "
-            f"`get(kind='skill', id='{slug}')` and follow it."
+            f"`{render_verb('get', 'skill', id=str(slug))}` and follow it."
         )
     return (
         f"## Document scaffold — {slug}\n\n"
@@ -2071,19 +2035,19 @@ def _load_review_persona(persona: str | None, author: bool) -> str:
             return (
                 "You are reviewing a draft section with leave to author "
                 "grounded fixes: ground it or flag it. If you can tie a fix "
-                "to a real source, mint the citation first — `put(kind="
-                "'citation', ...)` — then make the smallest grounded edit "
-                "(`edit(kind='draft', id='dc<id>', ...)` to extend, `put"
-                "(kind='draft', at={...}, ...)` to add). If you cannot "
+                'to a real source, mint the citation first — `create {"path": "citation/put"}'
+                "` — then make the smallest grounded edit "
+                '(`create {"path": "draft/edit", "id": "dc<id>"}` to extend, `create {"path": "draft/put", "at": {}}'
+                "` to add). If you cannot "
                 "ground it, do not write anything — file an anchored "
-                "change-request todo instead — `put(kind='todo', "
-                "meta={'anchor':'dc<id>'}, text='<fix>')`. Never record "
+                'change-request todo instead — `create {"path": "todo/put", "meta": {"anchor": "dc<id>"}, "text": "<fix>"}'
+                "`. Never record "
                 "your own approval of an edit you authored."
             )
         return (
             "You are reviewing a draft section. File each finding as an "
-            "anchored change-request todo — `put(kind='todo', "
-            "meta={'anchor':'dc<id>'}, text='<fix>')` — and do not edit the "
+            'anchored change-request todo — `create {"path": "todo/put", "meta": {"anchor": "dc<id>"}, "text": "<fix>"}'
+            "` — and do not edit the "
             "chunks directly."
         )
 
@@ -2192,7 +2156,7 @@ def _backfill_find_instructions(kind: str, draft_ident: str, run_ref_id: int) ->
         "*candidate sources*). The `○` candidates are the product — work each "
         "one:\n\n"
         "1. **Weave it** — if the candidate genuinely supports a claim the "
-        "section makes (open it with `get(id='pc<id>')` and confirm it before you "
+        'section makes (open it with `get {"path": "paper/get", "id": "pc<id>"}` and confirm it before you '
         "trust it), integrate it: edit the draft prose to state/support the claim "
         "and cite the specific chunk by its handle `[pc<id>]` (see the Draft + "
         "citation guidance above). Write for the human reader — a real sentence "
@@ -2201,8 +2165,8 @@ def _backfill_find_instructions(kind: str, draft_ident: str, run_ref_id: int) ->
         "2. **Dismiss it** — if it is *not* actually relevant (off-topic, "
         "redundant with what you cite, or it doesn't support the claim), record "
         "the rejection so recall never resurfaces it:\n\n"
-        f"       tag(kind='{kind}', id='{draft_ident}', "
-        "add=['DISMISSED_SOURCE:<candidate>'])\n\n"
+        f"       {render_verb('tag', kind, id=str(draft_ident), add=['DISMISSED_SOURCE:<candidate>'])}"
+        "\n\n"
         "   where `<candidate>` is the candidate's `pa<id>` handle pasted verbatim "
         "(e.g. `DISMISSED_SOURCE:pa889` — the bare number `889` or the `pc<id>` "
         "chunk handle also work; the ledger resolves any of them). Dismiss "
@@ -2215,7 +2179,7 @@ def _backfill_find_instructions(kind: str, draft_ident: str, run_ref_id: int) ->
         "has been woven in or dismissed, do **not** tag `STATUS:done` yet — enter "
         "the *review* phase so the next tick re-reads what you wrote with these "
         "sources still open and checks the weave landed:\n\n"
-        f"       tag(kind='todo', id='{run_ref_id}', add=['BACKFILL_PHASE:review'])\n\n"
+        f"       {render_verb('tag', 'todo', id=str(run_ref_id), add=['BACKFILL_PHASE:review'])}\n\n"
         "Do not re-open the same candidates tick after tick — a paper you keep "
         "neither citing nor dismissing is a paper to dismiss.\n\n"
         "**Provenance tiers.** Every candidate is tagged with the kind of source "
@@ -2244,7 +2208,7 @@ def _backfill_review_instructions(run_ref_id: int) -> str:
         "its source in the same window.\n\n"
         "1. **Claim ↔ source.** For each citation you added, re-read the claim "
         "against the source (its chunk is open above; re-open with "
-        "`get(id='pc<id>')` if needed) — does the source actually support what the "
+        '`get {"path": "paper/get", "id": "pc<id>"}` if needed) — does the source actually support what the '
         "sentence asserts, or did the weave overreach? Tighten the prose to what "
         "the source bears.\n"
         "2. **Cold-read test.** Read each new sentence as a context-poor human who "
@@ -2254,12 +2218,12 @@ def _backfill_review_instructions(run_ref_id: int) -> str:
         "the handle.\n"
         "3. **Coverage.** Re-check the ✓/⚠ grounding line and fix any ⚠ you now "
         "can.\n\n"
-        "Revise the prose directly with `edit(id='dc<id>')`. **Converge:** when "
+        'Revise the prose directly with `create {"path": "draft/edit", "id": "dc<id>"}`. **Converge:** when '
         "the section reads clean and every claim is faithfully sourced, tag "
         "`STATUS:done`. If review turns up a *genuinely new* missing source, "
         "reopen recall for one more pass (never both, only for a real gap — the "
         "phase is monotonic and ping-ponging spins the loop):\n\n"
-        f"       tag(kind='todo', id='{run_ref_id}', add=['BACKFILL_PHASE:find'])\n"
+        f"       {render_verb('tag', 'todo', id=str(run_ref_id), add=['BACKFILL_PHASE:find'])}\n"
     )
 
 

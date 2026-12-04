@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from precis.format import render_agent_table
+from precis.mcpd.verbcall import render_verb
 from precis.utils.next_block import render_next_section
 
 if sys.version_info >= (3, 11):
@@ -290,8 +291,7 @@ def render_entries(alias: str, report: EntriesReport) -> str:
         first_script = report.console_scripts[0]
         nxt.append(
             (
-                f"get(kind='python', id={alias!r}, view='callgraph', "
-                f"entry={first_script.entry!r})",
+                f"{render_verb('get', 'python', id=alias, view='callgraph', entry=first_script.entry)}",
                 "call graph from the first entry point",
             )
         )
@@ -300,7 +300,7 @@ def render_entries(alias: str, report: EntriesReport) -> str:
         # Trim the file name to a module guess for the hint.
         nxt.append(
             (
-                f"get(kind='python', id='{alias}/{first_guard.file}~L{first_guard.line}')",
+                f"{render_verb('get', 'python', id=f'{alias}/{first_guard.file}~L{first_guard.line}')}",
                 "read the first guard",
             )
         )

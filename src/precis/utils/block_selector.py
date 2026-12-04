@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from precis.errors import BadInput
+from precis.mcpd.verbcall import render_verb
 from precis.utils import handle_registry
 
 _RANGE_RE = re.compile(r"^(\d+)(?:\.\.|-)(\d+)$")
@@ -35,7 +36,7 @@ def parse_block_selector(sel: str, *, raw: str) -> tuple[int, int]:
     if handle_registry.is_well_formed(norm):
         raise BadInput(
             f"chunk selector {sel!r} is a handle, not a block ord: {raw!r}",
-            next=f"a handle is a complete id — get(id='{norm}')",
+            next=f"a handle is a complete id — {render_verb('get', None, id=str(norm))}",
         )
     raise BadInput(
         f"unparseable chunk selector after ~: {sel!r}",

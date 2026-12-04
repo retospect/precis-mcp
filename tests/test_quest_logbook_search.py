@@ -135,7 +135,7 @@ class TestScopedLogbookSearch:
         h, qid = _quest_with_log(store, ["vanadium note"])
         out = h.search(q="xyzzy frobnicate quux", scope=f"qu{qid}").body
         assert "no logbook entries" in out
-        assert "view='logbook'" in out
+        assert '"view": "logbook"' in out
 
     def test_unscoped_search_unchanged(self, store: Any) -> None:
         h, qid = _quest_with_log(store, ["a notebook entry"])

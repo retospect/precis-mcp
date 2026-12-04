@@ -78,6 +78,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from precis.mcpd.verbcall import render_verb
 from precis.quest import lit_gate
 from precis.quest.gaps import _handle, _live_servers
 from precis.quest.logbook import append_entry
@@ -1286,7 +1287,7 @@ def apply_fetches(
             # left no readable text is reextract.
             refused.append(
                 f"{ident}: PDF on file but no readable text — repair with "
-                f"`edit(id='pa{ref.id}', args={{'reextract': True}})`, "
+                f"`{render_verb('edit', None, id=f'pa{ref.id}', reextract=True)}`, "
                 "not fetch"
             )
             continue
@@ -1330,8 +1331,8 @@ def apply_fetches(
                 if resolved is not None and resolved.pdf_sha256:
                     refused.append(
                         f"pa{fetch_ref_id}: PDF on file but no readable text — "
-                        "repair with `edit(id='pa"
-                        f"{fetch_ref_id}', args={{'reextract': True}})`, "
+                        f"repair with `{render_verb('edit', None, id=f'pa{fetch_ref_id}', reextract=True)}"
+                        f"`, "
                         "not fetch"
                     )
                     continue

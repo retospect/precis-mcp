@@ -139,7 +139,7 @@ def test_datasheet_put_ssrf_refusal_carries_next(store: Store) -> None:
     handler = DatasheetHandler(hub=Hub(store=store))
     with pytest.raises(BadInput, match="url refused") as ei:
         handler.put(args={"url": "http://127.0.0.1/x.pdf", "part": "C19191684"})
-    assert ei.value.next and "put(kind='datasheet'" in str(ei.value.next)
+    assert ei.value.next and 'create {"path": "datasheet/put"' in str(ei.value.next)
 
 
 # ── put(args={'stub': True}) — the manual-fill door (gr520099) ──────
@@ -654,8 +654,8 @@ def test_edit_authors_empty_hint_names_a_working_call(
     with pytest.raises(BadInput, match="does not clear the byline") as ei:
         handler.edit(id=rid, authors=[])
     nxt = str(ei.value.next)
-    assert "kind='datasheet'" in nxt
-    assert "'clear': ['authors']" in nxt
+    assert '"path": "datasheet/edit"' in nxt
+    assert '"clear": ["authors"]' in nxt
     out = runtime_with_store.dispatch(
         "edit",
         {

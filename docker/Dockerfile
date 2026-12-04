@@ -271,7 +271,7 @@ COPY --from=models --chown=precis:precis /opt/precis/models /opt/precis/models
 USER precis
 WORKDIR /data
 
-# Build metadata. Surfaced by `get(kind='skill', id='precis-status')`.
+# Build metadata. Surfaced by `get {"path": "skill/get", "id": "precis-status"}`.
 # `scripts/build-image` fills these from `git rev-parse` / `hostname` etc.
 # Defaults to `unknown` so a bare `docker build .` (no --build-arg flags)
 # still produces a well-formed status response. Kept here near the end of
@@ -829,7 +829,7 @@ CMD ["code-task-run"]
 # Stage: agent — the `precis-agent` image (§13, 13-code). serve (torch-free) +
 # node + the `claude` CLI. ONE host-resident, digest-pinned image holding the
 # SAME wheel the worker installs, plus the CLI + the skill set (skills ship in
-# the wheel as package data → `get(kind='skill')`, so no extra copy). `docker
+# the wheel as package data → `get {"path": "skill/get", ...}`, so no extra copy). `docker
 # run --rm` against a resident image is milliseconds; the pull cost amortizes to
 # ~0 because it's the wheel you already ship, frozen into a layer.
 #

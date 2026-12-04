@@ -9,7 +9,7 @@ answers:
   - how do I tell whether a search hit is the same work as my citation?
   - which providers are native kinds, which are backend legs, and what do I record when one can't answer?
   - how do I run publication identification over hundreds of items?
-applies-to: search/get/put (kind='paper'|'semanticscholar'|'orcid'|'web'|'websearch'|'job')
+applies-to: search {"t": "paper"}, paper/put, semanticscholar/get, orcid/get, web/get, websearch/get, job/get
 status: active
 tags: [external-sources, workflow]
 kinds: [paper, semanticscholar, orcid, web, websearch, job]
@@ -38,9 +38,9 @@ bar.
 1. **Held corpus** (native `search`, free):
 
    ```python
-   search(kind="paper", args={"title": "<conference title>"})
-   search(kind="paper", args={"author": "<surname>"})
-   search(kind="paper", q="<candidate DOI>")  # resolves a held DOI directly
+   search {"t": "paper", "title": "<conference title>"}
+   search {"t": "paper", "author": "<surname>"}
+   search {"t": "paper", "q": "<candidate DOI>"}  # resolves a held DOI directly
    ```
 
    `title=`/`author=` match the record (trigram title + byline), not
@@ -52,13 +52,13 @@ bar.
    flag:
 
    ```python
-   get(kind="semanticscholar", id="<title or topic>")      # ranked hits + DOIs
-   get(kind="semanticscholar", id="doi:<candidate DOI>")   # one record to compare
-   get(kind="semanticscholar", id="arxiv:<arXiv id>")      # byline of an arXiv-only preprint
+   get {"path": "semanticscholar/get", "id": "<title or topic>"}      # ranked hits + DOIs
+   get {"path": "semanticscholar/get", "id": "doi:<candidate DOI>"}   # one record to compare
+   get {"path": "semanticscholar/get", "id": "arxiv:<arXiv id>"}      # byline of an arXiv-only preprint
    ```
 
    Free-text `get` reaches S2 live; a free-text
-   `search(kind='semanticscholar', …)` re-queries rows `get` already
+   `search {"t": "semanticscholar"}` re-queries rows `get` already
    cached, but an identifier-shaped query (a DOI or arXiv id) is a
    lookup like `get`: it reuses a cached lookup or fetches live. The `doi:`/`arxiv:` lookup is the non-queuing way
    to check a candidate exists and pull its byline/abstract; a 404 is
@@ -71,9 +71,9 @@ bar.
    the author's works list is where it surfaces:
 
    ```python
-   get(kind="semanticscholar", id="authors:<paper-id>")  # byline + ORCID/S2 ids
-   get(kind="semanticscholar", id="author:<s2-id>", args={"complete": True})
-   get(kind="orcid", id="0000-0002-1825-0097")           # disambiguated works
+   get {"path": "semanticscholar/get", "id": "authors:<paper-id>"}  # byline + ORCID/S2 ids
+   get {"path": "semanticscholar/get", "id": "author:<s2-id>", "complete": true}
+   get {"path": "orcid/get", "id": "0000-0002-1825-0097"}           # disambiguated works
    ```
 
    The `complete` walk is bounded (≤2000) but reaches past the default
@@ -88,8 +88,8 @@ bar.
 4. **Registered bibliographic matching** — two shapes:
 
    ```python
-   put(kind="paper", args={"citation": "Phys. Rev. B 47, 558 (1993)"})
-   get(kind="web", id="https://doi.org/<candidate DOI>")
+   create {"path": "paper/put", "citation": "Phys. Rev. B 47, 558 (1993)"}
+   get {"path": "web/get", "id": "https://doi.org/<candidate DOI>"}
    ```
 
    A unique compatible citation locator returns a tracked paper. Otherwise,
@@ -97,14 +97,14 @@ bar.
    Wiley journals. Other citations and failed DOI checks go to
    `query.bibliographic`. A weak or split match with a positive score returns
    `conf=` candidates and mints **nothing**. A lone full-confidence hit can
-   mint a stub, so use `put(args={'citation': …})` where a mint is
+   mint a stub, so use `create {"path": "paper/put", "citation": "<citation>"}` where a mint is
    acceptable. An all-zero result directs you to title search in the
    corpus or Semantic Scholar. An empty "No Crossref match" cannot be told
    from a Crossref outage — check the `crossref-list` provider row
    (table below) before scoring it searched. For a bare DOI, the
    `doi.org` landing page (redirects revalidated hop by hop) and the
    S2 `doi:` lookup vouch existence and hand you the byline+abstract
-   to compare — all without queueing. Inside `put`'s verify step the
+   to compare — all without queueing. Inside `paper/put`'s verify step the
    registry legs run S2 → Crossref → DataCite → JaLC; they vouch that
    a DOI *exists*, which is never identity by itself.
 
@@ -112,7 +112,7 @@ bar.
    — the verification step when a record looks thin:
 
    ```python
-   get(kind="web", id="https://www.jstage.jst.go.jp/article/…")
+   get {"path": "web/get", "id": "https://www.jstage.jst.go.jp/article/…"}
    ```
 
    J-STAGE, proceedings and repository landing pages carry the byline
@@ -124,17 +124,17 @@ bar.
    via `web`:
 
    ```python
-   get(kind="websearch", id="<title> <author> <venue or year>")
+   get {"path": "websearch/get", "id": "<title> <author> <venue or year>"}
    ```
 
-**Queue last.** `put(kind='paper', args={'doi': '<verified DOI>'})` (or
-`args={'arxiv': …}`/`title=`) only *after* the candidate clears the identity
+**Queue last.** `create {"path": "paper/put", "doi": "<verified DOI>"}` (or
+`"arxiv": "<arxiv>"`/`title=`) only *after* the candidate clears the identity
 bar. A paper `get` naming `view=` on an unheld DOI answers not held and
 mints nothing. Queueing before verification can burn a fetch slot and
 leave a stub for the wrong paper.
 <!-- write -->
 A viewless `get` on an unheld DOI queues the bounded ingest itself —
-then retry the original read once the paper is held; the `put` mint it
+then retry the original read once the paper is held; the `paper/put` mint it
 also names is the direct door. `view=` always disables queueing.
 <!-- /write -->
 
@@ -145,7 +145,7 @@ refuses as unknown (don't invent one), and `web` can't render
 `api.openalex.org` (it extracts HTML/PDF, not JSON). What you can do:
 
 - check its health before trusting silence:
-  `get(kind='job', id='/limits?provider=openalex')`;
+  `get {"path": "job/get", "id": "/limits?provider=openalex"}`;
 - reach it through `websearch` (rung 6) or a `doi.org`/publisher page;
 - let the backend legs run it for you: once a verified stub is queued,
   the fetch cascade's OpenAlex leg, the `meta.openalex` enrichment and
@@ -156,14 +156,14 @@ refuses as unknown (don't invent one), and `web` can't render
 |---|---|---|---|---|
 | S2 | native `semanticscholar` | none; a configured key lifts the tier | shared `s2` row, ~1/s public | error after retries → provider-blocked |
 | ORCID | native `orcid` | none caller-side (deployment client creds for live reads) | shared `orcid` row | error → provider-blocked |
-| Crossref | backend — `put(args={'citation': …})`, `put` verify | polite pool when `contact.crossref_mailto` is set, else anonymous | `crossref` / `crossref-list` rows | empty citation result is ambiguous — check `/limits`, else provider-blocked |
-| DataCite | backend — `put` verify leg | none | shared `datacite` row | fault mints the stub marked unverified; not proof the DOI is wrong |
-| JaLC | backend — `put` verify leg (J-STAGE et al., e.g. 10.69410) | none | `host:api.japanlinkcenter.org`, ~1/s (`/limits?hosts=1`) | as DataCite |
+| Crossref | backend — `create {"path": "paper/put", "citation": "<citation>"}`, `paper/put` verify | polite pool when `contact.crossref_mailto` is set, else anonymous | `crossref` / `crossref-list` rows | empty citation result is ambiguous — check `/limits`, else provider-blocked |
+| DataCite | backend — `paper/put` verify leg | none | shared `datacite` row | fault mints the stub marked unverified; not proof the DOI is wrong |
+| JaLC | backend — `paper/put` verify leg (J-STAGE et al., e.g. 10.69410) | none | `host:api.japanlinkcenter.org`, ~1/s (`/limits?hosts=1`) | as DataCite |
 | OpenAlex | backend only — fetch cascade, `meta.openalex`, disambiguation | anonymous + `mailto` fast pool; optional paid key server-side | shared `openalex` row | `/limits?provider=openalex` → provider-blocked |
 | publisher pages | native `web` | none | per-host ~1/s | `Upstream` → provider-blocked |
 | generic web | native `websearch` | paid per call | — | failure → provider-blocked |
 
-`get(kind='job', id='/limits')` lists every provider row
+`get {"path": "job/get", "id": "/limits"}` lists every provider row
 ([[precis-job-observe-help]]); pin one with `?provider=<name>` and add
 `?hosts=1` for the `host:<netloc>` lanes. A starved or parked row
 means "blocked", not "searched and missed".
@@ -195,7 +195,7 @@ published version when both exist and record the twin.
 Sort every input into exactly one outcome class:
 
 - **corresponding manuscript** — the verified publication; queue it:
-  `put(kind='paper', args={'doi': …})` on the evidence DOI.
+  `create {"path": "paper/put", "doi": "<doi>"}` on the evidence DOI.
 - **related work** — a real paper by the same authors or on the same
   topic that is prior method, a cited or neighbouring work — not this
   contribution.

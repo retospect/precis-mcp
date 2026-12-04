@@ -40,16 +40,16 @@ _AGENTIC_PREAMBLE = (
     "You are drawing WITH tools. You have the precis MCP verbs — use them "
     "before you draw:\n"
     "- `search` the corpus (mode='semantic'|'hybrid'|'lexical') and `get` any "
-    "chunk (e.g. get(kind='draft', id='dc123', args={'extent':'verbatim'})) to "
+    'chunk (e.g. get {"path": "draft/get", "id": "dc123", "extent": "verbatim"}) to '
     "read the document this figure illustrates and confirm what each part looks "
     "like;\n"
     "- go external only for drawing *craft* the corpus lacks: "
-    "get(kind='perplexity-research', q='how X is drawn in a patent figure'), "
-    "search(kind='websearch'|'wikipedia', q=...).\n"
+    'get {"path": "perplexity-research/get", "q": "how X is drawn in a patent figure"}, '
+    'search {"t": "<websearch|wikipedia>", "q": "<q>"}.\n'
     "Read enough to draw faithfully, then STOP calling tools and reply with the "
     "single JSON object specified at the end of this prompt (and nothing else). "
     "Bind elements with bindable IDs to the chunks they depict via the `links` "
-    "field. Do NOT put(kind='figure') / edit the figure yourself — returning the "
+    'field. Do NOT create {"path": "figure/put"} / edit the figure yourself — returning the '
     "JSON is how the drawing is applied."
 )
 

@@ -2,7 +2,7 @@
 id: precis-link-reason-help
 family: core
 title: precis — writing the reason on a link (the edge's why)
-summary: what goes in link(..., reason=) — the incremental information an edge adds beyond titles and relation, when '.' is right, what the write door refuses, and how to say a candidate was NOT useful
+summary: what goes in the reason argument of a link — the incremental information an edge adds beyond titles and relation, when '.' is right, what the write door refuses, and how to say a candidate was NOT useful
 answers:
   - what do I write in reason= when linking a memory to a paper?
   - when is reason='.' right?
@@ -18,13 +18,13 @@ scope: write
 
 # precis-link-reason-help — the edge's why
 
-`link(..., reason='…')` stores `links.meta.reason`. Every link surface
+`create {"path": "memory/link", "reason": "<reason>"}` stores `links.meta.reason`. Every link surface
 (Links table, `view='links'`, the eye's ring rows) appends
-` — <reason>` to the row. On `kind='finding'` and `kind='todo'`, `note=`
+` — <reason>` to the row. On `finding/link` and `todo/link`, `note=`
 is an alias for `reason=`. It errors when it disagrees with `reason=` or
 `meta['reason']` and is refused on `mode='remove'`. Todo also refuses it
 on the virtual `rel='parent'` edge and on fan-in `id=[...]`.
-`kind='structure'` uses `note=` for provenance (`meta.note`).
+`structure/link` uses `note=` for provenance (`meta.note`).
 
 ## What do I write in reason=?
 ## What is a reason for?
@@ -35,8 +35,7 @@ result supports which premise, under what condition, or why a candidate
 fails this need. Short phrases suffice.
 
 ```python
-link(kind="memory", id=42, target="pa5", rel="cites",
-     reason="detailed derivation of the O* binding energy")
+create {"path": "memory/link", "id": 42, "target": "pa5", "rel": "cites", "reason": "detailed derivation of the O* binding energy"}
 ```
 
 - Never restate the neighbour's title or summary, or the relation in
@@ -71,9 +70,7 @@ word-overlap gate: shared vocabulary alone passes.
 judged source. The why rides inside the verdict block, not `reason=`:
 
 ```python
-link(kind="memory", id=73, target="pa5", rel="considered",
-     meta={"verdict": "not-useful", "depth": "abstract",
-           "reason": "bulk only; the question asks about surfaces"})
+create {"path": "memory/link", "id": 73, "target": "pa5", "rel": "considered", "meta": {"verdict": "not-useful", "depth": "abstract", "reason": "bulk only; the question asks about surfaces"}}
 ```
 
 The reason is the "not a match because": name the scope mismatch (host,
@@ -95,9 +92,9 @@ to. Verdict rules, ledger and `novel_for`:
 
 ## Backfill missing reasons
 
-`get(kind='memory', id='/links', args={'limit': 25})` scans the corpus.
-For one numeric ref or paper, use `view='links', args={'reason': 'missing'}`.
-Use `count=True` in args for a read-only count without endpoint bodies.
+`get {"path": "memory/get", "id": "/links", "limit": 25}` scans the corpus.
+For one numeric ref or paper, use `view="links"` with `reason="missing"`.
+Use `"count": true` for a read-only count without endpoint bodies.
 Follow the exact next call until `complete`. Cursors use stored edge IDs:
 backfilling earlier rows does not skip later rows. Higher IDs committed
 mid-scan appear on later pages; late commits with lower IDs require a new
@@ -121,7 +118,7 @@ Stale judgments belong to separate review, never a missing-reason backfill.
 Reading this queue does not refresh suspect fingerprints.
 
 Read both endpoints and evidence before recording a present-day rationale
-with `link(..., reason='…')` or `reason='.'`. Retain evidence, UTC review
+with `create {"path": "memory/link", "reason": "<reason>"}` or `reason='.'`. Retain evidence, UTC review
 date and actor in edge metadata. Never invent original intent. Leave an
 unresolved edge missing; do not fill system provenance edges.
 

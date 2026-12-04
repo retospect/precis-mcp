@@ -333,6 +333,9 @@ def agent_run_mode() -> str:
     return "api" if os.environ.get("PRECIS_AGENT_MODE") == "api" else "oauth"
 
 
+#: Env var name pinned by ``runtime.dispatch._DENY_EXEMPT_ENV``.
+DENY_EXEMPT_ENV = "PRECIS_MCP_DENY_EXEMPT"
+
 #: The non-secret run-context env keys a caller's ``env_overlay`` may carry
 #: INTO the container (gr537773). The overlay reaches only the host-side
 #: ``docker run`` client; the container's stdio ``precis serve`` inherits the
@@ -344,6 +347,11 @@ def agent_run_mode() -> str:
 #: carry ``CLAUDE_CODE_OAUTH_TOKEN`` (asa_bot) and deny-verb / role values this
 #: module pins from the envelope. ``PRECIS_WORKSPACE`` / ``PRECIS_PYTHON_ROOTS``
 #: are host paths with no meaning in the container — deliberately absent.
+#:
+#: ``PRECIS_MCP_DENY_VERBS`` / ``PRECIS_MCP_DENY_EXEMPT`` are on the list so a
+#: pass with no envelope (review, dream: the deny rides ``env_overlay``) keeps
+#: its server-side verb deny inside the container. :func:`container_env` lets
+#: an envelope's own deny win and then drops the exemption (see there).
 RUN_CONTEXT_ENV_KEYS: tuple[str, ...] = (
     "PRECIS_CURRENT_AGENTLOG",
     "PRECIS_CURRENT_MODEL",
@@ -353,6 +361,8 @@ RUN_CONTEXT_ENV_KEYS: tuple[str, ...] = (
     "PRECIS_ACTING_USER",
     "PRECIS_CURRENT_SOURCE",
     "PRECIS_DOMAIN",
+    _envelope.DENY_VERBS_ENV,
+    DENY_EXEMPT_ENV,
 )
 
 
@@ -402,10 +412,15 @@ def container_env(
     auth_key = "ANTHROPIC_API_KEY" if mode == "api" else "CLAUDE_CODE_OAUTH_TOKEN"
     secret_keys = (auth_key, "PRECIS_DATABASE_URL") if dsn is not None else (auth_key,)
     deny_verbs = _envelope.denied_verbs(env)
+    context = run_context_env(run_context)
+    if deny_verbs:
+        # The envelope's own deny is pinned below. An overlay exemption must
+        # not punch a hole in it, so it is dropped (dream has no envelope).
+        context.pop(DENY_EXEMPT_ENV, None)
     return ContainerEnv(
         secret_keys=secret_keys,
         values={
-            **run_context_env(run_context),
+            **context,
             "PRECIS_MCP_DB_ROLE": _envelope.db_role(env),
             # S1 (multi-user-overhaul): the role now binds per transaction
             # (``SET LOCAL ROLE``, pgbouncer-safe). For a ``write:none``
@@ -754,6 +769,7 @@ def containerize_claude_argv(
 
 
 __all__ = [
+    "DENY_EXEMPT_ENV",
     "RUN_CONTEXT_ENV_KEYS",
     "ContainerEnv",
     "Mount",

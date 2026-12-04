@@ -24,6 +24,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass, field
 
+from precis.mcpd.verbcall import render_verb
 from precis.python_index import CallEdge, RepoIndex
 
 # ---------------------------------------------------------------------------
@@ -321,8 +322,7 @@ def render_callgraph(
             render_next_section(
                 [
                     (
-                        f"get(kind='python', id={alias!r}, view='callgraph', "
-                        f"args={{'entry': {next_entry!r}, 'depth': {next_depth}}})",
+                        f"{render_verb('get', 'python', id=alias, view='callgraph', entry=next_entry, depth=next_depth)}",
                         "expand the graph",
                     )
                 ]

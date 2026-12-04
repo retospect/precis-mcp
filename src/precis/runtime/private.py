@@ -15,8 +15,9 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from precis.errors import BadInput, PrecisError, Unsupported, Upstream
+from precis.errors import BadInput, Denied, PrecisError, Unsupported, Upstream
 from precis.private_kinds import PrivateKind
+from precis.utils.callform import render_verb
 
 log = logging.getLogger(__name__)
 
@@ -79,6 +80,65 @@ def _refuse_public_capability(
         )
 
 
+def _search_without(runtime: Any, others: list[str], refused: str) -> str:
+    """The search to send in place of a refused kind list.
+
+    Only kinds the merged search accepts go into the list. A kind that is
+    searched only on its own is named after the call: left in the list it
+    would get the retry refused in turn (T6 trial r3: ``todo,checklist``).
+    Kinds that are unknown here, or have no search, are left out.
+    """
+    merged = set(runtime._cross_kind_kinds())
+    solo = set(runtime._cross_kind_excluded_kinds())
+    together = [kind for kind in others if kind in merged]
+    alone = [kind for kind in others if kind in solo]
+    if not together and not alone:
+        return f"leave out {refused}: none of the other kinds named has a search"
+    first = ",".join(together) if together else alone.pop(0)
+    note = f"without {refused}"
+    if alone:
+        note += f"; search {', '.join(alone)} separately, one kind per call"
+    return f"{render_verb('search', first, q='<the same words>')}  # {note}"
+
+
+def _refuse_anonymous_combined(
+    runtime: Any, verb: str, args: dict[str, Any], entry: PrivateKind
+) -> None:
+    """Refuse a kind list that names a private kind, from a caller without an
+    identity, in words that say which kind is refused and how to ask for the
+    rest.
+
+    The plain refusal names no kind, so the caller cannot tell what to leave
+    out (T6 trial: an assistant gave up on ``todo,gtd,checklist``). Nothing
+    private is read here, and the caller's own words are not echoed.
+    """
+    from precis import private_kinds
+    from precis.user_context import current_principal
+
+    kind = args.get("kind")
+    if not isinstance(kind, str) or "," not in kind:
+        return
+    if current_principal() is not None:
+        return
+    others = list(
+        dict.fromkeys(
+            part.strip()
+            for part in kind.split(",")
+            if part.strip() and part.strip().lower() not in private_kinds.PRIVATE_KINDS
+        )
+    )
+    if not others:
+        return
+    again = f"send the call again without {entry.kind}"
+    if verb == "search":
+        again = _search_without(runtime, others, entry.kind)
+    raise Denied(
+        f"{entry.kind} is personal data and requires an authenticated user;"
+        " nothing was searched",
+        next=again,
+    )
+
+
 def _dispatch_private(
     runtime: Any, verb: str, args: dict[str, Any], entry: PrivateKind
 ) -> tuple[str, bool]:
@@ -90,6 +150,7 @@ def _dispatch_private(
 
     try:
         _refuse_public_capability(verb, args, entry)
+        _refuse_anonymous_combined(runtime, verb, args, entry)
         require_user(runtime.store)
         clean = dict(args)
         kind = clean.pop("kind", None)

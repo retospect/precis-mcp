@@ -100,14 +100,44 @@ class InspectSpec:
     radii: dict[str, float] | None = None
 
 
+#: What a refusal's ``next=`` appends to the caller's ``next_base``. The base is
+#: a sentinel, not call text: :func:`rewrite_next` swaps each finished
+#: ``next_base + suffix`` for a call the caller builds in its own call form.
+_NEXT_SECTION_FULL = "#section-full"
+_NEXT_SECTION_OPEN = "#section-open"
+_NEXT_OVERLAP = "#overlap"
+
+
+def rewrite_next(exc: BadInput, next_base: str, call: Callable[..., str]) -> None:
+    """Replace the hints :func:`require_probe`, :func:`parse_spec` and
+    :func:`run` built on ``next_base`` with ``call(**keys)``, the caller's
+    finished call text."""
+
+    def convert(hint: str) -> str:
+        if hint == next_base + _NEXT_SECTION_FULL:
+            return call(probe="section", normal=[0, 0, 1])
+        if hint == next_base + _NEXT_SECTION_OPEN:
+            return call(probe="section")
+        if hint == next_base + _NEXT_OVERLAP:
+            return call(
+                probe="overlap", target="frame:<tube>", **{"with": "frame:<guest>"}
+            )
+        return hint
+
+    if isinstance(exc.next, str):
+        exc.next = convert(exc.next)
+    elif exc.next is not None:
+        exc.next = [convert(hint) for hint in exc.next]
+
+
 def require_probe(args: dict[str, Any], *, next_base: str) -> str:
     """The vetted ``probe=`` name, or a refusal listing :data:`PROBES`."""
     probe = str(args.get("probe") or "").strip().lower()
     if probe not in PROBES:
         raise BadInput(
-            f"view='inspect' needs args={{'probe': ...}}, got {args.get('probe')!r}",
+            f"view 'inspect' needs a \"probe\" key, got {args.get('probe')!r}",
             options=list(PROBES),
-            next=f"{next_base}, args={{'probe': 'section', 'normal': [0, 0, 1]}})",
+            next=next_base + _NEXT_SECTION_FULL,
         )
     return probe
 
@@ -131,14 +161,15 @@ def parse_spec(
     extra_keys: frozenset[str] = frozenset(),
 ) -> InspectSpec:
     """Vet ``args`` into an :class:`InspectSpec`. ``length`` converts one
-    user length into Å (raising ``BadInput``); ``next_base`` is the
-    ``get(...)`` prefix a refusal's ``next=`` extends."""
+    user length into Å (raising ``BadInput``); ``next_base`` is the sentinel a
+    refusal's ``next=`` extends, which the caller rewrites with
+    :func:`rewrite_next`."""
     unknown = sorted(set(args) - INSPECT_ARGS - extra_keys - {"prefunits"})
     if unknown:
         raise BadInput(
-            f"view='inspect' got unknown args {unknown}",
+            f"view 'inspect' got unknown keys {unknown}",
             options=sorted(INSPECT_ARGS | extra_keys),
-            next=f"{next_base}, args={{'probe': 'section', ...}})",
+            next=next_base + _NEXT_SECTION_OPEN,
         )
     probe = require_probe(args, next_base=next_base)
 
@@ -245,14 +276,13 @@ def select_atoms(
             raise BadInput(
                 "a bare structure has no trace — frame: needs the se kind on "
                 "the block that binds it",
-                next="get(kind='se', id='<design>', view='inspect', "
-                "args={'block': ..., 'target': 'frame:<key>', ...})",
+                next='get {"path": "se/get", "id": "<design>", "view": "inspect", "block": "<block>", "target": "frame:<key>"}',
             )
         ids = frame_atoms(key)
         if ids is None:
             raise BadInput(
                 f"no trace frame {key!r}",
-                next="get(kind='se', id='<design>', view='trace') lists the frames",
+                next='get {"path": "se/get", "id": "<design>", "view": "trace"} lists the frames',
             )
         out = [la for la in labels if scene.atoms[la].maker in ids]
     elif target.startswith("find:"):
@@ -495,10 +525,13 @@ def run(
     frame_key: Callable[[int | None], str | None] | None = None,
     frame_atoms: Callable[[str], set[int] | None] | None = None,
     pi_data: dict[str, Any] | None = None,
+    next_base: str,
 ) -> tuple[Any, int]:
     """Run ``spec`` on ``scene``: ``(result, n_target_atoms)``, Å. Defaults
     come from the target's atoms: origin = centroid (a ray starts 2 Å
-    before the projected extent), ``axis``/``normal`` = principal axis."""
+    before the projected extent), ``axis``/``normal`` = principal axis.
+    ``next_base`` is the sentinel the overlap refusal's ``next=`` extends;
+    the caller rewrites it with :func:`rewrite_next`."""
     labels = select_atoms(scene, spec.target, frame_atoms=frame_atoms, pi_data=pi_data)
     carts = _carts(scene, labels)
     if not len(carts):
@@ -572,8 +605,7 @@ def run(
                 "probe='overlap' needs a second solid: with=<selector> (another "
                 "frame/atom set of this scene) or radius= (+ origin/axis/length) "
                 "for a probe cylinder",
-                next="args={'probe': 'overlap', 'target': 'frame:<tube>', "
-                "'with': 'frame:<guest>'}",
+                next=next_base + _NEXT_OVERLAP,
             )
     return res, n_atoms
 

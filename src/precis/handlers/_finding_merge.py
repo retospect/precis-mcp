@@ -24,6 +24,7 @@ sweep found into a prod-CLI round trip for the owner.
 from __future__ import annotations
 
 from precis.errors import BadInput
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.store import Store
 from precis.taproot.authoring import resolve_hub_ref_id, resolve_merge_loser_ref_id
@@ -36,19 +37,13 @@ from precis.taproot.hub import (
 from precis.utils.edit_resolve import normalize_dry_run
 from precis.utils.secret_scan import mask_secrets
 
-_CALL_SHAPE = "get(kind='finding', id='fi<winner>', view='merge-plan', args={'loser': 'fi<loser>'})"
-_DOOR_SHAPE = (
-    "edit(kind='finding', id='fi<loser>', args={'merge_into': 'fi<winner>', "
-    "'reason': '<why they are the same claim>'}, dry_run=True)"
-)
+_CALL_SHAPE = 'get {"path": "finding/get", "id": "fi<winner>", "view": "merge-plan", "loser": "fi<loser>"}'
+_DOOR_SHAPE = 'create {"path": "finding/edit", "id": "fi<loser>", "merge_into": "fi<winner>", "reason": "<why they are the same claim>", "dry_run": true}'
 
 
 def _door_call(lo: str, wi: str) -> str:
     """The paste-ready apply call for this pair."""
-    return (
-        f"edit(kind='finding', id='{lo}', args={{'merge_into': '{wi}', "
-        "'reason': '<why they are the same claim>'})"
-    )
+    return f"{render_verb('edit', 'finding', id=str(lo), merge_into=str(wi), reason='<why they are the same claim>')}"
 
 
 def _hub_ref(raw: str | int) -> str | int:
@@ -80,7 +75,7 @@ def render_merge_plan_view(
     """
     if loser is None or (isinstance(loser, str) and not loser.strip()):
         raise BadInput(
-            "view='merge-plan' needs args={'loser': ...} - the hub that "
+            'view=\'merge-plan\' needs "loser": "<loser>" - the hub that '
             "would be collapsed into id=",
             next=_CALL_SHAPE,
         )
@@ -124,7 +119,7 @@ def merge_door(
     dry = normalize_dry_run(dry_run) is not None
     if loser is None or (isinstance(loser, str) and not loser.strip()):
         raise BadInput(
-            "args={'merge_into': ...} needs id=<the duplicate hub that retires>",
+            '"merge_into": "<merge_into>" needs id=<the duplicate hub that retires>',
             next=_DOOR_SHAPE,
         )
     reason = mask_secrets(reason).strip() if reason else ""
@@ -149,8 +144,7 @@ def merge_door(
                         f"remove the blocked edge, then retry: {e.remove_call}"
                         for e in plan.blocked_edges
                     ),
-                    "the blocked plan, read-only: get(kind='finding', "
-                    f"id='{wi}', view='merge-plan', args={{'loser': '{lo}'}})",
+                    f"the blocked plan, read-only: {render_verb('get', 'finding', id=str(wi), view='merge-plan', loser=str(lo))}",
                 ],
             )
         raise BadInput(
@@ -159,8 +153,7 @@ def merge_door(
             "frozen (reviewed, signed or published), for every actor",
             next=[
                 supersede_advice(plan),
-                "the blocked plan, read-only: get(kind='finding', "
-                f"id='{wi}', view='merge-plan', args={{'loser': '{lo}'}})",
+                f"the blocked plan, read-only: {render_verb('get', 'finding', id=str(wi), view='merge-plan', loser=str(lo))}",
             ],
         )
 

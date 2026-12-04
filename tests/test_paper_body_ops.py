@@ -1530,7 +1530,7 @@ class TestMergeAliasDoors:
             )
         nxt = exc.value.next
         assert nxt is not None
-        assert f"id='pa{winner}'" in nxt
+        assert f'"id": "pa{winner}"' in nxt
         assert f"pa{loser}" in nxt and "garden restore" in nxt
         # The refusal did not touch the survivor.
         assert _meta(store, winner)["abstract"] == "survivor's real abstract"
@@ -2624,7 +2624,7 @@ class TestClearFields:
         ref = _seed(store, "clearkwarg2020", year=2020)
         with pytest.raises(BadInput, match="does not clear the byline") as exc:
             handler.edit(id=ref, authors=[])
-        assert "'clear': ['authors']" in str(exc.value.next)
+        assert '"clear": ["authors"]' in str(exc.value.next)
 
 
 class TestMoveIdentifierTo:

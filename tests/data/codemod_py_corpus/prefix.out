@@ -1,0 +1,8 @@
+def test_hints(out, hints, text):
+    assert 'get {"path": "paper/get"' in out
+    assert 'create {"path": "job/put", "id": ' not in out
+    assert text.startswith('search {"t": "python"')
+    assert any(h.startswith(('get {"path": "a/get"', 'create {"path": "b/link", ')) for h in hints)
+    part = "get(kind='x', "
+    both = "get(kind='x', " + "id='pa1')"
+    return part, both

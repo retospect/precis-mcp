@@ -12,7 +12,7 @@ answers:
   - how do I patch cells in a table without resending the whole grid?
   - how do I add, drop, move or rename table rows and columns?
   - how do I avoid clobbering a concurrent table edit (base=)?
-applies-to: put/get/edit(kind='draft') on a chunk_kind='table' chunk
+applies-to: draft/put, draft/get, draft/edit on a chunk_kind='table' chunk
 tags: [drafting, verbs, addressing]
 status: active
 ---
@@ -29,22 +29,15 @@ inside drafts; there is no standalone `table`, `sheet` or `spreadsheet` kind.
 
 ## First table in three calls
 
-On connectors, pass draft-specific fields inside `args={...}`. This
+On connectors, pass draft-specific fields as flat arguments of the call. This
 includes table creation, read filters and edit options throughout this skill.
 
 Create the owning project todo, create its draft, then add the table:
 
 ```python
-put(kind='todo', title='Budget')  # save the returned todo id
-put(kind='draft', id='budget', title='Budget', args={'project': todo_id})
-put(kind='draft', id='budget', args={
-    'chunk_kind': 'table',
-    'columns': [{'name': 'item', 'key': True},
-                {'name': 'qty'}, {'name': 'unit_price'},
-                {'name': 'cost', 'formula': 'qty*unit_price'}],
-    'rows': [['Bolts', 4, 0.5], ['Brackets', 2, 3]],
-    'footer': {'cost': 'sum'},
-})  # save the returned dc<id> chunk handle
+create {"path": "todo/put", "title": "Budget"}  # save the returned todo id
+create {"path": "draft/put", "id": "budget", "title": "Budget", "project": "<todo_id>"}
+create {"path": "draft/put", "id": "budget", "chunk_kind": "table", "columns": [{"name": "item", "key": true}, {"name": "qty"}, {"name": "unit_price"}, {"name": "cost", "formula": "qty*unit_price"}], "rows": [["Bolts", 4, 0.5], ["Brackets", 2, 3]], "footer": {"cost": "sum"}}  # save the returned dc<id> chunk handle
 ```
 
 Set `todo_id` to the numeric id returned by the first call. Reuse an
@@ -64,9 +57,9 @@ For the full formula grammar, error markers and footer rules see
 ## view='toon' — the agent-facing grid
 
 ```python
-get(kind='draft', id='dc<id>', view='toon')
-# filters: get(..., view='toon', args={'cols': ['qty','k5f9..m3qa'],
-#   'rows': ['r2k7','h8n3..x9aa'], 'where': 'stock < 1000'})
+get {"path": "draft/get", "id": "dc<id>", "view": "toon"}
+# filters:
+get {"path": "draft/get", "id": "dc<id>", "view": "toon", "cols": ["qty", "k5f9..m3qa"], "rows": ["r2k7", "h8n3..x9aa"], "where": "stock < 1000"}
 ```
 
 ```text
@@ -85,17 +78,14 @@ hash: 3e287c51a935
   `base=` to guard a `patch=`/`toon=`/structure write.
 - `view='table'` renders the same selection as GFM (humans/export) and
   is the paged read for a table too big for one result: it takes
-  `args={'offset': N, 'limit': M}` over the selected rows, and a
+  `"offset": "<N>", "limit": "<M>"` over the selected rows, and a
   truncated page ends in a `next:` line carrying the continuation call.
   `cols=`/`where=` still apply; page through without changing them.
 
 ## patch= — subset edit by ids
 
 ```python
-edit(kind='draft', id='dc<id>', args={
-    'patch': "{#\tvendor\tqty}\nr2k7\tjlcpcb\t120\n",
-    'base': '3e287c51a935',
-}, dry_run=True)  # dry_run previews
+create {"path": "draft/edit", "id": "dc<id>", "patch": "{#\tvendor\tqty}\nr2k7\tjlcpcb\t120\n", "base": "3e287c51a935", "dry_run": true}  # dry_run previews
 ```
 
 - Columns resolve by `id:name`, bare id, or bare name — unknown →
@@ -113,7 +103,7 @@ edit(kind='draft', id='dc<id>', args={
 
 ## toon= — full replace
 
-`edit(kind='draft', id='dc<id>', args={'toon': '<toon>'})` replaces
+`create {"path": "draft/edit", "id": "dc<id>", "toon": "<toon>"}` replaces
 the whole grid. Ids in the header and `#` cells are kept (a
 `view='toon'` → `toon=` round-trip is
 identity); an empty `#` mints. Omitted calculated columns

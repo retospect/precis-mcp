@@ -151,8 +151,8 @@ def test_footer_and_open_concern_banner(runtime: PrecisRuntime, store: Store) ->
     out = runtime.dispatch("get", {"kind": "skill", "id": small, "full": True})
     lines = out.rstrip().splitlines()
     assert lines[-1].startswith("skill rev ")
-    assert lines[-3].startswith("misled by this skill? put(")
-    assert f"link='skill:{small}', rel='raises-concern-about')" in out
+    assert lines[-3].startswith('misled by this skill? create {"path": "gripe/put"')
+    assert f'"link": "skill:{small}", "rel": "raises-concern-about"}}' in out
     assert not any(ln.startswith("⚠") for ln in out.splitlines())
 
     for i in range(4):
@@ -220,7 +220,7 @@ def test_skills_render_without_a_database() -> None:
     assert "read" not in next(ln for ln in rows.splitlines() if "synopsis" in ln)
 
 
-_GUIDE = "guide: get(kind='skill', id='precis-gripe-help')"
+_GUIDE = 'guide: get {"path": "skill/get", "id": "precis-gripe-help"}'
 
 
 def test_served_skill_footer_names_the_gripe_guide_once() -> None:
@@ -230,8 +230,10 @@ def test_served_skill_footer_names_the_gripe_guide_once() -> None:
     assert body.count(_GUIDE) == 1
     misled = [ln for ln in body.splitlines() if ln.startswith("misled by this skill?")]
     assert len(misled) == 1
-    assert "put(kind='gripe', text=" in misled[0] and misled[0].endswith(_GUIDE)
-    assert body.count("put(kind='gripe'") == 1  # no second footer
+    assert 'create {"path": "gripe/put", "text": ' in misled[0] and misled[0].endswith(
+        _GUIDE
+    )
+    assert body.count('create {"path": "gripe/put"') == 1  # no second footer
 
 
 def test_gripe_guide_skill_does_not_point_at_itself() -> None:
@@ -298,7 +300,7 @@ def test_skill_search_family_hint_only_when_it_narrows() -> None:
     q = "how do I draft and cite a paper"
     wide = h.search(q=q, page_size=25).body
     assert "families in these hits:" in wide
-    assert "narrow to a family" in wide and "args={'family':" in wide
+    assert "narrow to a family" in wide and '"family": "' in wide
     top = wide.split("families in these hits: ")[1].split(" ")[0]
     narrowed = h.search(q=q, family=top).body  # the suggested call is accepted
     assert "families in these hits:" not in narrowed  # already filtered
@@ -310,13 +312,12 @@ def test_skill_render_header_and_toc_family_line() -> None:
     h = SkillHandler(hub=Hub())
     body = h.get(id="precis-se-atomic-help", full=True).body
     assert body.startswith("family: se")
-    assert "siblings: get(kind='skill', id='toc', args={'family': 'se'})" in body
+    assert 'siblings: get {"path": "skill/get", "id": "toc", "family": "se"}' in body
     solo = h.get(id="precis-gripe-help", full=True).body
     assert solo.startswith("family: work") and "siblings:" in solo
     toc = h.get(id="toc").body
     assert any(
-        ln.startswith("families: ") and "args={'family':" in ln
-        for ln in toc.splitlines()
+        ln.startswith("families: ") and '"family":' in ln for ln in toc.splitlines()
     )
 
 
@@ -336,8 +337,8 @@ def test_memory_narrowing_hints(runtime: PrecisRuntime, store: Store) -> None:
 
     args = {"kind": "memory", "q": "quokka", "mode": "lexical", "page_size": 10}
     out = runtime.dispatch("search", args)
-    assert f"args={{'under': 'me{hub}'}}" in out, out
-    assert "tags=['section:gotchas']" in out
+    assert f'"under": "me{hub}"' in out, out
+    assert '"tags": ["section:gotchas"]' in out
 
     scoped = runtime.dispatch("search", {**args, "under": f"me{hub}"})
     assert "quokka stray" not in scoped and "quokka fact 0" in scoped

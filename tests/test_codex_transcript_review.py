@@ -224,7 +224,23 @@ def test_child_cumulative_counter_uses_inherited_baseline(tmp_path):
     assert sum(e.usage.get("input_tokens", 0) for e in events) == 30
 
 
-def test_mcp_namespace_command_profile_kind(tmp_path):
+def _legacy_command(verb: str, **kwargs: object) -> str:
+    """A historical transcript's command string: ``verb(key=literal, ...)``.
+
+    Built from keywords, not written as a literal, so the call-form codemod
+    leaves this input alone: old rollouts hold only this form.
+    """
+    return f"{verb}({', '.join(f'{k}={v!r}' for k, v in kwargs.items())})"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(_legacy_command("get", kind="skill", id="overview"), id="legacy"),
+        pytest.param('get {"path": "skill/get", "id": "overview"}', id="call-form"),
+    ],
+)
+def test_mcp_namespace_command_profile_kind(tmp_path, command):
     write_rollout(
         tmp_path,
         "parent",
@@ -237,9 +253,7 @@ def test_mcp_namespace_command_profile_kind(tmp_path):
                     "name": "precis",
                     "namespace": "mcp__precis",
                     "call_id": "a",
-                    "arguments": json.dumps(
-                        {"command": "get(kind='skill', id='overview')"}
-                    ),
+                    "arguments": json.dumps({"command": command}),
                 },
             ),
             output(),

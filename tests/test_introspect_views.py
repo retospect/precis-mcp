@@ -165,9 +165,9 @@ class TestProfileIntrospectACL:
         args = {"kind": "profile", "view": view}
         with revision_context(actor="user:al"):
             body = runtime_with_store.dispatch("search", args)
-        assert "not available on kind='profile'" in body
+        assert "not available on the profile kind" in body
         body = runtime_with_store.dispatch("search", args)
-        assert "not available on kind='profile'" not in body
+        assert "not available on the profile kind" not in body
 
 
 class TestIntrospectErrors:

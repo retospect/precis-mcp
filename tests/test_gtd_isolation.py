@@ -165,7 +165,7 @@ def test_unshipped_gtd_help_is_not_allowlisted_and_refusal_names_capture() -> No
             _require_personal_scope("search", {"kind": "todo", "q": "x"})
     text = f"{err.value} {getattr(err.value, 'next', '')}"
     assert "precis-gtd-help" not in text
-    assert "put(kind='gtd'" in text
+    assert 'create {"path": "gtd/put"' in text
     with user_scope(7, oauth=_oauth(("gtd",))):
         assert not _personal_call_allowed("get", help_call)
 

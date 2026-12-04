@@ -347,7 +347,7 @@ def test_part_pinmap_view_through_dispatch(runtime_with_store, store):
     body = runtime_with_store.dispatch(
         "get", {"kind": "part", "id": "C999999", "view": "pinmap"}
     )
-    assert "[error:NotFound]" in body and "op': 'footprint'" in body
+    assert "[error:NotFound]" in body and '"op": "footprint"' in body
 
 
 def test_footprint_notfound_hint_runs_verbatim(pcb, monkeypatch):
@@ -356,11 +356,9 @@ def test_footprint_notfound_hint_runs_verbatim(pcb, monkeypatch):
     It used to refuse for want of a design slug; the cache is
     catalogue-wide, so the printed call runs as written (design-free,
     hence unjudged — there is no board whose copper could collide)."""
-    import ast
-    import re
-
     from precis.errors import NotFound
     from precis.handlers.part import PartHandler
+    from precis.mcpd.calls import extract
 
     monkeypatch.setattr(
         pcb_footprint_mod, "_easyeda_fetch", lambda lcsc: _fake_footprint()
@@ -370,9 +368,14 @@ def test_footprint_notfound_hint_runs_verbatim(pcb, monkeypatch):
         part.get(id=_LCSC, view="footprint")
     hint = exc.value.next
     assert isinstance(hint, str)
-    m = re.search(r"put\(kind='pcb', args=(\{[^}]*\})\)", hint)
-    assert m, f"the hint is not a copy-pasteable put() call: {hint!r}"
-    resp = pcb.put(args=ast.literal_eval(m.group(1)))  # as printed: no id=
+    puts = [
+        params
+        for _, tool, path, params in extract(hint)
+        if tool == "create" and path == "pcb/put"
+    ]
+    assert puts, f"the hint is not a copy-pasteable pcb put call: {hint!r}"
+    assert "id" not in puts[0], hint
+    resp = pcb.put(args=puts[0])  # as printed: no id=
     assert _LCSC in resp.body and "yes" in resp.body
     assert pcb.store.part_footprint_get(_LCSC) is not None
 

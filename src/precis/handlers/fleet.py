@@ -112,9 +112,9 @@ class FleetHandler(NumericRefHandler):
             "Live coordination rows for the agent fleet: one per agent tree "
             "(vendor, host, project, tree; state, purpose, last activity, "
             "context fill, exceptions, attach line) and one per host (report "
-            "time, quota). Collectors push with put(mode='report'); the "
-            "coordinator sets assigned/slice/note with edit(mode='replace'). "
-            "get(kind='fleet') renders EXCEPTIONS / READY / SHIPPING / "
+            'time, quota). Collectors push with create {"path": "fleet/put", "mode": "report"}; the '
+            'coordinator sets assigned/slice/note with create {"path": "fleet/edit", "mode": "replace"}. '
+            'get {"path": "fleet/get"} renders EXCEPTIONS / READY / SHIPPING / '
             "WAITING / AGENTS / QUOTA; "
             "args={'project','host'} filter. Not embedded, not searchable."
         ),
@@ -145,17 +145,18 @@ class FleetHandler(NumericRefHandler):
     ) -> Response:
         if mode != "report":
             raise BadInput(
-                "put(kind='fleet') only takes mode='report'; rows are created "
+                'create {"path": "fleet/put"} only takes mode=\'report\'; rows are created '
                 "by collector reports, never by hand",
                 next=(
-                    "put(kind='fleet', mode='report', args={'host': '<host>', "
-                    "'report': <scripts/fleet-report --json output>})"
+                    'create {"path": "fleet/put", "mode": "report", "host": "<host>", "report": {"<field>": "<value>"}}'
+                    " with the object "
+                    "scripts/fleet-report --json prints as the report"
                 ),
             )
         if id is not None:
             raise BadInput(
-                "put(mode='report') takes no id=",
-                next="edit(kind='fleet', id=N, mode='replace', args={'assigned': ...})",
+                'create {"path": "fleet/put", "mode": "report"} takes no id=',
+                next='create {"path": "fleet/edit", "id": "<N>", "mode": "replace", "assigned": "<assigned>"}',
             )
         if not isinstance(report, dict):
             raise BadInput(
@@ -199,19 +200,18 @@ class FleetHandler(NumericRefHandler):
             raise BadInput(
                 f"{reporter} are reporter-owned and refreshed by every report; "
                 "edit takes only assigned, slice, note",
-                next="edit(kind='fleet', id=N, mode='replace', args={'assigned': '...'})",
+                next='create {"path": "fleet/edit", "id": "<N>", "mode": "replace", "assigned": "..."}',
             )
         if _kw:
             raise BadInput(
-                f"edit(kind='fleet') does not accept {sorted(_kw)!r}; "
+                f'create {{"path": "fleet/edit"}} does not accept {sorted(_kw)!r}; '
                 "it takes only assigned, slice, note",
-                next="edit(kind='fleet', id=<key|fl123>, assigned='...', "
-                "slice='...', note='...')",
+                next='create {"path": "fleet/edit", "id": "<key|fl123>", "assigned": "...", "slice": "...", "note": "..."}',
             )
         if id is None:
             raise BadInput(
-                "edit(kind='fleet') requires id=",
-                next="get(kind='fleet') lists rows; edit(kind='fleet', id=<key|fl123>, ...)",
+                'create {"path": "fleet/edit"} requires id=',
+                next='get {"path": "fleet/get"} lists rows; create {"path": "fleet/edit", "id": "<key|fl123>"}',
             )
         patch = {
             k: (v or None)
@@ -220,15 +220,15 @@ class FleetHandler(NumericRefHandler):
         }
         if not patch:
             raise BadInput(
-                "edit(kind='fleet') needs at least one of assigned, slice, note",
-                next="edit(kind='fleet', id=N, mode='replace', args={'assigned': '...'})",
+                'create {"path": "fleet/edit"} needs at least one of assigned, slice, note',
+                next='create {"path": "fleet/edit", "id": "<N>", "mode": "replace", "assigned": "..."}',
             )
         ref = self._ref_for(id)
         if (ref.meta or {}).get("type") != "agent":
             raise BadInput(
                 f"{ref.title!r} is not an agent row; only agent rows take "
                 "coordinator fields",
-                next="get(kind='fleet') lists the rows and their types; "
+                next='get {"path": "fleet/get"} lists the rows and their types; '
                 "pick an agent row",
             )
         self.store.update_ref(ref.id, meta_patch=patch)
@@ -248,7 +248,7 @@ class FleetHandler(NumericRefHandler):
                 if ref is None:
                     raise NotFound(
                         f"no fleet row with key {s!r}",
-                        next="get(kind='fleet') lists rows; keys read vendor:host:project:tree",
+                        next='get {"path": "fleet/get"} lists rows; keys read vendor:host:project:tree',
                     )
                 return ref
         return self._resolve_live_ref(self._coerce_id(id))
@@ -407,7 +407,7 @@ class FleetHandler(NumericRefHandler):
         if hidden:
             lines.append(
                 f"  ({hidden} hidden: dead or quiet >{_RECENT_H}h; "
-                "args={'state':'all'} shows all)"
+                '"state": "all" shows all)'
             )
         # Folded agent-* isolation trees, one count line per reporting host
         # (gr541291; the collector's subagent_trees counts).

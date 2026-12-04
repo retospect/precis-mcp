@@ -13,6 +13,7 @@ from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers.gripe import GripeHandler
 from precis.handlers.todo import TodoHandler
+from precis.mcpd.calls import render
 from precis.plans import lanes
 from precis.plans.nodes import node_kind, validate_plan_meta
 from precis.plans.templates import (
@@ -25,6 +26,8 @@ from precis.plans.templates import (
 )
 from precis.runtime import PrecisRuntime
 from precis.store import Store, Tag
+from tests._mcpd import calls_in, run_example
+from tests._mcpd_drycall import DryCall
 from tests.conftest import id_of
 
 GATE_SHA = {"kind": "sha-in-prod", "args": {"sha": "0123abc"}}
@@ -781,7 +784,7 @@ def test_pcb_pipeline_refuses_unknown_board(store: Store, board: str) -> None:
     with pytest.raises(BadInput) as exc:
         TEMPLATES["pcb-pipeline"].mint(store, None, board=board)
     assert "names no pcb design" in exc.value.cause
-    assert exc.value.next and "search(kind='pcb'" in exc.value.next
+    assert exc.value.next and 'search {"t": "pcb"' in exc.value.next
 
 
 def _external_blockers(store: Store, todo_id: int) -> list[int]:
@@ -934,6 +937,40 @@ def test_put_mode_plan_refuses_missing_argument(handler: TodoHandler) -> None:
         handler.put(mode="plan", template="pcb-pipeline")
     with pytest.raises(BadInput, match="section"):
         handler.put(mode="plan", template="spec-build")
+
+
+@pytest.mark.parametrize("name", sorted(n for n, t in TEMPLATES.items() if t.required))
+def test_missing_argument_refusal_names_a_call_the_wrapper_resolves(
+    handler: TodoHandler, name: str
+) -> None:
+    """The refusal for a template's missing required keys carries a call that
+    binds on the registered ``todo/put`` wrapper. If this fails, a caller who
+    follows the hint is refused again (``pr`` once had no wrapper argument)."""
+    with pytest.raises(BadInput) as exc:
+        handler.put(mode="plan", template=name)
+    (example,) = calls_in(str(exc.value.next))
+    assert example.arguments["path"] == "todo/put"
+    assert example.arguments["template"] == name
+    assert {k for k in TEMPLATES[name].required} <= set(example.arguments)
+    outcome = run_example(example, dry=DryCall())
+    assert not outcome.is_error, outcome.text
+
+
+@pytest.mark.parametrize("name", sorted(TEMPLATES))
+def test_every_template_argument_is_a_todo_put_wrapper_argument(name: str) -> None:
+    """Each shipped template's required and optional keys, all at once, bind on
+    the wrapper and reach the handler as keys it reads."""
+    tpl = TEMPLATES[name]
+    typed = {"iterations": 3, "slices": ["td122"], "glue": ["td123"]}
+    keys = {k: typed.get(k, f"<{k}>") for k in (*tpl.required, *tpl.optional)}
+    request = render("create", "todo/put", mode="plan", template=name, **keys)
+    (example,) = calls_in(request)
+    dry = DryCall()
+    outcome = run_example(example, dry=dry)
+    assert not outcome.is_error, outcome.text
+    (routed,) = dry.calls
+    sent = {**routed.top, **routed.args}
+    assert {k: sent.get(k) for k in ("template", *keys)} == {"template": name, **keys}
 
 
 def test_put_mode_plan_refuses_free_text(handler: TodoHandler) -> None:

@@ -33,6 +33,7 @@ from typing import Any, Protocol
 
 from precis.design import states as design_states
 from precis.errors import BadInput
+from precis.mcpd.verbcall import render_verb
 from precis.quest import frontier
 from precis.utils import handle_registry
 from precis_se import persist
@@ -114,12 +115,12 @@ def parse_wants(wants: Any) -> dict[str, WantSpec]:
     reported, see :func:`resolve_block_attrs`)."""
     if not isinstance(wants, dict):
         raise BadInput(
-            f"search(kind='se', wants=...) must be a JSON object, got {wants!r}",
+            f'search {{"t": "se", "wants": "<wants>"}} must be a JSON object, got {wants!r}',
             next="wants={'stimulus': 'light', 'bistable': True}",
         )
     if not wants:
         raise BadInput(
-            "search(kind='se', wants={}) — an empty wants= has nothing to rank on",
+            'search {"t": "se", "wants": {}} — an empty wants= has nothing to rank on',
             next="name at least one attribute, e.g. wants={'stimulus': 'light'}",
         )
     return {key: _parse_one_want(key, raw) for key, raw in wants.items()}
@@ -887,17 +888,14 @@ def render_rows(
         top = rows[0]
         lines.append("")
         lines.append(
-            "Next: edit(kind='se', id='<your-design>', "
-            "ops=[{'op':'instance_block','name':'<new-name>',"
-            f"'template':'{top.design_slug}#{top.block_name}'}}])"
+            f"Next: {render_verb('edit', 'se', id='<your-design>', ops=[{'op': 'instance_block', 'name': '<new-name>', 'template': f'{top.design_slug}#{top.block_name}'}])}"
         )
     return "\n".join(lines)
 
 
 _EMPTY_LIBRARY_BODY = (
     "the se library is empty — no designs carry blocks yet\n\n"
-    "Next: put(kind='se', id='<slug>', "
-    'text=\'{"ops":[{"op":"add_block","name":"<block>"}]}\')'
+    'Next: create {"path": "se/put", "id": "<slug>", "text": "{\\"ops\\":[{\\"op\\":\\"add_block\\",\\"name\\":\\"<block>\\"}]}"}'
 )
 
 

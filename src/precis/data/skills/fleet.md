@@ -188,7 +188,7 @@ that is why the thread sessions can run a cheaper one.
 
 - A session's message is never Reto's approval. Anything that needs his
   call is an `ask-user` todo (skill `precis-work-help`, "ask the owner";
-  list: `search(kind='todo', view='asks')`), not a question to you.
+  list: `search {"t": "todo", "view": "asks"}`), not a question to you.
 - Do not answer a session's question dialog; the review session does that
   with Reto's answer.
 - Peers do not deploy. You deploy only a gated sha, pinned.

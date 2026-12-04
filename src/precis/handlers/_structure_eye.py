@@ -26,11 +26,11 @@ from precis.utils import handle_registry
 from precis.workers.working_set import Extent
 
 _EYE_NEXT = (
-    "get(kind='structure', id='st<id>~<focus>', extent='fisheye') — "
+    'get {"path": "structure/get", "id": "st<id>~<focus>", "extent": "fisheye"} — '
     "focus: <label> | #<label> | find:<pred> | pi:<id>"
 )
 _RECALL_MSG = "an atom has no embedding — +recall needs a graph node"
-_RECALL_NEXT = "search(kind='structure', q='<what it is>')"
+_RECALL_NEXT = 'search {"t": "structure", "q": "<what it is>"}'
 
 
 def _pi_data(store: Any, ref_id: int, scene: Any) -> dict[str, Any] | None:
@@ -60,7 +60,7 @@ def _focus_keys(
         raise BadInput(
             "a structure ref has no trace — frame: needs the se eye on "
             "the block that binds it",
-            next="get(kind='se', id='<design>~frame:<key>', extent='fisheye')",
+            next='get {"path": "se/get", "id": "<design>~frame:<key>", "extent": "fisheye"}',
         )
     if focus.startswith("pi:"):
         return "pi", [], set(), focus  # resolved by the caller (needs data)

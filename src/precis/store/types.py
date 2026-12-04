@@ -18,6 +18,7 @@ from typing import Any, Literal
 from precis.errors import BadInput
 from precis.store._axes_vocab import DECLARED_AXES, load_categorizer_axes
 from precis.store._tag_filter import PAPER_ACCESS_FILTERS
+from precis.utils.callform import render_verb
 
 # ---------------------------------------------------------------------------
 # Type aliases — closed vocabularies mirrored from the schema
@@ -874,8 +875,9 @@ class Tag:
                 f"tag value too long ({len(s)} chars, max 200); for longer "
                 "messages, write a chunk and tag with a short handle",
                 next=(
-                    "put(kind='memory', text='<long context>', link='todo:N', "
-                    "rel='note-for') then tag(id=N, add=['ask-user:<short>'])"
+                    'create {"path": "memory/put", "text": "<long context>", "link": "todo:N", "rel": "note-for"}'
+                    ' then create {"path": "todo/tag", "id": "<N>", '
+                    '"add": ["ask-user:<short>"]}'
                 ),
             )
         # Shape guard: a tag is a single space-free structured label. Any
@@ -909,8 +911,8 @@ class Tag:
             user_calls = ""
             if s.startswith("user:") and kind in (None, "memory"):
                 user_calls = (
-                    f"search(kind='memory', tags=[{slug!r}]) or "
-                    f"put(kind='memory', text='<memory text>', tags=[{slug!r}]); "
+                    f"{render_verb('search', 'memory', tags=[slug])} or "
+                    f"{render_verb('put', 'memory', text='<memory text>', tags=[slug])}; "
                     "keep the display name in text=, not the user: tag; "
                 )
             raise BadInput(
@@ -1043,7 +1045,7 @@ class Tag:
                                 f"kind={kind!r} STATUS must be one of "
                                 f"{sorted(kind_values)} — one value per "
                                 "tag; for a cross-status read use "
-                                f"search(kind={kind!r}, status='*')"
+                                f"{render_verb('search', kind, status='*')}"
                             ),
                         )
                     # The kind's own subset is authoritative — a value

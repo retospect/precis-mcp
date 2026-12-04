@@ -637,7 +637,8 @@ class TestPdfAttachJob:
         )
         assert rec["status"] == "failed"
         assert "unchecked" in rec["reason"]
-        assert "title=…|doi=…" in rec["next"]
+        assert '"title": "<title>"' in rec["next"]
+        assert '"doi": "<doi>"' in rec["next"]
         assert _pdf_sha(store, tgt) is None
 
     def test_target_gained_body_skips(self, store: Store, tmp_path: Any) -> None:

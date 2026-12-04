@@ -57,6 +57,7 @@ from typing import Any
 from precis import design_tree as core_design_tree
 from precis import fit_classes as core_fit_classes
 from precis import thread_forming as core_thread_forming
+from precis.mcpd.verbcall import render_verb
 from precis_se.springs import AXIAL_ROLES, Spring
 
 #: What motion the connection permits. ``compliant`` is a DOF with
@@ -543,7 +544,7 @@ def _vet_params(params: dict[str, Any], klass: str) -> dict[str, Any]:
                 f"{leaf!r}; options: "
                 f"{', '.join(nearest) or '(none — design_rules.json has no leaves)'}"
                 f"; next: the leaf is a finding's meta.dtree.id — "
-                f"search(kind='finding', q={leaf!r}) to find the ref the "
+                f"{render_verb('search', 'finding', q=leaf)} to find the ref the "
                 "walk landed on, or omit 'leaf' and let DRC report the "
                 "connect as undeclared"
             )

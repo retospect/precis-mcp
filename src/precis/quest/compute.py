@@ -41,6 +41,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from precis.errors import BadInput, NotFound
+from precis.mcpd.verbcall import render_verb
 from precis.quest.atomcost import atom_cost, dearest
 from precis.quest.correction_policy import correction_policy, policy_era
 from precis.quest.environment_basis import environment_basis
@@ -7809,20 +7810,20 @@ def request_rerun(
     if ref is None or ref.kind != "structure" or ref.slug is None:
         raise NotFound(
             f"structure {structure_ref_id} not found",
-            next="search(kind='structure', q='...') to find a candidate",
+            next='search {"t": "structure", "q": "..."} to find a candidate',
         )
     quest_id = _serving_quest_id(store, structure_ref_id)
     if quest_id is None:
         raise BadInput(
             f"{ref.slug} is not a quest compute candidate (nothing serves-linked) "
             "— only a quest candidate carries an autocatpath sim to rerun",
-            next=f"get(kind='structure', id='{ref.slug}') to inspect it",
+            next=f"{render_verb('get', 'structure', id=str(ref.slug))} to inspect it",
         )
     qref = store.get_ref(kind="quest", id=quest_id)
     if qref is not None and str((qref.meta or {}).get("compute_lane") or "") == "off":
         raise BadInput(
             f"quest qu{quest_id}'s compute lane is off (meta.compute_lane='off')",
-            next=f"edit(kind='quest', id={quest_id}, meta={{'compute_lane': 'on'}}) "
+            next=f"{render_verb('edit', 'quest', id=quest_id, meta={'compute_lane': 'on'})} "
             "re-arms it — the rerun stays refused while off",
         )
     reaction = _quest_reaction_config(store, quest_id)
@@ -7830,7 +7831,7 @@ def request_rerun(
         raise BadInput(
             f"quest qu{quest_id} declares no reaction_config — there is no "
             "autocatpath lane to re-run",
-            next=f"get(kind='quest', id={quest_id}) to see the quest's lanes",
+            next=f"{render_verb('get', 'quest', id=quest_id)} to see the quest's lanes",
         )
     if tier is not None and tier not in _TIERS:
         raise BadInput(
@@ -7849,7 +7850,7 @@ def request_rerun(
             f"{ref.slug} already has an evaluation in flight ({handle}, "
             "still computing) — a rerun now would be a duplicate",
             next=f"retry the same call once it lands; watch "
-            f"get(kind='pathway', id={live})",
+            f"{render_verb('get', 'pathway', id=live)}",
         )
     prior = _find_tier_pathway(store, structure_ref_id, rung)
     nonce = f"rerun:{structure_ref_id}:{rung}:{_rerun_count(store, structure_ref_id, rung) + 1}"

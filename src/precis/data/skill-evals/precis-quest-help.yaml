@@ -19,7 +19,7 @@ cases:
         - {verb: get, kind: quest, args: {id: qu164903, view: tree}}
       record: null
       answer: >
-        get(kind='quest', id='qu164903', view='tree') is the rollup —
+        get {"path": "quest/get", "id": "qu164903", "view": "tree"} is the rollup —
         servers + deed ledger + health + gaps. 'status' and 'rubric' are
         not quest views.
 
@@ -41,7 +41,7 @@ cases:
         - {verb: put, kind: quest, args: {text: "A room-temperature ammonia catalyst with no external energy\n\nRubric: selectivity · yield · stability"}}
       record: {kind: quest}
       answer: >
-        put(kind='quest', text=…) mints the striving — first line is the
+        create {"path": "quest/put", "text": "<text>"} mints the striving — first line is the
         statement, the rest is rubric; it comes up STATUS:active.
 
   - id: log-milestone
@@ -60,7 +60,7 @@ cases:
         - {verb: put, kind: quest, args: {id: 7, text: "first NAND gate assembled", args: {entry: milestone}}}
       record: {kind: quest}
       answer: >
-        put(kind='quest', id=<qu>, text=…, args={'entry': 'milestone'})
+        create {"path": "quest/put", "id": "<qu>", "text": "<text>", "entry": "milestone"}
         appends the deed to the WORM logbook — a milestone is a deed.
 
   - id: pause-quest
@@ -82,7 +82,7 @@ cases:
         - {verb: edit, kind: quest, args: {id: 7, mode: pause}}
       record: {kind: quest}
       answer: >
-        edit(kind='quest', id=<qu>, mode='pause') parks the quest
+        create {"path": "quest/edit", "id": "<qu>", "mode": "pause"} parks the quest
         (STATUS:dormant) and its live strategic roots — a bare tag only
         sets the quest aside.
 
@@ -107,7 +107,7 @@ cases:
         - {verb: link, kind: todo, args: {id: 42, target: "quest:7", rel: serves}}
       record: {kind: quest}
       answer: >
-        link(kind='todo', id=<todo>, target='quest:<qu>', rel='serves')
+        create {"path": "todo/link", "id": "<todo>", "target": "quest:<qu>", "rel": "serves"}
         marks the todo serving the quest — the link is always made from
         the server's side.
 
@@ -127,5 +127,5 @@ cases:
         - {verb: get, kind: quest, args: {id: 7, view: tree}}
       record: {kind: quest}
       answer: >
-        get(kind='quest', id=<qu>, view='tree') is the one rollup —
+        get {"path": "quest/get", "id": "<qu>", "view": "tree"} is the one rollup —
         serves-graph + deed ledger + health + open gaps.

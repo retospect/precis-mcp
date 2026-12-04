@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from precis.dispatch import Hub
 from precis.handlers.oracle import OracleHandler
+from precis.mcpd.verbcall import render_verb
 from precis.store import ChunkInsert, Store
 from precis.utils import handle_registry
 from tests.hintcheck import assert_hints_round_trip
@@ -61,11 +62,12 @@ def test_render_index_hints_round_trip_and_use_ref_handle(
 
     ref_handle = handle_registry.format_handle("oracle", ref_id)
     # "random entry (default)" — must be the REF handle, not a chunk one.
-    assert f"get(id={ref_handle!r})" in hints
+    assert f"{render_verb('get', None, id=ref_handle)}" in hints
     # The deterministic-entry hint interpolates a REAL 1-indexed
     # position (entries printed on the page), not a ``~N`` placeholder.
     assert any(
-        h.startswith("get(kind='oracle', id='test-oracle-idx~") and "N" not in h
+        h.startswith('get {"path": "oracle/get", "id": "test-oracle-idx~')
+        and "N" not in h
         for h in hints
     )
 
@@ -92,5 +94,5 @@ def test_render_index_default_hint_not_last_entrys_chunk_handle(
     default_line = next(
         line for line in resp.body.splitlines() if "random entry (default)" in line
     )
-    assert f"get(id={ref_handle!r})" in default_line
+    assert f"{render_verb('get', None, id=ref_handle)}" in default_line
     assert last_block_handle not in default_line

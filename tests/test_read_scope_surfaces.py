@@ -61,7 +61,7 @@ _MIXED_SKILL = (
     "---\nid: mixed\ntitle: M\nsummary: mixed things\n---\n"
     "# M\n\n## Read part\n\nhow to tag a ref safely\n\n"
     "## Secret write part {write}\n\n"
-    "how to tag a ref by mutating it: put(kind='x', text='tag')\n"
+    'how to tag a ref by mutating it: create {"path": "x/put", "text": "tag"}\n'
 )
 
 
@@ -122,10 +122,10 @@ def test_verb_skill_stub_on_real_corpus(skill: SkillHandler, read_scope: None) -
     body = skill.get(id="precis-put-help").body
     assert "summary:" in body
     assert "write recipes omitted" in body
-    assert "put(kind='gripe', text='...')" in body
+    assert 'create {"path": "gripe/put", "text": "..."}' in body
     # The stub carries no recipe lines — the only put( left is the
     # gripe carve-out inside the pointer.
-    rest = body.replace("put(kind='gripe', text='...')", "")
+    rest = body.replace('create {"path": "gripe/put", "text": "..."}', "")
     assert "put(" not in rest
 
 
@@ -151,7 +151,7 @@ def test_search_drops_write_skill_and_dropped_chunk_hits(
     # "mutating" evidence only lives in mixed's dropped section, so
     # mixed's overlap hit survives only on its read content — but the
     # dropped-line preview must never appear.
-    assert "mutating it: put" not in body
+    assert "mutating it: create" not in body
     assert "write-scope" in body and "hidden" in body
 
 

@@ -14,7 +14,7 @@ tags: [external-sources, workflow]
 kinds: [patent]
 ---
 
-# precis-patent-power — raw CQL for `kind='patent'`
+# precis-patent-power — raw CQL for `patent/search`
 
 CQL is passed verbatim as `q=`. Use it when you need Boolean
 combinations, field-scoped queries, date windows, or
@@ -26,9 +26,9 @@ citation-graph filters. For the friendly `q=` form see
 ## Send EPO CQL through the patent verb
 
 ```python
-search(kind="patent", q='cpc=B01J27/24 and pd within "2020 2025"')
-search(kind="patent", q="ti=graphene and ab=membrane")
-search(kind="patent", q="pa=siemens and not pa=basf")
+search {"t": "patent", "q": "cpc=B01J27/24 and pd within \"2020 2025\""}
+search {"t": "patent", "q": "ti=graphene and ab=membrane"}
+search {"t": "patent", "q": "pa=siemens and not pa=basf"}
 ```
 
 The string is forwarded to OPS verbatim and merged with local
@@ -81,39 +81,28 @@ Dates: `pd=YYYY`, `pd=YYYY-MM-DD`, `pd within "YYYY YYYY"`,
 
 ```python
 # Title-or-abstract topic, 5-year window, exclude one applicant
-search(
-    kind="patent",
-    q="""
-    (ti="metal-organic framework" OR ab="MOF synthesis")
-    and pd within "2020 2025"
-    and not pa=basf
-""",
-)
+search {"t": "patent", "q": "\n    (ti=\"metal-organic framework\" OR ab=\"MOF synthesis\")\n    and pd within \"2020 2025\"\n    and not pa=basf\n"}
 
 # CPC subclass + inventor + freshness
-search(kind="patent", q='cpc=B01J27/24 and in="smith j" and pd within "2020 2026"')
+search {"t": "patent", "q": "cpc=B01J27/24 and in=\"smith j\" and pd within \"2020 2026\""}
 
 # Granted EP only (B-suffix kind codes)
-search(kind="patent", q='pn=EP* and kind="B*"')
+search {"t": "patent", "q": "pn=EP* and kind=\"B*\""}
 
 # Citation-graph: prior art that cites a known publication
-search(kind="patent", q='ct=EP1234567 and pd within "2024 2026"')
+search {"t": "patent", "q": "ct=EP1234567 and pd within \"2024 2026\""}
 
 # Joint patents — single-applicant queries miss these
-search(kind="patent", q='pa="university of limerick" and pa=intel')
+search {"t": "patent", "q": "pa=\"university of limerick\" and pa=intel"}
 
 # Specific family member
-search(kind="patent", q='pn=EP1234567 and kind="B*"')
+search {"t": "patent", "q": "pn=EP1234567 and kind=\"B*\""}
 ```
 
 ## Combine CQL with tag filters
 
 ```python
-search(
-    kind="patent",
-    q='ti=graphene and pd within "2020 2025"',
-    tags=["cpc:B01J27/24", "country:ep"],
-)
+search {"t": "patent", "q": "ti=graphene and pd within \"2020 2025\"", "tags": ["cpc:B01J27/24", "country:ep"]}
 # effective CQL sent to OPS:
 #   ti=graphene and pd within "2020 2025"
 #   and cpc=B01J27/24 and pact=EP
@@ -141,7 +130,7 @@ weeks (`2w`). `--max-per-pass` caps ingest per pass.
 New hits are ingested directly into the patent kind. Overflow past
 `--max-per-pass` is dropped and resurfaces next pass
 (oldest-publication-date first). Triage afterwards with
-`search(kind='patent', q='…')` against the freshly ingested rows.
+`search {"t": "patent", "q": "…"}` against the freshly ingested rows.
 
 Manage:
 
@@ -163,7 +152,7 @@ precis jobs watch-patents --name limerick-cat --delete
 - **`pa=` is right-anchored phrase.** `pa=siemens` matches
   "Siemens AG", "Siemens Energy". Pin with `pa="siemens ag"`.
 - **Endpoint-level rate limits.** Search and biblio have separate
-  quotas — search can lock out while `get(id=...)` still works.
+  quotas — search can lock out while `get {"path": "patent/get", "id": "<id>"}` still works.
 - **Paging caps at 100/page, 2000 total.** Over-asks are silently
   capped and noted in the response trailer.
 

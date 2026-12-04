@@ -2,7 +2,7 @@
 id: precis-fleet-help
 family: work
 title: precis — the fleet kind (agent fleet state, coordinator view)
-summary: kind='fleet' — one live row per agent tree plus one per host; collectors push reports, the coordinator reads the fisheye and sets assigned/slice/note
+summary: fleet — one live row per agent tree plus one per host; collectors push reports, the coordinator reads the fisheye and sets assigned/slice/note
 answers:
   - which agents are running, on which host, and what are they doing?
   - which agents need attention (dead, waiting, asking, quiet, context full)?
@@ -10,7 +10,7 @@ answers:
   - how do I record what an agent is assigned to?
   - how much quota is left per vendor?
   - why does a host show as stale?
-applies-to: kind='fleet'; scripts/fleet-report --push; sweeper dead-row retirement
+applies-to: fleet/get, fleet/search; scripts/fleet-report --push; sweeper dead-row retirement
 status: active
 tags: [workflow]
 kinds: [fleet]
@@ -24,11 +24,11 @@ Live state of the agent fleet. Not embedded, not searchable.
 ## Read
 
 ```
-get(kind='fleet')                    # EXCEPTIONS / READY / SHIPPING / WAITING / AGENTS / QUOTA
-get(kind='fleet', args={'project': 'precis-mcp', 'host': 'node-a'})
-get(kind='fleet', args={'state': 'all'})   # AGENTS incl. dead / quiet >24h rows (default hides them, with a count)
-get(kind='fleet', id='claude:node-a:precis-mcp:main')   # one row by key
-get(kind='fleet', id='fl123')                  # one row by handle
+get {"path": "fleet/get"}                    # EXCEPTIONS / READY / SHIPPING / WAITING / AGENTS / QUOTA
+get {"path": "fleet/get", "project": "precis-mcp", "host": "node-a"}
+get {"path": "fleet/get", "state": "all"}   # AGENTS incl. dead / quiet >24h rows (default hides them, with a count)
+get {"path": "fleet/get", "id": "claude:node-a:precis-mcp:main"}   # one row by key
+get {"path": "fleet/get", "id": "fl123"}                  # one row by handle
 ```
 
 AGENTS line: `vendor@host/project/tree tmux · state · quiet · purpose ·
@@ -91,11 +91,11 @@ renamed or moved tree gets a new key; the old row goes `dead` and is retired
 ## Write
 
 ```
-put(kind='fleet', mode='report', args={'host': 'node-a', 'report': <fleet-report --json>})
-edit(kind='fleet', id='fl123', mode='replace', args={'assigned': 'gr12345', 'note': 'blocked on review'})
+create {"path": "fleet/put", "mode": "report", "host": "node-a", "report": {"...": "..."}}  # report: the fleet-report --json object
+create {"path": "fleet/edit", "id": "fl123", "mode": "replace", "assigned": "gr12345", "note": "blocked on review"}
 ```
 
-`put` takes only `mode='report'`. `edit` takes only `assigned`, `slice`,
+`fleet/put` takes only `mode='report'`. `fleet/edit` takes only `assigned`, `slice`,
 `note` (`''` clears); a report never overwrites them, and reporter-owned
 fields are refused.
 

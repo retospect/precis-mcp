@@ -35,6 +35,7 @@ from typing import Any, ClassVar
 
 from precis.errors import BadInput
 from precis.handlers._numeric_ref import NumericRefHandler
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import KindSpec
 from precis.response import Response
 from precis.store import Tag
@@ -53,10 +54,10 @@ def _validate_target(target: str) -> None:
     t = target.strip()
     if not t:
         raise BadInput(
-            "target= is required for kind='message'",
+            "target= is required for the message kind",
             next=[
                 "target='discord/<guild>/<channel>/<thread>'",
-                "get(kind='skill', id='precis-message-help') for the full surface",
+                'get {"path": "skill/get", "id": "precis-message-help"} for the full surface',
             ],
         )
     if not any(t.startswith(p) for p in _VALID_TARGET_PREFIXES):
@@ -64,7 +65,7 @@ def _validate_target(target: str) -> None:
             f"unsupported target transport in {target!r}",
             next=[
                 "target='discord/<guild>/<channel>/<thread>'",
-                "get(kind='skill', id='precis-message-help') for the full surface",
+                'get {"path": "skill/get", "id": "precis-message-help"} for the full surface',
             ],
         )
 
@@ -74,8 +75,8 @@ class MessageHandler(NumericRefHandler):
         kind="message",
         title="Message",
         description=(
-            "Proactive outbound message. put(kind='message', "
-            "target='discord/<g>/<c>/<t>', text='...') stores the ref "
+            'Proactive outbound message. create {"path": "message/put", "target": "discord/<g>/<c>/<t>", "text": "..."}'
+            " stores the ref "
             "and fires pg_notify('precis.messages'); asa_bot LISTENs "
             "and delivers. Every send is searchable history."
         ),
@@ -154,7 +155,7 @@ class MessageHandler(NumericRefHandler):
                 f"put on existing message id={id!r} is not supported",
                 next=[
                     "messages are immutable once queued; create a new one",
-                    "get(kind='skill', id='precis-message-help') for the full surface",
+                    'get {"path": "skill/get", "id": "precis-message-help"} for the full surface',
                 ],
             )
         # mode= rejection: KindSpec.modes=() on this handler (gr343755)
@@ -163,27 +164,27 @@ class MessageHandler(NumericRefHandler):
         if untags is not None:
             raise BadInput(
                 "untags= is not accepted on put",
-                next="use tag(kind='message', id=N, remove=[...])",
+                next='use create {"path": "message/tag", "id": "<N>", "remove": []}',
             )
         if unlink is not None:
             raise BadInput(
                 "unlink= is not accepted on put",
-                next="use link(kind='message', id=N, mode='remove')",
+                next='use create {"path": "message/link", "id": "<N>", "mode": "remove"}',
             )
         if text is None or not str(text).strip():
             raise BadInput(
-                "put(kind='message') requires text= (the message body)",
+                'create {"path": "message/put"} requires text= (the message body)',
                 next=[
-                    "put(kind='message', text='hi', target='discord/<g>/<c>/<t>')",
-                    "get(kind='skill', id='precis-message-help') for the full surface",
+                    'create {"path": "message/put", "text": "hi", "target": "discord/<g>/<c>/<t>"}',
+                    'get {"path": "skill/get", "id": "precis-message-help"} for the full surface',
                 ],
             )
         if target is None:
             raise BadInput(
-                "put(kind='message') requires target=",
+                'create {"path": "message/put"} requires target=',
                 next=[
-                    "put(kind='message', text='...', target='discord/<g>/<c>/<t>')",
-                    "get(kind='skill', id='precis-message-help') for the full surface",
+                    'create {"path": "message/put", "text": "...", "target": "discord/<g>/<c>/<t>"}',
+                    'get {"path": "skill/get", "id": "precis-message-help"} for the full surface',
                 ],
             )
         _validate_target(str(target))
@@ -220,8 +221,7 @@ class MessageHandler(NumericRefHandler):
             raise BadInput(
                 "rel= requires link= on create",
                 next=(
-                    "put(kind='message', text='...', target='...', "
-                    "link='conv:discord/...', rel='derived-from')"
+                    'create {"path": "message/put", "text": "...", "target": "...", "link": "conv:discord/...", "rel": "derived-from"}'
                 ),
             )
         relation = validate_relation(rel, store=self.store)
@@ -299,21 +299,21 @@ class MessageHandler(NumericRefHandler):
         if status not in ("sent", "failed", "expired"):
             raise BadInput(
                 f"status={status!r} not accepted; use 'sent', 'failed' or 'expired'",
-                next="put(kind='message', id=N, status='sent'|'failed'|'expired')",
+                next='create {"path": "message/put", "id": "<N>", "status": "<sent|failed|expired>"}',
             )
         try:
             ref_id = int(id)
         except (TypeError, ValueError):
             raise BadInput(
                 f"message id must be numeric, got {id!r}",
-                next="put(kind='message', id=<N>, status='sent') with the "
+                next='create {"path": "message/put", "id": "<N>", "status": "sent"} with the '
                 "integer id from the queued ack",
             ) from None
         ref = self.store.get_ref(kind=self.kind, id=ref_id)
         if ref is None:
             raise BadInput(
                 f"no message with id={ref_id}",
-                next=f"get(kind='message', id={ref_id}) to confirm; the stamp "
+                next=f"{render_verb('get', 'message', id=ref_id)} to confirm; the stamp "
                 "applies only to a queued message",
             )
         updates: dict[str, Any] = {"status": status}
@@ -334,12 +334,15 @@ class MessageHandler(NumericRefHandler):
             body += f" → {target}"
         body += render_next_section(
             [
-                (f"get(kind='message', id={ref_id})", "read the queued message"),
                 (
-                    f"delete(kind='message', id={ref_id})",
+                    f"{render_verb('get', 'message', id=ref_id)}",
+                    "read the queued message",
+                ),
+                (
+                    f"{render_verb('delete', 'message', id=ref_id)}",
                     "cancel before delivery",
                 ),
-                ("get(kind='message', id='/recent')", "list recent sends"),
+                ('get {"path": "message/get", "id": "/recent"}', "list recent sends"),
             ]
         )
         return Response(body=body, ref_id=ref_id)

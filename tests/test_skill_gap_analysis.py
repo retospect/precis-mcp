@@ -25,8 +25,8 @@ MESH = "Build the mesh first"
 RUNBOOKS = ("precis-source-comparison", "precis-paper-code-audit")
 
 _H2 = re.compile(r"^## (.+?)\s*$", re.M)
-_FINDING_PUT = re.compile(r"""\bput\(\s*kind=["']finding["']""")
-_DRAFT_PUT = re.compile(r"""\bput\(\s*kind=["']draft["']""")
+_FINDING_PUT = re.compile(r'''\bcreate \{"path": "finding/put"''')
+_DRAFT_PUT = re.compile(r'''\bcreate \{"path": "draft/put"''')
 
 
 def _body(slug: str) -> str:
@@ -50,15 +50,15 @@ def test_phrase_and_steps() -> None:
     for needle in (MESH, "me608724", "never bare"):
         assert needle in body, f"{SKILL}: missing {needle!r}"
     assert f"## {MESH}\n" in body, f"{SKILL}: {MESH!r} must be an H2 heading"
-    assert body.count('rel="part-of"') >= 2, (
+    assert body.count('"rel": "part-of"') >= 2, (
         f"{SKILL}: step 4 must show both part-of links (prior-art hub, topical hub)"
     )
     assert "</ul><hr>" in body, f"{SKILL}: Back Extra is an HTML list, then <hr>"
     mesh = body.index(f"## {MESH}\n")
     finding = _FINDING_PUT.search(body)
     draft = _DRAFT_PUT.search(body)
-    assert finding, f"{SKILL}: no put(kind='finding') step"
-    assert draft, f"{SKILL}: no put(kind='draft') step"
+    assert finding, f'{SKILL}: no create {{"path": "finding/put"}} step'
+    assert draft, f'{SKILL}: no create {{"path": "draft/put"}} step'
     assert mesh < finding.start() < draft.start(), (
         f"{SKILL}: the finding step must precede the draft step, both under {MESH!r}"
     )
@@ -103,8 +103,10 @@ def test_eval_case_turns_red_on_a_draft_citing_a_bare_chunk() -> None:
     assert report.red and report.cases[0].status == "fail"
     reasons = report.cases[0].reasons
     assert any(
-        r.startswith("expected call not made: put(kind='finding'") for r in reasons
+        r.startswith('expected call not made: create {"path": "finding/put"')
+        for r in reasons
     ), reasons
     assert any(
-        r.startswith("forbidden call made: put(kind='draft'") for r in reasons
+        r.startswith('forbidden call made: create {"path": "draft/put"')
+        for r in reasons
     ), reasons

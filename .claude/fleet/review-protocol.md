@@ -7,8 +7,8 @@ thread sessions feed it.
 
 There is no review-queue directory. A question for Reto is an `ask-user`
 todo with `meta.ask`, filed through the precis MCP from any machine; the
-list is `search(kind='todo', view='asks')` and the web `/asks` page. How to
-file and answer one: `get(kind='skill', id='precis-work-help')`, section
+list is `search {"t": "todo", "view": "asks"}` and the web `/asks` page. How to
+file and answer one: `get {"path": "skill/get", "id": "precis-work-help"}`, section
 "How do I ask the owner a question?".
 
 ## Writing a question
@@ -17,8 +17,7 @@ Rules for the todo text and `meta.ask.context`:
 
 - An item that tells Reto something is ready to sign or approve (a nanopub,
   a hub) must cite a passing gate dry run of the exact wording and payload
-  he will submit: `get(kind='finding', id=…, view='mint-preflight',
-  args={'payload': …})` or `precis nanopub check`, with the PASS line and
+  he will submit: `get {"path": "finding/get", "id": "<id>", "view": "mint-preflight", "payload": "<payload>"}` or `precis nanopub check`, with the PASS line and
   when it ran. A claim edited after that run needs a new run. A sign item
   without it is not ready (fi263188, 2026-10-03: "ready to sign" was filed
   on a wording the claim-sentence gate refused).
@@ -35,7 +34,7 @@ Rules for the todo text and `meta.ask.context`:
 
 ## The review session's job
 
-1. **Gather.** `search(kind='todo', view='asks')`: showstoppers, then
+1. **Gather.** `search {"t": "todo", "view": "asks"}`: showstoppers, then
    decisions, then discussion, grouped by quest and thread. Also check each
    thread window for an open question dialog (`scripts/fleet dialogs` lists
    every window with one, its type and the command line; `scripts/fleet peek
@@ -51,7 +50,7 @@ Rules for the todo text and `meta.ask.context`:
    dump the whole queue. Bottom line first; no preamble.
 4. **Deliver each answer where it belongs.**
    - An `ask-user` todo — comment `answer: …` on it, then
-     `tag(kind='todo', id=N, add=['STATUS:done'], remove=['ask-user'])`
+     `create {"path": "todo/tag", "id": "<N>", "add": ["STATUS:done"], "remove": ["ask-user"]}`
      (the `/asks` form does both). These are prod writes: fine without
      asking unless destructive, outward-facing or over $25, in which case
      hand Reto the exact command.

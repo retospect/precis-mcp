@@ -138,7 +138,9 @@ class _StubClient(PrecisClient):
 
     _result: dict[str, Any]
 
-    async def request(self, method: str, params: dict[str, Any]) -> Any:
+    async def request(
+        self, method: str, params: dict[str, Any], *, legacy_call: bool = False
+    ) -> Any:
         return self._result
 
 

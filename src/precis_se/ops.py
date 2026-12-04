@@ -2348,7 +2348,7 @@ def _vet_measurand(
         raise OpError(
             f"{opname} 'measurand' needs the term taxonomy, and this tree "
             "carries no measurand resolver — apply it through put/edit "
-            "(kind='se')"
+            "on the se kind (`se/put`, `se/edit`)"
         )
     try:
         return tree.measurands(raw)

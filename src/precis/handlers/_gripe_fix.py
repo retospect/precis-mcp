@@ -41,6 +41,7 @@ from typing import Any
 from psycopg.errors import ForeignKeyViolation, UniqueViolation
 
 from precis.errors import BadInput, Upstream
+from precis.mcpd.verbcall import render_verb
 from precis.store import Tag
 from precis.store.types import ChunkInsert, ChunkRow, Ref
 from precis.utils.handle_registry import try_format
@@ -83,10 +84,17 @@ _TERMINAL = frozenset({"done", "wontfix"})
 _SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _NO_SPACE_RE = re.compile(r"^\S{1,120}$")
-_EDIT_NEXT = (
-    "edit(kind='gripe', id={id}, mode='fix', args={{'batch': '<slug>', "
-    "'brief': '<text>'}})"
-)
+
+
+def _edit_next(ref_id: Any) -> str:
+    return render_verb(
+        "edit",
+        "gripe",
+        id=ref_id,
+        mode="fix",
+        batch="<slug>",
+        brief="<text>",
+    )
 
 
 @dataclass(frozen=True)
@@ -398,7 +406,7 @@ def render_fix_view(ref: Ref, state: FixState, head: str) -> str:
     line = card_line(state)
     lines.append(line or "fix: not in the gripe-fix loop")
     if not state.in_loop:
-        lines.append("start: " + _EDIT_NEXT.format(id=ref.id))
+        lines.append("start: " + _edit_next(ref.id))
         return "\n".join(lines)
     for kind in FIX_KINDS:
         ev = state.newest_of(kind)
@@ -458,14 +466,13 @@ def render_queue(
     if not shown:
         lines.append("" if not live else "\nno rows match the filter")
         if not live:
-            lines.append("no gripes in the loop — " + _EDIT_NEXT.format(id="<id>"))
+            lines.append("no gripes in the loop — " + _edit_next("<id>"))
     lines += [
         "",
         "filters: args={'queue': '<" + "|".join(QUEUES) + ">', 'host': '<host>', "
         "'batch': '<slug>'}",
-        "next: get(kind='gripe', id=<id>, view='fix') · get(kind='gripe', "
-        "id='/batch', args={'batch': '<slug>'}) · edit(kind='gripe', id=[...], "
-        "mode='fix', args={...})",
+        'next: get {"path": "gripe/get", "id": "<id>", "view": "fix"} · get {"path": "gripe/get", "id": "/batch", "batch": "<slug>"}'
+        ' · create {"path": "gripe/edit", "id": [], "mode": "fix"}',
     ]
     return "\n".join(lines)
 
@@ -496,12 +503,12 @@ def render_batches(states: list[FixState]) -> str:
             bits.append("landed " + ",".join(landed))
         lines.append("  ".join(bits))
     if not by_batch:
-        lines.append("no gripes in the loop — " + _EDIT_NEXT.format(id="<id>"))
+        lines.append("no gripes in the loop — " + _edit_next("<id>"))
     lines += [
         "",
-        "next: get(kind='gripe', id='/batch', args={'batch': '<slug>'}) — the "
+        'next: get {"path": "gripe/get", "id": "/batch", "batch": "<slug>"} — the '
         "brief in force and every member's body and comments (a builder's "
-        "file) · get(kind='gripe', id='/queue')",
+        'file) · get {"path": "gripe/get", "id": "/queue"}',
     ]
     return "\n".join(lines)
 
@@ -521,7 +528,9 @@ def render_batch(
     ]
     if not members:
         lines.append(
-            "no gripe carries batch:" + batch + " — get(kind='gripe', id='/batch') "
+            "no gripe carries batch:"
+            + batch
+            + ' — get {"path": "gripe/get", "id": "/batch"} '
             "lists the live batches"
         )
         return "\n".join(lines)
@@ -534,8 +543,7 @@ def render_batch(
             by_text.setdefault(ev.text.strip(), []).append(s.ref_id)
     if not by_text:
         lines.append(
-            "brief: none yet — edit(kind='gripe', id=[...], mode='fix', "
-            "args={'brief': '<text>'})"
+            'brief: none yet — create {"path": "gripe/edit", "id": [], "mode": "fix", "brief": "<text>"}'
         )
     for text, ids in by_text.items():
         scope = "all" if len(ids) == len(members) else ", ".join(handle(i) for i in ids)
@@ -582,11 +590,11 @@ class FixPatch:
 
 def validate_patch(ref_id: Any, raw: dict[str, Any]) -> FixPatch:
     """Parse and check every key before any write (mcp-authoring rule 5)."""
-    nxt = _EDIT_NEXT.format(id=ref_id if ref_id is not None else "<id>")
+    nxt = _edit_next(ref_id if ref_id is not None else "<id>")
     unknown = sorted(k for k, v in raw.items() if k not in EDIT_KEYS and v is not None)
     if unknown:
         raise BadInput(
-            f"edit(kind='gripe', mode='fix') does not take {unknown}",
+            f'create {{"path": "gripe/edit", "mode": "fix"}} does not take {unknown}',
             options=list(EDIT_KEYS),
             next=nxt,
         )
@@ -602,7 +610,7 @@ def validate_patch(ref_id: Any, raw: dict[str, Any]) -> FixPatch:
         vals[k] = v.strip()
     if not vals:
         raise BadInput(
-            "edit(kind='gripe', mode='fix') needs at least one key",
+            'create {"path": "gripe/edit", "mode": "fix"} needs at least one key',
             options=list(EDIT_KEYS),
             next=nxt,
         )
@@ -610,7 +618,7 @@ def validate_patch(ref_id: Any, raw: dict[str, Any]) -> FixPatch:
     if batch and not _SLUG_RE.match(batch):
         raise BadInput(
             f"batch {batch!r} is not a slug (lowercase letters, digits, '.', '_', '-')",
-            next=_EDIT_NEXT.format(id=ref_id).replace("<slug>", batch.lower()),
+            next=_edit_next(ref_id).replace("<slug>", batch.lower()),
         )
     for k in ("host", "session", "tree"):
         v = vals.get(k)
@@ -631,22 +639,36 @@ def validate_patch(ref_id: Any, raw: dict[str, Any]) -> FixPatch:
             raise BadInput(
                 f"review verdict {vals['review']!r} is not one of {list(VERDICTS)}",
                 options=list(VERDICTS),
-                next=f"edit(kind='gripe', id={ref_id}, mode='fix', args={{'review': "
-                "'land', 'findings': '<what was checked>'})",
+                next=f"{render_verb('edit', 'gripe', id=ref_id, mode='fix', review='land', findings='<what was checked>')}",
             )
         vals["review"] = review
     if "findings" in vals and review is None:
         raise BadInput(
             "args['findings'] rides with args['review']",
-            next=f"edit(kind='gripe', id={ref_id}, mode='fix', args={{'review': "
-            "'fix', 'findings': '...'}})",
+            next=f"{
+                render_verb(
+                    'edit',
+                    'gripe',
+                    id=ref_id,
+                    mode='fix',
+                    review='fix',
+                    findings='<findings>',
+                )
+            }",
         )
     landed = vals.get("landed")
     if landed and not _SHA_RE.match(landed):
         raise BadInput(
             f"landed {landed!r} is not a 7-40 char lowercase hex sha",
-            next=f"edit(kind='gripe', id={ref_id}, mode='fix', args={{'landed': "
-            "'<sha on main>'}})",
+            next=f"{
+                render_verb(
+                    'edit',
+                    'gripe',
+                    id=ref_id,
+                    mode='fix',
+                    landed='<sha on main>',
+                )
+            }",
         )
     check = vals.get("check")
     if check:
@@ -661,9 +683,7 @@ def validate_patch(ref_id: Any, raw: dict[str, Any]) -> FixPatch:
             raise BadInput(
                 f"check line does not parse: {e}",
                 next=(
-                    f"edit(kind='gripe', id={ref_id}, mode='fix', args="
-                    "{'check': 'count job with tag=STATUS:succeeded and "
-                    "meta.job_type=gripe_validate >= 1'})"
+                    f"{render_verb('edit', 'gripe', id=ref_id, mode='fix', check='count job with tag=STATUS:succeeded and meta.job_type=gripe_validate >= 1')}"
                 ),
             ) from e
     return FixPatch(**vals)
@@ -717,7 +737,7 @@ def apply_patch(
         raise BadInput(
             f"gripe id={rid} is STATUS:{before.status} — a closed gripe takes no "
             "fix-loop state",
-            next=f"tag(kind='gripe', id={rid}, add=['STATUS:open']) to reopen, "
+            next=f"{render_verb('tag', 'gripe', id=rid, add=['STATUS:open'])} to reopen, "
             "then repeat the edit",
         )
     changes: list[str] = []
@@ -845,8 +865,8 @@ def apply_patch(
             ],
         ) from e
     return (
-        first + f"\nnext: get(kind='gripe', id={rid}, view='fix') · "
-        "get(kind='gripe', id='/queue')"
+        first + f"\nnext: {render_verb('get', 'gripe', id=rid, view='fix')} · "
+        'get {"path": "gripe/get", "id": "/queue"}'
     )
 
 

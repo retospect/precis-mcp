@@ -1,11 +1,10 @@
 # Runbook — skill-search-review (discoverability cadence)
 
-A recurring pass that asks one question: *when agents `search(kind='skill',
-q=…)`, do they find the right skill — and if not, what "search bits" (skill
+A recurring pass that asks one question: *when agents `search {"t": "skill", "q": "<q>"}`, do they find the right skill — and if not, what "search bits" (skill
 vocabulary, the matcher itself) would fix it?* Cadence is 30 days, enforced
 advisory-style by `scripts/skill-search-review` (surfaced in `/whatneedsdoing`,
 next to `token-review` / `db-thrash-review`). Skill search is the *fallback*
-discovery path — agents mostly `get(kind='skill', id='<slug>')` by known slug;
+discovery path — agents mostly `get {"path": "skill/get", "id": "<slug>"}` by known slug;
 they only search when they **don't** know the slug, i.e. exactly the novel-need
 case where discoverability matters most. So a small search volume still carries
 outsized signal.
@@ -18,7 +17,7 @@ due; you run the pass.
 
 ## Remit boundary
 
-This pass owns **discovery ranking**: does `search(kind='skill')` return the
+This pass owns **discovery ranking**: does `search {"t": "skill"}` return the
 right menu, and does the matcher rank it right. `surface-review` (14 d) owns
 the precis MCP surface itself; `token-review` (7 d) owns harness and agent
 behaviour. A skill that teaches a broken call is both a discovery and a
@@ -32,7 +31,7 @@ absent). Inside the window it's quiet. Run the pass when DUE, then
 `scripts/skill-search-review --stamp "<corpus size, headline, what shipped>"` —
 that resets the clock.
 
-Cold-skill audit: `get(kind='skill', view='usage')` lists every skill with its
+Cold-skill audit: `get {"path": "skill/get", "view": "usage"}` lists every skill with its
 last read (`GREATEST(last_recalled_at, last_viewed_at)` on its lazily minted
 anchor ref), family and open-concern count, coldest first.
 
@@ -41,7 +40,7 @@ anchor ref), family and open-concern count, coldest first.
 The `tool_calls` ledger (migration 0133, `src/precis/tool_ledger.py`) now
 records one row per verb call — but it carries **no payload, ever**
 (`input_keys` is argument *names* only, by design). So it tells you *how many*
-`search(kind='skill')` calls happened and what fraction errored, and nothing
+`search {"t": "skill"}` calls happened and what fraction errored, and nothing
 about the query text or the returned menu. It is the right denominator and the
 wrong corpus for this audit. `worker_logs` has no `mcp_calls` logger in prod,
 and `ref_events` only records corpus mutations. The queries themselves are
@@ -116,7 +115,7 @@ pass:
 A content word present in *most* skills' identity — `precis` (every slug),
 `help` (~90/140) — makes the single-word title boost fire near-catalogue-wide,
 collapsing the top to score ties broken by dict-insertion order, not relevance
-(e.g. bare `search(q='precis')`). This predates the 2026-07 tokenisation and
+(e.g. bare `search {"q": "precis"}`). This predates the 2026-07 tokenisation and
 the single-word identity path doesn't close it. Low impact (nobody searches a
 bare corpus-wide word), left as a documented edge, not fixed — a future pass
 could down-weight identity tokens whose document frequency exceeds some

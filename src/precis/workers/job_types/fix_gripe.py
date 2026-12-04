@@ -315,8 +315,7 @@ def _parse_repos_env(raw: str | None) -> dict[str, Path]:
 _FIX_LANE_OFF_NEXT = (
     "the fix_gripe lane is off on this process — the route that works "
     "is the gripe-fix loop (the owning thread's session fixes the "
-    "gripe in its own worktree): get(kind='skill', "
-    "id='precis-gripe-loop-help')"
+    'gripe in its own worktree): get {"path": "skill/get", "id": "precis-gripe-loop-help"}'
 )
 
 

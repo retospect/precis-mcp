@@ -42,9 +42,7 @@ surface the human's "around here…" box files into, so the editor picks
 it up on its next tick:
 
 ```python
-put(kind='todo',
-    meta={'anchor': 'dc<id>'},     # the chunk the finding is about
-    text='<what is wrong> — <the specific fix to make>')
+create {"path": "todo/put", "meta": {"anchor": "dc<id>"}, "text": "<what is wrong> — <the specific fix to make>"}  # the chunk the finding is about
 ```
 
 Rules that make a finding actionable:
@@ -70,7 +68,7 @@ Rules that make a finding actionable:
 
 ## Stay read-only on the draft
 
-Do **not** `edit`/`delete`/`put(kind='draft', …)` the chunks themselves
+Do **not** `draft/edit`/`draft/delete`/`draft/put` the chunks themselves
 and do **not** rewrite the prose — the editor does that from your change
 requests. You may `get`/`search` to read more of the draft or the corpus
 to ground a finding. If the section is clean against your persona, file no

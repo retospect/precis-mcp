@@ -1,7 +1,7 @@
 ---
 id: precis-relations
 family: core
-title: precis — relation vocabulary for link(rel=)
+title: precis — relation vocabulary for the link action's rel
 summary: closed relation vocabulary — cites, supports, disputes, contradicts, derived-from, blocks, retracts, corrects
 answers:
   - which relation do I use to link two refs — cites, supports, or something else?
@@ -11,14 +11,14 @@ answers:
   - how do I mark one ref as derived from another?
   - how do I block one todo on another?
   - how do I record a retraction or correction relation?
-applies-to: link (rel=), put (rel= on create)
+applies-to: <kind>/link (rel), <kind>/put (rel on create)
 tags: verbs
 status: active
 ---
 
-# precis-relations — relation vocabulary for `link(rel=)`
+# precis-relations — relation vocabulary for `rel`
 
-Relations agents write with `link(rel=…)` default to `related-to`.
+Relations agents write with `<kind>/link` default to `related-to`.
 Unknown slugs raise `BadInput` with options and near-match suggestions.
 `duplicate-of`/`duplicate`/`dup-of`/`dupe-of` normalise to
 `superseded-by` (dup → keeper), and `duplicated-by` to `supersedes`.
@@ -41,7 +41,7 @@ For link mechanics and target grammar, see `precis-link-help`.
 | `derived-from` | `derived-into` | A was produced from B (summary, distillation, chase result). |
 | `refines` | (none) | A is a higher-fidelity treatment of the same object as B — no inverse (advisory only). Two independent uses: a sharper/reworded taproot claim hub → the coarser claim hub it refines; a verify-tier (coadsorbed) reaction `pathway` → its neb-tier (parked) sibling on the same catalyst candidate. |
 | `conjunct-of` | (none) | Taproot only: A (an atomic claim hub) is one conjunct of B (the composite hub bundling it) — no inverse, advisory-only, written by the taproot decomposition, not hand-authored. |
-| `explains` | (none) | Taproot only: A (a claim hub stating a mechanism/cause) explains B (the claim hub it is the "because" of) — directed A → B, no inverse, no cycles, advisory-only: no evidence flows along it and it never feeds trust or the cite fallback. Written by the taproot causal split, or `link(rel='explains')` on a claim hub. |
+| `explains` | (none) | Taproot only: A (a claim hub stating a mechanism/cause) explains B (the claim hub it is the "because" of) — directed A → B, no inverse, no cycles, advisory-only: no evidence flows along it and it never feeds trust or the cite fallback. Written by the taproot causal split, or `"rel": "explains"` on `finding/link` of a claim hub. |
 | `generalises` | `specialises` | A is the broader abstraction of B. |
 
 ## Memory ↔ memory — hub, thread and duplicate edges
@@ -52,7 +52,7 @@ For link mechanics and target grammar, see `precis-link-help`.
 |---|---|
 | `part-of` | membership: node → its `section:index` hub, or a detail node → its summary node. Exactly one per node — hand-written. |
 | `qualifies` | a `section:gotchas` node → the `section:threads` node it applies to (the thread reads `qualified-by`). |
-| `supersedes` | new node → the old it replaces, then `delete` the old — the edge is the record, never prose alone. |
+| `supersedes` | new node → the old it replaces, then `destroy` the old — the edge is the record, never prose alone. |
 | `derived-from` | a distilled note → its source (perplexity cache, paper, thread). |
 | `related-to` | the default "see also" — but prefer a `[handle]` mention in the body, which materialises the same edge. |
 
@@ -80,7 +80,7 @@ and the write recipe: `precis-memory-help`; where each edge renders:
 | `has-prerequisite` | `prerequisite-of` | A (a concept) requires B first — the learning DAG, read B before A; acyclic. |
 | `represented-by` | `represents` | Card A (kind `anki`) renders concept B — stored `concept —represents→ card`; from the card side use this spelling (`represents` out of a card refuses). |
 | `entails` | `entailed-by` | A (an inference node) logically yields B (its conclusion lemma) — asserted, not proven; premises attach with `derived-from`. |
-| `qualifies` | `qualified-by` | A (a caveat node) limits/bounds B (the claim it caveats). Surfaced — never auto-discharged — by `get(view='argument')`. |
+| `qualifies` | `qualified-by` | A (a caveat node) limits/bounds B (the claim it caveats). Surfaced — never auto-discharged — by `get` with `"view": "argument"`. |
 | `cited-in` | (none) | Paper A is woven into and cited by document B (a topic dossier `draft`) — a `citation` exists. |
 | `corroborates` | (none) | Evidence A supports an existing point: either a claim hub (evidence edge) or a point already woven into a dossier, grouped with it. |
 | `superseded-in` | (none) | Paper A is subsumed by a later/review paper already integrated into document B; recorded, not separately woven. |
@@ -96,15 +96,15 @@ and the write recipe: `precis-memory-help`; where each edge renders:
 | `used-in` | `made-of` | Material A is used in component B. |
 | `selects` | (none) | A memory selection record chooses a part or component; part selection only. |
 | `rejects` | (none) | A memory selection record rejects a part or component; requires nonblank `meta.reason`. |
-| `considered` | (none) | A scope (memory, quest, research node) was judged against a source: `meta={'verdict': …, 'reason': …, 'depth': …}` records the "checked, does not fit because" verdict (judgments land in the `considerations` history); `depth='none'` is acquisition state, not rejection. Read the ledger: `get(id=N, view='considerations')` on the scope. |
+| `considered` | (none) | A scope (memory, quest, research node) was judged against a source: `"meta": {"verdict": …, "reason": …, "depth": …}` records the "checked, does not fit because" verdict (judgments land in the `considerations` history); `depth='none'` is acquisition state, not rejection. Read the ledger with `"view": "considerations"` on the scope. |
 | `quantifies` | `quantified-by` | Paper chunk A states a number for measurand taxon B. One shared edge per chunk and measurand; each measure keeps its own span. Written by measure extraction (see `precis-measure-help`), never by hand. |
-| `datasheet-of` | `has-datasheet` | Datasheet A documents part B. `edit(kind='datasheet', part_lcsc='C25804')` writes it. |
+| `datasheet-of` | `has-datasheet` | Datasheet A documents part B. `create {"path": "datasheet/edit", "part_lcsc": "C25804"}` writes it. |
 | `part-of` | `contains` | Memory → hub or summary (see above). SI ingest also links a supplementary PDF's paper ref → parent paper with `meta.role='supplement'`; the SI cites as the parent. No dedicated `supplements`/`has-supplement` pair yet. |
 
 ## Which endpoints does a relation accept?
-## Why did link() refuse my rel= — wrong kind, second draft, or a cycle?
+## Why did a link refuse my rel — wrong kind, second draft, or a cycle?
 
-A few relations carry a constraint `link()` and a creating `put(link=)`
+A few relations carry a constraint that `<kind>/link` and a `<kind>/put` carrying `link`
 enforce. Every other relation accepts any two refs.
 
 | `rel=` | domain (source kind) | range (target kind) | functional | acyclic |
@@ -140,7 +140,7 @@ A refusal names the relation, the offending end and what it accepts:
   disagreement).
 - `'draft-of' is functional: todo:9 already has draft:12` — work on the
   existing one, or free the slot first with
-  `link(..., rel='draft-of', mode='remove')` on the old edge, then add the
+  `create {"path": "draft/link", "id": "<old>", "target": "todo:9", "rel": "draft-of", "mode": "remove"}` on the old edge, then add the
   new one.
 - `'serves' would form a cycle: quest:3 already reaches quest:7` — the
   target is above the source in the chain; pick one that is not.
@@ -154,11 +154,10 @@ Inverse slugs are automatic and checked as the relation they mirror
 `rejected-after`, `selects`, `rejects`, `considered`, `cited-in`,
 `corroborates`, `superseded-in` and `off-topic-for` have no inverse.
 Read paper dispositions from the dossier with
-`get(kind='draft', id=<dossier-slug>, view='integration')`.
+`get {"path": "draft/get", "id": "<dossier-slug>", "view": "integration"}`.
 
-For part selection, use `link(kind='memory', id=<record>,
-target='part:C123', rel='rejects', meta={'reason': '<why rejected>'})`.
-`get(kind='pcb', id='<board>#<REFDES>')` lists the catalog part's current
+For part selection, use `create {"path": "memory/link", "id": "<record>", "target": "part:C123", "rel": "rejects", "meta": {"reason": "<why rejected>"}}`.
+`get {"path": "pcb/get", "id": "<board>#<REFDES>"}` lists the catalog part's current
 selection records, selects before rejects. See [[precis-pcb-design-flow-help]].
 
 ## Cite a paper from a memory or another paper
@@ -166,11 +165,7 @@ selection records, selects before rejects. See [[precis-pcb-design-flow-help]].
 ## How do I capture a citation edge?
 
 ```python
-link(kind="memory", id=42, target="pa<id>", rel="cites")  # ref handle
-
-link(
-    kind="memory", id=42, target="pc38", rel="cites"
-)  # chunk handle — cite a specific block
+create {"path": "memory/link", "id": 42, "target": "pa<id>", "rel": "cites"}  # chunk handle: one block
 ```
 
 Use `cites` for any reference edge — bibliographic citation, in-body
@@ -183,9 +178,9 @@ one paragraph. Lead targets with the ref/chunk **handle** (`pa<id>`,
 ## I have a memory that agrees (or argues against) a paper
 
 ```python
-link(kind="memory", id=89, target="pa5", rel="supports")
+create {"path": "memory/link", "id": 89, "target": "pa5", "rel": "supports"}
 
-link(kind="memory", id=89, target="pa6", rel="disputes")
+create {"path": "memory/link", "id": 89, "target": "pa6", "rel": "disputes"}
 ```
 
 `supports` / `disputes` carry an evidential claim — stronger than
@@ -203,9 +198,7 @@ any two ref kinds (the constraint table above names the one fileable
 ## Mark one ref as derived from another
 
 ```python
-link(kind="memory", id=12, target="pa5", rel="derived-from")
-
-link(kind="perplexity-research", id=88, target="todo:14", rel="derived-from")
+create {"path": "memory/link", "id": 12, "target": "pa5", "rel": "derived-from"}
 ```
 
 `derived-from` records that A's content was produced from B —
@@ -215,13 +208,7 @@ summaries, distillations, chase outputs, manual notes.
 ## A is broader / narrower than B
 
 ```python
-link(
-    kind="memory", id=51, target="memory:23", rel="generalises"
-)  # 51 is the broader claim
-
-link(
-    kind="memory", id=23, target="memory:51", rel="specialises"
-)  # equivalent edge from the other side
+create {"path": "memory/link", "id": 51, "target": "memory:23", "rel": "generalises"}  # 51 is the broader claim
 ```
 
 Use between concept-bearing refs (memory, anki, paper). The auto-mirror
@@ -232,9 +219,7 @@ means writing one direction makes the other queryable.
 ## A can't start until B is done
 
 ```python
-link(kind="todo", id=141, target="todo:158", rel="blocked-by")
-
-link(kind="todo", id=158, target="gripe:7", rel="blocks")
+create {"path": "todo/link", "id": 141, "target": "todo:158", "rel": "blocked-by"}
 ```
 
 `blocks` / `blocked-by` sequences the work (gr656970): either kind on
@@ -247,11 +232,7 @@ one DAG across every kind — an edge that would close a loop is refused
 ## A retracts / corrects / raises concern about B
 
 ```python
-link(kind="memory", id=7, target="pa7", rel="retracts")
-
-link(kind="paper", id="corrigendum-slug", target="pa8", rel="corrects")
-
-link(kind="memory", id=8, target="pa9", rel="raises-concern-about")
+create {"path": "memory/link", "id": 7, "target": "pa7", "rel": "retracts"}
 ```
 
 These attach a provenance notice to the affected ref. The renderer
@@ -264,24 +245,19 @@ surfaces the inverse (`retracted-by`, `corrected-by`,
 ```python
 # premises attach to the inference with derived-from (reused, not a new
 # relation — "the inference was produced from its premises")
-link(
-    kind="memory",
-    id=501,  # the kind:inference node
-    target="me<lemma-A-id>",
-    rel="derived-from",
-)
-link(kind="memory", id=501, target="me<lemma-B-id>", rel="derived-from")
+create {"path": "memory/link", "id": 501, "target": "me<lemma-A-id>", "rel": "derived-from"}  # the kind:inference node
+create {"path": "memory/link", "id": 501, "target": "me<lemma-B-id>", "rel": "derived-from"}
 
 # the inference entails its conclusion — a fresh, reusable kind:lemma
-link(kind="memory", id=501, target="me502", rel="entails")
+create {"path": "memory/link", "id": 501, "target": "me502", "rel": "entails"}
 
 # a caveat qualifies the claim it limits
-link(kind="memory", id="<caveat-id>", target="me<lemma-or-finding-id>", rel="qualifies")
+create {"path": "memory/link", "id": "<caveat-id>", "target": "me<lemma-or-finding-id>", "rel": "qualifies"}
 ```
 
 Both pairs auto-mirror like every other directed relation here —
 `entailed-by` and `qualified-by` are queryable from the target's side
-without a second `link()` call. Full workflow (stating lemmas, the
+without a second link call. Full workflow (stating lemmas, the
 `meta.rule`/`meta.warrant` operator vocabulary, reading the proof tree,
 caveat propagation): `precis-argument-help`.
 
@@ -289,7 +265,7 @@ caveat propagation): `precis-argument-help`.
 ## I want to nudge a reader toward B without claiming a stronger edge
 
 ```python
-link(kind="memory", id=42, target="pa5", rel="see-also")
+create {"path": "memory/link", "id": 42, "target": "pa5", "rel": "see-also"}
 ```
 
 `see-also` is asymmetric with **no** inverse. Use for "while reading A,
@@ -301,19 +277,14 @@ shape — no inverse — with a different semantic.)
 ## Mark a paper as woven-in / corroborating / superseded / rejected
 
 ```python
-link(
-    kind="paper",
-    id="wang2020state",
-    target="draft:mof-review~current-state",
-    rel="cited-in",
-)  # woven into that section, cited
-link(kind="paper", id="miller23", target="draft:mof-review", rel="off-topic-for")
+create {"path": "paper/link", "id": "wang2020state", "target": "draft:mof-review~current-state", "rel": "cited-in"}  # woven into that section, cited
+create {"path": "paper/link", "id": "miller23", "target": "draft:mof-review", "rel": "off-topic-for"}
 ```
 
 Direction is always **paper → dossier** (the `draft`); the optional
 target selector (`~<section>`) anchors the disposition to one section.
 No inverse — read a dossier's ledger from the dossier side:
-`get(kind='draft', id='mof-review', view='integration')` (INTEGRATED,
+`get {"path": "draft/get", "id": "mof-review", "view": "integration"}` (INTEGRATED,
 grouped by section, vs PENDING — `topic:`-tagged papers with no
 disposition edge yet). See me689904
 §"The integration ledger".
@@ -322,7 +293,7 @@ disposition edge yet). See me689904
 ## I just want a generic link, no specific claim
 
 ```python
-link(kind="memory", id=47, target="pa5")  # rel='related-to' by default
+create {"path": "memory/link", "id": 47, "target": "pa5"}  # rel='related-to' by default
 ```
 
 `related-to` is symmetric — querying from either side surfaces the
@@ -347,11 +318,11 @@ These rules apply to generated/computed writes with a model identity:
 
 ## See also
 
-- [[precis-link-help]] — link verb mechanics, target=, mode=
+- [[precis-link-help]] — link action mechanics, target=, mode=
 - [[precis-link-reason-help]] — writing the reason= on an edge
 - [[precis-memory-help]] — memory hubs, the write recipe
 - [[precis-tags]] — tag vocabulary (axes vs relations)
-- [[precis-overview]] — verbs and kinds
+- [[precis-overview]] — tools, paths and kinds
 - [[precis-todo-help]] — blocks/blocked-by workflow filter
 - [[precis-citation-help]] — verifier workflow for cites
 - [[precis-provenance-help]] — retraction/correction notices
@@ -392,6 +363,6 @@ trust, resolve a dispute, or authorize publication.
 
 ## Record prior-art decisions
 
-`link(kind="gripe", id=608714, target="pa57193", rel="inspired-by")`
+`create {"path": "gripe/link", "id": 608714, "target": "pa57193", "rel": "inspired-by"}`
 records adoption; `rejected-after` records rejection, with rationale in the
 source. Backlog files use stored `markdown` refs, not the read-only `md` index.

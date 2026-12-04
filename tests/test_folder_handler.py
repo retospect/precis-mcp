@@ -17,6 +17,7 @@ from precis.errors import BadInput, NotFound
 from precis.handlers.cad import CadHandler
 from precis.handlers.folder import FolderHandler
 from precis.handlers.todo import TodoHandler
+from precis.mcpd.verbcall import render_verb
 from tests.conftest import id_of
 from tests.hintcheck import assert_hints_round_trip
 
@@ -49,7 +50,7 @@ def test_get_empty_folder_renders_hints(folder: FolderHandler) -> None:
     fid = _mk(folder, "Empty")
     resp = folder.get(id=fid)
     assert "(empty)" in resp.body
-    assert "rel='parent'" in resp.body
+    assert '"rel": "parent"' in resp.body
 
 
 def test_no_folders_yet_hint(folder: FolderHandler) -> None:
@@ -78,7 +79,7 @@ def test_empty_folder_create_subfolder_hint_is_one_call(
     fid = _mk(folder, "Empty2")
     resp = folder.get(id=fid)
     assert "') then link(" not in resp.body
-    assert "put(kind='folder', text='<name>')" in resp.body
+    assert 'create {"path": "folder/put", "text": "<name>"}' in resp.body
 
 
 def test_empty_folder_hints_round_trip_and_link_is_templated(
@@ -90,9 +91,9 @@ def test_empty_folder_hints_round_trip_and_link_is_templated(
     fid = _mk(folder, "Empty3")
     resp = folder.get(id=fid)
     hints = assert_hints_round_trip(resp.body, _dispatch(folder))
-    place_hint = next(h for h in hints if h.startswith("link("))
-    assert "id='<child-handle>'" in place_hint
-    assert f"target='folder:{fid}'" in place_hint
+    place_hint = next(h for h in hints if '"path": "<kind>/link"' in h)
+    assert '"id": "<child-handle>"' in place_hint
+    assert f'"target": "folder:{fid}"' in place_hint
 
 
 def test_folder_index_hints_round_trip_and_use_real_fid(
@@ -104,11 +105,11 @@ def test_folder_index_hints_round_trip_and_use_real_fid(
     fid = _mk(folder, "Root A")
     resp = folder.get()
     hints = assert_hints_round_trip(resp.body, _dispatch(folder))
-    get_hint = next(h for h in hints if h.startswith("get("))
-    assert get_hint == f"get(kind='folder', id={fid})"
-    link_hint = next(h for h in hints if h.startswith("link("))
-    assert "id='<child-handle>'" in link_hint
-    assert f"target='folder:{fid}'" in link_hint
+    get_hint = next(h for h in hints if h.startswith("get {"))
+    assert get_hint == f"{render_verb('get', 'folder', id=fid)}"
+    link_hint = next(h for h in hints if '"path": "<kind>/link"' in h)
+    assert '"id": "<child-handle>"' in link_hint
+    assert f'"target": "folder:{fid}"' in link_hint
 
 
 def test_edit_renames(folder: FolderHandler) -> None:

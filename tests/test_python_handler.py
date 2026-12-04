@@ -436,15 +436,15 @@ def test_get_unknown_symbol_suggests_close_match(handler: PythonHandler) -> None
         handler.get(id="r::pkg.WRONG.Greeter.greet")
     text = str(exc.value)
     assert "did you mean" in text
-    assert "get(kind='python', id='r::pkg.m.Greeter.greet')" in text
-    assert "search(kind='python'" in text
+    assert 'get {"path": "python/get", "id": "r::pkg.m.Greeter.greet"}' in text
+    assert 'search {"t": "python"' in text
 
 
 def test_get_unknown_symbol_fuzzy_leaf_match(handler: PythonHandler) -> None:
     """A misspelt leaf still surfaces the same-leaf-adjacent candidate."""
     with pytest.raises(NotFound) as exc:
         handler.get(id="r::pkg.m.Greeter.greett")
-    assert "id='r::pkg.m.Greeter.greet'" in str(exc.value)
+    assert '"id": "r::pkg.m.Greeter.greet"' in str(exc.value)
 
 
 def test_get_unknown_symbol_no_match_keeps_search_fallback(
@@ -455,7 +455,7 @@ def test_get_unknown_symbol_no_match_keeps_search_fallback(
         handler.get(id="r::pkg.m.ZZZZQQQ")
     text = str(exc.value)
     assert "did you mean" not in text
-    assert "search(kind='python'" in text
+    assert 'search {"t": "python"' in text
 
 
 def test_get_unknown_symbol_module_constant_points_at_lines(
@@ -482,9 +482,9 @@ def test_get_unknown_symbol_module_constant_points_at_lines(
         handler.get(id="r::pkg.m.LIMIT")
     text = str(exc.value)
     assert "module-level name" in text
-    assert "id='r/pkg/m.py~L1-L3'" in text
-    assert "view='source'" in text
-    assert "search(kind='python'" in text
+    assert '"id": "r/pkg/m.py~L1-L3"' in text
+    assert '"view": "source"' in text
+    assert 'search {"t": "python"' in text
 
 
 def test_get_unknown_symbol_import_reexport_names_real_qualname(
@@ -500,7 +500,7 @@ def test_get_unknown_symbol_import_reexport_names_real_qualname(
         handler.get(id="r::pkg.m2.helper")
     text = str(exc.value)
     assert "'helper' is imported into pkg.m2" in text
-    assert "get(kind='python', id='r::pkg.m.helper')" in text
+    assert 'get {"path": "python/get", "id": "r::pkg.m.helper"}' in text
 
 
 def test_get_unknown_symbol_external_import_names_it(handler: PythonHandler) -> None:
@@ -509,7 +509,7 @@ def test_get_unknown_symbol_external_import_names_it(handler: PythonHandler) -> 
         handler.get(id="r::pkg.m.join")
     text = str(exc.value)
     assert "'join' is imported into pkg.m (os.path.join)" in text
-    assert "id='r/pkg/m.py'" in text
+    assert '"id": "r/pkg/m.py"' in text
 
 
 def test_get_unknown_symbol_member_miss_offers_module_outline(
@@ -521,7 +521,7 @@ def test_get_unknown_symbol_member_miss_offers_module_outline(
         handler.get(id="r::pkg.m.NoSuchSymbol")
     text = str(exc.value)
     assert "pkg.m has no 'NoSuchSymbol' member" in text
-    assert "get(kind='python', id='r/pkg/m.py')" in text
+    assert 'get {"path": "python/get", "id": "r/pkg/m.py"}' in text
 
 
 def test_get_block_selector_resolves_local_symbol(handler: PythonHandler) -> None:
@@ -577,9 +577,9 @@ def test_search_view_refuses_with_get_directions(handler: PythonHandler) -> None
         handler.search(q="greet", scope="r", view="index")
     text = str(exc.value)
     assert "takes no view='index'" in text
-    assert "view= is a get() arg" in text
+    assert "view= is a get argument" in text
     nxt = str(exc.value.next)
-    assert "view='toc'" in nxt and "view='outline'" in nxt
+    assert '"view": "toc"' in nxt and '"view": "outline"' in nxt
 
 
 def test_search_no_match_includes_recovery_next_section(
@@ -595,7 +595,7 @@ def test_search_no_match_includes_recovery_next_section(
     assert "no python symbols match" in out.body
     # Structured recovery trailer must be present.
     assert "Next:" in out.body
-    assert "view='entries'" in out.body
+    assert '"view": "entries"' in out.body
     # Without a scope= the "widen to all repos" hint must NOT show —
     # we're already searching all repos.
     assert "widen to all repos" not in out.body
@@ -677,8 +677,8 @@ def test_search_pattern_still_empty_suggests_bare_hybrid_retry(
     the bare-symbol retry under the meaning-aware mode."""
     out = handler.search(q="zork midas frobnicate dingle", mode="pattern")
     assert "no python symbols match" in out.body
-    retry_line = next(ln for ln in out.body.splitlines() if "mode='hybrid'" in ln)
-    assert "q='frobnicate'" in retry_line  # longest token
+    retry_line = next(ln for ln in out.body.splitlines() if '"mode": "hybrid"' in ln)
+    assert '"q": "frobnicate"' in retry_line  # longest token
 
     def dispatch(verb: str, kwargs: dict) -> object:
         kwargs.pop("kind", None)
@@ -704,7 +704,7 @@ def test_search_pattern_single_token_miss_unchanged(
     trailer only — no bare-symbol retry (it would just echo q)."""
     out = handler.search(q="zzzsingle", mode="pattern")
     assert "no python symbols match" in out.body
-    assert "mode='hybrid'" not in out.body
+    assert '"mode": "hybrid"' not in out.body
     assert "Next:" in out.body
 
 
@@ -981,12 +981,12 @@ def test_search_no_match_bare_token_suggests_literal_mode(
     """gr520146: a token that missed as a symbol may be a string VALUE —
     the recovery trailer names mode='literal'."""
     out = handler.search(q="zzzfrobnicate")
-    assert "mode='literal'" in out.body
+    assert '"mode": "literal"' in out.body
 
 
 def test_search_no_match_phrase_skips_literal_hint(handler: PythonHandler) -> None:
     out = handler.search(q="some concept phrase zzznothing")
-    assert "mode='literal'" not in out.body
+    assert '"mode": "literal"' not in out.body
 
 
 # ---------------------------------------------------------------------------

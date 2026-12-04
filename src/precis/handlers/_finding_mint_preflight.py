@@ -29,6 +29,7 @@ from typing import Any
 
 from precis.errors import BadInput
 from precis.handlers._finding_hypothesis import META_PROPOSED_PAYLOAD
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.store import Store
 from precis.store.types import Ref
@@ -81,8 +82,7 @@ def render_mint_preflight(store: Store, ref: Ref, *, payload: Any = None) -> Res
         raise BadInput(
             f"payload must be a dict, got {type(payload).__name__}",
             next=(
-                "get(kind='finding', id='fi123', view='mint-preflight', "
-                "args={'payload': {'hypothesis': True, 'passages': [], ...}})"
+                'get {"path": "finding/get", "id": "fi123", "view": "mint-preflight", "payload": {"hypothesis": true, "passages": []}}'
             ),
         )
     bundle = ev.load_bundle(store, ref.id)
@@ -112,8 +112,7 @@ def render_mint_preflight(store: Store, ref: Ref, *, payload: Any = None) -> Res
         section = render_next_section(
             [
                 (
-                    f"put(kind='finding', id='fi{ref.id}', supporters=[{{'paper': ..., "
-                    "'source_handle': 'pc<N>'}])",
+                    f"{render_verb('put', 'finding', id=f'fi{ref.id}', supporters=[{'paper': '<paper>', 'source_handle': 'pc<N>'}])}",
                     "the hub's evidence is paper-level (no chunk pinned), so no "
                     "passage can be derived — attach a chunk, then re-run",
                 )

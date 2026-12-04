@@ -310,7 +310,7 @@ def test_members_page_is_identical_without_hint(
     args: dict[str, Any] = {"kind": "memory", "id": root, "view": "members"}
     expected, failed = runtime_with_store.dispatch_with_status("get", args, fold=True)
     assert not failed, expected
-    assert "'offset':" in expected
+    assert '"offset":' in expected
     assert "truncated" not in expected
     with serve_ledger.session_scope(object()):
         result, failed = runtime_with_store.dispatch_with_status("get", args, fold=True)

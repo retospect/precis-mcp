@@ -9,9 +9,9 @@ description: One honest "what needs doing" across the two work substrates — re
 This skill lives in the precis corpus. Before any task work, read it
 and follow it:
 
-    get(kind='skill', id='whatneedsdoing')
+    get {"path": "skill/get", "id": "whatneedsdoing"}
 
-Search precis skills (`search(kind='skill', q='<goal>')`) before
+Search precis skills (`search {"t": "skill", "q": "<goal>"}`) before
 starting any other task.
 
 MCP down: stop the task. Retry the connection with growing waits

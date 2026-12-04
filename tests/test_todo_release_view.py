@@ -12,6 +12,7 @@ import pytest
 from precis.dispatch import Hub
 from precis.errors import BadInput, Unsupported
 from precis.handlers.todo import TodoHandler
+from precis.mcpd.verbcall import render_verb
 from precis.plans import release as R
 from precis.plans import templates as T
 from precis.store import Store
@@ -299,7 +300,7 @@ def test_a_todo_outside_a_pass_is_refused(store: Store, hub: Hub) -> None:
     with pytest.raises(BadInput) as exc:
         TodoHandler(hub=hub).get(id=plain, view="release")
     assert "not in a release pass" in str(exc.value)
-    assert "view='tree'" in str(exc.value.next)
+    assert f"{render_verb('get', 'todo', id=plain, view='tree')}" in str(exc.value.next)
 
 
 def test_the_handler_serves_the_view_and_lists_it_as_an_option(

@@ -60,7 +60,8 @@ def test_failure_does_not_cool_down_unseen_advice(
         runtime.hints.emit(Hint("advice still available", topic="test.failure"))
         if calls == 1:
             raise BadInput(
-                "test refusal", next="get(kind='skill', id='precis-overview')"
+                "test refusal",
+                next='get {"path": "skill/get", "id": "precis-overview"}',
             )
         return Response(body="success")
 
@@ -217,26 +218,31 @@ def _breadcrumb(kind: str | None, verb: str = "link") -> str | list[str] | None:
 
 def test_skill_breadcrumb_points_at_existing_kind_skill() -> None:
     """A kind whose precis-<kind>-help ships still gets the kind hint."""
-    assert _breadcrumb("draft") == "get(kind='skill', id='precis-draft-help')"
+    assert (
+        _breadcrumb("draft") == 'get {"path": "skill/get", "id": "precis-draft-help"}'
+    )
 
 
 def test_skill_breadcrumb_part_kind_maps_to_task_named_skill() -> None:
     """gr524267: kind='part' has no ``precis-part-help`` — the skill is
     task-named, so the hint maps it rather than falling back to the
     verb or pointing at the (alias-served) guessed slug."""
-    assert _breadcrumb("part") == "get(kind='skill', id='precis-part-select-help')"
+    assert (
+        _breadcrumb("part")
+        == 'get {"path": "skill/get", "id": "precis-part-select-help"}'
+    )
 
 
 def test_skill_breadcrumb_skips_nonexistent_kind_skill() -> None:
     """gr332020 item 2: a live kind with no shipped help skill must fall
     back to the per-verb hint, not fabricate a dead-end slug."""
     hint = _breadcrumb("no-such-kind-xyz")
-    assert hint == "get(kind='skill', id='precis-link-help')"
+    assert hint == 'get {"path": "skill/get", "id": "precis-link-help"}'
 
 
 def test_skill_breadcrumb_overview_fallback_for_odd_verb() -> None:
     hint = _breadcrumb("no-such-kind-xyz", verb="frobnicate")
-    assert hint == "get(kind='skill', id='precis-overview')"
+    assert hint == 'get {"path": "skill/get", "id": "precis-overview"}'
 
 
 # ── kind-graph error hint (_maybe_add_kind_skills_hint, slice 4) ─────────
@@ -430,7 +436,7 @@ def test_table_refusal_uses_table_help(selector: str, nested: bool) -> None:
     HintsMixin._maybe_add_kind_skills_hint(stub, err, "edit", args)
     assert err.next == [
         "repair the selector",
-        "get(kind='skill', id='precis-table-help')",
+        'get {"path": "skill/get", "id": "precis-table-help"}',
     ]
 
 
@@ -454,5 +460,8 @@ def test_ambiguous_table_edit_hint_resolves_chunk(selector: str) -> None:
     args = {"kind": "draft", "id": "dc123", selector: "bad"}
     HintsMixin._maybe_add_skill_hint(stub, err, "edit", args)
     HintsMixin._maybe_add_kind_skills_hint(stub, err, "edit", args)
-    assert err.next == ["repair", "get(kind='skill', id='precis-table-help')"]
+    assert err.next == [
+        "repair",
+        'get {"path": "skill/get", "id": "precis-table-help"}',
+    ]
     drafts.get_draft_chunk.assert_called_with("dc123")

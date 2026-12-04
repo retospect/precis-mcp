@@ -5,7 +5,7 @@ title: precis — quadrant chart / 2x2 matrix / prioritization matrix / effort-i
 summary: a mermaid quadrant chart — items plotted on a 2x2 of two axes
 answers:
   - how do I plot items on a 2x2 prioritization / effort-impact matrix?
-applies-to: kind='mermaid'
+applies-to: mermaid/put, mermaid/edit
 tags: [orientation, drafting]
 kinds: [mermaid]
 status: active

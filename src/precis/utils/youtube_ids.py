@@ -53,7 +53,7 @@ def extract_video_id(video: str) -> str:
 
     raise BadInput(
         f"cannot extract YouTube video id from: {video!r}",
-        next="get(kind='youtube', id='dQw4w9WgXcQ')  # 11-char id or URL",
+        next='get {"path": "youtube/get", "id": "dQw4w9WgXcQ"}  # 11-char id or URL',
     )
 
 

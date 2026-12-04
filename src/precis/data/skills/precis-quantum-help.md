@@ -51,7 +51,7 @@ Any "no" or "unknown" on 2–5 sends it to the classical route. Annealing-shaped
 The closest fit for precis chemistry: strongly correlated active sites, such as transition-metal catalysts from `structure` or `pathway` work, run side by side with a classical method on the same active space. Expect a comparison study, not a better energy. Before scoping one, check which classical lanes exist:
 
 ```python
-get(kind='skill', id='precis-job-observe-help')
+get {"path": "skill/get", "id": "precis-job-observe-help"}
 ```
 
 ## Judge a quantum advantage claim in a paper
@@ -87,8 +87,8 @@ Reference cases:
 Read further: the review arXiv:2603.18825 (tensor networks as the moving baseline, section 4 on where they fail), its references Hangleiter arXiv:2603.09901 and Eisert and Preskill arXiv:2510.19928, and the Quantum Advantage Tracker. Pull them before citing, then record the verdict with [[precis-claim-fidelity-help]].
 
 ```python
-get(kind='web', id='https://quantum-advantage-tracker.github.io')
-get(kind='web', id='https://arxiv.org/html/2603.18825v2')
+get {"path": "web/get", "id": "https://quantum-advantage-tracker.github.io"}
+get {"path": "web/get", "id": "https://arxiv.org/html/2603.18825v2"}
 ```
 
 ## Check what IBM Quantum's free Open Plan allows
@@ -182,9 +182,9 @@ Compiled with AI assistance (Claude, and Perplexity for search). Perplexity is n
 Before relying on a Perplexity-only fact, read IBM's page. Page reads are free; a new Perplexity query is not.
 
 ```python
-get(kind='web', id='https://quantum.cloud.ibm.com/docs/en/guides/plans-overview')
-get(kind='web', id='https://quantum.cloud.ibm.com/docs/en/guides/estimate-job-run-time')
-get(kind='web', id='https://quantum.cloud.ibm.com/docs/en/guides/qiskit-mcp-servers')
+get {"path": "web/get", "id": "https://quantum.cloud.ibm.com/docs/en/guides/plans-overview"}
+get {"path": "web/get", "id": "https://quantum.cloud.ibm.com/docs/en/guides/estimate-job-run-time"}
+get {"path": "web/get", "id": "https://quantum.cloud.ibm.com/docs/en/guides/qiskit-mcp-servers"}
 ```
 
 ## See also

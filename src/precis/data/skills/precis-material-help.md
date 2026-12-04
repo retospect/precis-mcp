@@ -5,10 +5,10 @@ title: precis — the material kind (CRC-handbook-style properties store)
 summary: engineering material properties with per-value sources — entity vs value writes, the canonical-unit rule, the property registry (core/proposed), and the range-filter search
 answers:
   - how do I record an engineering material property with its source?
-  - why did put(kind='material', property=..., unit=...) reject my unit?
+  - why did create {"path": "material/put", "property": "<property>", "unit": "<unit>"} reject my unit?
   - how do I search materials by a property range, like thermal conductivity under 0.05?
   - how do I record an uncertainty band on a property value?
-applies-to: get/put/search (kind='material')
+applies-to: material/get, material/put, search t="material"
 tags: design, external-sources
 kinds: material
 status: active
@@ -31,44 +31,27 @@ unchanged, and a row written here carries its printed form as the measure's
 param. Every property declares one canonical unit; a write in any other
 unit is rejected, naming the canonical one.
 
-## Two writes share one `put`
+## Two writes share one `material/put`
 
-`put(kind='material', ...)` does one of two things, discriminated by
+`create {"path": "material/put"}` does one of two things, discriminated by
 whether `property=` is present.
 
 ### 1. The entity (name / aliases / class)
 
 ```python
-put(
-    kind="material",
-    id="6061-t6",
-    title="Aluminum 6061-T6",
-    meta={
-        "material_class": "metal",
-        "aliases": ["AA6061-T6", "aluminium alloy 6061"],
-        "composition": "Al, Mg 1.0%, Si 0.6%, Cu 0.28%",
-    },
-)
+create {"path": "material/put", "id": "6061-t6", "title": "Aluminum 6061-T6", "meta": {"material_class": "metal", "aliases": ["AA6061-T6", "aluminium alloy 6061"], "composition": "Al, Mg 1.0%, Si 0.6%, Cu 0.28%"}}
 ```
 
 `id=` is a slug you pick — a material may be named at whatever grade
 granularity is conventional (finer axes, e.g. temper, live in `conditions`
-on the value rows). Calling `put` again on the same `id=` **updates** the
+on the value rows). Calling `material/put` again on the same `id=` **updates** the
 entity: `title=` overwrites if given, `meta=` shallow-merges (adding an
 alias doesn't clobber an already-recorded `material_class`).
 
 ### 2. A sourced value
 
 ```python
-put(
-    kind="material",
-    id="6061-t6",
-    property="density",
-    value=2700,
-    unit="kg/m3",
-    maturity="commercial",
-    source="https://matweb.com/...",
-)
+create {"path": "material/put", "id": "6061-t6", "property": "density", "value": 2700, "unit": "kg/m3", "maturity": "commercial", "source": "https://matweb.com/..."}
 ```
 
 The entity must already exist — create it first. `property=` names a row
@@ -88,10 +71,12 @@ match it exactly**, or the write is rejected naming the canonical unit —
 there is no conversion:
 
 ```python
-put(kind="material", id="6061-t6", property="density", value=0.0975, unit="lb/in3")
-# [error:BadInput] unit='lb/in3' is not density's canonical unit ('kg/m3') -
-# canonical-unit-only, no conversion
+create {"path": "material/put", "id": "6061-t6", "property": "density", "value": 2700, "unit": "kg/m3"}
 ```
+
+The same density as `"value": 0.0975, "unit": "lb/in3"` is refused:
+`[error:BadInput] unit='lb/in3' is not density's canonical unit ('kg/m3') -
+canonical-unit-only, no conversion`.
 
 Convert on your side before writing (or store the value under a
 `conditions=` note if you need to keep the original-units reading
@@ -99,7 +84,7 @@ somewhere — the canonical field is what `search`'s range filter reads).
 
 ## The property registry — core and proposed
 
-`get(kind='material', view='properties')` lists every property: its
+`get {"path": "material/get", "view": "properties"}` lists every property: its
 canonical unit, dimension, value-type, and registry tier (`core` —
 curated, stable contract — or `proposed` — grown at runtime). The seeded
 `core` set covers
@@ -118,7 +103,7 @@ else mints `text`. A `proposed` property is flagged as such in
 `view='properties'` and never silently promotes to `core`.
 
 ```python
-put(kind="material", id="pfoo-1", property="glass_transition_temp", value=358, unit="K")
+create {"path": "material/put", "id": "pfoo-1", "property": "glass_transition_temp", "value": 358, "unit": "K"}
 # mints glass_transition_temp as a new proposed quantity property (unit=K)
 ```
 
@@ -132,14 +117,7 @@ seeded `crystal_structure` FCC/BCC/HCP example) needs an explicit
 produce one:
 
 ```python
-put(
-    kind="material",
-    id="cu-single-crystal",
-    property="finish_color",
-    value="red",
-    value_type="categorical",
-    allowed_values=["red", "green", "blue"],
-)
+create {"path": "material/put", "id": "cu-single-crystal", "property": "finish_color", "value": "red", "value_type": "categorical", "allowed_values": ["red", "green", "blue"]}
 ```
 
 `value_type=` also overrides inference for `quantity`/`ratio`/`boolean`/
@@ -158,15 +136,7 @@ outside the set is rejected, naming the allowed set.
 range alongside (or instead of) the point value:
 
 ```python
-put(
-    kind="material",
-    id="6061-t6",
-    property="tensile_strength_yield",
-    value=276,
-    unit="MPa",
-    value_low=270,
-    value_high=290,
-)
+create {"path": "material/put", "id": "6061-t6", "property": "tensile_strength_yield", "value": 276, "unit": "MPa", "value_low": 270, "value_high": 290}
 # get/search render this as "276 (270–290)"
 ```
 
@@ -180,7 +150,7 @@ type.
 
 ## Sourcing a value
 
-A value can carry a source three ways, and `get` shows whichever is
+A value can carry a source three ways, and `material/get` shows whichever is
 present:
 
 - `source=<a paper or datasheet ref>` (e.g. `source='paper:collins06'`,
@@ -194,35 +164,26 @@ present:
 - Neither — an unsourced estimate; keep `maturity='speculative'` honest.
 
 ```python
-put(
-    kind="material",
-    id="6061-t6",
-    property="tensile_strength_yield",
-    value=276,
-    unit="MPa",
-    maturity="commercial",
-    source="paper:matweb-alu-2020",
-    chunk="matweb-alu-2020~12",
-)
+create {"path": "material/put", "id": "6061-t6", "property": "tensile_strength_yield", "value": 276, "unit": "MPa", "maturity": "commercial", "source": "paper:matweb-alu-2020", "chunk": "matweb-alu-2020~12"}
 ```
 
 ## Reading it back
 
 ```python
-get(kind="material", id="6061-t6")  # handbook page, grouped by property
-get(kind="material", id="6061-t6", view="table")  # tidy one-row-per-value table
-get(kind="material", view="properties")  # the registry
-get(kind="material")  # list every material
+get {"path": "material/get", "id": "6061-t6"}  # handbook page, grouped by property
+get {"path": "material/get", "id": "6061-t6", "view": "table"}  # tidy one-row-per-value table
+get {"path": "material/get", "view": "properties"}  # the registry
+get {"path": "material/get"}  # list every material
 ```
 
 ## The range-filter search — the reason this kind exists
 
 ```python
-search(kind="material", property="thermal_conductivity", max=0.05)
+search {"t": "material", "property": "thermal_conductivity", "max": 0.05}
 # every material with a recorded thermal_conductivity <= 0.05 W/(m*K),
 # each hit carrying the matching value + its source
-search(kind="material", property="density", min=2500, max=2800, maturity="commercial")
-search(kind="material", q="aluminum")  # name/alias/class lexical match
+search {"t": "material", "property": "density", "min": 2500, "max": 2800, "maturity": "commercial"}
+search {"t": "material", "q": "aluminum"}  # name/alias/class lexical match
 ```
 
 `min=`/`max=` bound inclusively, **in the property's canonical unit** (no
@@ -238,7 +199,7 @@ open. A plain `q=` search matches the material entity's name, aliases, and
 ## Multiple sources, and derived properties
 
 Every sample is its own row — there's no interpolation between samples or
-evaluation of a published model. When sources disagree, `get` shows all of
+evaluation of a published model. When sources disagree, `material/get` shows all of
 them; picking which one to trust is a read-side/human call. Compute a
 derived property (`cost_per_volume` from `cost_per_mass` × `density`,
 insulation R-value from `thermal_conductivity` × thickness) at read time

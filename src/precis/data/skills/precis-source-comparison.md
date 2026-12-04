@@ -9,7 +9,7 @@ answers:
   - when does a source-comparison deserve a diagram?
 flavor: runbook
 status: active
-applies-to: search (cross-kind); put (kind='draft'); link (rel='disputes')
+applies-to: search (cross-kind); draft/put; paper/link (rel="disputes")
 tags: workflow, external-sources
 kinds: draft, mermaid, paper
 ---
@@ -33,8 +33,8 @@ surveyed project. The draft comes last and cites `[fi<id>]` and
 ## Gather across kinds
 
 ```python
-search(q="<topic>")  # cross-kind fan-out: paper, web, wikipedia, news, ...
-search(kind="paper,web,wikipedia,news", q="<topic>")
+search {"q": "<topic>"}  # cross-kind fan-out: paper, web, wikipedia, news, ...
+search {"t": "paper,web,wikipedia,news", "q": "<topic>"}
 ```
 
 Each hit is tagged with its source kind — read the chunk before
@@ -48,23 +48,14 @@ close the claim cell with its hub `[fi<id>]` (a paper row) or its memory
 node `[me<id>]` (a web, news or wikipedia row).
 
 ```python
-put(kind="draft", id="<topic>-comparison", project=<todo-id>, title="<Topic> — source comparison")
-put(
-    kind="draft",
-    id="<topic>-comparison",
-    chunk_kind="table",
-    table={
-        "header": ["source", "claim", "evidence", "caveats", "confidence"],
-        "rows": [["<...>"] * 5],
-    },
-    at={"last": True},
-)
+create {"path": "draft/put", "id": "<topic>-comparison", "project": "<todo-id>", "title": "<Topic> — source comparison"}
+create {"path": "draft/put", "id": "<topic>-comparison", "chunk_kind": "table", "table": {"header": ["source", "claim", "evidence", "caveats", "confidence"], "rows": [["<source>", "<claim>", "<evidence>", "<caveats>", "<confidence>"]]}, "at": {"last": true}}
 ```
 
 ## Record disagreements on the graph, not just in prose
 
 ```python
-link(kind="paper", id="<slug-a>", target="pa<id-b>", rel="disputes")
+create {"path": "paper/link", "id": "<slug-a>", "target": "pa<id-b>", "rel": "disputes"}
 ```
 
 Two sources disagreeing is itself worth carrying past this document —
@@ -76,10 +67,10 @@ is free to file and never blocks either source.
 ## Diagram only when the structure earns it
 
 ```python
-put(kind="mermaid", id="<topic>-comparison-map", title="<Topic> comparison", project=<todo-id>)
+create {"path": "mermaid/put", "id": "<topic>-comparison-map", "title": "<Topic> comparison", "project": "<todo-id>"}
 ```
 
-Reach for `kind='mermaid'` only when the comparison is genuinely
+Reach for `mermaid/put` only when the comparison is genuinely
 structural (a decision tree, a method lineage) — a table covers most
 agreement/disagreement comparisons on its own.
 

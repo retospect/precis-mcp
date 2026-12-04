@@ -105,7 +105,7 @@ class WikipediaHandler(CacheBackedHandler):
             "Resolve a query to the best-matching Wikipedia article via "
             "the MediaWiki search API, then fetch and cache its plain-text "
             "extract. Cached 7 days; the body is block-parsed and embedded "
-            "so search(kind='wikipedia', q=...) lands hits inside fetched "
+            'so search {"t": "wikipedia", "q": "<q>"} lands hits inside fetched '
             "articles. On-demand by design — no bulk dump, always current. "
             "Tag to keep (e.g. add=['bookmark']) and link to memory / paper "
             "refs. See precis-wikipedia-help."
@@ -138,7 +138,7 @@ class WikipediaHandler(CacheBackedHandler):
         if not q:
             raise BadInput(
                 "wikipedia requires a non-empty query",
-                next="get(kind='wikipedia', id='your topic')",
+                next='get {"path": "wikipedia/get", "id": "your topic"}',
             )
         return q
 

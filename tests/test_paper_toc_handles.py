@@ -93,7 +93,9 @@ def test_drill_in_hint_is_a_valid_get_id(store: Store) -> None:
     pa = handle_registry.format_handle("paper", ref_id)
 
     out = handler.get(id=pa, view="toc").body
-    hint_ids = re.findall(r"get\(kind='paper', id='([^']+)', view='toc'\)", out)
+    hint_ids = re.findall(
+        r'get \{"path": "paper/get", "id": "([^"]+)", "view": "toc"\}', out
+    )
     assert hint_ids, f"expected at least one drill-in hint:\n{out}"
     for hid in hint_ids:
         assert hid.startswith(f"{pa}~")
@@ -101,5 +103,5 @@ def test_drill_in_hint_is_a_valid_get_id(store: Store) -> None:
         handler.get(id=hid, view="toc")
     # The superfluous "# N chunks" comment is gone from the hint lines.
     for line in out.splitlines():
-        if "view='toc'" in line and "get(" in line:
+        if '"view": "toc"' in line and "get {" in line:
             assert "chunks" not in line

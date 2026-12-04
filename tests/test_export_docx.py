@@ -22,6 +22,13 @@ docx = pytest.importorskip("docx")  # python-docx (the `docx` extra)
 from precis.export.docx import export_docx
 
 
+def _receipt_id(body: str) -> int:
+    """The new ref's numeric id, read from the receipt's v1 next-call hint."""
+    m = re.search(r'"id": (\d+)', body)
+    assert m, body
+    return int(m.group(1))
+
+
 def _seed_paper(store: Store, slug: str, title: str, year: int) -> None:
     store.insert_ref(kind="paper", slug=slug, title=title, year=year, provider="manual")
     paper_ref = store.get_ref(kind="paper", id=slug)
@@ -38,13 +45,7 @@ def draft(hub: Hub) -> DraftHandler:
 
 
 def _make_draft(draft: DraftHandler, hub: Hub) -> object:
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id="d1", title="CO2 Capture in MOFs", project=pid)
     sec = draft.put(id="d1", chunk_kind="heading", text="Methods", at={"last": True})
     import re
@@ -167,13 +168,7 @@ def test_repeated_citation_does_not_corrupt(
     (an endnote is 1:1 with its reference, and reusing one makes Word declare
     the document's content unreadable)."""
     _seed_paper(hub.live_store, "wu22", "Wu 2022 study", 2022)
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id="dr", title="T", project=pid)
     draft.put(
         id="dr",
@@ -205,13 +200,7 @@ def test_docx_embeds_figure_image(
     pytest.importorskip("resvg_py")
     from precis.handlers.figure import FigureHandler
 
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id="d1", title="T", project=pid)
     ref = hub.live_store.get_ref(kind="draft", id="d1")
     assert ref is not None
@@ -257,13 +246,7 @@ def test_docx_withheld_figure_is_boxed_not_embedded(
     publisher and source plus the caption; the image is never embedded."""
     import base64
 
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id="d1", title="T", project=pid)
     ref = hub.live_store.get_ref(kind="draft", id="d1")
     assert ref is not None
@@ -365,13 +348,7 @@ def test_missing_paper_warns_but_exports(
 def test_acronym_first_use_expansion(
     draft: DraftHandler, hub: Hub, tmp_path: Path
 ) -> None:
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id="dx", title="T", project=pid)
     draft.put(
         id="dx",
@@ -400,13 +377,7 @@ def test_acronym_first_use_expansion(
 
 def test_math_renders_as_omml(draft: DraftHandler, hub: Hub, tmp_path: Path) -> None:
     pytest.importorskip("latex2mathml")
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id="dm", title="T", project=pid)
     draft.put(
         id="dm",
@@ -439,13 +410,7 @@ def test_garbled_and_money_math_demoted_to_literal_text(
     literal prose runs, never OMML; an author-escaped ``\$`` renders as
     the bare ``$`` (Word has no escape syntax)."""
     pytest.importorskip("latex2mathml")
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id="dg", title="T", project=pid)
     draft.put(
         id="dg",
@@ -477,13 +442,7 @@ def test_empty_base_math_gets_a_base(
     empty subscript base — an empty OMML ``<m:e/>`` Word draws as a dotted-box
     placeholder. The exporter folds the adjacent token into the math instead."""
     pytest.importorskip("latex2mathml")
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id="dz", title="T", project=pid)
     draft.put(
         id="dz",
@@ -514,13 +473,7 @@ def test_standalone_equation_numbered_and_cross_referenced(
     pytest.importorskip("latex2mathml")
     import re
 
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id="eqd", title="T", project=pid)
     eq1 = draft.put(
         id="eqd", chunk_kind="paragraph", text="$$E = mc^2$$", at={"last": True}
@@ -554,13 +507,7 @@ def test_starred_equation_is_unnumbered_in_docx(
     equation out of numbering — no "(N)" label, and the marker itself
     never leaks into the rendered text."""
     pytest.importorskip("latex2mathml")
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id="eqs", title="T", project=pid)
     draft.put(
         id="eqs",
@@ -588,13 +535,7 @@ def test_latex_cite_command_is_folded(
     mark + References entry — the ``\\cite{`` / ``}`` wrapper never leaks as
     literal text."""
     _seed_paper(hub.live_store, "wu22", "Wu 2022 study", 2022)
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id="dc", title="T", project=pid)
     draft.put(
         id="dc",
@@ -628,13 +569,7 @@ def test_handle_form_citation_resolves(
     assert pref is not None
     handle = handle_registry.format_handle("paper", pref.id)  # 'pa<ref_id>'
     assert handle.startswith("pa")
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id="dh", title="T", project=pid)
     draft.put(
         id="dh",
@@ -666,13 +601,7 @@ def test_computed_evidence_handle_renders_as_text(
     )
     handle = handle_registry.format_handle("structure", art.id)  # 'st<ref_id>'
     assert handle.startswith("st")
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id="dc-evi", title="T", project=pid)
     draft.put(
         id="dc-evi",
@@ -702,13 +631,7 @@ def test_endnote_citations_emit_cwyw_fields(
     import zipfile
 
     _seed_paper(hub.live_store, "nasibulin2007", "Multifunctional nanobuds", 2007)
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id="en", title="T", project=pid)
     draft.put(
         id="en",
@@ -769,13 +692,7 @@ def test_endnote_pc_citation_embeds_cited_passage(
         ).fetchone()
         assert row is not None
         chunk_id = int(row[0])
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id="pc", title="T", project=pid)
     draft.put(
         id="pc",
@@ -808,13 +725,7 @@ def test_adjacent_citations_merge_one_endnote_field(
     _seed_paper(store, "p2", "Paper two", 2002)
     _seed_paper(store, "p3", "Paper three", 2003)
     _seed_paper(store, "p4", "Paper four", 2004)
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id="adj", title="T", project=pid)
     for text in (
         "Merged [§p1][§p2] pair.",
@@ -847,13 +758,7 @@ def test_adjacent_citations_merge_plain_mark(
     _seed_paper(store, "p2", "Paper two", 2002)
     _seed_paper(store, "p3", "Paper three", 2003)
     _seed_paper(store, "p4", "Paper four", 2004)
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id="pm", title="T", project=pid)
     for text in (
         "Pair [§p1][§p2] here.",
@@ -893,13 +798,7 @@ def test_same_paper_chunks_collapse_to_one_mark(
     """a~3, a~9, a~23 (different chunks, same paper) → ONE References entry,
     and consecutive marks collapse to a single ``[1]``."""
     _seed_paper(hub.live_store, "wu22", "Wu 2022 study", 2022)
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id="dd", title="T", project=pid)
     draft.put(
         id="dd",
@@ -924,13 +823,7 @@ def test_export_renders_list_styles(
     styles; the container itself emits no paragraph (migration 0037)."""
     import re
 
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id="ld", title="Lists", project=pid)
     ul = draft.put(id="ld", chunk_kind="ulist", text="- x\n- y", at={"last": True})
     ul_h = re.search(r"dc\d+", ul.body).group(0)  # type: ignore[union-attr]
@@ -957,13 +850,7 @@ def test_markdown_bullets_export_as_nested_list_styles(
     paragraph used to reach Word as one run-on Body Text line. It now
     lands structured (:mod:`precis.draft.mdlist`), so the nesting level
     picks List Bullet 2."""
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id="md", title="Lists", project=pid)
     draft.put(
         id="md",
@@ -986,13 +873,7 @@ def test_export_renders_table(draft: DraftHandler, hub: Hub, tmp_path: Path) -> 
     """A chunk_kind='table' becomes a native Word table:
     header row bold, one body row per data row, cells via the inline grammar.
     The derived pipe markdown is not dumped as a paragraph."""
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id="tb", title="T", project=pid)
     draft.put(
         id="tb",
@@ -1039,13 +920,7 @@ def test_table_numbers_in_document_order_and_cross_reference(
     """gr592852: tables number in document order like figures (each on its
     own counter), and a ``[dc<id>]`` cross-ref to a table prints "table N"
     — never the enclosing section's number."""
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id="tn", title="T", project=pid)
     t1 = draft.put(
         id="tn",
@@ -1409,13 +1284,7 @@ def _mint_hub_claim(store: Store) -> int:
 
 
 def _new_draft_project(hub: Hub) -> int:
-    return int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    return _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
 
 
 def test_hub_finding_single_originator_renders_one_mark(
@@ -1806,7 +1675,9 @@ def test_pin_on_non_hub_finding_ignored_with_warning(
     resp = FindingHandler(hub=hub).put(
         title="t", body="b", scope={}, cited_in="docxn01"
     )
-    ref_id = int(resp.body.split("id=")[1].split()[0].rstrip(",.()"))
+    m = re.search(r"created finding id=(\d+)", resp.body)
+    assert m, resp.body
+    ref_id = int(m.group(1))
     hub.live_store.update_ref(ref_id, meta_patch={"primary_cite_key": "docxn01"})
     from precis.utils import handle_registry
 
@@ -3455,13 +3326,7 @@ def test_endnote_field_record_quality(
     _seed_paper(store, "q1", "Quality paper", 2001)
     pref = store.get_ref(kind="paper", id="q1")
     assert pref is not None
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id="rq", title="T", project=pid)
     draft.put(
         id="rq", chunk_kind="paragraph", text="Claim [§q1] holds.", at={"last": True}
@@ -3486,13 +3351,7 @@ def test_endnote_missing_year_warns(
     reports a warning instead of failing silently."""
     store = hub.live_store
     store.insert_ref(kind="paper", slug="noyr", title="Yearless", provider="manual")
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id="ny", title="T", project=pid)
     draft.put(
         id="ny", chunk_kind="paragraph", text="Ref [§noyr] here.", at={"last": True}
@@ -3510,13 +3369,7 @@ def test_heading_and_table_header_citations_number(
     bibliography (it used to print literally and stay unnumbered)."""
     store = hub.live_store
     _seed_paper(store, "h1", "Heading paper", 2001)
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id="hh", title="T", project=pid)
     draft.put(
         id="hh", chunk_kind="heading", text="Results from [§h1]", at={"last": True}
@@ -3545,13 +3398,7 @@ def test_no_spurious_abstract_heading(
     """gr491601 L4 / gr725248: prose between title and first heading gets no
     "Abstract" HEADING (no number, no outline entry); the Word label is a
     plain ``Abstract Title`` paragraph and the PDF has none."""
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id="ab", title="My Title", project=pid)
     draft.put(
         id="ab", chunk_kind="paragraph", text="Abstract body text.", at={"last": True}
@@ -3574,13 +3421,7 @@ def test_abbrev_long_form_containing_short_collapses_once(
     """gr491599 H3: an authored ``long (SHORT)`` whose long form contains
     another defined short collapses to the single span — the inner short
     must not be consumed first and double the expansion."""
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id="fc", title="T", project=pid)
     draft.put(
         id="fc",
@@ -3614,13 +3455,7 @@ def test_abbrev_definitions_inside_bold_expand(
 ) -> None:
     """gr491599 L3: a first use inside **bold** still expands (the PDF
     defines inside bold too), not a skipped span."""
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id="bd", title="T", project=pid)
     draft.put(
         id="bd",
@@ -4524,13 +4359,7 @@ def test_export_docx_research_notes_switch(
         ).fetchone()
         assert row is not None
         chunk_id = int(row[0])
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id="nsw", title="T", project=pid)
     draft.put(
         id="nsw",

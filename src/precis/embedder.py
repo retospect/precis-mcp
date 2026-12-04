@@ -788,9 +788,9 @@ class BoundedConcurrencyEmbedder:
     The second half of the gripe-244419 fix. Splitting the interactive
     timeout budget (``PrecisConfig.embedder_interactive_timeout``) bounds
     how *long* one request-path embed can park an anyio worker thread, but
-    not how *many* park at once: ``server.py`` registers the seven verbs as
-    plain sync callables, so FastMCP runs each in a thread, and nothing sets
-    ``current_default_thread_limiter``. Enough simultaneous slow embeds
+    not how *many* park at once: the typed profile in ``server.py``
+    registers the seven verbs as plain sync callables, so FastMCP runs each in a
+    thread, and nothing sets ``current_default_thread_limiter``. Enough simultaneous slow embeds
     still exhaust the default 40-thread pool, after which every call to that
     ``precis serve`` queues for a thread — including a ``get(kind='skill')``
     that touches neither DB nor embedder. The timeout split turned a wedge

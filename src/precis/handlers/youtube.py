@@ -44,6 +44,7 @@ from precis.handlers._cache_base import (
     FetchResult,
     _parse_chunk_selector,
 )
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import ArgsSpec, KindSpec
 from precis.response import Response
 from precis.store import SEMANTIC_DISTANCE_FLOOR
@@ -191,7 +192,7 @@ class YouTubeHandler(CacheBackedHandler):
             "id='/recent' lists cached videos; search matches title, "
             "channel and transcript. Long transcripts read back in "
             "chunk ranges: id='<video_id>~N' or id='<video_id>~N..M'. "
-            "put(args={'op': 'fetch_many', 'ids': [...]}) enqueues a "
+            'create {"path": "youtube/put", "op": "fetch_many", "ids": ["<ids>"]} enqueues a '
             "paced background job that fetches many ids serially — "
             "the answer for a list of videos (never a parallel get "
             "fan-out; gr531240)."
@@ -302,7 +303,7 @@ class YouTubeHandler(CacheBackedHandler):
             # ``links`` is genuinely unknown — refuse, don't silently
             # ignore.
             raise BadInput(
-                f"unknown view={view!r} for kind='youtube'",
+                f"unknown view={view!r} for the youtube kind",
                 options=["languages", "toc", "body", "links"],
                 next=(
                     "extent= picks an eye-ladder rung (kwd|summary|verbatim|fisheye|…)"
@@ -316,7 +317,7 @@ class YouTubeHandler(CacheBackedHandler):
         if page is not None or page_size is not None:
             raise BadInput(
                 "page=/page_size= page the /recent listing, not a transcript read",
-                next="get(kind='youtube', id='/recent', args={'page': 2})",
+                next='get {"path": "youtube/get", "id": "/recent", "page": 2}',
             )
 
         # ``view='toc'`` — the chunk map of a cached transcript
@@ -394,13 +395,10 @@ class YouTubeHandler(CacheBackedHandler):
         calls against the shared ``host:www.youtube.com`` limiter row
         (the burst that tripped gr531240).
         """
-        example = (
-            "put(kind='youtube', args={'op': 'fetch_many', "
-            "'ids': ['<video id or URL>', ...]})"
-        )
+        example = 'create {"path": "youtube/put", "op": "fetch_many", "ids": ["<video id or URL>"]}'
         if id is not None and str(id).strip():
             raise BadInput(
-                "put(kind='youtube') takes no id — args['ids'] carries the list",
+                'create {"path": "youtube/put"} takes no id — args[\'ids\'] carries the list',
                 next=example,
             )
         if untags is not None:
@@ -409,9 +407,9 @@ class YouTubeHandler(CacheBackedHandler):
         if op != "fetch_many":
             raise BadInput(
                 (
-                    f"unknown put op={op!r} for kind='youtube'"
+                    f"unknown put op={op!r} for the youtube kind"
                     if op is not None
-                    else "put(kind='youtube') requires "
+                    else 'create {"path": "youtube/put"} requires '
                     "args={'op': 'fetch_many', 'ids': [...]}"
                 ),
                 options=["fetch_many"],
@@ -429,10 +427,7 @@ class YouTubeHandler(CacheBackedHandler):
         than landing as a queued zombie."""
         from precis.workers.job_types import youtube_bulk
 
-        example = (
-            "put(kind='youtube', args={'op': 'fetch_many', "
-            "'ids': ['<video id or URL>', ...]})"
-        )
+        example = 'create {"path": "youtube/put", "op": "fetch_many", "ids": ["<video id or URL>"]}'
         languages = args.get("languages")
         if languages is not None and not isinstance(languages, str):
             raise BadInput(
@@ -451,8 +446,8 @@ class YouTubeHandler(CacheBackedHandler):
             return Response(
                 body=(
                     f"already queued: job id={existing} covers this id "
-                    "set — get(kind='job', id="
-                    f"{existing}) shows its progress"
+                    f"set — {render_verb('get', 'job', id=existing)}"
+                    f" shows its progress"
                 ),
                 ref_id=existing,
                 reused=True,
@@ -507,11 +502,11 @@ class YouTubeHandler(CacheBackedHandler):
             + render_next_section(
                 [
                     (
-                        f"get(kind='job', id={job_id})",
+                        f"{render_verb('get', 'job', id=job_id)}",
                         "watch progress (meta.progress tallies)",
                     ),
                     (
-                        "search(kind='job', args={'job_type': 'youtube_bulk'})",
+                        'search {"t": "job", "job_type": "youtube_bulk"}',
                         "list bulk-fetch jobs",
                     ),
                 ]
@@ -538,19 +533,19 @@ class YouTubeHandler(CacheBackedHandler):
         except (TypeError, ValueError):
             raise BadInput(
                 f"page must be a positive integer, got {page!r}",
-                next="get(kind='youtube', id='/recent')",
+                next='get {"path": "youtube/get", "id": "/recent"}',
             ) from None
         try:
             limit = int(page_size if page_size is not None else 20)
         except (TypeError, ValueError):
             raise BadInput(
                 f"page_size must be a positive integer ≤ 100, got {page_size!r}",
-                next="get(kind='youtube', id='/recent', args={'page_size': 20})",
+                next='get {"path": "youtube/get", "id": "/recent", "page_size": 20}',
             ) from None
         if not 1 <= limit <= 100:
             raise BadInput(
                 f"page_size must be a positive integer ≤ 100, got {limit!r}",
-                next="get(kind='youtube', id='/recent', args={'page_size': 20})",
+                next='get {"path": "youtube/get", "id": "/recent", "page_size": 20}',
             )
 
         entries = self.store.list_cache_entries(
@@ -575,7 +570,7 @@ class YouTubeHandler(CacheBackedHandler):
             body += render_next_section(
                 [
                     (
-                        "get(kind='youtube', id='<video id or URL>')",
+                        'get {"path": "youtube/get", "id": "<video id or URL>"}',
                         "fetch and cache a transcript",
                     ),
                 ]
@@ -596,18 +591,18 @@ class YouTubeHandler(CacheBackedHandler):
         lines.append(f"_showing {first}–{last} of {total} (page {page} of {pages})._")
         calls: list[tuple[str, str]] = [
             (
-                "get(kind='youtube', id='<video_id>', args={'no_fetch': True})",
+                'get {"path": "youtube/get", "id": "<video_id>", "no_fetch": true}',
                 "read a cached transcript — never fetches",
             ),
             (
-                "search(kind='youtube', q='<title, channel or topic>')",
+                'search {"t": "youtube", "q": "<title, channel or topic>"}',
                 "find a cached video by title, channel or transcript",
             ),
         ]
         if page < pages:
             calls.append(
                 (
-                    f"get(kind='youtube', id='/recent', args={{'page': {page + 1}}})",
+                    f"{render_verb('get', 'youtube', id='/recent', page=(page + 1))}",
                     f"see page {page + 1} of {pages}",
                 )
             )
@@ -637,8 +632,8 @@ class YouTubeHandler(CacheBackedHandler):
         q = fold_match_all_q(q)
         if q is None or not q.strip():
             raise BadInput(
-                "search requires q= for kind='youtube'",
-                next="search(kind='youtube', q='<title, channel or topic>')",
+                "search requires q= for the youtube kind",
+                next='search {"t": "youtube", "q": "<title, channel or topic>"}',
             )
         q = q.strip()
         if not isinstance(page, int) or page < 1:
@@ -648,12 +643,12 @@ class YouTubeHandler(CacheBackedHandler):
         except (TypeError, ValueError):
             raise BadInput(
                 f"page_size must be a positive integer ≤ 100, got {page_size!r}",
-                next="search(kind='youtube', q='…', page_size=10)",
+                next='search {"t": "youtube", "q": "…", "page_size": 10}',
             ) from None
         if not 1 <= page_size <= 100:
             raise BadInput(
                 f"page_size must be a positive integer ≤ 100, got {page_size!r}",
-                next="search(kind='youtube', q='…', page_size=10)",
+                next='search {"t": "youtube", "q": "…", "page_size": 10}',
             )
         cap = 1
         if per_paper is not None:
@@ -775,14 +770,14 @@ class YouTubeHandler(CacheBackedHandler):
             self.store.chunks.bump_salience(shown_blocks)
         calls: list[tuple[str, str]] = [
             (
-                "get(kind='youtube', id='<video_id>', args={'no_fetch': True})",
+                'get {"path": "youtube/get", "id": "<video_id>", "no_fetch": true}',
                 "read a cached transcript — never fetches",
             ),
         ]
         if page * page_size < total_found:
             calls.append(
                 (
-                    f"search(kind='youtube', q={q!r}, page={page + 1})",
+                    f"{render_verb('search', 'youtube', q=q, page=(page + 1))}",
                     f"page {page + 1} of {-(-total_found // page_size)}",
                 )
             )
@@ -810,11 +805,11 @@ class YouTubeHandler(CacheBackedHandler):
         body += render_next_section(
             [
                 (
-                    "get(kind='youtube', id='/recent')",
+                    'get {"path": "youtube/get", "id": "/recent"}',
                     "list every cached video",
                 ),
                 (
-                    "get(kind='youtube', id='<video id or URL>')",
+                    'get {"path": "youtube/get", "id": "<video id or URL>"}',
                     "fetch and cache a transcript",
                 ),
             ]
@@ -896,23 +891,23 @@ class YouTubeHandler(CacheBackedHandler):
                 raise BadInput(
                     exc.cause,
                     next=(
-                        "get(kind='youtube', id='<video_id>~A..B') reads a "
+                        'get {"path": "youtube/get", "id": "<video_id>~A..B"} reads a '
                         "chunk range; view='toc' lists the chunks"
                     ),
                 ) from exc
             if any(c.isspace() for c in query.strip()):
                 safe_q = " ".join(query.split())
                 search_hint = (
-                    f"search(kind='youtube', q={safe_q!r})"
+                    f"{render_verb('search', 'youtube', q=safe_q)}"
                     if "'" not in safe_q
-                    else "search(kind='youtube', q='<topic>')"
+                    else 'search {"t": "youtube", "q": "<topic>"}'
                 )
                 raise BadInput(
                     exc.cause,
                     next=[
                         f"{search_hint} — find a cached video by "
                         "title, channel or transcript",
-                        "get(kind='youtube', id='/recent') — list cached videos",
+                        'get {"path": "youtube/get", "id": "/recent"} — list cached videos',
                     ],
                 ) from exc
             raise
@@ -966,12 +961,12 @@ class YouTubeHandler(CacheBackedHandler):
         except TranscriptsDisabled as exc:
             raise NotFound(
                 f"transcripts are disabled for video {video_id}",
-                next=f"get(kind='youtube', id='{video_id}', view='languages')",
+                next=f"{render_verb('get', 'youtube', id=str(video_id), view='languages')}",
             ) from exc
         except NoTranscriptFound as exc:
             raise NotFound(
                 f"no transcript for {video_id} in languages={languages}",
-                next=f"get(kind='youtube', id='{video_id}', view='languages')",
+                next=f"{render_verb('get', 'youtube', id=str(video_id), view='languages')}",
             ) from exc
         except VideoUnavailable as exc:
             raise NotFound(
@@ -1015,8 +1010,8 @@ class YouTubeHandler(CacheBackedHandler):
             raise _upstream_error(
                 exc,
                 default_next=f"retry the same call; if it persists, inspect "
-                f"get(kind='youtube', id='{video_id}', view='languages')",
-                retry_call=f"get(kind='youtube', id='{video_id}')",
+                f"{render_verb('get', 'youtube', id=str(video_id), view='languages')}",
+                retry_call=f"{render_verb('get', 'youtube', id=str(video_id))}",
             ) from exc
 
         # Time-windowed chunks (gr540142): a single unaddressable blob
@@ -1198,7 +1193,7 @@ class YouTubeHandler(CacheBackedHandler):
             raise NotFound(
                 f"youtube {slug!r} is not cached yet — nothing to outline",
                 next=(
-                    f"get(kind='youtube', id='{slug}') to fetch the transcript first"
+                    f"{render_verb('get', 'youtube', id=str(slug))} to fetch the transcript first"
                 ),
             )
         ref, _cache = cached
@@ -1208,7 +1203,7 @@ class YouTubeHandler(CacheBackedHandler):
         if not blocks:
             raise NotFound(
                 f"youtube {slug!r} has no stored transcript chunks",
-                next=f"get(kind='youtube', id='{slug}', refresh=True)",
+                next=f"{render_verb('get', 'youtube', id=str(slug), refresh=True)}",
             )
         total = sum(len(b.text.encode("utf-8")) for b in blocks)
         first_meta = blocks[0].meta or {}
@@ -1243,15 +1238,17 @@ class YouTubeHandler(CacheBackedHandler):
         lines.append(render_agent_table(kept, schema=["block", "time", "size"]))
         if cut_at is not None:
             lines.append("")
-            lines.append(f"rest: get(kind='youtube', id='{slug}~{cut_at}..{last.ord}')")
+            lines.append(
+                f"rest: {render_verb('get', 'youtube', id=f'{slug}~{cut_at}..{last.ord}')}"
+            )
         body = "\n".join(lines) + render_next_section(
             [
                 (
-                    f"get(kind='youtube', id='{slug}~A..B')",
+                    f"{render_verb('get', 'youtube', id=f'{slug}~A..B')}",
                     "read a chunk range",
                 ),
                 (
-                    f"get(kind='youtube', id='{slug}', view='body')",
+                    f"{render_verb('get', 'youtube', id=str(slug), view='body')}",
                     "read the whole transcript (cut to the cap)",
                 ),
             ]
@@ -1345,7 +1342,7 @@ def _list_languages(video_id: str) -> Response:
         raise _upstream_error(
             exc,
             default_next="retry the same call shortly; YouTube may be throttling",
-            retry_call=f"get(kind='youtube', id='{video_id}', view='languages')",
+            retry_call=f"{render_verb('get', 'youtube', id=str(video_id), view='languages')}",
         ) from exc
 
     from precis.format import render_agent_table
@@ -1389,8 +1386,7 @@ def _list_languages(video_id: str) -> Response:
                 # forward extras to the handler, which is the documented
                 # mechanism on every kind that has params beyond the
                 # five top-level kwargs.
-                f"get(kind='youtube', id='{video_id}', "
-                f"args={{'languages': {first_code!r}}})",
+                f"{render_verb('get', 'youtube', id=str(video_id), languages=first_code)}",
                 "fetch a specific transcript",
             ),
         ]

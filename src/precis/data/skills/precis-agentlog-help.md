@@ -2,11 +2,11 @@
 id: precis-agentlog-help
 family: work
 title: precis — the agentlog kind (run attribution + touch graph)
-summary: kind='agentlog' — one record per agentic run; the assembled prompt plus `touched` links to every chunk it wrote; walk a suspicious chunk back to its run
+summary: agentlog — one record per agentic run; the assembled prompt plus `touched` links to every chunk it wrote; walk a suspicious chunk back to its run
 answers:
   - which agent run wrote or touched this chunk?
   - what does an agentlog record carry, and how long is it kept?
-applies-to: kind='agentlog'; PRECIS_CURRENT_AGENTLOG; /agentlogs web tab
+applies-to: agentlog/get, agentlog/search; PRECIS_CURRENT_AGENTLOG; /agentlogs web tab
 status: active
 tags: [troubleshooting]
 kinds: [agentlog]
@@ -32,7 +32,7 @@ semantic search. Where an alert is a *condition*, an agentlog is a
 ## Shape
 
 ```
-kind='agentlog'                  # numeric id, NOT embedded
+agentlog                         # numeric id, NOT embedded
 title='plan_tick #<todo> (<model>)'
 meta.source='plan_tick' | 'operator' | 'chat'
 meta.model='opus' | 'sonnet' | ...   # the REQUESTED name (tier/pin)
@@ -66,30 +66,30 @@ that is still going; `models_used` arrives only at run end.
 
 ## Reading (agent side)
 
-Agentlog handles use **`ag`**, not `jo`: `get(id='ag42')` reads
-agentlog 42, equivalent to `get(kind='agentlog', id=42)`. A `jo42`
+Agentlog handles use **`ag`**, not `jo`: `get {"path": "agentlog/get", "id": "ag42"}` reads
+agentlog 42, equivalent to `get {"path": "agentlog/get", "id": 42}`. A `jo42`
 handle asks for **job** 42; it cannot read agentlog 42. Ref IDs share a
 global sequence, so an agentlog and its owning job have different IDs.
 To read the owning job's transcript, first read the agentlog, then use
-its **`meta.job_ref_id`** with `get(kind='job', id=<job_ref_id>)`.
+its **`meta.job_ref_id`** with `get {"path": "job/get", "id": "<job_ref_id>"}`.
 If no `job_ref_id` is present, do not invent a job handle from the
 agentlog's ID. A wrong-kind NotFound naming a live agentlog is recovered
 with the reported `ag…` handle, not by retrying `jo…`.
 
 ```
-get(id='ag42')                    # one run, kind inferred from ag
-get(kind='agentlog', id=42)         # same run, explicit kind
-get(kind='agentlog', id='/recent')  # recent runs, newest-first
-get(kind='agentlog', id='/traces', args={'since': '90d', 'kind': 'memory'})
+get {"path": "agentlog/get", "id": "ag42"}                    # one run, kind inferred from ag
+get {"path": "agentlog/get", "id": 42}         # same run, explicit kind
+get {"path": "agentlog/get", "id": "/recent"}  # recent runs, newest-first
+get {"path": "agentlog/get", "id": "/traces", "since": "90d", "searched_kind": "memory"}
                                   # search traces, excluded from /recent
-get(kind='agentlog', id='/scope?since=24&role=builder')
+get {"path": "agentlog/get", "id": "/scope?since=24&role=builder"}
                                   # slice-scope would-refuse ledger
                                   # (td575705 G1): observe-mode marks +
                                   # enforced refusals, grouped by
                                   # role/rule/verb/kind — filters since,
                                   # role, rule, verb, kind, page_size
-search(kind='agentlog', q='...')    # lexical over run titles
-search(kind='agentlog', link='dr42995')  # runs linked to that ref — the
+search {"t": "agentlog", "q": "..."}    # lexical over run titles
+search {"t": "agentlog", "link": "dr42995"}  # runs linked to that ref — the
                                     # touched edges included, so this is
                                     # "which runs wrote this draft/chunk"
                                     # (a dc… chunk handle resolves to its
@@ -97,7 +97,7 @@ search(kind='agentlog', link='dr42995')  # runs linked to that ref — the
 tag / link / delete                 # classify / relate / prune
 ```
 
-No `put` / `edit` — agentlogs are opened by run machinery, not
+No `agentlog/put` / `agentlog/edit` — agentlogs are opened by run machinery, not
 hand-authored.
 
 ## Lifecycle / GC

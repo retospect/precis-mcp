@@ -128,7 +128,7 @@ def test_generic_count_refuses_block_match_q(
     )
     assert "[error:BadInput]" in body
     assert "q= is not supported with view='count'" in body
-    assert "search(kind='pres', q='...')" in body
+    assert 'search {"t": "pres", "q": "..."}' in body
 
 
 def test_generic_count_refuses_unknown_extras(

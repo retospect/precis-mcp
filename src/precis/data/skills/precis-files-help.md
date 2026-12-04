@@ -17,7 +17,7 @@ status: active
 
 # precis-files-help — file-rooted kinds, shared concepts
 
-Project prose lives in the memory mesh: find the project hub with `search(kind='memory', tags=['project:<slug>'])`, then read its navigation links. Write linked memories or the bound draft; file kinds are import/export only. `meta.workspace` is the export home. Compile/export a draft only when requested. See [[precis-memory-help]] and [[precis-draft-help]].
+Project prose lives in the memory mesh: find the project hub with `search {"t": "memory", "tags": ["project:<slug>"]}`, then read its navigation links. Write linked memories or the bound draft; file kinds are import/export only. `meta.workspace` is the export home. Compile/export a draft only when requested. See [[precis-memory-help]] and [[precis-draft-help]].
 
 This skill covers what's the same across every file-rooted kind.
 Per-kind specifics live in `precis-<kind>-help`.
@@ -41,8 +41,8 @@ Every file ingested via `markdown` / `plaintext` / `tex` carries a
 system-applied `workspace` tag. Use it to scope:
 
 ```python
-search(q="kinetics", tags=["workspace"])  # working dir only
-search(kind="markdown", q="meeting", tags=["workspace"])
+search {"q": "kinetics", "tags": ["workspace"]}  # working dir only
+search {"t": "markdown", "q": "meeting", "tags": ["workspace"]}
 ```
 
 The tag is system-applied (`set_by='system'`), idempotent on
@@ -83,16 +83,14 @@ The walker is mtime-gated — unchanged files are skipped.
 | `<view>` | `toc`, `outline`, `raw`, `source`, `callgraph` |
 
 ```python
-get(kind="markdown", id="notes/meeting.md")  # overview
-get(kind="markdown", id="notes/meeting.md~conclusion")  # one block by name
-get(kind="markdown", id="notes/meeting.md~L42-58")  # by line range
-get(
-    kind="markdown", id="notes/meeting.md~3"
-)  # by block pos (output shows the handle mc<id>; get(id='mc<id>') works too)
-get(kind="markdown", id="notes/meeting.md/toc")  # full TOC
-get(kind="markdown", id="notes/meeting.md/raw")  # source
-get(kind="markdown", id="notes/meeting.md", q="deadline")  # passages inside it (find-in-ref)
-get(kind="markdown", id="/Users/bots/notes/meeting.md")  # absolute path also works <!-- home-path: allow — example absolute-path input -->
+get {"path": "markdown/get", "id": "notes/meeting.md"}  # overview
+get {"path": "markdown/get", "id": "notes/meeting.md~conclusion"}  # one block by name
+get {"path": "markdown/get", "id": "notes/meeting.md~L42-58"}  # by line range
+get {"path": "markdown/get", "id": "notes/meeting.md~3"}  # by block pos (output shows the handle mc<id>; get {"path": "markdown/get", "id": "mc<id>"} works too)
+get {"path": "markdown/get", "id": "notes/meeting.md/toc"}  # full TOC
+get {"path": "markdown/get", "id": "notes/meeting.md/raw"}  # source
+get {"path": "markdown/get", "id": "notes/meeting.md", "q": "deadline"}  # passages inside it (find-in-ref)
+get {"path": "markdown/get", "id": "/Users/bots/notes/meeting.md"}  # absolute path also works <!-- home-path: allow — example absolute-path input -->
 ```
 
 **Path-form lookup is case-folded to lowercase**, silently — a
@@ -127,12 +125,12 @@ does not.
 ## Open a file and see its contents
 
 ```python
-get(kind="markdown")  # index of all files
-get(kind="markdown", id="notes/meeting.md")  # overview + TOC preview
-get(kind="markdown", id="notes/meeting.md~conclusion")  # one block
-get(kind="markdown", id="notes/meeting.md~L42-58")  # by lines
-search(kind="markdown", q="deadline")  # all files
-search(kind="markdown", q="deadline", scope="notes/meeting.md")
+get {"path": "markdown/get"}  # index of all files
+get {"path": "markdown/get", "id": "notes/meeting.md"}  # overview + TOC preview
+get {"path": "markdown/get", "id": "notes/meeting.md~conclusion"}  # one block
+get {"path": "markdown/get", "id": "notes/meeting.md~L42-58"}  # by lines
+search {"t": "markdown", "q": "deadline"}  # all files
+search {"t": "markdown", "q": "deadline", "scope": "notes/meeting.md"}
 ```
 
 ## The file isn't on this machine — can I still read it?
@@ -143,13 +141,13 @@ its stored blocks: the overview marks `on disk: no`, and `/raw`
 reconstructs the body by joining the stored blocks on blank lines.
 Writes still need the real file — `edit` and block-level `delete`
 report "not found on disk". A read never retires the ref; only
-`delete(kind='markdown', id='<slug>', args={'confirm': 'delete-file-<slug>'})`
+`destroy {"path": "markdown/delete", "id": "<slug>", "confirm": "delete-file-<slug>"}`
 removes the file and retires its ref (also plaintext and tex). Add
 `dry_run=True` to preview or `reason='...'` to record why on the
 retired ref's `deleted` event — an unindexed file has no ref, so the
 ack says when it went unrecorded. To keep an empty file, read `<slug>/raw`
 and pass the complete source, including any final newline, to
-`edit(kind='markdown', id='<slug>', mode='find-replace', find=source, text='')`.
+`create {"path": "markdown/edit", "id": "<slug>", "mode": "find-replace", "find": "<source>", "text": ""}`.
 Skip the edit if the file is already empty.
 
 ## How do I create or rewrite a file?
@@ -163,38 +161,23 @@ Available on R/W kinds (`markdown`, `plaintext`, `python`).
 
 ```python
 # Create a new file.
-put(
-    kind="markdown",
-    id="notes/new-file.md",
-    text="# Title\n\nFirst paragraph.",
-    mode="create",
-)
+create {"path": "markdown/put", "id": "notes/new-file.md", "text": "# Title\n\nFirst paragraph.", "mode": "create"}
 
 # Append to the end.
-edit(kind="markdown", id="notes/meeting.md", text="Final thought.", mode="append")
+create {"path": "markdown/edit", "id": "notes/meeting.md", "text": "Final thought.", "mode": "append"}
 
 # Replace one region — by slug, lines, or pos.
-edit(
-    kind="markdown",
-    id="notes/meeting.md~note-on-reagents",
-    text="Rewritten paragraph.",
-    mode="replace",
-)
-edit(
-    kind="markdown",
-    id="notes/meeting.md~L42-58",
-    text="Rewritten paragraph.",
-    mode="replace",
-)
+create {"path": "markdown/edit", "id": "notes/meeting.md~note-on-reagents", "text": "Rewritten paragraph.", "mode": "replace"}
+create {"path": "markdown/edit", "id": "notes/meeting.md~L42-58", "text": "Rewritten paragraph.", "mode": "replace"}
 
 # Delete a region.
-delete(kind="markdown", id="notes/meeting.md~note-on-reagents")
+destroy {"path": "markdown/delete", "id": "notes/meeting.md~note-on-reagents"}
 
 # Empty the file if its complete source is "# Meeting\n\nNotes.\n".
-edit(kind="markdown", id="notes/meeting.md", mode="find-replace", find="# Meeting\n\nNotes.\n", text="")
+create {"path": "markdown/edit", "id": "notes/meeting.md", "mode": "find-replace", "find": "# Meeting\n\nNotes.\n", "text": ""}
 
 # Remove the file and retire its ref:
-delete(kind="markdown", id="notes--meeting", args={"confirm": "delete-file-notes--meeting"})
+destroy {"path": "markdown/delete", "id": "notes--meeting", "confirm": "delete-file-notes--meeting"}
 ```
 
 A block is one paragraph, one heading, one fenced code, one table, or
@@ -219,45 +202,16 @@ Two sub-region modes for surgical changes:
 
 ```python
 # Surgical replacement: content selects, anchors disambiguate.
-edit(
-    kind="markdown",
-    id="notes--foo~intro",
-    mode="find-replace",
-    find="the",
-    before="over ",
-    after=" fence",
-    text="a",
-    match="unique",
-)
+create {"path": "markdown/edit", "id": "notes--foo~intro", "mode": "find-replace", "find": "the", "before": "over ", "after": " fence", "text": "a", "match": "unique"}
 
 # Insert adjacent to an anchor.
-edit(
-    kind="markdown",
-    id="notes--foo",
-    mode="insert",
-    find="## Conclusion",
-    where="before",
-    text="\n## TL;DR\n\nQuick summary.\n\n",
-)
+create {"path": "markdown/edit", "id": "notes--foo", "mode": "insert", "find": "## Conclusion", "where": "before", "text": "\n## TL;DR\n\nQuick summary.\n\n"}
 
 # Bulk rename across one file (Python's AST + ruff gates apply).
-edit(
-    kind="python",
-    id="r/src/precis/cli.py",
-    mode="find-replace",
-    find="X.legacy_method(",
-    text="X.method(",
-    match="all",
-)
+create {"path": "python/edit", "id": "r/src/precis/cli.py", "mode": "find-replace", "find": "X.legacy_method(", "text": "X.method(", "match": "all"}
 
 # Delete a matched span without rewriting the block.
-edit(
-    kind="markdown",
-    id="notes--foo~intro",
-    mode="find-replace",
-    find="(draft) ",
-    text="",
-)
+create {"path": "markdown/edit", "id": "notes--foo~intro", "mode": "find-replace", "find": "(draft) ", "text": ""}
 ```
 
 `text=''` (empty string) is the span-delete idiom above: `find-replace`

@@ -1,0 +1,12 @@
+"""A module."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from precis.errors import PrecisError
+
+
+def f(x):
+    return f"get(kind='paper', id={x!r})", os, Path, PrecisError

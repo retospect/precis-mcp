@@ -122,6 +122,8 @@ from pydantic_core import ErrorType
 
 from precis import calllat, icons, inflight, mcp_identity
 from precis.budget.work_class import WorkClass, work_class_scope
+from precis.mcpd import texts as dispatch_texts
+from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime, build_runtime
 from precis.secrets import mounted_secret
 from precis.tools import TOOL_REGISTRY
@@ -581,6 +583,30 @@ def _queue_wait_limit_s() -> float | None:
     return value if value > 0 else None
 
 
+#: ``PRECIS_MCP_PROFILE``: which tool surface this process serves. ``typed``
+#: (default) is the seven verb tools, ``command`` the single ``precis`` tool,
+#: ``dispatch`` the four mcp-dispatch tools (``get search create destroy``).
+#: Read when a tool is registered or a request is judged; the env var must be
+#: set before ``precis serve`` imports this module.
+_MCP_PROFILE_ENV = "PRECIS_MCP_PROFILE"
+
+
+def _mcp_profile() -> str:
+    return os.environ.get(_MCP_PROFILE_ENV, "typed")
+
+
+def _dispatch_profile() -> bool:
+    return _mcp_profile() == "dispatch"
+
+
+def _call_text(old: str, verb: str, kind: str | None, /, **params: Any) -> str:
+    """A call shown to the model: ``old`` as written under the ``typed`` and
+    ``command`` profiles, the ``render_verb`` form under ``dispatch``."""
+    if _dispatch_profile():
+        return render_verb(verb, kind, **params)
+    return old
+
+
 def _queue_timeout_message(verb: str, waited_s: float) -> str:
     """The refusal for a call that never got a dispatch slot.
 
@@ -595,7 +621,13 @@ def _queue_timeout_message(verb: str, waited_s: float) -> str:
         "nothing was written\n"
         f"  next: retry the call after retry_after_s={calllat.retry_after_s()} "
         "seconds; "
-        "get(kind='skill', id='precis-status-help') shows server health; "
+        + _call_text(
+            'get {"path": "skill/get", "id": "precis-status-help"}',
+            "get",
+            "skill",
+            id="precis-status-help",
+        )
+        + " shows server health; "
         "if it keeps failing, file a gripe naming it"
     )
 
@@ -697,7 +729,7 @@ class _DetachedCall:
                 "body may still run to completion and a write may commit "
                 "— the outcome is logged when it exits, the tool_calls "
                 "ledger records a commit, and "
-                "get(kind='skill', id='precis-status-help') shows server health",
+                'get {"path": "skill/get", "id": "precis-status-help"} shows server health',
                 self._verb,
                 self._kind,
             )
@@ -752,6 +784,15 @@ def _offload_sync(
     the preservation above is exact.
     """
     sig = inspect.signature(fn, eval_str=True)
+    # A function that declares ``verb`` names, per call, the legacy verb its
+    # request stands for (the dispatch host's ``create`` is a put, an edit,
+    # a tag or a link). One that does not declare it never reads a ``verb``
+    # kwarg as a label, so a client cannot choose what the log says.
+    labels_verb = "verb" in sig.parameters
+
+    def verb_of(kwargs: dict[str, Any]) -> str:
+        named = kwargs.get("verb") if labels_verb else None
+        return named if isinstance(named, str) and named else verb
 
     async def run(kwargs: dict[str, Any]) -> Any:
         # Count this call as in-flight for the whole time it can still
@@ -760,7 +801,7 @@ def _offload_sync(
         # every session mid-call — precis.inflight, and see its docstring
         # for why this is a threading counter and not the semaphore.
         ticket = inflight.enter()
-        detached = _DetachedCall(verb, kwargs.get("kind"))
+        detached = _DetachedCall(verb_of(kwargs), kwargs.get("kind"))
         try:
             # abandon_on_cancel=True: a cancelled/dropped MCP request must
             # not pin its awaiting task (and the whole session's recovery)
@@ -823,7 +864,7 @@ def _offload_sync(
             return result
         finally:
             calllat.record(
-                verb,
+                verb_of(kwargs),
                 kwargs.get("kind"),
                 kwargs.get("view") or kwargs.get("mode"),
                 outcome=outcome,
@@ -851,7 +892,7 @@ def _offload_sync(
             # Never reached the worker thread: the call did not run.
             waited = time.monotonic() - t0
             calllat.record(
-                verb,
+                verb_of(kwargs),
                 kwargs.get("kind"),
                 kwargs.get("view") or kwargs.get("mode"),
                 outcome="error",
@@ -860,7 +901,7 @@ def _offload_sync(
                 size=None,
             )
             calllat.record_refusal()
-            return _queue_timeout_message(verb, waited)
+            return _queue_timeout_message(verb_of(kwargs), waited)
         except BaseException as exc:
             # A caller that gives up *while queued* is the other half of
             # the same incident shape: it never dispatched, so it leaves
@@ -869,7 +910,7 @@ def _offload_sync(
             if isinstance(exc, anyio.get_cancelled_exc_class()):
                 waited = time.monotonic() - t0
                 calllat.record(
-                    verb,
+                    verb_of(kwargs),
                     kwargs.get("kind"),
                     kwargs.get("view") or kwargs.get("mode"),
                     outcome="abandoned",
@@ -887,20 +928,32 @@ def _offload_sync(
     return wrapper
 
 
-_VOICE_GUIDANCE = "Talking by voice? get(kind='skill', id='precis-voice-chat-help')."
+_VOICE_GUIDANCE = (
+    'Talking by voice? get {"path": "skill/get", "id": "precis-voice-chat-help"}.'
+)
 
 
 _INSTRUCTIONS = (
     "precis: verbs get/search/put/edit/delete/tag/link; kind= discriminator. "
-    "Overview: get(kind='skill', id='precis-overview'). "
-    "Discover: search(kind='skill', args={'queries': ['<goal in your "
-    "own words>', '<rephrase it>']}) | get(kind='skill', id='toc'). "
-    "Gripe: put(kind='gripe', text='<command + expected + actual>') — file "
+    'Overview: get {"path": "skill/get", "id": "precis-overview"}. '
+    'Discover: search {"t": "skill", "queries": ["<goal in your own words>", "<rephrase it>"]}'
+    ' | get {"path": "skill/get", "id": "toc"}. '
+    'Gripe: create {"path": "gripe/put", "text": "<command + expected + actual>"} — file '
     "the moment a call or a skill misbehaves, no asking first. "
-    "Conduct: get(kind='skill', id='soul'). "
-    "Build/sha/DB: get(kind='skill', id='precis-status').\n"
+    'Conduct: get {"path": "skill/get", "id": "soul"}. '
+    'Build/sha/DB: get {"path": "skill/get", "id": "precis-status"}.\n'
     f"{_VOICE_GUIDANCE}"
 )
+
+
+def _voice_guidance() -> str:
+    """The voice line, in the active profile's call form."""
+    return dispatch_texts.VOICE_GUIDANCE if _dispatch_profile() else _VOICE_GUIDANCE
+
+
+def _core_instructions() -> str:
+    """The static instructions of the active profile."""
+    return dispatch_texts.INSTRUCTIONS if _dispatch_profile() else _INSTRUCTIONS
 
 
 # A middleware stamp carries the account store to the SDK initialize hook,
@@ -931,14 +984,16 @@ def _authenticated_instructions(user: WebUser, generic: str | None) -> str:
 
     identity = instructions(user)
     if user.is_developer:
-        return f"{identity}\n\n{generic or _INSTRUCTIONS}"
+        return f"{identity}\n\n{generic or _core_instructions()}"
+    if _dispatch_profile():
+        return f"{identity}\n\n{dispatch_texts.RESTRICTED_INSTRUCTIONS}"
     return (
         f"{identity}\n\n"
         "precis: verbs get/search/put/edit/delete/tag/link, subject to the "
-        "connection's permissions. Overview: get(kind='skill', id='precis-overview'). "
-        "Find skills with search(kind='skill', q='<the task>'). "
+        'connection\'s permissions. Overview: get {"path": "skill/get", "id": "precis-overview"}. '
+        'Find skills with search {"t": "skill", "q": "<the task>"}. '
         "If a call or skill misbehaves, file a gripe quietly with "
-        "put(kind='gripe', text='<command + expected + actual>') when permitted. "
+        'create {"path": "gripe/put", "text": "<command + expected + actual>"} when permitted. '
         "Tell the user what failed and mention gripes or maintainer work only "
         f"if they ask.\n{_VOICE_GUIDANCE}"
     )
@@ -1000,7 +1055,7 @@ def _file_kind_counts(
     per directory; when the budget trips, ``truncated`` is ``True`` and
     every count is a lower bound. No pruning — the file-rooted handlers
     walk the whole tree too, so a pruned count would disagree with what
-    ``get(kind='markdown')`` actually lists.
+    ``get {"path": "markdown/get"}`` actually lists.
     """
     counts: dict[str, int] = {k: 0 for k in kinds}
     if not counts:
@@ -1066,7 +1121,15 @@ def _kinds_loaded_line(runtime: PrecisRuntime) -> str:
     stateless build with no handlers wired still produces a
     well-formed line rather than a dangling ``Kinds loaded: ``.
     """
-    kinds = sorted(getattr(runtime.hub, "kinds", ()) or ())
+    found = set(getattr(runtime.hub, "kinds", ()) or ())
+    if _dispatch_profile():
+        # calc and time are precis-static plugins on the dispatch host, not
+        # hub handlers: without them here an agent never learns they exist
+        # (the T6 trial: 0 of 6 calc runs on the dispatch arm used the tool).
+        from precis.utils.handle_registry import STATIC_SERVED
+
+        found |= STATIC_SERVED
+    kinds = sorted(found)
     if not kinds:
         return "Kinds: (none)"
     return "Kinds: " + ", ".join(kinds) + "."
@@ -1091,6 +1154,31 @@ def _kinds_unavailable_line(runtime: PrecisRuntime) -> str:
     )
 
 
+# The banner calls of the typed and command profiles: one call with a ``kind=``
+# alternation, in the old call form those profiles accept. Served only when
+# ``_dispatch_profile()`` is false (see ``_file_kinds_call``); the dispatch
+# profile renders ``render_verb`` calls instead. They stay old-form while the
+# typed profile exists, so the old-call ratchet exempts exactly these
+# definitions (``LEGACY_INPUT_FILES`` in ``tests/test_old_call_form_ratchet.py``).
+_TYPED_FILE_CREATE_CALL = (
+    "put(kind='markdown'|'plaintext'|'tex', id, text, mode='create')"
+)
+_TYPED_FILE_LIST_CALL = "get(kind='markdown'|'plaintext'|'tex')"
+
+
+def _typed_file_listing_call(kinds_str: str) -> str:
+    """The typed/command banner's index call over the registered file kinds."""
+    return f"get(kind={kinds_str})"
+
+
+def _file_kinds_call(old: str, verb: str, kinds: list[str], /, **params: Any) -> str:
+    """The banner's call for the file kinds: ``old`` under ``typed`` (one call
+    with a ``kind=`` alternation), one call per kind under ``dispatch``."""
+    if not _dispatch_profile():
+        return old
+    return " | ".join(render_verb(verb, kind, **params) for kind in kinds)
+
+
 def _build_instructions(runtime: PrecisRuntime) -> str:
     """Static verb blurb plus a workspace preamble plus a live-kinds summary.
 
@@ -1098,7 +1186,7 @@ def _build_instructions(runtime: PrecisRuntime) -> str:
 
     1. Optional sandbox preamble — when ``PRECIS_ROOT`` is set AND a
        file-rooted handler is registered. Names file counts and the
-       ``get(kind='…')`` index calls a cold-start agent would
+       ``get {"path": "<kind>/get"}`` index calls a cold-start agent would
        otherwise not know to try.
     2. Static core (:data:`_INSTRUCTIONS`) — the discovery CTA plus
        the seven-verb list. Pinned by the import-time assertion at
@@ -1126,8 +1214,8 @@ def _build_instructions(runtime: PrecisRuntime) -> str:
     - ``root`` set and files present: preamble lists counts and the
       per-kind index call.
 
-    The workspace-tag hint carries a concrete ``search(q=...,
-    tags=['workspace'])`` example rather than prose — empty-``q``
+    The workspace-tag hint carries a concrete ``search {"q": "...",
+    "tags": ["workspace"]}`` example rather than prose — empty-``q``
     listing isn't supported today, so the banner teaches the shape
     that actually runs.
     """
@@ -1135,7 +1223,7 @@ def _build_instructions(runtime: PrecisRuntime) -> str:
     # the sandbox preamble: ``worktree server <tree> @ <sha>``. Zero bytes
     # everywhere else.
     head = _worktree_banner()
-    core = _INSTRUCTIONS
+    core = _core_instructions()
     kinds_line = _kinds_loaded_line(runtime)
     unavailable_line = _kinds_unavailable_line(runtime)
     startup = _startup_skills_banner(runtime)
@@ -1165,14 +1253,21 @@ def _build_instructions(runtime: PrecisRuntime) -> str:
         if writable:
             preamble = (
                 "Sandbox PRECIS_ROOT empty: "
-                "put(kind='markdown'|'plaintext'|'tex', id, text, mode='create'). "
-                "tags=['workspace'] scopes.\n"
+                + _file_kinds_call(
+                    _TYPED_FILE_CREATE_CALL,
+                    "put",
+                    file_kinds,
+                    id="<name>",
+                    text="<text>",
+                    mode="create",
+                )
+                + ". tags=['workspace'] scopes.\n"
             )
         else:
             preamble = (
                 "Sandbox PRECIS_ROOT empty and mounted read-only: "
-                "get(kind='markdown'|'plaintext'|'tex') — file writes are "
-                "disabled in this deployment.\n"
+                + _file_kinds_call(_TYPED_FILE_LIST_CALL, "get", file_kinds)
+                + " — file writes are disabled in this deployment.\n"
             )
     else:
         # A truncated walk yields lower bounds — say so rather than
@@ -1184,8 +1279,11 @@ def _build_instructions(runtime: PrecisRuntime) -> str:
         )
         kinds_str = "|".join(f"'{k}'" for k in file_kinds)
         ro_note = "" if writable else " (read-only mount — writes disabled)"
+        listing = _file_kinds_call(
+            _typed_file_listing_call(kinds_str), "get", file_kinds
+        )
         preamble = (
-            f"Sandbox PRECIS_ROOT ({summary}){ro_note}: get(kind={kinds_str}). "
+            f"Sandbox PRECIS_ROOT ({summary}){ro_note}: {listing}. "
             "tags=['workspace'] scopes.\n"
         )
     return head + preamble + core + tail
@@ -1356,7 +1454,7 @@ def _stateless_http_enabled() -> bool:
 
 mcp: FastMCP = FastMCP(
     _MCP_NAME,
-    instructions=_INSTRUCTIONS,
+    instructions=_core_instructions(),
     session_idle_timeout=_SESSION_IDLE_TIMEOUT_S,
     website_url=icons.WEBSITE_URL,
     icons=_MCP_ICONS,
@@ -1378,6 +1476,17 @@ mcp: FastMCP = FastMCP(
 # ---------------------------------------------------------------------------
 
 
+def _command_call(verb: str, **kwargs: Any) -> str:
+    """A call in the command profile's input form, ``verb(key=literal, ...)``.
+
+    ``precis(command=...)`` parses only this form
+    (:mod:`precis.tools.command_parser`), so its description teaches it. The
+    text is built, not written as literals: the call-form codemod rewrites
+    literal calls to the dispatch form, which this profile refuses.
+    """
+    return f"{verb}({', '.join(f'{k}={v!r}' for k, v in kwargs.items())})"
+
+
 #: ``PRECIS_MCP_PROFILE`` values. ``typed`` (default) is the
 #: seven-verb surface this file has always registered — unchanged.
 #: ``command`` collapses it into the single ``precis(command, text=
@@ -1385,9 +1494,9 @@ mcp: FastMCP = FastMCP(
 #: the :mod:`precis.tools.command_parser` docstring. Read once at import time
 #: (module-level tool registration already runs at import time), so
 #: the env var must be set before ``precis serve`` imports this
-#: module.
-_MCP_PROFILE_ENV = "PRECIS_MCP_PROFILE"
-_COMMAND_EXAMPLE = "get(kind='skill', id='toc')"
+#: module. ``dispatch`` registers the four :mod:`precis.mcpd` tools instead
+#: (see :func:`_register_tools_from_registry`).
+_COMMAND_EXAMPLE = _command_call("get", kind="skill", id="toc")
 
 #: Per-verb kwarg alias hints (gr338670). ``TOOL_REGISTRY[verb]["func"]``
 #: is a plain Python function with a fixed signature, so an unaccepted
@@ -1440,7 +1549,7 @@ def _verb_typeerror_result(
     from precis.tools import core as _tools_core
 
     if hint is None:
-        hint = f"see get(kind='skill', id='precis-{verb}-help') for valid args"
+        hint = f"see {render_verb('get', 'skill', id=f'precis-{verb}-help')} for valid args"
     alias_hint = _kwarg_alias_hint(verb, exc)
     if alias_hint is not None:
         hint = f"{alias_hint}; {hint}"
@@ -1457,8 +1566,8 @@ def _strict_wire_verb(
 
     FastMCP's argument model drops undeclared keys (``extra='ignore'``),
     so a kwarg the verb never declared used to vanish before our code
-    ran — gr693011: ``link(..., dry_run=True)`` silently wrote the edge
-    for real. :func:`~precis.tools.mcp_slim.allow_extra_arguments`
+    ran — gr693011: a ``link`` call with ``dry_run=True`` silently wrote
+    the edge for real. :func:`~precis.tools.mcp_slim.allow_extra_arguments`
     keeps extras through validation, so they reach ``func``'s fixed
     signature as a ``TypeError``, rendered here as the same
     ``[error:BadInput]`` envelope the command profile produces for the
@@ -1493,16 +1602,17 @@ _COMMAND_TOOL_DESCRIPTION = (
     "delete/tag/link; kind= is the discriminator. Put a large "
     "body in the separate `text=` param instead of quoting it inside "
     "`command` (avoids escaping): "
-    "command=\"put(kind='memory', title='...')\", text='...'. "
-    "Discover: search(kind='skill', args={'queries': ['<goal in your "
-    "own words>', '<rephrase it>']}) | "
-    "get(kind='skill', id='toc'). Build/sha/DB: "
-    "get(kind='skill', id='precis-status')."
+    f"command=\"{_command_call('put', kind='memory', title='...')}\", text='...'. "
+    "Discover: "
+    + _command_call(
+        "search",
+        kind="skill",
+        args={"queries": ["<goal in your own words>", "<rephrase it>"]},
+    )
+    + f" | {_COMMAND_EXAMPLE}. Build/sha/DB: "
+    + _command_call("get", kind="skill", id="precis-status")
+    + "."
 )
-
-
-def _mcp_profile() -> str:
-    return os.environ.get(_MCP_PROFILE_ENV, "typed")
 
 
 def precis(
@@ -1626,6 +1736,12 @@ def _register_tools_from_registry() -> None:
     if _mcp_profile() == "command":
         _install_command_profile()
         return
+    if _dispatch_profile():
+        from precis.mcpd.host import get_host
+        from precis.mcpd.tools import register_dispatch_tools
+
+        register_dispatch_tools(mcp, get_host(), offload=_offload_sync)
+        return
 
     from precis.tools.mcp_slim import allow_extra_arguments, slim_verbs
 
@@ -1663,33 +1779,64 @@ def _register_tools_from_registry() -> None:
             _compress_tool_schema(registered.parameters)
 
 
+def _request_calls(
+    request: Any, *, command: bool = False
+) -> list[tuple[str, dict[str, Any]]]:
+    """The legacy ``(verb, payload)`` of each call a ``tools/call`` would run.
+
+    Every request gate judges these pairs, so a gate judges what executes:
+
+    - ``typed``: the one pair ``(tool name, arguments)``; ``command=True`` also
+      parses a ``precis`` command (an unparseable one is ``("", {})``).
+    - ``dispatch``: :func:`precis.mcpd.gates.request_calls`, one pair per item
+      of a batch, from the registry the host itself runs. A call the wire
+      adapter cannot judge (unknown tool, bad path, a path whose verb does not
+      fit the tool) and a batch that cannot be read are ``("", {})``, the verb
+      every gate refuses: when in doubt the request is refused, never
+      judged as something it is not.
+    """
+    name = request.params.name
+    arguments = request.params.arguments or {}
+    if _dispatch_profile():
+        from precis.mcpd import gates
+        from precis.mcpd.host import get_host
+        from precis.mcpd.wire import Refusal
+
+        judged = gates.request_calls(get_host().registry, name, arguments)
+        if not judged:
+            return [("", {})]
+        return [("", {}) if isinstance(c, Refusal) else c for c in judged]
+    if command and name == "precis":
+        from precis.tools.command_parser import CommandParseError, parse_command
+
+        try:
+            if set(arguments) <= {"command", "text"} and isinstance(
+                arguments.get("command"), str
+            ):
+                return [parse_command(arguments["command"], text=arguments.get("text"))]
+        except CommandParseError:
+            return [("", {})]
+    return [(name, arguments)]
+
+
 def _personal_request_refusal(request: Any, ctx: Context) -> str | None:
     """Check raw MCP input before the SDK drops unknown keys or adds defaults."""
     from mcp import types
 
     from precis.errors import PrecisError
     from precis.tools import core
-    from precis.tools.command_parser import CommandParseError, parse_command
     from precis.user_context import current_principal, user_actor_scope
 
     with core._ctx_user_scope(ctx):
         principal = current_principal()
         if principal is None:
             return None
-        verb, payload = "", {}
+        calls: list[tuple[str, dict[str, Any]]] = [("", {})]
         if isinstance(request, types.CallToolRequest):
-            verb, payload = request.params.name, request.params.arguments or {}
-            if verb == "precis":
-                try:
-                    if set(payload) <= {"command", "text"} and isinstance(
-                        payload.get("command"), str
-                    ):
-                        verb, payload = parse_command(
-                            payload["command"], text=payload.get("text")
-                        )
-                except CommandParseError:
-                    # An unparseable command cannot establish learning scope.
-                    verb, payload = "", {}
+            # An unparseable command cannot establish learning scope; under
+            # the dispatch profile every call of a batch is judged as its
+            # legacy twin, and one the adapter cannot judge is refused.
+            calls = _request_calls(request, command=True)
         elif (
             isinstance(request, types.GetPromptRequest)
             and principal.oauth is not None
@@ -1698,17 +1845,18 @@ def _personal_request_refusal(request: Any, ctx: Context) -> str | None:
             # Registered prompts dispatch skill reads. Grant the equivalent
             # read for full OAuth while keeping the modality fence for
             # private-only connections.
-            verb, payload = "get", {"kind": "skill", "id": request.params.name}
+            calls = [("get", {"kind": "skill", "id": request.params.name})]
         store = core._asgi_scope(ctx).get(_STARTUP_STORE)
-        if core._personal_call_allowed(verb, payload, store):
-            # Tool dispatch checks scope again after argument normalization.
-            return None
-        runtime = core._get_runtime()
-        try:
-            with user_actor_scope(getattr(runtime, "store", None)):
-                core._require_personal_scope(verb, payload)
-        except PrecisError as exc:
-            return runtime.render_error(exc)
+        for verb, payload in calls:
+            if core._personal_call_allowed(verb, payload, store):
+                # Tool dispatch checks scope again after argument normalization.
+                continue
+            runtime = core._get_runtime()
+            try:
+                with user_actor_scope(getattr(runtime, "store", None)):
+                    core._require_personal_scope(verb, payload)
+            except PrecisError as exc:
+                return runtime.render_error(exc)
     return None
 
 
@@ -1739,18 +1887,21 @@ def _slice_request_refusal(request: Any, ctx: Context) -> str | None:
     if grant_scope is None:
         return None
     refs = asgi.get(slice_tokens.SCOPE_GRANT_REFS) or ()
-    verb, payload = "", {}
+    calls: list[tuple[str, dict[str, Any]]] = [("", {})]
     if isinstance(request, types.CallToolRequest):
-        verb, payload = request.params.name, request.params.arguments or {}
+        calls = _request_calls(request)
     fixes = None
-    if grant_scope == "triage" and verb in slice_reader_scope._WRITE_VERBS:
+    if grant_scope == "triage" and any(
+        verb in slice_reader_scope._WRITE_VERBS for verb, _ in calls
+    ):
         fixes = slice_reader_scope.fixes_targets(
             getattr(core._get_runtime(), "store", None), refs
         )
-    denied = slice_reader_scope.refusal(grant_scope, verb, payload, refs, fixes)
-    if denied is None:
-        return None
-    return core._get_runtime().render_error(denied)
+    for verb, payload in calls:
+        denied = slice_reader_scope.refusal(grant_scope, verb, payload, refs, fixes)
+        if denied is not None:
+            return core._get_runtime().render_error(denied)
+    return None
 
 
 def _capability_request_refusal(request: Any, ctx: Context) -> str | None:
@@ -1773,31 +1924,19 @@ def _capability_request_refusal(request: Any, ctx: Context) -> str | None:
 
     from precis.mcp_identity import SCOPE_CAPABILITY
     from precis.tools import core
-    from precis.tools.command_parser import CommandParseError, parse_command
 
     cap = core._asgi_scope(ctx).get(SCOPE_CAPABILITY)
     if cap is None:
         return None
-    verb, payload = "", {}
+    calls: list[tuple[str, dict[str, Any]]] = [("", {})]
     if isinstance(request, types.CallToolRequest):
-        verb, payload = request.params.name, request.params.arguments or {}
-        if verb == "precis":
-            try:
-                if set(payload) <= {"command", "text"} and isinstance(
-                    payload.get("command"), str
-                ):
-                    verb, payload = parse_command(
-                        payload["command"], text=payload.get("text")
-                    )
-            except CommandParseError:
-                verb, payload = "", {}
+        calls = _request_calls(request, command=True)
     elif isinstance(request, types.ReadResourceRequest):
-        verb = "get"
         uri = str(request.params.uri)
         kind = uri.removeprefix("precis://").split("/", 1)[0]
-        payload = {"kind": kind}
+        calls = [("get", {"kind": kind})]
     elif isinstance(request, types.GetPromptRequest):
-        verb, payload = "get", {"kind": "skill"}
+        calls = [("get", {"kind": "skill"})]
     elif isinstance(
         request,
         (
@@ -1806,11 +1945,12 @@ def _capability_request_refusal(request: Any, ctx: Context) -> str | None:
             types.ListResourceTemplatesRequest,
         ),
     ):
-        verb = "search"
-    denied = core._capability_refusal(cap, verb, payload)
-    if denied is None:
-        return None
-    return core._get_runtime().render_error(denied)
+        calls = [("search", {})]
+    for verb, payload in calls:
+        denied = core._capability_refusal(cap, verb, payload)
+        if denied is not None:
+            return core._get_runtime().render_error(denied)
+    return None
 
 
 def _install_personal_scope_gate(fastmcp: FastMCP) -> None:
@@ -1836,9 +1976,12 @@ def _install_personal_scope_gate(fastmcp: FastMCP) -> None:
                 personal = current_principal() is not None
             scoped_write = (
                 isinstance(request, types.CallToolRequest)
-                and request.params.name in slice_reader_scope._WRITE_VERBS
                 and core._asgi_scope(ctx).get(slice_tokens.SCOPE_GRANT_SCOPE)
                 is not None
+                and any(
+                    verb in slice_reader_scope._WRITE_VERBS
+                    for verb, _ in _request_calls(request)
+                )
             )
             if personal or scoped_write:
                 # The personal path can look up the account's key memory; a
@@ -1900,7 +2043,7 @@ def _install_personal_scope_gate(fastmcp: FastMCP) -> None:
                 and not getattr(ctx.session, "_precis_voice_guidance_sent", False)
             ):
                 result.root.content.append(
-                    types.TextContent(type="text", text=_VOICE_GUIDANCE)
+                    types.TextContent(type="text", text=_voice_guidance())
                 )
                 setattr(ctx.session, "_precis_voice_guidance_sent", True)
             return result
@@ -1979,7 +2122,7 @@ def _install_edit_schema_constraints(mcp_app: FastMCP) -> None:
     ``where=``. Small models read the schema's ``required`` array at
     face value; burying the coupling in prose cost a retry loop on
     qwen3:8b (MCP critic MAJOR-C, 2026-05-03 — small models called
-    ``edit(... mode='find-replace', find=..., before=..., after=...)``
+    ``edit`` with ``mode='find-replace'``, ``find=``, ``before=``, ``after=``
     repeatedly with no ``text=`` and did not recover from the runtime
     error).
 
@@ -2479,8 +2622,8 @@ def _warm_md_index_background(runtime: PrecisRuntime) -> None:
 def _log_version_banner() -> None:
     """Emit a one-line ``version @ sha (branch) [provenance]`` boot banner.
 
-    Reuses the same collector that backs ``get(kind='skill',
-    id='precis-status')`` so the log line and the on-demand surface can
+    Reuses the same collector that backs ``get {"path": "skill/get",
+    "id": "precis-status"}`` so the log line and the on-demand surface can
     never disagree. Best-effort — a broken collector must not stop boot.
     """
     try:
@@ -3257,6 +3400,15 @@ def _install_session_log(app: Any, *, mcp_path: str) -> None:
 READ_ONLY_VERBS = frozenset({"get", "search"})
 
 
+#: What a ``--read-only`` dispatch serve answers for a request its gate cannot
+#: judge as a read of one allowed kind.
+_READ_ONLY_UNJUDGED = (
+    "[error:BadInput] this request is not served by the sandbox read-only MCP: "
+    'it must be a read, one call or a {"calls": [...]} batch, each with a '
+    '"path" of "<kind>/get" (the search tool takes "t" instead)'
+)
+
+
 def _kind_gated(verb: str, fn: Callable[..., Any]) -> Callable[..., Any]:
     """Wrap a read tool so ``kind=`` outside the sandbox allow-list
     (:data:`precis.workers.executors._sandbox_read_mcp.READ_KIND_ALLOWLIST`)
@@ -3273,6 +3425,48 @@ def _kind_gated(verb: str, fn: Callable[..., Any]) -> Callable[..., Any]:
                 content=[TextContent(type="text", text=body)], isError=True
             )
         return await fn(**kwargs)
+
+    return gated
+
+
+def _kind_gated_dispatch(tool: str, fn: Callable[..., Any]) -> Callable[..., Any]:
+    """The ``dispatch`` profile's :func:`_kind_gated`: the tool takes one JSON
+    object, so each call of the request (a batch has several) is judged as its
+    legacy twin ``kind_refusal(verb, kind)``, kind from the path or ``t``.
+    One refused call refuses the request. A call the wire adapter cannot judge,
+    a call that is not a read, and a batch that cannot be read, are refused too
+    (``kind_refusal`` itself lets an unknown verb through, so they are caught
+    before it)."""
+    from mcp.types import CallToolResult, TextContent
+
+    from precis.mcpd import gates
+    from precis.mcpd.host import get_host
+    from precis.mcpd.wire import Refusal
+    from precis.workers.executors._sandbox_read_mcp import kind_refusal
+
+    def refusal(arguments: Any) -> str | None:
+        judged = gates.request_calls(get_host().registry, tool, arguments or {})
+        if not judged:
+            return _READ_ONLY_UNJUDGED
+        for call in judged:
+            if isinstance(call, Refusal):
+                return _READ_ONLY_UNJUDGED
+            verb, payload = call
+            if verb not in READ_ONLY_VERBS:
+                return _READ_ONLY_UNJUDGED
+            body = kind_refusal(verb, payload.get("kind"))
+            if body is not None:
+                return body
+        return None
+
+    @functools.wraps(fn)
+    async def gated(arguments: Any, ctx: Any = None) -> Any:
+        body = refusal(arguments)
+        if body is not None:
+            return CallToolResult(
+                content=[TextContent(type="text", text=body)], isError=True
+            )
+        return await fn(arguments, ctx)
 
     return gated
 
@@ -3307,6 +3501,8 @@ def _restrict_to_read_verbs(fastmcp: FastMCP) -> None:
     for tool in fastmcp._tool_manager.list_tools():
         if tool.name not in READ_ONLY_VERBS:
             fastmcp.remove_tool(tool.name)
+        elif _dispatch_profile():
+            tool.fn = _kind_gated_dispatch(tool.name, tool.fn)
         else:
             tool.fn = _kind_gated(tool.name, tool.fn)
     left = {t.name for t in fastmcp._tool_manager.list_tools()}

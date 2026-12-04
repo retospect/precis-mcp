@@ -2,13 +2,13 @@
 id: precis-se-states-help
 family: se
 title: precis — discrete block states, transitions and the swing they derive (se kind)
-summary: a block that can be in more than one shape (bistable, photoswitch, conformer, assembly step) declares its states and stimulus-labelled transitions — declare_states/declare_transitions/set_current_state, args={'state':...} to pose one read transiently, view='kinematics' for the axis/angle/arm/tip a transition derives from two port frames plus revolute/prismatic joint sweeps, view='sweep' to check every declared state at once
+summary: a block that can be in more than one shape (bistable, photoswitch, conformer, assembly step) declares its states and stimulus-labelled transitions — declare_states/declare_transitions/set_current_state, the `state` argument to pose one read transiently, view='kinematics' for the axis/angle/arm/tip a transition derives from two port frames plus revolute/prismatic joint sweeps, view='sweep' to check every declared state at once
 answers:
   - how do I declare a bistable/photoswitch block's two states, {loaded,bonded} or {trans,cis}?
   - how do I check a block for clash in a specific state, or across every declared state?
   - how do I read the rotation angle or stroke a transition performs — view='kinematics'?
   - how do I declare a revolute or prismatic joint's travel so drc sweeps it for collisions?
-applies-to: get/edit (kind='se'); read precis-se-help first for the op grammar
+applies-to: se/get, se/edit; read precis-se-help first for the op grammar
 status: active
 tags: verbs, design
 kinds: se
@@ -17,8 +17,8 @@ kinds: se
 # precis-se-states-help — states, transitions, derived kinematics
 
 Read `precis-se-help` first for the op grammar, units and block
-addressing. Everything below is `edit(kind='se', id=…, ops=[…])` or a
-`get(kind='se', id=…, view=…)` read, as in that file.
+addressing. Everything below is `create {"path": "se/edit", "id": "<id>", "ops": []}` or a
+`get {"path": "se/get", "id": "<id>", "view": "<view>"}` read, as in that file.
 
 ## Discrete states + transitions (bistables, photoswitches, assembly steps)
 
@@ -58,26 +58,23 @@ state; nothing about a plain block's shape changes.
   distinct from `params`, the realization's own measured numbers;
   `stimulus` is refused there (it's `driver_kind`, read automatically). A
   `reaction` `driver_ref` must be an existing rxn slug
-  (`put(kind='rxn', id=..., rxn_smiles=...)` first) — it fails the whole
+  (`create {"path": "rxn/put", "id": "<id>", "rxn_smiles": "<rxn_smiles>"}` first) — it fails the whole
   edit otherwise, and renders as `rxn:<slug>`.
 - `set_current_state` — `block`, `state` (req). PERSISTENTLY poses a
   block into one of its declared states — the write-time counterpart of
-  the transient `args={'state': ...}` read below.
+  the transient `"state": "<state>"` read below.
 
 **Posing a state to read it (transient).** `view='tree'|'block'|
-'clearance'` additionally take `args={'state': {'<block>':
-'<state name>'}}` — a one-read pose override, never written back (use
+'clearance'` additionally take `"state": {"<block>": "<state name>"}` — a one-read pose override, never written back (use
 `set_current_state` to persist a choice). Several blocks can be posed at
-once in the same `args.state` dict. An undeclared state name, an unknown
+once in the same `state` dict. An undeclared state name, an unknown
 block, or an instance target (states live on the template) are all
 rejected loudly, naming what IS available.
 
 ```python
-edit(kind='se', id='switch1', ops=[{'op':'declare_states','block':'dye',
-     'states':[{'name':'trans'},{'name':'cis','envelope':'sphere:r0.006'}]}])
-get(kind='se', id='switch1', view='clearance',
-    args={'a':'dye','b':'wall','state':{'dye':'cis'}})  # probe THIS state
-get(kind='se', id='switch1', view='sweep')               # probe EVERY state
+create {"path": "se/edit", "id": "switch1", "ops": [{"op": "declare_states", "block": "dye", "states": [{"name": "trans"}, {"name": "cis", "envelope": "sphere:r0.006"}]}]}
+get {"path": "se/get", "id": "switch1", "view": "clearance", "a": "dye", "b": "wall", "state": {"dye": "cis"}}  # probe THIS state
+get {"path": "se/get", "id": "switch1", "view": "sweep"}               # probe EVERY state
 ```
 
 ## Kinematics — the derived swing (view='kinematics')
@@ -122,7 +119,7 @@ alone (`view='sweep'`) never see a collision between them.
 
 `view='sweep'`: "does anything collide in ANY declared state?" — the
 cross product of every state-carrying block's declared states (no
-`args`; a block needs 2+ declared states to enter the sweep at all).
+arguments; a block needs 2+ declared states to enter the sweep at all).
 Each combination reruns the same undeclared-interpenetration check
 `view='validate'` uses; a design with no state-carrying blocks reads as
 a clean "nothing to sweep", not an error. The combination count is

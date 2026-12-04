@@ -40,6 +40,7 @@ from precis.handlers.plaintext import (
     PlaintextHandler,
     _listing_truncation_notice,
 )
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import KindSpec
 from precis.response import Response
 from precis.store import Ref
@@ -241,21 +242,21 @@ class MarkdownHandler(PlaintextHandler):
             first = next((c for s in toc for c in s.children if c.title), None)
         read_hint = (
             (
-                f"get(kind='markdown', id='{ref.slug}~{first.start}')",
+                f"{render_verb('get', 'markdown', id=f'{ref.slug}~{first.start}')}",
                 f"read the {first.title!r} block",
             )
             if first is not None
             else (
-                f"get(kind='markdown', id='{ref.slug}~0')",
+                f"{render_verb('get', 'markdown', id=f'{ref.slug}~0')}",
                 "read the first block",
             )
         )
         return [
-            (f"get(kind='markdown', id='{ref.slug}/toc')", "full TOC"),
-            (f"get(kind='markdown', id='{ref.slug}/raw')", "full source"),
+            (f"{render_verb('get', 'markdown', id=f'{ref.slug}/toc')}", "full TOC"),
+            (f"{render_verb('get', 'markdown', id=f'{ref.slug}/raw')}", "full source"),
             read_hint,
             (
-                f"search(kind='markdown', q='...', scope='{ref.slug}')",
+                f"{render_verb('search', 'markdown', q='...', scope=str(ref.slug))}",
                 "search inside this file",
             ),
         ]
@@ -290,8 +291,7 @@ class MarkdownHandler(PlaintextHandler):
             return Response(
                 body=(
                     "no markdown files in workspace\n"
-                    "create one with put(kind='markdown', id='SLUG', "
-                    "text='# Title\\n...', mode='create')"
+                    'create one with create {"path": "markdown/put", "id": "SLUG", "text": "# Title\\n...", "mode": "create"}'
                 )
             )
 
@@ -318,10 +318,13 @@ class MarkdownHandler(PlaintextHandler):
             )
         body += render_next_section(
             [
-                ("get(kind='markdown', id='<slug>')", "open a file"),
-                ("get(kind='markdown', id='<slug>/toc')", "table of contents"),
+                ('get {"path": "markdown/get", "id": "<slug>"}', "open a file"),
                 (
-                    "search(kind='markdown', q='...', scope='<slug>')",
+                    'get {"path": "markdown/get", "id": "<slug>/toc"}',
+                    "table of contents",
+                ),
+                (
+                    'search {"t": "markdown", "q": "...", "scope": "<slug>"}',
                     "search inside one file",
                 ),
             ]

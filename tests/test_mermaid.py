@@ -741,8 +741,8 @@ def test_delete_without_id_names_the_list_then_delete(mh: MermaidHandler) -> Non
     with pytest.raises(BadInput, match="requires id=") as exc:
         mh.delete()
     assert exc.value.next is not None
-    assert "get(kind='mermaid')" in str(exc.value.next)
-    assert "delete(kind='mermaid', id=" in str(exc.value.next)
+    assert 'get {"path": "mermaid/get"}' in str(exc.value.next)
+    assert 'destroy {"path": "mermaid/delete", "id": ' in str(exc.value.next)
 
 
 def test_missing_slug_hint_names_a_supported_call(mh: MermaidHandler) -> None:
@@ -754,7 +754,7 @@ def test_missing_slug_hint_names_a_supported_call(mh: MermaidHandler) -> None:
         mh.get(id="no-such-diagram")
     nxt = str(exc.value.next)
     assert "search(" not in nxt
-    assert "get(kind='mermaid')" in nxt
+    assert 'get {"path": "mermaid/get"}' in nxt
 
 
 def test_missing_slug_suggests_nearest_live_slugs(store, mh, diagram) -> None:
@@ -803,8 +803,10 @@ def test_edit_and_redelete_on_a_tombstone_raise_gone(store, mh, diagram) -> None
 def test_slug_view_budget_hint_names_supported_calls(mh: MermaidHandler) -> None:
     resp = mh.get(id="flow")
     assert resp.result_budget_hint is not None
-    assert "get(kind='mermaid', id='<node handle>')" in resp.result_budget_hint
-    assert "get(kind='mermaid')" in resp.result_budget_hint
+    assert (
+        'get {"path": "mermaid/get", "id": "<node handle>"}' in resp.result_budget_hint
+    )
+    assert 'get {"path": "mermaid/get"}' in resp.result_budget_hint
     assert "search(" not in resp.result_budget_hint
 
 
@@ -983,8 +985,8 @@ def test_node_handle_rejects_view_naming_the_owning_ref(store, mh, diagram) -> N
     with pytest.raises(BadInput) as exc:
         mh.get(id=h, view="links")
     nxt = str(exc.value.next)
-    assert "get(kind='mermaid', id='flow'" in nxt, nxt
-    assert "view='links'" in nxt, nxt
+    assert 'get {"path": "mermaid/get", "id": "flow"' in nxt, nxt
+    assert '"view": "links"' in nxt, nxt
 
 
 def test_node_read_pages_past_the_cap(store, mh, diagram, monkeypatch) -> None:
@@ -1015,8 +1017,7 @@ def test_node_read_pages_past_the_cap(store, mh, diagram, monkeypatch) -> None:
     )
     assert "… showing chars 0.." in fitted, fitted
     m = re.search(
-        r"rest: get\(kind='mermaid', id='mn\d+', "
-        r"args=\{'offset': (\d+)\}\)",
+        r'rest: get \{"path": "mermaid/get", "id": "mn\d+", "offset": (\d+)\}',
         fitted,
     )
     assert m, fitted
@@ -1080,7 +1081,7 @@ def test_node_page_chain_reassembles_the_chunk_through_dispatch(
         if not sep:
             assert end == total
             break
-        nxt = re.search(r"args=\{'offset': (\d+)\}", rest)
+        nxt = re.search(r'"offset": (\d+)\}', rest)
         assert nxt and int(nxt[1]) == end, out
         payload = {"kind": "mermaid", "id": h, "__extras__": {"offset": end}}
     else:
@@ -1104,7 +1105,7 @@ def test_node_page_refuses_when_the_frame_alone_wont_fit(
     )
     assert err, out
     assert "cannot fit even one character" in out, out
-    assert f"id='{h}'" in out, out
+    assert f'"id": "{h}"' in out, out
 
 
 def test_lint_list_is_bounded_and_pages_through_lints_view(
@@ -1123,7 +1124,10 @@ def test_lint_list_is_bounded_and_pages_through_lints_view(
     body = mh.get(id="flow").body
     shown = re.findall(r"^- \[binding\]", body, re.M)
     assert len(shown) == 20, body
-    assert "… and 10 more — get(kind='mermaid', id='flow', view='lints')" in body
+    assert (
+        '… and 10 more — get {"path": "mermaid/get", "id": "flow", "view": "lints"}'
+        in body
+    )
 
     whole = mh.get(id="flow", view="lints").body
     assert len(re.findall(r"^- \[binding\]", whole, re.M)) == 30, whole
@@ -1140,7 +1144,7 @@ def test_lint_list_is_bounded_and_pages_through_lints_view(
         structured_fit=resp.budget_fit,
     )
     assert "… showing chars 0.." in fitted, fitted
-    m = re.search(r"args=\{'offset': (\d+)\}", fitted)
+    m = re.search(r'"offset": (\d+)\}', fitted)
     assert m, fitted
     page2 = mh.get(id="flow", view="lints", args={"offset": int(m[1])}).body
     assert f"chars {m[1]}.." in page2
@@ -1179,7 +1183,7 @@ def test_list_path_refuses_args(mh, diagram) -> None:
         mh.get(args={"offset": 1})
     assert "list takes no args" in str(exc.value), str(exc.value)
     nxt = str(exc.value.next)
-    assert "get(kind='mermaid', id='<slug>'" in nxt, nxt
+    assert 'get {"path": "mermaid/get", "id": "<slug>"' in nxt, nxt
 
 
 def test_log_view_args_dispatch(runtime_with_store, store, mh, diagram) -> None:

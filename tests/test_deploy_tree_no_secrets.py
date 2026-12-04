@@ -463,8 +463,8 @@ def test_scoped_trees_carry_no_node_hostnames() -> None:
         'write the role instead ("the database host", "a worker host") or a '
         "placeholder (<db-host>), in tests a made-up name (maple, birch); real "
         "names are not kept in the repo, they "
-        "live in repo-dev memory (search(kind='memory', tags=['SPACE:repo-dev'], "
-        "q='cluster roster hosts')). Locations only:\n" + "\n".join(hits)
+        'live in repo-dev memory (search {"t": "memory", "tags": ["SPACE:repo-dev"], "q": "cluster roster hosts"}'
+        "). Locations only:\n" + "\n".join(hits)
     )
 
 

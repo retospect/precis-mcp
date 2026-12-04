@@ -44,8 +44,8 @@ MAX_CIF_ATOMS = 5000
 _MAX_SPACEGROUP_ORDER = 192
 
 _NEXT_TEXT = (
-    "put(kind='structure', id='<slug>', args={'cif': '<CIF text>'}) or "
-    "args={'cif_url': 'https://…/x.cif'}; the text must hold a data_ block "
+    'create {"path": "structure/put", "id": "<slug>", "cif": "<CIF text>"} or '
+    '"cif_url": "https://…/x.cif"; the text must hold a data_ block '
     "with _cell_length_a/b/c and an _atom_site loop"
 )
 _NEXT_SMALLER = (
@@ -199,18 +199,18 @@ def fetch_cif_url(url: str, *, timeout: float = 30.0) -> str:
             if resp.status_code >= 400:
                 raise CifRefused(
                     f"{url} answered HTTP {resp.status_code}",
-                    next="check the URL, or pass the CIF text as args={'cif': ...}",
+                    next='check the URL, or pass the CIF text as "cif": "<cif>"',
                 )
             body = resp.content
     except safe_fetch.SsrfBlocked as exc:
         raise CifRefused(
             f"URL refused: {exc}",
-            next="use a public http(s) URL, or pass the CIF text as args={'cif': ...}",
+            next='use a public http(s) URL, or pass the CIF text as "cif": "<cif>"',
         ) from exc
     except (VendorError, RateLimited) as exc:
         raise CifRefused(
             f"{url} unavailable: {exc}",
-            next="retry shortly, or pass the CIF text as args={'cif': ...}",
+            next='retry shortly, or pass the CIF text as "cif": "<cif>"',
         ) from exc
     if len(body) > MAX_CIF_BYTES:
         raise CifRefused(

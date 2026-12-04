@@ -6,6 +6,7 @@ import pytest
 
 from precis.dispatch import Hub
 from precis.handlers.skill import SkillHandler
+from precis.mcpd.verbcall import render_verb
 
 
 @pytest.fixture
@@ -375,8 +376,11 @@ _LEGACY_PUT_MODES: tuple[str, ...] = (
 # comment appends and refused everywhere else, so teaching it on put
 # misleads — edge removal lives on link(..., mode='remove').
 _LEGACY_LITERAL_PATTERNS: tuple[tuple[str, str], ...] = (
-    ("unlink=", "link(target=..., mode='remove')"),
-    ("move(", "edit(mode='reorder')"),
+    (
+        "unlink=",
+        'create {"path": "<kind>/link", "target": "<target>", "mode": "remove"}',
+    ),
+    ("move(", 'create {"path": "<kind>/edit", "mode": "reorder"}'),
 )
 
 
@@ -465,14 +469,12 @@ def test_skills_use_seven_verb_surface() -> None:
             for mm in legacy_mode_re.finditer(args):
                 mode_val = mm.group(1)
                 if mode_val == "delete":
-                    hint = "delete(...) verb"
+                    hint = 'destroy {"path": "<kind>/delete"} verb'
                 elif mode_val == "edit":
-                    hint = "edit(mode='find-replace', ...) verb"
+                    hint = 'create {"path": "<kind>/edit", "mode": "find-replace"} verb'
                 else:
-                    hint = f"edit(mode={mode_val!r}, ...) verb"
-                failures.append(
-                    f"{path.name}: put(... mode={mode_val!r} ...) \u2192 use {hint}"
-                )
+                    hint = f"{render_verb('edit', '<kind>', mode=mode_val)} verb"
+                failures.append(f"{path.name}: put mode={mode_val!r} \u2192 use {hint}")
     assert not failures, (
         "seven-verb regression: legacy four-verb patterns found in skills:\n  "
         + "\n  ".join(failures)

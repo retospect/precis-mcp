@@ -84,8 +84,8 @@ _EMBED_DIM = 1024
 
 _GRIPE_STANZA = (
     "Something broken, missing or confusing in precis itself? File it: "
-    "put(kind='gripe', text='<what you tried, what happened, what you expected>').\n"
-    "Full guide: get(kind='skill', id='precis-gripe-help')."
+    'create {"path": "gripe/put", "text": "<what you tried, what happened, what you expected>"}.\n'
+    'Full guide: get {"path": "skill/get", "id": "precis-gripe-help"}.'
 )
 
 
@@ -360,18 +360,18 @@ def render_block(
             if fallback
             else "used by most similar past sessions and injected in full"
         )
-        parts.append(f"Skills {how} — no get(kind='skill', ...) needed for these:")
+        parts.append(f'Skills {how} — no get {{"path": "skill/get"}} needed for these:')
         for slug in core:
             parts.append(f"### Skill: {slug}\n\n{_skill_body(slug) or ''}")
     if tail:
         parts.append(
             "Also used by similar sessions — read one with "
-            "get(kind='skill', id=<slug>) if it fits:"
+            'get {"path": "skill/get", "id": "<slug>"} if it fits:'
         )
         parts.extend(f"- {slug} — {_skill_line(slug)}" for slug in tail)
     if memories:
         parts.append(
-            "Memories similar sessions read — fetch with get(kind='memory', id=<id>):"
+            'Memories similar sessions read — fetch with get {"path": "memory/get", "id": "<id>"}:'
         )
         parts.extend(f"- memory {mid} — {title}" for mid, title in memories)
     parts.append(_GRIPE_STANZA)

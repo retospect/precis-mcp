@@ -450,7 +450,7 @@ def test_gerber_synthesized_refusal_names_the_preview_channel(pcb, tmp_path):
     with pytest.raises(BadInput, match="allow_synthesized") as exc_info:
         pcb.get(id=slug, view="gerber", args={"dir": str(tmp_path)})
     text = str(exc_info.value)
-    assert "view='gerber'" in text
+    assert '"view": "gerber"' in text
     assert "view='fab'" in text and "op='order'" in text
 
 

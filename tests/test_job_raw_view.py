@@ -8,6 +8,8 @@ line.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from precis.dispatch import Hub
@@ -40,7 +42,10 @@ def test_raw_elides_assembled_context_keeps_error(
     # elision line while the failure reason still renders.
     assert len(body) < 8_000
     assert "chars elided" in body
-    assert "args={'meta_key': 'assembled_context'}" in body
+    # the elision line sits inside the dumped meta's JSON string, so the
+    # call's quotes are escaped there
+    escaped = json.dumps('"view": "raw", "meta_key": "assembled_context"')[1:-1]
+    assert escaped in body
     assert reason in body
 
     # The elision line's own door serves the value whole.

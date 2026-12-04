@@ -539,7 +539,10 @@ def select_candidates(
             for ln, text, ratio in nearest:
                 preview = text if len(text) <= 80 else text[:77].rstrip() + "…"
                 hint_lines.append(f"  L{ln}  {preview}  ({ratio:.0%} similar)")
-        suggestion = "widen id= to a larger region, or copy the exact text from get(... view='raw')"
+        suggestion = (
+            "widen id= to a larger region, or copy the exact text from "
+            'get {"path": "<kind>/get", "id": "<id>", "view": "raw"}'
+        )
         body = f"find={op.find!r} not found in {region}"
         if hint_lines:
             body += "\n" + "\n".join(hint_lines)

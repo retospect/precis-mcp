@@ -142,7 +142,7 @@ def guard_exportable(ref: Any) -> None:
         raise BadInput(
             f"{kind} is a reasoning outline, not an exportable deliverable — "
             "only a draft exports to LaTeX/PDF/Word",
-            next="export the project's draft (kind='draft'), not its plan",
+            next="export the project's draft (the draft kind), not its plan",
         )
 
 

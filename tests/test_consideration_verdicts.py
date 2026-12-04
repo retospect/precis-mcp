@@ -968,8 +968,8 @@ def test_novel_for_quest_scope_points_at_ledger(
         },
     )
     assert not is_error, out
-    assert "view='considerations'" in out
-    assert "view='links'" not in out
+    assert '"view": "considerations"' in out
+    assert '"view": "links"' not in out
     assert _pc(store, rejected) not in out
     assert _pc(store, kept) in out
 

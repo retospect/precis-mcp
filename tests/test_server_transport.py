@@ -2083,7 +2083,9 @@ def _result_text(resp: Any) -> str:
     return str(resp.json()["result"]["content"][0]["text"])
 
 
+@pytest.mark.parametrize("profile", ["typed", "dispatch"])
 def test_scoped_slice_grants_gate_at_the_request_boundary(
+    profile: str,
     store: Any,
     runtime_with_store: Any,
     monkeypatch: pytest.MonkeyPatch,
@@ -2098,6 +2100,15 @@ def test_scoped_slice_grants_gate_at_the_request_boundary(
     import httpx
 
     from precis import slice_tokens
+
+    # _scope_mcp_app registers a fresh FastMCP instance under this profile.
+    monkeypatch.setenv("PRECIS_MCP_PROFILE", profile)
+
+    def wire(verb: str, kind: str, **arguments: str) -> dict[str, Any]:
+        if profile == "dispatch":
+            name = "create" if verb == "put" else verb
+            return {"name": name, "arguments": {"path": f"{kind}/{verb}", **arguments}}
+        return {"name": verb, "arguments": {"kind": kind, **arguments}}
 
     reader = slice_tokens.mint(
         tmp_path, "td42", scope="reader", refs=("td900", "gr800")
@@ -2121,8 +2132,7 @@ def test_scoped_slice_grants_gate_at_the_request_boundary(
                 session,
                 reader,
                 2,
-                name="get",
-                arguments={"kind": "skill", "id": "precis-overview"},
+                **wire("get", "skill", id="precis-overview"),
             )
             assert _result_text(ok) == "handler reached"
             refused = await _scope_call(
@@ -2130,8 +2140,7 @@ def test_scoped_slice_grants_gate_at_the_request_boundary(
                 session,
                 reader,
                 3,
-                name="put",
-                arguments={"kind": "todo", "id": "td900", "text": "x"},
+                **wire("put", "todo", id="td900", text="x"),
             )
             assert "[error:Denied]" in _result_text(refused)
             # a non-tool request refuses at the boundary too
@@ -2149,27 +2158,23 @@ def test_scoped_slice_grants_gate_at_the_request_boundary(
                 triage_session,
                 triage,
                 5,
-                name="put",
-                arguments={"kind": "todo", "id": "td7", "text": "claiming"},
+                **wire("put", "todo", id="td7", text="claiming"),
             )
             assert _result_text(ok) == "handler reached"
-            for arguments in ({"kind": "todo", "id": "td900", "text": "foreign"},):
-                refused = await _scope_call(
-                    client,
-                    triage_session,
-                    triage,
-                    6,
-                    name="put",
-                    arguments=arguments,
-                )
-                assert "[error:Denied]" in _result_text(refused)
+            refused = await _scope_call(
+                client,
+                triage_session,
+                triage,
+                6,
+                **wire("put", "todo", id="td900", text="foreign"),
+            )
+            assert "[error:Denied]" in _result_text(refused)
             refused = await _scope_call(
                 client,
                 triage_session,
                 triage,
                 7,
-                name="get",
-                arguments={"kind": "memory", "id": "me1"},
+                **wire("get", "memory", id="me1"),
             )
             assert "[error:Denied]" in _result_text(refused)
 
@@ -2181,8 +2186,7 @@ def test_scoped_slice_grants_gate_at_the_request_boundary(
                     session,
                     raw,
                     8,
-                    name="put",
-                    arguments={"kind": "memory", "text": "x"},
+                    **wire("put", "memory", text="x"),
                 )
                 assert _result_text(ok) == "handler reached"
 

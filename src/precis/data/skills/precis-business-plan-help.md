@@ -12,7 +12,7 @@ answers:
   - how do I build the scenario model as a spreadsheet with formulas?
   - how do I reach a go, pivot or no-go verdict and record it?
   - how do I turn the open tests into work?
-applies-to: get/put/edit/link/tag (kind='memory'), search(kind='memory', view='toc' | args={'under': …}), put/get (kind='draft', chunk_kind='table'), get (kind='calc' | 'websearch' | 'perplexity-reasoning' | 'perplexity-research' | 'edgar'), search (kind='patent' | 'news' | 'paper'), put/link (kind='todo')
+applies-to: memory/get, memory/put, memory/edit, memory/link, memory/tag, search {"t": "memory", "view": "toc", "under": "<under>"}, draft/put and draft/get (chunk_kind="table"), calc/eval, websearch/get, perplexity-reasoning/get, perplexity-research/get, edgar/get, search {"t": "patent,news,paper"}, todo/put, todo/link
 tags: [workflow]
 kinds: [memory, todo, draft, calc, websearch, perplexity-reasoning, perplexity-research, edgar, patent]
 status: active
@@ -51,11 +51,11 @@ lists every plan root with keywords and member counts; the hub's own
 outline shows the whole tree.
 
 ```python
-search(kind="memory", tags=["bizplan:*"], view="toc")           # every plan root
-search(kind="memory", tags=["section:index"], q="business plans")  # the hub itself
-get(kind="memory", id="me<hub>", view="toc", args={"depth": 2})    # hub → plans → sections
-get(kind="memory", id="me<root>", view="toc")                      # one plan's outline
-search(kind="memory", q="payment fees", args={"under": "me<root>"})  # inside one plan
+search {"t": "memory", "tags": ["bizplan:*"], "view": "toc"}           # every plan root
+search {"t": "memory", "tags": ["section:index"], "q": "business plans"}  # the hub itself
+get {"path": "memory/get", "id": "me<hub>", "view": "toc", "depth": 2}    # hub → plans → sections
+get {"path": "memory/get", "id": "me<root>", "view": "toc"}                      # one plan's outline
+search {"t": "memory", "q": "payment fees", "under": "me<root>"}  # inside one plan
 ```
 
 Read a plan root first: its body carries the idea, the objective, the
@@ -66,21 +66,12 @@ assumption node shows its evidence ring.
 ## Start a new business plan
 ## Frame an idea before researching it
 
-Search first — `search(kind="memory", tags=["bizplan:*"], view="toc")`
+Search first — `search {"t": "memory", "tags": ["bizplan:*"], "view": "toc"}`
 — so a second plan for the same idea edits the first. Then mint the
 root as `part-of` the hub:
 
 ```python
-put(kind="memory",
-    title="Business plan: <slug>: <purpose in at most eight words>",
-    text="<the idea in one paragraph: who, what problem, what offer, who pays whom>\n\n"
-         "Objective: <lifestyle | microbusiness | venture-scale>, <founder's required outcome>.\n"
-         "Constraints: learning budget <money> and <weeks>; no-gos <legal, ethical, personal>.\n"
-         "Verdict: untested.\n"
-         "Plan todo: td<N> (tests run there, results land here).",
-    link="memory:me<hub>", rel="part-of",
-    tags=["section:index", "bizplan:<slug>"],
-    meta={"hook": "<slug> plan root"})
+create {"path": "memory/put", "title": "Business plan: <slug>: <purpose in at most eight words>", "text": "<the idea in one paragraph: who, what problem, what offer, who pays whom>\n\nObjective: <lifestyle | microbusiness | venture-scale>, <founder's required outcome>.\nConstraints: learning budget <money> and <weeks>; no-gos <legal, ethical, personal>.\nVerdict: untested.\nPlan todo: td<N> (tests run there, results land here).", "link": "memory:me<hub>", "rel": "part-of", "tags": ["section:index", "bizplan:<slug>"], "meta": {"hook": "<slug> plan root"}}
 ```
 
 The objective decides every later gate: a microbusiness passes on
@@ -102,18 +93,7 @@ Every material canvas claim becomes one assumption node, `part-of` the
 root, hook `<slug> assumption <n>`:
 
 ```python
-put(kind="memory",
-    title="<the assumption as a claim, at most twelve words>",
-    text="Type: desirability | viability | feasibility | legal | team.\n"
-         "Falsifiable: at least <X> of <population Y> do <behaviour Z> by <date T> under <conditions C>.\n"
-         "Risk: importance <1-5> × evidence weakness <1-5> × irreversibility <1-3> = <score>.\n"
-         "Cheapest credible test: <what, with whom, costing what>.\n"
-         "Pass: <line>. Pivot: <line>. Kill: <line>.\n"
-         "Budget: <money>, deadline <date>. Owner: <who>.\n"
-         "Evidence: <handles, or 'none yet'>.",
-    link="memory:me<root>", rel="part-of",
-    tags=["section:reference"],
-    meta={"hook": "<slug> assumption <n>", "order": <n>})
+create {"path": "memory/put", "title": "<the assumption as a claim, at most twelve words>", "text": "Type: desirability | viability | feasibility | legal | team.\nFalsifiable: at least <X> of <population Y> do <behaviour Z> by <date T> under <conditions C>.\nRisk: importance <1-5> × evidence weakness <1-5> × irreversibility <1-3> = <score>.\nCheapest credible test: <what, with whom, costing what>.\nPass: <line>. Pivot: <line>. Kill: <line>.\nBudget: <money>, deadline <date>. Owner: <who>.\nEvidence: <handles, or 'none yet'>.", "link": "memory:me<root>", "rel": "part-of", "tags": ["section:reference"], "meta": {"hook": "<slug> assumption <n>", "order": "<n>"}}
 ```
 
 Test the highest risk score first; at equal risk, the cheaper and faster
@@ -138,18 +118,18 @@ independent demand.
 ## Research an assumption
 ## Fill the ledger with evidence instead of opinion
 
-The graph first: `search(q="<topic>")` across kinds finds earlier
+The graph first: `search {"q": "<topic>"}` across kinds finds earlier
 research caches, memories, findings and papers already paid for. Then
 the paid tiers, by question shape ([[precis-perplexity-help]]): one fact
 → `websearch`; a comparison or legal position → `perplexity-reasoning`;
 a landscape (comparables, regulation, market data, payment economics)
 → `perplexity-research`, at most one or two per plan, with
-`args={"no_sources": True}` to keep the return readable.
+`"no_sources": true` to keep the return readable.
 
 ```python
-get(kind="websearch", q="Stripe standard US card fee 2026")
-get(kind="perplexity-reasoning", q="Is indexing and linking to artist-hosted audio a public performance in the EU and US?")
-get(kind="perplexity-research", q="<landscape question naming the comparables, regulation and data you need>", args={"no_sources": True})
+get {"path": "websearch/get", "q": "Stripe standard US card fee 2026"}
+get {"path": "perplexity-reasoning/get", "q": "Is indexing and linking to artist-hosted audio a public performance in the EU and US?"}
+get {"path": "perplexity-research/get", "q": "<landscape question naming the comparables, regulation and data you need>", "no_sources": true}
 ```
 
 Distil, never paste: the assumption node gets the two or three facts
@@ -158,12 +138,11 @@ that move its score, each with the cache handle (`[websearch:<id>]`,
 cached report stays readable by its slug.
 
 Other sources by question: a public comparable's real economics →
-`get(kind="edgar", id="ticker:<x>")` ([[precis-edgar-help]]); freedom to
-operate → `search(kind="patent", q="<mechanism>")`
+`get {"path": "edgar/get", "id": "ticker:<x>"}` ([[precis-edgar-help]]); freedom to
+operate → `search {"t": "patent", "q": "<mechanism>"}`
 ([[precis-patent-search-help]]); timing and sentiment →
-`search(kind="news", q="<topic>")`; an academic claim the plan rests on
-(a recommendation method, a behavioural effect) → `search(kind="paper",
-q="<claim>")`, cited through a finding hub ([[precis-finding-help]]).
+`search {"t": "news", "q": "<topic>"}`; an academic claim the plan rests on
+(a recommendation method, a behavioural effect) → `search {"t": "paper", "q": "<claim>"}`, cited through a finding hub ([[precis-finding-help]]).
 
 Customer interviews are evidence only when recorded as facts. Ask about
 their past, not your idea; compliments and "I would pay" are not data.
@@ -181,8 +160,7 @@ Verbatim: "<their words>"
 Interpretation: <ours, separately>
 ```
 
-Count independent interviews with `search(kind="memory",
-tags=["evidence:interview"], args={"under": "me<root>"})`; only
+Count independent interviews with `search {"t": "memory", "tags": ["evidence:interview"], "under": "me<root>"}`; only
 `Spent:` and `Cost:` lines reach the moderate evidence rung, a
 `Verbatim:` compliment reaches none.
 
@@ -197,22 +175,9 @@ write, one row per scenario ([[precis-table-help]],
 plan todo, then add the table:
 
 ```python
-put(kind="draft", id="<slug>-plan", title="<slug> — business plan model",
-    args={"project": <plan todo id>})
-put(kind="draft", id="<slug>-plan",
-    args={"chunk_kind": "table",
-          "caption": "Scenario model, USD per month; inputs carry their source in the economics node",
-          "columns": [{"name": "scenario", "type": "text"},
-                      {"name": "customers"}, {"name": "conv"}, {"name": "price"},
-                      {"name": "fee_pct"}, {"name": "fee_fixed"}, {"name": "fixed_cost"},
-                      {"name": "net_per_sale", "formula": "price - (price*fee_pct + fee_fixed)"},
-                      {"name": "contribution", "formula": "customers*conv*net_per_sale"},
-                      {"name": "gap", "formula": "contribution - fixed_cost"}],
-          "rows": [["downside", 100000, 0.005, 5, 0.029, 0.30, 8000, None, None, None],
-                   ["base", 100000, 0.01, 7, 0.029, 0.30, 8000, None, None, None],
-                   ["upside", 100000, 0.02, 10, 0.029, 0.30, 8000, None, None, None]],
-          "footer": {"gap": "max"}, "at": {"last": True}})
-get(kind="draft", id="dc<table>", view="toon", args={"cols": ["scenario", "contribution", "gap"]})
+create {"path": "draft/put", "id": "<slug>-plan", "title": "<slug> — business plan model", "project": "<plan todo id>"}
+create {"path": "draft/put", "id": "<slug>-plan", "chunk_kind": "table", "caption": "Scenario model, USD per month; inputs carry their source in the economics node", "columns": [{"name": "scenario", "type": "text"}, {"name": "customers"}, {"name": "conv"}, {"name": "price"}, {"name": "fee_pct"}, {"name": "fee_fixed"}, {"name": "fixed_cost"}, {"name": "net_per_sale", "formula": "price - (price*fee_pct + fee_fixed)"}, {"name": "contribution", "formula": "customers*conv*net_per_sale"}, {"name": "gap", "formula": "contribution - fixed_cost"}], "rows": [["downside", 100000, 0.005, 5, 0.029, 0.3, 8000, null, null, null], ["base", 100000, 0.01, 7, 0.029, 0.3, 8000, null, null, null], ["upside", 100000, 0.02, 10, 0.029, 0.3, 8000, null, null, null]], "footer": {"gap": "max"}, "at": {"last": true}}
+get {"path": "draft/get", "id": "dc<table>", "view": "toon", "cols": ["scenario", "contribution", "gap"]}
 ```
 
 Rows span every column, formula cells included (`None`); change an
@@ -221,12 +186,12 @@ names and take `+ - * / **`, comparisons, `if_(cond, a, b)` and
 `abs round min max sum avg sqrt log exp`. Add a column per revenue
 line (commission, membership, tools) and a `total` formula over them;
 add a row per objective when fixed cost differs (microbusiness versus
-staffed). `calc` ([[precis-calc-help]]) stays for one-off checks and
+staffed). `calc/eval` (help: `calc/eval?`) stays for one-off checks and
 unit conversions:
 
 ```python
-get(kind="calc", q="7*0.05 - (7*0.029 + 0.30)")   # platform cut minus card fee on a 7 USD tip
-get(kind="calc", q="(45*0.8)/(1-0.95) / 120")     # LTV/CAC: margin per period / churn, over CAC
+get {"path": "calc/eval", "q": "7*0.05 - (7*0.029 + 0.30)"}   # platform cut minus card fee on a 7 USD tip
+get {"path": "calc/eval", "q": "(45*0.8)/(1-0.95) / 120"}     # LTV/CAC: margin per period / churn, over CAC
 ```
 
 Formulas: contribution per order = revenue − variable cost of goods −
@@ -252,7 +217,7 @@ Count buying units the team can name and reach, multiply by the tested
 annual contribution per unit, filter by what the channel can serve:
 
 ```python
-get(kind="calc", q="2500 * 0.1 * 180")   # reachable units × obtainable share × annual contribution
+get {"path": "calc/eval", "q": "2500 * 0.1 * 180"}   # reachable units × obtainable share × annual contribution
 ```
 
 The gate is `SOM contribution ≥ fixed costs + required return`, where
@@ -266,7 +231,7 @@ dollars with their counting source in one node, hook `<slug> market`.
 One node per comparable, `part-of` the root (a sub-hub when more than
 eight): what it is, its model, its outcome with the date you checked,
 and the one lesson the plan inherits. Search the graph first —
-`search(kind="memory", q="<company>")` — so a comparable already
+`search {"t": "memory", "q": "<company>"}` — so a comparable already
 surveyed by another plan is mentioned by handle, not restated. The set
 must include the status quo and the indirect alternative the customer
 uses today, not only lookalike startups.
@@ -313,25 +278,24 @@ root's `Verdict:` line is edited in the same session:
   treat a second inconclusive as a fail for funding.
 
 The body names the evidence handles that carry the verdict, what would
-change it, and the next tranche. Revise with `edit` — the audit trail
+change it, and the next tranche. Revise with `memory/edit` — the audit trail
 keeps the history; a new verdict node per revision splits the owner.
 
 ## Turn tests into work
 
 Tests and tripwires are todos, never memory nodes; results land back on
-the assumption node by `edit`. One plan todo per plan, linked `plan-of`
+the assumption node by `memory/edit`. One plan todo per plan, linked `plan-of`
 the root; one child per test, sequenced with `blocked-by`
 ([[precis-todo-tree-help]]):
 
 ```python
-put(kind="todo", text="<slug> — business plan", tags=["bizplan:<slug>"], meta={"llm_tier": None})
-link(kind="todo", id=<plan todo>, rel="plan-of", target="memory:me<root>")
-put(kind="todo", text="Test: <assumption n> — <the cheapest credible test>",
-    parent_id=<plan todo>, tags=["bizplan:<slug>"], meta={"llm_tier": None})
-link(kind="todo", id=<test B>, rel="blocked-by", target="todo:<test A>")
+create {"path": "todo/put", "text": "<slug> — business plan", "tags": ["bizplan:<slug>"], "meta": {"llm_tier": null}}
+create {"path": "todo/link", "id": "<plan todo>", "rel": "plan-of", "target": "memory:me<root>"}
+create {"path": "todo/put", "text": "Test: <assumption n> — <the cheapest credible test>", "parent_id": "<plan todo>", "tags": ["bizplan:<slug>"], "meta": {"llm_tier": null}}
+create {"path": "todo/link", "id": "<test B>", "rel": "blocked-by", "target": "todo:<test A>"}
 ```
 
-When a test closes: `edit` the assumption node's `Evidence:` and score,
+When a test closes: `memory/edit` the assumption node's `Evidence:` and score,
 re-rank, and revisit the verdict if a gate moved.
 
 ## Export the plan as a document or deck

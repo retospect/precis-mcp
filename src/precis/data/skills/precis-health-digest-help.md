@@ -2,7 +2,7 @@
 id: precis-health-digest-help
 family: work
 title: precis — health_digest liveness-net worker pass
-summary: hourly outcome-based liveness digest — curated Layer-1 outcome checks + derived cadence-staleness + derived registry coherence, pushed daily/on-degradation as kind='alert' + a Discord digest; persistent findings route to auto-closing gripes
+summary: hourly outcome-based liveness digest — curated Layer-1 outcome checks + derived cadence-staleness + derived registry coherence, pushed daily/on-degradation as an `alert` + a Discord digest; persistent findings route to auto-closing gripes
 answers:
   - what does the hourly health digest actually check?
   - how does a health-digest finding turn into an alert?
@@ -21,12 +21,12 @@ status: active
 sibling of [[precis-nursery-help]] (which pages immediately on an outage).
 It catches degradation that unfolds over hours: a discovery pass going
 dark, a cadence that stopped firing, a registered pass with zero activity.
-A persistent finding routes to a `kind='gripe'`; fixing the underlying
+A persistent finding routes to a `gripe`; fixing the underlying
 condition auto-closes it.
 
 ## Findings → alerts
 
-Each non-`ok` check raises a `kind='alert'` under
+Each non-`ok` check raises an `alert` under
 `alert_source="watchdog:<group>"`, severity capped to `info`/`warn` — this
 pass never pages. `resolve_stale_alerts` auto-closes whatever goes fresh
 again.
@@ -35,13 +35,13 @@ Read one open alert in a single call — body, severity/source/state,
 fingerprint, seen_count, timestamps, and its links:
 
 ```python
-get(kind='alert', id=N, view='detail')
+get {"path": "alert/get", "id": "<N>", "view": "detail"}
 ```
 
 Read a routed gripe's report and comments with its `gr…` handle:
 
 ```python
-get(kind='gripe', id=N, view='full')
+get {"path": "gripe/get", "id": "<N>", "view": "full"}
 ```
 
 ## `pass-dead` — a handler dead inside a live worker
@@ -73,7 +73,7 @@ heartbeat stays fresh but the pass's `since` goes stale — it has been
 running for hours), `rescue-pass-cadence`, `llm-degraded`,
 `dead-generation-claims`, `settings-env-shadowed`.
 
-## Check names — what `get(kind='alert', id='/health')` shows
+## Check names — what `get {"path": "alert/get", "id": "/health"}` shows
 
 Each row is one named check; the check `name` is what the health panel,
 the `/status` Health sub-tab and (on a finding) the alert's
@@ -97,6 +97,13 @@ plus the bespoke checks that share the `CheckResult` shape:
 | `agent_jobs_completing` | `autonomy` | jobs claimed in 6h did not all stall short of `STATUS:succeeded` |
 | `lanes_idle_beside_queue` | `autonomy` | no executor has queued work while claiming nothing for an hour |
 | `doctor_report_fresh` | `autonomy` | the `doctor_tick` pass wrote a report within twice its fresh window |
+
+## Check names (continued) — infra, meta and deploy
+
+Same table shape; the checks that watch hosts, tool latency, the alert backlog and migrations:
+
+| check | group | what it watches |
+|---|---|---|
 | `hosts_alive` | `infra` | every recently-active host's `host_heartbeat` row is <15 min old |
 | `tool_latency` | `infra` | every verb/kind with ≥10 calls in the last hour has its `tool_calls` p95 under budget (15 s; slower for put/edit draft, perplexity, web, websearch, semanticscholar, youtube); red needs two calls over, not one cold call; each breaching pair raises its own `watchdog:infra/tool_latency/<verb>/<kind>` alert that auto-resolves when the pair clears — a router tracker files only after the alert holds open 24h (the `infra` self-heal budget), and clearing resets that clock, so an intermittent flap accumulates per-pairing alert history under the fingerprint but may never file; the detail carries a per-serving-endpoint p95 (off `session_id`, not the self-declared `client`), the p95 of other pairs' calls overlapping the slow ones, and the count of other pairs over the same hour — endpoint-local vs everywhere plus concurrent traffic slow vs fast separates the pair's own handler path from shared-resource waits |
 | `tool_latency_regressed` | `infra` | no verb/kind's last-hour p95 (n≥10) cleared max(2× week, week+1 s) against a ≥30-call trailing week, with the hour median over max(week p95, 1 s) (info) |
@@ -168,7 +175,7 @@ the `conditions.py` findings, the job queue — classifies each by ratio
 culprit-localization walks, and files or annotates gripes. It never
 raises an alert itself: names like `deploy-behind:<host>`,
 `lanes_idle_beside_queue` and `limiter-refusing:<provider>` reach the doctor through the same
-fingerprints this page lists. Its report is a per-UTC-day `kind='draft'`
+fingerprints this page lists. Its report is a per-UTC-day `draft`
 (`meta.author='doctor'`) — `doctor_report_fresh` in the table above is
 the check that watches the doctor itself — and `meta.transcript` on the
 `doctor_tick` job ref holds the pass's own transcript.

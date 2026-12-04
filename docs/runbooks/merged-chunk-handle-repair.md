@@ -1,6 +1,6 @@
 # Repair `pc<id>` handles orphaned by pre-map merges (gr690836)
 
-**Symptom.** `get(id='pc<N>')` answers NotFound for a chunk that was
+**Symptom.** `get {"path": "paper/get", "id": "pc<N>"}` answers NotFound for a chunk that was
 cited, and the paper it belonged to shows 0 blocks or sits under a
 merge tombstone. Known live instances (2026-11-18): `pc106519`,
 `pc106517` (pa1181, Yao 1999, doi 10.1038/46241, cited by dr173020) and
@@ -41,8 +41,8 @@ merge's `duplicate_merged` ref_event.
    Rows with no same-position same-text survivor chunk get no map row —
    they stay dead and `view='hygiene'` will name the pins dead. That is
    the honest report; do not map by position alone.
-4. Verify: `get(id='pc106519')` and `get(id='pc106517')` resolve with a
-   redirect marker; `get(kind='draft', id='dr173020', view='hygiene')`
+4. Verify: `get {"path": "paper/get", "id": "pc106519"}` and `get {"path": "paper/get", "id": "pc106517"}` resolve with a
+   redirect marker; `get {"path": "draft/get", "id": "dr173020", "view": "hygiene"}`
    reports the pins as *merged* (or drops them once re-pinned). Then
    re-verify the four cited sentences in dr173020 — kink angles 36°/41°,
    ~500 devices, rectifying I-V — against the passages the handles now

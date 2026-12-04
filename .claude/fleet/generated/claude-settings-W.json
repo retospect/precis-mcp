@@ -6,11 +6,8 @@
       "Bash(scripts/ship --checked:*)",
       "Bash(scripts/test:*)",
       "Bash(scripts/prod-psql:*)",
-      "mcp__precis__put",
-      "mcp__precis__edit",
-      "mcp__precis__tag",
-      "mcp__precis__link",
-      "mcp__precis__delete"
+      "mcp__precis__create",
+      "mcp__precis__destroy"
     ],
     "deny": [
       "Bash(scripts/release:*)",
@@ -18,6 +15,12 @@
       "Bash(scripts/round:*)",
       "Bash(scripts/host-ops/play:*)",
       "Bash(pkill -f:*)",
+      "mcp__precis__put",
+      "mcp__precis__edit",
+      "mcp__precis__delete",
+      "mcp__precis__tag",
+      "mcp__precis__link",
+      "mcp__precis__share",
       "Edit(.claude/fleet/authority.md)",
       "Edit(.claude/fleet/generated/**)",
       "Edit(.devin/config.json)",

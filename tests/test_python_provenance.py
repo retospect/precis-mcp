@@ -88,7 +88,9 @@ def test_expected_root_mismatch_keeps_refusal_without_worktree_note(
             handler.search(q="hello", scope="r", expected_root=expected)
     assert provenance.WORKTREE_NOTE not in caught.value.cause
     assert "expected_root grants no access or registration" in str(caught.value.next)
-    assert "get(kind='python', id='r') without expected_root" in str(caught.value.next)
+    assert 'get {"path": "python/get", "id": "r"} without expected_root' in str(
+        caught.value.next
+    )
     assert "Read/`rg` (Bash) in your own tree" in str(caught.value.next)
     assert list(handler.roots) == ["r"] and handler.cache.known_roots() == []
 
@@ -244,7 +246,10 @@ def test_summary_is_one_line_with_drilldown(tmp_path: Path) -> None:
     body = _handler(tmp_path).get(id="r::m.hello").body
     summary = [ln for ln in body.splitlines() if ln.startswith("checkout:")]
     assert len(summary) == 1
-    assert "details: get(kind='python', id='r/m.py', view='provenance')" in summary[0]
+    assert (
+        'details: get {"path": "python/get", "id": "r/m.py", "view": "provenance"}'
+        in summary[0]
+    )
     assert "0 parse errors" in summary[0] and "stat-checked" in summary[0]
     assert "Indexed file:" not in body and "Git separately observed" not in body
     assert body.index("checkout:") < body.index("Python content:")
@@ -768,10 +773,10 @@ def test_large_source_budget_refusal_offers_targeted_read(
         verb="get",
         kind="python",
         context_limited=False,
-        targeted_hint="get(kind='python', id='r/m.py::changed')",
+        targeted_hint='get {"path": "python/get", "id": "r/m.py::changed"}',
         read="single",
     )
-    assert "get(kind='python', id='r/m.py::changed')" in fitted
+    assert 'get {"path": "python/get", "id": "r/m.py::changed"}' in fitted
     assert "… truncated: showing" in fitted
     assert "Python content:" in body
 

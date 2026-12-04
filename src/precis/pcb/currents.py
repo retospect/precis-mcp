@@ -6,6 +6,7 @@ import math
 from collections.abc import Iterable
 
 from precis.errors import BadInput
+from precis.utils.callform import render_verb
 
 
 def require_net_currents(
@@ -30,10 +31,7 @@ def require_net_currents(
     if board_id is None:
         repair = f"edit the declaration to b.net({missing[0]!r}, current=0.01)"
     else:
-        repair = (
-            f"put(kind='pcb', id={board_id!r}, "
-            f"args={{'nets': [{{'name': {missing[0]!r}, 'current': 0.01}}]}})"
-        )
+        repair = f"{render_verb('put', 'pcb', id=board_id, nets=[{'name': missing[0], 'current': 0.01}])}"
     raise BadInput(
         "pcb: cannot place/route while net currents are unset",
         next=(

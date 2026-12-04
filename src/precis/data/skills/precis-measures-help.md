@@ -7,7 +7,7 @@ answers:
   - how do I state placement or layout intent as a measure the autoplacer can optimise?
   - how do I evaluate a design's current measures?
   - how do measures interact with placement?
-applies-to: put (kind='pcb') measures[]; get(view='measures')
+applies-to: pcb/put measures[]; pcb/get view "measures"
 tags: [design]
 kinds: [pcb]
 status: active
@@ -19,42 +19,11 @@ A **measure** is a stretch of intent between parts of a `pcb` design — "keep
 these apart", "keep this close", "stay under this height". The autoplacer
 **optimises** the soft/hard ones and the eyes **evaluate** all of them
 (`view='measures'`). They make the *why* of a layout explicit and checkable
-instead of hiding it in coordinates. Add them in the `measures` array of `put`
+instead of hiding it in coordinates. Add them in the `measures` array of `pcb/put`
 ([[precis-pcb-help]]).
 
 ```python
-put(
-    kind="pcb",
-    id="s",
-    args={
-        "measures": [
-            {
-                "metric": "separation",
-                "operands": [{"role": "sensitive"}, {"role": "noisy"}],
-                "goal": 10,
-                "strength": "soft",
-                "reason": "keep the mic preamp off the switching regulator",
-            },
-            {
-                "metric": "proximity",
-                "operands": [
-                    {"instance": "C1", "pin": "1"},
-                    {"instance": "U1", "pin": "VDD"},
-                ],
-                "goal": 2,
-                "strength": "hard",
-                "reason": "VDD bypass must sit right at the pin",
-            },
-            {
-                "metric": "height",
-                "operands": [{"role": "under_lid"}],
-                "goal": 3.0,
-                "strength": "gauge",
-                "reason": "clearance under the enclosure lid",
-            },
-        ]
-    },
-)
+create {"path": "pcb/put", "id": "s", "measures": [{"metric": "separation", "operands": [{"role": "sensitive"}, {"role": "noisy"}], "goal": 10, "strength": "soft", "reason": "keep the mic preamp off the switching regulator"}, {"metric": "proximity", "operands": [{"instance": "C1", "pin": "1"}, {"instance": "U1", "pin": "VDD"}], "goal": 2, "strength": "hard", "reason": "VDD bypass must sit right at the pin"}, {"metric": "height", "operands": [{"role": "under_lid"}], "goal": 3.0, "strength": "gauge", "reason": "clearance under the enclosure lid"}]}
 ```
 
 ## Anatomy
@@ -89,7 +58,7 @@ put(
 
 ## Author measures from a board script
 
-`put` stores the builder's measure calls in the shape above:
+`pcb/put` stores the builder's measure calls in the shape above:
 
 | builder call | stored row |
 |--------------|------------|
@@ -127,7 +96,7 @@ later.
 
 ### Generator-declared `invariant` metrics (gr345859 §F)
 
-A generator (`put` `generators[]`) declares the fabric rules it must never
+A generator (`pcb/put` `generators[]`) declares the fabric rules it must never
 break as measures at `strength='invariant'` — written by the generator, not
 by hand. `ewod_pad_array` emits five: `via_per_electrode` (each usable
 electrode's net carries exactly one via), `no_via_in_pad` (no via disc inside
@@ -194,10 +163,10 @@ datums (nothing to move), rotation (only x/y position is aligned, not the
 part's angle), snapping when both parts are free, and operands that belong to
 a different design.
 
-## Evaluate — `get(view='measures')`
+## Evaluate — `get {"path": "pcb/get", "view": "measures"}`
 
 ```python
-get(kind="pcb", id="s", view="measures")
+get {"path": "pcb/get", "id": "s", "view": "measures"}
 # metric · strength · goal · value · verdict(ok/violated/pending) · reason
 ```
 

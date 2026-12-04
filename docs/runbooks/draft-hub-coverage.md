@@ -51,16 +51,16 @@ and `precis-taproot-mint-help`.
 
 The dedup search (step 3) is a hard gate.
 
-1. `search(kind='paper', q='<distinctive phrasing>', scope='pa<id>')`; pick a hit.
-2. `get(id='pc<id>')` and read it before attaching: excerpts are clipped and
+1. `search {"t": "paper", "q": "<distinctive phrasing>", "scope": "pa<id>"}`; pick a hit.
+2. `get {"path": "paper/get", "id": "pc<id>"}` and read it before attaching: excerpts are clipped and
    reference-list chunks look like real hits.
-3. `search(kind='finding', q='<claim>', status='*')`: converge onto an
+3. `search {"t": "finding", "q": "<claim>", "status": "*"}`: converge onto an
    existing hub, else mint. `status='*'` is required or the default filter
    hides most hubs. Keep the default hybrid mode; `mode='semantic'` hung 30
    minutes under congestion and died at the 1800 s idle timeout.
-4. `put(kind='finding', title=, body=, scope=, supporters=[{'paper':'pa<id>','source_handle':'pc<id>'}])`,
+4. `create {"path": "finding/put", "title": "<claim>", "body": "<body>", "scope": {"material": "<material>"}, "supporters": [{"paper": "pa<id>", "source_handle": "pc<id>"}]}`,
    then cite `[fi<id>]` with
-   `put(kind='draft', chunk_kind='paragraph', at={'into':'dc<id>','last':True})`.
+   `create {"path": "draft/put", "chunk_kind": "paragraph", "at": {"into": "dc<id>", "last": true}}`.
 
 Mint lint: `scope=` keys are enumerated (material, method, quantity, regime,
 substrate, system, temperature); values are short tokens ("Fe-TCNQ"), not

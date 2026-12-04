@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any, ClassVar
 from unittest.mock import Mock
 
@@ -62,7 +63,7 @@ _JOURNAL = PrivateKind(
     help_skill="precis-journal-help",
     oauth_scope="journal",
     handler=f"{_JournalHandler.__module__}:{_JournalHandler.__qualname__}",
-    next_hint="get(kind='journal', id='/recent')",
+    next_hint='get {"path": "journal/get", "id": "/recent"}',
 )
 
 
@@ -239,6 +240,115 @@ def test_registered_kind_refusals_carry_its_hint(
     assert _JOURNAL.next_hint in body and "learning" not in body
     owner.assert_not_called()
     resolve.assert_not_called()
+
+
+def _hub_of(**searches: str) -> Hub:
+    """A hub of stub kinds: ``merged`` kinds a kind list accepts, ``solo`` kinds
+    searched only on their own, ``none`` kinds without a search."""
+    hub = Hub()
+    for kind, search in searches.items():
+        spec = KindSpec(
+            kind=kind,
+            title=kind,
+            description=kind,
+            supports_get=True,
+            supports_search=search != "none",
+            supports_search_hits=search == "merged",
+        )
+        hub.register_ability(kind, "get", None, lambda **_kw: Response(body=""))
+        hub.register_handler(kind, SimpleNamespace(spec=spec))
+    return hub
+
+
+@pytest.mark.parametrize(
+    ("kinds", "call", "note"),
+    [
+        (
+            "todo, journal ,checklist",
+            'search {"t": "todo", "q": "<the same words>"}',
+            "# without journal; search checklist separately, one kind per call",
+        ),
+        (
+            "todo,journal,memory,todo",
+            'search {"t": "todo,memory", "q": "<the same words>"}',
+            "# without journal\n",
+        ),
+        (
+            "journal,checklist,tag,nosuch,calc",
+            'search {"t": "checklist", "q": "<the same words>"}',
+            "# without journal; search tag separately, one kind per call",
+        ),
+    ],
+)
+def test_anonymous_kind_list_names_the_private_kind_and_the_way_out(
+    journal_kind: PrivateKind, kinds: str, call: str, note: str
+) -> None:
+    """A kind list with a private kind, sent without an identity: the refusal
+    names the kind and gives a search for the rest that a kind list accepts.
+    A kind searched only on its own is named beside the call, not put in it
+    (T6 trial r3: the retry ``todo,checklist`` was refused in turn). It echoes
+    none of the caller's words."""
+    hub = _hub_of(
+        todo="merged", memory="merged", checklist="solo", tag="solo", calc="none"
+    )
+    runtime = PrecisRuntime(config=PrecisConfig(), hub=hub)
+    body, is_error = runtime.dispatch_with_status(
+        "search", {"kind": kinds, "q": "open tasks"}
+    )
+    assert is_error and "[error:Denied]" in body
+    assert "journal is personal data and requires an authenticated user" in body
+    assert "nothing was searched" in body
+    assert f"{call}  {note}" in body + "\n"
+    assert "open tasks" not in body
+    assert "nosuch" not in body and "calc" not in body
+
+
+def test_anonymous_kind_list_with_nothing_else_to_search(
+    journal_kind: PrivateKind,
+) -> None:
+    runtime = PrecisRuntime(config=PrecisConfig(), hub=_hub_of(calc="none"))
+    body, is_error = runtime.dispatch_with_status(
+        "search", {"kind": "journal,calc,nosuch", "q": "open tasks"}
+    )
+    assert is_error and "[error:Denied]" in body
+    assert "leave out journal: none of the other kinds named has a search" in body
+    assert "search {" not in body
+
+
+@pytest.mark.db
+def test_anonymous_kind_list_retry_is_accepted(
+    runtime_with_store: PrecisRuntime,
+) -> None:
+    """On the real kinds: the call the refusal advertises is itself accepted."""
+    from tests.hintcheck import extract_hints, parse_hint
+
+    body, is_error = runtime_with_store.dispatch_with_status(
+        "search", {"kind": "todo,gtd,checklist", "q": "open tasks"}
+    )
+    assert is_error and "gtd is personal data" in body, body
+    (hint,) = extract_hints(body, whole_body=True)
+    verb, kwargs = parse_hint(hint)
+    assert (verb, kwargs["kind"]) == ("search", "todo")
+    retried, is_error = runtime_with_store.dispatch_with_status(
+        verb, {**kwargs, "q": "open tasks"}
+    )
+    assert not is_error, retried
+    assert "search checklist separately" in body
+    alone, is_error = runtime_with_store.dispatch_with_status(
+        "search", {"kind": "checklist", "q": "open tasks"}
+    )
+    assert not is_error, alone
+
+
+def test_anonymous_single_private_kind_keeps_the_plain_refusal(
+    journal_kind: PrivateKind,
+) -> None:
+    runtime = PrecisRuntime(config=PrecisConfig(), hub=Hub())
+    alone, is_error = runtime.dispatch_with_status(
+        "get", {"kind": "journal", "id": "/recent"}
+    )
+    assert is_error and "personal data requires an authenticated user" in alone
+    assert "without journal" not in alone
 
 
 def test_learning_and_gtd_are_the_registered_private_kinds() -> None:

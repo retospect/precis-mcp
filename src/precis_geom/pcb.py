@@ -1983,7 +1983,7 @@ def _catalog_read(lcsc: str) -> CatalogPart:
         part.error = str(
             row.get("error")
             or row.get("detail")
-            or "get(view='footprint') returned no footprint row"
+            or 'get {"path": "part/get", "id": "<id>", "view": "footprint"} returned no footprint row'
         )
         return part
     part.resolved = True

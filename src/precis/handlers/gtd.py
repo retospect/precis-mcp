@@ -16,7 +16,7 @@ from precis.gtd import GtdStore
 from precis.protocol import Handler, KindSpec
 from precis.response import Response
 
-_NEXT = "put(kind='gtd', text='<the thing to capture>')"
+_NEXT = 'create {"path": "gtd/put", "text": "<the thing to capture>"}'
 
 
 class GtdHandler(Handler):
@@ -51,7 +51,9 @@ class GtdHandler(Handler):
                 body=f"gt{item.id} [{item.list}/{item.state}] {item.text}\n"
                 f"captured: {captured}"
             )
-        raise NotFound("gtd address not found", next="get(kind='gtd', id='gt<N>')")
+        raise NotFound(
+            "gtd address not found", next='get {"path": "gtd/get", "id": "gt<N>"}'
+        )
 
     def put(
         self,

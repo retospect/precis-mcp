@@ -120,6 +120,7 @@ from __future__ import annotations
 
 import contextlib
 import difflib
+import json
 import logging
 import re
 import uuid
@@ -171,6 +172,7 @@ from precis.handlers._prio_tag import (
 )
 from precis.handlers._request_state import RequestState
 from precis.handlers._status_tag import alias_status_tags
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import ArgsSpec, KindSpec
 from precis.response import Response
 from precis.store import Store, Tag
@@ -523,7 +525,7 @@ def _filing_refusal(exc: BaseException) -> Denied | BadInput | None:
     if "exceeds the 4000-char limit" in cause:
         return BadInput(
             f"a read-only gripe is capped at 4000 chars ({cause})",
-            next=f"shorten it and retry put(kind='gripe', text='...'), or {fallback}",
+            next=f'shorten it and retry create {{"path": "gripe/put", "text": "..."}}, or {fallback}',
         )
     if "run cap" in cause or "hourly cap" in cause:
         return Denied(cause, next=fallback)
@@ -712,6 +714,9 @@ class GripeHandler(NumericRefHandler):
         # selected — 'create' with no id=, 'comment' with id=<n> — and
         # rejected otherwise (see put()'s mode validation).
         modes=("create", "comment"),
+        # edit() branches on mode='fix' (loop state) and mode='summary'
+        # (vetted summary); with no mode, or 'replace', it rewrites the title.
+        edit_modes=("replace", "fix", "summary"),
     )
 
     #: args= keys each verb reads out of ``args`` (gr475332).
@@ -850,8 +855,7 @@ class GripeHandler(NumericRefHandler):
             raise BadInput(
                 f"args={{'closed_since'/'closed_until'}} bound a closure "
                 f"window — '/{view}' is the live shelf, not a closed list",
-                next="get(kind='gripe', id='/done', "
-                "args={'closed_since': '<ISO>', 'closed_until': '<ISO>'})",
+                next='get {"path": "gripe/get", "id": "/done", "closed_since": "<ISO>", "closed_until": "<ISO>"}',
             )
         if view == "holds":
             # gr761331: the stale-hold list /open shows page one of, paged
@@ -867,8 +871,7 @@ class GripeHandler(NumericRefHandler):
                 # page's offset is exactly the rows delivered.
                 raise BadInput(
                     f"page_size={size} exceeds the /holds cap of {HOLD_PAGE_MAX}",
-                    next="get(kind='gripe', id='/holds', "
-                    f"args={{'page_size': {HOLD_PAGE_MAX}}})",
+                    next=f"{render_verb('get', 'gripe', id='/holds', page_size=HOLD_PAGE_MAX)}",
                 )
             off = (page - 1) * size if offset is None else offset
             block = stale_holds(self.store, per_page=size, offset=off)
@@ -876,7 +879,7 @@ class GripeHandler(NumericRefHandler):
                 if off > 0:
                     return Response(
                         body=f"no holds past offset {off} — "
-                        "get(kind='gripe', id='/holds') starts the list"
+                        'get {"path": "gripe/get", "id": "/holds"} starts the list'
                     )
                 return Response(body="no holds past the review age")
             # Fit rows + continuation to the effective result budget
@@ -892,9 +895,9 @@ class GripeHandler(NumericRefHandler):
         if view == "parked":
             if sort is not None:
                 raise BadInput(
-                    "args={'sort': …} doesn't apply to the parked shelf "
+                    '"sort": "<sort>" doesn\'t apply to the parked shelf '
                     "— it orders by wake condition and parked age",
-                    next="get(kind='gripe', id='/parked')",
+                    next='get {"path": "gripe/get", "id": "/parked"}',
                 )
             return self._parked_list_view(page=page, size=size)
         if view not in self.paged_list_views:
@@ -916,15 +919,6 @@ class GripeHandler(NumericRefHandler):
         # The next-page call must repeat a non-default page_size or the
         # continuation silently shrinks back to 20 rows — and a caller's
         # sort= or closure window, or page 2 quietly reverts.
-        more_args = "'page': {next}"
-        if page_size is not None:
-            more_args += f", 'page_size': {size}"
-        if sort is not None:
-            more_args += f", 'sort': {sort!r}"
-        if closed_since is not None:
-            more_args += f", 'closed_since': {closed_since!r}"
-        if closed_until is not None:
-            more_args += f", 'closed_until': {closed_until!r}"
         resp = self._list_by_tags(
             tags,
             page_size=size,
@@ -932,7 +926,18 @@ class GripeHandler(NumericRefHandler):
             offset=list_offset,
             sort=sort or ("drain" if view == "open" else "recency"),
             exclude_tags=exclude,
-            more_call=f"get(kind='gripe', id='/{view}', args={{{{{more_args}}}}})",
+            more_call=render_verb(
+                "get",
+                "gripe",
+                id=f"/{view}",
+                page=page + 1,
+                page_size=size if page_size is not None else None,
+                sort=sort,
+                closed_since=closed_since,
+                closed_until=closed_until,
+            )
+            .replace("{", "{{")
+            .replace("}", "}}"),
             closed_after=closed_after,
             closed_before=closed_before,
             closed_values=closed_values,
@@ -945,21 +950,13 @@ class GripeHandler(NumericRefHandler):
                 # and revert to created-time recency. The same view at
                 # a bigger page is the honest grab-more fallback —
                 # it keeps both (gr592737 review).
-                fb_args = "'page_size': 100"
-                if closed_since is not None:
-                    fb_args += f", 'closed_since': {closed_since!r}"
-                if closed_until is not None:
-                    fb_args += f", 'closed_until': {closed_until!r}"
-                fallback = f"get(kind='gripe', id='/{view}', args={{{fb_args}}})"
+                fallback = f"{render_verb('get', 'gripe', id=f'/{view}', page_size=100, closed_since=closed_since, closed_until=closed_until)}"
             else:
-                fallback = f"search(kind='gripe', status='{view}', page_size=100"
-                if sort is not None:
-                    fallback += f", sort={sort!r}"
-                fallback += ")"
+                fallback = f"{render_verb('search', 'gripe', status=view, page_size=100, sort=sort)}"
             resp = replace(resp, body=resp.body + f"\nfallback: {fallback}")
         trailer = (
-            "\nbatch-read: get(kind='gripe', id=[<ids>], view='body'|'full') · "
-            "cohort: search(kind='gripe', status='<status>', view='full')"
+            '\nbatch-read: get {"path": "gripe/get", "id": ["<ids>"], "view": "<body|full>"} · '
+            'cohort: search {"t": "gripe", "status": "<status>", "view": "full"}'
         )
         holds: list[str] = []
         if view == "open" and page == 1:
@@ -1055,11 +1052,10 @@ class GripeHandler(NumericRefHandler):
             lines.append("no parked gripes")
         if total > page * size:
             lines.append(
-                f"next page: get(kind='gripe', id='/parked', "
-                f"args={{'page': {page + 1}, 'page_size': {size}}})"
+                f"next page: {render_verb('get', 'gripe', id='/parked', page=(page + 1), page_size=size)}"
             )
         lines.append(
-            "unpark: tag(kind='gripe', id=<id>, add=['STATUS:open']) — "
+            'unpark: create {"path": "gripe/tag", "id": "<id>", "add": ["STATUS:open"]} — '
             "the gripe_parked cadence flips met conditions on its own"
         )
         return Response(body="\n".join(lines), result_count=len(refs))
@@ -1077,8 +1073,8 @@ class GripeHandler(NumericRefHandler):
         slug = _project_slug(project)
         if slug is None:
             raise BadInput(
-                f"args={{'project': {project!r}}} normalises to no slug",
-                next=f"search(kind={self.kind!r}, args={{'project': 'catpath'}})",
+                f'"project": {json.dumps(project, ensure_ascii=False, default=str)} normalises to no slug',
+                next=f"{render_verb('search', self.kind, project='catpath')}",
             )
         if slug != _DEFAULT_PROJECT:
             return [*(tags or []), f"{_PROJECT_TAG_PREFIX}{slug}"], excluded
@@ -1186,10 +1182,9 @@ class GripeHandler(NumericRefHandler):
             slug = _project_slug(project)
             if slug is None:
                 raise BadInput(
-                    f"args={{'project': {project!r}}} normalises to no slug",
+                    f'"project": {json.dumps(project, ensure_ascii=False, default=str)} normalises to no slug',
                     next=(
-                        f"put(kind={self.kind!r}, text='...', "
-                        "args={'project': '<repo-slug>'})"
+                        f"{render_verb('put', self.kind, text='...', project='<repo-slug>')}"
                     ),
                 )
             project_tag = f"{_PROJECT_TAG_PREFIX}{slug}"
@@ -1197,11 +1192,10 @@ class GripeHandler(NumericRefHandler):
             t.strip() for t in (tags or ())
         }:
             raise BadInput(
-                "args={'until': …} pairs only with tags=['STATUS:parked'] — "
+                '"until": "<until>" pairs only with tags=[\'STATUS:parked\'] — '
                 "it is the parked wake condition, stored as meta.until",
                 next=(
-                    f"put(kind={self.kind!r}, id=<id>, tags=['STATUS:parked'], "
-                    "args={'until': <condition>})"
+                    f"{render_verb('put', self.kind, id='<id>', tags=['STATUS:parked'], until='<condition>')}"
                 ),
             )
         # id-presence is what actually dispatches create-vs-comment; an
@@ -1219,11 +1213,10 @@ class GripeHandler(NumericRefHandler):
         if stage is not None:
             if id is None:
                 raise BadInput(
-                    "args={'stage': …} marks a stage entry on an existing "
+                    '"stage": "<stage>" marks a stage entry on an existing '
                     f"{self._sense()} — a new filing has no ledger to append to",
                     next=(
-                        f"put(kind={self.kind!r}, id=<id>, text='<entry>', "
-                        "args={'stage': 'triage'})"
+                        f"{render_verb('put', self.kind, id='<id>', text='<entry>', stage='triage')}"
                     ),
                 )
             cand = str(stage).strip()
@@ -1232,18 +1225,16 @@ class GripeHandler(NumericRefHandler):
                     f"args['stage'] {stage!r} is not a slug (lowercase "
                     "letters, digits, '.', '_', '-')",
                     next=(
-                        f"put(kind={self.kind!r}, id={id}, text='<entry>', "
-                        "args={'stage': 'triage'})"
+                        f"{render_verb('put', self.kind, id=id, text='<entry>', stage='triage')}"
                     ),
                 )
             stage_slug = cand
         if stage_slug is not None and (text is None or not text.strip()):
             raise BadInput(
-                "args={'stage': …} marks a stage entry — the entry's text "
+                '"stage": "<stage>" marks a stage entry — the entry\'s text '
                 "is required (the ledger row IS the text)",
                 next=(
-                    f"put(kind={self.kind!r}, id={id}, text='<entry>', "
-                    f"args={{'stage': {stage_slug!r}}})"
+                    f"{render_verb('put', self.kind, id=id, text='<entry>', stage=stage_slug)}"
                 ),
             )
         # The stage-entry contract is anchor handles only (gr595551) —
@@ -1257,9 +1248,8 @@ class GripeHandler(NumericRefHandler):
                 f"{', '.join(locs[:4])}{' …' if len(locs) > 4 else ''} "
                 "would land raw",
                 next=(
-                    "mint each location's handle first — put(kind='alias', "
-                    "args={'a': 'an<N>', 'b': '<path[::qual]>', 'rel': "
-                    "'short-for'}) — then write the entry naming the "
+                    'mint each location\'s handle first — create {"path": "alias/put", "a": "an<N>", "b": "<path[::qual]>", "rel": "short-for"}'
+                    " — then write the entry naming the "
                     "handles"
                 ),
             )
@@ -1275,20 +1265,20 @@ class GripeHandler(NumericRefHandler):
                 raise Denied(
                     "a read-only run can't comment on or tag an existing "
                     f"{self._sense()} — its gripe channel is create-only",
-                    next=f"put(kind={self.kind!r}, text='your friction report')",
+                    next=f"{render_verb('put', self.kind, text='your friction report')}",
                 )
             if new or observation:
                 raise BadInput(
-                    "args={'new': …}/{'observation': …} only apply when filing "
+                    '"new": "<new>"/{\'observation\': …} only apply when filing '
                     f"a new {self._sense()}, not commenting on id={id}",
-                    next=f"put(kind={self.kind!r}, id={id}, text='your comment')",
+                    next=f"{render_verb('put', self.kind, id=id, text='your comment')}",
                 )
             if prio is not None:
                 # Reject rather than silently drop — priority mutation on
                 # an existing gripe goes through tag().
                 raise BadInput(
                     f"prio= is not accepted when appending a {self._sense()} comment",
-                    next=f"use tag(kind={self.kind!r}, id={id}, prio={prio})",
+                    next=f"use {render_verb('tag', self.kind, id=id, prio=prio)}",
                 )
             if project_tag is not None:
                 # Same for the project axis — re-tagging an existing
@@ -1296,7 +1286,7 @@ class GripeHandler(NumericRefHandler):
                 raise BadInput(
                     "project= is not accepted when appending a "
                     f"{self._sense()} comment",
-                    next=f"tag(kind={self.kind!r}, id={id}, add=[{project_tag!r}])",
+                    next=f"{render_verb('tag', self.kind, id=id, add=[project_tag])}",
                 )
             no_text = text is None or not text.strip()
             edges = (link, unlink, tags, untags)
@@ -1324,7 +1314,9 @@ class GripeHandler(NumericRefHandler):
             if text is None or not text.strip():
                 raise BadInput(
                     f"appending a comment to {self._sense()} id={id!r} requires text=",
-                    next=(f"put(kind={self.kind!r}, id={id}, text='your comment')"),
+                    next=(
+                        f"{render_verb('put', self.kind, id=id, text='your comment')}"
+                    ),
                 )
             # gr686283: a land resolution (``resolved:`` + a verify STATUS,
             # land_notify's one-call shape) on a gripe whose fix build is
@@ -1394,7 +1386,7 @@ class GripeHandler(NumericRefHandler):
                 raise Denied(
                     "a read-only run's gripe channel takes text= only — "
                     f"{', '.join(non_text)} needs a write-capable run",
-                    next=f"put(kind={self.kind!r}, text='your friction report')",
+                    next=f"{render_verb('put', self.kind, text='your friction report')}",
                 )
         if project_tag is not None:
             tags = [*(tags or []), project_tag]
@@ -1734,7 +1726,7 @@ class GripeHandler(NumericRefHandler):
             raise BadInput(
                 f"this filing merges into {self._sense()} id={keeper}; prio= "
                 "is not accepted on a +1 comment",
-                next=f"tag(kind={self.kind!r}, id={keeper}, prio={prio})",
+                next=f"{render_verb('tag', self.kind, id=keeper, prio=prio)}",
             )
         from precis.utils.handle_registry import format_handle
 
@@ -1822,7 +1814,7 @@ class GripeHandler(NumericRefHandler):
                 "a read-only run can't file an already-closed gripe — the "
                 "resolved comment + STATUS:done writes need a write-capable role",
                 next=(
-                    f"put(kind={self.kind!r}, text='...') — it files open; "
+                    f"{render_verb('put', self.kind, text='...')} — it files open; "
                     "triage closes it"
                 ),
             )
@@ -1848,10 +1840,9 @@ class GripeHandler(NumericRefHandler):
                     f"created {self.kind} id={created.ref_id} (STATUS:done, "
                     "observation) — auto-closed at filing.\n"
                     f"{resp.body}\n"
-                    f"list: search(kind={self.kind!r}, tags=['observation'], "
-                    "status='*'); reopen: "
-                    f"tag(kind={self.kind!r}, id={created.ref_id}, "
-                    "add=['STATUS:open'], remove=['STATUS:done'])"
+                    f"list: {render_verb('search', self.kind, tags=['observation'], status='*')}"
+                    "; reopen: "
+                    f"{render_verb('tag', self.kind, id=created.ref_id, add=['STATUS:open'], remove=['STATUS:done'])}"
                 ),
                 ref_id=created.ref_id,
             ),
@@ -1872,17 +1863,15 @@ class GripeHandler(NumericRefHandler):
         calls: list[str] = []
         target = link if link is not None else unlink
         if target is not None:
-            remove = ", mode='remove'" if link is None else ""
-            rel_part = f", rel={rel!r}" if rel is not None else ""
             calls.append(
-                f"link(kind={self.kind!r}, id={id!r}, target={target!r}{remove}{rel_part})"
+                f"{render_verb('link', self.kind, id=id, target=target, mode='remove' if link is None else None, rel=rel)}"
             )
         if tags is not None or untags is not None:
-            ops = [f"add={tags!r}"] if tags is not None else []
-            ops += [f"remove={untags!r}"] if untags is not None else []
-            calls.append(f"tag(kind={self.kind!r}, id={id!r}, {', '.join(ops)})")
+            calls.append(
+                f"{render_verb('tag', self.kind, id=id, add=tags, remove=untags)}"
+            )
         return (
-            f"put(kind={self.kind!r}, id={id!r}) with no text= read as "
+            f"{render_verb('put', self.kind, id=id)} with no text= read as "
             + " + ".join(calls)
         )
 
@@ -1932,14 +1921,14 @@ class GripeHandler(NumericRefHandler):
         expected = "create" if id is None else "comment"
         if mode != expected:
             raise BadInput(
-                f"put(kind={self.kind!r}, mode={mode!r}) does not match "
+                f"{render_verb('put', self.kind, mode=mode)} does not match "
                 f"id={id!r} — id-presence selects the branch, not mode=: "
                 "mode='create' pairs with no id= (files a new gripe), "
                 "mode='comment' pairs with id=<n> (appends a comment to it)",
                 next=(
-                    f"put(kind={self.kind!r}, text='...')"
+                    f"{render_verb('put', self.kind, text='...')}"
                     if id is None
-                    else f"put(kind={self.kind!r}, id={id}, text='...')"
+                    else f"{render_verb('put', self.kind, id=id, text='...')}"
                 ),
             )
 
@@ -1974,8 +1963,7 @@ class GripeHandler(NumericRefHandler):
                 "hold:no-dispatch needs a reason: who holds the gripe, why, "
                 "and until when — a bare hold outlives its cause",
                 next=(
-                    f"tag(kind={self.kind!r}, id={id}, add=['hold:no-dispatch'], "
-                    "reason='<why held, by whom, review by YYYY-MM-DD>')"
+                    f"{render_verb('tag', self.kind, id=id, add=['hold:no-dispatch'], reason='<why held, by whom, review by YYYY-MM-DD>')}"
                 ),
             )
         if holding and hold_review_date(reason or "") is None:
@@ -1989,8 +1977,7 @@ class GripeHandler(NumericRefHandler):
                 "reason= — the date is when the hold comes back up for "
                 "review; lifting it stays a manual tag remove",
                 next=(
-                    f"tag(kind={self.kind!r}, id={id}, add=['hold:no-dispatch'], "
-                    "reason='<why held, by whom, review by YYYY-MM-DD>')"
+                    f"{render_verb('tag', self.kind, id=id, add=['hold:no-dispatch'], reason='<why held, by whom, review by YYYY-MM-DD>')}"
                 ),
             )
         if holding and not hold_reason_has_why(reason or ""):
@@ -2002,8 +1989,7 @@ class GripeHandler(NumericRefHandler):
                 "— reason= naming only a review date never says why the "
                 "gripe is held",
                 next=(
-                    f"tag(kind={self.kind!r}, id={id}, add=['hold:no-dispatch'], "
-                    "reason='<why held, by whom, review by YYYY-MM-DD>')"
+                    f"{render_verb('tag', self.kind, id=id, add=['hold:no-dispatch'], reason='<why held, by whom, review by YYYY-MM-DD>')}"
                 ),
             )
         park_until = self._resolve_parked_until(id, add, until=until, meta=meta)
@@ -2037,8 +2023,8 @@ class GripeHandler(NumericRefHandler):
             raise BadInput(
                 f"a {self._sense()} always has one STATUS; it cannot be removed",
                 next=(
-                    f"replace it: tag(kind={self.kind!r}, id={id}, "
-                    "add=['STATUS:wontfix']) — a STATUS add displaces the old value"
+                    f"replace it: {render_verb('tag', self.kind, id=id, add=['STATUS:wontfix'])}"
+                    " — a STATUS add displaces the old value"
                 ),
             )
         add, claim_reading = self._claim_status(id, add, remove)
@@ -2172,16 +2158,10 @@ class GripeHandler(NumericRefHandler):
                 )
             fix = close[0] if close else "<slug>"
             if create:
-                next_call = (
-                    f"put(kind={self.kind!r}, title='<title>', text='...', "
-                    f"tags=['{THREAD_TAG_PREFIX}{fix}'])"
-                )
+                next_call = f"{render_verb('put', self.kind, title='<title>', text='...', tags=[f'{THREAD_TAG_PREFIX}{fix}'])}"
             else:
                 shown = id if not isinstance(id, list) else "<id>"
-                next_call = (
-                    f"tag(kind={self.kind!r}, id={shown}, "
-                    f"add=['{THREAD_TAG_PREFIX}{fix}'])"
-                )
+                next_call = f"{render_verb('tag', self.kind, id=shown, add=[f'{THREAD_TAG_PREFIX}{fix}'])}"
             raise BadInput(cause, options=sorted(slugs), next=next_call)
         return []
 
@@ -2274,7 +2254,7 @@ class GripeHandler(NumericRefHandler):
                 add,
                 kind=self.kind,
                 elsewhere=(
-                    "pick another gripe from search(kind='gripe', status='triaged')"
+                    'pick another gripe from search {"t": "gripe", "status": "triaged"}'
                 ),
             )
         if any(t.startswith("STATUS:") for t in add or ()):
@@ -2372,8 +2352,8 @@ class GripeHandler(NumericRefHandler):
             f"{_RESOLVED_PREFIX!r} (a same-call put's text= counts, so it "
             f"must start with it too)",
             next=(
-                f"put(kind={self.kind!r}, id={ref_id}, text={example!r}) then "
-                f"tag(kind={self.kind!r}, id={ref_id}, add={list(add or ())!r})"
+                f"{render_verb('put', self.kind, id=ref_id, text=example)} then "
+                f"{render_verb('tag', self.kind, id=ref_id, add=list(add or ()))}"
             ),
         )
 
@@ -2405,9 +2385,7 @@ class GripeHandler(NumericRefHandler):
                     "tag's meta= carries only {'until': <condition>} — the "
                     "STATUS:parked wake condition",
                     next=(
-                        f"tag(kind={self.kind!r}, id={id}, "
-                        "add=['STATUS:parked'], meta={'until': "
-                        "{'type': 'date', 'value': '<ISO-date>'}})"
+                        f"{render_verb('tag', self.kind, id=id, add=['STATUS:parked'], meta={'until': {'type': 'date', 'value': '<ISO-date>'}})}"
                     ),
                 )
             m_until = meta.get("until")
@@ -2419,9 +2397,7 @@ class GripeHandler(NumericRefHandler):
             raise BadInput(
                 "until= / meta={'until': …} pairs only with STATUS:parked",
                 next=(
-                    f"tag(kind={self.kind!r}, id={id}, "
-                    "add=['STATUS:parked'], until={'type': 'date', "
-                    "'value': '<ISO-date>'})"
+                    f"{render_verb('tag', self.kind, id=id, add=['STATUS:parked'], until={'type': 'date', 'value': '<ISO-date>'})}"
                 ),
             )
         if not parking:
@@ -2434,9 +2410,7 @@ class GripeHandler(NumericRefHandler):
                 "td<N> (its plan todo), "
                 "'date' <ISO-8601>, or 'text' '<condition>'",
                 next=(
-                    f"tag(kind={self.kind!r}, id={id}, "
-                    "add=['STATUS:parked'], meta={'until': "
-                    "{'type': 'ref_done', 'value': 'gr123'}})"
+                    f"{render_verb('tag', self.kind, id=id, add=['STATUS:parked'], meta={'until': {'type': 'ref_done', 'value': 'gr123'}})}"
                 ),
             )
         return normalize_until(given, store=self.store)
@@ -2519,7 +2493,7 @@ class GripeHandler(NumericRefHandler):
         if ref is None:
             raise NotFound(
                 f"{self._sense()} id={ref_id} not found",
-                next=f"search(kind='{self.kind}', q='<keywords>') for the live id",
+                next=f"{render_verb('search', self.kind, q='<keywords>')} for the live id",
             )
         statuses = [
             str(t) for t in self.store.tags_for(ref_id) if str(t).startswith("STATUS:")
@@ -2666,14 +2640,13 @@ class GripeHandler(NumericRefHandler):
         if text is None or not text.strip():
             raise BadInput(
                 f"creating a {self._sense()} requires text=",
-                next=f"put(kind={self.kind!r}, text='your content')",
+                next=f"{render_verb('put', self.kind, text='your content')}",
             )
         if any(t in _TERMINAL_STATUS_TAGS for t in tags or ()):
             raise BadInput(
                 f"a new {self._sense()} cannot be filed already closed",
                 next=(
-                    f"file it, then put(kind={self.kind!r}, id=<new id>, "
-                    "text='resolved: …', tags=['STATUS:done'])"
+                    f"file it, then {render_verb('put', self.kind, id='<new id>', text='resolved: …', tags=['STATUS:done'])}"
                 ),
             )
         # Read-only filing (gr516603/gr512233): ``put``'s text-only gate
@@ -2731,8 +2704,7 @@ class GripeHandler(NumericRefHandler):
                 f"hold:no-dispatch needs a reason — file the {self._sense()} "
                 "first, then hold it (a bare hold outlives its cause)",
                 next=(
-                    f"tag(kind={self.kind!r}, id=<new id>, add=['hold:no-dispatch'], "
-                    "reason='<why held, by whom, review by YYYY-MM-DD>')"
+                    f"{render_verb('tag', self.kind, id='<new id>', add=['hold:no-dispatch'], reason='<why held, by whom, review by YYYY-MM-DD>')}"
                 ),
             )
         # Capture the reader's replay evidence before opening the write
@@ -2749,11 +2721,9 @@ class GripeHandler(NumericRefHandler):
             if (given := _PUT_UNTIL.get()) is None:
                 raise BadInput(
                     "parking a new gripe needs its wake condition — "
-                    "args={'until': <condition>}",
+                    '"until": "<condition>"',
                     next=(
-                        f"put(kind={self.kind!r}, text='...', "
-                        "tags=['STATUS:parked'], args={'until': "
-                        "{'type': 'ref_done', 'value': 'gr123'}})"
+                        f"{render_verb('put', self.kind, text='...', tags=['STATUS:parked'], until={'type': 'ref_done', 'value': 'gr123'})}"
                     ),
                 )
             park_until = {
@@ -3055,8 +3025,7 @@ class GripeHandler(NumericRefHandler):
                 f"{', '.join(sum_given)} are gripe summary keys — they need "
                 "mode='summary'",
                 next=(
-                    f"edit(kind={self.kind!r}, id={id or '<id>'}, "
-                    f"mode='summary', args={{{', '.join(f'{k!r}: ...' for k in sum_given)}}})"
+                    f"{render_verb('edit', self.kind, id=id or '<id>', mode='summary', **{k: f'<{k}>' for k in sum_given})}"
                 ),
             )
         if fix_given:
@@ -3064,8 +3033,7 @@ class GripeHandler(NumericRefHandler):
                 f"{', '.join(fix_given)} are gripe-fix loop keys — they need "
                 "mode='fix'",
                 next=(
-                    f"edit(kind={self.kind!r}, id={id or '<id>'}, mode='fix', "
-                    f"args={{{', '.join(f'{k!r}: ...' for k in fix_given)}}})"
+                    f"{render_verb('edit', self.kind, id=id or '<id>', mode='fix', **{k: f'<{k}>' for k in fix_given})}"
                 ),
             )
         extra = sorted(
@@ -3082,9 +3050,9 @@ class GripeHandler(NumericRefHandler):
         )
         if id is None or title is None or extra:
             next_hint = (
-                f"edit(kind={self.kind!r}, id={id or '<id>'}, "
-                "args={'title': 'Area: what is wrong'}) — add context with "
-                f"put(kind={self.kind!r}, id=N, text='...')"
+                f"{render_verb('edit', self.kind, id=(id or '<id>'), title='Area: what is wrong')}"
+                " — add context with "
+                f"{render_verb('put', self.kind, id='<N>', text='...')}"
             )
             if {"verdict", "review"} & set(extra):
                 # gr501173: ``verdict=``/``review=`` are the draft
@@ -3095,12 +3063,10 @@ class GripeHandler(NumericRefHandler):
                 next_hint = (
                     f"{self.kind} takes no verdict — that sign-off "
                     "shape is draft-only. Record a resolution with "
-                    f"put(kind={self.kind!r}, id={id or '<id>'}, "
-                    "text='resolved: <sha> — <how verified>', "
-                    "tags=['STATUS:done'])"
+                    f"{render_verb('put', self.kind, id=(id or '<id>'), text='resolved: <sha> — <how verified>', tags=['STATUS:done'])}"
                 )
             raise BadInput(
-                f"edit(kind={self.kind!r}) rewrites the title only"
+                f"{render_verb('edit', self.kind)} rewrites the title only"
                 + (f"; {', '.join(extra)} not accepted" if extra else ""),
                 next=next_hint,
             )
@@ -3109,8 +3075,7 @@ class GripeHandler(NumericRefHandler):
             raise BadInput(
                 "title= is empty",
                 next=(
-                    f"edit(kind={self.kind!r}, id={id}, "
-                    "args={'title': 'Area: what is wrong'})"
+                    f"{render_verb('edit', self.kind, id=id, title='Area: what is wrong')}"
                 ),
             )
         ref = self._resolve_live_ref(self._coerce_id(id))
@@ -3140,16 +3105,16 @@ class GripeHandler(NumericRefHandler):
         :meth:`_edit_batch`'s per-id line carries the effect."""
         if id is None:
             raise BadInput(
-                "edit(kind='gripe', mode='fix') requires id=",
-                next="get(kind='gripe', id='/queue') lists the loop; then "
-                "edit(kind='gripe', id=<id>, mode='fix', args={...})",
+                'create {"path": "gripe/edit", "mode": "fix"} requires id=',
+                next='get {"path": "gripe/get", "id": "/queue"} lists the loop; then '
+                'create {"path": "gripe/edit", "id": "<id>", "mode": "fix"}',
             )
         prose = [k for k, v in (("title", title), ("text", text), ("body", body)) if v]
         if prose:
             raise BadInput(
                 f"mode='fix' takes no {', '.join(prose)}= — the brief, handoff and "
                 "review texts are args keys",
-                next=f"edit(kind='gripe', id={id}, mode='fix', args={{'brief': '...'}})",
+                next=f"{render_verb('edit', 'gripe', id=id, mode='fix', brief='...')}",
             )
         patch = gf.validate_patch(id, raw)
         ref = self._resolve_live_ref(self._coerce_id(id))
@@ -3182,19 +3147,18 @@ class GripeHandler(NumericRefHandler):
         handles only (mint via ``put(kind='alias')``)."""
         if id is None:
             raise BadInput(
-                "edit(kind='gripe', mode='summary') requires id=",
-                next="get(kind='gripe', id=<id>, view='summary') reads the "
+                'create {"path": "gripe/edit", "mode": "summary"} requires id=',
+                next='get {"path": "gripe/get", "id": "<id>", "extent": "summary"} reads the '
                 "current block; then "
-                "edit(kind='gripe', id=<id>, mode='summary')",
+                'create {"path": "gripe/edit", "id": "<id>", "mode": "summary"}',
             )
         prose = [k for k, v in (("title", title), ("text", text), ("body", body)) if v]
         if prose:
             raise BadInput(
                 f"mode='summary' takes no {', '.join(prose)}= — the ledger is "
-                "append-only; the summary text is args={'summary': …} or "
+                'append-only; the summary text is "summary": "<summary>" or '
                 "the model's rebuild",
-                next=f"edit(kind='gripe', id={id}, mode='summary', "
-                "args={'summary': '<text>'})",
+                next=f"{render_verb('edit', 'gripe', id=id, mode='summary', summary='<text>')}",
             )
         unknown = sorted(
             k
@@ -3205,7 +3169,7 @@ class GripeHandler(NumericRefHandler):
             raise BadInput(
                 f"mode='summary' does not take {unknown}",
                 options=list(self._SUMMARY_EDIT_KEYS),
-                next=f"edit(kind='gripe', id={id}, mode='summary')",
+                next=f"{render_verb('edit', 'gripe', id=id, mode='summary')}",
             )
         ref = self._resolve_live_ref(self._coerce_id(id))
         if summary is not None:
@@ -3216,7 +3180,7 @@ class GripeHandler(NumericRefHandler):
                 except (TypeError, ValueError):
                     raise BadInput(
                         f"args['through'] must be a comment number, got {through!r}",
-                        next=f"get(kind='gripe', id={id}, view='comments')",
+                        next=f"{render_verb('get', 'gripe', id=id, view='comments')}",
                     ) from None
             out = gs.write_summary_text(
                 self.store, ref, summary, through=n_through, dry_run=bool(dry_run)
@@ -3226,8 +3190,7 @@ class GripeHandler(NumericRefHandler):
                 raise BadInput(
                     "args['through'] rides with args['summary'] — the model's "
                     "rebuild sets its own coverage point",
-                    next=f"edit(kind='gripe', id={id}, mode='summary', "
-                    "args={'summary': '<text>', 'through': <N>})",
+                    next=f"{render_verb('edit', 'gripe', id=id, mode='summary', summary='<text>', through='<N>')}",
                 )
             if dry_run:
                 out = self._summary_dry_run(ref)
@@ -3288,7 +3251,7 @@ class GripeHandler(NumericRefHandler):
             log.warning("gripe summary rebuild failed for id=%s: %s", id, exc)
             note = (
                 f"summary not rebuilt ({exc}) — retry: "
-                f"edit(kind='gripe', id={id}, mode='summary')"
+                f"{render_verb('edit', 'gripe', id=id, mode='summary')}"
             )
         return Response(body=f"{resp.body}\n{note}")
 
@@ -3304,10 +3267,10 @@ class GripeHandler(NumericRefHandler):
     ) -> Response:
         if id is None:
             raise BadInput(
-                f"delete(kind={self.kind!r}) requires id=",
+                f"{render_verb('delete', self.kind)} requires id=",
                 next=(
-                    f"search(kind='{self.kind}', q='<keywords>') for the id, then "
-                    f"delete(kind={self.kind!r}, id=<N>)"
+                    f"{render_verb('search', self.kind, q='<keywords>')} for the id, then "
+                    f"{render_verb('delete', self.kind, id='<N>')}"
                 ),
             )
         if args and "comment" in args:
@@ -3323,7 +3286,7 @@ class GripeHandler(NumericRefHandler):
         if args:
             raise BadInput(
                 f"unknown delete args {sorted(args)!r}",
-                next=f"delete(kind={self.kind!r}, id={id}, args={{'comment': <K>}})",
+                next=f"{render_verb('delete', self.kind, id=id, comment='<K>')}",
             )
         return super().delete(id=id, dry_run=dry_run, **_kw)
 
@@ -3461,7 +3424,7 @@ class GripeHandler(NumericRefHandler):
             if q is not None:
                 raise BadInput(
                     "id='/stats' takes no q=; progress counts cover all gripes",
-                    next="get(kind='gripe', id='/stats')",
+                    next='get {"path": "gripe/get", "id": "/stats"}',
                 )
             # One whole table on one page — every list-shaping kwarg the
             # dispatcher admits would be silently dropped here
@@ -3489,7 +3452,7 @@ class GripeHandler(NumericRefHandler):
                 raise BadInput(
                     f"id='/stats' renders the whole progress table on one "
                     f"page; it takes no {', '.join(dropped)}",
-                    next="get(kind='gripe', id='/stats')",
+                    next='get {"path": "gripe/get", "id": "/stats"}',
                 )
             from precis.utils.gripe_stats import render_stats, rolling_stats
             from precis.workers.gripe_triage import friction_stats
@@ -3517,20 +3480,19 @@ class GripeHandler(NumericRefHandler):
             browse_sorts = {"prio", "recency"} | self.EXTRA_SORTS
             if sort not in browse_sorts:
                 raise BadInput(
-                    f"unknown sort {sort!r} for kind='gripe'",
+                    f"unknown sort {sort!r} for the gripe kind",
                     options=sorted(browse_sorts),
                     next=(
-                        "get(kind='gripe', id='/open', "
-                        f"args={{'sort': {gripe_order.DEFAULT_SORT!r}}})"
+                        f"{render_verb('get', 'gripe', id='/open', sort=gripe_order.DEFAULT_SORT)}"
                     ),
                 )
             listed = id[1:] if isinstance(id, str) and id.startswith("/") else ""
             if listed not in self._SORTABLE_LIST_VIEWS:
                 raise BadInput(
-                    "args={'sort': …} re-orders the '/open' and '/wontfix' "
+                    "\"sort\": \"<sort>\" re-orders the '/open' and '/wontfix' "
                     "listings only — a single gripe and the fix-loop views "
                     "have no list order to apply it to",
-                    next=(f"get(kind='gripe', id='/open', args={{'sort': {sort!r}}})"),
+                    next=(f"{render_verb('get', 'gripe', id='/open', sort=sort)}"),
                 )
             _kw["sort"] = sort
         if offset is not None:
@@ -3539,21 +3501,21 @@ class GripeHandler(NumericRefHandler):
             # fetched (td765975 review: the page-2 link used to skip them).
             if id != "/holds":
                 raise BadInput(
-                    "args={'offset': N} resumes the '/holds' stale-hold "
+                    '"offset": "<N>" resumes the \'/holds\' stale-hold '
                     f"walk only, not id={id!r}",
-                    next="get(kind='gripe', id='/holds', args={'offset': 0})",
+                    next='get {"path": "gripe/get", "id": "/holds", "offset": 0}',
                 )
             self._check_list_id_view(id, view)
             if page not in (None, 1):
                 raise BadInput(
-                    "args={'offset': N} already names the row to resume "
+                    '"offset": "<N>" already names the row to resume '
                     "at — it takes no page=",
-                    next="get(kind='gripe', id='/holds', args={'offset': N})",
+                    next='get {"path": "gripe/get", "id": "/holds", "offset": "<N>"}',
                 )
             if q is not None:
                 raise BadInput(
-                    "args={'offset': N} resumes the '/holds' walk — it takes no q=",
-                    next="get(kind='gripe', id='/holds', args={'offset': N})",
+                    '"offset": "<N>" resumes the \'/holds\' walk — it takes no q=',
+                    next='get {"path": "gripe/get", "id": "/holds", "offset": "<N>"}',
                 )
             try:
                 off = int(str(offset))
@@ -3562,7 +3524,7 @@ class GripeHandler(NumericRefHandler):
             if off < 0:
                 raise BadInput(
                     f"offset= must be a non-negative integer, got {offset!r}",
-                    next="get(kind='gripe', id='/holds', args={'offset': 0})",
+                    next='get {"path": "gripe/get", "id": "/holds", "offset": 0}',
                 )
             # td765975 review: this intercept answers ahead of the base's
             # paged route, so page/page_size never met the selectors gate
@@ -3588,7 +3550,7 @@ class GripeHandler(NumericRefHandler):
             if view is not None:
                 raise BadInput(
                     f"id='/match' takes no view= (got {view!r})",
-                    next="get(kind='gripe', id='/match', args={'trace': '<text>'})",
+                    next='get {"path": "gripe/get", "id": "/match", "trace": "<text>"}',
                 )
             if (
                 _kw.get("closed_since") is not None
@@ -3597,16 +3559,15 @@ class GripeHandler(NumericRefHandler):
                 raise BadInput(
                     "id='/match' ranks open gripes by trace — it takes no "
                     "closure bounds",
-                    next="get(kind='gripe', id='/done', "
-                    "args={'closed_since': '<ISO>', 'closed_until': '<ISO>'})",
+                    next='get {"path": "gripe/get", "id": "/done", "closed_since": "<ISO>", "closed_until": "<ISO>"}',
                 )
             return self._match_view(trace)
         if trace is not None:
             raise BadInput(
-                "args={'trace': '<stack trace>'} belongs to the '/match' "
+                '"trace": "<stack trace>" belongs to the \'/match\' '
                 "view — it ranks open gripes whose ledgers name the trace's "
                 "symbols/files",
-                next="get(kind='gripe', id='/match', args={'trace': '<text>'})",
+                next='get {"path": "gripe/get", "id": "/match", "trace": "<text>"}',
             )
         if id in ("/queue", "/batch"):
             if (
@@ -3618,9 +3579,9 @@ class GripeHandler(NumericRefHandler):
                 raise BadInput(
                     f"id={id!r} renders the whole loop on one page; it takes no "
                     "page/page_size or closure bounds",
-                    next=f"get(kind='gripe', id={id!r}, args={{'queue': 'in-build'}})"
+                    next=f"{render_verb('get', 'gripe', id=id, queue='in-build')}"
                     if id == "/queue"
-                    else f"get(kind='gripe', id={id!r}, args={{'batch': '<slug>'}})",
+                    else f"{render_verb('get', 'gripe', id=id, batch='<slug>')}",
                 )
             return self._fix_list_view(
                 str(id), view=view, queue=queue, host=host, batch=batch
@@ -3629,9 +3590,8 @@ class GripeHandler(NumericRefHandler):
             raise BadInput(
                 "args={'queue'|'host'|'batch'} filter the gripe-fix list views only",
                 next=[
-                    "get(kind='gripe', id='/queue', args={'queue': 'in-build', "
-                    "'host': '<host>'})",
-                    "get(kind='gripe', id='/batch', args={'batch': '<slug>'})",
+                    'get {"path": "gripe/get", "id": "/queue", "queue": "in-build", "host": "<host>"}',
+                    'get {"path": "gripe/get", "id": "/batch", "batch": "<slug>"}',
                 ],
             )
         if raw_view is not None and isinstance(id, str) and id.startswith("/"):
@@ -3675,7 +3635,7 @@ class GripeHandler(NumericRefHandler):
                         comments=comments,
                     ),
                     [
-                        "args={'comment': K} / {'comments': K} on a bare get "
+                        '"comment": "<K>" / {\'comments\': K} on a bare get '
                         "read as view='comments'"
                     ],
                 )
@@ -3713,18 +3673,16 @@ class GripeHandler(NumericRefHandler):
             if view is None:
                 view = "comments"
                 readings.append(
-                    "args={'comment': K} / {'comments': K} on a bare get "
+                    '"comment": "<K>" / {\'comments\': K} on a bare get '
                     "read as view='comments'"
                 )
             elif view not in ("comments", "full"):
                 raise BadInput(
-                    "args={'comment': K} / args={'comments': K} select inside "
+                    '"comment": "<K>" / "comments": "<K>" select inside '
                     "view='comments' or view='full'",
                     next=[
-                        f"get(kind='gripe', id={id}, view='comments', "
-                        "args={'comments': 5})",
-                        f"get(kind='gripe', id={id}, view='full', "
-                        "args={'comments': 5})",
+                        f"{render_verb('get', 'gripe', id=id, view='comments', comments=5)}",
+                        f"{render_verb('get', 'gripe', id=id, view='full', comments=5)}",
                     ],
                 )
         if view == "summary" and id is not None:
@@ -3755,8 +3713,8 @@ class GripeHandler(NumericRefHandler):
                         # the body alone over the budget), name the windowed
                         # reads that reach the rest without a cursor.
                         result_budget_hint=(
-                            f"get(kind='gripe', id={ref.id}, view='comments', "
-                            "args={'comments': '<A>-<B>'}) reads the timeline "
+                            f"{render_verb('get', 'gripe', id=ref.id, view='comments', comments='<A>-<B>')}"
+                            " reads the timeline "
                             "in windows; view='body' reads the body uncapped"
                         ),
                     ),
@@ -3771,17 +3729,17 @@ class GripeHandler(NumericRefHandler):
                 # A search-side view name — the verb that owns it is
                 # search (gr48523's get→search redirect shape).
                 raise BadInput(
-                    f"{view!r} is a search view for kind='gripe', not a get view",
-                    next=f"search(kind='gripe', view={view!r})",
+                    f"{view!r} is a search view for the gripe kind, not a get view",
+                    next=f"{render_verb('search', 'gripe', view=view)}",
                 )
             nexts: list[str] = []
             if view in (*self._supported_list_views(), "match"):
                 # A cohort-list name in view= on a concrete id — the
                 # list lives at id='/<view>' and can't ride a ref.
                 nexts.append(
-                    "get(kind='gripe', id='/match', args={'trace': '<trace>'})"
+                    'get {"path": "gripe/get", "id": "/match", "trace": "<trace>"}'
                     if view == "match"
-                    else f"get(kind='gripe', id='/{view}')"
+                    else f"{render_verb('get', 'gripe', id=f'/{view}')}"
                 )
             elif handle_registry.is_known_kind(view):
                 # A kind name in view= — kind= picks the kind, but this
@@ -3797,13 +3755,12 @@ class GripeHandler(NumericRefHandler):
                 other = self.hub.handler_for(view) if self.hub is not None else None
                 if other is not None and other.spec.supports_search:
                     nexts.append(
-                        f"search(kind={view!r}, q=<words>) to find the "
-                        f"{view}'s own id, then get(kind={view!r}, "
-                        f"id=<{view} id>)"
+                        f"{render_verb('search', view, q='<words>')} to find the "
+                        f"{view}'s own id, then {render_verb('get', view, id=f'<{view} id>')}"
                     )
                 elif other is not None:
                     nexts.append(
-                        f"get(kind={view!r}, id=<{view} id>) — {view!r} has "
+                        f"{render_verb('get', view, id=f'<{view} id>')} — {view!r} has "
                         "no search; see its skill for the id it takes"
                     )
                 else:
@@ -3840,8 +3797,8 @@ class GripeHandler(NumericRefHandler):
                 if corrected:
                     nexts.append(corrected)
             nexts.append(
-                "get(kind='gripe', id=<id>, view='comments') — every "
-                "comment, paged whole (args={'comments': K} newest K, "
+                'get {"path": "gripe/get", "id": "<id>", "view": "comments"} — every '
+                'comment, paged whole ("comments": "<K>" newest K, '
                 "{'comments': 'A-B'} a window, {'comment': K} one); "
                 "view='body' the body; 'full'/'summary'/'fix' the "
                 "complete-, summary- and wave-reads; the plain get is "
@@ -3851,7 +3808,7 @@ class GripeHandler(NumericRefHandler):
                 "'/recent'"
             )
             raise Unsupported(
-                f"unknown view {view!r} for kind='gripe'",
+                f"unknown view {view!r} for the gripe kind",
                 options=views,
                 next=nexts,
             )
@@ -3935,8 +3892,8 @@ class GripeHandler(NumericRefHandler):
             lines.append(
                 f"stale: unpicked {d}d — no fix state, "
                 f"STATUS:{gf.status_of(tags) or 'none'}, no live job/todo "
-                "link (gr520909); pick up: edit(kind='gripe', "
-                "mode='fix', args={'tree': '<tree>'}) or link a job/todo"
+                'link (gr520909); pick up: create {"path": "gripe/edit", "mode": "fix", "tree": "<tree>"}'
+                " or link a job/todo"
             )
         # One-line gist of the newest visible comment (~80 B): a closer
         # verifying a close (or a skimmer checking state) shouldn't have
@@ -3967,7 +3924,7 @@ class GripeHandler(NumericRefHandler):
             )
             lines.append(
                 f"refs in text: {shown}{more} — each reads via "
-                "get(id='<handle>'): pc<N> is the chunk's text, "
+                'get {"path": "<kind>/get", "id": "<handle>"}: pc<N> is the chunk\'s text, '
                 "jo<N> the job card (status + summary stats)"
             )
         lines += [
@@ -3976,7 +3933,7 @@ class GripeHandler(NumericRefHandler):
                 tl.clip_middle(
                     body,
                     _BODY_HEAD_CHARS,
-                    f"get(kind='gripe', id={ref.id}, view='body')",
+                    f"{render_verb('get', 'gripe', id=ref.id, view='body')}",
                 )
             ),
         ]
@@ -4010,8 +3967,8 @@ class GripeHandler(NumericRefHandler):
         gripe."""
         if trace is None or not str(trace).strip():
             raise BadInput(
-                "id='/match' needs args={'trace': '<the stack trace>'}",
-                next="get(kind='gripe', id='/match', args={'trace': '<paste>'})",
+                'id=\'/match\' needs "trace": "<the stack trace>"',
+                next='get {"path": "gripe/get", "id": "/match", "trace": "<paste>"}',
             )
         refs = self.store.list_refs(
             kind=self.kind,
@@ -4049,13 +4006,13 @@ class GripeHandler(NumericRefHandler):
         if view is not None:
             raise BadInput(
                 f"id={which!r} takes no view= (got {view!r})",
-                next=f"get(kind='gripe', id={which!r})",
+                next=f"{render_verb('get', 'gripe', id=which)}",
             )
         if queue is not None and queue not in gf.QUEUES:
             raise BadInput(
                 f"unknown queue {queue!r}",
                 options=list(gf.QUEUES),
-                next="get(kind='gripe', id='/queue', args={'queue': 'in-build'})",
+                next='get {"path": "gripe/get", "id": "/queue", "queue": "in-build"}',
             )
         refs = self.store.list_refs(
             kind=self.kind,
@@ -4074,9 +4031,9 @@ class GripeHandler(NumericRefHandler):
             )
         if queue is not None or host is not None:
             raise BadInput(
-                "id='/batch' takes args={'batch': '<slug>'} only; queue/host "
+                'id=\'/batch\' takes "batch": "<slug>" only; queue/host '
                 "filters belong to '/queue'",
-                next="get(kind='gripe', id='/queue', args={'queue': ..., 'host': ...})",
+                next='get {"path": "gripe/get", "id": "/queue", "queue": "<queue>", "host": "<host>"}',
             )
         if batch is None:
             return Response(body=gf.render_batches(states))
@@ -4190,7 +4147,7 @@ class GripeHandler(NumericRefHandler):
             body_shown = tl.clip_middle(
                 body,
                 _BODY_HEAD_CHARS,
-                f"get(kind='gripe', id={ref.id}, view='body')",
+                f"{render_verb('get', 'gripe', id=ref.id, view='body')}",
             )
             budget = _FULL_VIEW_CHARS - len(head) - len(body_shown)
             w = self._comment_window(ref, cblocks, comment, comments)
@@ -4211,9 +4168,7 @@ class GripeHandler(NumericRefHandler):
             else:
                 section = self._comments_elided_line(ref, cblocks, w)
             if (comment is not None or comments is not None) and not section:
-                section = (
-                    f"no comments — put(kind='gripe', id={ref.id}, text='...') adds one"
-                )
+                section = f"no comments — {render_verb('put', 'gripe', id=ref.id, text='...')} adds one"
             summary = "\n".join(gs.card_lines(ref, cblocks)).strip("\n")
             top = (
                 f"{head}\n\n{summary}\n\n{record_frame.fence_body(body_shown)}"
@@ -4227,9 +4182,7 @@ class GripeHandler(NumericRefHandler):
             ref, cblocks, kind=self.kind, last=w.last, only=w.only, lo=w.lo, hi=w.hi
         )
         if not section:
-            section = (
-                f"no comments — put(kind='gripe', id={ref.id}, text='...') adds one"
-            )
+            section = f"no comments — {render_verb('put', 'gripe', id=ref.id, text='...')} adds one"
         return f"{head}\n\n{section}"
 
     @staticmethod
@@ -4247,8 +4200,7 @@ class GripeHandler(NumericRefHandler):
         span = f"{ords[0]}-{ords[-1]}"
         return (
             f"comments {span} elided — the body used the page; one call "
-            f"reads them: get(kind='gripe', id={ref.id}, view='comments', "
-            f"args={{'comments': '{span}'}})"
+            f"reads them: {render_verb('get', 'gripe', id=ref.id, view='comments', comments=str(span))}"
         )
 
     def _comment_window(
@@ -4261,10 +4213,9 @@ class GripeHandler(NumericRefHandler):
         """Validate the ``comment``/``comments`` selectors into a window."""
         if comment is not None and comments is not None:
             raise BadInput(
-                "pass args={'comment': K} or args={'comments': K}, not both",
+                'pass "comment": "<K>" or "comments": "<K>", not both',
                 next=(
-                    f"get(kind='gripe', id={ref.id}, view='comments', "
-                    "args={'comments': 5})"
+                    f"{render_verb('get', 'gripe', id=ref.id, view='comments', comments=5)}"
                 ),
             )
         ords = sorted(c.ord for c in cblocks)
@@ -4273,10 +4224,9 @@ class GripeHandler(NumericRefHandler):
         # call that works: the full valid window, or the full read when
         # there are no comments (gr551839's single-comment twin).
         span_next = (
-            f"get(kind={self.kind!r}, id={ref.id}, view='comments', "
-            f"args={{'comments': '{ords[0]}-{ords[-1]}'}})"
+            f"{render_verb('get', self.kind, id=ref.id, view='comments', comments=f'{ords[0]}-{ords[-1]}')}"
             if ords
-            else f"get(kind={self.kind!r}, id={ref.id}, view='full')"
+            else f"{render_verb('get', self.kind, id=ref.id, view='full')}"
         )
         if comment is not None:
             try:
@@ -4293,7 +4243,7 @@ class GripeHandler(NumericRefHandler):
                     raise BadInput(
                         f"{self._sense()} {ref.id} has no comments (0 comments); "
                         "stop requesting comment numbers",
-                        next=f"get(kind={self.kind!r}, id={ref.id}, view='full')",
+                        next=f"{render_verb('get', self.kind, id=ref.id, view='full')}",
                     )
                 raise BadInput(
                     f"{self._sense()} {ref.id} has no comment {number}"
@@ -4302,11 +4252,10 @@ class GripeHandler(NumericRefHandler):
                         # gr819216: for gaps, list existing numbers and
                         # open the paged timeline. For contiguous numbers,
                         # open the highest numbered comment.
-                        f"get(kind={self.kind!r}, id={ref.id}, view='comments')"
+                        f"{render_verb('get', self.kind, id=ref.id, view='comments')}"
                         if ords[-1] - ords[0] + 1 != len(ords)
                         else (
-                            f"get(kind={self.kind!r}, id={ref.id}, view='comments', "
-                            f"args={{'comment': {ords[-1]}}})"
+                            f"{render_verb('get', self.kind, id=ref.id, view='comments', comment=ords[-1])}"
                         )
                     ),
                 )
@@ -4340,16 +4289,14 @@ class GripeHandler(NumericRefHandler):
                     f"args['comments'] must be a count or 'A-B' range, "
                     f"got {comments!r}",
                     next=(
-                        f"get(kind='gripe', id={ref.id}, view='comments', "
-                        "args={'comments': 5})"
+                        f"{render_verb('get', 'gripe', id=ref.id, view='comments', comments=5)}"
                     ),
                 ) from None
             if count < 1:
                 raise BadInput(
                     f"args['comments'] must be >= 1, got {count}",
                     next=(
-                        f"get(kind='gripe', id={ref.id}, view='comments', "
-                        "args={'comments': 5})"
+                        f"{render_verb('get', 'gripe', id=ref.id, view='comments', comments=5)}"
                     ),
                 )
             return _Window(last=count)
@@ -4378,7 +4325,7 @@ class GripeHandler(NumericRefHandler):
             if has_thread
             else [
                 (
-                    f"tag(kind={self.kind!r}, id={ref_id}, add=['thread:<slug>'])",
+                    f"{render_verb('tag', self.kind, id=ref_id, add=['thread:<slug>'])}",
                     "name its owning thread (docs/backlog/threads/<slug>.md); "
                     "a wrong slug is refused with the list",
                 )
@@ -4388,13 +4335,12 @@ class GripeHandler(NumericRefHandler):
             [
                 *thread_hint,
                 (
-                    f"put(kind={self.kind!r}, id={ref_id}, text='more details')",
+                    f"{render_verb('put', self.kind, id=ref_id, text='more details')}",
                     "append a comment",
                 ),
                 *self._fix_gripe_offer(ref_id),
                 (
-                    f"link(kind={self.kind!r}, id={ref_id}, "
-                    "target='<gripe-handle>', rel='supersedes')",
+                    f"{render_verb('link', self.kind, id=ref_id, target='<gripe-handle>', rel='supersedes')}",
                     "mark this as superseding/refining another (the other gripe's id)",
                 ),
             ]
@@ -4426,8 +4372,7 @@ class GripeHandler(NumericRefHandler):
             return []
         return [
             (
-                f"put(kind='job', job_type='fix_gripe', "
-                f"link='{self.kind}:{ref_id}', rel='fixes')",
+                f"{render_verb('put', 'job', job_type='fix_gripe', link=f'{self.kind}:{ref_id}', rel='fixes')}",
                 "hand off to an agent",
             )
         ]

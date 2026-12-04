@@ -66,7 +66,7 @@ def _chunk_handle(store: Store, ref_id: int, ord_: int) -> str:
 
 def _embedded_memory(rt: PrecisRuntime, text: str) -> int:
     out = rt.dispatch("put", {"kind": "memory", "text": text})
-    m = re.search(r"id=(\d+)", out)
+    m = re.search(r'"id": (\d+)', out)
     assert m, out
     ref_id = int(m.group(1))
     store = rt.hub.live_store

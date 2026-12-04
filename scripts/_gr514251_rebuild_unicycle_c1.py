@@ -844,7 +844,9 @@ def _print_tool_result(result: Any) -> None:
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument(
-        "--apply", action="store_true", help="put() the design (full replace)"
+        "--apply",
+        action="store_true",
+        help='create {"path": "se/put"} the design (full replace)',
     )
     p.add_argument(
         "--broken",

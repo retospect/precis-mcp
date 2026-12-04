@@ -46,6 +46,17 @@ def test_only_devin_allowed_events() -> None:
     assert set(data) <= dh.DEVIN_EVENTS, set(data) - dh.DEVIN_EVENTS
 
 
+def test_prod_write_matcher_covers_both_mcp_call_forms() -> None:
+    data = _parse(dh.OUT)
+    entry = next(
+        e
+        for e in data["PreToolUse"]
+        if any("guard-prod-write.py" in h.get("command", "") for h in e["hooks"])
+    )
+    for tool in ("put", "edit", "delete", "tag", "create", "destroy"):
+        assert f"mcp__precis__{tool}" in entry["matcher"]
+
+
 def test_dropped_claude_events_are_not_in_devin_events() -> None:
     # Guard the guard: if .claude/settings.json grows an event we already
     # translate, or Devin grows support for one we drop, the mirror's event

@@ -63,6 +63,7 @@ from typing import TYPE_CHECKING
 
 from precis.cli._common import bind_process_store, resolve_dsn
 from precis.errors import BadInput, NotFound
+from precis.mcpd.verbcall import render_verb
 from precis.store import Store
 
 if TYPE_CHECKING:
@@ -724,8 +725,7 @@ def _restore(args: argparse.Namespace, store: Store) -> None:
         if meta.get("superseded_by") is None:
             raise BadInput(
                 f"{handle} is retired but not superseded",
-                next=f"edit(kind='paper', id='{handle}', "
-                "args={'retire': False, 'reason': '<why>'})",
+                next=f"{render_verb('edit', 'paper', id=str(handle), args={'retire': False, 'reason': '<why>'})}",
             )
         notes: list[str] = []
         if args.dry_run:

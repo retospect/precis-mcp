@@ -34,5 +34,4 @@ tasks:
           args: {id: perovskite-roundup-0-0, title: Perovskite stability roundup}
       record: {kind: draft, id: perovskite-roundup-0-0}
       answer: >
-        put(kind='draft', id='perovskite-roundup-0-0', title='Perovskite
-        stability roundup') creates the draft and its title heading.
+        create {"path": "draft/put", "id": "perovskite-roundup-0-0", "title": "Perovskite stability roundup"} creates the draft and its title heading.

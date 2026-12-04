@@ -10,6 +10,7 @@ import pytest
 
 from precis.dispatch import Hub, boot
 from precis.handlers.todo import _TREE_SEARCH_VIEWS, TodoHandler, TodoView
+from precis.mcpd.verbcall import render_verb
 from precis.store import Store
 from precis.store.types import Tag
 from precis.todo import work_view
@@ -384,7 +385,7 @@ def test_todo_tree_fills_the_first_hop_without_link_edges(
     else:
         assert (
             "no structural neighbours at 2 hops; wider: "
-            f"get(kind='todo', id='td{focus.id}', extent='fisheye+2hop+recall')"
+            f"{render_verb('get', 'todo', id=f'td{focus.id}', extent='fisheye+2hop+recall')}"
         ) in out
 
 
@@ -493,7 +494,7 @@ def test_eye_1hop_on_a_lone_todo_offers_recall(handler: TodoHandler, hub: Hub) -
     assert "— tree —\nlone leaf — no parent, peers or children" in out
     assert (
         "no structural neighbours at 1 hop; wider: "
-        f"get(kind='todo', id='td{lone}', extent='fisheye+1hop+recall')"
+        f"{render_verb('get', 'todo', id=f'td{lone}', extent='fisheye+1hop+recall')}"
     ) in out
 
 
@@ -522,5 +523,5 @@ def test_eye_body_stays_under_the_verbatim_cap(handler: TodoHandler, hub: Hub) -
     big = id_of(handler.put(text="Big leaf.", body="x" * 5000).body)
     out = handler.get(id=big, view="fisheye").body
     assert "… cut:" in out
-    assert "view='body'" in out
+    assert f"{render_verb('get', 'todo', id=f'td{big}', view='body')}" in out
     assert len(out) < 4600

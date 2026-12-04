@@ -33,6 +33,7 @@ from typing import Any, Literal
 
 from precis.errors import BadInput, NotFound
 from precis.filing_origin import writer_label
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.store.revision_context import (
     KG_REVIEW_PREFIX,
@@ -64,7 +65,7 @@ _WRITER_PATTERNS = {
 
 #: The once-per-session ack line on a memory write with no known model.
 WRITER_NUDGE = (
-    "writer: model unknown — pass args={'writer': {'model': '<your model id>'}} "
+    'writer: model unknown — pass "writer": {"model": "<your model id>"} '
     "on memory writes; add 'human': '<who>' when the content is a person's "
     "direct input (precis-memory-help)"
 )
@@ -73,7 +74,7 @@ WRITER_NUDGE = (
 #: ``chunk_events.source.writer`` and feeds the export's generated
 #: "AI contributions" section.
 WRITER_NUDGE_DRAFT = (
-    "writer: model unknown — pass args={'writer': {'model': '<your model id>'}} "
+    'writer: model unknown — pass "writer": {"model": "<your model id>"} '
     "on draft writes; it lands on the chunk event and feeds the export's "
     "'AI contributions' section (precis-ai-contributions-help)"
 )
@@ -94,7 +95,7 @@ def pop_trust_payload(args: dict[str, Any], extras_key: str) -> dict[str, Any] |
         args.pop(extras_key)
     if not isinstance(payload, dict):
         raise BadInput(
-            "args={'trust': ...} is a dict: {'confidence': 'considered', "
+            "\"trust\": \"<trust>\" is a dict: {'confidence': 'considered', "
             "'reason': '...'} or {'origin': 'extracted'}"
         )
     unknown = sorted(set(payload) - _PAYLOAD_KEYS)
@@ -122,9 +123,7 @@ def pop_trust_payload(args: dict[str, Any], extras_key: str) -> dict[str, Any] |
         # gr759085: a review verdict is the kg-review reason's last token.
         raise BadInput(
             f"{confidence!r} is a kg-review verdict, not a trust confidence",
-            next="args={'trust': {'confidence': 'considered', 'reason': "
-            f"'kg-review:<model>:<YYYY-MM-DD>:{confidence}', "
-            "'expected_sha': '<sha>'}}",
+            next=f'"trust": {{"confidence": "considered", "reason": "kg-review:<model>:<YYYY-MM-DD>:{confidence}", "expected_sha": "<sha>"}}',
             options=["considered", "hunch"],
         )
     if confidence is not None and confidence not in ("considered", "hunch"):
@@ -135,7 +134,7 @@ def pop_trust_payload(args: dict[str, Any], extras_key: str) -> dict[str, Any] |
     if confidence == "considered" and not str(payload.get("reason") or "").strip():
         raise BadInput(
             "considered is an explicit act: give a reason",
-            next="args={'trust': {'confidence': 'considered', 'reason': 'why'}}",
+            next='"trust": {"confidence": "considered", "reason": "why"}',
         )
     reason = str(payload.get("reason") or "").strip()
     if reason.startswith(KG_REVIEW_PREFIX) and parse_kg_review(reason) is None:
@@ -159,7 +158,7 @@ def pop_writer_payload(args: dict[str, Any], extras_key: str) -> dict[str, str] 
         args.pop(extras_key)
     if not isinstance(payload, dict):
         raise BadInput(
-            "args={'writer': ...} is a dict: {'model': '<your model id>'} and/or "
+            "\"writer\": \"<writer>\" is a dict: {'model': '<your model id>'} and/or "
             "{'human': '<who said it>'}"
         )
     unknown = sorted(set(payload) - set(_WRITER_PATTERNS))
@@ -172,7 +171,7 @@ def pop_writer_payload(args: dict[str, Any], extras_key: str) -> dict[str, str] 
         if not isinstance(value, str) or not _WRITER_PATTERNS[key].fullmatch(value):
             raise BadInput(
                 f"writer {key} must be a plain label",
-                next="args={'writer': {'model': 'claude-opus-5-5', 'human': 'reto'}}",
+                next='"writer": {"model": "claude-opus-5-5", "human": "reto"}',
             )
     # Writer labels are stored as attribution even on kinds with opaque text.
     refuse_secrets((f"writer.{key}", value) for key, value in payload.items())
@@ -230,10 +229,10 @@ def producer_kwargs(
             )
         else:
             raise BadInput(
-                "considered on an existing node is edit(mode='trust') with "
-                "expected_sha, not a content edit",
-                next=f"edit(kind={kind!r}, id=..., mode='trust', args={{'trust': "
-                "{'confidence': 'considered', 'reason': '...', 'expected_sha': '...'}})",
+                "considered on an existing node is "
+                + render_verb("edit", kind, id="<id>", mode="trust")
+                + " with expected_sha, not a content edit",
+                next=f"{render_verb('edit', kind, id='<id>', mode='trust', trust={'confidence': 'considered', 'reason': '...', 'expected_sha': '...'})}",
             )
         if not origin:
             raise BadInput(
@@ -260,8 +259,8 @@ def create_receipt(store: Any, act: TrustAct) -> str:
     if row is None:
         return (
             f"trust: considered NOT recorded (op {act.op_id}): no new "
-            f"{act.create_match} row was created — consider the existing one "
-            "with edit(mode='trust')"
+            f"{act.create_match} row was created — consider the existing one with "
+            + render_verb("edit", str(act.create_match), id="<id>", mode="trust")
         )
     return f"trust: {row[0]} {row[1]} recorded considered (op {act.op_id})"
 
@@ -322,11 +321,7 @@ def trust_footer(store: Any, kind: str, ident: Any) -> TrustFooter | None:
     recipe = None
     if state.sha:
         short += f" · sha {state.sha}"
-        recipe = (
-            f"edit(kind={kind!r}, id={ref_id}, mode='trust', "
-            "args={'trust': {'confidence': 'considered', 'reason': "
-            f"'<why you trust it>', 'expected_sha': '{state.sha}'}}}})"
-        )
+        recipe = f"{render_verb('edit', kind, id=ref_id, mode='trust', trust={'confidence': 'considered', 'reason': '<why you trust it>', 'expected_sha': str(state.sha)})}"
     line = short if recipe is None else f"{short} — {recipe}"
     return TrustFooter(
         kind=kind,
@@ -385,11 +380,24 @@ def edit_trust(
     """``edit(mode='trust')``: one consider/demote act on an existing ref or
     link, answered with its receipt."""
     if store is None:
-        raise BadInput("edit(mode='trust') needs a database-backed server")
+        raise BadInput(
+            render_verb("edit", kind, mode="trust") + " needs a database-backed server"
+        )
     if not payload:
         raise BadInput(
-            "edit(mode='trust') needs args={'trust': {'confidence': "
-            "'considered'|'hunch', 'reason': ..., 'expected_sha': ...}}"
+            render_verb(
+                "edit",
+                kind,
+                mode="trust",
+                args={
+                    "trust": {
+                        "confidence": "<considered|hunch>",
+                        "reason": "<reason>",
+                        "expected_sha": "<expected_sha>",
+                    }
+                },
+            )
+            + " is the required shape"
         )
     if payload.get("origin") is not None:
         raise BadInput(
@@ -413,7 +421,10 @@ def edit_trust(
         )
     confidence = payload.get("confidence")
     if confidence is None:
-        raise BadInput("edit(mode='trust') names a confidence: considered or hunch")
+        raise BadInput(
+            render_verb("edit", kind, mode="trust")
+            + " names a confidence: considered or hunch"
+        )
     reason = str(payload.get("reason") or "").strip()
     if not reason:
         raise BadInput("a trust act needs a reason")
@@ -421,14 +432,16 @@ def edit_trust(
     if not expected:
         raise BadInput(
             "a trust act names the content sha it was decided on (expected_sha)",
-            next=f"get(kind={kind!r}, id={ident!r}) renders it on the trust line",
+            next=f"{render_verb('get', kind, id=ident)} renders it on the trust line",
         )
     target_kind: Literal["ref", "link"] = "ref"
     if payload.get("link") is not None:
         target_kind, target_id = "link", int(payload["link"])
     else:
         if ident is None:
-            raise BadInput("edit(mode='trust') needs id=")
+            raise BadInput(
+                render_verb("edit", kind, id="<id>", mode="trust") + " needs id="
+            )
         target_id = _target_ref_id(store, kind, ident)
     act = TrustAct(
         action="consider" if confidence == "considered" else "demote",

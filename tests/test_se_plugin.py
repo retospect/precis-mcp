@@ -127,13 +127,13 @@ def test_put_derived_slug_never_clobbers(handler: SeHandler) -> None:
     handler.put(title="Caster One", text=_CASTER)
     with pytest.raises(BadInput, match="already names a design") as exc:
         handler.put(title="Caster One", text=_CASTER)
-    assert "id='caster-one'" in (exc.value.next or "")
+    assert '"id": "caster-one"' in (exc.value.next or "")
 
 
 def test_put_without_id_or_title_names_both(handler: SeHandler) -> None:
     with pytest.raises(BadInput, match="requires id=.*title=") as exc:
         handler.put(text=_CASTER)
-    assert exc.value.next and "id='caster1'" in exc.value.next
+    assert exc.value.next and '"id": "caster1"' in exc.value.next
 
 
 def test_put_unslugifiable_title_refuses(handler: SeHandler) -> None:
@@ -1036,7 +1036,7 @@ def test_missing_design_suggests_close_ids(handler: SeHandler) -> None:
     with pytest.raises(NotFound) as exc:
         handler.get(id="box3-fdn")
     assert "box3-fdm" in (exc.value.options or [])
-    assert exc.value.next == "get(kind='se') — lists every live se design"
+    assert exc.value.next == 'get {"path": "se/get"} — lists every live se design'
     # the hint is a call this handler accepts: a bare get lists designs.
     assert "box3-fdm" in handler.get().body
 

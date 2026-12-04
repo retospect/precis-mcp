@@ -110,8 +110,8 @@ def build_fts_params(
         raise BadInput(
             "search requires q= or an FTS-liftable tag",
             next=(
-                "search(kind='edgar', q='climate risk') or "
-                "search(kind='edgar', tags=['form:10-k'])"
+                'search {"t": "edgar", "q": "climate risk"} or '
+                'search {"t": "edgar", "tags": ["form:10-k"]}'
             ),
         )
 

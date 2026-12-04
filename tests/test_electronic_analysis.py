@@ -582,7 +582,7 @@ class TestElectronicView:
         structure.put(id="pd_pair", text=_PD)
         resp = structure.get(id="pd_pair", view="electronic")
         assert "mechanism evidence: absent" in resp.body
-        assert "mode='analyze'" in resp.body
+        assert '"mode": "analyze"' in resp.body
 
     def _stamp_run(self, structure, slug: str) -> None:
         ref = structure.store.get_ref(kind="structure", id=slug)
@@ -643,7 +643,7 @@ class TestElectronicView:
         self._stamp_run(structure, "pd_a")
         resp = structure.get(id="pd_a", view="electronic", args={"other": "pd_b"})
         assert "pd_b" in resp.body
-        assert "mode='analyze'" in resp.body
+        assert '"mode": "analyze"' in resp.body
 
     def _stamp_pdos_run(self, structure, slug: str) -> None:
         ref = structure.store.get_ref(kind="structure", id=slug)

@@ -1,0 +1,7 @@
+from __future__ import annotations
+
+from precis.mcpd.verbcall import render_verb
+
+
+def f(x):
+    return f"get(kind='paper', id={x!r})", render_verb("get", None, id=x)

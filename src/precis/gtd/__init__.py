@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 __all__ = ["GtdItem", "GtdStore"]
 
 _COLS = "item_id, list, state, text, captured, created_at"
-_NEXT = "put(kind='gtd', text='<the thing to capture>')"
+_NEXT = 'create {"path": "gtd/put", "text": "<the thing to capture>"}'
 #: A capture is refused over this many UTF-8 bytes, before any INSERT —
 #: kept well under the kind's response bound so a whole item always
 #: reads back whole.
@@ -113,5 +113,7 @@ class GtdStore:
                 (owner, item_id),
             ).fetchone()
         if row is None:
-            raise NotFound("gtd item not found", next="get(kind='gtd', id='gt<N>')")
+            raise NotFound(
+                "gtd item not found", next='get {"path": "gtd/get", "id": "gt<N>"}'
+            )
         return _item(row)

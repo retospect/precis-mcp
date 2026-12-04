@@ -14,6 +14,7 @@ from precis.handlers._put_preview import DRY_RUN_HEADER, kind_rule
 from precis.handlers.concept import ConceptHandler
 from precis.handlers.finding import FindingHandler
 from precis.handlers.memory import MemoryHandler
+from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from precis.store import Store
 from precis.utils import handle_registry
@@ -143,12 +144,16 @@ def test_dry_run_next_block_matches_the_real_put(hub: Hub) -> None:
     new = _h("memory", _created_id(real))
 
     target = _h("memory", hub_id)
-    trip = "search(kind='memory', q='Cavitation note', view='index')"
+    trip = 'search {"t": "memory", "q": "Cavitation note", "view": "index"}'
     for me, out in (("<new>", dry), (new, real.body)):
         assert (
-            f"link(kind='memory', id='{me}', target='{target}', rel='part-of')" in out
+            f"{render_verb('link', 'memory', id=str(me), target=str(target), rel='part-of')}"
+            in out
         )
-        assert f"tag(kind='memory', id='{me}', add=['section:threads'])" in out
+        assert (
+            f"{render_verb('tag', 'memory', id=str(me), add=['section:threads'])}"
+            in out
+        )
         assert trip in out
     assert "created memory" in real.body and DRY_RUN_HEADER not in real.body
 

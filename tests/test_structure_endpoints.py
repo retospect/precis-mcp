@@ -17,7 +17,6 @@ largest-connected-metal-cluster slab rule.
 
 from __future__ import annotations
 
-import ast
 import copy
 import json
 import re
@@ -28,6 +27,7 @@ import pytest
 from precis.dispatch import Hub
 from precis.errors import BadInput, NotFound
 from precis.handlers.structure import StructureHandler
+from precis.mcpd.calls import extract
 from precis.structure import OpError, Scene, apply_ops, preflight, probe, validate
 from precis.structure import ops as structure_ops
 from precis.structure.cell import Cell
@@ -785,7 +785,7 @@ def test_pd111_with_surface_cu_dopant_builds_the_same_pair() -> None:
 def test_slab_op_skill_examples_dry_build() -> None:
     """gr520132: the slab skill's slab-op H2 carries two worked
     examples (an Ni adatom on Cu(111); an Ni single-atom alloy + a
-    bridging O). Parse their ``text='{…}'`` payloads back out of the
+    bridging O). Parse their ``"text": "{…}"`` payloads back out of the
     skill file and dry-build each — a schema drift (a renamed arg, a dead
     site type, a wrong anchor count) fails here instead of in the next
     quest tick."""
@@ -795,7 +795,9 @@ def test_slab_op_skill_examples_dry_build() -> None:
     text = skill_path("precis-structure-slab-help").read_text(encoding="utf-8")
     section = text.split("## Build a slab", 1)[1].split("\n## ", 1)[0]
     payloads = [
-        json.loads(m) for m in re.findall(r"text='(\{.*?\})'", section, re.DOTALL)
+        json.loads(params["text"])
+        for _span, tool, path, params in extract(section)
+        if (tool, path) == ("create", "structure/put") and "text" in params
     ]
     assert len(payloads) == 2
     adatom, saa = payloads
@@ -894,7 +896,7 @@ def test_derive_from_door_is_advertised_in_structure_skill() -> None:
     (kind='structure')`` routes an authoring agent to — never named it,
     so the tool was discoverable only through error ``next=`` hints and
     the slab skill. The skill's Clone section must carry an
-    ``args={'derive_from': …}`` example whose args parse and whose ops
+    ``derive_from`` call example whose arguments parse and whose ops
     are real op names (and never ``relax``, which derive rejects)."""
     from tests._skill_roots import skill_path
 
@@ -903,19 +905,13 @@ def test_derive_from_door_is_advertised_in_structure_skill() -> None:
     assert "NEB-pairable" in section
     fence = re.search(r"```python\n(.*?)```", section, re.DOTALL)
     assert fence, "the Clone section must show a fenced derive_from call"
-    start = fence.group(1).find("args={")
-    assert start >= 0, "the Clone example must call args={'derive_from': …}"
-    body = fence.group(1)[start + len("args=") :]
-    depth = 0
-    for i, ch in enumerate(body):
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-        if depth == 0:
-            break
-    spec = ast.literal_eval(body[: i + 1])
-    assert "derive_from" in spec
+    calls = [
+        params
+        for _span, tool, path, params in extract(fence.group(1))
+        if (tool, path) == ("create", "structure/put") and "derive_from" in params
+    ]
+    assert calls, "the Clone example must call structure/put with derive_from"
+    spec = calls[0]
     assert isinstance(spec["ops"], list) and spec["ops"]
     for op in spec["ops"]:
         assert op["op"] in structure_ops._OPS

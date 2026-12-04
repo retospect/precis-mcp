@@ -26,6 +26,7 @@ from psycopg.types.json import Jsonb
 from precis.errors import BadInput
 from precis.nanopub.state import published_externally
 from precis.store._events_ops import EventsMixin
+from precis.utils.callform import render_verb
 
 #: Publish states with no live claim on the hub — the partial unique
 #: index `nanopub_publish_one_live_per_hub` excludes exactly these.
@@ -270,8 +271,7 @@ def _check_explicit_reopen(row: PublishRow) -> None:
         raise BadInput(
             f"publish row {row.id} is anchored and cannot be reopened",
             next=(
-                f"edit(kind='finding', id='fi{row.claim_ref_id}', "
-                "args={'supersede': True, 'reason': '<why>'})"
+                f"{render_verb('edit', 'finding', id=f'fi{row.claim_ref_id}', supersede=True, reason='<why>')}"
             ),
         )
     if row.state not in ("reviewed", "signed"):
@@ -431,7 +431,7 @@ class NanopubMixin(EventsMixin):
             if old.state != "anchored":
                 raise BadInput(
                     "supersede requires an anchored, unpublished predecessor",
-                    next="Read get(kind='finding', id='fi<N>', view='publish-preflight').",
+                    next='Read get {"path": "finding/get", "id": "fi<N>", "view": "publish-preflight"}.',
                 )
             proof = conn.execute(
                 "SELECT 1 FROM nanopub_artifacts a "

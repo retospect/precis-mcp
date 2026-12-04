@@ -17,7 +17,9 @@ from precis.utils.handle_registry import format_anchor_handle
 
 HANDLE = re.compile(r"(?:an|ac)[0-9]+", re.IGNORECASE)
 VIEWS = ("bare", "context", "meta", "fisheye")
-MINT_NEXT = "put(kind='python', mode='anchor', id='<repo>/<file.py>~L12-L13')"
+MINT_NEXT = (
+    'create {"path": "python/put", "mode": "anchor", "id": "<repo>/<file.py>~L12-L13"}'
+)
 
 _LIVE = """
     kind = 'alias' AND retired_at IS NULL

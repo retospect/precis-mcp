@@ -23,6 +23,7 @@ from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers.paper import PaperHandler
 from precis.ingest import paper_dump
+from precis.mcpd.verbcall import render_verb
 from precis.store import ChunkInsert, Store
 from precis.store.types import Tag
 
@@ -200,8 +201,8 @@ class TestDumpShape:
         ).body
         assert "chunks 3–6" in body
         assert (
-            f"next slice: get(kind='paper', id='{_handle(ref)}', view='ops', "
-            "args={'page': 3, 'page_size': 3})" in body
+            f"next slice: {render_verb('get', 'paper', id=str(_handle(ref)), view='ops', page=3, page_size=3)}"
+            in body
         )
 
     def test_a_chunk_anchored_link_carries_ords_and_the_far_handle(
@@ -273,7 +274,7 @@ class TestUndoLines:
             id=ref, args={"drop_body": True, "reason": "x"}, dry_run=True
         )
         assert (
-            f"undo: save get(kind='paper', id='{_handle(ref)}', view='ops') "
+            f"undo: save {render_verb('get', 'paper', id=str(_handle(ref)), view='ops')} "
             "first (1 slice(s) at page_size 100)" in resp.body
         )
 
@@ -290,7 +291,7 @@ class TestUndoLines:
         )
         # the donor's handle, and the count covers cards + body
         assert (
-            f"undo: save get(kind='paper', id='{_handle(a)}', view='ops') "
+            f"undo: save {render_verb('get', 'paper', id=str(_handle(a)), view='ops')} "
             "first (2 slice(s) at page_size 100)" in resp.body
         )
 
@@ -305,7 +306,7 @@ class TestUndoLines:
             dry_run=True,
         )
         assert (
-            f"undo: save get(kind='paper', id='{_handle(ref)}', view='ops') "
+            f"undo: save {render_verb('get', 'paper', id=str(_handle(ref)), view='ops')} "
             "first" in resp.body
         )
 
@@ -318,7 +319,7 @@ class TestUndoLines:
             id=ref, args={"clear_abstract": True, "reason": "x"}, dry_run=True
         )
         assert (
-            f"undo: save get(kind='paper', id='{_handle(ref)}', view='ops') "
+            f"undo: save {render_verb('get', 'paper', id=str(_handle(ref)), view='ops')} "
             "first" in resp.body
         )
 

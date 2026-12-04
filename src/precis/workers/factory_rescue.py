@@ -3929,8 +3929,7 @@ def _ask_node(
         lines += [
             "",
             "If the build's landed: line names the sha, fill the gate "
-            "directly: edit(kind='todo', id=<this gate>, mode='gate', "
-            "args={'sha': '<landed sha>', 'landed_by': 'td<build todo>'})",
+            'directly: create {"path": "todo/edit", "id": "<this gate>", "mode": "gate", "sha": "<landed sha>", "landed_by": "td<build todo>"}',
         ]
     body = "\n".join(lines)
     with store.atomic() as conn:

@@ -162,7 +162,7 @@ when no subagent runtime exists.
 ## Verify, confirm, close
 
 8. **Verify, confirm, close.** On exit 3, verify the runtime: the deploy's
-   `origin/prod →` line names the sha; `get(kind='skill', id='precis-status')`
+   `origin/prod →` line names the sha; `get {"path": "skill/get", "id": "precis-status"}`
    reports that `git_sha`, the expected migration and the kinds you had
    before; every required daemon's boot sha and readiness match, including
    the serving worker. Then run the command the log's `next:` line prints:
@@ -219,9 +219,9 @@ when no subagent runtime exists.
       postdate its deploy; if every occurrence predates the fix, it's already
       fixed — resolve per the gripe convention (`resolved: <sha>`
       comment + `STATUS:done`), don't file or chase it. (Skipping this once sent an
-      already-fixed `edit()`-° incident to a full root-cause pass — `gr175738`.)
+      already-fixed `edit`-° incident to a full root-cause pass — `gr175738`.)
     - **Persist first — it must survive compaction.** Before anything else,
-      record every harvested residual durably: `kind='todo'` / `gripe` rows.
+      record every harvested residual durably: `todo` / `gripe` rows.
       Free-text residuals get
       summarized away on the next auto-compaction; persisted ones don't. The
       persisted list — not your memory — is the source of truth for the loop
@@ -231,7 +231,7 @@ when no subagent runtime exists.
       (ship+deploy). Each residual is its own cycle so history stays legible.
     - **File the rest.** Anything that needs investigation before a fix, or is
       out of reach this session, becomes a `gripe` (filed against the owning thread, whose
-      session fixes it) or a `kind='todo'` — the fix_gripe lane is off — and
+      session fixes it) or a `todo` — the fix_gripe lane is off — and
       you note it; you do not spin on it.
     - **Stop-and-report guard.** If a residual's fix balloons in scope, or goes
       red and isn't quickly greenable, stop, file it, and surface it — never
@@ -245,7 +245,7 @@ when no subagent runtime exists.
     session ran long *or* there are next steps to resume, emit a **full
     handoff block** per the [[next]] skill's steps 4–5 (the copy →
     `/compact` → paste recovery prompt), drawing its pointers from the
-    **persisted** source (`kind='todo'` / `gripe` / memory), never a
+    **persisted** source (`todo` / `gripe` / memory), never a
     recap of this conversation — the durable artifact is what survives
     compaction. Skip the handoff when the session was short and nothing is
     open; don't manufacture ceremony.

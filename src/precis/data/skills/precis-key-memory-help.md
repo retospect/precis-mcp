@@ -16,8 +16,8 @@ tags: [workflow, addressing]
 # precis-key-memory-help — the user’s standing orders and current links
 
 Read the key memory named in the session startup text. If you need the
-account’s handle, use `get(kind='profile', id='me')`. Read the hub with
-`get(kind='memory', id='me<N>')`.
+account’s handle, use `get {"path": "profile/get", "id": "me"}`. Read the hub with
+`get {"path": "memory/get", "id": "me<N>"}`.
 
 ## Structure the hub
 

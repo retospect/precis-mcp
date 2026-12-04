@@ -80,6 +80,7 @@ from urllib.parse import urlparse
 from precis import llm_catalog, secret_status, settings
 from precis.errors import BadInput, NotFound, Upstream
 from precis.handlers._numeric_ref import NumericRefHandler
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import ArgsSpec, KindSpec
 from precis.response import Response
 from precis.store import Ref, Tag
@@ -273,29 +274,29 @@ class LlmHandler(NumericRefHandler):
             "A model catalog card — one ref per model. Body is the capability "
             "prose (embedded, so the card is a vector); meta carries the facts "
             "(model_id, tier_floor, offerings, capability axes, provenance). Read "
-            "with get(kind='llm', id='claude-opus-5-5') or search(kind='llm', "
-            "q='careful SQL'). The llm_reconcile pass mints + refreshes cards "
+            'with get {"path": "llm/get", "id": "claude-opus-5-5"} or search {"t": "llm", "q": "careful SQL"}'
+            ". The llm_reconcile pass mints + refreshes cards "
             "against the live OpenRouter feed and flags drift. "
-            "get(kind='llm', id='/placement') reports the local vs cloud share "
+            'get {"path": "llm/get", "id": "/placement"} reports the local vs cloud share '
             "of logged calls, routed vs landed, per tier and day; "
-            "get(kind='llm', id='op:<source>', view='stats') rolls up "
-            "llm_call_log per calling op. get(kind='llm', id='/ops') lists "
+            'get {"path": "llm/get", "id": "op:<source>", "view": "stats"} rolls up '
+            'llm_call_log per calling op. get {"path": "llm/get", "id": "/ops"} lists '
             "operation routes; id='<source>' reads the stored route. "
-            "get(kind='llm', id='/accounts') lists owned LLM credentials "
+            'get {"path": "llm/get", "id": "/accounts"} lists owned LLM credentials '
             "(name/vendor/plan/adapter/key presence/pools); id='/pools' "
             "lists their rate buckets (unit/limit/used/remaining/reset_rule). "
             "id='/decisions' compares shadow decisions with executed routes per task kind. "
             "id='/suitability' shows per-offering outcome posteriors "
             "(label/n/interval) for the ten busiest task kinds. "
-            "id='/preview' with args={'task_kind': '<kind>'} lists the "
+            'id=\'/preview\' with "task_kind": "<kind>" lists the '
             "candidates the router would rank for that kind, the chosen one "
             "marked; no LLM call. "
             "id='/health' shows error rate and p95 latency by executed "
-            "path/model/transport (args={'window_days': N}); "
+            'path/model/transport ("window_days": "<N>"); '
             "id='/decide-modes' the decide mode in force per task kind; "
             "id='/breaker' whether the budget breaker is tripped and what "
             "resumes it. "
-            "put(kind='llm', args={'account': {...}}) is owner-only — for a "
+            'create {"path": "llm/put", "account": {}} is owner-only — for a '
             "hosted OpenAI-compatible provider, endpoint/limits/entitlement/"
             "privacy evidence makes it the whole onboarding door (created "
             "disabled; a second put enables). "
@@ -377,13 +378,15 @@ class LlmHandler(NumericRefHandler):
                 f"no llm card for model {slug!r} — {core!r} is a "
                 "provider/account, not a model id",
                 next=[
-                    "get(kind='llm', id='/accounts') for that provider's account",
-                    f"search(kind='llm', q={slug!r}) to find models mentioning it",
+                    f"{render_verb('get', 'llm', id='/accounts')} "
+                    "for that provider's account",
+                    f"{render_verb('search', 'llm', q=slug)} "
+                    "to find models mentioning it",
                 ],
             )
         return NotFound(
             f"no llm card for model {slug!r}",
-            next=f"search(kind='llm', q={slug!r}) to find models",
+            next=f"{render_verb('search', 'llm', q=slug)} to find models",
         )
 
     def _names_account(self, name: str) -> bool:
@@ -432,8 +435,8 @@ class LlmHandler(NumericRefHandler):
                 f"args= keys {sorted(args)} apply to id='/preview' or "
                 "id='/health' only",
                 options=[
-                    "get(kind='llm', id='/preview', args={'task_kind': '<task kind>'})",
-                    "get(kind='llm', id='/health', args={'window_days': 7})",
+                    'get {"path": "llm/get", "id": "/preview", "task_kind": "<task kind>"}',
+                    'get {"path": "llm/get", "id": "/health", "window_days": 7}',
                 ],
             )
         if isinstance(id, list):
@@ -445,13 +448,13 @@ class LlmHandler(NumericRefHandler):
             if not source:
                 raise BadInput(
                     "op: needs the llm_call_log source name",
-                    next="get(kind='llm', id='op:<source>', view='stats')",
+                    next='get {"path": "llm/get", "id": "op:<source>", "view": "stats"}',
                 )
             if view not in (None, "stats"):
                 raise BadInput(
                     f"view={view!r} doesn't apply to an op: read",
                     options=["stats"],
-                    next=f"get(kind='llm', id='op:{source}', view='stats')",
+                    next=f"{render_verb('get', 'llm', id=f'op:{source}', view='stats')}",
                 )
             return Response(body=self._render_op_stats(source))
         concrete = id is not None and not (isinstance(id, str) and id.startswith("/"))
@@ -472,7 +475,7 @@ class LlmHandler(NumericRefHandler):
                     if view is not None or any(v is not None for v in _kw.values()):
                         raise BadInput(
                             "view= and card selectors don't apply to a stored op route",
-                            next=f"get(kind='llm', id={s!r})",
+                            next=f"{render_verb('get', 'llm', id=s)}",
                         )
                     return route
                 ref = self._ref_for(id)
@@ -599,7 +602,7 @@ class LlmHandler(NumericRefHandler):
             stamp = as_utc(stored.get(source))
             when = stamp.strftime("%Y-%m-%dT%H:%M:%SZ") if stamp else "never"
             lines.append(f"  {source}: {state}; last set: {when}")
-        lines.append("Read a stored chain: get(kind='llm', id='<source>')")
+        lines.append('Read a stored chain: get {"path": "llm/get", "id": "<source>"}')
         return Response(body="\n".join(lines), result_count=len(sources))
 
     # ── put: guarded funnel to the shared catalog writer ────────────
@@ -636,8 +639,7 @@ class LlmHandler(NumericRefHandler):
                 raise BadInput(
                     f"appending a review to an {self._sense()} requires text=",
                     next=(
-                        f"put(kind={self.kind!r}, id={id!r}, text='...', "
-                        "args={'entry': 'measured-eval', 'by': 'agent'})"
+                        f"{render_verb('put', self.kind, id=id, text='...', entry='measured-eval', by='agent')}"
                     ),
                 )
             review_type = (entry or llm_catalog.DEFAULT_REVIEW_TYPE).strip().lower()
@@ -708,9 +710,7 @@ class LlmHandler(NumericRefHandler):
         if not isinstance(payload, dict):
             raise BadInput(
                 "args={'account': {...}} must be an object",
-                next="put(kind='llm', args={'account': "
-                "{'name': 'my-account', 'vendor': ..., 'plan': ..., "
-                "'adapter': ...}})",
+                next='create {"path": "llm/put", "account": {"name": "my-account", "vendor": "<vendor>", "plan": "<plan>", "adapter": "<adapter>"}}',
             )
         if "base_url" in payload:
             raise BadInput(
@@ -759,7 +759,7 @@ class LlmHandler(NumericRefHandler):
             raise BadInput(
                 f"adapter {merged['adapter']!r} is not a known adapter",
                 options=sorted(_ACCOUNT_ADAPTERS),
-                next=f"args={{'account': {{'adapter': {sorted(_ACCOUNT_ADAPTERS)[0]!r}}}}}",
+                next=f'"account": {{"adapter": {json.dumps(sorted(_ACCOUNT_ADAPTERS)[0], ensure_ascii=False, default=str)}}}',
             )
         api_key_ref = merged["api_key_ref"]
         if api_key_ref is not None:
@@ -779,7 +779,7 @@ class LlmHandler(NumericRefHandler):
             raise BadInput(
                 f"concurrency={concurrency!r} must be an integer "
                 f"{_ACCOUNT_CONCURRENCY_MIN}-{_ACCOUNT_CONCURRENCY_MAX}",
-                next="args={'account': {'concurrency': 1}}",
+                next='"account": {"concurrency": 1}',
             )
         task_classes = merged["task_classes"] or ()
         if not isinstance(task_classes, (list, tuple)) or not all(
@@ -787,15 +787,15 @@ class LlmHandler(NumericRefHandler):
         ):
             raise BadInput(
                 "task_classes must be a list of strings",
-                next="args={'account': {'task_classes': ['code']}}",
+                next='"account": {"task_classes": ["code"]}',
             )
         unknown_classes = sorted(set(task_classes) - _ACCOUNT_TASK_CLASSES)
         if unknown_classes:
             raise BadInput(
                 f"task_classes {unknown_classes} are not known task classes",
                 options=sorted(_ACCOUNT_TASK_CLASSES),
-                next=f"args={{'account': {{'task_classes': "
-                f"{sorted(_ACCOUNT_TASK_CLASSES)}}}}} (pick a subset)",
+                next=f'"account": {{"task_classes": {sorted(_ACCOUNT_TASK_CLASSES)}}}'
+                f" (pick a subset)",
             )
         pools = merged["pools"] or ()
         if not isinstance(pools, (list, tuple)) or not all(
@@ -803,13 +803,13 @@ class LlmHandler(NumericRefHandler):
         ):
             raise BadInput(
                 "pools must be a list of strings",
-                next="args={'account': {'pools': ['llm:my-account:weekly']}}",
+                next='"account": {"pools": ["llm:my-account:weekly"]}',
             )
         bad_pools = sorted(p for p in pools if not _ACCOUNT_POOL_KEY_RE.match(p))
         if bad_pools:
             raise BadInput(
                 f"pool key(s) {bad_pools} don't match llm:<account>:<window>",
-                next="args={'account': {'pools': ['llm:my-account:weekly']}}",
+                next='"account": {"pools": ["llm:my-account:weekly"]}',
             )
         models = merged["models"] or ()
         if not isinstance(models, (list, tuple)) or not all(
@@ -817,14 +817,14 @@ class LlmHandler(NumericRefHandler):
         ):
             raise BadInput(
                 "models must be a list of strings",
-                next="args={'account': {'models': ['model-id']}}",
+                next='"account": {"models": ["model-id"]}',
             )
         entitlement = merged["entitlement"] or {}
         privacy = merged["privacy"] or {}
         if not isinstance(entitlement, dict) or not isinstance(privacy, dict):
             raise BadInput(
                 "entitlement and privacy must be objects",
-                next="args={'account': {'entitlement': {}, 'privacy': {}}}",
+                next='"account": {"entitlement": {}, "privacy": {}}',
             )
         default_model = merged["default_model"]
         if default_model is not None and default_model not in models:
@@ -846,15 +846,13 @@ class LlmHandler(NumericRefHandler):
             ):
                 raise BadInput(
                     "endpoint must be an object carrying only a base_url string",
-                    next="args={'account': {'endpoint': {'base_url': "
-                    "'https://api.groq.com/openai/v1'}}}",
+                    next='"account": {"endpoint": {"base_url": "https://api.groq.com/openai/v1"}}',
                 )
             if merged["adapter"] != "openai_compat":
                 raise BadInput(
                     "endpoint= applies only to adapter 'openai_compat'",
                     options=["openai_compat"],
-                    next="args={'account': {'adapter': 'openai_compat', "
-                    "'endpoint': {'base_url': 'https://<provider host>/v1'}}}",
+                    next='"account": {"adapter": "openai_compat", "endpoint": {"base_url": "https://<provider host>/v1"}}',
                 )
             if payload.get("profile") not in (None, name):
                 raise BadInput(
@@ -902,7 +900,7 @@ class LlmHandler(NumericRefHandler):
             raise BadInput(
                 "a hosted account is created disabled",
                 next="create it, then enable with "
-                f"args={{'account': {{'name': {name!r}, 'enabled': True}}}} "
+                f'"account": {{"name": {json.dumps(name, ensure_ascii=False, default=str)}, "enabled": true}} '
                 "once the key is in the vault",
             )
         if merged["adapter"] == "openai_compat":
@@ -917,31 +915,26 @@ class LlmHandler(NumericRefHandler):
                     "an openai_compat account records privacy.training_use as "
                     "'no', 'yes' or 'unknown'",
                     options=sorted(_TRAINING_USE_VALUES),
-                    next="args={'account': {'privacy': {'training_use': 'no', "
-                    "'source_url': 'https://<doc>', 'verified_at': '<ISO>'}}}",
+                    next='"account": {"privacy": {"training_use": "no", "source_url": "https://<doc>", "verified_at": "<ISO>"}}',
                 )
             if not _https_source(stance.get("source_url")):
                 raise BadInput(
                     "privacy.source_url must be an https:// source URL for "
                     "the recorded stance",
-                    next="args={'account': {'privacy': {'training_use': 'no', "
-                    "'source_url': 'https://<doc>', 'verified_at': '<ISO>'}}}",
+                    next='"account": {"privacy": {"training_use": "no", "source_url": "https://<doc>", "verified_at": "<ISO>"}}',
                 )
             if not _iso_stamp(stance.get("verified_at")):
                 raise BadInput(
                     "privacy.verified_at must be an ISO timestamp for the "
                     "recorded stance",
-                    next="args={'account': {'privacy': {'training_use': 'no', "
-                    "'source_url': 'https://<doc>', 'verified_at': '<ISO>'}}}",
+                    next='"account": {"privacy": {"training_use": "no", "source_url": "https://<doc>", "verified_at": "<ISO>"}}',
                 )
             ent_models = (merged["entitlement"] or {}).get("models") or {}
             if not isinstance(ent_models, dict):
                 raise BadInput(
                     "entitlement.models must be an object of model-id → "
                     "{price_in, price_out, source_url, verified_at}",
-                    next="args={'account': {'entitlement': {'models': "
-                    "{'m': {'price_in': 0, 'price_out': 0, "
-                    "'source_url': 'https://<doc>', 'verified_at': '<ISO>'}}}}}",
+                    next='"account": {"entitlement": {"models": {"m": {"price_in": 0, "price_out": 0, "source_url": "https://<doc>", "verified_at": "<ISO>"}}}}',
                 )
             for model_id, spec in ent_models.items():
                 if not isinstance(spec, dict):
@@ -1015,8 +1008,7 @@ class LlmHandler(NumericRefHandler):
                 ):
                     raise BadInput(
                         f"limit {limit!r} must be a positive number",
-                        next=f"args={{'account': {{'limits': [{{'pool': "
-                        f"'llm:{name}:rpm', 'limit': 30}}]}}}}",
+                        next=f'"account": {{"limits": [{{"pool": "llm:{name}:rpm", "limit": 30}}]}}',
                     )
                 rule_text = entry.get("reset_rule")
                 try:
@@ -1026,8 +1018,8 @@ class LlmHandler(NumericRefHandler):
                 except ValueError as exc:
                     raise BadInput(
                         str(exc),
-                        next="args={'account': {'limits': [{'reset_rule': "
-                        "'rolling:60'}]}} (or 'calendar:daily:00:00@UTC')",
+                        next='"account": {"limits": [{"reset_rule": "rolling:60"}]}'
+                        " (or 'calendar:daily:00:00@UTC')",
                     ) from exc
                 if not isinstance(
                     rule, (llm_accounts.RollingReset, llm_accounts.CalendarReset)
@@ -1035,20 +1027,17 @@ class LlmHandler(NumericRefHandler):
                     raise BadInput(
                         "a free-tier limit needs a recurring reset_rule "
                         "(rolling: or calendar:), never expires:",
-                        next="args={'account': {'limits': "
-                        "[{'reset_rule': 'rolling:60'}]}}",
+                        next='"account": {"limits": [{"reset_rule": "rolling:60"}]}',
                     )
                 if not _https_source(entry.get("source_url")):
                     raise BadInput(
                         "a limits entry needs an https:// source_url",
-                        next="args={'account': {'limits': "
-                        "[{'source_url': 'https://<rate-limit doc>'}]}}",
+                        next='"account": {"limits": [{"source_url": "https://<rate-limit doc>"}]}',
                     )
                 if not _iso_stamp(entry.get("verified_at")):
                     raise BadInput(
                         "a limits entry needs an ISO verified_at",
-                        next="args={'account': {'limits': "
-                        "[{'verified_at': '2026-01-01T00:00:00Z'}]}}",
+                        next='"account": {"limits": [{"verified_at": "2026-01-01T00:00:00Z"}]}',
                     )
                 limit_rows.append(
                     {
@@ -1127,15 +1116,13 @@ class LlmHandler(NumericRefHandler):
                             f"enabling {name!r} needs privacy.training_use "
                             "recorded ('no', 'yes' or 'unknown')",
                             options=sorted(_TRAINING_USE_VALUES),
-                            next="args={'account': {'privacy': {'training_use': "
-                            "'no', 'source_url': 'https://<doc>', "
-                            "'verified_at': '<ISO>'}}}",
+                            next='"account": {"privacy": {"training_use": "no", "source_url": "https://<doc>", "verified_at": "<ISO>"}}',
                         )
                     if not merged["models"]:
                         raise BadInput(
                             f"enabling {name!r} needs at least one model in models=",
-                            next=f"args={{'account': {{'name': {name!r}, "
-                            "'models': ['model-id'], 'default_model': 'model-id'}}}}",
+                            next=f'"account": {{"name": {json.dumps(name, ensure_ascii=False, default=str)}, "models": ["model-id"], "default_model": "model-id"}}'
+                            "}}",
                         )
             conn.execute(
                 _ACCOUNT_UPSERT_SQL,
@@ -1255,8 +1242,8 @@ class LlmHandler(NumericRefHandler):
             lines += [
                 "",
                 f"reviews: {len(reviews)} "
-                f"(get(kind='llm', id={ref.id}, view='reviews')) · "
-                f"telemetry: get(kind='llm', id={ref.id}, view='tote')",
+                f"({render_verb('get', 'llm', id=ref.id, view='reviews')}) · "
+                f"telemetry: {render_verb('get', 'llm', id=ref.id, view='tote')}",
             ]
 
         # The capability prose (the embedded body).
@@ -1502,7 +1489,7 @@ class LlmHandler(NumericRefHandler):
 
     def _render_health(self, args: dict[str, Any]) -> str:
         """``id='/health'`` — error rate and p95 latency per executed path."""
-        example = "get(kind='llm', id='/health', args={'window_days': 7})"
+        example = 'get {"path": "llm/get", "id": "/health", "window_days": 7}'
         if unexpected := args.keys() - {"window_days"}:
             raise BadInput(
                 f"args= keys {sorted(unexpected)} are unsupported for id='/health'",
@@ -1650,7 +1637,9 @@ class LlmHandler(NumericRefHandler):
 
         from precis.utils.llm import decide, operations, recipes, router
 
-        example = "get(kind='llm', id='/preview', args={'task_kind': '<task kind>'})"
+        example = (
+            'get {"path": "llm/get", "id": "/preview", "task_kind": "<task kind>"}'
+        )
         if unexpected := args.keys() - self._PREVIEW_ARGS.keys():
             raise BadInput(
                 f"args= keys {sorted(unexpected)} are unsupported for id='/preview'",
@@ -1660,7 +1649,7 @@ class LlmHandler(NumericRefHandler):
         source = str(args.get("source") or "").strip()
         if not task_kind and not source:
             raise BadInput(
-                "the router preview needs args={'task_kind': …} (or 'source', "
+                'the router preview needs "task_kind": "<task_kind>" (or \'source\', '
                 "an operation source tag)",
                 next=example,
             )
@@ -1679,8 +1668,7 @@ class LlmHandler(NumericRefHandler):
                 f"no tier for task kind {task_kind or source!r}: no recipe "
                 "source of it is a registered operation — name the tier",
                 options=tiers,
-                next=f"get(kind='llm', id='/preview', args={{'task_kind': "
-                f"{task_kind or '<task kind>'!r}, 'tier': 'small'}})",
+                next=f"{render_verb('get', 'llm', id='/preview', task_kind=(task_kind or '<task kind>'), tier='small')}",
             )
         try:
             tier = router.Tier(str(asked).strip().lower()) if asked else None
@@ -1763,7 +1751,7 @@ class LlmHandler(NumericRefHandler):
             lines.append(
                 "other sources of this kind: "
                 + ", ".join(s for s in siblings if s != source)
-                + " — args={'source': '<source>'} previews one"
+                + ' — "source": "<source>" previews one'
             )
         lines.append(f"decide mode: {mode} — {effect}")
         lines.append(

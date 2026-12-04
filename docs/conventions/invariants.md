@@ -132,7 +132,7 @@ non-NULL wins: class default → `POLICIES[service]` → the row's override
 columns → the caller's deadline. The DB columns are the only layer an
 operator can change without a deploy: write them with
 `precis limits set <row> ...` (audited, `--dry-run` previews the resolved
-policy), never hand SQL; `get(kind='job', id='/limits')` shows each field
+policy), never hand SQL; `get {"path": "job/get", "id": "/limits"}` shows each field
 and the layer that set it.
 
 Every wait carries a bound: `tests/test_outbound_timeout_ratchet.py` is an

@@ -274,8 +274,8 @@ def _no_stand_in(block: str, needs: str) -> ValidationIssue:
         severity="warn",
         suggested_fix=(
             f"set_binding(block={block!r}, kind='component', design=<slug>) to "
-            "a component minted from a series (put(kind='component', "
-            "series=..., size=...)) or one carrying its geometry specs"
+            'a component minted from a series (create {"path": "component/put", "series": "<series>", "size": "<size>"}'
+            ") or one carrying its geometry specs"
         ),
     )
 

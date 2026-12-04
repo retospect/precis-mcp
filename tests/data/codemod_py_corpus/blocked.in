@@ -1,0 +1,8 @@
+import re
+
+PAT = re.compile("get(kind='paper')")
+FMT = "get(kind='{}', id='x')".format("paper")
+PCT = "get(kind='%s')" % "paper"
+RAW = r"get(kind='paper')"
+BYTES = b"get(kind='paper')"
+OK = "get(kind='paper')"

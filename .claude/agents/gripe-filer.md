@@ -1,7 +1,7 @@
 ---
 name: gripe-filer
 description: "Haiku: files a decided finding as a gripe after dedup. Not specifications — those are written in graph memory per precis-spec-help."
-tools: Read, Glob, Bash, Write, mcp__precis__get, mcp__precis__search, mcp__precis__put, mcp__precis__tag
+tools: Read, Glob, Bash, Write, mcp__precis__get, mcp__precis__search, mcp__precis__create
 model: haiku
 ---
 
@@ -27,25 +27,24 @@ Stop and report back — do not file anything — if:
 
 ## How to work
 
-The precis write verbs may be deferred: if `mcp__precis__put` is not callable and
-you have a ToolSearch tool, load it with `select:mcp__precis__put,mcp__precis__tag`;
+The precis write verbs may be deferred: if `mcp__precis__create` is not callable and
+you have a ToolSearch tool, load it with `select:mcp__precis__create`;
 if you have no ToolSearch, do not retry — put the intended write (kind, id, text)
 verbatim in your final report for the caller to make.
 
 1. Read the caller's finding and target. If either is missing, stop (see
    above).
 2. **Dedup check** — before filing, search for an existing match:
-   - `search(kind='gripe', q='<finding topic>')`. Look at
+   - `search {"t": "gripe", "q": "<finding topic>"}`. Look at
      open/triaged/ready_for_fix/in_review/verify results (skip `wontfix` — a closed
      decision, not a live duplicate) for one describing the same symptom.
    - Also check whether a spec section already owns the design
-     (`search(kind='memory', tags=['spec:*'], view='toc')`) — if so the
+     (`search {"t": "memory", "tags": ["spec:*"], "view": "toc"}`) — if so the
      finding belongs on that section's gripe, not a new one.
    - If found, stop and report the match (handle/slug) instead of
      filing.
 3. **File it as a gripe**:
-   - **Gripe**: `put(kind='gripe', text='<half-sentence: symptom, not a
-     title, not a proposed fix>')` per `precis-gripe-help` convention — don't
+   - **Gripe**: `create {"path": "gripe/put", "text": "<half-sentence: symptom, not a title, not a proposed fix>"}` per `precis-gripe-help` convention — don't
      pre-classify, don't add STATUS tags (the system auto-tags
      `STATUS:open`). If the caller supplied a repo/project tag, pass
      `tags=['repo:<name>']`. Name the owning thread with
@@ -55,7 +54,7 @@ verbatim in your final report for the caller to make.
      finding. If none fits, file without it and say so in your return. An
      unknown slug is refused with the valid list. A friction line that
      starts with `note |` (pure observation, nothing to fix) is filed
-     with `args={'observation': True}` — it lands already closed.
+     with `"observation": true` — it lands already closed.
    - Carry the caller-supplied owner anchor (where the fix lives) and
      `test:` (the regression that pins it, or "n/a" with a one-clause
      reason) verbatim in the gripe text if given; if either is missing, ask
@@ -74,8 +73,8 @@ verbatim in your final report for the caller to make.
 
 This agent *is* the filing mechanism for other agents' gripes, but it can
 still notice its own friction (e.g. a target's standard shape doesn't fit the
-finding it was handed). If so: `search(kind='gripe', q='...')` first to check
-it isn't already open, then `put(kind='gripe', text='...')` if not. File it
+finding it was handed). If so: `search {"t": "gripe", "q": "..."}` first to check
+it isn't already open, then `create {"path": "gripe/put", "text": "..."}` if not. File it
 and move on; don't spin on it.
 If your brief says not to file, put `MISSING AFFORDANCE: <what you needed>; used <detour>`
 lines at the end of your report instead; the caller files them.

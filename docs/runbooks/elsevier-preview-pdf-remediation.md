@@ -226,9 +226,9 @@ Marker — `probe_existing` (`src/precis/ingest/db_writer.py`) matches its
 UPDATE refs SET retired_at = now() WHERE ref_id = <si ref_id>;
 ```
 
-(`edit(kind='paper', args={'retire': …})` won't do it — that door is
+(`create {"path": "paper/edit", "id": "pa<N>", "retire": true}` won't do it — that door is
 phantom-stub only and refuses a ref with body chunks, an attached PDF or
-external identifiers; `delete` refuses `kind='paper'` outright. The soft
+external identifiers; `paper/delete` is refused outright. The soft
 delete is a prod write — [`prod-db-access`](./prod-db-access.md) /
 `scripts/prod-psql`.) Then `precis paper fetch-si <parent>` — the probe
 joins on `retired_at IS NULL`, so the next SI pass re-downloads and mints a

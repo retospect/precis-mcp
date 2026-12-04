@@ -8,8 +8,10 @@ Covers:
   calls, positional args, ``**kwargs``, unregistered verbs, ``text=``
   named in both channels).
 - A corpus sweep over ``src/precis/data/skills/*.md``'s call-shaped
-  examples — the docs already teach this syntax, so real examples
-  should parse.
+  examples, in either call form — the docs teach the dispatch form
+  (``get {"path": "skill/get", ...}``; ``precis eval`` takes it) and
+  this parser takes ``verb(kw=literal)``, so real examples should parse
+  or route.
 - A round-trip through :mod:`precis.utils.next_block`'s renderer:
   every ``Next:`` hint call must come back out parseable, since the
   whole point of the round trip is a copy-pasteable, guaranteed-
@@ -24,6 +26,8 @@ import re
 
 import pytest
 
+from precis.mcpd import calls as dispatch_calls
+from precis.mcpd.wire import Refusal, route_call
 from precis.tools import TOOL_REGISTRY
 from precis.tools.command_parser import CommandParseError, parse_command
 from precis.utils.next_block import render_next_section
@@ -253,7 +257,24 @@ def _skill_corpus_calls() -> list[str]:
             if _has_bareword_placeholder(call):
                 continue
             calls.append(call)
+        for (start, end), *_ in dispatch_calls.extract(text):
+            call = text[start:end]
+            if any(marker in call for marker in _PLACEHOLDER_MARKERS):
+                continue
+            calls.append(call)
     return calls
+
+
+def _corpus_call_parses(call: str) -> None:
+    """Parse an old-form call; route a dispatch-form one. Raise on refusal."""
+    if call.endswith(")"):
+        parse_command(call)
+        return
+    tool, path, params = dispatch_calls.parse(call)
+    arguments = params if path is None else {"path": path, **params}
+    routed = route_call(tool, arguments)
+    if isinstance(routed, Refusal):
+        raise CommandParseError(routed.reason)
 
 
 def test_skill_corpus_call_examples_parse() -> None:
@@ -274,8 +295,8 @@ def test_skill_corpus_call_examples_parse() -> None:
     failures = []
     for call in calls:
         try:
-            parse_command(call)
-        except CommandParseError as e:
+            _corpus_call_parses(call)
+        except (CommandParseError, ValueError) as e:
             failures.append((call, str(e)))
     ok = len(calls) - len(failures)
     assert ok / len(calls) >= 0.99, (

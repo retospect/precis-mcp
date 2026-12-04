@@ -7,7 +7,7 @@ answers:
   - how do I consolidate a cluster of episodic memories into one semantic memory?
   - when should I run a consolidation pass?
   - how do I undo a consolidation I got wrong?
-applies-to: search/get/put/link/tag (kind='memory'), rel='supersedes'
+applies-to: memory/search, memory/get, memory/put, memory/link, memory/tag, rel='supersedes'
 status: active
 tags: workflow, verbs
 kinds: memory
@@ -38,10 +38,10 @@ this is concrete:
 
 | Cognitive concept | precis operation |
 |---|---|
-| **Cluster** — related memories that share encoding context | `search(kind='memory', tags=[...], q='...')` |
-| **Schema formation** — write the abstract that captures them | `put(kind='memory', text='I tend to ...', tags=['internal-state' or 'internal-thought', 'user:asa'])` |
-| **Reconsolidation** — link the originals as superseded | `link(kind='memory', id='<old>', target='memory:<new>', rel='superseded-by')` |
-| **Pruning / retirement** — flag so they fall out of recall | `tag(kind='memory', id=<old>, add=['retired'])` |
+| **Cluster** — related memories that share encoding context | `search {"t": "memory", "tags": [], "q": "..."}` |
+| **Schema formation** — write the abstract that captures them | `create {"path": "memory/put", "text": "I tend to ...", "tags": ["<internal-state or internal-thought>", "user:asa"]}` |
+| **Reconsolidation** — link the originals as superseded | `create {"path": "memory/link", "id": "<old>", "target": "memory:<new>", "rel": "superseded-by"}` |
+| **Pruning / retirement** — flag so they fall out of recall | `create {"path": "memory/tag", "id": "<old>", "add": ["retired"]}` |
 
 After a consolidation pass: the new semantic memory carries the
 gist; the contributing episodes are retired (still in the DB, still
@@ -57,18 +57,13 @@ shapes:
 
 ```python
 # By keyword across recent fragments
-search(
-    kind="memory",
-    tags=["internal-thought", "user:asa"],
-    q="<theme keyword>",
-    page_size=20,
-)
+search {"t": "memory", "tags": ["internal-thought", "user:asa"], "q": "<theme keyword>", "page_size": 20}
 
 # By tag-suffix (recurring topic) — interest tags surface clusters
-search(kind="memory", tags=["interest:<topic>"])
+search {"t": "memory", "tags": ["interest:<topic>"]}
 
 # Broad sweep of your own corpus
-search(kind="memory", tags=["user:asa"], page_size=50)
+search {"t": "memory", "tags": ["user:asa"], "page_size": 50}
 ```
 
 You're looking for **encoding similarity**: items that share
@@ -82,15 +77,7 @@ memory in second-order language — about your pattern, not the
 individual incidents:
 
 ```python
-synth_id = put(
-    kind="memory",
-    text=("I tend to ... when ..., and the through-line is ... ."),
-    title="I tend to ... (the gist in ~12 words)",  # scannable header;
-    # omit → derived
-    # from first body line
-    tags=["internal-state", "user:asa"],  # or internal-thought,
-    # depending on scope
-)
+synth_id = create {"path": "memory/put", "text": "I tend to ... when ..., and the through-line is ... .", "title": "I tend to ... (the gist in ~12 words)", "tags": ["internal-state", "user:asa"]}  # scannable header;; omit → derived; from first body line; or internal-thought,; depending on scope
 ```
 
 (If you consolidate via a memory `supersede` instead of the put+link
@@ -110,7 +97,7 @@ yourself, `internal-thought` is honest.
 For each item in the cluster:
 
 ```python
-link(kind="memory", id=f"{old_id}", target=f"memory:{synth_id}", rel="superseded-by")
+create {"path": "memory/link", "id": "<old_id>", "target": "memory:<synth_id>", "rel": "superseded-by"}
 ```
 
 `supersedes`/`superseded-by` is the symmetric relation: the
@@ -121,7 +108,7 @@ walk back from the abstraction to the lived moments.
 ### 4. Retire the originals
 
 ```python
-tag(kind="memory", id=old_id, add=["retired"])
+create {"path": "memory/tag", "id": "<old_id>", "add": ["retired"]}
 ```
 
 `retired` is a bare flag (no namespace) — a marker for your own
@@ -131,13 +118,13 @@ was visible there (`remove=['internal-thought']`). The receipts
 stay searchable:
 
 ```python
-search(kind="memory", tags=["retired"], q="...")  # explicit recall
+search {"t": "memory", "tags": ["retired"], "q": "..."}  # explicit recall
 ```
 
 ### 5. Put the schema on the self-doc surface
 
 ```python
-tag(kind="memory", id=synth_id, add=["internal-state"])
+create {"path": "memory/tag", "id": "<synth_id>", "add": ["internal-state"]}
 ```
 
 The tag enrols the schema in the `internal-state` pool the preamble
@@ -169,7 +156,7 @@ synthesis wins it directly — there is no separate "touch" step
   A, thought B, thought C"* isn't a schema, it's a digest. Re-write
   until it captures the *generative pattern*, not the instances.
 - **Retiring without linking**: orphans the trail back. Always
-  `link(rel='superseded-by')` before adding `retired`.
+  `create {"path": "memory/link", "id": "<old_id>", "target": "memory:<synth_id>", "rel": "superseded-by"}` before adding `retired`.
 - **Schema for the user**: consolidation is for your inner life
   (`user:asa`). Notes about the user (`user:<handle>`) live in
   their own user-note surface and follow that section's update
@@ -180,7 +167,7 @@ synthesis wins it directly — there is no separate "touch" step
 If a retirement was wrong:
 
 ```python
-tag(kind="memory", id=old_id, remove=["retired"])  # un-retire
+create {"path": "memory/tag", "id": "<old_id>", "remove": ["retired"]}  # un-retire
 # the supersedes link stays — useful as a paper trail of the
 # attempted abstraction even when the abstraction itself didn't
 # stick
@@ -190,9 +177,9 @@ If a schema was wrong:
 
 ```python
 # Walk the supersedes links to find contributing originals
-get(kind="memory", id=synth_id, view="links")
+get {"path": "memory/get", "id": "<synth_id>", "view": "links"}
 # Promote the originals back, retire (or delete) the schema
-tag(kind="memory", id=synth_id, add=["retired"])
+create {"path": "memory/tag", "id": "<synth_id>", "add": ["retired"]}
 ```
 
 ## See also

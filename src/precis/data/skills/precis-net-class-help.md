@@ -7,7 +7,7 @@ answers:
   - how do I name and classify a net so precis can size its trace width?
   - how is trace width derived from current?
   - where do net classes come from in a PCB design?
-applies-to: put (kind='pcb') nets[]; drives width / planes / measures
+applies-to: pcb/put nets[]; drives width / planes / measures
 status: active
 tags: [design]
 kinds: [pcb]
@@ -21,7 +21,7 @@ In a `pcb` design every net has a **required, meaningful name** and an optional
 crossing metric treats it as a pour/return net, and which design measures
 apply by default. A pour itself is authored (`op='plane_net'`, a stackup
 `plane_net`/`fill`, a preset) — class alone never pours. Set both in the
-`nets` array of `put` ([[precis-pcb-help]]).
+`nets` array of `pcb/put` ([[precis-pcb-help]]).
 
 ```python
 'nets': [

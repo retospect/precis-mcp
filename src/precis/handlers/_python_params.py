@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from precis.errors import NotFound
 from precis.format import render_agent_table
+from precis.mcpd.verbcall import render_verb
 from precis.python_index.docparams import first_sentence
 from precis.python_index.types import ParamDoc, Symbol
 
@@ -59,7 +60,7 @@ def render_param(alias: str, sym: Symbol, selector: str) -> str:
         raise NotFound(
             f"no param {name!r} on {sym.qualname!r}"
             + (f" (params: {', '.join(known)})" if known else ""),
-            next=f"get(kind='python', id='{alias}::{sym.qualname}', view='params')",
+            next=f"{render_verb('get', 'python', id=f'{alias}::{sym.qualname}', view='params')}",
         )
     lines = [f"# {alias}::{sym.qualname}~{param.name} — {sym.file}:{param.line}"]
     meta = []

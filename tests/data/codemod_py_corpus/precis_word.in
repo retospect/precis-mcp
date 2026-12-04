@@ -1,0 +1,5 @@
+HINT = "Use precis get(kind='paper', id='pa1') or `precis put(kind='memory', text='x')`"
+
+
+def g(n):
+    return f"run precis get(kind='job', id={n!r})"

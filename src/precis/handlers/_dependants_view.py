@@ -22,6 +22,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from precis.errors import BadInput
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.store._dependants import (
     DEPENDANTS_MAX_LIMIT,
@@ -59,8 +60,7 @@ def _parse_walk_args(
     """
     a = args or {}
     call = (
-        f"get(kind={kind!r}, id={id_arg!r}, view='dependants', "
-        "args={'depth': 2, 'limit': 25})"
+        f"{render_verb('get', kind, id=id_arg, view='dependants', depth=2, limit=25)}"
     )
     depth = a.get("depth", 2)
     limit = a.get("limit", 25)
@@ -119,11 +119,7 @@ def _footer(
     if page.uninspected:
         line += f" ({page.uninspected} uninspected)"
     if page.next_cursor is not None:
-        line += (
-            f" · next: get(kind={kind!r}, id={id_arg!r}, view='dependants', "
-            f"args={{'depth': {depth}, 'limit': {limit}, "
-            f"'cursor': {page.next_cursor!r}}})"
-        )
+        line += f" · next: {render_verb('get', kind, id=id_arg, view='dependants', depth=depth, limit=limit, cursor=page.next_cursor)}"
     return line
 
 
@@ -183,9 +179,13 @@ def dependants_block(
     statuses = record_frame.status_cells(store, {r.ref_id for r in page.rows})
     lines += [_row_line(r, statuses) for r in page.rows] or ["(no dependants seen)"]
     if not page.complete:
-        lines.append(f"continue: get(kind={kind!r}, id={id_arg!r}, view='dependants')")
+        lines.append(
+            f"continue: {render_verb('get', kind, id=id_arg, view='dependants')}"
+        )
     else:
-        lines.append(f"inspect: get(kind={kind!r}, id={id_arg!r}, view='dependants')")
+        lines.append(
+            f"inspect: {render_verb('get', kind, id=id_arg, view='dependants')}"
+        )
     return "\n".join(lines)
 
 

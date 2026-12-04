@@ -26,6 +26,7 @@ from typing import Any
 
 from precis.errors import BadInput
 from precis.format.table_lens import LENS_ARG_KEYS, lens_response, parse_lens_args
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.store import Store
 
@@ -243,7 +244,7 @@ def kinetics_summary_response(
         raise BadInput(
             f"kinetics-summary does not accept args keys: {', '.join(unknown)}",
             options=sorted(allowed),
-            next="use args={'axis': 'failed_observables', 'page_size': 20, 'offset': 0}",
+            next='use "axis": "failed_observables", "page_size": 20, "offset": 0',
         )
     page_size = _page_arg(args, "page_size", 20, 100)
     offset = _page_arg(args, "offset", 0, 2**63 - 1)
@@ -254,18 +255,18 @@ def kinetics_summary_response(
             raise BadInput(
                 f"unknown kinetics-summary axis {axis_arg!r}",
                 options=list(_VALUES),
-                next="use args={'axis': 'environment_basis', 'offset': 0}",
+                next='use "axis": "environment_basis", "offset": 0',
             )
         if "class" in args or LENS_ARG_KEYS.intersection(args):
             raise BadInput(
                 "kinetics-summary axis and class are mutually exclusive",
-                next="use args={'axis': 'environment_basis', 'offset': 0}",
+                next='use "axis": "environment_basis", "offset": 0',
             )
     row_lens = quest_id is not None and bool(LENS_ARG_KEYS.intersection(args))
     if row_lens and {"page_size", "offset"}.intersection(args):
         raise BadInput(
             "kinetics-summary row queries use limit and cursor",
-            next="use args={'where': {'failed_observables': 'yes'}, 'limit': 20}",
+            next='use "where": {"failed_observables": "yes"}, "limit": 20',
         )
     with store.pool.connection() as conn:
         cursor = conn.execute(
@@ -287,11 +288,16 @@ def kinetics_summary_response(
     )
     scope = f"quest qu{quest_id}" if quest_id is not None else "all live pathways"
     header = f"Kinetics summary: {len(rows)} pathways ({scope})"
-    call = (
-        f"get(kind='quest', id='qu{quest_id}', view='kinetics-summary'"
-        if quest_id is not None
-        else "get(kind='pathway', view='kinetics-summary'"
-    )
+
+    def call(call_args: dict[str, Any]) -> str:
+        return render_verb(
+            "get",
+            "quest" if quest_id is not None else "pathway",
+            id=f"qu{quest_id}" if quest_id is not None else None,
+            view="kinetics-summary",
+            args=call_args,
+        )
+
     if row_lens:
         schema = ["pathway", *_VALUES]
         spec = parse_lens_args(_expand_basis_prefix(args, classified), columns=schema)
@@ -305,7 +311,7 @@ def kinetics_summary_response(
                     *(" | ".join(row[col] for col in cols) for row in page),
                 ]
             ),
-            call=lambda params: f"{call}, args={params!r})",
+            call=call,
             header=f"{header}\n\n",
             row_unit="pathways",
         )
@@ -327,7 +333,7 @@ def kinetics_summary_response(
                 f"unknown kinetics-summary class {selector!r}; valid values: "
                 + ", ".join(valid),
                 options=valid,
-                next=f"{call}, args={{'class': {valid[0]!r}}})",
+                next=call({"class": valid[0]}),
             )
         matches = [
             ref_id for ref_id, classes in classified if classes[axis] in selected_values
@@ -346,7 +352,7 @@ def kinetics_summary_response(
                 "page_size": page_size,
                 "offset": offset + page_size,
             }
-            lines += ["", f"next: {call}, args={next_args!r})"]
+            lines += ["", f"next: {call(next_args)}"]
         return Response(body="\n".join(lines))
 
     if isinstance(axis_arg, str):
@@ -371,14 +377,14 @@ def kinetics_summary_response(
                 "page_size": page_size,
                 "offset": offset + page_size,
             }
-            lines += ["", f"next: {call}, args={next_args!r})"]
+            lines += ["", f"next: {call(next_args)}"]
         return Response(body="\n".join(lines))
 
     lines = [
         header,
         "Each axis totals the population; copy a value into "
         + (
-            "args={'where': {'<axis>': '<value>'}}."
+            '"where": {"<axis>": "<value>"}.'
             if quest_id is not None
             else "args={'class': '<axis>=<value>'}."
         ),
@@ -398,7 +404,7 @@ def kinetics_summary_response(
             axis_args = {"axis": axis, "offset": ranked.index(remaining[0])}
             lines.append(
                 f"other: {len(remaining)} values, {sum(count for _, count in remaining)} pathways; "
-                f"{call}, args={axis_args!r})"
+                f"{call(axis_args)}"
             )
     lines += [
         "",

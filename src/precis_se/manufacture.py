@@ -1226,7 +1226,7 @@ def prepare_manufacture(
         raise ManufactureError(
             f"realize(manufacture): print group {key!r} places nothing — no "
             "realized fdm member and no stand-in (view='print' "
-            f"args={{'block': {key!r}}} says why per member)"
+            f'"block": {json.dumps(key, ensure_ascii=False, default=str)} says why per member)'
         )
     pitch, pitch_source = _resolve_pitch(tree, node, op)
     dof_printed = bool(geo.plan.eroded)
@@ -2835,7 +2835,7 @@ def write_mesh(
         raise ExportError(
             f"print group {report.root!r} is not print-in-place: {pairs} bridged "
             "by a rigid path (dof_bridged) — the export is refused until the path "
-            "is broken; view='print' args={'block': ...} has the finding"
+            'is broken; view=\'print\' "block": "<block>" has the finding'
         )
     names = [n for n, _v, _t in detail.objects]
     verts = [v * _MM_PER_M for _n, v, _t in detail.objects]

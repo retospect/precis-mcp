@@ -18,7 +18,7 @@ answers:
   - how do I see what an AFM node's instances split into (facet counts)?
   - why is my put refused as too close to a sibling under the same parent?
   - how do I sharpen the definition or excludes of an existing taxon?
-applies-to: get/search/put/edit/delete/tag/link (kind='taxon')
+applies-to: taxon/get, taxon/put, taxon/edit, taxon/delete, taxon/tag, taxon/link, search (t="taxon")
 status: active
 tags: [workflow]
 kinds: [taxon]
@@ -35,10 +35,7 @@ mint, and how to keep siblings from overlapping: `precis-classify-help`.
 ## Add a term
 
 ```python
-put(kind="taxon",
-    text="turnover frequency — the number of catalytic cycles per active site per unit time",
-    meta={"dimension_kind": "si", "si_vector": "0,0,-1,0,0,0,0",
-          "canonical_unit": "1/s", "aliases": ["TOF"]})
+create {"path": "taxon/put", "text": "turnover frequency — the number of catalytic cycles per active site per unit time", "meta": {"dimension_kind": "si", "si_vector": "0,0,-1,0,0,0,0", "canonical_unit": "1/s", "aliases": ["TOF"]}}
 ```
 
 `text` is `<name> — <definition>`: an em-dash, a whitespace-surrounded
@@ -56,7 +53,7 @@ embedder is up, a node whose card is within cosine distance 0.25 (lexical
 only when it is down). A candidate with a different dimension is never
 offered: both nodes carry `dimension_kind` and the kinds differ, or both are
 `si` with different `si_vector`. A node with no `dimension_kind` is never
-ruled out this way. To mint anyway: `put(..., dedup=False)`.
+ruled out this way. To mint anyway: `create {"path": "taxon/put", "dedup": false}` (with the same text and meta).
 
 A node put under a parent (`link=<parent>, rel='specialises'`) is also compared
 with that parent's existing children, and refused when its definition reads
@@ -76,11 +73,7 @@ or code anchor, with the relevant skill if there is one. Link to the matching
 topic hub so the term is found under the repo-dev vocabulary root `tn559460`.
 
 ```python
-put(kind="taxon",
-    text="<term> — <gloss>",
-    meta={"pointer": "src/path/file.py::Symbol · skill <name>",
-          "aliases": ["<legacy name>"]},
-    link="taxon:<parent tn>", rel="specialises")
+create {"path": "taxon/put", "text": "<term> — <gloss>", "meta": {"pointer": "src/path/file.py::Symbol · skill <name>", "aliases": ["<legacy name>"]}, "link": "taxon:<parent tn>", "rel": "specialises"}
 ```
 
 Replace `<parent tn>` with the topic hub's handle and use an empty alias list
@@ -112,17 +105,13 @@ narrow node to the broad one; `rel='generalises'` written the other way round
 is the same edge.
 
 ```python
-put(kind="taxon", text="faradaic efficiency — the fraction of charge that goes to the product",
-    meta={"dimension_kind": "si", "si_vector": "0,0,0,0,0,0,0",
-          "canonical_unit": "dimensionless"},
-    link="taxon:12", rel="specialises")
-link(kind="taxon", id=40, target="taxon:12", rel="specialises",
-     meta={"axis": "composition"})
+create {"path": "taxon/put", "text": "faradaic efficiency — the fraction of charge that goes to the product", "meta": {"dimension_kind": "si", "si_vector": "0,0,0,0,0,0,0", "canonical_unit": "dimensionless"}, "link": "taxon:12", "rel": "specialises"}
+create {"path": "taxon/link", "id": 40, "target": "taxon:12", "rel": "specialises", "meta": {"axis": "composition"}}
 ```
 
-`meta={"axis": ...}` on `link` names the angle of the edge (any non-empty
+`meta={"axis": ...}` on `taxon/link` names the angle of the edge (any non-empty
 string); a node may have parents on different axes. Re-linking the same pair
-with a new axis replaces it. `meta=` on `link` is accepted for taxon only;
+with a new axis replaces it. `meta=` on `taxon/link` is accepted for taxon only;
 other kinds refuse it.
 
 Reuse the parent's or campaign's existing axis labels. `composition`,
@@ -138,52 +127,52 @@ A link is refused, writing nothing, when:
 - the target is a chunk (`~N`) rather than a whole node;
 - a start node above the new parent requires a key the node lacks. Each start
   node's `contract.required_keys` binds every node beneath it, however many
-  levels down, so give the key in `meta=` on put: `put(..., meta={"dimension_kind": "si", "si_vector": "..."}, link=...)`.
+  levels down, so give the key in `meta=` on put: `create {"path": "taxon/put", "meta": {"dimension_kind": "si", "si_vector": "<si_vector>"}, "link": "<link>"}`.
 
 ## Read the hierarchy
 
-`get(kind="taxon", id=["measurand/temperature", "tn12"])` accepts mixed
+`get {"path": "taxon/get", "id": ["measurand/temperature", "tn12"]}` accepts mixed
 paths, handles and numeric ids in caller order. The default gives summaries;
 `view="list"` gives titles and `view="ids"` gives handles (up to 300 ids).
 Per-node views such as `path` and `facets` read up to 50 ids;
 facet `sort` and `cross` selectors apply to every node and continuation.
 
-`get(kind="taxon", id="tn12")` adds one line of direct parents
+`get {"path": "taxon/get", "id": "tn12"}` adds one line of direct parents
 (`specialises: tn3 rate [composition]`) and a child count.
-`get(kind="taxon", id="tn12", view="path")` prints one chain per route up to a
+`get {"path": "taxon/get", "id": "tn12", "view": "path"}` prints one chain per route up to a
 start node, start node first, each hop as `<handle> <name> — <first sentence of
 the definition>` with the edge's axis between hops. A node reaching no start
 node says so and prints its partial chains; chains beyond 20 are counted, not
-shown. `get(kind="taxon", id="/unrooted")` lists every node that reaches no
-start node, or says none do. `get(kind="taxon", id="/unmapped")` lists the
+shown. `get {"path": "taxon/get", "id": "/unrooted"}` lists every node that reaches no
+start node, or says none do. `get {"path": "taxon/get", "id": "/unmapped"}` lists the
 nodes seeded from the legacy registries whose dimension could not be mapped
 (`dimension_kind` empty), so a curator can set it.
-`get(kind="taxon", id="/coverage")` reports review coverage by kind —
+`get {"path": "taxon/get", "id": "/coverage"}` reports review coverage by kind —
 each kind's live refs, the share `considered` inside the last
-`args={'days': N}` (default 30) on their current content sha, broken
+`"days": "<N>"` (default 30) on their current content sha, broken
 down by reviewing model (`kg-review:<model>:<date>:ok|fixed` stamps;
 see `precis-edit-help` §Mark a node considered).
 
 ## Meta table over many nodes
 
-`get(kind="taxon", view="meta", id=[...])` or `under=` prints one row per
+`get {"path": "taxon/get", "view": "meta", "id": []}` or `under=` prints one row per
 node — handle, name, slug, `display_unit`, `required_conditions`, axis —
 the measurand fields `get` alone does not show:
 
 ```python
-get(kind="taxon", view="meta", id=["tn465823", "tn465824"])
-get(kind="taxon", view="meta", args={"under": "measurand"})   # every descendant
-get(kind="taxon", id="measurand", view="children")           # direct children only
+get {"path": "taxon/get", "view": "meta", "id": ["tn465823", "tn465824"]}
+get {"path": "taxon/get", "view": "meta", "under": "measurand"}   # every descendant
+get {"path": "taxon/get", "id": "measurand", "view": "children"}           # direct children only
 ```
 
 An id list caps at 50; `under=` walks the same descendant set
-`search(under=)` uses (the node itself excluded).
+`search` takes as `under` (the node itself excluded).
 
 ## Facet counts under a node
 
 ```python
-get(kind="taxon", id="technique/afm", view="facets")
-get(kind="taxon", id="tn12", view="facets", args={"sort": "gap", "cross": ["method", "object"]})
+get {"path": "taxon/get", "id": "technique/afm", "view": "facets"}
+get {"path": "taxon/get", "id": "tn12", "view": "facets", "sort": "gap", "cross": ["method", "object"]}
 ```
 
 Counts the instances (any kind) with an `instance-of` link into the node's
@@ -196,17 +185,17 @@ version and an `unclassified` row (`no value` = the pass ran and wrote none,
 `not processed` = it has not seen the item). Treat categorizer values as a
 filter hint, not curated truth. Every view states the instance total.
 
-`args={'sort': ...}`: `split` (default) orders axes by how evenly they split
+`"sort": "<sort>"`: `split` (default) orders axes by how evenly they split
 the set, values by count; `recent` keeps instances created in the last 90 days;
 `evidence` keeps only findings and measures; `name` is alphabetical; `gap`
-with `args={'cross': [axisA, axisB]}` lists the cells of two axes thinnest
+with `"cross": ["<axisA>", "<axisB>"]` lists the cells of two axes thinnest
 first, empty ones leading (values seen on each axis). At most 8 axes and 15
 values per axis are shown, the rest as `+N values (M items)`. Narrow with
-`search(kind=<any>, under=<value handle>)` instead of paging.
+`search {"t": "finding", "under": "<value handle>"}` (any kind) instead of paging.
 
 ## Address a node
 
-In `get`, `search(under=)` and `link(kind='taxon', target='taxon:...')`:
+In `get`, the `under` of `search` and `create {"path": "taxon/link", "target": "taxon:..."}`:
 `42`, `tn42`, `taxon:42`, or a path of names, slugs or aliases joined by `/`
 and never starting with one: `measurand/temperature` means a node
 `temperature` whose parent is `measurand`. A slug segment resolves even
@@ -216,11 +205,11 @@ and becomes ambiguous once a `DimeNet` node shares the slug). A lone
 candidate's handle and
 path; no match lists near candidates. A leading `/` is a list view
 (`/unrooted`, `/unmapped`, `/recent`, `/coverage`). A link from another kind
-(`rel='instance-of'`) and create-time `put(link=)` take the id only.
+(`rel='instance-of'`) and the create-time `link` of `taxon/put` take the id only.
 
 ## Search
 
-`search(kind="taxon", q=...)` matches the name and the definition, lexically
+`search {"t": "taxon", "q": "<q>"}` matches the name and the definition, lexically
 and by meaning; a word that appears only in the definition finds the node
 even with the embedder down. A `q` equal to a node's name or alias leads the
 page with `exact: tn12 …`; a slug-only hit (symbols dropped, as `DimeNet`
@@ -229,8 +218,8 @@ matches lexically, the first line reads `no taxon named '<q>'; nearest by meanin
 at most 3 semantic hits follow (synonym queries still land).
 
 ```python
-search(kind="taxon", under="measurand/temperature", axis="method", depth=2)
-search(kind="taxon", under="tn12", q="calorimetry")
+search {"t": "taxon", "under": "measurand/temperature", "axis": "method", "depth": 2}
+search {"t": "taxon", "under": "tn12", "q": "calorimetry"}
 ```
 
 `under=` returns the descendants of that node, never the node itself.
@@ -241,30 +230,28 @@ hits are cut to that set. `axis=`/`depth=` without `under=` are refused.
 Search accepts at most `page_size=100`. Use the children view above to
 list direct children with their metadata.
 
-On every other kind `under=` selects instances: `search(kind="finding",
-under="technique/afm", q="tip radius")` returns only findings with an
+On every other kind `under=` selects instances: `search {"t": "paper", "under": "technique/afm", "q": "tip radius"}` returns only papers with an
 `instance-of` link into the AFM subtree (the node itself included), ranked by
-`q=`, or newest first without it. A list intersects:
+`q=`, or newest first without it (finding takes no `q=` here: list it). A list intersects:
 `under=["technique/afm", "method/dft"]`. A non-taxon handle (`me5`) walks the
 `part-of` tree instead. See `precis-search-help`.
 
 ## Sharpen an existing node
 
 ```python
-edit(kind="taxon", id="tn12", meta={"definition": "...", "excludes": ["x (see tn7)"]})
+create {"path": "taxon/edit", "id": "tn12", "meta": {"definition": "...", "excludes": ["x (see tn7)"]}}
 ```
 
-`edit` changes only `definition`, `aliases`, `includes` and `excludes`, with the
+`taxon/edit` changes only `definition`, `aliases`, `includes` and `excludes`, with the
 same validation as put, and re-cards the node so search and the embedding see
 the new wording. Name, status, dimension and contract are not editable.
 
 ## Status is earned
 
-A new taxon is `proposed`. `put(meta={"status": "systematic"})` is refused;
+A new taxon is `proposed`. `create {"path": "taxon/put", "meta": {"status": "systematic"}}` is refused;
 `systematic` is reached by usage, not by asking.
 
 ## Read
 
-`get(kind="taxon", id="tn12")` shows the name, definition, aliases, status,
-dimension, start-node marker and tags. `search(kind="taxon", q="how fast the
-catalyst cycles")` matches on the definition.
+`get {"path": "taxon/get", "id": "tn12"}` shows the name, definition, aliases, status,
+dimension, start-node marker and tags. `search {"t": "taxon", "q": "how fast the catalyst cycles"}` matches on the definition.

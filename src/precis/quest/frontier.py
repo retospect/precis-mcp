@@ -2811,7 +2811,7 @@ def _provisional_reasons(
         if detail:
             run_id = c.flags.get("neb_run_id")
             pointer = (
-                f"see view='neb' args={{'run': {run_id}}}"
+                f"see view='neb' \"run\": {run_id}"
                 if isinstance(run_id, int) and not isinstance(run_id, bool)
                 else "see view='trust'"
             )

@@ -16,7 +16,7 @@ from precis.runtime import PrecisRuntime
 
 def _put_memory(runtime: PrecisRuntime, text: str) -> int:
     out = runtime.dispatch("put", {"kind": "memory", "text": text})
-    m = re.search(r"id=(\d+)", out)
+    m = re.search(r'"id": (\d+)', out)
     assert m, out
     return int(m.group(1))
 

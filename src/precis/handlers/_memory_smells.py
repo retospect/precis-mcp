@@ -23,6 +23,7 @@ from precis.errors import BadInput
 from precis.format import render_agent_table
 from precis.graph.garden.smells import RECENT_DAYS, MemorySmell, memory_smells
 from precis.handlers._value_entity import coerce_bool
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.store import Tag
 from precis.store._tag_filter import split_tag_polarity, tag_filter_match
@@ -36,10 +37,7 @@ if TYPE_CHECKING:
 #: Handles one rollup row lists under ``members=``; the rest is a count.
 MEMBER_CAP = 50
 
-_MEMBERS_NEXT = (
-    "search(kind='memory', view='smells', "
-    "args={'under': 'me<hub>', 'detector': '<detector>', 'members': True})"
-)
+_MEMBERS_NEXT = 'search {"t": "memory", "view": "smells", "under": "me<hub>", "detector": "<detector>", "members": true}'
 
 
 def _when(at: datetime) -> str:
@@ -69,7 +67,7 @@ def render_memory_smells(store: Store, ref: Ref) -> Response:
         )
     hints = [
         (
-            f"get(kind='memory', id='me{ref.id}', extent='fisheye+1hop')",
+            f"{render_verb('get', 'memory', id=f'me{ref.id}', extent='fisheye+1hop')}",
             "read the node",
         )
     ]
@@ -160,7 +158,7 @@ def _member_lines(groups: dict[tuple[str, str], list[MemorySmell]]) -> list[str]
     proposal first. Capped per row: the evidence stays on the node view."""
     lines = [
         f"members — handles only, at most {MEMBER_CAP} per row; "
-        "evidence: get(kind='memory', id='me<N>', view='smells')"
+        'evidence: get {"path": "memory/get", "id": "me<N>", "view": "smells"}'
     ]
     for (detector, node_type), group in sorted(groups.items()):
         pending = sorted({p.ref_id for p in group if p.verdict == "proposed"})
@@ -214,7 +212,7 @@ def render_smell_rollup(
     if under is not None and include_ref_ids is None:
         raise BadInput(
             "under= reached the handler without resolved members",
-            next="use search(kind='memory', view='smells', args={'under': 'me<hub>'})",
+            next='use search {"t": "memory", "view": "smells", "under": "me<hub>"}',
         )
     wanted = _detector_name(detector)
     show_members = coerce_bool(members)
@@ -256,18 +254,18 @@ def render_smell_rollup(
         if show_members:
             body += "\n" + "\n".join(_member_lines(groups))
         else:
-            echo = [
-                f"{key!r}: {value!r}"
-                for key, value in (
-                    ("under", None if under is None else str(under)),
-                    ("detector", wanted),
-                    ("members", True),
-                )
-                if value is not None
-            ]
             hints.append(
                 (
-                    f"search(kind='memory', view='smells', args={{{', '.join(echo)}}})",
+                    f"{
+                        render_verb(
+                            'search',
+                            'memory',
+                            view='smells',
+                            under=None if under is None else str(under),
+                            detector=wanted,
+                            members=True,
+                        )
+                    }",
                     "list the node handles behind each row"
                     + ("" if wanted else "; 'detector': '<name>' keeps one detector"),
                 )

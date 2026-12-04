@@ -13,7 +13,7 @@ answers:
   - what does the AUDIT:notation tag on a memory mean?
   - what does the grounding line on a memory read mean?
   - how do I fix a memory flagged AUDIT:notation?
-applies-to: get/search (kind='memory'/'job'/'todo'/'gripe'), memory-review todos
+applies-to: memory/get, job/get, todo/get, gripe/get, search {"t": "memory,job,todo,gripe"}, memory-review todos
 tags: [workflow]
 kinds: [memory, job, todo, gripe]
 status: active
@@ -32,21 +32,21 @@ The unqualified "garden the memory graph" request is this pass. It runs
 live over MCP reads — never over the cached node export:
 
 ```python
-search(kind='memory', view='smells', args={'under': 'me<hub>'})   # detector roll-up per subtree
-search(kind='memory', view='shape', args={'under': 'me<hub>'})    # computed shape smells
+search {"t": "memory", "view": "smells", "under": "me<hub>"}   # detector roll-up per subtree
+search {"t": "memory", "view": "shape", "under": "me<hub>"}    # computed shape smells
 
-get(kind='job', id='/garden/proposals')                           # pending ledger proposals
+get {"path": "job/get", "id": "/garden/proposals"}                           # pending ledger proposals
 
-search(kind='todo', tags=['memory-review', 'STATUS:open'])        # open review todos
+search {"t": "todo", "tags": ["memory-review", "STATUS:open"]}        # open review todos
 
-search(kind='gripe', status='open', tags=['project:memory'])      # reader complaints
+search {"t": "gripe", "status": "open", "tags": ["project:memory"]}      # reader complaints
 ```
 
 Use `detector` and `members` only with `view='smells'`. This call lists
 the handles behind the `anchor_rot` proposal rows.
 
 ```python
-search(kind='memory', view='smells', args={'under': 'me<hub>', 'detector': 'anchor_rot', 'members': True})
+search {"t": "memory", "view": "smells", "under": "me<hub>", "detector": "anchor_rot", "members": true}
 ```
 
 `view='shape'` already includes evidence handles for computed findings
@@ -62,7 +62,7 @@ such as `slug-title` and `stale-hot`.
    the claim touches them. A finding is evidence to check, never a
    verdict.
 4. **Correct under the review-ledger protections** (below): anchored
-   `edit` with `reason=`, a `qualifies` caveat or a `supersedes` edge;
+   `memory/edit` with `reason=`, a `qualifies` caveat or a `supersedes` edge;
    retire only after still-true claims live elsewhere; hold
    human-origin nodes; never apply a pending proposal's payload by
    hand — the ledger's bookkeeping is what makes undo possible.
@@ -81,8 +81,8 @@ this workflow and never a reflex refresh. The repo-dev periodic pass
 
 ## Where you meet a flag
 
-- A pending proposal — `get(kind='job', id='/garden/proposals')` lists
-  the queue; `get(kind='memory', id='me<N>', view='smells')` groups one
+- A pending proposal — `get {"path": "job/get", "id": "/garden/proposals"}` lists
+  the queue; `get {"path": "memory/get", "id": "me<N>", "view": "smells"}` groups one
   memory's open proposals plus the last 30 days of decisions by
   detector, with evidence ([[precis-memory-help]] "Read garden
   proposals"). `not_checked` entries in that evidence record what the
@@ -91,9 +91,9 @@ this workflow and never a reflex refresh. The repo-dev periodic pass
   — the evaluator's `ask`, a reader complaint needing judgement, or a
   dependency re-audit.
 - An `AUDIT:notation` tag on the memory itself — write-path lint caught
-  a canon break; `search(kind='memory', tags=['AUDIT:notation'])`
+  a canon break; `search {"t": "memory", "tags": ["AUDIT:notation"]}`
   lists them.
-- The `grounding:` line in the `get(kind='memory')` footer and the
+- The `grounding:` line in the `get {"path": "memory/get"}` footer and the
   fisheye header — the audit's per-claim coverage, or
   `grounding: not audited`.
 
@@ -107,7 +107,7 @@ matching mentions.
 
 At pickup, page through the lexical handle replay, which includes
 speculative memories by default. For a prose query, add
-`args={'include_speculative': True}` to include them.
+`"include_speculative": true` to include them.
 Verify the live successor and use anchored edits
 to preserve the previous wording in history. If the ref has no successor,
 remove its handle while preserving the claim. Check the context of a split
@@ -178,14 +178,13 @@ through the checklist of [[precis-fix-memory-gripe-help]] — the same
 sections the evaluator read.
 
 - Right → fix the memory yourself with an anchored
-  `edit(kind='memory', …)`: state current truth with a live anchor and
+  `create {"path": "memory/edit"}`: state current truth with a live anchor and
   a date, preserving still-true claims. The edit makes the pinned proposal
   stale, and the row can stay pending. Automatic stale closure requires
   an eligible proposal and an enabled consumer. Ask before editing a
   `trust_origin='human'` node.
 - Wrong → reject the row:
-  `put(kind='job', mode='garden-reject', args={'review_id': <id>,
-  'reason': '<why>'})` — decided while the target is unchanged;
+  `create {"path": "job/put", "mode": "garden-reject", "review_id": "<id>", "reason": "<why>"}` — decided while the target is unchanged;
   rejecting an `apply_error`/`unresolved` hold instead re-opens the
   key.
 - A supersede/retire proposal asks whether still-true claims and needed
@@ -216,7 +215,7 @@ coverage queues review of the drafts and quests that cite the memory.
 
 Work it per [[precis-memory-help]] "Working a memory-review todo":
 verify the finding against the current revision — the repo and cited
-evidence, repairing with an anchored `edit` — then
+evidence, repairing with an anchored `memory/edit` — then
 close in this order: check `view='links'` for a prior closed review on
 the same memory, record the `kg-review` stamp on the verified SHA
 (the trust edit below), comment what changed, and mark the todo
@@ -239,10 +238,7 @@ The stamp step in the todo sequence is a manual trust edit on the
 current revision:
 
 ```python
-edit(kind='memory', id='me<N>', mode='trust', args={'trust': {
-    'confidence': 'considered',
-    'reason': 'kg-review:<model>:<YYYY-MM-DD>:ok',
-    'expected_sha': '<sha from the trust line>'}})
+create {"path": "memory/edit", "id": "me<N>", "mode": "trust", "trust": {"confidence": "considered", "reason": "kg-review:<model>:<YYYY-MM-DD>:ok", "expected_sha": "<sha from the trust line>"}}
 ```
 
 `ok` = checked, nothing changed; `fixed` = you edited first. The
@@ -255,7 +251,7 @@ evaluator stamps the revision. Mechanics and the plain
 `STATUS:done` checks the stamp, not the comment: the close is refused
 until every live memory the todo links `raises-concern-about` carries a
 `kg-review:<model>:<date>:ok|fixed` stamp on its current sha. A later
-`edit` of the memory voids the stamp — restamp the new revision before
+`memory/edit` of the memory voids the stamp — restamp the new revision before
 closing. A todo minted already `STATUS:done` is refused outright, and so
 is a close when no live memory is linked: without the link there is no
 review to record, so link the memory or close `STATUS:won't-do`.
@@ -265,9 +261,8 @@ When the repo check could not run and corroboration settled the review
 stamped. Comment the evidence, then close with the audited hop-out:
 
 ```python
-put(kind='todo', id=<todo>, text='<what corroborated the claim>')
-tag(kind='todo', id=<todo>, add=['STATUS:done'],
-    reason='repo-check-unavailable: <why the check could not run>')
+create {"path": "todo/put", "id": "<todo>", "text": "<what corroborated the claim>"}
+create {"path": "todo/tag", "id": "<todo>", "add": ["STATUS:done"], "reason": "repo-check-unavailable: <why the check could not run>"}
 ```
 
 The escape is `tag`-only — a `put` close cannot carry `reason=` — and a
@@ -284,7 +279,7 @@ retirement, or renew the expiry after verifying that the memory is still
 current. The expiry flag persists until you address the expiry.
 
 An `AUDIT:notation` tag clears differently: fix the flagged span with
-an anchored `edit` — the write path re-lints the body and a clean
+an anchored `memory/edit` — the write path re-lints the body and a clean
 result drops the tag. Keep quoted spans, DOI citation entries, code spans,
 display math and multi-line math byte-identical. When the canon does not
 fit the text, file a gripe.

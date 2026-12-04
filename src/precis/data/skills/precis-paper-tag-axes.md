@@ -8,7 +8,7 @@ answers:
   - which tags does ingest auto-apply to a paper?
   - how should I shape a topic: tag on a paper?
   - what chunk-level tag axes exist?
-applies-to: tag (kind='paper'), search (tags=, kind='paper')
+applies-to: paper/tag, search t="paper" (tags=)
 status: active
 tags: [workflow]
 kinds: [paper]
@@ -32,17 +32,13 @@ see `precis-tags`.
 ## Combine topic search with auto-tag filters
 
 ```python
-search(
-    kind="paper", q="transport", tags=["SCALE:1nm", "STUDYTYPE:experimental-ensemble"]
-)
-search(
-    kind="paper", q="photocatalysis", tags=["DOMAIN:materials", "MATERIAL:metal-oxide"]
-)
-search(kind="paper", tags=["STUDYTYPE:review"])  # tag-only, no q=
+search {"t": "paper", "q": "transport", "tags": ["SCALE:1nm", "STUDYTYPE:experimental-ensemble"]}
+search {"t": "paper", "q": "photocatalysis", "tags": ["DOMAIN:materials", "MATERIAL:metal-oxide"]}
+search {"t": "paper", "tags": ["STUDYTYPE:review"]}  # tag-only, no q=
 ```
 
 Axis tags AND together. Combine freely with `topic:`, `SRC:`, `CACHE:`.
-Facet a count by an axis with `args={'group_by': 'tag:STUDYTYPE'}` —
+Facet a count by an axis with `"group_by": "tag:STUDYTYPE"` —
 the all-caps axis names the closed namespace.
 
 ## What axes get auto-applied to a paper
@@ -185,18 +181,10 @@ The `topic:` *values* stay slugs — they are content tags, not an
 address:
 
 ```python
-tag(
-    kind="paper",
-    id="pa812",
-    add=[
-        "topic:co2-capture",  # good
-        "topic:noxrr",  # good (compact acronym)
-        "topic:z-scheme-photocatalysis",
-    ],
-)
+create {"path": "paper/tag", "id": "pa812", "add": ["topic:co2-capture", "topic:noxrr", "topic:z-scheme-photocatalysis"]}  # good; good (compact acronym)
 ```
 
-Reuse existing slugs when one fits — `search(kind='paper', tags=['topic:<guess>'])`
+Reuse existing slugs when one fits — `search {"t": "paper", "tags": ["topic:<guess>"]}`
 to check before coining. Auto-tag axes (`SCALE:`, `DIM:`, …) are
 closed vocabularies above; don't mint new values inside those
 prefixes.
@@ -229,11 +217,8 @@ listings) · `boilerplate` (publisher furniture — excludable) ·
 These live on `chunk_tags`. The paper search `tags=` filter refuses
 every chunk-level axis (`ROLE:`, `ROLE3:`, `OPEN-QUESTION:`) with
 "axis not allowed on kind 'paper'" — the filter accepts ref-level axes
-plus `JUNK:` only:
-
-```python
-search(kind="paper", q="gcmc setup", tags=["ROLE:method"])  # rejected
-```
+plus `JUNK:` only, so a paper search with `"tags": ["ROLE:method"]` is
+refused.
 
 Second chunk axis: `OPEN-QUESTION:` (`axes/open-question.yaml`) — a
 recall-biased binary flag for experiment planning: does the chunk
@@ -265,7 +250,7 @@ citation-grounding actually needs:
 `ROLE3:own` is ~91% precision — internal passes (quest claim extraction)
 read it to *narrow candidates*; it is not a lone hard filter. Confirm a
 citable passage with the deep search
-(`search(kind='paper', q='…', args={'good': True})`). Full 11-way `ROLE:` remains an optional refinement of `own`
+(`search {"t": "paper", "q": "…", "good": true}`). Full 11-way `ROLE:` remains an optional refinement of `own`
 chunks. Design: `chunk-classifier-cascade` (git-only).
 
 ## See also

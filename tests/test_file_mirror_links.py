@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from precis.cli.mirror_links import skill_parents, sync_mirror_links
+from precis.cli.mirror_links import applies_verbs, skill_parents, sync_mirror_links
 from precis.dispatch import Hub
 from precis.handlers._roots import MirrorRoot
 from precis.handlers.markdown import MarkdownHandler
@@ -92,6 +92,18 @@ def _out(store: Store, slug: str, relation: str) -> set[str]:
 def test_parent_key_parses() -> None:
     fm = parse_frontmatter(_skill("precis-x", parent="precis-overview"))
     assert fm.parent == "precis-overview"
+
+
+def test_applies_to_names_verbs_in_either_call_form() -> None:
+    """A skill's ``applies-to:`` relates it to the verb skills it names: in the
+    path form the skills now use, and in the old ``verb(`` spelling."""
+    assert applies_verbs("memory/get, memory/put") == ["get", "put"]
+    assert applies_verbs('job/put (job_type=…); search t="job"') == ["search", "put"]
+    assert applies_verbs('search {"t": "web"}, web/tag') == ["search", "tag"]
+    assert applies_verbs(
+        'get {"path": "handle/get"}; create {"path": "handle/put"}'
+    ) == ["get", "put"]
+    assert applies_verbs("workspace scripts that build se/cad geometry") == []
 
 
 def test_skill_parent_default_rule() -> None:

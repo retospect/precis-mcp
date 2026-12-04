@@ -140,6 +140,7 @@ class _LinkifyKinds(Set[str]):
             isinstance(kind, str)
             and kind not in LOW_SIGNAL_KINDS
             and kind not in NO_REFERENCE_KINDS
+            and kind not in handle_registry.STATIC_SERVED
             and handle_registry.is_known_kind(kind)
         )
 

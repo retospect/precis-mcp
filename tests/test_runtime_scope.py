@@ -227,3 +227,42 @@ def test_registry_entries_valid_and_always_in_known() -> None:
     assert set(SKILL_FAMILIES) >= scope_mod.ALWAYS_IN_FAMILIES
     for name, d in scope_mod.DOMAINS.items():
         assert d.name == name
+
+
+def test_a_dispatch_read_only_serve_is_read_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``--read-only`` stamps the process ``read`` whichever call form it
+    serves, and leaves only the two read tools of the dispatch profile."""
+    from mcp.server.fastmcp import FastMCP
+
+    from precis import server
+    from precis.mcpd import host as host_module
+    from precis.mcpd.host import Host, build_dispatch
+    from precis.mcpd.tools import register_dispatch_tools
+    from tests.mcpd_stub import STUB_KINDS
+
+    host = Host(build_dispatch(dict(STUB_KINDS)))
+    monkeypatch.setattr(host_module, "get_host", lambda: host)
+    monkeypatch.setattr(server, "_mcp_profile", lambda: "dispatch")
+    app = FastMCP("scope")
+    register_dispatch_tools(app, host, offload=server._offload_sync)
+    assert {t.name for t in app._tool_manager.list_tools()} >= {"create", "destroy"}
+    assert current_scope() == "write"
+    server._restrict_to_read_verbs(app)
+    assert current_scope() == "read"
+    assert {t.name for t in app._tool_manager.list_tools()} == {"get", "search"}
+
+
+def test_a_refused_read_only_startup_leaves_the_scope_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The command profile is refused before the process is stamped."""
+    from mcp.server.fastmcp import FastMCP
+
+    from precis import server
+
+    monkeypatch.setattr(server, "_mcp_profile", lambda: "command")
+    with pytest.raises(ValueError, match="typed profile"):
+        server._restrict_to_read_verbs(FastMCP("scope"))
+    assert current_scope() == "write"

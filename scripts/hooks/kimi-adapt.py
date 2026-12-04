@@ -101,7 +101,7 @@ def _block(reason: str) -> None:
 # Kimi Code has no project permission file; the tree's
 # .claude/settings.local.json (written by fleet-authority apply) is
 # enforced here instead. Rule shapes honoured: a bare tool name
-# (mcp__precis__put), Bash(x) exact, Bash(x:*) prefix, Edit(glob) /
+# (mcp__precis__create), Bash(x) exact, Bash(x:*) prefix, Edit(glob) /
 # Write(glob) against the call's file_path — an Edit rule also covers
 # Kimi's Write. Anything else is ignored.
 #
@@ -126,6 +126,9 @@ _FALLBACK_DENY = (
     "mcp__precis__delete",
     "mcp__precis__tag",
     "mcp__precis__link",
+    "mcp__precis__create",
+    "mcp__precis__destroy",
+    "mcp__precis__share",
 )
 
 #: A pane may never rewrite its own enforcement, whatever the deny list

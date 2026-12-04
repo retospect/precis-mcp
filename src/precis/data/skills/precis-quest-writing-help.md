@@ -9,7 +9,7 @@ answers:
   - what's the one-sentence test for a well-written quest?
   - where does the technical detail go if not in the quest itself?
   - why should quests stay few in number?
-applies-to: put (kind='quest') — the judgment call before you call it
+applies-to: quest/put — the judgment call before you call it
 tags: drafting, workflow
 kinds: quest
 status: active
@@ -18,17 +18,16 @@ status: active
 # precis-quest-writing-help — writing a quest that stays a quest
 
 This is the **judgment** companion to [[precis-quest-help]] (the verb
-reference — put/tag/link/get, logbook, the direction tree). That doc
+reference — quest/put, quest/tag, quest/link, quest/get, logbook, the direction tree). That doc
 tells you *how* to call the API once you've decided what to write; this
 one is about **what makes a good striving statement**, and where the
 technical detail that inevitably wants to attach to it should actually
 live.
 
 Wordsmithing the statement against the checklists below doesn't require
-delete + recreate — `edit(kind='quest', id=N, mode='replace',
-text='…')` rewrites the founding text in place, keeping the id, the
-logbook, and every `serves`/`served-by` link intact (`put(id=N,
-text=…)` is a different verb: it only ever *appends* a logbook entry).
+delete + recreate — `create {"path": "quest/edit", "id": "<N>", "mode": "replace", "text": "…"}` rewrites the founding text in place, keeping the id, the
+logbook, and every `serves`/`served-by` link intact (`create {"path": "quest/put", "id": "<N>", "text": "…"}` is a different call: it
+only ever *appends* a logbook entry).
 
 ## The ladder: vision → BHAG → SMART goal
 
@@ -50,7 +49,7 @@ it stops orienting and starts describing one experiment.
 
 The autonomous tick (the coordinator loop [[precis-quest-help]] describes)
 has three bodies, selected by `meta.quest_body` at mint time (or patched
-in later, `edit(kind='quest', id=N, meta={'quest_body': '...'})`):
+in later, `create {"path": "quest/edit", "id": "<N>", "meta": {"quest_body": "..."}}`):
 
 - **materials** (the default — leave `quest_body` unset) — a catalyst/
   materials-discovery search: propose a candidate `structure`, simulate
@@ -157,7 +156,7 @@ same discipline applies here. Before minting a new quest, ask: does
 this **serve** an existing grand quest instead of standing alone?
 
 ```python
-link(kind='quest', id=<new>, target='quest:<grand>', rel='serves')
+create {"path": "quest/link", "id": "<new>", "target": "quest:<grand>", "rel": "serves"}
 ```
 
 A proliferation of unlinked top-level quests is a sign something should

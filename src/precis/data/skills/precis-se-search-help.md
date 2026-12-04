@@ -2,13 +2,13 @@
 id: precis-se-search-help
 family: se
 title: precis — finding and composing se library blocks (search wants=, compose=, the lever family)
-summary: search(kind='se', wants={...}) ranks every library block by its declared capabilities (never a strict filter); search(kind='se', compose={'delta': [...], 'span': [...]}) proposes a rotary unit + arms composition that meets the ask and runs DRC on the composed tree; the lever family is the worked example — read precis-se-help first for the op grammar
+summary: search {"t": "se", "wants": {}} ranks every library block by its declared capabilities (never a strict filter); search {"t": "se", "compose": {"delta": [], "span": []}} proposes a rotary unit + arms composition that meets the ask and runs DRC on the composed tree; the lever family is the worked example — read precis-se-help first for the op grammar
 answers:
   - how do I find a library block that does what I need (a light-driven bistable switch, say)?
   - how do I get precis to propose a composition that meets a delta/span requirement?
   - what is the lever family and how does compose swing= use it?
   - why did the composition proposer return a weaker match instead of nothing?
-applies-to: search(kind='se'); read precis-se-help first for the op grammar
+applies-to: search t="se"; read precis-se-help first for the op grammar
 status: active
 tags: verbs, design
 kinds: se
@@ -18,9 +18,9 @@ kinds: se
 Split from `precis-se-help` 2026-10-13 (size cap). The op grammar, units
 and the checking views are there; this skill is the search half.
 
-## Ranked library search — search(kind='se', wants=…)
+## Ranked library search — `wants`
 
-`search(kind='se', wants={...})` ranks every non-instance block in the
+`search {"t": "se", "wants": {}}` ranks every non-instance block in the
 whole library against a per-attribute wishlist — **never a strict
 filter**: results are always ranked, every row shows each attribute's
 ✓/✗ and its actual value, and an empty result is impossible unless the
@@ -58,21 +58,19 @@ not a property, not a built-in) still scores as a plain miss; the header
 notes it once, never a refusal.
 
 ```python
-search(kind='se', wants={'stimulus': 'light', 'bistable': True,
-       'delta_length': 1.0, 'joining': 'CuAAC'})
+search {"t": "se", "wants": {"stimulus": "light", "bistable": true, "delta_length": 1.0, "joining": "CuAAC"}}
 # 3 library block(s) ranked for wants={...}
 # 1. switch1#dye  3/4  ✓stimulus: light  ✓joining: azide (CuAAC)
 #    ✗bistable: T-type (thermal reverse)  ✓delta_length: 1 nm (component:azo1)
 ```
 
-The winning row instances directly: `edit(kind='se', id=<yours>,
-ops=[{'op':'instance_block','name':'<new>','template':'switch1#dye'}])`
+The winning row instances directly: `create {"path": "se/edit", "id": "<yours>", "ops": [{"op": "instance_block", "name": "<new>", "template": "switch1#dye"}]}`
 — `template` takes the qualified `<design>#<block>` spelling cross-design
 instancing already supports (slice 1).
 
-## Composition proposer — search(kind='se', compose=…)
+## Composition proposer — search {"t": "se", "compose": "<compose>"}
 
-`search(kind='se', compose={'delta': [10, 12], 'span': [40, 50]})`
+`search {"t": "se", "compose": {"delta": [10, 12], "span": [40, 50]}}`
 enumerates **n switches in series + m spacers** over the ranked-search
 library and scores each composition against the box exactly like a
 `wants=` row — never a strict filter, never empty while one switch
@@ -92,7 +90,7 @@ one.
 `precis/src/precis_se/compose.py`.) Facts are star-schema rows, never on
 the block — five ordinary
 `material`/`component` properties (an unknown one mints `proposed`-tier
-on first `put(kind='material', …, property=…)`, no migration):
+on first `create {"path": "material/put", "property": "<property>"}`, no migration):
 `delta_length` (Å; a block with a row is a *switch*), `unit_length`
 (nm; with no `delta_length` the block is a *spacer*),
 `pss_short_fraction` (0–1, photostationary conversion; conditions carry
@@ -108,8 +106,7 @@ persistence length — `stiffness unknown` when there is no row — and
 the switch↔spacer port complementarity (`azide↔alkyne (CuAAC)`).
 
 ```python
-search(kind='se', compose={'delta': [8, 9], 'span': [20, 30]},
-       wants={'stimulus': 'light'})
+search {"t": "se", "compose": {"delta": [8, 9], "span": [20, 30]}, "wants": {"stimulus": "light"}}
 # 1. 3 × azo#u + 2 × rod#u  3/3  ✓delta: 10.2 Å (8.16 Å at PSS 80 % short)
 #    ✓span: 23 nm  ✓stimulus: light  · bistable ✗ (…, τ½ 2 d)
 #    · floppy: span 23 nm > Lp 15 nm (rod#u) · joining: azide↔alkyne (CuAAC)
@@ -117,7 +114,7 @@ search(kind='se', compose={'delta': [8, 9], 'span': [20, 30]},
 
 The Next line is the top row's ops script: `instance_block` × n +
 spacers, alternating, joined by `connect` through the complementary
-ports — paste it into `edit(kind='se', id=<yours>, ops=[…])` and run
+ports — paste it into `create {"path": "se/edit", "id": "<yours>", "ops": []}` and run
 DRC on the composed tree. `compose='<design>#<block>'` (or
 `'<design>#<block>/<from>-><to>'`) reads the box off that block's own
 declared transition `requires=` instead of a literal dict — its

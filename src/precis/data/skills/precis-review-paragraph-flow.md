@@ -7,7 +7,7 @@ answers:
   - how do I check that every paragraph has a topic sentence and a developed body?
   - which block kinds get skipped by the paragraph-flow check?
   - how do I file one flag per broken paragraph?
-applies-to: get (kind='tex'), put (kind='memory')
+applies-to: tex/get, memory/put
 tags: troubleshooting
 kinds: tex, memory
 status: active
@@ -37,11 +37,11 @@ Walk the manuscript paragraph by paragraph. Easiest path:
 
 ```python
 # Get the toc to find every section, then drill into each.
-get(kind="tex", id="main.tex", view="toc")
+get {"path": "tex/get", "id": "main.tex", "view": "toc"}
 
 # For each section file, fetch it block by block:
 for handle in section_handles:
-    block = get(kind="tex", id=handle)
+    block = get {"path": "tex/get", "id": "<handle>"}
     # Block bodies in tex are paragraphs (see precis-tex-help block
     # grammar — blank line is the boundary). Equation environments
     # and figure floats are paragraphs too; skip them — flow doesn't
@@ -85,25 +85,11 @@ that's a missing subhead — flag.
 
 {{include doc:precis-common-reviewer#finding-doesnt-fit-a-synthesis-pass}}
 A paragraph-flow observation is your own read of the prose, not a
-sourced claim, so record it as a `kind='memory'` linked to the
+sourced claim, so record it as a `memory` node linked to the
 reviewed block:
 
 ```python
-put(
-    kind="memory",
-    text="""Paragraph-flow flag in chapters/intro.tex block 4:
-
-Sentence 1: "Carbon nanotubes have been studied since the 1990s."
-Sentence 3 carries the actual claim: "Their ballistic transport at
-room temperature is what makes them candidate transistors."
-
-Severity: MEDIUM — the topic sentence is generic background;
-the paragraph's actual point is buried mid-paragraph. Lift sentence
-3 to the lead and re-paragraph the historical context as a separate
-"Background" paragraph or trim it.""",
-    tags=["topic:paragraph-flow-review"],
-    link="xc<id>",  # the reviewed block's handle, from get() output
-)
+create {"path": "memory/put", "text": "Paragraph-flow flag in chapters/intro.tex block 4:\n\nSentence 1: \"Carbon nanotubes have been studied since the 1990s.\"\nSentence 3 carries the actual claim: \"Their ballistic transport at\nroom temperature is what makes them candidate transistors.\"\n\nSeverity: MEDIUM — the topic sentence is generic background;\nthe paragraph's actual point is buried mid-paragraph. Lift sentence\n3 to the lead and re-paragraph the historical context as a separate\n\"Background\" paragraph or trim it.", "tags": ["topic:paragraph-flow-review"], "link": "xc<id>"}  # link: the reviewed block's handle, from the get output
 ```
 
 Severity guide:

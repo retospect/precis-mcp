@@ -50,7 +50,7 @@
   <div class="border-t border-line-subtle pt-2 text-sm">
     <span class="text-xs uppercase tracking-wide text-fg-subtle">Documents part</span>
     {# Plain C-number: `part` is a catalog kind with no web detail route yet,
-       so this stays text (get(kind='part', id=…) reads it via the MCP). #}
+       so this stays text (get {"path": "part/get", "id": "…"} reads it via the MCP). #}
     <div class="font-mono text-fg-secondary">{{ ds.part_lcsc }}</div>
   </div>
   {% endif %}

@@ -157,7 +157,7 @@ def _conforms(call: ast.Call) -> bool:
         if (
             isinstance(sub, ast.Constant)
             and isinstance(sub.value, str)
-            and "get(kind='skill'" in sub.value
+            and 'get {"path": "skill/get"' in sub.value
         ):
             return True
     return False

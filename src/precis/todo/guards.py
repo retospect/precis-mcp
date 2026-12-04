@@ -48,6 +48,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from precis.errors import BadInput, NotFound
+from precis.mcpd.verbcall import render_verb
 from precis.store._todo_sql import todo_root_sql
 from precis.store.types import Tag
 from precis.utils import handle_registry
@@ -520,11 +521,7 @@ def is_owner(source: str | None = None) -> bool:
 #: ``meta.ask.kind`` closed vocabulary (td541979).
 ASK_KINDS: tuple[str, ...] = ("design-verdict", "ruling", "approval")
 _ASK_KEYS: frozenset[str] = frozenset({"kind", "options", "blocks", "context"})
-_ASK_NEXT = (
-    "put(kind='todo', text='<the question>', tags=['ask-user'], "
-    "meta={'ask': {'kind': 'ruling', 'options': ['yes', 'no'], "
-    "'blocks': 'td<id>' or 'nothing', 'context': '<short>'}})"
-)
+_ASK_NEXT = 'create {"path": "todo/put", "text": "<the question>", "tags": ["ask-user"], "meta": {"ask": {"kind": "ruling", "options": ["yes", "no"], "blocks": "<td<id>|nothing>", "context": "<short>"}}}'
 _ASK_OPTION_CAP = 200
 _ASK_CONTEXT_CAP = 600
 _ASK_MAX_OPTIONS = 12
@@ -722,7 +719,9 @@ def check_parent_exists(store: Store, parent_id: int) -> int:
     if row is None:
         raise NotFound(
             f"parent todo id={parent_id} not found",
-            next=("get(kind='todo', id='/recent') to find the parent's actual id"),
+            next=(
+                'get {"path": "todo/get", "id": "/recent"} to find the parent\'s actual id'
+            ),
         )
     kind, retired_at = row[0], row[1]
     if retired_at is not None:
@@ -763,7 +762,7 @@ def check_job_parent_exists(
     if row is None:
         raise NotFound(
             f"job parent id={parent_id} not found",
-            next="get(kind='todo', id='/recent') to find the parent's actual id",
+            next='get {"path": "todo/get", "id": "/recent"} to find the parent\'s actual id',
         )
     kind, retired_at = row[0], row[1]
     if retired_at is not None:
@@ -1174,10 +1173,11 @@ def check_meta_keys_promotable(meta: dict[str, Any] | None) -> None:
     if extra:
         sorted_allowed = ", ".join(sorted(TAG_META_ALLOWED_KEYS))
         raise BadInput(
-            f"meta key(s) {sorted(extra)} cannot be set via tag(); "
+            f"meta key(s) {sorted(extra)} cannot be set via "
+            'create {"path": "todo/tag"}; '
             f"the promotable allowlist is [{sorted_allowed}]",
             next=(
-                "use put() to set other meta fields (e.g. deliver, "
+                'use create {"path": "todo/put"} to set other meta fields (e.g. deliver, '
                 "workspace) at create time or via a full meta rewrite"
             ),
         )
@@ -1191,7 +1191,7 @@ def check_meta_keys_promotable(meta: dict[str, Any] | None) -> None:
 _FIX_META_KEYS: frozenset[str] = frozenset({"check"})
 
 _FIX_META_NEXT = (
-    "tag(kind='todo', id=N, meta={'fix': {'check': '<line>'}}) — the line "
+    'create {"path": "todo/tag", "id": "<N>", "meta": {"fix": {"check": "<line>"}}} — the line '
     "is the gripe_autoclose grammar: "
     'read <kind> <id> contains "<substring>" · '
     "count <kind> [with <pred>…] <cmp> <n>"
@@ -1313,11 +1313,12 @@ def check_memory_review_done(
     if missing:
         raise BadInput(
             f"memory review needs a current kg-review trust stamp on {', '.join(missing)}",
-            next="record edit(kind='memory', mode='trust') with confidence='considered', "
+            next='record create {"path": "memory/edit", "mode": "trust"} with confidence=\'considered\', '
             "the current expected_sha and reason='kg-review:<model>:<YYYY-MM-DD>:ok|fixed', "
             "then close the todo. If corroboration settled the review without the repo "
-            "check, comment the evidence and use tag(add=['STATUS:done'], "
-            "reason='repo-check-unavailable: <why>')",
+            'check, comment the evidence and use create {"path": "todo/tag", '
+            '"id": "<id>", "add": ["STATUS:done"], '
+            '"reason": "repo-check-unavailable: <why>"}',
         )
 
 
@@ -1443,8 +1444,8 @@ def check_status_done_artifact(
         "no resolved child todos)",
         next=(
             "link from this todo to the produced memory or draft chunk with rel='derived-into' "
-            "OR put(kind='citation', text='<claim>', source_handle='...', ...) "
-            "OR mint subtasks via put(kind='todo', meta={'llm_tier': '<model>'}, ...) "
+            'OR create {"path": "citation/put", "text": "<claim>", "source_handle": "..."} '
+            'OR mint subtasks via create {"path": "todo/put", "meta": {"llm_tier": "<model>"}} '
             "and let them resolve. Yield via ask-user:<question> if blocked. "
             "Halt via halt:<reason> if structurally stuck. STATUS:done means "
             "your deliverable EXISTS — not that you thought about it."
@@ -1655,7 +1656,7 @@ def check_claim_takeover(
     if len(set(claims)) > 1:
         raise BadInput(
             "pass at most one claimed-by: tag per call",
-            next=f"tag(add=['{claims[-1]}'])",
+            next=render_verb("tag", kind, id=ref_id, add=[str(claims[-1])]),
         )
     holder = claims[0]
     with store.pool.connection() as conn:

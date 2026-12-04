@@ -45,7 +45,10 @@ lint is the guard against that authoring error.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
+from typing import Any
 
+from precis.mcpd.calls import extract
 from precis.runtime.scope import Scope
 
 #: H2/H3 heading, capture = (hashes, text).
@@ -79,13 +82,26 @@ _WRITE_SHAPING_ARG_RE = re.compile(
 )
 
 
+#: Legacy verbs that change state (what ``create`` and ``destroy`` carry).
+_WRITE_VERBS = frozenset({"put", "edit", "delete", "tag", "link"})
+
+#: Keys that make a gripe ``put`` more than the ``text=``-only create, as
+#: argument names (the new form's counterpart of ``_WRITE_SHAPING_ARG_RE``).
+_WRITE_SHAPING_KEYS = frozenset(
+    {"id", "link", "unlink", "rel", "tags", "untags", "prio", "new", "observation"}
+)
+
+#: Tools whose calls write; a call of these that cannot be judged is a write.
+_WRITE_TOOLS = frozenset({"create", "destroy"})
+
+
 #: Pointer for a dropped hint set that has no section heading to name
 #: — the ``next=`` refusal line whose every offered step was a write
 #: (``runtime/error.py::render_error``, gr512233 slice 2).
 GENERIC_POINTER = (
     "(write recipe omitted: this connection is read-only. The hinted "
     "steps need a write connection; to report a problem: "
-    "put(kind='gripe', text='...'))"
+    'create {"path": "gripe/put", "text": "..."})'
 )
 
 
@@ -96,20 +112,71 @@ def _pointer(heading: str) -> str:
     return (
         "(write recipe omitted: this connection is read-only. "
         f'"{heading}" needs a write connection; to report a problem: '
-        "put(kind='gripe', text='...'))"
+        'create {"path": "gripe/put", "text": "..."})'
     )
+
+
+def _flat_keys(payload: Mapping[str, Any]) -> set[str]:
+    """Argument names of a legacy payload, including those in ``args``."""
+    keys = set(payload)
+    nested = payload.get("args")
+    if isinstance(nested, Mapping):
+        keys |= set(nested)
+    return keys
+
+
+def _new_form_writes(call: str) -> tuple[bool, str]:
+    """``(is_write, rest)`` for the ``<tool> {json}`` calls in ``call``.
+
+    ``rest`` is ``call`` with every parsed call blanked out, so the legacy
+    patterns do not read the inside of a JSON string. A ``create`` or
+    ``destroy`` call that parses but cannot be judged (a path the wire
+    adapter refuses) counts as a write, and so does a ``create {`` or
+    ``destroy {`` lead whose JSON does not parse: fail closed.
+    """
+    from precis.mcpd.wire import Refusal, route_call
+
+    write = False
+    rest = call
+    for (start, end), tool, path, params in extract(call):
+        rest = rest[:start] + " " * (end - start) + rest[end:]
+        body = dict(params) if path is None else {"path": path, **params}
+        routed = route_call(tool, body)
+        if isinstance(routed, Refusal):
+            write = write or tool in _WRITE_TOOLS
+            continue
+        verb, kind, flat = routed
+        payload = flat if kind is None else {**flat, "kind": kind}
+        if verb not in _WRITE_VERBS:
+            continue
+        if (
+            verb == "put"
+            and payload.get("kind") == "gripe"
+            and not _flat_keys(payload) & _WRITE_SHAPING_KEYS
+        ):
+            continue
+        write = True
+    if not write:
+        write = any(f"{tool} {{" in rest for tool in _WRITE_TOOLS)
+    return write, rest
 
 
 def is_write_call(call: str) -> bool:
     """True when ``call`` leads with a mutating verb.
 
-    The create-only gripe filing (``put(kind='gripe', text=...)`` with no
-    write-shaping kwarg) is the read-only carve-out — ``False`` here, so
-    the slice-2 ``Next:``/hint/``next=`` filters keep it visible.
+    Reads both forms: ``create``/``destroy {"path": "<kind>/<verb>", ...}``
+    and the legacy ``put(kind=..., ...)`` shape. The create-only gripe
+    filing (``create {"path": "gripe/put", "text": ...}`` or
+    ``put(kind='gripe', text=...)`` with no write-shaping argument) is the
+    read-only carve-out — ``False`` here, so the slice-2
+    ``Next:``/hint/``next=`` filters keep it visible.
     """
-    if not _VERB_LEAD_RE.search(call):
+    write, rest = _new_form_writes(call)
+    if write:
+        return True
+    if not _VERB_LEAD_RE.search(rest):
         return False
-    if _GRIPTE_KIND_RE.search(call) and not _WRITE_SHAPING_ARG_RE.search(call):
+    if _GRIPTE_KIND_RE.search(rest) and not _WRITE_SHAPING_ARG_RE.search(rest):
         return False
     return True
 

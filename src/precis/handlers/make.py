@@ -32,6 +32,7 @@ from precis.handlers._slug_ref_shared import (
     render_slug_ref_list,
     resolve_live_slug_ref,
 )
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import Handler, KindSpec
 from precis.response import Response
 
@@ -77,8 +78,8 @@ class MakeHandler(Handler):
             "one step (id='mk<id>'); edit changes text, moves (move=), or "
             "sets status=; delete soft-retires. Steps are addressed "
             "mk<chunk_id>. Blocks attach from the design side: "
-            "link(kind='cad', id=<design>, target='make:<slug>' (whole tree) "
-            "or 'mk<id>' (one step), rel='made-by'). See precis-cad-help."
+            'create {"path": "cad/link", "id": "<design>", "target": "make:<slug>", "rel": "made-by"} (whole tree) '
+            'or create {"path": "cad/link", "id": "<design>", "target": "mk<id>", "rel": "made-by"} (one step). See precis-cad-help.'
         ),
         supports_get=True,
         supports_put=True,
@@ -113,7 +114,12 @@ class MakeHandler(Handler):
         from precis.handlers._placement import RESERVED_PARENT_REL, place_ref
 
         if rel == RESERVED_PARENT_REL:
-            ref = resolve_live_slug_ref(self.store, kind="make", id=str(id).strip())
+            ref = resolve_live_slug_ref(
+                self.store,
+                kind="make",
+                id=str(id).strip(),
+                searchable=self.spec.supports_search,
+            )
             return place_ref(self.store, kind="make", ref=ref, target=target, mode=mode)
         if rel == "related-to" and mode == "remove":
             from precis.utils.link_tag_ops import (
@@ -123,7 +129,9 @@ class MakeHandler(Handler):
             )
 
             target = require_link_target("make", target)
-            ref = resolve_live_slug_ref(self.store, kind="make", id=id)
+            ref = resolve_live_slug_ref(
+                self.store, kind="make", id=id, searchable=self.spec.supports_search
+            )
             n_added, n_removed, proposals = apply_link_ops(
                 self.store, ref.id, link=None, unlink=target, rel=rel
             )
@@ -143,8 +151,8 @@ class MakeHandler(Handler):
             "rel='related-to' with mode='remove' (drop a kept mention edge); "
             "made-by edges are written from the design side",
             next=(
-                "link(kind='cad', id='<design>', target='mk<id>', "
-                "rel='made-by') aligns a block to a step"
+                'create {"path": "cad/link", "id": "<design>", "target": "mk<id>", "rel": "made-by"}'
+                " aligns a block to a step"
             ),
         )
 
@@ -164,7 +172,7 @@ class MakeHandler(Handler):
                 self.store,
                 kind="make",
                 label_plural="make tree(s)",
-                empty_body="no make trees yet — put(kind='make', id='…', title='…')",
+                empty_body='no make trees yet — create {"path": "make/put", "id": "…", "title": "…"}',
             )
         s = str(id).strip()
         if _is_make_chunk_handle(s):
@@ -172,7 +180,7 @@ class MakeHandler(Handler):
             if node is None:
                 raise NotFound(
                     f"make step {s!r} not found",
-                    next="get(kind='make', id='<tree-slug>') lists the current "
+                    next='get {"path": "make/get", "id": "<tree-slug>"} lists the current '
                     "step handles",
                 )
             meta = {k: v for k, v in (node.meta or {}).items() if v is not None}
@@ -180,7 +188,9 @@ class MakeHandler(Handler):
             if meta:
                 body += "\n" + "  ".join(f"{k}={v}" for k, v in sorted(meta.items()))
             return Response(body=body)
-        ref = resolve_live_slug_ref(self.store, kind="make", id=s)
+        ref = resolve_live_slug_ref(
+            self.store, kind="make", id=s, searchable=self.spec.supports_search
+        )
         if view == "links":
             from precis.handlers._links_render import render_links_view
 
@@ -268,8 +278,8 @@ class MakeHandler(Handler):
     ) -> Response:
         if id is None or not str(id).strip():
             raise BadInput(
-                "put(kind='make') requires id= (the make-tree slug)",
-                next="put(kind='make', id='crane-assembly', title='crane assembly order')",
+                'create {"path": "make/put"} requires id= (the make-tree slug)',
+                next='create {"path": "make/put", "id": "crane-assembly", "title": "crane assembly order"}',
             )
         slug = str(id).strip()
         existing = self.store.get_ref(kind="make", id=slug)
@@ -286,16 +296,14 @@ class MakeHandler(Handler):
             return Response(
                 body=(
                     f"created make tree '{slug}' (root {title_chunk.dc}){extra}. "
-                    "Align blocks from the design side: link(kind='cad', "
-                    f"id='<design>', target='make:{slug}', rel='made-by')"
+                    f"Align blocks from the design side: {render_verb('link', 'cad', id='<design>', target=f'make:{slug}', rel='made-by')}"
                 )
             )
         if text is None or not str(text).strip():
             raise BadInput(
                 f"make tree {slug!r} exists — adding a step requires text=",
                 next=(
-                    f"put(kind='make', id={slug!r}, text='press bearing into "
-                    "bore', at={'last': True}, meta={'fixture': 'arbor press'})"
+                    f"{render_verb('put', 'make', id=slug, text='press bearing into bore', at={'last': True}, meta={'fixture': 'arbor press'})}"
                 ),
             )
         added = self._add_steps(existing, text, at, status, meta)
@@ -350,7 +358,7 @@ class MakeHandler(Handler):
         if base is None:
             raise NotFound(
                 f"make step {handle!r} not found",
-                next="get(kind='make', id='<tree-slug>') lists the current "
+                next='get {"path": "make/get", "id": "<tree-slug>"} lists the current '
                 "step handles",
             )
         internal = base.dc
@@ -365,7 +373,7 @@ class MakeHandler(Handler):
                 raise BadInput(
                     f"status must be one of {list(_VALID_STATUS)}",
                     options=list(_VALID_STATUS),
-                    next=f"edit(kind='make', id='mk<id>', status={_VALID_STATUS[0]!r})",
+                    next=f"{render_verb('edit', 'make', id='mk<id>', status=_VALID_STATUS[0])}",
                 )
             self.store.drafts.patch_chunk_meta(internal, {"status": st or None})
             return Response(body=f"marked {base.dc} [{st or 'open'}]")
@@ -373,16 +381,16 @@ class MakeHandler(Handler):
             if not str(text).strip():
                 raise BadInput(
                     "edit text= must be non-empty",
-                    next="edit(kind='make', id='mk<id>', text='<new step text>')",
+                    next='create {"path": "make/edit", "id": "mk<id>", "text": "<new step text>"}',
                 )
             c = self.store.drafts.edit_text(
                 internal, str(text), base_sha=base_sha, kind="make"
             )
             return Response(body=f"edited {(c or base).dc}")
         raise BadInput(
-            "edit(kind='make') requires text= (rewrite), move= "
+            'create {"path": "make/edit"} requires text= (rewrite), move= '
             "(reorder/reparent), or status= (set the step state)",
-            next="edit(kind='make', id='mk<id>', text='…')",
+            next='create {"path": "make/edit", "id": "mk<id>", "text": "…"}',
         )
 
     def delete(
@@ -394,12 +402,14 @@ class MakeHandler(Handler):
             if node is None:
                 raise NotFound(
                     f"make step {s!r} not found",
-                    next="get(kind='make', id='<tree-slug>') lists the current "
+                    next='get {"path": "make/get", "id": "<tree-slug>"} lists the current '
                     "step handles",
                 )
             self.store.drafts.retire_chunk(node.dc, mode=mode, kind="make")
             return Response(body=f"retired {node.dc}")
-        ref = resolve_live_slug_ref(self.store, kind="make", id=s)
+        ref = resolve_live_slug_ref(
+            self.store, kind="make", id=s, searchable=self.spec.supports_search
+        )
         self.store.retire_ref(ref.id)
         return Response(body=f"retired make tree {s!r}")
 
@@ -408,8 +418,8 @@ class MakeHandler(Handler):
     def _require_step(self, id: str | int | None, *, verb: str) -> str:
         if id is None or not _is_make_chunk_handle(str(id)):
             raise BadInput(
-                f"{verb}(kind='make') targets a step — id='mk<chunk_id>'",
-                next=f"{verb}(kind='make', id='mk42', …)",
+                f"{verb} on the make kind targets a step — id='mk<chunk_id>'",
+                next=render_verb(verb, "make", id="mk42"),
             )
         return str(id)
 
@@ -426,7 +436,7 @@ class MakeHandler(Handler):
                 if node is None:
                     raise NotFound(
                         f"at: no make step {anchor!r}",
-                        next="get(kind='make', id='<tree-slug>') lists the "
+                        next='get {"path": "make/get", "id": "<tree-slug>"} lists the '
                         "current step handles",
                     )
                 out[key] = node.dc

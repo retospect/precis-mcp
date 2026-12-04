@@ -13,7 +13,7 @@ _COEF_RE = re.compile(r"^(?P<c>\d+\s*/\s*\d+|\d+\.\d+|\.\d+|\d+)?\s*(?P<sp>.+)$"
 _PHASE_RE = re.compile(r"^(?P<f>.+?)\s*\((?P<p>g|l)\)$")
 _FORMULA_RE = re.compile(r"^[A-Z][A-Za-z0-9()]*$")
 
-_NEXT = "get(kind='rxn', view='energetics', q='NO + 5/2 H2 -> NH3 + H2O')"
+_NEXT = 'get {"path": "rxn/get", "view": "energetics", "q": "NO + 5/2 H2 -> NH3 + H2O"}'
 
 
 @dataclass(frozen=True)

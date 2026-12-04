@@ -34,6 +34,7 @@ from precis.dispatch import Hub
 from precis.errors import BadInput, Denied, NotFound
 from precis.format import render_agent_table, serialize
 from precis.handle_words import pair_residue, to_number, to_words, to_words2
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import ArgsSpec, Handler, KindSpec
 from precis.response import Response
 from precis.spoken_names import spoken_name
@@ -84,19 +85,19 @@ def _page_args(page: Any, page_size: Any) -> tuple[int, int]:
     except (TypeError, ValueError):
         raise BadInput(
             f"page must be a positive integer, got {page!r}",
-            next="get(kind='handle', q='<adjective> <noun>')",
+            next='get {"path": "handle/get", "q": "<adjective> <noun>"}',
         ) from None
     try:
         size = int(page_size) if page_size is not None else _PAGE_SIZE_DEFAULT
     except (TypeError, ValueError):
         raise BadInput(
             f"page_size must be a positive integer ≤ {_PAGE_SIZE_MAX}, got {page_size!r}",
-            next="get(kind='handle', q='<adjective> <noun>', args={'page_size': 20})",
+            next='get {"path": "handle/get", "q": "<adjective> <noun>", "page_size": 20}',
         ) from None
     if not 1 <= size <= _PAGE_SIZE_MAX:
         raise BadInput(
             f"page_size must be a positive integer ≤ {_PAGE_SIZE_MAX}, got {page_size!r}",
-            next="get(kind='handle', q='<adjective> <noun>', args={'page_size': 20})",
+            next='get {"path": "handle/get", "q": "<adjective> <noun>", "page_size": 20}',
         )
     return p, size
 
@@ -120,8 +121,8 @@ class HandleHandler(Handler):
             "three-word form with a clash note instead. id=[...] returns "
             "one 'id = words' line per id. q='amber brave dog' returns "
             "the number; q='brave dog' returns the live refs sharing the "
-            "pair (of_kind= narrows, args={'page': N} pages). "
-            "put(text='on'|'off') pins this "
+            'pair (of_kind= narrows, "page": "<N>" pages). '
+            'create {"path": "handle/put", "text": "<on|off>"} pins this '
             "session's word-handle switch — while on, search and list "
             "rows gain a 'word' column. The words are not accepted as "
             "id= by other kinds. A descriptive q plus "
@@ -158,19 +159,19 @@ class HandleHandler(Handler):
                 raise BadInput(
                     "page=/page_size= page a two-word candidate list, "
                     "not an id= lookup",
-                    next="get(kind='handle', q='<adjective> <noun>', args={'page': 2})",
+                    next='get {"path": "handle/get", "q": "<adjective> <noun>", "page": 2}',
                 )
             if not id:
                 raise BadInput(
                     "handle id list is empty",
-                    next="get(kind='handle', id=648264)",
+                    next='get {"path": "handle/get", "id": 648264}',
                 )
             return Response(body="".join(self._id_line(x, one_line=True) for x in id))
         src = id if id not in (None, "") else q
         if src in (None, ""):
             raise BadInput(
                 "handle needs a number (id=) or words (q=)",
-                next="get(kind='handle', id=648264)",
+                next='get {"path": "handle/get", "id": 648264}',
             )
         text = str(src).strip()
         if text.isdigit():
@@ -178,7 +179,7 @@ class HandleHandler(Handler):
                 raise BadInput(
                     "page=/page_size= page a two-word candidate list, "
                     "not an id= lookup",
-                    next="get(kind='handle', q='<adjective> <noun>', args={'page': 2})",
+                    next='get {"path": "handle/get", "q": "<adjective> <noun>", "page": 2}',
                 )
             return Response(body=self._id_line(text))
         spoken_kind = (args or {}).get("kind") if id in (None, "") else None
@@ -200,7 +201,7 @@ class HandleHandler(Handler):
         if value not in ("on", "off"):
             raise BadInput(
                 "handle put flips the session word-handle switch: text='on' or 'off'",
-                next="put(kind='handle', text='on')",
+                next='create {"path": "handle/put", "text": "on"}',
             )
         on = value == "on"
         scope = word_handle_session.set_enabled(on)
@@ -209,7 +210,7 @@ class HandleHandler(Handler):
                 "word-handle switch needs a live MCP session or a dedicated "
                 "connector credential. Reconnect through OAuth to use the "
                 "switch from stateless HTTP",
-                next="get(kind='handle', id=648264) for one-off conversion "
+                next='get {"path": "handle/get", "id": 648264} for one-off conversion '
                 "(replace 648264 with the ref id)",
             )
         body = f"word handles {value} for this {scope}.\n"
@@ -263,7 +264,7 @@ class HandleHandler(Handler):
         except ValueError as e:
             raise BadInput(
                 f"not a word handle: {e}",
-                next="get(kind='handle', q='amber brave dog')",
+                next='get {"path": "handle/get", "q": "amber brave dog"}',
             ) from None
         return f"{text.lower()} = {number}\n"
 
@@ -284,7 +285,7 @@ class HandleHandler(Handler):
                 raise BadInput(
                     "page=/page_size= page a two-word candidate list, "
                     "not a full word-handle read",
-                    next="get(kind='handle', q='<adjective> <noun>', args={'page': 2})",
+                    next='get {"path": "handle/get", "q": "<adjective> <noun>", "page": 2}',
                 ) from None
             # Not a pair — the full-word parser owns it (3+ words, or
             # its BadInput on malformed input).
@@ -303,7 +304,7 @@ class HandleHandler(Handler):
         if cands is None:
             raise BadInput(
                 "a two-word handle needs a store to resolve which ref it names",
-                next=f"get(kind='handle', q='{to_words(residue)}')",
+                next=f"{render_verb('get', 'handle', q=str(to_words(residue)))}",
             )
         total = self._candidate_count(residue, kind=of_kind) or 0
         if not cands:
@@ -350,12 +351,10 @@ class HandleHandler(Handler):
             )
         )
         if p < pages:
-            kind_arg = f", 'of_kind': {of_kind!r}" if of_kind else ""
             body += render_next_section(
                 [
                     (
-                        f"get(kind='handle', q={pair!r}, "
-                        f"args={{'page': {p + 1}, 'page_size': {size}{kind_arg}}})",
+                        f"{render_verb('get', 'handle', q=pair, page=p + 1, page_size=size, of_kind=of_kind if of_kind else None)}",
                         f"page {p + 1} of {pages}",
                     )
                 ]
@@ -413,7 +412,7 @@ class HandleHandler(Handler):
             raise BadInput(
                 "spoken-name resolution needs a reference kind",
                 options=["paper", "gripe", "todo", "memory"],
-                next="get(kind='handle', q='the Miller paper', args={'kind':'paper'})",
+                next='get {"path": "handle/get", "q": "the Miller paper", "candidate_kind": "paper"}',
             )
         # Nested reads must obey the same credential scope as a direct search.
         from precis.runtime.dispatch import _KIND_GATE
@@ -424,7 +423,7 @@ class HandleHandler(Handler):
         if self.hub.store is None:
             raise NotFound(
                 "spoken-name search needs the reference store",
-                next=f"search(kind={kind!r}, q={text!r})",
+                next=f"{render_verb('search', kind, q=text)}",
             )
         refs = fused_ref_hits(
             self.hub.store, self.hub.embedder, q=text, kind=kind, limit=5
@@ -432,7 +431,7 @@ class HandleHandler(Handler):
         if not refs:
             raise NotFound(
                 f"no spoken-name candidates for {text!r}",
-                next=f"search(kind={kind!r}, q={text!r})",
+                next=f"{render_verb('search', kind, q=text)}",
             )
         rows = []
         for ref in refs:

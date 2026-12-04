@@ -52,6 +52,7 @@ from precis.errors import BadInput, Upstream
 from precis.handlers._cache_base import CacheBackedHandler, FetchResult, _cite_pointer
 from precis.handlers._exclude_closure import resolve_exclude_paper_ids
 from precis.handlers._request_state import RequestState
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import KindSpec
 from precis.response import Response
 from precis.store.types import ChunkInsert
@@ -226,7 +227,7 @@ _S2_429_MESSAGE = (
 )
 _S2_429_NEXT = (
     "retry this call once after ~30 s; do not loop; batch with "
-    "get(kind='semanticscholar', id=[...]) where a batch form exists"
+    'get {"path": "semanticscholar/get", "id": []} where a batch form exists'
 )
 
 
@@ -254,20 +255,20 @@ class SemanticScholarHandler(CacheBackedHandler):
             "title, authors, year, DOI / arXiv id, venue, abstract, "
             "citation count). exclude=['dr…'|'dc…'|paper-slug] drops "
             "papers already cited by a draft/subtree/paper-list — see "
-            "get(kind='skill', id='precis-stubs-help'). OR walk a "
+            'get {"path": "skill/get", "id": "precis-stubs-help"}. OR walk a '
             "known paper's citation graph: id='refs:<paper-id>' lists the "
             "papers it cites, id='cites:<paper-id>' the papers citing "
             "it — each row carrying the DOI to feed a "
-            "put(kind='paper', args={'doi': …}) acquisition stub. A bare DOI "
+            'create {"path": "paper/put", "doi": "<doi>"} acquisition stub. A bare DOI '
             "(id='10.x/y' or 'doi:10.x/y') or an arXiv id (id='arxiv:2510.25380' "
             "or a bare '2510.25380') resolves that one paper via the "
             "lookup endpoint. Or walk the "
             "author graph: id='authors:<paper-id>' lists that paper's "
-            "authors (each with their ORCID — the key into kind='orcid' — "
+            "authors (each with their ORCID — the key into the orcid kind — "
             "h-index, affiliations, senior author flagged), "
             "id='author:<authorId>' that author's works as one compact "
             "table (year/cites/corpus/title/s2-id, ranked by citations, "
-            "capped at 50 by default — args={'complete': True} walks the "
+            'capped at 50 by default — "complete": true walks the '
             "full paginated list, up to 2000, instead)."
         ),
         supports_get=True,
@@ -301,7 +302,7 @@ class SemanticScholarHandler(CacheBackedHandler):
         if not q:
             raise BadInput(
                 "semanticscholar requires a non-empty query",
-                next="get(kind='semanticscholar', id='your search terms')",
+                next='get {"path": "semanticscholar/get", "id": "your search terms"}',
             )
         # Lower-case + collapse whitespace so the same query in
         # different casings shares one cache row. Identifiers under a
@@ -325,7 +326,7 @@ class SemanticScholarHandler(CacheBackedHandler):
                     )
                     raise BadInput(
                         f"semanticscholar {prefix} needs {needs}",
-                        next=f"get(kind='semanticscholar', id='{example}')",
+                        next=f"{render_verb('get', 'semanticscholar', id=str(example))}",
                     )
                 if mode == "author" and _GET_STATE.get().complete:
                     ident = f"{ident}{_AUTHOR_COMPLETE_SUFFIX}"
@@ -509,8 +510,8 @@ class SemanticScholarHandler(CacheBackedHandler):
         lines.append(f"_{counts}._")
         if new_n:
             lines.append(
-                "\nAccept a NEW hit: `put(kind='paper', args={'doi': '<doi>'})` "
-                "(or `args={'arxiv': …}`/`title=`) — mints a DREAM:acquire "
+                '\nAccept a NEW hit: `create {"path": "paper/put", "doi": "<doi>"}` '
+                '(or `"arxiv": "<arxiv>"`/`title=`) — mints a DREAM:acquire '
                 "stub the fetch_oa worker picks up automatically."
             )
         lines.append("")
@@ -679,7 +680,7 @@ class SemanticScholarHandler(CacheBackedHandler):
                         text=(
                             f"Semantic Scholar has no record for {path_id} "
                             "(404). Check the spelling, or try "
-                            "search(kind='semanticscholar', ...) terms."
+                            'search {"t": "semanticscholar"} terms.'
                         ),
                     )
                 ],
@@ -833,7 +834,7 @@ class SemanticScholarHandler(CacheBackedHandler):
             title = f"S2 papers by author {author_id} — {n} works (complete)"
         elif capped:
             n_of = str(total_hint) if total_hint is not None else f"{n}+"
-            note = f"showing {n} of {n_of} — args={{'complete': True}} for all"
+            note = f'showing {n} of {n_of} — "complete": true for all'
             title = f"S2 papers by author {author_id} ({n} shown)"
         else:
             note = f"_{n} works._"
@@ -1047,7 +1048,7 @@ class SemanticScholarHandler(CacheBackedHandler):
             raise Upstream(
                 "Semantic Scholar has no record for that paper id (HTTP 404). "
                 "Check the DOI / arXiv / S2 id you passed after refs:/cites:.",
-                next="search(kind='paper', q='<title words>') for the right "
+                next='search {"t": "paper", "q": "<title words>"} for the right '
                 "DOI/id, then retry with it",
             )
         if resp.status_code != 200:
@@ -1197,11 +1198,11 @@ def _format_author(a: dict[str, Any], *, position: int, n_authors: int) -> str:
     role = " — senior (last) author" if is_senior else ""
     lines: list[str] = [f"## {position + 1}. {name}{role}"]
     if orcid:
-        lines.append(f"_ORCID:_ {orcid} → get(kind='orcid', id='{orcid}')")
+        lines.append(f"_ORCID:_ {orcid} → {render_verb('get', 'orcid', id=str(orcid))}")
     if author_id:
         lines.append(
             f"_S2 author:_ {author_id} → "
-            f"get(kind='semanticscholar', id='author:{author_id}')"
+            f"{render_verb('get', 'semanticscholar', id=f'author:{author_id}')}"
         )
     if h_index is not None:
         lines.append(f"_h-index:_ {h_index}")

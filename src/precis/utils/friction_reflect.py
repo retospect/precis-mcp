@@ -29,15 +29,17 @@ chars) so no junk-rate gauge is needed. Its footer is
 :data:`FRICTION_REFLECTION_RO`: same binary ask, but the filing is
 create-only (the definer function stamps ``source:agent_ro`` +
 ``friction`` + ``agent:<run>`` itself, so no ``tags=``) and it carries
-the FRICTION-block output fallback for when ``put`` is refused — the
-envelope's tier-1 tool deny still blocks ``mcp__precis__put`` under
-``claude -p``, so the block is the ro run's real channel there.
+the FRICTION-block output fallback for when the filing call is refused
+(``put`` under the ``typed`` profile, ``create`` under ``dispatch``), which
+can happen under ``claude -p``, so the block is the ro run's real channel
+there.
 """
 
 from __future__ import annotations
 
 from random import random
 
+from precis.mcpd.verbcall import render_verb
 from precis.utils.env import env_float
 
 # Below this ``--max-turns`` we skip the footer: a tight run should
@@ -69,10 +71,7 @@ If something genuinely did: first check the relevant `precis-*-help`
 skill — does the verb you wanted already exist? If it does, you found
 it; no gripe. If it genuinely does not, file exactly ONE gripe:
 
-    put(kind='gripe',
-        text='<the ideal call you wanted, and the calls you actually '
-             'had to make instead>',
-        tags=['friction', 'friction-model:<your model>'])
+    create {"path": "gripe/put", "text": "<the ideal call you wanted, and the calls you actually had to make instead>", "tags": ["friction", "friction-model:<your model>"]}
 
 If the hourly filing cap refuses the gripe, finish without retrying.
 
@@ -86,10 +85,10 @@ this at the expense of finishing your actual task.
 # "friction: none" default, but the filing is create-only — the definer
 # stamps the tags, so teaching ``tags=`` would just earn a refused call
 # — and it teaches the FRICTION-block output fallback (mechanism (b) of
-# the spec): under ``claude -p`` the envelope's tier-1 deny still blocks
-# ``mcp__precis__put``, and the DB caps a ro run at 3 filings, so a ro
-# agent that can't ``put`` still reports in a shape its rw
-# parent/coordinator can file.
+# the spec): under ``claude -p`` the filing tool (``mcp__precis__put``, or
+# ``mcp__precis__create`` under the ``dispatch`` profile) can still be
+# refused, and the DB caps a ro run at 3 filings, so a ro agent that can't
+# file still reports in a shape its rw parent/coordinator can file.
 FRICTION_REFLECTION_RO = f"""
 
 ────────────────────────────────────────────────────────
@@ -106,9 +105,7 @@ skill — does the verb you wanted already exist? If it does, you found
 it; no gripe. If it genuinely does not, file at most THREE gripes (one
 per pain point):
 
-    put(kind='gripe',
-        text='{RO_FRICTION_PREFIX}<the ideal call you wanted, and the calls '
-             'you actually had to make instead>')
+    {render_verb("put", "gripe", text=f"{RO_FRICTION_PREFIX}<the ideal call you wanted, and the calls you actually had to make instead>")}
 
 Your run is read-only: the server stamps the gripe source:agent_ro +
 friction + agent:<run> itself — do not pass tags=, link= or an id.

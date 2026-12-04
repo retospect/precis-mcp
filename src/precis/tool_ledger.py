@@ -125,6 +125,7 @@ from uuid import uuid4
 
 from precis import worktree_server
 from precis.errors import ResultBudgetExceeded
+from precis.mcpd.calls import extract
 
 if TYPE_CHECKING:
     from precis.store import Store
@@ -671,24 +672,51 @@ _NEXT_SKILL_POINTER_RE = re.compile(r"^get\(\s*kind='skill'")
 _NEXT_KIND_RE = re.compile(r"\bkind='([^']+)'")
 
 
+def _new_form_next(call: str) -> tuple[bool, str | None, str | None] | None:
+    """``next_call_summary``'s answer for a ``<tool> {json}`` line, or
+    ``None`` when ``call`` does not start with a new-form call. The ledger
+    keeps the legacy verb and kind (contract v1), so the call is read back
+    through :func:`precis.mcpd.wire.to_legacy`."""
+    from precis.mcpd.wire import Refusal, to_legacy  # wire imports the tools
+
+    found = extract(call)
+    if not found or found[0][0][0] != 0:
+        return None
+    _, tool, path, params = found[0]
+    legacy = to_legacy(tool, params if path is None else {"path": path, **params})
+    if isinstance(legacy, Refusal):
+        return False, None, None
+    verb, payload = legacy
+    kind = payload.get("kind")
+    if verb == "get" and kind == "skill":
+        return False, None, None
+    return True, verb, kind if isinstance(kind, str) and kind else None
+
+
 def next_call_summary(body: str) -> tuple[bool, str | None, str | None]:
     """``(concrete, verb, kind)`` of the first corrected call an error
     body's ``next:`` lines name — 0325's "did the ack offer a runnable
     fix" measure.
 
-    A ``  next:`` line is concrete when it *is* a call — ``verb(`` with
-    one of the seven surface verbs — and is not the generic doc pointer
-    ``get(kind='skill', …)``: a skill get points at documentation, not
-    at the corrected retry. Prose hints ("to comment: put(…)",
-    "if a skill showed this call …") never match — only a line whose
-    first character starts the call counts. The first concrete line
-    wins: the raise site's own corrected call leads, the
-    dispatcher-appended pointers sort after it.
+    A ``  next:`` line is concrete when it *is* a call — the new
+    ``<tool> {"path": "<kind>/<verb>", ...}`` form or the legacy ``verb(``
+    with one of the seven surface verbs — and is not the generic doc
+    pointer (a ``skill`` get): a skill get points at documentation, not
+    at the corrected retry. ``verb`` and ``kind`` are the legacy words
+    either way. Prose hints ("to comment: put(…)", "if a skill showed
+    this call …") never match — only a line whose first character starts
+    the call counts. The first concrete line wins: the raise site's own
+    corrected call leads, the dispatcher-appended pointers sort after it.
     """
     for line in body.splitlines():
         if not line.startswith("  next: "):
             continue
         call = line.removeprefix("  next: ").strip()
+        summary = _new_form_next(call)
+        if summary is not None:
+            if summary[0]:
+                return summary
+            continue
         m = _NEXT_CALL_RE.match(call)
         if m is None or _NEXT_SKILL_POINTER_RE.match(call):
             continue

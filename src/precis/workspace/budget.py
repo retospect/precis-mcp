@@ -45,7 +45,7 @@ def publish(
     if dref is None:
         raise BadInput(
             f"draft {draft!r} not found",
-            next="create it first: put(kind='draft', id='<slug>', title='…')",
+            next='create it first: create {"path": "draft/put", "id": "<slug>", "title": "…"}',
         )
 
     pref = None
@@ -54,7 +54,7 @@ def publish(
         if pref is None:
             raise BadInput(
                 f"pcb {pcb!r} not found",
-                next="check the slug: search(kind='pcb', q='<name>')",
+                next='check the slug: search {"t": "pcb", "q": "<name>"}',
             )
         with store.pool.connection() as conn:
             rows = conn.execute(
@@ -66,7 +66,7 @@ def publish(
         if unknown:
             raise BadInput(
                 f"net(s) not on pcb {pcb!r}: {', '.join(unknown)}",
-                next="add the net to the board first (put(kind='pcb', ...)), "
+                next='add the net to the board first (create {"path": "pcb/put"}), '
                 "or fix the name",
             )
 

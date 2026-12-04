@@ -14,13 +14,14 @@ from typing import Any
 from precis._result_budget import result_context_cap
 from precis.errors import BadInput
 from precis.format import render_agent_table
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.store import Store, Tag
 from precis.store._tag_filter import PAPER_ACCESS_FILTERS, build_tag_filter
 from precis.utils import handle_registry
 from precis.utils.next_block import render_next_section
 
-_NEXT = "search(kind='memory', view='reads', args={'sort': 'reads', 'page': 1})"
+_NEXT = 'search {"t": "memory", "view": "reads", "sort": "reads", "page": 1}'
 _SORTS = {
     "reads": "n_agent::numeric + n_human",
     "size": "body_chars",
@@ -260,12 +261,19 @@ def render_reads(
         args["include_ref_ids"] = include_ref_ids
     if exclude_ref_ids:
         args["exclude_ref_ids"] = exclude_ref_ids
-    tags_echo = f", tags={tags!r}" if tags else ""
     if len(records) > page_size:
         body += render_next_section(
             [
                 (
-                    f"search(kind='memory', view='reads'{tags_echo}, args={args!r})",
+                    f"{
+                        render_verb(
+                            'search',
+                            'memory',
+                            view='reads',
+                            tags=tags or None,
+                            args=args,
+                        )
+                    }",
                     "next page",
                 )
             ]
@@ -282,7 +290,15 @@ def render_reads(
         raise BadInput(
             "memory reads page exceeds the result byte budget; no partial page returned",
             next=recovery
-            + f"search(kind='memory', view='reads'{tags_echo}, args={args!r})",
+            + f"{
+                render_verb(
+                    'search',
+                    'memory',
+                    view='reads',
+                    tags=tags or None,
+                    args=args,
+                )
+            }",
         )
     return Response(
         body=body,

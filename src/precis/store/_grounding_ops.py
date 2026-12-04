@@ -47,6 +47,7 @@ from precis.store.revision_context import (
     revision_context,
 )
 from precis.utils import handle_registry
+from precis.utils.callform import render_verb
 
 GroundingType = Literal["defined", "sourced", "verified"]
 STORED_GROUNDINGS: tuple[str, ...] = ("defined", "sourced", "verified")
@@ -336,7 +337,10 @@ class GroundingsMixin:
                         f"{RULE_DEFINED_NOT_CONSIDERED}: {target_kind} "
                         f"{target_id} is not considered — a definition is a "
                         "considered act, not a hunch",
-                        next="record the consider act first (edit(mode='trust'))",
+                        next=(
+                            "record the consider act first "
+                            '(create {"path": "<kind>/edit", "mode": "trust"})'
+                        ),
                     )
                 sha_row = c.execute(
                     "SELECT precis_trust_subject_sha(%s, %s)",
@@ -487,8 +491,22 @@ class GroundingsMixin:
                 raise BadInput(
                     f"{RULE_ADMIT_NOT_CONSIDERED}: {kind} {ref_id} is "
                     f"{confidence}, not considered",
-                    next="record the consider act: edit(mode='trust', "
-                    "args={'trust': {'confidence': 'considered', …}})",
+                    next=(
+                        "record the consider act: "
+                        + render_verb(
+                            "edit",
+                            kind,
+                            id=ref_id,
+                            mode="trust",
+                            args={
+                                "trust": {
+                                    "confidence": "considered",
+                                    "reason": "<reason>",
+                                    "expected_sha": "<expected_sha>",
+                                }
+                            },
+                        )
+                    ),
                 )
             sha = self.trust_state("ref", ref_id, conn=c)
             assert sha is not None and sha.sha is not None

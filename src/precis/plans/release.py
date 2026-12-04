@@ -79,6 +79,7 @@ import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
+from precis.mcpd.verbcall import render_verb
 from precis.plans.gates import (
     CI_VERDICTS_KEY,
     PROD_HEAD_KEY,
@@ -387,7 +388,7 @@ def approval_body(rn: str) -> str:
         "Deploy this plan's release only if its CI verdict is green; this "
         "ask is blocked until the verdict gate passes, so do not answer "
         "while it is open. Then answer with "
-        f"put(kind='todo', id=<this>, text='answer: deploy {rn}') and close "
+        f"{render_verb('put', 'todo', id='<this>', text=f'answer: deploy {rn}')} and close "
         "this todo; 'hold' (or any other answer) deploys nothing."
     )
 

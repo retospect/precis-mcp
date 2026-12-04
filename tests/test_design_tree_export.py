@@ -121,7 +121,7 @@ def test_joint_leaf_param_unknown_refused(fixture_export: dict[str, Any]) -> Non
     assert "options:" in msg and "next:" in msg
     assert "join/service/pinned" in msg  # known leaves listed
     # the lookup hint names the meta.dtree.id search, not a bare get
-    assert "search(kind='finding'" in msg
+    assert 'search {"t": "finding"' in msg
 
 
 def test_joint_leaf_param_options_capped(monkeypatch: pytest.MonkeyPatch) -> None:

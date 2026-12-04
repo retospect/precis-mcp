@@ -3127,7 +3127,7 @@ def _router_nudge(store: Store, cls: str, fingerprint: str) -> str:
     if cls == "tracked-source":
         return (
             "this alert source has no other owner — read the alert "
-            "(get(kind='alert', id='<source>/<fingerprint>')) for the "
+            '(get {"path": "alert/get", "id": "<source>/<fingerprint>"}) for the '
             "cause. Repeat raises dedup onto this gripe, and it auto-closes "
             "when the alert clears."
         )

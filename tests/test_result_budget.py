@@ -71,7 +71,7 @@ def test_unset_context_cap_over_transport_cap_returns_head_outline(
         verb="get",
         kind="memory",
         context_limited=True,
-        targeted_hint="get(kind='memory', id='me1~part-11')",
+        targeted_hint='get {"path": "memory/get", "id": "me1~part-11"}',
         read="single",
     )
     assert len(out.encode("utf-8")) <= DEFAULT_MAX_BODY_BYTES
@@ -79,7 +79,7 @@ def test_unset_context_cap_over_transport_cap_returns_head_outline(
     assert "… truncated: showing" in out
     assert "outline:" in out
     assert "part 11" in out
-    assert "next: get(kind='memory', id='me1~part-11')" in out
+    assert 'next: get {"path": "memory/get", "id": "me1~part-11"}' in out
 
 
 def test_single_read_returns_head_outline_and_footer(
@@ -92,7 +92,7 @@ def test_single_read_returns_head_outline_and_footer(
         verb="get",
         kind="skill",
         context_limited=True,
-        targeted_hint="get(kind='skill', id='precis-search-help/toc')",
+        targeted_hint='get {"path": "skill/get", "id": "precis-search-help/toc"}',
         read="single",
         outline="precis-search-help~0\t3kB\nprecis-search-help~1",
     )
@@ -100,8 +100,30 @@ def test_single_read_returns_head_outline_and_footer(
     assert "… truncated: showing" in out
     assert "outline:" in out
     assert "precis-search-help~0\t3kB" in out
-    assert "next: get(kind='skill', id='precis-search-help/toc')" in out
+    assert 'next: get {"path": "skill/get", "id": "precis-search-help/toc"}' in out
     assert "more(cursor=" not in out
+
+
+def test_kind_without_search_gets_no_search_next_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A kind with no search has no search wrapper, so the generic recovery
+    names none; a handler-supplied hint still earns its line."""
+    monkeypatch.setenv("PRECIS_TOOL_RESULT_CONTEXT_BYTES", "4096")
+    body = "\n".join(f"line {i} of prose" for i in range(1, 400))
+    kwargs: dict[str, Any] = {
+        "verb": "get",
+        "kind": "schema",
+        "context_limited": True,
+        "read": "single",
+        "searchable": False,
+    }
+    out = fit_result_body(body, targeted_hint=None, **kwargs)
+    assert "… truncated: showing" in out
+    assert "next:" not in out
+    assert "search" not in out
+    hinted = fit_result_body(body, targeted_hint='get {"path": "schema/get"}', **kwargs)
+    assert 'next: get {"path": "schema/get"}' in hinted
 
 
 def is_error_free_truncation(out: str, cap: int) -> bool:
@@ -133,11 +155,11 @@ def test_explicit_read_over_transport_cap_names_rest(
         verb="get",
         kind="paper",
         context_limited=True,
-        targeted_hint="get(id='pa5~2..3')",
+        targeted_hint='get {"path": "paper/get", "id": "pa5~2..3"}',
         read="explicit",
     )
     assert "chunk line 1" in out
-    assert "rest: get(id='pa5~2..3')" in out
+    assert 'rest: get {"path": "paper/get", "id": "pa5~2..3"}' in out
     assert len(out.encode("utf-8")) <= 500
 
 
@@ -327,7 +349,7 @@ def test_skill_card_over_cap_returns_head_and_outline(
         verb="get",
         kind="skill",
         context_limited=True,
-        targeted_hint="get(kind='skill', id='precis-search-help/toc')",
+        targeted_hint='get {"path": "skill/get", "id": "precis-search-help/toc"}',
         read="single",
     )
     assert "… truncated: showing" in out
@@ -454,9 +476,11 @@ def test_paper_range_over_transport_names_rest_once(
     )
     assert is_error is False
     assert body.count("rest:") == 1
-    assert re.search(rf"rest: get\(id='pa{ref.id}~\d+(?:\.\.7)?'\)", body), body
+    assert re.search(
+        rf'rest: get \{{"path": "paper/get", "id": "pa{ref.id}~\d+(?:\.\.7)?"\}}', body
+    ), body
     assert len(body.encode("utf-8")) <= 3400
-    assert "rest: search(" not in body  # no doubled generic rest line
+    assert "rest: search {" not in body  # no doubled generic rest line
 
 
 def test_draft_get_over_cap_returns_head_not_error(
@@ -1066,7 +1090,7 @@ def test_batch_body_read_stated_max_bytes_past_frame_cap(
             [
                 ChunkInsert(
                     ord=0,
-                    text=f"## node {i}\n\n" + f"stated prose {i} " * 250,
+                    text=f"## node {i}\n\n" + f"stated prose {i} " * 240,
                     meta={"chunk_kind": "memory_body"},
                 )
             ],
@@ -1180,7 +1204,7 @@ def test_max_bytes_refuses_before_routing(
         payload["q"] = extras.pop("q")
     body, is_error = runtime.dispatch_with_status("get", payload)
     assert is_error is True
-    assert "max_bytes': N} applies to explicit ID lists" in body
+    assert '"max_bytes": "<N>" applies to explicit ID lists' in body
 
 
 @pytest.mark.parametrize(
@@ -1261,7 +1285,7 @@ def test_max_bytes_bounds_each_batch_route(
         assert is_error is False, body
         assert body.count(block) == 2
         assert "1 more — next:" in body
-        assert "'max_bytes': 4500" in body
+        assert '"max_bytes": 4500' in body
         assert 3000 < len(body.encode("utf-8")) <= 4500
 
 

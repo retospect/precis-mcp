@@ -1,0 +1,1406 @@
+[
+ {
+  "id": "get-basic",
+  "kind": "translate",
+  "rule": "table",
+  "old": "get(kind='memory', id='me1')",
+  "new": "get {\"path\": \"memory/get\", \"id\": \"me1\"}"
+ },
+ {
+  "id": "put-to-create",
+  "kind": "translate",
+  "rule": "table",
+  "old": "put(kind='memory', text='x')",
+  "new": "create {\"path\": \"memory/put\", \"text\": \"x\"}"
+ },
+ {
+  "id": "edit-to-create",
+  "kind": "translate",
+  "rule": "table",
+  "old": "edit(kind='todo', id='td5', text='y')",
+  "new": "create {\"path\": \"todo/edit\", \"id\": \"td5\", \"text\": \"y\"}"
+ },
+ {
+  "id": "tag-to-create",
+  "kind": "translate",
+  "rule": "table",
+  "old": "tag(kind='gripe', id='gr1', add=['a'])",
+  "new": "create {\"path\": \"gripe/tag\", \"id\": \"gr1\", \"add\": [\"a\"]}"
+ },
+ {
+  "id": "link-to-create",
+  "kind": "translate",
+  "rule": "table",
+  "old": "link(kind='paper', id='pa1', target='fi2', rel='cites')",
+  "new": "create {\"path\": \"paper/link\", \"id\": \"pa1\", \"target\": \"fi2\", \"rel\": \"cites\"}"
+ },
+ {
+  "id": "delete-to-destroy",
+  "kind": "translate",
+  "rule": "table",
+  "old": "delete(kind='finding', id='fi3')",
+  "new": "destroy {\"path\": \"finding/delete\", \"id\": \"fi3\"}"
+ },
+ {
+  "id": "search-t",
+  "kind": "translate",
+  "rule": "table",
+  "old": "search(kind='paper', q='x')",
+  "new": "search {\"t\": \"paper\", \"q\": \"x\"}"
+ },
+ {
+  "id": "search-list",
+  "kind": "translate",
+  "rule": "table",
+  "old": "search(kind='paper,web', q='x')",
+  "new": "search {\"t\": \"paper,web\", \"q\": \"x\"}"
+ },
+ {
+  "id": "search-star",
+  "kind": "translate",
+  "rule": "table",
+  "old": "search(kind='*', q='x')",
+  "new": "search {\"q\": \"x\"}"
+ },
+ {
+  "id": "search-all",
+  "kind": "translate",
+  "rule": "table",
+  "old": "search(kind='all', q='x')",
+  "new": "search {\"q\": \"x\"}"
+ },
+ {
+  "id": "search-nokind",
+  "kind": "translate",
+  "rule": "table",
+  "old": "search(q='x')",
+  "new": "search {\"q\": \"x\"}"
+ },
+ {
+  "id": "search-source",
+  "kind": "translate",
+  "rule": "table",
+  "old": "search(kind='source', q='x')",
+  "new": "search {\"t\": \"source\", \"q\": \"x\"}"
+ },
+ {
+  "id": "hyphen-kind",
+  "kind": "translate",
+  "rule": "table",
+  "old": "get(kind='perplexity-research', id='pr1')",
+  "new": "get {\"path\": \"perplexity-research/get\", \"id\": \"pr1\"}"
+ },
+ {
+  "id": "kind-from-handle",
+  "kind": "translate",
+  "rule": "table",
+  "old": "get(id='pa12', view='toc')",
+  "new": "get {\"path\": \"paper/get\", \"id\": \"pa12\", \"view\": \"toc\"}"
+ },
+ {
+  "id": "kind-from-chunk-handle",
+  "kind": "translate",
+  "rule": "table",
+  "old": "get(id='pc345')",
+  "new": "get {\"path\": \"paper/get\", \"id\": \"pc345\"}"
+ },
+ {
+  "id": "kind-from-plugin-handle",
+  "kind": "translate",
+  "rule": "table",
+  "old": "get(id='pw7')",
+  "new": "get {\"path\": \"pathway/get\", \"id\": \"pw7\"}"
+ },
+ {
+  "id": "kind-from-handle-list",
+  "kind": "translate",
+  "rule": "table",
+  "old": "tag(id=['me1', 'me2'], add=['x'])",
+  "new": "create {\"path\": \"memory/tag\", \"id\": [\"me1\", \"me2\"], \"add\": [\"x\"]}"
+ },
+ {
+  "id": "kind-from-placeholder-handle",
+  "kind": "translate",
+  "rule": "table",
+  "old": "edit(id='fi<id>', text='x')",
+  "new": "create {\"path\": \"finding/edit\", \"id\": \"fi<id>\", \"text\": \"x\"}"
+ },
+ {
+  "id": "kind-from-colon",
+  "kind": "translate",
+  "rule": "table",
+  "old": "get(id='memory:5')",
+  "new": "get {\"path\": \"memory/get\", \"id\": \"5\"}"
+ },
+ {
+  "id": "kind-from-sigil-draft",
+  "kind": "translate",
+  "rule": "table",
+  "old": "get(id='¶intro')",
+  "new": "get {\"path\": \"draft/get\", \"id\": \"¶intro\"}"
+ },
+ {
+  "id": "kind-from-sigil-paper",
+  "kind": "translate",
+  "rule": "table",
+  "old": "get(id='§wu22c~3')",
+  "new": "get {\"path\": \"paper/get\", \"id\": \"wu22c~3\"}"
+ },
+ {
+  "id": "explicit-kind-wins",
+  "kind": "translate",
+  "rule": "table",
+  "old": "get(kind='paper', id='me1')",
+  "new": "get {\"path\": \"paper/get\", \"id\": \"me1\"}"
+ },
+ {
+  "id": "R1-args-spliced-in-place",
+  "kind": "translate",
+  "rule": "R1",
+  "old": "put(kind='memory', text='x', args={'under': 'tn1', 'n': 2}, tags=['a'])",
+  "new": "create {\"path\": \"memory/put\", \"text\": \"x\", \"under\": \"tn1\", \"n\": 2, \"tags\": [\"a\"]}"
+ },
+ {
+  "id": "R1-json-values",
+  "kind": "translate",
+  "rule": "R1",
+  "old": "put(kind='x', a=True, b=False, c=None, d=(1, 2), e=-3, f=1.5, g={'k': None})",
+  "new": "create {\"path\": \"x/put\", \"a\": true, \"b\": false, \"d\": [1, 2], \"e\": -3, \"f\": 1.5, \"g\": {\"k\": null}}"
+ },
+ {
+  "id": "R1-unicode-kept",
+  "kind": "translate",
+  "rule": "R1",
+  "old": "get(kind='memory', q='café — ü')",
+  "new": "get {\"path\": \"memory/get\", \"q\": \"café — ü\"}"
+ },
+ {
+  "id": "R1-string-concat",
+  "kind": "translate",
+  "rule": "R1",
+  "old": "put(kind='memory', text='a ' 'b' + 'c')",
+  "new": "create {\"path\": \"memory/put\", \"text\": \"a bc\"}"
+ },
+ {
+  "id": "R1-double-quotes",
+  "kind": "translate",
+  "rule": "R1",
+  "old": "get(kind=\"memory\", id=\"me1\")",
+  "new": "get {\"path\": \"memory/get\", \"id\": \"me1\"}"
+ },
+ {
+  "id": "R2-collision",
+  "kind": "translate",
+  "rule": "R2",
+  "old": "get(kind='memory', id='me1', args={'id': 'x'})",
+  "reason": "collision:id"
+ },
+ {
+  "id": "R2-kind-in-args-no-collision",
+  "kind": "translate",
+  "rule": "R2",
+  "old": "get(kind='handle', args={'kind': 'memory'})",
+  "new": "get {\"path\": \"handle/get\", \"candidate_kind\": \"memory\"}"
+ },
+ {
+  "id": "R3-cad-path",
+  "kind": "translate",
+  "rule": "R3",
+  "old": "get(kind='cad', id='ca1', args={'path': '/x.step'})",
+  "new": "get {\"path\": \"cad/get\", \"id\": \"ca1\", \"file_path\": \"/x.step\"}"
+ },
+ {
+  "id": "R3-datasheet-put-path",
+  "kind": "translate",
+  "rule": "R3",
+  "old": "put(kind='datasheet', path='/d.pdf')",
+  "new": "create {\"path\": \"datasheet/put\", \"file_path\": \"/d.pdf\"}"
+ },
+ {
+  "id": "R3-se-get",
+  "kind": "translate",
+  "rule": "R3",
+  "old": "get(kind='se', id='se1', args={'path': '/a', 'from': 'x', 'with': 'y', 'kind': 'n'})",
+  "new": "get {\"path\": \"se/get\", \"id\": \"se1\", \"file_path\": \"/a\", \"from_\": \"x\", \"with_\": \"y\", \"node_kind\": \"n\"}"
+ },
+ {
+  "id": "R3-structure-from-with",
+  "kind": "translate",
+  "rule": "R3",
+  "old": "get(kind='structure', args={'from': 'a', 'with': 'b'})",
+  "new": "get {\"path\": \"structure/get\", \"from_\": \"a\", \"with_\": \"b\"}"
+ },
+ {
+  "id": "R3-pcb-put-from",
+  "kind": "translate",
+  "rule": "R3",
+  "old": "put(kind='pcb', args={'from': 'U1'})",
+  "new": "create {\"path\": \"pcb/put\", \"from_\": \"U1\"}"
+ },
+ {
+  "id": "R3-pathway-class",
+  "kind": "translate",
+  "rule": "R3",
+  "old": "get(kind='pathway', args={'class': 'x'})",
+  "new": "get {\"path\": \"pathway/get\", \"class_\": \"x\"}"
+ },
+ {
+  "id": "R3-quest-class",
+  "kind": "translate",
+  "rule": "R3",
+  "old": "get(kind='quest', args={'class': 'x'})",
+  "new": "get {\"path\": \"quest/get\", \"class_\": \"x\"}"
+ },
+ {
+  "id": "R3-handle-kind",
+  "kind": "translate",
+  "rule": "R3",
+  "old": "get(kind='handle', q='otter', args={'kind': 'memory'})",
+  "new": "get {\"path\": \"handle/get\", \"q\": \"otter\", \"candidate_kind\": \"memory\"}"
+ },
+ {
+  "id": "R3-reserved-path-elsewhere",
+  "kind": "translate",
+  "rule": "R3",
+  "old": "get(kind='memory', path='x')",
+  "reason": "reserved-key:path"
+ },
+ {
+  "id": "R3-reserved-t",
+  "kind": "translate",
+  "rule": "R3",
+  "old": "get(kind='memory', args={'t': 1})",
+  "reason": "reserved-key:t"
+ },
+ {
+  "id": "R3-reserved-calls",
+  "kind": "translate",
+  "rule": "R3",
+  "old": "get(kind='memory', calls=[1])",
+  "reason": "reserved-key:calls"
+ },
+ {
+  "id": "R4-calc-q",
+  "kind": "translate",
+  "rule": "R4",
+  "old": "get(kind='calc', q='3 ft to m')",
+  "new": "get {\"path\": \"calc/eval\", \"q\": \"3 ft to m\"}"
+ },
+ {
+  "id": "R4-calc-id",
+  "kind": "translate",
+  "rule": "R4",
+  "old": "get(kind='calc', id='3 ft to m')",
+  "new": "get {\"path\": \"calc/eval\", \"q\": \"3 ft to m\"}"
+ },
+ {
+  "id": "R4-calc-int-id",
+  "kind": "translate",
+  "rule": "R4",
+  "old": "get(kind='calc', id=255)",
+  "new": "get {\"path\": \"calc/eval\", \"q\": \"255\"}"
+ },
+ {
+  "id": "R4-calc-view-dropped",
+  "kind": "translate",
+  "rule": "R4",
+  "old": "get(kind='calc', q='x', view='rad')",
+  "new": "get {\"path\": \"calc/eval\", \"q\": \"x\"}"
+ },
+ {
+  "id": "R4-calc-empty",
+  "kind": "translate",
+  "rule": "R4",
+  "old": "get(kind='calc', view='rad')",
+  "new": "get {\"path\": \"calc/eval\"}"
+ },
+ {
+  "id": "R4-time-now",
+  "kind": "translate",
+  "rule": "R4",
+  "old": "get(kind='time', view='x')",
+  "new": "get {\"path\": \"time/at\", \"view\": \"x\"}"
+ },
+ {
+  "id": "R4-time-at",
+  "kind": "translate",
+  "rule": "R4",
+  "old": "get(kind='time', q='in 3 hours', args={'to': 'Asia/Tokyo', 'from': 'Europe/Zurich'})",
+  "new": "get {\"path\": \"time/at\", \"q\": \"in 3 hours\", \"to\": \"Asia/Tokyo\", \"zone\": \"Europe/Zurich\"}"
+ },
+ {
+  "id": "R4-time-window-phrase",
+  "kind": "translate",
+  "rule": "R4",
+  "old": "get(kind='time', q='last week')",
+  "new": "get {\"path\": \"time/window\", \"q\": \"last week\"}"
+ },
+ {
+  "id": "R4-time-window-range",
+  "kind": "translate",
+  "rule": "R4",
+  "old": "get(kind='time', q='2026-10-01..2026-10-15')",
+  "new": "get {\"path\": \"time/window\", \"q\": \"2026-10-01..2026-10-15\"}"
+ },
+ {
+  "id": "R4-time-id-alias",
+  "kind": "translate",
+  "rule": "R4",
+  "old": "get(kind='time', id='tomorrow 9am')",
+  "new": "get {\"path\": \"time/at\", \"q\": \"tomorrow 9am\"}"
+ },
+ {
+  "id": "R4-time-q-placeholder",
+  "kind": "translate",
+  "rule": "R4",
+  "old": "get(kind='time', q='<when>')",
+  "new": "get {\"path\": \"time/at\", \"q\": \"<when>\"}"
+ },
+ {
+  "id": "R4-random-block",
+  "kind": "translate",
+  "rule": "R4",
+  "old": "get(kind='random')",
+  "new": "get {\"path\": \"random/get\"}"
+ },
+ {
+  "id": "R4-random-slug",
+  "kind": "translate",
+  "rule": "R4",
+  "old": "get(kind='random', view='slug', args={'len': 8})",
+  "new": "get {\"path\": \"random/slug\", \"len\": 8}"
+ },
+ {
+  "id": "R4-random-slug-alphabet",
+  "kind": "translate",
+  "rule": "R4",
+  "old": "get(kind='random', view='slug', args={'len': 6, 'alphabet': 'lower'})",
+  "new": "get {\"path\": \"random/slug\", \"len\": 6, \"alphabet\": \"lower\"}"
+ },
+ {
+  "id": "R4-chem-get",
+  "kind": "translate",
+  "rule": "R4",
+  "old": "get(kind='chem', id='aspirin')",
+  "new": "get {\"path\": \"chem/get\", \"id\": \"aspirin\"}"
+ },
+ {
+  "id": "R5-view-fisheye",
+  "kind": "translate",
+  "rule": "R5",
+  "old": "get(kind='memory', id='me1', view='fisheye')",
+  "new": "get {\"path\": \"memory/get\", \"id\": \"me1\", \"extent\": \"fisheye\"}"
+ },
+ {
+  "id": "R5-view-kwd",
+  "kind": "translate",
+  "rule": "R5",
+  "old": "get(id='pa1', view='kwd')",
+  "new": "get {\"path\": \"paper/get\", \"id\": \"pa1\", \"extent\": \"kwd\"}"
+ },
+ {
+  "id": "R5-view-recall",
+  "kind": "translate",
+  "rule": "R5",
+  "old": "get(id='pa1', view='fisheye+1hop+recall')",
+  "new": "get {\"path\": \"paper/get\", \"id\": \"pa1\", \"extent\": \"fisheye+1hop+recall\"}"
+ },
+ {
+  "id": "R5-view-toc-stays",
+  "kind": "translate",
+  "rule": "R5",
+  "old": "get(id='pa1', view='toc')",
+  "new": "get {\"path\": \"paper/get\", \"id\": \"pa1\", \"view\": \"toc\"}"
+ },
+ {
+  "id": "R5-both-equal",
+  "kind": "translate",
+  "rule": "R5",
+  "old": "get(id='pa1', view='fisheye', extent='fisheye')",
+  "new": "get {\"path\": \"paper/get\", \"id\": \"pa1\", \"extent\": \"fisheye\"}"
+ },
+ {
+  "id": "R5-both-differ-left",
+  "kind": "translate",
+  "rule": "R5",
+  "old": "get(id='pa1', view='kwd', extent='fisheye')",
+  "new": "get {\"path\": \"paper/get\", \"id\": \"pa1\", \"view\": \"kwd\", \"extent\": \"fisheye\"}"
+ },
+ {
+  "id": "R5-not-on-search",
+  "kind": "translate",
+  "rule": "R5",
+  "old": "search(kind='paper', view='summary')",
+  "new": "search {\"t\": \"paper\", \"view\": \"summary\"}"
+ },
+ {
+  "id": "R6-k",
+  "kind": "translate",
+  "rule": "R6",
+  "old": "search(kind='paper', q='x', k=5)",
+  "new": "search {\"t\": \"paper\", \"q\": \"x\", \"page_size\": 5}"
+ },
+ {
+  "id": "R6-limit",
+  "kind": "translate",
+  "rule": "R6",
+  "old": "search(kind='paper', q='x', limit=7)",
+  "new": "search {\"t\": \"paper\", \"q\": \"x\", \"page_size\": 7}"
+ },
+ {
+  "id": "R6-offset-zero-dropped",
+  "kind": "translate",
+  "rule": "R6",
+  "old": "search(kind='paper', q='x', offset=0)",
+  "new": "search {\"t\": \"paper\", \"q\": \"x\"}"
+ },
+ {
+  "id": "R6-offset-left",
+  "kind": "translate",
+  "rule": "R6",
+  "old": "search(kind='paper', q='x', offset=20)",
+  "new": "search {\"t\": \"paper\", \"q\": \"x\", \"offset\": 20}"
+ },
+ {
+  "id": "R6-nested-limit-kept",
+  "kind": "translate",
+  "rule": "R6",
+  "old": "search(kind='paper', args={'limit': 5})",
+  "new": "search {\"t\": \"paper\", \"limit\": 5}"
+ },
+ {
+  "id": "R6-not-on-get",
+  "kind": "translate",
+  "rule": "R6",
+  "old": "get(kind='memory', id='me1', limit=5)",
+  "new": "get {\"path\": \"memory/get\", \"id\": \"me1\", \"limit\": 5}"
+ },
+ {
+  "id": "R6-page-size-collision",
+  "kind": "translate",
+  "rule": "R6",
+  "old": "search(kind='paper', k=5, page_size=10)",
+  "reason": "collision:page_size"
+ },
+ {
+  "id": "R7-placeholder-string",
+  "kind": "translate",
+  "rule": "R7",
+  "old": "get(kind='memory', id='me<N>')",
+  "new": "get {\"path\": \"memory/get\", \"id\": \"me<N>\"}"
+ },
+ {
+  "id": "R7-bare-placeholder",
+  "kind": "translate",
+  "rule": "R7",
+  "old": "put(kind='memory', text=<the text>)",
+  "new": "create {\"path\": \"memory/put\", \"text\": \"<the text>\"}"
+ },
+ {
+  "id": "R7-bare-name",
+  "kind": "translate",
+  "rule": "R7",
+  "old": "edit(kind='todo', id=todo_id, text='x')",
+  "new": "create {\"path\": \"todo/edit\", \"id\": \"<todo_id>\", \"text\": \"x\"}"
+ },
+ {
+  "id": "R7-ellipsis-value",
+  "kind": "translate",
+  "rule": "R7",
+  "old": "get(kind='memory', id=...)",
+  "new": "get {\"path\": \"memory/get\", \"id\": \"<id>\"}"
+ },
+ {
+  "id": "R7-unicode-ellipsis-value",
+  "kind": "translate",
+  "rule": "R7",
+  "old": "get(kind='memory', id=…)",
+  "new": "get {\"path\": \"memory/get\", \"id\": \"<id>\"}"
+ },
+ {
+  "id": "R7-trailing-ellipsis-dropped",
+  "kind": "translate",
+  "rule": "R7",
+  "old": "put(kind='memory', text='x', ...)",
+  "new": "create {\"path\": \"memory/put\", \"text\": \"x\"}"
+ },
+ {
+  "id": "R7-trailing-unicode-ellipsis",
+  "kind": "translate",
+  "rule": "R7",
+  "old": "put(kind='memory', text='x', …)",
+  "new": "create {\"path\": \"memory/put\", \"text\": \"x\"}"
+ },
+ {
+  "id": "R7-alternatives-strings",
+  "kind": "translate",
+  "rule": "R7",
+  "old": "get(kind='memory', id='me1', view='toc' | 'head')",
+  "new": "get {\"path\": \"memory/get\", \"id\": \"me1\", \"view\": \"<toc|head>\"}"
+ },
+ {
+  "id": "R7-alternatives-or",
+  "kind": "translate",
+  "rule": "R7",
+  "old": "get(kind='memory', id=a or b)",
+  "new": "get {\"path\": \"memory/get\", \"id\": \"<a|b>\"}"
+ },
+ {
+  "id": "R7-alternatives-placeholders",
+  "kind": "translate",
+  "rule": "R7",
+  "old": "get(kind='memory', id=<slug>|<id>)",
+  "new": "get {\"path\": \"memory/get\", \"id\": \"<slug|id>\"}"
+ },
+ {
+  "id": "R7-middle-ellipsis-refused",
+  "kind": "translate",
+  "rule": "R7",
+  "old": "put(kind='draft', ..., text='x')",
+  "reason": "unparseable"
+ },
+ {
+  "id": "R8-kind-ellipsis",
+  "kind": "translate",
+  "rule": "R8",
+  "old": "get(kind=..., id=N)",
+  "reason": "kind-placeholder"
+ },
+ {
+  "id": "R8-kind-bare-placeholder",
+  "kind": "translate",
+  "rule": "R8",
+  "old": "get(kind=<file kind>, id='x')",
+  "reason": "kind-placeholder"
+ },
+ {
+  "id": "R8-kind-name",
+  "kind": "translate",
+  "rule": "R8",
+  "old": "get(kind=the_kind, id='x')",
+  "reason": "kind-placeholder"
+ },
+ {
+  "id": "R8-search-kind-placeholder",
+  "kind": "translate",
+  "rule": "R8",
+  "old": "search(kind=<kind>, q='x')",
+  "reason": "kind-placeholder"
+ },
+ {
+  "id": "R9-nested-pystr",
+  "kind": "text",
+  "rule": "R9",
+  "ctx": "pystr",
+  "old": "put(kind='memory', text='run get(kind=\"x\", id=\"y\") now')",
+  "new": "create {\"path\": \"memory/put\", \"text\": \"run get {\\\"path\\\": \\\"x/get\\\", \\\"id\\\": \\\"y\\\"} now\"}",
+  "sites": [],
+  "n": 1,
+  "flags": [
+   "nested"
+  ]
+ },
+ {
+  "id": "R9-nested-md-refused",
+  "kind": "text",
+  "rule": "R9",
+  "ctx": "md",
+  "old": "put(kind='memory', text='run get(kind=\"x\", id=\"y\") now')",
+  "new": "put(kind='memory', text='run get {\"path\": \"x/get\", \"id\": \"y\"} now')",
+  "sites": [
+   "nested-call"
+  ],
+  "n": 1
+ },
+ {
+  "id": "R10-table-escaped-pipe-read",
+  "kind": "text",
+  "rule": "R10",
+  "ctx": "md",
+  "old": "| a | `get(kind='memory', q='a\\|b')` |",
+  "new": "| a | `get(kind='memory', q='a\\|b')` |",
+  "sites": [
+   "pipe-in-table"
+  ],
+  "n": 0
+ },
+ {
+  "id": "R10-table-plain",
+  "kind": "text",
+  "rule": "R10",
+  "ctx": "md",
+  "old": "| a | `get(kind='memory', id='me1')` | b |",
+  "new": "| a | `get {\"path\": \"memory/get\", \"id\": \"me1\"}` | b |",
+  "sites": [],
+  "n": 1
+ },
+ {
+  "id": "R11-multiline-collapses",
+  "kind": "text",
+  "rule": "R11",
+  "ctx": "md",
+  "old": "```\nput(\n    kind='memory',\n    text='x',\n)\n```",
+  "new": "```\ncreate {\"path\": \"memory/put\", \"text\": \"x\"}\n```",
+  "sites": [],
+  "n": 1
+ },
+ {
+  "id": "R11-comments-move-in-fence",
+  "kind": "text",
+  "rule": "R11",
+  "ctx": "md",
+  "old": "```\nput(kind='memory',  # why\n    text='x')  # ok\n```",
+  "new": "```\ncreate {\"path\": \"memory/put\", \"text\": \"x\"}  # why  # ok\n```",
+  "sites": [],
+  "n": 1
+ },
+ {
+  "id": "R11-comment-after-paren-stays",
+  "kind": "text",
+  "rule": "R11",
+  "ctx": "md",
+  "old": "```\nget(kind='memory', id='me1')  # -> body\n```",
+  "new": "```\nget {\"path\": \"memory/get\", \"id\": \"me1\"}  # -> body\n```",
+  "sites": [],
+  "n": 1
+ },
+ {
+  "id": "R11-hash-in-string-not-comment",
+  "kind": "text",
+  "rule": "R11",
+  "ctx": "md",
+  "old": "```\nput(kind='memory',\n    text='a # b')\n```",
+  "new": "```\ncreate {\"path\": \"memory/put\", \"text\": \"a # b\"}\n```",
+  "sites": [],
+  "n": 1
+ },
+ {
+  "id": "R11-comment-in-prose-refused",
+  "kind": "text",
+  "rule": "R11",
+  "ctx": "md",
+  "old": "use `put(kind='memory',  # c\n text='x')` here",
+  "new": "use `put(kind='memory',  # c\n text='x')` here",
+  "sites": [
+   "comment-in-call"
+  ],
+  "n": 0
+ },
+ {
+  "id": "R12-rejected-marker-kept",
+  "kind": "text",
+  "rule": "R12",
+  "ctx": "md",
+  "old": "```\nget(kind='memory', id='me1')  # rejected: no\n```",
+  "new": "```\nget {\"path\": \"memory/get\", \"id\": \"me1\"}  # rejected: no\n```",
+  "sites": [],
+  "n": 1
+ },
+ {
+  "id": "R13-precis-word-dropped",
+  "kind": "text",
+  "rule": "R13",
+  "ctx": "pystr",
+  "old": "run `precis get(kind='memory', id='me1')` now",
+  "new": "run `get {\"path\": \"memory/get\", \"id\": \"me1\"}` now",
+  "sites": [],
+  "n": 1
+ },
+ {
+  "id": "R13-precis-inside-word-kept",
+  "kind": "text",
+  "rule": "R13",
+  "ctx": "pystr",
+  "old": "unprecis get(kind='memory', id='me1')",
+  "new": "unprecis get {\"path\": \"memory/get\", \"id\": \"me1\"}",
+  "sites": [],
+  "n": 1
+ },
+ {
+  "id": "R14-no-kind",
+  "kind": "translate",
+  "rule": "R14",
+  "old": "edit(mode='fix')",
+  "reason": "no-kind"
+ },
+ {
+  "id": "R14-id-not-handle",
+  "kind": "translate",
+  "rule": "R14",
+  "old": "get(id='deck')",
+  "reason": "id-not-handle"
+ },
+ {
+  "id": "R14-id-slug-not-guessed",
+  "kind": "translate",
+  "rule": "R14",
+  "old": "get(id='wu22c~312')",
+  "reason": "id-not-handle"
+ },
+ {
+  "id": "R14-id-number-not-guessed",
+  "kind": "translate",
+  "rule": "R14",
+  "old": "get(id=648264)",
+  "reason": "id-not-handle"
+ },
+ {
+  "id": "R14-id-mixed-kinds",
+  "kind": "translate",
+  "rule": "R14",
+  "old": "get(id=['me1', 'pa2'])",
+  "reason": "id-mixed-kinds"
+ },
+ {
+  "id": "R14-positional",
+  "kind": "translate",
+  "rule": "R14",
+  "old": "get('memory', id='me1')",
+  "reason": "not-a-call"
+ },
+ {
+  "id": "R14-positional-after-kw",
+  "kind": "translate",
+  "rule": "R14",
+  "old": "get(kind='memory', 'x')",
+  "reason": "unparseable"
+ },
+ {
+  "id": "R14-nonjson-attribute",
+  "kind": "translate",
+  "rule": "R14",
+  "old": "get(kind='todo', id=todo.id)",
+  "reason": "nonjson:Attribute"
+ },
+ {
+  "id": "R14-nonjson-call",
+  "kind": "translate",
+  "rule": "R14",
+  "old": "get(kind='todo', id=str(x))",
+  "reason": "nonjson:Call"
+ },
+ {
+  "id": "R14-nonjson-fstring",
+  "kind": "translate",
+  "rule": "R14",
+  "old": "get(kind='todo', id=f'x{y}')",
+  "reason": "nonjson:fstring"
+ },
+ {
+  "id": "R14-fstring-expr-sentinel",
+  "kind": "translate",
+  "rule": "R14",
+  "old": "get(kind='todo', id=__FV3__)",
+  "reason": "fstring-expr"
+ },
+ {
+  "id": "R14-args-not-dict",
+  "kind": "translate",
+  "rule": "R14",
+  "old": "get(kind='se', args=…)",
+  "reason": "args-not-dict"
+ },
+ {
+  "id": "R14-args-nonjson",
+  "kind": "translate",
+  "rule": "R14",
+  "old": "get(kind='se', args={'a': x.y})",
+  "reason": "args-nonjson"
+ },
+ {
+  "id": "R14-args-dict-splat",
+  "kind": "translate",
+  "rule": "R14",
+  "old": "get(kind='se', args={**x})",
+  "reason": "args-nonjson"
+ },
+ {
+  "id": "R14-star-args",
+  "kind": "translate",
+  "rule": "R14",
+  "old": "get(kind='memory', **opts)",
+  "reason": "star-args"
+ },
+ {
+  "id": "R14-kind-not-str",
+  "kind": "translate",
+  "rule": "R14",
+  "old": "get(kind=5, id='x')",
+  "reason": "kind-not-str"
+ },
+ {
+  "id": "R14-kind-invalid",
+  "kind": "translate",
+  "rule": "R14",
+  "old": "get(kind='Memory Kind', id='x')",
+  "reason": "kind-invalid"
+ },
+ {
+  "id": "R14-multi-kind-nonsearch",
+  "kind": "translate",
+  "rule": "R14",
+  "old": "get(kind='paper,web', id='x')",
+  "reason": "multi-kind-nonsearch"
+ },
+ {
+  "id": "R14-star-kind-nonsearch",
+  "kind": "translate",
+  "rule": "R14",
+  "old": "get(kind='*', id='x')",
+  "reason": "multi-kind-nonsearch"
+ },
+ {
+  "id": "R14-empty-call",
+  "kind": "translate",
+  "rule": "R14",
+  "old": "get()",
+  "reason": "empty-call"
+ },
+ {
+  "id": "R14-unparseable",
+  "kind": "translate",
+  "rule": "R14",
+  "old": "get(kind='memory', id='x'[, title='y'])",
+  "reason": "unparseable"
+ },
+ {
+  "id": "R14-not-a-call",
+  "kind": "translate",
+  "rule": "R14",
+  "old": "tag(s) are added",
+  "reason": "not-a-call"
+ },
+ {
+  "id": "R14-trailing-text",
+  "kind": "translate",
+  "rule": "R14",
+  "old": "get(kind='memory', id='x') and more",
+  "reason": "not-a-call"
+ },
+ {
+  "id": "R14-unbalanced-translate",
+  "kind": "translate",
+  "rule": "R14",
+  "old": "get(kind='memory', id='x'",
+  "reason": "unbalanced"
+ },
+ {
+  "id": "R14-unbalanced-text",
+  "kind": "text",
+  "rule": "R14",
+  "ctx": "md",
+  "old": "say get(kind='memory', id='x' and stop",
+  "new": "say get(kind='memory', id='x' and stop",
+  "sites": [
+   "unbalanced"
+  ],
+  "n": 0
+ },
+ {
+  "id": "detector-skips-method-and-prose",
+  "kind": "text",
+  "rule": "detector",
+  "ctx": "md",
+  "old": "x.get(id=1) link(s) tag(s) get(self, url) my-get(kind='x')",
+  "new": "x.get(id=1) link(s) tag(s) get(self, url) my-get(kind='x')",
+  "sites": [],
+  "n": 0
+ },
+ {
+  "id": "detector-two-calls",
+  "kind": "text",
+  "rule": "detector",
+  "ctx": "md",
+  "old": "a get(kind='memory', id='me1') b search(kind='paper', q='x') c",
+  "new": "a get {\"path\": \"memory/get\", \"id\": \"me1\"} b search {\"t\": \"paper\", \"q\": \"x\"} c",
+  "sites": [],
+  "n": 2
+ },
+ {
+  "id": "idempotent-new-form",
+  "kind": "text",
+  "rule": "detector",
+  "ctx": "md",
+  "old": "get {\"path\": \"memory/get\", \"id\": \"me1\"}",
+  "new": "get {\"path\": \"memory/get\", \"id\": \"me1\"}",
+  "sites": [],
+  "n": 0
+ },
+ {
+  "id": "mixed-old-and-new",
+  "kind": "text",
+  "rule": "detector",
+  "ctx": "md",
+  "old": "get {\"path\": \"a/get\"} then get(kind='b', id='x')",
+  "new": "get {\"path\": \"a/get\"} then get {\"path\": \"b/get\", \"id\": \"x\"}",
+  "sites": [],
+  "n": 1
+ },
+ {
+  "id": "md-context-prose",
+  "kind": "text",
+  "rule": "detector",
+  "ctx": "md",
+  "old": "Call get(kind='memory', id='me1') directly.",
+  "new": "Call get {\"path\": \"memory/get\", \"id\": \"me1\"} directly.",
+  "sites": [],
+  "n": 1
+ },
+ {
+  "id": "prefix-kind-only",
+  "kind": "prefix",
+  "rule": "prefix",
+  "old": "put(kind='alias'",
+  "new": "create {\"path\": \"alias/put\""
+ },
+ {
+  "id": "prefix-open-key",
+  "kind": "prefix",
+  "rule": "prefix",
+  "old": "tag(kind='alert', id=",
+  "new": "create {\"path\": \"alert/tag\", \"id\": "
+ },
+ {
+  "id": "prefix-open-string",
+  "kind": "prefix",
+  "rule": "prefix",
+  "old": "edit(kind='paper', id='pa",
+  "new": "create {\"path\": \"paper/edit\", \"id\": \"pa"
+ },
+ {
+  "id": "prefix-trailing-comma",
+  "kind": "prefix",
+  "rule": "prefix",
+  "old": "get(kind='x', ",
+  "new": "get {\"path\": \"x/get\", "
+ },
+ {
+  "id": "prefix-complete-pair-then-open",
+  "kind": "prefix",
+  "rule": "prefix",
+  "old": "get(kind='x', id='pa1', view='",
+  "new": "get {\"path\": \"x/get\", \"id\": \"pa1\", \"view\": \""
+ },
+ {
+  "id": "prefix-search-kind",
+  "kind": "prefix",
+  "rule": "prefix",
+  "old": "search(kind='paper'",
+  "new": "search {\"t\": \"paper\""
+ },
+ {
+  "id": "prefix-search-open-list",
+  "kind": "prefix",
+  "rule": "prefix",
+  "old": "search(kind='memory', tags=['thread:'",
+  "new": "search {\"t\": \"memory\", \"tags\": [\"thread:\""
+ },
+ {
+  "id": "prefix-search-star",
+  "kind": "prefix",
+  "rule": "prefix",
+  "old": "search(kind='*', q=",
+  "new": "search {\"q\": "
+ },
+ {
+  "id": "prefix-args-open-dict",
+  "kind": "prefix",
+  "rule": "prefix",
+  "old": "put(kind='x', args={'k': 1, 'b",
+  "new": "create {\"path\": \"x/put\", \"k\": 1, \"b"
+ },
+ {
+  "id": "prefix-args-just-opened",
+  "kind": "prefix",
+  "rule": "prefix",
+  "old": "put(kind='x', args={",
+  "new": "create {\"path\": \"x/put\", "
+ },
+ {
+  "id": "prefix-leading-text-kept",
+  "kind": "prefix",
+  "rule": "prefix",
+  "old": "next: get(kind='quest', id=",
+  "new": "next: get {\"path\": \"quest/get\", \"id\": "
+ },
+ {
+  "id": "prefix-kind-from-handle",
+  "kind": "prefix",
+  "rule": "prefix",
+  "old": "get(id='pa1', view=",
+  "new": "get {\"path\": \"paper/get\", \"id\": \"pa1\", \"view\": "
+ },
+ {
+  "id": "prefix-rename",
+  "kind": "prefix",
+  "rule": "prefix",
+  "old": "get(kind='se', args={'path': ",
+  "new": "get {\"path\": \"se/get\", \"file_path\": "
+ },
+ {
+  "id": "prefix-bare-open-none",
+  "kind": "prefix",
+  "rule": "prefix",
+  "old": "put(",
+  "new": null
+ },
+ {
+  "id": "prefix-complete-call-none",
+  "kind": "prefix",
+  "rule": "prefix",
+  "old": "get(kind='x', id='a')",
+  "new": null
+ },
+ {
+  "id": "prefix-no-kind-none",
+  "kind": "prefix",
+  "rule": "prefix",
+  "old": "get(id='deck', view=",
+  "new": null
+ },
+ {
+  "id": "prefix-not-a-call-none",
+  "kind": "prefix",
+  "rule": "prefix",
+  "old": "nothing here",
+  "new": null
+ },
+ {
+  "id": "prefix-static-none",
+  "kind": "prefix",
+  "rule": "prefix",
+  "old": "get(kind='calc', q=",
+  "new": null
+ },
+ {
+  "id": "prefix-number-open",
+  "kind": "prefix",
+  "rule": "prefix",
+  "old": "get(kind='x', limit=1",
+  "new": "get {\"path\": \"x/get\", \"limit\": 1"
+ },
+ {
+  "id": "render-get",
+  "kind": "render_verb",
+  "rule": "render_verb",
+  "verb": "get",
+  "arg_kind": "paper",
+  "params": {
+   "id": "pa1",
+   "view": "toc"
+  },
+  "new": "get {\"path\": \"paper/get\", \"id\": \"pa1\", \"view\": \"toc\"}"
+ },
+ {
+  "id": "render-put-args-merge",
+  "kind": "render_verb",
+  "rule": "render_verb",
+  "verb": "put",
+  "arg_kind": "todo",
+  "params": {
+   "id": "td5",
+   "args": {
+    "a": 1
+   },
+   "b": 2
+  },
+  "new": "create {\"path\": \"todo/put\", \"id\": \"td5\", \"a\": 1, \"b\": 2}"
+ },
+ {
+  "id": "render-none-dropped",
+  "kind": "render_verb",
+  "rule": "render_verb",
+  "verb": "edit",
+  "arg_kind": "memory",
+  "params": {
+   "id": "me1",
+   "text": null,
+   "mode": "append"
+  },
+  "new": "create {\"path\": \"memory/edit\", \"id\": \"me1\", \"mode\": \"append\"}"
+ },
+ {
+  "id": "render-dunder-dropped",
+  "kind": "render_verb",
+  "rule": "render_verb",
+  "verb": "get",
+  "arg_kind": "memory",
+  "params": {
+   "id": "me1",
+   "__x": 1
+  },
+  "new": "get {\"path\": \"memory/get\", \"id\": \"me1\"}"
+ },
+ {
+  "id": "render-kind-none-handle",
+  "kind": "render_verb",
+  "rule": "render_verb",
+  "verb": "get",
+  "arg_kind": null,
+  "params": {
+   "id": "me1"
+  },
+  "new": "get {\"path\": \"memory/get\", \"id\": \"me1\"}"
+ },
+ {
+  "id": "render-kind-none-placeholder",
+  "kind": "render_verb",
+  "rule": "render_verb",
+  "verb": "get",
+  "arg_kind": null,
+  "params": {
+   "id": "x"
+  },
+  "new": "get {\"path\": \"<kind>/get\", \"id\": \"x\"}"
+ },
+ {
+  "id": "render-search-none",
+  "kind": "render_verb",
+  "rule": "render_verb",
+  "verb": "search",
+  "arg_kind": null,
+  "params": {
+   "q": "x"
+  },
+  "new": "search {\"q\": \"x\"}"
+ },
+ {
+  "id": "render-search-t-first",
+  "kind": "render_verb",
+  "rule": "render_verb",
+  "verb": "search",
+  "arg_kind": "paper",
+  "params": {
+   "q": "x",
+   "page": null
+  },
+  "new": "search {\"t\": \"paper\", \"q\": \"x\"}"
+ },
+ {
+  "id": "render-search-star",
+  "kind": "render_verb",
+  "rule": "render_verb",
+  "verb": "search",
+  "arg_kind": "*",
+  "params": {
+   "q": "x"
+  },
+  "new": "search {\"q\": \"x\"}"
+ },
+ {
+  "id": "render-search-list",
+  "kind": "render_verb",
+  "rule": "render_verb",
+  "verb": "search",
+  "arg_kind": "paper,web",
+  "params": {
+   "q": "x"
+  },
+  "new": "search {\"t\": \"paper,web\", \"q\": \"x\"}"
+ },
+ {
+  "id": "render-search-limit",
+  "kind": "render_verb",
+  "rule": "render_verb",
+  "verb": "search",
+  "arg_kind": "paper",
+  "params": {
+   "q": "x",
+   "limit": 3
+  },
+  "new": "search {\"t\": \"paper\", \"q\": \"x\", \"page_size\": 3}"
+ },
+ {
+  "id": "render-delete",
+  "kind": "render_verb",
+  "rule": "render_verb",
+  "verb": "delete",
+  "arg_kind": "finding",
+  "params": {
+   "id": "fi1"
+  },
+  "new": "destroy {\"path\": \"finding/delete\", \"id\": \"fi1\"}"
+ },
+ {
+  "id": "render-eye-view",
+  "kind": "render_verb",
+  "rule": "render_verb",
+  "verb": "get",
+  "arg_kind": "paper",
+  "params": {
+   "id": "pa1",
+   "view": "fisheye"
+  },
+  "new": "get {\"path\": \"paper/get\", \"id\": \"pa1\", \"extent\": \"fisheye\"}"
+ },
+ {
+  "id": "render-rename",
+  "kind": "render_verb",
+  "rule": "render_verb",
+  "verb": "get",
+  "arg_kind": "quest",
+  "params": {
+   "id": "qu1",
+   "args": {
+    "class": "x"
+   }
+  },
+  "new": "get {\"path\": \"quest/get\", \"id\": \"qu1\", \"class_\": \"x\"}"
+ },
+ {
+  "id": "render-calc",
+  "kind": "render_verb",
+  "rule": "render_verb",
+  "verb": "get",
+  "arg_kind": "calc",
+  "params": {
+   "id": "1+1"
+  },
+  "new": "get {\"path\": \"calc/eval\", \"q\": \"1+1\"}"
+ },
+ {
+  "id": "render-time-window",
+  "kind": "render_verb",
+  "rule": "render_verb",
+  "verb": "get",
+  "arg_kind": "time",
+  "params": {
+   "q": "last week"
+  },
+  "new": "get {\"path\": \"time/window\", \"q\": \"last week\"}"
+ },
+ {
+  "id": "render-collision-top-wins",
+  "kind": "render_verb",
+  "rule": "render_verb",
+  "verb": "get",
+  "arg_kind": "memory",
+  "params": {
+   "id": "me1",
+   "args": {
+    "id": "zz"
+   }
+  },
+  "new": "get {\"path\": \"memory/get\", \"id\": \"me1\"}"
+ },
+ {
+  "id": "render-reserved-path-dropped",
+  "kind": "render_verb",
+  "rule": "render_verb",
+  "verb": "get",
+  "arg_kind": "memory",
+  "params": {
+   "id": "me1",
+   "path": "/x"
+  },
+  "new": "get {\"path\": \"memory/get\", \"id\": \"me1\"}"
+ },
+ {
+  "id": "R3-core-collision-both",
+  "kind": "translate",
+  "rule": "R3",
+  "old": "put(kind='paper', title='T', args={'title': 'A'})",
+  "new": "create {\"path\": \"paper/put\", \"title\": \"T\", \"args_title\": \"A\"}"
+ },
+ {
+  "id": "R3-core-collision-paper-put",
+  "kind": "translate",
+  "rule": "R3",
+  "old": "put(kind='paper', args={'title': 'A'})",
+  "new": "create {\"path\": \"paper/put\", \"args_title\": \"A\"}"
+ },
+ {
+  "id": "R3-core-collision-paper-top-level-stays",
+  "kind": "translate",
+  "rule": "R3",
+  "old": "put(kind='paper', title='T')",
+  "new": "create {\"path\": \"paper/put\", \"title\": \"T\"}"
+ },
+ {
+  "id": "R3-core-collision-paper-edit",
+  "kind": "translate",
+  "rule": "R3",
+  "old": "edit(kind='paper', id='pa1', args={'reason': 'r'})",
+  "new": "create {\"path\": \"paper/edit\", \"id\": \"pa1\", \"args_reason\": \"r\"}"
+ },
+ {
+  "id": "R3-core-collision-datasheet-edit",
+  "kind": "translate",
+  "rule": "R3",
+  "old": "edit(kind='datasheet', id='ds1', args={'reason': 'r'})",
+  "new": "create {\"path\": \"datasheet/edit\", \"id\": \"ds1\", \"args_reason\": \"r\"}"
+ },
+ {
+  "id": "R3-core-collision-pathway-search",
+  "kind": "translate",
+  "rule": "R3",
+  "old": "search(kind='pathway', args={'status': 's'})",
+  "new": "search {\"t\": \"pathway\", \"args_status\": \"s\"}"
+ },
+ {
+  "id": "R3-core-collision-pcb-put",
+  "kind": "translate",
+  "rule": "R3",
+  "old": "put(kind='pcb', args={'meta': {'a': 1}})",
+  "new": "create {\"path\": \"pcb/put\", \"args_meta\": {\"a\": 1}}"
+ },
+ {
+  "id": "R3-core-collision-quest-get",
+  "kind": "translate",
+  "rule": "R3",
+  "old": "get(kind='quest', id='qu1', args={'q': 'x'})",
+  "new": "get {\"path\": \"quest/get\", \"id\": \"qu1\", \"args_q\": \"x\"}"
+ },
+ {
+  "id": "R3-core-collision-structure-get",
+  "kind": "translate",
+  "rule": "R3",
+  "old": "get(kind='structure', id='st1', q='a', args={'q': 'b'})",
+  "new": "get {\"path\": \"structure/get\", \"id\": \"st1\", \"q\": \"a\", \"args_q\": \"b\"}"
+ },
+ {
+  "id": "R3-core-collision-todo-search",
+  "kind": "translate",
+  "rule": "R3",
+  "old": "search(kind='todo', args={'scope': 's'})",
+  "new": "search {\"t\": \"todo\", \"args_scope\": \"s\"}"
+ },
+ {
+  "id": "R6-nested-offset-explicit-args",
+  "kind": "translate",
+  "rule": "R6",
+  "old": "search(kind='paper', q='x', args={'offset': 20})",
+  "new": "search {\"t\": \"paper\", \"q\": \"x\", \"args\": {\"offset\": 20}}"
+ },
+ {
+  "id": "prefix-nested-collision-rename",
+  "kind": "prefix",
+  "rule": "prefix",
+  "old": "put(kind='paper', args={'title': ",
+  "new": "create {\"path\": \"paper/put\", \"args_title\": "
+ },
+ {
+  "id": "render-core-collision-nested",
+  "kind": "render_verb",
+  "rule": "render_verb",
+  "verb": "put",
+  "arg_kind": "paper",
+  "params": {
+   "args": {
+    "title": "A"
+   }
+  },
+  "new": "create {\"path\": \"paper/put\", \"args_title\": \"A\"}"
+ },
+ {
+  "id": "render-core-collision-top-level",
+  "kind": "render_verb",
+  "rule": "render_verb",
+  "verb": "put",
+  "arg_kind": "paper",
+  "params": {
+   "title": "T"
+  },
+  "new": "create {\"path\": \"paper/put\", \"title\": \"T\"}"
+ }
+]

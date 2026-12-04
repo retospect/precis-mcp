@@ -1926,10 +1926,10 @@ def _launch_kimi(
         )
     except (OSError, ValueError):
         deny = []
-    if "mcp__precis__put" not in deny:
+    if "mcp__precis__create" not in deny:
         print(
             f"fleet-wave: REFUSED {win}: the tier R apply did not take — "
-            f"{tree}/.claude/settings.local.json has no mcp__precis__put "
+            f"{tree}/.claude/settings.local.json has no mcp__precis__create "
             "deny; a Kimi pane is enforced only by that file. next: run "
             f"scripts/fleet-authority apply --tier R --to {tree} --yes",
             file=sys.stderr,

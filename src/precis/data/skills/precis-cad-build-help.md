@@ -7,7 +7,7 @@ answers:
   - how do I plan the order a design gets built or assembled?
   - how do I compute mass and center of mass from real materials?
   - how do I get a BOM with sourced catalog parts (bearings, bolts, extrusion)?
-applies-to: get/put(kind='cad'), get/put(kind='make') — build planning, dimensions, mass, BOM
+applies-to: cad/get, cad/put, make/get, make/put — build planning, dimensions, mass, BOM
 status: active
 tags: [design]
 kinds: [cad]
@@ -22,27 +22,26 @@ BOM, and a print orientation.
 
 ## Author a design — build planning, dimensions, mass
 
-### Plan how it's built — `kind='make'` + `rel='made-by'`
+### Plan how it's built — `make/put` + `rel='made-by'`
 
-A design tree says what a thing IS; a **make-tree** (`kind='make'`) says
+A design tree says what a thing IS; a **make-tree** (`make` refs) says
 the ORDER it comes together — and the two need not align (a step may
 bundle parts across subsystems). Steps are first-class, ordered nodes
 addressed `mk<id>`, each carrying its conditions in `meta`:
 
 ```python
-put(kind="make", id="crane-assembly", title="crane assembly order")
-put(kind="make", id="crane-assembly", text="bolt tower to base",
-    meta={"fixture": "torque wrench", "torque": "40 Nm"})
+create {"path": "make/put", "id": "crane-assembly", "title": "crane assembly order"}
+create {"path": "make/put", "id": "crane-assembly", "text": "bolt tower to base", "meta": {"fixture": "torque wrench", "torque": "40 Nm"}}
 # align blocks from the design side — many-to-many, ref- or step-level:
-link(kind="cad", id="crane", target="make:crane-assembly", rel="made-by")
-link(kind="cad", id="tower_sub", target="mk123", rel="made-by")
+create {"path": "cad/link", "id": "crane", "target": "make:crane-assembly", "rel": "made-by"}
+create {"path": "cad/link", "id": "tower_sub", "target": "mk123", "rel": "made-by"}
 ```
 
-`get(kind='make', id=…)` renders the step tree with each step's
+`get {"path": "make/get", "id": "<id>"}` renders the step tree with each step's
 conditions and its aligned blocks (`⛓`). Once a design declares a
 make-tree, `view='links'` on the design warns about `contains`
 sub-designs not aligned to any step (`⚠ make-coverage`). Steps track
-`status=open|wip|done`; `edit` moves/rewords a step without changing its
+`status=open|wip|done`; `make/edit` moves/rewords a step without changing its
 handle. Two make-orders over the same design (placed assembly vs bulk
 synthesis) are just two `make` refs.
 
@@ -89,7 +88,7 @@ slab add box:w100mmd100mmh10mm
 material frame 6061-t6
 ```
 
-`get(view='mass')` → per-component table (volume ±err, density, mass,
+`get {"path": "cad/get", "id": "<id>", "view": "mass"}` → per-component table (volume ±err, density, mass,
 **source** — the numbers arrive cited), total ± sampled-volume error,
 CoM. Components without a material are listed as excluded, loudly —
 never silently zeroed. Sub-designs bring their own assignments in
@@ -116,7 +115,7 @@ NOT take a unit token; only the placement tokens `@`/`polar:` do.)
 Families: `bearing:6202` (deep-groove, 60x/62xx/63xx), `bolt:m6x20` /
 `nut:m6` / `washer:m6` (ISO 4017/4032/7089, M3–M12), `extrusion:2020x400`
 and `rail:mgn12x200` (profile × cut length), `nema:17` (11–34),
-`gear:m1z20[w8]` (blank, OD = m·(z+2)). Unknown codes refuse at `put`
+`gear:m1z20[w8]` (blank, OD = m·(z+2)). Unknown codes refuse at `cad/put`
 naming what IS known. Parts-only designs need no sub-design resolution.
 
 `view='bom'` flattens the whole assembly (patterns × nesting) to one row
@@ -126,7 +125,7 @@ cut stock) with its recorded `unit_cost`. No matching component ref =
 listed `⚠ unsourced` — seed one under that slug to price it. Each save
 syncs `realized-by` links design→component for resolved parts;
 hand-name extra candidates with
-`link(kind='cad', id=…, target='component:<slug>', rel='realized-by')`
+`create {"path": "cad/link", "id": "<id>", "target": "component:<slug>", "rel": "realized-by"}`
 (never pruned by the sync). Fabricated bodies are make-tree territory,
 not BOM lines. **`se` designs emit the same edge** from their
 `set_binding` bindings, so asking a component what calls for it
@@ -140,9 +139,7 @@ build-down directions for the one that prints best. se's fdm
 implementer (`precis-se-print-help`) shares it:
 
 ```python
-get(kind="cad", id="bracket", view="printability",
-    args={"max_overhang": "50deg", "max_bridge": "8mm",
-          "layer_height": "0.2mm", "min_bed_contact": 0.15})
+get {"path": "cad/get", "id": "bracket", "view": "printability", "max_overhang": "50deg", "max_bridge": "8mm", "layer_height": "0.2mm", "min_bed_contact": 0.15}
 ```
 
 Scores overhang area, bed contact, height, and bridge spans with flat
@@ -154,14 +151,14 @@ reply names any better candidate. Returns the top 5 candidates plus
 process-DRC findings (overhang, bridge, bed_contact, build_volume).
 
 > **Tip — need a number, exactly?** Don't eyeball arithmetic. The
-> `calc` kind is a local sympy engine: `get(kind='calc', q='2+3*4')`
+> `calc` kind is a local sympy engine: `get {"path": "calc/eval", "q": "2+3*4"}`
 > evaluates arbitrarily complex expressions *exactly* — fractions,
 > roots (`sqrt(2)`, `2**10`), **trig** (`sin cos tan atan2`, `pi`), even
 > calculus and linear algebra. Handy here for bolt-circle coordinates,
-> slant/draft angles, and tolerance stacks before you `put` them into
+> slant/draft angles, and tolerance stacks before you `cad/put` them into
 > the source.
 > **`calc` trig takes explicit angle units** — matching cad's grammar —
-> so `get(kind='calc', q='sin(30 deg)')` → `1/2`; a bare `sin(30)` is
+> so `get {"path": "calc/eval", "q": "sin(30 deg)"}` → `1/2`; a bare `sin(30)` is
 > rejected. Inverse trig (`atan2(1,1)`) answers `pi/4` with both forms
 > (`45° (0.7854 rad)`). Wrap in `N(...)` for a decimal instead of the
 > exact form.

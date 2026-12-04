@@ -22,6 +22,7 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.utils import handle_registry
 from precis.utils.eye_render import RECALL_MAX_DISTANCE
@@ -156,4 +157,9 @@ def dup_read_rows(
         return []
     rid, _title, dist = dups[0]
     handle = handle_registry.try_format(kind, rid) or f"{kind}:{rid}"
-    return [(f"get(kind='{kind}', id='{handle}')", f"read the nearest ({dist:.2f})")]
+    return [
+        (
+            f"{render_verb('get', kind, id=str(handle))}",
+            f"read the nearest ({dist:.2f})",
+        )
+    ]

@@ -22,6 +22,7 @@ from precis.dispatch import Hub
 from precis.errors import BadInput, NotFound
 from precis.handlers.markdown import MarkdownHandler
 from precis.handlers.plaintext import PlaintextHandler
+from precis.mcpd.verbcall import render_verb
 from precis.utils.file_id import (
     canonicalize_path_id,
     format_write_result,
@@ -101,8 +102,8 @@ def test_hint_loop_replace_without_selector_suggests_reachable_call(
         handler.edit(id="doc", mode="replace", text="nope")
     hint = excinfo.value.next or ""
     # Hint must send the caller to edit(...) — not to put(...).
-    assert "edit(kind='markdown'" in hint
-    assert "put(kind='markdown'" not in hint
+    assert 'create {"path": "markdown/edit"' in hint
+    assert 'create {"path": "markdown/put"' not in hint
     # Must clearly require the selector.
     assert "~" in hint
 
@@ -306,7 +307,7 @@ def test_edit_response_shape_uniform(
         r"\(L\d+(?:-\d+)?\) in 'doc'"
     )
     assert re.search(pattern, resp.body), (
-        f"edit(mode={mode!r}) response {resp.body!r} does not match "
+        f"{render_verb('edit', 'markdown', mode=mode)} response {resp.body!r} does not match "
         f"unified shape {pattern!r}"
     )
 
@@ -436,7 +437,7 @@ def test_file_level_delete_requires_confirm_string(
     # string.
     with pytest.raises(BadInput) as excinfo:
         handler.delete(id="tmp")
-    assert "args={'confirm': 'delete-file-tmp'}" in str(excinfo.value)
+    assert '"confirm": "delete-file-tmp"' in str(excinfo.value)
     # With the right confirm string — succeeds.
     resp = handler.delete(id="tmp", confirm="delete-file-tmp")
     assert "deleted file" in resp.body.lower()

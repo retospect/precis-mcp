@@ -529,7 +529,7 @@ def test_view_drc_byte_identical_for_unchanged_fixture(pcb: PcbHandler) -> None:
     expected = _DRC_GOLDEN.strip("\n").replace("run XXXXXXXX", "unrecorded run")
     expected += (
         "\n\nThis view records nothing; the delta is against the last recorded "
-        "run. To record one: put(kind='pcb', id='chk-drc-same', args={'op':'check'})"
+        'run. To record one: create {"path": "pcb/put", "id": "chk-drc-same", "op": "check"}'
     )
     assert body == expected
 

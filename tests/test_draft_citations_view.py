@@ -660,7 +660,7 @@ class TestCitationsDiff:
         assert f"pa{shown}" in only_a
         assert f"pa{withheld}" not in only_a
         assert "+1 more" in only_a
-        assert "'page': 2, 'page_size': 1" in body
+        assert '"page": 2, "page_size": 1' in body
 
         page2 = draft.get(
             id="diff-page-a",

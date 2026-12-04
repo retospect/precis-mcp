@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from psycopg import Connection
 
 from precis.graph.garden.candidates import memory_handle_mentions
+from precis.mcpd.verbcall import render_verb
 from precis.utils.handle_registry import format_handle
 
 MENTION_REPORT_CAP = 25
@@ -44,11 +45,19 @@ class MentionReport:
             label = " (dated history; exempt)" if mention.historical else ""
             lines.append(f"me{mention.ref_id}{label}: {mention.sentence}")
             reason = f"{handle} retired {date}: {why}"
-            nth = f", match='nth', nth={mention.nth}" if mention.nth is not None else ""
             lines.append(
-                f"edit(kind='memory', id='me{mention.ref_id}', "
-                f"find={mention.sentence!r}{nth}, text='<write the current truth in>', "
-                f"reason={reason!r})"
+                f"{
+                    render_verb(
+                        'edit',
+                        'memory',
+                        id=f'me{mention.ref_id}',
+                        find=mention.sentence,
+                        match='nth' if mention.nth is not None else None,
+                        nth=mention.nth,
+                        text='<write the current truth in>',
+                        reason=reason,
+                    )
+                }"
             )
         if self.total > len(self.mentions):
             lines.append(f"+{self.total - len(self.mentions)} more")

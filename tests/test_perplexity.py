@@ -363,8 +363,8 @@ def test_import_of_numeric_query_not_blocked(
     the stored slug with ``no_fetch=True``."""
     h = research_with_embedder
     put_resp = h.put(id="171", text="# n\n\nthe number one seven one", mode="import")
-    assert "no_fetch=True" in put_resp.body
-    assert "id='171'" not in put_resp.body
+    assert '"no_fetch": true' in put_resp.body
+    assert '"id": "171"' not in put_resp.body
     cached = h.store.get_cache_entry(
         provider="perplexity",
         request_hash=h._hash(h._canonical_key("171", literal=True)),
@@ -1063,7 +1063,7 @@ def test_recent_empty_shows_helpful_empty_state(
     """Empty store → helpful message pointing at both get and put."""
     resp = research.get()
     assert "no perplexity-research refs yet" in resp.body.lower()
-    assert "mode='import'" in resp.body
+    assert '"mode": "import"' in resp.body
     # Also accepts id='/recent' explicitly and id='/'.
     assert "no perplexity-research refs yet" in research.get(id="/recent").body.lower()
     assert "no perplexity-research refs yet" in research.get(id="/").body.lower()
@@ -1133,14 +1133,14 @@ def test_recent_trailer_no_fetch_hint_never_posts(
     calls_before = _StubClient.call_count
 
     resp = websearch.get(id="/recent")
-    assert "no_fetch=True" in resp.body
+    assert '"no_fetch": true' in resp.body
 
     hints = assert_hints_round_trip(
         resp.body,
         lambda verb, kwargs: getattr(websearch, verb)(**kwargs),
         whole_body=True,
     )
-    assert any("no_fetch=True" in h for h in hints)
+    assert any('"no_fetch": true' in h for h in hints)
 
     # The advertised hint is a template (``id='<slug>'``) so the helper
     # above only parses it — dispatch the CONCRETE shape (real slug) to
@@ -1167,8 +1167,10 @@ def test_recent_empty_state_migrated_to_render_next_section(
         whole_body=True,
         execute_verbs=(),  # both hints are templates; nothing to dispatch
     )
-    assert any("get(kind='perplexity-research', id='<query>')" in h for h in hints)
-    assert any("mode='import'" in h for h in hints)
+    assert any(
+        'get {"path": "perplexity-research/get", "id": "<query>"}' in h for h in hints
+    )
+    assert any('"mode": "import"' in h for h in hints)
 
 
 def test_next_tier_hint_guards_missing_query_in_meta(
@@ -1874,7 +1876,8 @@ def test_max_bytes_bounds_return_and_next_reads_the_rest(
     assert len(resp.body.encode("utf-8")) <= 900
     assert "… truncated" in resp.body
     m = re.search(
-        r"next: get\(kind='websearch', id='([^']*~\d+(?:\.\.\d+)?)'\)", resp.body
+        r'next: get \{"path": "websearch/get", "id": "([^"]*~\d+(?:\.\.\d+)?)"\}',
+        resp.body,
     )
     assert m, resp.body
     rest = websearch.get(id=m.group(1))
@@ -2044,11 +2047,11 @@ def test_long_query_escalation_hint_falls_back_to_template(
     Past ``_NAV_QUERY_CHARS`` it degrades to the ``'<same query>'``
     placeholder (parse-only, never a billable call)."""
     resp = websearch.get(id=_long_query())
-    assert "id='<same query>'" in resp.body
+    assert '"id": "<same query>"' in resp.body
     assert "END-MARKER" not in resp.body
     # A hint-sized query keeps the verbatim, copy-pasteable form.
     resp2 = websearch.get(id="short query here")
-    assert "id='short query here'" in resp2.body
+    assert '"id": "short query here"' in resp2.body
 
 
 # ── get(id=<cached ref>, q='…') — find-in-ref, never a new query ─────

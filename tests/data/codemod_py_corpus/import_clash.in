@@ -1,0 +1,8 @@
+def render_verb(*args):
+    return "mine"
+
+
+def f(x):
+    a = f"get(kind='paper', id={x!r})"
+    b = "get(kind='paper', id='pa1')"
+    return a, b

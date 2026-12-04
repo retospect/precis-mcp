@@ -2,7 +2,7 @@
 
 Every `search` call appends one best-effort agentlog row with
 `meta.trace='search'` (query, mode, kinds, view, session, up to 50 pre-cut
-candidates). Agents read them with `get(kind='agentlog', id='/traces')`; the
+candidates). Agents read them with `get {"path": "agentlog/get", "id": "/traces"}`; the
 agent-facing explanation is skill `precis-agentlog-help`. The knobs below are
 operator-only, so the skill says "ask a human operator" and points here.
 

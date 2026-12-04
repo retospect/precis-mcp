@@ -321,7 +321,7 @@ def test_aggregate_envelope_is_whole_or_a_budget_error(
         ([{"key": "a", "q": "cat"}], {"page_size": 11}, "maximum 10"),
         ([{"key": "a", "q": "cat", "tags": "SPACE:private"}], {}, "list of strings"),
         ([{"key": "a", "q": "cat", "under": {"id": "me3"}}], {}, "handle/string"),
-        ([{"key": "a", "q": "cat"}], {"kind": "paper"}, "kind='memory'"),
+        ([{"key": "a", "q": "cat"}], {"kind": "paper"}, "only runs on the memory kind"),
         ([{"key": "a", "q": "cat"}], {"angle": 0.5}, "unsupported shared batch fields"),
         ([{"key": "a", "q": "cat"}], {"view": "dreamable"}, "view must be"),
         ([{"key": "a", "q": "cat", "view": "stubs"}], {}, "view must be"),
@@ -449,6 +449,6 @@ def test_broad_ranked_memory_range_points_to_index(
         body, error = rt.dispatch_with_status(
             "search", {**base, "q": "range", "view": view}
         )
-        assert error and "too many" in body and "view='index'" in body
+        assert error and "too many" in body and '"view": "index"' in body
     body, error = rt.dispatch_with_status("search", {**base, "view": "index"})
     assert not error and "Range cap alpha" in body and "Range cap beta" in body

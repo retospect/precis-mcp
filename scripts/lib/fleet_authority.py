@@ -40,7 +40,8 @@ APPLY_FILES = {
 HEADER = (
     "GENERATED from .claude/fleet/authority.md by scripts/fleet-authority; do not edit."
 )
-MCP_WRITE_TOOLS = ("put", "edit", "delete", "tag", "link")
+MCP_LEGACY_WRITE_TOOLS = ("put", "edit", "delete", "tag", "link")
+MCP_WRITE_TOOLS = (*MCP_LEGACY_WRITE_TOOLS, "create", "destroy", "share")
 # Keys the generator reads; tests/test_fleet_authority_drift.py checks them.
 TIER_KEYS = (
     "mcp_endpoint",
@@ -124,7 +125,11 @@ def claude_settings(
     allow = [f"Bash({c}:*)" for c in spec.get("allow_exec", [])]
     allow += [_mcp(t) for t in spec.get("allow_mcp", [])]
     deny = [f"Bash({c}:*)" for c in deny_exec(data, tier, role)]
-    deny += [_mcp(t) for t in MCP_WRITE_TOOLS if t not in spec.get("allow_mcp", [])]
+    deny += [
+        _mcp(t)
+        for t in MCP_WRITE_TOOLS
+        if t in MCP_LEGACY_WRITE_TOOLS or t not in spec.get("allow_mcp", [])
+    ]
     # Claude Code checks writes against Edit(path) only; a Write(path) rule
     # is accepted but never consulted, and warns at startup.
     deny += [f"Edit({p})" for p in _write_deny(data)]
@@ -138,7 +143,11 @@ def devin_config(
     allow = [f"Exec({c})" for c in spec.get("allow_exec", [])]
     allow += [_mcp(t) for t in spec.get("allow_mcp", [])]
     deny = [f"Exec({c})" for c in deny_exec(data, tier, role)]
-    deny += [_mcp(t) for t in MCP_WRITE_TOOLS if t not in spec.get("allow_mcp", [])]
+    deny += [
+        _mcp(t)
+        for t in MCP_WRITE_TOOLS
+        if t in MCP_LEGACY_WRITE_TOOLS or t not in spec.get("allow_mcp", [])
+    ]
     deny += [f"Write({p})" for p in _write_deny(data)]
     return {"permissions": {"allow": allow, "ask": [], "deny": deny}}
 

@@ -16,7 +16,7 @@ answers:
   - what is a print group, and where does intent='model' go?
   - how do I print a hinge or a linkage in place, as one job, with the pin already inside?
   - what do gap=, fit= and blend= mean on realize(strategy='manufacture'), and why is a fastener missing from the export?
-applies-to: get/edit (kind='se'); read precis-se-help first for the op grammar; precis-se-fasten-help for the screw stack a printed member's holes come from
+applies-to: se/get, se/edit; read precis-se-help first for the op grammar; precis-se-fasten-help for the screw stack a printed member's holes come from
 status: active
 tags: workflow, design
 kinds: se
@@ -32,14 +32,12 @@ check and writes the file; `view='fab'` is the whole design's index, not
 just the printed parts.
 
 Read `precis-se-help` first for the op grammar. Everything below is
-`edit(kind='se', id=…, ops=[…])` unless it says otherwise.
+`create {"path": "se/edit", "id": "<id>", "ops": []}` unless it says otherwise.
 
 ## 1 — realize the block
 
 ```python
-edit(kind="se", id="switch1", ops=[
-  {"op": "realize", "block": "hub", "mode": "fdm/pla"},
-])
+create {"path": "se/edit", "id": "switch1", "ops": [{"op": "realize", "block": "hub", "mode": "fdm/pla"}]}
 ```
 
 Mints a stored `cad` design seeded from the block's own effective
@@ -61,15 +59,7 @@ screw to buy is a design decision, not something this op guesses.
 ## 1b — `realize(strategy='simp')`: solve the material instead of seeding it
 
 ```python
-edit(kind="se", id="switch1", ops=[
-  {"op": "add_block", "name": "fork", "envelope": "box:w0.03d0.03h0.15"},
-  {"op": "add_port", "block": "fork", "name": "axle", "pose": [0, 0, 0]},
-  {"op": "set_mode", "block": "fork", "mode": "fdm/pla"},
-  {"op": "set_load", "block": "fork", "force": [0, 0, -40], "fixed": True},
-  {"op": "realize", "block": "fork", "mode": "fdm/pla", "strategy": "simp",
-   "pitch": 0.001, "volfrac": 0.35, "load_at": "z+", "fixed_at": "axle",
-   "build_dir": "z+", "close": 0.002, "max_iter": 80},
-])
+create {"path": "se/edit", "id": "switch1", "ops": [{"op": "add_block", "name": "fork", "envelope": "box:w0.03d0.03h0.15"}, {"op": "add_port", "block": "fork", "name": "axle", "pose": [0, 0, 0]}, {"op": "set_mode", "block": "fork", "mode": "fdm/pla"}, {"op": "set_load", "block": "fork", "force": [0, 0, -40], "fixed": true}, {"op": "realize", "block": "fork", "mode": "fdm/pla", "strategy": "simp", "pitch": 0.001, "volfrac": 0.35, "load_at": "z+", "fixed_at": "axle", "build_dir": "z+", "close": 0.002, "max_iter": 80}]}
 ```
 
 A SIMP topology solve over the block's envelope (its keep-in, voxelised
@@ -120,7 +110,7 @@ block is bound to — from there it is ordinary geometry (`cut` bores,
   run converge. An unconverged run is a snapshot, and its notes say so.
   A real-pitch solve is tens of minutes: the running job's `job_event`
   chunks report `iteration k/max_iter` with the compliance (bounded to
-  ~20 events), so `get(kind='job', id=...)` shows whether it descends
+  ~20 events), so `get {"path": "job/get", "id": "<id>"}` shows whether it descends
   and an ETA is readable off the event timestamps.
 
 ## 1c — `strategy='simp'`: when the job lands
@@ -145,7 +135,7 @@ the orientation search, saying so; `set_build_frame` overrides the pin
 and brings the search back.
 
 For OrcaSlicer sparse infill driven by a new SIMP run, call
-`get(kind='cad', id='<run CAD slug>', view='density-3mf', args={'path': '<output>.3mf'})`.
+`get {"path": "cad/get", "id": "<run CAD slug>", "view": "density-3mf", "file_path": "<output>.3mf"}`.
 The 3MF contains the realized CAD body and modifier volumes that round the
 printed density to 10 percentage points. OrcaSlicer clips the modifiers to
 the body. Geometry stays in the CAD block frame, and the density controls
@@ -155,11 +145,11 @@ If an older run has no stored density grid, re-realize it first.
 ## 2a — read `view='print'`: the report
 
 ```python
-get(kind="se", id="switch1", view="print")                       # every fdm block, one section each
-get(kind="se", id="switch1", view="print", args={"block": "hub"}) # one block, full candidate table
+get {"path": "se/get", "id": "switch1", "view": "print"}                       # every fdm block, one section each
+get {"path": "se/get", "id": "switch1", "view": "print", "block": "hub"} # one block, full candidate table
 ```
 
-With no `args`, one section per block whose resolved mode family is
+With no `block`, one section per block whose resolved mode family is
 `fdm`: mode, realized/`unrealized`, the proposed (or pinned) build frame
 with its score terms, and findings — then a pointer to `view='fab'` for
 everything else in the tree. A design with no `fdm` block says so
@@ -188,9 +178,7 @@ Pin one yourself when you know better than the search (a known-good
 orientation from a prior print, a cosmetic face that must face up):
 
 ```python
-edit(kind="se", id="switch1", ops=[
-  {"op": "set_build_frame", "block": "hub", "down": [0, 0, -1]},
-])
+create {"path": "se/edit", "id": "switch1", "ops": [{"op": "set_build_frame", "block": "hub", "down": [0, 0, -1]}]}
 ```
 
 The search still runs on every read — it just reports **how much worse**
@@ -218,8 +206,8 @@ choice is a contract, the slice-4 `origin` rule.
 | `abstract_joint` | warn | see above |
 
 `floating_island` and `slicer_cantilever` judge the built mesh, so the
-no-`block` summary skips them and says so; `view='print' args={'block':
-'<name>'}` runs them and states both counts on one line, even when 0.
+no-`block` summary skips them and says so; `"view": "print", "block": "<name>"`
+runs them and states both counts on one line, even when 0.
 
 Every threshold above comes from `se_capabilities.json` through
 `capabilities.resolve()` — a block override
@@ -232,10 +220,8 @@ number standing in.
 ## 2c — exporting
 
 ```python
-get(kind="se", id="switch1", view="print",
-    args={"block": "hub", "fmt": "stl"})                  # temp path
-get(kind="se", id="switch1", view="print",
-    args={"block": "hub", "fmt": "3mf", "path": "/tmp/hub.3mf"})
+get {"path": "se/get", "id": "switch1", "view": "print", "block": "hub", "fmt": "stl"}                  # temp path
+get {"path": "se/get", "id": "switch1", "view": "print", "block": "hub", "fmt": "3mf", "file_path": "/tmp/hub.3mf"}
 ```
 
 Writes the file rotated so the build-down direction is `-z`, bed at
@@ -252,7 +238,7 @@ the se reader page's "Print files" section links
 counts in the `X-Precis-Print-Errors`/`-Findings` response headers).
 
 **Scaled files.** A nanometre or micrometre block exports sub-micron at
-1:1. `args={"scale": 2e7}` (web: `?scale=2e7`) multiplies the geometry,
+1:1. `"scale": 2e7` (web: `?scale=2e7`) multiplies the geometry,
 records `precis:scale_factor` in the 3MF and names the file
 `<design>-<block>-x2e7.3mf`. Every check (floating regions, slicer
 cantilever, cleanup, `min_feature`, hole size, `mode_scale_mismatch`) runs on
@@ -272,28 +258,9 @@ outside it (`assy` ⊃ `clamp` fdm + `bolt` purchase, bound to a minted
 screw; `rail` sits beside `assy`, not under it):
 
 ```python
-edit(kind="se", id="switch1", ops=[
-  {"op": "add_block", "name": "assy"},
-  {"op": "add_block", "name": "rail", "envelope": "box:w0.03d0.02h0.004",
-   "pose": "[0 0 0.004] m"},
-  {"op": "set_mode", "block": "rail", "mode": "fdm/asa"},
-  {"op": "add_block", "name": "clamp", "parent": "assy",
-   "envelope": "box:w0.03d0.02h0.012", "pose": "[0 0 0.008] m"},
-  {"op": "set_mode", "block": "clamp", "mode": "fdm/asa"},
-  {"op": "add_block", "name": "bolt", "parent": "assy", "pose": "[0 0 0.004] m"},
-  {"op": "set_mode", "block": "bolt", "mode": "purchase"},
-  {"op": "set_binding", "block": "bolt", "kind": "component",
-   "design": "iso-10642-m4x12"},
-  {"op": "add_port", "block": "bolt", "name": "thread"},
-  {"op": "add_port", "block": "clamp", "name": "boss"},
-  {"op": "connect", "a": "bolt.thread", "b": "clamp.boss",
-   "joint": {"class": "rigid", "mechanism": "screw",
-             "params": {"thread_strategy": "nut-trap"}}},
-  {"op": "set_mode", "block": "assy", "mode": "fdm/pla", "intent": "model"},
-])
-get(kind="se", id="switch1", view="print", args={"block": "assy"})
-get(kind="se", id="switch1", view="print",
-    args={"block": "assy", "fmt": "3mf", "path": "/tmp/assy.3mf"})
+create {"path": "se/edit", "id": "switch1", "ops": [{"op": "add_block", "name": "assy"}, {"op": "add_block", "name": "rail", "envelope": "box:w0.03d0.02h0.004", "pose": "[0 0 0.004] m"}, {"op": "set_mode", "block": "rail", "mode": "fdm/asa"}, {"op": "add_block", "name": "clamp", "parent": "assy", "envelope": "box:w0.03d0.02h0.012", "pose": "[0 0 0.008] m"}, {"op": "set_mode", "block": "clamp", "mode": "fdm/asa"}, {"op": "add_block", "name": "bolt", "parent": "assy", "pose": "[0 0 0.004] m"}, {"op": "set_mode", "block": "bolt", "mode": "purchase"}, {"op": "set_binding", "block": "bolt", "kind": "component", "design": "iso-10642-m4x12"}, {"op": "add_port", "block": "bolt", "name": "thread"}, {"op": "add_port", "block": "clamp", "name": "boss"}, {"op": "connect", "a": "bolt.thread", "b": "clamp.boss", "joint": {"class": "rigid", "mechanism": "screw", "params": {"thread_strategy": "nut-trap"}}}, {"op": "set_mode", "block": "assy", "mode": "fdm/pla", "intent": "model"}]}
+get {"path": "se/get", "id": "switch1", "view": "print", "block": "assy"}
+get {"path": "se/get", "id": "switch1", "view": "print", "block": "assy", "fmt": "3mf", "file_path": "/tmp/assy.3mf"}
 ```
 
 A group root with no descendants has no members — the intent op above
@@ -315,7 +282,7 @@ refused.
 Rules for a `model` group (§2d); `manufacture` groups differ from §2e on.
 Stand-in sourcing, frame precedence and the shared membership walk are
 owned by the module docstring of `precis/src/precis_se/printgroup.py`
-(`get(kind='python', id=…)`).
+(`get {"path": "python/get", "id": "<id>"}`).
 
 **`model` = a fit-test model, any scale.** Every fdm member prints its
 realized solid (stamped holes included, compensation kept). Every
@@ -337,7 +304,7 @@ judged at the group frame.
 **Output**: `fmt='3mf'` only — one 3MF, one object per member (stand-ins
 are objects too, a multi-component member contributes `<member>/<part>`
 objects), every member in world pose, one rotation and one shared bed
-offset. `view='print'` with no args renders one `## <root> — print group`
+offset. `view='print'` with no `block` renders one `## <root> — print group`
 section per group (members do not repeat below it); `view='fab'`
 collapses the group to **one row** naming the intent, member count,
 stand-in count and the 3MF handle. A group root with no intent is not a
@@ -349,39 +316,16 @@ Sketch of a pin-in-knuckle hinge (`hinge` ⊃ `knuckle` fdm box + `pin` fdm
 cylinder, joined by a `revolute` connect):
 
 ```python
-edit(kind="se", id="switch1", ops=[
-  {"op": "add_block", "name": "hinge"},
-  {"op": "add_block", "name": "knuckle", "parent": "hinge",
-   "envelope": "box:w0.02d0.02h0.012"},
-  {"op": "set_mode", "block": "knuckle", "mode": "fdm/pla"},
-  {"op": "add_block", "name": "pin", "parent": "hinge",
-   "envelope": "cyl:r0.004h0.03", "pose": "[-0.015 0 0.006] m",
-   "rot": "[0 1.5707963267948966 0] rad"},
-  {"op": "set_mode", "block": "pin", "mode": "fdm/pla"},
-  {"op": "add_port", "block": "knuckle", "name": "bore"},
-  {"op": "add_port", "block": "pin", "name": "axis"},
-  {"op": "connect", "a": "pin.axis", "b": "knuckle.bore",
-   "joint": {"class": "revolute", "axis": [1, 0, 0]}},
-  {"op": "set_mode", "block": "hinge", "mode": "fdm/pla", "intent": "manufacture"},
-  {"op": "set_build_frame", "block": "hinge", "down": [0, 0, -1]},
-])
-edit(kind="se", id="switch1", ops=[
-  {"op": "realize", "block": "knuckle", "mode": "fdm/pla"},
-])
-edit(kind="se", id="switch1", ops=[
-  {"op": "realize", "block": "pin", "mode": "fdm/pla"},
-])
-edit(kind="se", id="switch1", ops=[
-  {"op": "realize", "block": "hinge", "strategy": "manufacture",
-   "pitch": 0.0005, "gap": 0.0004, "fit": 0.0002, "blend": 0.002},
-])
-get(kind="se", id="switch1", view="print", args={"block": "hinge"})
-get(kind="se", id="switch1", view="print",
-    args={"block": "hinge", "fmt": "3mf", "path": "/tmp/hinge.3mf"})
+create {"path": "se/edit", "id": "switch1", "ops": [{"op": "add_block", "name": "hinge"}, {"op": "add_block", "name": "knuckle", "parent": "hinge", "envelope": "box:w0.02d0.02h0.012"}, {"op": "set_mode", "block": "knuckle", "mode": "fdm/pla"}, {"op": "add_block", "name": "pin", "parent": "hinge", "envelope": "cyl:r0.004h0.03", "pose": "[-0.015 0 0.006] m", "rot": "[0 1.5707963267948966 0] rad"}, {"op": "set_mode", "block": "pin", "mode": "fdm/pla"}, {"op": "add_port", "block": "knuckle", "name": "bore"}, {"op": "add_port", "block": "pin", "name": "axis"}, {"op": "connect", "a": "pin.axis", "b": "knuckle.bore", "joint": {"class": "revolute", "axis": [1, 0, 0]}}, {"op": "set_mode", "block": "hinge", "mode": "fdm/pla", "intent": "manufacture"}, {"op": "set_build_frame", "block": "hinge", "down": [0, 0, -1]}]}
+create {"path": "se/edit", "id": "switch1", "ops": [{"op": "realize", "block": "knuckle", "mode": "fdm/pla"}]}
+create {"path": "se/edit", "id": "switch1", "ops": [{"op": "realize", "block": "pin", "mode": "fdm/pla"}]}
+create {"path": "se/edit", "id": "switch1", "ops": [{"op": "realize", "block": "hinge", "strategy": "manufacture", "pitch": 0.0005, "gap": 0.0004, "fit": 0.0002, "blend": 0.002}]}
+get {"path": "se/get", "id": "switch1", "view": "print", "block": "hinge"}
+get {"path": "se/get", "id": "switch1", "view": "print", "block": "hinge", "fmt": "3mf", "file_path": "/tmp/hinge.3mf"}
 ```
 
 (A member must be `realize`d before the group can be fused — that is why
-`knuckle` and `pin` each get their own `edit` call ahead of the
+`knuckle` and `pin` each get their own `se/edit` call ahead of the
 `strategy='manufacture'` one.)
 
 Same group rules as `model` (§2d); the construction (mixed analytic +
@@ -465,7 +409,7 @@ a fused pair as one; an analytic member's mesh
 interpolates its exact distances, so a compensated hole survives a pitch
 coarser than the compensation. The split lives on the design
 (`meta.export_objects`): exporting the `-mfg` cad design itself
-(`get(kind='cad', view='3mf')`) writes the same objects; its STL export
+(`get {"path": "cad/get", "view": "3mf"}`) writes the same objects; its STL export
 refuses more than one object.
 `view='fab'` says `intent manufacture, N objects, K cavities, E elided`.
 A member moved after the fuse → `manufacture_stale` (warn) until you
@@ -477,7 +421,7 @@ inside the group is refused there.
 ## 3 — read `view='fab'` for the whole plan
 
 ```python
-get(kind="se", id="switch1", view="fab")
+get {"path": "se/get", "id": "switch1", "view": "fab"}
 ```
 
 One row per implementation-bearing block, **any source** — not just
@@ -488,8 +432,8 @@ One row per implementation-bearing block, **any source** — not just
 | source | status | handle |
 |---|---|---|
 | `purchase` | the bound component/part, or `no item` | the slug + `view='bom'` |
-| `fdm` | `unrealized` \| `realized, abstract joints: N` \| `realized, print-checked: N finding(s)` \| `realized, pinned`/`proposed` | `realize(block=, mode=)` when unrealized, else `view='print' args={'block': ..., 'fmt': 'stl'}` |
-| `fdm` with `intent` (a print group) | `print group (intent model), N member(s), M stand-in(s)` or `print group (intent manufacture), N member(s), intent manufacture, N objects, K cavities, E elided` (`not fused yet` before the realize) + finding count or frame origin — its members have no rows of their own | `view='print' args={'block': <root>, 'fmt': '3mf'}` |
+| `fdm` | `unrealized` \| `realized, abstract joints: N` \| `realized, print-checked: N finding(s)` \| `realized, pinned`/`proposed` | `realize(block=, mode=)` when unrealized, else `"view": "print", "block": "<block>", "fmt": "stl"` |
+| `fdm` with `intent` (a print group) | `print group (intent model), N member(s), M stand-in(s)` or `print group (intent manufacture), N member(s), intent manufacture, N objects, K cavities, E elided` (`not fused yet` before the realize) + finding count or frame origin — its members have no rows of their own | `"view": "print", "block": "<root>", "fmt": "3mf"` |
 | `atomic` | bound structure design, or `unbound` | `bind_structure` / `generate` |
 | an unimplemented family (`sla`/`cnc-2.5ax`/`laser`/`stock-cut`) | `planned, not checked` | the family name — no implementer yet |
 | unset | `—` | `set_mode` |

@@ -1,0 +1,6 @@
+from precis.mcpd.verbcall import render_verb
+
+def f(items, ks):
+    a = f"x {', '.join(f"{render_verb('get', k)}" for k in ks)} y"
+    b = f"get(kind='paper') {', '.join(f'get(kind={k!r})' for k in ks)}"
+    return a, b

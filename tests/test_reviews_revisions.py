@@ -478,7 +478,7 @@ def test_edit_without_reason_names_the_verb(
         {"kind": "memory", "id": memory_id, "mode": "replace", "text": "again"},
     )
     (rev,) = store.revisions_for("ref", memory_id)
-    assert rev.reason == "edit(kind='memory')"
+    assert rev.reason == 'create {"path": "memory/edit"}'
 
 
 def test_finding_retitle_with_reason_records_revision(

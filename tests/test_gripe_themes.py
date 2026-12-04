@@ -11,6 +11,7 @@ resolved-comment + tag path.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers._gripe_themes import THEMES, match_themes
 from precis.handlers.gripe import GripeHandler
+from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from precis.tools import core as tools_core
 
@@ -171,7 +173,7 @@ def test_match_with_open_keeper_merges_as_plus1_comment(gripe: GripeHandler) -> 
     # repeat the whole text verbatim (gr515447).
     assert comments[-1] == f"+1: {TEST_SPEED_TEXT}"
     assert f"merged into gr{keeper} (theme test-speed)" in out.body
-    assert "args={'new': True}" in out.body
+    assert '"new": true' in out.body
 
 
 @pytest.mark.parametrize(
@@ -262,7 +264,7 @@ def test_merge_refuses_prio_with_the_tag_door(gripe: GripeHandler) -> None:
     keeper = _keeper(gripe)
     with pytest.raises(BadInput) as ei:
         gripe.put(text=TEST_SPEED_TEXT, prio=3)
-    assert f"tag(kind='gripe', id={keeper}, prio=3)" in str(ei.value.next)
+    assert f"{render_verb('tag', 'gripe', id=keeper, prio=3)}" in str(ei.value.next)
 
 
 def test_new_and_observation_are_create_only(gripe: GripeHandler) -> None:
@@ -355,12 +357,12 @@ def test_merge_reply_leads_with_not_filed(gripe: GripeHandler) -> None:
     out = gripe.put(text=TEST_SPEED_TEXT, tags=["fix:code"])
     assert out.body.startswith(
         f"NOT filed as a new gripe: merged into gr{keeper} "
-        "(theme test-speed) as comment 1.\nnext: put("
+        "(theme test-speed) as comment 1.\nnext: create {"
     )
     retry = out.body.splitlines()[1]
-    assert repr(TEST_SPEED_TEXT) in retry
-    assert "tags=['fix:code']" in retry
-    assert "args={'new': True}" in retry
+    assert json.dumps(TEST_SPEED_TEXT, ensure_ascii=False) in retry
+    assert '"tags": ["fix:code"]' in retry
+    assert '"new": true' in retry
 
 
 @pytest.fixture

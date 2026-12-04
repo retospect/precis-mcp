@@ -12,7 +12,7 @@ Scope:
   is bounded to the same meta-menu as ``resources/list``
   (:data:`_ENUMERATED_SKILLS`; gr514390/gr515169 — the ~200-entry
   enumeration was ~32 KB of every client's first payload).
-  Body dispatches ``get(kind='skill', id=<slug>)`` — the same serve
+  Body dispatches ``get {"path": "skill/get", "id": "<slug>"}`` — the same serve
   the resource read returns: index-first over ~6 kB (gr568475),
   scope-fenced, rev-stamped.
   Tags carry the skill's ``tier:`` and any kind it documents so
@@ -29,7 +29,7 @@ Scope:
     ~50 KB ``tools/list``+``resources/list`` payload).  Every skill
     stays readable at ``precis://skill/<slug>`` via the URI
     template, and the full catalogue is ``precis://skill/precis-toc``
-    (or ``get(kind='skill', id='toc')`` / ``search(kind='skill')``)
+    (or ``get {"path": "skill/get", "id": "toc"}`` / ``search {"t": "skill"}``)
     — nothing is dropped, only unlisted.
   * ``resources/templates/list``: URI templates for the
     high-cardinality kinds (papers, memories, todos, …).  Modern
@@ -102,7 +102,7 @@ def _enumerate_prompt_skills(runtime: PrecisRuntime) -> list[str]:
     front-matter ``status:`` is ``planned`` or ``aspirational``.
     Synthesised meta-skills (``precis-help``, ``precis-status``) are
     always included so the modality covers the full menu users see
-    via ``get(kind='skill')``.
+    via ``get {"path": "skill/get"}``.
 
     Every returned slug is registered so ``prompts/get`` resolves
     it; only :data:`_ENUMERATED_SKILLS` is enumerated by
@@ -181,7 +181,7 @@ def _make_skill_prompt_fn(runtime: PrecisRuntime, slug: str):
 
     _fn.__doc__ = (
         f"Read the precis skill ``{slug}``.\n\nThe same serve as "
-        "`get(kind='skill', id=...)` — over ~6 kB that is the section "
+        '`get {"path": "skill/get", "id": "<id>"}` — over ~6 kB that is the section '
         "index (`extent='verbatim'` there reads the body)."
     )
     return _fn
@@ -257,7 +257,7 @@ def register_skill_prompts(mcp: FastMCP, runtime: PrecisRuntime) -> int:
     Each prompt's name is the slug, description is the
     front-matter ``title:`` (or the slug if missing), and the body
     on ``prompts/get`` is the same markdown the corresponding
-    ``get(kind='skill', id=<slug>)`` returns.  No skill text is
+    ``get {"path": "skill/get", "id": "<slug>"}`` returns.  No skill text is
     duplicated.
 
     Skills listed in ``PRECIS_STARTUP_SKILLS`` and surviving the

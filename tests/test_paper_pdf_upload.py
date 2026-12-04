@@ -243,7 +243,7 @@ def test_mint_returns_single_use_url(paper, store, dirs, link_key, monkeypatch):
     assert f"/files/upload/{ref_id}?t=v1.put." in body
     assert "single use" in body
     assert "curl -f --data-binary @paper.pdf" in body
-    assert "'pdf_upload': '<sha256>'" in body
+    assert '"pdf_upload": "<sha256>"' in body
 
 
 def test_mint_refuses_unset_web_origin(

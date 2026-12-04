@@ -983,7 +983,7 @@ esac
 
 # Kind-surface env from cluster topology (gr489468): this container is the
 # same `route`/`protein`/`pathway` mint surface as the gateway's precis-web,
-# but its env was hand-listed — so put(kind='route', engine='aizynth') was
+# but its env was hand-listed — so create {"path": "route/put", "engine": "aizynth"} was
 # refused here while the gateway worked. scripts/lib/cluster-topology.sh
 # renders the same PRECIS_{CHEM,BIO,FOLD,AUTOCATPATH,DFT}* vars the plist
 # template emits, from `precis_capabilities` in the gitignored overlay

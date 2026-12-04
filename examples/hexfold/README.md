@@ -37,26 +37,20 @@ reused. `<name>` is `prism` / `nanobud` / `pillar` / `decorated-prism` / `cnt-gu
 
 1. Run the script (above) → `scratch/out/<name>/`.
 2. Precheck the slug is free — this must return not-found:
-   `get(kind='se', id='<slug>')`.
+   `get {"path": "se/get", "id": "<slug>"}`.
 3. Mint the empty design:
-   `put(kind='se', id='<slug>', title='<name> workspace dogfood',
-   text='{}')`.
+   `create {"path": "se/put", "id": "<slug>", "title": "<name> workspace dogfood", "text": "{}"}`.
 4. Import — the bytes ride a staged upload, never model tokens.
    Mint the link (sole op), POST the tar, import the answer:
 
    ```python
-   edit(kind='se', id='<slug>', ops=[{'op': 'workspace_upload_link'}])
+   create {"path": "se/edit", "id": "<slug>", "ops": [{"op": "workspace_upload_link"}]}
    # → url; then, outside the model:
    #   tar cf run.tar -C scratch/out/<name> .
    #   curl -f --data-binary @run.tar \
    #     -H 'Content-Type: application/x-tar' '<url>'
    # → {'sha256': '<sha>', ...}
-   edit(kind='se', id='<slug>', ops=[{
-       'op': 'import_workspace',
-       'workspace': '<slug>',
-       'staged': '<sha>',
-       'files': {'main.py': '<the script text>'},
-   }])
+   create {"path": "se/edit", "id": "<slug>", "ops": [{"op": "import_workspace", "workspace": "<slug>", "staged": "<sha>", "files": {"main.py": "<the script text>"}}]}
    ```
 
    The small-tree fallback is `'run'` carrying `out/` inline as
@@ -67,7 +61,7 @@ reused. `<name>` is `prism` / `nanobud` / `pillar` / `decorated-prism` / `cnt-gu
 
    Add `'dry_run': True` to see the plan with nothing written. The
    op must ride alone — no other ops in the same `edit`.
-   `edit(ops=[...])` is the canonical call form; a declared
+   A `se/edit` call with `ops` is the canonical call form; a declared
    `sha`/`bonds_sha` whose file bytes do not match refuses the import
    (that check is what catches a retyped/corrupted upload), and a
    `main.py` that does not compile refuses naming file:line.
@@ -78,14 +72,13 @@ reused. `<name>` is `prism` / `nanobud` / `pillar` / `decorated-prism` / `cnt-gu
    run-record keys the refusal names, or wait for the release that
    carries them.
 5. View it:
-   - block tree: `get(kind='se', id='<slug>', view='tree')`
-   - construction trace: `get(kind='se', id='<slug>', view='trace')`
+   - block tree: `get {"path": "se/get", "id": "<slug>", "view": "tree"}`
+   - construction trace: `get {"path": "se/get", "id": "<slug>", "view": "trace"}`
    - the bound structure: `view='tree'` names it
      (`structure` ref `<slug>-<block>`);
-     `get(kind='structure', id='<that slug>')`
-   - the script: `get(kind='plaintext',
-     id='ws-<slug>--main-py')`, or through the python root
-     `get(kind='python', id='ws-<slug>::main.main')`
+     `get {"path": "structure/get", "id": "<that slug>"}`
+   - the script: `get {"path": "plaintext/get", "id": "ws-<slug>--main-py"}`, or through the python root
+     `get {"path": "python/get", "id": "ws-<slug>::main.main"}`
 
 ## Re-running
 

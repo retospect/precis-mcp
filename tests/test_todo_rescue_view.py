@@ -86,7 +86,7 @@ def test_work_view_rescue_group_caps_at_twenty(handler: TodoHandler, hub: Hub) -
     out = handler.search(view="work").body
     assert "rescue (22)" in out
     assert "+2 more" in out
-    assert "view='rescue'" in out
+    assert 'search {"t": "todo", "view": "rescue"}' in out
 
 
 def test_asks_view_lists_a_rescued_node_as_showstopper(

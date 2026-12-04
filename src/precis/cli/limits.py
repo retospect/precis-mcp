@@ -69,7 +69,7 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
             "Write the external_rate_limits override columns — the DB "
             "layer of the outbound-policy merge (class default -> "
             "POLICIES -> DB row). Agents read the same state through "
-            "get(kind='job', id='/limits')."
+            'get {"path": "job/get", "id": "/limits"}.'
         ),
     )
     ssub = p.add_subparsers(dest="limits_cmd", required=True)

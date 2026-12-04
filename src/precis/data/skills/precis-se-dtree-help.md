@@ -9,7 +9,7 @@ answers:
   - what do I check on every part before calling a design done?
   - what is joint.params.leaf and where do I get a leaf id?
   - what do I do when the design tree has no deep answer for this interface?
-applies-to: get/search (kind='finding'); edit (kind='se') connect + add_note; read precis-se-help and precis-se-design-help first
+applies-to: finding/get, search t="finding"; se/edit connect + add_note; read precis-se-help and precis-se-design-help first
 status: active
 tags: workflow, design
 kinds: se, finding
@@ -25,18 +25,16 @@ libraries sit beside the trees: **axes** (sub-choices every leaf
 considers), **principles** (checks every part gets), **failure modes** and
 the **criteria** vocabulary the questions are asked in.
 
-The graph is served as `kind='finding'` refs tagged
+The graph is served as `finding` refs tagged
 `SPACE:design-conventions`. A node's stable id is its path —
 `join/service/threaded/heat-set-insert` — stored as `meta.dtree.id`; the
 ref's own handle is unrelated, so **find a node by searching its id
 string**:
 
 ```python
-search(kind="finding", tags=["SPACE:design-conventions", "dt:goal"],
-       q="join")                       # the goal roots
-search(kind="finding", tags=["SPACE:design-conventions"],
-       q="join/service/threaded/heat-set-insert")   # one node by id
-get(kind="finding", id=<handle>, extent="fisheye+1hop")  # node + edges
+search {"t": "finding", "tags": ["SPACE:design-conventions", "dt:goal"], "q": "join"}                       # the goal roots
+search {"t": "finding", "tags": ["SPACE:design-conventions"], "q": "join/service/threaded/heat-set-insert"}   # one node by id
+get {"path": "finding/get", "id": "<handle>", "extent": "fisheye+1hop"}  # node + edges
 ```
 
 `fisheye+1hop` shows the node's `specialises` children and parent, its
@@ -109,8 +107,7 @@ Run the principle findings on **every part**, leaf or not — the
 `dt:principle` tag lists them:
 
 ```python
-search(kind="finding",
-       tags=["SPACE:design-conventions", "dt:principle"])
+search {"t": "finding", "tags": ["SPACE:design-conventions", "dt:principle"]}
 ```
 
 - `principles/retention-all-dof` — all 6 DOF intended or stopped, **in
@@ -155,8 +152,7 @@ carries no verified rules. Look the numbers up — standards, supplier
 design guides, `principles/look-up-dont-assume` — then file a gap:
 
 ```python
-put(kind="gripe", text="design-tree gap: mount/pcb-mount is shallow — "
-    "needs standoff height and screw size rules (hit walking a board mount)")
+create {"path": "gripe/put", "text": "design-tree gap: mount/pcb-mount is shallow — needs standoff height and screw size rules (hit walking a board mount)"}
 ```
 
 **If the design graph is not loaded** (the `SPACE:design-conventions`

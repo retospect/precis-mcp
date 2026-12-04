@@ -16,6 +16,7 @@ from collections import Counter
 from pathlib import Path
 
 from precis.format import render_agent_table
+from precis.mcpd.verbcall import render_verb
 from precis.python_index import ModuleIndex, RepoIndex, Symbol
 from precis.utils.next_block import render_next_section
 
@@ -49,8 +50,8 @@ def render_index(roots: dict[str, Path]) -> str:
     body = "\n".join(lines)
     body += render_next_section(
         [
-            (f"get(kind='python', id={first!r})", "repo overview"),
-            (f"get(kind='python', id={first!r}, view='toc')", "package tree"),
+            (f"{render_verb('get', 'python', id=first)}", "repo overview"),
+            (f"{render_verb('get', 'python', id=first, view='toc')}", "package tree"),
         ]
     )
     return body
@@ -102,11 +103,14 @@ def render_repo_overview(alias: str, idx: RepoIndex) -> str:
         if len(bad) > 10:
             lines.append(f"  … ({len(bad) - 10} more)")
 
-    nxt = [(f"get(kind='python', id={alias!r}, view='toc')", "package tree")]
+    nxt = [(f"{render_verb('get', 'python', id=alias, view='toc')}", "package tree")]
     if top_packages:
         first_pkg = top_packages.most_common(1)[0][0]
         nxt.append(
-            (f"get(kind='python', id='{alias}::{first_pkg}')", "top package's symbols")
+            (
+                f"{render_verb('get', 'python', id=f'{alias}::{first_pkg}')}",
+                "top package's symbols",
+            )
         )
     body = "\n".join(lines)
     body += render_next_section(nxt)
@@ -146,8 +150,15 @@ def render_toc(alias: str, idx: RepoIndex) -> str:
     nxt = []
     sample_file = files_sorted[0].file if files_sorted else None
     if sample_file:
-        nxt.append((f"get(kind='python', id='{alias}/{sample_file}')", "file outline"))
-    nxt.append((f"get(kind='python', id={alias!r}, view='symbols')", "every symbol"))
+        nxt.append(
+            (
+                f"{render_verb('get', 'python', id=f'{alias}/{sample_file}')}",
+                "file outline",
+            )
+        )
+    nxt.append(
+        (f"{render_verb('get', 'python', id=alias, view='symbols')}", "every symbol")
+    )
     body = "\n".join(lines)
     body += render_next_section(nxt)
     return body
@@ -226,16 +237,27 @@ def render_file_outline(alias: str, mod: ModuleIndex) -> str:
                 lines.append(f"      L{m.start_line:<4} {sig}")
         lines.append("")
 
-    nxt = [(f"get(kind='python', id='{alias}/{mod.file}', view='source')", "source")]
+    nxt = [
+        (
+            f"{render_verb('get', 'python', id=f'{alias}/{mod.file}', view='source')}",
+            "source",
+        )
+    ]
     if classes:
         sample = classes[0]
         nxt.append(
-            (f"get(kind='python', id='{alias}::{sample.qualname}')", "class detail")
+            (
+                f"{render_verb('get', 'python', id=f'{alias}::{sample.qualname}')}",
+                "class detail",
+            )
         )
     elif funcs:
         sample = funcs[0]
         nxt.append(
-            (f"get(kind='python', id='{alias}::{sample.qualname}')", "symbol detail")
+            (
+                f"{render_verb('get', 'python', id=f'{alias}::{sample.qualname}')}",
+                "symbol detail",
+            )
         )
     body = "\n".join(lines)
     body += render_next_section(nxt)
@@ -325,7 +347,7 @@ def render_symbol(alias: str, sym: Symbol, idx: RepoIndex) -> str:
     body += render_next_section(
         [
             (
-                f"get(kind='python', id='{alias}::{sym.qualname}', view='source')",
+                f"{render_verb('get', 'python', id=f'{alias}::{sym.qualname}', view='source')}",
                 "source",
             )
         ]

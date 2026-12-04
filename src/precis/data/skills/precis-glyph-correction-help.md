@@ -9,7 +9,7 @@ answers:
   - how do I ask a human to read the PDF for me?
   - the paper itself prints a wrong value — how do I record that?
   - after a correction, which claim hubs and drafts need rewording?
-applies-to: get/put (kind='paper'), edit (kind='draft')
+applies-to: paper/get, paper/put, draft/edit
 status: active
 tags: [workflow]
 kinds: [paper, draft]
@@ -41,14 +41,8 @@ draft glyph warning and measure `glyph_suspected`.
 ## Record the correction
 
 ```python
-put(kind="paper", id="pa494", args={"correction": {
-    "extracted_span": "current density 10 mA/cm2",   # verbatim, as extracted
-    "corrected_span": "current density 10 μA/cm²",
-    "tier": "human-read",          # | "inferred" | "confirmed-misprint"
-    "reader": "Reto", "approved_by": "Reto",
-    "source_file": "kleshch2010.pdf", "page": 4,
-    "note": "only the tokens listed were checked"}})
-get(kind="paper", id="pa494", view="corrections")  # all records on the paper
+create {"path": "paper/put", "id": "pa494", "correction": {"extracted_span": "current density 10 mA/cm2", "corrected_span": "current density 10 μA/cm²", "tier": "human-read", "reader": "Reto", "approved_by": "Reto", "source_file": "kleshch2010.pdf", "page": 4, "note": "only the tokens listed were checked"}}  # verbatim, as extracted; | "inferred" | "confirmed-misprint"
+get {"path": "paper/get", "id": "pa494", "view": "corrections"}  # all records on the paper
 ```
 
 The extracted span must occur in a live body chunk on the recorded `page`
@@ -70,7 +64,7 @@ the paper's own relation gives 83.62°.
 ## After recording — follow the claim hubs
 
 List claim hubs grounded on the passage. Reword unsigned ones with
-`edit(kind="finding", …)`. A signed hub is immutable: supersede it, or
+`create {"path": "finding/edit"}`. A signed hub is immutable: supersede it, or
 open an ask for the person who signs; until then cite the passage
 directly rather than the frozen hub, and note the value on the papers
 that repeat it.

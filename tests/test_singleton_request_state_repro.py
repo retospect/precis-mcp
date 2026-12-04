@@ -137,8 +137,8 @@ def test_gripe_put_prio_request_isolation(hub, monkeypatch):
         lambda: handler.put(text="request-a", prio=3),
         lambda: handler.put(text="request-b", prio=8),
     )
-    # The gripe create ack carries the id in its body ("created gripe id=N").
-    matches = [re.search(r"id=(\d+)", r.body) for r in (a, b)]
+    # The gripe create ack carries the id in its body ("created gripe <handle>" plus a ``"id": N`` next call).
+    matches = [re.search(r'"id": (\d+)', r.body) for r in (a, b)]
     ids = [int(m.group(1)) for m in matches if m is not None]
     assert len(ids) == 2
     refs = [handler.store.get_ref(kind="gripe", id=i) for i in ids]

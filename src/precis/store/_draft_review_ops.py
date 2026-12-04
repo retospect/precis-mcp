@@ -191,8 +191,7 @@ class DraftReviewStore:
                     f"chunk {chunk_id} has no content_sha — the review ledger "
                     "only tracks draft-family chunks (a body/paper chunk "
                     "invalidates by row identity, not content_sha)",
-                    next="review a draft chunk: edit(kind='draft', "
-                    "id='dc<id>', review='human')",
+                    next='review a draft chunk: create {"path": "draft/edit", "id": "dc<id>", "review": "human"}',
                 )
             conn.execute(
                 """INSERT INTO chunk_review (chunk_id, checker, approved_sha, verdict)

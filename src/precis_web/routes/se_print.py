@@ -47,6 +47,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from precis.cad.export import ExportError
 from precis.errors import NotFound
 from precis.handlers._slug_ref_shared import resolve_live_slug_ref
+from precis.mcpd.verbcall import render_verb
 from precis_se import modes as se_modes
 from precis_se import persist as se_persist
 from precis_se import printgroup as se_printgroup
@@ -100,7 +101,7 @@ def _refusal(tree: SeTree, block: str) -> str | None:
     if se_printgroup.is_group_root(tree, block):
         return (
             f"block {block!r} is a print group root — export it with "
-            f"get(kind='se', view='print', args={{'block': {block!r}, 'fmt': '3mf'}})"
+            f"{render_verb('get', 'se', view='print', block=block, fmt='3mf')}"
         )
     return None
 

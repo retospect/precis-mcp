@@ -40,7 +40,7 @@ SORTS: dict[str, str] = {
     "split": "axes by how evenly they split the set (best cut first); the default",
     "recent": "only instances created in the last 90 days",
     "evidence": "only findings and measures (not raw papers)",
-    "gap": "two axes crossed, empty and thin cells first: args={'cross': [axisA, axisB]}",
+    "gap": 'two axes crossed, empty and thin cells first: "cross": ["<axisA>", "<axisB>"]',
     "name": "axes and values alphabetically",
 }
 
@@ -229,10 +229,14 @@ def _value_line(values: dict[str, set[int]], sort: str) -> str:
 
 
 def _footer(sort: str) -> list[str]:
-    out = ["", "other sorts (get(..., view='facets', args={'sort': ...})):"]
+    out = [
+        "",
+        'other sorts (get {"path": "taxon/get", "id": "<id>", '
+        '"view": "facets", "sort": "<sort>"}):',
+    ]
     out += [f"  {k}: {why}" for k, why in SORTS.items() if k != sort]
     out.append(
-        "narrow with search(kind=<any>, under=<value handle>) instead of paging."
+        'narrow with search {"t": "<kind>", "under": "<value handle>"} instead of paging.'
     )
     return out
 
@@ -255,7 +259,7 @@ def render_facets(
     if cross is not None and sort != "gap":
         raise BadInput(
             "cross= only applies with sort='gap'",
-            next="get(kind='taxon', id=N, view='facets', args={'sort': 'gap', 'cross': ['a', 'b']})",
+            next='get {"path": "taxon/get", "id": "<N>", "view": "facets", "sort": "gap", "cross": ["a", "b"]}',
         )
     facets, instances, total, note = build_facets(store, node_id, sort=sort, now=now)
     n = len(instances)
@@ -313,7 +317,7 @@ def _gap_lines(facets: list[Facet], cross: list[str] | None) -> list[str]:
     by_name = {f.name.lower(): f for f in facets if f.values}
     if not isinstance(cross, list) or len(cross) != 2:
         raise BadInput(
-            "sort='gap' needs args={'cross': [axisA, axisB]}",
+            'sort=\'gap\' needs "cross": ["<axisA>", "<axisB>"]',
             next="axes here: " + (", ".join(sorted(by_name)) or "(none)"),
         )
     picked = []

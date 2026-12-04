@@ -1,0 +1,7 @@
+from precis.mcpd.verbcall import render_verb
+
+HINT = 'Use get {"path": "paper/get", "id": "pa1"} or `create {"path": "memory/put", "text": "x"}`'
+
+
+def g(n):
+    return f"run {render_verb('get', 'job', id=n)}"

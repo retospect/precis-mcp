@@ -25,7 +25,7 @@ the plan tick already absorb most infra reds; this is what is left to you.
 
 ## Triage
 
-Read the red job (`get(kind='job', id=<red land>)`): its params and log tail.
+Read the red job (`get {"path": "job/get", "id": "<red land>"}`): its params and log tail.
 
 - **Infra red** — exit 137, `worker 'gwN' crashed`, a container or network
   error before lint, a wall-deadline kill. The lander retries gate kills
@@ -54,23 +54,17 @@ comment or origin/main before landing again.
    job under the todo: a job minted over it sits `STATUS:queued` with no log.
 
    ```
-   tag(kind='todo', id=T, remove=['child-failed:<job>'])
+   create {"path": "todo/tag", "id": "<T>", "remove": ["child-failed:<job>"]}
    ```
 
 3. Mint the land. A terminal prior job with the same idem key allows a fresh
    one; `--quick` is the default lane.
 
    ```
-   put(kind='job', text='land_slice td<T> --quick',
-       args={'parent_id': T, 'job_type': 'land_slice',
-             'idem_key': 'land_slice:td<T>',
-             'params': {'branch': 'slice/<T>', 'todo_id': T,
-                        'ref': '<ref>', 'head': '<sha>',
-                        'target_node': '<node>'}})
+   create {"path": "job/put", "text": "land_slice td<T> --quick", "parent_id": "<T>", "job_type": "land_slice", "idem_key": "land_slice:td<T>", "params": {"branch": "slice/<T>", "todo_id": "<T>", "ref": "<ref>", "head": "<sha>", "target_node": "<node>"}}
    ```
 
-4. A queued job you no longer want: `tag(kind='job', id=N,
-   add=['STATUS:cancel_requested'])` (a queued job cancels directly).
+4. A queued job you no longer want: `create {"path": "job/tag", "id": "<N>", "add": ["STATUS:cancel_requested"]}` (a queued job cancels directly).
 5. Hold any open retry-cap ask until the hand land succeeded, then close it
    as moot. Answering it earlier re-arms the node, and a builder could start
    a new attempt of the task while the land runs.

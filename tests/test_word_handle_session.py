@@ -64,7 +64,7 @@ def test_switch_rejects_bad_text() -> None:
 def test_switch_sessionless_does_not_take() -> None:
     with pytest.raises(BadInput, match="live MCP session") as exc:
         _handler().put(text="on")
-    assert "get(kind='handle', id=648264)" in str(exc.value.next)
+    assert 'get {"path": "handle/get", "id": 648264}' in str(exc.value.next)
     assert not word_handle_session.enabled()
 
 
@@ -145,7 +145,7 @@ def test_skill_markers() -> None:
     body = _load_skill("precis-word-handles-help")
     assert body is not None
     assert "never read the number" in body
-    assert "put(kind='handle'" in body
+    assert 'create {"path": "handle/put"' in body
 
 
 def test_pair_candidates_need_store() -> None:

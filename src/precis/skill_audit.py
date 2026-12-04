@@ -2,25 +2,27 @@
 the ``skill_audit`` pass.
 
 Every shipped skill, runbook and reference doc teaches concrete claims:
-``verb(kind='…', …)`` calls, file paths, ``PRECIS_*`` env vars and ref
-handles. When the code moves — an arg renamed, a kind gated, a path
-deleted — the doc rots silently; this module finds the claims a live
-check can *falsify* and reports each with its line, so a param or path
-that no longer exists marks the doc STALE with the offending line.
+calls in the call form (``get {"path": "memory/get", "id": "me1"}``), file
+paths, ``PRECIS_*`` env vars and ref handles. When the code moves — an
+argument renamed, a kind gated, a path deleted — the doc rots silently; this
+module finds the claims a live check can *falsify* and reports each with its
+line, so a param or path that no longer exists marks the doc STALE with the
+offending line.
 
-The verb-call gate emulation was born as the deploy-gate test
-``tests/test_skill_example_drift.py``; it lives here now so the worker
-pass (:mod:`precis.workers.skill_audit`) and the test share one
-implementation — the test keeps its corpus-totality assertions and
-live-execution half, the pass drives :func:`audit_doc_text` per doc.
+The call checks were born as the deploy-gate test
+``tests/test_skill_example_drift.py``; they live here so the worker pass
+(:mod:`precis.workers.skill_audit`) and the tests share one implementation —
+the tests keep their corpus-totality assertions and live-execution half, the
+pass drives :func:`audit_doc_text` per doc.
 
 Checks, in order of confidence:
 
-- **calls** — every literal ``verb(kind='K', …)`` in fenced blocks and
-  inline code, checked against the booted dispatch registry: kind known,
-  verb supported, mode in vocabulary, top-level kwargs and ``args={…}``
-  keys the handler accepts (the same rules ``_call_handler`` enforces,
-  including the get-eye and find-in-ref routing paths).
+- **calls** — every call in fenced blocks and inline code
+  (:mod:`precis.mcpd.calls` reads them), resolved the way the host resolves a
+  request: the path names an action of a kind wrapper, the flat arguments are
+  ones the wrapper takes, a batch is checked member by member
+  (:func:`dry_run`; nothing runs, no store is needed). A call that cannot be
+  read, and a call still in the old form, are findings too.
 - **paths** — repo-relative tokens (``src/…``, ``scripts/…``, ``docs/…``,
   ``tests/…``, ``deploy/…``, ``ops/…``, ``docker/…``, ``guide/…``,
   ``bench/…``) verified against the checkout when one is discoverable;
@@ -37,7 +39,7 @@ Checks, in order of confidence:
   ``gr12345``), which teach the handle shape rather than name a live
   ref (see :func:`check_handles`).
 - **prose claims** — the local-model leg: standalone tool names,
-  ``(verb, param)`` acceptance claims and ``(cmd, --flag)`` pairs the
+  ``(tool, param)`` acceptance claims and ``(cmd, --flag)`` pairs the
   deterministic detectors can't reach (:data:`EXTRACTION_PROMPT` +
   :func:`parse_extraction` for extraction, :func:`check_prose_claims`
   for verification).
@@ -47,11 +49,11 @@ Checks, in order of confidence:
 
 The LLM leg (the spec's "local model tier"): standalone prose claims the
 literal-call checks can't see — a named tool that no registry serves, a
-``(verb, param)`` acceptance claim no handler honours, a ``--flag`` no
+``(tool, param)`` acceptance claim no action honours, a ``--flag`` no
 repo entry point parses. The model only *extracts* candidate claims
 (:data:`EXTRACTION_PROMPT`, :func:`parse_extraction`); verification is
 deterministic (:func:`check_prose_claims` checks source lines, the tool
-registry, wire fields, handler arguments, and command parsers).
+registry, the actions' arguments, and command parsers).
 """
 
 from __future__ import annotations
@@ -63,105 +65,33 @@ import json
 import os
 import re
 import shlex
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Protocol
 
-from precis.corrected_call import verb_top_level
-from precis.handlers._eye import is_eye_view
-from precis.protocol import TOLERATES_EXTRA_KWARGS_ATTR, Handler
+from precis.mcpd.calls import TOOLS, extract
+from precis.mcpd.translate import Untranslatable, find_old_calls, translate
 from precis.runtime._shared import (
     CROSS_KIND_ALIASES,
     CROSS_KIND_SOURCE_ALIAS,
     CROSS_KIND_SOURCE_KINDS,
 )
-from precis.runtime.dispatch import (
-    _EDIT_MODE_WRAPPER_DEFAULT,
-    _WRAPPER_DEFAULTED_KWARGS,
-    CORE_PARAMS,
-    _handler_accepted_kwargs,
-)
-from precis.utils.handle_registry import is_known_kind
 
 if TYPE_CHECKING:
-    from precis.dispatch import Hub
+    from mcp_dispatch.registry import Action
 
+    from precis.mcpd.host import Host
+
+#: The actions a call path ends in when it reaches a precis verb
+#: (``memory/get``, ``paper/delete``); other actions are precis-static's.
 VERBS = ("get", "search", "put", "edit", "delete", "tag", "link")
-
-#: ``verb(`` call opener inside example text.
-_CALL_RE = re.compile(
-    r"\b(" + "|".join(VERBS) + r")\s*\(",
-)
 
 #: Fenced code blocks of every language (calls hide in unlabelled and
 #: ```text fences too, not just ```python) and inline code spans.
 _FENCE_RE = re.compile(r"```[^\n]*\n(.*?)```", re.DOTALL)
 _INLINE_RE = re.compile(r"`([^`\n]+)`")
-
-#: Params the dispatcher consumes before the strictness gate ever sees
-#: them, per verb (``reason=`` folds into the revision log on put/edit).
-#: ``kind`` is popped at dispatch; ``args`` is the extras carrier.
-_DISPATCH_CONSUMED: dict[str, frozenset[str]] = {
-    "put": frozenset({"reason"}),
-    "edit": frozenset({"reason"}),
-}
-
-#: ``search``'s dispatcher-level params — read and popped by the
-#: pre-handler passes (``_resolve_under``, ``_hoist_source_facet_args``,
-#: ``_hoist_spray_args``, ``_resolve_canon``, the folder/``sort=``/
-#: ``since=``/``until=`` source-search routes, the promoted
-#: ``queries``/``answers``/``batch`` knobs and the memory batch),
-#: legal at the top level or inside ``args=`` on any kind.
-SEARCH_DISPATCH_KEYS = frozenset(
-    {
-        "under",
-        "axis",
-        "depth",
-        "uncited",
-        "cited",
-        "hubbed",
-        "novel_for",
-        "canon",
-        "angle",
-        "like",
-        "n",
-        "top_k",
-        "sort",
-        "since",
-        "until",
-        "folder",
-        "queries",
-        "answers",
-        "batch",
-    }
-)
-
-#: args= keys the dispatcher pops or aliases before the extras gate:
-#: ``parent``/``title`` are near-miss spellings folded onto real kwargs,
-#: ``retired`` spells view='retired' on get, ``ring`` rides the eye
-#: extras, ``context`` the find-in-ref extras, and ``trust``/``writer``
-#: are the write-side provenance payloads.
-ARGS_ALIASES = frozenset(
-    {
-        "parent",
-        "title",
-        "retired",
-        "ring",
-        "context",
-        "trust",
-        "writer",
-    }
-)
-
-#: Top-level kwargs on the get-eye path (extent rides to Handler.eye
-#: with id/q/ring; everything else is a refused stray, gr524663).
-EYE_TOP = frozenset({"kind", "id", "view", "q", "args", "extent", "ring"})
-
-#: Top-level kwargs on the get find-in-ref path (gr486840: id/view/q
-#: only; ``context`` is the single args= key).
-FIND_TOP = frozenset({"kind", "id", "view", "q", "args"})
 
 #: Kinds a shipped skill teaches as *proposed* — precis-quantum-help's
 #: last section describes the unbuilt quantum surface the skill itself
@@ -170,17 +100,6 @@ FIND_TOP = frozenset({"kind", "id", "view", "q", "args"})
 UNSHIPPED_KINDS = frozenset({"quantum"})
 
 _KIND_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
-
-#: Sentinel for a value ``ast.literal_eval`` could not reduce.
-NONLITERAL = object()
-
-
-def literal(node: ast.AST) -> Any:
-    """``ast.literal_eval`` or the :data:`NONLITERAL` sentinel."""
-    try:
-        return ast.literal_eval(node)
-    except (ValueError, SyntaxError):
-        return NONLITERAL
 
 
 # ``# rejected`` / ``# raises`` / ``# error`` / ``# not currently legal``
@@ -228,7 +147,7 @@ def strip_negative_lines(block: str) -> str:
 
     Block-style examples like::
 
-        tag(kind='memory', id=48, add=['PRIO:high'])      # rejected
+        create {"path": "memory/tag", "id": 48, "add": ["PRIO:high"]}  # rejected
 
     are deliberate counter-examples; we mustn't lint them as if they
     were canonical. Lines bearing :data:`NEGATIVE_LINE_MARKERS` (or
@@ -261,119 +180,233 @@ def blank_negative_lines(block: str) -> str:
     return "\n".join(keep)
 
 
-def call_node(text: str, start: int) -> tuple[ast.Call, int] | None:
-    """Parse the balanced call whose ``(`` sits at ``start`` in ``text``.
+# ── reading calls (the call form) ─────────────────────────────────────
 
-    Scans with string/comment awareness so a ``)`` inside a quoted arg
-    or trailing comment doesn't end the fragment early, then hands the
-    fragment to ``ast.parse``. Returns ``(node, end)`` where ``end`` is
-    the offset just past the closing ``)`` *in ``text``* — the node's
-    own ``end_col_offset`` is relative to the re-parsed single fragment,
-    so for a multiline call it points at the wrong ``text`` offset and
-    any trailing ``# rejected``/``# →`` comment is lost (review
-    td658273). ``None`` for anything that isn't a syntactically
-    complete call (placeholders like ``id=<this todo>`` fail the parse
-    and are skipped — the gate only judges calls it can read literally).
+#: ``# →``/``# ->`` trailing-output annotation on an example line.
+_ARROW_RE = re.compile(r"#\s*(?:→|->)\s*(?P<exp>\S.*)$")
+
+#: A value that marks the example as shape-teaching, not runnable:
+#: ``<slug>``, ``…`` and ``...`` inside a literal — the call isn't executed.
+PLACEHOLDER_RE = re.compile(r"<[^>\n]*>|…|\.\.\.")
+
+#: A tool name, one space and ``{``: where a call starts. The same shape
+#: :func:`precis.mcpd.calls.extract` looks for, to tell a candidate it skipped.
+_OPENER = re.compile(rf"(?<![\w./-])(?:{'|'.join(TOOLS)}) (?=\{{)")
+
+
+@dataclass(frozen=True)
+class Example:
+    """One call as written: its tool, its JSON object, where it sits in the
+    text it was read from, and the comment after it."""
+
+    tool: str
+    arguments: dict[str, Any]
+    span: tuple[int, int]
+    line: int
+    tail: str
+
+    @property
+    def path(self) -> Any:
+        return self.arguments.get("path")
+
+    @property
+    def rejected(self) -> bool:
+        return negative_tail(self.tail)
+
+    @property
+    def expected(self) -> str | None:
+        arrow = _ARROW_RE.search(self.tail)
+        return arrow["exp"].strip() if arrow else None
+
+    @property
+    def placeholder(self) -> bool:
+        return has_placeholder(self.arguments)
+
+
+@dataclass(frozen=True)
+class Gap:
+    """Text that opens like a call and is not one: JSON that does not parse,
+    or a constant JSON does not have. :func:`extract` skips it silently."""
+
+    line: int
+    shown: str
+    message: str
+
+
+def _invalid_constant(value: str) -> None:
+    raise ValueError(f"{value} is not a JSON number")
+
+
+def _gaps(text: str, start: int, end: int) -> Iterator[Gap]:
+    for missed in _OPENER.finditer(text, start, end):
+        line = text.count("\n", 0, missed.start()) + 1
+        shown = text[missed.start() : end].splitlines()[0]
+        yield Gap(line, shown, f"invalid call example: {shown[:100]}")
+
+
+def read_examples(text: str) -> Iterator[Example | Gap]:
+    """Every call in ``text`` in source order, and every gap between them.
+
+    Lines are counted from 1 in ``text``. The arguments are read as sent:
+    an explicit null ``path`` stays, and ``NaN`` is refused (the extractor
+    folds the first and accepts the second). The tail of a call is the
+    comment on its line, up to the next call.
     """
-    depth = 0
-    i = start
-    quote: str | None = None
-    while i < len(text):
-        c = text[i]
-        if quote is not None:
-            if c == "\\":
-                i += 2
-                continue
-            if text.startswith(quote, i):
-                i += len(quote)
-                quote = None
-            else:
-                i += 1
+    calls = extract(text)
+    previous = 0
+    for i, (span, tool, _, _) in enumerate(calls):
+        start, end = span
+        yield from _gaps(text, previous, start)
+        previous = end
+        line = text.count("\n", 0, start) + 1
+        try:
+            arguments = json.loads(
+                text[start + len(tool) : end], parse_constant=_invalid_constant
+            )
+        except ValueError as exc:
+            yield Gap(line, text[start:end].splitlines()[0], str(exc))
             continue
-        if text.startswith("'''", i) or text.startswith('"""', i):
-            quote = text[i : i + 3]
-            i += 3
-            continue
-        if c in "'\"":
-            quote = c
-            i += 1
-            continue
-        if c == "#":
-            nl = text.find("\n", i)
-            i = len(text) if nl == -1 else nl
-            continue
-        if c in "([{":
-            depth += 1
-        elif c in ")]}":
-            depth -= 1
-            if depth == 0:
-                try:
-                    node = ast.parse(f"_v{text[start : i + 1]}", mode="eval").body
-                except SyntaxError:
-                    return None
-                if isinstance(node, ast.Call):
-                    return node, i + 1
-                return None
-        i += 1
-    return None
+        next_start = calls[i + 1][0][0] if i + 1 < len(calls) else len(text)
+        # An annotation belongs to the nearest preceding call on the line.
+        tail = call_tail(text[end:next_start], 0)
+        yield Example(tool, arguments, span, line, tail)
+    yield from _gaps(text, previous, len(text))
 
 
-def iter_calls(text: str) -> Iterator[tuple[str, ast.Call, int]]:
-    """Yield ``(verb, call node, line)`` for every parseable verb call
-    in the text — fenced blocks (negative-marked lines stripped) and
-    inline code spans alike."""
+def calls_in(text: str) -> Iterator[Example]:
+    """The calls of a whole text, anywhere in it. A candidate that is not a
+    call raises ``ValueError`` naming its line: a proof pass must not skip it."""
+    for item in read_examples(text):
+        if isinstance(item, Gap):
+            raise ValueError(f"line {item.line}: {item.message}")
+        yield item
+
+
+def _code_spans(text: str) -> Iterator[tuple[str, int]]:
+    """``(code, first line)`` of every fenced block and inline code span."""
     for m in _FENCE_RE.finditer(text):
-        block = blank_negative_lines(m.group(1))
         # The fence line itself is 1-based ``count + 1``; the block body
         # starts on the line after it.
-        base = text[: m.start()].count("\n") + 2
-        for cm in _CALL_RE.finditer(block):
-            parsed = call_node(block, cm.end() - 1)
-            if parsed is not None:
-                node, _end = parsed
-                yield cm.group(1), node, base + block[: cm.start()].count("\n")
+        yield m.group(1), text[: m.start()].count("\n") + 2
     for m in _INLINE_RE.finditer(text):
-        for cm in _CALL_RE.finditer(m.group(1)):
-            parsed = call_node(m.group(1), cm.end() - 1)
-            if parsed is not None:
-                node, _end = parsed
-                yield cm.group(1), node, text[: m.start()].count("\n") + 1
+        yield m.group(1), text[: m.start()].count("\n") + 1
 
 
-def call_kwargs(call: ast.Call) -> dict[str, ast.AST] | None:
-    """The call's keyword args, or ``None`` when it isn't the plain
-    ``verb(**kwargs)`` shape this linter judges (positional args or a
-    ``**`` unpacking can't be emulated faithfully — skipped)."""
-    if call.args or not isinstance(call.func, ast.Name):
+def _marked_negative(item: Example | Gap, body: str) -> bool:
+    """Whether a call (or unreadable candidate) is a counter-example.
+
+    The one convention, for the audit and the live pass alike: the negative
+    marker (``# rejected``, ``# raises`` ...) sits on the call's closing line,
+    or on a comment-only line right after it (that is the call's ``tail``), or
+    earlier on the line the call starts on."""
+    if isinstance(item, Example):
+        return item.rejected
+    lines = body.split("\n")[item.line - 1 :]
+    candidate = []
+    for line in lines:
+        if not line.strip():
+            break
+        candidate.append(line)
+    return negative_tail("\n".join(candidate))
+
+
+def iter_examples(text: str, *, keep_negative: bool = False) -> Iterator[Example | Gap]:
+    """The calls (and gaps) inside fenced blocks and inline code, with the
+    lines of the document, not of the span. Counter-examples (see
+    :func:`_marked_negative`) are left out unless ``keep_negative``. An
+    example's ``span`` stays relative to its code span, not the document."""
+    for body, first in _code_spans(text):
+        for item in read_examples(body):
+            if isinstance(item, Example):
+                # A marker earlier on the call's line counts as its annotation.
+                before = body[body.rfind("\n", 0, item.span[0]) + 1 : item.span[0]]
+                if negative_tail(before):
+                    item = replace(item, tail=f"{before.strip()} {item.tail}")
+            if not keep_negative and _marked_negative(item, body):
+                continue
+            yield replace(item, line=first + item.line - 1)
+
+
+def iter_calls(text: str) -> Iterator[tuple[str, dict[str, Any], int]]:
+    """Yield ``(tool, arguments, line)`` for every readable call in the
+    text — fenced blocks (counter-examples left out) and inline code
+    spans alike. ``arguments`` is the JSON object as written, ``path``
+    included: what the host takes."""
+    for item in iter_examples(text):
+        if isinstance(item, Example):
+            yield item.tool, item.arguments, item.line
+
+
+def iter_calls_live(
+    text: str,
+) -> Iterator[tuple[str, dict[str, Any], int, bool, str | None]]:
+    """Yield ``(tool, arguments, line, negative, expect)`` for every
+    readable call. Unlike :func:`iter_calls`, negative-marked calls
+    are *kept* (flagged ``negative=True``) so a live pass can assert
+    they still refuse, and the ``# →`` tail is returned for the
+    deterministic output check."""
+    for item in iter_examples(text, keep_negative=True):
+        if isinstance(item, Example):
+            yield item.tool, item.arguments, item.line, item.rejected, item.expected
+
+
+def call_members(arguments: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The calls a request stands for: the members of a batch
+    (``{"calls": [...]}``), else the request itself."""
+    calls = arguments.get("calls")
+    if isinstance(calls, list):
+        return [m for m in calls if isinstance(m, dict)]
+    return [dict(arguments)]
+
+
+def judgeable(arguments: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """The part of a request that is a real call: a member whose ``path`` or
+    ``t`` is a placeholder teaches shape and is dropped (the rest of a batch
+    is still judged); ``None`` when nothing is left."""
+
+    def template(member: Any) -> bool:
+        return isinstance(member, Mapping) and has_placeholder(
+            [member.get("path"), member.get("t")]
+        )
+
+    calls = arguments.get("calls")
+    if not isinstance(calls, list):
+        return None if template(arguments) else arguments
+    kept = [m for m in calls if not template(m)]
+    if not kept:
         return None
-    out: dict[str, ast.AST] = {}
-    for kw in call.keywords:
-        if kw.arg is None:  # ** unpacking
-            return None
-        out[kw.arg] = kw.value
-    return out
+    return arguments if len(kept) == len(calls) else {**arguments, "calls": kept}
 
 
-def args_literal_keys(call: ast.Call) -> tuple[set[str], bool]:
-    """The literal keys of an ``args={…}`` dict literal; ``(set(), False)``
-    when args= is absent or non-literal (the caller skips the key gate)."""
-    kw = call_kwargs(call)
-    if kw is None or "args" not in kw:
+def call_kwargs(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """The call's flat arguments: everything but ``path``."""
+    return {k: v for k, v in arguments.items() if k != "path"}
+
+
+def args_literal_keys(arguments: Mapping[str, Any]) -> tuple[set[str], bool]:
+    """The keys of the call's explicit ``args`` object; ``(set(), False)``
+    when it has none (the flat arguments are the whole story)."""
+    extra = arguments.get("args")
+    if not isinstance(extra, Mapping):
         return set(), False
-    node = kw["args"]
-    if not isinstance(node, ast.Dict):
-        return set(), False
-    keys: set[str] = set()
-    for k in node.keys:
-        if not isinstance(k, ast.Constant) or not isinstance(k.value, str):
-            return set(), False
-        keys.add(k.value)
-    return keys, True
+    return set(extra), True
+
+
+def call_kind(tool: str, arguments: Mapping[str, Any]) -> str | None:
+    """The kind a call is about: the package of its path, or ``t`` on a
+    search; ``None`` when it names none (a batch, a bare search)."""
+    if tool == "search":
+        t = arguments.get("t")
+        return t.strip() if isinstance(t, str) and t.strip() else None
+    path = arguments.get("path")
+    if not isinstance(path, str) or not path.strip():
+        return None
+    return path.strip().split("/", 1)[0].rstrip("?") or None
 
 
 def kind_parts(kind: str) -> list[str] | None:
-    """``kind=`` → the kinds to attribute the call to: ``None`` for a
-    placeholder (``<kind>``, ``id='…'``, …), a one-element list for a
+    """``t`` (or a path's package) → the kinds to attribute the call to:
+    ``None`` for a placeholder (``<kind>``, ``…``), a one-element list for a
     single kind, ``[]`` for the all-kinds wildcard."""
     k = kind.strip().lower()
     if k in CROSS_KIND_ALIASES:
@@ -391,206 +424,161 @@ def kind_parts(kind: str) -> list[str] | None:
     return parts
 
 
-def check_call_against_kind(
-    hub: Hub, verb: str, kind: str, call: ast.Call, kw: dict[str, ast.AST]
-) -> list[str]:
-    """The gate emulation for one call against one kind."""
-    if not is_known_kind(kind):
-        if kind in UNSHIPPED_KINDS:
-            return []
-        return [f"{verb}(kind={kind!r}): unknown kind"]
-    handler = hub.handlers.get(kind)
-    if handler is None:
-        return []  # env-gated kind didn't boot — the corpus can still name it
-    if not handler.spec.supports(verb):
-        return [f"{verb}(kind={kind!r}): kind does not support {verb}"]
-    cls = cast("type[Handler]", type(handler))
-    method = getattr(handler, verb)
-    if getattr(method, TOLERATES_EXTRA_KWARGS_ATTR, False):
-        return []  # the kind opted out of the strictness gate entirely
-    accepted = set(_handler_accepted_kwargs(cls, verb))
-    args_keys, args_is_literal = args_literal_keys(call)
-    supplied = set(kw) - {"kind", "args"}
-    findings: list[str] = []
+# ── checking calls (the registry, as the host reads them) ─────────────
 
-    # ── routing ─────────────────────────────────────────────────
-    view_val = literal(kw["view"]) if "view" in kw else None
-    extent_val = literal(kw["extent"]) if "extent" in kw else None
-    eye = verb == "get" and (
-        (extent_val is not None)
-        or (isinstance(view_val, str) and is_eye_view(view_val))
-    )
-    find = (
-        verb == "get"
-        and not eye
-        and kw.get("q") is not None
-        and literal(kw["q"]) is not None
-        and getattr(handler, "supports_find_in_ref", False)
-    )
 
-    if eye:
-        strays = supplied - EYE_TOP
-        if strays:
-            findings.append(
-                f"{verb}(kind={kind!r}): extent=/eye doesn't combine "
-                f"with {sorted(strays)} (gr524663: id/view/q only, ring "
-                "via args=)"
-            )
-        if args_is_literal:
-            bad = args_keys - {"ring"}
-            if bad:
-                findings.append(
-                    f"{verb}(kind={kind!r}): args= keys {sorted(bad)} "
-                    "are refused on the eye path (only 'ring')"
-                )
-        return findings
-    if find:
-        strays = supplied - FIND_TOP
-        if strays:
-            findings.append(
-                f"{verb}(kind={kind!r}): q= (find-in-ref) doesn't combine "
-                f"with {sorted(strays)} — drop them, or drop q="
-            )
-        if args_is_literal:
-            bad = args_keys - {"context"}
-            if bad:
-                findings.append(
-                    f"{verb}(kind={kind!r}): args= keys {sorted(bad)} "
-                    "are refused on find-in-ref (only 'context')"
-                )
-        return findings
+class _Call(Protocol):
+    """What a wrapper action is handed: it forwards its verb here."""
 
-    # ── mode vocabulary (put/edit) ──────────────────────────────
-    if verb in ("put", "edit") and "mode" in kw:
-        mode_val = literal(kw["mode"])
-        # _call_handler routes trust edits to edit_trust before it checks
-        # the handler's mode vocabulary. Keep checking the example's kwargs.
-        trust_edit = verb == "edit" and mode_val == "trust"
-        if (
-            isinstance(mode_val, str)
-            and mode_val != _EDIT_MODE_WRAPPER_DEFAULT
-            and not trust_edit
-        ):
-            modes = handler.spec.edit_modes if verb == "edit" else handler.spec.modes
-            if modes is not None and mode_val not in modes:
-                findings.append(
-                    f"{verb}(kind={kind!r}): mode={mode_val!r} not in "
-                    f"its modes {list(modes)}"
-                )
+    def verb(self, verb: str, kind: Any, /, **flat: Any) -> str: ...
 
-    # ── top-level strictness gate ───────────────────────────────
-    # ``CORE_PARAMS[verb]`` names the wire-declared params the verb
-    # consumes itself (search's ``tags``/``scope``/``status`` facet
-    # filters, edit's find/replace payload keys) — they never reach the
-    # kind handler, so they can't refuse them (td658272: the comma
-    # fan-out made ``search(kind='a,b', tags=[...])`` flag on every
-    # member kind).
-    allowed = (
-        accepted
-        | set(CORE_PARAMS.get(verb, ()))
-        | set(_WRAPPER_DEFAULTED_KWARGS.get(verb, ()))
-        | set(_DISPATCH_CONSUMED.get(verb, ()))
-        | (SEARCH_DISPATCH_KEYS if verb == "search" else frozenset())
-    )
-    unknown = sorted(k for k in supplied if k not in allowed)
-    if unknown:
-        findings.append(
-            f"{verb}(kind={kind!r}) does not accept {unknown} "
-            f"(its handler kwargs: {sorted(accepted)})"
-        )
 
-    # ── args= extras gate ───────────────────────────────────────
-    # A literal view= skips this: the view intercepts (count, stubs,
-    # flow, meta, …) own their extras grammar per kind.
-    if (
-        args_is_literal
-        and args_keys
-        and not (verb == "search" and isinstance(view_val, str))
-    ):
-        dispatch_keys = SEARCH_DISPATCH_KEYS if verb == "search" else frozenset()
-        consumed = set(_DISPATCH_CONSUMED.get(verb, ()))
-        if "args" in accepted:
-            declared = (getattr(cls, "ARGS_KEYS", None) or {}).get(verb)
-            if declared is not None:
-                bad = (
-                    args_keys
-                    - set(declared)
-                    - accepted
-                    - ARGS_ALIASES
-                    - dispatch_keys
-                    - consumed
-                )
-            else:
-                bad = set()  # whole-dict passthrough, no key registry
+class Recorder:
+    """A stand-in for the host's per-item call: it records what the wrapper
+    forwards, ``(verb, kind, flat arguments)``, and answers ``ok``."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str | None, dict[str, Any]]] = []
+
+    def verb(self, verb: str, kind: str | None, /, **flat: Any) -> str:
+        self.calls.append((verb, kind, dict(flat)))
+        return "ok"
+
+
+def resolve_item(host: Host, tool: str, item: Mapping[str, Any], call: _Call) -> str:
+    """Resolve one call on the host's registry and hand it to ``call``.
+
+    Raises the registry's ``DispatchError`` for a path that names no action,
+    an argument the wrapper does not take or a value of the wrong type. Help
+    paths answer their page. Nothing reaches a handler: the wrapper forwards
+    to ``call``, which decides what that is.
+    """
+    from mcp_dispatch.registry import Help
+
+    from precis.mcpd.host import _cross_kind, bare_refusal
+    from precis.mcpd.wire import LEGACY_VERBS
+
+    path = item.get("path")
+    if isinstance(path, str) and path.rstrip().endswith("?"):
+        # The host adds search help to the registry's help pages.
+        plan = host._resolve(tool, item, path)
+        return plan.text or ""
+    target = item.get("t")
+    if tool == "search" and (_cross_kind(target) or "args" in item):
+        # The host validates resume and cross-kind searches itself. Also
+        # bind the examples' flat arguments to the searcher the host uses: a
+        # comma list runs the cross-kind fan-out, like `*`, which takes its
+        # own fixed keys (runtime/search.py `_FAN_OUT_CONSUMED`), not each
+        # named kind's.
+        host._resolve(tool, item, "search")
+        flat = {key: value for key, value in item.items() if key not in {"args", "t"}}
+        if isinstance(target, str) and not _cross_kind(target):
+            host.registry.resolve(tool, {**flat, "t": target.strip()})
         else:
-            # Flatten path: every key must be a real kwarg, a dispatcher
-            # key, a hoisted consumed key or a popped alias; ``args``
-            # itself is never promoted.
-            bad = (
-                args_keys
-                - accepted
-                - ARGS_ALIASES
-                - dispatch_keys
-                - consumed
-                - {"args"}
-            )
-        if bad:
-            findings.append(
-                f"{verb}(kind={kind!r}): args= keys {sorted(bad)} not accepted"
-            )
-    return findings
+            host.registry.resolve(tool, flat)
+        return "ok"
+    refusal = bare_refusal(host.registry, tool, item)
+    if refusal is not None:
+        raise refusal
+    bound = host.registry.resolve(tool, item)
+    if isinstance(bound, Help):
+        return bound.text
+    # Static actions execute their own code. Binding already checked their
+    # arguments. Precis verbs forward to the call.
+    if bound.action.name not in LEGACY_VERBS:
+        return "ok"
+    return bound.run(call)
 
 
-def check_call(hub: Hub, verb: str, call: ast.Call) -> list[str]:
-    """Resolve ``kind=`` and run the gate per named kind."""
-    kw = call_kwargs(call)
-    if kw is None:
+def dry_run(
+    tool: str,
+    arguments: Mapping[str, Any],
+    call: _Call | None = None,
+    *,
+    host: Host | None = None,
+) -> tuple[str, bool]:
+    """Check one request the way the host would: ``(text, is_error)``.
+
+    Every member of a batch is resolved, and any refusal refuses the request,
+    so a partly valid batch cannot hide drift. The text is the host's own
+    refusal (``[error:Code] message``) or what the wrapper forwarded to
+    ``call`` (a :class:`Recorder` when none is given). Needs no store.
+    """
+    from mcp_dispatch import DispatchError
+
+    from precis.mcpd.host import Host, get_host, render_error
+
+    live = host or get_host()
+    # Resolve on a host with no runtime probe: building and resolving
+    # examples must need no store.
+    dry_host = Host(live.dispatch)
+    recorder = call if call is not None else Recorder()
+    try:
+        batch = live.registry.batch(arguments, tool)
+        items = [arguments] if batch is None else batch.calls
+        texts = [resolve_item(dry_host, tool, item, recorder) for item in items]
+    except DispatchError as exc:
+        return render_error(exc), True
+    return "\n".join(texts), False
+
+
+def check_call(tool: str, arguments: Mapping[str, Any]) -> list[str]:
+    """Why the host would refuse this call: no finding, or the refusal's first
+    line. Placeholders are not judged here (callers skip them); a kind the
+    corpus names as proposed (:data:`UNSHIPPED_KINDS`) passes."""
+    if call_kind(tool, arguments) in UNSHIPPED_KINDS:
         return []
-    kind_val = literal(kw.get("kind", ast.Constant(value=None)))
-    if not isinstance(kind_val, str):
-        return []  # non-literal kind — cannot attribute the call
-    parts = kind_parts(kind_val)
-    if parts is None:
-        return []  # placeholder kind — teaches shape, not a real call
-    if parts == []:
-        # Wildcard fan-out: no single handler to attribute; verify only
-        # that the verb is search (multi-kind is search-only).
-        return (
-            []
-            if verb == "search"
-            else [f"{verb}(kind={kind_val!r}): multi-kind is search-only"]
-        )
-    if len(parts) > 1:
-        if verb != "search":
-            return [f"{verb}(kind={kind_val!r}): a comma-list only works on search"]
-        bad_kinds = [
-            p for p in parts if not is_known_kind(p) and p not in UNSHIPPED_KINDS
-        ]
-        if bad_kinds:
-            return [f"{verb}(kind={kind_val!r}): unknown kind(s) {bad_kinds}"]
-        # Per-kind emulation on every member of the fan-out — a call
-        # refused by any listed kind is drift the reader hits.
-        findings: list[str] = []
-        for kind in parts:
-            findings.extend(check_call_against_kind(hub, verb, kind, call, kw))
-        return findings
-    return check_call_against_kind(hub, verb, parts[0], call, kw)
+    text, is_error = dry_run(tool, arguments)
+    return [text.splitlines()[0]] if is_error else []
 
 
-def render_call(verb: str, call: ast.Call) -> str:
-    """``verb(…)`` source for a parsed example call (report text)."""
-    return verb + ast.unparse(call)
+def render_call(tool: str, arguments: Mapping[str, Any]) -> str:
+    """``<tool> <json>`` for a parsed call (report text): the path first,
+    then the arguments as written. Built by hand rather than with
+    :func:`precis.mcpd.calls.render` because an argument may be named ``tool``."""
+    body = {**({"path": arguments["path"]} if "path" in arguments else {})}
+    body.update(call_kwargs(arguments))
+    return f"{tool} {json.dumps(body, ensure_ascii=False)}"
+
+
+_WIRE_TYPES: dict[str, type | tuple[type, ...]] = {
+    "string": str,
+    "array": list,
+    "object": dict,
+    "boolean": bool,
+    "integer": int,
+}
+
+
+@cache
+def _declared_wire_keys(tool: str) -> dict[str, Any]:
+    """The properties the host's schema declares for ``tool``."""
+    from mcp_dispatch import mcp_tools
+
+    from precis.mcpd.host import get_host
+
+    for listed in mcp_tools.listed(get_host().registry):
+        if listed.name == tool:
+            declared: dict[str, Any] = mcp_tools.schema(listed).get("properties", {})
+            return declared
+    return {}
+
+
+def wire_name_findings(tool: str, arguments: Mapping[str, Any]) -> list[str]:
+    """What a strict MCP client cannot send: the tool's schema declares a few
+    keys (``path`` or ``q``/``t``, ``calls``) and lets every other key
+    through, so the only wire refusals are a declared key of the wrong type."""
+    found = []
+    for key, spec in _declared_wire_keys(tool).items():
+        want = _WIRE_TYPES.get(spec.get("type", ""))
+        if key in arguments and want is not None:
+            value = arguments[key]
+            if not isinstance(value, want) or (want is int and isinstance(value, bool)):
+                found.append(f'{tool} wire schema: "{key}" is a {spec["type"]}')
+    return found
 
 
 # ── live-call machinery (sample + classify) ────────────────────────────
-
-#: ``# →``/``# ->`` trailing-output annotation on an example line.
-_ARROW_RE = re.compile(r"#\s*(?:→|->)\s*(?P<exp>\S.*)$")
-
-#: A value that marks the example as shape-teaching, not runnable:
-#: ``<slug>``, ``…`` and ``...`` inside a literal (or a bare ``...``/
-#: non-dict ``args=`` shape like ``{...}``) — the call isn't executed.
-PLACEHOLDER_RE = re.compile(r"<[^>\n]*>|…|\.\.\.")
 
 #: Error-envelope messages that mean the *call's own spelling* is
 #: refused — the arg-name/refused-param drift the audit names.
@@ -640,54 +628,11 @@ def negative_tail(tail: str) -> bool:
     return re.search(r"#\s*\[error:", tail) is not None
 
 
-def iter_calls_live(
-    text: str,
-) -> Iterator[tuple[str, ast.Call, int, bool, str | None]]:
-    """Yield ``(verb, call, line, negative, expect)`` for every
-    parseable call. Unlike :func:`iter_calls`, negative-marked calls
-    are *kept* (flagged ``negative=True``) so a live pass can assert
-    they still refuse, and the ``# →`` tail is returned for the
-    deterministic output check."""
-    for m in _FENCE_RE.finditer(text):
-        block = m.group(1)
-        base = text[: m.start()].count("\n") + 2
-        for cm in _CALL_RE.finditer(block):
-            parsed = call_node(block, cm.end() - 1)
-            if parsed is None:
-                continue
-            node, end = parsed
-            tail = call_tail(block, end - 1)
-            arrow = _ARROW_RE.search(tail)
-            yield (
-                cm.group(1),
-                node,
-                base + block[: cm.start()].count("\n"),
-                negative_tail(tail),
-                arrow.group("exp").strip() if arrow else None,
-            )
-    for m in _INLINE_RE.finditer(text):
-        span = m.group(1)
-        for cm in _CALL_RE.finditer(span):
-            parsed = call_node(span, cm.end() - 1)
-            if parsed is None:
-                continue
-            node, end = parsed
-            tail = call_tail(span, end - 1)
-            arrow = _ARROW_RE.search(tail)
-            yield (
-                cm.group(1),
-                node,
-                text[: m.start()].count("\n") + 1,
-                negative_tail(tail),
-                arrow.group("exp").strip() if arrow else None,
-            )
-
-
 def has_placeholder(value: Any) -> bool:
-    """Whether a literal value carries an unsubstituted placeholder —
+    """Whether a value carries an unsubstituted placeholder —
     ``<slug>``, ``…``, ``...``, a bare ``Ellipsis`` — meaning the
     example teaches shape, not a call to run."""
-    if value is NONLITERAL or value is Ellipsis:
+    if value is Ellipsis:
         return True
     if isinstance(value, str):
         return bool(PLACEHOLDER_RE.search(value))
@@ -698,44 +643,91 @@ def has_placeholder(value: Any) -> bool:
     return False
 
 
-def iter_sample_calls(text: str) -> Iterator[tuple[str, dict[str, Any], int, str]]:
-    """Every fully-literal, non-negative single-kind verb call in a doc —
-    ``(verb, kwargs, line, rendered)`` — in document order.
+def iter_sample_calls(
+    text: str,
+) -> Iterator[tuple[str, dict[str, Any], int, str]]:
+    """Every fully-literal, non-negative single-kind call in a doc —
+    ``(tool, arguments, line, rendered)`` — in document order. ``arguments``
+    is what the host's ``execute(tool, arguments)`` takes.
 
     These are the doc's "documented calls" the pass may run through live
     dispatch (see the pass for the safety gate; this helper never
-    executes anything). Skipped: placeholders (shape-teaching),
-    ``**``/positional shapes, ``# rejected`` counter-examples, and
-    multi-kind fan-outs (``args`` folding differs per member — the gate
-    emulation already judges them).
+    executes anything). Skipped: placeholders (shape-teaching), help paths
+    (``path?``), batches, ``# rejected`` counter-examples, kinds the corpus
+    teaches as proposed (:data:`UNSHIPPED_KINDS`), and calls that
+    name no single kind (a cross-kind search, a comma list — each member's
+    arguments differ, and the gate already judges them).
     """
-    for verb, call, line, negative, _expect in iter_calls_live(text):
-        if negative:
+    for tool, arguments, line, negative, _expect in iter_calls_live(text):
+        if negative or has_placeholder(arguments) or "calls" in arguments:
             continue
-        kw = call_kwargs(call)
-        if kw is None:
+        path = arguments.get("path")
+        if isinstance(path, str) and path.rstrip().endswith("?"):
             continue
-        vals: dict[str, Any] = {}
-        for name, node in kw.items():
-            v = literal(node)
-            if v is NONLITERAL:
-                break
-            vals[name] = v
-        else:
-            if any(has_placeholder(v) for v in vals.values()):
-                continue
-            if "args" in vals and not isinstance(vals["args"], dict):
-                continue
-            kind_val = vals.get("kind")
-            parts = kind_parts(kind_val) if isinstance(kind_val, str) else None
-            if parts is None or len(parts) != 1:
-                continue  # placeholder/wildcard/comma-list — no single handler
-            yield verb, vals, line, render_call(verb, call)
+        kind = call_kind(tool, arguments)
+        parts = kind_parts(kind) if kind is not None else None
+        if parts is None or len(parts) != 1:
+            continue  # placeholder/wildcard/comma-list — no single handler
+        if parts[0] in UNSHIPPED_KINDS:
+            continue  # taught as proposed: no handler to run it on
+        yield tool, arguments, line, render_call(tool, arguments)
 
 
-def sample_literal_call(text: str) -> tuple[str, dict[str, Any], int, str] | None:
+def sample_literal_call(
+    text: str,
+) -> tuple[str, dict[str, Any], int, str] | None:
     """The first call :func:`iter_sample_calls` yields, or ``None``."""
     return next(iter_sample_calls(text), None)
+
+
+# ── calls left in the old form ────────────────────────────────────────
+
+_FENCE_LINE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+
+
+def _mask_legacy_fences(text: str) -> str:
+    """Blank the fences marked ``old-form`` (counter-examples that teach the
+    old spelling on purpose), keeping the line numbers."""
+    lines = text.split("\n")
+    delimiter = ""
+    exempt = False
+    for i, line in enumerate(lines):
+        match = _FENCE_LINE.match(line)
+        if match and not delimiter:
+            delimiter, info = match.groups()
+            exempt = "old-form" in info
+        elif match and match[1].startswith(delimiter) and not match[2].strip():
+            delimiter = ""
+            exempt = False
+        if exempt:
+            lines[i] = ""
+    return "\n".join(lines)
+
+
+def _marked_old_form(text: str, pos: int) -> bool:
+    return text[pos:].partition("\n")[0].rstrip().endswith("# old-form")
+
+
+def old_form_calls(text: str) -> list[tuple[int, str, str]]:
+    """``(line, call as written, advice)`` for each call still in the old
+    form (``get(kind='x', …)``), anywhere in the text. A fence marked
+    ``old-form`` and a call whose line ends ``# old-form`` are deliberate."""
+    found = []
+    masked = _mask_legacy_fences(text)
+    for span in find_old_calls(masked):
+        if _marked_old_form(masked, span.start) or _marked_old_form(masked, span.end):
+            continue
+        shown = (
+            masked[span.start : span.end]
+            if span.balanced
+            else masked[span.start :].partition("\n")[0]
+        )
+        try:
+            advice = f"write {translate(shown)}"
+        except Untranslatable as exc:
+            advice = f"convert by hand ({exc.reason})"
+        found.append((masked.count("\n", 0, span.start) + 1, shown, advice))
+    return found
 
 
 # ── non-call claims ───────────────────────────────────────────────────
@@ -1113,56 +1105,52 @@ def parse_extraction(raw: str) -> list[ProseClaim] | None:
 
 
 def tool_vocab() -> frozenset[str]:
-    """The served tool surface — the verb registry plus the single-call
-    ``precis`` command profile (``precis.server._install_command_profile``).
-    A claimed tool name outside this set is falsifiably stale."""
-    from precis.tools import TOOL_REGISTRY
-
-    return frozenset(TOOL_REGISTRY) | {"precis"}
+    """The served tool surface — the call form's tools plus the ``precis``
+    command. A claimed tool name outside this set is falsifiably stale."""
+    return frozenset(TOOLS) | {"precis"}
 
 
-def wire_name_findings(verb: str, args: Iterable[str]) -> list[str]:
-    """Names a strict MCP client cannot send at the top level."""
-    fields = verb_top_level(verb)
-    extra = sorted(set(args) - set(fields)) if fields is not None else []
-    return (
-        [f"{verb}() wire schema does not accept {extra} at top level"] if extra else []
-    )
+def _accepted_names(tool: str, kind: str) -> frozenset[str] | None:
+    """The argument names the actions of ``tool`` take, for ``kind`` (every
+    kind when empty); ``None`` when ``kind`` names no package."""
+    from mcp_dispatch import DispatchError
 
+    from precis.mcpd.host import get_host
 
-def _param_supported(hub: Hub, claim: ProseClaim) -> bool:
-    verb = claim.subject
-    wire = verb_top_level(verb) if verb != "precis" else ("command", "text")
-    if wire is None:
-        return True
-    if not claim.nested and claim.name not in wire:
-        return False
-    if claim.nested and "args" not in wire:
-        return False
-    if not claim.kind:
-        # A nested key needs a named kind to be falsifiable.
-        return True
-    if not claim.nested and claim.name == "kind":
-        return True
-    if claim.nested:
-        field = ast.keyword(
-            arg="args",
-            value=ast.Dict(
-                keys=[ast.Constant(claim.name)], values=[ast.Constant(None)]
-            ),
-        )
+    registry = get_host().registry
+    actions: list[Action]
+    if kind:
+        try:
+            package = registry.package(kind)
+        except DispatchError:
+            return None
+        actions = [a for a in package.actions.values() if a.tool == tool]
+        if tool == "search" and package.search is not None:
+            actions.append(package.search)
     else:
-        field = ast.keyword(arg=claim.name, value=ast.Constant(None))
-    call = ast.Call(
-        func=ast.Name(id=verb, ctx=ast.Load()),
-        args=[],
-        keywords=[ast.keyword(arg="kind", value=ast.Constant(claim.kind)), field],
-    )
-    return not check_call(hub, verb, call)
+        actions = [a for a in registry.actions() if a.tool == tool]
+        if tool == "search":
+            actions.extend(registry.searchers())
+    names = {p.name for a in actions for p in a.params}
+    if tool == "search":
+        # ``t`` and ``q`` are the search tool's own; paging and ranking keys
+        # are the cross-kind search's (``search?`` lists them).
+        names |= {"q", "t", "page_size", "sort", "since", "until"}
+    return frozenset(names)
+
+
+def _param_supported(claim: ProseClaim) -> bool:
+    """Whether some action of the claimed tool (for the claimed kind) takes
+    the argument. The call form is flat, so a claim about ``args=`` is judged
+    like any other name."""
+    if claim.subject not in TOOLS:
+        return True  # not a tool of the call form: nothing to judge it by
+    names = _accepted_names(claim.subject, claim.kind)
+    return names is not None and claim.name in names
 
 
 def prose_name_candidates(
-    finding: DocFinding, hub: Hub, repo_root: Path | None
+    finding: DocFinding, repo_root: Path | None
 ) -> frozenset[str]:
     """Names valid in the same scope as a stale prose claim."""
     claim = finding.prose
@@ -1176,30 +1164,7 @@ def prose_name_candidates(
             if repo_root
             else frozenset()
         )
-
-    wire = (
-        ("command", "text")
-        if claim.subject == "precis"
-        else verb_top_level(claim.subject)
-    )
-    candidates = set(wire or ())
-    if claim.nested:
-        handler = hub.handlers.get(claim.kind)
-        if handler is None:
-            return frozenset()
-        cls = cast("type[Handler]", type(handler))
-        candidates = set(_handler_accepted_kwargs(cls, claim.subject))
-        candidates.discard("args")
-        candidates.update(
-            (getattr(cls, "ARGS_KEYS", None) or {}).get(claim.subject) or ()
-        )
-        candidates.update(ARGS_ALIASES)
-        candidates.update(_DISPATCH_CONSUMED.get(claim.subject, ()))
-        if claim.subject == "search":
-            candidates.update(SEARCH_DISPATCH_KEYS)
-    return frozenset(
-        name for name in candidates if _param_supported(hub, replace(claim, name=name))
-    )
+    return _accepted_names(claim.subject, claim.kind) or frozenset()
 
 
 _ARGV_CASE_RE = re.compile(
@@ -1322,7 +1287,6 @@ def _prose_findings(
     extracted: Iterable[ProseClaim],
     *,
     tools: frozenset[str],
-    hub: Hub,
     repo_root: Path | None,
 ) -> Iterator[DocFinding]:
     """Verify extracted claims and preserve their scope for patch proposals.
@@ -1358,7 +1322,7 @@ def _prose_findings(
                     c.subject,
                     prose=c,
                 )
-            elif not _param_supported(hub, c):
+            elif not _param_supported(c):
                 yield DocFinding(
                     c.line,
                     "param",
@@ -1385,13 +1349,12 @@ def check_prose_claims(
     extracted: Iterable[ProseClaim],
     *,
     tools: frozenset[str],
-    hub: Hub,
     repo_root: Path | None,
 ) -> list[tuple[int, str, str, str]]:
     """Return the line, check, detail and text of each stale prose claim."""
     return [
         (f.line, f.check, f.detail, f.claim)
-        for f in _prose_findings(extracted, tools=tools, hub=hub, repo_root=repo_root)
+        for f in _prose_findings(extracted, tools=tools, repo_root=repo_root)
     ]
 
 
@@ -1422,7 +1385,6 @@ def _clip(s: str, n: int = 120) -> str:
 def audit_doc_text(
     text: str,
     *,
-    hub: Hub,
     repo_root: Path | None = None,
     env_vocab: frozenset[str] | None = None,
     resolve_handle: Callable[[str, int], bool] | None = None,
@@ -1430,25 +1392,39 @@ def audit_doc_text(
 ) -> list[DocFinding]:
     """Every falsifiably-stale claim in one doc's text, line-ordered.
 
-    ``hub`` is the booted dispatch registry (``precis.dispatch.boot``);
+    Calls are checked against the host's registry (no store, no runtime);
     ``repo_root`` enables path checks, ``env_vocab`` env checks,
     ``resolve_handle`` handle checks — each ``None`` skips that class so
     a wheel-installed worker (no checkout) still audits calls.
     ``prose_claims`` are the local-model leg's extraction for this doc
     (``None`` skips it; the model may locate, only
-    :func:`check_prose_claims` judges) against the checkout and served tools. Docs the corpus treats as aspirational return
-    no findings, matching the deploy gate's exemption.
+    :func:`check_prose_claims` judges) against the checkout and served tools.
+    Docs the corpus treats as aspirational return no findings, matching the
+    deploy gate's exemption.
     """
     if is_aspirational(text):
         return []
     findings: list[DocFinding] = []
-    for verb, call, line in iter_calls(text):
-        rendered = render_call(verb, call)
+    for item in iter_examples(text):
+        if isinstance(item, Gap):
+            if not PLACEHOLDER_RE.search(item.shown):  # a placeholder teaches shape
+                findings.append(
+                    DocFinding(item.line, "call", item.message, _clip(item.shown))
+                )
+            continue
+        rendered = render_call(item.tool, item.arguments)
+        judged = judgeable(item.arguments)
+        if judged is None:
+            continue  # a template for the path: shape-teaching, not a call to judge
         for f in [
-            *wire_name_findings(verb, call_kwargs(call) or {}),
-            *check_call(hub, verb, call),
+            *wire_name_findings(item.tool, judged),
+            *check_call(item.tool, judged),
         ]:
-            findings.append(DocFinding(line, "call", f, _clip(rendered)))
+            findings.append(DocFinding(item.line, "call", f, _clip(rendered)))
+    findings.extend(
+        DocFinding(line, "old-form", f"old call form: {advice}", _clip(shown))
+        for line, shown, advice in old_form_calls(text)
+    )
     if repo_root is not None:
         findings.extend(
             DocFinding(line, "path", f"path no longer exists: {token}", token)
@@ -1481,7 +1457,6 @@ def audit_doc_text(
             for f in _prose_findings(
                 (claim for claim in prose_claims if _grounded_claim(claim, lines)),
                 tools=tool_vocab(),
-                hub=hub,
                 repo_root=repo_root,
             )
         )
@@ -1490,46 +1465,52 @@ def audit_doc_text(
 
 
 __all__ = [
-    "ARGS_ALIASES",
     "ASPIRATIONAL_STATUSES",
     "CITATION_FLOOR",
     "EXTRACTION_PROMPT",
-    "EYE_TOP",
-    "FIND_TOP",
     "LIVE_DRIFT_RES",
     "MUTATING_VERBS",
     "NEGATIVE_LINE_MARKERS",
-    "NONLITERAL",
     "PLACEHOLDER_RE",
-    "SEARCH_DISPATCH_KEYS",
     "UNSHIPPED_KINDS",
     "VERBS",
     "DocFinding",
+    "Example",
+    "Gap",
     "ProseClaim",
+    "Recorder",
     "args_literal_keys",
     "audit_doc_text",
     "blank_negative_lines",
+    "call_kind",
     "call_kwargs",
-    "call_node",
+    "call_members",
     "call_tail",
+    "calls_in",
     "check_call",
-    "check_call_against_kind",
     "check_env_vars",
     "check_handles",
     "check_paths",
     "check_prose_claims",
     "collect_env_vocab",
+    "dry_run",
     "has_placeholder",
     "is_aspirational",
     "iter_calls",
     "iter_calls_live",
+    "iter_examples",
     "iter_sample_calls",
+    "judgeable",
     "kind_parts",
-    "literal",
     "negative_tail",
+    "old_form_calls",
     "parse_extraction",
+    "prose_name_candidates",
+    "read_examples",
     "render_call",
+    "resolve_item",
     "sample_literal_call",
     "strip_negative_lines",
     "tool_vocab",
+    "wire_name_findings",
 ]

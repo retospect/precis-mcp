@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 import pytest
 
 from precis.dispatch import Hub
+from precis.mcpd.verbcall import render_verb
 from precis.utils.eye_render import render_eye
 from precis.utils.link_tag_ops import LinkWhy, link_why, link_why_suffix
 
@@ -114,7 +115,7 @@ def test_four_considered_edges_cap_at_three_with_more_pointer(hub: Hub) -> None:
     rows = out[i + 1 : i + 4]
     assert sum(any(f"me{c}" in r for c in cands) for r in rows) == 3, rows
     assert out[i + 4] == (
-        f"    … +1 more · get(kind='memory', id='me{scope}', view='considerations')"
+        f"    … +1 more · {render_verb('get', 'memory', id=f'me{scope}', view='considerations')}"
         " · showing 3 of 4"
     )
 

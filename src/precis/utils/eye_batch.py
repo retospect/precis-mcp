@@ -41,6 +41,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from precis._result_budget import size_cell
+from precis.mcpd.verbcall import render_verb
 from precis.utils import handle_registry, record_frame
 from precis.utils.entity_courtesy import safe_entity_states
 from precis.utils.eye_render import (
@@ -368,8 +369,7 @@ def _merged_rings(
             calls.append(
                 hint(label, mine)
                 if hint is not None
-                else f" · get(kind={g.kind!r}, id={g.handle!r}, "
-                f"extent='fisheye+1hop', q={label!r})"
+                else f" · {render_verb('get', g.kind, id=g.handle, extent='fisheye+1hop', q=label)}"
             )
         # ``_render_first_hop`` hands back the very list it overflows on.
         hints[id(ns)] = "".join(calls)
@@ -407,9 +407,12 @@ def _merged_rings(
             ring=ring,
             states=states,
             foci={g.ref_id for g in groups},
-            expand_how=(
-                f"get(id=<one of {named_foci}>, extent='fisheye+2hop', "
-                "q='<kind>:<label>')"
+            expand_how=render_verb(
+                "get",
+                "<kind>",
+                id=f"<one of {named_foci}>",
+                extent="fisheye+2hop",
+                q="<kind>:<label>",
             ),
         )
         out.append(second or "no structural neighbours at 2 hops")

@@ -6,6 +6,7 @@ from typing import Any
 
 from precis.errors import BadInput
 from precis.format import render_agent_table
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.store import Store
 from precis.utils import handle_registry
@@ -27,8 +28,15 @@ def render_missing_reasons(
         first_args["reason"] = "missing"
 
     def call(a: dict[str, Any]) -> str:
-        view = ", view='links'" if focus_ref_id is not None else ""
-        return f"get(kind={kind!r}, id={id_arg!r}{view}, args={a!r})"
+        return f"{
+            render_verb(
+                'get',
+                kind,
+                id=id_arg,
+                view='links' if focus_ref_id is not None else None,
+                args=a,
+            )
+        }"
 
     restart = call(first_args)
     try:

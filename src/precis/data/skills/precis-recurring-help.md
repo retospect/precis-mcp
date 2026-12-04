@@ -32,31 +32,22 @@ Delivery-mode ticks have no subtask at all (see below).
 
 A seeded `Watches` ref carrying `meta.builtin='watches-root'` sits at
 the top of the tree. Every recurring lands under it by default — leave
-`parent_id` off your `put` and the handler wires
+`parent_id` off your `todo/put` and the handler wires
 `parent_id=<watches-root>` for you.
 
 ```python
-put(
-    kind="todo",
-    text="Check arxiv weekly",
-    meta={"schedule": {"cron": "0 9 * * 1"}},
-)
+create {"path": "todo/put", "text": "Check arxiv weekly", "meta": {"schedule": {"cron": "0 9 * * 1"}}}
 # → parent_id = the Watches root
 ```
 
 The umbrella itself is a folder (`meta.schedule` is null) and the
-spawner skips it. It carries `meta.builtin` so `delete` refuses to
+spawner skips it. It carries `meta.builtin` so `todo/delete` refuses to
 remove it — orphaning every recurring is a real footgun.
 
 Recurring work that serves a goal can nest under a strategic:
 
 ```python
-put(
-    kind="todo",
-    text="Birthday reminders",
-    parent_id=56,  # under "Personal life"
-    meta={"schedule": {"every": "mon 09:00", "backfill_missed": True}},
-)
+create {"path": "todo/put", "text": "Birthday reminders", "parent_id": 56, "meta": {"schedule": {"every": "mon 09:00", "backfill_missed": true}}}  # under "Personal life"
 ```
 
 Who may set a schedule (gr632810): the **one-shot `at` shape is
@@ -64,7 +55,7 @@ worker-settable at create** — an agent schedules its own single future
 checks ("check on job 632755 in two days") without an operator. The
 recurring shapes (`cron`/`every`) stay owner-only — a self-spawning
 cadence mints unbounded work, which stays a human decision. Attaching a
-schedule to an existing ref via `tag(meta=...)` is owner-only in both
+schedule to an existing ref via `create {"path": "todo/tag", "id": "<id>", "meta": {"schedule": "<schedule>"}}` is owner-only in both
 directions (create-only door).
 
 ## Schedule format
@@ -94,7 +85,7 @@ meta = {"schedule": {"cron": "0 * * * *"}}  # canonical form
 meta = {"schedule": {"at": "2026-06-12T09:00:00Z"}}
 ```
 
-A bad cron string (or a malformed `at=`) raises `BadInput` at `put`
+A bad cron string (or a malformed `at=`) raises `BadInput` at `todo/put`
 time — not at the next tick. The catalogue lists every accepted shape
 on rejection.
 
@@ -119,24 +110,10 @@ action *is* the delivery.
 
 ```python
 # Recurring reminder, pushed rather than queued:
-put(
-    kind="todo",
-    text="check the api monitor",
-    meta={
-        "schedule": {"every": "15m"},
-        "deliver": {"target": "conv:discord/<g>/<c>/<t>"},
-    },
-)
+create {"path": "todo/put", "text": "check the api monitor", "meta": {"schedule": {"every": "15m"}, "deliver": {"target": "conv:discord/<g>/<c>/<t>"}}}
 
 # One-shot reminder ("in 10 minutes"):
-put(
-    kind="todo",
-    text="ask about the PR status",
-    meta={
-        "schedule": {"at": "2026-06-12T09:10:00Z"},
-        "deliver": {"target": "conv:discord/<g>/<c>/<t>"},
-    },
-)
+create {"path": "todo/put", "text": "ask about the PR status", "meta": {"schedule": {"at": "2026-06-12T09:10:00Z"}, "deliver": {"target": "conv:discord/<g>/<c>/<t>"}}}
 ```
 
 Omit `meta.deliver` for the original Slice-4 behaviour (spawn an
@@ -222,8 +199,8 @@ spawner copies `meta.params` onto every spawned tick, so the next tick
 picks it up:
 
 ```python
-edit(kind="todo", id=td42_id, meta={"params": {"tick": 3}})   # replace params
-edit(kind="todo", id=td42_id, meta={"params": None})          # clear them
+create {"path": "todo/edit", "id": "<td42_id>", "meta": {"params": {"tick": 3}}}   # replace params
+create {"path": "todo/edit", "id": "<td42_id>", "meta": {"params": null}}          # clear them
 ```
 
 The write is a whole-subtree replace (deleted keys don't linger) and
@@ -239,20 +216,7 @@ once on the root — the spawner copies `meta.params` verbatim onto every
 spawned tick:
 
 ```python
-put(
-    kind="todo",
-    text="Watch llama.cpp, vLLM and ollama release pages for new quants",
-    meta={
-        "schedule": {"every": "mon 09:00"},
-        "executor": "claude_inproc",
-        "job_type": "plan_tick",
-        "params": {
-            "model": "haiku",
-            "envelope": "scout",
-            "scout": {"folder": <todo id>, "quest": <quest id>},
-        },
-    },
-)
+create {"path": "todo/put", "text": "Watch llama.cpp, vLLM and ollama release pages for new quants", "meta": {"schedule": {"every": "mon 09:00"}, "executor": "claude_inproc", "job_type": "plan_tick", "params": {"model": "haiku", "envelope": "scout", "scout": {"folder": "<todo id>", "quest": "<quest id>"}}}}
 ```
 
 `params['scout']` names the two refs the worker writes to: `folder` (a

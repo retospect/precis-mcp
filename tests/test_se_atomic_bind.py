@@ -1853,7 +1853,7 @@ def test_literature_view_no_match_gives_a_recovery_hint(
     lit_handler.put(id="lit8", text=json.dumps({"ops": ops}))
     resp = lit_handler.get(id="lit8", view="literature")
     assert "no matching papers" in resp.body
-    assert "search(kind='paper'" in resp.body
+    assert 'search {"t": "paper"' in resp.body
 
 
 def test_literature_query_falls_back_to_the_block_names(

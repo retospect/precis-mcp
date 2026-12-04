@@ -12,6 +12,7 @@ from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers.gripe import GripeHandler
 from precis.handlers.todo import TodoHandler
+from precis.mcpd.verbcall import render_verb
 from precis.store.types import TODO_BODY_KIND
 
 
@@ -65,7 +66,7 @@ def test_append_ack_and_display_policy(
         assert oneliners[0].endswith("· note-2")
         assert out.index("note-5") < out.index("note-4") < out.index("note-3")
         assert "comments: newest 3 (long ones cut mid-text), older as one-liners" in out
-        assert f"get(kind='{which}', id={rid}, view='comments')" in out
+        assert f"{render_verb('get', which, id=rid, view='comments')}" in out
     full = h.get(id=rid, view="comments").body
     assert full.index("note-1") < full.index("note-2") < full.index("note-5")
     assert full.count("## comment ") == 5
@@ -82,8 +83,7 @@ def test_todo_bare_get_clips_long_comments(todo: TodoHandler) -> None:
     for i in range(1, 4):
         assert f"head-{i}" in out and f"tail-{i}" in out
         assert (
-            f"get(kind='todo', id={rid}, view='comments', args={{'comment': {i}}})"
-            in out
+            f"{render_verb('get', 'todo', id=rid, view='comments', comment=i)}" in out
         )
     assert "long ones cut mid-text" in out
     # The explicit view pages whole comments; each single read is uncapped.
@@ -345,7 +345,7 @@ def test_todo_comment_selector_on_other_view_refuses(todo: TodoHandler) -> None:
     rid = _todo_with_notes(todo)
     with pytest.raises(BadInput, match="view='comments'") as exc:
         todo.get(id=rid, view="body", last=1)
-    assert "args={'comments': 5}" in str(exc.value.next)
+    assert '"comments": 5' in str(exc.value.next)
 
 
 def test_todo_comment_selector_bad_values_refuse(todo: TodoHandler) -> None:
@@ -370,7 +370,7 @@ def test_todo_comment_range_out_of_bounds_gives_a_call(todo: TodoHandler) -> Non
     assert "5 comments" in str(exc.value) and "1..5" in str(exc.value)
     nxt = str(exc.value.next)
     assert nxt == (
-        f"get(kind='todo', id={rid}, view='comments', args={{'comments': '1-5'}})"
+        f"{render_verb('get', 'todo', id=rid, view='comments', comments='1-5')}"
     )
     assert "note-1" in todo.get(id=rid, view="comments", comments="1-5").body
 
@@ -384,7 +384,7 @@ def test_todo_comment_range_on_commentless_todo_gives_the_card(
     with pytest.raises(BadInput, match="no comments in range") as exc:
         todo.get(id=rid, view="comments", comments="2-3")
     assert "0 comments" in str(exc.value)
-    assert str(exc.value.next) == f"get(kind='todo', id={rid})"
+    assert str(exc.value.next) == f"{render_verb('get', 'todo', id=rid)}"
 
 
 # ── gr819216: gapped comment numbers ────────────────────────────────
@@ -448,7 +448,7 @@ def test_todo_comment_range_gapped_numbers_list_what_exists(
         todo.get(id=rid, view="comments", comments="2-2")
     assert "valid numbers: 1, 3, 4, 5" in str(exc.value)
     assert str(exc.value.next) == (
-        f"get(kind='todo', id={rid}, view='comments', args={{'comments': '1-5'}})"
+        f"{render_verb('get', 'todo', id=rid, view='comments', comments='1-5')}"
     )
 
 

@@ -17,6 +17,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, NoReturn
 
 from precis.errors import Gone, NotFound
+from precis.mcpd.verbcall import render_verb
 from precis.utils import handle_registry
 
 if TYPE_CHECKING:
@@ -30,6 +31,7 @@ def raise_ref_miss(
     ref_id: int,
     sense: str | None = None,
     list_view: str | None = None,
+    searchable: bool = True,
 ) -> NoReturn:
     """Raise for ``<kind> id=<ref_id>`` once the kind-scoped live and
     tombstone probes have both missed. Never returns.
@@ -39,6 +41,8 @@ def raise_ref_miss(
     ``id='/<view>'`` listing the caller vouches for (the handler's
     ``_supported_list_views()``); when given, the truly-absent
     ``next=`` offers it alongside search as the zero-input recovery.
+    ``searchable`` is the kind's ``KindSpec.supports_search``: a kind
+    with no search has no search wrapper, so a hint never names one.
 
     Outcomes, by what the global id space holds for ``ref_id``:
 
@@ -55,7 +59,7 @@ def raise_ref_miss(
             raise Gone(
                 f"{noun} id={ref_id} not found - that id was a "
                 f"{foreign.kind!r} ref, soft-deleted",
-                next=f"get(kind={foreign.kind!r}, id={ref_id}, view='retired')",
+                next=f"{render_verb('get', foreign.kind, id=ref_id, view='retired')}",
             )
         handle = handle_registry.try_format(foreign.kind, foreign.id)
         suffix = f" ({handle})" if handle else ""
@@ -63,11 +67,21 @@ def raise_ref_miss(
             f"{noun} id={ref_id} not found - that id is a live "
             f"{foreign.kind!r} ref{suffix}",
             next=(
-                f"get(kind={foreign.kind!r}, id={ref_id}) to inspect it, "
-                f"or search(kind={kind!r}, q='...') for the right id"
+                f"{render_verb('get', foreign.kind, id=ref_id)} to inspect it"
+                + (
+                    f", or {render_verb('search', kind, q='...')} for the right id"
+                    if searchable
+                    else ""
+                )
             ),
         )
-    doors = [f"search(kind={kind!r}, q='...') to find existing"]
+    doors = (
+        [f"{render_verb('search', kind, q='...')} to find existing"]
+        if searchable
+        else []
+    )
     if list_view is not None:
-        doors.insert(0, f"get(kind={kind!r}, id='/{list_view}') to list existing ids")
-    raise NotFound(f"{noun} id={ref_id} not found", next=doors)
+        doors.insert(
+            0, f"{render_verb('get', kind, id=f'/{list_view}')} to list existing ids"
+        )
+    raise NotFound(f"{noun} id={ref_id} not found", next=doors or None)

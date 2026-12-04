@@ -6,6 +6,7 @@ import pytest
 
 from precis.dispatch import Hub
 from precis.handlers.skill import SkillHandler
+from precis.mcpd.verbcall import render_verb
 from tests._skill_corpus import _install_corpus, _md
 
 
@@ -58,7 +59,7 @@ def test_graph_footer_caps_inbound_with_search_pointer(
     _install_corpus(monkeypatch, files)
 
     out = skill.get(id=hub_slug)
-    assert f"search(kind='skill', q='{hub_slug}')" in out.body
+    assert f"{render_verb('search', 'skill', q=str(hub_slug))}" in out.body
     assert "more)" in out.body
 
 
@@ -82,7 +83,7 @@ def test_wikilink_expands_in_full_serve(
     )
     out = skill.get(id="a")
     assert "[[b]]" not in out.body
-    assert "get(kind='skill', id='b')" in out.body
+    assert 'get {"path": "skill/get", "id": "b"}' in out.body
 
 
 def test_wikilink_expands_in_chunk_serve(
@@ -101,4 +102,4 @@ def test_wikilink_expands_in_chunk_serve(
     )
     out = skill.get(id="a~0")
     assert "[[b]]" not in out.body
-    assert "get(kind='skill', id='b')" in out.body
+    assert 'get {"path": "skill/get", "id": "b"}' in out.body

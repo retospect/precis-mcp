@@ -1513,7 +1513,8 @@ def lint_claim_sentence(
     if m:
         warnings.append(
             f"author-name: {m.group(0)!r} found -- provenance belongs in "
-            "evidence edges (`link(rel='corroborates', ...)`), not the "
+            'evidence edges (`create {"path": "<kind>/link", "id": "<id>", '
+            '"target": "<target>", "rel": "corroborates"}`), not the '
             "claim sentence itself."
         )
 

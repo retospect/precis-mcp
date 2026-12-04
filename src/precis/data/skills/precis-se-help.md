@@ -12,7 +12,7 @@ answers:
   - how do I round a block's edges/corners — a fillet radius on the envelope?
   - how do I declare a port and connect two blocks with a capability gate?
   - how do I search the library for a block matching several properties at once, like opto-deform + bistable + a click-chemistry port?
-applies-to: get/search/put/edit/delete/link (kind='se')
+applies-to: se/get, se/put, se/edit, se/delete, se/link, search (t="se")
 status: active
 tags: verbs, design
 kinds: se
@@ -44,8 +44,8 @@ process DRC, STL/3MF export, `view='fab'` —
   show units on every pose/rot, and a homogeneous table column carries
   one unit in its header (`gap (nm)`) with bare cells.
 - **Answers come back in your units** (respond-in-kind);
-  `args={'prefunits': 'nm,deg'}` on a `get` forces a display unit per
-  call; in a `put`/`edit` payload it is the sticky preference
+  `"prefunits": "nm,deg"` on a `get` forces a display unit per
+  call; in a `se/put`/`se/edit` payload it is the sticky preference
   (`meta.prefunits`) — per-call beats sticky, a unit you just typed
   beats both. Display only — storage is SI either way.
 - **Never convert units yourself** — state your unit; `calc` converts.
@@ -66,21 +66,21 @@ process DRC, STL/3MF export, `view='fab'` —
 
 ## put vs edit — put is a full REPLACE
 
-`put(kind='se', id=…, text=<json>)` **replaces the whole design** (or
+`create {"path": "se/put", "id": "<id>", "text": "<json>"}` **replaces the whole design** (or
 pass `title=…` alone on a create: the slug is derived from it — a
 collision refuses rather than replacing; pass `id=` deliberately). Its
 only top-level keys are `description`, `ops`, `scenario` and `prefunits` (anything else
 is rejected). An empty put (no `text=`, or an empty op list) is refused
-while the design has blocks. `put` has no `ops=` argument: its ops go in
-`text=` as JSON (`ops=` belongs to `edit`). To start over, `delete` the
-design first. `delete` also retires bound
+while the design has blocks. `se/put` has no `ops=` argument: its ops go in
+`text=` as JSON (`ops=` belongs to `se/edit`). To start over, `se/delete` the
+design first. `se/delete` also retires bound
 `structure` refs except ones another live design still binds ("stay
 live") or promoted building blocks. Incremental changes go through
-`edit(kind='se', id=…, ops=[…])`. Op batches are **atomic**: one bad op
+`create {"path": "se/edit", "id": "<id>", "ops": []}`. Op batches are **atomic**: one bad op
 rolls the whole batch back.
 
 A full-replace put has no automatic undo, so export the old ops first:
-page `get(kind='se', id=…, view='ops', args={'page': 1, 'page_size': 5})`
+page `get {"path": "se/get", "id": "<id>", "view": "ops", "page": 1, "page_size": 5}`
 in slices (larger pages fold), advancing `page`, and save the pages
 outside any job temp directory. Verify the saved op count, duplicates and
 block count against the dry run before applying the put. After an
@@ -94,20 +94,20 @@ checks are meaningful, so `view='validate'`/`view='drc'` print the
 governing scenario — or `scenario: none chosen`. An unknown name is
 rejected; an *absent* key keeps the earlier choice.
 
-**Every `put`/`edit` reply ends with a `validate:` digest** — what the
+**Every `se/put`/`se/edit` reply ends with a `validate:` digest** — what the
 check views report, the 60 s `view='validate'` budget and suggested
 follow-up checks: `precis-se-checks-help`.
 
 **Blocks are addressed by label or by uid.** A label (the block `name`)
 is unique within a design; a block also carries a stable **uid** (`(uid
-#41)` in `view='block'`) that survives edits and re-`put`s. **Anywhere an
+#41)` in `view='block'`) that survives edits and re-puts. **Anywhere an
 op or a view takes an existing block**, `'#41'`/`'uid:41'` addresses it
 by uid, including the block half of `'block.port'` (`connect
 a='#41.bore'`); an ambiguous label's error lists every matching uid. The
 label is what
 gets stored either way. (A block name may not be `'uid:…'` or contain `'#'`, `'/'`, `'@'`, `'['` or `']'` —
 the last four delimit region selectors, `precis-se-regions-help`.)
-Read one block with `get(kind='se', id='<design>', view='block', args={'block': '<label or #uid>'})` — `block` is required (`name` still answers as a deprecated alias, with a hint).
+Read one block with `get {"path": "se/get", "id": "<design>", "view": "block", "block": "<label or #uid>"}` — `block` is required (`name` still answers as a deprecated alias, with a hint).
 
 ## Ops — blocks and ports
 
@@ -222,7 +222,7 @@ Read one block with `get(kind='se', id='<design>', view='block', args={'block': 
   mounting-hole ports. Unknown slug → `pcb_binding_unresolved` (warn);
   heights from the package-class table rather than a part's own
   `height_mm` → `pcb_height_proposed` (warn).
-- `set_material` — `block`, `material` = `kind='material'` slug or null;
+- `set_material` — `block`, `material` = `material` slug or null;
   wins over `mode`'s `family/material` half; manifest `material`
   replays it (gr514245).
 - `realize` — `block`, `mode` (req): mints the block's first
@@ -279,9 +279,9 @@ between them; `view='kinematics'` reads the swing a transition performs off
 the two port frames, `view='sweep'` checks every declared state at
 once. See [[precis-se-states-help]].
 
-## Finding and composing library blocks — search(kind='se')
+## Finding and composing library blocks — search {"t": "se"}
 
-`search(kind='se', wants={...})` ranks library blocks by declared
+`search {"t": "se", "wants": {}}` ranks library blocks by declared
 capabilities; `compose={...}` proposes a composition (rotary unit +
 arms, the lever family) meeting a delta/span ask. Worked examples:
 [[precis-se-search-help]].
@@ -313,7 +313,7 @@ Blocks that talk by Förster resonance energy transfer: `set_chromophore` /
   "Assembly — tensioning" line: tension to N = (preload / rate) /
   thread_pitch nipple turns. The pitch is a setting, not derived.
 
-## Views (`get(kind='se', id=…, view=…)`)
+## Views (`get {"path": "se/get", "id": "<id>", "view": "<view>"}`)
 
 `tree · block · report · ports · connects · topology · chain · measures · revisions · branches · diff · provenance · contracts · datums · validate · clearance · sweep ·
 drc · bom · order · fasten · interview · freedom · stability · mechanics ·
@@ -331,11 +331,11 @@ Atomic-mode views — `mechanics`/`literature`/`topology`/`sites`/
 — are documented in `precis-se-atomic-help`; `view='surface'` (a bound
 molecule's GFN2-painted surface) in `precis-se-regions-help`; `view='cut'` is the
 flat-pack file (`precis-se-flatpack-help`). `view='trace'` reads a
-workspace run's construction trace (who made which atom): args
-`{'atom': '<block>/<path>'}` (add `'touched': true` for modifier
-frames), `{'frame': '<key>'}` (the frame card — `frame:<key>` then works
-as a region selector, `precis-se-regions-help`), `{'atoms': [...]}` (the
-set's LCA frame + coverage), `{'against': <run_job>}` (run diff). A
+workspace run's construction trace (who made which atom): arguments
+`"atom": "<block>/<path>"` (add `"touched": true` for modifier
+frames), `"frame": "<key>"` (the frame card — `frame:<key>` then works
+as a region selector, `precis-se-regions-help`), `"atoms": ["<atom>"]` (the
+set's LCA frame + coverage), `"against": "<run_job>"` (run diff). A
 finding row on a workspace-built design carries the script line.
 
 Beside each structure-bound block the default tree shows both halves by
@@ -350,8 +350,8 @@ evidence, validator rows the current read.
 `view='report'` reads stored generate/join build findings (severity, code,
 where, message, span) plus the same `validator:` tally (one cached
 geometry read per structure — full detail stays in
-`view='validate'`/`view='block'`). Omit args for every
-direct block, or `args={'block': '<label or #uid>'}`. Missing records are
+`view='validate'`/`view='block'`). Omit `block` for every
+direct block, or `"block": "<label or #uid>"`. Missing records are
 unavailable, not evidence of a successful build; template occurrences are not
 expanded; state overrides are not accepted.
 
@@ -360,18 +360,17 @@ replayable ops list in a fenced `{"ops": [...]}` block, so a design can be
 reproduced in another database without a `pg_dump` or prod write access.
 It is **final state, not history** — nothing removed or destructive
 appears. Its header lists what the round-trip drops; the two that bite are
-**block uids** (a re-`put` mints fresh ones — re-resolve by label) and
+**block uids** (a re-put mints fresh ones — re-resolve by label) and
 **declared states/transitions** (in `design_states` keyed by uid, not
 the tree). Exports run bigger than the tool-result budget (a fitted
 result still skips the middle); slice with
-`args={'page': <n>, 'page_size': <count>}` (`page_size=0` =
+`"page": "<n>", "page_size": "<count>"` (`page_size=0` =
 everything from the window start; `offset`/`limit` remain as
 deprecated aliases — `interpreted:` names the reading); concatenated
 slices are the whole payload.
 
 `view='links'` renders the design's link graph both directions. Write
-edges with the `link` verb: `link(kind='se', id='<slug>',
-target='kind:identifier', rel=…)` — `rel='serves'` for the quest/todo
+edges with `se/link`: `create {"path": "se/link", "id": "<slug>", "target": "kind:identifier", "rel": "<rel>"}` — `rel='serves'` for the quest/todo
 the design serves, default `related-to` for a sibling variant,
 `rel='parent'` (with `target='folder:N'`) files it into a folder;
 `mode='remove'` deletes the edge.
@@ -383,12 +382,12 @@ declarations — what it proposes and how to apply it:
 ## The spatial eye (`~<focus>`)
 
 The fisheye ladder focuses an atom, frame or region:
-`get(kind='se', id='<slug>~<focus>', extent='kwd|summary|verbatim|fisheye|fisheye+1hop|fisheye+2hop')`.
+`get {"path": "se/get", "id": "<slug>~<focus>", "extent": "kwd|summary|verbatim|fisheye|fisheye+1hop|fisheye+2hop"}`.
 Focus is one atom (`<block>#<label>`, `<block>/<path>`, `#uid:<path>`,
 `<block>#<ord>`), a trace frame (`frame:<key>`), or any region selector
 (`pi:<block>#<id>` — the π system an atom's `pi:` line names —
 `atoms:`, `sites:`, `mol:`, …). `fisheye` walks the merged bond graph —
-the block's bonds plus `kind='bond'` seam connects — as a graduated
+the block's bonds plus `bond` seam connects — as a graduated
 shell (per-bond lines at hop 1, element/hyb/relax groups at 2–3,
 counts at 4–6), then the `Up:` construction ladder to the run and the
 `pi:` line. A `frame:` focus shows `Down:` children and the set's
@@ -400,8 +399,7 @@ eye. Observation rays (`add_ray`, `view='ray'`, `~ray:<name>`):
 ## Design history and provenance
 
 `view='revisions'` lists every saved revision of the design — rev number,
-UTC time, op names, block count. `edit(kind='se', id=…,
-ops=[{'op':'restore_revision','rev':N}])` puts the design back to
+UTC time, op names, block count. `create {"path": "se/edit", "id": "<id>", "ops": [{"op": "restore_revision", "rev": "<N>"}]}` puts the design back to
 revision N (a sole op in its call); the restore is itself recorded as a
 new revision — nothing is rewound. An unknown N names the available range.
 After an accidental wipe (an overwriting put), list `view='revisions'`,
@@ -423,7 +421,7 @@ log carried), applies `ops` to the copy only, and replies with a
 headline table (blocks, validate errors/warnings, BOM mass/cost when
 fully covered), the delta vs parent and `infeasible:` naming the first
 new validate error. Both designs stay live; `view='branches'` lists
-them one line each; `view='diff', args={'against': <slug>}` gives
+them one line each; `"view": "diff", "against": "<slug>"` gives
 per-block deltas joined on uid.
 
 **Provenance.** Numbers carry `{source, fidelity?, solver_id?,
@@ -435,7 +433,7 @@ pose, SIMP → geometry); `set_pose`/`set_envelope`/`set_binding` and
 {block, facet: pose|envelope|geometry, provenance|null}` sets one
 directly. Overwriting a solver-claimed facet restates it
 user_stated/llm_assumed. `view='provenance'` lists every claim;
-`args={'margin': true}` is the margin audit.
+`"margin": true` is the margin audit.
 
 **Contracts and insertion cones.** `{'op':'set_contract','a':…,'b':…,
 'loads':{'Fz':-40,…},'load_provenance'?:'user_stated'|'llm_assumed'|
@@ -474,10 +472,10 @@ every cone. `view='contracts'` shows both.
 - **Load path** (`## load path`): the complementarity solve — per member
   taut/slack/bearing/separated per load case; unrated members skipped
   and named.
-- **Load cases**: `args={'load_cases':[{'name':…,'loads':{block:[x,y,z]}}]}`
+- **Load cases**: `"load_cases": [{"name": "<name>", "loads": {"<block>": [0, 0, -40]}}]`
   on `view='stability'`/`'drc'`/`'validate'` — a tie driven compressive
   is a warn `completeness` finding.
-- **Bistability**: `args={'bistable':{'member':'a.p—b.p','trans':m,'cis':m}}`
+- **Bistability**: `"bistable": {"member": "a.p—b.p", "trans": "<m>", "cis": "<m>"}`
   probes two free lengths as two stable states.
 
 ## Checking views — drc, fasten, clearance
@@ -496,7 +494,7 @@ reaction): a known joining (`CuAAC`, ...) with no `reaction` transition is
 `joining_unnamed` (info); a named rxn without `reaction_class`
 `joining_class_unknown` (warn); a class with no yield rows
 `joining_unprecedented` (warn), with rows `joining_precedent` (info) —
-read: `search(kind='rxn', property='yield', reaction_class=...)`. The
+read: `search {"t": "rxn", "property": "yield", "reaction_class": "<reaction_class>"}`. The
 header's counts ignore `info` rows.
 `view='fasten'` refuses a stack-up with no screw-form component bound. It
 decides **nothing** about what a printed member's far end threads into —
@@ -507,9 +505,9 @@ reports the stack, the grip, the thread as a lead, which driver reaches
 the head, and every stamped hole with its diameter's provenance.
 Full workflow: `precis-se-fasten-help`.
 
-`view='clearance'`: with `args={'a': <block>, 'b': <block>}`, the signed
+`view='clearance'`: with `"a": "<block>", "b": "<block>"`, the signed
 envelope gap between those two blocks (interference/touching/clear).
-Omit `args` (or pass `{}`) for an all-pairs digest instead — every unique
+Omit `a` and `b` for an all-pairs digest instead — every unique
 block pair named by the design's CONNECTS, worst gap first, capped at 64
 pairs; a block missing an effective envelope is skipped with a note,
 never failing the whole survey.
@@ -518,7 +516,7 @@ never failing the whole survey.
 `'clearance'` digest carry a 12-hex `id` per row: the `pcb` DRC hash over
 `(rule, sorted participants)` (`precis-pcb-help`), so `a—b` and `b—a` match
 and detail, depth or row order never change it. `se` stores nothing: pass
-an earlier report's ids as `args={'previous': [...]}` (list or comma
+an earlier report's ids as `"previous": ["<id>"]` (list or comma
 string) and the head reads `vs previous: N new, M still, K gone`, rows gain
 a `delta` column (`new`/`still`) and `## gone since previous` lists the
 vanished ids. A malformed id is refused. Rows sharing rule and subject

@@ -20,7 +20,7 @@ A backup nobody has restored is a hope. This drill restores one real nightly
 dump end to end and compares it with prod, so the answer to "how long to get
 back, and what would be missing" is a measured number with a date on it.
 
-Host names are not kept in the repo: find them with `search(kind='memory', tags=['SPACE:repo-dev'], q='cluster roster hosts')`.
+Host names are not kept in the repo: find them with `search {"t": "memory", "tags": ["SPACE:repo-dev"], "q": "cluster roster hosts"}`.
 
 **Never on the database host** (the prod DB node): its disk filled to 100% once
 (2026-08-04) and a 90 GB restore there would do it again. **Not on

@@ -252,25 +252,25 @@ class MachineHandler(Handler):
         description=(
             "A host in the fleet — one ref per machine, id 'ma_<host>'. "
             "The ref body holds stable facts only (platform, role, GPU); "
-            "get(kind='machine', id='ma_<host>') overlays live load, CPU "
+            'get {"path": "machine/get", "id": "ma_<host>"} overlays live load, CPU '
             "temperature and last-seen read at request time from "
             "host_heartbeat — 'no heartbeat' (never 'down') when the host "
             "has no row — plus the beat's memory sample: per-service/"
             "container reserve, use now, peak and live headroom "
-            "(gr813107). search(kind='machine') filters by platform=, "
+            '(gr813107). search {"t": "machine"} filters by platform=, '
             "role= and status= ('live'|'stale'|'no heartbeat'); "
             "unfiltered lists all. Refs are created/refreshed by "
-            "put(kind='machine', mode='sync'), run by hand, or "
-            "put(kind='machine', id='<host>', args={'platform':…,"
-            "'role':…,'gpu':…}) for one. "
-            "get(kind='machine', view='thermal') shows every reporting host's "
+            'create {"path": "machine/put", "mode": "sync"}, run by hand, or '
+            'create {"path": "machine/put", "id": "<host>", "platform": "<platform>", "role": "<role>", "gpu": "<gpu>"}'
+            " for one. "
+            'get {"path": "machine/get", "view": "thermal"} shows every reporting host\'s '
             "last temperature and heartbeat freshness. "
-            "get(kind='machine', view='daemons') reads the release daemon "
+            'get {"path": "machine/get", "view": "daemons"} reads the release daemon '
             "cohort — each attestor's heartbeat code_sha (last-beating "
             "process's boot version) plus per-process sha/beat evidence "
             "where advertised, the same cohort release_confirm "
             "attests. Linkable — "
-            "link(target='machine:ma_<host>'). See precis-machine-help."
+            'create {"path": "<kind>/link", "target": "machine:ma_<host>"}. See precis-machine-help.'
         ),
         supports_get=True,
         supports_search=True,
@@ -310,7 +310,7 @@ class MachineHandler(Handler):
             if any(value is not None for value in (id, q, rel, of_kind, limit, cursor)):
                 raise BadInput(
                     "view='thermal' takes no id or filters",
-                    next="get(kind='machine', view='thermal')",
+                    next='get {"path": "machine/get", "view": "thermal"}',
                 )
             return self._thermal_view()
         if id is None:
@@ -319,21 +319,21 @@ class MachineHandler(Handler):
                     raise BadInput(
                         "view='daemons' takes no q= — it is the whole "
                         "release daemon cohort",
-                        next="get(kind='machine', view='daemons')",
+                        next='get {"path": "machine/get", "view": "daemons"}',
                     )
                 return self._daemons_view()
             if view is not None and not is_eye_view(view):
                 raise BadInput(
-                    f"kind='machine' has no view {view!r} without id=",
-                    next="get(kind='machine', view='daemons') reads the "
-                    "release daemon cohort; search(kind='machine') lists "
-                    "all; get(kind='machine', id='ma_<host>') reads one",
+                    f"the machine kind has no view {view!r} without id=",
+                    next='get {"path": "machine/get", "view": "daemons"} reads the '
+                    'release daemon cohort; search {"t": "machine"} lists '
+                    'all; get {"path": "machine/get", "id": "ma_<host>"} reads one',
                 )
             return self.search(q=q)
         if isinstance(id, list):
             raise BadInput(
-                "get(kind='machine') takes one id",
-                next="get(kind='machine', id='ma_<host>')",
+                'get {"path": "machine/get"} takes one id',
+                next='get {"path": "machine/get", "id": "ma_<host>"}',
             )
         if view is not None:
             if is_eye_view(view):
@@ -341,14 +341,14 @@ class MachineHandler(Handler):
             if view == "daemons":
                 raise BadInput(
                     "machine view='daemons' takes no id= — it reads the whole cohort",
-                    next="get(kind='machine', view='daemons'); "
-                    "get(kind='machine', id='ma_<host>') shows one host's "
+                    next='get {"path": "machine/get", "view": "daemons"}; '
+                    'get {"path": "machine/get", "id": "ma_<host>"} shows one host\'s '
                     "code_sha",
                 )
             if view != "links":
                 raise BadInput(
-                    f"kind='machine' has no view {view!r}",
-                    next="get(kind='machine', id='ma_<host>', view='links')",
+                    f"the machine kind has no view {view!r}",
+                    next='get {"path": "machine/get", "id": "ma_<host>", "view": "links"}',
                 )
             return render_links_view(
                 self.store,
@@ -379,8 +379,8 @@ class MachineHandler(Handler):
         if view is not None:
             if view != "daemons":
                 raise BadInput(
-                    f"kind='machine' has no search view {view!r}",
-                    next="search(kind='machine') lists all; "
+                    f"the machine kind has no search view {view!r}",
+                    next='search {"t": "machine"} lists all; '
                     "view='daemons' reads the release daemon cohort",
                 )
             if any(f is not None for f in (q, platform, role, status)):
@@ -388,7 +388,7 @@ class MachineHandler(Handler):
                     "view='daemons' takes no filters — it is the whole "
                     "release daemon cohort, already freshness- and "
                     "membership-gated",
-                    next="get(kind='machine', view='daemons') — or drop "
+                    next='get {"path": "machine/get", "view": "daemons"} — or drop '
                     "view= to filter refs",
                 )
             return self._daemons_view()
@@ -448,9 +448,9 @@ class MachineHandler(Handler):
         lines = [f"# {len(rows)} machine(s) — {head}"]
         if not rows:
             lines.append(
-                "none — put(kind='machine', mode='sync') refreshes the "
+                'none — create {"path": "machine/put", "mode": "sync"} refreshes the '
                 "refs from host_heartbeat; "
-                "put(kind='machine', id='<host>', args={...}) adds one"
+                'create {"path": "machine/put", "id": "<host>"} adds one'
             )
             return Response(body="\n".join(lines))
         rows = rows[:page_size]
@@ -607,24 +607,23 @@ class MachineHandler(Handler):
         if mode == "sync":
             if id is not None:
                 raise BadInput(
-                    "put(kind='machine', mode='sync') takes no id= — it "
+                    'create {"path": "machine/put", "mode": "sync"} takes no id= — it '
                     "upserts every host in host_heartbeat",
-                    next="put(kind='machine', mode='sync') or "
-                    "put(kind='machine', id='<host>', args={...}) for one",
+                    next='create {"path": "machine/put", "mode": "sync"} or '
+                    'create {"path": "machine/put", "id": "<host>"} for one',
                 )
             return self._sync(hosts=hosts)
         if mode is not None:
             raise BadInput(
-                f"put(kind='machine') has no mode {mode!r}",
+                f'create {{"path": "machine/put"}} has no mode {mode!r}',
                 next="mode='sync' refreshes refs from host_heartbeat; "
                 "no mode with id= upserts one ref",
             )
         if id is None:
             raise BadInput(
-                "put(kind='machine') requires id= (a host name) or mode='sync'",
-                next="put(kind='machine', mode='sync') — or "
-                "put(kind='machine', id='<host>', args={'platform':…,"
-                "'role':…,'gpu':…})",
+                'create {"path": "machine/put"} requires id= (a host name) or mode=\'sync\'',
+                next='create {"path": "machine/put", "mode": "sync"} — or '
+                'create {"path": "machine/put", "id": "<host>", "platform": "<platform>", "role": "<role>", "gpu": "<gpu>"}',
             )
         facts = {"platform": platform, "role": role, "gpu": gpu}
         if link is not None:
@@ -786,7 +785,7 @@ class MachineHandler(Handler):
         if not slug:
             raise BadInput(
                 f"machine host {host!r} yields no usable slug",
-                next="put(kind='machine', id='<host>', args={...}) — "
+                next='create {"path": "machine/put", "id": "<host>"} — '
                 "letters, digits, '.', '_', '-' only",
             )
         meta_patch: dict[str, Any] = {"host": host}
@@ -835,22 +834,22 @@ class MachineHandler(Handler):
         if id is None:
             raise BadInput(
                 "machine id required",
-                next="search(kind='machine') lists refs; "
-                "get(kind='machine', id='ma_<host>') reads one",
+                next='search {"t": "machine"} lists refs; '
+                'get {"path": "machine/get", "id": "ma_<host>"} reads one',
             )
         if isinstance(id, int):
             ref = self.store.get_ref(kind=self.kind, id=id)
             if ref is None:
                 raise NotFound(
                     f"no machine ref_id {id}",
-                    next="search(kind='machine') lists refs",
+                    next='search {"t": "machine"} lists refs',
                 )
             return ref
         raw = str(id).strip()
         if "~" in raw:
             raise BadInput(
                 "machine ops operate at ref level — drop the '~' selector from id=",
-                next="get(kind='machine', id='ma_<host>')",
+                next='get {"path": "machine/get", "id": "ma_<host>"}',
             )
         if raw.startswith("machine:"):
             raw = raw[len("machine:") :]
@@ -864,8 +863,8 @@ class MachineHandler(Handler):
             self.store,
             kind=self.kind,
             id=slug,
-            next_hint="search(kind='machine') lists refs; "
-            "put(kind='machine', mode='sync') creates them",
+            next_hint='search {"t": "machine"} lists refs; '
+            'create {"path": "machine/put", "mode": "sync"} creates them',
         )
 
     def _heartbeat_map(self) -> dict[str, HostHeartbeat]:
@@ -1055,7 +1054,7 @@ class MachineHandler(Handler):
         if norm not in ("live", "stale", "no heartbeat"):
             raise BadInput(
                 f"machine status must be live, stale or 'no heartbeat', got {status!r}",
-                next="search(kind='machine', status='live')",
+                next='search {"t": "machine", "status": "live"}',
             )
         return norm
 

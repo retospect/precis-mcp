@@ -1,0 +1,8 @@
+def test_hints(out, hints, text):
+    assert "get(kind='paper'" in out
+    assert "put(kind='job', id=" not in out
+    assert text.startswith("search(kind='python'")
+    assert any(h.startswith(("get(kind='a'", "link(kind='b', ")) for h in hints)
+    part = "get(kind='x', "
+    both = "get(kind='x', " + "id='pa1')"
+    return part, both

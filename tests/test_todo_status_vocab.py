@@ -10,6 +10,8 @@ doctor, hubs, quest search). The todo terminal set lives once in
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from precis.dispatch import Hub
@@ -23,7 +25,10 @@ pytestmark = pytest.mark.db
 
 
 def _id_of(body: str) -> int:
-    return int(body.split("id=")[1].split()[0].rstrip(",.()"))
+    """The id of the todo a put receipt created, from its ``created todo td<N>`` line."""
+    match = re.search(r"created todo td(\d+)", body)
+    assert match is not None, body
+    return int(match[1])
 
 
 def test_parse_strict_rejects_abandoned_on_todo() -> None:

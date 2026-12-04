@@ -12,12 +12,12 @@ Pins, over the real FastMCP ``call_tool`` path (not the Python functions):
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import functools
 import json
 import typing
 from collections.abc import Iterator
+from types import ModuleType
 from typing import Any
 
 import pytest
@@ -26,10 +26,14 @@ from mcp.types import CallToolResult
 from precis import server
 from precis.dispatch import Hub
 from precis.handlers.gripe import GripeHandler
+from precis.mcpd import calls, wire
 from precis.store import Store
 from precis.tools import core as tools_core
 from precis.tools.mcp_slim import CORE_PARAMS, make_slim_verb
 from tests._refs import insert_gripe
+from tests.test_token_budget import profile_server as profile_server
+
+pytestmark = pytest.mark.usefixtures("profile_server")
 
 #: Total advertised chars (inputSchema JSON + description) across all seven
 #: verbs. Measured 2026-10-08 after the diet (see test output on failure);
@@ -492,7 +496,7 @@ def test_non_skill_kinds_refuses_before_dispatch(
         {"q": "nanobuds", "kinds": ["memory", "finding"]},
     )
     assert "[error:BadInput]" in out, out
-    assert "search(kind='memory,finding'" in out
+    assert 'search {"t": "memory,finding"' in out
 
 
 def test_canonical_sort_and_page_size_reach_full_search(
@@ -688,19 +692,21 @@ def test_memory_listing_page_still_refused_with_a_query(
 
 
 def _parse_next_call(out: str) -> tuple[str, dict[str, Any]]:
-    """Parse a footer's ``next:`` line into a replayable tool call."""
-    source = out.split("next: ", 1)[1].strip()
-    expr = ast.parse(source, mode="eval").body
-    assert isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name)
-    arguments = {
-        kw.arg: ast.literal_eval(kw.value) for kw in expr.keywords if kw.arg is not None
-    }
-    return expr.func.id, arguments
+    """Parse a footer's ``next:`` call into a replayable (verb, payload).
+
+    The footer writes the call in the dispatch form; the slim verbs this file
+    exercises take the legacy payload, which ``to_legacy`` derives from it.
+    """
+    (_, tool, path, params), *_ = calls.extract(out.split("next: ", 1)[1])
+    arguments = params if path is None else {"path": path, **params}
+    routed = wire.to_legacy(tool, arguments)
+    assert not isinstance(routed, wire.Refusal), routed
+    return routed
 
 
 def test_tag_toc_footer_next_call_pages_end_to_end(mcp_runtime: None, hub: Hub) -> None:
     """gr692939 end-to-end: ``search(view='toc')``'s footer emits
-    ``args={'page': N}`` and that exact call must replay through the
+    ``"page": N`` and that exact call must replay through the
     real slim → core → dispatch path onto the next forest page — the
     slim gate used to refuse it with "search no longer paginates",
     which is the bug the gripe filed."""
@@ -831,3 +837,22 @@ def test_skill_queries_pass_through_mcp(mcp_runtime: None, nested: bool) -> None
     out = _call("search", {"kind": "skill", **payload})
     assert "section matches across 2 phrasings" in out, out
     assert "precis-anki-help~" in out, out
+
+
+@pytest.mark.parametrize("profile_server", ["dispatch"], indirect=True)
+def test_dispatch_schema_advertises_flat_action_arguments(
+    profile_server: ModuleType,
+) -> None:
+    schemas = {
+        tool.name: tool.inputSchema
+        for tool in asyncio.run(profile_server.mcp.list_tools())
+    }
+    for name in ("get", "search", "create", "destroy"):
+        schema = schemas[name]
+        fields = {"q", "t"} if name == "search" else {"path"}
+        properties = schema["properties"]
+        assert set(properties) == fields | {"calls"}, name
+        assert all(properties[field]["type"] == "string" for field in fields), name
+        assert properties["calls"]["type"] == "array", name
+        assert properties["calls"]["items"]["type"] == "object", name
+        assert schema["additionalProperties"] is True, name

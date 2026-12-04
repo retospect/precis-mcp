@@ -52,8 +52,8 @@ def test_cited_papers_view_lists_each_cited_paper(
     assert f"pa{stub}" in body and f"pa{held}" in body
     assert para.dc in body
     assert "never" in body and "no_doi" in body
-    assert "put(kind='paper', doi='10.1000/stub-landmark')" in body
-    assert "args={'check': 'unchecked'}" in body
+    assert 'create {"path": "paper/put", "doi": "10.1000/stub-landmark"}' in body
+    assert '"check": "unchecked"' in body
 
     only = draft.get(
         id="cited-basic", view="cited-papers", args={"only": "missing"}

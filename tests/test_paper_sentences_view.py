@@ -24,6 +24,7 @@ from precis.embedder import MockEmbedder
 from precis.errors import BadInput
 from precis.extract.anchors import sentence_spans
 from precis.handlers.paper import PaperHandler
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.runtime import PrecisRuntime
 from precis.store import ChunkInsert, Store
@@ -81,7 +82,7 @@ def test_sentences_view_numbers_chunk_spans_from_s0(store: Store) -> None:
     assert "'anchor_scheme': 'sentence', 'span': 'sN'" in out
     assert "precis-measure-help" in out
     # The ~ord address survives for a paste-back read of the raw chunk.
-    assert f"get(id='{pc}')" in out
+    assert f"{render_verb('get', None, id=str(pc))}" in out
 
 
 def test_sentences_view_uses_the_anchor_splitter(store: Store) -> None:
@@ -137,7 +138,7 @@ def test_sentences_view_ref_level_refuses_with_chunk_call(store: Store) -> None:
 
     nxt = exc.value.next
     assert isinstance(nxt, str)
-    assert f"get(id='{pa}~<ord>', view='sentences')" in nxt
+    assert f"{render_verb('get', None, id=f'{pa}~<ord>', view='sentences')}" in nxt
 
 
 def test_sentences_view_via_runtime_dispatch_pc_handle(
@@ -215,7 +216,9 @@ def test_sentences_view_cut_continuation_keeps_the_view(
     assert resp.budget_fit is not None
     body = resp.budget_fit(330)
     assert "sentence page cut" in body
-    assert f"rest: get(id='{pa}~1..5', view='sentences')" in body
+    assert (
+        f"rest: {render_verb('get', None, id=f'{pa}~1..5', view='sentences')}" in body
+    )
 
 
 def test_sentences_view_pc_handle_path_form_single_and_batch(
@@ -350,7 +353,10 @@ def test_sentences_view_cut_followed_retrieves_omitted_numbered_lines(
             seen.append(index)
         if oversized and hop == 0:
             assert seen == [0]
-        next_call = re.search(r"rest: get\(id='([^']+/sentences/s(\d+)\.\.\d+)'\)", out)
+        next_call = re.search(
+            r'rest: get \{"path": "paper/get", "id": "([^"]+/sentences/s(\d+)\.\.\d+)"\}',
+            out,
+        )
         if next_call is None:
             break
         assert int(next_call[2]) == seen[-1] + 1

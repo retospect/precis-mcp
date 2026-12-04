@@ -10,6 +10,7 @@ from unittest.mock import Mock
 import pytest
 
 from precis.handlers import _memory_shape as shape
+from precis.mcpd.verbcall import render_verb
 from precis.skill_index import chunk_by_h2
 from precis.store import Tag
 
@@ -115,7 +116,7 @@ def test_grab_bag_finding_names_the_split_skill_and_its_placement_section():
         "- Parser tokens require escaping\n- Upload retries preserve offsets",
     )
     advisory = next(f for f in audit.findings if f.code == "grab-bag").advisory()
-    assert f"get(kind='skill', id='{_SPLIT_SKILL}')" in advisory
+    assert f"{render_verb('get', 'skill', id=str(_SPLIT_SKILL))}" in advisory
     assert f'section "{_SPLIT_SECTION}"' in advisory
 
 
@@ -604,8 +605,8 @@ def test_notation_finding_carries_canon_wording_and_gripe_route() -> None:
     assert "precis-notation-canon" in finding.message
     assert "caret-exponent" in finding.message
     assert "formula-ascii-subscript" not in finding.message  # never tags a memory
-    assert "link='skill:precis-notation-canon'" in finding.message
-    assert "rel='raises-concern-about'" in finding.message
+    assert '"link": "skill:precis-notation-canon"' in finding.message
+    assert '"rel": "raises-concern-about"' in finding.message
 
 
 def test_notation_checked_even_when_clean() -> None:

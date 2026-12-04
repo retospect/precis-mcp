@@ -19,6 +19,7 @@ from precis.extract.recipes import expand_recipe
 from precis.extract.tables import parse_table
 from precis.handlers import _measure_render as render
 from precis.handlers.paper import PaperHandler
+from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from precis.store import ChunkInsert, Store
 from precis.store._measures_ops import MeasureAnchor, MeasureSpec
@@ -163,7 +164,7 @@ def test_tables_view_no_tables_points_at_chunks_view(store: Store) -> None:
     out = _handler(store).get(id=pa, view="tables").body
 
     assert f"no tables in {pa}" in out
-    assert "view='chunks'" in out
+    assert '"view": "chunks"' in out
 
 
 def test_tables_view_points_at_table_like_body_chunks(store: Store) -> None:
@@ -199,7 +200,7 @@ def test_tables_view_points_at_table_like_body_chunks(store: Store) -> None:
         assert f"- {handle}:" in out
     # … and the first one is offered as a direct get.
     first = handle_registry.format_handle("paper", blocks[1].id, chunk=True)
-    assert f"get(id='{first}')" in out
+    assert f"{render_verb('get', None, id=str(first))}" in out
     assert "read a table-like body chunk directly" in out
     assert f"- pc{blocks[5].id}:" not in out
 
@@ -222,7 +223,7 @@ def test_tables_view_paginates_table_like_body_chunks(
         assert f"- pc{block.id}:" in first
     assert f"- pc{blocks[12].id}:" not in first
     assert "Showing 12 matches. More follow chunk ordinal 22." in first
-    assert "args={'after_ord': 22}" in first
+    assert '"after_ord": 22' in first
 
     second = runtime_with_store.dispatch(
         "get", {**payload, "__extras__": {"after_ord": 22}}
@@ -450,7 +451,7 @@ def test_tables_view_part_cap_folds_long_runs(store: Store) -> None:
     assert "## T1 (part 2) · pc" in out
     assert "## T1 (part 3) · pc" in out
     assert "(part 4)" not in out
-    assert "… 2 more parts of T1 — args={'table': 1}" in out
+    assert '… 2 more parts of T1 — "table": 1' in out
     # The caption renders only on the shown parts.
     assert out.count("Table 1. Many rows.") == 3
 
@@ -495,7 +496,7 @@ def test_tables_view_budget_counts_groups_not_sections(store: Store) -> None:
     for n in range(1, 5):
         assert f"## T{n} · pc" in out
         assert f"## T{n} (part 3) · pc" in out
-        assert f"… 2 more parts of T{n} — args={{'table': {n}}}" in out
+        assert f'… 2 more parts of T{n} — "table": {n}' in out
     # No group-level fold pointers ("… T<n> pc…") — every table rendered.
     assert not [ln for ln in out.splitlines() if ln.startswith("… T")]
     assert resp.result_count == 4

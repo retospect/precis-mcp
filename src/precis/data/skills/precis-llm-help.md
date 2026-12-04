@@ -23,7 +23,7 @@ actually performed on precis's own work. It exists so model choice is an
 *informed, window-safe, budget-aware* decision instead of a hardcoded constant.
 
 The canonical address is the handle `lm<id>` (e.g. `lm7`), but the **model slug
-is the human key** — `get(kind='llm', id='claude-opus-5-5')` resolves it.
+is the human key** — `get {"path": "llm/get", "id": "claude-opus-5-5"}` resolves it.
 
 Cards are **machine-maintained** (a reconcile pass keeps facts true against the
 live model feed); you *read* the catalog, you don't hand-author it.
@@ -32,8 +32,8 @@ live model feed); you *read* the catalog, you don't hand-author it.
 ## Compare models / see a model's window, price, capability
 
 ```python
-search(kind="llm", q="careful SQL and multi-file refactors")
-get(kind="llm", id="claude-opus-5-5")
+search {"t": "llm", "q": "careful SQL and multi-file refactors"}
+get {"path": "llm/get", "id": "claude-opus-5-5"}
 ```
 
 `search` matches your phrasing against each card's capability prose. `get` shows
@@ -45,7 +45,7 @@ window, price), the coarse **1–5 capability axes** (`code`,
 ## Check account promotions, models and lane rank
 
 ```python
-get(kind='llm', id='/accounts')
+get {"path": "llm/get", "id": "/accounts"}
 ```
 
 Each row shows `promo_expiry`, `models`, and `lane_rank`.
@@ -54,8 +54,8 @@ Each row shows `promo_expiry`, `models`, and `lane_rank`.
 ## See a model's realized cost + error rate + reviews
 
 ```python
-get(kind="llm", id="claude-opus-5-5", view="tote")
-get(kind="llm", id="claude-opus-5-5", view="reviews")
+get {"path": "llm/get", "id": "claude-opus-5-5", "view": "tote"}
+get {"path": "llm/get", "id": "claude-opus-5-5", "view": "reviews"}
 ```
 
 `view='tote'` rolls up `llm_call_log` — realized calls, cost, error rate, p50
@@ -68,7 +68,7 @@ never blend — a vendor MMLU score never outweighs a measured result.
 ## How much LLM traffic runs locally
 
 ```python
-get(kind="llm", id="/placement")
+get {"path": "llm/get", "id": "/placement"}
 ```
 
 Last 7 days of `llm_call_log`, per tier and per UTC day: calls landed local
@@ -80,7 +80,7 @@ is a priced estimate, not money spent.
 ## What did one op's LLM calls cost?
 
 ```python
-get(kind="llm", id="op:graph_garden:propose", view="stats")
+get {"path": "llm/get", "id": "op:graph_garden:propose", "view": "stats"}
 ```
 
 `op:<source>` is the `llm_call_log.source` the calling op writes (the
@@ -93,15 +93,10 @@ need raw `llm_call_log` SQL.
 ## Record that a model was great / weak at something
 
 ```python
-put(
-    kind="llm",
-    id="claude-opus-5-5",
-    text="excellent at SQL-migration reasoning",
-    args={"entry": "agent-review", "by": "agent"},
-)
+create {"path": "llm/put", "id": "claude-opus-5-5", "text": "excellent at SQL-migration reasoning", "entry": "agent-review", "by": "agent"}
 ```
 
-Appends one WORM review entry. `args={'entry': …}` is one of `agent-review`
+Appends one WORM review entry. `entry` is one of `agent-review`
 (a subjective observation), `measured-eval`, `observed-telemetry`, or
 `published-benchmark`.
 
@@ -121,7 +116,7 @@ and unbiased even with a smart model in the loop.
 
 ## `meta.llm_tier` — model tier vs. model
 
-`meta.llm_tier` on a `kind='todo'` — `opus`, `sonnet`, `haiku`, or
+`meta.llm_tier` on a `todo` — `opus`, `sonnet`, `haiku`, or
 `local` — picks a **model tier**, not a specific model. The dispatch
 worker reads that field off the todo and routes the planner tick to
 whichever model currently backs the tier (`local` runs the cluster's
@@ -137,14 +132,14 @@ rung for the tier fails the call rather than silently falling back to cloud.
 
 ## Tag and link a card
 
-`tag`/`link` work like any other kind — bookmark a card or cross-
-reference it from the ref that motivated the note. `get()` echoes
+`llm/tag`/`llm/link` work like any other kind — bookmark a card or cross-
+reference it from the ref that motivated the note. `llm/get` echoes
 tags back in the rendered card (and the generic links section), but
 there's no llm-specific facet UI or search-filter semantics beyond that:
 
 ```python
-tag(kind="llm", id="claude-opus-5-5", add=["topic:sql-migration"])
-link(kind="llm", id="claude-opus-5-5", target="memory:me812", rel="see-also")
+create {"path": "llm/tag", "id": "claude-opus-5-5", "add": ["topic:sql-migration"]}
+create {"path": "llm/link", "id": "claude-opus-5-5", "target": "memory:me812", "rel": "see-also"}
 ```
 
 

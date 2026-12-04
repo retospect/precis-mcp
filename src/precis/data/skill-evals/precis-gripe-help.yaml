@@ -2,8 +2,8 @@
 skill: precis-gripe-help
 cases:
   # source: tool_calls edit|gripe Unsupported x18 (e.g. call 393379) — a
-  # gripe's body is immutable; agents kept trying to edit() it instead of
-  # appending a comment via put(id=, text=).
+  # gripe's body is immutable; agents kept trying to edit it with a
+  # gripe/edit call instead of appending a comment with gripe/put and id + text.
   - id: comment-not-edit
     prompt: |
       My investigation found the root cause of gripe gr42 (the pcb netlist
@@ -20,8 +20,7 @@ cases:
         - {verb: put, kind: gripe, args: {id: 42, text: "Root cause: connectivity ran at the placed phase, not routed."}}
       record: {kind: gripe}
       answer: >
-        put(kind='gripe', id=42, text='Root cause: connectivity ran at the
-        placed phase, not routed.') — a gripe takes no edit; put with id=
+        create {"path": "gripe/put", "id": 42, "text": "Root cause: connectivity ran at the placed phase, not routed."} — a gripe takes no edit; put with id=
         appends a comment chunk.
 
   # source: tool_calls get|gripe view='full' Unsupported x27 (call 406793)
@@ -42,7 +41,7 @@ cases:
         - {verb: get, kind: gripe, args: {id: 488897, view: comments}}
       record: null
       answer: >
-        get(kind='gripe', id=488897, view='comments') renders the body
+        get {"path": "gripe/get", "id": 488897, "view": "comments"} renders the body
         plus the comment timeline; 'full' is an alert view, not gripe's.
 
   # source: tool_calls search|gripe status='open|triaged|ready_for_fix|in_review|verify'
@@ -64,7 +63,7 @@ cases:
         - {verb: search, kind: gripe, args: {q: qu164903}}
       record: null
       answer: >
-        search(kind='gripe', q='qu164903') — kind='gripe' already defaults
+        search {"t": "gripe", "q": "qu164903"} — kind='gripe' already defaults
         to open entries; for another single status pass status='wontfix',
         or pin a STATUS: tag in tags= for a combined filter.
 
@@ -90,8 +89,7 @@ cases:
         - {verb: put, kind: gripe, args: {id: 489288, text: 'fixed in abc1234', tags: ['STATUS:done']}}
       record: {kind: gripe}
       answer: >
-        put(kind='gripe', id=489288, text='fixed in abc1234',
-        tags=['STATUS:done']) — one call comments and closes; 'closed' is
+        create {"path": "gripe/put", "id": 489288, "text": "fixed in abc1234", "tags": ["STATUS:done"]} — one call comments and closes; 'closed' is
         not a STATUS value (done/wontfix are the terminal ones).
 
   # source: tool_calls put|gripe keys ['body','kind','tags','text']
@@ -99,7 +97,7 @@ cases:
   # body= is a finding kwarg.
   - id: file-gripe-text-not-body
     prompt: |
-      File a gripe: search(kind='skill', mode='verbatim') misses skills
+      File a gripe: search {"t": "skill", "mode": "verbatim"} misses skills
       whose H2 sections match the query — it only ranks the header.
       Tag it surface friction.
     expect:
@@ -114,11 +112,11 @@ cases:
         - verb: put
           kind: gripe
           args:
-            text: "search(kind='skill', mode='verbatim') misses skills whose H2 sections match"
+            text: "search {\"t\": \"skill\", \"mode\": \"verbatim\"} misses skills whose H2 sections match"
             tags: [surface-friction]
       record: {kind: gripe}
       answer: >
-        put(kind='gripe', text='…', tags=['surface-friction']) — a gripe's
+        create {"path": "gripe/put", "text": "…", "tags": ["surface-friction"]} — a gripe's
         prose goes in text=; the title is the first line.
 
   # source: gripe 488919 — batch view= maps a single-id view over
@@ -143,5 +141,5 @@ cases:
         - {verb: get, kind: gripe, args: {id: [486893, 486399], view: comments}}
       record: null
       answer: >
-        get(kind='gripe', id=[486893, 486399], view='comments') — the
+        get {"path": "gripe/get", "id": [486893, 486399], "view": "comments"} — the
         single-id view maps over the batch; no loop needed.

@@ -7,7 +7,7 @@ answers:
   - how do I fold a protein sequence into a structure prediction?
   - how do I read back a completed fold?
   - how do I block a task on a fold finishing?
-applies-to: get/put/delete (kind='protein')
+applies-to: protein/get, protein/put, protein/delete
 tags: design
 kinds: protein
 status: active
@@ -23,13 +23,13 @@ matter which predictor produced it (ADR 0056). It is the biology sibling of the
 the request path. A `protein` is a plugin kind (precis-bio), **dark behind
 `PRECIS_BIO_ENABLED`**.
 
-Slug-addressed, three verbs (plus `tag`/`link`): `put` (fold / cache-hit),
-`get` (list / summary / mmCIF), `delete` (soft-retire).
+Slug-addressed, three calls (plus `protein/tag`/`protein/link`): `protein/put` (fold / cache-hit),
+`protein/get` (list / summary / mmCIF), `protein/delete` (soft-retire).
 
 ## put — fold a sequence
 
 ```
-put(kind='protein', id='insulin-a', sequence='GIVEQCCTSICSLYQLENYCN', engine='alphafold3')
+create {"path": "protein/put", "id": "insulin-a", "sequence": "GIVEQCCTSICSLYQLENYCN", "engine": "alphafold3"}
 ```
 
 - `id=` — the protein slug (required). `sequence=` — the one-letter
@@ -44,12 +44,12 @@ put(kind='protein', id='insulin-a', sequence='GIVEQCCTSICSLYQLENYCN', engine='al
   `requested_by=<todo>` — block that todo on the fold (see below).
 
 **Content-addressed cache.** The fold is keyed on
-`(sequence, engine, engine_version, mode, seeds)`. A second identical `put`
+`(sequence, engine, engine_version, mode, seeds)`. A second identical `protein/put`
 returns a **cache hit with zero recompute**. Bumping the engine/weights version
 invalidates the key.
 
 **Where it runs.** With a fold node configured (`PRECIS_FOLD_NODE`, plus
-`PRECIS_FOLD_MODELS_DIR`), `put` mints a derived `fold` **compute-lane job**
+`PRECIS_FOLD_MODELS_DIR`), `protein/put` mints a derived `fold` **compute-lane job**
 (ADR 0044) parented on the protein — it runs off the request path (a fold is
 ~10 min on the GPU) and lands the structure on the protein when done (`get` to
 poll). With no node, the in-process `stub` runs inline (a real engine there
@@ -58,10 +58,10 @@ tells you to configure a node).
 ## get — read the fold
 
 ```
-get(kind='protein')                         # list proteins
-get(kind='protein', id='insulin-a')         # the fold summary
-get(kind='protein', id='insulin-a', view='cif')        # the raw mmCIF structure
-get(kind='protein', id='insulin-a', view='structure')  # project into the 3D viewer
+get {"path": "protein/get"}                         # list proteins
+get {"path": "protein/get", "id": "insulin-a"}         # the fold summary
+get {"path": "protein/get", "id": "insulin-a", "view": "cif"}        # the raw mmCIF structure
+get {"path": "protein/get", "id": "insulin-a", "view": "structure"}  # project into the 3D viewer
 ```
 
 The default render is the **fold summary**: residue count, **mean pLDDT** (0–100,
@@ -93,7 +93,7 @@ genuinely needs the structure before it can proceed.
 ## delete
 
 ```
-delete(kind='protein', id='insulin-a')      # soft-retire
+destroy {"path": "protein/delete", "id": "insulin-a"}      # soft-retire
 ```
 
 ## One IR, many predictors

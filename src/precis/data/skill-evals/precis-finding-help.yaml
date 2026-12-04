@@ -33,8 +33,7 @@ cases:
             args: {cited_in: pc42}
       record: {kind: finding}
       answer: >
-        put(kind='finding', title='gate-bias 2.4 kV / 30 s on Si/SiO2',
-        body='…', args={'cited_in': 'pc42'}) — title, body and a
+        create {"path": "finding/put", "title": "gate-bias 2.4 kV / 30 s on Si/SiO2", "body": "…", "cited_in": "pc42"} — title, body and a
         source-chunk cited_in are all mandatory; the ack returns the id
         and pub_id placeholder.
 
@@ -55,7 +54,7 @@ cases:
         - {verb: search, kind: finding, args: {q: '2.4 kV gate dielectric 30 s'}}
       record: null
       answer: >
-        search(kind='finding', q='2.4 kV gate dielectric 30 s') — read the
+        search {"t": "finding", "q": "2.4 kV gate dielectric 30 s"} — read the
         setup column of every hit; a match means reuse its id rather than
         spawn a parallel chase.
 
@@ -75,7 +74,7 @@ cases:
         - {verb: search, kind: finding, args: {tags: ['TAPROOT:claim']}}
       record: null
       answer: >
-        search(kind='finding', tags=['TAPROOT:claim']) enumerates every
+        search {"t": "finding", "tags": ["TAPROOT:claim"]} enumerates every
         claim hub; hubs also ride into the default finding search and the
         cross-kind fan-out.
 
@@ -97,7 +96,7 @@ cases:
         - {verb: edit, kind: finding, args: {id: 42, pick_candidate: miller23a}}
       record: null
       answer: >
-        edit(kind='finding', id=42, pick_candidate='miller23a') resolves
+        create {"path": "finding/edit", "id": 42, "pick_candidate": "miller23a"} resolves
         the multi-cite; pick_candidate='self' would mark it terminal
         instead.
 
@@ -128,7 +127,6 @@ cases:
       record: null
       answer: >
         Inside a draft the cite is the finding handle in text:
-        edit(kind='draft', id='dc48213', mode='insert',
-        text='The gate was held at 2.4 kV for 30 s [fi42].') — the
+        create {"path": "draft/edit", "id": "dc48213", "mode": "insert", "text": "The gate was held at 2.4 kV for 30 s [fi42]."} — the
         [ab12c3]-style pub_id placeholder is only for hand-maintained
         .tex/.md files resolved by `precis resolve`.

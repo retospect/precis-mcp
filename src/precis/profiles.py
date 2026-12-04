@@ -246,7 +246,7 @@ def draft_user_default(store: Store, ref: Any) -> dict[str, Any] | None:
             raise NotFound(
                 f"draft {ref.public_id}: poster profile {selector!r} not found",
                 next=(
-                    "get(kind='profile') to list profiles, or fix "
+                    'get {"path": "profile/get"} to list profiles, or fix '
                     "meta.workspace.poster.profile"
                 ),
             )
@@ -331,7 +331,7 @@ def validated_profile(store: Store, payload: dict[str, Any]) -> PosterProfile:
         )
         raise BadInput(
             f"invalid profile: {codes}",
-            next="fix the named field(s) — see get(kind='skill', id='precis-profile-help')",
+            next='fix the named field(s) — see get {"path": "skill/get", "id": "precis-profile-help"}',
         )
     return profile
 

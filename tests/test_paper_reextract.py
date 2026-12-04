@@ -14,6 +14,7 @@ import pytest
 from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers.paper import PaperHandler
+from precis.mcpd.verbcall import render_verb
 from precis.store import ChunkInsert, Store
 
 
@@ -798,7 +799,7 @@ class TestReextractDoor:
             "reason": "bad extraction",
         }
         assert job["idem_key"] == f"reextract:{rid}:{sha}"
-        assert f"get(kind='job', id={job['id']})" in resp.body
+        assert f"{render_verb('get', 'job', id=job['id'])}" in resp.body
         # No drop — so no drop event either.
         assert _events(store, rid, "body_dropped") == []
 

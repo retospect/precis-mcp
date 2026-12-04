@@ -8,7 +8,7 @@ answers:
   - how do I send a draft to my reMarkable tablet?
   - how do I export just the papers a draft cites, without exporting the draft itself?
   - what does export do automatically with citations and abbreviations?
-applies-to: get/put (kind='draft'), put (kind='job')
+applies-to: draft/get, draft/put, job/put
 status: active
 tags: [drafting]
 kinds: [draft]
@@ -46,7 +46,7 @@ kinds: [draft]
   the summary alone. Use the named chunk or record to fix the source.
 
 Pull citation and figure hygiene without exporting:
-`get(kind='draft', id=<slug>, view='hygiene')`.
+`get {"path": "draft/get", "id": "<slug>", "view": "hygiene"}`.
 
 PDF export also warns when a claim hub's canonical sentence appears verbatim
 in this draft and another visible draft. The advisory names the other draft
@@ -97,9 +97,9 @@ check, why a check cannot run (`no_doi`, `doi_not_found`, `no_answer`) and
 the blocks citing it. On the web it is `/drafts/{ident}/citations`
 (**citations ▸** under the draft), with filters and a **check now** per row
 or for all unchecked. Over MCP:
-`get(kind='draft', id='<slug>', view='cited-papers')`;
-`args={'only': 'unchecked'|'retracted'|'missing'}` filters and
-`args={'check': 'pa<id>'|'unchecked'}` checks first. Each row gives the
+`get {"path": "draft/get", "id": "<slug>", "view": "cited-papers"}`;
+`"only": "<unchecked|retracted|missing>"` filters and
+`"check": "<pa<id>|unchecked>"` checks first. Each row gives the
 `check` code, timestamp, answering source, citing chunk handles and the next
 call to check or fetch the paper.
 
@@ -115,7 +115,7 @@ precis draft remarkable <slug> [--folder /Precis] [--dry-run]
 ```
 
 ```python
-put(kind='job', job_type='draft_export', parent_id=<project-todo-id>, params={'draft': '<slug>', 'doi_links': True, 'library_links': True})
+create {"path": "job/put", "job_type": "draft_export", "parent_id": "<project-todo-id>", "params": {"draft": "<slug>", "doi_links": true, "library_links": true}}
 ```
 
 The job needs no LLM: an `executor=`-less put lands on `job_inproc` by
@@ -160,7 +160,7 @@ biblatex style — `numeric-comp` (default), `chem-rsc` (alias `rsc`),
 `meta.workspace.style`; an unsupported value keeps the default and warns.
 
 - **PDF** — deterministic but slow, so it runs as a **job**
-  (`put(kind='job', ...)` above), landing the path in
+  (`create {"path": "job/put"}` above), landing the path in
   `job_summary`/`meta.pdf`; no TeX toolchain → a friendly error instead.
 - **Word/.docx** — CLI `precis draft export <slug> --docx`; toolchain-free and **synchronous**, with acronym
   first-use expansion + list; figure, table and equation numbers and
@@ -296,13 +296,11 @@ prose, naming the chunks to edit. Remove those URLs or select dev.
   third-party image is withheld (caption kept, image replaced by a box naming
   publisher and source), never embedded.
 - **Cited sources → reMarkable**
-  (`put(kind='job', job_type='remarkable_papers_send',
-  params={'draft': '<slug>'})`) sends every cited source PDF (paper /
+  (`create {"path": "job/put", "job_type": "remarkable_papers_send", "params": {"draft": "<slug>"}}`) sends every cited source PDF (paper /
   patent / datasheet) held on the worker host into a per-draft subfolder
   (`/Precis/<slug>`); missing-on-host sources are reported, not fatal.
 - **Reading editions → reMarkable**
-  (`put(kind='job', job_type='remarkable_reading_send',
-  params={'draft': '<slug>', 'source': '<optional slug>'})`) typesets
+  (`create {"path": "job/put", "job_type": "remarkable_reading_send", "params": {"draft": "<slug>", "source": "<optional slug>"}}`) typesets
   each cited source as its own tablet-sized PDF: the source's body
   chunks in reading order, then a claims appendix (every Taproot claim
   hub grounded in that source), then the original PDF when this host

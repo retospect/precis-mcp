@@ -983,7 +983,7 @@ def test_supersede_leaves_edge_and_tombstone_redirect(store: Store, hub: Hub) ->
     with pytest.raises(Gone) as exc:
         MemoryHandler(hub=hub).get(id=prop.target)
     assert f"superseded by me{prop.successor}" in str(exc.value)
-    assert f"id={prop.successor}" in str(exc.value.next)
+    assert f'"id": {prop.successor}' in str(exc.value.next)
 
 
 @pytest.mark.parametrize("distance", [2, 65], ids=["two-level", "deep"])

@@ -227,8 +227,7 @@ def parse_status_filter(status: str | None) -> frozenset[str]:
         raise BadInput(
             f"unknown ruling status {bad[0] if bad else status!r}",
             options=[*STATUSES, "*"],
-            next="search(kind='memory', tags=['ruling'], view='rulings', "
-            "args={'status': '*'})",
+            next='search {"t": "memory", "tags": ["ruling"], "view": "rulings", "status": "*"}',
         )
     return frozenset(parts)
 
@@ -392,8 +391,8 @@ def render_rulings(
     if hidden:
         lines.append(
             f"({', '.join(f'{n} {s}' for s, n in sorted(hidden.items()))} hidden — "
-            "search(kind='memory', tags=['ruling'], view='rulings', "
-            "args={'status': '*'}) shows them)"
+            'search {"t": "memory", "tags": ["ruling"], "view": "rulings", "status": "*"}'
+            " shows them)"
         )
     cap = (budget if budget is not None else result_context_cap()) - 400
     used = sum(len(ln) + 1 for ln in lines)
@@ -434,8 +433,7 @@ def render_rulings(
         shown_ids.append(int(row.ref.id))
     if not rows:
         lines.append(
-            "no rulings match; file one with put(kind='memory', "
-            "tags=['ruling'], text='…', meta={'ruled_by': '…'})"
+            'no rulings match; file one with create {"path": "memory/put", "tags": ["ruling"], "text": "…", "meta": {"ruled_by": "…"}}'
         )
     return "\n".join(lines), shown_ids
 

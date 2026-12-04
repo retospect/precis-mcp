@@ -13,7 +13,7 @@ answers:
   - what does a rescue:<class> tag mean, and how do I read the rescue queue?
   - what may a dispatched slice write over the MCP?
   - what is a pillar quest, and why is a paper a month todo and not a quest?
-applies-to: search(kind='todo', view='work'); get(kind='todo', id=N, extent='fisheye+1hop'); tag(kind='todo', add=['claimed-by:…'])
+applies-to: search (t='todo', view='work'); todo/get (extent='fisheye+1hop'); todo/tag (add=['claimed-by:…'])
 tags: [workflow]
 kinds: [todo, quest, gripe]
 governs: [factory]
@@ -27,19 +27,19 @@ the todo roots that `serves` it below, their slices below those. A
 **slice** is one todo leaf one agent builds in one session. Every row
 starts with a handle, so any row is a `get` away.
 
-Read one section with `get(kind='skill', id='precis-work-help~<n>')`;
-list them with `get(kind='skill', id='precis-work-help/toc')`. The
+Read one section with `get {"path": "skill/get", "id": "precis-work-help~<n>"}`;
+list them with `get {"path": "skill/get", "id": "precis-work-help/toc"}`. The
 design behind the tree, when a row's shape surprises you:
 
 ```python
-get(kind="md", id="me692430~decisions-reto-2026-10-30")
+get {"path": "md/get", "id": "me692430~decisions-reto-2026-10-30"}
 ```
 
 ## What is in flight right now, and who is on it?
 ## Show me the work tree with agents and leases
 
 ```python
-search(kind="todo", view="work")
+search {"t": "todo", "view": "work"}
 ```
 
 ```
@@ -100,7 +100,7 @@ nothing to say is left out.
 handle in yours so the count finds you:
 
 ```python
-edit(kind="fleet", id="fl123", mode="replace", args={"slice": "td540848"})
+create {"path": "fleet/edit", "id": "fl123", "mode": "replace", "slice": "td540848"}
 ```
 
 One node with its tree place (parent, peers, children, each with its
@@ -108,15 +108,15 @@ icon) sits under a `— tree —` ring (`part-of:`, `peers (N):`,
 `contains (N):`):
 
 ```python
-get(kind="todo", id=540848, extent="fisheye+1hop")
-get(kind="todo", id=540836, view="tree")  # one root in full
+get {"path": "todo/get", "id": 540848, "extent": "fisheye+1hop"}
+get {"path": "todo/get", "id": 540836, "view": "tree"}  # one root in full
 ```
 
 The web `/work` page renders the same board, one collapsed line per
 quest; a signed-in caller sees a **Pause**/**Resume** button per
 slice row and quest line (the twin of
-`tag(kind="todo", ..., add=["STATUS:paused"])` and
-`edit(kind="quest", ..., mode="pause"|"resume")`
+`create {"path": "todo/tag", "id": "td<id>", "add": ["STATUS:paused"]}` and
+`create {"path": "quest/edit", "id": "qu<id>", "mode": "pause"}` (or `"resume"`)
 ([[precis-quest-help]]). Pausing a quest parks every live strategic root
 serving it; neither button cancels a job.
 
@@ -133,7 +133,7 @@ quest then thread:
 | discussion | a shape question, nothing waits yet | todos and gripes tagged `discussion` |
 
 ```python
-search(kind="todo", view="asks")
+search {"t": "todo", "view": "asks"}
 ```
 
 The web `/asks` page shows only the showstoppers and the `ask-user` /
@@ -142,10 +142,10 @@ The web `/asks` page shows only the showstoppers and the `ask-user` /
 Argument on a row is comments on that ref. One source at a time:
 
 ```python
-search(kind="todo", view="ask-user")   # decisions parked on a human reply
-search(kind="todo", view="waiting")    # every waiting-for:* leaf
-search(kind="todo", view="attention")  # halted, asking, child-failed
-search(kind="gripe", tags=["needs:ruling"])
+search {"t": "todo", "view": "ask-user"}   # decisions parked on a human reply
+search {"t": "todo", "view": "waiting"}    # every waiting-for:* leaf
+search {"t": "todo", "view": "attention"}  # halted, asking, child-failed
+search {"t": "gripe", "tags": ["needs:ruling"]}
 ```
 
 To raise one: write a question for the owner (next section), or tag
@@ -154,7 +154,7 @@ showstopper). On a gripe, tag it `needs:ruling` and comment the question.
 
 Triage marks an item that waits on Reto specifically with
 `for-reto:<ruling|spec|review|other>` (agents write plain needs-spec;
-this tag is Reto's alone). `search(kind="todo", view="reto-queue")` lists
+this tag is Reto's alone). `search {"t": "todo", "view": "reto-queue"}` lists
 every such row plus the open asks and `waiting-for:reto` rows across todos,
 gripes and alerts, most blocked first then oldest, each with context,
 options (recommended first) and impact.
@@ -166,10 +166,7 @@ A question for the owner is an `ask-user` todo written through this MCP,
 from any machine. Never a file, never a message in a pane.
 
 ```python
-put(kind="todo", text="Should the pass cut on a red gate?", parent_id=540836,
-    tags=["ask-user", "thread:factory"],
-    meta={"ask": {"kind": "ruling", "options": ["yes, cut", "no, warn only"],
-                  "blocks": "td540848", "context": "gate went red twice this week"}})
+create {"path": "todo/put", "text": "Should the pass cut on a red gate?", "parent_id": 540836, "tags": ["ask-user", "thread:factory"], "meta": {"ask": {"kind": "ruling", "options": ["yes, cut", "no, warn only"], "blocks": "td540848", "context": "gate went red twice this week"}}}
 ```
 
 - `text` is the question — a bounded choice ("approve X at cost Y, or
@@ -191,7 +188,7 @@ put(kind="todo", text="Should the pass cut on a red gate?", parent_id=540836,
 - No auto-default: decide what you can (log the call); a waiting ask
   shows its age and what it blocks, most-blocked first.
 
-Change a question with `edit(kind="todo", id=N, meta={"ask": {...}})`;
+Change a question with `create {"path": "todo/edit", "id": "<N>", "meta": {"ask": {}}}`;
 the new dict replaces the old one.
 
 The owner answers on the web `/asks` page. Over the MCP, an answer is
@@ -199,39 +196,39 @@ a comment starting `answer:` plus closing the row — it drops off the
 asks view and releases the blocked slice:
 
 ```python
-put(kind="todo", id=541990, text="answer: yes, cut; warn-only hides real reds")
-tag(kind="todo", id=541990, add=["STATUS:done"], remove=["ask-user"])
+create {"path": "todo/put", "id": 541990, "text": "answer: yes, cut; warn-only hides real reds"}
+create {"path": "todo/tag", "id": 541990, "add": ["STATUS:done"], "remove": ["ask-user"]}
 ```
 
-Read the answer back with `get(kind="todo", id=541990)`: it is the
+Read the answer back with `get {"path": "todo/get", "id": 541990}`: it is the
 comment starting `answer:`.
 
 ## How do I claim a slice before working it?
 ## Take the lease on a todo so no other agent builds it
 
 ```python
-tag(kind="todo", id=540848, add=["claimed-by:slice-td540848"])
+create {"path": "todo/tag", "id": 540848, "add": ["claimed-by:slice-td540848"]}
 ```
 
 The lease is a compare-and-set tag: if another name holds a live lease
 the call refuses naming the holder; pick another leaf from
-`search(kind='todo', view='doable')`. It lasts 4 h from the last claim
+`search {"t": "todo", "view": "doable"}`. It lasts 4 h from the last claim
 and re-issuing the same tag refreshes it. A dispatched slice's lease name
 is `slice-td<id>`. Full rules: `precis-todo-tree-help~8`.
 
 Release it one of three ways:
 
 ```python
-tag(kind="todo", id=540848, add=["STATUS:done"], remove=["claimed-by:slice-td540848"])
-tag(kind="todo", id=540848, add=["STATUS:won't-do"])
-tag(kind="todo", id=540848, remove=["claimed-by:slice-td540848"])  # hand it back unfinished
+create {"path": "todo/tag", "id": 540848, "add": ["STATUS:done"], "remove": ["claimed-by:slice-td540848"]}
+create {"path": "todo/tag", "id": 540848, "add": ["STATUS:won't-do"]}
+create {"path": "todo/tag", "id": 540848, "remove": ["claimed-by:slice-td540848"]}  # hand it back unfinished
 ```
 
 An unrefreshed lease expires after 4 h and the leaf returns to
 `view='doable'`. When the work lands, comment it on the todo:
 
 ```python
-put(kind="todo", id=540848, text="landed: a84e0a0d0 — skill served; block lint green")
+create {"path": "todo/put", "id": 540848, "text": "landed: a84e0a0d0 — skill served; block lint green"}
 ```
 
 ## Where does a gripe land in the work tree?
@@ -241,7 +238,7 @@ A gripe hangs under the todo root that carries the same `thread:<slug>`
 tag (td540836 carries `thread:factory`). Place one:
 
 ```python
-tag(kind="gripe", id=540900, add=["thread:factory"])
+create {"path": "gripe/tag", "id": 540900, "add": ["thread:factory"]}
 ```
 
 After the root's todo rows, one line per open gripe (15, then a
@@ -305,7 +302,7 @@ A `hold:no-autoclose` gripe never enters a lane. Keep a gripe out with any of `f
 `reto:ask`, `disagreement`, `flood`, or
 
 ```python
-tag(kind="gripe", id=564261, add=["hold:no-dispatch"], reason="needs a spec call; review 2026-12-15")
+create {"path": "gripe/tag", "id": 564261, "add": ["hold:no-dispatch"], "reason": "needs a spec call; review 2026-12-15"}
 ```
 
 A hold needs a reason: why, and when to look again. Lift a hold whose
@@ -339,7 +336,7 @@ log tail, diff stat) sits as a comment on the rescued node; later nodes
 on one signature leave a line each on the shared gripe.
 
 ```python
-search(kind="todo", view="rescue")
+search {"t": "todo", "view": "rescue"}
 ```
 
 The work view carries the same queue as a `rescue (N)` group after the
@@ -426,18 +423,18 @@ under `enforce` it refuses with Denied):
 
 | role | may write |
 |---|---|
-| every role | comment on its own todo (`put(kind='todo', id=<own>, text=…)`); file a gripe |
+| every role | comment on its own todo (`create {"path": "todo/put", "id": "<own>", "text": "<text>"}`); file a gripe |
 | `builder` (no `generate` block) | + tags on its own todo; `SLICE_TAG_ALLOW` is empty until the observe readout fills it, so every tag refuses now |
-| `generator` (slicer / spec-writer / triage) | + `put(kind='todo')` children under its own todo, meta limited to `{llm_tier, op}` with `op={'type':'run_slice','params':{'model','effort'}}`; + `link(rel='blocked-by')` between those children |
+| `generator` (slicer / spec-writer / triage) | + `create {"path": "todo/put"}` children under its own todo, meta limited to `{llm_tier, op}` with `op={'type':'run_slice','params':{'model','effort'}}`; + `create {"path": "todo/link", "id": "td<child>", "target": "td<other child>", "rel": "blocked-by"}` between those children |
 | `reviewer`, `analyst`, `brief`, `security-reviewer`, `diagnose` (a `meta.rescue_for` todo) | comment only |
 | any other `generate.role`; an unreadable grant todo | comment — fail closed |
 
-Everything else refuses: `edit`/`delete`, tags on foreign refs or with
+Everything else refuses: `<kind>/edit`/`<kind>/delete`, tags on foreign refs or with
 `meta`/`prio`, other link rels, jobs, memory, settings, unknown verbs. A
 refused write is not lost: put it in your final message and the worker
 records it (the Denied's `next=` says so). A comment on your own todo is
 also how a slice answers a question or reports a halt. The would-refuse
-ledger is `get(kind='agentlog', id='/scope?…')`
+ledger is `get {"path": "agentlog/get", "id": "/scope?…"}`
 ([[precis-agentlog-help]]); the observe → `SLICE_TAG_ALLOW` → `enforce`
 ladder is an operator runbook (`docs/runbooks/dark-factory-arming.md`).
 
@@ -453,7 +450,7 @@ instead of research); dormant here means waiting, not stalled. Hang a
 thread root under it:
 
 ```python
-link(kind="todo", id=540836, rel="serves", target="quest:540835")
+create {"path": "todo/link", "id": 540836, "rel": "serves", "target": "quest:540835"}
 ```
 
 A paper is not a quest: a quest never finishes, a draft gets posted. The

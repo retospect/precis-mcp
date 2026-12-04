@@ -102,7 +102,7 @@ def test_explicit_anchor_reuses_overlap_and_shows_gripe_comments(
     assert handle in handler.get(id="example/example.py", view="outline").body
     assert handle in handler.get(id="example::example.work", view="callers").body
     source = handler.get(id="example/example.py~L2-L3").body
-    assert "mode='anchor', id='example/example.py~L2-L3'" in source
+    assert '"mode": "anchor", "id": "example/example.py~L2-L3"' in source
     assert "first = 1" in handler.get(id=handle, view="context").body
     assert "eye on example::example.work" in handler.get(id=handle, view="fisheye").body
 

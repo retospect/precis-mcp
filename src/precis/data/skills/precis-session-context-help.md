@@ -15,14 +15,14 @@ tags: orientation, troubleshooting
 
 # precis-session-context-help — what this session is set up with
 
-Project prose lives in the memory mesh: find the project hub with `search(kind='memory', tags=['project:<slug>'])`, then read its navigation links. Write linked memories or the bound draft; file kinds are import/export only. `meta.workspace` is the export home. Compile/export a draft only when requested. See [[precis-memory-help]] and [[precis-draft-help]].
+Project prose lives in the memory mesh: find the project hub with `search {"t": "memory", "tags": ["project:<slug>"]}`, then read its navigation links. Write linked memories or the bound draft; file kinds are import/export only. `meta.workspace` is the export home. Compile/export a draft only when requested. See [[precis-memory-help]] and [[precis-draft-help]].
 
 The cold-start banner reports what is live in this process; read it
 before assuming a kind is live or a tag is yours alone.
 
 ## What kinds are available in this session?
 ## Which kinds are turned off here?
-## Why does `get(kind='patent')` raise Unsupported here?
+## Why does `get {"path": "patent/get"}` raise Unsupported here?
 
 Look at the cold-start banner for the `Kinds:` line and, when a kind was
 gated out at boot, `Kinds unavailable:`:
@@ -54,9 +54,9 @@ authenticated OAuth grant across calls and access-token refreshes. The
 acknowledgement says either `for this session` or `for this connector credential`.
 
 A shared installation bearer on stateless HTTP has no dedicated switch
-scope. If `put(kind='handle', text='on')` returns `BadInput` asking for a live
+scope. If `create {"path": "handle/put", "text": "on"}` returns `BadInput` asking for a live
 session or dedicated credential, reconnect through OAuth for a persistent
-switch, or call `get(kind='handle', id=648264)` with the ref's numeric id to
+switch, or call `get {"path": "handle/get", "id": 648264}` with the ref's numeric id to
 convert it once. See [[precis-word-handles-help]] for client matching and
 how to check whether the switch is on.
 
@@ -94,9 +94,9 @@ Not note-like (no merge): ingested or fetched kinds such as `paper`,
 `python`. Ingested metadata is canonical across deployments;
 auto-tagging would corrupt the shared store.
 
-## Why didn't my `tag(add=...)` get the defaults?
+## Why didn't my tag add get the defaults?
 
-`tag(kind=..., id=..., add=[...])` does **not** mutate the
+`create {"path": "memory/tag", "id": "<id>", "add": ["<tag>"]}` (any note-like kind) does **not** mutate the
 caller's set. The response suggests:
 
 ```text
@@ -105,7 +105,7 @@ caller's set. The response suggests:
 
 Re-issue with the merged set if you want the defaults applied.
 
-A default tag removed via `tag(remove=...)` will be re-added on
+A default tag removed via `create {"path": "memory/tag", "id": "<id>", "remove": ["<tag>"]}` will be re-added on
 the next `put`.
 
 ## What does the `workspace` tag mean on a file?

@@ -22,7 +22,7 @@ disabled kind raise `Unsupported`; the error names the reason. It
 stays disabled for the life of the process — retrying does not help.
 
 ## I got "kind is registered but disabled" — what now?
-## A verb failed with Unsupported on a kind I expected to work
+## A call failed with Unsupported on a kind I expected to work
 ## What does "disabled in this build" mean?
 
 The runtime raises this when the kind exists in the registry but
@@ -31,7 +31,7 @@ was gated out at boot:
 ```text
 Unsupported: kind 'patent' is registered but disabled in this build
 (missing EPO_OPS_CLIENT_KEY, EPO_OPS_CLIENT_SECRET, PRECIS_PATENT_RAW_ROOT)
-Next: see get(kind='skill', id='precis-kinds-disabled-help')
+Next: see get {"path": "skill/get", "id": "precis-kinds-disabled-help"}
       and precis-overview Needs column
 ```
 
@@ -42,7 +42,7 @@ deployment setting it is gated on is unset), `store required`, or a
 **contextual hint** when a background pass disabled the kind *on purpose
 for this run* and told you what to do instead. Example: a draft-editing
 tick gates off the `tex` file kind and the reason reads `this project's
-deliverable is draft 'X' — write prose with put(kind='draft' ...) …`.
+deliverable is draft 'X' — write prose with draft/put …`.
 `store required` means this process booted with no database, so every
 DB-backed kind (memory, todo, paper, skill, …) answers like this, not
 `unknown kind`. Do not retry: the operator must bind `PRECIS_DATABASE_URL`
@@ -57,9 +57,9 @@ the user which kind is off and why instead of retrying.
 ## No operator to ask: what does a background tick do about a disabled kind?
 
 ```python
-search(kind="memory", tags=["project:<project>"])  # the same section as a memory; the project hub links its sections
+search {"t": "memory", "tags": ["project:<project>"]}  # the same section as a memory; the project hub links its sections
 
-tag(kind="todo", id=<todo id>, add=["STATUS:blocked"], reason="tex disabled on this host")  # no memory holds it: park the todo
+create {"path": "todo/tag", "id": "<todo id>", "add": ["STATUS:blocked"], "reason": "tex disabled on this host"}  # no memory holds it: park the todo
 ```
 
 A file kind (`markdown`, `plaintext`, `tex`) that is off means this host
@@ -86,8 +86,9 @@ continue without it.
 ## What's wired right now?
 
 ```python
-get(kind="skill", id="precis-help")  # live kinds + verbs in this build
-get(kind="skill", id="precis-overview")  # full kind topology + Needs column
+get {"path": "?"}  # every kind; an unavailable one carries "(unavailable: <reason>)"
+get {"path": "skill/get", "id": "precis-help"}  # live kinds + calls in this build
+get {"path": "skill/get", "id": "precis-overview"}  # full kind topology + Needs column
 ```
 
 The cold-start banner names absent kinds, except `store required` ones:
@@ -109,7 +110,7 @@ this session re-enables it.
 ## Startup-skills mention a kind I can't call
 
 The skill body still loads — it's package data, no I/O on the
-kind. The skill teaches you how to call a verb that will then
+kind. The skill teaches you a call that will then
 raise `Unsupported`. If you hit this, tell the user the kind is off here
 and continue without it.
 

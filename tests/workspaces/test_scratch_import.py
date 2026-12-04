@@ -58,7 +58,7 @@ def test_main_happy_path(store: Store, monkeypatch, capsys) -> None:
     # --design defaults to the out_dir basename.
     assert "workspace import into 'out'" in out
     assert "junction(k=3)#1" in out
-    assert "get(kind='se', id='out', view='trace')" in out
+    assert 'get {"path": "se/get", "id": "out", "view": "trace"}' in out
 
 
 def test_main_dev_dsn_guard_refuses_before_connect(monkeypatch, capsys) -> None:

@@ -14,6 +14,7 @@ from typing import Any, cast
 import pytest
 
 from precis.errors import BadInput, NotFound
+from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from precis.store import Store
 from precis.taxonomy.nodes import (
@@ -666,10 +667,20 @@ class TestContract:
         with pytest.raises(BadInput) as ei:
             _mk(store, "hint keyless", under=root)
         nxt = ei.value.next
+        from tests.hintcheck import extract_hints, parse_hint
+
         hints = [nxt] if isinstance(nxt, str) else list(nxt or [])
-        assert any(
-            "put(kind='taxon'" in h and "'pointer'" in h and f"link='taxon:{root}'" in h
+        calls = [
+            parse_hint(call)
             for h in hints
+            for call in extract_hints(h, whole_body=True)
+        ]
+        assert any(
+            verb == "put"
+            and kw["kind"] == "taxon"
+            and "pointer" in kw.get("meta", {})
+            and kw["link"] == f"taxon:{root}"
+            for verb, kw in calls
         ), hints
         ok = _mk(store, "hint keyed", under=root, meta={"pointer": "p.py::S"})
         assert store.taxon_parents(ok) == [(root, None)]
@@ -679,7 +690,10 @@ class TestContract:
         loose = _mk(store, "edit loose")
         with pytest.raises(BadInput) as ei:
             _link(store, loose, root)
-        assert f"edit(kind='taxon', id='tn{loose}'" in str(ei.value)
+        assert (
+            f"{render_verb('edit', 'taxon', id=f'tn{loose}').removesuffix('}')}"
+            in str(ei.value)
+        )
         # following the hint fixes the node; re-linking then works
         _handler(store).edit(id=loose, meta={"pointer": "p.py::S"})
         _link(store, loose, root)
@@ -709,7 +723,10 @@ class TestContract:
             )
         hints = ei.value.next
         assert isinstance(hints, list) and len(hints) == 2
-        assert f"edit(kind='taxon', id='tn{loose}'" in hints[0]
+        assert (
+            f"{render_verb('edit', 'taxon', id=f'tn{loose}').removesuffix('}')}"
+            in hints[0]
+        )
         assert "contract" in hints[1]
 
 
@@ -1051,7 +1068,7 @@ class TestSearchFacets:
         refused = _verb_text(core.search(kind="taxon", args=args, page_size=300))
         assert "page_size=300 exceeds maximum 100" in refused
         assert "page_size=100" in refused
-        assert "'depth': 1" in refused
+        assert '"depth": 1' in refused
         accepted = _verb_text(core.search(kind="taxon", args=args, page_size=100))
         assert f"tn{child} listing size child" in accepted
 
@@ -2369,7 +2386,7 @@ class TestFacetsView:
         # footer: other sorts and the narrowing steer
         for s in ("recent", "evidence", "gap", "name"):
             assert f"  {s}:" in body
-        assert "search(kind=<any>, under=<value handle>)" in body
+        assert 'search {"t": "<kind>", "under": "<value handle>"}' in body
 
     def test_evidence_sort_counts_findings_only(self, store: Any) -> None:
         w = self._world(store)
@@ -2858,8 +2875,18 @@ class TestTaxonGetIdList:
             (root, "gap", ["method", "object"]),
         ]
         assert f"tn{leaf}" in body
-        assert f"id=[{root}], view='facets'" in body
-        assert "args={'sort': 'gap', 'cross': ['method', 'object']}" in body
+        from tests.hintcheck import extract_hints, parse_hint
+
+        hint_calls = [parse_hint(h) for h in extract_hints(body, whole_body=True)]
+        assert (
+            "get",
+            {
+                "kind": "taxon",
+                "id": [root],
+                "view": "facets",
+                "args": {"sort": "gap", "cross": ["method", "object"]},
+            },
+        ) in hint_calls
 
     def test_get_takes_a_list_of_paths_and_handles(self, store: Any) -> None:
         h = _handler(store)

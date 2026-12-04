@@ -123,8 +123,8 @@ def validate(store: Store, params: dict[str, Any]) -> None:
     if bad:
         raise BadInput(
             f"cite_resolve takes live paper refs; not papers or retired: {bad}",
-            next="params={'ref_ids': [<pa… ref ids>]} — get(kind='paper', "
-            "id='pa<id>') confirms the ref before submitting",
+            next='params={\'ref_ids\': [<pa… ref ids>]} — get {"path": "paper/get", "id": "pa<id>"}'
+            " confirms the ref before submitting",
         )
 
 

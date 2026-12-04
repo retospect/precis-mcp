@@ -7,7 +7,7 @@ answers:
   - how does a draft find papers the classifier marked relevant that it has not cited yet?
   - how do I declare which classifier categories a draft or a section covers?
   - how do I stop a rejected paper from reappearing in the cite-gap list?
-applies-to: get/put/edit (kind='draft')
+applies-to: draft/get, draft/put, draft/edit
 status: active
 tags: [drafting]
 kinds: [draft]
@@ -23,13 +23,13 @@ the classifier marks relevant and what the draft actually cites.
 ## Ask for the gap — view='cite-gap'
 
 ```python
-get(kind='draft', id='<slug>', view='cite-gap')
+get {"path": "draft/get", "id": "<slug>", "view": "cite-gap"}
 ```
 
 Lists live papers/patents tagged with categories the draft covers but
 that the draft does not cite — ranked classifier confidence × recency ×
 corpus support count, each with the section whose coverage match is
-strongest suggested as its home. Use `args={'page': 2, 'page_size': 25}`
+strongest suggested as its home. Use `"page": 2, "page_size": 25`
 to read the next page. Bracket citations include paper passages and
 sources cited through finding hubs.
 
@@ -41,8 +41,8 @@ by at least two papers and at least 20% of the papers it cites. Sections get the
 for the suggest column:
 
 ```python
-edit(kind='draft', id='<slug>', meta={'covers': ['noxrr', 'nh3-synthesis']})
-edit(kind='draft', id='dc<heading>', args={'covers': ['noxrr']})  # per-section
+create {"path": "draft/edit", "id": "<slug>", "meta": {"covers": ["noxrr", "nh3-synthesis"]}}
+create {"path": "draft/edit", "id": "dc<heading>", "covers": ["noxrr"]}  # per-section
 ```
 
 An empty list clears either declaration and returns to derived coverage.
@@ -53,7 +53,7 @@ A considered-and-rejected paper gets an `off-topic-for` verdict so it
 stops reappearing — in cite-gap and in the integration pending view:
 
 ```python
-put(kind='draft', id='<slug>', args={'cite_gap_dismiss': 'pa<N>', 'reason': '…'})
+create {"path": "draft/put", "id": "<slug>", "cite_gap_dismiss": "pa<N>", "reason": "…"}
 ```
 
 ## The cite_gap worker note

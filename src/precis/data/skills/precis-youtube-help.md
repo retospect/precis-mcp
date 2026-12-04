@@ -11,7 +11,7 @@ answers:
   - how do I read a transcript too long for one result?
   - how do I list the YouTube videos already cached?
   - how do I find a cached YouTube video from a topic or channel?
-applies-to: get (kind='youtube')
+applies-to: youtube/get
 tags: [external-sources]
 kinds: [youtube]
 status: active
@@ -28,22 +28,22 @@ content publishes a new snapshot and preserves the previous citation.
 means back off a few minutes, then retry the same call.
 
 > **Routing rule — read first.** For **any** YouTube URL or video id,
-> reach for `get(kind='youtube', …)` **before** any native tool. Do **not**
+> reach for `get {"path": "youtube/get"}` **before** any native tool. Do **not**
 > call `youtube_transcript_api`, a shell `yt-dlp`, or a generic web fetch —
 > those bypass the 30-day cache, the language handling, and the attribution
 > footer, and (as seen in the field) simply fail, sending you down a slower
 > researcher-agent fallback. The general principle: **before reaching for a
 > native library, check whether precis already has a kind for it**
-> (`search(kind='skill', q='<the thing>')`) — YouTube, arbitrary web pages
-> (`kind='web'`), Wikipedia, and web search all have one.
+> (`search {"t": "skill", "q": "<the thing>"}`) — YouTube, arbitrary web pages
+> (`web`), Wikipedia, and web search all have one.
 
 ## Fetch a video transcript
 ## Get the captions for a YouTube video
 ## I want to read what was said in this video
 
 ```python
-get(kind="youtube", id="dQw4w9WgXcQ")  # 11-char id
-get(kind="youtube", id="https://youtu.be/dQw4w9WgXcQ")  # any URL form
+get {"path": "youtube/get", "id": "dQw4w9WgXcQ"}  # 11-char id
+get {"path": "youtube/get", "id": "https://youtu.be/dQw4w9WgXcQ"}  # any URL form
 ```
 
 Response body is the transcript text; a `Watch: https://…` deep-link
@@ -57,11 +57,11 @@ The id is the 11-character video ID (`dQw4w9WgXcQ`). You can also
 paste any YouTube URL form — the handler extracts the ID:
 
 ```python
-get(kind="youtube", id="dQw4w9WgXcQ")
-get(kind="youtube", id="https://www.youtube.com/watch?v=dQw4w9WgXcQ")
-get(kind="youtube", id="https://youtu.be/dQw4w9WgXcQ")
-get(kind="youtube", id="https://www.youtube.com/shorts/dQw4w9WgXcQ")
-get(kind="youtube", id="https://www.youtube.com/embed/dQw4w9WgXcQ")
+get {"path": "youtube/get", "id": "dQw4w9WgXcQ"}
+get {"path": "youtube/get", "id": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"}
+get {"path": "youtube/get", "id": "https://youtu.be/dQw4w9WgXcQ"}
+get {"path": "youtube/get", "id": "https://www.youtube.com/shorts/dQw4w9WgXcQ"}
+get {"path": "youtube/get", "id": "https://www.youtube.com/embed/dQw4w9WgXcQ"}
 ```
 
 All forms look up the current snapshot for the video ID and requested
@@ -78,12 +78,12 @@ focused on the stored ref while preserving access to the video.
 
 ## Fetch in a specific language
 
-Default is English (`en`). The `languages=` param rides inside the
-top-level `args=` dict (the tool surface is `kind/id/view/q/args`):
+Default is English (`en`). Set it with the `languages` argument of
+`youtube/get`:
 
 ```python
-get(kind="youtube", id="dQw4w9WgXcQ", args={"languages": "de"})
-get(kind="youtube", id="dQw4w9WgXcQ", args={"languages": "en,es"})  # fallback list
+get {"path": "youtube/get", "id": "dQw4w9WgXcQ", "languages": "de"}
+get {"path": "youtube/get", "id": "dQw4w9WgXcQ", "languages": "en,es"}  # fallback list
 ```
 
 Different language requests cache separately — a German fetch doesn't
@@ -99,10 +99,10 @@ the 24 kB transport cap returns the head plus a chunk outline, and its
 with its time window and size:
 
 ```python
-get(kind="youtube", id="dQw4w9WgXcQ", view="toc")  # chunk map
-get(kind="youtube", id="dQw4w9WgXcQ~0..3")   # first chunk range
-get(kind="youtube", id="dQw4w9WgXcQ~4..7")   # next page
-get(kind="youtube", id="dQw4w9WgXcQ~2")      # one chunk only
+get {"path": "youtube/get", "id": "dQw4w9WgXcQ", "view": "toc"}  # chunk map
+get {"path": "youtube/get", "id": "dQw4w9WgXcQ~0..3"}   # first chunk range
+get {"path": "youtube/get", "id": "dQw4w9WgXcQ~4..7"}   # next page
+get {"path": "youtube/get", "id": "dQw4w9WgXcQ~2"}      # one chunk only
 ```
 
 Each page fits the result budget; the render header says how many
@@ -118,8 +118,8 @@ shown in the TOC or continuation for subsequent ranges.
 ## I have a list of YouTube videos to fetch
 
 ```python
-put(kind="youtube", args={"op": "fetch_many", "ids": ["dQw4w9WgXcQ", "https://youtu.be/…", …]})
-put(kind="youtube", args={"op": "fetch_many", "ids": […], "languages": "en,de"})
+create {"path": "youtube/put", "op": "fetch_many", "ids": ["dQw4w9WgXcQ", "https://youtu.be/…"]}
+create {"path": "youtube/put", "op": "fetch_many", "ids": [], "languages": "en,de"}
 ```
 
 One call enqueues a single `youtube_bulk` job on the worker: it walks
@@ -134,30 +134,30 @@ caller fails together.
   resubmitting the same `put`).
 - A throttle backs off ~60 s and retries the id instead of failing the
   job; an id that stays blocked is recorded `failed: rate_limited`.
-- `get(kind='job', id=N)` shows progress (`meta.progress` tallies);
+- `get {"path": "job/get", "id": "<N>"}` shows progress (`meta.progress` tallies);
   the `job_result` chunk carries the per-id ok/failed/skipped map.
 
 ## Browse what's already cached
 ## List the cached YouTube videos
 
 ```python
-get(kind="youtube", id="/recent")                    # page 1
-get(kind="youtube", id="/recent", args={"page": 2})  # next page
+get {"path": "youtube/get", "id": "/recent"}                    # page 1
+get {"path": "youtube/get", "id": "/recent", "page": 2}  # next page
 ```
 
 One row per current cached result with its slug, title, channel, duration and
-cache state, newest first. A bare `get(kind="youtube")` shows the
+cache state, newest first. A bare `get {"path": "youtube/get"}` shows the
 same listing. Read one without triggering a fetch:
 
 ```python
-get(kind="youtube", id="dQw4w9WgXcQ", args={"no_fetch": True})
+get {"path": "youtube/get", "id": "dQw4w9WgXcQ", "no_fetch": true}
 ```
 
 ## Find a cached video from a topic or channel
 
 ```python
-search(kind="youtube", q="neighbouring ions")   # title + channel + transcript
-search(kind="youtube", q="Veritasium")          # channel names match too
+search {"t": "youtube", "q": "neighbouring ions"}   # title + channel + transcript
+search {"t": "youtube", "q": "Veritasium"}          # channel names match too
 ```
 
 Hits come back **grouped per video** (best transcript chunk per
@@ -169,7 +169,7 @@ cached titles instead of a dead end.
 ## See what languages a video has
 
 ```python
-get(kind="youtube", id="dQw4w9WgXcQ", view="languages")
+get {"path": "youtube/get", "id": "dQw4w9WgXcQ", "view": "languages"}
 ```
 
 Lists every available transcript (manual + auto-generated). Use this

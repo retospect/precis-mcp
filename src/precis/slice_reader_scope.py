@@ -97,16 +97,18 @@ _WRITE_VERBS = frozenset({"put", "tag", "link"})
 _NEXT = {
     "reader": (
         "allowed: get/search on kind python, md or skill; "
-        "get(kind='todo'|'gripe') on the refs your grant names "
+        'get {"path": "todo/get"} or {"path": "gripe/get"} on the refs your grant names '
         "(your todo, the gripes it fixes)"
     ),
     "triage": (
         "allowed: the reader surface plus search/get on any gripe, "
-        "put(kind=..., id=..., text=...) comments on your todo and on "
+        'create {"path": "<kind>/put", "id": "<id>", "text": "<text>"} comments '
+        "on your todo and on "
         "gripes in your effective refs (the grant's refs plus the gripe "
         "your todo fixes-links), tag STATUS:/claimed-by: on those "
         "gripes, and one "
-        "link(kind='todo', id=<your todo>, target='gr<id>', rel='fixes')"
+        'create {"path": "todo/link", "id": "<your todo>", "target": "gr<id>", '
+        '"rel": "fixes"}'
     ),
 }
 
@@ -379,7 +381,7 @@ def _write_refusal(
         )
     if payload.get("rel") != "fixes" or payload.get("mode") not in (None, "add"):
         return _deny(
-            f"slice scope {scope!r}: only link(rel='fixes', mode absent|'add')",
+            f"slice scope {scope!r}: only rel='fixes' links, with mode absent or 'add'",
             scope,
         )
     if handle not in refs:

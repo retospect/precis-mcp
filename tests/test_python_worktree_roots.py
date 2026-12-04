@@ -135,7 +135,7 @@ def test_expected_root_refuses_different_tree_before_indexing(
         else:
             h.search(q="f", scope="wt-alpha", expected_root=expected)
     hint = str(caught.value.next)
-    assert "get(kind='python', id='wt-alpha') without expected_root" in hint
+    assert 'get {"path": "python/get", "id": "wt-alpha"} without expected_root' in hint
     assert "Read/`rg` (Bash) in your own tree" in hint
     assert h.cache.known_roots() == []
 
@@ -153,10 +153,10 @@ def test_expected_root_mismatch_names_the_alias_matching_expected(
     with pytest.raises(BadInput, match="root mismatch") as caught:
         h.get(id="wt-alpha::m.f", expected_root=f"{HOST}/wts/beta")
     hint = str(caught.value.next)
-    assert "get(kind='python', id='wt-beta::m.f')" in hint
+    assert 'get {"path": "python/get", "id": "wt-beta::m.f"}' in hint
     assert "resolves to the expected root" in hint
     # The generic recovery tail is preserved.
-    assert "get(kind='python', id='wt-alpha') without expected_root" in hint
+    assert 'get {"path": "python/get", "id": "wt-alpha"} without expected_root' in hint
     assert h.cache.known_roots() == []
 
 
@@ -165,7 +165,7 @@ def test_expected_root_mismatch_search_names_the_matching_scope(env):
     with pytest.raises(BadInput, match="root mismatch") as caught:
         h.search(q="f", scope="wt-alpha::m", expected_root=f"{HOST}/wts/beta")
     hint = str(caught.value.next)
-    assert "search(kind='python', q='f', scope='wt-beta::m')" in hint
+    assert 'search {"t": "python", "q": "f", "scope": "wt-beta::m"}' in hint
 
 
 @pytest.mark.parametrize("verb", ["get", "search"])
@@ -203,7 +203,7 @@ def test_expected_root_mismatch_recommends_unshadowed_worktree_alias(env):
     )
     with pytest.raises(BadInput, match="root mismatch") as caught:
         h.get(id="main::m.f", expected_root=f"{HOST}/wts/beta")
-    assert "get(kind='python', id='wt-beta::m.f')" in str(caught.value.next)
+    assert 'get {"path": "python/get", "id": "wt-beta::m.f"}' in str(caught.value.next)
 
 
 def test_expected_root_mismatch_names_static_alias_match(env):
@@ -213,7 +213,7 @@ def test_expected_root_mismatch_names_static_alias_match(env):
     with pytest.raises(BadInput, match="root mismatch") as caught:
         h.get(id="main::m.f", expected_root=str(wts / "alpha"))
     hint = str(caught.value.next)
-    assert "get(kind='python', id='wt-alpha::m.f')" in hint
+    assert 'get {"path": "python/get", "id": "wt-alpha::m.f"}' in hint
 
 
 def test_expected_root_refuses_parent_escape_before_mount_translation(
@@ -318,12 +318,12 @@ def test_missing_worktree_alias_warns_even_with_another_index(env, verb):
         assert error.options == ["main", "wt-alpha"]
         assert (
             error.next
-            == "Read/`rg` (Bash) in your own tree, or get(kind='python') to list roots"
+            == 'Read/`rg` (Bash) in your own tree, or get {"path": "python/get"} to list roots'
         )
     else:
         assert "no python repo matches scope='wt-missing'" in error.cause
         assert error.options is None
-        assert error.next == "search(kind='python', q='...') to search all repos"
+        assert error.next == 'search {"t": "python", "q": "..."} to search all repos'
 
 
 @pytest.mark.parametrize("verb", ["get", "search"])

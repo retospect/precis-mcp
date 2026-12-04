@@ -22,10 +22,7 @@ from precis.errors import BadInput
 from precis.pcb.frames import vet_trace
 
 MAX_RUN_FILE_BYTES = 2_000_000
-RUN_NEXT = (
-    "put(kind='pcb', id='<slug>', args={'run': "
-    "{'manifest.json': <text>, 'trace.json': <text>}})"
-)
+RUN_NEXT = 'create {"path": "pcb/put", "id": "<slug>", "run": {"manifest.json": "<text>", "trace.json": "<text>"}}'
 
 
 def read_run(out_dir: Path) -> dict[str, str]:
@@ -68,8 +65,7 @@ def run_batch(raw: Any) -> dict[str, Any]:
     if manifest.get("requests"):
         raise BadInput(
             "PCB run requests are not supported by this import",
-            next="run the board without requests; use put(kind='pcb', "
-            "id='<slug>', args={'op':'place','placer':'topo','route':True})",
+            next='run the board without requests; use create {"path": "pcb/put", "id": "<slug>", "op": "place", "placer": "topo", "route": true}',
         )
     batch = dict(manifest["board"])
     allowed = {

@@ -4,7 +4,7 @@ At boot, handlers register :class:`precis.protocol.KindSpec` with
 :class:`precis.dispatch.Hub`. Shared adapters use underscore prefixes.
 Plaintext and Markdown take explicit ``links`` and ``log`` views so paths
 ending in ``/links`` or ``/log`` still resolve as files.
-Calculator isolation bounds host load. See :mod:`precis.handlers.calc`.
+Calculator isolation bounds host load. See :mod:`precis.mcpd.static_host`.
 LLM diagnostics scan recent calls and report decide modes from the live
 routing memo.
 Schema introspection reads the live public catalog in a bounded read-only

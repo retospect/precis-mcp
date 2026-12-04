@@ -25,6 +25,7 @@ import pytest
 from precis.dispatch import Hub
 from precis.errors import BadInput, NotFound, Unsupported
 from precis.ingest import pdf_upload
+from precis.mcpd.verbcall import render_verb
 from precis.store import Store
 from precis_se import persist, workspace_import
 from precis_se.handler import SeHandler
@@ -118,7 +119,7 @@ def test_unknown_design_next_points_at_put(store: Store) -> None:
     se = _se(store)
     with pytest.raises(NotFound) as exc:
         se.edit(id="no-such-design", ops=[_op()])
-    assert "put(kind='se'" in str(exc.value.next)
+    assert 'create {"path": "se/put"' in str(exc.value.next)
 
 
 def test_foreign_blocks_refused_and_fork_is_the_escape(store: Store) -> None:
@@ -268,8 +269,9 @@ def test_sole_op_rule_and_put_refusal(store: Store) -> None:
             id="ws-op",
             ops=[_op(), {"op": "add_block", "name": "x"}],
         )
-    with pytest.raises(BadInput, match="edit\\(kind='se'\\) op"):
+    with pytest.raises(BadInput) as refused:
         se.put(id="ws-put", text=json.dumps({"ops": [_op()]}))
+    assert 'is an op of create {"path": "se/edit"}' in str(refused.value)
 
 
 def test_manifest_and_path_vet(store: Store) -> None:
@@ -779,7 +781,19 @@ def test_upload_link_mints_the_url(store: Store, staging_dir: Path) -> None:
     assert ref is not None
     assert f"/files/upload_tree/{int(ref.id)}?t=v1.put.upload_tree." in resp.body
     assert "single use" in resp.body
-    assert "'staged': '<sha256>'" in resp.body
+    import_call = render_verb(
+        "edit",
+        "se",
+        id="ws-op",
+        ops=[
+            {
+                "op": "import_workspace",
+                "workspace": "<workspace slug>",
+                "staged": "<sha256>",
+            }
+        ],
+    )
+    assert import_call in resp.body
 
 
 def test_upload_link_unconfigured_refused(
@@ -803,8 +817,9 @@ def test_upload_link_op_vet(store: Store, staging_dir: Path) -> None:
         )
     with pytest.raises(BadInput, match="unknown key 'bogus'"):
         se.edit(id="ws-op", ops=[{"op": "workspace_upload_link", "bogus": 1}])
-    with pytest.raises(BadInput, match="edit\\(kind='se'\\) op"):
+    with pytest.raises(BadInput) as refused:
         se.put(
             id="ws-put-link",
             text=json.dumps({"ops": [{"op": "workspace_upload_link"}]}),
         )
+    assert 'is an op of create {"path": "se/edit"}' in str(refused.value)

@@ -155,8 +155,7 @@ def test_plan_node_edit_reconciles_mentions(
     assert (
         f"this link came from a mention you just removed: {paper_handle}. "
         "Keep it (default) or drop it: "
-        "link(kind='plan', id='p', target='<handle>', "
-        "rel='related-to', mode='remove')"
+        'create {"path": "plan/link", "id": "p", "target": "<handle>", "rel": "related-to", "mode": "remove"}'
     ) in out
 
     # The hinted call works against the plan door.

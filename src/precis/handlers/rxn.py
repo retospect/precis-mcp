@@ -59,6 +59,7 @@ from precis.handlers._rxn_ids import (
     parse_reaction_smiles,
     rdkit_available,
 )
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import Handler, KindSpec
 from precis.response import Response
 from precis.utils import handle_registry
@@ -129,8 +130,7 @@ def _kept_inputs(ref: Any) -> dict[str, Any] | None:
             f"rxn {ref.slug or ref.id!r} has malformed kept equation inputs; "
             "re-keep them or supply q=",
             next=(
-                f"put(kind='rxn', id={ref.slug or ref.id!r}, "
-                "meta={'energetics': {'q': '<equations>', 'T': 298.15}})"
+                f"{render_verb('put', 'rxn', id=(ref.slug or ref.id), meta={'energetics': {'q': '<equations>', 'T': 298.15}})}"
             ),
         )
     return inputs
@@ -213,21 +213,29 @@ class RxnHandler(Handler):
         description=(
             "A sourced reaction-fact store — a transformation (reaction "
             "SMILES) plus per-property sourced values. "
-            "put(id=<slug>, rxn_smiles='A.B>>C', reaction_class='RXNO:0000024') "
-            "upserts the entity (canonicalises the SMILES, derives both "
-            "identity keys); put(id=<slug>, property='yield', value=83, "
-            "unit='%', conditions={...}, method='measured', "
-            "source='paper:<slug>', chunk='pc123') appends a sourced value. "
+            'create {"path": "rxn/put", "id": "<slug>", "rxn_smiles": "A.B>>C", '
+            '"reaction_class": "RXNO:0000024"} upserts the entity (canonicalises '
+            "the SMILES, derives both identity keys); "
+            'create {"path": "rxn/put", "id": "<slug>", "property": "yield", '
+            '"value": 83, "unit": "%", "conditions": {"<key>": "<value>"}, '
+            '"method": "measured", "source": "paper:<slug>", "chunk": "pc123"} '
+            "appends a sourced value. "
             "MANY rows per (reaction, property) is intended — the spread "
-            "across sources IS the answer, never an average. get(id=<slug>) "
+            "across sources IS the answer, never an average. "
+            'get {"path": "rxn/get", "id": "<slug>"} '
             "is the reaction page grouped by property; view='properties' "
-            "lists the registry; get(view='energetics', q='NO + 5/2 H2 -> "
-            "NH3 + H2O', args={'T': 298.15, 'n_electrons': 5}) returns "
-            "tabulated reaction dH/dG/E0. put(id=<slug>, "
-            "meta={'energetics': {'q': <equations>, 'T': 298.15}}) keeps "
-            "validated inputs and an archival ledger; get(id=...) recomputes "
-            "the derived view. search(property=, min=, max=, "
-            "reaction_class=) is the precedent read; plain q= matches "
+            "lists the registry; "
+            'get {"path": "rxn/get", "view": "energetics", '
+            '"q": "NO + 5/2 H2 -> NH3 + H2O", "T": 298.15, "n_electrons": 5} '
+            "returns tabulated reaction dH/dG/E0. "
+            'create {"path": "rxn/put", "id": "<slug>", '
+            '"meta": {"energetics": {"q": "<equations>", "T": 298.15}}} keeps '
+            "validated inputs and an archival ledger; "
+            'get {"path": "rxn/get", "id": "<id>"} recomputes '
+            "the derived view. "
+            'search {"t": "rxn", "property": "<property>", "min": "<min>", '
+            '"max": "<max>", "reaction_class": "<reaction_class>"} '
+            "is the precedent read; plain q= matches "
             "title/SMILES/class. See precis-rxn-help."
         ),
         supports_get=True,
@@ -278,15 +286,13 @@ class RxnHandler(Handler):
         if link is None and rel is not None:
             raise BadInput(
                 "rel= needs link= on put",
-                next="put(kind='rxn', id=<slug>, link='pa<id>', rel='cites')",
+                next='create {"path": "rxn/put", "id": "<slug>", "link": "pa<id>", "rel": "cites"}',
             )
         if id is None or not str(id).strip():
             raise BadInput(
-                "put(kind='rxn') requires id=<slug>",
+                'create {"path": "rxn/put"} requires id=<slug>',
                 next=(
-                    "put(kind='rxn', id='fischer-etoac', "
-                    "title='Fischer esterification -> ethyl acetate', "
-                    "rxn_smiles='CC(=O)O.OCC>>CC(=O)OCC.O')"
+                    'create {"path": "rxn/put", "id": "fischer-etoac", "title": "Fischer esterification -> ethyl acetate", "rxn_smiles": "CC(=O)O.OCC>>CC(=O)OCC.O"}'
                 ),
             )
         slug = str(id).strip()
@@ -332,8 +338,8 @@ class RxnHandler(Handler):
     ) -> Response:
         if meta is not None and not isinstance(meta, dict):
             raise BadInput(
-                "put(kind='rxn') meta= must be a dict",
-                next="put(kind='rxn', id=..., meta={'notes': '...'})",
+                'create {"path": "rxn/put"} meta= must be a dict',
+                next='create {"path": "rxn/put", "id": "<id>", "meta": {"notes": "..."}}',
             )
         existing = self.store.get_ref(kind="rxn", id=slug)
         patch: dict[str, Any] = dict(meta or {})
@@ -352,23 +358,21 @@ class RxnHandler(Handler):
         ):
             raise BadInput(
                 "keep an equation set separately from a SMILES reaction",
-                next="put(kind='rxn', id=<slug>, meta={'energetics': {'q': ...}}) "
-                "for the equation set, or put(kind='rxn', id=<slug>, "
-                "rxn_smiles='...') for the reaction — not both",
+                next='create {"path": "rxn/put", "id": "<slug>", "meta": {"energetics": {"q": "<q>"}}} '
+                'for the equation set, or create {"path": "rxn/put", "id": "<slug>", "rxn_smiles": "..."}'
+                " for the reaction — not both",
             )
         if meta is not None and "energetics" in meta:
             inputs = meta["energetics"]
             if not isinstance(inputs, dict) or set(inputs) - {"q", "T", "n_electrons"}:
                 raise BadInput(
                     "meta.energetics accepts only q, T and n_electrons",
-                    next="put(kind='rxn', id=<slug>, meta={'energetics': "
-                    "{'q': '<equations>', 'T': 298.15, 'n_electrons': 5}})",
+                    next='create {"path": "rxn/put", "id": "<slug>", "meta": {"energetics": {"q": "<equations>", "T": 298.15, "n_electrons": 5}}}',
                 )
             if not isinstance(inputs.get("q"), str):
                 raise BadInput(
                     "meta.energetics needs q='<equation set>'",
-                    next="put(kind='rxn', id=<slug>, meta={'energetics': "
-                    "{'q': 'NO + 5/2 H2 -> NH3 + H2O', 'T': 298.15}})",
+                    next='create {"path": "rxn/put", "id": "<slug>", "meta": {"energetics": {"q": "NO + 5/2 H2 -> NH3 + H2O", "T": 298.15}}}',
                 )
             result = render_energetics(**inputs)
             temperature = inputs.get("T")
@@ -400,8 +404,7 @@ class RxnHandler(Handler):
             raise BadInput(
                 f"creating rxn {slug!r} requires rxn_smiles=",
                 next=(
-                    f"put(kind='rxn', id={slug!r}, "
-                    "rxn_smiles='CC(=O)O.OCC>>CC(=O)OCC.O')"
+                    f"{render_verb('put', 'rxn', id=slug, rxn_smiles='CC(=O)O.OCC>>CC(=O)OCC.O')}"
                 ),
             )
 
@@ -529,21 +532,20 @@ class RxnHandler(Handler):
     ) -> Response:
         if not property:
             raise BadInput(
-                "put(kind='rxn') with property= needs a non-empty prop_id",
-                next="get(kind='rxn', view='properties') to see the registry",
+                'create {"path": "rxn/put"} with property= needs a non-empty prop_id',
+                next='get {"path": "rxn/get", "view": "properties"} to see the registry',
             )
         rxn_ref = self.store.get_ref(kind="rxn", id=slug)
         if rxn_ref is None:
             raise NotFound(
                 f"rxn {slug!r} not found - create the entity first",
                 next=(
-                    f"put(kind='rxn', id={slug!r}, "
-                    "rxn_smiles='CC(=O)O.OCC>>CC(=O)OCC.O')"
+                    f"{render_verb('put', 'rxn', id=slug, rxn_smiles='CC(=O)O.OCC>>CC(=O)OCC.O')}"
                 ),
             )
         if conditions is not None and not isinstance(conditions, dict):
             raise BadInput(
-                "put(kind='rxn') conditions= must be a dict",
+                'create {"path": "rxn/put"} conditions= must be a dict',
                 next=(
                     "conditions={'solvent': 'toluene', 'catalyst': 'H2SO4', "
                     "'yield_type': 'isolated'}"
@@ -553,15 +555,12 @@ class RxnHandler(Handler):
             raise BadInput(
                 f"value_type={value_type!r} must be one of {list(_VALUE_TYPES)}",
                 options=list(_VALUE_TYPES),
-                next=f"put(kind='rxn', id={slug!r}, property={property!r}, "
-                "value=..., value_type='quantity')",
+                next=f"{render_verb('put', 'rxn', id=slug, property=property, value='<value>', value_type='quantity')}",
             )
         if allowed_values is not None and value_type != "categorical":
             raise BadInput(
                 "allowed_values= is only valid with value_type='categorical'",
-                next=f"put(kind='rxn', id={slug!r}, property={property!r}, "
-                "value=..., value_type='categorical', "
-                "allowed_values=['a', 'b'])",
+                next=f"{render_verb('put', 'rxn', id=slug, property=property, value='<value>', value_type='categorical', allowed_values=['a', 'b'])}",
             )
 
         prop = self.store.rxn_property_get(property)
@@ -579,7 +578,7 @@ class RxnHandler(Handler):
                 f"value_type={prop['value_type']!r} - value_type={value_type!r} "
                 "conflicts with the registered definition",
                 next=f"drop value_type= (it is registered as "
-                f"{prop['value_type']!r}), or get(kind='rxn', view='properties') "
+                f'{prop["value_type"]!r}), or get {{"path": "rxn/get", "view": "properties"}} '
                 "to pick a different property",
             )
 
@@ -591,14 +590,12 @@ class RxnHandler(Handler):
         if maturity is not None and maturity not in _MATURITIES:
             raise BadInput(
                 f"maturity={maturity!r} must be one of {list(_MATURITIES)}",
-                next=f"put(kind='rxn', id={slug!r}, property={property!r}, "
-                "value=..., maturity='lab')",
+                next=f"{render_verb('put', 'rxn', id=slug, property=property, value='<value>', maturity='lab')}",
             )
         if method is not None and method not in _METHODS:
             raise BadInput(
                 f"method={method!r} must be one of {list(_METHODS)}",
-                next=f"put(kind='rxn', id={slug!r}, property={property!r}, "
-                "value=..., method='measured')",
+                next=f"{render_verb('put', 'rxn', id=slug, property=property, value='<value>', method='measured')}",
             )
 
         source_ref_id, source_chunk, source_url = self._resolve_source(source, chunk)
@@ -650,10 +647,9 @@ class RxnHandler(Handler):
             raise NotFound(
                 f"unknown property {prop_id!r}",
                 next=(
-                    "get(kind='rxn', view='properties') to see the registry, "
+                    'get {"path": "rxn/get", "view": "properties"} to see the registry, '
                     f"or mint a proposed one by writing a value: "
-                    f"put(kind='rxn', id=<slug>, property={prop_id!r}, "
-                    "value=..., unit=<canonical unit or omit>)"
+                    f"{render_verb('put', 'rxn', id='<slug>', property=prop_id, value='<value>', unit='<canonical unit or omit>')}"
                 ),
             )
         canonical_unit = None if unit is None else (str(unit).strip() or None)
@@ -670,16 +666,14 @@ class RxnHandler(Handler):
             raise BadInput(
                 f"minting {prop_id!r} as categorical requires a non-empty "
                 "allowed_values= list",
-                next=f"put(kind='rxn', id=<slug>, property={prop_id!r}, "
-                "value=<cat>, value_type='categorical', "
-                "allowed_values=['a', 'b'])",
+                next=f"{render_verb('put', 'rxn', id='<slug>', property=prop_id, value='<cat>', value_type='categorical', allowed_values=['a', 'b'])}",
             )
         if vt in ("categorical", "boolean", "text") and canonical_unit is not None:
             raise BadInput(
                 f"cannot mint {prop_id!r} as {vt} with unit={unit!r} - "
                 f"{vt} properties are dimensionless, drop unit=",
-                next=f"put(kind='rxn', id=<slug>, property={prop_id!r}, "
-                "value=<value>)  # omit unit=, it is dimensionless",
+                next=f"{render_verb('put', 'rxn', id='<slug>', property=prop_id, value='<value>')}"
+                "  # omit unit=, it is dimensionless",
             )
         dimension = (
             "categorical"
@@ -707,8 +701,8 @@ class RxnHandler(Handler):
         if canonical is None:
             raise BadInput(
                 f"{prop['prop_id']} is dimensionless - drop unit= (got {given!r})",
-                next=f"put(kind='rxn', id=<slug>, property={prop['prop_id']!r}, "
-                "value=<value>)  # omit unit=, it is dimensionless",
+                next=f"{render_verb('put', 'rxn', id='<slug>', property=prop['prop_id'], value='<value>')}"
+                "  # omit unit=, it is dimensionless",
             )
         if given != canonical:
             raise BadInput(
@@ -730,16 +724,14 @@ class RxnHandler(Handler):
         prop_id = prop["prop_id"]
         if value is None:
             raise BadInput(
-                f"put(kind='rxn') property={prop_id!r} requires value=",
-                next=f"put(kind='rxn', id=<slug>, property={prop_id!r}, "
-                "value=<value>, unit=<canonical unit or omit>)",
+                f'create {{"path": "rxn/put"}} property={prop_id!r} requires value=',
+                next=f"{render_verb('put', 'rxn', id='<slug>', property=prop_id, value='<value>', unit='<canonical unit or omit>')}",
             )
         if vt == "boolean":
             if not isinstance(value, bool):
                 raise BadInput(
                     f"{prop_id} is boolean - value= must be true/false",
-                    next=f"put(kind='rxn', id=<slug>, property={prop_id!r}, "
-                    "value=true)",
+                    next=f"{render_verb('put', 'rxn', id='<slug>', property=prop_id, value='<true>')}",
                 )
             return {"value_bool": value}
         if vt in ("categorical", "text"):
@@ -748,8 +740,8 @@ class RxnHandler(Handler):
             if vt == "categorical" and allowed and text not in allowed:
                 raise BadInput(
                     f"{prop_id} value {text!r} is not in allowed_values={allowed!r}",
-                    next=f"put(kind='rxn', id=<slug>, property={prop_id!r}, "
-                    f"value={allowed[0]!r})  # one of {allowed!r}",
+                    next=f"{render_verb('put', 'rxn', id='<slug>', property=prop_id, value=allowed[0])}"
+                    f"  # one of {allowed!r}",
                 )
             return {"value_text": text}
         # quantity / ratio
@@ -759,8 +751,7 @@ class RxnHandler(Handler):
             except (TypeError, ValueError) as exc:
                 raise BadInput(
                     f"{prop_id} is {vt} - value= must be numeric, got {value!r}",
-                    next=f"put(kind='rxn', id=<slug>, property={prop_id!r}, "
-                    "value=<number>)",
+                    next=f"{render_verb('put', 'rxn', id='<slug>', property=prop_id, value='<number>')}",
                 ) from exc
         else:
             num = float(value)
@@ -769,15 +760,14 @@ class RxnHandler(Handler):
             raise BadInput(
                 "value_low= and value_high= must be given together (a band), "
                 "or neither (a point value)",
-                next=f"put(kind='rxn', id=<slug>, property={prop_id!r}, "
-                "value=<point>)  # or value_low=…, value_high=… together",
+                next=f"{render_verb('put', 'rxn', id='<slug>', property=prop_id, value='<point>')}"
+                "  # or value_low=…, value_high=… together",
             )
         if value_low is not None and value_high is not None:
             if value_low > value_high:
                 raise BadInput(
                     f"value_low={value_low} is above value_high={value_high}",
-                    next=f"put(kind='rxn', id=<slug>, property={prop_id!r}, "
-                    "value_low=<lower>, value_high=<higher>)",
+                    next=f"{render_verb('put', 'rxn', id='<slug>', property=prop_id, value_low='<lower>', value_high='<higher>')}",
                 )
             out["value_low"] = float(value_low)
             out["value_high"] = float(value_high)
@@ -793,8 +783,7 @@ class RxnHandler(Handler):
                 raise BadInput(
                     "chunk= requires source= (the ref the chunk belongs to)",
                     next=(
-                        "put(kind='rxn', id=<slug>, property='yield', "
-                        "value=83, source='paper:<slug>', chunk='pc123')"
+                        'create {"path": "rxn/put", "id": "<slug>", "property": "yield", "value": 83, "source": "paper:<slug>", "chunk": "pc123"}'
                     ),
                 )
             return None, None, None
@@ -824,7 +813,7 @@ class RxnHandler(Handler):
         if ref is None:
             raise NotFound(
                 f"source {s!r} not found",
-                next=f"search(kind='{kind}', q='…') to find the {kind}, or "
+                next=f"{render_verb('search', kind, q='…')} to find the {kind}, or "
                 "drop source= for an ungrounded value",
             )
         return ref.id, (str(chunk).strip() if chunk is not None else None), None
@@ -848,8 +837,7 @@ class RxnHandler(Handler):
                 if inputs is None:
                     raise BadInput(
                         "this rxn has no kept equation inputs; supply q=",
-                        next="get(kind='rxn', view='energetics', q='NO + 5/2 H2 -> "
-                        "NH3 + H2O', args={'T': 298.15, 'n_electrons': 5})",
+                        next='get {"path": "rxn/get", "view": "energetics", "q": "NO + 5/2 H2 -> NH3 + H2O", "T": 298.15, "n_electrons": 5}',
                     )
                 return render_energetics(
                     inputs["q"],
@@ -888,7 +876,7 @@ class RxnHandler(Handler):
         if ref is None:
             raise NotFound(
                 f"rxn {ident!r} not found",
-                next="search(kind='rxn', q='…') to find one, or get(kind='rxn') "
+                next='search {"t": "rxn", "q": "…"} to find one, or get {"path": "rxn/get"} '
                 "to list reactions",
             )
         return ref
@@ -908,14 +896,14 @@ class RxnHandler(Handler):
             if not smiles:
                 raise BadInput(
                     f"rxn {id!r} has no reaction SMILES to classify",
-                    next=f"put(kind='rxn', id={id!r}, rxn_smiles='A.B>>C') to "
-                    "store one, or get(kind='rxn', view='classify', q='A.B>>C')",
+                    next=f"{render_verb('put', 'rxn', id=id, rxn_smiles='A.B>>C')} to "
+                    'store one, or get {"path": "rxn/get", "view": "classify", "q": "A.B>>C"}',
                 )
             head = f"# classify rxn {ref.slug or ref.id} {fmt_smiles(smiles)}"
         else:
             raise BadInput(
                 "view='classify' needs q='<reaction SMILES>' or id=<rxn>",
-                next="get(kind='rxn', view='classify', q='CC(=O)O.OCC>>CC(=O)OCC.O')",
+                next='get {"path": "rxn/get", "view": "classify", "q": "CC(=O)O.OCC>>CC(=O)OCC.O"}',
             )
         try:
             result = classify(smiles)
@@ -963,8 +951,7 @@ class RxnHandler(Handler):
         refs = self.store.list_refs(kind="rxn", order_by="id_desc", limit=50)
         if not refs:
             return Response(
-                body="no reactions yet\n\nNext: put(kind='rxn', "
-                "id='fischer-etoac', rxn_smiles='CC(=O)O.OCC>>CC(=O)OCC.O')"
+                body='no reactions yet\n\nNext: create {"path": "rxn/put", "id": "fischer-etoac", "rxn_smiles": "CC(=O)O.OCC>>CC(=O)OCC.O"}'
             )
         rows = []
         for r in refs:
@@ -1038,9 +1025,8 @@ class RxnHandler(Handler):
             if kept:
                 return Response(body="\n".join(head), ref_id=ref.id)
             return Response(
-                body="\n".join(head) + "\n\n(no values yet)\n\nNext: put(kind='rxn', "
-                f"id={ref.slug or ref.id!r}, property='yield', value=83, "
-                "unit='%', source='paper:<slug>', chunk='pc123')"
+                body="\n".join(head)
+                + f"\n\n(no values yet)\n\nNext: {render_verb('put', 'rxn', id=(ref.slug or ref.id), property='yield', value=83, unit='%', source='paper:<slug>', chunk='pc123')}"
             )
 
         by_prop: dict[str, list[dict[str, Any]]] = {}
@@ -1114,7 +1100,7 @@ class RxnHandler(Handler):
             self.store,
             kind="rxn",
             id=int(s) if s.isdigit() else s,
-            next_hint="search(kind='rxn', q='…') to find one",
+            next_hint='search {"t": "rxn", "q": "…"} to find one',
         )
 
     def link(
@@ -1240,10 +1226,10 @@ class RxnHandler(Handler):
             )
         if q is None or not str(q).strip():
             raise BadInput(
-                "search(kind='rxn') needs q= or property=",
+                'search {"t": "rxn"} needs q= or property=',
                 next=(
-                    "search(kind='rxn', q='amide coupling') | "
-                    "search(kind='rxn', property='yield', min=80)"
+                    'search {"t": "rxn", "q": "amide coupling"} | '
+                    'search {"t": "rxn", "property": "yield", "min": 80}'
                 ),
             )
         hits = self.store.rxn_search_entities(str(q).strip(), limit=page_size)
@@ -1279,13 +1265,13 @@ class RxnHandler(Handler):
         if prop is None:
             raise NotFound(
                 f"unknown property {property_id!r}",
-                next="get(kind='rxn', view='properties') to see the registry",
+                next='get {"path": "rxn/get", "view": "properties"} to see the registry',
             )
         if maturity is not None and maturity not in _MATURITIES:
             raise BadInput(
                 f"maturity={maturity!r} must be one of {list(_MATURITIES)}",
                 options=list(_MATURITIES),
-                next=f"search(kind='rxn', property={property_id!r}, maturity='lab')",
+                next=f"{render_verb('search', 'rxn', property=property_id, maturity='lab')}",
             )
         rows = self.store.rxn_search_values(
             property_id=property_id,

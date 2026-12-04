@@ -95,7 +95,7 @@ def test_search_hides_out_of_domain_hits_and_names_the_door(
     assert "precis-files-boss-help" in body
     assert "1 skill hidden — domain 'pcb'" in body
     # The door: an explicit family arg reaches the hidden family.
-    assert "args={'family': 'se'}" in body
+    assert '"family": "se"' in body
 
 
 def test_search_explicit_family_outside_domain_still_works(
@@ -140,7 +140,7 @@ def test_empty_search_family_rows_skip_out_of_domain(
     # The only family the query's slug words match is fenced — no
     # "try this family" offer survives to name it.
     assert "try this family" not in body
-    assert "args={'by': 'family'}" in body
+    assert '"by": "family"' in body
 
 
 # ── toc + index ──────────────────────────────────────────────────────
@@ -155,7 +155,7 @@ def test_toc_hides_out_of_domain_and_names_the_door(
     assert "precis-pcb-boss-help" in body
     assert "precis-files-boss-help" in body
     assert "1 skill hidden — domain 'pcb'" in body
-    assert "args={'family': 'se'}" in body
+    assert '"family": "se"' in body
 
 
 def test_toc_explicit_family_outside_domain_still_works(
@@ -193,5 +193,5 @@ def test_domain_hidden_note_names_the_single_family_door() -> None:
     from precis.handlers.skill import _domain_hidden_note
 
     assert _domain_hidden_note({"precis-se-boss-help"}, "pcb") == (
-        "1 skill hidden — domain 'pcb' (args={'family': 'se'} shows a hidden family)"
+        '1 skill hidden — domain \'pcb\' ("family": "se" shows a hidden family)'
     )

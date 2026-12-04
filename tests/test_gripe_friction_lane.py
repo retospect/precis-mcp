@@ -31,6 +31,16 @@ from tests._refs import insert_gripe
 pytestmark = pytest.mark.db
 
 
+def test_friction_token_survives_the_call_form_change() -> None:
+    tokens = gripe_triage._friction_tools
+    assert tokens(
+        'mcp__precis__create {"path":"memory/edit","text":"get {\\"path\\": \\"<kind>/get\\", \\"id\\": \\"<id>\\"}"}'
+    ) == tokens('create {"path": "memory/edit"}')
+    assert tokens('destroy {"path":"paper/delete"} and search {"t":"paper"}') == tokens(
+        'destroy {"path": "paper/delete"} and search {"t": "paper"}'
+    )
+
+
 def _file_ro(store: Store, text: str, source: str) -> int:
     """The ro channel itself: ``file_gripe_readonly`` under a source."""
     with store.pool.connection() as conn:

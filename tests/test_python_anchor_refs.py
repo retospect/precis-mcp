@@ -857,7 +857,7 @@ class TestLinkVerb:
             link="python:pkg.runner::target",
             rel="derived-from",
         )
-        m = re.search(r"id=(\d+)", resp.body)
+        m = re.search(r'"id": (\d+)', resp.body)
         assert m is not None, resp.body
         card_id = int(m.group(1))
         assert any(

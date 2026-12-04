@@ -9,7 +9,7 @@ answers:
   - how do I stop the speech engine mispronouncing a word with unusual spelling?
   - how do I record that a term is often misunderstood?
   - is there a glossary of terms in precis?
-applies-to: put/search (kind='memory', tags=['glossary']); voice transcripts; draft narration
+applies-to: memory/put, search t="memory" (tags=["glossary"]); voice transcripts; draft narration
 tags: [workflow, drafting]
 kinds: [memory, alias, taxon]
 status: active
@@ -19,15 +19,15 @@ status: active
 
 There is no dedicated glossary kind. A glossary entry is a **memory tagged
 `glossary`**, one term per memory, so ordinary memory search finds it.
-`kind='alias'` is for id and URL crosswalks, not vocabulary, and the taxon
+`alias` is for id and URL crosswalks, not vocabulary, and the taxon
 `tn559460` ('repo-dev vocabulary') names repo-internal terms. Use a glossary
 memory for domain terms heard or read in prose.
 
 ## Look a term up
 
 ```python
-search(kind='memory', tags=['glossary'], q='MOF')
-search(kind='memory', tags=['glossary'], q='Moth', mode='lexical')   # a suspected mishearing
+search {"t": "memory", "tags": ["glossary"], "q": "MOF"}
+search {"t": "memory", "tags": ["glossary"], "q": "Moth", "mode": "lexical"}   # a suspected mishearing
 ```
 
 Search lexically as well as semantically: a mishearing is a rare literal
@@ -45,13 +45,7 @@ keep the original word and flag it instead of silently correcting it.
 ## Write an entry
 
 ```python
-put(kind='memory', tags=['glossary'],
-    title='MOF — metal-organic framework',
-    text="""MOF = metal-organic framework (porous crystalline solid).
-synonyms: metal-organic framework, coordination polymer (looser)
-heard as: "Moth", "Mof", "M.O.F."   (speech-to-text)
-say as: "em oh eff"                  (text-to-speech)
-misconception: not the same as a zeolite; the pores are tunable by linker.""")
+create {"path": "memory/put", "tags": ["glossary"], "title": "MOF — metal-organic framework", "text": "MOF = metal-organic framework (porous crystalline solid).\nsynonyms: metal-organic framework, coordination polymer (looser)\nheard as: \"Moth\", \"Mof\", \"M.O.F.\"   (speech-to-text)\nsay as: \"em oh eff\"                  (text-to-speech)\nmisconception: not the same as a zeolite; the pores are tunable by linker."}
 ```
 
 Keep these labelled lines, each optional, so a lexical search hits them:

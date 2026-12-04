@@ -44,7 +44,7 @@ def test_outline_missing_flags_a_defective_outline(outline) -> None:
         "error",
         "board outline",
     )
-    assert "'ftype':'outline'" in f.detail  # says how to fix it
+    assert '"ftype": "outline"' in f.detail  # says how to fix it
 
 
 def test_outline_missing_is_silent_for_a_closed_rectangle() -> None:
@@ -103,7 +103,7 @@ def test_op_route_refuses_before_any_outline_check(store) -> None:
 
     with pytest.raises(BadInput, match="routing is retired") as exc:
         pcb.put(id="no-outline", args={"op": "route"})
-    assert "op':'place'" in str(exc.value.next)
+    assert '"op": "place"' in str(exc.value.next)
 
     # A closed outline changes nothing: the op is gone, not gated.
     pcb.put(id="no-outline", args={"features": [closed_outline()]})

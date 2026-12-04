@@ -620,12 +620,12 @@ def _coerce_year(value: int | str) -> int:
     except (TypeError, ValueError):
         raise BadInput(
             f"year must be an integer, got {value!r}",
-            next="search(kind='paper', q='…', after=2019, before=2023)",
+            next='search {"t": "paper", "q": "…", "after": 2019, "before": 2023}',
         ) from None
     if not (1500 <= iv <= 2100):
         raise BadInput(
             f"year {iv} out of plausible range (1500..2100)",
-            next="search(kind='paper', q='…', after=2019, before=2023)",
+            next='search {"t": "paper", "q": "…", "after": 2019, "before": 2023}',
         )
     return iv
 

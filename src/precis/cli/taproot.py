@@ -406,7 +406,7 @@ def add_parser(subparsers: Any) -> None:
         "classification, and a hub that already has a type is never re-asked.",
         description="With --set TYPE (or `none` to clear): the HUMAN "
         "reclassification door. Requires --hub and --apply (without --apply "
-        "it prints what it would do and exits 2). The MCP edit(kind='finding') "
+        'it prints what it would do and exits 2). The MCP create {"path": "finding/edit"} '
         "door refuses claim_type on purpose -- it cannot tell a human from an "
         "agent -- so this command and the web form on /claim/<head> are the "
         "only ways to set a human-final type.",

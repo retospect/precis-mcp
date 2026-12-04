@@ -648,7 +648,7 @@ def _dispatch(ctx: Any, spec: Any) -> None:
             ctx.append_chunk(
                 "job_event",
                 f"{NAME}: stored {n_geo} scan_geometry chunk(s) for "
-                f"{len(geometries)} point(s) — get(kind='job', view='geometry')",
+                f'{len(geometries)} point(s) — get {{"path": "job/get", "view": "geometry"}}',
             )
     if dropped_uncorrected:
         warnings.append(

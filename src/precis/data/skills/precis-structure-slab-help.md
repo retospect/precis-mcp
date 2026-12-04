@@ -9,7 +9,7 @@ answers:
   - how do I place an adsorbate on a real site (top/bridge/hollow) without guessing a z coordinate?
   - how do I place a dopant adatom on an fcc or hcp hollow without picking anchor labels?
   - how do I make an IS/FS endpoint pair an NEB band can use?
-applies-to: put/edit/get (kind='structure')
+applies-to: structure/put, structure/edit, structure/get
 status: active
 tags: design, verbs
 kinds: structure
@@ -28,7 +28,7 @@ so atom order and geometry are identical and the slab can be injected
 straight into a NEB run. It **clears the scene** (atoms, bonds,
 measures), sets the cell itself and forces `pbc (true,true,true)` — the
 vacuum gap is geometric, not a pbc flag. Omit the top-level `cell`; run
-through `edit` it wipes whatever the design already held.
+through `structure/edit` it wipes whatever the design already held.
 
 | arg | type | default | meaning |
 |-----|------|---------|---------|
@@ -47,11 +47,7 @@ the display names.)
 ### Worked example — an Ni adatom on Cu(111)
 
 ```python
-put(
-    kind="structure",
-    id="cu_ni_ad",
-    text='{"ops":[{"op":"slab","element":"Cu","size":[3,3,4],"vacuum":10.0,"fix_layers":2},{"op":"add_atom_site","element":"Ni","site":{"type":"top","anchors":["aCu28"]}}]}',
-)
+create {"path": "structure/put", "id": "cu_ni_ad", "text": "{\"ops\":[{\"op\":\"slab\",\"element\":\"Cu\",\"size\":[3,3,4],\"vacuum\":10.0,\"fix_layers\":2},{\"op\":\"add_atom_site\",\"element\":\"Ni\",\"site\":{\"type\":\"top\",\"anchors\":[\"aCu28\"]}}]}"}
 ```
 
 37 atoms: the Ni adatom — number 37, shown `Ni37` — lands on `Cu28` at
@@ -61,11 +57,7 @@ is `add_atom_site`, never a hand-computed `frac`.
 ### Worked example — an Ni single-atom alloy + a bridging O
 
 ```python
-put(
-    kind="structure",
-    id="cu_ni_saa_o",
-    text='{"ops":[{"op":"slab","element":"Cu","size":[3,3,4],"fix_layers":2},{"op":"set_element","atom":"aCu28","element":"Ni"},{"op":"add_adsorbate","species":"O","site":{"type":"bridge","anchors":["aCu28","aCu29"]}}]}',
-)
+create {"path": "structure/put", "id": "cu_ni_saa_o", "text": "{\"ops\":[{\"op\":\"slab\",\"element\":\"Cu\",\"size\":[3,3,4],\"fix_layers\":2},{\"op\":\"set_element\",\"atom\":\"aCu28\",\"element\":\"Ni\"},{\"op\":\"add_adsorbate\",\"species\":\"O\",\"site\":{\"type\":\"bridge\",\"anchors\":[\"aCu28\",\"aCu29\"]}}]}"}
 ```
 
 `set_element` transmutes `Cu28` into the Ni dopant — it keeps **number
@@ -103,17 +95,7 @@ one of […]` outside the catalogue.
 ## Place an adsorbate on a real site, not a guessed z
 
 ```python
-edit(
-    kind="structure",
-    id="pd111",
-    ops=[
-        {
-            "op": "add_atom_site",
-            "element": "H",
-            "site": {"type": "hollow", "anchors": ["aPd10", "aPd11", "aPd12"]},
-        },
-    ],
-)
+create {"path": "structure/edit", "id": "pd111", "ops": [{"op": "add_atom_site", "element": "H", "site": {"type": "hollow", "anchors": ["aPd10", "aPd11", "aPd12"]}}]}
 ```
 
 `z` comes from the anchors' own geometry, never a remembered constant — a
@@ -140,11 +122,7 @@ for a substitution: `site:{"type":"top"}` (or `"subsurface"`) picks a
 host atom of that layer and keeps its label.
 
 ```python
-put(kind="structure", id="cu_co_ad_o_ch4", text='{"ops":[
-  {"op":"slab","element":"Cu","size":[3,3,4],"fix_layers":2},
-  {"op":"add_atom_site","element":"Co","site":{"type":"fcc"}},
-  {"op":"add_adsorbate","species":"O","site":{"type":"bridge","near":"aCo1"}},
-  {"op":"add_adsorbate","species":"CH4","site":{"type":"top","near":"aO1"},"height":2.5}]}')
+create {"path": "structure/put", "id": "cu_co_ad_o_ch4", "text": "{\"ops\":[\n  {\"op\":\"slab\",\"element\":\"Cu\",\"size\":[3,3,4],\"fix_layers\":2},\n  {\"op\":\"add_atom_site\",\"element\":\"Co\",\"site\":{\"type\":\"fcc\"}},\n  {\"op\":\"add_adsorbate\",\"species\":\"O\",\"site\":{\"type\":\"bridge\",\"near\":\"aCo1\"}},\n  {\"op\":\"add_adsorbate\",\"species\":\"CH4\",\"site\":{\"type\":\"top\",\"near\":\"aO1\"},\"height\":2.5}]}"}
 ```
 
 `Co` is a syntax example. The O lands on the free bridge beside the
@@ -163,11 +141,7 @@ slab or of an atom already anchored, so an O 2.5 Å from the adatom
 passes even though it sits over 3.5 Å from every host atom (gr544002).
 
 ```python
-put(kind="structure", id="cu_rh_ad_o_ch4", text='{"ops":[
-  {"op":"slab","element":"Cu","size":[3,3,4],"fix_layers":2},
-  {"op":"add_atom_site","element":"Rh","site":{"type":"hollow","anchors":["aCu28","aCu29","aCu31"]}},
-  {"op":"add_adsorbate","species":"O","site":{"type":"bridge","anchors":["aRh1","aCu33"]}},
-  {"op":"add_adsorbate","species":"CH4","site":{"type":"top","anchors":["aCu30"]},"height":2.5}]}')
+create {"path": "structure/put", "id": "cu_rh_ad_o_ch4", "text": "{\"ops\":[\n  {\"op\":\"slab\",\"element\":\"Cu\",\"size\":[3,3,4],\"fix_layers\":2},\n  {\"op\":\"add_atom_site\",\"element\":\"Rh\",\"site\":{\"type\":\"hollow\",\"anchors\":[\"aCu28\",\"aCu29\",\"aCu31\"]}},\n  {\"op\":\"add_adsorbate\",\"species\":\"O\",\"site\":{\"type\":\"bridge\",\"anchors\":[\"aRh1\",\"aCu33\"]}},\n  {\"op\":\"add_adsorbate\",\"species\":\"CH4\",\"site\":{\"type\":\"top\",\"anchors\":[\"aCu30\"]},\"height\":2.5}]}"}
 ```
 
 `Rh` is a syntax example; any dopant element works the same way. The
@@ -187,26 +161,18 @@ site; never tweak its z.
 ## Reaction endpoints — a label-matched IS/FS pair
 
 An NEB band interpolates between endpoints **by atom label** — a final
-state re-`put` from scratch gets fresh labels and can never pair. Branch
-the FS off the IS instead (`args={'derive_from': …}` on `put`), so labels,
+state re-`structure/put` from scratch gets fresh labels and can never pair. Branch
+the FS off the IS instead (`"derive_from": "<derive_from>"` on `structure/put`), so labels,
 elements, cell and the fixed set carry over:
 
 ```python
 # IS: Cu(111) [3,3,4], bottom two layers frozen; O* on a bridge site,
 # CH4 physisorbed on a neighbouring top site.
-put(kind="structure", id="cu_is", text='{"ops":[
-  {"op":"slab","element":"Cu","size":[3,3,4],"fix_layers":2},
-  {"op":"add_adsorbate","species":"O","site":{"type":"bridge","anchors":["aCu28","aCu29"]},"height":1.9},
-  {"op":"add_adsorbate","species":"CH4","site":{"type":"top","anchors":["aCu31"]},"height":2.5}]}')
+create {"path": "structure/put", "id": "cu_is", "text": "{\"ops\":[\n  {\"op\":\"slab\",\"element\":\"Cu\",\"size\":[3,3,4],\"fix_layers\":2},\n  {\"op\":\"add_adsorbate\",\"species\":\"O\",\"site\":{\"type\":\"bridge\",\"anchors\":[\"aCu28\",\"aCu29\"]},\"height\":1.9},\n  {\"op\":\"add_adsorbate\",\"species\":\"CH4\",\"site\":{\"type\":\"top\",\"anchors\":[\"aCu31\"]},\"height\":2.5}]}"}
 
 # FS: CH4 + O* → CH3* + OH* — one transfer of an H from C onto O, then
 # the remaining CH3 fragment moved to a fresh top site.
-put(kind="structure", id="cu_fs", args={
-  "derive_from": "cu_is",
-  "ops": [
-    {"op":"transfer","from":"aC1","to":"aO1"},
-    {"op":"move_group","atom":"aC1","site":{"type":"top","anchors":["aCu34"]},"height":2.4},
-  ]})
+create {"path": "structure/put", "id": "cu_fs", "derive_from": "cu_is", "ops": [{"op": "transfer", "from": "aC1", "to": "aO1"}, {"op": "move_group", "atom": "aC1", "site": {"type": "top", "anchors": ["aCu34"]}, "height": 2.4}]}
 ```
 
 ## Worked example — bridging-O Cu(111) CH4 TS
@@ -228,11 +194,7 @@ Site ops carry the geometry; you never type a z.
    mints in step 3:
 
 ```python
-put(kind="structure", id="cu_ch4o_is", text='{"ops":[
-  {"op":"slab","element":"Cu","size":[3,3,4],"fix_layers":2},
-  {"op":"set_element","atom":"aCu28","element":"Ni"},
-  {"op":"add_atom_site","element":"O","site":{"type":"bridge","anchors":["aCu28","aCu29"]}},
-  {"op":"add_adsorbate","species":"CH4","site":{"type":"top","anchors":["aCu31"]},"height":2.5}]}')
+create {"path": "structure/put", "id": "cu_ch4o_is", "text": "{\"ops\":[\n  {\"op\":\"slab\",\"element\":\"Cu\",\"size\":[3,3,4],\"fix_layers\":2},\n  {\"op\":\"set_element\",\"atom\":\"aCu28\",\"element\":\"Ni\"},\n  {\"op\":\"add_atom_site\",\"element\":\"O\",\"site\":{\"type\":\"bridge\",\"anchors\":[\"aCu28\",\"aCu29\"]}},\n  {\"op\":\"add_adsorbate\",\"species\":\"CH4\",\"site\":{\"type\":\"top\",\"anchors\":[\"aCu31\"]},\"height\":2.5}]}"}
 ```
 
 2. TS: derive from the IS (`derive_from` keeps labels — the NEB
@@ -243,9 +205,7 @@ put(kind="structure", id="cu_ch4o_is", text='{"ops":[
    path is a clean starting guess:
 
 ```python
-put(kind="structure", id="cu_ch4o_ts", args={
-  "derive_from": "cu_ch4o_is",
-  "ops": [{"op":"displace","atom":"aH1","vector":[-0.24,-1.0,0.6]}]})
+create {"path": "structure/put", "id": "cu_ch4o_ts", "derive_from": "cu_ch4o_is", "ops": [{"op": "displace", "atom": "aH1", "vector": [-0.24, -1.0, 0.6]}]}
 ```
 
 3. FS: CH4 + O* → CH3* + OH*. `transfer` moves `aH1` onto `aO1`, drops
@@ -255,21 +215,19 @@ put(kind="structure", id="cu_ch4o_ts", args={
    trip `bond_too_long`:
 
 ```python
-put(kind="structure", id="cu_ch4o_fs", args={
-  "derive_from": "cu_ch4o_is",
-  "ops": [{"op":"transfer","atom":"aH1","to":"aO1","direction":[0.0,0.0,1.0]}]})
+create {"path": "structure/put", "id": "cu_ch4o_fs", "derive_from": "cu_ch4o_is", "ops": [{"op": "transfer", "atom": "aH1", "to": "aO1", "direction": [0.0, 0.0, 1.0]}]}
 ```
 
 4. Run `view="validate"` on each endpoint BEFORE the NEB — the
    `atom_overlap` gate above is what rejected the original hand build:
 
 ```python
-get(kind="structure", id="cu_ch4o_ts", view="validate")
+get {"path": "structure/get", "id": "cu_ch4o_ts", "view": "validate"}
 ```
 
 A flagged distance far below its floor means a guessed position: redo
 the placement with a site anchor, not a fractional-z tweak. Clean
-endpoints → `view="pair"`, then `put(mode="neb", …)` as below.
+endpoints → `view="pair"`, then `create {"path": "structure/put", "mode": "neb"}` as below.
 
 ## Check the endpoint pair, then read the NEB verdict
 
@@ -293,7 +251,7 @@ starting-guess geometry — `relax` each endpoint at `fidelity:"ml"` first.
 Then check the pair (read-only, no compute):
 
 ```python
-get(kind="structure", id="cu_is", view="pair", args={"other": "cu_fs"})
+get {"path": "structure/get", "id": "cu_is", "view": "pair", "other": "cu_fs"}
 ```
 
 One row per gate — same atoms/cell/fixed set · slab anchored (≥1 fixed
@@ -307,9 +265,9 @@ cheap screen against paying a serial NEB for a bad path; it is
 indicative, not a verdict (the worker re-images each fragment before
 interpolating, so its starting band can differ from the sampled path).
 
-Clean pair → `put(mode="neb", args={"final": <slug>})` queues a
+Clean pair → `create {"path": "structure/put", "mode": "neb", "final": "<slug>"}` queues a
 `struct_neb` job (`ml` rung, deduped); `view="neb"` reads it.
-`view="neb" args={"run": N}` renders one run's gate: the `trust:` table
+`view="neb"` with `"run": "<N>"` renders one run's gate: the `trust:` table
 is one row per check with `measured` (the values the check read), `tol`
 (the stamped tolerance, else the check's rule), `where` (which image,
 seed or endpoint failed) and `note`; a `## seeds` table prices each

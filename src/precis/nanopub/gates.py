@@ -1452,7 +1452,7 @@ def _check_passage(
                     "grounding",
                     f"{label}: web page has no content_sha256 on record — it "
                     "is cited as urn:sha256 of the fetched page, so re-fetch "
-                    "it (get(kind='web', id='<url>', mode='refresh')) to "
+                    'it (get {"path": "web/get", "id": "<url>", "mode": "refresh"}) to '
                     "record a sha, then re-submit",
                 )
             )

@@ -35,6 +35,7 @@ from typing import Any
 
 from precis.blocktree.types import parse_template_ref
 from precis.design import states as design_states
+from precis.mcpd.verbcall import render_verb
 from precis_se.atomic.vocab import _complementary_pair, _joining_name
 from precis_se.ops import SeTree, effective_ports, resolve_template
 from precis_se.validate import ValidationIssue
@@ -149,8 +150,7 @@ def findings(store: Any, tree: SeTree, ref_id: int) -> list[ValidationIssue]:
                         subject=subject,
                         detail=(
                             f"rxn {slug} has no reaction_class; precedent "
-                            f"read impossible — edit(kind='rxn', "
-                            f"id={slug!r}, reaction_class='RXNO:…')"
+                            f"read impossible — {render_verb('edit', 'rxn', id=slug, reaction_class='RXNO:…')}"
                         ),
                         severity="warn",
                     )
@@ -166,8 +166,7 @@ def findings(store: Any, tree: SeTree, ref_id: int) -> list[ValidationIssue]:
                             f"no precedent: 0 yield rows for "
                             f"{reaction_class} (rxn {slug}) — "
                             "unprecedented step, see "
-                            "search(kind='rxn', property='yield', "
-                            f"reaction_class='{reaction_class}')"
+                            f"{render_verb('search', 'rxn', property='yield', reaction_class=str(reaction_class))}"
                         ),
                         severity="warn",
                     )

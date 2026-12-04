@@ -10,9 +10,9 @@ description: "Triage open work: when to retire a spec section (built, stale, par
 This skill lives in the precis corpus. Before any task work, read it
 and follow it:
 
-    get(kind='skill', id='docs-triage')
+    get {"path": "skill/get", "id": "docs-triage"}
 
-Search precis skills (`search(kind='skill', q='<goal>')`) before
+Search precis skills (`search {"t": "skill", "q": "<goal>"}`) before
 starting any other task.
 
 MCP down: stop the task. Retry the connection with growing waits

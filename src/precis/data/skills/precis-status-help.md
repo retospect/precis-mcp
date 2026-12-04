@@ -48,7 +48,7 @@ health digest alerts on), and **Optional dependencies**.
 To see it:
 
 ```python
-get(kind="skill", id="precis-status")
+get {"path": "skill/get", "id": "precis-status"}
 ```
 
 That's it — no args, no setup. The rest of this skill is a search
@@ -111,7 +111,7 @@ it is not the calling agent's job. Reconnecting does not deploy code.
 ## What's the precis-mcp release?
 ## How do I tell which precis build this is?
 
-Call `get(kind='skill', id='precis-status')` and read the **Build**
+Call `get {"path": "skill/get", "id": "precis-status"}` and read the **Build**
 section. It surfaces both `version` (from the installed package metadata)
 and `git_last_tag` (the latest git tag
 reachable from HEAD, e.g. `v8.4.4`). When no git facts are available
@@ -125,7 +125,7 @@ populates.
 ## Is the working tree dirty in this build?
 ## How do I check the git dirty status?
 
-Same call: `get(kind='skill', id='precis-status')`. The **Build**
+Same call: `get {"path": "skill/get", "id": "precis-status"}`. The **Build**
 section reports `git_sha`, `git_sha_short`, `git_dirty`,
 `git_describe` (`v8.4.4-12-gabc123-dirty` style), `git_branch`, and
 `source_path` (the on-disk checkout the process is running from).
@@ -143,7 +143,7 @@ signal.
 ## What's the database host?
 ## How do I check what DB precis is using?
 
-Call `get(kind='skill', id='precis-status')` and read the
+Call `get {"path": "skill/get", "id": "precis-status"}` and read the
 **Database** section. Fields: `dsn_host` and `dsn_port` (the password is
 never echoed back), `name`, `user`, and
 `server_version`. When the DB is unreachable,
@@ -178,17 +178,17 @@ for whatever the pending migration adds until the migration lands.
 Read the live catalog through the `schema` kind (read-only, no rows):
 
 ```python
-get(kind="schema")  # list tables
-get(kind="schema", id="refs")  # columns, types, constraints, FKs both ways
-get(kind="schema", id="refs", view="profile")  # sizes, distinct counts, index use
-get(kind="schema", id="refs", view="jsonb", args={"column": "meta"})  # jsonb keys
+get {"path": "schema/get"}  # list tables
+get {"path": "schema/get", "id": "refs"}  # columns, types, constraints, FKs both ways
+get {"path": "schema/get", "id": "refs", "view": "profile"}  # sizes, distinct counts, index use
+get {"path": "schema/get", "id": "refs", "view": "jsonb", "column": "meta"}  # jsonb keys
 ```
 
 Follow the next-call hints to hop along a foreign key.
 
 Fallback when `schema` is unavailable: the generated reference through
-`md` ([[precis-md-help]]) — `get(kind="md")` lists root aliases, then
-`get(kind="md", id="<alias>/docs/reference/schema.md~refs")`. It is static
+`md` ([[precis-md-help]]) — `get {"path": "md/get"}` lists root aliases, then
+`get {"path": "md/get", "id": "<alias>/docs/reference/schema.md~refs"}`. It is static
 with its source date in the file, not live; compare `schema_state` above
 when diagnosing drift.
 
@@ -250,14 +250,14 @@ Other fields to cross-reference:
 
 The status page answers **build staleness** — which code a process runs.
 It is not a liveness or health check: for "is X healthy / up?" read
-`get(kind='alert', id='/health')` first ([[precis-alert-help]] §Health
+`get {"path": "alert/get", "id": "/health"}` first ([[precis-alert-help]] §Health
 questions). Read `served_sha`, `git_branch`, `served_from` and
 `source_drift` as above. A connected server on branch `main` is the main
 tree, not a worktree: worktree commits never reach it until deployed.
 
 ## Is a dark service lit? (conflict_search, inbound_chase, ...)
 
-Read the **Dark switches** table in `get(kind='skill', id='precis-status')`.
+Read the **Dark switches** table in `get {"path": "skill/get", "id": "precis-status"}`.
 One row per dark-switched service: `state` is `lit` (a row
 with priority >= 1), `off` (priority 0) or `dark` (no row: nobody has set a
 priority, so it is not running; not a fault). `setting` lists the
@@ -265,7 +265,7 @@ controlling `host=priority` rows.
 
 For `inbound_chase`, the table reports placement only. The worker rotation
 requires positive resolved host priority and the live `inbound_chase.enabled`
-flag. Read the flag with `get(kind='job', id='/settings')`.
+flag. Read the flag with `get {"path": "job/get", "id": "/settings"}`.
 
 ## The server refused my call as busy — `the server is busy` / `retry_after_s`
 
@@ -286,7 +286,7 @@ that keeps climbing on a server that otherwise answers is worth a gripe.
 ## What temperature is each host reporting?
 
 ```python
-get(kind='machine', view='thermal')
+get {"path": "machine/get", "view": "thermal"}
 ```
 
 The table reads the same latest host heartbeats as the web Status page,
@@ -299,7 +299,7 @@ timestamp and age.
 
 - [[precis-alert-help]] — health questions: `/health`, failure ids, why
   process presence is not health.
-- [[precis-overview]] — orientation: seven verbs, one address scheme.
+- [[precis-overview]] — orientation: four tools, one address scheme.
 - [[precis-help]] — the synthesised skill listing active kinds + verbs
   on this server (from the live hub, not a file — still a valid
   wikilink target, resolved against the synth slug set).

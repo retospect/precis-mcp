@@ -59,6 +59,7 @@ from __future__ import annotations
 import ast
 import dataclasses
 import difflib
+import json
 import logging
 import os
 import re
@@ -109,6 +110,7 @@ from precis.handlers._python_ws import (
 from precis.handlers._readonly_fs import translate_readonly_fs as _translate_readonly_fs
 from precis.handlers._roots import parse_alias_roots
 from precis.handlers.plaintext import _require_find_and_text
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import ArgsSpec, Handler, KindSpec
 from precis.python_index import ModuleIndex, RepoCache, RepoIndex, Symbol
 from precis.python_index.indexer import _qualname_for_file
@@ -265,7 +267,7 @@ _LINE_RANGE_RE = re.compile(r"^L(\d+)(?:-L?(\d+))?$")
 def _parse_id(raw: str) -> _ParsedId:
     """Parse an address string. Raises BadInput on syntactic problems."""
     if not raw:
-        raise BadInput("empty id", next="get(kind='python')")
+        raise BadInput("empty id", next='get {"path": "python/get"}')
 
     # Split off the trailing `~SELECTOR` if present. We keep splitting
     # before `::` and `/` because those separators only matter on the
@@ -280,7 +282,7 @@ def _parse_id(raw: str) -> _ParsedId:
         if not alias or not qn:
             raise BadInput(
                 f"malformed id {raw!r}: expected '<alias>::<qualname>'",
-                next="get(kind='python', id='myrepo::pkg.mod.Symbol')",
+                next='get {"path": "python/get", "id": "myrepo::pkg.mod.Symbol"}',
             )
         return _ParsedId(alias=alias, qualname=qn, block_selector=selector)
 
@@ -290,7 +292,7 @@ def _parse_id(raw: str) -> _ParsedId:
         if not alias:
             raise BadInput(
                 f"malformed id {raw!r}: missing alias before '/'",
-                next="get(kind='python') to list known aliases",
+                next='get {"path": "python/get"} to list known aliases',
             )
         # `<alias>/` (trailing slash, no file) — treat as alias.
         if not file:
@@ -309,7 +311,7 @@ def _parse_id(raw: str) -> _ParsedId:
             if parsed_end < parsed_start:
                 raise BadInput(
                     f"line range {selector!r} has end < start",
-                    next=f"get(kind='python', id='{alias}/{file}~L{parsed_end}-L{parsed_start}')",
+                    next=f"{render_verb('get', 'python', id=f'{alias}/{file}~L{parsed_end}-L{parsed_start}')}",
                 )
         else:
             # Track B local symbol selector — interpreted by the handler
@@ -374,12 +376,12 @@ def _member_miss_hint(idx: RepoIndex, alias: str, qualname: str) -> str | None:
         if idx.symbol(resolved) is not None:
             return (
                 f"{leaf!r} is imported into {mod_qn} — the symbol it "
-                f"re-exports is get(kind='python', id='{alias}::{resolved}')"
+                f"re-exports is {render_verb('get', 'python', id=f'{alias}::{resolved}')}"
             )
         return (
             f"{leaf!r} is imported into {mod_qn} ({resolved}) but is not "
             f"a symbol in this repo — grep or read "
-            f"get(kind='python', id='{alias}/{mod.file}', view='source')"
+            f"{render_verb('get', 'python', id=f'{alias}/{mod.file}', view='source')}"
         )
     span = _top_level_assign_span(mod.source or "", leaf)
     if span is not None:
@@ -387,12 +389,11 @@ def _member_miss_hint(idx: RepoIndex, alias: str, qualname: str) -> str | None:
         rng = f"~L{lo}" if lo == hi else f"~L{lo}-L{hi}"
         return (
             f"{leaf!r} is a module-level name in {mod_qn}, not an indexable "
-            f"symbol — read it with get(kind='python', "
-            f"id='{alias}/{mod.file}{rng}', view='source')"
+            f"symbol — read it with {render_verb('get', 'python', id=f'{alias}/{mod.file}{rng}', view='source')}"
         )
     return (
         f"{mod_qn} has no {leaf!r} member — its outline lists what it does "
-        f"have: get(kind='python', id='{alias}/{mod.file}')"
+        f"have: {render_verb('get', 'python', id=f'{alias}/{mod.file}')}"
     )
 
 
@@ -443,7 +444,9 @@ def _symbol_not_found(
     if close:
         nexts.append(
             "did you mean "
-            + ", ".join(f"get(kind='python', id='{alias}::{q}')" for q in close)
+            + ", ".join(
+                f"{render_verb('get', 'python', id=f'{alias}::{q}')}" for q in close
+            )
         )
     member = _member_miss_hint(idx, alias, qualname)
     if member is not None:
@@ -691,7 +694,7 @@ class PythonHandler(Handler):
         if "checkout" in extra or view in anchors.VIEWS:
             raise BadInput(
                 "checkout and anchor views require an an<N> handle",
-                next="get(kind='python', id='an<N>', view='meta')",
+                next='get {"path": "python/get", "id": "an<N>", "view": "meta"}',
             )
         entry = extra.get("entry", entry)
         depth = extra.get("depth", depth)
@@ -708,7 +711,7 @@ class PythonHandler(Handler):
             if id in (None, "", "/"):
                 raise BadInput(
                     "expected_root requires an explicit alias id",
-                    next="get(kind='python', id='<repo-alias>') — the index "
+                    next='get {"path": "python/get", "id": "<repo-alias>"} — the index '
                     "view alone cannot be scoped",
                 )
             self._check_expected_root(
@@ -731,7 +734,7 @@ class PythonHandler(Handler):
         ):
             raise NotFound(
                 f"python root {parsed.alias!r} is empty: {empty_root_reason(root)}",
-                next=f"get(kind='python', id={parsed.alias!r}, view='toc')",
+                next=f"{render_verb('get', 'python', id=parsed.alias, view='toc')}",
             )
 
         # Validate view eagerly — gives a sharp error with options.
@@ -739,7 +742,7 @@ class PythonHandler(Handler):
             raise Unsupported(
                 f"unknown python view {view!r}",
                 options=list(_SUPPORTED_VIEWS),
-                next=f"get(kind='python', id={id!r}, view='outline')",
+                next=f"{render_verb('get', 'python', id=id, view='outline')}",
             )
 
         # A `~<param>` selector on a `::` id is a params-view read selector;
@@ -821,7 +824,7 @@ class PythonHandler(Handler):
             ):
                 raise BadInput(
                     "view='entries' takes a bare alias id",
-                    next=f"get(kind='python', id={parsed.alias!r}, view='entries')",
+                    next=f"{render_verb('get', 'python', id=parsed.alias, view='entries')}",
                 )
             report = entries_mod.find_entries(idx)
             return Response(body=entries_mod.render_entries(parsed.alias, report))
@@ -846,7 +849,7 @@ class PythonHandler(Handler):
             if mod is None:
                 raise NotFound(
                     f"file {parsed.file!r} not found in repo {parsed.alias!r}",
-                    next=f"get(kind='python', id={parsed.alias!r}, view='toc')",
+                    next=f"{render_verb('get', 'python', id=parsed.alias, view='toc')}",
                 )
             return self._render_file(parsed, mod, idx, view)
 
@@ -856,7 +859,7 @@ class PythonHandler(Handler):
         if view == "source":
             raise BadInput(
                 "view='source' requires a file or symbol id",
-                next=f"get(kind='python', id={parsed.alias!r}, view='toc')",
+                next=f"{render_verb('get', 'python', id=parsed.alias, view='toc')}",
             )
         return Response(body=render.render_repo_overview(parsed.alias, idx))
 
@@ -889,24 +892,24 @@ class PythonHandler(Handler):
             raise Unsupported(
                 "the python eye has no +recall rung — semantic proximity "
                 "lives on search",
-                next="search(kind='python', q='<what it does>', scope='<alias>')",
+                next='search {"t": "python", "q": "<what it does>", "scope": "<alias>"}',
             )
         if q is not None:
             raise BadInput(
                 "q= expands a ref eye's second-hop group; the python eye "
                 "has no ring groups to expand",
-                next=f"get(kind='python', id={id!r}, extent='fisheye+2hop')",
+                next=f"{render_verb('get', 'python', id=id, extent='fisheye+2hop')}",
             )
         if ring is not None:
             raise BadInput(
                 "ring= narrows a link/doc eye's link rings; the python "
                 "eye's rings are code edges, not refs links",
-                next=f"get(kind='python', id={id!r}, extent='fisheye+1hop')",
+                next=f"{render_verb('get', 'python', id=id, extent='fisheye+1hop')}",
             )
         if id is None or not str(id).strip() or str(id) == "/":
             raise BadInput(
                 "a python eye focuses one symbol or module: id='<alias>::<qualname>'",
-                next="get(kind='python', id='<alias>', view='toc')",
+                next='get {"path": "python/get", "id": "<alias>", "view": "toc"}',
             )
         if isinstance(id, str) and anchors.HANDLE.fullmatch(id):
             return self.get(id=id, view="fisheye")
@@ -915,15 +918,14 @@ class PythonHandler(Handler):
         if parsed.start_line is not None or parsed.block_selector is not None:
             raise BadInput(
                 f"an eye focuses one symbol, not a window or selector ({id!r})",
-                next=f"get(kind='python', id='{parsed.alias}::<qualname>', "
-                "extent='fisheye')",
+                next=f"{render_verb('get', 'python', id=f'{parsed.alias}::<qualname>', extent='fisheye')}",
             )
         root = self._resolve_alias(parsed.alias)
         idx = self._index(parsed.alias, root)
         if idx.n_modules == 0:
             raise NotFound(
                 f"python root {parsed.alias!r} is empty: {empty_root_reason(root)}",
-                next=f"get(kind='python', id={parsed.alias!r}, view='toc')",
+                next=f"{render_verb('get', 'python', id=parsed.alias, view='toc')}",
             )
         if parsed.qualname is not None:
             try:
@@ -931,9 +933,7 @@ class PythonHandler(Handler):
                     idx,
                     parsed.alias,
                     parsed.qualname,
-                    fallback_next=f"search(kind='python', "
-                    f"q='{parsed.qualname.split('.')[-1]}', "
-                    f"scope={parsed.alias!r})",
+                    fallback_next=f"{render_verb('search', 'python', q=str(parsed.qualname.split('.')[-1]), scope=parsed.alias)}",
                 )
             except NotFound:
                 # A linked-but-gone symbol degrades to its anchor stub,
@@ -947,14 +947,14 @@ class PythonHandler(Handler):
             if mod is None:
                 raise NotFound(
                     f"file {parsed.file!r} not found in repo {parsed.alias!r}",
-                    next=f"get(kind='python', id={parsed.alias!r}, view='toc')",
+                    next=f"{render_verb('get', 'python', id=parsed.alias, view='toc')}",
                 )
             sym = mod.module_symbol
         else:
             raise BadInput(
                 "a python eye focuses one symbol or module — a bare alias "
                 "is the repo, not a node",
-                next=f"get(kind='python', id={parsed.alias!r}, view='toc')",
+                next=f"{render_verb('get', 'python', id=parsed.alias, view='toc')}",
             )
         mod = idx.file(sym.file)
         assert mod is not None
@@ -1041,28 +1041,28 @@ class PythonHandler(Handler):
         """
         if view is not None:
             raise BadInput(
-                f"search(kind='python') takes no view={view!r} — view= is a "
-                "get() arg; mode= is the search-side selector",
+                f'search {{"t": "python"}} takes no view={view!r} — view= is a '
+                "get argument; mode= is the search-side selector",
                 next=[
                     "drop view= and re-issue — mode='pattern'|'lexical'|"
                     "'semantic'|'literal' shapes what matches",
-                    "the repo index/map: get(kind='python', id='<alias>', view='toc')",
-                    "one symbol's view: get(kind='python', id='<alias>::"
-                    "<qualname>', view='outline'|'source'|'callers'|...)",
+                    'the repo index/map: get {"path": "python/get", "id": "<alias>", "view": "toc"}',
+                    'one symbol\'s view: get {"path": "python/get", "id": "<alias>::'
+                    '<qualname>", "view": "outline"} (or "source", "callers", ...)',
                 ],
             )
         q = fold_match_all_q(q)
         if q is None or not q.strip():
             raise BadInput(
                 "search requires q=",
-                next="search(kind='python', q='your query')",
+                next='search {"t": "python", "q": "your query"}',
             )
 
         if expected_root is not None:
             if not scope:
                 raise BadInput(
                     "expected_root requires an explicit alias scope",
-                    next=f"search(kind='python', q={q!r}, scope='<repo-alias>')",
+                    next=f"{render_verb('search', 'python', q=q, scope='<repo-alias>')}",
                 )
             alias = scope.split("::", 1)[0].split("/", 1)[0]
             self._check_expected_root(alias, expected_root, selector=scope, q=q)
@@ -1070,7 +1070,7 @@ class PythonHandler(Handler):
         if not roots:
             raise NotFound(
                 f"no python repo matches scope={scope!r}",
-                next="search(kind='python', q='...') to search all repos",
+                next='search {"t": "python", "q": "..."} to search all repos',
             )
 
         if mode in _SEARCH_MODE_ALIASES:
@@ -1079,7 +1079,7 @@ class PythonHandler(Handler):
             raise BadInput(
                 f"unknown python search mode {mode!r}",
                 options=list(_SEARCH_MODES),
-                next="search(kind='python', mode='pattern', q='async @property')",
+                next='search {"t": "python", "mode": "pattern", "q": "async @property"}',
             )
         scope_qn_prefix, scope_file = _split_scope(scope)
         if mode == "literal":
@@ -1196,7 +1196,7 @@ class PythonHandler(Handler):
                 )[0]
                 hints.append(
                     (
-                        f"search(kind='python', mode='hybrid', q={bare!r})",
+                        f"{render_verb('search', 'python', mode='hybrid', q=bare)}",
                         "retry the bare symbol name (multi-term "
                         "patterns AND every token)",
                     )
@@ -1207,7 +1207,7 @@ class PythonHandler(Handler):
                 # (typo in alias or qualname prefix).
                 hints.append(
                     (
-                        f"search(kind='python', q={q!r})",
+                        f"{render_verb('search', 'python', q=q)}",
                         "widen to all repos (drop scope=)",
                     )
                 )
@@ -1219,19 +1219,19 @@ class PythonHandler(Handler):
             if stripped and (stripped != q.strip() or " " not in stripped):
                 hints.append(
                     (
-                        f"search(kind='python', mode='literal', q={stripped!r})",
+                        f"{render_verb('search', 'python', mode='literal', q=stripped)}",
                         "match it as a string constant's value",
                     )
                 )
             hints.append(
                 (
-                    f"get(kind='python', id={first_alias!r}, view='entries')",
+                    f"{render_verb('get', 'python', id=first_alias, view='entries')}",
                     "browse console scripts + __main__ guards",
                 )
             )
             hints.append(
                 (
-                    f"get(kind='python', id={first_alias!r})",
+                    f"{render_verb('get', 'python', id=first_alias)}",
                     "list files in this repo",
                 )
             )
@@ -1393,7 +1393,7 @@ class PythonHandler(Handler):
         if not needle:
             raise BadInput(
                 "mode='literal' needs a non-empty string value",
-                next="search(kind='python', mode='literal', q='keepout')",
+                next='search {"t": "python", "mode": "literal", "q": "keepout"}',
             )
         prefilter = _LITERAL_PREFILTER_SAFE.match(needle) is not None
         hits: list[tuple[str, ModuleIndex, Symbol, int]] = []
@@ -1443,14 +1443,14 @@ class PythonHandler(Handler):
             if scope_qn_prefix is not None or scope_file is not None:
                 hints.append(
                     (
-                        f"search(kind='python', mode='literal', q={needle!r})",
+                        f"{render_verb('search', 'python', mode='literal', q=needle)}",
                         "widen to all repos/symbols (drop scope=)",
                     )
                 )
             first_alias = sorted(roots.keys())[0]
             hints.append(
                 (
-                    f"get(kind='python', id={first_alias!r})",
+                    f"{render_verb('get', 'python', id=first_alias)}",
                     "list files in this repo",
                 )
             )
@@ -1518,27 +1518,27 @@ class PythonHandler(Handler):
         if mode in self._LEGACY_PUT_MODES_TO_EDIT:
             new_mode = "find-replace" if mode == "edit" else mode
             raise BadInput(
-                f"mode={mode!r} is not accepted on put for kind='python'",
+                f"mode={mode!r} is not accepted on put for the python kind",
                 next=(
-                    f"use edit(kind='python', id=..., mode={new_mode!r}, ...) "
+                    f"use {render_verb('edit', 'python', id='<id>', mode=new_mode)} "
                     "for region edits"
                 ),
             )
         if mode == "delete":
             raise BadInput(
-                "mode='delete' is not accepted on put for kind='python'",
-                next="use delete(kind='python', id='r::pkg.mod.symbol') instead",
+                "mode='delete' is not accepted on put for the python kind",
+                next='use destroy {"path": "python/delete", "id": "r::pkg.mod.symbol"} instead',
             )
         if mode != "create":
             raise BadInput(
                 f"mode= is required and must be 'create' or 'anchor' (got {mode!r})",
                 options=list(_SUPPORTED_PUT_MODES),
-                next="put(kind='python', id='r/path/new.py', text='...', mode='create')",
+                next='create {"path": "python/put", "id": "r/path/new.py", "text": "...", "mode": "create"}',
             )
         if id is None:
             raise BadInput(
                 "put requires id= (the file path)",
-                next="put(kind='python', id='r/path/new.py', text='...', mode='create')",
+                next='create {"path": "python/put", "id": "r/path/new.py", "text": "...", "mode": "create"}',
             )
         parsed = _parse_id(str(id))
         root = self._resolve_writable(parsed.alias)
@@ -1716,7 +1716,7 @@ class PythonHandler(Handler):
                     sym.end_line - sym.start_line
                 ):
                     sym = s_
-        nxt = f"get(kind='python', id='{rid}~L{a}-L{b}') to re-read the range"
+        nxt = f"{render_verb('get', 'python', id=f'{rid}~L{a}-L{b}')} to re-read the range"
         if sym is not None:
             nxt += (
                 f"; or edit the symbol by name: id='{parsed.alias}::{sym.qualname}'"
@@ -1820,19 +1820,17 @@ class PythonHandler(Handler):
         if parsed.qualname is not None:
             raise BadInput(
                 "create requires a file path id, not a qualname",
-                next=f"put(kind='python', id='{parsed.alias}/path/to/new.py', "
-                f"text='...', mode='create')",
+                next=f"{render_verb('put', 'python', id=f'{parsed.alias}/path/to/new.py', text='...', mode='create')}",
             )
         if parsed.file is None:
             raise BadInput(
                 "create requires a file path",
-                next="put(kind='python', id='r/path/to/new.py', text='...', mode='create')",
+                next='create {"path": "python/put", "id": "r/path/to/new.py", "text": "...", "mode": "create"}',
             )
         if parsed.start_line is not None or parsed.block_selector is not None:
             raise BadInput(
                 "create does not accept a selector",
-                next=f"put(kind='python', id='{parsed.alias}/{parsed.file}', "
-                f"text='...', mode='create')",
+                next=f"{render_verb('put', 'python', id=f'{parsed.alias}/{parsed.file}', text='...', mode='create')}",
             )
         if text is None:
             raise BadInput("create requires text=", next="add text='...'")
@@ -1851,8 +1849,7 @@ class PythonHandler(Handler):
         if path.exists():
             raise BadInput(
                 f"file {parsed.file!r} already exists",
-                next=f"put(kind='python', id='{parsed.alias}/{parsed.file}', "
-                f"text='...', mode='replace')",
+                next=f"{render_verb('put', 'python', id=f'{parsed.alias}/{parsed.file}', text='...', mode='replace')}",
             )
 
         return self._finalize_write(
@@ -1868,14 +1865,12 @@ class PythonHandler(Handler):
         if parsed.qualname is not None or parsed.file is None:
             raise BadInput(
                 "append requires a file path id (no qualname, no selector)",
-                next="put(kind='python', id='r/path/to/file.py', "
-                "text='...', mode='append')",
+                next='create {"path": "python/put", "id": "r/path/to/file.py", "text": "...", "mode": "append"}',
             )
         if parsed.start_line is not None or parsed.block_selector is not None:
             raise BadInput(
                 "append does not accept a selector",
-                next=f"put(kind='python', id='{parsed.alias}/{parsed.file}', "
-                f"text='...', mode='append')",
+                next=f"{render_verb('put', 'python', id=f'{parsed.alias}/{parsed.file}', text='...', mode='append')}",
             )
         if text is None or not text.strip():
             raise BadInput("append requires text=", next="add text='...'")
@@ -1948,8 +1943,7 @@ class PythonHandler(Handler):
         if region is None:
             raise BadInput(
                 "delete requires a selector or qualname (cannot delete a whole file)",
-                next=f"put(kind='python', id='{parsed.alias}/{parsed.file}~Symbol', "
-                f"mode='delete')",
+                next=f"{render_verb('put', 'python', id=f'{parsed.alias}/{parsed.file}~Symbol', mode='delete')}",
             )
         existing = path.read_text(encoding="utf-8")
         start, end = region
@@ -2125,14 +2119,13 @@ class PythonHandler(Handler):
         if parsed.file is None:
             raise BadInput(
                 "missing file path in id",
-                next="name the file: get(kind='python', "
-                "id='<repo-alias>/path/to/file.py')",
+                next='name the file: get {"path": "python/get", "id": "<repo-alias>/path/to/file.py"}',
             )
         mod = idx.file(parsed.file)
         if mod is None:
             raise NotFound(
                 f"file {parsed.file!r} not found in repo {parsed.alias!r}",
-                next=f"get(kind='python', id={parsed.alias!r}, view='toc')",
+                next=f"{render_verb('get', 'python', id=parsed.alias, view='toc')}",
             )
         return root / parsed.file, mod
 
@@ -2161,8 +2154,7 @@ class PythonHandler(Handler):
                 idx,
                 parsed.alias,
                 parsed.qualname,
-                fallback_next=f"search(kind='python', "
-                f"q='{parsed.qualname.split('.')[-1]}')",
+                fallback_next=f"{render_verb('search', 'python', q=str(parsed.qualname.split('.')[-1]))}",
             )
             mod = idx.file(sym.file)
             assert mod is not None
@@ -2173,13 +2165,13 @@ class PythonHandler(Handler):
             raise BadInput(
                 "replace/delete requires a file path or qualname",
                 next="pass a file path or qualname in id= — find it with "
-                "search(kind='python', q='<name>')",
+                'search {"t": "python", "q": "<name>"}',
             )
         mod = idx.file(parsed.file)
         if mod is None:
             raise NotFound(
                 f"file {parsed.file!r} not found in repo {parsed.alias!r}",
-                next=f"get(kind='python', id={parsed.alias!r}, view='toc')",
+                next=f"{render_verb('get', 'python', id=parsed.alias, view='toc')}",
             )
 
         if parsed.start_line is not None:
@@ -2196,8 +2188,7 @@ class PythonHandler(Handler):
                 raise BadInput(
                     f"line range L{parsed.start_line}-{end_line} outside file "
                     f"(1-{total_lines})",
-                    next=f"get(kind='python', id='{parsed.alias}/{parsed.file}', "
-                    f"view='outline')",
+                    next=f"{render_verb('get', 'python', id=f'{parsed.alias}/{parsed.file}', view='outline')}",
                 )
             return (
                 root / parsed.file,
@@ -2209,8 +2200,7 @@ class PythonHandler(Handler):
             if block_sym is None:
                 raise NotFound(
                     f"no symbol {parsed.block_selector!r} in {parsed.file}",
-                    next=f"get(kind='python', id='{parsed.alias}/{parsed.file}', "
-                    f"view='outline')",
+                    next=f"{render_verb('get', 'python', id=f'{parsed.alias}/{parsed.file}', view='outline')}",
                 )
             return (
                 root / parsed.file,
@@ -2399,7 +2389,7 @@ class PythonHandler(Handler):
         if root == expected.resolve():
             return
         hint = (
-            f"get(kind='python', id={alias!r}) without expected_root "
+            f"{render_verb('get', 'python', id=alias)} without expected_root "
             "to inspect the configured checkout, or Read/`rg` (Bash) in your own tree; "
             "expected_root grants no access or registration"
         )
@@ -2407,9 +2397,9 @@ class PythonHandler(Handler):
         if match is not None and match != alias and selector is not None:
             target = f"{match}{selector[len(alias) :]}"
             call = (
-                f"search(kind='python', q={q!r}, scope={target!r})"
+                f"{render_verb('search', 'python', q=q, scope=target)}"
                 if q is not None
-                else f"get(kind='python', id={target!r})"
+                else f"{render_verb('get', 'python', id=target)}"
             )
             hint = f"{call} — alias {match!r} resolves to the expected root; " + hint
         raise BadInput(
@@ -2452,7 +2442,7 @@ class PythonHandler(Handler):
             raise NotFound(
                 f"Python root {alias!r} unavailable: {index_root}; index freshness unknown "
                 f"({type(exc).__name__})",
-                next="get(kind='python') to inspect configured roots",
+                next='get {"path": "python/get"} to inspect configured roots',
             ) from exc
         note_index(alias, idx)
         if decision is not None:
@@ -2583,12 +2573,12 @@ class PythonHandler(Handler):
                 f"worktree {alias!r} not configured: its directory does not exist "
                 f"(or is not a registered git worktree under the mapped prefix)",
                 options=[*self.roots, *wts],
-                next="Read/`rg` (Bash) in your own tree, or get(kind='python') to list roots",
+                next='Read/`rg` (Bash) in your own tree, or get {"path": "python/get"} to list roots',
             )
         raise NotFound(
             f"unknown python repo alias {alias!r}",
             options=list(self.roots),
-            next="get(kind='python') to list configured repos",
+            next='get {"path": "python/get"} to list configured repos',
         )
 
     def owns_alias(self, alias: str) -> bool:
@@ -2704,7 +2694,7 @@ class PythonHandler(Handler):
             raise Unsupported(
                 f"unknown code anchor view {view!r}",
                 options=list(anchors.VIEWS),
-                next=f"get(kind='python', id={handle!r}, view='meta')",
+                next=f"{render_verb('get', 'python', id=handle, view='meta')}",
             )
         store = self._store_or_none()
         if store is None:
@@ -2720,7 +2710,7 @@ class PythonHandler(Handler):
             if checkout is not None or expected_root is not None:
                 raise BadInput(
                     "a legacy anchor has no recorded checkout to assert",
-                    next=f"get(kind='python', id={handle!r}, view='meta')",
+                    next=f"{render_verb('get', 'python', id=handle, view='meta')}",
                 )
             body = f"{handle} stale: legacy location has no source observation — {location}"
             if view == "meta":
@@ -2746,7 +2736,7 @@ class PythonHandler(Handler):
             if checkout is not None:
                 raise BadInput(
                     "checkout must identify a checkout of the anchor's repo",
-                    next=f"get(kind='python', id={handle!r}, view='meta')",
+                    next=f"{render_verb('get', 'python', id=handle, view='meta')}",
                 )
             return Response(body=f"{handle} stale: repo not indexed{detail}")
         if expected_root is not None:
@@ -2901,7 +2891,7 @@ class PythonHandler(Handler):
             body += render_next_section(
                 [
                     (
-                        f"put(kind='python', mode='anchor', id={target!r})",
+                        f"{render_verb('put', 'python', mode='anchor', id=target)}",
                         "cite this range",
                     )
                 ]
@@ -3034,7 +3024,9 @@ class PythonHandler(Handler):
         if close:
             lines.append(
                 "did you mean "
-                + ", ".join(f"get(kind='python', id='{alias}::{q}')" for q in close)
+                + ", ".join(
+                    f"{render_verb('get', 'python', id=f'{alias}::{q}')}" for q in close
+                )
             )
         if rows:
             lines.append("")
@@ -3097,9 +3089,9 @@ class PythonHandler(Handler):
                 qn = rhs
         if not qn or "/" in qn or "~" in qn:
             raise BadInput(
-                f"link(kind='python') id must be a qualname ('pkg.mod.Sym'), "
+                f'create {{"path": "python/link"}} id must be a qualname (\'pkg.mod.Sym\'), '
                 f"'<alias>::<qualname>' or '<module>::<member>', got {id!r}",
-                next="get(kind='python', id='<alias>', view='toc') lists modules",
+                next='get {"path": "python/get", "id": "<alias>", "view": "toc"} lists modules',
             )
         anchor = self.symbol_anchor(qn, alias=alias)
         if anchor is None:
@@ -3111,8 +3103,8 @@ class PythonHandler(Handler):
             raise NotFound(
                 f"no symbol {qn!r} in {scope}",
                 next=(
-                    "check the qualname: get(kind='python', id='<alias>', "
-                    "view='toc'), or search(kind='python', q='<name>')"
+                    'check the qualname: get {"path": "python/get", "id": "<alias>", "view": "toc"}'
+                    ', or search {"t": "python", "q": "<name>"}'
                 ),
             )
         ref_id = store.ensure_python_ref(qn, alias=anchor[0], file=anchor[1])
@@ -3199,27 +3191,25 @@ class PythonHandler(Handler):
         if parsed.qualname is None:
             raise BadInput(
                 "view='placed' takes a symbol id '<alias>::<qualname>'",
-                next=f"get(kind='python', id='{parsed.alias}::<qualname>', "
-                "view='placed')",
+                next=f"{render_verb('get', 'python', id=f'{parsed.alias}::<qualname>', view='placed')}",
             )
         if self.workspaces is None or not self.workspaces.owns(parsed.alias):
             raise BadInput(
                 f"view='placed' applies to ws-<slug> workspace roots, "
                 f"not {parsed.alias!r}",
-                next="get(kind='python', id='ws-<slug>::<qualname>', view='placed')",
+                next='get {"path": "python/get", "id": "ws-<slug>::<qualname>", "view": "placed"}',
             )
         sym = _lookup_symbol(
             idx,
             parsed.alias,
             parsed.qualname,
-            fallback_next=f"get(kind='python', id={parsed.alias!r}, view='toc')",
+            fallback_next=f"{render_verb('get', 'python', id=parsed.alias, view='toc')}",
         )
         if sym.kind == "module":
             raise BadInput(
                 f"view='placed' takes a function or class symbol, not "
                 f"module {parsed.qualname!r}",
-                next=f"get(kind='python', id='{parsed.alias}::"
-                "<module>.<qualname>', view='placed')",
+                next=f"{render_verb('get', 'python', id=f'{parsed.alias}::<module>.<qualname>', view='placed')}",
             )
         if run is not None:
             try:
@@ -3227,7 +3217,7 @@ class PythonHandler(Handler):
             except (TypeError, ValueError):
                 raise BadInput(
                     f"view='placed' args.run takes a run job ref id, got {run!r}",
-                    next="args={'run': <run job ref id>} — the design's "
+                    next='"run": "<run job ref id>" — the design\'s '
                     "meta.workspaces names the latest run's job",
                 ) from None
         rows = self.workspaces.placed(
@@ -3257,8 +3247,7 @@ class PythonHandler(Handler):
                 raise BadInput(
                     f"line range L{parsed.start_line}-{end_line} outside file "
                     f"(1-{total_lines})",
-                    next=f"get(kind='python', id='{parsed.alias}/{mod.file}', "
-                    f"view='outline')",
+                    next=f"{render_verb('get', 'python', id=f'{parsed.alias}/{mod.file}', view='outline')}",
                 )
             body = render.render_source(
                 text,
@@ -3286,7 +3275,7 @@ class PythonHandler(Handler):
             if sym is None:
                 raise NotFound(
                     f"no symbol {parsed.block_selector!r} in {mod.file}",
-                    next=f"get(kind='python', id='{parsed.alias}/{mod.file}', view='outline')",
+                    next=f"{render_verb('get', 'python', id=f'{parsed.alias}/{mod.file}', view='outline')}",
                 )
             return self._render_symbol(parsed.alias, sym.qualname, idx, view)
 
@@ -3305,7 +3294,7 @@ class PythonHandler(Handler):
         if view == "toc":
             raise BadInput(
                 "view='toc' applies to a repo, not a file",
-                next=f"get(kind='python', id={parsed.alias!r}, view='toc')",
+                next=f"{render_verb('get', 'python', id=parsed.alias, view='toc')}",
             )
         # Default and view='outline'.
         return Response(
@@ -3321,7 +3310,7 @@ class PythonHandler(Handler):
                 idx,
                 parsed.alias,
                 parsed.qualname,
-                fallback_next=f"get(kind='python', id={parsed.alias!r}, view='toc')",
+                fallback_next=f"{render_verb('get', 'python', id=parsed.alias, view='toc')}",
             )
             mod = idx.file(sym.file)
         elif parsed.file is not None:
@@ -3329,7 +3318,7 @@ class PythonHandler(Handler):
             if mod is None:
                 raise NotFound(
                     f"file {parsed.file!r} not found in repo {parsed.alias!r}",
-                    next=f"get(kind='python', id={parsed.alias!r}, view='toc')",
+                    next=f"{render_verb('get', 'python', id=parsed.alias, view='toc')}",
                 )
         if mod is not None:
             note_file(idx, mod)
@@ -3342,16 +3331,14 @@ class PythonHandler(Handler):
         if parsed.qualname is None:
             raise BadInput(
                 "view='params' takes a symbol id '<alias>::<qualname>'",
-                next=f"get(kind='python', id='{parsed.alias}::pkg.mod.func', "
-                "view='params')",
+                next=f"{render_verb('get', 'python', id=f'{parsed.alias}::pkg.mod.func', view='params')}",
             )
         sym = self._resolve_params_symbol(parsed, idx)
         if sym.kind not in ("function", "method"):
             raise BadInput(
                 f"view='params' applies to a function or method "
                 f"({sym.qualname!r} is a {sym.kind})",
-                next=f"get(kind='python', id='{parsed.alias}::{sym.qualname}', "
-                "view='outline')",
+                next=f"{render_verb('get', 'python', id=f'{parsed.alias}::{sym.qualname}', view='outline')}",
             )
         mod = idx.file(sym.file)
         assert mod is not None
@@ -3387,15 +3374,13 @@ class PythonHandler(Handler):
                 options=sorted(f"{parsed.alias}::{s.qualname}" for s in candidates)[
                     :20
                 ],
-                next=f"get(kind='python', id='{parsed.alias}::<full qualname>', "
-                "view='params')",
+                next=f"{render_verb('get', 'python', id=f'{parsed.alias}::<full qualname>', view='params')}",
             )
         raise _symbol_not_found(
             parsed.alias,
             qn,
             idx,
-            fallback_next=f"search(kind='python', q='{qn.split('.')[-1]}', "
-            f"scope={parsed.alias!r})",
+            fallback_next=f"{render_verb('search', 'python', q=str(qn.split('.')[-1]), scope=parsed.alias)}",
         )
 
     def _render_symbol(
@@ -3406,8 +3391,7 @@ class PythonHandler(Handler):
                 idx,
                 alias,
                 qualname,
-                fallback_next=f"search(kind='python', q='{qualname.split('.')[-1]}', "
-                f"scope={alias!r})",
+                fallback_next=f"{render_verb('search', 'python', q=str(qualname.split('.')[-1]), scope=alias)}",
             )
         except NotFound:
             # A linked-but-gone symbol degrades to its anchor stub
@@ -3438,7 +3422,7 @@ class PythonHandler(Handler):
         if view == "toc":
             raise BadInput(
                 "view='toc' applies to a repo, not a symbol",
-                next=f"get(kind='python', id={alias!r}, view='toc')",
+                next=f"{render_verb('get', 'python', id=alias, view='toc')}",
             )
         # Default and view='outline'.
         body = render.render_symbol(alias, sym, idx) + self._code_anchor_listing(
@@ -3468,14 +3452,12 @@ class PythonHandler(Handler):
         if parsed.start_line is not None or parsed.block_selector is not None:
             raise BadInput(
                 "view='tests' takes a file or qualname id (no selector)",
-                next=f"get(kind='python', id='{parsed.alias}/pkg/mod.py', "
-                "view='tests')",
+                next=f"{render_verb('get', 'python', id=f'{parsed.alias}/pkg/mod.py', view='tests')}",
             )
         if not isinstance(depth, int) or depth < 1 or depth > ptests.MAX_DEPTH:
             raise BadInput(
                 f"depth must be an int in [1, {ptests.MAX_DEPTH}]; got {depth!r}",
-                next=f"get(kind='python', id={parsed.alias!r}, view='tests', "
-                f"args={{'depth': {ptests.DEFAULT_DEPTH}}})",
+                next=f"{render_verb('get', 'python', id=parsed.alias, view='tests', depth=ptests.DEFAULT_DEPTH)}",
             )
         if (
             not isinstance(max_results, int)
@@ -3485,30 +3467,27 @@ class PythonHandler(Handler):
             raise BadInput(
                 f"max_results must be an int in [1, {ptests.MAX_LIMIT}]; "
                 f"got {max_results!r}",
-                next=f"get(kind='python', id={parsed.alias!r}, view='tests', "
-                f"args={{'max_results': {ptests.DEFAULT_LIMIT}}})",
+                next=f"{render_verb('get', 'python', id=parsed.alias, view='tests', max_results=ptests.DEFAULT_LIMIT)}",
             )
         if parsed.qualname is not None:
             sym = _lookup_symbol(
                 idx,
                 parsed.alias,
                 parsed.qualname,
-                fallback_next=f"search(kind='python', "
-                f"q='{parsed.qualname.split('.')[-1]}', scope={parsed.alias!r})",
+                fallback_next=f"{render_verb('search', 'python', q=str(parsed.qualname.split('.')[-1]), scope=parsed.alias)}",
             )
         elif parsed.file is not None:
             mod = idx.file(parsed.file)
             if mod is None:
                 raise NotFound(
                     f"file {parsed.file!r} not found in repo {parsed.alias!r}",
-                    next=f"get(kind='python', id={parsed.alias!r}, view='toc')",
+                    next=f"{render_verb('get', 'python', id=parsed.alias, view='toc')}",
                 )
             sym = mod.module_symbol
         else:
             raise BadInput(
                 "view='tests' requires a file or symbol id",
-                next=f"get(kind='python', id='{parsed.alias}::pkg.mod.func', "
-                "view='tests')",
+                next=f"{render_verb('get', 'python', id=f'{parsed.alias}::pkg.mod.func', view='tests')}",
             )
         mod = idx.file(sym.file)
         assert mod is not None
@@ -3547,8 +3526,7 @@ class PythonHandler(Handler):
         if not isinstance(depth, int) or depth < 1 or depth > impact_mod.MAX_DEPTH:
             raise BadInput(
                 f"depth must be an int in [1, {impact_mod.MAX_DEPTH}]; got {depth!r}",
-                next=f"get(kind='python', id={parsed.alias!r}, view='impact', "
-                f"args={{'base': 'HEAD~1', 'depth': {impact_mod.DEFAULT_DEPTH}}})",
+                next=f"{render_verb('get', 'python', id=parsed.alias, view='impact', base='HEAD~1', depth=impact_mod.DEFAULT_DEPTH)}",
             )
         if (
             not isinstance(max_results, int)
@@ -3558,8 +3536,7 @@ class PythonHandler(Handler):
             raise BadInput(
                 f"max_results must be an int in [1, {impact_mod.MAX_LIMIT}]; "
                 f"got {max_results!r}",
-                next=f"get(kind='python', id={parsed.alias!r}, view='impact', "
-                "args={'base': 'HEAD~1'})",
+                next=f"{render_verb('get', 'python', id=parsed.alias, view='impact', base='HEAD~1')}",
             )
         measured = ptests.load_measured(root, idx)
         other_roots = [
@@ -3571,15 +3548,13 @@ class PythonHandler(Handler):
                 raise BadInput(
                     "view='impact' on a qualname takes no base=/head= — "
                     "the symbol is the change seed",
-                    next=f"get(kind='python', id='{parsed.alias}::"
-                    f"{parsed.qualname}', view='impact')",
+                    next=f"{render_verb('get', 'python', id=f'{parsed.alias}::{parsed.qualname}', view='impact')}",
                 )
             sym = _lookup_symbol(
                 idx,
                 parsed.alias,
                 parsed.qualname,
-                fallback_next=f"search(kind='python', "
-                f"q='{parsed.qualname.split('.')[-1]}', scope={parsed.alias!r})",
+                fallback_next=f"{render_verb('search', 'python', q=str(parsed.qualname.split('.')[-1]), scope=parsed.alias)}",
             )
             mod = idx.file(sym.file)
             assert mod is not None
@@ -3601,10 +3576,9 @@ class PythonHandler(Handler):
 
         if base is None or not base.strip():
             raise BadInput(
-                "view='impact' on an alias or file requires args={'base': "
-                "'<rev>'} (head= defaults to the working tree)",
-                next=f"get(kind='python', id={parsed.alias!r}, view='impact', "
-                "args={'base': 'HEAD~1'})",
+                'view=\'impact\' on an alias or file requires "base": "<rev>"'
+                " (head= defaults to the working tree)",
+                next=f"{render_verb('get', 'python', id=parsed.alias, view='impact', base='HEAD~1')}",
             )
         if head is not None and not head.strip():
             head = None
@@ -3641,7 +3615,7 @@ class PythonHandler(Handler):
         if parsed.qualname is None:
             raise BadInput(
                 f"view={view!r} takes an '<alias>::<qualname>' id",
-                next=f"get(kind='python', id='{parsed.alias}::pkg.mod', view={view!r})",
+                next=f"{render_verb('get', 'python', id=f'{parsed.alias}::pkg.mod', view=view)}",
             )
         qn = parsed.qualname
         if view == "callers":
@@ -3649,8 +3623,7 @@ class PythonHandler(Handler):
                 idx,
                 parsed.alias,
                 qn,
-                fallback_next=f"search(kind='python', q='{qn.split('.')[-1]}', "
-                f"scope={parsed.alias!r})",
+                fallback_next=f"{render_verb('search', 'python', q=str(qn.split('.')[-1]), scope=parsed.alias)}",
             )
             mod = idx.file(sym.file)
             assert mod is not None
@@ -3663,7 +3636,7 @@ class PythonHandler(Handler):
             raise NotFound(
                 f"module {qn!r} not found in repo {parsed.alias!r} "
                 f"(view={view!r} takes a module qualname)",
-                next=f"get(kind='python', id={parsed.alias!r}, view='toc')",
+                next=f"{render_verb('get', 'python', id=parsed.alias, view='toc')}",
             )
         if view == "importers":
             return Response(body=reverse.render_importers(parsed.alias, qn, idx))
@@ -3693,20 +3666,17 @@ class PythonHandler(Handler):
         ):
             raise BadInput(
                 "view='callgraph' takes a bare alias id (no file / qualname / selector)",
-                next=f"get(kind='python', id={parsed.alias!r}, view='callgraph', "
-                f"args={{'entry': 'pkg.mod:func'}})",
+                next=f"{render_verb('get', 'python', id=parsed.alias, view='callgraph', entry='pkg.mod:func')}",
             )
         if entry is None or not entry.strip():
             raise BadInput(
                 "view='callgraph' requires entry=",
-                next=f"get(kind='python', id={parsed.alias!r}, view='callgraph', "
-                f"args={{'entry': 'pkg.mod:func', 'depth': 3}})",
+                next=f"{render_verb('get', 'python', id=parsed.alias, view='callgraph', entry='pkg.mod:func', depth=3)}",
             )
         if not isinstance(depth, int) or depth < 1 or depth > 10:
             raise BadInput(
                 f"depth must be an int in [1, 10]; got {depth!r}",
-                next=f"get(kind='python', id={parsed.alias!r}, view='callgraph', "
-                f"args={{'entry': {entry!r}, 'depth': 3}})",
+                next=f"{render_verb('get', 'python', id=parsed.alias, view='callgraph', entry=entry, depth=3)}",
             )
 
         other_repos: dict[str, RepoIndex] = {}
@@ -3743,8 +3713,7 @@ class PythonHandler(Handler):
         except ValueError as e:
             raise NotFound(
                 f"callgraph entry {entry!r} not found in repo {parsed.alias!r}: {e}",
-                next=f"search(kind='python', q={entry.rsplit('.', 1)[-1].rsplit(':', 1)[-1]!r}, "
-                f"scope={parsed.alias!r})",
+                next=f"{render_verb('search', 'python', q=entry.rsplit('.', 1)[-1].rsplit(':', 1)[-1], scope=parsed.alias)}",
             ) from e
 
         body = cgraph.render_callgraph(
@@ -3792,26 +3761,22 @@ class PythonHandler(Handler):
         ):
             raise BadInput(
                 "view='runtrace' takes a bare alias id",
-                next=f"get(kind='python', id={parsed.alias!r}, view='runtrace', "
-                f"args={{'entry': 'pkg.mod:func'}})",
+                next=f"{render_verb('get', 'python', id=parsed.alias, view='runtrace', entry='pkg.mod:func')}",
             )
         if entry is None or not entry.strip():
             raise BadInput(
                 "view='runtrace' requires entry=",
-                next=f"get(kind='python', id={parsed.alias!r}, view='runtrace', "
-                f"args={{'entry': 'pkg.mod:func', 'argv': ['--help']}})",
+                next=f"{render_verb('get', 'python', id=parsed.alias, view='runtrace', entry='pkg.mod:func', argv=['--help'])}",
             )
         if not isinstance(timeout, int) or timeout < 1 or timeout > 60:
             raise BadInput(
                 f"timeout must be an int in [1, 60]; got {timeout!r}",
-                next=f"get(kind='python', id={parsed.alias!r}, view='runtrace', "
-                f"args={{'entry': {entry!r}, 'timeout': 10}})",
+                next=f"{render_verb('get', 'python', id=parsed.alias, view='runtrace', entry=entry, timeout=10)}",
             )
         if not isinstance(max_events, int) or max_events < 1 or max_events > 1_000_000:
             raise BadInput(
                 f"max_events must be an int in [1, 1_000_000]; got {max_events!r}",
-                next=f"get(kind='python', id={parsed.alias!r}, view='runtrace', "
-                f"args={{'entry': {entry!r}, 'max_events': 2000}})",
+                next=f"{render_verb('get', 'python', id=parsed.alias, view='runtrace', entry=entry, max_events=2000)}",
             )
 
         # ── dark switch ────────────────────────────────────────────
@@ -3822,7 +3787,7 @@ class PythonHandler(Handler):
                 next=(
                     f"export {_RUNTRACE_GATE_ENV}=1 to enable, or use "
                     f"view='callgraph' for static analysis "
-                    f"(args={{'entry': {entry!r}}})"
+                    f'("entry": {json.dumps(entry, ensure_ascii=False, default=str)})'
                 ),
             )
 
@@ -4177,7 +4142,7 @@ def _enclosing_note(alias: str, mod: ModuleIndex, start: int, end: int) -> str:
     out += render_next_section(
         [
             (
-                f"get(kind='python', id='{alias}::{first.qualname}')",
+                f"{render_verb('get', 'python', id=f'{alias}::{first.qualname}')}",
                 f"open {first.name}",
             )
         ]
@@ -4250,9 +4215,9 @@ def _reject_doubled_root_prefix(parsed: _ParsedId, root: Path) -> None:
                 f"components ({redundant!r}); addresses are relative "
                 f"to the repo root",
                 next=(
-                    f"put(kind='python', id='{parsed.alias}/{stripped}', ...)"
+                    f"{render_verb('put', 'python', id=f'{parsed.alias}/{stripped}')}"
                     if stripped
-                    else f"put(kind='python', id={parsed.alias!r}, ...)"
+                    else f"{render_verb('put', 'python', id=parsed.alias)}"
                 ),
             )
 
@@ -4341,14 +4306,14 @@ def _render_put_response(
     if parsed.qualname is not None:
         nav.append(
             (
-                f"get(kind='python', id='{parsed.alias}::{parsed.qualname}')",
+                f"{render_verb('get', 'python', id=f'{parsed.alias}::{parsed.qualname}')}",
                 "re-fetch the edited symbol",
             )
         )
     elif parsed.file is not None:
         nav.append(
             (
-                f"get(kind='python', id='{parsed.alias}/{parsed.file}')",
+                f"{render_verb('get', 'python', id=f'{parsed.alias}/{parsed.file}')}",
                 "re-fetch the edited file",
             )
         )

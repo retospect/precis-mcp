@@ -50,8 +50,11 @@ def test_render_next_hint_uses_args_dict_when_depth_limited(repo: Path) -> None:
         tree, alias="r", entry="pkg.m.main", max_depth=0, cross_repo=False
     )
     assert "[truncated]" in body
-    assert "args={'entry': 'pkg.m.main', 'depth': 2}" in body
-    assert "entry='pkg.m.main'," not in body
+    assert (
+        'get {"path": "python/get", "id": "r", "view": "callgraph", '
+        '"entry": "pkg.m.main", "depth": 2}'
+    ) in body
+    assert "args=" not in body
 
 
 def test_no_next_hint_when_tree_fully_expanded(repo: Path) -> None:
@@ -67,10 +70,14 @@ def test_handler_error_hints_use_args_dict(repo: Path) -> None:
     handler = PythonHandler(hub=Hub(), roots={"r": repo})
     with pytest.raises(BadInput) as ei:
         handler.get(id="r", view="callgraph")
-    assert "args={'entry'" in str(ei.value.next)
+    assert '"entry": "pkg.mod:func"' in str(ei.value.next)
+    assert "args=" not in str(ei.value.next)
     with pytest.raises(BadInput) as ei2:
         handler.get(id="r", view="callgraph", entry="pkg.m.main", depth=99)
-    assert "args={'entry': 'pkg.m.main', 'depth': 3}" in str(ei2.value.next)
+    assert (
+        'get {"path": "python/get", "id": "r", "view": "callgraph", '
+        '"entry": "pkg.m.main", "depth": 3}'
+    ) in str(ei2.value.next)
 
 
 def test_module_entry_lists_top_level_callables(repo: Path) -> None:
@@ -86,8 +93,11 @@ def test_module_entry_lists_top_level_callables(repo: Path) -> None:
     assert "pkg.m.main" in body
     # Next points at the first callable, not the same module at a deeper depth.
     assert tree.suggest == "pkg.m.helper"
-    assert "args={'entry': 'pkg.m.helper', 'depth': 2}" in body
-    assert "'entry': 'pkg.m'," not in body
+    assert (
+        'get {"path": "python/get", "id": "r", "view": "callgraph", '
+        '"entry": "pkg.m.helper", "depth": 2}'
+    ) in body
+    assert '"entry": "pkg.m",' not in body
 
 
 def test_module_entry_via_handler(repo: Path) -> None:

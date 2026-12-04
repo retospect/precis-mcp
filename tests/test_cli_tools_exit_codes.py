@@ -114,7 +114,7 @@ def test_eval_sends_a_rendered_refusal_to_stderr_at_the_same_exit_code(
     )
 
     args = argparse.Namespace(
-        command="get(kind='se', id='nope')", text=None, text_file=None
+        command='get {"path": "se/get", "id": "nope"}', text=None, text_file=None
     )
     with pytest.raises(SystemExit) as exc:
         eval_cmd.run(args)

@@ -29,6 +29,7 @@ from collections.abc import Iterator
 from typing import Any
 
 from asa_bot.config import PrecisConfig
+from precis.mcpd.wire import Refusal, to_wire
 
 log = logging.getLogger(__name__)
 
@@ -117,6 +118,7 @@ class PrecisClient:
         self._proc: asyncio.subprocess.Process | None = None
         self._lock = asyncio.Lock()
         self._next_id = 0
+        self._dispatch: bool | None = None
         self._initialized = False
         # Set by _kill: returncode stays None until the loop reaps the
         # child, so it cannot tell the next request the process is dead.
@@ -147,6 +149,7 @@ class PrecisClient:
         )
         self._initialized = False
         self._killed = False
+        self._dispatch = None
         log.info("precis MCP spawned pid=%s", self._proc.pid)
 
     async def _ensure_initialized(self) -> None:
@@ -164,19 +167,22 @@ class PrecisClient:
         await self._send_notification("notifications/initialized")
         self._initialized = True
 
-    async def request(self, method: str, params: dict[str, Any]) -> Any:
+    async def request(
+        self, method: str, params: dict[str, Any], *, legacy_call: bool = False
+    ) -> Any:
         """Send a JSON-RPC request, return the result or raise.
 
         Bounded by ``request_timeout_seconds``: the lock is held across the
         response read, so an unbounded read on a hung subprocess wedged
         every later call (gr479812). On timeout the subprocess is killed;
-        the next request respawns it.
+        the next request respawns it. Raw requests pass through verbatim.
+        ``call_tool`` sets ``legacy_call`` to translate on the active pipe.
         """
         async with self._lock:
             await self._respawn_if_dead()
             try:
                 return await asyncio.wait_for(
-                    self._request_locked(method, params),
+                    self._request_locked(method, params, legacy_call=legacy_call),
                     timeout=self._cfg.request_timeout_seconds,
                 )
             except TimeoutError:
@@ -191,8 +197,25 @@ class PrecisClient:
                     f"{self._cfg.request_timeout_seconds:g}s"
                 ) from None
 
-    async def _request_locked(self, method: str, params: dict[str, Any]) -> Any:
+    async def _request_locked(
+        self, method: str, params: dict[str, Any], *, legacy_call: bool = False
+    ) -> Any:
         await self._ensure_initialized()
+        if legacy_call:
+            # Negotiate under the pipe lock, after any respawn. Translating
+            # before acquiring it could send a previous child's call form.
+            if self._dispatch is None:
+                await self._request_locked("tools/list", {})
+            if self._dispatch:
+                wire = to_wire(params["name"], params["arguments"])
+                if isinstance(wire, Refusal):
+                    raise PrecisToolError(wire.reason)
+                name, arguments = wire
+                params = {**params, "name": name, "arguments": arguments}
+        if method == "tools/list":
+            listing = await self._send_recv(method, params)
+            self._dispatch = any(t["name"] == "create" for t in listing["tools"])
+            return listing
         return await self._send_recv(method, params)
 
     async def _respawn_if_dead(self) -> None:
@@ -237,7 +260,7 @@ class PrecisClient:
         meta = _run_meta(agentlog_id=agentlog_id, source=source)
         if meta:
             params["_meta"] = meta
-        resp = await self.request("tools/call", params)
+        resp = await self.request("tools/call", params, legacy_call=True)
         # MCP tool responses come back as {"content": [{"type": "text",
         # "text": "..."}], "isError": false}.
         content = resp.get("content") if isinstance(resp, dict) else None

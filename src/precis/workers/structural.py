@@ -129,8 +129,8 @@ def _structural_body(ctx: AssemblyContext) -> str:
 You are reviewing the asa todo tree for *structural* problems that
 SQL can't detect. Below is a snapshot of the strategic + tactical
 layer and the currently-open nursery alerts. If you need to drill in,
-use the `precis` MCP tool (`get(kind='todo', id=N, view='tree')` to
-read a subtree; `search(kind='todo', view='doable')` for next
+use the `precis` MCP tool (`get {{"path": "todo/get", "id": "<N>", "view": "tree"}}` to
+read a subtree; `search {{"t": "todo", "view": "doable"}}` for next
 actions).
 
 ## Strategic + tactical layer (snapshot)

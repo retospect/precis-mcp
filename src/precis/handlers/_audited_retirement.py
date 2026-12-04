@@ -18,6 +18,7 @@ from psycopg import Connection
 
 from precis.errors import BadInput, Gone, NotFound
 from precis.handlers._numeric_ref import NumericRefHandler
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.utils import handle_registry
 from precis.utils.link_target import parse_link_target
@@ -109,7 +110,7 @@ class AuditedRetirementHandler(NumericRefHandler):
         except NotFound as exc:
             raise BadInput(
                 f"superseded_by must name a live successor: {raw}",
-                next=f"get(id={raw!r})",
+                next=f"{render_verb('get', None, id=raw)}",
             ) from exc
         if target.ref_id == ref_id:
             raise BadInput(
@@ -123,7 +124,7 @@ class AuditedRetirementHandler(NumericRefHandler):
         if row is None:
             raise BadInput(
                 "superseded_by must name a live successor",
-                next=f"get(id={raw!r})",
+                next=f"{render_verb('get', None, id=raw)}",
             )
         formatted = handle_registry.try_format(str(row[0]), target.ref_id)
         if formatted is None:
@@ -170,7 +171,7 @@ class AuditedRetirementHandler(NumericRefHandler):
                 raise BadInput(
                     "multiple live successors supersede this record; choose one",
                     next=[
-                        f"delete(kind={self.kind!r}, id={ref_id}, superseded_by={address!r})"
+                        f"{render_verb('delete', self.kind, id=ref_id, superseded_by=address)}"
                         for address in inbound
                     ],
                 )
@@ -204,7 +205,7 @@ class AuditedRetirementHandler(NumericRefHandler):
         if id is None:
             raise BadInput(
                 "delete requires id=",
-                next=f"delete(kind={self.kind!r}, id=N)",
+                next=f"{render_verb('delete', self.kind, id='<N>')}",
             )
         ref_id = self._coerce_id(id)
         self._resolve_ref_for_delete(ref_id)
@@ -225,7 +226,7 @@ class AuditedRetirementHandler(NumericRefHandler):
             if row is None or row[0] is not None:
                 raise Gone(
                     f"{self.kind} {ref_id} is no longer live",
-                    next=f"get(kind={self.kind!r}, id={ref_id}, view='retired')",
+                    next=f"{render_verb('get', self.kind, id=ref_id, view='retired')}",
                 )
             successor_handle, successor, successor_kind = self._delete_successor(
                 ref_id,
@@ -252,7 +253,7 @@ class AuditedRetirementHandler(NumericRefHandler):
             blocked = report.blocking and successor_handle is None and not force
             if dry_run:
                 verdict = (
-                    "would refuse: live mentions need superseded_by= or args={'force': True}"
+                    'would refuse: live mentions need superseded_by= or "force": true'
                     if blocked
                     else "would retire"
                 )
@@ -283,8 +284,8 @@ class AuditedRetirementHandler(NumericRefHandler):
                 raise BadInput(
                     f"cannot retire {handle_registry.format_handle(self.kind, ref_id)}: {report.blocking} live mention(s)\n{receipt}",
                     next=[
-                        f"delete(kind={self.kind!r}, id={ref_id}, superseded_by='<live handle>')",
-                        f"delete(kind={self.kind!r}, id={ref_id}, args={{'force': True}})",
+                        f"{render_verb('delete', self.kind, id=ref_id, superseded_by='<live handle>')}",
+                        f"{render_verb('delete', self.kind, id=ref_id, force=True)}",
                     ],
                 )
             if successor_handle is not None:

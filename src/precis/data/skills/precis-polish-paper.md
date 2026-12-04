@@ -43,7 +43,7 @@ The two ways to drive it:
    persona (via `claude_p` or the Agent tool), collects each
    sub-agent's structured findings, and produces the
    aggregated report. Each finding can optionally land as a
-   `kind='finding'` ref linked to the paper.
+   `finding` ref linked to the paper.
 
 Personas this runbook orchestrates:
 
@@ -121,5 +121,5 @@ systematically:
    runbook orchestrates** list above.
 
 The persona then becomes discoverable by every other agent
-via `search(kind='skill', q='...')`, and the harness picks
+via `search {"t": "skill", "q": "..."}`, and the harness picks
 it up automatically the next time the runbook fans out.

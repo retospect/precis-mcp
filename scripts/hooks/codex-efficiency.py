@@ -23,7 +23,7 @@ from typing import Any
 CONTEXT = (
     "Token-efficiency trial: use RTK for noisy summaries/logs; keep full logs "
     "in your worktree and inspect targeted failure slices. For Python source "
-    "discovery, MUST first try search(kind='python', q=..., scope='precis'), "
+    'discovery, MUST first try search {"t": "python", "q": ..., "scope": "precis"}, '
     "then symbol/outline get (skill precis-python-help). Do not dump whole "
     "files to orient. Verify the MCP root matches your worktree; never edit "
     "another checkout. Use raw rg for exhaustive searches. "
@@ -37,7 +37,7 @@ LOG_HINT = (
 )
 SOURCE_HINT = (
     "Fleet rule: Python source discovery MUST first try "
-    "search(kind='python', q=..., scope='precis'); then symbol/outline get. "
+    'search {"t": "python", "q": ..., "scope": "precis"}; then symbol/outline get. '
     "Read precis-python-help once as needed. Do not dump entire files to "
     "orient. Verify the served root "
     "matches your task worktree before edits. Keep rg for exhaustive text "

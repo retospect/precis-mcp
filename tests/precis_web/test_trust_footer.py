@@ -62,7 +62,7 @@ def test_detail_page_links_the_trust_footer_instead_of_printing_the_call(
     # href carries it urlencoded, so the python-call shape is the check)
     assert "trust: generated · hunch" in page.text
     assert sha in page.text
-    assert "edit(kind=" not in page.text
+    assert "create {" not in page.text
     assert "mode='trust'" not in page.text
     # the console deep-link stages the same call (args= rides JSON)
     href = _console_href(page.text)

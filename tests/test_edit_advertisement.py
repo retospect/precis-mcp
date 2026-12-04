@@ -25,6 +25,7 @@ from pathlib import Path
 import pytest
 
 from precis.dispatch import Hub
+from precis.mcpd.verbcall import render_verb
 
 # The seven verbs moved out of ``precis.server`` into the shared
 # tool registry (``precis.tools.core``) so the MCP server and the
@@ -63,7 +64,8 @@ def test_edit_docstring_mentions_empty_text_as_delete_idiom() -> None:
     per-field prose before the allOf schema."""
     doc = edit_tool.__doc__ or ""
     assert "text=''" in doc, (
-        "edit() docstring must contain the literal `text=''` so the "
+        'create {"path": "<kind>/edit"} docstring must contain the '
+        "literal `text=''` so the "
         "delete idiom is discoverable from the tool signature alone"
     )
 
@@ -73,7 +75,8 @@ def test_edit_docstring_marks_text_as_required() -> None:
     doc = edit_tool.__doc__ or ""
     # Accept any of the explicit phrasings the author might pick.
     assert "**Required**" in doc, (
-        "edit() docstring must call out required params explicitly; "
+        'create {"path": "<kind>/edit"} docstring must call out required '
+        "params explicitly; "
         "small models don't infer required-ness from prose hedges"
     )
 
@@ -90,7 +93,8 @@ def test_edit_docstring_has_no_hedges() -> None:
     )
     offenders = [p for p in bad_phrases if p in doc]
     assert not offenders, (
-        f"edit() docstring contains hedge phrase(s): {offenders!r}. "
+        f'create {{"path": "<kind>/edit"}} docstring contains hedge '
+        f"phrase(s): {offenders!r}. "
         "These signal 'optional' to small models."
     )
 
@@ -104,20 +108,25 @@ def test_delete_docstring_lists_both_delete_idioms() -> None:
     refuses a selector-less ``replace`` as BadInput by design, so
     advertising it sent callers into a retry loop."""
     doc = delete_tool.__doc__ or ""
-    assert "mode='find-replace'" in doc and "text=''" in doc, (
-        "delete() docstring must mention the span-delete recipe "
-        "(`edit(mode='find-replace', find='…', text='')`) — otherwise "
+    assert '"mode": "find-replace"' in doc and '"text": ""' in doc, (
+        'destroy {"path": "<kind>/delete"} docstring must mention the '
+        "span-delete recipe "
+        '(`create {"path": "<kind>/edit", "mode": "find-replace", '
+        '"find": "…", "text": ""}`) — otherwise '
         "callers reach for the wrong verb when they want to drop one "
         "line from a file"
     )
-    assert "mode='replace', text=''" not in doc, (
-        "delete() docstring must not advertise the selector-less "
-        "`edit(mode='replace', text='')` whole-file recipe — "
+    assert '"mode": "replace", "text": ""' not in doc, (
+        'destroy {"path": "<kind>/delete"} docstring must not advertise '
+        "the selector-less "
+        '`create {"path": "<kind>/edit", "mode": "replace", "text": ""}` '
+        "whole-file recipe — "
         "PlaintextHandler._put_replace refuses it as BadInput "
         "(td740048); advertising it sends callers into a retry loop"
     )
     assert "/raw" in doc and "find=" in doc, (
-        "delete() docstring must mention the whole-file clear recipe "
+        'destroy {"path": "<kind>/delete"} docstring must mention the '
+        "whole-file clear recipe "
         "(pass the file's complete `/raw` source as `find=` with "
         "`text=''`, no selector)"
     )
@@ -174,7 +183,8 @@ def test_edit_tool_signature_exposes_draft_params(name: str) -> None:
     params = inspect.signature(edit_tool).parameters
     assert name in params, (
         f"edit tool is missing {name!r} — draft-help documents "
-        f"edit({name}=...) but no client could ever send it"
+        f"{render_verb('edit', 'draft', **{name: f'<{name}>'})} but no client "
+        "could ever send it"
     )
 
 

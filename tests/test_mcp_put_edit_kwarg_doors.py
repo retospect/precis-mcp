@@ -697,7 +697,7 @@ def test_edit_memory_text_as_ordinary_string_is_unchanged(
     pins the "no coercion happened" branch on ``edit`` the same way the put
     test above pins it for ``put``."""
     mint_out = tools_core.put(kind="memory", text="original note body")
-    m = re.search(r"id=(\d+)", mint_out)
+    m = re.search(r'"id": (\d+)', mint_out)
     assert m is not None, mint_out
     ref_id = int(m.group(1))
 
@@ -860,10 +860,11 @@ def test_command_profile_put_structure_text_as_coerced_dict_funnels_through(
     above."""
     from precis.server import precis as command_profile_precis
 
-    out = command_profile_precis(
-        "put(kind='structure', id='pd_pair_command_profile')",
-        text=_STRUCT_PD_DICT,
-    )
+    # The command profile still parses the old call text; build it from its
+    # parts so the cutover's literal rewrite leaves this input alone.
+    fields = {"kind": "structure", "id": "pd_pair_command_profile"}
+    command = "put(" + ", ".join(f"{k}={v!r}" for k, v in fields.items()) + ")"
+    out = command_profile_precis(command, text=_STRUCT_PD_DICT)
 
     assert not _is_error(out), _body(out)
     body = _body(out)

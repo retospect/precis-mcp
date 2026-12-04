@@ -13,6 +13,8 @@ import json
 import re
 from typing import Any
 
+from precis.mcpd.wire import path_parts
+
 _READ_TOOLS = frozenset({"Read", "Grep", "Glob", "ToolSearch"})
 _QUERY_KINDS = frozenset(
     {"skill", "memory", "taxon", "python", "md", "markdown", "plaintext", "tex"}
@@ -54,14 +56,60 @@ _SEARCH_MODES = frozenset({"pattern", "lexical", "semantic", "hybrid", "browse"}
 _FISHEYE = re.compile(r"fisheye(?:\+[12]hop)?(?:\+recall)?\Z")
 
 
+_READ_TOOL_NAMES = {"mcp__precis__get": "get", "mcp__precis__search": "search"}
+
+
+def _legacy_query(
+    tool: str, args: dict[str, Any]
+) -> tuple[dict[str, Any], frozenset[str]] | None:
+    """The legacy-shape payload of a ``get``/``search`` call and the
+    top-level keys it may carry, or ``None`` when it is not provably a read.
+
+    A call without ``path``/``t`` is the legacy form and is judged as
+    written. A call in the ``dispatch`` form (``get`` with a ``path``,
+    ``search`` with ``t``) is judged by its shape: the kind from the path or
+    ``t``, every other key flat, and since the legacy form rode ``args`` for
+    some of them, those keys may sit at the top level too. Fails closed: a
+    path whose action is not literally ``get`` (a kind-specific compute door
+    such as ``part/lookup`` is not an ordinary read), a help path, a ``path``
+    on ``search``, or a ``kind`` key on the new form, is not proven.
+    """
+    if "path" not in args and "t" not in args:
+        return args, _QUERY_KEYS
+    if "kind" in args:
+        return None
+    if tool == "get":
+        parts = path_parts(args.get("path"))
+        if parts is None or parts[1] != "get" or "t" in args:
+            return None
+        kind: Any = parts[0]
+        rest = {k: v for k, v in args.items() if k != "path"}
+    else:
+        if "path" in args:
+            return None
+        kind = args.get("t")
+        rest = {k: v for k, v in args.items() if k != "t"}
+    # Judged by shape alone, without the wire fold: the fold needs a process
+    # runtime, which a worker may not have, and a read only has to show its
+    # kind and keys. A flat ``args`` key may sit at the top level, so the
+    # allowed top-level keys include them; ``*`` or a comma list of kinds is
+    # not in the allowlist and fails closed in the caller.
+    return {"kind": kind, **rest}, _QUERY_KEYS | _QUERY_ARG_KEYS
+
+
 def _query_is_read(name: str, args: dict[str, Any]) -> bool:
     """A small allowlist; kind-specific compute doors are not ordinary reads."""
-    if name not in {"mcp__precis__get", "mcp__precis__search"}:
+    tool = _READ_TOOL_NAMES.get(name)
+    if tool is None:
         return False
+    judged = _legacy_query(tool, args)
+    if judged is None:
+        return False
+    args, top_keys = judged
     kind = args.get("kind")
     if not isinstance(kind, str) or kind not in _QUERY_KINDS:
         return False
-    if set(args) - _QUERY_KEYS:
+    if set(args) - top_keys:
         return False
     extras = args.get("args")
     if extras is not None and (
@@ -76,9 +124,7 @@ def _query_is_read(name: str, args: dict[str, Any]) -> bool:
         return False
     mode = args.get("mode")
     if mode is not None and (
-        name != "mcp__precis__search"
-        or not isinstance(mode, str)
-        or mode not in _SEARCH_MODES
+        tool != "search" or not isinstance(mode, str) or mode not in _SEARCH_MODES
     ):
         return False
     return True

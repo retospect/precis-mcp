@@ -120,6 +120,7 @@ from precis.format import render_agent_table
 from precis.handlers._interpret import interpreted
 from precis.handlers._slice_args import slice_window
 from precis.handlers._slug_ref_shared import resolve_live_slug_ref
+from precis.mcpd.verbcall import render_verb
 from precis.pcb import (
     DEFAULT_STACKUP,
     PIN_ETYPES,
@@ -308,7 +309,7 @@ _VIEWS = (
     *_OTHER_VIEWS,
 )
 #: ``next=`` hint every ``view='frames'`` refusal carries (mcp-authoring).
-_FRAMES_NEXT = "get(kind='pcb', id='<slug>', view='frames')"
+_FRAMES_NEXT = 'get {"path": "pcb/get", "id": "<slug>", "view": "frames"}'
 
 #: ``view=`` spellings with exactly one reading (gr495607: prod callers sent
 #: ``view='easyeda'`` for the EasyEDA Pro export); run as the canonical view
@@ -462,10 +463,7 @@ _REPUT_FIELD_OPS: dict[str, str] = {
 #: seed"), not an instruction to move. ``layer``/``fixed`` stay ordinary
 #: ``op='move'`` edits — they are not the placement.
 _REPUT_POSE_FIELDS = frozenset({"x", "y", "rot"})
-_MOVES_EXAMPLE = (
-    "args={'op':'move','moves':[{'refdes':'U1','x':10,'y':5},"
-    "{'refdes':'U2','x':20,'y':5,'rot':90}]}"
-)
+_MOVES_EXAMPLE = '"op": "move", "moves": [{"refdes": "U1", "x": 10, "y": 5}, {"refdes": "U2", "x": 20, "y": 5, "rot": 90}]'
 
 
 #: A pose conflict the move deepens by more than this is a new fault (mm²;
@@ -606,7 +604,7 @@ def _drc_run_label(run_id: str | None) -> str:
 #: The tail a read-only check view appends (gr491591, Reto 2026-10-16).
 _DRC_RECORD_HINT = (
     "\n\nThis view records nothing; the delta is against the last recorded "
-    "run. To record one: put(kind='pcb', id='{slug}', args={{'op':'check'}})"
+    'run. To record one: create {{"path": "pcb/put", "id": "{slug}", "op": "check"}}'
 )
 
 
@@ -638,7 +636,7 @@ def _drc_reused_line(ran: _DrcRun) -> str:
     return (
         f"\nreused {_drc_run_label(ran.run_id)} recorded {when} "
         f"({_rel_age(at)}) — the board is unchanged since; "
-        "args={'fresh': true} re-runs inline"
+        '"fresh": true re-runs inline'
     )
 
 
@@ -773,7 +771,7 @@ def _topo_pick(runs: list[Any], sel: Any) -> Any:
         raise BadInput(
             f"pcb: topo run must be a job ref_id or 'latest', got {sel!r}",
             options=[str(r.id) for r in runs],
-            next="get(kind='pcb', id='<slug>', view='topo', args={'run':'latest'})",
+            next='get {"path": "pcb/get", "id": "<slug>", "view": "topo", "run": "latest"}',
         ) from None
     for r in runs:
         if int(r.id) == want:
@@ -781,7 +779,7 @@ def _topo_pick(runs: list[Any], sel: Any) -> Any:
     raise BadInput(
         f"pcb: no topo-place run with job ref_id={want} on this design",
         options=[str(r.id) for r in runs],
-        next="get(kind='pcb', id='<slug>', view='topo', args={'run':'latest'})",
+        next='get {"path": "pcb/get", "id": "<slug>", "view": "topo", "run": "latest"}',
     )
 
 
@@ -1422,7 +1420,7 @@ class PcbHandler(Handler):
             "for an EOL sweep (view='availability', live-refreshes stale "
             "C-numbers), which catalog parts have a cached "
             "footprint (view='footprints', one row per catalog-part "
-            "instance; args={'format':'json'} exports the cached rows as "
+            'instance; "format": "json" exports the cached rows as '
             "one JSON document — save as footprints.json for an offline "
             "run), one instance's actual physical pinout "
             "(id='slug#J1', view='pinout', read-only), one instance's "
@@ -1444,42 +1442,38 @@ class PcbHandler(Handler):
             "zipped) and 'fab' is that zip plus JLC-format BOM+CPL in one "
             "dir; view='epro' writes an EasyEDA Pro .epro2 (outline, "
             "parts, pads, nets, copper, pours; no schematic; "
-            "args={'verify':true} re-reads it and diffs it against the "
-            "board; put(id=<new slug>, args={'op':'fork','from':'<slug>'}) "
+            '"verify": true re-reads it and diffs it against the '
+            'board; create {"path": "pcb/put", "id": "<new slug>", "op": "fork", "from_": "<slug>"} '
             "clones the board losslessly — op='import_epro' is the lossy "
             "EasyEDA-interop path and refuses a board copy)), all "
             "with args={...}; "
-            "put(args={'op':'place'}) ENQUEUES a worker "
+            'create {"path": "pcb/put", "op": "place"} ENQUEUES a worker '
             "job (never inline; idempotent per design+op+content-hash; "
             "op='route' is retired — routing rides op='place' with "
             "placer='topo', route=True) — "
             "args={'autoplace':{...}} is a deprecated alias for op='place'; "
-            "put(args={'op':'move'|'rip'|'pin_side'|'plane_net'|'class_rules'|"
-            "'phase'|'profile'|'pins'}) "
-            "are cheap inline edits; put(args={'op':'part','refdes':'R10',"
-            "'part':'C25741'}) (or moves=[...]) binds a selected catalog "
+            'create {"path": "pcb/put", "op": "<move|rip|pin_side|plane_net|class_rules|phase|profile|pins>"} '
+            'are cheap inline edits; create {"path": "pcb/put", "op": "part", "refdes": "R10", "part": "C25741"} (or moves=[...]) binds a selected catalog '
             "part to an existing generic component — re-put is "
             "create-or-extend and never edits identity; run "
             "op='footprint' after for parts whose footprint the cache "
-            "lacks; put(args={'op':'footprint','part':"
-            "'C639448'}) (or parts=[...], force=True to re-pull, or "
+            'lacks; create {"path": "pcb/put", "op": "footprint", "part": "C639448"} (or parts=[...], force=True to re-pull, or '
             "footprint={...} to author one directly under part=) pulls/"
             "authors a catalog part's real pad geometry into the "
             "part_footprints cache -- fixes the synthesized_footprint DRC "
-            "finding; put(args={'op':'order'}) dry-runs a JLCPCB order "
+            'finding; create {"path": "pcb/put", "op": "order"} dry-runs a JLCPCB order '
             "(dry_run default True; confirm='add-to-cart' + dry_run=False "
             "creates the unpaid order — never a payment); "
             "view='notes' is the argument ledger the board page's "
             "text box writes (handles REFDES | REFDES.PIN | net:NAME) — "
-            "put(kind='job', job_type='pcb_argue', parent_id=<this ref>, "
-            "params={'pcb_ref_id':N}) answers every open question in "
-            "place; put(args={'op':'review'}) queues a pcb_review job (it runs "
+            'create {"path": "job/put", "job_type": "pcb_argue", "parent_id": "<this ref>", "params": {"pcb_ref_id": "<N>"}} answers every open question in '
+            'place; create {"path": "pcb/put", "op": "review"} queues a pcb_review job (it runs '
             "its own fresh check) over the unchecked/stale pcb-tapeout items "
             "(precis-pcb-review-help); "
             "a batch too big for args rides the signed upload door: "
-            "put(args={'op':'batch_upload_link'}) mints a URL, `precis door "
+            'create {"path": "pcb/put", "op": "batch_upload_link"} mints a URL, `precis door '
             "pcb <file.json> --url <url>` stages the file, and "
-            "put(args={'batch_ref':'<sha256>'}) runs the same judged batch "
+            'create {"path": "pcb/put", "batch_ref": "<sha256>"} runs the same judged batch '
             "put on it; "
             "search over names; delete soft-retires; link/unlink "
             "edges to other refs (rel= per precis-relations — e.g. a "
@@ -1588,12 +1582,9 @@ class PcbHandler(Handler):
             return self._op_footprint(None, args)
         if id is None or not str(id).strip():
             raise BadInput(
-                "put(kind='pcb') requires id= (the design slug)",
+                'create {"path": "pcb/put"} requires id= (the design slug)',
                 next=(
-                    "put(kind='pcb', id='sensor-node', args={'components': "
-                    "[{'refdes':'U1','label':'ESP32-C3','pins':[{'name':'SCL'},"
-                    "{'name':'SDA'}]}], 'nets':[{'name':'I2C_SCL','class':'i2c'}],"
-                    " 'connections':[{'net':'I2C_SCL','refdes':'U1','pin':'SCL'}]})"
+                    'create {"path": "pcb/put", "id": "sensor-node", "components": [{"refdes": "U1", "label": "ESP32-C3", "pins": [{"name": "SCL"}, {"name": "SDA"}]}], "nets": [{"name": "I2C_SCL", "class": "i2c"}], "connections": [{"net": "I2C_SCL", "refdes": "U1", "pin": "SCL"}]}'
                 ),
             )
         slug = str(id).strip()
@@ -1602,8 +1593,7 @@ class PcbHandler(Handler):
             raise BadInput(
                 f"op={op!r} takes no 'trace' — args['trace'] binds a "
                 "construction run's trace.json on a batch put",
-                next="put(kind='pcb', id=..., args={...batch..., "
-                "'trace': <trace.json>})",
+                next='create {"path": "pcb/put", "id": "<id>", "trace": "<trace.json>"}',
             )
         if op is not None:
             # pcb-guided-place-route Slice 10 tool surface: place/route/the
@@ -1813,10 +1803,11 @@ class PcbHandler(Handler):
             body = self._enqueue_op(ref, "place", opts)
             return Response(
                 body=(
-                    "⚠️  DEPRECATED: args={'autoplace':...} now ENQUEUES a "
+                    "⚠️  DEPRECATED: the autoplace argument now ENQUEUES a "
                     "worker job instead of computing inline — use "
-                    "args={'op':'place', ...} directly (same params, same "
-                    "job); this alias will be removed. See precis-pcb-help.\n\n" + body
+                    f"{render_verb('put', 'pcb', op='place')} directly (same "
+                    "params, same job); this alias will be removed. See "
+                    "precis-pcb-help.\n\n" + body
                 )
             )
 
@@ -2098,13 +2089,13 @@ class PcbHandler(Handler):
             if selector.count("#") != 1 or "@" in selector:
                 raise BadInput(
                     f"{view} requires one board#REFDES selector",
-                    next=f"get(kind='pcb', id='<board>#<REFDES>', view={view!r})",
+                    next=f"{render_verb('get', 'pcb', id='<board>#<REFDES>', view=view)}",
                 )
             slug, refdes = (part.strip() for part in selector.split("#", 1))
             if not slug or not refdes:
                 raise BadInput(
                     f"{view} requires a nonempty board and REFDES",
-                    next=f"get(kind='pcb', id='<board>#<REFDES>', view={view!r})",
+                    next=f"{render_verb('get', 'pcb', id='<board>#<REFDES>', view=view)}",
                 )
             ref = resolve_live_slug_ref(self.store, kind="pcb", id=slug)
             if view == "footprint":
@@ -2125,8 +2116,7 @@ class PcbHandler(Handler):
                 if key in selected and selected[key] != refdes.strip():
                     raise BadInput(
                         f"{key} disagrees with the board selector",
-                        next=f"get(kind='pcb', id={slug.strip()!r}, view={view!r}, "
-                        f"args={selected!r})",
+                        next=f"{render_verb('get', 'pcb', id=slug.strip(), view=view, args=selected)}",
                     )
                 selected[key] = refdes.strip()
                 return self._render_inspection(ref.id, view, selected)
@@ -2139,8 +2129,7 @@ class PcbHandler(Handler):
                 if "net" in selected and selected["net"] != net.strip():
                     raise BadInput(
                         "net disagrees with the board selector",
-                        next=f"get(kind='pcb', id={slug.strip()!r}, view={view!r}, "
-                        f"args={selected!r})",
+                        next=f"{render_verb('get', 'pcb', id=slug.strip(), view=view, args=selected)}",
                     )
                 selected["net"] = net.strip()
                 return self._render_inspection(ref.id, view, selected)
@@ -2225,7 +2214,7 @@ class PcbHandler(Handler):
             except ValueError as exc:
                 raise BadInput(
                     f"pcb: {exc}",
-                    next="args={'op':'stackup','preset':'4l-two-sided'} — v1 "
+                    next='"op": "stackup", "preset": "4l-two-sided" — v1 '
                     "supports 2- or 4-layer boards",
                 ) from exc
             ir.net_clearance_floor_mm = pcb_session.net_clearance_floors(
@@ -2342,7 +2331,7 @@ class PcbHandler(Handler):
             f"unknown op {op!r}",
             options=list(_OPS),
             next=(
-                "put(kind='pcb', id='slug', args={'op':'place'}) (enqueued "
+                'create {"path": "pcb/put", "id": "slug", "op": "place"} (enqueued '
                 f"job); or one of {_INLINE_EDIT_OPS} for an inline edit — "
                 "see precis-pcb-help"
             ),
@@ -2390,7 +2379,7 @@ class PcbHandler(Handler):
                 raise BadInput(
                     f"pcb: placer must be 'topo' (or omit for the "
                     f"default anneal), got {placer!r}",
-                    next="put(args={'op':'place','placer':'topo'})",
+                    next='create {"path": "pcb/put", "op": "place", "placer": "topo"}',
                 )
             params["placer"] = placer
         # Share-vector preset for placer='topo' (default 'compact'):
@@ -2416,7 +2405,7 @@ class PcbHandler(Handler):
             if not isinstance(opts["route"], bool):
                 raise BadInput(
                     "pcb: route must be a boolean (True or False)",
-                    next="put(args={'op':'place','placer':'topo','route':True})",
+                    next='create {"path": "pcb/put", "op": "place", "placer": "topo", "route": true}',
                 )
             params["route"] = opts["route"]
         # Opt-in support-passive organisation (optimize.OptimizeConfig.
@@ -2434,7 +2423,7 @@ class PcbHandler(Handler):
             if not isinstance(opts["force"], bool):
                 raise BadInput(
                     "pcb: force must be a boolean (True or False)",
-                    next="put(args={'op':'place','force':True})",
+                    next='create {"path": "pcb/put", "op": "place", "force": true}',
                 )
             if opts["force"]:
                 params["force"] = True
@@ -2504,7 +2493,7 @@ class PcbHandler(Handler):
             f"# {op} {ref.slug} — enqueued\n{job_line}\n\n"
             + (stale + "\n\n" if stale else "")
             + drain_note
-            + f"Next: get(kind='pcb', id='{ref.slug}', view='crossings') "
+            + f"Next: {render_verb('get', 'pcb', id=str(ref.slug), view='crossings')} "
             "to check progress once the job lands."
         )
 
@@ -2568,7 +2557,7 @@ class PcbHandler(Handler):
             + render_next_section(
                 [
                     (
-                        f"get(kind='pcb', id='{ref.slug}', view='placement')",
+                        f"{render_verb('get', 'pcb', id=str(ref.slug), view='placement')}",
                         "see the placement the replay wrote",
                     )
                 ]
@@ -2607,8 +2596,8 @@ class PcbHandler(Handler):
         if design["board"] is None:
             raise BadInput(
                 f"pcb: {ref.slug!r} has no board yet — nothing to review",
-                next="put(kind='pcb', id='slug', args={'components':[...],"
-                "'nets':[...]}) to create the design",
+                next='create {"path": "pcb/put", "id": "slug", "components": [], "nets": []}'
+                " to create the design",
             )
         item = str(args.get("item") or "").strip() or None
         params: dict[str, Any] = {"pcb_ref_id": ref.id}
@@ -2616,14 +2605,14 @@ class PcbHandler(Handler):
             params["item"] = item
         readings: list[str] = []
         _off, size, slice_readings = slice_window(
-            args, where="put(kind='pcb', args={'op': 'review'})", coerce=True
+            args, where='create {"path": "pcb/put", "op": "review"}', coerce=True
         )
         readings += slice_readings
         if size is not None:
             if not 1 <= size <= 60:
                 raise BadInput(
                     "pcb: review page_size must be 1..60 items",
-                    next="put(args={'op':'review','page_size':20})",
+                    next='create {"path": "pcb/put", "op": "review", "page_size": 20}',
                 )
             params["limit"] = size
         q = pcb_review.queue(self.store, ref.id, item=item)
@@ -2631,13 +2620,14 @@ class PcbHandler(Handler):
             raise BadInput(
                 f"pcb: {ref.slug}: {q.reason}",
                 next=[
-                    f"edit(kind='checklist', id='{pcb_review.CHECKLIST}', "
-                    f"op='assign', target='pcb:{ref.slug}')",
+                    f"{render_verb('edit', 'checklist', id=str(pcb_review.CHECKLIST), op='assign', target=f'pcb:{ref.slug}')}",
                     "if the checklist itself is missing it is created by the "
                     "checklist_sync job — file a gripe if it stays absent",
                 ],
             )
-        status_next = f"Next: get(kind='checklist', target='pcb:{ref.slug}')"
+        status_next = (
+            f"Next: {render_verb('get', 'checklist', target=f'pcb:{ref.slug}')}"
+        )
         if item is not None and not any(st.name == item for st in q.statuses):
             raise BadInput(
                 f"pcb: {item!r} is not an item on the applicable review checklists",
@@ -2719,7 +2709,7 @@ class PcbHandler(Handler):
         if not refdes:
             raise BadInput(
                 "op='move' needs args.refdes",
-                next="args={'op':'move','refdes':'U1','x':10.0,'y':5.0,'rot':90}",
+                next='"op": "move", "refdes": "U1", "x": 10.0, "y": 5.0, "rot": 90',
             )
         kwargs = self._pose_kwargs(args)
         if "fixed" in args:
@@ -2736,8 +2726,8 @@ class PcbHandler(Handler):
                     f"pcb: label_spot must be one of "
                     f"{', '.join(pcb_silk.LABEL_SPOT_ORDER)} (got {spot!r}); "
                     "null clears the override",
-                    next=f"args={{'op':'move','refdes':'{refdes}',"
-                    "'label_spot':'top-right'}}",
+                    next=f'"op": "move", "refdes": "{refdes}", "label_spot": "top-right"'
+                    "}",
                 )
             kwargs["meta"] = {"label_spot": None if spot is None else str(spot)}
         kwargs.update(self._move_lock_kwargs(ref, refdes, args))
@@ -2746,7 +2736,7 @@ class PcbHandler(Handler):
                 "op='move' needs at least one of x / y / rot / fixed / "
                 "max_travel_mm / side / fixed_side / group_fixed / room_id / "
                 "label_spot",
-                next="args={'op':'move','refdes':'U1','fixed':'xy'}",
+                next='"op": "move", "refdes": "U1", "fixed": "xy"',
             )
         if {"x", "y", "rot"} & kwargs.keys() or "layer" in kwargs:
             group_body = (
@@ -2772,7 +2762,7 @@ class PcbHandler(Handler):
         if not ok:
             raise NotFound(
                 f"pcb instance {refdes!r} not found in {ref.slug!r}",
-                next=f"get(kind='pcb', id='{ref.slug}') lists this design's refdes",
+                next=f"{render_verb('get', 'pcb', id=str(ref.slug))} lists this design's refdes",
             )
         body = f"# {refdes} moved — {kwargs}"
         if standing:
@@ -2809,8 +2799,7 @@ class PcbHandler(Handler):
                 raise BadInput(
                     "op='part' args.moves must be a non-empty list of "
                     "{'refdes','part'}",
-                    next="args={'op':'part','moves':[{'refdes':'R10',"
-                    "'part':'C25741'}]}",
+                    next='"op": "part", "moves": [{"refdes": "R10", "part": "C25741"}]',
                 )
             for item in raw:
                 rd = (
@@ -2826,8 +2815,7 @@ class PcbHandler(Handler):
                 if not rd or not pn:
                     raise BadInput(
                         f"op='part' moves entry {item!r} needs refdes and part",
-                        next="args={'op':'part','moves':[{'refdes':'R10',"
-                        "'part':'C25741'}]}",
+                        next='"op": "part", "moves": [{"refdes": "R10", "part": "C25741"}]',
                     )
                 lbl = item.get("label") if isinstance(item, dict) else None
                 val = item.get("value") if isinstance(item, dict) else None
@@ -2845,7 +2833,7 @@ class PcbHandler(Handler):
             if not rd or not pn:
                 raise BadInput(
                     "op='part' needs args.refdes and args.part (an LCSC C-number)",
-                    next="args={'op':'part','refdes':'R10','part':'C25741'}",
+                    next='"op": "part", "refdes": "R10", "part": "C25741"',
                 )
             entries.append(
                 (
@@ -2866,14 +2854,14 @@ class PcbHandler(Handler):
             if c is None:
                 raise BadInput(
                     f"pcb: op='part' part must be an LCSC C-number (got {pn!r})",
-                    next="search(kind='part', q='<value package>') finds one",
+                    next='search {"t": "part", "q": "<value package>"} finds one',
                 )
             for name, v in (("label", lbl), ("value", val)):
                 if v == "":
                     raise BadInput(
                         f"pcb: op='part' {name}= must be non-empty — "
                         "omit it to restamp from the bound catalog row",
-                        next="args={'op':'part','refdes':'R10','part':'C25741'}",
+                        next='"op": "part", "refdes": "R10", "part": "C25741"',
                     )
             canon.append((rd, c, lbl, val))
 
@@ -2889,9 +2877,9 @@ class PcbHandler(Handler):
         if missing:
             raise BadInput(
                 f"pcb: op='part': {', '.join(missing)} not in the catalog — "
-                "get(kind='part', id=…) first (one live lookup, catalogues "
+                'get {"path": "part/get", "id": "<id>"} first (one live lookup, catalogues '
                 "the hit)",
-                next=f"get(kind='part', id='{missing[0]}')",
+                next=f"{render_verb('get', 'part', id=str(missing[0]))}",
             )
 
         rows: list[dict[str, str]] = []
@@ -2905,7 +2893,7 @@ class PcbHandler(Handler):
                 if out is None:
                     raise NotFound(
                         f"pcb instance {rd!r} not found in {ref.slug!r}",
-                        next=f"get(kind='pcb', id='{ref.slug}') lists "
+                        next=f"{render_verb('get', 'pcb', id=str(ref.slug))} lists "
                         "this design's refdes",
                     )
                 stamp = out["stamp"]
@@ -2988,7 +2976,7 @@ class PcbHandler(Handler):
                     raise BadInput(
                         f"pcb: {key} must be a boolean, true or false "
                         f"(got {args[key]!r})",
-                        next=f"args={{'op':'move','refdes':'{refdes}','{key}':True}}",
+                        next=f'"op": "move", "refdes": "{refdes}", "{key}": true',
                     )
                 out[key] = args[key]
         if "side" in args:
@@ -2997,7 +2985,7 @@ class PcbHandler(Handler):
                 raise BadInput(
                     f"pcb: side must be 'top' or 'bottom' (got {side!r})",
                     options=["top", "bottom"],
-                    next=f"args={{'op':'move','refdes':'{refdes}','side':'bottom'}}",
+                    next=f'"op": "move", "refdes": "{refdes}", "side": "bottom"',
                 )
             out["layer"] = side
         if "room_id" in args:
@@ -3023,14 +3011,13 @@ class PcbHandler(Handler):
                 if feature is None:
                     raise BadInput(
                         f"pcb: no live feature {room} on this board",
-                        next="author a room first: put(args={'features':"
-                        "[{'ftype':'room',...}]})",
+                        next='author a room first: create {"path": "pcb/put", "features": [{"ftype": "room"}]}',
                     )
                 if feature["ftype"] != "room":
                     raise BadInput(
                         f"pcb: feature {room} is a {feature['ftype']!r}, not a room",
                         next="room_id must name a feature with ftype='room' — "
-                        "author one via put(args={'features':[{'ftype':'room',...}]})",
+                        'author one via create {"path": "pcb/put", "features": [{"ftype": "room"}]}',
                     )
                 out["room_id"] = room
         if "side" in args:
@@ -3045,7 +3032,7 @@ class PcbHandler(Handler):
             if inst is None:
                 raise NotFound(
                     f"pcb instance {refdes!r} not found in {ref.slug!r}",
-                    next=f"get(kind='pcb', id='{ref.slug}') lists this design's refdes",
+                    next=f"{render_verb('get', 'pcb', id=str(ref.slug))} lists this design's refdes",
                 )
             if self._is_through_hole(ref, inst):
                 raise BadInput(
@@ -3085,8 +3072,7 @@ class PcbHandler(Handler):
                 raise BadInput(
                     f"pcb: {refdes} is side-locked (fixed_side=true); pass "
                     "fixed_side=false to unlock it",
-                    next=f"args={{'op':'move','refdes':'{refdes}','side':"
-                    f"'{args['side']}','fixed_side':False}}",
+                    next=f'"op": "move", "refdes": "{refdes}", "side": "{args["side"]}", "fixed_side": false',
                 )
         return out
 
@@ -3154,7 +3140,7 @@ class PcbHandler(Handler):
                     return None  # the plain path reports the missing refdes
                 raise NotFound(
                     f"pcb instance {refdes!r} not found in {ref.slug!r}",
-                    next=f"get(kind='pcb', id='{ref.slug}') lists this design's refdes",
+                    next=f"{render_verb('get', 'pcb', id=str(ref.slug))} lists this design's refdes",
                 )
             names = [n for n, g in gens.items() if owns(n, g, refdes)]
             if single_form and not names:
@@ -3180,7 +3166,7 @@ class PcbHandler(Handler):
                 raise BadInput(
                     f"pcb: {refdes} belongs to generator {', '.join(names)} but has "
                     "no placed pose, so its group has no frame to move rigidly from",
-                    next="run put(args={'op':'place'}) first",
+                    next='run create {"path": "pcb/put", "op": "place"} first',
                 )
             ox = float(old["x"]) if old["x"] is not None else math.nan
             oy = float(old["y"]) if old["y"] is not None else math.nan
@@ -3189,7 +3175,7 @@ class PcbHandler(Handler):
             if math.isnan(nx) or math.isnan(ny):
                 raise BadInput(
                     f"pcb: {refdes} is unplaced; its move needs both x and y",
-                    next="args={'op':'move','moves':[{'refdes':'U1','x':1,'y':2}]}",
+                    next='"op": "move", "moves": [{"refdes": "U1", "x": 1, "y": 2}]',
                 )
             new_rot = float(pose.get("rot", old_rot))
             dtheta = new_rot - old_rot
@@ -3269,7 +3255,7 @@ class PcbHandler(Handler):
             except (ValueError, KeyError, TypeError) as exc:
                 raise BadInput(
                     f"pcb: cannot judge {label}'s copper on this board — {exc}",
-                    next="args={'op':'stackup','preset':'4l-two-sided'} — v1 "
+                    next='"op": "stackup", "preset": "4l-two-sided" — v1 '
                     "supports 2- or 4-layer boards",
                 ) from exc
 
@@ -3439,7 +3425,7 @@ class PcbHandler(Handler):
         except ValueError as exc:
             raise NotFound(
                 str(exc),
-                next=f"get(kind='pcb', id='{ref.slug}') lists this design's "
+                next=f"{render_verb('get', 'pcb', id=str(ref.slug))} lists this design's "
                 "live refdes — retry with one of those",
             ) from exc
         if single_form:
@@ -3550,7 +3536,7 @@ class PcbHandler(Handler):
                     f"{rule} with {other}{sfx}" for rule, _rd, other, sfx in problems
                 ),
                 next=(
-                    "pick a pose clear of these, or run put(args={'op':'place'}) "
+                    'pick a pose clear of these, or run create {"path": "pcb/put", "op": "place"} '
                     "to let the placer find one"
                 ),
             )
@@ -3561,7 +3547,7 @@ class PcbHandler(Handler):
         if not net:
             raise BadInput(
                 "op='rip' needs args.net",
-                next="args={'op':'rip','net':'I2C_SCL'}",
+                next='"op": "rip", "net": "I2C_SCL"',
             )
         ripped = self.store.pcb_rip_route(ref.id, net)
         if not ripped:
@@ -3569,7 +3555,7 @@ class PcbHandler(Handler):
         return Response(
             body=f"# ripped {net} — sketch cleared, back to unrouted\n"
             "The cleared state stands until a re-route (op='place', "
-            "placer='topo', route=True); args={'op':'pin_side'} still "
+            'placer=\'topo\', route=True); "op": "pin_side" still '
             "edits the stored topology."
         )
 
@@ -3581,14 +3567,13 @@ class PcbHandler(Handler):
             raise BadInput(
                 "op='pin_side' needs args.net, args.a, args.b (each "
                 "'REFDES.PIN'), args.side",
-                next="args={'op':'pin_side','net':'I2C_SCL','a':'U1.SCL',"
-                "'b':'R1.1','side':1}",
+                next='"op": "pin_side", "net": "I2C_SCL", "a": "U1.SCL", "b": "R1.1", "side": 1',
             )
         ok = self.store.pcb_pin_topology(ref.id, net, a, b, int(side))
         if not ok:
             raise NotFound(
                 f"net {net!r} not found in {ref.slug!r}",
-                next=f"get(kind='pcb', id='{ref.slug}') lists this design's nets",
+                next=f"{render_verb('get', 'pcb', id=str(ref.slug))} lists this design's nets",
             )
         return Response(
             body=f"# pinned {a} ↔ {b} on {net} to side={side}\n"
@@ -3602,7 +3587,7 @@ class PcbHandler(Handler):
         if not (layer and net):
             raise BadInput(
                 "op='plane_net' needs args.layer and args.net",
-                next="args={'op':'plane_net','layer':'In1.Cu','net':'GND'}",
+                next='"op": "plane_net", "layer": "In1.Cu", "net": "GND"',
             )
         design = self.store.pcb_load(ref.id)
         layer_names = [str(entry.get("name")) for entry in design["board"]["stackup"]]
@@ -3636,14 +3621,13 @@ class PcbHandler(Handler):
         ):
             raise BadInput(
                 f"pcb: priority must be an integer (got {priority!r})",
-                next="args={'op':'plane_net','layer':'In1.Cu','net':'GND',"
-                "'priority':10}",
+                next='"op": "plane_net", "layer": "In1.Cu", "net": "GND", "priority": 10',
             )
         plane_id = self.store.pcb_assign_plane(ref.id, layer, net, priority=priority)
         if not plane_id:
             raise NotFound(
                 f"net {net!r} not found in {ref.slug!r}",
-                next=f"get(kind='pcb', id='{ref.slug}') lists this design's nets",
+                next=f"{render_verb('get', 'pcb', id=str(ref.slug))} lists this design's nets",
             )
         return Response(
             body=f"# {net} assigned to plane layer {layer}\n"
@@ -3704,8 +3688,7 @@ class PcbHandler(Handler):
         if not name or not isinstance(rules, dict):
             raise BadInput(
                 "op='class_rules' needs args.name and args.rules (a dict)",
-                next="args={'op':'class_rules','name':'i2c',"
-                "'rules':{'clearance_mm':0.2}}",
+                next='"op": "class_rules", "name": "i2c", "rules": {"clearance_mm": 0.2}',
             )
         self._refuse_bad_clearance_rules(ref.id, {name: rules})
         named = rules.get("layers")
@@ -3721,7 +3704,7 @@ class PcbHandler(Handler):
                     f"board's stackup does not route on (routable: {routable}); "
                     "the router would silently drop them",
                     next=(
-                        "put(args={'op':'stackup',...}) to make the layer a "
+                        'create {"path": "pcb/put", "op": "stackup"} to make the layer a '
                         "signal layer first, or name only routable layers"
                     ),
                     options=routable,
@@ -3775,8 +3758,7 @@ class PcbHandler(Handler):
         return Response(
             body=(
                 f"{ref.slug}: phase = {phase} (authored — "
-                "pcb_boards.meta['phase'])\nNext: get(kind='pcb', "
-                f"id='{ref.slug}', view='check')"
+                f"pcb_boards.meta['phase'])\nNext: {render_verb('get', 'pcb', id=str(ref.slug), view='check')}"
             )
         )
 
@@ -3800,8 +3782,7 @@ class PcbHandler(Handler):
         if outline is None:
             raise BadInput(
                 "op='corner_nuts' needs a rectangular outline feature",
-                next="put(args={'features':[{'ftype':'outline','geom':"
-                "{'path':[[0,0],[40,0],[40,30],[0,30]]}}]}) first",
+                next='create {"path": "pcb/put", "features": [{"ftype": "outline", "geom": {"path": [[0, 0], [40, 0], [40, 30], [0, 30]]}}]} first',
             )
         sizes: dict[str, float] = {}
         for key in (
@@ -3848,7 +3829,7 @@ class PcbHandler(Handler):
                 f"{ref.slug}: 4 corner nuts at ({radius:g} mm, {radius:g} mm) "
                 f"from each corner, corner_radius_mm = {radius:g} "
                 f"({len(old_nuts)} earlier corner nut(s) replaced)\nNext: "
-                f"get(kind='pcb', id='{ref.slug}', view='check')"
+                f"{render_verb('get', 'pcb', id=str(ref.slug), view='check')}"
             )
         )
 
@@ -3879,8 +3860,7 @@ class PcbHandler(Handler):
             body=(
                 f"{ref.slug}: profile = {profile} — "
                 f"{pcb_profiles.profile_rules(profile).label} (authored — "
-                "pcb_boards.meta['profile'])\nNext: get(kind='pcb', "
-                f"id='{ref.slug}', view='check')"
+                f"pcb_boards.meta['profile'])\nNext: {render_verb('get', 'pcb', id=str(ref.slug), view='check')}"
             )
         )
 
@@ -3904,9 +3884,7 @@ class PcbHandler(Handler):
         if not refdes or not isinstance(pins, list) or not pins:
             raise BadInput(
                 "op='pins' needs args.refdes and a non-empty args.pins list",
-                next="args={'op':'pins','refdes':'U7','pins':[{'name':'VDD',"
-                "'etype':'power_in','rail':'3v3','max_voltage_v':3.6,"
-                "'source':'datasheet p.12'}]}",
+                next='"op": "pins", "refdes": "U7", "pins": [{"name": "VDD", "etype": "power_in", "rail": "3v3", "max_voltage_v": 3.6, "source": "datasheet p.12"}]',
             )
         source = args.get("source")
         if source is not None:
@@ -3931,8 +3909,9 @@ class PcbHandler(Handler):
         if changed:
             body += "changed: " + ", ".join(changed) + "\n"
         return Response(
-            body=body + f"Next: get(kind='pcb', id='{ref.slug}', view='check', "
-            "args={'phase':'netlist'}) — the ERC rules now read this pin."
+            body=body
+            + f"Next: {render_verb('get', 'pcb', id=str(ref.slug), view='check', phase='netlist')}"
+            " — the ERC rules now read this pin."
         )
 
     def _op_pin_edit(self, ref: Any, op: str, args: dict[str, Any]) -> Response:
@@ -3950,9 +3929,9 @@ class PcbHandler(Handler):
                 f"op={op!r} needs args.refdes and args.pin"
                 + (" and args.to" if op == "pin_rename" else ""),
                 next=(
-                    "args={'op':'pin_rename','refdes':'U1','pin':'8','to':'GND'}"
+                    '"op": "pin_rename", "refdes": "U1", "pin": "8", "to": "GND"'
                     if op == "pin_rename"
-                    else "args={'op':'pin_remove','refdes':'U1','pin':'8'}"
+                    else '"op": "pin_remove", "refdes": "U1", "pin": "8"'
                 ),
             )
         try:
@@ -3977,7 +3956,8 @@ class PcbHandler(Handler):
                 f", its connection to {net} dropped" if net else ""
             )
         return Response(
-            body=head + f"\nNext: get(kind='pcb', id='{ref.slug}', view='footprints')"
+            body=head
+            + f"\nNext: {render_verb('get', 'pcb', id=str(ref.slug), view='footprints')}"
             " — the pin-name warning no longer lists it."
         )
 
@@ -4075,7 +4055,7 @@ class PcbHandler(Handler):
         if not refdes:
             raise BadInput(
                 "op='pad' needs args.refdes",
-                next="args={'op':'pad','refdes':'J1','pad':'3','dx':0.2}",
+                next='"op": "pad", "refdes": "J1", "pad": "3", "dx": 0.2',
             )
         pad = str(args.get("pad") or "").strip()
         hole = args.get("hole")
@@ -4095,16 +4075,16 @@ class PcbHandler(Handler):
                 raise BadInput(
                     f"op='pad': restore_hole must be a positive 1-based "
                     f"catalog hole index, got {restore_arg!r}",
-                    next=f"get(kind='pcb', id='{ref.slug}#{refdes}', "
-                    "view='pinout') lists removed catalog holes under the "
+                    next=f"{render_verb('get', 'pcb', id=f'{ref.slug}#{refdes}', view='pinout')}"
+                    " lists removed catalog holes under the "
                     "footprint holes table",
                 )
             if revert or add or remove or pad or hole is not None:
                 raise BadInput(
                     "op='pad': restore_hole is its own edit — it takes no "
                     "revert / pad / hole / add / remove",
-                    next=f"args={{'op':'pad','refdes':'{refdes}',"
-                    "'restore_hole':<catalog index>}}",
+                    next=f'"op": "pad", "refdes": "{refdes}", "restore_hole": "<catalog index>"'
+                    "}",
                 )
             if any(
                 args.get(k) is not None
@@ -4113,14 +4093,14 @@ class PcbHandler(Handler):
                 raise BadInput(
                     "op='pad': restore_hole takes no patch fields — "
                     "dx/dy/w/h/drill/x/y/shape stay home",
-                    next=f"args={{'op':'pad','refdes':'{refdes}',"
-                    "'restore_hole':<catalog index>}}",
+                    next=f'"op": "pad", "refdes": "{refdes}", "restore_hole": "<catalog index>"'
+                    "}",
                 )
             return self._op_pad_holes(ref, args, refdes, "", restore_idx=restore_idx)
         if sum((add, remove, revert)) > 1:
             raise BadInput(
                 "op='pad': add / remove / revert are exclusive — one edit per call",
-                next="args={'op':'pad','refdes':'J1','pad':'3','remove':true}",
+                next='"op": "pad", "refdes": "J1", "pad": "3", "remove": true',
             )
         if pad == padplace.HOLES_OVERRIDE_KEY:
             raise BadInput(
@@ -4132,21 +4112,20 @@ class PcbHandler(Handler):
             if pad:
                 raise BadInput(
                     "op='pad': name pad OR hole, not both",
-                    next="args={'op':'pad','refdes':'J1','pad':'3','dx':0.2} "
-                    "or args={'op':'pad','refdes':'J1','hole':'2','remove':true}",
+                    next='"op": "pad", "refdes": "J1", "pad": "3", "dx": 0.2 '
+                    'or "op": "pad", "refdes": "J1", "hole": "2", "remove": true',
                 )
             if add:
                 raise BadInput(
                     "op='pad': 'add' belongs on a pad — a new footprint "
                     "hole is hole='add'",
-                    next="args={'op':'pad','refdes':'J1','hole':'add','x':0.5,"
-                    "'y':0.0,'drill':1.0}",
+                    next='"op": "pad", "refdes": "J1", "hole": "add", "x": 0.5, "y": 0.0, "drill": 1.0',
                 )
             if remove and str(hole).strip() in ("", "add"):
                 raise BadInput(
                     "op='pad': 'remove' belongs on a footprint hole — "
                     "hole='<n>' plus remove=true",
-                    next="args={'op':'pad','refdes':'J1','hole':'2','remove':true}",
+                    next='"op": "pad", "refdes": "J1", "hole": "2", "remove": true',
                 )
             return self._op_pad_holes(ref, args, refdes, str(hole).strip())
         if (add or remove) and not pad:
@@ -4158,11 +4137,10 @@ class PcbHandler(Handler):
                     else "the catalog pad to suppress ('hole':'<n>' removes "
                     "a footprint hole)"
                 ),
-                next="args={'op':'pad','refdes':'J1','add':true,'pad':'9',"
-                "'x':2.0,'y':0.0,'w':0.6}"
+                next='"op": "pad", "refdes": "J1", "add": true, "pad": "9", "x": 2.0, "y": 0.0, "w": 0.6'
                 if add
-                else "args={'op':'pad','refdes':'J1','pad':'3','remove':true} "
-                "or args={'op':'pad','refdes':'J1','hole':'2','remove':true}",
+                else '"op": "pad", "refdes": "J1", "pad": "3", "remove": true '
+                'or "op": "pad", "refdes": "J1", "hole": "2", "remove": true',
             )
         patch: dict[str, float] = {}
         if not (add or remove or revert):
@@ -4184,20 +4162,20 @@ class PcbHandler(Handler):
                 if not math.isfinite(f) or (key in ("w", "h", "drill") and f <= 0):
                     raise BadInput(
                         f"op='pad': {key} must be {label} (got {value!r})",
-                        next="args={'op':'pad','refdes':'J1','pad':'3','dx':0.2}",
+                        next='"op": "pad", "refdes": "J1", "pad": "3", "dx": 0.2',
                     )
                 patch[key] = f
             if not pad:
                 raise BadInput(
                     "op='pad' needs args.pad — the pad number to override",
-                    next="get(kind='pcb', id='<slug>#<refdes>', view='pinout') "
+                    next='get {"path": "pcb/get", "id": "<slug>#<refdes>", "view": "pinout"} '
                     "lists pad numbers",
                 )
             if not patch:
                 raise BadInput(
                     "op='pad' needs at least one of dx / dy / w / h / drill "
                     "(or add / remove / revert)",
-                    next="args={'op':'pad','refdes':'J1','pad':'3','dx':0.2}",
+                    next='"op": "pad", "refdes": "J1", "pad": "3", "dx": 0.2',
                 )
         else:
             if revert and any(
@@ -4205,7 +4183,7 @@ class PcbHandler(Handler):
             ):
                 raise BadInput(
                     "op='pad': give revert=true OR dx/dy/w/h/drill, not both",
-                    next="args={'op':'pad','refdes':'J1','pad':'3','revert':true}",
+                    next='"op": "pad", "refdes": "J1", "pad": "3", "revert": true',
                 )
             stray = [
                 k
@@ -4217,7 +4195,7 @@ class PcbHandler(Handler):
                     f"op='pad': dx/dy/w/h/drill are patch fields — "
                     f"{', '.join(stray)} take no part in "
                     f"{'add' if add else 'remove'}",
-                    next="args={'op':'pad','refdes':'J1','pad':'3','dx':0.2} "
+                    next='"op": "pad", "refdes": "J1", "pad": "3", "dx": 0.2 '
                     "for a geometry patch",
                 )
         new_pad: dict[str, Any] | None = None
@@ -4251,8 +4229,8 @@ class PcbHandler(Handler):
             except (ValueError, TypeError, KeyError) as exc:
                 raise BadInput(
                     f"op='pad' add: {exc}",
-                    next="args={'op':'pad','refdes':'J1','add':true,"
-                    "'pad':'9','x':2.0,'y':0.0,'w':0.6} — the same pad "
+                    next='"op": "pad", "refdes": "J1", "add": true, "pad": "9", "x": 2.0, "y": 0.0, "w": 0.6'
+                    " — the same pad "
                     "shape a footprints[] entry takes",
                 ) from exc
 
@@ -4269,7 +4247,7 @@ class PcbHandler(Handler):
             if instance is None:
                 raise NotFound(
                     f"pcb instance {refdes!r} not found in {ref.slug!r}",
-                    next=f"get(kind='pcb', id='{ref.slug}') lists this design's refdes",
+                    next=f"{render_verb('get', 'pcb', id=str(ref.slug))} lists this design's refdes",
                 )
             current = dict(instance.get("pad_overrides") or {})
             _key, fp, _source = self._footprint_of_instance(ref, instance)
@@ -4290,7 +4268,7 @@ class PcbHandler(Handler):
                 if not ok:
                     raise NotFound(
                         f"pcb instance {refdes!r} went away mid-edit",
-                        next=f"get(kind='pcb', id='{ref.slug}') lists this "
+                        next=f"{render_verb('get', 'pcb', id=str(ref.slug))} lists this "
                         "design's live refdes",
                     )
 
@@ -4309,7 +4287,7 @@ class PcbHandler(Handler):
                 raise BadInput(
                     f"pcb: {refdes} has no stored footprint to override — "
                     "its pads are a synthesized bound, not real geometry",
-                    next="put(args={'op':'footprint','part':'<C-number>'}) "
+                    next='create {"path": "pcb/put", "op": "footprint", "part": "<C-number>"} '
                     "first, or author a design-local footprint",
                 )
             if add:
@@ -4317,8 +4295,8 @@ class PcbHandler(Handler):
                     raise BadInput(
                         f"pcb: {refdes} already has a pad {pad!r} — "
                         "pad numbers are unique per footprint",
-                        next=f"get(kind='pcb', id='{ref.slug}#{refdes}', "
-                        "view='pinout') lists pad numbers",
+                        next=f"{render_verb('get', 'pcb', id=f'{ref.slug}#{refdes}', view='pinout')}"
+                        " lists pad numbers",
                     )
                 # Re-adding a REMOVED catalog number stores the replace
                 # apply_pad_overrides documents: the catalog pad stays
@@ -4340,8 +4318,8 @@ class PcbHandler(Handler):
                     raise BadInput(
                         f"pcb: {refdes} has no pad {pad!r} — its footprint "
                         f"numbers {sorted(numbers)[:24]}",
-                        next=f"get(kind='pcb', id='{ref.slug}#{refdes}', "
-                        "view='pinout') lists pad numbers",
+                        next=f"{render_verb('get', 'pcb', id=f'{ref.slug}#{refdes}', view='pinout')}"
+                        " lists pad numbers",
                     )
                 catalog_numbers = {
                     str(p.get("number"))
@@ -4377,8 +4355,8 @@ class PcbHandler(Handler):
                         f"pcb: {refdes} pad {pad!r} carries net(s) "
                         f"{', '.join(nets)} — removing it would orphan "
                         "the pin's binding",
-                        next=f"args={{'op':'pin_remove','refdes':'{refdes}',"
-                        f"'pin':'{bound[0]}'}} to retire the pin first, "
+                        next=f'"op": "pin_remove", "refdes": "{refdes}", "pin": "{bound[0]}"'
+                        f" to retire the pin first, "
                         "or re-net it in a batch put's connections[]",
                     )
                 current[pad] = {"remove": True}
@@ -4388,8 +4366,8 @@ class PcbHandler(Handler):
                 raise BadInput(
                     f"pcb: {refdes} has no pad {pad!r} — its footprint "
                     f"numbers {sorted(numbers)[:24]}",
-                    next=f"get(kind='pcb', id='{ref.slug}#{refdes}', "
-                    "view='pinout') lists pad numbers",
+                    next=f"{render_verb('get', 'pcb', id=f'{ref.slug}#{refdes}', view='pinout')}"
+                    " lists pad numbers",
                 )
             if "drill" in patch:
                 pad_row = next(p for p in eff["pads"] if str(p.get("number")) == pad)
@@ -4399,8 +4377,7 @@ class PcbHandler(Handler):
                         "drill re-drills a plated through-hole pad only; an "
                         "SMD land has no drill to resize",
                         next="a NEW non-plated footprint hole is hole='add': "
-                        "args={'op':'pad','refdes':'<refdes>','hole':'add',"
-                        "'x':<mm>,'y':<mm>,'drill':<mm>}",
+                        '"op": "pad", "refdes": "<refdes>", "hole": "add", "x": "<mm>", "y": "<mm>", "drill": "<mm>"',
                     )
             merged = {**(current.get(pad) or {}), **patch}
             if current.get(pad) == merged:
@@ -4447,7 +4424,7 @@ class PcbHandler(Handler):
             + render_next_section(
                 [
                     (
-                        f"get(kind='pcb', id='{ref.slug}#{refdes}', view='pinout')",
+                        f"{render_verb('get', 'pcb', id=f'{ref.slug}#{refdes}', view='pinout')}",
                         "the pad's row and head reflect the stored overrides",
                     )
                 ]
@@ -4487,8 +4464,8 @@ class PcbHandler(Handler):
                 raise BadInput(
                     f"op='pad': {bad} does not combine with 'hole' — a hole "
                     "edit is its own call",
-                    next="args={'op':'pad','refdes':'J1','hole':'add','x':0.5,"
-                    "'y':0.0,'drill':1.0} or {'op':'pad','refdes':'J1',"
+                    next='"op": "pad", "refdes": "J1", "hole": "add", "x": 0.5, "y": 0.0, "drill": 1.0'
+                    " or {'op':'pad','refdes':'J1',"
                     "'hole':'2','remove':true}",
                 )
         revert = bool(args.get("revert"))
@@ -4501,8 +4478,8 @@ class PcbHandler(Handler):
                 raise BadInput(
                     "op='pad': revert does not combine with hole='add' — it "
                     "undoes stored overrides, it does not author holes",
-                    next="args={'op':'pad','refdes':'J1','hole':'<n>',"
-                    "'revert':true} drops an added hole",
+                    next='"op": "pad", "refdes": "J1", "hole": "<n>", "revert": true'
+                    " drops an added hole",
                 )
             hole_add = {}
             for key in ("x", "y", "drill"):
@@ -4523,8 +4500,7 @@ class PcbHandler(Handler):
                 if not math.isfinite(f) or (key == "drill" and f <= 0):
                     raise BadInput(
                         f"op='pad': hole='add' needs {key} as {label} (got {value!r})",
-                        next="args={'op':'pad','refdes':'J1','hole':'add',"
-                        "'x':0.5,'y':0.0,'drill':1.0}",
+                        next='"op": "pad", "refdes": "J1", "hole": "add", "x": 0.5, "y": 0.0, "drill": 1.0',
                     )
                 hole_add[key] = f
         else:
@@ -4532,15 +4508,14 @@ class PcbHandler(Handler):
                 if args.get(key) is not None:
                     raise BadInput(
                         f"op='pad': hole={hole!r} takes no {key}",
-                        next="args={'op':'pad','refdes':'J1','hole':'<n>',"
-                        "'remove':true}",
+                        next='"op": "pad", "refdes": "J1", "hole": "<n>", "remove": true',
                     )
             if not args.get("remove") and not revert:
                 raise BadInput(
                     f"op='pad': hole={hole!r} needs remove=true or "
                     "revert=true — moving a hole is out of scope",
-                    next="args={'op':'pad','refdes':'J1','hole':'<n>',"
-                    "'remove':true} — <n> is the hole_index view='pinout' "
+                    next='"op": "pad", "refdes": "J1", "hole": "<n>", "remove": true'
+                    " — <n> is the hole_index view='pinout' "
                     "prints",
                 )
             try:
@@ -4551,8 +4526,8 @@ class PcbHandler(Handler):
                 raise BadInput(
                     f"op='pad': hole must be 'add' or a 1-based hole_index "
                     f"(got {hole!r})",
-                    next=f"get(kind='pcb', id='{ref.slug}#{refdes}', "
-                    "view='pinout') lists footprint holes",
+                    next=f"{render_verb('get', 'pcb', id=f'{ref.slug}#{refdes}', view='pinout')}"
+                    " lists footprint holes",
                 )
 
         def apply(conn: Any) -> dict[str, Any]:
@@ -4568,14 +4543,14 @@ class PcbHandler(Handler):
             if instance is None:
                 raise NotFound(
                     f"pcb instance {refdes!r} not found in {ref.slug!r}",
-                    next=f"get(kind='pcb', id='{ref.slug}') lists this design's refdes",
+                    next=f"{render_verb('get', 'pcb', id=str(ref.slug))} lists this design's refdes",
                 )
             _key, fp, _source = self._footprint_of_instance(ref, instance)
             if not fp:
                 raise BadInput(
                     f"pcb: {refdes} has no stored footprint to edit holes on — "
                     "its pads are a synthesized bound, not real geometry",
-                    next="put(args={'op':'footprint','part':'<C-number>'}) "
+                    next='create {"path": "pcb/put", "op": "footprint", "part": "<C-number>"} '
                     "first, or author a design-local footprint",
                 )
             current = dict(instance.get("pad_overrides") or {})
@@ -4593,15 +4568,15 @@ class PcbHandler(Handler):
                     raise BadInput(
                         f"pcb: {refdes} has no catalog hole {restore_idx} — "
                         f"the footprint carries {len(catalog)}",
-                        next=f"get(kind='pcb', id='{ref.slug}#{refdes}', "
-                        "view='pinout') prints the footprint holes table",
+                        next=f"{render_verb('get', 'pcb', id=f'{ref.slug}#{refdes}', view='pinout')}"
+                        " prints the footprint holes table",
                     )
                 if restore_idx not in removed:
                     raise BadInput(
                         f"pcb: {refdes} catalog hole {restore_idx} is not "
                         "removed — there is nothing to restore",
-                        next=f"args={{'op':'pad','refdes':'{refdes}',"
-                        "'hole':'<n>','remove':true}} suppresses a standing "
+                        next=f'"op": "pad", "refdes": "{refdes}", "hole": "<n>", "remove": true'
+                        "} suppresses a standing "
                         "hole first (the effective index view='pinout' "
                         "prints)",
                     )
@@ -4631,11 +4606,11 @@ class PcbHandler(Handler):
                     raise BadInput(
                         f"pcb: {refdes} has {len(targets)} footprint hole(s) "
                         f"— hole {hole_index} is out of range",
-                        next=f"get(kind='pcb', id='{ref.slug}#{refdes}', "
-                        "view='pinout') lists hole_index"
+                        next=f"{render_verb('get', 'pcb', id=f'{ref.slug}#{refdes}', view='pinout')}"
+                        " lists hole_index"
                         + (
-                            f"; args={{'op':'pad','refdes':'{refdes}',"
-                            "'restore_hole':<catalog index>}} restores a "
+                            f'; "op": "pad", "refdes": "{refdes}", "restore_hole": "<catalog index>"'
+                            "} restores a "
                             f"removed one ({sorted(removed)})"
                             if removed
                             else ""
@@ -4676,7 +4651,7 @@ class PcbHandler(Handler):
             if not ok:
                 raise NotFound(
                     f"pcb instance {refdes!r} went away mid-edit",
-                    next=f"get(kind='pcb', id='{ref.slug}') lists this "
+                    next=f"{render_verb('get', 'pcb', id=str(ref.slug))} lists this "
                     "design's live refdes",
                 )
             n = len(padplace.pad_hole_targets(fp, current))
@@ -4735,7 +4710,7 @@ class PcbHandler(Handler):
             + render_next_section(
                 [
                     (
-                        f"get(kind='pcb', id='{ref.slug}#{refdes}', view='pinout')",
+                        f"{render_verb('get', 'pcb', id=f'{ref.slug}#{refdes}', view='pinout')}",
                         "the footprint holes table reflects the stored overrides",
                     )
                 ]
@@ -4775,7 +4750,7 @@ class PcbHandler(Handler):
             if layers is not None:
                 raise BadInput(
                     "op='stackup': give preset= or layers=, not both",
-                    next=f"args={{'op':'stackup','preset':'{preset_name}'}}",
+                    next=f'"op": "stackup", "preset": "{preset_name}"',
                 )
             if preset_name not in STACKUP_PRESETS:
                 raise BadInput(
@@ -4787,7 +4762,7 @@ class PcbHandler(Handler):
         elif args.get("ground") is not None:
             raise BadInput(
                 "op='stackup': ground= renames a preset's ground net; it needs preset=",
-                next="args={'op':'stackup','preset':'4l-two-sided','ground':'VSS'}",
+                next='"op": "stackup", "preset": "4l-two-sided", "ground": "VSS"',
             )
         try:
             stackup = pcb_ir.validate_stackup(layers)
@@ -4800,11 +4775,7 @@ class PcbHandler(Handler):
             raise BadInput(
                 str(exc),
                 next=(
-                    "args={'op':'stackup','layers':["
-                    "{'name':'F.Cu','role':'signal'},"
-                    "{'name':'In1.Cu','role':'plane','plane_net':'GND'},"
-                    "{'name':'In2.Cu','role':'signal'},"
-                    "{'name':'B.Cu','role':'signal'}]}"
+                    '"op": "stackup", "layers": [{"name": "F.Cu", "role": "signal"}, {"name": "In1.Cu", "role": "plane", "plane_net": "GND"}, {"name": "In2.Cu", "role": "signal"}, {"name": "B.Cu", "role": "signal"}]'
                 ),
             ) from exc
 
@@ -4830,7 +4801,7 @@ class PcbHandler(Handler):
                 f"stackup: {stranded} still carries copper or a plane "
                 "assignment on this board",
                 next=(
-                    "put(args={'op':'rip'}) to clear routed copper first, or "
+                    'create {"path": "pcb/put", "op": "rip"} to clear routed copper first, or '
                     "keep those layers in the stackup"
                 ),
             )
@@ -4948,8 +4919,7 @@ class PcbHandler(Handler):
                 raise BadInput(
                     "op='footprint' with args.footprint needs exactly one "
                     "args.part (the C-number to author it under)",
-                    next="put(kind='pcb', id='slug', args={'op':'footprint',"
-                    "'part':'C639448','footprint':{'pads':[...]}})",
+                    next='create {"path": "pcb/put", "id": "slug", "op": "footprint", "part": "C639448", "footprint": {"pads": []}}',
                 )
             lcsc = pcb_catalog.lcsc_id(parts[0]) or parts[0].upper()
             try:
@@ -4983,8 +4953,7 @@ class PcbHandler(Handler):
                 raise BadInput(
                     "op='footprint' with args.missing=True needs id= (a "
                     "board) — nothing to scan design-free",
-                    next="put(kind='pcb', id='<board>', args={'op':"
-                    "'footprint','missing':True})",
+                    next='create {"path": "pcb/put", "id": "<board>", "op": "footprint", "missing": true}',
                 )
             parts = self._board_missing_footprint_cnumbers(ref.id)
             if not parts:
@@ -4998,8 +4967,7 @@ class PcbHandler(Handler):
                 "args.parts (a list), args.missing=True to bulk-fetch a "
                 "board's uncached catalog parts, or args.footprint to "
                 "author one",
-                next="put(kind='pcb', id='slug', args={'op':'footprint',"
-                "'part':'C639448'})",
+                next='create {"path": "pcb/put", "id": "slug", "op": "footprint", "part": "C639448"}',
             )
         force = bool(args.get("force"))
         # Fetch first, outside any transaction (a network round-trip must
@@ -5212,8 +5180,8 @@ class PcbHandler(Handler):
         if built is None:
             raise BadInput(
                 f"pcb: {slug} has no board yet",
-                next="put(kind='pcb', id='slug', args={'components':[...],"
-                "'nets':[...]}) to create the design",
+                next='create {"path": "pcb/put", "id": "slug", "components": [], "nets": []}'
+                " to create the design",
             )
         blob, warnings, files, model = built
         layer_names = [str(l) for l in model["layers"]]
@@ -5301,9 +5269,15 @@ class PcbHandler(Handler):
             lines.append(
                 "\nNothing was uploaded or created. To place it (unpaid "
                 "order — the API has no cart or pay endpoint): "
-                "put(kind='pcb', id='" + slug + "', args={'op':'order','dry_run':False,"
-                "'confirm':'add-to-cart','shipping_address':{...},"
-                " ...same params})"
+                + render_verb(
+                    "put",
+                    "pcb",
+                    id=slug,
+                    op="order",
+                    dry_run=False,
+                    confirm="add-to-cart",
+                    shipping_address={},
+                )
             )
             return Response(body="\n".join(lines))
 
@@ -5313,9 +5287,7 @@ class PcbHandler(Handler):
             raise BadInput(
                 "pcb: op='order' with dry_run=False requires "
                 "confirm='add-to-cart' verbatim — nothing was sent",
-                next=f"put(kind='pcb', id='{slug}', args={{'op':'order',"
-                "'dry_run':False,'confirm':'add-to-cart','shipping_address'"
-                ":{...}}})",
+                next=f"{render_verb('put', 'pcb', id=slug, op='order', dry_run=False, confirm='add-to-cart', shipping_address={})}",
             )
         existing = self.store.pcb_load(ref.id)["board"] or {}
         prior = (existing.get("meta") or {}).get("jlc_order")
@@ -5493,8 +5465,7 @@ class PcbHandler(Handler):
             if self.store.fetch_refs_by_ids([ref_id]).get(ref_id) is None:
                 raise NotFound(
                     f"pcb id={ref_id} not found",
-                    next="re-resolve the design: get(kind='pcb', id='slug', "
-                    "view='log')",
+                    next='re-resolve the design: get {"path": "pcb/get", "id": "slug", "view": "log"}',
                 )
             return render_event_log(self.store, ref_id)
         if view in ("links", "raw"):
@@ -5506,8 +5477,7 @@ class PcbHandler(Handler):
             if ref is None:
                 raise NotFound(
                     f"pcb id={ref_id} not found",
-                    next="re-resolve the design: get(kind='pcb', id='slug', "
-                    f"view={view!r})",
+                    next=f"re-resolve the design: {render_verb('get', 'pcb', id='slug', view=view)}",
                 )
             if view == "raw":
                 from precis.handlers._raw_render import render_raw
@@ -5601,15 +5571,14 @@ class PcbHandler(Handler):
             if not (a and b):
                 raise BadInput(
                     "view='proximity' needs args.a and args.b (refdes)",
-                    next="get(kind='pcb', id='slug', view='proximity', "
-                    "args={'a':'U1','b':'C1'})",
+                    next='get {"path": "pcb/get", "id": "slug", "view": "proximity", "a": "U1", "b": "C1"}',
                 )
             try:
                 pr = eyes.proximity(graph, a, b)
             except KeyError as exc:
                 raise BadInput(
                     str(exc),
-                    next="get(kind='pcb', id='slug') lists this design's refdes",
+                    next='get {"path": "pcb/get", "id": "slug"} lists this design\'s refdes',
                 ) from exc
             return Response(body=f"{a} ↔ {b}: {pr['gap_mm']:g} mm (centroid)")
         if view == "trace":
@@ -5617,15 +5586,14 @@ class PcbHandler(Handler):
             if not net:
                 raise BadInput(
                     "view='trace' needs args.net (a net name)",
-                    next="get(kind='pcb', id='slug', view='trace', "
-                    "args={'net':'I2C_SCL'})",
+                    next='get {"path": "pcb/get", "id": "slug", "view": "trace", "net": "I2C_SCL"}',
                 )
             try:
                 tr = eyes.trace(graph, net)
             except KeyError as exc:
                 raise BadInput(
                     str(exc),
-                    next="get(kind='pcb', id='slug') lists this design's net names",
+                    next='get {"path": "pcb/get", "id": "slug"} lists this design\'s net names',
                 ) from exc
             path = " → ".join(
                 f"{p['net']}" + (f" (via {p['via']})" if p["via"] != "—" else "")
@@ -5638,9 +5606,7 @@ class PcbHandler(Handler):
         if not measures:
             return Response(
                 body="no measures on this design\n\nNext: add them via "
-                "put(kind='pcb', id='slug', args={'measures':[{'metric':"
-                "'separation','operands':[{'role':'sensitive'},{'role':'noisy'}],"
-                "'goal':10,'strength':'soft','reason':'keep the opamp off the FET'}]})"
+                'create {"path": "pcb/put", "id": "slug", "measures": [{"metric": "separation", "operands": [{"role": "sensitive"}, {"role": "noisy"}], "goal": 10, "strength": "soft", "reason": "keep the opamp off the FET"}]}'
             )
         results = eyes.evaluate_measures(
             graph,
@@ -6237,8 +6203,8 @@ class PcbHandler(Handler):
                 "fall back to SYNTHESIZED land patterns (bounds, not the real "
                 f"part): {', '.join(missing[:8])}"
                 + ("…" if len(missing) > 8 else "")
-                + f" (put(kind='pcb', id={slug!r}, args={{'op':"
-                "'footprint','missing':True}) bulk-fetches every one)"
+                + f" ({render_verb('put', 'pcb', id=slug, op='footprint', missing=True)}"
+                " bulk-fetches every one)"
             )
         # `board_pads` (module docstring, verbatim) "contributes nothing"
         # for an instance with no cached footprint, and — per PIN — nothing
@@ -6438,8 +6404,8 @@ class PcbHandler(Handler):
         built = self._fab_zip(ref_id, slug, allow_synthesized=allow_synthesized)
         if built is None:
             return Response(
-                body="no board yet\n\nNext: put(kind='pcb', id='slug', "
-                "args={'components':[...],'nets':[...]}) to create the design."
+                body='no board yet\n\nNext: create {"path": "pcb/put", "id": "slug", "components": [], "nets": []}'
+                " to create the design."
             )
         blob, warnings, files, model = built
         pads, drills, copper = model["pads"], model["drills"], model["copper"]
@@ -6484,8 +6450,8 @@ class PcbHandler(Handler):
         built = self._fab_zip(ref_id, slug)
         if built is None:
             return Response(
-                body="no board yet\n\nNext: put(kind='pcb', id='slug', "
-                "args={'components':[...],'nets':[...]}) to create the design."
+                body='no board yet\n\nNext: create {"path": "pcb/put", "id": "slug", "components": [], "nets": []}'
+                " to create the design."
             )
         blob, warnings, _files, _model = built
         export_model = self._export_model(ref_id)
@@ -6536,8 +6502,9 @@ class PcbHandler(Handler):
         if warns:
             head += "\n" + "\n".join(f"⚠️  {w}" for w in warns)
         head += (
-            "\n\nNext: put(kind='pcb', id='" + slug + "', args={'op':'order'}) "
-            "dry-runs the JLCPCB order; the BOM/CPL attach at checkout."
+            "\n\nNext: "
+            + render_verb("put", "pcb", id=slug, op="order")
+            + " dry-runs the JLCPCB order; the BOM/CPL attach at checkout."
         )
         return Response(body=head)
 
@@ -6565,14 +6532,12 @@ class PcbHandler(Handler):
             )
         except pcb_gerber.SynthesizedPadError as exc:
             raise BadInput(
-                f"pcb: {exc} For a preview-only export: get(kind='pcb', "
-                f"id='{slug}', view='gerber', "
-                "args={'allow_synthesized': True}); view='fab' and "
+                f"pcb: {exc} For a preview-only export: {render_verb('get', 'pcb', id=str(slug), view='gerber', allow_synthesized=True)}"
+                "; view='fab' and "
                 "op='order' never accept it — they feed a real order. "
-                "view='svg' args={'level':'fab'} inspects the board as "
+                'view=\'svg\' "level": "fab" inspects the board as '
                 "gerbers without exporting it.",
-                next=f"cache the real footprint first: put(kind='pcb', "
-                f"id='{slug}', args={{'op':'footprint','part':'<lcsc>'}})",
+                next=f"cache the real footprint first: {render_verb('put', 'pcb', id=str(slug), op='footprint', part='<lcsc>')}",
             ) from exc
         return pcb_gerber.zip_fab(files), warnings, files, model
 
@@ -6674,16 +6639,15 @@ class PcbHandler(Handler):
             )
         except pcb_gerber.SynthesizedPadError as exc:
             raise BadInput(
-                f"pcb: {exc} Use view='svg' args={{'level':'fab'}} to inspect "
+                f'pcb: {exc} Use view=\'svg\' "level": "fab" to inspect '
                 "the board without exporting it.",
-                next=f"put(kind='pcb', id='{slug}', args={{'op':'footprint', "
-                "'parts':[...]}}) caches the real footprints",
+                next=f"{render_verb('put', 'pcb', id=slug, op='footprint', parts=[])} caches the real footprints",
             ) from exc
         except ValueError as exc:  # a name the record separator cannot carry
             raise BadInput(
                 f"pcb: cannot write .epro2: {exc}",
                 next=f"rename the net or part the message names: "
-                f"put(kind='pcb', id='{slug}', args={{'nets':[...]}})",
+                f"{render_verb('put', 'pcb', id=str(slug), nets=[])}",
             ) from exc
         return EproBuild(
             slug=slug,
@@ -6716,9 +6680,7 @@ class PcbHandler(Handler):
         if report is not None and not isinstance(report, bool):
             raise BadInput(
                 f"op='import_epro' args.report must be a bool, got {report!r}",
-                next=f"put(kind='pcb', id='{slug}', args={{'op':'import_epro', "
-                "'source':'export:<board slug>', 'report':True}}) returns "
-                "the intake census",
+                next=f"{render_verb('put', 'pcb', id=slug, op='import_epro', source='export:<board slug>', report=True)} returns the intake census",
                 options=["True"],
             )
         source = str(args.get("source") or "").strip()
@@ -6728,8 +6690,7 @@ class PcbHandler(Handler):
                 f"op='import_epro' needs source='export:<board slug>', got {source!r}; "
                 "a real .epro2 file imports with the CLI: "
                 "precis pcb import-epro <file> --slug <slug>",
-                next=f"put(kind='pcb', id='{slug}', args={{'op':'fork', "
-                "'from':'<existing board slug>'}}) copies a board losslessly",
+                next=f"{render_verb('put', 'pcb', id=slug, op='fork', from_='<existing board slug>')} copies a board losslessly",
                 options=["export:<board slug>"],
             )
         if report:
@@ -6737,16 +6698,15 @@ class PcbHandler(Handler):
         if src_slug == slug:
             raise BadInput(
                 f"op='import_epro' writes a NEW board; id={slug!r} is its source",
-                next=f"put(kind='pcb', id='{slug}-fork', args={{'op':'fork', "
-                f"'from':'{src_slug}'}})",
+                next=f"{render_verb('put', 'pcb', id=f'{slug}-fork', args={'op': 'fork', 'from': str(src_slug)})}",
             )
         resolve_live_slug_ref(self.store, kind="pcb", id=src_slug)
         raise BadInput(
             "op='import_epro' refuses a board-to-board copy — the .epro2 "
             "round-trip drops part/LCSC fields, routed copper and nets "
             "under two pins",
-            next=f"put(kind='pcb', id='{slug}', args={{'op':'fork', "
-            f"'from':'{src_slug}'}}) copies the board losslessly",
+            next=f"{render_verb('put', 'pcb', id=str(slug), args={'op': 'fork', 'from': str(src_slug)})}"
+            f" copies the board losslessly",
         )
 
     def _import_epro_census(self, slug: str, src_slug: str) -> Response:
@@ -6766,7 +6726,7 @@ class PcbHandler(Handler):
         if build is None:
             raise BadInput(
                 f"pcb {src_slug!r} has no board yet; there is nothing to export",
-                next=f"get(kind='pcb', id='{src_slug}') shows what it holds",
+                next=f"{render_verb('get', 'pcb', id=str(src_slug))} shows what it holds",
             )
         existing = self.store.get_ref(kind="pcb", id=slug)
         try:
@@ -6783,16 +6743,16 @@ class PcbHandler(Handler):
         except EproError as exc:
             raise BadInput(
                 f"the export of {src_slug!r} does not read back: {exc}",
-                next=f"get(kind='pcb', id='{src_slug}', view='epro', "
-                "args={'verify': True}) names what the file loses",
+                next=f"{render_verb('get', 'pcb', id=str(src_slug), view='epro', verify=True)}"
+                " names what the file loses",
             ) from exc
         except EproImportError as exc:
             # A taken slug, a non-epro target for the update census, or a
             # board precis cannot hold — the importer's own message says which.
             raise BadInput(
                 f"op='import_epro': {exc}",
-                next=f"put(kind='pcb', id='{slug}', args={{'op':'import_epro', "
-                f"'source':'export:{src_slug}', 'report':True}}) with a free "
+                next=f"{render_verb('put', 'pcb', id=str(slug), op='import_epro', source=f'export:{src_slug}', report=True)}"
+                f" with a free "
                 "slug (an existing non-epro board cannot be censused)",
             ) from exc
         lines = [
@@ -6807,8 +6767,7 @@ class PcbHandler(Handler):
             + render_next_section(
                 [
                     (
-                        f"put(kind='pcb', id='{slug}', args={{'op':'fork', "
-                        f"'from':'{src_slug}'}})",
+                        f"{render_verb('put', 'pcb', id=str(slug), args={'op': 'fork', 'from': str(src_slug)})}",
                         f"copy {src_slug} losslessly",
                     )
                 ]
@@ -6839,10 +6798,7 @@ class PcbHandler(Handler):
         op refuses a board copy and points here (gr519745); the importer
         is for EasyEDA interop only (CLI / web upload)."""
         src = str(args.get("from") or "").strip()
-        example = (
-            f"put(kind='pcb', id='{slug}', args={{'op':'fork', "
-            "'from':'<existing board slug or pb<id>>'}})"
-        )
+        example = f"{render_verb('put', 'pcb', id=slug, op='fork', from_='<existing board slug or pb<id>>')}"
         if not src:
             raise BadInput(
                 "op='fork' needs from='<board slug>'",
@@ -6851,8 +6807,7 @@ class PcbHandler(Handler):
         if src == slug:
             raise BadInput(
                 f"op='fork' writes a NEW board; id={slug!r} is its source",
-                next=f"put(kind='pcb', id='{slug}-fork', args={{'op':'fork', "
-                f"'from':'{src}'}})",
+                next=f"{render_verb('put', 'pcb', id=f'{slug}-fork', args={'op': 'fork', 'from': str(src)})}",
             )
         src_ref = resolve_live_slug_ref(self.store, kind="pcb", id=src)
         owner = self.store.live_slug_owner(slug)
@@ -6862,8 +6817,7 @@ class PcbHandler(Handler):
             raise BadInput(
                 f"op='fork' writes a NEW board; slug {slug!r} is taken "
                 f"by a live {owner.kind} ref",
-                next=f"put(kind='pcb', id='{slug}-2', args={{'op':'fork', "
-                f"'from':'{src}'}})",
+                next=f"{render_verb('put', 'pcb', id=f'{slug}-2', args={'op': 'fork', 'from': str(src)})}",
             )
         ttl = (title or f"{src_ref.title} (fork)").strip() or slug
         dry_run = bool(args.get("dry_run"))
@@ -6896,7 +6850,7 @@ class PcbHandler(Handler):
             *[f"{table}: {n}" for table, n in counts.items() if n],
             f"title: {ttl}",
             f"provenance: derived-from → {src}; meta.forked_from stamped",
-            f"Next: get(kind='pcb', id='{slug}').",
+            f"Next: {render_verb('get', 'pcb', id=str(slug))}.",
         ]
         return Response(body="\n".join(lines))
 
@@ -6988,8 +6942,8 @@ class PcbHandler(Handler):
         build = self.epro_build(ref_id, allow_synthesized=allow_synthesized)
         if build is None:
             return Response(
-                body="no board yet\n\nNext: put(kind='pcb', id='slug', "
-                "args={'components':[...],'nets':[...]}) to create the design."
+                body='no board yet\n\nNext: create {"path": "pcb/put", "id": "slug", "components": [], "nets": []}'
+                " to create the design."
             )
         slug, model, warnings = build.slug, build.model, build.warnings
         exported, blob = build.exported, build.blob
@@ -7058,9 +7012,9 @@ class PcbHandler(Handler):
         else:
             head += (
                 "\nThe file is on the server, not readable through the MCP; "
-                "args={'verify': true} re-reads it and diffs it against the board, "
-                f"and put(kind='pcb', id='<new-slug>', args={{'op': 'fork', "
-                f"'from': '{slug}'}}) copies the board losslessly."
+                '"verify": true re-reads it and diffs it against the board, '
+                f"and {render_verb('put', 'pcb', id='<new-slug>', args={'op': 'fork', 'from': str(slug)})}"
+                f" copies the board losslessly."
             )
         listing = "\n".join(sorted(exported.files))
         return Response(body=head + "\n\n```\n" + listing + "\n```")
@@ -7151,7 +7105,7 @@ class PcbHandler(Handler):
         if not runs:
             return Response(
                 body="no topo-place runs on this design — "
-                "put(args={'op':'place','placer':'topo'}) runs one, then "
+                'create {"path": "pcb/put", "op": "place", "placer": "topo"} runs one, then '
                 "read it back here"
             )
         run = _topo_pick(runs, args.get("run"))
@@ -7177,7 +7131,7 @@ class PcbHandler(Handler):
         raise BadInput(
             f"pcb: topo part {part!r} unknown",
             options=["summary", "pairs", "elites", "svg", "route"],
-            next="get(kind='pcb', id='<slug>', view='topo', args={'part':'pairs'})",
+            next='get {"path": "pcb/get", "id": "<slug>", "view": "topo", "part": "pairs"}',
         )
 
     def _render_frames(self, ref_id: int, args: dict[str, Any]) -> Response:
@@ -7225,7 +7179,7 @@ class PcbHandler(Handler):
                 raise NotFound(
                     f"no {'instance' if arg == 'refdes' else 'net'} {name!r} "
                     f"on board {slug}",
-                    next=f"get(kind='pcb', id='{slug}') for the netlist TOC",
+                    next=f"{render_verb('get', 'pcb', id=str(slug))} for the netlist TOC",
                 )
             fr = tr.maker_frame(entities[name])
             if fr is None:
@@ -7259,7 +7213,7 @@ class PcbHandler(Handler):
         for f in tr.children.get(None, []):
             lines.append(f"  {pcb_frames.line(f, tr.ws)}")
         lines.append(
-            "asks: args={'refdes': '<refdes>'|'net': '<name>'|'frame': '<key|id>'}"
+            'asks: "refdes": "<refdes>" or "net": "<name>" or "frame": "<key|id>"'
         )
         return Response(body="\n".join(lines))
 
@@ -7273,8 +7227,7 @@ class PcbHandler(Handler):
         if ref is None:
             raise NotFound(
                 f"pcb id={ref_id} not found",
-                next="re-resolve the design: get(kind='pcb', id='slug', "
-                "view='congestion')",
+                next='re-resolve the design: get {"path": "pcb/get", "id": "slug", "view": "congestion"}',
             )
         last_route = (ref.meta or {}).get("last_route")
         if not last_route:
@@ -7540,9 +7493,8 @@ class PcbHandler(Handler):
             return Response(
                 body="no plane assignments yet"
                 + "".join(f"\nnote: {n}" for n in notes)
-                + "\n\nNext: put(kind='pcb', id='slug', args={'op':'stackup',"
-                "'preset':'4l-two-sided'}) or args={'op':'plane_net',"
-                "'layer':'In1.Cu','net':'GND'}"
+                + '\n\nNext: create {"path": "pcb/put", "id": "slug", "op": "stackup", "preset": "4l-two-sided"}'
+                ' or "op": "plane_net", "layer": "In1.Cu", "net": "GND"'
             )
 
         def area_text(region: Any) -> str:
@@ -7758,7 +7710,7 @@ class PcbHandler(Handler):
         if not stackup:
             return Response(
                 body="no stackup stored for this board\n\nNext: "
-                "put(kind='pcb', id='slug', args={'op':'stackup','layers':[...]})"
+                'create {"path": "pcb/put", "id": "slug", "op": "stackup", "layers": []}'
             )
         planes = self.store.pcb_planes_list(ref_id)
         assignments, notes = pcb_planes.resolve_assignments(
@@ -7909,9 +7861,7 @@ class PcbHandler(Handler):
                     raise BadInput(
                         f"view='footprints': cached row {lcsc} cannot "
                         f"round-trip through op='footprint' — {exc}",
-                        next=f"re-author it directly: put(kind='pcb', "
-                        f"args={{'op':'footprint','part':{lcsc!r},"
-                        f"'footprint':{{'pads':[...]}}}})",
+                        next=f"re-author it directly: {render_verb('put', 'pcb', op='footprint', part=lcsc, footprint={'pads': []})}",
                     ) from exc
             missing = [
                 lcsc for lcsc, row in sorted(rows_by_lcsc.items()) if row is None
@@ -7926,7 +7876,7 @@ class PcbHandler(Handler):
         if fmt:
             raise BadInput(
                 f"view='footprints' format={fmt!r} is unknown",
-                next="args={'format':'json'} exports the cached rows as one "
+                next='"format": "json" exports the cached rows as one '
                 "JSON document; omit format= for the table",
             )
         # Per PIN, not per cache row: a cached footprint whose pin names do
@@ -8036,8 +7986,8 @@ class PcbHandler(Handler):
         )
         if n_cached < len(catalog):
             head += (
-                "\n\nNext: put(kind='pcb', id='slug', args={'op':'footprint',"
-                "'part':'<C-number>'}) for each uncached part"
+                '\n\nNext: create {"path": "pcb/put", "id": "slug", "op": "footprint", "part": "<C-number>"}'
+                " for each uncached part"
             )
         if mismatch_note:
             head += "\n\n" + mismatch_note
@@ -8260,8 +8210,8 @@ class PcbHandler(Handler):
         design = self.store.pcb_load(ref_id)
         if design["board"] is None:
             return Response(
-                body="no board yet\n\nNext: put(kind='pcb', id='slug', "
-                "args={'components':[...],'nets':[...]}) to create the design."
+                body='no board yet\n\nNext: create {"path": "pcb/put", "id": "slug", "components": [], "nets": []}'
+                " to create the design."
             )
         ran = self._drc_run(ref_id, design, reuse=not args.get("fresh"))
         if ran is None:
@@ -8285,8 +8235,8 @@ class PcbHandler(Handler):
                 f"\n{n_synth} part(s) have no cached footprint — checked at a "
                 "synthesized bound (see the synthesized_footprint finding(s) "
                 "below); their DRC results are not a verdict — "
-                "put(kind='pcb', id='<board>', args={'op':'footprint',"
-                "'missing':True}) bulk-fetches them"
+                'create {"path": "pcb/put", "id": "<board>", "op": "footprint", "missing": true}'
+                " bulk-fetches them"
             )
         if pads_only:
             # State the scope EXPLICITLY (round-4 contract) so a clean
@@ -8397,8 +8347,8 @@ class PcbHandler(Handler):
         design = self.store.pcb_load(ref_id)
         if design["board"] is None:
             return Response(
-                body="no board yet\n\nNext: put(kind='pcb', id='slug', "
-                "args={'components':[...],'nets':[...]}) to create the design."
+                body='no board yet\n\nNext: create {"path": "pcb/put", "id": "slug", "components": [], "nets": []}'
+                " to create the design."
             )
         phase = phase_arg or self._design_phase(design)
         ran = self._drc_run(
@@ -8490,7 +8440,7 @@ class PcbHandler(Handler):
         if n_unrouted:
             head += (
                 f"\n{n_unrouted} net(s) unrouted — expected before routing "
-                "(args={'rule':'unrouted'} lists them)"
+                '("rule": "unrouted" lists them)'
             )
         # The same tallies ``view='drc'`` carries (gr521606): over the
         # reported set — the netlist-collapsed unrouted rows already got
@@ -8677,7 +8627,7 @@ class PcbHandler(Handler):
                     "fix meta.process to name a process matching the "
                     "stackup's layer count"
                     if (board.get("meta") or {}).get("process")
-                    else "args={'op':'stackup','preset':'4l-two-sided'} — v1 "
+                    else '"op": "stackup", "preset": "4l-two-sided" — v1 '
                     "supports 2- or 4-layer boards"
                 ),
             ) from exc
@@ -8884,8 +8834,7 @@ class PcbHandler(Handler):
                 raise BadInput(
                     f"pcb: this change would leave an invalid board: {shown}{more}",
                     next=(
-                        "omit x/y for those parts and run put(args={'op':"
-                        "'place'}), or give poses clear of the named parts. "
+                        'omit x/y for those parts and run create {"path": "pcb/put", "op": "place"}, or give poses clear of the named parts. '
                         "Nothing was changed."
                     ),
                 )
@@ -8983,8 +8932,7 @@ class PcbHandler(Handler):
         if len(errors) > _GERBER_BANNER_FINDINGS:
             lines.append(f"  … {len(errors) - _GERBER_BANNER_FINDINGS} more")
         lines.append(
-            f"Full list: get(kind='pcb', id='{slug}', view='check', "
-            "args={'phase': 'fab'})"
+            f"Full list: {render_verb('get', 'pcb', id=str(slug), view='check', phase='fab')}"
         )
         return "\n".join(lines), len(errors)
 
@@ -9017,7 +8965,7 @@ class PcbHandler(Handler):
             if not graph["instances"]:
                 return Response(
                     body="no parts on this design yet — nothing to sketch\n\n"
-                    "Next: put(kind='pcb', id='slug', args={'components':[...]})"
+                    'Next: create {"path": "pcb/put", "id": "slug", "components": []}'
                 )
             # `_build_ir` lays the resolved snapshot over the graph, as the
             # pcb_route job does: stored sketch keys are endpoint pins of
@@ -9058,8 +9006,8 @@ class PcbHandler(Handler):
         board = design["board"]
         if board is None:
             return Response(
-                body="no board yet\n\nNext: put(kind='pcb', id='slug', "
-                "args={'components':[...],'nets':[...]}) to create the design."
+                body='no board yet\n\nNext: create {"path": "pcb/put", "id": "slug", "components": [], "nets": []}'
+                " to create the design."
             )
         layer_names = [str(layer.get("name")) for layer in board["stackup"]]
         model: dict[str, Any] = {
@@ -9104,18 +9052,16 @@ class PcbHandler(Handler):
             raise BadInput(
                 "pcb: no generators on this design — view='capability' needs "
                 "a generators:[...] call (e.g. 'ewod_pad_array') applied first",
-                next="put(kind='pcb', id='slug', args={'generators':[{'name':"
-                "'ARR1','generator':'ewod_pad_array','params':{'grid':[9,9]}}]})",
+                next='create {"path": "pcb/put", "id": "slug", "generators": [{"name": "ARR1", "generator": "ewod_pad_array", "params": {"grid": [9, 9]}}]}',
             )
         name = str(args.get("name") or "").strip()
         if not name:
             if len(gens) > 1:
                 raise BadInput(
                     f"pcb: {len(gens)} generators on this design — pass "
-                    f"args={{'name': ...}}, one of {sorted(gens)}",
+                    f'"name": "<name>", one of {sorted(gens)}',
                     options=sorted(gens),
-                    next="get(kind='pcb', id='slug', view='capability', "
-                    "args={'name':'<generator name>'})",
+                    next='get {"path": "pcb/get", "id": "slug", "view": "capability", "name": "<generator name>"}',
                 )
             name = next(iter(gens))
         elif name not in gens:
@@ -9487,7 +9433,7 @@ class PcbHandler(Handler):
         if assembled is None:
             raise BadInput(
                 "PCB inspection needs a board",
-                next=f"get(kind='pcb', id={slug!r})",
+                next=f"{render_verb('get', 'pcb', id=slug)}",
             )
         model, _warnings = assembled
         design = self.store.pcb_load(ref_id)
@@ -9562,13 +9508,13 @@ class PcbHandler(Handler):
                 raise BadInput(
                     f"view='svg' args.bbox must be [x0, y0, x1, y1] in mm, "
                     f"got {raw_bbox!r}",
-                    next="args={'bbox':[0, 0, 20, 10]} (x0, y0, x1, y1 in mm)",
+                    next='"bbox": [0, 0, 20, 10] (x0, y0, x1, y1 in mm)',
                 ) from None
             if len(vals) != 4 or not (vals[0] < vals[2] and vals[1] < vals[3]):
                 raise BadInput(
                     f"view='svg' args.bbox needs [x0, y0, x1, y1] with "
                     f"x0<x1 and y0<y1, got {raw_bbox!r}",
-                    next="args={'bbox':[0, 0, 20, 10]} (x0<x1, y0<y1)",
+                    next='"bbox": [0, 0, 20, 10] (x0<x1, y0<y1)',
                 )
             scope["bbox"] = tuple(vals)
             if raw_refdes:
@@ -9577,7 +9523,7 @@ class PcbHandler(Handler):
                     "alternatives — pass one or the other ('nets' may "
                     "join either, it only highlights)",
                     next="drop 'refdes' (keep bbox) or drop 'bbox' "
-                    "(use args={'refdes':['U1'], 'nets':['GND']})",
+                    '(use "refdes": ["U1"], "nets": ["GND"])',
                 )
         for key, raw in (("refdes", raw_refdes), ("nets", raw_nets)):
             if raw is None:
@@ -9587,9 +9533,7 @@ class PcbHandler(Handler):
             if not names:
                 raise BadInput(
                     f"view='svg' args.{key} needs at least one non-empty name",
-                    next=f"args={{'{key}':['U1']}}"
-                    if key == "refdes"
-                    else "args={'nets':['GND']}",
+                    next=f'"{key}": ["U1"]' if key == "refdes" else '"nets": ["GND"]',
                 )
             scope[key] = names
         margin = args.get("margin")
@@ -9599,12 +9543,12 @@ class PcbHandler(Handler):
             except (TypeError, ValueError):
                 raise BadInput(
                     f"view='svg' args.margin must be a mm number, got {margin!r}",
-                    next="args={'margin': 2}",
+                    next='"margin": 2',
                 ) from None
             if margin < 0:
                 raise BadInput(
                     f"view='svg' args.margin must be >= 0 mm, got {margin!r}",
-                    next="args={'margin': 2}",
+                    next='"margin": 2',
                 )
             scope["margin"] = margin
         return scope or None
@@ -9638,8 +9582,8 @@ class PcbHandler(Handler):
         assembled = self._fab_svg_model(ref_id, slug)
         if assembled is None:
             return Response(
-                body="no board yet\n\nNext: put(kind='pcb', id='slug', "
-                "args={'components':[...],'nets':[...]}) to create the design."
+                body='no board yet\n\nNext: create {"path": "pcb/put", "id": "slug", "components": [], "nets": []}'
+                " to create the design."
             )
         model, furniture_warnings = assembled
         pads = model["pads"]
@@ -9743,13 +9687,13 @@ class PcbHandler(Handler):
                 f"view='svg' fab scope: no {exc.kind} {exc.name!r} in the "
                 f"render{detail}",
                 options=options,
-                next=f"get(kind='pcb', id='{slug}') lists the design's refdes and nets",
+                next=f"{render_verb('get', 'pcb', id=str(slug))} lists the design's refdes and nets",
             ) from exc
         except gerber_view.UnsupportedGerber as exc:
             raise BadInput(
                 f"pcb: cannot render this fab set — {exc}",
                 next=[
-                    "get(kind='pcb', id='slug', view='svg') renders from the "
+                    'get {"path": "pcb/get", "id": "slug", "view": "svg"} renders from the '
                     "IR without the gerber round-trip",
                     "file a gripe — our own export produced gerbers the "
                     "viewer cannot parse",
@@ -9775,7 +9719,7 @@ class PcbHandler(Handler):
         if id is None:
             raise BadInput(
                 "pcb link needs id= (the design slug)",
-                next="link(kind='pcb', id='slug', target='<kind:id>')",
+                next='create {"path": "pcb/link", "id": "slug", "target": "<kind:id>"}',
             )
         target = require_link_target("pcb", target)
         validate_link_mode(mode)
@@ -9810,8 +9754,8 @@ class PcbHandler(Handler):
     ) -> Response:
         if id is None or not str(id).strip():
             raise BadInput(
-                "delete(kind='pcb') requires id= (the design slug)",
-                next="delete(kind='pcb', id='slug')",
+                'destroy {"path": "pcb/delete"} requires id= (the design slug)',
+                next='destroy {"path": "pcb/delete", "id": "slug"}',
             )
         ref = resolve_live_slug_ref(self.store, kind="pcb", id=str(id).strip())
         # ``reason=`` (gr523119): a design delete is a ref soft-delete, so
@@ -9833,8 +9777,8 @@ class PcbHandler(Handler):
         q = fold_match_all_q(q)
         if q is None or not str(q).strip():
             raise BadInput(
-                "search(kind='pcb') requires q=",
-                next="search(kind='pcb', q='I2C sensor node')",
+                'search {"t": "pcb"} requires q=',
+                next='search {"t": "pcb", "q": "I2C sensor node"}',
             )
         q = str(q)
         # Resolve once here — ``_card_search`` never embeds, so the vec the
@@ -9927,8 +9871,7 @@ class PcbHandler(Handler):
         designs = self.store.list_refs(kind="pcb", order_by="id_desc", limit=50)
         if not designs:
             return Response(
-                body="no pcb designs yet\n\nNext: put(kind='pcb', id='sensor-node', "
-                "args={'components': [...], 'nets': [...], 'connections': [...]})"
+                body='no pcb designs yet\n\nNext: create {"path": "pcb/put", "id": "sensor-node", "components": [], "nets": [], "connections": []}'
             )
         rows = [{"design": r.slug, "title": r.title} for r in designs]
         return Response(
@@ -10086,10 +10029,7 @@ class PcbHandler(Handler):
 
     @staticmethod
     def _preview_pins(args: dict[str, Any] | None) -> list[dict[str, Any]]:
-        hint = (
-            "get(kind='pcb', id='<board>#<REFDES>', view='pinout-preview', "
-            "args={'pins':[{'name':'CLK','pad':'2'}]})"
-        )
+        hint = 'get {"path": "pcb/get", "id": "<board>#<REFDES>", "view": "pinout-preview", "pins": [{"name": "CLK", "pad": "2"}]}'
         if not isinstance(args, dict) or set(args) != {"pins"}:
             raise BadInput("preview args accepts only required pins", next=hint)
         pins = args["pins"]
@@ -10129,7 +10069,7 @@ class PcbHandler(Handler):
         if instance is None:
             raise NotFound(
                 f"pcb instance {refdes!r} not found in this design",
-                next=f"get(kind='pcb', id={ref.slug!r})",
+                next=f"{render_verb('get', 'pcb', id=ref.slug)}",
             )
         lcsc = instance.get("part_lcsc")
         key, footprint, source = self._footprint_of_instance(ref, instance)
@@ -10214,10 +10154,9 @@ class PcbHandler(Handler):
         missing_hint = None
         if not footprint or not footprint.get("pads"):
             hint = (
-                f"put(kind='pcb', id={ref.slug!r}, "
-                f"args={{'op':'footprint', 'part':{key!r}}})"
+                f"{render_verb('put', 'pcb', id=ref.slug, op='footprint', part=key)}"
                 if lcsc
-                else "get(kind='skill', id='precis-pcb-help') — author footprints[] "
+                else 'get {"path": "skill/get", "id": "precis-pcb-help"} — author footprints[] '
                 f"for {key or 'this instance'}"
             )
             if not preview:
@@ -10225,7 +10164,7 @@ class PcbHandler(Handler):
                     body=head + f"geometry: unavailable (no stored pads)\nnext: {hint}"
                 )
             missing_hint = (
-                f"get(kind='pcb', id={ref.slug!r}, view='footprints') — inspect "
+                f"{render_verb('get', 'pcb', id=ref.slug, view='footprints')} — inspect "
                 "stored cache; no automatic fetch"
                 if lcsc
                 else hint
@@ -10234,7 +10173,7 @@ class PcbHandler(Handler):
         if preview and len(footprint.get("pads") or []) > 64:
             raise BadInput(
                 "preview exceeds 64 physical pad rows; no rows truncated",
-                next=f"get(kind='pcb', id='{ref.slug}#{refdes}', view='pinout')",
+                next=f"{render_verb('get', 'pcb', id=f'{ref.slug}#{refdes}', view='pinout')}",
             )
         neighbors = self.store.pcb_instance_neighbors(ref.id, refdes)
         stackup = (design.get("board") or {}).get("stackup") or []
@@ -10363,8 +10302,8 @@ class PcbHandler(Handler):
             )
         if removed_cat_holes:
             body += (
-                f"\nremoved catalog holes — args={{'op':'pad',"
-                f"'refdes':'{refdes}','restore_hole':<catalog_index>}} "
+                f'\nremoved catalog holes — "op": "pad", "refdes": "{refdes}", "restore_hole": "<catalog_index>"'
+                f" "
                 "restores one:\n"
             ) + render_agent_table(
                 [
@@ -10415,7 +10354,7 @@ class PcbHandler(Handler):
         if instance is None:
             raise NotFound(
                 f"pcb instance {refdes!r} not found in this design",
-                next=f"get(kind='pcb', id={ref.slug!r})",
+                next=f"{render_verb('get', 'pcb', id=ref.slug)}",
             )
         lcsc = instance.get("part_lcsc")
         key = str(lcsc or instance.get("footprint") or "")
@@ -10433,10 +10372,9 @@ class PcbHandler(Handler):
                 f"footprint: {key or 'unavailable'}; {source}\n"
             )
             hint = (
-                f"put(kind='pcb', id={ref.slug!r}, "
-                f"args={{'op':'footprint', 'part':{key!r}}})"
+                f"{render_verb('put', 'pcb', id=ref.slug, op='footprint', part=key)}"
                 if lcsc
-                else "get(kind='skill', id='precis-pcb-help') — author footprints[] "
+                else 'get {"path": "skill/get", "id": "precis-pcb-help"} — author footprints[] '
                 f"for {key or 'this instance'}"
             )
             return Response(
@@ -10515,7 +10453,7 @@ class PcbHandler(Handler):
         if nb is None:
             raise NotFound(
                 f"pcb instance {refdes!r} not found in this design",
-                next="get(kind='pcb', id='slug') lists this design's refdes",
+                next='get {"path": "pcb/get", "id": "slug"} lists this design\'s refdes',
             )
         rows = [
             {
@@ -10591,7 +10529,7 @@ class PcbHandler(Handler):
         if net is None:
             raise NotFound(
                 f"pcb net {name!r} not found in this design",
-                next="get(kind='pcb', id='slug') lists this design's net names",
+                next='get {"path": "pcb/get", "id": "slug"} lists this design\'s net names',
             )
         rows = [
             {"refdes": m["refdes"], "pin": m["pin"], "tags": ",".join(m["tags"]) or "—"}

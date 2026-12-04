@@ -9,7 +9,7 @@ answers:
   - what do I do when find= matches more than one place?
   - how do I preview an edit without committing it?
   - how do I edit a Python function by its qualname?
-applies-to: edit (kind='markdown'|'plaintext'|'tex'|'python')
+applies-to: the create tool, path <kind>/edit (markdown, plaintext, tex, python)
 status: active
 tags: [verbs]
 kinds: [markdown, plaintext, tex, python]
@@ -18,9 +18,9 @@ scope: write
 
 # precis-edit-help — anchored region edits across file kinds
 
-Project prose lives in the memory mesh: find the project hub with `search(kind='memory', tags=['project:<slug>'])`, then read its navigation links. Write linked memories or the bound draft; file kinds are import/export only. `meta.workspace` is the export home. Compile/export a draft only when requested. See [[precis-memory-help]] and [[precis-draft-help]].
+Project prose lives in the memory mesh: find the project hub with `search {"t": "memory", "tags": ["project:<slug>"]}`, then read its navigation links. Write linked memories or the bound draft; file kinds are import/export only. `meta.workspace` is the export home. Compile/export a draft only when requested. See [[precis-memory-help]] and [[precis-draft-help]].
 
-`edit` rewrites a region of an existing file. The grammar is identical
+`<kind>/edit`, sent through `create`, rewrites a region of an existing file. The grammar is identical
 across `markdown`, `plaintext`, `tex`, and `python`; only the
 post-edit validation differs.
 
@@ -46,11 +46,11 @@ naming that kind's actual accepted set. Draft uses `replace-content` to
 rewrite a block's own content while keeping its children, and `insert`
 (needs `find=`, `text=`, `where=`; refused without `find=`) to splice text
 next to an anchor inside a chunk — to add a new paragraph use
-`put(kind='draft', ..., args={'at': {'before': 'dc<id>'}})`.
+`create {"path": "draft/put", "id": "<draft-slug>", "text": "<new paragraph>", "at": {"before": "dc<id>"}}`.
 
 Address the chunk by the **handle** get/search hands you — `mc<id>` for a
 markdown chunk, `lc<id>` plaintext, `xc<id>` tex — and paste it straight into
-`id=`. Append a `~<selector>` to scope within it (`~L42`, `~L42-58`, a content
+`id`. Append a `~<selector>` to scope within it (`~L42`, `~L42-58`, a content
 slug, …).
 
 After a successful exact-handle `get` within the preceding hour (same
@@ -82,7 +82,11 @@ lands (relocated exact-hash run). Omit it to edit regardless.
 | finding | `replace`, `find-replace` |
 | fleet | `replace` |
 | learning | `replace` |
+| gripe | `replace`, `fix`, `summary` |
 
+Gripe's `replace` (or no mode) rewrites the title; `fix` and `summary`
+take their own keys (see [[precis-gripe-help]]). `"mode": "trust"` is
+the runtime's trust act on every kind, below.
 Todo's `replace` accepts `text=` (title) and/or `body=` (details).
 Pass quest's `replace` explicitly for content edits; its default
 `find-replace` is rejected. Memory also takes `ops=[{find,text,...}]`.
@@ -95,15 +99,7 @@ Paper and structure ignore `mode=` for metadata patches.
 ## Swap a word inside a paragraph
 
 ```python
-edit(
-    kind="markdown",
-    id="mc512",  # the chunk handle from get/search
-    mode="find-replace",
-    find="the",
-    before="over ",
-    after=" fence",
-    text="a",
-)
+create {"path": "markdown/edit", "id": "mc512", "mode": "find-replace", "find": "the", "before": "over ", "after": " fence", "text": "a"}  # the chunk handle from get/search
 ```
 
 `find=` is literal text. `before=` / `after=` are optional anchors —
@@ -120,40 +116,28 @@ replacement that changes the matched text.
 ## Drop one field from a structured entry
 
 ```python
-edit(
-    kind="plaintext",
-    id="refs.bib",
-    mode="find-replace",
-    find="doi     = {10.1111/ejn.12125}",
-    before="@article{tritsch2012dopaminergic,",
-    after="volume  = {35},",
-    text="",
-)
+create {"path": "plaintext/edit", "id": "refs.bib", "mode": "find-replace", "find": "doi     = {10.1111/ejn.12125}", "before": "@article{tritsch2012dopaminergic,", "after": "volume  = {35},", "text": ""}
 ```
 
 On a file kind, delete the match by passing an empty replacement:
 `mode='find-replace', find=…, text=''`. (`mode='delete'` with `find=`
 only is the memory/todo form — some clients mangle an empty string
 before the call reaches the server, which is why that mode exists
-there — and a file kind's edit refuses it.) The `delete` verb removes
+there — and a file kind's edit refuses it.) `destroy` with
+`<kind>/delete` removes
 a whole chunk, a `~L<a>-<b>` line range, or a python symbol; a whole
-file needs `args={'confirm': 'delete-file-<slug>'}` on `delete`. A
+file needs `"confirm": "delete-file-<slug>"` on that delete. A
 line or token inside a
-chunk is `edit`, not `delete` — see [[precis-delete-help]].
+chunk is `<kind>/edit`, not `<kind>/delete` — see [[precis-delete-help]].
 
 ## Rewrite a whole chunk, function, or paragraph
 ## Replace an entire region by its handle
 ## Overwrite one section of a file
 
 ```python
-edit(kind="markdown", id="<slug>~intro", mode="replace", text="<new region body>")
+create {"path": "markdown/edit", "id": "<slug>~intro", "mode": "replace", "text": "<new region body>"}
 
-edit(
-    kind="python",
-    id="precis::precis.cli.main",
-    mode="replace",
-    text="def main():\n    ...\n",
-)
+create {"path": "python/edit", "id": "precis::precis.cli.main", "mode": "replace", "text": "def main():\n    ...\n"}
 ```
 
 `mode='replace'` with `id='<slug>~<selector>'` rewrites one chunk.
@@ -163,14 +147,7 @@ With a bare `id='<slug>'` (no selector), it rewrites the whole file.
 ## Insert before or after a known string
 
 ```python
-edit(
-    kind="markdown",
-    id="notes--foo~intro",
-    mode="insert",
-    find="## Background",
-    where="before",
-    text="## Motivation\n\nWhy this matters.\n\n",
-)
+create {"path": "markdown/edit", "id": "notes--foo~intro", "mode": "insert", "find": "## Background", "where": "before", "text": "## Motivation\n\nWhy this matters.\n\n"}
 ```
 
 `mode='insert'` requires `find=`, `text=`, and `where='before'|'after'`.
@@ -178,26 +155,14 @@ edit(
 ## Append to the end of a file
 
 ```python
-edit(
-    kind="markdown",
-    id="notes--log",
-    mode="append",
-    text="\n## 2026-06-05\n\nAnother entry.\n",
-)
+create {"path": "markdown/edit", "id": "notes--log", "mode": "append", "text": "\n## 2026-06-05\n\nAnother entry.\n"}
 ```
 
 ## Rename an identifier across a file
 ## Bulk-change every occurrence
 
 ```python
-edit(
-    kind="python",
-    id="r/src/precis/cli.py",
-    mode="find-replace",
-    find="deprecated_call(",
-    text="new_call(",
-    match="all",
-)
+create {"path": "python/edit", "id": "r/src/precis/cli.py", "mode": "find-replace", "find": "deprecated_call(", "text": "new_call(", "match": "all"}
 ```
 
 `match='unique'` (default) requires exactly one hit. `match='first'`
@@ -208,9 +173,9 @@ with `nth=N` picks the Nth (1-indexed).
 ## Target a region by line number
 
 ```python
-edit(kind="plaintext", id="<slug>~L42", mode="replace", text="replacement line\n")
+create {"path": "plaintext/edit", "id": "<slug>~L42", "mode": "replace", "text": "replacement line\n"}
 
-edit(kind="markdown", id="<slug>~L42-58", mode="replace", text="<new region body>")
+create {"path": "markdown/edit", "id": "<slug>~L42-58", "mode": "replace", "text": "<new region body>"}
 ```
 
 `~L<n>` selects one line; `~L<n>-<m>` selects an inclusive line range.
@@ -224,20 +189,9 @@ refused if it changed; `delete` takes `base_sha=` too. Detail: `precis-python-he
 ## Rewrite one symbol without touching neighbours
 
 ```python
-edit(
-    kind="python",
-    id="precis::precis.cli.main",
-    mode="replace",
-    text="def main():\n    ...\n",
-)
+create {"path": "python/edit", "id": "precis::precis.cli.main", "mode": "replace", "text": "def main():\n    ...\n"}
 
-edit(
-    kind="python",
-    id="precis::precis.cli.MyClass.method",
-    mode="find-replace",
-    find="return x",
-    text="return x + 1",
-)
+create {"path": "python/edit", "id": "precis::precis.cli.MyClass.method", "mode": "find-replace", "find": "return x", "text": "return x + 1"}
 ```
 
 Python edits run `ast.parse` on the post-edit buffer. A `def`/`class`
@@ -248,31 +202,16 @@ check --fix` + `ruff format` run on the result.
 ## Dry-run before committing a risky change
 
 ```python
-edit(
-    kind="python",
-    id="r/src/precis/cli.py",
-    mode="find-replace",
-    find="deprecated_call(",
-    text="new_call(",
-    match="all",
-    dry_run=True,
-)
+create {"path": "python/edit", "id": "r/src/precis/cli.py", "mode": "find-replace", "find": "deprecated_call(", "text": "new_call(", "match": "all", "dry_run": true}
 
-edit(
-    kind="markdown",
-    id="notes--foo",
-    mode="find-replace",
-    find="draft",
-    text="final",
-    dry_run="full",
-)
+create {"path": "markdown/edit", "id": "notes--foo", "mode": "find-replace", "find": "draft", "text": "final", "dry_run": "full"}
 ```
 
 For file edits, `dry_run=True` (or `'diff'`) returns a unified diff. `dry_run='full'`
 returns the post-edit region with `> ` markers. Validation gates run
 during dry-run, so you see whether the edit *would* validate.
 
-For `kind='structure'`, `dry_run=True` returns the post-op scene TOC.
+For `structure`, `dry_run=True` returns the post-op scene TOC.
 See `precis-structure-help` for relax preview behavior.
 
 ## Check dependants before a ref edit
@@ -281,7 +220,7 @@ For store-backed kinds (`memory`, `finding`, `paper`), an `edit` dry-run
 appends a `## Dependants` block — the refs that rely on the target,
 walked to depth 2 — and the real ack ends with a `dependants: X shown
 of Y` line, marked `INCOMPLETE` when the walk was cut. Page the full
-set with `get(kind=..., id=N, view='dependants')`; an incomplete count
+set with `get {"path": "memory/get", "id": "me<N>", "view": "dependants"}` (the path is the ref's own kind); an incomplete count
 is not "no dependants". Edits never refuse on dependants — the block
 is review surface, not a gate.
 
@@ -310,8 +249,8 @@ Nearest matches in the region:
   L42  dopamine is a neurotransmitter   (88% similar)
 ```
 
-Next: copy the exact text from `get(kind='<kind>', id='<slug>~<sel>')`,
-or widen `id=` to a larger region.
+Next: copy the exact text from `get {"path": "markdown/get", "id": "<slug>~<sel>"}` (the file's own kind),
+or widen `id` to a larger region.
 
 ## When the post-edit buffer fails validation
 
@@ -334,14 +273,14 @@ Per-kind gates:
 
 ## edit vs put vs delete
 
-| You want to | Verb |
+| You want to | Path |
 |---|---|
-| Create a new file | `put(kind='<kind>', id='<slug>', text='...', mode='create')` |
-| Rewrite a region of an existing file | `edit` |
-| Remove a whole file or chunk | `delete` |
-| Remove one line or token | `edit` — file kinds: `mode='find-replace', find=…, text=''`; memory/todo: `mode='delete', find=…` |
+| Create a new file | `<kind>/put` with `"id": "<slug>"`, `"text": "..."`, `"mode": "create"` |
+| Rewrite a region of an existing file | `<kind>/edit` |
+| Remove a whole file or chunk | `<kind>/delete` (`destroy`) |
+| Remove one line or token | `<kind>/edit` — file kinds: `mode='find-replace', find=…, text=''`; memory/todo: `mode='delete', find=…` |
 
-`put` on a file kind is creation-only; use `edit` to modify.
+`<kind>/put` on a file kind is creation-only; use `<kind>/edit` to modify.
 
 `draft` (and `proposal`) chunks carry more `edit` params outside this
 shared grammar — `move=` (reorder/reparent a chunk), `cell=` (a table
@@ -356,19 +295,17 @@ not here.
 `hook` (see `precis-memory-help`), pres's BibTeX attribution fields
 (venue/date/authors/…, see `precis-pres-help`), or a draft registry `term`
 leaf's attribute bag (see `precis-draft-help`). For example,
-`edit(kind='memory', id=N, mode='replace', args={'meta': {'hook': 'Recall when choosing a retry policy'}})`
+`create {"path": "memory/edit", "id": "<N>", "mode": "replace", "meta": {"hook": "Recall when choosing a retry policy"}}`
 (top-level `meta=` still works but is deprecated).
 A kind whose edit handler doesn't declare it raises `BadInput` naming
 `meta` instead of silently swallowing the kwarg.
 
 `review='human'` (+ optional `verdict=`, default `'approved'`) records that
 you — the human — signed off on a chunk at its *current* text, e.g.
-`edit(kind='draft', id='dc12', args={'review': 'human'})`. Both are **draft-only**:
+`create {"path": "draft/edit", "id": "dc12", "review": "human"}`. Both are **draft-only**:
 a gripe/todo takes no verdict — record a resolution with
-`put(kind='gripe', id=N, text='resolved: <sha> — <how verified>',
-tags=['STATUS:done'])` (`precis-gripe-help`). `authoring='on'|'off'`
-is a draft-level (not chunk-level) toggle — `edit(kind='draft',
-id='<slug>', authoring='on')` — that lets the `cites`/`structure` review
+`create {"path": "gripe/put", "id": "<N>", "text": "resolved: <sha> — <how verified>", "tags": ["STATUS:done"]}` (`precis-gripe-help`). `authoring='on'|'off'`
+is a draft-level (not chunk-level) toggle — `create {"path": "draft/edit", "id": "<slug>", "authoring": "on"}` — that lets the `cites`/`structure` review
 personas edit the draft inline instead of only filing findings. Both are
 in `precis-draft-help` § "Edit, review & retire a chunk".
 
@@ -378,8 +315,8 @@ in `precis-draft-help` § "Edit, review & retire a chunk".
 `reason='…'` works on every kind. Findings, memories, concepts, taxa,
 citations and links keep a revision log: one entry per change, holding the
 prior state and who made it. The reason goes on that entry:
-`edit(kind='finding', id=N, mode='replace', text='…', reason='Cu(111), per
-the 2024 STM data')`. Without one, the entry reads `edit(kind='<kind>')`.
+`create {"path": "finding/edit", "id": "fi42", "mode": "replace", "text": "<new claim>", "reason": "Cu(111), per the 2024 STM data"}`.
+Without one, the entry names the call that made the change.
 
 ## Mark a node considered, or take it back
 ## Record a trust act on a memory, finding, concept, taxon, todo or gripe
@@ -391,13 +328,11 @@ content edit sets them back to hunch. `considered` is an explicit act
 against the content you checked. `get` ends with a `trust:` line that
 gives the stamp and its sha:
 
-`edit(kind='memory', id='me12', mode='trust', args={'trust':
-{'confidence': 'considered', 'reason': 'checked against fi176861',
-'expected_sha': '<sha from the trust line>'}})`.
+`create {"path": "memory/edit", "id": "me12", "mode": "trust", "trust": {"confidence": "considered", "reason": "checked against fi176861", "expected_sha": "<sha from the trust line>"}}`.
 
 `'confidence': 'hunch'` demotes. A link takes `'link': <link_id>`. A
 stale sha is refused, so re-read and decide again. On `put`,
-`args={'trust': {'confidence': 'considered', 'reason': '…'}}` creates
+`"trust": {"confidence": "considered", "reason": "…"}` creates
 the node considered, and `{'origin': 'extracted'}` marks a verbatim
 quotation. You cannot assert `human` origin.
 
@@ -408,7 +343,7 @@ review date, and `ok` (checked, nothing to change) or `fixed` (the
 reviewer changed something first). A reason starting `kg-review:` that
 does not match in full is refused. Reviewer and date land queryable —
 the recorded act carries `model` and `payload.kg_review` — so coverage
-(`get(kind='taxon', id='/coverage')`) and the gardener's fresh-review
+(`get {"path": "taxon/get", "id": "/coverage"}`) and the gardener's fresh-review
 skip (`precis-gardener-help`) read them without parsing prose.
 
 ## See also

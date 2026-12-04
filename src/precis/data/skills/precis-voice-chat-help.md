@@ -27,11 +27,11 @@ reply when speaking with the user.
 3. With nothing to describe, or if asked for word handles, say the
    two-word handle ("gentle beacon"). If the converter reports a clash,
    say all three words it returns.
-4. `put(kind='handle', text='on')` adds a `word` column to search and list rows.
+4. `create {"path": "handle/put", "text": "on"}` adds a `word` column to search and list rows.
    A `word` column shows the switch is enabled, either explicitly or
    through automatic client matching.
 5. If the switch is refused, keep using descriptions. For a one-off word
-   handle, call `get(kind='handle', id=740061)` with the ref's numeric id.
+   handle, call `get {"path": "handle/get", "id": 740061}` with the ref's numeric id.
    See [[precis-session-context-help]] for connector switch scope.
 
 Full detail, converter and clash handling: [[precis-word-handles-help]],

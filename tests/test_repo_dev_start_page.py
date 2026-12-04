@@ -127,7 +127,7 @@ def test_start_page_carries_the_recall_entry_points() -> None:
     tag are the live entry points the page routes to — dropping one
     strands recall with no pointer."""
     text = _text()
-    for anchor in ('id="soul"', "me489895", "tn559460", "SPACE:repo-dev"):
+    for anchor in ('"id": "soul"', "me489895", "tn559460", "SPACE:repo-dev"):
         assert anchor in text, f"{anchor} no longer appears in {SLUG}"
 
 

@@ -19,8 +19,17 @@ the only fields carrying free text, and every writer passes them through
 from __future__ import annotations
 
 import json
+import re
+import sys
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any
+
+# These are stdlib-only modules. Mining a transcript must never boot a
+# runtime (the wire adapter's argument fold consults live kind handlers).
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from precis.mcpd.calls import parse as parse_call
+from precis.mcpd.verbcall import TOOL
 
 #: Corpus labels. ``local``, ``codex`` and ``devin`` carry full payloads;
 #: the ledger carries the 0209 bounded signal (masked ``arg_sample`` /
@@ -101,22 +110,55 @@ def is_precis_tool(name: str | None) -> bool:
     return bool(name) and name.startswith(PRECIS_TOOL_PREFIX)  # type: ignore[union-attr]
 
 
-def verb_of(tool_name: str, args: dict[str, Any]) -> str | None:
-    """Recover the verb from either MCP profile.
+_KIND_RE = re.compile(r"""kind\s*=\s*['"]([^'"]+)['"]""")
 
-    Typed profile: one tool per verb (``mcp__precis__search``). Command
-    profile: a single ``mcp__precis__precis`` tool whose ``command`` string
-    opens with the verb (``search(kind='skill', q='...')``).
-    """
+
+def call_identity(
+    tool_name: str | None, args: dict[str, Any]
+) -> tuple[str | None, str | None]:
+    """Read the recorded verb and kind for typed, command and dispatch calls."""
     if not is_precis_tool(tool_name):
-        return None
-    tail = tool_name[len(PRECIS_TOOL_PREFIX) :]
+        return None, None
+    tail = (tool_name or "").removeprefix(PRECIS_TOOL_PREFIX)
+    if "calls" in args and "kind" not in args:
+        return None, None  # a batch is not one verb/kind
+    if "path" in args and "kind" not in args:
+        path = args["path"]
+        if not isinstance(path, str) or tail not in TOOL.values():
+            return None, None
+        path = path.strip()
+        if path.endswith("?"):
+            package = path[:-1].partition("/")[0]
+            return "get", package if package and path != "search?" else None
+        kind, slash, action = path.partition("/")
+        if not (kind and slash and action) or "/" in action or tail == "search":
+            return None, None
+        if action in TOOL:
+            return (action, kind) if TOOL[action] == tail else (None, None)
+        return {"get": "get", "create": "put", "destroy": "delete"}[tail], kind
     if tail in VERBS:
-        return tail
+        selector = args.get("kind", args.get("t") if tail == "search" else None)
+        return tail, selector if isinstance(selector, str) else None
     if tail == "precis":
         cmd = args.get("command")
         if isinstance(cmd, str):
+            # The call form (``get {"path": "paper/get", ...}``): read it as
+            # the typed call it spells. Older transcripts hold the legacy
+            # ``get(kind=...)`` text, read below.
+            try:
+                tool, path, params = parse_call(cmd)
+            except ValueError:
+                pass
+            else:
+                typed = dict(params) if path is None else {**params, "path": path}
+                return call_identity(PRECIS_TOOL_PREFIX + tool, typed)
             head = cmd.strip().split("(", 1)[0].strip()
             if head in VERBS:
-                return head
-    return None
+                match = _KIND_RE.search(cmd)
+                return head, match.group(1) if match else None
+    return None, None
+
+
+def verb_of(tool_name: str, args: dict[str, Any]) -> str | None:
+    """The recorded verb alone, for callers consuming the original schema API."""
+    return call_identity(tool_name, args)[0]

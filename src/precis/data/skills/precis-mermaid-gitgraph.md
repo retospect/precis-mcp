@@ -5,7 +5,7 @@ title: precis — git graph / git branching diagram / commit history / branch fl
 summary: a mermaid gitGraph — branches, commits, and merges of a git history
 answers:
   - how do I diagram git branches, commits, and merges?
-applies-to: kind='mermaid'
+applies-to: mermaid/put, mermaid/edit
 tags: [orientation, drafting]
 kinds: [mermaid]
 status: active

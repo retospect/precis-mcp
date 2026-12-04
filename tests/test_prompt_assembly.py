@@ -430,7 +430,7 @@ def test_planner_backfill_todo_gets_workspace_and_instructions(
     assert "We synthesized the catalyst at 80C." in prompts.user
     # slice 7: the default (find) phase routes to review, not straight to done
     assert "BACKFILL_PHASE:review" in prompts.user
-    assert f"id='{run.id}'" in prompts.user  # the run todo is named for the tag
+    assert f'"id": "{run.id}"' in prompts.user  # the run todo is named for the tag
     # the cached contract is untouched (shared cache prefix preserved)
     assert "Planner contract" in prompts.system
 
@@ -530,7 +530,7 @@ def test_patent_authoring_block_gated_and_content(hub: Hub) -> None:
     hub.live_store.stamp_ref_meta(run.id, {"workspace": ws.to_meta()})
     block = _m_patent(_ctx(hub.live_store, run.id))
     assert "Patent authoring" in block
-    assert "reach='remote'" in block  # prior-art sweep
+    assert '"reach": "remote"' in block  # prior-art sweep
     assert "[pk…]" in block  # patent handle, not [pc…]
     assert "freedom to operate" in block.lower()
     assert "plan" in block.lower()  # scoping ledger

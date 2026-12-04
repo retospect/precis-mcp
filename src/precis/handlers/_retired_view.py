@@ -26,6 +26,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from precis.errors import BadInput
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.utils import handle_registry, record_frame
 from precis.utils.next_block import render_next_section
@@ -75,7 +76,7 @@ def render_retired_ref(store: Store, ref: Ref) -> Response:
             "(merged/superseded) refs only; a merge loser's re-homed "
             "cite key resolves to the survivor, so address the "
             "tombstone by its own handle (e.g. pa<id>)",
-            next=f"get(kind={ref.kind!r}, id={handle!r})",
+            next=f"{render_verb('get', ref.kind, id=handle)}",
         )
     meta = ref.meta or {}
     sup_id = meta.get("superseded_by")
@@ -200,11 +201,11 @@ def render_retired_ref(store: Store, ref: Ref) -> Response:
         rendered += render_next_section(
             [
                 (
-                    f"get(kind={sup_ref.kind!r}, id={_handle(sup_ref.kind, sup_ref.id)!r})",
+                    f"{render_verb('get', sup_ref.kind, id=_handle(sup_ref.kind, sup_ref.id))}",
                     "read the survivor this ref merged into",
                 ),
                 (
-                    "get(kind='job', id='/garden/merges')",
+                    'get {"path": "job/get", "id": "/garden/merges"}',
                     "the garden merge ledger (verdict, evidence, undone)",
                 ),
             ]

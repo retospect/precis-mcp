@@ -18,6 +18,7 @@ import pytest
 from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers.paper import PaperHandler
+from precis.mcpd.verbcall import render_verb
 from precis.nanopub import pin_lint
 from precis.store import Store
 from precis.store._corrections_ops import augment_text
@@ -85,7 +86,7 @@ def test_record_correction_happy_path(handler: PaperHandler, store: Store) -> No
     assert "read by reto" in resp.body
     assert "kleshch2010.pdf p. 4" in resp.body
     assert "approved by reto" in resp.body
-    assert "view='corrections'" in resp.body
+    assert '"view": "corrections"' in resp.body
     (corr,) = store.corrections.for_ref(ref_id)
     assert corr.extracted_span == "10 mA/cm2"
     assert corr.corrected_span == CORRECTED
@@ -373,7 +374,7 @@ def test_glyph_cite_hint_names_the_record(store: Store, hub: Hub) -> None:
     )
     hinted = glyph_cite_hint(store, text)
     assert "1 passage correction(s) on record" in hinted
-    assert f"get(id='pa{ref_id}', view='corrections')" in hinted
+    assert f"{render_verb('get', None, id=f'pa{ref_id}', view='corrections')}" in hinted
 
 
 def test_measure_glyph_flag_stands_down_when_chunk_corrected(

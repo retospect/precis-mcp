@@ -31,7 +31,7 @@ precis worker --only news_poll --once
 ```
 
 Subreddits and Mastodon accounts need no SQL — agents register them via
-`put(kind='news', text='reddit:r/<name>' | 'mastodon:<user>@<instance>')`,
+`create {"path": "news/put", "text": "<reddit:r/<name>|mastodon:<user>@<instance>>"}`,
 which writes the resolved public RSS URL as a row (see `precis-news-help`).
 Any other feed is managed with plain SQL against the registry:
 
@@ -51,7 +51,7 @@ the state.
 
 ## On-demand article fetch
 
-On-demand page fetch (`get(kind='news', id='<url>')`) uses trafilatura/httpx
+On-demand page fetch (`get {"path": "news/get", "id": "<url>"}`) uses trafilatura/httpx
 (core deps, always present). The scheduled poller doesn't fetch pages — it
 ingests straight from the feed.
 
@@ -60,7 +60,7 @@ ingests straight from the feed.
 The `briefing` pass summarizes recent `news` refs (last ~26h) via the
 litellm `summarizer` alias and persists a dated, searchable
 `briefing-<date>` ref. Optionally it **delivers** the brief by queuing a
-`message` ref (`put(kind='message', target=…)`) — asa_bot, the one process
+`message` ref (`create {"path": "message/put", "target": "<target>"}`) — asa_bot, the one process
 holding a Discord socket, posts it verbatim. The worker needs no socket;
 delivery is just a DB write, idempotent per brief-date.
 

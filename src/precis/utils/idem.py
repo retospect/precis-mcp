@@ -21,6 +21,7 @@ import hashlib
 from typing import Any
 
 from precis.errors import BadInput
+from precis.mcpd.verbcall import render_verb
 
 #: Cap on a caller-supplied key — generous headroom over the longest
 #: in-tree keys (``reextract:<ref>:<sha256>`` ≈ 90 chars); a longer
@@ -53,7 +54,7 @@ def normalize_key(idem_key: Any, *, kind: str) -> str:
         raise BadInput(
             f"idem_key must be a string, got {idem_key!r}",
             next=(
-                f"put(kind={kind!r}, text='...', idem_key='<stable key>') — "
+                f"{render_verb('put', kind, text='...', idem_key='<stable key>')} — "
                 "a retry with the same key returns the first ref instead of "
                 "minting a duplicate"
             ),
@@ -62,7 +63,7 @@ def normalize_key(idem_key: Any, *, kind: str) -> str:
     if not key:
         raise BadInput(
             "idem_key must be a non-empty string",
-            next=f"put(kind={kind!r}, text='...', idem_key='<stable key>')",
+            next=f"{render_verb('put', kind, text='...', idem_key='<stable key>')}",
         )
     if len(key) > MAX_KEY_LEN:
         raise BadInput(

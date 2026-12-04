@@ -8,7 +8,7 @@ answers:
   - how do I force a refetch instead of using the cached answer?
   - how do I pin a cached row so it never goes stale?
   - what makes two queries hit the same cache row?
-applies-to: get (kind in math/web/websearch/perplexity-reasoning/perplexity-research/youtube)
+applies-to: get (math/web/websearch/perplexity-reasoning/perplexity-research/youtube)
 kinds: [math, web, websearch, perplexity-reasoning, perplexity-research, youtube]
 status: active
 tags: [troubleshooting, external-sources]
@@ -36,7 +36,7 @@ hits the cache and skips the upstream cost.
 | `perplexity-research`  | pinned  | Sonar Deep Research | ~$0.50    |
 
 `pinned` means the result stays fresh indefinitely. Use
-`args={'ttl_days': N}` on a fetch or refresh to set a finite TTL.
+`"ttl_days": "<N>"` on a fetch or refresh to set a finite TTL.
 Freshness is stamped at write time. The migration pins existing
 `websearch` rows with a 7-day TTL and preserves other TTLs.
 
@@ -49,9 +49,9 @@ key, so the same `q=` under different kinds is a different row and a
 fresh paid call:
 
 ```python
-get(kind="websearch", q="post-quantum signature schemes")  # websearch:...
-get(kind="perplexity-reasoning", q="post-quantum signature schemes")  # NEW paid call
-get(kind="perplexity-research", q="post-quantum signature schemes")  # NEW paid call
+get {"path": "websearch/get", "q": "post-quantum signature schemes"}  # websearch:...
+get {"path": "perplexity-reasoning/get", "q": "post-quantum signature schemes"}  # NEW paid call
+get {"path": "perplexity-research/get", "q": "post-quantum signature schemes"}  # NEW paid call
 ```
 
 Per-kind canonicalisation:
@@ -74,14 +74,14 @@ of the row's `fresh_until`, not a flag you write:
 - `CACHE:fresh` — `fresh_until` still in the future.
 - `CACHE:stale` — past `fresh_until`. A request lookup can re-fetch.
 - `CACHE:pinned` — `fresh_until` NULL: the row was written without a
-  TTL (a pinned kind, `mode='import'`, or `args={'ttl_days': 0}`).
+  TTL (a pinned kind, `"mode": "import"`, or `"ttl_days": 0`).
 
 Filter on it — `tags=` rides the cross-kind fan-out, so name a
-comma-list of the cache kinds (or omit `kind=` to sweep all):
+comma-list of the cache kinds (or omit `t` to sweep all):
 
 ```python
-search(kind="websearch,perplexity-reasoning,perplexity-research", q="photocatalysis", tags=["CACHE:fresh"])
-search(kind="web,youtube", q="reactor design", tags=["CACHE:stale"])
+search {"t": "websearch,perplexity-reasoning,perplexity-research", "q": "photocatalysis", "tags": ["CACHE:fresh"]}
+search {"t": "web,youtube", "q": "reactor design", "tags": ["CACHE:stale"]}
 ```
 
 The response footer also reports it inline:
@@ -99,7 +99,7 @@ The response footer also reports it inline:
 Pass `refresh=True` on the `get` to force an upstream call:
 
 ```python
-get(kind="perplexity-reasoning", q="<query>", args={"refresh": True})
+get {"path": "perplexity-reasoning/get", "q": "<query>", "refresh": true}
 ```
 
 Works on every cache kind. For `web` and `youtube`, pass the canonical
@@ -117,13 +117,13 @@ Each snapshot retains its chunks and their links.
 ## Stop a useful answer from going stale
 
 Pinning is a write-time property, not a tag: pass
-`args={'ttl_days': 0}` on the `get` — the row's `fresh_until` lands
+`"ttl_days": 0` on the `get` — the row's `fresh_until` lands
 NULL and it reports `CACHE:pinned` forever:
 
 ```python
-get(kind="perplexity-reasoning", q="<query>", args={"ttl_days": 0})
+get {"path": "perplexity-reasoning/get", "q": "<query>", "ttl_days": 0}
 # Pin the result of a refresh.
-get(kind="perplexity-reasoning", q="<query>", args={"mode": "refresh", "ttl_days": 0})
+get {"path": "perplexity-reasoning/get", "q": "<query>", "mode": "refresh", "ttl_days": 0}
 ```
 
 The bare `pinned` flag is *not* the mechanism — on a cache kind it is
@@ -131,7 +131,7 @@ refused outright (it collides with the closed `CACHE:pinned` value),
 and a `CACHE:pinned` tag row is inert: freshness reads the cache
 row's `fresh_until`, never the tag. Rows on a TTL-less kind (`math`,
 `news`, `websearch`, `perplexity-*`) are pinned from the start.
-`put(mode='import')` also writes a pinned entry.
+`create {"path": "perplexity-research/put", "id": "<query>", "text": "<answer>", "mode": "import"}` also writes a pinned entry.
 
 <!--
 Fact-checked (archdocs3): bare `pinned` refused on cache kinds —

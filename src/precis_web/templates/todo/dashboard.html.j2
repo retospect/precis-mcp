@@ -428,7 +428,7 @@
 (function () {
   // Drag-to-reparent. A todo <li> is the draggable; dropping it on
   // another todo <li> (or the top-level bar) POSTs to /todo/{id}/move,
-  // which dispatches link(rel='parent') with the tree guards. We submit
+  // which dispatches create {"path": "todo/link", "rel": "parent"} with the tree guards. We submit
   // a real form (full reload) to stay consistent with the no-SPA UI.
   let draggingId = null;
 

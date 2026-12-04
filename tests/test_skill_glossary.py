@@ -10,7 +10,7 @@ _SKILLS = Path(precis.__file__).parent / "data" / "skills"
 def test_glossary_skill_names_the_convention() -> None:
     text = (_SKILLS / "precis-glossary-help.md").read_text(encoding="utf-8")
     assert "id: precis-glossary-help" in text
-    assert "tags=['glossary']" in text
+    assert '"tags": ["glossary"]' in text
     for label in ("synonyms:", "heard as:", "say as:", "misconception:"):
         assert label in text
 

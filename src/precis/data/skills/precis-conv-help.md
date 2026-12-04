@@ -8,7 +8,7 @@ answers:
   - how do I search across all captured conversations for a past decision?
   - how do I cite a turn from a past conversation in a memory or draft?
   - how do I browse recent conversation transcripts?
-applies-to: get/search/put/tag/link (kind='conv')
+applies-to: conv/get, search t="conv", conv/put, conv/tag, conv/link
 status: active
 tags: [addressing]
 kinds: [conv]
@@ -25,9 +25,9 @@ one block per message turn. The canonical address is the **handle**
 ## I have a date-stamped slug — show me the conversation
 
 ```python
-get(kind="conv", id="co73")  # overview + turn count (handle; prefix infers kind)
-get(kind="conv", id="co73/transcript")  # full transcript
-get(kind="conv", id="co73~14")  # single turn (output shows the cc<id> handle to cite)
+get {"path": "conv/get", "id": "co73"}  # overview + turn count (handle; prefix infers kind)
+get {"path": "conv/get", "id": "co73/transcript"}  # full transcript
+get {"path": "conv/get", "id": "co73~14"}  # single turn (output shows the cc<id> handle to cite)
 ```
 
 Turn selector is `~N` (single turn). Path view is `/transcript`. No
@@ -38,8 +38,8 @@ range selector — for a span, fetch `/transcript` and scan.
 ## What conversations are in the store?
 
 ```python
-get(kind="conv")  # 20 most recent
-get(kind="conv", id="/recent")  # explicit
+get {"path": "conv/get"}  # 20 most recent
+get {"path": "conv/get", "id": "/recent"}  # explicit
 ```
 
 ## Find a past decision or discussion
@@ -47,14 +47,14 @@ get(kind="conv", id="/recent")  # explicit
 ## What did we decide about X?
 
 ```python
-search(kind="conv", q="why we dropped mode=")
-search(kind="conv", q="tag axis", scope="2026-04-28-tag-axes")  # scope to one conv
-search(kind="conv", q="register endpoint", page_size=20)
+search {"t": "conv", "q": "why we dropped mode="}
+search {"t": "conv", "q": "tag axis", "scope": "2026-04-28-tag-axes"}  # scope to one conv
+search {"t": "conv", "q": "register endpoint", "page_size": 20}
 ```
 
 Lexical search over turn text. Each result is a turn chunk handle
 `cc<chunk_id>`; paste one as `id=` to read the turn. Cross-kind search
-(`search(kind='*', q='...')`) folds conv hits in with paper / memory
+(`search {"q": "..."}`) folds conv hits in with paper / memory
 matches when a question spans both.
 
 ## Link a decision back to the conversation that produced it
@@ -62,15 +62,9 @@ matches when a question spans both.
 ## How do I reference a past discussion?
 
 ```python
-put(
-    kind="memory",
-    text="Dropped mode= in favour of typed kwargs.",
-    tags=["topic:api-design"],
-    link="conv:2026-04-26-spec~14",
-    rel="derived-from",
-)
+create {"path": "memory/put", "text": "Dropped mode= in favour of typed kwargs.", "tags": ["topic:api-design"], "link": "conv:2026-04-26-spec~14", "rel": "derived-from"}
 
-link(kind="conv", id="2026-04-26-spec~14", target="memory:88", rel="derived-into")
+create {"path": "conv/link", "id": "2026-04-26-spec~14", "target": "memory:88", "rel": "derived-into"}
 ```
 
 Use a turn handle (`cc<chunk_id>`, or the legacy `slug~pos`) as the
@@ -82,8 +76,8 @@ to point at the conversation.
 ## Categorise a transcript
 
 ```python
-tag(kind="conv", id="2026-04-26-spec", add=["topic:api-design", "pivotal"])
-tag(kind="conv", id="2026-04-26-spec", remove=["pivotal"])
+create {"path": "conv/tag", "id": "2026-04-26-spec", "add": ["topic:api-design", "pivotal"]}
+create {"path": "conv/tag", "id": "2026-04-26-spec", "remove": ["pivotal"]}
 ```
 
 Open tags only. Closed workflow axes (`STATUS:`, `PRIO:`) are
@@ -93,25 +87,11 @@ the conversation level; turn selectors are rejected.
 ## Capture a new conversation
 
 Transcripts arrive via the chat-bridge. The Hermes Discord adapter
-calls `put(kind='conv', ...)` once per inbound user message and
+calls `create {"path": "conv/put"}` once per inbound user message and
 once per outbound assistant reply:
 
 ```python
-put(
-    kind="conv",
-    id="discord/<guild>/<channel>/<thread>",  # slug — stable per thread
-    text="hi, what do we know about X?",  # message body
-    author="alice#1234",  # who said it
-    msg_id="1185923456789012345",  # platform id — idempotency key
-    title="X discussion",  # optional, set on first call only
-    ref_meta={
-        "platform": "discord",
-        "guild_id": "...",
-        "channel_id": "...",
-        "thread_id": "...",
-    },  # set on first call only
-    meta={"ts": "2026-06-11T10:00:00Z"},
-)  # per-turn extras
+create {"path": "conv/put", "id": "discord/<guild>/<channel>/<thread>", "text": "hi, what do we know about X?", "author": "alice#1234", "msg_id": "1185923456789012345", "title": "X discussion", "ref_meta": {"platform": "discord", "guild_id": "...", "channel_id": "...", "thread_id": "..."}, "meta": {"ts": "2026-06-11T10:00:00Z"}}  # slug — stable per thread; message body; who said it; platform id — idempotency key; optional, set on first call only; set on first call only  # per-turn extras
 ```
 
 The first call mints the conv ref; later calls append a turn
@@ -120,7 +100,7 @@ bridge replay after a disconnect is safe — no duplicates.
 
 To annotate a conversation in flight from an agent, create a
 `memory` and `link=` it to the turn; do not call
-`put(kind='conv')` from agent code (the bridge will already be
+`create {"path": "conv/put"}` from agent code (the bridge will already be
 capturing the same turn).
 
 ## See also

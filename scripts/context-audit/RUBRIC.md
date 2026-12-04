@@ -29,7 +29,7 @@ apart from "this build never registered the kind."
 ## The six dimensions
 
 1. **Skills reachable?** Does the context name/link the skill the next action
-   needs, and does `get(kind='skill', id=…)` actually return it (not a 404,
+   needs, and does `get {"path": "skill/get", "id": "<id>"}` actually return it (not a 404,
    not a stale toc entry)?
 
 2. **Info sufficient to make the call?** Every field the next action needs is

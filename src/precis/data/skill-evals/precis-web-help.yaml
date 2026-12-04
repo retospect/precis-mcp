@@ -22,6 +22,5 @@ cases:
           args: {q: 'N2 triple bond dissociation energy vs NO bond dissociation energy'}
       record: null
       answer: >
-        get(kind='websearch', q='N2 triple bond dissociation energy vs NO
-        bond dissociation energy') — websearch computes from query text;
+        get {"path": "websearch/get", "q": "N2 triple bond dissociation energy vs NO bond dissociation energy"} — websearch computes from query text;
         there is no id= to look up.

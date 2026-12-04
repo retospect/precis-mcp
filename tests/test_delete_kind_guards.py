@@ -69,7 +69,7 @@ def test_delete_refuses_ref_of_another_kind(
     with pytest.raises(NotFound) as ei:
         h.delete(id=other.id)
     assert "'todo'" in str(ei.value)
-    assert "get(kind='todo'" in str(ei.value.next)
+    assert 'get {"path": "todo/get"' in str(ei.value.next)
     assert hub.live_store.get_ref(kind="todo", id=other.id) is not None
 
 
@@ -90,7 +90,7 @@ def test_job_delete_refuses_non_terminal(hub: Hub) -> None:
     )
     with pytest.raises(BadInput) as qi:
         h.delete(id=job.id)
-    assert "add=['STATUS:cancelled']" in str(qi.value.next)
+    assert '"add": ["STATUS:cancelled"]' in str(qi.value.next)
 
     store.add_tag(
         job.id,

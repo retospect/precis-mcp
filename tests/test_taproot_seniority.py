@@ -618,7 +618,15 @@ def test_finding_view_evidence_distinguishes_disputes_and_reports_overflow(
     assert "## disputes (open questions)" in body
     assert "## contradicts" not in body
     assert "Links (20 of 21)" in body
-    assert "+1 more" in body and "view='links'" in body
+    from tests.hintcheck import extract_hints, parse_hint
+
+    more = [
+        kw
+        for verb, kw in map(parse_hint, extract_hints(body, whole_body=True))
+        if verb == "get" and kw.get("view") == "links"
+    ]
+    assert "+1 more" in body
+    assert [(kw["kind"], kw["id"]) for kw in more] == [("finding", f"fi{hub}")]
     assert "independent supporters: 1 (1 papers)" in body
 
 
@@ -786,7 +794,7 @@ def test_judgments_view_pages_at_fifty(store: Any) -> None:
     page1 = handler.get(id=hub, view="judgments").body
     assert "60 logged entries, newest first (showing 1–50)." in page1
     assert "## 50. " in page1 and "## 51. " not in page1
-    assert "… 10 older entries" in page1 and "args={'page': 2}" in page1
+    assert "… 10 older entries" in page1 and '"page": 2' in page1
 
     page2 = handler.get(id=hub, view="judgments", page=2).body
     assert "(showing 51–60)." in page2 and "## 60. " in page2

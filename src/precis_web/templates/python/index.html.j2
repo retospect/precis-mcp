@@ -3,7 +3,7 @@
 {% block content %}
 <div class="mt-2 mb-4">
   <h1 class="text-lg font-semibold">Python — the code eye in the browser</h1>
-  <p class="text-sm text-fg-subtle">An id (<span class="font-mono">main::pkg.mod.fn</span>, <span class="font-mono">main/src/x.py</span>, a bare alias) opens its page; anything else runs <span class="font-mono">search(kind='python', mode='pattern')</span> and each hit is a click away from focus.</p>
+  <p class="text-sm text-fg-subtle">An id (<span class="font-mono">main::pkg.mod.fn</span>, <span class="font-mono">main/src/x.py</span>, a bare alias) opens its page; anything else runs <span class="font-mono">search {"t": "python", "mode": "pattern"}</span> and each hit is a click away from focus.</p>
 </div>
 <form method="get" action="/python/" class="flex gap-2">
   <input name="q" value="{{ q }}" autofocus placeholder="id or pattern"

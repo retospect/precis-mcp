@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -39,15 +40,16 @@ _VIEW = {
 }
 
 
+def _receipt_id(body: str) -> int:
+    """The numeric ``id`` key of the first v1 next-call hint in a put receipt."""
+    m = re.search(r'"id": (\d+)', body)
+    assert m, body
+    return int(m[1])
+
+
 def _draft(hub: Hub, view: dict | None = None):
     StructureHandler(hub=hub).put(id="co", text=_PD)
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     d = DraftHandler(hub=hub)
     d.put(id="g", title="T", project=pid)
     d.put(
@@ -164,13 +166,7 @@ _DRAFT_SEQ = itertools.count()
 
 
 def _draft_with(hub: Hub, view: dict) -> None:
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     d = DraftHandler(hub=hub)
     # insert_ref refuses a live slug: one fresh draft per call.
     gid = f"g{next(_DRAFT_SEQ)}"
@@ -364,13 +360,7 @@ def test_view_edit_replaces_graph_recipe_and_drops_plots(hub: Hub) -> None:
     ``plots`` edges and re-classes origin — a view figure plots nothing
     (gr592839)."""
     StructureHandler(hub=hub).put(id="co", text=_PD)
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     d = DraftHandler(hub=hub)
     d.put(id="g", title="T", project=pid)
     ref = hub.live_store.get_ref(kind="draft", id="g")
@@ -428,13 +418,7 @@ def test_meta_view_on_a_non_figure_keeps_term_attrs_refusal(hub: Hub) -> None:
     """The reroute is figure-only: ``meta={'view': …}`` on prose still
     lands the term-attrs refusal — the gripe's error, kept for the
     chunks where it was always correct."""
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     d = DraftHandler(hub=hub)
     d.put(id="g", title="T", project=pid)
     d.put(id="g", chunk_kind="paragraph", text="plain prose", at={"last": True})
@@ -507,13 +491,7 @@ def test_se_source_single_bound_block_needs_no_block(hub: Hub) -> None:
 def test_se_source_put_reply_names_provenance(hub: Hub) -> None:
     StructureHandler(hub=hub).put(id="co-b", text=_PD)
     _se_design(hub, "buds", {"hub": "co-b"})
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     d = DraftHandler(hub=hub)
     d.put(id="g", title="T", project=pid)
     body = d.put(

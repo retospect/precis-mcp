@@ -51,7 +51,7 @@ SUMMARY_RE = re.compile(
     r"'precis memory index' for the list"
 )
 GRIPES_RE = re.compile(
-    r"gripes: \d+ open · \d+ older than 3d.* — get\(kind='gripe', id='/open'\)"
+    r'gripes: \d+ open · \d+ older than 3d.* — get \{"path": "gripe/get", "id": "/open"\}'
 )
 
 
@@ -165,7 +165,7 @@ def test_index_render_over_budget_drops_threads_into_the_older_count(
     assert proc.returncode == 0, proc.stderr
     lines = proc.stdout.rstrip("\n").splitlines()
     assert lines[0] == "## Live threads (edited ≤14 days)"
-    assert lines[1].startswith("(+3 older thread nodes: search(kind='memory'")
+    assert lines[1].startswith('(+3 older thread nodes: search {"t": "memory"')
     assert len(lines) == 2
 
 

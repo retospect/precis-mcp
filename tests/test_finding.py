@@ -17,6 +17,7 @@ from precis.dispatch import Hub
 from precis.errors import BadInput, Gone, NotFound, Unsupported, Upstream
 from precis.handlers.finding import FindingHandler
 from precis.identity import make_finding_paper_id, make_pub_id
+from precis.mcpd.verbcall import render_verb
 from precis.store import Store
 from precis.taproot import hub as taproot_hub
 from precis.taproot.canon import CanonicalClaim
@@ -47,7 +48,7 @@ def test_retired_finding_bare_read_is_tombstone(store: Store) -> None:
     assert "title: Retired claim" in body
     assert "last status: (none)" in body
     assert "not live evidence" in body
-    assert "search(kind='finding', q='Retired claim')" in body
+    assert 'search {"t": "finding", "q": "Retired claim"}' in body
     assert store.get_ref(kind="finding", id=ref.id) is None
     with pytest.raises(Gone):
         h.get(id=ref.id, view="evidence")
@@ -157,7 +158,7 @@ class TestPutValidation:
         hint = str(exc.value.next)
         assert "do NOT resubmit" in hint or "do not resubmit" in hint.lower()
         # points at the real recovery paths, not the generic example
-        assert "search(kind='paper'" in hint
+        assert 'search {"t": "paper"' in hint
         assert "not a finding" in hint.lower()
 
     def test_reports_all_missing_required_at_once(self, store) -> None:
@@ -182,8 +183,10 @@ class TestPutValidation:
                 body="claim + setup prose",
                 cited_in=None,
             )
-        hint = str(exc.value.next)
-        assert "search(kind='paper', q='amine loading raises CO2" in hint
+        nxt = exc.value.next
+        assert isinstance(nxt, list), nxt
+        hint = "\n".join(nxt)
+        assert 'search {"t": "paper", "q": "amine loading raises CO2' in hint
         assert "cited_in='pc42'" in hint  # what the search handle plugs into
 
     def test_scope_must_be_dict(self, store) -> None:
@@ -1759,7 +1762,7 @@ class TestPutAcquisitionMode:
         store.retire_ref(retired_id)
         provenance = f"memory:{_seed_memory(store)}"
         h = _make_handler(store)
-        hint = f"edit(kind='paper', id='pa{retired_id}'"
+        hint = render_verb("edit", "paper", id=f"pa{retired_id}").removesuffix("}")
 
         with pytest.raises(Gone, match=f"retired paper pa{retired_id}") as refusal:
             h.put(
@@ -3702,14 +3705,16 @@ def test_refine_now_rejects_other_values_with_next(store) -> None:
     h = _make_handler(store)
     with pytest.raises(BadInput, match="refine= accepts only 'now'") as ei:
         h.edit(id=1, refine="later")
-    assert "edit(kind='finding', id='fi<N>', refine='now')" in str(ei.value.next)
+    assert 'create {"path": "finding/edit", "id": "fi<N>", "refine": "now"}' in str(
+        ei.value.next
+    )
 
 
 def test_edit_unknown_finding_names_the_search(store) -> None:
     h = _make_handler(store)
     with pytest.raises(BadInput, match="no finding with ref_id=999999") as ei:
         h.edit(id=999999, unacquirable_note="print-only")
-    assert "search(kind='finding'" in str(ei.value.next)
+    assert 'search {"t": "finding"' in str(ei.value.next)
 
 
 # ── edit(mode='find-replace'|'replace') — the body edit (gr509620) ────
@@ -3858,7 +3863,7 @@ class TestEditBody:
         h = _make_handler(store)
         with pytest.raises(BadInput, match="TAPROOT:claim hub") as ei:
             h.edit(id=hub_id, find="claim", text="other")
-        assert "title=" in str(ei.value.next)
+        assert '"title":' in str(ei.value.next)
 
     def test_edit_by_fi_handle_and_pub_id(self, store) -> None:
         fid = self._put_finding(store)

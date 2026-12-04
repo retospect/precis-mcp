@@ -28,11 +28,11 @@ allow list as permission rules. `kimi doctor` validates it;
   and after they approve re-issue the command prefixed `ALLOW_PROD_WRITE=1 `.
   Never add an `ALLOW_*` override on your own.
 - **precis MCP.** Same server as Claude, tools `mcp__precis__get`, `search`,
-  `put`, `edit`, `delete`, `tag`, `link`. It targets PROD: writes
+  `create`, `destroy`. It targets PROD: writes
   land in production. Use it the way `AGENTS.md` says (python/md kinds
   before grep, memory recall at task start, product data through the MCP
   before `scripts/prod-psql`). Discover with
-  `search(kind='skill', q='<goal>')`.
+  `search {"t": "skill", "q": "<goal>"}`.
 - **Skills and slash commands.** `.claude/skills/` (`bug`, `remember`,
   `flow`, ...) and `.claude/commands/*.md` (`land`, `qland`, `go`, `qgo`,
   `next`, ...) both load as Kimi skills; the user types `/skill:qland`
@@ -52,7 +52,7 @@ allow list as permission rules. `kimi doctor` validates it;
       Claude-Session: none (Kimi Code builder, <tree name>)
 
 - **Fleet.** In a fleet session, a question for Reto is an `ask-user`
-  todo with `meta.ask` (`search(kind='todo', view='asks')`; skill
+  todo with `meta.ask` (`search {"t": "todo", "view": "asks"}`; skill
   `precis-work-help`); leave deploys and `/go` to the coordinator.
 - **Fleet builder pane.** A pane launched by `fleet-wave launch NAME
   --kimi` runs tier R: the precis MCP is read-only and `kimi-adapt.py`

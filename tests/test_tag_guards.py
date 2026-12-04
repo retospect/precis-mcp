@@ -14,6 +14,7 @@ from precis.handlers.job import JobHandler
 from precis.handlers.todo import TodoHandler
 from precis.runtime import PrecisRuntime
 from precis.store import Store, Tag
+from tests.test_random import _seed_oracle_with_embeddings
 
 
 @pytest.fixture
@@ -162,7 +163,7 @@ def test_closed_prefix_retag_ack_names_replaced_value(todos: TodoHandler) -> Non
 
 def _todo_id(rt: PrecisRuntime) -> int:
     out = rt.dispatch("put", {"kind": "todo", "text": "kw"})
-    m = re.search(r"id=(\d+)", out)
+    m = re.search(r'"id": (\d+)', out)
     assert m, out
     return int(m.group(1))
 
@@ -184,13 +185,12 @@ def test_typed_page_size_refused_with_next(
 
 
 def test_typed_page_size_refused_on_get_without_paging(
-    runtime_with_store: PrecisRuntime,
+    runtime_with_store: PrecisRuntime, store: Store, hub: Hub
 ) -> None:
-    out = runtime_with_store.dispatch(
-        "get", {"kind": "random", "view": "slug", "page_size": 5}
-    )
-    # RandomHandler.get is tolerant (opted out of the gate): never an error.
+    _seed_oracle_with_embeddings(store, hub, "paging", ["only block"])
+    out = runtime_with_store.dispatch("get", {"kind": "random", "page_size": 5})
     assert "[error:" not in out, out
+    assert "`oracle:paging~0`" in out
     tid = _todo_id(runtime_with_store)
     out = runtime_with_store.dispatch(
         "get", {"kind": "citation", "id": tid, "page_size": 5}

@@ -8,7 +8,7 @@ answers:
   - how do I cast a wide retrieval net before I start reading?
   - what do I do when the corpus is thin on a topic?
   - when should I split a research task into sibling subtasks?
-applies-to: get/search (kind='paper'|'finding'|'memory'), put (kind='finding')
+applies-to: paper/get, finding/get, memory/get, search t="paper"|"finding"|"memory", finding/put
 tags: workflow, external-sources
 kinds: paper, finding, memory
 status: active
@@ -96,9 +96,7 @@ default `unique_per='paper'` view already triages one row per paper
 (`+N` marks how many chunks each has); `unique_per='chunk'` drills:
 
 ```python
-search(kind='paper', q='<question>',
-       queries=['<rephrasing 1>', '<rephrasing 2>', …],
-       answers=['<a sentence the answering passage would contain>'])
+search {"t": "paper", "q": "<question>", "queries": ["<rephrasing 1>", "<rephrasing 2>"], "answers": ["<a sentence the answering passage would contain>"]}
 ```
 
 For a multi-step question with more hits than you can triage yourself,
@@ -115,9 +113,7 @@ chunks you read ([[precis-citation-help]] has the four steps and the
 admissibility test for the sentence):
 
 ```python
-put(kind="finding",
-    title="Peak QY 68 ± 4 % for CdSe/ZnS aqueous synthesis at 290 K",
-    args={"supporters": [{"paper": "pa5", "source_handle": "pc456"}]})
+create {"path": "finding/put", "title": "Peak QY 68 ± 4 % for CdSe/ZnS aqueous synthesis at 290 K", "supporters": [{"paper": "pa5", "source_handle": "pc456"}]}
 # → "claim hub fi<id> …" — cite it as [fi<id>]
 ```
 

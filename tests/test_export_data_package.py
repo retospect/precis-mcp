@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -76,14 +77,15 @@ _SNAPSHOT: dict[str, Any] = {
 }
 
 
+def _receipt_id(body: str) -> int:
+    """The new ref's numeric id, read from the receipt's v1 next-call hint."""
+    m = re.search(r'"id": (\d+)', body)
+    assert m, body
+    return int(m.group(1))
+
+
 def _new_project(hub: Hub) -> int:
-    return int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    return _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
 
 
 def _draft_with_figure(hub: Hub, *, slug: str, snapshot: dict[str, Any] | None) -> Any:

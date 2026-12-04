@@ -2,14 +2,14 @@
 id: precis-pcb-footprint-help
 family: pcb
 title: precis — inspect one instance's footprint graphics and pads (view='footprint', view='pinout', view='pinout-preview')
-summary: the read-only per-instance inspect views on a pcb design — get(kind='pcb', id='<slug>#<REFDES>', view='footprint') lists every non-pad primitive (silk/courtyard/fab/doc lines, arcs, polygons, regions, text) in footprint-local and board mm; keepout regions are inspectable but bind nothing yet; cached pre-graphics rows decode raw lazily and report dropped classes. view='pinout' reads the stored physical pads (IDs, local/board mm, pin/net mapping evidence); view='pinout-preview' echoes a proposed unsaved pin→pad mapping
+summary: the read-only per-instance inspect views on a pcb design — get {"path": "pcb/get", "id": "<slug>#<REFDES>", "view": "footprint"} lists every non-pad primitive (silk/courtyard/fab/doc lines, arcs, polygons, regions, text) in footprint-local and board mm; keepout regions are inspectable but bind nothing yet; cached pre-graphics rows decode raw lazily and report dropped classes. view='pinout' reads the stored physical pads (IDs, local/board mm, pin/net mapping evidence); view='pinout-preview' echoes a proposed unsaved pin→pad mapping
 answers:
   - how do I inspect one part's footprint graphics on a pcb design?
   - what does view='footprint' return — silk, courtyard, keepout regions?
   - why does view='footprint' say geometry: unavailable or dropped at import?
   - how do I inspect one connector's actual pads (view='pinout')?
   - how do I preview an unsaved pin→pad mapping (view='pinout-preview')?
-applies-to: get (kind='pcb', view='footprint'/'pinout'/'pinout-preview')
+applies-to: pcb/get (view="footprint"/"pinout"/"pinout-preview")
 status: active
 tags: [design]
 kinds: [pcb]
@@ -26,7 +26,7 @@ stored, in numbers, never a render. `view='pinout'` and
 ## Inspect one part's footprint graphics
 
 ```python
-get(kind='pcb', id='sensor-node#J1', view='footprint')
+get {"path": "pcb/get", "id": "sensor-node#J1", "view": "footprint"}
 ```
 
 One instance only — the `#REFDES` selector, as pinout. Lists every
@@ -43,7 +43,7 @@ unavailable` + nextcall. Read-only.
 ## Inspect one connector's actual pads — `view='pinout'`
 
 ```python
-get(kind='pcb', id='sensor-node#J1', view='pinout')
+get {"path": "pcb/get", "id": "sensor-node#J1", "view": "pinout"}
 ```
 
 One instance only; the selector is required. The ordinary `#J1` hop stays
@@ -70,8 +70,7 @@ catalogue refresh, routing or placement runs from this view.
 ## Preview an unsaved explicit mapping — `view='pinout-preview'`
 
 ```python
-get(kind='pcb', id='sensor-node#J1', view='pinout-preview',
-    args={'pins':[{'name':'CLK','pad':'2'}, {'name':'UNKNOWN','pad':None}]})
+get {"path": "pcb/get", "id": "sensor-node#J1", "view": "pinout-preview", "pins": [{"name": "CLK", "pad": "2"}, {"name": "UNKNOWN", "pad": null}]}
 ```
 
 Existing instance/stored geometry required. This read-only echo adds proposed

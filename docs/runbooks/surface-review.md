@@ -27,7 +27,7 @@ and divide the subject:
 |---|---|---|
 | **surface-review** (this) | 14 d | The precis MCP surface: verbs, error messages, renders, vocabulary, capability gaps. |
 | `token-review` | 7 d | Harness and agent behaviour: delegation tier, un-`rtk`'d firehoses, context bloat, redundant calls. |
-| `skill-search-review` | 30 d | Skill discovery: does `search(kind='skill')` return the right menu, and does the matcher rank it right. |
+| `skill-search-review` | 30 d | Skill discovery: does `search {"t": "skill"}` return the right menu, and does the matcher rank it right. |
 
 Overlap is expected at the edges (a skill that teaches a broken call is both
 a discovery problem and a surface problem). Cross-reference; do not duplicate
@@ -79,7 +79,7 @@ disagrees with the alert.
 `/surface-review [window]` runs this. By hand:
 
 0. **Read the known set first.** Open gripes —
-   `search(kind='gripe', status='open', page_size=100)`, with **no `q=`**:
+   `search {"t": "gripe", "status": "open", "page_size": 100}`, with **no `q=`**:
    adding one turns a complete enumeration into a ranked filter and the count
    silently drops. (`tags=['STATUS:open']` is the literal untriaged cohort,
    which auto-triage keeps empty — it returned 0 of 120 on 2026-11-05.) Plus the surface-family items in `docs/backlog/INDEX.md`
@@ -132,7 +132,7 @@ disagrees with the alert.
      for a bug main had fixed the day before.
 5. **File.** Default is to **append measured evidence to the existing item**
    — a section on the backlog file, or a comment via
-   `put(kind='gripe', id=N, text=…)` (there is no `edit(kind='gripe')`). Mint
+   `create {"path": "gripe/put", "id": "<N>", "text": "<text>"}` (there is no `create {"path": "gripe/edit"}`). Mint
    a new gripe, through `gripe-filer` so the dedup step runs, only for a
    confirmed-live cause that nothing covers. Fix the cheap ones in-session:
    error wording, a skill's vocabulary, a stale doc.
@@ -147,7 +147,7 @@ Miner caveats, to discount before trusting a card:
   the ledger's day-bucket pseudo-session, and need same-verb/same-id to count
   as narrowing. `read_then_unused` saturates near 100% (it emits
   `PROXY-SATURATED`).
-- The asa bots' 30 s liveness ping (`get(kind='gripe', id=[1])`, formerly
+- The asa bots' 30 s liveness ping (`get {"path": "gripe/get", "id": [1]}`, formerly
   `id='/open'`) is dropped by the miner but still counted by other ledger
   consumers (gr492453). If `get|gripe` tops `render_obesity` at p50 ≈ 33 B,
   the probe changed shape again — check `_LEDGER_EXCLUDE_PROBES`.

@@ -34,6 +34,7 @@ from precis.graph.garden.proposals import (
     pending_proposals,
     proposal_holds,
 )
+from precis.mcpd.verbcall import render_verb
 from precis.store import Store
 from precis.store.revision_context import revision_context
 from precis.store.types import Tag
@@ -124,7 +125,7 @@ def test_consume_holds_survivor_and_mints_walkable_digest(
     node = f"me{prop.target}"
     assert "1 held garden proposal(s) need your ruling" in body
     assert f"## 1. rewrite {node}" in body
-    assert f"get(kind='memory', id='{node}')" in body
+    assert f"{render_verb('get', 'memory', id=str(node))}" in body
     assert f"proposal: review {prop.review_id}" in body
     assert "judge: approve —" in body
     assert "recommend: accept" in body

@@ -193,7 +193,7 @@
       ]
     },
     {
-      "matcher": "^(mcp__precis__put|mcp__precis__edit|mcp__precis__delete|mcp__precis__tag)$",
+      "matcher": "^(mcp__precis__put|mcp__precis__edit|mcp__precis__delete|mcp__precis__tag|mcp__precis__create|mcp__precis__destroy)$",
       "hooks": [
         {
           "type": "command",

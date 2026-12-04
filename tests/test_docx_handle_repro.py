@@ -23,14 +23,15 @@ def draft(hub: Hub) -> DraftHandler:
     return DraftHandler(hub=hub)
 
 
+def _receipt_id(body: str) -> int:
+    """The new row's numeric id, read from the receipt's first v1 ``"id": N`` key."""
+    m = re.search(r'"id": (\d+)', body)
+    assert m is not None, body
+    return int(m.group(1))
+
+
 def _pid(hub: Hub) -> int:
-    return int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    return _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
 
 
 def test_internal_token_shapes_do_not_leak(

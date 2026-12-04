@@ -89,7 +89,7 @@ def test_nanopub_skill_names_publish_preflight() -> None:
     skill = Path("src/precis/data/skills/precis-nanopub-help.md").read_text(
         encoding="utf-8"
     )
-    assert "view='publish-preflight'" in skill
+    assert '"view": "publish-preflight"' in skill
     assert "timestamp operator" in skill
     assert "evidence-verification operator" in skill
 

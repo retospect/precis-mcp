@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING
 from precis._result_budget import body_bytes
 from precis.errors import ResultBudgetExceeded
 from precis.extract.anchors import sentence_spans
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.utils import handle_registry
 from precis.utils.next_block import render_next_section
@@ -57,7 +58,7 @@ _LEAD = (
     "{'chunk': 'pc<id>', 'anchor_scheme': 'sentence', 'span': 'sN'}. "
     "Pick the sN here: the write receipt resolves sN against this "
     "numbering, so a wrong index reads anchor_mismatch. "
-    "Recipe: get(kind='skill', id='precis-measure-help')"
+    'Recipe: get {"path": "skill/get", "id": "precis-measure-help"}'
 )
 
 
@@ -99,8 +100,8 @@ def render_sentences_view(
     def chunk_call(ord_: int) -> str:
         rest = f"{paper}~{ord_}" if ord_ == hi else f"{paper}~{ord_}..{hi}"
         if window_suffix:
-            return f"get(id='{rest}/sentences{window_suffix}')"
-        return f"get(id='{rest}', view='sentences')"
+            return f"{render_verb('get', None, id=f'{rest}/sentences{window_suffix}')}"
+        return f"{render_verb('get', None, id=str(rest), view='sentences')}"
 
     title = f"# {paper} — sentences {selector}"
     if banner:
@@ -134,7 +135,13 @@ def render_sentences_view(
             if index == start:
                 continuations.append(chunk_call(block.ord))
             else:
-                call = f"get(id='{paper}~{block.ord}/sentences/s{index}..{last}')"
+                call = f"{
+                    render_verb(
+                        'get',
+                        None,
+                        id=f'{paper}~{block.ord}/sentences/s{index}..{last}',
+                    )
+                }"
                 if block_index + 1 < len(blocks):
                     # Finish this chunk before opening the later chunks.
                     call += f", then {chunk_call(blocks[block_index + 1].ord)}"
@@ -144,16 +151,18 @@ def render_sentences_view(
     pc = handle_registry.try_format(ref.kind, first.id, chunk=True)
     nav: list[tuple[str, str]] = []
     if pc is not None:
-        nav.append((f"get(id='{pc}')", "read this chunk's raw text"))
+        nav.append(
+            (f"{render_verb('get', None, id=str(pc))}", "read this chunk's raw text")
+        )
     nav.append(
         (
-            f"get(id='{paper}', view='toc')",
+            f"{render_verb('get', None, id=str(paper), view='toc')}",
             "map the whole paper",
         )
     )
     nav.append(
         (
-            f"get(id='{paper}', view='measures')",
+            f"{render_verb('get', None, id=str(paper), view='measures')}",
             "see the measures already anchored to this paper",
         )
     )

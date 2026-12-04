@@ -24,6 +24,6 @@ cases:
         - {verb: get, kind: alert, args: {id: [484950, 484949, 484951], view: context}}
       record: null
       answer: >
-        get(kind='alert', id=[484950, 484949, 484951], view='context') —
+        get {"path": "alert/get", "id": [484950, 484949, 484951], "view": "context"} —
         detail plus the worker_logs window, mapped over the batch.
         'comments' belongs to gripe.

@@ -575,8 +575,8 @@ def slice_scope_verdict(
 def role_write_options(role: str) -> list[str]:
     """The ``options=`` a slice-scope Denied lists — what the role may write."""
     options = [
-        "put(kind='todo', id=<your todo>, text='…') to comment on it",
-        "put(kind='gripe', text='…') to file a new gripe",
+        'create {"path": "todo/put", "id": "<your todo>", "text": "…"} to comment on it',
+        'create {"path": "gripe/put", "text": "…"} to file a new gripe',
     ]
     if role == "builder":
         options.append(
@@ -585,9 +585,8 @@ def role_write_options(role: str) -> list[str]:
         )
     if role == "generator":
         options += [
-            "put(kind='todo', parent_id=<your todo>, meta={'llm_tier':…,"
-            " 'op':{'type':'run_slice','params':{'model':…,'effort':…}}})",
-            "link(rel='blocked-by') between children of your todo",
+            'create {"path": "todo/put", "parent_id": "<your todo>", "meta": {"llm_tier": "<llm_tier>", "op": {"type": "run_slice", "params": {"model": "<model>", "effort": "<effort>"}}}}',
+            'create {"path": "todo/link", "rel": "blocked-by"} between children of your todo',
         ]
     return options
 

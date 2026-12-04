@@ -299,9 +299,9 @@ def test_index_listing_pages_with_a_next_line(tree: _Tree) -> None:
         },
     )
     assert len(_bullets(p1)) == 2
-    assert "next: search(kind='memory'" in p1
-    assert f"'under': '{_h(tree.hub)}'" in p1
-    assert "'page': 2" in p1 and "'page_size': 2" in p1
+    assert 'next: search {"t": "memory"' in p1
+    assert f'"under": "{_h(tree.hub)}"' in p1
+    assert '"page": 2' in p1 and '"page_size": 2' in p1
     p2 = tree.rt.dispatch(
         "search",
         {
@@ -350,7 +350,7 @@ def test_index_listing_pages_are_byte_bounded_too(
         rows = _bullets(out)
         assert rows and not (set(seen) & set(rows))
         seen += rows
-        if "'page':" not in out:
+        if '"page":' not in out:
             break
         page += 1
         assert page <= 10
@@ -400,7 +400,7 @@ def test_bounded_index_listing_reaches_past_5000(
     first = handler.search(view="index", id_min=ids[0], id_max=ids[-2], page_size=5000)
     assert first.result_ids == list(reversed(ids[1:-1]))
     assert "1 more — next:" in first.body
-    assert f"'id_min': {ids[0]}, 'id_max': {ids[-2]}" in first.body
+    assert f'"id_min": {ids[0]}, "id_max": {ids[-2]}' in first.body
     last = handler.search(
         view="index", id_min=ids[0], id_max=ids[-2], page_size=5000, page=2
     )

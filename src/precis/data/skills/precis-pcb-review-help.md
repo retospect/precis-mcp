@@ -2,14 +2,14 @@
 id: precis-pcb-review-help
 family: pcb
 title: precis — the pcb review pass (op='review', the pcb_review job, pcb-tapeout verdicts)
-summary: put(kind='pcb', args={'op':'review'}) queues a pcb_review job that runs the check surface fresh, then works the not-checked and stale pcb-tapeout judgment items, one fresh-context model call each; verdicts are machine-origin, anchored to refdes/nets, quote the decisive line and record the part-fact and margin revisions they read; missing datasheet facts read 'not checkable', never pass; a re-run on an unchanged design makes no model call
+summary: create {"path": "pcb/put", "op": "review"} queues a pcb_review job that runs the check surface fresh, then works the not-checked and stale pcb-tapeout judgment items, one fresh-context model call each; verdicts are machine-origin, anchored to refdes/nets, quote the decisive line and record the part-fact and margin revisions they read; missing datasheet facts read 'not checkable', never pass; a re-run on an unchanged design makes no model call
 answers:
   - how do I review a pcb design against the tapeout checklist?
   - what does the Review button on the quest board do?
   - why does an item say not checkable, and how do I make it checkable?
   - when does a review verdict go stale?
   - how do I re-run the review for one item?
-applies-to: put (kind='pcb'), put (kind='job')
+applies-to: pcb/put, job/put
 status: active
 tags: [design]
 kinds: [pcb, checklist, job]
@@ -17,7 +17,7 @@ kinds: [pcb, checklist, job]
 
 # precis-pcb-review-help — the review pass
 
-`put(kind='pcb', id=<slug>, args={'op':'review'})` queues one
+`create {"path": "pcb/put", "id": "<slug>", "op": "review"}` queues one
 `pcb_review` job over the `pcb-tapeout` and applicable `pcb-mech-env`
 **judgment** items whose status is
 `not checked` or `stale (…)`. When nothing is queued it says so and mints
@@ -28,10 +28,10 @@ persisted run `view='check'` makes (geometric DRC + ERC, at the design's
 phase) — and its summary names it (`check run <id>: N finding(s)`). The put
 runs no check.
 
-`args.item='<name>'` reviews one item; `args.page_size=N` (1–60, default
+`item="<name>"` reviews one item; `page_size=N` (1–60, default
 15; `limit` the deprecated alias)
 caps the items one job works, and a re-run continues with the rest. The
-quest board's **Review** button sends the same `put`.
+quest board's **Review** button sends the same `pcb/put`.
 
 ## The walk (what each item's reviewer sees)
 
@@ -39,10 +39,9 @@ Each item gets one fresh-context call: the reviewer did not design the
 board or extract its facts. Its evidence block:
 
 - the check run it just recorded (by id) — fix `netlist` ERC findings
-  first (`view='check', args={'phase':'netlist'}` shows them), since the
+  first (`"view": "check", "phase": "netlist"` shows them), since the
   review reads them;
-- every part with its datasheet facts (`get(kind='part', id='C…',
-  view='facts')`): per pin domain, levels and current, required
+- every part with its datasheet facts (`get {"path": "part/get", "id": "C…", "view": "facts"}`): per pin domain, levels and current, required
   externals, strap/address tables — or `no datasheet facts for C…`;
 - the nets with their members.
 
@@ -69,8 +68,7 @@ anchored to the refdes/nets it is about.
   other (item revised, anchors changed, or an input moves — e.g. a
   `datasheet_facts` job lands for the missing part), then reviewed again.
 
-Read the result: `get(kind='checklist', id='pcb-tapeout',
-target='pcb:<slug>')`.
+Read the result: `get {"path": "checklist/get", "id": "pcb-tapeout", "target": "pcb:<slug>"}`.
 
 ## Mechanical / environment checklist
 
@@ -80,8 +78,7 @@ features: `bend_zone`, `stiffener`, `coverlay_opening` or `tape_mask`
 (coating keep-off). These declarations are authorable through the MCP today.
 
 Declare board conditions with
-`put(kind='pcb', id=<slug>, args={'meta': {'coating':'parylene',
-'enclosure':True, 'environment':'outdoor'}})`.
+`create {"path": "pcb/put", "id": "<slug>", "args_meta": {"coating": "parylene", "enclosure": true, "environment": "outdoor"}}`.
 `coating`: `none`, `parylene`, `conformal-acrylic`, `conformal-silicone`,
 `potting`; `environment`: `indoor`, `outdoor`, `wet`, `submerged`;
 `enclosure`: bool or a nonblank single-line string up to 120 characters.
@@ -98,8 +95,8 @@ coating keep-off, test/programming access after coating, mounting and strain
 relief, every part's operating temperature, and condensation/ingress.
 
 The same `op='review'` works both ledgers; use `page_size:60` or re-run to
-continue beyond the default 15 items. `args.item` can name either checklist's
-item. Read `get(kind='checklist', id='pcb-mech-env', args={'target': 'pcb:<slug>'})`.
+continue beyond the default 15 items. `item` can name either checklist's
+item. Read `get {"path": "checklist/get", "id": "pcb-mech-env", "target": "pcb:<slug>"}`.
 The reviewer also receives board declarations, fab features, stored copper,
 footprints and instance poses.
 Missing geometry records `not checkable` with reason
@@ -119,9 +116,9 @@ item is revised, or a recorded input moves (`input changed: part:C…` /
 Settled items are never re-asked, so a re-run on an unchanged design
 costs no model call.
 
-Human verdicts (`edit(kind='checklist', op='verdict', origin='human')`)
+Human verdicts (`create {"path": "checklist/edit", "op": "verdict", "origin": "human"}`)
 are kept: a stale human verdict is shown stale and re-reviewed, never
-dropped. `edit(kind='checklist', op='forget', target=…)` retires
+dropped. `create {"path": "checklist/edit", "op": "forget", "target": "<target>"}` retires
 machine verdicts only, so the next pass recomputes them.
 
 ## Margin policy (`fixed-derating`, revision 1)

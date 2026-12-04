@@ -10,12 +10,11 @@ loads late on its own.
 `docs/README.md` (the doc-system contract) → `docs/codebase.md` (shape,
 lifecycle, seams) → the owning package's `__init__.py` docstring →
 the repo-dev vocabulary taxonomy for an unfamiliar or overloaded term
-(`search(kind='taxon', q='<term>', args={'under': 'tn559460'})`) →
-the specs for planned work (`search(kind='memory', tags=['spec:*'],
-view='toc')`; hub `me568215`, format
-`get(kind='skill', id='precis-spec-help')`). Runtime kinds and verbs:
-`get(kind='skill', id='precis-overview')`. Conduct, the same for every
-agent: `get(kind='skill', id='soul')` — open only the entries the task
+(`search {"t": "taxon", "q": "<term>", "under": "tn559460"}`) →
+the specs for planned work (`search {"t": "memory", "tags": ["spec:*"], "view": "toc"}`; hub `me568215`, format
+`get {"path": "skill/get", "id": "precis-spec-help"}`). Runtime kinds and verbs:
+`get {"path": "skill/get", "id": "precis-overview"}`. Conduct, the same for every
+agent: `get {"path": "skill/get", "id": "soul"}` — open only the entries the task
 touches.
 
 ## Rules by pointer
@@ -33,12 +32,18 @@ touches.
   `citable-sources.md`).
 - **Tests and gate shape**: `docs/conventions/testing.md`. Run tests with
   `scripts/test`; never bare `pytest`, `pip` or `mypy`.
+- **MCP wrappers** (`src/precis/mcpd/kinds/<kind>.py`): every handler verb, `ARGS` key and
+  top-level parameter of a kind is a typed, documented parameter of its wrapper action, or
+  sits in that file's `EXCLUDED` with a reason. Adding a handler argument means adding the
+  parameter and its `Args:` line there in the same commit;
+  `tests/test_mcpd_wrapper_parity.py` fails otherwise and prints the stub.
+  New kind: `scripts/gen_mcpd_wrappers.py --kind <kind>`.
 - **Skill evals** (advisory, never a ship gate): `scripts/skill-eval`
   runs `src/precis/data/skill-evals/<skill>.yaml` through a fake or a
   budgeted host `claude -p` runner. → `docs/conventions/skill-evals.md`.
 - **Code navigation**: structure first, grep second. The precis python kind
-  (`search(kind='python', mode='pattern', q=...)`;
-  `get(kind='python', id='main::<qualname>')` for signature, callers and
+  (`search {"t": "python", "mode": "pattern", "q": "<q>"}`;
+  `get {"path": "python/get", "id": "main::<qualname>"}` for signature, callers and
   callees) and `scripts/coderef callers|deps <file.py::Sym>`. `main::`
   reads main; a worktree session queries its own tree as
   `wt-<tree name>::<qualname>` (read-only; grep if the alias doesn't
@@ -53,7 +58,7 @@ touches.
   decision. Details: `docs/conventions/shipping.md`.
 - **Plans**: non-trivial changes get a spec in graph memory first — a spec
   root plus section nodes under the Specifications hub `me568215`, state on
-  its plan todo (`get(kind='skill', id='precis-spec-help')`; ruling
+  its plan todo (`get {"path": "skill/get", "id": "precis-spec-help"}`; ruling
   `me568168`). A small item is a gripe instead. A built section retires in
   the shipping commit's wake, superseded by its code handle; specs are not
   files (`docs/backlog/README.md` names the one legacy exception).
@@ -86,11 +91,10 @@ a human-origin node. Replays must preserve both routes and recall coverage.
 
 After the recorded cutover, graph memory is the durable repo-dev knowledge
 source. At task start, recall relevant knowledge with
-`search(kind='memory', tags=['SPACE:repo-dev'], q='<task>', view='index')`.
+`search {"t": "memory", "tags": ["SPACE:repo-dev"], "q": "<task>", "view": "index"}`.
 For exploratory memory/hub/index reads, prefer
-`get(kind='memory', id='<handle>', extent='fisheye+2hop')`; explicit narrow
-reads stay narrow. Canonical procedure: `get(kind='skill',
-id='soul-structure')`, for selective group expansion and truncation
+`get {"path": "memory/get", "id": "<handle>", "extent": "fisheye+2hop"}`; explicit narrow
+reads stay narrow. Canonical procedure: `get {"path": "skill/get", "id": "soul-structure"}`, for selective group expansion and truncation
 reporting. Mechanics: `precis-fisheye-help`, "The second hop".
 This browsing preference does not change runtime defaults.
 Use the bootstrap's verified root when orientation is needed; do not load
@@ -103,11 +107,8 @@ Vocabulary lives in the same graph, as taxa, not in a file (Reto
 the root `tn559460` ("repo-dev vocabulary"), hung off the hub node that
 matches its memory hub (Ship/CI, Agent conduct, Session MCP, Product core,
 Drafts & nanopubs, CAD/se/pcb, Chemistry) or the Projects & quests node for
-a nickname. Look one up with `search(kind='taxon', q='<term>',
-args={'under': 'tn559460'})`. The session that coins a term puts it:
-`put(kind='taxon', text='<term> — <gloss> → <start-here anchor> · skill
-<name>', meta={'pointer': '<anchor>', 'aliases': [...]},
-link='taxon:<hub tn>', rel='specialises')`; a retired synonym becomes an
+a nickname. Look one up with `search {"t": "taxon", "q": "<term>", "under": "tn559460"}`. The session that coins a term puts it:
+`create {"path": "taxon/put", "text": "<term> — <gloss> → <start-here anchor> · skill <name>", "meta": {"pointer": "<anchor>", "aliases": ["..."]}, "link": "taxon:<hub tn>", "rel": "specialises"}`; a retired synonym becomes an
 alias, a pending rename is noted in the gloss and flips with the code.
 
 Search before keeping a learned fact. Use `SPACE:repo-dev`, relevant
@@ -149,7 +150,7 @@ has a unique atomic claim title, the parent's `section:<type>` tag
 (`section:reference` for results), and no `qualifies` links: it inherits
 the parent's scope. Writes: the `remember` skill (the `put`/`edit`
 response's `Next:` lines name the missing links). Periodic cleanup: the
-`reconsolidate` skill. Search one subtree with `args={'under': 'me<hub>'}`.
+`reconsolidate` skill. Search one subtree with `"under": "me<hub>"`.
 
 Imported and legacy memories are dated evidence, not current permissions,
 runtime proof or service/ship instructions. Current user rulings and repository/
@@ -229,13 +230,13 @@ there live here.
 
 ### Orientation
 
-Specialist-domain work too: `search(kind='skill', q='<the task>')` before
+Specialist-domain work too: `search {"t": "skill", "q": "<the task>"}` before
 doing any — precis carries curated skill families well beyond repo-dev, so
 assume one exists until search says otherwise. Missing or hard to find →
 gripe. `docs/codebase.md` (shape, lifecycle, seams) → the owning package's
 `__init__.py` docstring. Runtime kinds/affordances: skills
 `precis-overview`, `precis-toolpath-help`. Coined terms: taxa under
-`tn559460` (`search(kind='taxon', q='<term>', args={'under': 'tn559460'})`).
+`tn559460` (`search {"t": "taxon", "q": "<term>", "under": "tn559460"}`).
 Planned work: graph specs under `me568215` (`precis-spec-help`) and open
 gripes; thread order: `docs/backlog/threads/`; pillars +
 the active thread set: `docs/roadmap.md`. Dated history: `git log` (no
@@ -310,16 +311,14 @@ point: the `se-design` skill. Missing one → gripe.
 - Read/Grep tools over cat/sed/bash-grep; no `echo "==="` narration; don't
   re-Read files already in context.
 - Structure-aware first: the session MCP's python kind
-  (`search(kind='python', mode='pattern', q=...)`, `get(kind='python',
-  id='main::<qualname>')` for signature + callers + callees) and
+  (`search {"t": "python", "mode": "pattern", "q": "<q>"}`, `get {"path": "python/get", "id": "main::<qualname>"}` for signature + callers + callees) and
   `scripts/coderef callers|deps <file.py::Sym>` before grepping bare
   symbols. `main::` is the live main checkout; a worktree session queries
   its own tree as `wt-<tree name>::<qualname>` (git-registered worktrees,
   read-only; Grep if the alias doesn't resolve) — Grep is truth for code
   you changed here. Skill `precis-python-help`. Repo prose the same way:
-  the md kind (`get(kind='md', id='main/docs/conventions/<name>.md')` for
-  the heading outline, `~<heading>` for one section, `search(kind='md',
-  q=..., scope='main/docs')`) before cat/grep on docs; roots are `main`
+  the md kind (`get {"path": "md/get", "id": "main/docs/conventions/<name>.md"}` for
+  the heading outline, `~<heading>` for one section, `search {"t": "md", "q": "<q>", "scope": "main/docs"}`) before cat/grep on docs; roots are `main`
   (live main), `repo` (the image checkout) and `wt-<tree name>` (the same
   read-only worktree aliases as the python kind — Grep if the alias doesn't
   resolve). Skill `precis-md-help`.
@@ -334,7 +333,7 @@ point: the `se-design` skill. Missing one → gripe.
 - Bug intake → the `bug` skill before fixing; masked root cause → dispatch
   `root-cause` first.
 - Skills are runtime docs: `src/precis/data/skills/`, served via
-  `get(kind='skill')`.
+  `get {"path": "skill/get"}`.
 - Sibling branches' trivial drift (needs `ruff`): just fix it, in its own
   commit.
 

@@ -8,7 +8,7 @@ answers:
   - what evaluators are available for meta.auto_check?
   - how do I make a leaf wait for a child job to finish before it's doable?
   - how do I schedule a todo to wake up at a specific time?
-applies-to: put (kind='todo' with meta.auto_check); precis worker --only auto_check
+applies-to: todo/put with meta.auto_check; precis worker --only auto_check
 status: active
 tags: [workflow]
 kinds: [todo, job, message]
@@ -33,22 +33,12 @@ the parented-put `llm_tier='opus'` default (`precis-todo-tree-help`'s
 flips it. No `llm_tier: None` boilerplate needed.
 
 ```python
-put(
-    kind="todo",
-    text="[auto] wait for paper 10.x/y1 ingested+indexed",
-    parent_id=98,
-    meta={
-        "auto_check": {
-            "type": "paper_ingested",
-            "doi": "10.x/y1",
-        }
-    },
-)
+create {"path": "todo/put", "text": "[auto] wait for paper 10.x/y1 ingested+indexed", "parent_id": 98, "meta": {"auto_check": {"type": "paper_ingested", "doi": "10.x/y1"}}}
 ```
 
 The handler validates the `type` against the registered evaluators
 at write time, so a typo lands as an error, not a silently-broken
-leaf. The parenting kwarg is `parent_id` (`args={'parent_id': N}` on
+leaf. The parenting kwarg is `parent_id` (`"parent_id": "<N>"` on
 the slim schema) — `parent`, the link rel's name, is the near-miss
 spelling and reads as `parent_id`.
 
@@ -74,7 +64,7 @@ timeout passes before the evaluator resolves, the leaf flips to
 `STATUS:auto-timeout` rather than resolving, and no further
 evaluation happens; and `on_resolve: 'done'|'open'` — what
 resolution does (`'done'` completes the leaf, `'open'` wakes it —
-see Pattern 3). Evaluator arguments are checked at `put` time where
+see Pattern 3). Evaluator arguments are checked at `todo/put` time where
 the evaluator can (`paper_ingested` refuses a spec with no
 `doi`/`arxiv`/`s2`/`pubmed` — a `paper: 'pa…'` ref id is NOT an
 identifier); a row that slips through is parked `STATUS:auto-timeout`
@@ -87,23 +77,12 @@ parks consumer work behind them:
 
 ```python
 for doi in ["10.x/y1", "10.x/y2", "10.x/y3"]:
-    put(kind="paper", args={"doi": doi})  # queue ingest
-    wait = put(
-        kind="todo",
-        parent_id=98,
-        text=f"[auto] wait for paper {doi} ingested+indexed",
-        meta={
-            "auto_check": {
-                "type": "paper_ingested",
-                "doi": doi,
-                # Surface stalled fetches after a week.
-                "timeout_at": "2026-06-20T00:00:00+00:00",
-            }
-        },
-    )
-    link(kind="todo", id=108, target=f"todo:{wait.id}", rel="blocked-by")
+    create {"path": "paper/put", "doi": "<doi>"}  # queue ingest
+    # timeout_at surfaces stalled fetches after a week.
+    wait = create {"path": "todo/put", "parent_id": 98, "text": "[auto] wait for paper <doi> ingested+indexed", "meta": {"auto_check": {"type": "paper_ingested", "doi": "<doi>", "timeout_at": "2026-06-20T00:00:00+00:00"}}}
+    create {"path": "todo/link", "id": 108, "target": "todo:<wait.id>", "rel": "blocked-by"}
 
-tag(kind="todo", id=103, add=["STATUS:done"])  # discovery is done
+create {"path": "todo/tag", "id": 103, "add": ["STATUS:done"]}  # discovery is done
 ```
 
 The consumer leaf (`td108`) drops out of `view='doable'` until every
@@ -112,27 +91,11 @@ linked `wait` resolves.
 ## Pattern 2 — ask the owner on Discord
 
 ```python
-msg = put(
-    kind="message",
-    text="Owner: should §3 cite Tanaka 2024, or skip?",
-    target="discord/<guild>/<channel>/<thread>",
-)
+msg = create {"path": "message/put", "text": "Owner: should §3 cite Tanaka 2024, or skip?", "target": "discord/<guild>/<channel>/<thread>"}
 
-ask = put(
-    kind="todo",
-    parent_id=98,
-    text="Decide: cite Tanaka 2024 in §3 — asked the owner",
-    tags=["ask-user"],
-    meta={
-        "auto_check": {
-            "type": "discord_reply_received",
-            "ask_message_id": str(msg.id),
-            "thread": "discord/<guild>/<channel>/<thread>",
-        }
-    },
-)
+ask = create {"path": "todo/put", "parent_id": 98, "text": "Decide: cite Tanaka 2024 in §3 — asked the owner", "tags": ["ask-user"], "meta": {"auto_check": {"type": "discord_reply_received", "ask_message_id": "<msg.id>", "thread": "discord/<guild>/<channel>/<thread>"}}}
 
-link(kind="todo", id=consumer_leaf, target=f"todo:{ask.id}", rel="blocked-by")
+create {"path": "todo/link", "id": "<consumer_leaf>", "target": "todo:<ask.id>", "rel": "blocked-by"}
 ```
 
 The chatter side detects the owner's in-thread reply and stamps a
@@ -146,18 +109,7 @@ A leaf that should re-surface next week: park it with a
 clear the park:
 
 ```python
-put(
-    kind="todo",
-    text="Revisit the API rate-limit decision",
-    tags=["waiting-for:2026-06-20"],
-    meta={
-        "auto_check": {
-            "type": "time_past",
-            "at": "2026-06-20T09:00:00+00:00",
-            "on_resolve": "open",
-        }
-    },
-)
+create {"path": "todo/put", "text": "Revisit the API rate-limit decision", "tags": ["waiting-for:2026-06-20"], "meta": {"auto_check": {"type": "time_past", "at": "2026-06-20T09:00:00+00:00", "on_resolve": "open"}}}
 ```
 
 `on_resolve` picks what resolution means: `'done'` (the default)
@@ -176,17 +128,7 @@ write a todo with `meta.executor` set and no `meta.auto_check`,
 the dispatch worker auto-injects this:
 
 ```python
-put(
-    kind="todo",
-    text="Diagnose gripe:42",
-    parent_id=engineering_hygiene_strategic,
-    meta={
-        "executor": "claude_inproc",
-        "job_type": "diagnose_gripe",
-        # auto_check auto-injected by dispatch worker:
-        # 'auto_check': {'type': 'child_job_succeeded'}
-    },
-)
+create {"path": "todo/put", "text": "Diagnose gripe:42", "parent_id": "<engineering_hygiene_strategic>", "meta": {"executor": "claude_inproc", "job_type": "diagnose_gripe"}}  # auto_check auto-injected by dispatch worker: 'auto_check': {'type': 'child_job_succeeded'}
 ```
 
 You can write it explicitly to make the wait visible:

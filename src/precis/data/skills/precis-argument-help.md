@@ -8,7 +8,7 @@ answers:
   - what's the operator vocabulary for meta.rule in an argument chain?
   - what happens to downstream conclusions if I retract a lemma?
   - when should I NOT use the argument graph?
-applies-to: put / get / link / tag (kind='memory', kind='finding')
+applies-to: memory/put, memory/get, memory/link, memory/tag, finding/put, finding/get, finding/link, finding/tag
 status: active
 tags: [drafting, workflow]
 kinds: [memory, finding, draft]
@@ -49,7 +49,7 @@ Two kinds of lemma, one routing test: **does it pin to a single corpus
 source?**
 
 - **Yes → it's a `finding`, not a `kind:lemma` memory.**
-  `put(kind='finding')` already refuses a sourceless claim ("If this is
+  `create {"path": "finding/put"}` already refuses a sourceless claim ("If this is
   your own synthesis with no single source, it is NOT a finding —
   record a memory instead"); the same test routes the other way — a
   claim with one clean source belongs in `finding`, not here. See
@@ -58,22 +58,9 @@ source?**
   `kind:lemma`.**
 
 ```python
-put(
-    kind="memory",
-    text="pc893 (Nature, unretracted) claims the reaction proceeds via a "
-    "three-electron pathway.",
-    tags=["kind:lemma"],
-    link="pc893",
-    rel="cites",
-)
+create {"path": "memory/put", "text": "pc893 (Nature, unretracted) claims the reaction proceeds via a three-electron pathway.", "tags": ["kind:lemma"], "link": "pc893", "rel": "cites"}
 
-put(
-    kind="memory",
-    text="pc999 claims the same intermediate is observed under N2 ambient.",
-    tags=["kind:lemma"],
-    link="pc999",
-    rel="cites",
-)
+create {"path": "memory/put", "text": "pc999 claims the same intermediate is observed under N2 ambient.", "tags": ["kind:lemma"], "link": "pc999", "rel": "cites"}
 ```
 
 `rel='cites'` records *what this lemma rests on* — the "cited paper" the
@@ -90,38 +77,25 @@ not a new relation), set `meta.rule` + `meta.warrant`, then `entails`
 the conclusion:
 
 ```python
-# 1. the inference node — rule + warrant go straight on put()
-infer = put(
-    kind="memory",
-    text="From X (pc893) and Y (pc999), the shared intermediate "
-    "implies a common three-electron mechanism.",
-    tags=["kind:inference"],
-    rule="and-intro",
-    warrant="both lemmas hold under the same ambient (N2), so the "
-    "shared-intermediate claim composes cleanly",
-)
+# 1. the inference node — rule + warrant go straight on memory/put
+infer = create {"path": "memory/put", "text": "From X (pc893) and Y (pc999), the shared intermediate implies a common three-electron mechanism.", "tags": ["kind:inference"], "rule": "and-intro", "warrant": "both lemmas hold under the same ambient (N2), so the shared-intermediate claim composes cleanly"}
 # → memory id=501
 
 # 2. attach the premises (each lemma "derived-into" the inference)
-link(kind="memory", id=501, target="me<lemma-A-id>", rel="derived-from")
-link(kind="memory", id=501, target="me<lemma-B-id>", rel="derived-from")
+create {"path": "memory/link", "id": 501, "target": "me<lemma-A-id>", "rel": "derived-from"}
+create {"path": "memory/link", "id": 501, "target": "me<lemma-B-id>", "rel": "derived-from"}
 
 # 3. the conclusion — a fresh, reusable lemma
-concl = put(
-    kind="memory",
-    text="The reaction proceeds via a common three-electron "
-    "mechanism under N2 ambient.",
-    tags=["kind:lemma"],
-)
+concl = create {"path": "memory/put", "text": "The reaction proceeds via a common three-electron mechanism under N2 ambient.", "tags": ["kind:lemma"]}
 # → memory id=502
-link(kind="memory", id=501, target="me502", rel="entails")
+create {"path": "memory/link", "id": 501, "target": "me502", "rel": "entails"}
 ```
 
 Read it back as: *"L_A `derived-into` I, L_B `derived-into` I, I `entails`
 Z"* — "from A and B, infer Z." No single premise alone claims to entail
 Z; the inference node carries the joint step. `meta.rule` and
 `meta.warrant` can also be set later via
-`edit(kind='memory', id=501, rule=..., warrant=...)` — no body rewrite
+`create {"path": "memory/edit", "id": 501, "rule": "<rule>", "warrant": "<warrant>"}` — no body rewrite
 required.
 
 ## The operator vocabulary (`meta.rule`)
@@ -142,7 +116,7 @@ defaults, so prefer one when it fits:
 ## Read the argument
 
 ```python
-get(kind="memory", id=501, view="argument")
+get {"path": "memory/get", "id": 501, "view": "argument"}
 ```
 
 Renders the proof tree begat-style (like `finding`'s claim → begat chain):
@@ -183,7 +157,7 @@ at the inference with `see-also` (a writer's-aide pointer, not a
 citation):
 
 ```python
-link(kind="draft", id="dc123", target="me501", rel="see-also")
+create {"path": "draft/link", "id": "dc123", "target": "me501", "rel": "see-also"}
 ```
 
 ## When NOT to use it
@@ -206,13 +180,14 @@ paper (by the provenance write-through, or by hand — see
 `precis-relations`), precis walks the argument graph *from that paper*
 and tags every inference resting on it — directly or transitively
 through a chain of prior conclusions — `STALE:retracted-premise`. This
-is **system-set**: `tag(add=['STALE:...'])` / `tag(remove=[...])` from
+is **system-set**: `create {"path": "memory/tag", "id": "<id>", "add": ["STALE:<reason>"]}` /
+`create {"path": "memory/tag", "id": "<id>", "remove": ["<tag>"]}` from
 the agent path is refused — the tag is derived and recomputed on every
 retraction-edge add *or* remove, so it always matches current
 reachability. Read it, don't set it:
 
 ```python
-search(kind="memory", tags=["STALE:retracted-premise"])
+search {"t": "memory", "tags": ["STALE:retracted-premise"]}
 ```
 
 For the corpus-wide sweep (every stale inference + every inference
@@ -230,14 +205,7 @@ A caveat is the *negative/limiting* complement to `finding.scope` — not
 **State a caveat.**
 
 ```python
-put(
-    kind="memory",
-    text="The three-electron pathway was only validated for n < 100 "
-    "cycles — long-run behaviour is untested.",
-    tags=["kind:caveat"],
-    link="me<lemma-or-finding-id>",
-    rel="qualifies",
-)
+create {"path": "memory/put", "text": "The three-electron pathway was only validated for n < 100 cycles — long-run behaviour is untested.", "tags": ["kind:caveat"], "link": "me<lemma-or-finding-id>", "rel": "qualifies"}
 ```
 
 **What propagates.** `view='argument'` surfaces every caveat a

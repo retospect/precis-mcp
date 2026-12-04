@@ -10,7 +10,7 @@ answers:
   - which glossary terms from a survey become anki cards?
 flavor: runbook
 status: active
-applies-to: get (kind='paper','web'); put (kind='finding','memory','draft','anki'); link (rel='inspired-by','rejected-after')
+applies-to: paper/get, web/get; finding/put, memory/put, draft/put, anki/put; <kind>/link (rel="inspired-by"|"rejected-after")
 tags: workflow, external-sources
 kinds: finding, memory, draft, anki
 ---
@@ -28,49 +28,28 @@ is step 6 and cites those handles.
 
 ```python
 # 1. Surveyed before? A hit: extend that node, do not survey twice.
-search(kind="memory", tags=["SPACE:repo-dev"], args={"under": "me608724"}, q="<project or group>")
+search {"t": "memory", "tags": ["SPACE:repo-dev"], "under": "me608724", "q": "<project or group>"}
 
 # 2. Hold the sources: the paper, and each repo file a code fact rests on.
-get(kind="paper", id="<slug or DOI>", view="toc")
-get(kind="web", id="<repo-url>")  # LICENSE, README, manifests, file listing
-get(kind="web", id="web:<id>~<path>")  # one held file
+get {"path": "paper/get", "id": "<slug or DOI>", "view": "toc"}
+get {"path": "web/get", "id": "<repo-url>"}  # LICENSE, README, manifests, file listing
+get {"path": "web/get", "id": "web:<id>~<path>"}  # one held file
 
 # 3. One finding hub per claim the write-up will state. Search, then mint.
-search(kind="finding", q="<the claim sentence>", status="*", mode="semantic")
-put(
-    kind="finding",
-    title="<one self-contained claim sentence>",
-    args={"supporters": [{"paper": "pa<id>", "source_handle": "pc<id>"}]},
-)  # → claim hub fi<id>
+search {"t": "finding", "q": "<the claim sentence>", "status": "*", "mode": "semantic"}
+create {"path": "finding/put", "title": "<one self-contained claim sentence>", "supporters": [{"paper": "pa<id>", "source_handle": "pc<id>"}]}  # → claim hub fi<id>
 
 # 4. One memory node per surveyed project, under the prior-art hub.
-put(
-    kind="memory",
-    title="<Project>: <what it is, as one claim>",
-    text=(
-        "What: <one line>. Licence: <SPDX id>. Handles: pa<id>, web:<id>, "
-        "fi<id>, fi<id>. Surveyed: <UTC date>. Take: <what, gr<id>>. "
-        "Reject: <what, and why>."
-    ),
-    tags=["SPACE:repo-dev", "section:reference"],
-    link="me608724",
-    rel="part-of",
-)  # → me<id>
-link(kind="memory", id="me<id>", target="me<topical hub>", rel="part-of")  # and its topical hub
+create {"path": "memory/put", "title": "<Project>: <what it is, as one claim>", "text": "What: <one line>. Licence: <SPDX id>. Handles: pa<id>, web:<id>, fi<id>, fi<id>. Surveyed: <UTC date>. Take: <what, gr<id>>. Reject: <what, and why>.", "tags": ["SPACE:repo-dev", "section:reference"], "link": "me608724", "rel": "part-of"}  # → me<id>
+create {"path": "memory/link", "id": "me<id>", "target": "me<topical hub>", "rel": "part-of"}  # and its topical hub
 
 # 5. Each gripe or backlog item the survey spawns names its source.
-link(kind="gripe", id="<gripe id>", target="pa<id>", rel="inspired-by")
-link(kind="gripe", id="<gripe id>", target="web:<id>", rel="rejected-after")
+create {"path": "gripe/link", "id": "<gripe id>", "target": "pa<id>", "rel": "inspired-by"}
+create {"path": "gripe/link", "id": "<gripe id>", "target": "web:<id>", "rel": "rejected-after"}
 
 # 6. Only now the draft.
-put(kind="draft", id="<project>-gap-analysis", project="<todo id>", title="<Project> — gap analysis")
-put(
-    kind="draft",
-    id="<project>-gap-analysis",
-    chunk_kind="paragraph",
-    text="<Project> reports <claim> [fi<id>]; precis has no counterpart [me<id>].",
-    at={"last": True},
-)
+create {"path": "draft/put", "id": "<project>-gap-analysis", "project": "<todo id>", "title": "<Project> — gap analysis"}
+create {"path": "draft/put", "id": "<project>-gap-analysis", "chunk_kind": "paragraph", "text": "<Project> reports <claim> [fi<id>]; precis has no counterpart [me<id>].", "at": {"last": true}}
 ```
 
 Draft prose cites `[fi<id>]` hubs and `[me<id>]` nodes only, never bare
@@ -98,17 +77,8 @@ Terms the draft defines (`chunk_kind="term"`) that a learner wants cold
 become cloze cards in the same session.
 
 ```python
-search(kind="anki", q="<term>")  # once per cluster: skip what is already a card
-put(
-    kind="anki",
-    text="""\
-<Sentence with {{c1::<term A>::<hint>}} and {{c2::<term B>::<hint>}}.>
----
-<ul><li><term A> = <meaning></li><li><term B> = <meaning></li></ul><hr><paper handle, or the precis feature the term touches>""",
-    tags=["deck-<topic>"],
-    link="pc<id>",
-    rel="derived-from",
-)
+search {"t": "anki", "q": "<term>"}  # once per cluster: skip what is already a card
+create {"path": "anki/put", "text": "<Sentence with {{c1::<term A>::<hint>}} and {{c2::<term B>::<hint>}}.>\n---\n<ul><li><term A> = <meaning></li><li><term B> = <meaning></li></ul><hr><paper handle, or the precis feature the term touches>", "tags": ["deck-<topic>"], "link": "pc<id>", "rel": "derived-from"}
 ```
 
 - Gate each term with rule 0 of [[precis-cloze]]: no card for a file

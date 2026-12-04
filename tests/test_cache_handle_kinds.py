@@ -11,7 +11,6 @@ query-derived, so a slug round-trip would read as a fresh query), and
 
 from __future__ import annotations
 
-import ast
 import re
 
 import pytest
@@ -19,6 +18,8 @@ import pytest
 from precis.errors import BadInput, NotFound
 from precis.handlers._cache_base import _cite_pointer
 from precis.handlers._eye import eye_handle
+from precis.mcpd.calls import extract
+from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from precis.store import Store
 from precis.store.types import ChunkInsert, Ref
@@ -176,9 +177,15 @@ def test_links_pagination_and_filters_through_dispatch(
         assert "supported by" not in out
         assert f"shown {i + 1} of 3" in out
         if i < len(notes) - 1:
-            continuation = re.search(r"args=(\{[^\n]+\})\)", out)
-            assert continuation is not None, out
-            args = ast.literal_eval(continuation.group(1))
+            continuation = [
+                params for *_, params in extract(out) if params.get("cursor")
+            ]
+            assert continuation, out
+            args = {
+                key: value
+                for key, value in continuation[0].items()
+                if key not in ("id", "view")
+            }
         else:
             assert "complete" in out
 
@@ -351,7 +358,7 @@ def test_cluster_map_advertises_the_working_plain_get(
     out = runtime_with_store.dispatch(
         "get", {"id": f"{code}{ref.id}", "extent": "fisheye"}
     )
-    call = f"get(kind={kind!r}, id='{code}{ref.id}~0')"
+    call = f"{render_verb('get', kind, id=f'{code}{ref.id}~0')}"
     assert call in out, out
     # The advertised call is the one that actually works: a plain get
     # reads the chunk; the same selector under extent= is refused.

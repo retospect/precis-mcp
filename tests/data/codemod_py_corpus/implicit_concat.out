@@ -1,0 +1,10 @@
+MSG = (
+    'get {"path": "x/get", "id": "pa1", "view": "toc"}'
+)
+KEPT = ("link(kind='todo', id='td1', "  # why
+        "target='td2')")
+TAIL = (
+    "see "
+    'create {"path": "memory/put", "text": "done"}'
+    " now"
+)

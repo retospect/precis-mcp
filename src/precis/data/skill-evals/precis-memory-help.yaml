@@ -22,8 +22,7 @@ cases:
             tags: [topic:z-scheme]
       record: {kind: memory}
       answer: >
-        put(kind='memory', text='Wang2020 Figure 4 has the cleanest
-        Z-scheme band diagram.', tags=['topic:z-scheme']) — text= is the
+        create {"path": "memory/put", "text": "Wang2020 Figure 4 has the cleanest Z-scheme band diagram.", "tags": ["topic:z-scheme"]} — text= is the
         only required arg; the server assigns the me<id> handle.
 
   - id: record-a-decision
@@ -50,8 +49,7 @@ cases:
             tags: [confidence-strong, project:precis-v2, topic:api-design]
       record: {kind: memory}
       answer: >
-        Decisions are memories: put(kind='memory', text='…',
-        tags=['confidence-strong','project:precis-v2']) — confidence-* and
+        Decisions are memories: create {"path": "memory/put", "text": "…", "tags": ["confidence-strong", "project:precis-v2"]} — confidence-* and
         project: are the conventional axes for a settled choice.
 
   - id: flag-open-question
@@ -76,8 +74,7 @@ cases:
             tags: [confidence-tentative, wip, topic:caching]
       record: {kind: memory}
       answer: >
-        put(kind='memory', text='Does CACHE: pinning survive a
-        re-ingest?', tags=['confidence-tentative','wip']) — tentative + wip
+        create {"path": "memory/put", "text": "Does CACHE: pinning survive a re-ingest?", "tags": ["confidence-tentative", "wip"]} — tentative + wip
         is the convention for unresolved questions.
 
   - id: recall-before-task
@@ -97,9 +94,8 @@ cases:
         - {verb: get, kind: memory, args: {id: me4641, view: 'fisheye+1hop+recall'}}
       record: null
       answer: >
-        search(kind='memory', tags=['SPACE:repo-dev'], q='skill-eval
-        corpus', view='index') lists the hits one per line, then
-        get(kind='memory', id='me4641', view='fisheye+1hop+recall') opens
+        search {"t": "memory", "tags": ["SPACE:repo-dev"], "q": "skill-eval corpus", "view": "index"} lists the hits one per line, then
+        get {"path": "memory/get", "id": "me4641", "extent": "fisheye+1hop+recall"} opens
         the best one with its linked neighbours.
 
   - id: attach-memory-to-chunk
@@ -119,7 +115,7 @@ cases:
         - {verb: link, kind: memory, args: {id: 73, target: pc38, rel: cites}}
       record: null
       answer: >
-        link(kind='memory', id=73, target='pc38', rel='cites') — the chunk
+        create {"path": "memory/link", "id": 73, "target": "pc38", "rel": "cites"} — the chunk
         handle leads the target; 'related-to' is the neutral fallback rel.
 
   - id: distil-research-cache
@@ -154,9 +150,7 @@ cases:
             rel: derived-from
       record: {kind: memory}
       answer: >
-        put(kind='memory', text='Distilled mechanism: …',
-        tags=['topic:noxrr','confidence-moderate'],
-        link='perplexity-research:mechanism-of-noxrr', rel='derived-from')
+        create {"path": "memory/put", "text": "Distilled mechanism: …", "tags": ["topic:noxrr", "confidence-moderate"], "link": "perplexity-research:mechanism-of-noxrr", "rel": "derived-from"}
         — the memory outlives the cache's TTL and carries your own framing.
 
   # source: tool_calls put|memory id=489276 BadInput "put on existing
@@ -178,12 +172,11 @@ cases:
           args: {id: 489276, mode: 'find-replace', find: 'only the three seed skills', text: 'the seed skills plus the long-tail corpus'}
       record: {kind: memory}
       answer: >
-        edit(kind='memory', id=489276, mode='find-replace', find='…',
-        text='…') — put with an existing id is refused; edit rewrites in
+        create {"path": "memory/edit", "id": 489276, "mode": "find-replace", "find": "…", "text": "…"} — put with an existing id is refused; edit rewrites in
         place.
 
-  # source: gr495608 — put(kind='memory', id=N, link=..., rel=...) refused
-  # three times; the intent is "attach an edge", which is link().
+  # source: gr495608 — create {"path": "memory/put", "id": "<N>", "link": "<link>", "rel": "<rel>"} refused
+  # three times; the intent is "attach an edge", which is a memory/link call.
   - id: link-existing-memory-edge
     prompt: |
       Memory me489276 was derived from paper wang2020state. Record that
@@ -201,8 +194,7 @@ cases:
           args: {id: 489276, target: 'paper:wang2020state', rel: 'derived-from'}
       record: {kind: memory}
       answer: >
-        link(kind='memory', id=489276, target='paper:wang2020state',
-        rel='derived-from') — put creates new memories; link adds an edge
+        create {"path": "memory/link", "id": 489276, "target": "paper:wang2020state", "rel": "derived-from"} — put creates new memories; link adds an edge
         to an existing one.
 
   # source: tool_calls search|memory tags=['DREAM:speculative',
@@ -228,7 +220,7 @@ cases:
         - {verb: search, kind: memory, args: {tags: ['DREAM:speculative'], page_size: 5}}
       record: null
       answer: >
-        search(kind='memory', tags=['DREAM:speculative'], page_size=5) —
+        search {"t": "memory", "tags": ["DREAM:speculative"], "page_size": 5} —
         DREAM: is a closed axis, so the qualified tag is the exact
         filter; a bare 'speculative' filter canonicalises to it but its
         stored-shape expansion also matches legacy open rows carrying
@@ -250,6 +242,6 @@ cases:
         - {verb: get, kind: memory, args: {id: me73, q: 'CACHE: pinning'}}
       record: null
       answer: >
-        get(kind='memory', id='me73', q='CACHE: pinning') — q= on a
+        get {"path": "memory/get", "id": "me73", "q": "CACHE: pinning"} — q= on a
         single id is find-in-ref: matching passages with context, not
         the whole body. No SQL detour.

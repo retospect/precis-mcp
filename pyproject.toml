@@ -59,6 +59,12 @@ classifiers = [
 
 dependencies = [
     "mcp[cli]>=1.0,<3",
+    # The MCP call form: the tools, paths, argument checks and help come from
+    # mcp-dispatch (the host owns the ``skill`` package: builtin_skills=False,
+    # 0.3.1). precis-static serves calc, time, random's slug and chem's
+    # SMILES actions as mcp-dispatch plugins; precis registers them itself.
+    "mcp-dispatch>=0.3.1,<0.4",
+    "precis-static>=0.1.1,<0.2",
     "psycopg[binary,pool]>=3.3.6",
     # pgvector-python >=0.5 returns fetched vector columns as a non-iterable
     # ``Vector`` object (was a numpy array). Every raw-vector read now routes
@@ -361,7 +367,7 @@ dft-ml = ["ase>=3.29.0", "mace-torch>=0.3", "torch-dftd>=0.4"]
 # `pathway` kind's KIND SURFACE — the `precis_pathway` glue imports the pure
 # `autocatpath` engine (numpy/scipy/ase/rdkit, no ML backend). Split from the
 # compute extra below (mirrors dft/dft-ml) so a gateway venv can serve
-# get(kind='pathway') without pulling torch. Kept out of `all` (heavy,
+# get {"path": "pathway/get", ...} without pulling torch. Kept out of `all` (heavy,
 # host-specific like the other dft-ml/cad/pcb extras).
 # >=0.20.0 is not on PyPI (release-gated): the lock resolves it from the
 # private catpath repo via [tool.uv.sources] below (needs GitHub auth at
@@ -475,7 +481,7 @@ chem = ["rdkit>=2023.9"]
 # StructureMatcher — slice 2), tblite (GFN-xTB — slice 2) are all light,
 # PyPI-resolvable, torch-free — but kept as an extra (not core, not `[all]`)
 # because they aren't installed in every venv yet: a fresh prod deploy needs
-# `[estimate]` explicitly before `get(kind='estimate', ...)` works. The
+# `[estimate]` explicitly before `get {"path": "estimate/get", ...}` works. The
 # `precis_estimate` handler imports them lazily (module import never touches
 # them) so an `[estimate]`-less venv still boots every other kind cleanly.
 # tblite ships NO linux-aarch64 wheel (macOS arm64/x86_64 + manylinux x86_64
@@ -991,6 +997,7 @@ extend-exclude = [
     "scripts/**/*.md",
     "scripts/**/*.mjs",
     "scripts/**/*.sh",
+    "scripts/**/*.toml",
     "scripts/**/*.txt",
     "scripts/**/*.yaml",
     "scripts/**/.gitignore",

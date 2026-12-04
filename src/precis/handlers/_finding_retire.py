@@ -40,6 +40,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from precis.errors import BadInput
+from precis.mcpd.verbcall import render_verb
 from precis.nanopub.state import TERMINAL, check_retirement
 from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
 from precis.taproot.hub import (
@@ -105,8 +106,15 @@ class RetirePlan:
 
 
 def _plain_delete_call(ref_id: int, successor: str | None) -> str:
-    sup = f"superseded_by='{successor}', " if successor else ""
-    return f"delete(kind='finding', id='fi{ref_id}', {sup}reason='<why>')"
+    return f"{
+        render_verb(
+            'delete',
+            'finding',
+            id=f'fi{ref_id}',
+            superseded_by=successor or None,
+            reason='<why>',
+        )
+    }"
 
 
 def guard(
@@ -145,13 +153,13 @@ def guard(
                 "retire it through the retirement procedure (keeps the "
                 "publish record; superseded_by= a finding or omitted, reason= "
                 "required): " + retire_published_call(hub, sup, "<why>"),
-                "get(kind='skill', id='precis-taproot-hub-edit-help')  # "
+                'get {"path": "skill/get", "id": "precis-taproot-hub-edit-help"}  # '
                 "'Retire a hub past candidate'",
             ],
         )
     if not states:
         raise BadInput(
-            f"{hub} is not past 'candidate'; args={{'retire_published': True}} "
+            f"{hub} is not past 'candidate'; \"retire_published\": true "
             "is the retirement procedure for a frozen hub only",
             next=_plain_delete_call(ref_id, successor_handle),
         )

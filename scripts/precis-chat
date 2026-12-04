@@ -4,7 +4,7 @@
 
     scripts/precis-chat                  interactive REPL
     scripts/precis-chat -p "<question>"  one shot
-    --write   also expose put/edit/tag/link/delete (PROD writes; off by default)
+    --write   also expose the server's write tools (PROD writes; off by default)
     --show    print each tool call and a result preview
     --think   print the model's reasoning for every step (dimmed, stderr)
 
@@ -34,6 +34,8 @@ import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
+from precis.mcpd.calls import render
+
 try:
     import readline
 except ImportError:  # pragma: no cover — non-POSIX
@@ -47,8 +49,8 @@ HISTORY = Path.home() / ".precis_chat_history"
 THINK_CHARS = 2000
 SYSTEM = (
     "You are a research assistant with the precis tools (a paper library, "
-    "knowledge base and compute kinds). Every call takes kind=. Discover with "
-    "search(kind='skill', q='<goal>') or get(kind='skill', id='toc'). Call tools "
+    "knowledge base and compute kinds). Use the advertised tool schemas to "
+    "search the skill catalog for your goal. Call tools "
     "whenever the answer depends on the library; do not guess ids. Cite the "
     "ids you used. Be concise."
 )
@@ -167,8 +169,14 @@ class Chat:
                 except Exception as exc:  # report the failure back to the model
                     res = f"[error] {exc}"
                 if self.show:
+                    # Preserve malformed model arguments in the error preview too.
+                    display = (
+                        render(name, **args)
+                        if isinstance(args, dict) and "tool" not in args
+                        else f"{name} {json.dumps(args)}"
+                    )
                     print(
-                        f"  → {name}({json.dumps(args)[:160]})  "
+                        f"  → {display[:160]}  "
                         f"[{time.monotonic() - t:.1f}s, {len(res)} chars]",
                         file=sys.stderr,
                     )
@@ -264,7 +272,7 @@ async def main() -> int:
         async with ClientSession(rd, wr) as session:
             await session.initialize()
             listed = (await session.list_tools()).tools
-            tools = [
+            tools: list[dict] = [
                 {
                     "type": "function",
                     "function": {

@@ -22,6 +22,7 @@ import pytest
 from precis.dispatch import Hub
 from precis.errors import BadInput, NotFound
 from precis.handlers.paper import PaperHandler
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.runtime import PrecisRuntime
 from precis.store import ChunkInsert, Store
@@ -106,7 +107,7 @@ class TestRetireHappyPath:
         events = [e for e in store.events_for(stub) if e.event == "deleted"]
         assert len(events) == 1
         assert events[0].payload["reason"] == "phantom"
-        assert "retire': False" in resp.body
+        assert '"retire": false' in resp.body
 
     def test_unretire_restores_and_logs(
         self, store: Store, handler: PaperHandler
@@ -150,8 +151,7 @@ class TestForceRetire:
                 args={"retire": True, "force": True, "reason": reason},
             )
         assert exc.value.next == (
-            f"edit(kind='paper', id='pa{paper}', "
-            "args={'retire': True, 'force': True, 'reason': '<why>'})"
+            f"{render_verb('edit', 'paper', id=f'pa{paper}', args={'retire': True, 'force': True, 'reason': '<why>'})}"
         )
         assert not _is_retired(store, paper)
         assert not [e for e in store.events_for(paper) if e.event == "deleted"]
@@ -199,7 +199,7 @@ class TestForceRetire:
         assert _is_retired(store, paper)
         assert "Chunks, stored PDF, identifiers and links kept" in resp.body
         assert "Inbound links: 2" in resp.body
-        assert "'retire': False" in resp.body
+        assert '"retire": false' in resp.body
         with store.pool.connection() as conn:
             assert (
                 conn.execute(
@@ -303,8 +303,7 @@ class TestRetireRefusals:
         with pytest.raises(BadInput, match="body chunk") as exc:
             _retire(handler, f"pa{stub}")
         assert exc.value.next == (
-            f"edit(kind='paper', id='pa{stub}', "
-            "args={'retire': True, 'force': True, 'reason': '<why>'})"
+            f"{render_verb('edit', 'paper', id=f'pa{stub}', args={'retire': True, 'force': True, 'reason': '<why>'})}"
         )
         assert not _is_retired(store, stub)
 
@@ -449,7 +448,7 @@ class TestRetireRefusals:
         assert f"pa{winner}" in exc.value.cause
         nxt = exc.value.next
         assert nxt is not None
-        assert f"id='pa{winner}'" in nxt
+        assert f'"id": "pa{winner}"' in nxt
         assert f"pa{loser}" in nxt and "garden restore" in nxt
         # By explicit pa<id> the door still reaches the real tombstone —
         # the pre-existing merge-tombstone refusal, not the alias guard.
@@ -481,7 +480,7 @@ class TestRetireRefusals:
             _retire(handler, "dr00")
         nxt = exc.value.next
         assert nxt is not None
-        assert f"id='pa{winner}'" in nxt
+        assert f'"id": "pa{winner}"' in nxt
         assert f"pa{loser}" in nxt and "garden restore" in nxt
         assert not _is_retired(store, winner)
 

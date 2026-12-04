@@ -4790,10 +4790,10 @@ def test_console_quick_online_get(client, runtime) -> None:
     verb, args = runtime.calls[-1]
     assert verb == "get"
     assert args == {"kind": "math", "id": "population of Ireland"}
-    # Breadcrumb so the operator can verify what ran. The ``'`` quotes
-    # render as ``&#39;`` (Jinja autoescape of text content; displays as
-    # ``'`` in the browser).
-    assert "get(kind=&#39;math&#39;" in resp.text
+    # Breadcrumb so the operator can verify what ran. The ``"`` quotes
+    # render as ``&#34;`` (Jinja autoescape of text content; displays as
+    # ``"`` in the browser).
+    assert "get {&#34;path&#34;: &#34;math/get&#34;" in resp.text
 
 
 def test_console_quick_cache_search(client, runtime) -> None:

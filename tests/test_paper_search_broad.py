@@ -110,7 +110,7 @@ def test_broad_steering_trailer_offers_no_page_continuation(store: Store) -> Non
     headline = body.splitlines()[0]
     assert " of " not in headline
     # No pageable continuation is advertised…
-    assert "page=" not in body
+    assert '"page":' not in body
     # …the steering rows remain.
     assert "narrow to blocks inside" in body
     assert "<salient term>" in body
@@ -133,10 +133,10 @@ def test_broad_chunk_drill_hint_echoes_broad_params(store: Store) -> None:
         page_size=2,
     )
     body = resp.body
-    assert "page=" not in body  # gr634204: the verb refuses page=
-    assert "unique_per='chunk'" in body
-    assert "args={'queries': ['copper selectivity']" in body
-    assert "'answers': [" in body
+    assert '"page":' not in body  # gr634204: the verb refuses page=
+    assert '"unique_per": "chunk"' in body
+    assert '"queries": ["copper selectivity"]' in body
+    assert '"answers": [' in body
 
 
 def test_plain_search_trailer_has_no_broad_echo(store: Store) -> None:
@@ -145,12 +145,12 @@ def test_plain_search_trailer_has_no_broad_echo(store: Store) -> None:
     h = _handler(store)
     resp = h.search(q="nitrate ammonia", page_size=2, unique_per="chunk")
     # gr634204: no pageable continuation at all…
-    assert "page=" not in resp.body
+    assert '"page":' not in resp.body
     # …and no broad-arg echo either. (NB "per_paper=2" not bare
     # "per_paper=" — the broad-retrieval discoverability hint legitimately
     # names the knobs.)
-    assert "'queries': [" not in resp.body
-    assert "'per_paper': 2" not in resp.body
+    assert '"queries": [' not in resp.body
+    assert '"per_paper": 2' not in resp.body
 
 
 # ── (b0) queries= alone is the same broad search (gr799613) ────────

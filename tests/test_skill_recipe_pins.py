@@ -30,7 +30,6 @@ test files) — those are intentionally *not* duplicated here.
 
 from __future__ import annotations
 
-import ast
 import json
 import re
 from pathlib import Path
@@ -41,10 +40,12 @@ import pytest
 from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers._prio_tag import PRIO_TAG_TO_INT
+from precis.handlers.component import ComponentHandler
 from precis.handlers.finding import FindingHandler
 from precis.handlers.gripe import GripeHandler
 from precis.handlers.python import PythonHandler
 from precis.handlers.todo import _RESERVED_PARENT_REL, TodoHandler
+from precis.mcpd.calls import extract
 from precis.store import ChunkInsert, Store
 from precis.utils import handle_registry
 from precis.workers.schedule.parse import every_to_cron
@@ -55,7 +56,21 @@ from tests._skill_roots import skill_path
 from tests.conftest import id_of
 from tests.test_se_print_intent import _3mf_objects, handler, register_se_simp
 from tests.test_se_print_manufacture import _cut_bore
-from tests.test_se_print_views import _mint_slug
+
+
+def _mint_slug(hub: Hub, series: str, size: str) -> str:
+    """Mint one fastener and return its slug, read from the ``get`` call the
+    response ends with (the first line is prose, not a bare slug)."""
+    resp = ComponentHandler(hub=hub).put(series=series, size=size)
+    assert "skipped" not in resp.body, f"incomplete mint: {resp.body}"
+    gets = [
+        params
+        for _, tool, path, params in extract(resp.body)
+        if tool == "get" and path == "component/get"
+    ]
+    assert gets, f"could not find the minted slug in: {resp.body}"
+    return str(gets[-1]["id"])
+
 
 # fixtures re-exported for pytest (test_se_print_manufacture.py's pattern)
 __all__ = ["handler", "register_se_simp"]
@@ -269,7 +284,7 @@ def test_cite_paper_help_router_table_handles_and_kinds_are_live() -> None:
     text = _skill_text("precis-cite-paper-help")
     assert "[pc<id>]" in text and "[pk<id>]" in text
     assert "[fi<id>]" in text and "[me<id>]" in text and "[dc<id>]" in text
-    assert "kind='citation'" in text
+    assert "`citation/put`" in text
 
     assert handle_registry.CHUNK_CODES["paper"] == "pc"
     assert handle_registry.CHUNK_CODES["patent"] == "pk"
@@ -303,30 +318,15 @@ def _skill_section(slug: str, heading: str) -> str:
 
 
 def _extract_ops_lists(section: str) -> list[list[dict[str, Any]]]:
-    """Every ``ops=[...]`` payload in a skill section's fenced python, in
-    order, ``ast.literal_eval``'d out of the raw text — the skill writes
-    them as valid Python literals (``True``/``None``, not ``true``/``null``)
-    for exactly this reason."""
-    out: list[list[dict[str, Any]]] = []
-    i = 0
-    while True:
-        start = section.find("ops=[", i)
-        if start == -1:
-            break
-        bracket_start = start + len("ops=")
-        depth = 0
-        j = bracket_start
-        while j < len(section):
-            if section[j] == "[":
-                depth += 1
-            elif section[j] == "]":
-                depth -= 1
-                if depth == 0:
-                    break
-            j += 1
-        out.append(ast.literal_eval(section[bracket_start : j + 1]))
-        i = j + 1
-    assert out, "no ops=[...] payload found in section"
+    """Every non-empty ``"ops"`` payload in a skill section's calls, in
+    order — read with :func:`precis.mcpd.calls.extract`, so each is the
+    JSON list the skill shows."""
+    out: list[list[dict[str, Any]]] = [
+        params["ops"]
+        for _, _, _, params in extract(section)
+        if isinstance(params.get("ops"), list) and params["ops"]
+    ]
+    assert out, "no ops payload found in section"
     return out
 
 

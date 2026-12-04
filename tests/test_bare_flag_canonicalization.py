@@ -612,7 +612,7 @@ def test_index_next_page_echoes_caller_tags(memory: MemoryHandler) -> None:
     id_of(memory.put(text="unclear one", tags=["unknown"]).body)
     id_of(memory.put(text="unclear two", tags=["unknown"]).body)
     body = memory.search(tags=["unknown"], view="index", page_size=1).body
-    assert "next: search(kind='memory', tags=['unknown']" in body
+    assert 'next: search {"t": "memory", "tags": ["unknown"]' in body
     assert "~MOVE" not in body and "=OPEN" not in body
 
 
@@ -622,7 +622,7 @@ def test_toc_next_page_echoes_caller_tags(memory: MemoryHandler) -> None:
     for i in range(3):
         id_of(memory.put(text=f"unclear {i}", tags=["unknown"]).body)
     body = memory.search(tags=["unknown"], view="toc", page_size=1).body
-    assert "tags=['unknown']" in body
+    assert '"tags": ["unknown"]' in body
     assert "~MOVE" not in body and "=OPEN" not in body
 
 
@@ -736,7 +736,7 @@ def test_paper_see_more_echoes_open_sentinel(hub: Hub, store: Store) -> None:
     for i in range(3):
         _seed_tagged_paper(store, f"echo-{i}", Tag.open("topic:x"))
     body = handler.search(tags=["OPEN:topic:x"], page_size=1).body
-    assert "tags=['OPEN:topic:x']" in body
+    assert '"tags": ["OPEN:topic:x"]' in body
     assert "=OPEN:" not in body
 
 
@@ -754,7 +754,7 @@ def test_paper_see_more_echoes_bare_flag_and_expands(hub: Hub, store: Store) -> 
     )
     _seed_tagged_paper(store, "spec-other", Tag.open("other-tag"))
     body = handler.search(tags=["speculative"], page_size=1).body
-    assert "tags=['speculative']" in body
+    assert '"tags": ["speculative"]' in body
     assert "~DREAM" not in body
     # The stored-shape expansion matches both rows — page one lists
     # one and reports the full total.
@@ -775,7 +775,7 @@ def test_read_state_keyset_echoes_caller_tags(hub: Hub, store: Store) -> None:
     for i in range(3):
         _seed_tagged_paper(store, f"rs-{i}", Tag.open("topic:x"))
     body = handler.search(tags=["OPEN:topic:x"], unread=True, page_size=1).body
-    assert "tags=['OPEN:topic:x']" in body
+    assert '"tags": ["OPEN:topic:x"]' in body
     assert "=OPEN:" not in body
 
 
@@ -829,7 +829,7 @@ def test_flag_spelling_table(
         {"kind": "memory", "tags": [spelling], "view": "index", "page_size": 1},
     )
     assert "[error:" not in listing, listing
-    assert f"tags=['{spelling}']" in listing, listing
+    assert f'"tags": ["{spelling}"]' in listing, listing
     assert "~" not in listing.split("next:", 1)[-1].split("\n", 1)[0], listing
     assert "=OPEN" not in listing, listing
     replay = rt.dispatch(

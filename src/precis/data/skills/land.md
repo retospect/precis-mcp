@@ -198,7 +198,7 @@ when no subagent runtime exists.
    a latent bug, an incomplete fix, a message-only mitigation of a real root
    cause — **not** a feature extension or a nice-to-have.
    - **Persist first — it must survive compaction.** Before anything else,
-     record every harvested residual durably: `kind='todo'` / `gripe`
+     record every harvested residual durably: `todo` / `gripe`
      rows, or a section on the owning graph spec if it is design-sized.
      Free-text residuals get
      summarized away on the next auto-compaction; persisted ones don't. The
@@ -210,7 +210,7 @@ when no subagent runtime exists.
      its own cycle so history stays legible.
    - **File the rest.** Anything that needs investigation before a fix, or is
      out of reach this session, becomes a `gripe` (filed against the owning thread, whose
-     session fixes it) or a `kind='todo'` — the fix_gripe lane is off — and
+     session fixes it) or a `todo` — the fix_gripe lane is off — and
      you note it; you do not spin on it.
    - **Stop-and-report guard.** If a residual's fix balloons in scope, or goes
      red and isn't quickly greenable, stop, file it, and surface it — never
@@ -222,7 +222,7 @@ when no subagent runtime exists.
    ran long *or* there are next steps to resume, emit a **full handoff block**
    per the [[next]] skill's steps 4–5 (the copy → `/compact` → paste
    recovery prompt), drawing its pointers from the **persisted** source
-   (`kind='todo'` / `gripe` / memory), never a recap of this
+   (`todo` / `gripe` / memory), never a recap of this
    conversation — the durable artifact is what survives compaction. Skip the
    handoff when the session was short and nothing is open; don't manufacture
    ceremony.

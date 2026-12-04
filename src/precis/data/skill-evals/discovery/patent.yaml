@@ -25,5 +25,5 @@ tasks:
           args: {id: cn116716618a, view: claims}
       record: null
       answer: >
-        get(kind='patent', id='cn116716618a', view='claims') — patent
+        get {"path": "patent/get", "id": "cn116716618a", "view": "claims"} — patent
         views are abstract/biblio/claims/description/bibtex.

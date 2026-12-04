@@ -38,12 +38,16 @@ import logging
 import re
 import threading
 import time
+from collections.abc import Mapping
+from types import ModuleType
 from typing import Any
 
 import anyio
+import pytest
 
 from precis import server
 from tests._timing import budget
+from tests.test_token_budget import profile_server as profile_server
 
 # ── schema preservation ─────────────────────────────────────────────
 
@@ -81,6 +85,7 @@ def test_offload_sync_preserves_signature_and_identity() -> None:
     assert inspect.signature(wrapped) == inspect.signature(sample, eval_str=True)
 
 
+@pytest.mark.usefixtures("profile_server")
 def test_offload_sync_preserves_arg_model_schema_for_put() -> None:
     """The core claim: wrapping ``put`` for dispatch must not change the
     wire ``inputSchema`` FastMCP builds from it one byte. Compares
@@ -102,6 +107,7 @@ def test_offload_sync_preserves_arg_model_schema_for_put() -> None:
     assert direct_schema == wrapper_schema
 
 
+@pytest.mark.usefixtures("profile_server")
 def test_offload_sync_preserves_arg_model_schema_for_edit() -> None:
     """Companion to the ``put`` pin — ``edit`` is the other tool whose
     schema gets a second mutation pass (``_install_edit_schema_constraints``)
@@ -122,17 +128,55 @@ def test_offload_sync_preserves_arg_model_schema_for_edit() -> None:
     ) == via_wrapper.arg_model.model_json_schema(by_alias=True)
 
 
-def test_real_registration_installs_wrapped_functions() -> None:
+@pytest.mark.parametrize("profile_server", ["typed", "dispatch"], indirect=True)
+def test_real_registration_installs_wrapped_functions(
+    profile_server: ModuleType,
+) -> None:
     """The production registration path (``_register_tools_from_registry``)
     must actually be feeding ``_offload_sync``'s wrapper to FastMCP, not
     just something that happens to look similar in isolation — check the
     live ``server.mcp`` tool manager's registered ``fn``."""
-    tool = server.mcp._tool_manager.get_tool("get")
+    tool = profile_server.mcp._tool_manager.get_tool("get")
     assert tool is not None
     assert inspect.iscoroutinefunction(tool.fn)
 
 
 # ── no head-of-line blocking ────────────────────────────────────────
+
+
+@pytest.mark.parametrize("profile_server", ["dispatch"], indirect=True)
+def test_blocking_dispatch_call_leaves_other_calls_runnable(
+    profile_server: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second registered get can finish while the first is blocked in its host."""
+    from precis.mcpd.host import get_host
+
+    monkeypatch.setenv("PRECIS_MCP_TOOL_CONCURRENCY", "2")
+    tool = profile_server.mcp._tool_manager.get_tool("get")
+    assert tool is not None
+
+    async def exercise() -> None:
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        release = threading.Event()
+        timeout = budget(5.0)
+
+        def execute(name: str, arguments: Mapping[str, str], ctx: Any) -> str:
+            if arguments["id"] == "me1":
+                loop.call_soon_threadsafe(started.set)
+                assert release.wait(timeout), "blocked get prevented progress"
+            return arguments["id"]
+
+        monkeypatch.setattr(get_host(), "execute", execute)
+        first = asyncio.create_task(tool.run({"path": "memory/get", "id": "me1"}))
+        try:
+            await asyncio.wait_for(started.wait(), timeout)
+            assert await tool.run({"path": "memory/get", "id": "me2"}) == "me2"
+        finally:
+            release.set()
+            assert await first == "me1"
+
+    asyncio.run(exercise())
 
 
 def test_offload_sync_prevents_head_of_line_blocking() -> None:

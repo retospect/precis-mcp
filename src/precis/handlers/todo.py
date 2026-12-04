@@ -248,6 +248,7 @@ from precis.handlers._prio_tag import (
 from precis.handlers._request_state import RequestState
 from precis.handlers._tag_redirect import redirect_long_tag_values
 from precis.handlers.plaintext import _require_find_and_text
+from precis.mcpd.verbcall import render_verb
 from precis.plans import logbook as plan_log
 from precis.plans import nodes as plan_nodes
 from precis.plans import templates as plan_templates
@@ -510,10 +511,9 @@ def _doable_under_ids(store: Store, raw: Any, *, param: str = "under") -> list[i
     answers it without the caller knowing a todo-root handle.
     """
     example = (
-        "search(kind='todo', view='doable', "
-        "args={'under': 'me<spec-or-programme root>'})"
+        'search {"t": "todo", "view": "doable", "under": "me<spec-or-programme root>"}'
         if param == "under"
-        else "search(kind='todo', q='…', scope='td<todo id>')"
+        else 'search {"t": "todo", "q": "…", "scope": "td<todo id>"}'
     )
     try:
         return [int(raw)]
@@ -550,8 +550,8 @@ def _doable_under_ids(store: Store, raw: Any, *, param: str = "under") -> list[i
         raise BadInput(
             f"memory {str(raw)!r} has no plan-of todos — nothing to scope to",
             next=(
-                f"link(kind='todo', id=<the plan todo>, target={str(raw)!r}, "
-                "rel='plan-of') — then retry"
+                f"{render_verb('link', 'todo', id='<the plan todo>', target=str(raw), rel='plan-of')}"
+                " — then retry"
             ),
         )
     return [r.id for r in live]
@@ -565,10 +565,10 @@ def _under_doable_next(raw: Any) -> list[str]:
     subtree (``get`` view='tree') first, then the claimable-leaf
     search, interpolating the caller's own id when known.
     """
-    ident = repr(raw) if raw is not None else "<todo id>"
+    ident = raw if raw is not None else "<todo id>"
     return [
-        f"get(kind='todo', id={ident}, view='tree')",
-        f"search(kind='todo', view='doable', args={{'under': {ident}}})",
+        render_verb("get", "todo", id=ident, view="tree"),
+        render_verb("search", "todo", view="doable", args={"under": ident}),
     ]
 
 
@@ -731,14 +731,14 @@ assert set(_TREE_SEARCH_VIEWS) == set(TodoView), (
 #: view works directly and no hint is needed.
 _SEARCH_PATH_SPELLING_HINTS: dict[str, str] = {
     "open": (
-        "search(kind='todo', view='active') — or the deprecated path "
-        "spelling get(kind='todo', id='/open')"
+        'search {"t": "todo", "view": "active"} — or the deprecated path '
+        'spelling get {"path": "todo/get", "id": "/open"}'
     ),
     "queue": (
-        "search(kind='todo', view='active') — or the deprecated path "
-        "spelling get(kind='todo', id='/queue')"
+        'search {"t": "todo", "view": "active"} — or the deprecated path '
+        'spelling get {"path": "todo/get", "id": "/queue"}'
     ),
-    "recent": "get(kind='todo', id='/recent')",
+    "recent": 'get {"path": "todo/get", "id": "/recent"}',
 }
 
 #: View names that ``get(kind='todo', id=N, view=...)`` accepts on
@@ -937,7 +937,7 @@ class TodoHandler(NumericRefHandler):
         resp = _TREE_SEARCH_VIEWS[target](self.store, None, 200)
         hint = (
             f"\n\n⚠ id='/{path}' is a deprecated alias — use "
-            f"search(kind='todo', view='{target}')"
+            f"{render_verb('search', 'todo', view=str(target))}"
         )
         return dataclasses.replace(resp, body=resp.body + hint)
 
@@ -972,14 +972,12 @@ class TodoHandler(NumericRefHandler):
                 raise BadInput(
                     "args={'comment'|'comments'|'last'} select inside one "
                     "todo's timeline — pass a single id=",
-                    next="get(kind='todo', id=<N>, view='comments', "
-                    "args={'comments': 5})",
+                    next='get {"path": "todo/get", "id": "<N>", "view": "comments", "comments": 5}',
                 )
             if wait is not None:
                 raise BadInput(
-                    "args={'wait': <seconds>} waits on one todo — pass a "
-                    "single numeric id=",
-                    next="get(kind='todo', id=<N>, args={'wait': 900})",
+                    '"wait": "<seconds>" waits on one todo — pass a single numeric id=',
+                    next='get {"path": "todo/get", "id": "<N>", "wait": 900}',
                 )
             return super().get(id=id, view=view, q=q, **_kw)
         readings: list[str] = []
@@ -989,9 +987,8 @@ class TodoHandler(NumericRefHandler):
         if wait is not None:
             if not single:
                 raise BadInput(
-                    "args={'wait': <seconds>} waits on one todo — pass a "
-                    "single numeric id=",
-                    next="get(kind='todo', id=<N>, args={'wait': 900})",
+                    '"wait": "<seconds>" waits on one todo — pass a single numeric id=',
+                    next='get {"path": "todo/get", "id": "<N>", "wait": 900}',
                 )
             readings += self._wait_terminal(id, wait)
         if view in _TODO_GET_VIEW_ALIASES and single and q is None:
@@ -1010,11 +1007,10 @@ class TodoHandler(NumericRefHandler):
                 # Reject before touching the store (review td819532):
                 # an incompatible view never pays a chunk fetch.
                 raise BadInput(
-                    "args={'comment': K} / {'comments': K} / {'last': K} "
+                    "\"comment\": \"<K>\" / {'comments': K} / {'last': K} "
                     "select inside view='comments'",
                     next=(
-                        f"get(kind='todo', id={id}, view='comments', "
-                        "args={'comments': 5})"
+                        f"{render_verb('get', 'todo', id=id, view='comments', comments=5)}"
                     ),
                 )
             if view is None:
@@ -1027,7 +1023,7 @@ class TodoHandler(NumericRefHandler):
                     if requested_number not in ords:
                         card_snapshot = (comment_ref.id, comment_chunks)
                         readings.append(
-                            f"args={{'comment': {requested_number}}} names no comment on "
+                            f'"comment": {requested_number} names no comment on '
                             "this todo"
                             + tl.valid_numbers_note(ords)
                             + "; showing the card"
@@ -1036,7 +1032,7 @@ class TodoHandler(NumericRefHandler):
                 if card_snapshot is None:
                     view = "comments"
                     readings.append(
-                        "args={'comment': K} / {'comments': K} / {'last': K} "
+                        "\"comment\": \"<K>\" / {'comments': K} / {'last': K} "
                         "on a bare get read as view='comments'"
                     )
             # ``view == 'comments'`` checks the miss inside the render
@@ -1050,7 +1046,7 @@ class TodoHandler(NumericRefHandler):
             if id is None:
                 raise BadInput(
                     "view='tree' requires id=",
-                    next="get(kind='todo', id=N, view='tree')",
+                    next='get {"path": "todo/get", "id": "<N>", "view": "tree"}',
                 )
             ref_id = self._coerce_id(id)
             return views.render_tree(self.store, ref_id)
@@ -1060,7 +1056,7 @@ class TodoHandler(NumericRefHandler):
             if id is None:
                 raise BadInput(
                     "view='release' requires id=",
-                    next="get(kind='todo', id=N, view='release')",
+                    next='get {"path": "todo/get", "id": "<N>", "view": "release"}',
                 )
             ref = self._resolve_live_ref(self._coerce_id(id))
             return release_view.render_release(self.store, ref.id)
@@ -1090,7 +1086,7 @@ class TodoHandler(NumericRefHandler):
                         # re-issued in-range numbers a deleted comment
                         # made "valid").
                         readings.append(
-                            f"args={{'comment': {number}}} names no "
+                            f'"comment": {number} names no '
                             "comment on this todo"
                             + tl.valid_numbers_note(ords)
                             + (
@@ -1129,7 +1125,7 @@ class TodoHandler(NumericRefHandler):
                     body=self._render_body_view(ref, self.store.tags_for(ref.id)),
                     result_count=1,
                     result_budget_hint=(
-                        f"get(kind='todo', id={ref.id}, q='<terms>') reads "
+                        f"{render_verb('get', 'todo', id=ref.id, q='<terms>')} reads "
                         "matching passages when the body alone is over budget"
                     ),
                 ),
@@ -1141,7 +1137,7 @@ class TodoHandler(NumericRefHandler):
             if id is None:
                 raise BadInput(
                     "view='scratch' requires id=",
-                    next="get(kind='todo', id=N, view='scratch')",
+                    next='get {"path": "todo/get", "id": "<N>", "view": "scratch"}',
                 )
             ref = self._resolve_live_ref(self._coerce_id(id))
             return views.render_scratch(self.store, ref.id)
@@ -1200,16 +1196,16 @@ class TodoHandler(NumericRefHandler):
             )
             nexts = [corrected] if corrected else []
             nexts.append(
-                lead + "get(kind='todo', id=<id>) — the card (text, "
+                lead + 'get {"path": "todo/get", "id": "<id>"} — the card (text, '
                 "tags, status); view='body' the untruncated details "
                 "body; view='comments' the timeline; view='meta' the "
                 "raw meta dict; view='tree' the subtree; view='release' a "
                 "release pass on one screen; list views "
                 "are search-side: "
-                "search(kind='todo', view='projects'|'doable'|'active')"
+                'search {"t": "todo", "view": "<projects|doable|active>"}'
             )
             raise Unsupported(
-                f"unknown view {view!r} for kind='todo'",
+                f"unknown view {view!r} for the todo kind",
                 options=list(dict.fromkeys(views_list)),
                 next=nexts,
             )
@@ -1241,7 +1237,7 @@ class TodoHandler(NumericRefHandler):
                 # can't return it.
                 result_budget_hint=resp.result_budget_hint
                 or (
-                    f"get(kind='todo', id={ref_id}, view='body') reads "
+                    f"{render_verb('get', 'todo', id=ref_id, view='body')} reads "
                     "the details body uncapped"
                 ),
             )
@@ -1259,7 +1255,7 @@ class TodoHandler(NumericRefHandler):
         except (TypeError, ValueError):
             raise BadInput(
                 f"args['wait']={wait!r} is not a number of seconds",
-                next="get(kind='todo', id=<N>, args={'wait': 900})",
+                next='get {"path": "todo/get", "id": "<N>", "wait": 900}',
             ) from None
         if not 0 < seconds <= _WAIT_CAP_S:
             raise BadInput(
@@ -1271,7 +1267,7 @@ class TodoHandler(NumericRefHandler):
         except BadInput:
             raise BadInput(
                 f"args['wait'] needs a single numeric todo id, got {raw_id!r}",
-                next="get(kind='todo', id=<N>, args={'wait': 900})",
+                next='get {"path": "todo/get", "id": "<N>", "wait": 900}',
             ) from None
         deadline = time.monotonic() + seconds
         while True:
@@ -1340,11 +1336,9 @@ class TodoHandler(NumericRefHandler):
                     "string, not an args dict",
                     options=sorted(declared),
                     next=(
-                        "search(kind='todo', view='doable', "
-                        f"args={{'under': {q_args['under']!r}}})"
+                        f"{render_verb('search', 'todo', view='doable', under=q_args['under'])}"
                         if "under" in q_args
-                        else "search(kind='todo', view='doable', "
-                        "args={'under': <todo id>})"
+                        else 'search {"t": "todo", "view": "doable", "under": "<todo id>"}'
                     ),
                 )
             if "under" in q_args and (
@@ -1353,7 +1347,7 @@ class TodoHandler(NumericRefHandler):
                 and str(args["under"]) != str(q_args["under"])
             ):
                 raise BadInput(
-                    "q={'under': …} and args={'under': …} disagree",
+                    'q={\'under\': …} and "under": "<under>" disagree',
                     next="pass under= once, inside args=, with the same todo id",
                 )
             if (
@@ -1382,7 +1376,7 @@ class TodoHandler(NumericRefHandler):
             if view is not None and view != "count":
                 raise BadInput(
                     "ids= filters ordinary todo search and view='count'",
-                    next="search(kind='todo', ids=['td123'])",
+                    next='search {"t": "todo", "ids": ["td123"]}',
                 )
         # ``scope='td<N>'`` (int / td-handle / ``todo:N``; a memory handle
         # unions its ``plan-of`` subtrees) narrows the search to that
@@ -1403,8 +1397,7 @@ class TodoHandler(NumericRefHandler):
             if view != TodoView.RETO_QUEUE or not isinstance(untriaged_only, bool):
                 raise BadInput(
                     "args.untriaged_only requires a boolean and view='reto-queue'",
-                    next="search(kind='todo', view='reto-queue', "
-                    "args={'untriaged_only': True})",
+                    next='search {"t": "todo", "view": "reto-queue", "untriaged_only": true}',
                 )
         args = rest or None
         scoped_ids: list[int] | None = None
@@ -1416,8 +1409,7 @@ class TodoHandler(NumericRefHandler):
                     raise BadInput(
                         "scope= and under= both name a subtree on "
                         "view='doable' — pass one",
-                        next="search(kind='todo', view='doable', "
-                        f"args={{'under': {scope!r}}})",
+                        next=f"{render_verb('search', 'todo', view='doable', under=scope)}",
                     )
                 args = {**(args or {}), "under": scope}
             elif view is None or view in ("count", TodoView.FLAT, TodoView.INDEX):
@@ -1432,7 +1424,7 @@ class TodoHandler(NumericRefHandler):
                         raise NotFound(
                             f"scope={scope!r}: todo id={root_id} not found "
                             "(or retired)",
-                            next="search(kind='todo', view='flat') lists live todos",
+                            next='search {"t": "todo", "view": "flat"} lists live todos',
                         )
                     subtree |= self.store.folder_subtree_ids(root_id)
                 # Every include_ref_ids channel already in play (the
@@ -1461,9 +1453,8 @@ class TodoHandler(NumericRefHandler):
                         "todo search — that renderer has no subtree "
                         "channel",
                         next=[
-                            f"search(kind='todo', q='…', scope={scope!r})",
-                            "search(kind='todo', view='doable', "
-                            f"args={{'under': {scope!r}}})",
+                            f"{render_verb('search', 'todo', q='…', scope=scope)}",
+                            f"{render_verb('search', 'todo', view='doable', under=scope)}",
                         ],
                     )
         # ``view='count'`` is the shared numeric-ref aggregate (total +
@@ -1474,7 +1465,7 @@ class TodoHandler(NumericRefHandler):
             if under is not None or rest.pop("under", None) is not None:
                 raise BadInput(
                     "under= is not supported with view='count' on todo search",
-                    next="search(kind='todo', view='count', tags=['<tag>'])",
+                    next='search {"t": "todo", "view": "count", "tags": ["<tag>"]}',
                 )
             # The ref-id channels stay admitted: a paged count's next:
             # call re-spells dispatch-resolved filters (uncited=/cited=/
@@ -1557,7 +1548,7 @@ class TodoHandler(NumericRefHandler):
                 if view in _SEARCH_PATH_SPELLING_HINTS:
                     raise Unsupported(
                         f"unknown view {view!r} for kind={self.kind!r} search "
-                        f"— it is a get() path spelling, not a search view",
+                        f'— it is a get {{"path": "todo/get"}} path spelling, not a search view',
                         options=available,
                         next=_SEARCH_PATH_SPELLING_HINTS[view],
                     ) from None
@@ -1585,8 +1576,8 @@ class TodoHandler(NumericRefHandler):
                         "q= is not supported with view='doable' on todo "
                         "search — it would be silently dropped",
                         next=(
-                            f"search(kind='todo', q={q!r}) · "
-                            f"search(kind='todo', view='index', q={q!r}) "
+                            f"{render_verb('search', 'todo', q=q)} · "
+                            f"{render_verb('search', 'todo', view='index', q=q)} "
                             "for the flat list"
                         ),
                     )
@@ -1605,7 +1596,7 @@ class TodoHandler(NumericRefHandler):
                     raise BadInput(
                         "tags= is not supported with view='reto-queue' "
                         "on todo search — it would be silently dropped",
-                        next=f"search(kind='todo', tags={list(tags)!r})",
+                        next=f"{render_verb('search', 'todo', tags=list(tags))}",
                     )
                 return asks_view.render_reto_queue(
                     self.store,
@@ -1644,10 +1635,8 @@ class TodoHandler(NumericRefHandler):
                     "on todo search — the filter would be silently "
                     "dropped",
                     next=(
-                        "search(kind='todo', view='index'"
-                        + (f", q={q!r}" if q and q.strip() else "")
-                        + (f", tags={list(tags)!r}" if tags else "")
-                        + ") — the flat listing reads both"
+                        f"{render_verb('search', 'todo', view='index', q=q if q and q.strip() else None, tags=list(tags) if tags else None)}"
+                        " — the flat listing reads both"
                     ),
                 )
             return interpreted(
@@ -1717,6 +1706,8 @@ class TodoHandler(NumericRefHandler):
         slices: str | list[Any] | None = None,
         glue: str | list[Any] | None = None,
         bump: str | None = None,
+        # The ``pr-intake`` template's one arg: the pull request number.
+        pr: int | str | None = None,
         # The ``hand-land`` template's args (scripts/ship --factory-review,
         # td808841 review): ``title`` the conventional squash subject,
         # ``summary`` the reviewer's brief, ``vendor`` the builder's lane,
@@ -1781,6 +1772,7 @@ class TodoHandler(NumericRefHandler):
                     "slices": slices,
                     "glue": glue,
                     "bump": bump,
+                    "pr": pr,
                     "title": title,
                     "summary": summary,
                     "vendor": vendor,
@@ -1827,13 +1819,13 @@ class TodoHandler(NumericRefHandler):
                 " (text= appends a comment; tags=/untags= ride along — "
                 "other fields are not accepted)",
                 next=(
-                    f"put(kind={self.kind!r}, id={id}, text='your comment', "
-                    "tags=[...], untags=[...]) to comment and retag in one "
+                    f"{render_verb('put', self.kind, id=id, text='your comment', tags=[], untags=[])}"
+                    " to comment and retag in one "
                     "call, "
-                    f"edit(kind={self.kind!r}, id={id}, mode='replace', "
-                    "text='...'/body='...') to rewrite it, or "
-                    f"tag(kind={self.kind!r}, id={id}, add=[...]/remove=[...]) "
-                    "to change status/meta"
+                    f"{render_verb('edit', self.kind, id=id, mode='replace', text='<text>')} "
+                    "(or body= rather than text=) to rewrite it, or "
+                    f"{render_verb('tag', self.kind, id=id, add=['<add>'])} "
+                    "(or remove= rather than add=) to change status/meta"
                 ),
             )
         prio = _validate_prio(prio)
@@ -1916,6 +1908,7 @@ class TodoHandler(NumericRefHandler):
                         "slices": slices,
                         "glue": glue,
                         "bump": bump,
+                        "pr": pr,
                         "title": title,
                         "summary": summary,
                         "vendor": vendor,
@@ -2210,17 +2203,15 @@ class TodoHandler(NumericRefHandler):
                 f"({given} are not accepted); text= appends the one answer "
                 "to every id, tags=/untags= ride along",
                 next=(
-                    f"put(kind={self.kind!r}, id=[<ids>], text='answer: …', "
-                    "tags=[...], untags=[...])"
+                    f"{render_verb('put', self.kind, id=['<ids>'], text='answer: …', tags=[], untags=[])}"
                 ),
             )
         if text is None or not text.strip():
             raise BadInput(
-                "put(id=[...]) answers a list of asks with one comment — "
+                'create {"path": "todo/put", "id": ["<id>"]} answers a list of asks with one comment — '
                 "text= (the answer) is required",
                 next=(
-                    f"put(kind={self.kind!r}, id=[<ids>], text='answer: …', "
-                    "tags=['STATUS:done'], untags=['ask-user'])"
+                    f"{render_verb('put', self.kind, id=['<ids>'], text='answer: …', tags=['STATUS:done'], untags=['ask-user'])}"
                 ),
             )
         if not ids or len(ids) > BATCH_ID_CAP:
@@ -2303,18 +2294,16 @@ class TodoHandler(NumericRefHandler):
                 f"templates: {names}. For a spec-linked todo with your own text, "
                 "omit mode; see precis-todo-help",
                 options=names,
-                next="put(kind='todo', mode='plan', args={'template': '<name>', ...})",
+                next='create {"path": "todo/put", "mode": "plan", "template": "<name>"}',
             )
         tpl = plan_templates.TEMPLATES.get(template) if template else None
         if tpl is None:
             raise BadInput(
                 f"unknown plan template {template!r}; templates: {names}"
                 if template
-                else f"mode='plan' requires args={{'template': <name>}}; templates: {names}",
+                else f'mode=\'plan\' requires "template": "<name>"; templates: {names}',
                 options=names,
-                next="put(kind='todo', mode='plan', args={'template': "
-                + repr(names[0])
-                + ", ...})",
+                next=render_verb("put", "todo", mode="plan", template=names[0]),
             )
         kwargs = {k: template_args[k] for k in tpl.required if k in template_args}
         kwargs.update(
@@ -2328,11 +2317,12 @@ class TodoHandler(NumericRefHandler):
         if missing:
             raise BadInput(
                 f"plan template {tpl.name!r} needs args {missing}",
-                next=(
-                    "put(kind='todo', mode='plan', args={'template': "
-                    f"{tpl.name!r}, "
-                    + ", ".join(f"{k!r}: ..." for k in tpl.required)
-                    + "})"
+                next=render_verb(
+                    "put",
+                    "todo",
+                    mode="plan",
+                    template=tpl.name,
+                    **{k: f"<{k}>" for k in tpl.required},
                 ),
             )
         mint = tpl.mint(self.store, parent_id, **kwargs)
@@ -2373,7 +2363,7 @@ class TodoHandler(NumericRefHandler):
         if text is None or not text.strip():
             raise BadInput(
                 f"creating a {self._sense()} requires text=",
-                next=f"put(kind={self.kind!r}, text='your content')",
+                next=f"{render_verb('put', self.kind, text='your content')}",
             )
         relation = validate_relation(rel, store=self.store)
         # Taxon hierarchy rules (me693578) and the relation's constraint
@@ -2615,8 +2605,8 @@ class TodoHandler(NumericRefHandler):
         text, body = mask_secrets(text), mask_secrets(body)
         if id is None:
             raise BadInput(
-                "edit(kind='todo') requires id=",
-                next="edit(kind='todo', id=N, mode='replace', text='new text')",
+                'create {"path": "todo/edit"} requires id=',
+                next='create {"path": "todo/edit", "id": "<N>", "mode": "replace", "text": "new text"}',
             )
         if mode == "gate":
             strays = sorted(
@@ -2636,10 +2626,9 @@ class TodoHandler(NumericRefHandler):
             )
             if strays:
                 raise BadInput(
-                    f"mode='gate' takes args={{'sha': ...}} only, not {strays}",
+                    f'mode=\'gate\' takes "sha": "<sha>" only, not {strays}',
                     next=(
-                        "edit(kind='todo', id=<gate>, mode='gate', "
-                        "args={'sha': '<hex sha>'})"
+                        'create {"path": "todo/edit", "id": "<gate>", "mode": "gate", "sha": "<hex sha>"}'
                     ),
                 )
             return self._edit_gate_sha(
@@ -2652,8 +2641,7 @@ class TodoHandler(NumericRefHandler):
             raise BadInput(
                 "sha=/landed_by= only apply under mode='gate'",
                 next=(
-                    "edit(kind='todo', id=<gate>, mode='gate', "
-                    "args={'sha': '<hex sha>'})"
+                    'create {"path": "todo/edit", "id": "<gate>", "mode": "gate", "sha": "<hex sha>"}'
                 ),
             )
         delete_span = mode == "delete"
@@ -2665,15 +2653,15 @@ class TodoHandler(NumericRefHandler):
                 raise BadInput(
                     "mode='delete' takes find= only",
                     next=(
-                        "edit(kind='todo', id=N, mode='delete', "
-                        "find='exact span to remove') — or mode='find-replace' "
+                        'create {"path": "todo/edit", "id": "<N>", "mode": "delete", "find": "exact span to remove"}'
+                        " — or mode='find-replace' "
                         "with text='' where the client passes it through"
                     ),
                 )
             if not find:
                 raise BadInput(
                     "mode='delete' requires find= (the exact span to remove)",
-                    next="edit(kind='todo', id=N, mode='delete', find='exact text')",
+                    next='create {"path": "todo/edit", "id": "<N>", "mode": "delete", "find": "exact text"}',
                 )
             mode, text = "find-replace", ""
         if mode == "insert" or (mode == "find-replace" and find is not None):
@@ -2681,7 +2669,7 @@ class TodoHandler(NumericRefHandler):
                 raise BadInput(
                     f"meta=/body= are replace-only; mode={mode!r} edits the "
                     "details body in place",
-                    next=f"edit(kind='todo', id={id}, mode='replace', body='...')",
+                    next=f"{render_verb('edit', 'todo', id=id, mode='replace', body='...')}",
                 )
             return self._edit_anchored(
                 ref_id=self._coerce_id(id),
@@ -2722,10 +2710,10 @@ class TodoHandler(NumericRefHandler):
                 raise BadInput(
                     f"mode={mode!r} requires find= (the exact text to locate)",
                     next=(
-                        f"edit(kind='todo', id={id}, mode='find-replace', "
-                        "find='exact text', text='replacement') — or, to "
-                        f"rewrite the title/body, edit(kind='todo', id={id}, "
-                        "mode='replace', text='...'/body='...')"
+                        f"{render_verb('edit', 'todo', id=id, mode='find-replace', find='exact text', text='replacement')}"
+                        " — or, to "
+                        f"rewrite the title/body, {render_verb('edit', 'todo', id=id, mode='replace', text='<text>')} "
+                        "(or body= rather than text=)"
                     ),
                 )
         unset_llm_tier = False
@@ -2744,24 +2732,23 @@ class TodoHandler(NumericRefHandler):
             }
             if extra_keys:
                 raise BadInput(
-                    f"edit(kind='todo', meta=...) only accepts keys 'llm_tier' "
+                    f'create {{"path": "todo/edit", "meta": "<meta>"}} only accepts keys \'llm_tier\' '
                     "(None parks the leaf's auto-run tier), 'params' (a "
                     "recurring / executor todo's job config), 'ask' (a "
                     "question for the owner) and the plan node keys "
                     f"{list(plan_nodes.PLAN_KEYS)} (None clears one), "
                     f"not {sorted(extra_keys)}",
                     next=(
-                        f"other meta mutations: tag(kind='todo', id={id}, meta={{...}})"
+                        f"other meta mutations: {render_verb('tag', 'todo', id=id, meta={})}"
                     ),
                 )
             if "llm_tier" in meta:
                 if meta["llm_tier"] is not None:
                     raise BadInput(
-                        "edit(kind='todo', meta=...) only accepts 'llm_tier' as "
+                        'create {"path": "todo/edit", "meta": "<meta>"} only accepts \'llm_tier\' as '
                         "None (park a leaf's auto-run tier), not a value",
                         next=(
-                            f"to set a tier instead: tag(kind='todo', id={id}, "
-                            "meta={'llm_tier': 'opus'})"
+                            f"to set a tier instead: {render_verb('tag', 'todo', id=id, meta={'llm_tier': 'opus'})}"
                         ),
                     )
                 unset_llm_tier = True
@@ -2775,7 +2762,7 @@ class TodoHandler(NumericRefHandler):
                         "meta.params must be a dict, got "
                         f"{type(meta['params']).__name__}",
                         next=(
-                            f"edit(kind='todo', id={id}, meta={{'params': {{...}}}})"
+                            f"{render_verb('edit', 'todo', id=id, meta={'params': {}})}"
                         ),
                     )
             if "ask" in meta:
@@ -2808,11 +2795,11 @@ class TodoHandler(NumericRefHandler):
             and not plan_clear
         ):
             raise BadInput(
-                "edit(kind='todo', mode='replace') requires text= and/or "
+                'create {"path": "todo/edit", "mode": "replace"} requires text= and/or '
                 "body= (or meta={'llm_tier': None} to park the leaf, or "
                 "meta={'params': {...}} to retune a recurring / executor todo, "
                 "or a plan node key in meta=)",
-                next="edit(kind='todo', id=N, mode='replace', text='new text')",
+                next='create {"path": "todo/edit", "id": "<N>", "mode": "replace", "text": "new text"}',
             )
         ref_id = self._coerce_id(id)
         guards.check_owner_only_ref(self.store, ref_id)
@@ -3110,7 +3097,7 @@ class TodoHandler(NumericRefHandler):
             raise BadInput(
                 f"args['landed_by'] must be the landed todo (an id or 'td<N>'), "
                 f"got {value!r}",
-                next="args={'sha': '<sha>', 'landed_by': 'td<N>'} — or omit it",
+                next='"sha": "<sha>", "landed_by": "td<N>" — or omit it',
             )
         return f"td{int(digits)}"
 
@@ -3140,7 +3127,7 @@ class TodoHandler(NumericRefHandler):
                 f"gate td{ref_id} already holds sha '{current}' — mode='gate' "
                 f"only fills the {plan_templates.PENDING_SHA} placeholder",
                 next="a filled gate is rewritten wholesale via "
-                "edit(kind='todo', id=N, meta={'gate': {...}})",
+                'create {"path": "todo/edit", "id": "<N>", "meta": {"gate": {}}}',
             )
         return gate_args
 
@@ -3165,9 +3152,9 @@ class TodoHandler(NumericRefHandler):
         sha_norm = sha.strip().lower() if isinstance(sha, str) else ""
         if not plan_nodes._SHA_RE.fullmatch(sha_norm):
             raise BadInput(
-                "mode='gate' requires args={'sha': '<7-40 lowercase hex sha>'}",
+                'mode=\'gate\' requires "sha": "<7-40 lowercase hex sha>"',
                 next=(
-                    "edit(kind='todo', id=<gate>, mode='gate', args={'sha': '<sha>'})"
+                    'create {"path": "todo/edit", "id": "<gate>", "mode": "gate", "sha": "<sha>"}'
                 ),
             )
         if sha_norm == plan_templates.PENDING_SHA:
@@ -3207,7 +3194,7 @@ class TodoHandler(NumericRefHandler):
             if row is None:
                 raise Gone(
                     f"todo id={ref_id} was deleted concurrently",
-                    next=f"get(kind='todo', id={ref_id}) — a soft-delete "
+                    next=f"{render_verb('get', 'todo', id=ref_id)} — a soft-delete "
                     "is post-mortem only, recoverable at the SQL layer",
                 )
             live_gate = row[0]
@@ -3287,8 +3274,8 @@ class TodoHandler(NumericRefHandler):
             raise BadInput(
                 f"todo id={ref.id} has no details body to edit",
                 next=(
-                    f"edit(kind='todo', id={ref.id}, mode='replace', "
-                    "body='...') sets one"
+                    f"{render_verb('edit', 'todo', id=ref.id, mode='replace', body='...')}"
+                    " sets one"
                 ),
             )
         label = f"{self.kind} {ref.id}"
@@ -3756,8 +3743,7 @@ class TodoHandler(NumericRefHandler):
                 # each keeps the error pointed at the offending move.
                 raise BadInput(
                     "rel='parent' moves one todo at a time — id= is not a list",
-                    next=f"link(kind={self.kind!r}, id=<one id>, target='td<N>', "
-                    "rel='parent')",
+                    next=f"{render_verb('link', self.kind, id='<one id>', target='td<N>', rel='parent')}",
                 )
             return self._reparent(id=id, target=target, mode=mode)
         if note is not None and reason is not None and note != reason:
@@ -3812,7 +3798,7 @@ class TodoHandler(NumericRefHandler):
             f"note: a plain related-to edge from {', '.join(plain)} does not hold "
             f"{gripe} out of the factory (gripe_dispatch may still mint a build for it). If "
             "the todo is the gripe's work item, link it rel='fixes' instead: "
-            f"link(kind='todo', id=<N>, target='{gripe}', rel='fixes'); a pure "
+            f"{render_verb('link', 'todo', id='<N>', target=str(gripe), rel='fixes')}; a pure "
             "pointer can be rel='see-also'."
         )
 
@@ -3858,8 +3844,8 @@ class TodoHandler(NumericRefHandler):
         # mode == "add" — move under a new parent.
         if target is None:
             raise BadInput(
-                f"link(kind={self.kind!r}, id=..., rel='parent') requires target=",
-                next=f"link(kind={self.kind!r}, id={child_id}, target='todo:N', rel='parent')",
+                f"{render_verb('link', self.kind, id='<id>', rel='parent')} requires target=",
+                next=f"{render_verb('link', self.kind, id=child_id, target='todo:N', rel='parent')}",
             )
         new_parent = parse_link_target(
             canonical_python_target(target, hub=self.hub), store=self.store
@@ -3912,15 +3898,15 @@ class TodoHandler(NumericRefHandler):
     ) -> Response:
         if id is None:
             raise BadInput(
-                f"delete(kind={self.kind!r}) requires id=",
-                next=f"search(kind='{self.kind}', q='<keywords>') for the id, "
-                f"then delete(kind={self.kind!r}, id=<N>)",
+                f"{render_verb('delete', self.kind)} requires id=",
+                next=f"{render_verb('search', self.kind, q='<keywords>')} for the id, "
+                f"then {render_verb('delete', self.kind, id='<N>')}",
             )
         if args:
             if "comment" not in args:
                 raise BadInput(
                     f"unknown delete args {sorted(args)!r}",
-                    next=f"delete(kind='todo', id={id}, args={{'comment': <K>}})",
+                    next=f"{render_verb('delete', 'todo', id=id, comment='<K>')}",
                 )
             ref = self._resolve_live_ref(self._coerce_id(id))
             return tl.delete_comment(
@@ -4154,8 +4140,8 @@ class TodoHandler(NumericRefHandler):
             body += (
                 " meta.llm_tier='opus' stamped (parented default) — the"
                 " dispatcher will auto-run this leaf as a plan_tick; run"
-                f" edit(kind={self.kind!r}, id={ref_id},"
-                " meta={'llm_tier': None}) to park it instead, or pass"
+                f" {render_verb('edit', self.kind, id=ref_id, meta={'llm_tier': None})}"
+                " to park it instead, or pass"
                 " manual=True on a create to skip the stamp."
             )
         elif state.manual_no_stamp:
@@ -4180,7 +4166,7 @@ class TodoHandler(NumericRefHandler):
                 *(
                     [
                         (
-                            f"tag(kind={self.kind!r}, id={ref_id}, add=['STATUS:doing'])",
+                            f"{render_verb('tag', self.kind, id=ref_id, add=['STATUS:doing'])}",
                             "start work on this todo",
                         )
                     ]
@@ -4191,11 +4177,11 @@ class TodoHandler(NumericRefHandler):
                     else []
                 ),
                 (
-                    f"delete(kind={self.kind!r}, id={ref_id})",
+                    f"{render_verb('delete', self.kind, id=ref_id)}",
                     "delete this todo",
                 ),
                 (
-                    f"search(kind={self.kind!r}, view='active')",
+                    f"{render_verb('search', self.kind, view='active')}",
                     "list open work (open/doing/blocked/paused)",
                 ),
             ]

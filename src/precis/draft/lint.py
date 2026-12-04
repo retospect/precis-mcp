@@ -43,6 +43,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
+from precis.mcpd.verbcall import render_verb
 from precis.utils import handle_registry
 
 if TYPE_CHECKING:
@@ -251,13 +252,10 @@ def promote_hint(slug: str, promote: dict[str, str]) -> str:
             f"{{'text': {long!r}, 'meta': {{'short': {short!r}}}}}"
             for short, long in promote.items()
         )
-        call = f"put(kind='draft', id={slug!r}, chunk_kind='term', terms=[{entries}])"
+        call = f"{render_verb('put', 'draft', id=slug, chunk_kind='term', terms=[entries])}"
     else:
         short, long = next(iter(promote.items()))
-        call = (
-            f"put(kind='draft', id={slug!r}, chunk_kind='term', "
-            f"text={long!r}, meta={{'short': {short!r}}})"
-        )
+        call = f"{render_verb('put', 'draft', id=slug, chunk_kind='term', text=long, meta={'short': short})}"
     return (
         f"\n\nℹ inline definition(s): {toks}. They work, but live only in "
         f"this chunk's prose — promote to the glossary so they survive edits: "
@@ -274,19 +272,16 @@ def abbrev_hint(slug: str, undefined: list[str]) -> str:
     first = undefined[0]
     if len(undefined) > 1:
         define = (
-            f"put(kind='draft', id={slug!r}, chunk_kind='term', terms=["
-            f"{{'text': '<expansion>', 'meta': {{'short': {first!r}}}}}, …]) "
+            f"{render_verb('put', 'draft', id=slug, chunk_kind='term', terms=[{'text': '<expansion>', 'meta': {'short': first}}])}"
+            f" "
             f"(all of them in one call)"
         )
     else:
-        define = (
-            f"put(kind='draft', id={slug!r}, chunk_kind='term', "
-            f"text='<expansion>', meta={{'short': {first!r}}})"
-        )
+        define = f"{render_verb('put', 'draft', id=slug, chunk_kind='term', text='<expansion>', meta={'short': first})}"
     return (
         f"\n\n⚠ undefined abbreviation(s): {toks}. For each, either DEFINE it — "
         f"{define} — or, if it isn't an abbreviation, SILENCE "
-        f"it: edit(kind='draft', id={slug!r}, not_abbrev=[{first!r}])."
+        f"it: {render_verb('edit', 'draft', id=slug, not_abbrev=[first])}."
     )
 
 
@@ -352,7 +347,7 @@ def whole_paper_cite_hint(store: Store, new_text: str, old_text: str) -> str:
         "landmark/rhetorical mention of the paper itself; for a "
         "specific claim, cite the supporting chunk instead — [pc<id>] "
         "copied from search/get output, or drilled via "
-        "get(kind='paper', id='<slug>~lo..hi', view='toc')."
+        'get {"path": "paper/get", "id": "<slug>~lo..hi", "view": "toc"}.'
     )
 
 
@@ -538,7 +533,7 @@ def glyph_cite_hint(store: Store, text: str) -> str:
             if n_corrections:
                 lines.append(
                     f" ({n_corrections} passage correction(s) on record: "
-                    f"get(id='{handle}', view='corrections'))"
+                    f"{render_verb('get', None, id=str(handle), view='corrections')})"
                 )
     return "".join(lines)
 
@@ -837,8 +832,8 @@ def concept_label_hint(
             continue
         lines.append(
             f"\n\n⚠ unexplained in-house label {label}: define it — "
-            f"put(kind='draft', id={slug!r}, chunk_kind='term', "
-            f"text='<definition>', meta={{'short': {surface!r}}}) — or use "
+            f"{render_verb('put', 'draft', id=slug, chunk_kind='term', text='<definition>', meta={'short': surface})}"
+            f" — or use "
             "the literature term if one exists."
         )
     if not lines:
@@ -1277,7 +1272,7 @@ def dangling_finding_hint(store: Store, text: str) -> str:
         f"\n\n⚠ unresolved finding reference(s): {toks}. These resolve to "
         "no finding ref — they're 'citation pending' placeholders, not live "
         "citations, and won't autolink or export. For each, either create "
-        "the finding (put(kind='finding', …)) and cite it by its handle "
+        'the finding (create {"path": "finding/put"}) and cite it by its handle '
         "(finding:<pub_id>), or remove the marker."
     )
 
@@ -1724,7 +1719,8 @@ def fi_cite_fit_hint(rows: list[FiCiteFit]) -> str:
             f'claims "{r.claim}" but the prose it grounds asserts '
             f'"…{tail}" ({r.verdict["rationale"]}). An adjacent hub is a '
             "paper-proxy, not support: if the source paper backs the draft's "
-            "assertion, mint THAT claim (put(kind='finding', …, supporters=…)) "
+            "assertion, mint THAT claim "
+            '(create {"path": "finding/put", "supporters": "<supporters>"}) '
             "and cite it; otherwise re-ground or drop the cite."
         )
     return "".join(lines)

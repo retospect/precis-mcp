@@ -459,7 +459,7 @@ def test_agents_hide_dead_and_stale_with_count_and_state_filter(
     agents = lines[lines.index("AGENTS") + 1 : lines.index("AGENTS") + 3]
     assert "proj/main" in agents[0]
     assert "proj/old" not in "\n".join(lines).split("AGENTS")[1]
-    assert agents[1].startswith("  (2 hidden:") and "'state':'all'" in agents[1]
+    assert agents[1].startswith("  (2 hidden:") and '"state": "all"' in agents[1]
     full = h.get(state="all").body
     assert "proj/old" in full and "proj/gone" in full and "hidden" not in full
     dead = h.get(state="dead").body

@@ -50,6 +50,7 @@ from precis.handlers._edgar_parse import (
 )
 from precis.handlers._edgar_query import build_fts_params
 from precis.handlers._slug_ref_shared import resolve_live_slug_ref
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import Handler, KindSpec, tolerates_extra_kwargs
 from precis.response import Response
 from precis.store import SEMANTIC_DISTANCE_FLOOR, Ref, Tag
@@ -90,11 +91,11 @@ class EdgarHandler(Handler):
         kind="edgar",
         title="SEC Filing",
         description=(
-            "Read-only SEC EDGAR filing. Accession-slugged "
-            "(e.g. 0000320193-23-000106). Search merges local + EDGAR "
-            "full-text; get(id=...) fetches + stores. get(id='cik:320193' "
-            "| 'ticker:aapl') lists a company's filings; view='diff' shows "
-            "quarter-to-quarter section changes. See precis-edgar-help."
+            "Read-only SEC EDGAR filing. Accession-slugged (e.g. 0000320193-23-000106). Search "
+            'merges local + EDGAR full-text; get {"path": "edgar/get", "id": "<id>"} fetches + '
+            'stores. get {"path": "edgar/get", "id": "<cik:320193|ticker:aapl>"} lists a '
+            "company's filings; view='diff' shows quarter-to-quarter section changes. See "
+            "precis-edgar-help."
         ),
         supports_get=True,
         supports_search=True,
@@ -145,7 +146,7 @@ class EdgarHandler(Handler):
         if not isinstance(id, str):
             raise BadInput(
                 f"edgar id must be a string accession, got {type(id).__name__}",
-                next="get(kind='edgar', id='0000320193-23-000106')",
+                next='get {"path": "edgar/get", "id": "0000320193-23-000106"}',
             )
 
         if id.startswith("cik:"):
@@ -163,7 +164,7 @@ class EdgarHandler(Handler):
             if not cik:
                 raise NotFound(
                     f"unknown ticker {ticker!r}",
-                    next="get(kind='edgar', id='cik:<number>') or check the symbol",
+                    next='get {"path": "edgar/get", "id": "cik:<number>"} or check the symbol',
                 )
             return self._render_company_list(cik=cik, ticker=ticker)
 
@@ -216,7 +217,7 @@ class EdgarHandler(Handler):
         if reach not in ("both", "local", "remote"):
             raise BadInput(
                 f"invalid reach={reach!r} - expected 'both', 'local', or 'remote'",
-                next="search(kind='edgar', q='...', reach='remote')",
+                next='search {"t": "edgar", "q": "...", "reach": "remote"}',
             )
 
         scope_ref_id: int | None = None
@@ -225,7 +226,7 @@ class EdgarHandler(Handler):
                 self.store,
                 kind="edgar",
                 id=scope,
-                next_hint="search(kind='edgar', q='...') to find one",
+                next_hint='search {"t": "edgar", "q": "..."} to find one',
             )
             scope_ref_id = scope_ref.id
 
@@ -292,7 +293,7 @@ class EdgarHandler(Handler):
             trailer = render_next_section(
                 [
                     (
-                        f"get(kind='edgar', id={slug!r})",
+                        f"{render_verb('get', 'edgar', id=slug)}",
                         "fetch this filing from SEC directly",
                     ),
                 ]
@@ -315,8 +316,8 @@ class EdgarHandler(Handler):
         raise Unsupported(
             "edgar kind is read-only (public record)",
             next=(
-                "use get(kind='edgar', id=<accession>) to fetch a filing, "
-                "or search(kind='edgar', q='...') to find one"
+                'use get {"path": "edgar/get", "id": "<accession>"} to fetch a filing, '
+                'or search {"t": "edgar", "q": "..."} to find one'
             ),
         )
 
@@ -392,9 +393,9 @@ class EdgarHandler(Handler):
             return Response(
                 body=(
                     "no filings ingested yet - try "
-                    "`get(kind='edgar', id='ticker:nvda')` to list NVIDIA's recent "
-                    "filings, then `get(kind='edgar', id='<accession>')` to read one "
-                    "(or `get(kind='edgar', id='0000320193-23-000106')` to fetch a "
+                    '`get {"path": "edgar/get", "id": "ticker:nvda"}` to list NVIDIA\'s recent '
+                    'filings, then `get {"path": "edgar/get", "id": "<accession>"}` to read one '
+                    '(or `get {"path": "edgar/get", "id": "0000320193-23-000106"}` to fetch a '
                     "filing directly by accession number)"
                 )
             )
@@ -422,7 +423,7 @@ class EdgarHandler(Handler):
         if not cik_digits:
             raise BadInput(
                 f"invalid CIK {cik!r}",
-                next="get(kind='edgar', id='cik:320193')",
+                next='get {"path": "edgar/get", "id": "cik:320193"}',
             )
         try:
             subs = parse_submissions(self.client.submissions(cik_digits))
@@ -451,7 +452,9 @@ class EdgarHandler(Handler):
             )
         )
         lines.append("")
-        lines.append("_get(kind='edgar', id='<accession>') to ingest + read any row_")
+        lines.append(
+            '_get {"path": "edgar/get", "id": "<accession>"} to ingest + read any row_'
+        )
         return Response(body="\n".join(lines))
 
     def _render_overview(self, ref: Ref) -> Response:
@@ -508,7 +511,7 @@ class EdgarHandler(Handler):
             return render_diff(store=self.store, ref=ref)
 
         raise Unsupported(
-            f"unknown view {view!r} for kind='edgar'",
+            f"unknown view {view!r} for the edgar kind",
             options=list(_SUPPORTED_VIEWS),
             next=f"see precis-edgar-help - try views: {', '.join(_SUPPORTED_VIEWS)}",
         )
@@ -539,9 +542,13 @@ class EdgarHandler(Handler):
                     else f" — {ref.slug} has no body blocks"
                 ),
                 next=(
-                    f"get(id={handle!r}~{max(0, total - 10)}..{total - 1})"
+                    render_verb(
+                        "get",
+                        None,
+                        id=f"{handle}~{max(0, total - 10)}..{total - 1}",
+                    )
                     if total
-                    else f"get(id={handle!r})"
+                    else render_verb("get", None, id=handle)
                 ),
             )
         slug = ref.slug or "?"

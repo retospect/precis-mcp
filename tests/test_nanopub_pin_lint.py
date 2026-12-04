@@ -5,6 +5,7 @@ abstract chunk that names neither."""
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -311,13 +312,10 @@ def test_edit_applies_g4_to_new_pins_only(store: Any) -> None:
 
 def _draft(hub: Hub) -> tuple[DraftHandler, str]:
     draft = DraftHandler(hub=hub)
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    receipt = TodoHandler(hub=hub).put(text="proj").body
+    m = re.search(r'"id": (\d+)', receipt)
+    assert m is not None, receipt
+    pid = int(m[1])
     draft.put(id="dpin", title="T", project=pid)
     return draft, "dpin"
 

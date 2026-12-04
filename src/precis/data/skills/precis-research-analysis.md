@@ -10,7 +10,7 @@ answers:
   - do two papers disagree or use different definitions and conditions?
   - how do I propose links between claims, sources and caveats?
   - what should research analysis pass to synthesis?
-applies-to: get/search (kind='paper'|'finding'|'memory'); put/edit/link when persistence is requested
+applies-to: paper/get, finding/get, memory/get, search t="paper"|"finding"|"memory"; <kind>/put, <kind>/edit, <kind>/link when persistence is requested
 tags: [workflow, external-sources]
 kinds: [paper, finding, memory, citation]
 status: active
@@ -34,9 +34,9 @@ State the question and the distinctions that could change its answer. Inspect
 existing claims before decomposing sources into new ones:
 
 ```python
-search(kind="finding", q="<question or candidate claim>", status="*")
-get(id="fi<existing-id>", view="evidence")
-get(id="pc<source-passage-id>")
+search {"t": "finding", "q": "<question or candidate claim>", "status": "*"}
+get {"path": "finding/get", "id": "fi<existing-id>", "view": "evidence"}
+get {"path": "paper/get", "id": "pc<source-passage-id>"}
 ```
 
 Keep the question provisional: a source may show that the named phenomenon

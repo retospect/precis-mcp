@@ -21,6 +21,7 @@ from precis.dispatch import Hub
 from precis.errors import BadInput, NotFound
 from precis.handlers._paper_text import _is_caption_only_block
 from precis.handlers.paper import PaperHandler
+from precis.mcpd.verbcall import render_verb
 from precis.response import ResponseImage
 from precis.store import Store
 from precis.store.types import ChunkInsert
@@ -279,8 +280,8 @@ class TestFigurePointerLines:
         )
         body = handler.get(id="figptr2020~0..1").body
         assert (
-            f"page 20 of pa{ref_id}: get(id='pa{ref_id}', "
-            "view='page_image', args={'page': 20})" in body
+            f"page 20 of pa{ref_id}: {render_verb('get', None, id=f'pa{ref_id}', view='page_image', page=20)}"
+            in body
         )
 
     def test_figure_kind_with_blob_gets_image_pointer(
@@ -295,7 +296,10 @@ class TestFigurePointerLines:
         _add_blob(store, rows[0].id)
         body = handler.get(id="figimg2020~0").body
         assert "figure image: pc" in body
-        assert f"get(id='pa{ref_id}', view='page_image', args={{'ord': 0}})" in body
+        assert (
+            f"{render_verb('get', None, id=f'pa{ref_id}', view='page_image', ord=0)}"
+            in body
+        )
 
     def test_caption_next_to_blob_figure_links_the_crop(
         self, store: Store, handler: PaperHandler
@@ -314,7 +318,10 @@ class TestFigurePointerLines:
         )
         _add_blob(store, rows[0].id)
         body = handler.get(id="figadj2020~1").body
-        assert f"get(id='pa{ref_id}', view='page_image', args={{'ord': 0}})" in body
+        assert (
+            f"{render_verb('get', None, id=f'pa{ref_id}', view='page_image', ord=0)}"
+            in body
+        )
 
     def test_page_first_only_pointer_is_marked_approximate(
         self, store: Store, handler: PaperHandler

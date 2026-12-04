@@ -7,6 +7,7 @@ import pytest
 from precis.dispatch import Hub
 from precis.errors import BadInput, NotFound
 from precis.handlers.gripe import GripeHandler
+from precis.mcpd.verbcall import render_verb
 
 
 def _gripe(hub: Hub) -> tuple[GripeHandler, int]:
@@ -30,8 +31,13 @@ def test_close_refused_without_resolved_comment(hub: Hub, status: str) -> None:
     h, gid = _gripe(hub)
     with pytest.raises(BadInput) as ei:
         h.tag(id=gid, add=[status])
-    assert f"put(kind='gripe', id={gid}, text='resolved:" in str(ei.value.next)
-    assert f"then tag(kind='gripe', id={gid}, add={[status]!r})" in str(ei.value)
+    assert (
+        f"{render_verb('put', 'gripe', id=gid, text='resolved:').removesuffix('"}')}"
+        in str(ei.value.next)
+    )
+    assert f"then {render_verb('tag', 'gripe', id=gid, add=([status]))}" in str(
+        ei.value
+    )
     assert "STATUS:open" in _tags(h, gid)
 
 
@@ -40,8 +46,11 @@ def test_closed_alias_refusal_names_resolved_put_then_canonical_tag(hub: Hub) ->
     with pytest.raises(BadInput, match="resolved:") as exc:
         h.tag(id=gid, add=["STATUS:closed"])
     hint = str(exc.value.next)
-    assert f"put(kind='gripe', id={gid}, text='resolved:" in hint
-    assert f"then tag(kind='gripe', id={gid}, add=['STATUS:done'])" in hint
+    assert (
+        f"{render_verb('put', 'gripe', id=gid, text='resolved:').removesuffix('"}')}"
+        in hint
+    )
+    assert f"then {render_verb('tag', 'gripe', id=gid, add=['STATUS:done'])}" in hint
     assert "STATUS:open" in _tags(h, gid)
     h.put(id=gid, text="resolved: abc123 (r1) — verified")
     h.tag(id=gid, add=["STATUS:done"])
@@ -291,7 +300,7 @@ def test_delete_without_id_names_the_delete_call(hub: Hub) -> None:
     with pytest.raises(BadInput, match="requires id=") as exc:
         h.delete()
     assert exc.value.next is not None
-    assert "delete(kind='gripe', id=" in str(exc.value.next)
+    assert 'destroy {"path": "gripe/delete", "id": ' in str(exc.value.next)
 
 
 def test_unknown_gripe_tombstone_names_search(hub: Hub) -> None:
@@ -300,7 +309,7 @@ def test_unknown_gripe_tombstone_names_search(hub: Hub) -> None:
     with pytest.raises(NotFound) as exc:
         h._render_tombstone(99999)
     assert exc.value.next is not None
-    assert "search(kind='gripe'" in str(exc.value.next)
+    assert 'search {"t": "gripe"' in str(exc.value.next)
 
 
 def test_hidden_resolved_comment_does_not_count(hub: Hub) -> None:

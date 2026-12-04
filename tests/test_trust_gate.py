@@ -335,7 +335,7 @@ def test_single_seed_vacuous_pass_is_labelled() -> None:
     )
     assert "fail" in seed_line
     nxt = next(ln for ln in body.splitlines() if ln.startswith("next:"))
-    assert "'seeds': [0, 1, 2]" in nxt
+    assert '"seeds": [0, 1, 2]' in nxt
 
 
 def test_run_seeds_prefers_records_and_drops_stale() -> None:
@@ -790,7 +790,7 @@ def test_trust_toon_union_shortfall_blocks_and_suggests_fresh() -> None:
     assert "verdict: WARN ≈" in body
     assert "seeds:1-independent" in body
     nxt = next(ln for ln in body.splitlines() if ln.startswith("next:"))
-    assert "'seeds': [0, 1, 2]" in nxt
+    assert '"seeds": [0, 1, 2]' in nxt
 
 
 def test_trust_toon_unknowable_seed_set_is_blocked() -> None:

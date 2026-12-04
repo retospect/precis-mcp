@@ -125,7 +125,7 @@ def test_log_recovers_the_stored_retag_reason(
     log = runtime.dispatch("get", log_args)
     assert "retagged" in log
     assert "event_id" in log
-    assert f"args={{'event_id': {event.event_id}}}" in log
+    assert f'"event_id": {event.event_id}' in log
 
     offset = 0
     pages: list[str] = []
@@ -147,7 +147,7 @@ def test_log_recovers_the_stored_retag_reason(
         pages.append(page[match.end() : match.end() + end - start])
         if end == total:
             break
-        assert f"'payload_offset': {end}" in page
+        assert f'"payload_offset": {end}' in page
         offset = end
 
     assert json.loads("".join(pages))["reason"] == reason

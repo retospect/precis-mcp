@@ -716,7 +716,7 @@ def _rung_of(store: Store, node: SeBlock) -> str:
 
 #: Where the atomic views' args (sites, lining, sweep, pocket_gap_A) are
 #: documented — their BadInputs lead with it (gr488906).
-ATOMIC_HELP_HINT = "get(kind='skill', id='precis-se-atomic-help')"
+ATOMIC_HELP_HINT = 'get {"path": "skill/get", "id": "precis-se-atomic-help"}'
 
 
 @contextmanager

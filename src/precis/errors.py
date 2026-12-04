@@ -32,6 +32,8 @@ import difflib
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
+from precis.utils.callform import render_verb
+
 
 class PrecisError(Exception):
     """Base for all precis-raised errors.
@@ -183,7 +185,7 @@ class Internal(PrecisError):
 # A refusal's ``next=`` should name the one call that would have worked —
 # the caller's own call with the bad key/view swapped for the nearest
 # accepted one — not just the vocabulary. These two helpers build it;
-# ``tool_ledger.next_call_summary`` reads the same ``verb(`` shape back
+# ``tool_ledger.next_call_summary`` reads the same call shape back
 # out of rendered bodies to measure hint uptake.
 
 
@@ -200,40 +202,39 @@ def render_corrected_call(
     extras: Mapping[str, Any] | None = None,
     top_level: Iterable[str] | None = None,
 ) -> str:
-    """``verb(k=v, …, args={…})`` — the caller's call re-rendered.
+    """The caller's call re-rendered in the call form (``create {"path": ...}``).
 
-    Non-``None`` args render ``key=value`` (repr values, so strings get
-    quotes and the call stays copy-pasteable — mcp-authoring's "next= is
-    a call that works"). ``__``-prefixed dispatch-internal keys never
-    render. ``top_level`` narrows which keys render ``key=value``: keys
-    outside it fold into a trailing ``args={…}`` dict, merged with
-    ``extras`` — the slim-schema spelling (only the verb's
-    ``CORE_PARAMS`` go top-level; ``runtime.search._search_call_text``'s
-    rule). ``top_level=None`` renders every key top-level — right for
-    the full-signature verbs (``get``/``link``/…) and for extras the
-    caller already nested under ``args=``. A mapping-valued ``args``
-    key always merges into the one trailing ``args={…}`` dict — two
-    ``args=`` kwargs would not be a runnable call.
+    ``args`` is the legacy payload: its ``kind`` names the package half of
+    the path (``<kind>/<verb>``), every other non-``None`` key is a
+    parameter, written in the order given. ``__``-prefixed dispatch-internal
+    keys never render.  :func:`precis.utils.callform.render_verb` owns the
+    path rules, so a later rule change is made in one place.
+
+    ``top_level`` and ``extras`` keep their meaning for the legacy payload:
+    keys outside ``top_level`` and the ``extras`` pairs are the old
+    ``args={...}`` keys. They are handed to ``render_verb`` as one ``args``
+    dict, which writes them flat and spells a key that shares a core name
+    (``args_reason``) the way the wrapper reads it. ``top_level=None`` treats
+    every key as top-level. A mapping-valued ``args`` key merges into that
+    one dict.
     """
     top = set(top_level) if top_level is not None else None
-    parts: list[str] = []
+    kind = args.get("kind")
+    flat: dict[str, Any] = {}
     nested: dict[str, Any] = {}
     for k, v in args.items():
         ks = str(k)
-        if ks.startswith("__") or v is None:
+        if ks == "kind" or ks.startswith("__") or v is None:
             continue
         if ks == "args" and isinstance(v, Mapping):
-            # The caller's own ``args={…}`` dict merges into the ONE
-            # trailing ``args={…}`` with the folded keys — emitting a
-            # second ``args=`` kwarg would not be a runnable call.
             nested.update(v)
         elif top is None or ks in top:
-            parts.append(f"{ks}={v!r}")
+            flat[ks] = v
         else:
             nested[ks] = v
     if extras:
         for k, v in extras.items():
             nested[str(k)] = v
     if nested:
-        parts.append(f"args={nested!r}")
-    return f"{verb}({', '.join(parts)})"
+        flat["args"] = nested
+    return render_verb(verb, kind, **flat)

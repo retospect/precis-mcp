@@ -287,7 +287,7 @@ def apply_ops_with_atomic(
                 if op.get("dry_run"):
                     raise BadInput(
                         "join dry_run writes nothing, so it runs alone in its own "
-                        "edit(kind='se') call — not mixed with other ops or in a put"
+                        'create {"path": "se/edit"} call — not mixed with other ops or in a put'
                     )
                 echo, join_pending = prepare_join(
                     store, tree, op, design_slug, pending_joins=pending_joins
@@ -347,7 +347,7 @@ def apply_ops_with_atomic(
                     if pending_jobs is None:
                         raise BadInput(
                             f"realize(strategy={strategy!r}) needs a caller that can "
-                            "run or enqueue the job (put/edit on kind='se')"
+                            "run or enqueue the job (put/edit on the se kind: `se/put`, `se/edit`)"
                         )
                     request: PendingJob
                     try:
@@ -400,7 +400,7 @@ def apply_ops_with_atomic(
                 if flatpack_params is None:
                     raise BadInput(
                         "flatpack_box needs a caller that records its params "
-                        "home (put/edit on kind='se')"
+                        "home (put/edit on the se kind: `se/put`, `se/edit`)"
                     )
                 try:
                     echo, flatpack_pending = prepare_flatpack_box(
@@ -439,7 +439,7 @@ def apply_ops_with_atomic(
                             "pocket_realize needs GFN2 (tblite): absent "
                             "here, and this caller can't enqueue the "
                             "compute-lane job",
-                            next="run it through put/edit on kind='se'",
+                            next="run it through put/edit on the se kind (`se/put`, `se/edit`)",
                         )
                     pending_jobs.append(outcome)
                     echoes.append(

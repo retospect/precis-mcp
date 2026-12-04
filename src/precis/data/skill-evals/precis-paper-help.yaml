@@ -21,7 +21,7 @@ cases:
           args: {id: "10.1038/nature10352", view: abstract}
       record: null
       answer: >
-        get(kind='paper', id='10.1038/nature10352', view='abstract') — a DOI
+        get {"path": "paper/get", "id": "10.1038/nature10352", "view": "abstract"} — a DOI
         resolves via metadata; the view goes in the kwarg because DOI
         suffixes can contain '/'. Keep the pa<id> handle from the reply.
 
@@ -43,5 +43,5 @@ cases:
         - {verb: get, kind: paper, args: {id: 'pa5052~63..89'}}
       record: null
       answer: >
-        get(kind='paper', id='pa5052~63..89') — the ~ range takes block
+        get {"path": "paper/get", "id": "pa5052~63..89"} — the ~ range takes block
         ordinals within the paper (from view='toc'), not pc chunk ids.

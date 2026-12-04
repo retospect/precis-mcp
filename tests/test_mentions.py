@@ -63,6 +63,8 @@ def test_linkify_kinds_cover_handle_registry() -> None:
     assert mentions.LINKIFY_KINDS - expected == (
         set(handle_registry.CODELESS_KINDS) - mentions.NO_REFERENCE_KINDS
     )
+    assert "calc" not in mentions.LINKIFY_KINDS
+    assert "time" not in mentions.LINKIFY_KINDS
 
 
 def test_linkify_kinds_follow_plugin_registration(

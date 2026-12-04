@@ -3,6 +3,7 @@ the plugin dispatch (export → compile) against a fake DispatchContext."""
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -23,14 +24,15 @@ def test_draft_export_registered() -> None:
     assert "draft_export" in known_job_types()
 
 
+def _receipt_id(body: str) -> int:
+    """The new row's numeric id, read from the receipt's first v1 ``"id": N`` key."""
+    m = re.search(r'"id": (\d+)', body)
+    assert m is not None, body
+    return int(m.group(1))
+
+
 def _make_project_and_draft(hub: Hub) -> tuple[int, str]:
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     DraftHandler(hub=hub).put(id="d1", title="T", project=pid)
     return pid, "d1"
 
@@ -44,7 +46,7 @@ def test_submit_export_job_through_handler(hub: Hub) -> None:
     # gr592838 want (a): an ``executor=``-less put — the shape the web
     # export button and the gripe's own re-queue take — resolves the
     # deterministic ``job_inproc`` lane off ``claude_inproc``.
-    jid = int(out.body.split("id=")[1].split()[0].rstrip(",.()"))
+    jid = _receipt_id(out.body)
     job = hub.live_store.get_ref(kind="job", id=jid)
     assert job is not None
     assert job.meta["executor"] == "job_inproc"
@@ -55,7 +57,7 @@ def test_submit_export_job_through_handler(hub: Hub) -> None:
         executor="claude_inproc",
         params={"draft": slug},
     )
-    jid2 = int(out2.body.split("id=")[1].split()[0].rstrip(",.()"))
+    jid2 = _receipt_id(out2.body)
     job2 = hub.live_store.get_ref(kind="job", id=jid2)
     assert job2 is not None and job2.meta["executor"] == "claude_inproc"
     # bad params rejected at submit
@@ -174,7 +176,9 @@ def test_dispatch_records_export_override_audit(hub: Hub, monkeypatch: Any) -> N
         scope={},
         cited_in="jobov1",
     )
-    fid = int(resp.body.split("id=")[1].split()[0].rstrip(",.()"))
+    created = re.search(r"created finding id=(\d+)", resp.body)
+    assert created is not None, resp.body
+    fid = int(created.group(1))
     hub.live_store.update_ref(
         fid,
         meta_patch={
@@ -599,7 +603,7 @@ def test_dispatch_targets_project_workspace(
 
     monkeypatch.setattr(_compile, "have_latexmk", lambda: False)
     monkeypatch.setenv("PRECIS_ROOT", str(tmp_path))
-    pid = int(
+    pid = _receipt_id(
         TodoHandler(hub=hub)
         .put(
             text="proj",
@@ -611,9 +615,7 @@ def test_dispatch_targets_project_workspace(
                 }
             },
         )
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
+        .body
     )
     DraftHandler(hub=hub).put(id="p1", title="T", project=pid)
     DraftHandler(hub=hub).put(
@@ -622,7 +624,7 @@ def test_dispatch_targets_project_workspace(
     jout = JobHandler(hub=hub).put(
         job_type="draft_export", parent_id=pid, params={"draft": "p1"}
     )
-    jid = int(jout.body.split("id=")[1].split()[0].rstrip(",.()"))
+    jid = _receipt_id(jout.body)
 
     spec = get_job_type("draft_export")
     ctx = _FakeCtx(store=hub.store, meta={"params": {"draft": "p1"}}, ref_id=jid)
@@ -676,7 +678,7 @@ def test_second_export_waits_for_first_lock(hub: Hub, monkeypatch: Any) -> None:
     jout = JobHandler(hub=hub).put(
         job_type="draft_export", parent_id=pid, params={"draft": slug}
     )
-    jid = int(jout.body.split("id=")[1].split()[0].rstrip(",.()"))
+    jid = _receipt_id(jout.body)
     ctx = _job_ctx(hub, jid)
 
     compiled = threading.Event()
@@ -718,7 +720,7 @@ def test_second_export_waits_for_first_lock(hub: Hub, monkeypatch: Any) -> None:
     jout2 = JobHandler(hub=hub).put(
         job_type="draft_export", parent_id=pid, params={"draft": slug}
     )
-    jid2 = int(jout2.body.split("id=")[1].split()[0].rstrip(",.()"))
+    jid2 = _receipt_id(jout2.body)
     ctx2 = _job_ctx(hub, jid2)
     holder2 = psycopg.connect(dsn)
     try:
@@ -760,7 +762,7 @@ def test_job_inproc_accepted_and_no_latexmk_is_infra(
         params={"draft": slug},
     )
     assert "id=" in out.body  # put accepted (was BadInput pre-fix)
-    jid = int(out.body.split("id=")[1].split()[0].rstrip(",.()"))
+    jid = _receipt_id(out.body)
     spec = get_job_type("draft_export")
     assert spec is not None and spec.dispatch is not None
     spec.dispatch(_job_ctx(hub, jid), spec)
@@ -799,7 +801,7 @@ def test_lock_timeout_stamps_infra_lock_timeout_tag(hub: Hub, monkeypatch: Any) 
     out = JobHandler(hub=hub).put(
         job_type="draft_export", parent_id=pid, params={"draft": slug}
     )
-    jid = int(out.body.split("id=")[1].split()[0].rstrip(",.()"))
+    jid = _receipt_id(out.body)
     ctx = _job_ctx(hub, jid)
 
     dsn = hub.live_store.dsn

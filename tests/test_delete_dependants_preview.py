@@ -46,7 +46,7 @@ class TestDeletePreview:
         resp = h.delete(id=mid, dry_run=True)
         assert "Dependants" in resp.body
         assert f"fi{dep}" in resp.body
-        assert "view='dependants'" in resp.body
+        assert '"view": "dependants"' in resp.body
         # nothing written: the ref is still live
         assert store.get_ref(kind="memory", id=mid) is not None
 
@@ -67,7 +67,7 @@ class TestDeletePreview:
         _citing_finding(store, tid)
         dry = h.delete(id=tid, dry_run=True)
         assert "Dependants" in dry.body
-        assert "view='dependants'" in dry.body
+        assert '"view": "dependants"' in dry.body
         assert store.get_ref(kind="todo", id=tid) is not None
         real = h.delete(id=tid)
         assert "dependants: 1 shown of 1" in real.body
@@ -133,7 +133,7 @@ class TestEditPreview:
         )
         assert "Dependants" in resp.body
         assert f"dr{dep}" in resp.body
-        assert "view='dependants'" in resp.body
+        assert '"view": "dependants"' in resp.body
 
     def test_finding_real_edit_ack_line(self, hub: Hub, store: Store) -> None:
         fh = FindingHandler(hub=hub)
@@ -226,7 +226,7 @@ class TestPaperMutation:
         )
         assert "Dependants" in resp.body
         assert f"fi{dep}" in resp.body
-        assert "view='dependants'" in resp.body
+        assert '"view": "dependants"' in resp.body
         assert store.get_ref(kind="paper", id=pid) is not None
 
     def test_paper_retire_ack_and_field_edit(self, hub: Hub, store: Store) -> None:

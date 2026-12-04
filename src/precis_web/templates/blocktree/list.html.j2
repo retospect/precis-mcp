@@ -10,7 +10,7 @@
 {% if not designs %}
   <p class="text-sm text-fg-subtle">
     No {{ kind }} designs yet. Create one via MCP:
-    <code class="px-1 bg-surface-muted rounded">put(kind='{{ kind }}', id='...', text='{"ops":[...]}')</code>.
+    <code class="px-1 bg-surface-muted rounded">create {"path": "{{ kind }}/put", "id": "...", "text": "{\"ops\":[...]}"}</code>.
   </p>
 {% else %}
 <div class="overflow-hidden rounded-lg border border-line bg-surface">

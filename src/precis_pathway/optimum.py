@@ -18,6 +18,7 @@ from typing import Any
 
 import numpy as np
 
+from precis.mcpd.verbcall import render_verb
 from precis.quest import pourbaix_map, staircase, window_objectives
 
 from . import staircase_masks
@@ -58,13 +59,12 @@ def _run_u(meta: dict[str, Any], handle: str) -> str:
 def _coverage_next(candidate: Any, handle: str) -> str:
     if isinstance(candidate, int) and not isinstance(candidate, bool):
         return (
-            "Next: put(kind='job', job_type='surface_coverage_scan', "
-            f"parent_id={candidate}, params={{'structure_ref': {candidate}, "
-            "'model_index': 0, 'config': <reaction config>}) — use the stored "
-            f"reaction config from get(kind='pathway', id='{handle}', view='config')."
+            f"Next: {render_verb('put', 'job', job_type='surface_coverage_scan', parent_id=candidate, params={'structure_ref': candidate, 'model_index': 0, 'config': '<reaction config>'})}"
+            " — use the stored "
+            f"reaction config from {render_verb('get', 'pathway', id=str(handle), view='config')}."
         )
     return (
-        "Next: get(kind='skill', id='precis-pathway-help') — "
+        'Next: get {"path": "skill/get", "id": "precis-pathway-help"} — '
         "Scan a candidate's coverage anchors; identify this pathway's slab first."
     )
 
@@ -207,8 +207,8 @@ def _thermodynamic_lines(store: Any, ref: Any, handle: str) -> list[str]:
         lines.extend(
             [
                 "No stored thermodynamic data: no usable CHE staircase.",
-                f"Next: get(kind='pathway', id='{handle}', view='config'), then "
-                "put(kind='pathway', text=<stored config YAML>) to run the pathway "
+                f"Next: {render_verb('get', 'pathway', id=str(handle), view='config')}, then "
+                'create {"path": "pathway/put", "text": "<stored config YAML>"} to run the pathway '
                 "with CHE enabled on the current engine.",
             ]
         )
@@ -264,9 +264,8 @@ def _kinetic_lines(meta: dict[str, Any], handle: str) -> list[str]:
         lines.extend(
             [
                 f"No stored kinetic optimum with a finite objective (source: {source}).",
-                f"Next: put(kind='pathway', id='{handle}', mode='recompute_kinetics', "
-                "args={'sweep': {'axes': {'T': [350, 900], 'p_total': [0.1, 100]}, "
-                "'n': 64, 'composition': 'fixed'}}) "
+                f"Next: {render_verb('put', 'pathway', id=str(handle), mode='recompute_kinetics', sweep={'axes': {'T': [350, 900], 'p_total': [0.1, 100]}, 'n': 64, 'composition': 'fixed'})}"
+                " "
                 "after computing pathway energies; supply environment and objective "
                 "if absent, including the desired subject_to rate floor.",
             ]

@@ -14,7 +14,7 @@ follows is reference for the trust model and the deployment contract.
 runner on a host — deciding whether the §13 container is required, or
 explaining to a reviewer why an unsandboxed run is (or isn't) safe.
 Agent-facing usage of the fix_gripe recipe (submit, review, iterate,
-cancel) lives in `get(kind='skill', id='precis-fix-gripe-help')`; this is
+cancel) lives in `get {"path": "skill/get", "id": "precis-fix-gripe-help"}`; this is
 the operator/deployment half.
 
 ## Where is the fix worker running? Do I need to start anything?

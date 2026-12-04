@@ -40,6 +40,7 @@ from precis.handlers._slug_ref_shared import (
     render_slug_ref_list,
     resolve_live_slug_ref,
 )
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import Handler, KindSpec
 from precis.response import Response
 from precis.store._draft_ops import content_sha
@@ -141,7 +142,12 @@ class PlanHandler(Handler):
         from precis.handlers._placement import RESERVED_PARENT_REL, place_ref
 
         if rel == RESERVED_PARENT_REL:
-            ref = resolve_live_slug_ref(self.store, kind="plan", id=str(id).strip())
+            ref = resolve_live_slug_ref(
+                self.store,
+                kind="plan",
+                id=str(id).strip(),
+                searchable=self.spec.supports_search,
+            )
             return place_ref(self.store, kind="plan", ref=ref, target=target, mode=mode)
         if rel == "related-to":
             from precis.utils.link_tag_ops import (
@@ -153,7 +159,12 @@ class PlanHandler(Handler):
 
             target = require_link_target("plan", target)
             validate_link_mode(mode)
-            ref = resolve_live_slug_ref(self.store, kind="plan", id=str(id).strip())
+            ref = resolve_live_slug_ref(
+                self.store,
+                kind="plan",
+                id=str(id).strip(),
+                searchable=self.spec.supports_search,
+            )
             n_added, n_removed, proposals = apply_link_ops(
                 self.store,
                 ref.id,
@@ -177,9 +188,9 @@ class PlanHandler(Handler):
             "plan link supports only rel='parent' (folder placement) and "
             "rel='related-to' (explicit mention-edge add/remove)",
             next=[
-                "link(kind='plan', id='<slug>', target='folder:N', rel='parent')",
-                "link(kind='plan', id='<slug>', target='<handle>', "
-                "rel='related-to', mode='remove') drops a kept mention edge",
+                'create {"path": "plan/link", "id": "<slug>", "target": "folder:N", "rel": "parent"}',
+                'create {"path": "plan/link", "id": "<slug>", "target": "<handle>", "rel": "related-to", "mode": "remove"}'
+                " drops a kept mention edge",
             ],
         )
 
@@ -199,7 +210,9 @@ class PlanHandler(Handler):
         s = str(id).strip()
         if _is_plan_chunk_handle(s):
             return self._render_chunk(s)
-        ref = resolve_live_slug_ref(self.store, kind="plan", id=s)
+        ref = resolve_live_slug_ref(
+            self.store, kind="plan", id=s, searchable=self.spec.supports_search
+        )
         if view == "links":
             # Graph-completeness audit item 1 (OPEN-ITEMS.md 🕸️) — sweep of
             # every Handler-direct kind alongside the paper fix.
@@ -242,8 +255,8 @@ class PlanHandler(Handler):
     ) -> Response:
         if id is None or not str(id).strip():
             raise BadInput(
-                "put(kind='plan') requires id= (the plan slug)",
-                next="put(kind='plan', id='nanotrans-plan', title='…', project=<todo-id>)",
+                'create {"path": "plan/put"} requires id= (the plan slug)',
+                next='create {"path": "plan/put", "id": "nanotrans-plan", "title": "…", "project": "<todo-id>"}',
             )
         slug = str(id).strip()
         create_mode = str(_kw.get("mode") or "").strip().lower() == "create"
@@ -258,21 +271,25 @@ class PlanHandler(Handler):
         wants_node = chunk_kind is not None or at is not None or text is not None
         if wants_node and project is None and not create_mode:
             try:
-                ref = resolve_live_slug_ref(self.store, kind="plan", id=slug)
+                ref = resolve_live_slug_ref(
+                    self.store,
+                    kind="plan",
+                    id=slug,
+                    searchable=self.spec.supports_search,
+                )
             except NotFound:
                 raise BadInput(
                     f"plan {slug!r} doesn't exist yet — create it before adding "
                     "nodes (a create needs project=, the owning project todo id)",
                     next=(
-                        f"put(kind='plan', id={slug!r}, title='…', project=<todo-id>)"
+                        f"{render_verb('put', 'plan', id=slug, title='…', project='<todo-id>')}"
                     ),
                 ) from None
             if text is None or not str(text).strip():
                 raise BadInput(
                     "adding a plan node requires text=",
                     next=(
-                        "put(kind='plan', id='nanotrans-plan', text='draft the "
-                        "intro', at={'last': True}, status='open')"
+                        'create {"path": "plan/put", "id": "nanotrans-plan", "text": "draft the intro", "at": {"last": true}, "status": "open"}'
                     ),
                 )
             node_meta = dict(meta or {})
@@ -295,7 +312,7 @@ class PlanHandler(Handler):
         if project is None:
             raise BadInput(
                 "creating a plan requires project= (the owning project todo id)",
-                next="put(kind='plan', id='nanotrans-plan', title='…', project=<todo-id>)",
+                next='create {"path": "plan/put", "id": "nanotrans-plan", "title": "…", "project": "<todo-id>"}',
             )
         project_ref_id = self._resolve_project(project)
         ref, title_chunk = self.store.drafts.create_draft(
@@ -351,7 +368,7 @@ class PlanHandler(Handler):
         if base is None:
             raise NotFound(
                 f"plan node {handle!r} not found",
-                next="get(kind='plan', id='<slug>') lists live pe<id> node handles",
+                next='get {"path": "plan/get", "id": "<slug>"} lists live pe<id> node handles',
             )
         internal = base.dc
         if move is not None:
@@ -367,16 +384,16 @@ class PlanHandler(Handler):
             if not str(text).strip():
                 raise BadInput(
                     "edit text= must be non-empty",
-                    next="edit(kind='plan', id='pe<id>', text='<new node text>')",
+                    next='create {"path": "plan/edit", "id": "pe<id>", "text": "<new node text>"}',
                 )
             c = self.store.drafts.edit_text(
                 internal, str(text), base_sha=base_sha, kind="plan"
             )
             return Response(body=f"edited {(c or base).dc}")
         raise BadInput(
-            "edit(kind='plan') requires text= (rewrite), move= (reorder/reparent), "
+            'create {"path": "plan/edit"} requires text= (rewrite), move= (reorder/reparent), '
             "status=/belief= (set markers), or cursor= (set the ▸ you-are-here)",
-            next="edit(kind='plan', id='pe<id>', text='…')",
+            next='create {"path": "plan/edit", "id": "pe<id>", "text": "…"}',
         )
 
     def _set_cursor(self, id: str | int | None, cursor: str) -> Response:
@@ -390,13 +407,13 @@ class PlanHandler(Handler):
             if node is None:
                 raise NotFound(
                     f"cursor target {target!r} is not a plan node",
-                    next="get(kind='plan', id='<slug>') lists live pe<id> "
+                    next='get {"path": "plan/get", "id": "<slug>"} lists live pe<id> '
                     "nodes; cursor='pe<id>'",
                 )
             if int(node.ref_id) != ref.id:
                 raise BadInput(
                     f"cursor target {target!r} is not a node in plan {ref.slug or ref.id}",
-                    next=f"get(kind='plan', id='{ref.slug or ref.id}') lists "
+                    next=f"{render_verb('get', 'plan', id=str(ref.slug or ref.id))} lists "
                     "this plan's nodes — the cursor must point at one of them",
                 )
             target = node.dc  # canonicalise to pe<id>
@@ -422,7 +439,7 @@ class PlanHandler(Handler):
         if node is None:
             raise NotFound(
                 f"plan node {handle!r} not found",
-                next="get(kind='plan', id='<slug>') lists live pe<id> node handles",
+                next='get {"path": "plan/get", "id": "<slug>"} lists live pe<id> node handles',
             )
         self.store.drafts.retire_chunk(node.dc, mode=mode, kind="plan")
         return Response(body=f"retired {node.dc}")
@@ -443,7 +460,7 @@ class PlanHandler(Handler):
         if ref is None:
             raise NotFound(
                 f"project todo {pid} not found",
-                next="search(kind='todo', view='projects') lists project todos",
+                next='search {"t": "todo", "view": "projects"} lists project todos',
             )
         return ref.id
 
@@ -455,23 +472,25 @@ class PlanHandler(Handler):
             if node is None:
                 raise NotFound(
                     f"plan node {s} not found",
-                    next="get(kind='plan', id='<slug>') lists live pe<id> nodes",
+                    next='get {"path": "plan/get", "id": "<slug>"} lists live pe<id> nodes',
                 )
             ref = self.store.get_ref(kind="plan", id=int(node.ref_id))
             if ref is None:
                 raise NotFound(
                     f"plan for node {s} not found",
-                    next="get(kind='plan') lists live plans — the node's "
+                    next='get {"path": "plan/get"} lists live plans — the node\'s '
                     "owning plan is retired or gone",
                 )
             return ref
-        return resolve_live_slug_ref(self.store, kind="plan", id=s)
+        return resolve_live_slug_ref(
+            self.store, kind="plan", id=s, searchable=self.spec.supports_search
+        )
 
     def _require_chunk_id(self, id: str | int | None, *, verb: str) -> str:
         if id is None or not _is_plan_chunk_handle(str(id)):
             raise BadInput(
-                f"{verb}(kind='plan') targets a node — id='pe<chunk_id>'",
-                next=f"{verb}(kind='plan', id='pe42', …)",
+                f"{verb} on the plan kind targets a node — id='pe<chunk_id>'",
+                next=render_verb(verb, "plan", id="pe42"),
             )
         return str(id)
 
@@ -488,7 +507,7 @@ class PlanHandler(Handler):
                 if node is None:
                     raise NotFound(
                         f"at: no plan node {anchor!r}",
-                        next="get(kind='plan', id='<slug>') lists live pe<id> "
+                        next='get {"path": "plan/get", "id": "<slug>"} lists live pe<id> '
                         "nodes; re-anchor at={'before': 'pe<id>'}",
                     )
                 out[key] = node.dc
@@ -550,7 +569,7 @@ class PlanHandler(Handler):
             self.store,
             kind="plan",
             label_plural="plan(s)",
-            empty_body="no plans yet — put(kind='plan', id='…', project=<todo>)",
+            empty_body='no plans yet — create {"path": "plan/put", "id": "…", "project": "<todo>"}',
         )
 
     def _render_outline(self, slug: str, ref: Any) -> Response:
@@ -599,7 +618,7 @@ class PlanHandler(Handler):
                 raise NotFound(
                     f"plan node {handle!r} resolves to nothing (out of range)",
                     next="drop the relative suffix (^ / +N / -B..A) and read "
-                    "the plain node: get(kind='plan', id='pe<id>')",
+                    'the plain node: get {"path": "plan/get", "id": "pe<id>"}',
                 )
             window = [
                 node
@@ -612,7 +631,7 @@ class PlanHandler(Handler):
             if node is None:
                 raise NotFound(
                     f"plan node {handle!r} not found",
-                    next="get(kind='plan', id='<slug>') lists live pe<id> nodes",
+                    next='get {"path": "plan/get", "id": "<slug>"} lists live pe<id> nodes',
                 )
             window = [node]
         blocks = [

@@ -4810,7 +4810,7 @@ class TestMeasureRecheck:
         p1 = "\n".join(_recheck.recheck_lines(result, detail=True, page=1, page_size=1))
         assert "review-only page 1/2" in p1, p1
         assert f"mx{mids[0]} " in p1 and f"mx{mids[1]} " not in p1
-        assert "'page_size': 1" in p1
+        assert '"page_size": 1' in p1
 
     def test_approved_row_is_kept_and_not_rereviewed(self, store: Store) -> None:
         # gr573886: a refused row whose newest current review is an

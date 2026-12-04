@@ -715,7 +715,7 @@ class TestGoodSearchSurface:
         body = resp.body
         assert "deep search queued: job=" in body
         assert "status=queued" in body
-        assert "poll: get(kind='job', id=" in body
+        assert 'poll: get {"path": "job/get", "id": ' in body
         assert "block hit" not in body  # no inline search ran
 
         job_id = _job_id_from(body)

@@ -130,6 +130,7 @@ from precis.handlers._finding_common import (
     multi_article_advisory,
 )
 from precis.identity import make_pub_id, make_taproot_hub_paper_id
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.store.types import ActorSlug, Tag
 from precis.taproot import authoring
@@ -403,7 +404,7 @@ def _put_hub_cascade(
         if mode != "force":
             raise Upstream(
                 str(exc.cause),
-                next="retry the same put() once the dedup judge is back "
+                next='retry the same create {"path": "finding/put"} once the dedup judge is back '
                 "(nothing was written). If the outage persists, dedup='force' "
                 "mints without the duplicate check and records "
                 "meta.dedup_override verdict 'unjudged' for a later re-judge "
@@ -683,7 +684,7 @@ def _near_duplicate_refusal(
     else:
         options.append(
             f"refine: reword {handle} so it stays distinct from your claim — "
-            f"edit(kind='finding', id='{handle}', title='<new sentence>'), "
+            f"{render_verb('edit', 'finding', id=str(handle), title='<new sentence>')}, "
             "then re-put"
         )
     options.append(
@@ -854,7 +855,8 @@ def _dedup_unavailable_upstream(exc: Exception) -> Upstream:
     return Upstream(
         msg,
         next=(
-            f"wait {when} and retry the SAME put() — this is contention, not "
+            f"wait {when} and retry the SAME create "
+            '{"path": "finding/put"} — this is contention, not '
             "absence, so do NOT conclude the claim is un-minted and do NOT "
             "re-run with dedup=False to force it (that skips the duplicate "
             "check and is exactly how duplicate hubs are born)"
@@ -911,8 +913,7 @@ def _attach_to_existing(
         raise BadInput(
             "attach placement has no hub_ref_id",
             next="a dedup-cascade invariant broke (a server bug, not your "
-            "supporters) — file it: put(kind='gripe', text='hub-mint attach "
-            "placement had no hub_ref_id')",
+            'supporters) — file it: create {"path": "gripe/put", "text": "hub-mint attach placement had no hub_ref_id"}',
         )
     neighbour_sentence = next(
         (cand.claim for cand, _v in judged if cand.hub_ref_id == hub_ref_id), ""
@@ -1402,7 +1403,7 @@ def render_similar_view(
     table = render_agent_table(rows, schema=["hub", "distance", "claim"])
     hint = (
         "a listed hub is a duplicate? preview collapsing it into this one "
-        "(read-only): view='merge-plan' on this hub with args={'loser': <hub>}"
+        '(read-only): view=\'merge-plan\' on this hub with "loser": "<hub>"'
     )
     body = "\n\n".join(["\n".join(header), table, hint])
     return Response(body=body)

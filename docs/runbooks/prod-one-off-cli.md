@@ -69,7 +69,7 @@ alias. No extra keys are needed in the rung.
 
 The seven-verb wrapper `precis/tools/core.py::edit` declares a fixed param
 list, so a handler affordance outside it is unreachable from every scriptable
-surface — `edit(kind='paper', doi=…)` is rejected by both the session MCP and
+surface — `create {"path": "paper/edit", "doi": "<doi>"}` is rejected by both the session MCP and
 `precis tools edit --help` even though `PaperHandler.edit` accepts
 `doi`/`arxiv`/`year`/`journal` (gripe 239230; check whether it shipped before
 assuming the gap persists). Call the handler directly instead:

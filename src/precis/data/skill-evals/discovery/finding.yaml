@@ -37,5 +37,4 @@ tasks:
             args: {cited_in: pc42}
       record: {kind: finding}
       answer: >
-        put(kind='finding', title='…', body='…', args={'cited_in':
-        'pc42'}) — title, body and the source chunk are all mandatory.
+        create {"path": "finding/put", "title": "…", "body": "…", "cited_in": "pc42"} — title, body and the source chunk are all mandatory.

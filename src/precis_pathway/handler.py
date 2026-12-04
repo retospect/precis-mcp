@@ -31,8 +31,9 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from precis.dispatch import Hub, InitError
 from precis.errors import BadInput
-from precis.format.table_lens import LENS_ARG_KEYS, literal
+from precis.format.table_lens import LENS_ARG_KEYS
 from precis.handlers._mode_help import require_mode
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import ArgsSpec, Handler, KindSpec
 from precis.response import Response
 from precis.store.types import ChunkInsert
@@ -104,7 +105,7 @@ def _finite(raw: Any, name: str, unit: str) -> float:
         or not math.isfinite(raw)
     ):
         raise BadInput(
-            f"args={{'{name}': {raw!r}}}: {name} must be a finite number ({unit})"
+            f'"{name}": {json.dumps(raw, ensure_ascii=False, default=str)}: {name} must be a finite number ({unit})'
         )
     return float(raw)
 
@@ -121,7 +122,7 @@ def _point_args(args: dict[str, Any] | None) -> tuple[float | None, float | None
         raise BadInput(
             f"pathway get args={unknown!r} not recognised",
             options=["U", "pH", "point"],
-            next="args={'U': -0.3}  (potential, V vs RHE; views analysis|profile|compare)",
+            next='"U": -0.3  (potential, V vs RHE; views analysis|profile|compare)',
         )
     u = _finite(args["U"], "U", "V vs RHE") if "U" in args else None
     ph = _finite(args["pH"], "pH", "pH units") if "pH" in args else None
@@ -132,7 +133,7 @@ def _point_args(args: dict[str, Any] | None) -> tuple[float | None, float | None
             pu, pp = (float(x) for x in parts)
         except (TypeError, ValueError):
             raise BadInput(
-                f"args={{'point': {raw!r}}}: point is 'U,pH' (V vs RHE, pH)"
+                f"\"point\": {json.dumps(raw, ensure_ascii=False, default=str)}: point is 'U,pH' (V vs RHE, pH)"
             ) from None
         if u is not None or ph is not None:
             raise BadInput("args: give point= or U=/pH=, not both")
@@ -150,9 +151,8 @@ def _gate_arg(args: dict[str, Any]) -> str | None:
     val = str(raw).strip().lower()
     if val not in ("pass", "blocked"):
         raise BadInput(
-            f"args={{'gate': {raw!r}}}: gate is 'pass' or 'blocked'",
-            next="get(kind='pathway', id=<slug>, view='compare', "
-            "args={'gate': 'pass'})",
+            f"\"gate\": {json.dumps(raw, ensure_ascii=False, default=str)}: gate is 'pass' or 'blocked'",
+            next='get {"path": "pathway/get", "id": "<slug>", "view": "compare", "gate": "pass"}',
         )
     return val
 
@@ -235,7 +235,7 @@ def _env_key(message: str) -> str | None:
 def _env_next(key: str) -> str:
     return (
         f"fix `{key}` in the config YAML (or args={{'environment': {{...}}}}); "
-        f"shape: {_ENV_EXAMPLE} — see get(kind='skill', id='precis-pathway-help')"
+        f'shape: {_ENV_EXAMPLE} — see get {{"path": "skill/get", "id": "precis-pathway-help"}}'
     )
 
 
@@ -298,10 +298,10 @@ class PathwayHandler(Handler):
             "surface, substrate, and target as a YAML config body; it relaxes "
             "every intermediate and finds NEB barriers, reporting energies "
             "with pooled uncertainty (low-confidence flagged, not faked). "
-            "put(kind='pathway', id='<name>', text='<config yaml>') runs it; "
-            "get(kind='pathway') with no id lists existing pathways; "
-            "get(kind='pathway', id='<name>', view='network'|'profile'|"
-            "'methods'|'config'). search(kind='pathway', q='NO→NH3') finds "
+            'create {"path": "pathway/put", "id": "<name>", "text": "<config yaml>"} runs it; '
+            'get {"path": "pathway/get"} with no id lists existing pathways; '
+            'get {"path": "pathway/get", "id": "<name>", "view": "<network|profile|methods|config>"}'
+            '. search {"t": "pathway", "q": "NO→NH3"} finds '
             "pathways by slug/title/body text or a linked structure/quest "
             "handle, filtered by args={'status'|'tier'|'engine'|'candidate'}. "
             "Slice 0 runs EMT in-process (qualitative). "
@@ -415,8 +415,7 @@ class PathwayHandler(Handler):
             raise BadInput(
                 "pathway needs the config YAML as the body (text=)",
                 next=(
-                    "put(kind='pathway', id='no_to_no3_pd', "
-                    'text=\'substrate: "NO"\\ntarget: "NO3"\\n...\')'
+                    'create {"path": "pathway/put", "id": "no_to_no3_pd", "text": "substrate: \\"NO\\"\\ntarget: \\"NO3\\"\\n..."}'
                 ),
             )
 
@@ -590,7 +589,7 @@ class PathwayHandler(Handler):
             body=(
                 f"dispatched autocatpath compute for '{slug}' to {node} "
                 f"(cache_key {key[:12]}). {job.body}\n"
-                f"Track: get(kind='pathway', id='{slug}') — status 'computing' "
+                f"Track: {render_verb('get', 'pathway', id=str(slug))} — status 'computing' "
                 "until the job writes back."
             )
         )
@@ -615,13 +614,12 @@ class PathwayHandler(Handler):
         if ident is None:
             raise BadInput(
                 "mode='verify' needs the pathway handle (id=)",
-                next="put(kind='pathway', id='pw123', mode='verify', "
-                "args={'seeds': 3})",
+                next='create {"path": "pathway/put", "id": "pw123", "mode": "verify", "seeds": 3}',
             )
         ref = _lookup(store, str(ident))
         if ref is None:
             raise BadInput(
-                f"no pathway '{ident}'", next="get(kind='pathway') lists all"
+                f"no pathway '{ident}'", next='get {"path": "pathway/get"} lists all'
             )
         meta = ref.meta if isinstance(ref.meta, dict) else {}
         cand = meta.get("candidate_ref")
@@ -631,7 +629,7 @@ class PathwayHandler(Handler):
             raise BadInput(
                 f"pathway '{ident}' has no NEB inputs — it was not minted "
                 "by a quest's barrier lane (no candidate_ref)",
-                next=f"get(kind='pathway', id={str(ident)!r}, view='trust') "
+                next=f"{render_verb('get', 'pathway', id=str(ident), view='trust')} "
                 "to read its gate; verify reruns a candidate's NEB",
             )
         from precis.quest.compute import _validate_rerun_seeds, request_rerun
@@ -646,7 +644,7 @@ class PathwayHandler(Handler):
                     f"mode='verify' needs at least {_VERIFY_MIN_SEEDS} seeds "
                     f"(got {raw}) — a barrier is credited on ≥2 independent "
                     "seeds",
-                    next=f"args={{'seeds': {_VERIFY_DEFAULT_SEEDS}}}",
+                    next=f'"seeds": {_VERIFY_DEFAULT_SEEDS}',
                 )
             results = meta.get("results")
             results = results if isinstance(results, dict) else {}
@@ -667,10 +665,10 @@ class PathwayHandler(Handler):
             seed_list = list(range(hi + 1, hi + 1 + raw))
         else:
             raise BadInput(
-                f"args={{'seeds': {raw!r}}}: seeds is a count "
+                f'"seeds": {json.dumps(raw, ensure_ascii=False, default=str)}: seeds is a count '
                 f"(default {_VERIFY_DEFAULT_SEEDS}, minimum "
                 f"{_VERIFY_MIN_SEEDS}) or an explicit list of seed ints",
-                next=f"args={{'seeds': {_VERIFY_DEFAULT_SEEDS}}}",
+                next=f'"seeds": {_VERIFY_DEFAULT_SEEDS}',
             )
         ack = request_rerun(store, cand, hub=self.hub, seeds=seed_list)
         pw_handle = handle_registry.try_format("pathway", int(ref.id)) or f"pw{ref.id}"
@@ -691,28 +689,25 @@ class PathwayHandler(Handler):
         if ident is None:
             raise BadInput(
                 "mode='revalidate' needs the pathway handle (id=)",
-                next="put(kind='pathway', id='pw123', mode='revalidate', "
-                "args={'manifest': '<manifest_id>'})",
+                next='create {"path": "pathway/put", "id": "pw123", "mode": "revalidate", "manifest": "<manifest_id>"}',
             )
         ref = _lookup(store, str(ident))
         if ref is None:
             raise BadInput(
-                f"no pathway '{ident}'", next="get(kind='pathway') lists all"
+                f"no pathway '{ident}'", next='get {"path": "pathway/get"} lists all'
             )
         stored = (ref.meta or {}).get("manifest_id")
         if not stored:
             raise BadInput(
                 f"pathway '{ident}' carries no validation manifest (aggregated "
                 "before autocatpath 0.38)",
-                next=f"re-run it on the current engine, then get(kind='pathway', "
-                f"id={str(ident)!r}, view='manifest')",
+                next=f"re-run it on the current engine, then {render_verb('get', 'pathway', id=str(ident), view='manifest')}",
             )
         want = str((args or {}).get("manifest") or stored)
         if want != stored:
             raise BadInput(
                 f"manifest {want[:12]} is not this pathway's ({str(stored)[:12]})",
-                next=f"put(kind='pathway', id={str(ident)!r}, mode='revalidate', "
-                f"args={{'manifest': {stored!r}}})",
+                next=f"{render_verb('put', 'pathway', id=str(ident), mode='revalidate', manifest=stored)}",
             )
         from precis.handlers.job import JobHandler
 
@@ -730,7 +725,7 @@ class PathwayHandler(Handler):
         return Response(
             body=(
                 f"re-validation of manifest {str(stored)[:12]} queued. {job.body}\n"
-                f"Verdict: get(kind='pathway', id={str(ident)!r}, view='manifest')"
+                f"Verdict: {render_verb('get', 'pathway', id=str(ident), view='manifest')}"
             )
         )
 
@@ -744,19 +739,19 @@ class PathwayHandler(Handler):
         if ident is None:
             raise BadInput(
                 "mode='measure_modes' needs the pathway handle (id=)",
-                next="put(kind='pathway', id='pw123', mode='measure_modes')",
+                next='create {"path": "pathway/put", "id": "pw123", "mode": "measure_modes"}',
             )
         ref = _lookup(store, str(ident))
         if ref is None:
             raise BadInput(
-                f"no pathway '{ident}'", next="get(kind='pathway') lists all"
+                f"no pathway '{ident}'", next='get {"path": "pathway/get"} lists all'
             )
         thermo = ((ref.meta or {}).get("results") or {}).get("thermo") or {}
         if thermo.get("mode") != "vib":
             raise BadInput(
                 f"pathway '{ident}' is not vib-priced (thermo.mode="
                 f"{thermo.get('mode')!r}); it has no measured modes to add",
-                next=f"get(kind='pathway', id={str(ident)!r}, view='methods')",
+                next=f"{render_verb('get', 'pathway', id=str(ident), view='methods')}",
             )
         lacking = (
             set(thermo.get("state_corrections") or {})
@@ -784,8 +779,7 @@ class PathwayHandler(Handler):
             body=(
                 f"mode measurement queued for '{ident}' ({len(lacking)} states "
                 f"lack modes). {job.body}\n"
-                f"Then: put(kind='pathway', id={str(ident)!r}, "
-                "mode='recompute_kinetics')"
+                f"Then: {render_verb('put', 'pathway', id=str(ident), mode='recompute_kinetics')}"
             )
         )
 
@@ -811,21 +805,21 @@ class PathwayHandler(Handler):
             raise BadInput(
                 f"job {want} is not a succeeded autocatpath_seed of this pathway",
                 options=[str(jid) for jid, _ in jobs],
-                next="get(kind='pathway', id=<slug>, view='bundle-plan') lists "
+                next='get {"path": "pathway/get", "id": "<slug>", "view": "bundle-plan"} lists '
                 "the candidates",
             )
         if not jobs:
             raise BadInput(
                 "pathway has no succeeded autocatpath_seed job — the bundle "
                 "needs a stored seed envelope to export",
-                next="re-run the pathway (put(kind='pathway', mode='verify') "
+                next='re-run the pathway (create {"path": "pathway/put", "mode": "verify"} '
                 "mints seeds) or pick a pathway that fanned out",
             )
         if len(jobs) > 1:
             raise BadInput(
                 f"{len(jobs)} succeeded seed jobs — pick one",
                 options=[str(jid) for jid, _ in jobs],
-                next=f"add args={{'job': <id>}} (e.g. args={{'job': {jobs[0][0]}}})",
+                next=f'add "job": "<id>" (e.g. "job": {jobs[0][0]})',
             )
         return jobs[0]
 
@@ -852,21 +846,19 @@ class PathwayHandler(Handler):
         if ident is None:
             raise BadInput(
                 "mode='export' needs the pathway handle (id=)",
-                next="put(kind='pathway', id='pw123', mode='export', "
-                "args={'dir': '<dir>'})",
+                next='create {"path": "pathway/put", "id": "pw123", "mode": "export", "dir": "<dir>"}',
             )
         store = self.hub.live_store
         ref = _lookup(store, str(ident))
         if ref is None:
             raise BadInput(
-                f"no pathway '{ident}'", next="get(kind='pathway') lists all"
+                f"no pathway '{ident}'", next='get {"path": "pathway/get"} lists all'
             )
         raw_dir = (args or {}).get("dir")
         if not raw_dir or not isinstance(raw_dir, str):
             raise BadInput(
-                "mode='export' needs args={'dir': '<output directory>'}",
-                next=f"put(kind='pathway', id={str(ident)!r}, mode='export', "
-                "args={'dir': 'bundles/'})",
+                'mode=\'export\' needs "dir": "<output directory>"',
+                next=f"{render_verb('put', 'pathway', id=str(ident), mode='export', dir='bundles/')}",
             )
         job_id, job_meta = self._select_seed(store, ref, args)
         frozen = store.has_tag(int(ref.id), "OPEN", archive.FROZEN_TAG)
@@ -948,8 +940,7 @@ class PathwayHandler(Handler):
             for rel, hits in sorted(plan["gate_findings"].items()):
                 lines.append(f"  {rel}: {', '.join(hits[:2])}")
         lines.append(
-            f"next: put(kind='pathway', id={str(id)!r}, mode='export', "
-            f"args={{'dir': '<dir>', 'job': {job_id}}})"
+            f"next: {render_verb('put', 'pathway', id=str(id), mode='export', dir='<dir>', job=job_id)}"
         )
         return Response(body="\n".join(lines))
 
@@ -975,8 +966,8 @@ class PathwayHandler(Handler):
         stored/engine box."""
         store = self.hub.live_store
         example = (
-            "put(kind='pathway', id='pw123', mode='recompute_kinetics', "
-            f"args={{'environment': {{...}}}}) — {_ENV_EXAMPLE}"
+            'create {"path": "pathway/put", "id": "pw123", "mode": "recompute_kinetics", "environment": {}}'
+            f" — {_ENV_EXAMPLE}"
         )
         if ident is None:
             raise BadInput(
@@ -986,7 +977,7 @@ class PathwayHandler(Handler):
         ref = _lookup(store, str(ident))
         if ref is None:
             raise BadInput(
-                f"no pathway '{ident}'", next="get(kind='pathway') lists all"
+                f"no pathway '{ident}'", next='get {"path": "pathway/get"} lists all'
             )
         meta = dict(ref.meta or {})
         config = meta.get("config")
@@ -994,7 +985,7 @@ class PathwayHandler(Handler):
         if not isinstance(config, dict) or not config:
             raise BadInput(
                 f"pathway '{ident}' stores no config to recompute from",
-                next=f"get(kind='pathway', id={str(ident)!r}, view='config')",
+                next=f"{render_verb('get', 'pathway', id=str(ident), view='config')}",
             )
         if not results.get("nodes") or not results.get("edges"):
             raise BadInput(
@@ -1078,8 +1069,8 @@ class PathwayHandler(Handler):
                     "the engine cannot price this read-only condition; "
                     "a recompute must not silently drop it",
                     next=(
-                        "Use get(kind='pathway', view='kinetics', "
-                        "args={'environment': ...}) to look up this condition; "
+                        'Use get {"path": "pathway/get", "view": "kinetics", "environment": "<environment>"}'
+                        " to look up this condition; "
                         "request a recompute without ion_conc_M only if a solve "
                         "without that condition is intended."
                     ),
@@ -1171,7 +1162,7 @@ class PathwayHandler(Handler):
         return Response(
             body=(
                 f"kinetics recompute queued for '{ident}'{detail}. {job.body}\n"
-                f"Result: get(kind='pathway', id={str(ident)!r}, view='kinetics') "
+                f"Result: {render_verb('get', 'pathway', id=str(ident), view='kinetics')} "
                 "and view='kinetics-sweep'"
             )
         )
@@ -1214,10 +1205,10 @@ class PathwayHandler(Handler):
             raise BadInput(
                 "pathway search needs q= (a reaction label, slug words, "
                 "or a structure/quest handle) or an args= filter",
-                next="search(kind='pathway', q='NO→NH3') · "
-                "search(kind='pathway', q='se123') · "
-                "search(kind='pathway', args={'status': 'ready'}) · "
-                "get(kind='pathway') lists all",
+                next='search {"t": "pathway", "q": "NO→NH3"} · '
+                'search {"t": "pathway", "q": "se123"} · '
+                'search {"t": "pathway", "args_status": "ready"} · '
+                'get {"path": "pathway/get"} lists all',
             )
         tier: str | None = None
         if tier_f is not None:
@@ -1226,7 +1217,7 @@ class PathwayHandler(Handler):
                 raise BadInput(
                     f"unknown pathway tier {tier_f!r}",
                     options=list(_SEARCH_TIERS),
-                    next="search(kind='pathway', args={'tier': 'screening'})",
+                    next='search {"t": "pathway", "tier": "screening"}',
                 )
         cand_filter: str | None = None
         if candidate_f is not None:
@@ -1242,7 +1233,7 @@ class PathwayHandler(Handler):
                     raise BadInput(
                         f"args['candidate'] {candidate_f!r} names no live "
                         "structure (an st<N> handle, ref id or slug)",
-                        next="search(kind='pathway', args={'candidate': 'st123'})",
+                        next='search {"t": "pathway", "candidate": "st123"}',
                     )
                 cand_filter = str(c.id)
 
@@ -1323,7 +1314,7 @@ class PathwayHandler(Handler):
         label = text or "the args= filters"
         if not rows:
             return Response(
-                body=f"no pathways match {label!r} — get(kind='pathway') "
+                body=f'no pathways match {label!r} — get {{"path": "pathway/get"}} '
                 "lists all; a structure or quest handle finds linked pathways"
             )
         lines = [f"# {len(rows)} pathway(s) matching {label!r}"]
@@ -1358,8 +1349,8 @@ class PathwayHandler(Handler):
             if id is not None:
                 raise BadInput(
                     "kinetics-summary is a population view; omit the pathway id",
-                    next="get(kind='pathway', view='kinetics-summary') or "
-                    "get(kind='quest', id='qu…', view='kinetics-summary')",
+                    next='get {"path": "pathway/get", "view": "kinetics-summary"} or '
+                    'get {"path": "quest/get", "id": "qu…", "view": "kinetics-summary"}',
                 )
             return Response(body=kinetics_summary(store, args=args))
         if id is None:
@@ -1381,17 +1372,23 @@ class PathwayHandler(Handler):
         gate = _gate_arg(point_args)
         if gate is not None and (view or "").lower() != "compare":
             raise BadInput(
-                f"args={{'gate': {gate!r}}} applies to view='compare' only",
-                next=f"get(kind='pathway', id={str(id)!r}, view='compare', "
-                f"args={{'gate': {gate!r}}})",
+                f"\"gate\": {json.dumps(gate, ensure_ascii=False, default=str)} applies to view='compare' only",
+                next=f"{render_verb('get', 'pathway', id=str(id), view='compare', gate=gate)}",
             )
         # table-lens keys (gr592637) belong to view='compare' only
         lens_keys = [k for k in LENS_ARG_KEYS if k in point_args]
         if lens_keys and (view or "").lower() != "compare":
             raise BadInput(
                 f"args={lens_keys} apply to view='compare' only",
-                next=f"get(kind='pathway', id={str(id)!r}, view='compare', "
-                f"args={{{lens_keys[0]!r}: ...}})",
+                next=f"{
+                    render_verb(
+                        'get',
+                        'pathway',
+                        id=str(id),
+                        view='compare',
+                        **{str(lens_keys[0]): f'<{lens_keys[0]}>'},
+                    )
+                }",
             )
         for k in lens_keys:
             point_args.pop(k)
@@ -1412,8 +1409,7 @@ class PathwayHandler(Handler):
                 raise BadInput(
                     "environment supplies the whole point; do not combine it with "
                     "U/pH/point or a step selector",
-                    next=f"get(kind='pathway', id={slug!r}, view='kinetics', "
-                    "args={'environment': {'T': 298.15}})",
+                    next=f"{render_verb('get', 'pathway', id=slug, view='kinetics', environment={'T': 298.15})}",
                 )
             resp = self._environment_view(
                 store, ref, id=id, view=view, raw=args["environment"]
@@ -1468,8 +1464,7 @@ class PathwayHandler(Handler):
             raise BadInput(
                 "environment applies to analysis, staircase and kinetics views",
                 options=["analysis", "staircase", "kinetics"],
-                next=f"get(kind='pathway', id={id!r}, view='kinetics', "
-                "args={'environment': {'T': 298.15}})",
+                next=f"{render_verb('get', 'pathway', id=id, view='kinetics', environment={'T': 298.15})}",
             )
         env = Environment.from_dict(raw)
         meta = ref.meta or {}
@@ -1568,22 +1563,21 @@ class PathwayHandler(Handler):
                 f"pathway view {view!r} not recognised",
                 options=accepted,
                 next=(
-                    f"get(kind='pathway', id={id!r}, view={accepted[0]!r}) — "
+                    f"{render_verb('get', 'pathway', id=id, view=accepted[0])} — "
                     f"accepted views: {accepted}"
                 ),
             )
 
         if U is not None and view is not None and v not in _POTENTIAL_VIEWS:
             raise BadInput(
-                f"args={{'U': …}} does not apply to view {view!r}",
+                f'"U": "<U>" does not apply to view {view!r}',
                 options=list(_POTENTIAL_VIEWS),
-                next=f"get(kind='pathway', id={id!r}, view='analysis', args={{'U': {U}}})",
+                next=f"{render_verb('get', 'pathway', id=id, view='analysis', U=U)}",
             )
         if pH is not None and v != "staircase":
             raise BadInput(
                 "args pH/point picks a point on view='staircase' only",
-                next=f"get(kind='pathway', id={id!r}, view='staircase', "
-                f"args={{'U': {U}, 'pH': {pH}}})",
+                next=f"{render_verb('get', 'pathway', id=id, view='staircase', U=U, pH=pH)}",
             )
 
         meta = ref.meta or {}
@@ -1674,7 +1668,7 @@ class PathwayHandler(Handler):
 
             if not computed:
                 raise BadInput(
-                    f"pathway '{id}' not computed yet — args={{'U': …}} needs a "
+                    f'pathway \'{id}\' not computed yet — "U": "<U>" needs a '
                     "computed graph"
                 )
             if not analysis.has_potential_lever(meta.get("graph") or {}):
@@ -1682,7 +1676,7 @@ class PathwayHandler(Handler):
                     f"pathway '{id}' carries no n_H on its graph (pre-CHE engine "
                     "run) — the potential lever is unavailable; re-run it on the "
                     "current engine",
-                    next=f"get(kind='pathway', id={id!r}, view='analysis')",
+                    next=f"{render_verb('get', 'pathway', id=id, view='analysis')}",
                 )
         if v == "analysis" or (v == "" and U is not None):
             from .toon_views import analysis_text
@@ -1798,7 +1792,7 @@ class PathwayHandler(Handler):
                 f"pathway '{slug}' has no computed graph yet (status "
                 f"{meta.get('status', '?')}); a step selector only resolves "
                 "against a computed pathway.",
-                next=f"get(kind='pathway', id='{slug}') — run it first "
+                next=f"{render_verb('get', 'pathway', id=str(slug))} — run it first "
                 "(put without mode='preview')",
             )
         links = graph.get("links") or []
@@ -1854,8 +1848,8 @@ class PathwayHandler(Handler):
         if not rows:
             return (
                 "no pathways yet. Frame one without spending compute: "
-                "put(kind='pathway', id='<name>', mode='preview', "
-                "text='<config yaml>') — see precis-pathway-help."
+                'create {"path": "pathway/put", "id": "<name>", "mode": "preview", "text": "<config yaml>"}'
+                " — see precis-pathway-help."
             )
         total = sum(n for _, n in counts)
         # Quest candidates all carry the same reaction title, so a title
@@ -1914,7 +1908,7 @@ class PathwayHandler(Handler):
         if first:
             lines += [
                 "",
-                f"next: get(kind='pathway', id='{first}', view='analysis') · "
+                f"next: {render_verb('get', 'pathway', id=str(first), view='analysis')} · "
                 "view='compare' ranks it against every computed pathway for "
                 "the same substrate→target.",
             ]
@@ -2077,10 +2071,11 @@ class PathwayHandler(Handler):
         pw = handle_registry.try_format("pathway", int(ref.id)) or f"pw{ref.id}"
 
         def _call(a: dict[str, Any]) -> str:
-            return (
-                f"get(kind='pathway', id='{pw}', view='compare', "
-                f"args={literal({**call_args, **a})})"
-            )
+            return f"{
+                render_verb(
+                    'get', 'pathway', id=pw, view='compare', args={**call_args, **a}
+                )
+            }"
 
         return compare_response(
             candidates, U=U, lens_args=lens_args or {}, lens_call=_call
@@ -2362,7 +2357,7 @@ class PathwayHandler(Handler):
             f"{verb} pathway '{slug}': {n_nodes} states, {n_edges} steps "
             f"({r['n_samples']} samples, backend {r['backend']}). "
             f"{low} low-confidence barrier(s), {warns} warning(s). "
-            f"get(kind='pathway', id='{slug}', view='profile')"
+            f"{render_verb('get', 'pathway', id=str(slug), view='profile')}"
         )
 
     @staticmethod

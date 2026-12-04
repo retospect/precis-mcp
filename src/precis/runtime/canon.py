@@ -37,7 +37,7 @@ from precis.utils.text import slugify
 EXACT_MODES = frozenset({"lexical", "verbatim", "literal"})
 
 _ALIAS_RELS = frozenset({"same-as", "short-for"})
-_NEXT = "search(q='TOF', args={'canon': True})"
+_NEXT = 'search {"q": "TOF", "canon": true}'
 
 
 def pop_canon_flag(args: dict[str, Any]) -> bool:

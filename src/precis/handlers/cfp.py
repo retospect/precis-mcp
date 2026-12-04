@@ -49,6 +49,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from precis.errors import BadInput
 from precis.format import render_agent_table
 from precis.handlers.paper import PaperHandler
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import ArgsSpec, KindSpec
 from precis.response import Response
 from precis.utils import handle_registry
@@ -61,7 +62,7 @@ from precis.utils.url import slug_from_url
 if TYPE_CHECKING:
     from precis.store import Ref
 
-_PUT_EXAMPLE = "put(kind='cfp', args={'url': 'https://example.org/call'})"
+_PUT_EXAMPLE = 'create {"path": "cfp/put", "url": "https://example.org/call"}'
 
 
 def _call_date(raw: Any) -> date | None:
@@ -120,14 +121,14 @@ class CfpHandler(PaperHandler):
             "Call-for-proposal / requirements document. A read-only "
             "ingested PDF (via `precis add --as cfp` or the inbox/cfp/ "
             "watch dir) that a proposal draft must satisfy; a call that "
-            "is a web page is minted with put(args={'url': 'https://…'}) "
+            'is a web page is minted with create {"path": "cfp/put", "url": "https://…"} '
             "(no body; sets meta.source_url for WATCH:*). Addressable "
             "by slug; one ref per document, blocks per chunk — gets "
             "search / TOC / keywords like a paper. Spec role: NEVER "
             "citable evidence (it is the requirements, not a source). "
             "Link it to a proposal project with "
-            "link(rel='has-requirement') so the planner consults it. "
-            "Use get(view='toc') to read the required sections + limits."
+            'create {"path": "cfp/link", "rel": "has-requirement"} so the planner consults it. '
+            'Use get {"path": "cfp/get", "view": "toc"} to read the required sections + limits.'
         ),
         supports_get=True,
         supports_search=True,
@@ -202,13 +203,13 @@ class CfpHandler(PaperHandler):
         unknown = sorted(k for k in kw if k != "url")
         if unknown:
             raise BadInput(
-                f"put(kind='cfp') mints a call from its url= (plus title=, "
+                f'create {{"path": "cfp/put"}} mints a call from its url= (plus title=, '
                 f"tags=); it does not accept {unknown!r}",
                 next=_PUT_EXAMPLE,
             )
         if raw is None:
             raise BadInput(
-                "put(kind='cfp') needs url= — the call's web page; a PDF "
+                'create {"path": "cfp/put"} needs url= — the call\'s web page; a PDF '
                 "call is ingested with `precis add --as cfp <file>`",
                 next=_PUT_EXAMPLE,
             )
@@ -257,12 +258,11 @@ class CfpHandler(PaperHandler):
         if not any(str(t).strip().upper().startswith("WATCH:") for t in tags or ()):
             lines.append(
                 "Watch the page for changes: "
-                f"tag(kind='cfp', id={ident!r}, add=['WATCH:weekly'])"
+                f"{render_verb('tag', 'cfp', id=ident, add=['WATCH:weekly'])}"
             )
         if created:
             lines.append(
-                f"Set the call's dates: edit(kind='cfp', id={ident!r}, "
-                "args={'deadline': 'YYYY-MM-DD'})"
+                f"Set the call's dates: {render_verb('edit', 'cfp', id=ident, deadline='YYYY-MM-DD')}"
             )
         return Response(body="\n".join(lines), ref_id=ref_id, reused=not created)
 
@@ -279,8 +279,7 @@ class CfpHandler(PaperHandler):
         if url is not None:
             url = _source_url(
                 url,
-                next="edit(kind='cfp', id=<slug|id>, "
-                "args={'source_url': 'https://example.org/call'})",
+                next='create {"path": "cfp/edit", "id": "<slug|id>", "source_url": "https://example.org/call"}',
             )
             if not dry:
                 self.store.stamp_ref_meta(ref_id, {"source_url": url})
@@ -298,8 +297,7 @@ class CfpHandler(PaperHandler):
             if _call_date(day) is None:
                 raise BadInput(
                     f"{key} must be an ISO date (YYYY-MM-DD), got {raw!r}",
-                    next=f"edit(kind='cfp', id=<slug|id>, "
-                    f"args={{'{key}': '2026-11-15'}})",
+                    next=f"{render_verb('edit', 'cfp', id='<slug|id>', **{key: '2026-11-15'})}",
                 )
             patch[key] = day
             labels.append(f"{key}={day}")
@@ -347,7 +345,7 @@ class CfpHandler(PaperHandler):
                 raise BadInput(
                     "sort= is a queryless cfp browse key — the "
                     "unread/ingested listing orders by ref id",
-                    next="drop args={'sort': …}",
+                    next='drop "sort": "<sort>"',
                 )
             return super().search(**kw)
         if (
@@ -359,20 +357,20 @@ class CfpHandler(PaperHandler):
                 raise BadInput(
                     "sort= is a queryless cfp browse key — a block search "
                     "ranks by relevance",
-                    next="search(kind='cfp', args={'sort': 'deadline'})",
+                    next='search {"t": "cfp", "sort": "deadline"}',
                 )
             return super().search(**kw)
         for flag in ("good", "queries", "answers", "per_paper"):
             if kw.get(flag):
                 raise BadInput(
                     f"{flag}= needs q= — a queryless cfp browse has no ranking to tune",
-                    next="search(kind='cfp', q='…') or drop the flag",
+                    next='search {"t": "cfp", "q": "…"} or drop the flag',
                 )
         if kw.get("include_ref_ids") is not None or kw.get("exclude_ref_ids"):
             raise BadInput(
                 "cited=/uncited= needs q= for a cfp search — a queryless "
                 "browse can't apply the ref filter",
-                next="search(kind='cfp', q='…', uncited=<draft>)",
+                next='search {"t": "cfp", "q": "…", "uncited": "<draft>"}',
             )
         chosen = (
             str(sort).strip().lower() if sort is not None else self._BROWSE_SORT_DEFAULT
@@ -380,7 +378,7 @@ class CfpHandler(PaperHandler):
         if chosen not in self._BROWSE_SORTS:
             raise BadInput(
                 f"sort= must be one of {sorted(self._BROWSE_SORTS)}, got {sort!r}",
-                next="search(kind='cfp', args={'sort': 'deadline'})",
+                next='search {"t": "cfp", "sort": "deadline"}',
             )
         return self._render_tags_only_search(
             tags=kw.get("tags"),

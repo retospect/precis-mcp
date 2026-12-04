@@ -66,6 +66,13 @@ class _Store:
         )
 
 
+def _receipt_id(body: str) -> int:
+    """The numeric ``id`` key of the first v1 next-call hint in a put receipt."""
+    m = re.search(r'"id": (\d+)', body)
+    assert m, body
+    return int(m[1])
+
+
 def _ref(i: int, slug: str, **kw: Any) -> Any:
     return SimpleNamespace(
         id=i,
@@ -139,13 +146,7 @@ def _seed(store: Any, slug: str, title: str, year: int, **kw: Any) -> int:
 
 
 def _new_draft(hub: Hub, draft: DraftHandler, name: str, *paragraphs: str) -> Any:
-    pid = int(
-        TodoHandler(hub=hub)
-        .put(text="proj")
-        .body.split("id=")[1]
-        .split()[0]
-        .rstrip(",.()")
-    )
+    pid = _receipt_id(TodoHandler(hub=hub).put(text="proj").body)
     draft.put(id=name, title="T", project=pid)
     for text in paragraphs:
         draft.put(id=name, chunk_kind="paragraph", text=text, at={"last": True})

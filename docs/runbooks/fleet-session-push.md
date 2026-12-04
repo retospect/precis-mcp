@@ -1,6 +1,6 @@
 # Fleet session-hook push
 
-**When.** `get(kind='fleet')` should show a session the host collector
+**When.** `get {"path": "fleet/get"}` should show a session the host collector
 cannot see (the launchd reporter is not installed, or the session leaves
 no transcript/pane trace), or should carry a session's own state and
 context fill fresher than a 60 s scan. Mechanism: `scripts/fleet-report
@@ -63,8 +63,8 @@ host collector.
 
 ```
 scripts/fleet-report --hook --json        # the one-row report, no push
-get(kind='fleet')                          # the row under AGENTS
-get(kind='fleet', id='<vendor>:<host>:<project>:<tree>')
+get {"path": "fleet/get"}                          # the row under AGENTS
+get {"path": "fleet/get", "id": "<vendor>:<host>:<project>:<tree>"}
 ```
 
 `via: hook` shows on the row's meta while a hook owns its liveness.

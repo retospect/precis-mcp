@@ -247,9 +247,7 @@ def validate_considered_meta(meta: dict[str, Any] | None) -> dict[str, Any]:
         raise BadInput(
             "rel='considered' records a judgment: meta is required",
             next=(
-                "link(kind='memory', id=<scope>, target=<source>, "
-                "rel='considered', reason='why', meta={'verdict': "
-                "'not-useful', 'depth': 'abstract'})"
+                'create {"path": "memory/link", "id": "<scope>", "target": "<source>", "rel": "considered", "reason": "why", "meta": {"verdict": "not-useful", "depth": "abstract"}}'
             ),
         )
     forged = CONSIDERED_STAMPED_KEYS & meta.keys()

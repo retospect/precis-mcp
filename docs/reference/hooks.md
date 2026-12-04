@@ -27,7 +27,7 @@ wired in `.claude/settings.json` under `hooks:`. Deny = exit 2 with stderr
 | `guard-piped-exit-code.py` | `Bash` | Denies piping a status-critical script (`ship`/`deploy`/`bump`) into a filter — the pipeline reports the filter's status | `tool_input.command` |
 | `bash-reflex-nudge.py` | `Bash` | Nudges shell-run symbol greps (`rg`/`grep`) toward `scripts/coderef` and inline cluster ops toward delegation; delegates every payload to `read-dedup.py`'s `hook_output` | `tool_name`, `tool_input.command`, `cwd` |
 | `coderef-nudge.py` | `Grep` | Nudges a bare-symbol grep toward `scripts/coderef callers|deps` (non-blocking) | `tool_input.pattern`/`glob`/`path`/`type`, `cwd` |
-| `guard-prod-write.py` | `mcp__precis__put\|edit\|delete\|tag` | Warns (allows) that a session-MCP write mutates PROD | `tool_name`, `tool_input.kind` |
+| `guard-prod-write.py` | `mcp__precis__put\|edit\|delete\|tag\|create\|destroy` | Warns (allows) that a session-MCP write mutates PROD | `tool_name`, `tool_input.kind` (`tool_input.path` for `create`/`destroy`) |
 | `guard-autostash-staged.py` | `Bash` | Denies autostash git verbs (`rebase --autostash`, `pull`, `merge`) while the index is non-empty — the stash pop returns changes UNSTAGED | `tool_input.command`, `cwd` |
 | `guard-heredoc.py` | **present, not wired** — the `.claude/settings.json` `Bash` hunk is a pending proposal (gr514124); once wired, `scripts/gen-devin-hooks render` carries it into `.devin/hooks.v1.json` (`exec`) | Denies a `<<` heredoc in a shell command — the one-plain-command rule's repo-side refuse; `<<<` herestrings pass. `ALLOW_HEREDOC=1` escape | `tool_input.command`/`cmd` |
 
@@ -35,7 +35,7 @@ wired in `.claude/settings.json` under `hooks:`. Deny = exit 2 with stderr
 
 | Script | What it does | Payload fields read |
 |---|---|---|
-| `twin-asked.sh` | On a "what is X?"-shaped prompt (the `precis.reading.asked` regex table, reimplemented standalone), prints one line reminding the session to `put(kind='concept', …, tags=['twin:asked'])` after answering — the card-forge queue. **Present, not wired** (gr548277): needs a `UserPromptSubmit` entry `bash "$CLAUDE_PROJECT_DIR/scripts/hooks/twin-asked.sh"` in `.claude/settings.json` — that file is Reto-only. | `prompt` |
+| `twin-asked.sh` | On a "what is X?"-shaped prompt (the `precis.reading.asked` regex table, reimplemented standalone), prints one line reminding the session to `create {"path": "concept/put", "text": "<name> — <definition>", "tags": ["twin:asked"]}` after answering — the card-forge queue. **Present, not wired** (gr548277): needs a `UserPromptSubmit` entry `bash "$CLAUDE_PROJECT_DIR/scripts/hooks/twin-asked.sh"` in `.claude/settings.json` — that file is Reto-only. | `prompt` |
 
 ## PostToolUse
 

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from precis.errors import BadInput, Gone, NotFound, Unsupported
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 
 if TYPE_CHECKING:
@@ -651,7 +652,7 @@ class Handler(ABC):
         if not ids:
             raise BadInput(
                 "id=[] is empty",
-                next=f"get(kind={kind!r}, id=[<id>, ...], extent={extent!r})",
+                next=render_verb("get", kind, id=["<id>", "<id>"], extent=extent),
             )
         if len(ids) > BATCH_ID_CAP:
             raise BadInput(
@@ -662,14 +663,14 @@ class Handler(ABC):
             if isinstance(ident, bool) or not isinstance(ident, (str, int)):
                 raise BadInput(
                     f"id[{pos}] must be one id or handle, got {type(ident).__name__}",
-                    next=f"get(kind={kind!r}, id=[<id>, ...], extent={extent!r})",
+                    next=render_verb("get", kind, id=["<id>", "<id>"], extent=extent),
                 )
         if len(ids) == 1:
             return self.eye(id=ids[0], extent=extent, q=q, ring=ring)
         if q is not None:
             raise BadInput(
                 "q= expands one group of one eye; a batch eye takes no q=",
-                next=f"get(kind={kind!r}, id={ids[0]!r}, extent={extent!r}, q={q!r})",
+                next=render_verb("get", kind, id=ids[0], extent=extent, q=q),
             )
         store = self._eye_store()
         items: list[EyeFocus | str] = []
@@ -788,14 +789,16 @@ class Handler(ABC):
             raise Unsupported(f"{kind} does not support tag")
         if id is None or isinstance(id, (list, tuple)):
             raise BadInput(
-                f"tag(kind={kind!r}, id=...) requires a single ref id",
-                next=f"tag(kind={kind!r}, id='<slug>', add=['topic-...'])",
+                f"{render_verb('tag', kind, id='<id>')} requires a single ref id",
+                next=render_verb("tag", kind, id="<slug>", add=["topic-..."]),
             )
         require_tag_ops(kind, add, remove)
         store = getattr(self, "store", None) or getattr(self.hub, "store", None)
         if store is None:
             raise Unsupported(f"{kind} does not support tag — no store bound")
-        ref = resolve_live_slug_ref(store, kind=kind, id=id)
+        ref = resolve_live_slug_ref(
+            store, kind=kind, id=id, searchable=self.spec.supports_search
+        )
         n_added, n_removed = apply_tag_ops(store, kind, ref.id, tags=add, untags=remove)
         return Response(
             body=format_link_tag_ack(

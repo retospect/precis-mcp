@@ -35,6 +35,7 @@ from typing import Any
 
 from psycopg.errors import UniqueViolation
 
+from precis.mcpd.verbcall import render_verb
 from precis.structure.md import MdTimeout, mobile_indices, run_nvt
 from precis.structure.relax import RelaxUnsupported
 from precis.workers.job_types import JobTypeSpec
@@ -360,8 +361,7 @@ def _record_outcome(
         f"md[{fidelity}] run {run_id}: {outcome['n_steps']} steps @ "
         f"{outcome.get('temperature_k')} K — {outcome['n_frames']} frames, "
         f"MSD(final) {msd_txt} over {outcome.get('n_mobile')} mobile atom(s) "
-        f"· trajectory on the run row: get(kind='structure', "
-        f"view='md', args={{'run': {run_id}, 'trajectory': true}})",
+        f"· trajectory on the run row: {render_verb('get', 'structure', view='md', run=run_id, trajectory='<true>')}",
     )
     ctx.set_status("succeeded")
 

@@ -12,7 +12,7 @@
     </form>
     {% else %}
     <span class="rounded bg-accent-subtle px-1.5 py-0.5 text-[10px] text-accent-strong"
-          title="closed-vocab tag — remove via tag(kind='{{ tag_kind }}', id={{ tag_ref_id }}, remove=[…])">{{ t.label }}</span>
+          title='closed-vocab tag — remove via create {"path": "{{ tag_kind }}/tag", "id": {{ tag_ref_id }}, "remove": []}'>{{ t.label }}</span>
     {% endif %}
   {% else %}
   <span class="text-[10px] italic text-fg-faint">no tags yet</span>

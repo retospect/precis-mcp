@@ -41,6 +41,7 @@ from precis.diagram.lang import DiagramLang
 from precis.errors import BadInput, Gone, NotFound, ResultBudgetExceeded
 from precis.handlers._slug_ref_shared import render_slug_ref_list
 from precis.handlers._slug_ref_shared import resolve_live_slug_ref as _resolve_live
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import ArgsSpec, Handler
 from precis.response import Response
 from precis.utils import handle_registry
@@ -177,7 +178,7 @@ class DiagramHandler(Handler):
                 self.store,
                 kind=kind,
                 id=s,
-                next_hint=f"get(kind='{kind}') to list existing {kind}s",
+                next_hint=f"{render_verb('get', kind)} to list existing {kind}s",
                 options=lambda: self._nearest_slugs(s),
             )
         except NotFound:
@@ -205,7 +206,7 @@ class DiagramHandler(Handler):
             if tomb is not None and tomb.retired_at is not None:
                 raise Gone(
                     f"{kind} {s!r} was deleted — a reference naming it is stale",
-                    next=f"get(kind='{kind}') to list the live {kind}s",
+                    next=f"{render_verb('get', kind)} to list the live {kind}s",
                 ) from None
             raise
 
@@ -225,22 +226,22 @@ class DiagramHandler(Handler):
         s = str(id or "").strip()
         if not s:
             raise BadInput(
-                f"edit(kind='{self.LANG.kind}') requires id=",
-                next=f"get(kind='{self.LANG.kind}') lists the slugs, then pass id=",
+                f"{render_verb('edit', self.LANG.kind)} requires id=",
+                next=f"{render_verb('get', self.LANG.kind)} lists the slugs, then pass id=",
             )
         if self._is_node_handle(s):
             node = self.store.drafts.get_draft_chunk(s, kind=self.LANG.kind)
             if node is None:
                 raise NotFound(
                     f"{self.LANG.kind} node {s} not found",
-                    next=f"get(kind='{self.LANG.kind}', id='<slug>') lists the "
+                    next=f"{render_verb('get', self.LANG.kind, id='<slug>')} lists the "
                     "current node handles",
                 )
             ref = self.store.get_ref(kind=self.LANG.kind, id=int(node.ref_id))
             if ref is None:
                 raise NotFound(
                     f"{self.LANG.kind} for node {s} not found",
-                    next=f"get(kind='{self.LANG.kind}') for the live list — the "
+                    next=f"{render_verb('get', self.LANG.kind)} for the live list — the "
                     "owning diagram may have been deleted",
                 )
             return ref
@@ -260,7 +261,7 @@ class DiagramHandler(Handler):
         if ref is None:
             raise NotFound(
                 f"project todo {pid} not found",
-                next="search(kind='todo', q='<project name>') for the id",
+                next='search {"t": "todo", "q": "<project name>"} for the id',
             )
         return ref.id
 
@@ -304,7 +305,7 @@ class DiagramHandler(Handler):
                     f"{self.LANG.kind} view {view!r} inspects one ref — "
                     "id= is required",
                     options=list(self.spec.views),
-                    next=f"get(kind='{self.LANG.kind}', id='<slug>', view='{view}')",
+                    next=f"{render_verb('get', self.LANG.kind, id='<slug>', view=str(view))}",
                 )
             if args:
                 # The list reads no args= key — every declared key scopes a
@@ -313,10 +314,10 @@ class DiagramHandler(Handler):
                 raise BadInput(
                     f"{self.LANG.kind} list takes no args= — "
                     f"{sorted(args)} apply to a single-ref read",
-                    next=f"get(kind='{self.LANG.kind}', id='<slug>', "
-                    "view='links') for the inspection args, or "
-                    f"get(kind='{self.LANG.kind}', id='<node handle>', "
-                    "args={'offset': N}) to page one node",
+                    next=f"{render_verb('get', self.LANG.kind, id='<slug>', view='links')}"
+                    " for the inspection args, or "
+                    f"{render_verb('get', self.LANG.kind, id='<node handle>', offset='<N>')}"
+                    " to page one node",
                 )
             return self._render_list()
         s = str(id).strip()
@@ -332,10 +333,10 @@ class DiagramHandler(Handler):
                 f"{self.LANG.kind} get takes args={sorted(args)} only "
                 "with a view= or a node handle",
                 options=list(self.spec.views),
-                next=f"get(kind='{self.LANG.kind}', id='{s}', "
-                "view='links') for the inspection args, or "
-                f"get(kind='{self.LANG.kind}', id='<node handle>', "
-                "args={'offset': N}) to page one node",
+                next=f"{render_verb('get', self.LANG.kind, id=str(s), view='links')}"
+                " for the inspection args, or "
+                f"{render_verb('get', self.LANG.kind, id='<node handle>', offset='<N>')}"
+                " to page one node",
             )
         return self._render(s, ref)
 
@@ -380,7 +381,7 @@ class DiagramHandler(Handler):
                 f"args= keys {extras} don't apply to {self.LANG.kind} "
                 f"view={view!r} — {homes}",
                 options=sorted(accepted),
-                next=f"get(kind='{self.LANG.kind}', id='{slug}', view='{view}')",
+                next=f"{render_verb('get', self.LANG.kind, id=str(slug), view=str(view))}",
             )
         if view == "links":
             # The shared links table every Handler-direct kind serves
@@ -415,7 +416,7 @@ class DiagramHandler(Handler):
                     raise BadInput(
                         f"view='log' limit must be a positive integer, "
                         f"got {a.get('limit')!r}",
-                        next=f"get(kind='{self.LANG.kind}', id='{slug}', view='log')",
+                        next=f"{render_verb('get', self.LANG.kind, id=str(slug), view='log')}",
                     )
             source = a.get("source")
             return render_event_log(
@@ -459,18 +460,27 @@ class DiagramHandler(Handler):
             self.store,
             kind=k,
             label_plural=f"{k}(s)",
-            empty_body=f"no {k}s yet — put(kind='{k}', id='…', title='…')",
+            empty_body=f"no {k}s yet — {render_verb('put', k, id='…', title='…')}",
         )
 
     def _node_page_call(self, handle: str, offset: int | None = None) -> str:
         """The paging call a node read's clip footer names (gr793934)."""
-        extra = "" if offset is None else f", args={{'offset': {offset}}}"
-        return f"get(kind='{self.LANG.kind}', id='{handle}'{extra})"
+        return render_verb(
+            "get",
+            self.LANG.kind,
+            id=handle,
+            args={"offset": offset} if offset is not None else None,
+        )
 
     def _lints_page_call(self, slug: str, offset: int | None = None) -> str:
         """The paging call a ``view='lints'`` clip footer names (gr793934)."""
-        extra = "" if offset is None else f", args={{'offset': {offset}}}"
-        return f"get(kind='{self.LANG.kind}', id='{slug}', view='lints'{extra})"
+        return render_verb(
+            "get",
+            self.LANG.kind,
+            id=slug,
+            view="lints",
+            args={"offset": offset} if offset is not None else None,
+        )
 
     def _paged_read(
         self,
@@ -612,7 +622,7 @@ class DiagramHandler(Handler):
         if node is None:
             raise NotFound(
                 f"{self.LANG.kind} node {handle!r} not found",
-                next=f"get(kind='{self.LANG.kind}', id='<slug>') lists the "
+                next=f"{render_verb('get', self.LANG.kind, id='<slug>')} lists the "
                 "current node handles",
             )
         if view is not None:
@@ -624,7 +634,7 @@ class DiagramHandler(Handler):
                 f"{self.LANG.kind} node {handle!r} takes no view= — "
                 f"{view!r} inspects the owning {self.LANG.kind}",
                 options=list(self.spec.views),
-                next=f"get(kind='{self.LANG.kind}', id='{slug}', view='{view}')",
+                next=f"{render_verb('get', self.LANG.kind, id=str(slug), view=str(view))}",
             )
         a = args or {}
         extras = sorted(set(a) - {"offset"})
@@ -634,7 +644,7 @@ class DiagramHandler(Handler):
             )
             raise BadInput(
                 f"{self.LANG.kind} node {handle!r} takes only "
-                f"args={{'offset': N}} — {extras} ({homes})",
+                f'"offset": "<N>" — {extras} ({homes})',
                 options=["offset"],
                 next=self._node_page_call(handle),
             )
@@ -685,7 +695,7 @@ class DiagramHandler(Handler):
             if len(findings) > _LINT_PREVIEW:
                 lines.append(
                     f"- … and {len(findings) - _LINT_PREVIEW} more — "
-                    f"get(kind='{lang.kind}', id='{slug}', view='lints')"
+                    f"{render_verb('get', lang.kind, id=str(slug), view='lints')}"
                 )
         lines.append(f"\n## {lang.medium} source\n" + (src or "(empty)"))
         if vocab_chunk is not None and vocab_chunk.text.strip():
@@ -719,13 +729,13 @@ class DiagramHandler(Handler):
             # end (gr793934: a source over the cap is still whole across
             # the continuation chain).
             result_budget_hint=(
-                f"get(kind='{lang.kind}', id='{node_h}') pages the "
+                f"{render_verb('get', lang.kind, id=str(node_h))} pages the "
                 f"{lang.medium} source (its footer names "
-                f"args={{'offset': N}}); get(kind='{lang.kind}', "
-                f"id='<node handle>') for another node, or "
-                f"get(kind='{lang.kind}') to list the {lang.kind}s"
+                f'"offset": "<N>"); {render_verb("get", lang.kind, id="<node handle>")}'
+                f" for another node, or "
+                f"{render_verb('get', lang.kind)} to list the {lang.kind}s"
                 if source is not None
-                else f"get(kind='{lang.kind}') to list the {lang.kind}s"
+                else f"{render_verb('get', lang.kind)} to list the {lang.kind}s"
             ),
         )
 
@@ -745,14 +755,14 @@ class DiagramHandler(Handler):
         lang = self.LANG
         if id is None or not str(id).strip():
             raise BadInput(
-                f"put(kind='{lang.kind}') requires id= (the {lang.kind} slug)",
-                next=f"put(kind='{lang.kind}', id='x', title='X')",
+                f"{render_verb('put', lang.kind)} requires id= (the {lang.kind} slug)",
+                next=f"{render_verb('put', lang.kind, id='x', title='X')}",
             )
         slug = str(id).strip()
         if self.store.get_ref(kind=lang.kind, id=slug) is not None:
             raise BadInput(
                 f"{lang.kind} {slug!r} already exists",
-                next=f"edit it: edit(kind='{lang.kind}', id='{slug}', text='…')",
+                next=f"edit it: {render_verb('edit', lang.kind, id=str(slug), text='…')}",
             )
         box = self._parse_bounds_arg(viewbox)
         if box is None:
@@ -823,7 +833,7 @@ class DiagramHandler(Handler):
             if not self._supports_bounds():
                 raise BadInput(
                     f"{lang.kind} has no viewBox to set",
-                    next=f"edit(kind='{lang.kind}', id='<slug>', text='…') instead — "
+                    next=f"{render_verb('edit', lang.kind, id='<slug>', text='…')} instead — "
                     "the source declares the canvas",
                 )
             box = self._parse_bounds_arg(viewbox)
@@ -841,7 +851,7 @@ class DiagramHandler(Handler):
             if not str(vocab).strip():
                 raise BadInput(
                     "edit vocab= must be non-empty",
-                    next=f"edit(kind='{lang.kind}', id='<slug>', vocab='<vocabulary text>')",
+                    next=f"{render_verb('edit', lang.kind, id='<slug>', vocab='<vocabulary text>')}",
                 )
             self._set_doc(
                 ref.id, vocab_chunk, lang.vocab_kind, str(vocab), base_sha, index=True
@@ -852,7 +862,7 @@ class DiagramHandler(Handler):
             if not str(notes).strip():
                 raise BadInput(
                     "edit notes= must be non-empty",
-                    next=f"edit(kind='{lang.kind}', id='<slug>', notes='<note text>')",
+                    next=f"{render_verb('edit', lang.kind, id='<slug>', notes='<note text>')}",
                 )
             self._set_doc(
                 ref.id, notes_chunk, lang.notes_kind, str(notes), base_sha, index=False
@@ -884,10 +894,10 @@ class DiagramHandler(Handler):
             return Response(body=f"set {lang.medium} source on {ref.slug}{note}")
 
         raise BadInput(
-            f"edit(kind='{lang.kind}') needs text= (source), vocab= (shared "
+            f"{render_verb('edit', lang.kind)} needs text= (source), vocab= (shared "
             "vocabulary), or notes= (implementation notes)"
             + (", or viewbox=" if self._supports_bounds() else ""),
-            next=f"edit(kind='{lang.kind}', id='<slug>', text='…')",
+            next=f"{render_verb('edit', lang.kind, id='<slug>', text='…')}",
         )
 
     # ── delete ─────────────────────────────────────────────────────────
@@ -895,9 +905,9 @@ class DiagramHandler(Handler):
     def delete(self, *, id: str | int | None = None, **_kw: Any) -> Response:
         if id is None or not str(id).strip():
             raise BadInput(
-                f"delete(kind='{self.LANG.kind}') requires id=",
-                next=f"get(kind='{self.LANG.kind}') lists the slugs, then "
-                f"delete(kind='{self.LANG.kind}', id='<slug>')",
+                f"{render_verb('delete', self.LANG.kind)} requires id=",
+                next=f"{render_verb('get', self.LANG.kind)} lists the slugs, then "
+                f"{render_verb('delete', self.LANG.kind, id='<slug>')}",
             )
         ref = self._resolve_live(str(id).strip())
         self.store.retire_ref(ref.id)
@@ -932,7 +942,7 @@ class DiagramHandler(Handler):
             f"{self.LANG.kind} link supports rel='parent' (folder placement) or "
             f"element=<{self.LANG.element_noun} id> + target=<chunk handle> "
             "(bind it to the chunk it depicts)",
-            next=f"link(kind='{self.LANG.kind}', id='<slug>', element='x', target='dc42')",
+            next=f"{render_verb('link', self.LANG.kind, id='<slug>', element='x', target='dc42')}",
         )
 
     def _link_draft_anchor(
@@ -952,7 +962,7 @@ class DiagramHandler(Handler):
         ):
             raise BadInput(
                 "mermaid-of requires a draft chunk handle",
-                next="link(kind='mermaid', id='<slug>', rel='mermaid-of', target='dc42')",
+                next='create {"path": "mermaid/link", "id": "<slug>", "rel": "mermaid-of", "target": "dc42"}',
             )
         if mode == "add":
             self.store.drafts.attach_mermaid(anchor.chunk_id, ref.id)
@@ -976,7 +986,7 @@ class DiagramHandler(Handler):
         if source is None:
             raise BadInput(
                 f"{lang.kind} {ref.slug} has no source yet — nothing to bind to",
-                next=f"edit(kind='{lang.kind}', id='{ref.slug}', text='…')",
+                next=f"{render_verb('edit', lang.kind, id=str(ref.slug), text='…')}",
             )
         if mode == "remove":
             n = self.store.drafts.unbind_element(
@@ -990,7 +1000,7 @@ class DiagramHandler(Handler):
             raise BadInput(
                 f"binding a {lang.element_noun} needs target= (the chunk handle "
                 "it depicts)",
-                next=f"link(kind='{lang.kind}', id='<slug>', element='x', target='dc42')",
+                next=f"{render_verb('link', lang.kind, id='<slug>', element='x', target='dc42')}",
             )
         self.store.drafts.bind_element(
             node_chunk_id=source.chunk_id,

@@ -290,7 +290,10 @@ def test_doctor_tick_passes_its_agentlog(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(router, "route", fake_route)
     doctor_tick.run(store=object(), job_ref_id=7, params={})
     assert seen, "doctor_tick did not dispatch"
-    assert seen[0].env_overlay == {ENV_VAR: "4242"}
+    assert seen[0].env_overlay == {
+        ENV_VAR: "4242",
+        "PRECIS_MCP_DENY_VERBS": "edit,delete,tag,link",
+    }
     assert seen[0].source == "doctor_tick"
     assert closed and closed[0][0] == 4242
 
@@ -320,7 +323,12 @@ def test_review_passes_its_agentlog(monkeypatch: pytest.MonkeyPatch) -> None:
     store: Any = object()
     with pytest.raises(RuntimeError, match="stop after dispatch"):
         review.run_review_pass(reviewer, store)
-    assert seen[0].env_overlay == {ENV_VAR: "99"}
+    # The run id, plus the reviewer's server-side verb deny (the box under
+    # the ``dispatch`` profile, where edit/tag/link ride ``create``).
+    assert seen[0].env_overlay == {
+        ENV_VAR: "99",
+        "PRECIS_MCP_DENY_VERBS": "edit,delete,tag,link",
+    }
     assert seen[0].source == f"review:{reviewer.name}"
     assert not closed  # the stub raised before close; real route never raises
 

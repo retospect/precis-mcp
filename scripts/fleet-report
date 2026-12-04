@@ -28,7 +28,7 @@ or a transcript/session touched inside --quiet-min. `--json` keeps the
 counts under `subagent_trees`.
 
 Step 2 collector: `--push` POSTs the report to the local precis HTTP MCP as
-`put(kind='fleet', mode='report')` (URL from PRECIS_FLEET_MCP_URL, default
+`create {"path": "fleet/put", "mode": "report", ...}` (URL from PRECIS_FLEET_MCP_URL, default
 http://127.0.0.1:8765/mcp; bearer from PRECIS_MCP_TOKEN). `--remote HOST`
 (repeatable) runs this script on HOST over ssh and pushes that host's report.
 Without those flags it stays read-only.
@@ -57,7 +57,7 @@ import urllib.error
 import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import IO
+from typing import IO, Any
 
 # Regexes matched (case-insensitive, any line) against the last lines of a
 # pane. One hit marks the session `waiting` (an approval/permission dialog).
@@ -816,10 +816,7 @@ def collect(
                 ("kimi", kimi_by_tree),
             ):
                 s = sess_by_tree.get(key)
-                if (
-                    s is not None
-                    and t - (s.get("last_event") or s["mtime"]) < recent_s
-                ):
+                if s is not None and t - (s.get("last_event") or s["mtime"]) < recent_s:
                     rows.append(make_row(vend, key, None))
             if len(rows) == n_rows:
                 subagents["count"] += 1
@@ -1063,7 +1060,9 @@ def render(rep: dict) -> str:
     def done_block(title: str, rows: list[dict]) -> None:
         lines.append(title)
         for r in rows:
-            sha = DONE_RE.match(r["purpose"]).group(1)
+            match = DONE_RE.match(r["purpose"])
+            assert match is not None  # done_block receives rows from dones
+            sha = match.group(1)
             tail = f"   attach: {r['attach']}" if r["attach"] else ""
             lines.append(f"  {who(r)} · done@{sha}{tail}")
         if not rows:
@@ -1328,6 +1327,28 @@ def push_report(rep: dict, url: str, token: str | None, timeout: float = 30.0) -
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
         timeout=timeout,
     )
+    listed, sid = mcp_post(
+        url,
+        token,
+        sid,
+        msg={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        timeout=timeout,
+    )
+    tools = (listed or {}).get("result", {}).get("tools")
+    if not isinstance(tools, list):
+        raise PushError(f"tools/list failed: {(listed or {}).get('error')}")
+    name = "put"
+    arguments: dict[str, Any] = {
+        "kind": "fleet",
+        "mode": "report",
+        "args": {"host": rep["host"], "report": rep},
+    }
+    # fleet-report is a standalone stdlib script. This is the to_wire
+    # mapping for its one write; negotiate before sending that write once.
+    if any(t["name"] == "create" for t in tools):
+        kind = arguments.pop("kind")
+        arguments.update(arguments.pop("args"))
+        name, arguments = "create", {"path": f"{kind}/{name}", **arguments}
     reply, _ = mcp_post(
         url,
         token,
@@ -1335,16 +1356,9 @@ def push_report(rep: dict, url: str, token: str | None, timeout: float = 30.0) -
         timeout=timeout,
         msg={
             "jsonrpc": "2.0",
-            "id": 2,
+            "id": 3,
             "method": "tools/call",
-            "params": {
-                "name": "put",
-                "arguments": {
-                    "kind": "fleet",
-                    "mode": "report",
-                    "args": {"host": rep["host"], "report": rep},
-                },
-            },
+            "params": {"name": name, "arguments": arguments},
         },
     )
     if not reply:
@@ -1469,7 +1483,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--push",
         action="store_true",
-        help="send this host's report to the precis MCP (put kind='fleet')",
+        help="send this host's report to the precis MCP (create path fleet/put)",
     )
     ap.add_argument(
         "--remote",

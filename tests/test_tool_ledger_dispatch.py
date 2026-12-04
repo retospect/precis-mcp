@@ -544,22 +544,24 @@ def test_every_error_path_fills_error_head_source_client(
         client_params = _Params()
 
     tag = uuid4().hex[:8]
-    calc = runtime_with_store.hub.handler_for("calc")
-    assert calc is not None
-    original = calc.get
+    # ``provenance`` is replay-safe, so LockNotAvailable exercises the retry
+    # path; ``handle`` would skip it.
+    provenance = runtime_with_store.hub.handler_for("provenance")
+    assert provenance is not None
+    original = provenance.get
     with serve_ledger.session_scope(_Session()):
         for exc in (pge.LockNotAvailable("x"), KeyError("y")):
 
             def boom(_e: BaseException = exc, **_kw: object) -> None:
                 raise _e
 
-            calc.get = boom
+            provenance.get = boom
             try:
                 _, is_error = runtime_with_store.dispatch_with_status(
-                    "get", {"kind": "calc", "id": f"typed-{tag}"}
+                    "get", {"kind": "provenance", "id": f"typed-{tag}"}
                 )
             finally:
-                calc.get = original
+                provenance.get = original
             assert is_error
         _, is_error = runtime_with_store.dispatch_with_status(
             "get", {"kind": f"no-such-kind-{tag}", "id": "1"}

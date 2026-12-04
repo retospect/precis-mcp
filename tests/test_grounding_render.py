@@ -90,7 +90,7 @@ def test_get_memory_shows_grounding_line(
     # Classifier-only coverage is a lower bound, so the line says so.
     assert line.endswith("- current - truncated scan")
     # The trust line stays last, the grounding line before it.
-    assert out.rstrip().endswith(")")  # the trust edit recipe closes last
+    assert out.rstrip().endswith("}")  # the trust edit recipe closes last
     assert out.rstrip().find(line) < out.rstrip().rfind("trust:")
 
 

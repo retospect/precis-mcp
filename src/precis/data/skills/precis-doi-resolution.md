@@ -9,7 +9,7 @@ answers:
   - does a pasted doi.org URL work as an id?
   - what do I do when a DOI lookup reports not held?
   - how do I find which ingested papers cite a given DOI?
-applies-to: get(kind='paper', id='<DOI>', view='full')
+applies-to: get {"path": "paper/get", "id": "<DOI>", "view": "full"}
 status: active
 tags: [addressing]
 kinds: [paper]
@@ -26,20 +26,20 @@ you do not need a separate resolve step.
 ## I have a DOI — how do I read the paper?
 
 ```python
-get(kind="paper", id="10.1038/nature10352", view="full")  # full overview
-get(kind="paper", id="10.1038/nature10352", view="abstract")  # DOI + view = kwarg only
-get(kind="paper", id="10.1038/nature10352", view="toc")
-get(kind="paper", id="10.1038/nature10352", view="bibtex")
+get {"path": "paper/get", "id": "10.1038/nature10352", "view": "full"}  # full overview
+get {"path": "paper/get", "id": "10.1038/nature10352", "view": "abstract"}  # DOI + view = kwarg only
+get {"path": "paper/get", "id": "10.1038/nature10352", "view": "toc"}
+get {"path": "paper/get", "id": "10.1038/nature10352", "view": "bibtex"}
 ```
 
 The DOI resolves to the same paper a slug would. The response shows the
 paper's **handle** (`pa<id>`) and per-chunk handles (`pc<id>`) — paste those
-for any chunk-level work (e.g. `get(id='pc38')`, or a range `pa<id>~38..42`).
+for any chunk-level work (e.g. `get {"path": "paper/get", "id": "pc38"}`, or a range `pa<id>~38..42`).
 
 `view=` is **ref-level**: it takes a `pa<id>`, slug or DOI — never a
-`pc<id>` chunk handle. `get(id='pc38', view='abstract')` is refused;
+`pc<id>` chunk handle. `get {"path": "paper/get", "id": "pc38", "view": "abstract"}` is refused;
 the abstract lives on the paper, so drop the chunk handle:
-`get(id='pa<id>', view='abstract')`. The one range-scoped view is
+`get {"path": "paper/get", "id": "pa<id>", "view": "abstract"}`. The one range-scoped view is
 `'toc'` — `pa<id>~38..42` + `view='toc'` scopes the TOC to that range.
 
 ## Pass a view with a DOI without breaking on the slash
@@ -51,7 +51,7 @@ for slugs: `id='abazari2024design/toc'`) is ambiguous for DOIs. Use
 the `view=` kwarg:
 
 ```python
-get(kind="paper", id="10.1038/nature10352", view="toc")  # works
+get {"path": "paper/get", "id": "10.1038/nature10352", "view": "toc"}  # works
 ```
 
 Same rule for chunk selectors: `id='<DOI>~38..42'` is fine because
@@ -65,9 +65,7 @@ collides — use `view='bibtex'`.
 Strip the URL prefix and pass the bare DOI:
 
 ```python
-get(
-    kind="paper", id="10.1038/s41531-025-01018-8", view="full"
-)  # from https://doi.org/10.1038/s41531-025-01018-8
+get {"path": "paper/get", "id": "10.1038/s41531-025-01018-8", "view": "full"}  # from https://doi.org/10.1038/s41531-025-01018-8
 ```
 
 `https://doi.org/`, `http://doi.org/`, `dx.doi.org/` prefixes all
@@ -79,9 +77,9 @@ to the same paper as the bare arXiv id.
 ## DOI → BibTeX in one call
 
 ```python
-get(kind="paper", id="10.1038/nature10352", view="bibtex")
-get(kind="paper", id="10.1038/nature10352", view="ris")
-get(kind="paper", id="10.1038/nature10352", view="endnote")
+get {"path": "paper/get", "id": "10.1038/nature10352", "view": "bibtex"}
+get {"path": "paper/get", "id": "10.1038/nature10352", "view": "ris"}
+get {"path": "paper/get", "id": "10.1038/nature10352", "view": "endnote"}
 ```
 
 ## Handle a DOI that isn't in the corpus
@@ -93,13 +91,12 @@ A named view reports `not held` when the DOI is absent. Use
 
 <!-- write -->
 A viewless `get` queues bounded ingest. Retry your read once the paper
-is held. To mint the stub directly, use `put` (`doi`/`arxiv`/`identifier`
-are kind-specific fields — they ride `args={...}`, they aren't top-level
-`put` params):
+is held. To mint the stub directly, use `paper/put` (`doi`, `arxiv` and
+`identifier` are its arguments):
 
 ```python
-get(kind="paper", id="10.1038/nature10352")
-put(kind="paper", args={"doi": "10.1038/nature10352"})
+get {"path": "paper/get", "id": "10.1038/nature10352"}
+create {"path": "paper/put", "doi": "10.1038/nature10352"}
 ```
 
 `cited_in=` on a `finding` only resolves corpus handles — a bare
@@ -114,12 +111,12 @@ chunk>` in place of `cited_in=`) — see `precis-finding-help`.
 ## Who cites 10.x/y?
 
 ```python
-search(kind="paper", q="10.1038/nature10352")
+search {"t": "paper", "q": "10.1038/nature10352"}
 ```
 
 Searching a DOI string finds papers that *mention* it in body text
 (typically citing it). To read the held paper itself, use
-`get(kind='paper', id='<DOI>', view='full')`.
+`get {"path": "paper/get", "id": "<DOI>", "view": "full"}`.
 
 ## See also
 

@@ -65,7 +65,7 @@ DESCRIBE_PROMPT = (
     "lists of numbers, NO JSON, NO code. 2–6 sentences.\n\n{dump}"
 )
 BUILD_PROMPT = (
-    "# TASK\nBuild the structure described below as a put(kind='structure') "
+    '# TASK\nBuild the structure described below as a create {{"path": "structure/put"}} '
     "payload: a JSON object with an optional 'cell' and a list 'ops'. Prefer the "
     "compact `slab` op for a metal surface. Return ONLY the JSON object — no "
     "prose, no code fences — as the last thing in your reply.\n\n"

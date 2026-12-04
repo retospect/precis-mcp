@@ -35,6 +35,7 @@ from typing import Any
 
 from precis.design import states as design_states
 from precis.errors import BadInput
+from precis.mcpd.verbcall import render_verb
 from precis_se.chain.spectral import parse_wavelength_nm
 
 __all__ = ["op_make_steps"]
@@ -102,7 +103,7 @@ def op_make_steps(store: Any, tree: Any, op: dict[str, Any], design_slug: str) -
     if store.get_ref(kind="make", id=make_slug) is not None:
         raise BadInput(
             f"make_steps: make tree {make_slug!r} already exists — re-running "
-            "would duplicate its steps; delete(kind='make', id=...) it, or pass "
+            'would duplicate its steps; destroy {"path": "make/delete", "id": "<id>"} it, or pass '
             "make='<new slug>'"
         )
     make_ref, _root = store.drafts.create_draft(
@@ -154,5 +155,5 @@ def op_make_steps(store: Any, tree: Any, op: dict[str, Any], design_slug: str) -
     path = " → ".join([start, *(t.to_state for t in order)])
     return (
         f"make_steps: {len(order)} step(s) → make:{make_slug} ({path}); "
-        f"get(kind='make', id='{make_slug}')"
+        f"{render_verb('get', 'make', id=str(make_slug))}"
     )

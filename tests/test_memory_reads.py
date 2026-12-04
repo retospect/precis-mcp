@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import json
 import re
 from datetime import UTC, datetime, timedelta
@@ -14,6 +13,7 @@ from psycopg import Connection
 from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers.memory import MemoryHandler
+from precis.mcpd.calls import parse as parse_call
 from precis.runtime import PrecisRuntime
 from precis.store import Store, Tag
 from precis.store.types import ChunkInsert
@@ -102,6 +102,15 @@ def _rows(body: str) -> list[dict[str, Any]]:
 
 def _handles(body: str) -> list[str]:
     return [str(row["handle"]) for row in _rows(body)]
+
+
+def _retry_args(next_text: str, prefix: str) -> dict[str, Any]:
+    """The filter arguments of the retry call a refusal's ``next`` names."""
+    tool, path, params = parse_call(next_text.removeprefix(prefix))
+    assert (tool, path) == ("search", None)
+    assert (params.pop("t"), params.pop("view")) == ("memory", "reads")
+    params.pop("tags", None)
+    return params
 
 
 @pytest.mark.parametrize(
@@ -395,18 +404,17 @@ def test_slim_wrapper_runs_printed_reads_next_call(
     assert isinstance(out, str), out
     assert _handles(out) == [f"me{refs[2]}"]
     # The agent table renders as tabs or JSON; the call text is the same in both.
-    printed = re.search(r"search\(kind='memory', view='reads'.*\)", out)
+    printed = re.search(r"search \{.*\}", out)
     assert printed is not None, out
-    next_call = printed[0]
-    call = ast.parse(next_call, mode="eval").body
-    assert isinstance(call, ast.Call)
-    assert isinstance(call.func, ast.Name) and call.func.id == "search"
-    assert not call.args
-    assert all(keyword.arg is not None for keyword in call.keywords)
+    # the JSON form of the table escapes the call's quotes
+    next_call = json.loads(f'"{printed[0]}"') if '\\"' in printed[0] else printed[0]
+    tool, path, params = parse_call(next_call)
+    assert (tool, path) == ("search", None)
+    assert params["view"] == "reads"
     kwargs = {
-        keyword.arg: ast.literal_eval(keyword.value)
-        for keyword in call.keywords
-        if keyword.arg is not None
+        "kind": params.pop("t"),
+        "view": params.pop("view"),
+        "args": params,
     }
     assert kwargs == {
         "kind": "memory",
@@ -512,9 +520,9 @@ def test_oversized_page_refuses_and_smaller_pages_preserve_every_row(
         handler.search(view="reads", tags=tags, page=2, page_size=4, **filters)
 
     assert isinstance(exc.value.next, str)
-    assert exc.value.next.startswith("restart with a smaller page size: search(")
-    assert f"tags={tags!r}" in exc.value.next
-    retry_args = ast.literal_eval(exc.value.next.rsplit("args=", 1)[1][:-1])
+    assert exc.value.next.startswith("restart with a smaller page size: search {")
+    assert f'"tags": {json.dumps(tags)}' in exc.value.next
+    retry_args = _retry_args(exc.value.next, "restart with a smaller page size: ")
     assert retry_args == {**filters, "page": 1, "page_size": 2}
     seen = []
     for page in range(1, 5):
@@ -538,9 +546,11 @@ def test_oversized_single_row_names_same_page_and_larger_budget(
 
     assert isinstance(exc.value.next, str)
     assert exc.value.next.startswith(
-        "raise the result byte budget, then retry: search("
+        "raise the result byte budget, then retry: search {"
     )
-    retry_args = ast.literal_eval(exc.value.next.rsplit("args=", 1)[1][:-1])
+    retry_args = _retry_args(
+        exc.value.next, "raise the result byte budget, then retry: "
+    )
     assert retry_args == {
         "sort": "reads",
         "space": "untagged",

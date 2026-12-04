@@ -669,7 +669,7 @@ def _render_stored(
         f"# live recompute projected ≈{projected_ms:.0f} ms "
         f"(budget {_LIVE_BUDGET_MS:.0f} ms) — "
         + ("this report predates your edits; recompute: " if stale else "force it: ")
-        + "args={'recompute': true}"
+        + '"recompute": true'
     )
     body = str((rec.get("report") or {}).get("report") or "")
     return (

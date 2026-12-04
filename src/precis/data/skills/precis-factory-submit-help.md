@@ -10,7 +10,7 @@ answers:
   - how do I learn whether my factory submission landed or failed?
   - how do I read a failed slice and hand it back to the builder?
   - how does a gripe fix or a spec section become a factory plan?
-applies-to: put/link/tag/get (kind='todo') plan nodes; put(kind='todo', mode='plan', args={'template': …})
+applies-to: todo/put, todo/link, todo/tag, todo/get plan nodes; create {"path": "todo/put", "mode": "plan", "template": "<template>"}
 tags: [workflow]
 kinds: [todo]
 governs: [factory]
@@ -25,7 +25,7 @@ jobs on the worker fleet. A plan is a todo subtree the `plan_dispatch`
 tick drives: it dispatches jobs for free nodes, evaluates gates and
 reads verdicts — **pull-only**: nothing pushes a result back to you.
 You learn the outcome by re-reading the tree, or by the one-shot wait
-`get(kind='todo', id=<node>, args={'wait': <seconds>})`, which returns
+`get {"path": "todo/get", "id": "<node>", "wait": "<seconds>"}`, which returns
 when the node's STATUS turns terminal (`done` / `won't-do` /
 `auto-timeout`, 1 h cap per call — re-issue to keep waiting).
 
@@ -35,9 +35,8 @@ Factory inputs are exactly two (Reto 2026-11-12): a **gripe** (use
 in one call. The hand recipe below is for work that fits neither.
 
 ```python
-put(kind="todo", mode="plan", args={"template": "gripe-fix", "gripe_id": 570506})
-put(kind="todo", mode="plan",
-    args={"template": "spec-build", "section": "<spec path>.md~<Heading>"})
+create {"path": "todo/put", "mode": "plan", "template": "gripe-fix", "gripe_id": 570506}
+create {"path": "todo/put", "mode": "plan", "template": "spec-build", "section": "<spec path>.md~<Heading>"}
 ```
 
 ## The plan shape — the hand recipe
@@ -52,35 +51,23 @@ the default; `review` on the reviewer); pin a lane in
 
 ```python
 # 1. the plan root (auto_closes when its children settle)
-put(kind="todo", text="plan: add --json to the board export",
-    prio=3, meta={"auto_close": True, "llm_tier": None})
+create {"path": "todo/put", "text": "plan: add --json to the board export", "prio": 3, "meta": {"auto_close": true, "llm_tier": null}}
 #    → td<root>; tag it so the tick sees the subtree:
-tag(kind="todo", id=<root>, add=["plan:<root>"])
+create {"path": "todo/tag", "id": "<root>", "add": ["plan:<root>"]}
 
 # 2. the build — the body IS the brief, self-contained: the lane may
 #    have no precis MCP, so inline every fact it needs
-put(kind="todo", parent_id=<root>,
-    text="Add --json to the board export",
-    body="Implement … Acceptance: scripts/test tests/test_board.py. "
-         "Commit on this branch — the lander lands it.",
-    tags=["plan:<root>"],
-    meta={"llm_tier": None, "op": {"type": "run_slice", "params": {"lane": "devin"}},
-          "task_class": "code"})
+create {"path": "todo/put", "parent_id": "<root>", "text": "Add --json to the board export", "body": "Implement … Acceptance: scripts/test tests/test_board.py. Commit on this branch — the lander lands it.", "tags": ["plan:<root>"], "meta": {"llm_tier": null, "op": {"type": "run_slice", "params": {"lane": "devin"}}, "task_class": "code"}}
 
 # 3. the pre-land reviewer — gates the land on its verdict
-put(kind="todo", parent_id=<root>,
-    text="Review the board-export build before land",
-    tags=["plan:<root>"],
-    meta={"llm_tier": None,
-          "generate": {"role": "reviewer", "from": "td<build>"},
-          "task_class": "review", "preland_review": True})
-link(kind="todo", id=<reviewer>, target="todo:<build>", rel="blocked-by")
+create {"path": "todo/put", "parent_id": "<root>", "text": "Review the board-export build before land", "tags": ["plan:<root>"], "meta": {"llm_tier": null, "generate": {"role": "reviewer", "from": "td<build>"}, "task_class": "review", "preland_review": true}}
+create {"path": "todo/link", "id": "<reviewer>", "target": "todo:<build>", "rel": "blocked-by"}
 ```
 
-Every `put` inside a live plan lands held by `waiting-for:mint` — the
+Every `todo/put` inside a live plan lands held by `waiting-for:mint` — the
 mint barrier. Settle each node's links and body, then drop the hold
-(`tag(..., remove=["waiting-for:mint"])`); the tick dispatches only
-unheld, unblocked nodes. Always pass `meta={"llm_tier": None}`: a
+(`tag {"path": "todo/tag", "id": "<id>", "remove": ["waiting-for:mint"]}`); the tick dispatches only
+unheld, unblocked nodes. Always pass `"meta": {"llm_tier": null}`: a
 parented put otherwise defaults `llm_tier='opus'` and double-dispatches
 a `plan_tick` ([[precis-todo-tree-help]]). Never give a builder node
 `meta.executor` or an `executor:*` tag — the tick owns the jobs.
@@ -90,7 +77,7 @@ A root that reached `STATUS:done` or `STATUS:won't-do` drops out of
 td573294): a new leaf armed under a closed root sits live and silent —
 never dispatched, and the dead-root sweep may close it `won't-do`
 (gr612091). Reopen the root before arming the leaf:
-`tag(kind='todo', id=<root>, add=['STATUS:open'])`.
+`create {"path": "todo/tag", "id": "<root>", "add": ["STATUS:open"]}`.
 
 ## What the pipeline does with it
 
@@ -127,19 +114,19 @@ never dispatched, and the dead-root sweep may close it `won't-do`
 ## Wait for the outcome
 
 ```python
-get(kind="todo", id=<build>, args={"wait": 900})   # blocks ≤15 min
+get {"path": "todo/get", "id": "<build>", "wait": 900}   # blocks ≤15 min
 ```
 
 The wait returns a `wait:` reading the moment STATUS turns terminal —
 but read the tree before you call it a result: a build `done` means
 "built", not "landed". The `landed: <sha>` comment is the land receipt;
 `review:` is the verdict; `handoff:` is the last word on a failure.
-`get(kind='todo', id=<root>, view='tree')` shows the whole plan.
+`get {"path": "todo/get", "id": "<root>", "view": "tree"}` shows the whole plan.
 
 ## Reading a failed slice
 
-`search(kind='job', q='run_slice')` or the todo card lists the job;
-`get(kind='job', id=<job>, view='log'|'job_summary')` is the record —
+`search {"t": "job", "q": "run_slice"}` or the todo card lists the job;
+`get {"path": "job/get", "id": "<job>", "view": "<log|job_summary>"}` is the record —
 `meta.error`/`job_summary` carries the failure class (`cli-missing`,
 budget, deny-path violation, exit code). The todo's `handoff:` comment
 is the worker's last word, `attempt:<n>` the round. A red build goes
@@ -203,4 +190,4 @@ model was never recorded: a difference that cannot be proven is none.
 - [[precis-gripe-loop-help]] — the coordinator's loop on gripe fixes
 - [[precis-todo-tree-help]] — the todo tree, leases, `waiting-for:*`
 - [[precis-job-observe-help]] — reading job logs and job meta
-- [[precis-get-help]] — `args=`, views, the `wait` argument
+- [[precis-get-help]] — arguments, views, the `wait` argument

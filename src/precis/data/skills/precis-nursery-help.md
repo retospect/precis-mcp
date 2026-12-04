@@ -10,7 +10,7 @@ answers:
   - why is a leaf stuck in doable and not getting picked up?
   - what counts as a spin loop and what threshold triggers it?
   - what does a lane-skipping alert mean (a job_type that mostly cancels)?
-applies-to: kind='alert' (alert-source:nursery:*)
+applies-to: alert/get, alert/search (alert-source:nursery:*)
 status: active
 tags: [troubleshooting]
 kinds: [alert]
@@ -21,7 +21,7 @@ kinds: [alert]
 The nursery is the first of three review tiers (nursery / structural /
 deep). It walks the todo tree (and the worker fleet) every pass,
 surfaces local incoherence via SQL-only detectors, and raises a
-`kind='alert'` per condition (see `precis-alert-help`), deduped per
+`alert` per condition (see `precis-alert-help`), deduped per
 *condition* rather than as a rolling digest. No LLM call. The only
 proactive push is a one-shot Discord ping on a *new* `critical`
 condition (a thrashing or dead worker); everything else stays
@@ -125,10 +125,10 @@ leg (token / daemon / image / timeout) the handler recorded.
 
 ## Where the findings land
 
-Each finding becomes one `kind='alert'` (see `precis-alert-help`):
+Each finding becomes one `alert` (see `precis-alert-help`):
 
 ```
-kind='alert'
+alert
 title='[<category>] <headline>'
 alert_source='nursery:<category>'        # e.g. nursery:spin-loop
 fingerprint='<category>:<ref_id>'        # the dedup key
@@ -144,13 +144,13 @@ the day it is re-armed but raises nothing.
 Read the current open set with:
 
 ```
-get(kind='alert', id='/open')
-search(kind='alert', tags=['alert-source:nursery:spin-loop'])
+get {"path": "alert/get", "id": "/open"}
+search {"t": "alert", "tags": ["alert-source:nursery:spin-loop"]}
 ```
 
 To triage one alert in a single call (body + severity/source/state +
 fingerprint/seen_count + timestamps + links), use
-`get(kind='alert', id=N, view='detail')` — see `precis-alert-help`.
+`get {"path": "alert/get", "id": "<N>", "view": "detail"}` — see `precis-alert-help`.
 
 …or browse the **Alerts** tab in `precis web` (`/alerts`).
 
@@ -178,7 +178,7 @@ grouped by source, severity-sorted) and feed the structural / deep
 reviewers' context. The web Status page's "Background health" panel
 still computes spin loops + failed passes live (independent of the
 alert rows). An operator preamble can read the open set via
-`get(kind='alert', id='/open')`.
+`get {"path": "alert/get", "id": "/open"}`.
 
 ## What it's NOT
 

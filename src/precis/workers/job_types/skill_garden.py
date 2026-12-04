@@ -66,6 +66,8 @@ from datetime import UTC
 from typing import TYPE_CHECKING, Any
 
 from precis.graph.garden.candidates import GardenCandidate
+from precis.mcpd.calls import TOOLS, extract
+from precis.mcpd.calls import parse as parse_call
 from precis.principal import worker_comment_meta
 from precis.store.types import ChunkInsert
 from precis.utils.handle_registry import format_handle
@@ -118,7 +120,9 @@ _RULE_ANY_RE = re.compile(
 
 #: An example invocation is a backticked ``get``/``search`` call — the
 #: two read-only verbs; a rule's example never needs a mutation verb
-#: re-run to judge whether its caution still applies.
+#: re-run to judge whether its caution still applies. This pattern reads
+#: the legacy ``get(kind=...)`` shape; the ``get {"path": ...}`` shape is
+#: found by :func:`_new_form_example` (``precis.mcpd.calls.extract``).
 _EXAMPLE_RE = re.compile(r"`((?:get|search)\(\s*kind=[^`\n]*?\))`")
 _READ_VERBS = frozenset({"get", "search"})
 #: Kinds whose get/search handlers are side-effect free — the replay
@@ -382,9 +386,27 @@ def _gripe_state(store: Store, gripe_id: int) -> dict[str, Any]:
     }
 
 
+def _new_form_example(rule_text: str) -> tuple[int, str] | None:
+    """``(offset, call)`` of the first backticked ``get {"path": ...}`` or
+    ``search {"t": ...}`` call in ``rule_text``: the new-form counterpart of
+    :data:`_EXAMPLE_RE` (a call that names its kind, inside one inline code
+    span)."""
+    for (start, end), tool, path, params in extract(rule_text, ("get", "search")):
+        names_kind = bool(path) if tool == "get" else "t" in params
+        if not names_kind:
+            continue
+        if rule_text[start - 1 : start] == "`" and rule_text[end : end + 1] == "`":
+            return start, rule_text[start:end]
+    return None
+
+
 def _example_call(rule_text: str) -> str | None:
-    """The first backticked read-verb call the rule shows, else None."""
+    """The first backticked read-verb call the rule shows (either form),
+    else None."""
     m = _EXAMPLE_RE.search(rule_text)
+    new = _new_form_example(rule_text)
+    if new is not None and (m is None or new[0] < m.start(1)):
+        return new[1]
     return m.group(1) if m else None
 
 
@@ -392,6 +414,34 @@ def _example_call(rule_text: str) -> str | None:
 #: ``batch`` and the cross-kind knobs are out: they send a search through
 #: fan-out or alternate routing the kind allowlist never saw.
 _REPLAY_KEYS = frozenset({"kind", "id", "q", "view", "page_size", "tags"})
+
+
+def _parse_example(call: str) -> tuple[str, dict[str, Any]]:
+    """``(verb, kwargs)`` of an example call in either form. The new form
+    goes through the wire adapter, so the kwargs have the legacy shape
+    :func:`_replay_refusal` judges; a key the adapter folded into ``args``
+    that the replay list names is lifted back to the top level (a flat
+    ``page_size`` was top level in the old form)."""
+    from precis.mcpd.wire import Refusal, to_legacy
+    from precis.tools.command_parser import CommandParseError, parse_command
+
+    if not call.lstrip().startswith(tuple(f"{tool} {{" for tool in TOOLS)):
+        return parse_command(call)
+    try:
+        tool, path, params = parse_call(call)
+    except ValueError as exc:
+        raise CommandParseError(str(exc)) from exc
+    legacy = to_legacy(tool, params if path is None else {"path": path, **params})
+    if isinstance(legacy, Refusal):
+        raise CommandParseError(legacy.reason)
+    verb, kwargs = legacy
+    nested = kwargs.get("args")
+    if isinstance(nested, dict):
+        for key in [k for k in nested if k in _REPLAY_KEYS and k not in kwargs]:
+            kwargs[key] = nested.pop(key)
+        if not nested:
+            del kwargs["args"]
+    return verb, kwargs
 
 
 def _replay_refusal(kwargs: dict[str, Any]) -> str | None:
@@ -471,11 +521,11 @@ def _run_example(call: str, store: Store | None = None) -> str:
     Anything refused is skipped with the reason
     as the datum; a call's own failure is returned ``error:``-prefixed,
     never raised."""
-    from precis.tools.command_parser import CommandParseError, parse_command
+    from precis.tools.command_parser import CommandParseError
     from precis.utils import search_trace
 
     try:
-        verb, kwargs = parse_command(call)
+        verb, kwargs = _parse_example(call)
     except CommandParseError as exc:
         return f"unparseable: {exc}"
     if verb not in _READ_VERBS:

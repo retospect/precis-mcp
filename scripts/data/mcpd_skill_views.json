@@ -1,0 +1,510 @@
+{
+  "<kind>": {
+    "get": [
+      "retired"
+    ]
+  },
+  "alert": {
+    "get": [
+      "context",
+      "detail",
+      "links",
+      "raw",
+      "titles"
+    ]
+  },
+  "cad": {
+    "get": [
+      "3mf",
+      "arc",
+      "clearance",
+      "connectivity",
+      "density-3mf",
+      "dof",
+      "mold",
+      "point",
+      "printability",
+      "ray",
+      "scad",
+      "section",
+      "step",
+      "stl",
+      "sweep",
+      "volume"
+    ]
+  },
+  "cfp": {
+    "get": [
+      "toc"
+    ]
+  },
+  "component": {
+    "get": [
+      "bom",
+      "categories",
+      "series",
+      "specs",
+      "supplier-categories",
+      "table",
+      "tree"
+    ]
+  },
+  "datasheet": {
+    "get": [
+      "links",
+      "toc"
+    ],
+    "search": [
+      "ingest",
+      "status",
+      "stubs"
+    ]
+  },
+  "draft": {
+    "get": [
+      "citations",
+      "cite-gap",
+      "cited-papers",
+      "cites",
+      "fisheye+1hop",
+      "integration",
+      "links",
+      "stats",
+      "toc",
+      "toon",
+      "wordcount"
+    ]
+  },
+  "edgar": {
+    "get": [
+      "biblio",
+      "body",
+      "diff",
+      "toc"
+    ]
+  },
+  "estimate": {
+    "get": [
+      "compare"
+    ]
+  },
+  "finding": {
+    "get": [
+      "fisheye+1hop",
+      "merge-plan",
+      "mint-preflight",
+      "nanopub",
+      "publish-preflight",
+      "titles"
+    ],
+    "search": [
+      "index"
+    ]
+  },
+  "folder": {
+    "get": [
+      "tree"
+    ]
+  },
+  "gripe": {
+    "get": [
+      "body",
+      "comments",
+      "flow",
+      "full",
+      "raw",
+      "summary"
+    ],
+    "search": [
+      "count",
+      "flow",
+      "ids",
+      "list",
+      "tags"
+    ]
+  },
+  "job": {
+    "get": [
+      "raw"
+    ],
+    "search": [
+      "count",
+      "flow",
+      "meta",
+      "sim-queue",
+      "tree"
+    ]
+  },
+  "llm": {
+    "get": [
+      "reviews",
+      "stats",
+      "tote"
+    ]
+  },
+  "machine": {
+    "get": [
+      "daemons",
+      "links",
+      "thermal"
+    ],
+    "search": [
+      "daemons"
+    ]
+  },
+  "material": {
+    "get": [
+      "properties",
+      "table"
+    ]
+  },
+  "md": {
+    "get": [
+      "source"
+    ]
+  },
+  "memory": {
+    "get": [
+      "argument",
+      "body",
+      "considerations",
+      "dependants",
+      "environment",
+      "links",
+      "log",
+      "meta",
+      "processing",
+      "smells",
+      "toc",
+      "trust"
+    ],
+    "search": [
+      "count",
+      "index",
+      "plan",
+      "reads",
+      "rulings",
+      "shape",
+      "smells",
+      "toc"
+    ]
+  },
+  "paper": {
+    "get": [
+      "abstract",
+      "authors",
+      "bibliography",
+      "bibtex",
+      "chunks",
+      "claims",
+      "comments",
+      "corrections",
+      "endnote",
+      "figures",
+      "full",
+      "links",
+      "log",
+      "lookup",
+      "measures",
+      "refs",
+      "ris",
+      "sentences",
+      "si",
+      "status",
+      "summaries",
+      "tables",
+      "toc"
+    ],
+    "search": [
+      "chase-queue",
+      "count",
+      "ingest",
+      "status",
+      "stubs",
+      "toc"
+    ]
+  },
+  "part": {
+    "get": [
+      "categories",
+      "facts",
+      "footprint"
+    ]
+  },
+  "patent": {
+    "get": [
+      "abstract",
+      "biblio",
+      "bibtex",
+      "claims",
+      "description",
+      "toc"
+    ]
+  },
+  "pathway": {
+    "get": [
+      "analysis",
+      "compare",
+      "kinetics",
+      "kinetics-summary",
+      "manifest",
+      "mermaid",
+      "objective",
+      "optimum",
+      "profile",
+      "staircase",
+      "trust"
+    ]
+  },
+  "pcb": {
+    "get": [
+      "availability",
+      "bom",
+      "capability",
+      "check",
+      "congestion",
+      "cpl",
+      "crossings",
+      "drc",
+      "dsn",
+      "epro",
+      "feasibility",
+      "footprint",
+      "footprints",
+      "frames",
+      "gerber",
+      "layer",
+      "measures",
+      "mechanical",
+      "netlist",
+      "notes",
+      "part",
+      "pinout",
+      "pinout-preview",
+      "planes",
+      "proximity",
+      "ratsnest",
+      "route-status",
+      "schematic",
+      "snippet",
+      "stackup",
+      "svg",
+      "topo",
+      "trace",
+      "wire"
+    ]
+  },
+  "perplexity-reasoning": {
+    "get": [
+      "body"
+    ]
+  },
+  "plaintext": {
+    "get": [
+      "links",
+      "log"
+    ]
+  },
+  "pres": {
+    "get": [
+      "links",
+      "log",
+      "pdf_link",
+      "raw",
+      "tags"
+    ]
+  },
+  "protein": {
+    "get": [
+      "cif",
+      "structure"
+    ]
+  },
+  "provenance": {
+    "get": [
+      "blockers",
+      "exists",
+      "json",
+      "verify"
+    ]
+  },
+  "python": {
+    "get": [
+      "callers",
+      "callgraph",
+      "entries",
+      "impact",
+      "importers",
+      "imports",
+      "meta",
+      "outline",
+      "params",
+      "provenance",
+      "runtrace",
+      "source",
+      "tests",
+      "toc"
+    ]
+  },
+  "quest": {
+    "get": [
+      "considerations",
+      "dossier",
+      "frontier",
+      "gaps",
+      "kinetics-summary",
+      "leaderboard",
+      "links",
+      "literature",
+      "log",
+      "logbook",
+      "measures",
+      "pourbaix",
+      "results",
+      "series",
+      "served",
+      "tick-dryrun",
+      "tree"
+    ],
+    "search": [
+      "roots"
+    ]
+  },
+  "random": {
+    "get": [
+      "slug"
+    ]
+  },
+  "route": {
+    "get": [
+      "metrics",
+      "steer"
+    ]
+  },
+  "rxn": {
+    "get": [
+      "classify",
+      "energetics",
+      "properties"
+    ]
+  },
+  "schema": {
+    "get": [
+      "jsonb",
+      "profile"
+    ]
+  },
+  "se": {
+    "get": [
+      "block",
+      "clearance",
+      "completion",
+      "cut",
+      "drc",
+      "fab",
+      "fasten",
+      "fit",
+      "inspect",
+      "literature",
+      "measures",
+      "ops",
+      "parameterize",
+      "pockets",
+      "print",
+      "ray",
+      "rays",
+      "sites",
+      "surface",
+      "sweep",
+      "trace"
+    ]
+  },
+  "skill": {
+    "get": [
+      "usage"
+    ]
+  },
+  "structure": {
+    "get": [
+      "atoms",
+      "cif",
+      "completion",
+      "electronic",
+      "extxyz",
+      "generator",
+      "inspect",
+      "literature",
+      "markers",
+      "md",
+      "pair",
+      "pathways",
+      "poscar",
+      "pourbaix",
+      "runs",
+      "staircase",
+      "validate"
+    ]
+  },
+  "taxon": {
+    "get": [
+      "children",
+      "facets",
+      "links",
+      "meta",
+      "path"
+    ]
+  },
+  "tex": {
+    "get": [
+      "outline",
+      "toc"
+    ]
+  },
+  "todo": {
+    "get": [
+      "comments",
+      "links",
+      "log",
+      "raw",
+      "scratch",
+      "titles",
+      "tree"
+    ],
+    "search": [
+      "active",
+      "ask-user",
+      "asks",
+      "attention",
+      "blocked",
+      "coordinator",
+      "doable",
+      "doing",
+      "done",
+      "flat",
+      "index",
+      "projects",
+      "rescue",
+      "reto-queue",
+      "roots",
+      "strategic",
+      "waiting",
+      "work"
+    ]
+  },
+  "web": {
+    "get": [
+      "tree"
+    ]
+  },
+  "websearch": {
+    "get": [
+      "links"
+    ]
+  },
+  "youtube": {
+    "get": [
+      "languages",
+      "toc"
+    ]
+  }
+}

@@ -10,6 +10,7 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from precis import settings as psettings
+from precis.mcpd.verbcall import render_verb
 from precis.plans.lanes import ANY_CLASS, Lane
 from precis.store import Store
 from precis.store.types import ChunkInsert, Tag
@@ -1019,7 +1020,11 @@ def test_todo_link_to_gripe_without_rel_says_it_does_not_hold(
     plain = store.insert_ref(kind="todo", slug=None, title="follow-up note")
     body = h.link(id=plain.id, target=f"gr{gid}").body
     assert f"does not hold gr{gid} out of the factory" in body
-    assert f"target='gr{gid}', rel='fixes'" in body and "see-also" in body
+    assert (
+        f"{render_verb('link', 'todo', id='<N>', target=f'gr{gid}', rel='fixes')}"
+        in body
+    )
+    assert "see-also" in body
     root = store.insert_ref(kind="todo", slug=None, title="a chain root")
     store.add_tag(root.id, Tag.open(f"plan:{root.id}"), set_by="system")
     ask = store.insert_ref(kind="todo", slug=None, title="an ask", meta=dict(_ASK))
@@ -1056,7 +1061,10 @@ def test_todo_put_link_to_gripe_without_rel_says_it_does_not_hold(
     gid = _gripe(store, "pointed at by a new todo")
     body = h.put(text="follow up on the gripe", link=f"gr{gid}").body
     assert f"does not hold gr{gid} out of the factory" in body
-    assert f"target='gr{gid}', rel='fixes'" in body
+    assert (
+        f"{render_verb('link', 'todo', id='<N>', target=f'gr{gid}', rel='fixes')}"
+        in body
+    )
     other = store.insert_ref(kind="todo", slug=None, title="unrelated")
     quiet = [
         h.put(text="the gripe's work item", link=f"gr{gid}", rel="fixes").body,

@@ -48,7 +48,7 @@ def test_block_selector_is_canonical(handler: SeHandler) -> None:
 def test_name_alias_renders_with_hint(handler: SeHandler) -> None:
     body = handler.get(id="design", view="block", args={"name": "plain"}).body
     assert body.startswith("# block 'plain'")
-    assert "deprecated alias" in body and "args={'block'" in body
+    assert "deprecated alias" in body and '"block"' in body
 
 
 def test_agreeing_alias_and_selector_still_hint(handler: SeHandler) -> None:
@@ -65,9 +65,9 @@ def test_disagreeing_alias_and_selector_refused(handler: SeHandler) -> None:
 
 
 def test_missing_selector_names_block(handler: SeHandler) -> None:
-    with pytest.raises(BadInput, match="args={'block'"):
+    with pytest.raises(BadInput, match='"block"'):
         handler.get(id="design", view="block")
-    with pytest.raises(BadInput, match="args={'block'"):
+    with pytest.raises(BadInput, match='"block"'):
         handler.get(id="design", view="block", args={"name": " "})
 
 
@@ -85,4 +85,4 @@ def test_surface_deviation_takes_block_and_hints_on_name(
         id="design", view="surface_deviation", args={"name": "bound"}
     ).body
     assert "bound" in aliased
-    assert "deprecated alias" in aliased and "args={'block'" in aliased
+    assert "deprecated alias" in aliased and '"block"' in aliased

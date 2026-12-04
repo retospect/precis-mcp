@@ -66,7 +66,6 @@ from precis.format.table_lens import (
     DEFAULT_LIMIT,
     _matches,
     lens_response,
-    literal,
     parse_lens_args,
 )
 from precis.handlers._eye import EYE_LADDER, is_eye_view
@@ -83,6 +82,7 @@ from precis.handlers._prio_tag import (
     validate_prio,
 )
 from precis.handlers._request_state import RequestState
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import ArgsSpec, KindSpec
 from precis.quest import weave_tick as _weave_tick
 from precis.quest.environment_space import ENVIRONMENT_AXES, ENVIRONMENT_TERMS
@@ -468,11 +468,7 @@ def _check_environment_space(meta: dict[str, Any]) -> None:
     if "environment_space" not in meta:
         return
     value = meta["environment_space"]
-    hint = (
-        "edit(kind='quest', id=N, meta={'environment_space': "
-        "{'axes': {'T': [350, 900], 'p_total': [0.1, 100, 'log']}, "
-        "'TOF_floor': 0.001, 'tau_s': 1}})"
-    )
+    hint = 'create {"path": "quest/edit", "id": "<N>", "meta": {"environment_space": {"axes": {"T": [350, 900], "p_total": [0.1, 100, "log"]}, "TOF_floor": 0.001, "tau_s": 1}}}'
     allowed = {"axes", "TOF_floor", "selectivity_floor", "tau_s", "weights"}
     if (
         not isinstance(value, dict)
@@ -599,7 +595,7 @@ def _check_fidelity_meta(meta: dict[str, Any]) -> None:
         if isinstance(val, bool) or not isinstance(val, int) or val < 0:
             raise BadInput(
                 f"meta.{key} must be an integer >= 0 (0 = pass off), got {val!r}",
-                next=f"edit(kind='quest', id=N, meta={{'{key}': 0}})",
+                next=f"{render_verb('edit', 'quest', id='<N>', meta={key: 0})}",
             )
     budget = meta.get("fidelity_mechanical_gpu_h_budget")
     if budget is not None and (
@@ -608,7 +604,7 @@ def _check_fidelity_meta(meta: dict[str, Any]) -> None:
         raise BadInput(
             "meta.fidelity_mechanical_gpu_h_budget must be a number >= 0 "
             f"(GPU-hours for mechanical reruns, gr593138), got {budget!r}",
-            next="edit(kind='quest', id=N, meta={'fidelity_mechanical_gpu_h_budget': 36})",
+            next='create {"path": "quest/edit", "id": "<N>", "meta": {"fidelity_mechanical_gpu_h_budget": 36}}',
         )
 
 
@@ -781,8 +777,8 @@ def _budget_arg(args: dict[str, Any] | None, *, minimum: int = 1) -> int:
             "a positive int" if minimum == 1 else f"an int of at least {minimum}"
         )
         raise BadInput(
-            f"args={{'budget': {raw!r}}}: budget must be {requirement} (tokens)",
-            next="args={'budget': 2500}",
+            f'"budget": {json.dumps(raw, ensure_ascii=False, default=str)}: budget must be {requirement} (tokens)',
+            next='"budget": 2500',
         )
     return raw
 
@@ -803,8 +799,7 @@ def _ledger_page_arg(
     if parsed < minimum:
         raise BadInput(
             f"args={{{name!r}: {raw!r}}}: {name} must be an integer >= {minimum}",
-            next=f"get(kind='quest', id=N, view='considerations', "
-            f"args={{{name!r}: <int>}})",
+            next=f"{render_verb('get', 'quest', id='<N>', view='considerations', args={name: '<int>'})}",
         )
     return parsed
 
@@ -824,9 +819,9 @@ def _results_format_arg(args: dict[str, Any] | None) -> str:
     raw = args["format"]
     if raw not in _RESULTS_FORMATS:
         raise BadInput(
-            f"args={{'format': {raw!r}}}: format must be one of "
+            f'"format": {json.dumps(raw, ensure_ascii=False, default=str)}: format must be one of '
             f"{', '.join(_RESULTS_FORMATS)}",
-            next="get(kind='quest', id=N, view='results', args={'format': 'text'})",
+            next='get {"path": "quest/get", "id": "<N>", "view": "results", "format": "text"}',
         )
     return str(raw)
 
@@ -840,8 +835,8 @@ def _trusted_arg(args: dict[str, Any] | None) -> bool:
     raw = args["trusted"]
     if not isinstance(raw, bool):
         raise BadInput(
-            f"args={{'trusted': {raw!r}}}: trusted must be a bool",
-            next="get(kind='quest', id=N, view='results', args={'trusted': true})",
+            f'"trusted": {json.dumps(raw, ensure_ascii=False, default=str)}: trusted must be a bool',
+            next='get {"path": "quest/get", "id": "<N>", "view": "results", "trusted": "<true>"}',
         )
     return raw
 
@@ -857,9 +852,8 @@ def _sort_arg(args: dict[str, Any] | None) -> str | None:
         return None  # a table-lens column sort: _lens_args passes it through
     if not isinstance(raw, str) or not raw.strip():
         raise BadInput(
-            f"args={{'sort': {raw!r}}}: sort must name a measure key",
-            next="get(kind='quest', id=N, view='leaderboard', "
-            "args={'sort': 'barrier'})",
+            f'"sort": {json.dumps(raw, ensure_ascii=False, default=str)}: sort must name a measure key',
+            next='get {"path": "quest/get", "id": "<N>", "view": "leaderboard", "sort": "barrier"}',
         )
     return raw.strip()
 
@@ -876,11 +870,10 @@ def _sort_spec_for(fr: Any, key: str | None) -> tuple[str, str] | None:
     )
     if key not in carried:
         raise BadInput(
-            f"args={{'sort': {key!r}}}: no candidate carries that measure",
+            f'"sort": {json.dumps(key, ensure_ascii=False, default=str)}: no candidate carries that measure',
             options=carried,
             next=(
-                f"get(kind='quest', id=N, view='leaderboard', "
-                f"args={{'sort': '{carried[0]}'}})"
+                f"{render_verb('get', 'quest', id='<N>', view='leaderboard', sort=str(carried[0]))}"
                 if carried
                 else None
             ),
@@ -968,7 +961,7 @@ def _lens_call(
             full = {"trusted": True, **full}
         if sort is not None and "sort" not in full:
             full["sort"] = sort
-        return f"get(kind='quest', id={quest_id}, view='{view}', args={literal(full)})"
+        return f"{render_verb('get', 'quest', id=quest_id, view=view, args=full)}"
 
     return call
 
@@ -1019,8 +1012,8 @@ def _literature_offset(value: Any) -> int:
         return 0
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise BadInput(
-            f"args={{'offset': {value!r}}}: offset must be an integer >= 0",
-            next="get(kind='quest', id=N, view='literature', args={'offset': 0})",
+            f'"offset": {json.dumps(value, ensure_ascii=False, default=str)}: offset must be an integer >= 0',
+            next='get {"path": "quest/get", "id": "<N>", "view": "literature", "offset": 0}',
         )
     return value
 
@@ -1061,8 +1054,8 @@ def _literature_view_fit(
                 f"get: literature page is {total} bytes and even one arrival "
                 f"row does not fit under the {cap}-byte result budget",
                 next=(
-                    f"get(kind='quest', id={ref.id}, view='literature', "
-                    "args={'kinds': 'paper'}) — narrow the kind or tighten "
+                    f"{render_verb('get', 'quest', id=ref.id, view='literature', kinds='paper')}"
+                    " — narrow the kind or tighten "
                     "the since/until window"
                 ),
             )
@@ -1107,8 +1100,8 @@ def _logbook_limit(value: Any) -> int:
         return _LOGBOOK_PAGE
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise BadInput(
-            f"args={{'limit': {value!r}}}: limit must be a positive int (entries)",
-            next="args={'limit': 50}",
+            f'"limit": {json.dumps(value, ensure_ascii=False, default=str)}: limit must be a positive int (entries)',
+            next='"limit": 50',
         )
     return value
 
@@ -1210,7 +1203,7 @@ def _results_where_alias(
     if key in alias and alias[key] != value:
         raise BadInput(
             "results class contradicts the trusted shortcut",
-            next="drop args={'trusted': true} to select trusted=no",
+            next='drop "trusted": true to select trusted=no',
         )
     alias[key] = value
     return alias
@@ -1347,10 +1340,15 @@ class QuestHandler(NumericRefHandler):
             "pulls subtasks + knowledge acquisition into its service. Never "
             "`done` — lifecycle is active/dormant/abandoned. Body is the "
             "striving statement (+ criteria). Append logbook entries with "
-            "put(id=N, text=…, args={'entry': 'hypothesis'}); rewrite the founding "
-            "statement in place with edit(id=N, mode='replace', text=…) "
+            'create {"path": "quest/put", "id": "<N>", "text": "<text>", '
+            '"entry": "hypothesis"}; rewrite the founding '
+            "statement in place with "
+            'create {"path": "quest/edit", "id": "<N>", "mode": "replace", '
+            '"text": "<text>"} '
             "(logbook/links/tags untouched); mark serving work with "
-            "link(target='quest:N', rel='serves'). search(view='roots') (or "
+            'create {"path": "<kind>/link", "id": "<id>", "target": "quest:<N>", '
+            '"rel": "serves"}. '
+            'search {"t": "quest", "view": "roots"} (or '
             "id='/roots') draws the serves DAG from its roots — the top-level "
             "strivings; view='tree' rolls up the "
             "servers + deed ledger + health + gaps; view='gaps' (per quest) or "
@@ -1363,9 +1361,9 @@ class QuestHandler(NumericRefHandler):
             "view='leaderboard' the same frontier as a TOON design table; "
             "view='results' a lineage-ordered results table (one row per "
             "candidate across every band, dopant/site/co-adsorbate columns; "
-            "args={'format': 'text'} prints the tick prompt's fixed-width "
-            "copy instead); those three take args={'trusted': true} (only "
-            "affirmatively-trusted candidates) and args={'sort': '<measure>'} "
+            '"format": "text" prints the tick prompt\'s fixed-width '
+            'copy instead); those three take "trusted": true (only '
+            'affirmatively-trusted candidates) and "sort": "<measure>" '
             "(rank rows by any carried measure, on its declared objective "
             "sense); they also take the table lens (gr592637): "
             "args={'where': {col: value|[set]|{'min','max'}}, 'sort': '-col', "
@@ -1380,7 +1378,7 @@ class QuestHandler(NumericRefHandler):
             "coverage + regret vs a seeded random baseline); "
             "view='considerations' the quest's scoped verdict ledger — "
             "current rel='considered' verdicts, the reopen queue and the "
-            "judgment history (args={'limit': N, 'offset': M} pages it). "
+            'judgment history ("limit": "<N>", "offset": "<M>" pages it). '
             "See ``quest-layer`` (git-only)."
         ),
         supports_get=True,
@@ -1567,15 +1565,14 @@ class QuestHandler(NumericRefHandler):
                 # an existing quest goes through tag().
                 raise BadInput(
                     "prio= is not accepted when appending a logbook entry",
-                    next=f"use tag(kind={self.kind!r}, id={id}, prio={prio})",
+                    next=f"use {render_verb('tag', self.kind, id=id, prio=prio)}",
                 )
             if text is None or not text.strip():
                 raise BadInput(
                     f"appending a logbook entry to {self._sense()} id={id!r} "
                     "requires text=",
                     next=(
-                        f"put(kind={self.kind!r}, id={id}, text='what happened', "
-                        "args={'entry': 'observation'})"
+                        f"{render_verb('put', self.kind, id=id, text='what happened', entry='observation')}"
                     ),
                 )
             # Tags / mode belong on tag() against the ref, not the append
@@ -1583,12 +1580,15 @@ class QuestHandler(NumericRefHandler):
             if tags is not None or untags is not None:
                 raise BadInput(
                     "tags=/untags= are not accepted when appending a logbook entry",
-                    next=f"use tag(kind={self.kind!r}, id={id}, add=[...]/remove=[...])",
+                    next=(
+                        f"use {render_verb('tag', self.kind, id=id, add=['<tag>'])}"
+                        f" or {render_verb('tag', self.kind, id=id, remove=['<tag>'])}"
+                    ),
                 )
             if mode is not None:
                 raise BadInput(
                     f"mode= is not accepted on {self._sense()} put",
-                    next=f"delete(kind={self.kind!r}, id={id})",
+                    next=f"{render_verb('delete', self.kind, id=id)}",
                 )
             return self._append_then_link(
                 lambda: self._append_log(
@@ -1755,7 +1755,7 @@ class QuestHandler(NumericRefHandler):
         if within is not None:
             if scope is not None and str(scope).strip() != str(within).strip():
                 raise BadInput(
-                    f"scope={scope!r} and args={{'within': {within!r}}} disagree",
+                    f'scope={scope!r} and "within": {json.dumps(within, ensure_ascii=False, default=str)} disagree',
                     next="pass one — they are the same door",
                 )
             scope = within
@@ -1771,8 +1771,8 @@ class QuestHandler(NumericRefHandler):
         if roots:
             if view not in (None, "roots"):
                 raise BadInput(
-                    f"view={view!r} and args={{'roots': true}} disagree",
-                    next="pass one — search(kind='quest', view='roots')",
+                    f'view={view!r} and "roots": true disagree',
+                    next='pass one — search {"t": "quest", "view": "roots"}',
                 )
             view = "roots"
         if scope is None:
@@ -1791,12 +1791,12 @@ class QuestHandler(NumericRefHandler):
                 )
             if view not in (None, "ids", "list", "index", "count"):
                 raise BadInput(
-                    f"unknown view {view!r} for search(kind={self.kind!r})",
+                    f"unknown view {view!r} for {render_verb('search', self.kind)}",
                     options=["roots", "count"],
                     next=(
-                        f"search(kind={self.kind!r}, view='roots') — the "
+                        f"{render_verb('search', self.kind, view='roots')} — the "
                         "serves DAG drawn from its roots · view='count' "
-                        "(args={'group_by': 'state'}) for filtered totals"
+                        '("group_by": "state") for filtered totals'
                     ),
                 )
             return super().search(
@@ -1826,23 +1826,22 @@ class QuestHandler(NumericRefHandler):
                 f"applied by a scoped {self._sense()} search — scope= already "
                 "pins the ref",
                 next=(
-                    "search(kind='quest', q='…', scope='qu<id>') — the "
-                    "dated/bounded listing is get(kind='quest', id=<id>, "
-                    "view='logbook', args={'since': '7d', 'until': …, 'limit': N})"
+                    'search {"t": "quest", "q": "…", "scope": "qu<id>"} — the '
+                    'dated/bounded listing is get {"path": "quest/get", "id": "<id>", "view": "logbook", "since": "7d", "until": "<until>", "limit": "<N>"}'
                 ),
             )
         if view not in (None, "ids", "list"):
             raise BadInput(
                 f"unknown view {view!r} for a scoped {self._sense()} search",
                 options=["ids", "list"],
-                next="search(kind='quest', q='…', scope='qu<id>', view='ids')",
+                next='search {"t": "quest", "q": "…", "scope": "qu<id>", "view": "ids"}',
             )
         if sort not in (None, "relevance", "recency"):
             raise BadInput(
                 f"sort={sort!r} is not applied by a scoped {self._sense()} "
                 "search — hits rank by q=; 'recency' re-orders them newest-first",
                 options=["relevance", "recency"],
-                next="search(kind='quest', q='…', scope='qu<id>')",
+                next='search {"t": "quest", "q": "…", "scope": "qu<id>"}',
             )
         ref = self._resolve_logbook_scope(scope)
         if q is None or not q.strip():
@@ -1850,9 +1849,8 @@ class QuestHandler(NumericRefHandler):
                 f"scope={scope!r} narrows the search to {self._sense()} "
                 f"{ref.id}'s logbook — it still needs q=",
                 next=(
-                    f"search(kind='quest', q='…', scope='qu{ref.id}') — or the "
-                    f"bounded listing: get(kind='quest', id={ref.id}, "
-                    "view='logbook', args={'since': '7d'})"
+                    f"{render_verb('search', 'quest', q='…', scope=f'qu{ref.id}')} — or the "
+                    f"bounded listing: {render_verb('get', 'quest', id=ref.id, view='logbook', since='7d')}"
                 ),
             )
         try:
@@ -1861,7 +1859,7 @@ class QuestHandler(NumericRefHandler):
             raise BadInput(
                 f"page=/page_size= must be integers, got page={page!r}, "
                 f"page_size={page_size!r}",
-                next="search(kind='quest', q='…', scope='qu<id>', page_size=20)",
+                next='search {"t": "quest", "q": "…", "scope": "qu<id>", "page_size": 20}',
             ) from None
         recency = sort == "recency"
         hits = self.store.chunks.search_chunks(
@@ -1928,7 +1926,7 @@ class QuestHandler(NumericRefHandler):
                     raise BadInput(
                         f"scope={scope!r} resolves to a {resolved.kind} — a "
                         "scoped logbook search names one quest",
-                        next="search(kind='quest', q='…', scope='qu<id>')",
+                        next='search {"t": "quest", "q": "…", "scope": "qu<id>"}',
                     )
                 return self._resolve_live_ref(resolved.ref_id)
             if handle_registry.parse(s) is not None:
@@ -1936,7 +1934,7 @@ class QuestHandler(NumericRefHandler):
                 # paper's scope= (gr340059), not a slug-shaped BadInput.
                 raise NotFound(
                     f"quest handle {s!r} not found",
-                    next="search(kind='quest', q='…') to find one",
+                    next='search {"t": "quest", "q": "…"} to find one',
                 )
         return self._resolve_live_ref(self._coerce_id(scope))
 
@@ -1995,15 +1993,15 @@ class QuestHandler(NumericRefHandler):
             body += render_next_section(
                 [
                     (
-                        f"search(kind='quest', q='broader term', scope='qu{ref.id}')",
+                        f"{render_verb('search', 'quest', q='broader term', scope=f'qu{ref.id}')}",
                         "loosen the query",
                     ),
                     (
-                        f"get(kind='quest', id={ref.id}, q={q!r})",
+                        f"{render_verb('get', 'quest', id=ref.id, q=q)}",
                         "literal find-in-ref instead",
                     ),
                     (
-                        f"get(kind='quest', id={ref.id}, view='logbook')",
+                        f"{render_verb('get', 'quest', id=ref.id, view='logbook')}",
                         "page the notebook newest-first",
                     ),
                 ]
@@ -2098,15 +2096,15 @@ class QuestHandler(NumericRefHandler):
         """
         if id is None:
             raise BadInput(
-                "edit(kind='quest') requires id=",
-                next="edit(kind='quest', id=N, mode='replace', text='new striving statement')",
+                'create {"path": "quest/edit"} requires id=',
+                next='create {"path": "quest/edit", "id": "<N>", "mode": "replace", "text": "new striving statement"}',
             )
         if mode in ("pause", "resume"):
             if text is not None or meta is not None:
                 raise BadInput(
-                    f"edit(kind='quest', mode={mode!r}) accepts only id= — "
+                    f"{render_verb('edit', 'quest', mode=mode)} accepts only id= — "
                     "no text=/meta=",
-                    next=f"edit(kind='quest', id={id!r}, mode={mode!r})",
+                    next=f"{render_verb('edit', 'quest', id=id, mode=mode)}",
                 )
             ref_id = self._coerce_id(id)
             ref = self._resolve_live_ref(ref_id)
@@ -2133,12 +2131,12 @@ class QuestHandler(NumericRefHandler):
             if unknown:
                 allowed = ", ".join(sorted(_META_ALLOWED_KEYS))
                 raise BadInput(
-                    f"edit(kind='quest', meta=...) key(s) {unknown} not "
+                    f'create {{"path": "quest/edit", "meta": "<meta>"}} key(s) {unknown} not '
                     f"allowed — the allowlist is [{allowed}]",
                     options=sorted(_META_ALLOWED_KEYS),
                     next=(
                         "drop the unrecognised key(s); other quest meta is "
-                        "set at create time via put()"
+                        'set at create time via create {"path": "quest/put"}'
                     ),
                 )
             _check_demand_meta(meta)
@@ -2178,14 +2176,14 @@ class QuestHandler(NumericRefHandler):
         if text is None or not text.strip():
             if not meta_changed:
                 raise BadInput(
-                    "edit(kind='quest', mode='replace') requires text= "
+                    'create {"path": "quest/edit", "mode": "replace"} requires text= '
                     "(or meta= to patch compute_lane/quest_body/"
                     "rubric_objectives/demand/supply/operating_conditions/environment_space/"
                     "reaction_config)",
                     next=(
-                        "edit(kind='quest', id=N, mode='replace', "
-                        "text='new striving statement') or "
-                        "edit(kind='quest', id=N, meta={'compute_lane': 'off'})"
+                        'create {"path": "quest/edit", "id": "<N>", "mode": "replace", "text": "new striving statement"}'
+                        " or "
+                        'create {"path": "quest/edit", "id": "<N>", "meta": {"compute_lane": "off"}}'
                     ),
                 )
             return Response(
@@ -2406,7 +2404,7 @@ class QuestHandler(NumericRefHandler):
             if not concrete:
                 raise BadInput(
                     "quest kinetics-summary needs a concrete quest id",
-                    next="get(kind='quest', id='qu…', view='kinetics-summary')",
+                    next='get {"path": "quest/get", "id": "qu…", "view": "kinetics-summary"}',
                 )
             ref = self._resolve_live_ref(self._coerce_id(id))
             return kinetics_summary_response(self.store, quest_id=ref.id, args=args)
@@ -2437,7 +2435,7 @@ class QuestHandler(NumericRefHandler):
             if isinstance(id, list):
                 raise BadInput(
                     "view='considerations' requires one quest id",
-                    next="get(kind='quest', id=N, view='considerations')",
+                    next='get {"path": "quest/get", "id": "<N>", "view": "considerations"}',
                 )
             from precis.handlers._memory_considerations import (
                 render_considerations,
@@ -2482,12 +2480,12 @@ class QuestHandler(NumericRefHandler):
                 "fisheye ladder (kwd, summary, verbatim, fisheye, "
                 "fisheye+1hop, fisheye+2hop, optionally +recall) · "
                 "links, log, raw (generic)",
-                "no 'deeds' view — default get(kind='quest', id=N) shows a "
+                'no \'deeds\' view — default get {"path": "quest/get", "id": "<N>"} shows a '
                 "digest with a logbook tail; view='logbook' is the full lab "
                 "notebook; view='log' is the raw ref-events ledger",
             ]
             raise Unsupported(
-                f"unknown view {view!r} for kind='quest'",
+                f"unknown view {view!r} for the quest kind",
                 options=view_options,
                 next=nexts,
             )
@@ -2524,7 +2522,7 @@ class QuestHandler(NumericRefHandler):
         from precis.quest.weave_tick import QUEST_BODY_ROADMAP
 
         banner = "dry run: no model called, nothing written"
-        notice = "(preview truncated; increase args={'budget': N})"
+        notice = '(preview truncated; increase "budget": "<N>")'
         # Even a banner-only preview must have room for the truncation notice.
         overhead = (
             len(banner) + len(notice) + 3
@@ -2778,7 +2776,7 @@ class QuestHandler(NumericRefHandler):
             lines += [
                 "",
                 "(no rubric — set axes with "
-                "edit(kind='quest', id=N, meta={'rubric_objectives': [...]})",
+                'create {"path": "quest/edit", "id": "<N>", "meta": {"rubric_objectives": []}}',
             ]
         return "\n".join(lines)
 
@@ -2794,7 +2792,7 @@ class QuestHandler(NumericRefHandler):
             if not isinstance(raw, bool):
                 raise BadInput(
                     f"has_fulltext must be a boolean, got {raw!r}",
-                    next="args={'has_fulltext': true} keeps only refs with body chunks",
+                    next='"has_fulltext": true keeps only refs with body chunks',
                 )
             want_ft = raw
         links = self.store.links_for(ref.id, direction="in", relation="serves")
@@ -2842,8 +2840,7 @@ class QuestHandler(NumericRefHandler):
                     if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
                         raise BadInput(
                             f"args['{key}'] must be a non-negative int, got {raw!r}",
-                            next=f"get(kind='quest', id={ref.id}, view='replay', "
-                            f"args={{'{key}': {default}}})",
+                            next=f"{render_verb('get', 'quest', id=ref.id, view='replay', args={key: default})}",
                         )
                     if key == "trials":
                         trials = raw
@@ -2858,7 +2855,7 @@ class QuestHandler(NumericRefHandler):
                 ):
                     raise BadInput(
                         f"args['top_frac'] must be a fraction in (0, 1], got {raw!r}",
-                        next="args={'top_frac': 0.05} (the top 5%)",
+                        next='"top_frac": 0.05 (the top 5%)',
                     )
                 top_frac = float(raw)
         report = replay_mod.quest_replay(
@@ -2867,8 +2864,8 @@ class QuestHandler(NumericRefHandler):
         if report is None:  # _resolve_live_ref already fetched it — defensive
             raise NotFound(
                 f"quest {ref.id} not found",
-                next="search(kind='quest', q='...') for the quest, then "
-                "get(kind='quest', id=<id>, view='replay')",
+                next='search {"t": "quest", "q": "..."} for the quest, then '
+                'get {"path": "quest/get", "id": "<id>", "view": "replay"}',
             )
         return replay_mod.render_replay(report)
 
@@ -2895,7 +2892,7 @@ class QuestHandler(NumericRefHandler):
                 "(rows are left out when ambiguous, escalated, anchor-lost, "
                 "distrusted, ML-predicted (origin=ml_prediction) or rejected "
                 "by their newest current review; "
-                "search(kind='measure', status='all', ...) shows them)"
+                'search {"t": "measure", "status": "all"} shows them)'
             )
         lines = [
             f"# measures — quest {ref.id}: {head}",
@@ -2997,7 +2994,7 @@ class QuestHandler(NumericRefHandler):
             if not isinstance(axis, str) or not axis.strip():
                 raise BadInput(
                     "frontier axis must be a non-empty measure name",
-                    next="use args={'axis': 'barrier'}",
+                    next='use "axis": "barrier"',
                 )
             return _axis_handle_response(ref.id, raw_fr, axis, args or {})
         if (args or {}).get("class") is not None:
@@ -3061,7 +3058,7 @@ class QuestHandler(NumericRefHandler):
             if raw_fr.frontier:
                 lines.append(
                     f"  ({len(raw_fr.frontier)} frontier candidate(s) "
-                    "failed the trusted filter — drop args={'trusted': true})"
+                    'failed the trusted filter — drop "trusted": true)'
                 )
             elif raw_fr.provisional or raw_fr.dominated or raw_fr.unevaluated:
                 lines.extend(_frontier_empty_lines(raw_fr))
@@ -3402,7 +3399,7 @@ class QuestHandler(NumericRefHandler):
         kept, omitted = fit_rows_to_budget(rows, token_budget=budget, columns=schema)
         note = (
             f"\n(+{omitted} of {len(rows)} rows omitted for the {budget}-token "
-            "budget — args={'budget': N} widens it)"
+            'budget — "budget": "<N>" widens it)'
             if omitted
             else ""
         )
@@ -3589,8 +3586,8 @@ class QuestHandler(NumericRefHandler):
         signal = str(signal_raw).strip() if signal_raw is not None else ""
         if signal_raw is not None and not signal:
             raise BadInput(
-                "args={'signal': …} on view='logbook' is empty",
-                next="args={'signal': 'lit-search'} — or drop it for all entries",
+                '"signal": "<signal>" on view=\'logbook\' is empty',
+                next='"signal": "lit-search" — or drop it for all entries',
             )
         now = datetime.now(UTC)
         since_dt = _logbook_bound(args.get("since"), "since", now=now)
@@ -3642,7 +3639,7 @@ class QuestHandler(NumericRefHandler):
             if len(matched) > len(shown):
                 lines.append(
                     f"\n… {len(matched) - len(shown)} more matching "
-                    "entries — raise args={'limit': N}"
+                    'entries — raise "limit": "<N>"'
                 )
             return "\n".join(lines)
         shown = window[-limit:]
@@ -3655,21 +3652,20 @@ class QuestHandler(NumericRefHandler):
         lines += self._render_log_entries(shown)
         if len(shown) < len(window) and shown[0].created_at is not None:
             older = len(window) - len(shown)
-            call_args: list[str] = []
+            call_args: dict[str, Any] = {}
             if since_dt is not None:
                 # Echo the resolved instant, not the caller's relative
                 # form — a '7d' re-anchors on every call and the page
                 # would drift under the reader.
-                call_args.append(f"'since': '{_iso_z(since_dt)}'")
-            call_args.append(f"'until': '{_iso_z(_utc_aware(shown[0].created_at))}'")
+                call_args["since"] = _iso_z(since_dt)
+            call_args["until"] = _iso_z(_utc_aware(shown[0].created_at))
             if signal:
-                call_args.append(f"'signal': {signal!r}")
+                call_args["signal"] = signal
             if "limit" in args:
-                call_args.append(f"'limit': {limit}")
+                call_args["limit"] = limit
             lines.append(
-                f"\nnext: get(kind='quest', id={ref.id}, view='logbook', "
-                f"args={{{', '.join(call_args)}}}) — {older} older "
-                f"entr{'y' if older == 1 else 'ies'}"
+                f"\nnext: {render_verb('get', 'quest', id=ref.id, view='logbook', args=call_args)}"
+                f" — {older} older entr{'y' if older == 1 else 'ies'}"
             )
         return "\n".join(lines)
 
@@ -3726,9 +3722,9 @@ class QuestHandler(NumericRefHandler):
             kind = str(kind_raw).strip().lower()
             if kind not in _LITERATURE_KINDS:
                 raise BadInput(
-                    f"args={{'kinds': {kind_raw!r}}}: view='literature' "
+                    f"\"kinds\": {json.dumps(kind_raw, ensure_ascii=False, default=str)}: view='literature' "
                     f"accepts {sorted(_LITERATURE_KINDS)}",
-                    next="get(kind='quest', id=N, view='literature') "
+                    next='get {"path": "quest/get", "id": "<N>", "view": "literature"} '
                     "— or drop kinds for papers and findings",
                 )
             kinds = (kind,)
@@ -3797,17 +3793,17 @@ class QuestHandler(NumericRefHandler):
                 )
             remaining = len(rows) - offset - shown
             if remaining > 0:
-                call_args: list[str] = []
+                call_args: dict[str, Any] = {}
                 if since_dt is not None:
-                    call_args.append(f"'since': '{_iso_z(since_dt)}'")
-                call_args.append(f"'until': '{_iso_z(until_dt)}'")
+                    call_args["since"] = _iso_z(since_dt)
+                call_args["until"] = _iso_z(until_dt)
                 if kind_raw is not None:
-                    call_args.append(f"'kinds': {kinds[0]!r}")
-                call_args.append(f"'offset': {offset + shown}")
+                    call_args["kinds"] = kinds[0]
+                call_args["offset"] = offset + shown
                 lines.append(
-                    f"\nnext: get(kind='quest', id={ref.id}, view='literature', "
-                    f"args={{{', '.join(call_args)}}}) — {remaining} more "
-                    f"linked ref{'s' if remaining != 1 else ''} in the window"
+                    f"\nnext: {render_verb('get', 'quest', id=ref.id, view='literature', args=call_args)}"
+                    f" — {remaining} more linked ref{'s' if remaining != 1 else ''} "
+                    "in the window"
                 )
             return "\n".join(lines)
 
@@ -3882,7 +3878,7 @@ class QuestHandler(NumericRefHandler):
             if hidden > 0:
                 lines.append(
                     f"{indent}    … +{hidden} more — "
-                    f"get(kind={self.kind!r}, id={ref.id}, view='links')"
+                    f"{render_verb('get', self.kind, id=ref.id, view='links')}"
                 )
 
         # Deed ledger + tote (top-level only — a rollup, not per-node noise).
@@ -3919,13 +3915,11 @@ class QuestHandler(NumericRefHandler):
                     render_next_section(
                         [
                             (
-                                "link(kind='todo', id='<todo-id>', "
-                                f"target={handle!r}, rel='serves')",
+                                f"{render_verb('link', 'todo', id='<todo-id>', target=handle, rel='serves')}",
                                 "put a project/goal in this quest's service",
                             ),
                             (
-                                f"put(kind={self.kind!r}, id={ref.id}, text='…', "
-                                "args={'entry': 'observation'})",
+                                f"{render_verb('put', self.kind, id=ref.id, text='…', entry='observation')}",
                                 "record a logbook entry",
                             ),
                         ]
@@ -4089,7 +4083,7 @@ class QuestHandler(NumericRefHandler):
             raise BadInput(
                 f"{unapplied} {verb} not applied by view='roots' — "
                 "the forest is the whole live serves DAG",
-                next="search(kind='quest', view='roots')",
+                next='search {"t": "quest", "view": "roots"}',
             )
         try:
             page_n = int(page)
@@ -4099,7 +4093,7 @@ class QuestHandler(NumericRefHandler):
             raise BadInput(
                 f"page={page!r} is not applied by view='roots' — "
                 "the forest renders whole",
-                next="search(kind='quest', view='roots')",
+                next='search {"t": "quest", "view": "roots"}',
             )
         return self._render_roots_forest()
 
@@ -4135,7 +4129,7 @@ class QuestHandler(NumericRefHandler):
             body += render_next_section(
                 [
                     (
-                        f"put(kind={self.kind!r}, text='a striving worth a career')",
+                        f"{render_verb('put', self.kind, text='a striving worth a career')}",
                         "mint the first quest",
                     ),
                 ]
@@ -4218,11 +4212,11 @@ class QuestHandler(NumericRefHandler):
         body += render_next_section(
             [
                 (
-                    "get(kind='quest', id='qu<id>', view='tree')",
+                    'get {"path": "quest/get", "id": "qu<id>", "view": "tree"}',
                     "roll up one root's servers + deed ledger",
                 ),
                 (
-                    "get(kind='quest', id='/gaps')",
+                    'get {"path": "quest/get", "id": "/gaps"}',
                     "the exploration queue across active quests",
                 ),
             ]
@@ -4241,16 +4235,15 @@ class QuestHandler(NumericRefHandler):
         body += render_next_section(
             [
                 (
-                    f"link(kind='todo', id='<todo-id>', target={handle!r}, "
-                    "rel='serves')",
+                    f"{render_verb('link', 'todo', id='<todo-id>', target=handle, rel='serves')}",
                     "put a project/goal in its service",
                 ),
                 (
-                    f"put(kind={self.kind!r}, id={ref_id}, text='…', args={{'entry': 'hypothesis'}})",
+                    f"{render_verb('put', self.kind, id=ref_id, text='…', entry='hypothesis')}",
                     "add a logbook entry",
                 ),
                 (
-                    f"get(kind={self.kind!r}, id={ref_id}, view='tree')",
+                    f"{render_verb('get', self.kind, id=ref_id, view='tree')}",
                     "roll up its servers + deed ledger",
                 ),
             ]

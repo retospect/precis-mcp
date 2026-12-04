@@ -14,6 +14,7 @@ import argparse
 import json
 import logging
 import sys
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -182,3 +183,95 @@ def test_flag_is_registered() -> None:
     ns = parser.parse_args(["eval", "get(kind='skill', id='toc')", "--json"])
     assert ns.json is True
     assert parser.parse_args(["eval", "x"]).json is False
+
+
+@pytest.mark.parametrize(
+    "command,verb,expected",
+    [
+        (
+            'get {"path": "memory/get", "id": "me1"}',
+            "get",
+            {"kind": "memory", "id": "me1"},
+        ),
+        (
+            'search {"q": "ligand", "t": "paper"}',
+            "search",
+            {"kind": "paper", "q": "ligand"},
+        ),
+        (
+            'create {"path": "memory/put", "title": "café"}',
+            "put",
+            {"kind": "memory", "title": "café"},
+        ),
+        (
+            'destroy {"path": "todo/delete", "id": "td1"}',
+            "delete",
+            {"kind": "todo", "id": "td1"},
+        ),
+        (
+            "put(kind='memory',meta= {'x': 1})",
+            "put",
+            {"kind": "memory", "meta": {"x": 1}},
+        ),
+    ],
+)
+def test_eval_runs_both_call_forms(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+    verb: str,
+    expected: dict[str, Any],
+) -> None:
+    monkeypatch.setattr("precis.tools.mcp_slim._handler_top_level", lambda *_: None)
+    seen: list[dict[str, Any]] = []
+
+    def run(**kwargs: Any) -> str:
+        seen.append(kwargs)
+        return "ok"
+
+    monkeypatch.setattr(eval_cmd, "TOOL_REGISTRY", {verb: {"func": run}})
+    eval_cmd.run(
+        argparse.Namespace(command=command, text=None, text_file=None, json=True)
+    )
+    assert seen == [expected]
+    assert json.loads(capsys.readouterr().out)["ok"]
+
+
+def test_dispatch_eval_text_file(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setattr("precis.tools.mcp_slim._handler_top_level", lambda *_: None)
+    path = tmp_path / "body"
+    path.write_text("line 1\n世界", encoding="utf-8")
+    monkeypatch.setattr(
+        eval_cmd, "TOOL_REGISTRY", {"put": {"func": lambda *, kind, text: text}}
+    )
+    eval_cmd.run(
+        argparse.Namespace(
+            command='create {"path":"memory/put"}', text_file=path, text=None, json=True
+        )
+    )
+    assert json.loads(capsys.readouterr().out)["text"] == "line 1\n世界"
+
+
+@pytest.mark.parametrize(
+    "command,text",
+    [
+        ('get {"path": "memory/get",}', None),
+        ('get {"path": "memory/get"} trailing', None),
+        ('destroy {"path": "memory/put"}', None),
+        ('create {"path": "memory/put", "text": "inline"}', "also separate"),
+    ],
+)
+def test_invalid_dispatch_eval_returns_one_json_error(
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+    text: str | None,
+) -> None:
+    with pytest.raises(SystemExit) as exc:
+        eval_cmd.run(
+            argparse.Namespace(command=command, text=text, text_file=None, json=True)
+        )
+    assert exc.value.code == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["error"] == "CommandParseError" and not result["ok"]

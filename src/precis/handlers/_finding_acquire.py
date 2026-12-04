@@ -161,11 +161,11 @@ def put_acquiring(
         missing.append("provenance=<ref/chunk handle for where this claim came from>")
     if missing:
         raise BadInput(
-            "put(kind='finding', wants=...) requires " + ", ".join(missing),
+            'create {"path": "finding/put", "wants": "<wants>"} requires '
+            + ", ".join(missing),
             next=(
-                "put(kind='finding', title='<short claim title>', "
-                "body='<claim text + setup>', "
-                "wants=[{'doi':'10.1234/xyz'}], provenance='pc42')  "
+                'create {"path": "finding/put", "title": "<short claim title>", "body": "<claim text + setup>", "wants": [{"doi": "10.1234/xyz"}], "provenance": "pc42"}'
+                "  "
                 "— provenance is a top-level arg, not the mint-time "
                 "link=/rel= edge: the ref/chunk handle where this claim "
                 "came from (a research note, the lit-hunt todo, or the "

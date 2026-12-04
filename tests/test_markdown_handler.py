@@ -136,7 +136,7 @@ def test_index_truncated_listing_carries_marker(
     out = handler.get()
     assert "⚠" in out.body
     assert "truncated at 1 file(s)" in out.body
-    assert "search(kind='markdown'" in out.body
+    assert 'search {"t": "markdown"' in out.body
 
 
 # ── overview ─────────────────────────────────────────────────────────
@@ -235,8 +235,8 @@ def test_toc_drill_down_hints_use_markdown_kind_and_round_trip(
     )
     out = runtime.dispatch("get", {"kind": "markdown", "id": "doc/toc"})
     assert "Next:" in out
-    assert "kind='paper'" not in out
-    assert "kind='markdown'" in out
+    assert '"path": "paper/' not in out
+    assert '"path": "markdown/' in out
 
     def _dispatch(verb: str, kwargs: dict[str, object]) -> str:
         return runtime.dispatch(verb, kwargs)
@@ -259,8 +259,8 @@ def test_overview_next_hints_round_trip(runtime: PrecisRuntime, md_root: Path) -
     )
     out = runtime.dispatch("get", {"kind": "markdown", "id": "doc"})
     assert "Next:" in out
-    assert "scope='doc'" in out
-    assert "scope='md" not in out
+    assert '"scope": "doc"' in out
+    assert '"scope": "md' not in out
 
     def _dispatch(verb: str, kwargs: dict[str, object]) -> str:
         return runtime.dispatch(verb, kwargs)
@@ -268,7 +268,7 @@ def test_overview_next_hints_round_trip(runtime: PrecisRuntime, md_root: Path) -
     hints = assert_hints_round_trip(out, _dispatch)
     # The "read one block" hint anchors on the real first-heading
     # position ("Title" is ~0) rather than an unresolvable ~SLUG.
-    assert any("id='doc~0'" in h for h in hints)
+    assert any('"id": "doc~0"' in h for h in hints)
 
 
 def test_raw_view(handler: MarkdownHandler, md_root: Path) -> None:

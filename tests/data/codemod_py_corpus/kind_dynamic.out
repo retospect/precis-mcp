@@ -1,0 +1,11 @@
+from precis.mcpd.verbcall import render_verb
+
+class H:
+    kind = "paper"
+
+    def hint(self, i, verb, k):
+        a = f"{render_verb('get', self.kind, id=i)}"
+        b = f"{render_verb('put', k, id=str(i), text='x')}"
+        c = f"{verb}(kind={k!r})"
+        d = f"{render_verb('get', None, id=str(i))}"
+        return a, b, c, d

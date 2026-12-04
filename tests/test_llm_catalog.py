@@ -397,7 +397,7 @@ class TestHandler:
         h = _handler(store)
         with pytest.raises(NotFound) as excinfo:
             h.get(id="no-such-model-xyz")
-        assert "search(kind='llm', q='no-such-model-xyz')" in str(excinfo.value)
+        assert 'search {"t": "llm", "q": "no-such-model-xyz"}' in str(excinfo.value)
 
     def test_get_provider_slug_points_at_accounts(self, store: Any) -> None:
         """gr581238 — ``id='openrouter'``/``'groq'`` are provider names, not
@@ -414,10 +414,10 @@ class TestHandler:
             h = _handler(store)
             with pytest.raises(NotFound, match="provider") as by_vendor:
                 h.get(id="vendorx-test")
-            assert "id='/accounts'" in str(by_vendor.value)
+            assert '"id": "/accounts"' in str(by_vendor.value)
             with pytest.raises(NotFound, match="provider") as by_name:
                 h.get(id="acct-prov-test")
-            assert "id='/accounts'" in str(by_name.value)
+            assert '"id": "/accounts"' in str(by_name.value)
         finally:
             with store.pool.connection() as conn:
                 conn.execute("DELETE FROM llm_account WHERE name = 'acct-prov-test'")

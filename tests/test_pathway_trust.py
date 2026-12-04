@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 
+from precis.mcpd.verbcall import render_verb
 from tests._autocatpath import needs_engine
 
 needs_engine()
@@ -238,7 +239,7 @@ def test_trust_view_screening_tier_points_at_the_neb_promotion_door(
     assert "promote to neb tier to get a gate" in r.body
     assert "predates" not in r.body
     assert (
-        f"put(kind='structure', id='st{cand.id}', mode='rerun', args={{'tier': 'neb'}})"
+        f"{render_verb('put', 'structure', id=f'st{cand.id}', mode='rerun', tier='neb')}"
     ) in r.body
 
 

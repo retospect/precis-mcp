@@ -9,7 +9,7 @@ record format). Changes from the pilot are below; where they conflict, this file
 Per node, with slug = node path with `/` replaced by `__` (e.g. `rotate__plain-bearing__pin-in-hole`):
 
 1. Write the query text (template below) to `<drafts>/run2/q/<slug>.txt` with the Write tool.
-2. Call `get(kind='perplexity-reasoning', q=<exactly the same text>)`. Note the `[cost: ~$X]` trailer if
+2. Call `get {"path": "perplexity-reasoning/get", "q": "<exactly the same text>"}`. Note the `[cost: ~$X]` trailer if
    visible. Do NOT call more(); the page is folded and you do not need it.
 3. Run (one plain command):
    `python3 <drafts>/pilot/dump_by_query.py <repo> <drafts>/run2 <slug>`
@@ -43,7 +43,7 @@ Record additions vs the pilot format:
 Output: `<drafts>/run2/draft/<batch>.yaml` and `<batch>.log` (`<node id>\t<pplx id>\t<cost>`).
 Quote every YAML string that contains `:` `,` `[` `]` `{` `}` or `#`; the file must load with
 `python3 -c "import yaml,sys; yaml.safe_load(open(sys.argv[1]))" <file>` (run it).
-Hard rules: only precis calls allowed are get(kind='perplexity-reasoning', q=...). No test calls.
+Hard rules: only precis calls allowed are get {"path": "perplexity-reasoning/get", "q": "<q>"}. No test calls.
 No put/edit/tag/link/delete, no deep research, no git. Our own words only.
 
 ## Stage 2: verify (a different agent per batch)

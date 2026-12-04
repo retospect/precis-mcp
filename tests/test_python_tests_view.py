@@ -202,7 +202,12 @@ def test_tests_view_prints_run_invocation(handler: PythonHandler) -> None:
 
 def test_tests_view_hints_round_trip(handler: PythonHandler) -> None:
     body = handler.get(id="r::pkg.core.target", view="tests").body
-    assert_hints_round_trip(body, lambda verb, kw: getattr(handler, verb)(**kw).body)
+
+    def dispatch(verb: str, kwargs: dict) -> str:
+        kwargs.pop("kind", None)  # the handler is already the kind
+        return getattr(handler, verb)(**kwargs).body
+
+    assert_hints_round_trip(body, dispatch)
 
 
 def test_tests_view_never_executes(

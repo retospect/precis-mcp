@@ -14,7 +14,7 @@ answers:
   - how do I search inside one paper for a passage?
   - how do I get a paper whose DOI isn't indexed yet?
   - how do I resolve a journal/volume/page/year citation to a paper?
-applies-to: get/search/tag/link (kind='paper')
+applies-to: paper/get, paper/tag, paper/link, search of paper
 status: active
 tags: [addressing, workflow]
 kinds: [paper]
@@ -31,11 +31,11 @@ chunk handles `pc<id>` (e.g. `pc512`).
 ## I have a DOI — how do I read the paper?
 
 ```python
-get(kind="paper", id="pa40")  # full overview, by handle
-get(kind="paper", id="pa40", view="toc")  # TOC — the whole-paper map
-get(kind="paper", id="pa40", q="NOx")  # passages inside the paper (find-in-ref)
-get(kind="paper", id="10.1038/nature10352", view="abstract")  # DOI + view = kwarg only
-get(kind="paper", id="10.1038/nature10352", view="toc")
+get {"path": "paper/get", "id": "pa40"}  # full overview, by handle
+get {"path": "paper/get", "id": "pa40", "view": "toc"}  # TOC — the whole-paper map
+get {"path": "paper/get", "id": "pa40", "q": "NOx"}  # passages inside the paper (find-in-ref)
+get {"path": "paper/get", "id": "10.1038/nature10352", "view": "abstract"}  # DOI + view = kwarg only
+get {"path": "paper/get", "id": "10.1038/nature10352", "view": "toc"}
 ```
 
 The handle is the thing to keep. The DOI is a *lookup key* for papers
@@ -45,7 +45,7 @@ DOI suffixes can contain `/`, so DOI + view needs the `view=` kwarg — the
 
 ## Check whether the library holds a DOI without queuing ingest
 
-`get(kind="paper", id="<DOI or handle>", view="lookup")` checks stored
+`get {"path": "paper/get", "id": "<DOI or handle>", "view": "lookup"}` checks stored
 holdings without queuing ingest or marking worker processing. It reports a
 held handle (possibly a stub) or not held. Pass `id=[...]` to check a batch.
 
@@ -54,7 +54,7 @@ held handle (possibly a stub) or not held. Pass `id=[...]` to check a batch.
 A `get` naming a `view=` is a read of stored data: on a well-formed
 unheld DOI it answers `not held` — there is nothing to render — and
 mints nothing. Check first whether a published or preprint version of
-the same work is already held (`search(kind="paper", q="<title>")`) so
+the same work is already held (`search {"t": "paper", "q": "<title>"}`) so
 you do not ingest a duplicate.
 
 <!-- write -->
@@ -66,7 +66,7 @@ that already failed inside the 24h window reports its failure instead of
 requeueing. The worker verifies the DOI against Semantic Scholar / the
 DOI registries before minting. Retry the original read (with its
 `view=`) once the paper is held. The write-side
-`put(kind="paper", args={"doi": …})` mints the stub directly and pins it to the
+`create {"path": "paper/put", "doi": "<doi>"}` mints the stub directly and pins it to the
 open-access fetch pass (no fetch runs inside either call).
 
 An explicit `view=` never queues (`meta`, `text`, `body`, `full`
@@ -78,30 +78,30 @@ fetch leg: at most 5 mints per batch `get`, a fleet-wide 50 per rolling
 24h (`PRECIS_GET_DOI_QUEUE_DAILY`), and no queue for a DOI whose paper was
 deleted or on a read-only serve. Past the daily bound the `get` answers
 `not ingested; daily get-queue cap reached` — resubmit with
-`args={"queue": "explicit"}` (the unbounded-explicit lane, like `put`) or
-use `put(kind="paper", args={"doi": …})`. The flag lifts the daily cap only. A
-batch over the per-call mint bound asks for `args={"confirm_bulk": True}`
+`"queue": "explicit"` (the unbounded-explicit lane, like `paper/put`) or
+use `create {"path": "paper/put", "doi": "<doi>"}`. The flag lifts the daily cap only. A
+batch over the per-call mint bound asks for `"confirm_bulk": true`
 up front and includes `"queue": "explicit"` if you used the bypass.
 With `q=`, the call can queue up to five jobs before reporting
 capped IDs; retry those in batches of at most five.
 
 ```python
-get(kind="paper", id="10.1126/sciadv.aeh2779")  # → queued ingest job jo<N>
-get(kind="paper", id="10.1126/sciadv.aeh2779")  # retry the original read (view= ok) once held
+get {"path": "paper/get", "id": "10.1126/sciadv.aeh2779"}  # → queued ingest job jo<N>
+get {"path": "paper/get", "id": "10.1126/sciadv.aeh2779"}  # retry the original read (view= ok) once held
 ```
 
-If the queue answer ends with a `get(kind='job', id=N)` link, follow it
+If the queue answer ends with a `get {"path": "job/get", "id": "<N>"}` link, follow it
 for the job's status. If it shows no link, the token cannot read jobs —
 wait a few minutes and retry the original paper read.
 
-`put(kind="paper", args={"doi": …})` is the same stub + fetch queue from the write
+`create {"path": "paper/put", "doi": "<doi>"}` is the same stub + fetch queue from the write
 side — use it when you want the paper ingested, not just looked up.
 <!-- /write -->
 
 ## I only have a citation string (journal, volume, page, year)
 
 ```python
-put(kind="paper", args={"citation": "Phys. Rev. B 47, 558 (1993)"})
+create {"path": "paper/put", "citation": "Phys. Rev. B 47, 558 (1993)"}
 ```
 
 The corpus is checked first for a unique compatible journal, volume, first
@@ -114,7 +114,7 @@ A single full match on year, volume, first page or article number, and
 journal is stubbed by its DOI. When the citation includes a page or article
 number, issue front matter such as mastheads scores lower. Weaker or tied
 matches with a positive score return candidates with a `conf=` score.
-Verify a candidate before using `put(kind="paper", args={"doi": "<its DOI>"})`.
+Verify a candidate before using `create {"path": "paper/put", "doi": "<its DOI>"}`.
 For a no-match result, including an all-zero score list, search the corpus
 by title or look up the title with Semantic Scholar.
 Starting from something thinner — a conference title, byline or abstract
@@ -129,16 +129,16 @@ paste it back into the next call. Don't reconstruct a slug from an
 author + year + title; search for the paper and copy the handle:
 
 ```python
-search(kind="paper", q="<author or topic>")  # → rows carry pa<id>/pc<id>
-get(kind="paper", id="<DOI>", view="lookup")  # DOI of a held paper → its handle
+search {"t": "paper", "q": "<author or topic>"}  # → rows carry pa<id>/pc<id>
+get {"path": "paper/get", "id": "<DOI>", "view": "lookup"}  # DOI of a held paper → its handle
 ```
 
 Holding several ids, pass them at once:
-`get(kind='paper', id=['pa1', 'pa2', 'paper-slug'])` returns one compact
+`get {"path": "paper/get", "id": ["pa1", "pa2", "paper-slug"]}` returns one compact
 block per id (handle, title, byline/venue, block count; ≤50, a missing id
 is a `not found` line, not a failed call). `view=` maps the single-id view
 over the batch (`view='abstract'` for each), `view='status'` gives the
-`search(view='status', ids=[…])` table, and `pc<id>` elements render their
+`search {"view": "status", "ids": []}` table, and `pc<id>` elements render their
 chunks — a list of chunk handles reads several blocks in one call.
 
 ## Find a paper by topic
@@ -146,20 +146,18 @@ chunks — a list of chunk handles reads several blocks in one call.
 ## I don't know any slugs — find papers by keyword
 
 ```python
-search(kind="paper", q="photocatalytic NOx reduction")
-search(
-    kind="paper", q="photocatalytic NOx reduction", page_size=20
-)  # default 25 papers, max 100
+search {"t": "paper", "q": "photocatalytic NOx reduction"}
+search {"t": "paper", "q": "photocatalytic NOx reduction", "page_size": 20}  # default 25 papers, max 100
 ```
 
 When the result set exceeds one page, narrow by keyword navigation:
-`search(kind='paper', q='photocatalytic NOx reduction', view='toc')`.
+`search {"t": "paper", "q": "photocatalytic NOx reduction", "view": "toc"}`.
 Follow the keyword-filter calls to smaller sets. Or re-issue more specifically
 (add a distinctive term, `scope=`, `exclude`) or less specifically (drop a
 term, widen `queries=`).
 
 Each row is one paper — the best hit's chunk handle `pc<chunk_id>`
-(paste back into `get`/`link`), a `+N` count of that paper's other
+(paste back into `paper/get`/`paper/link`), a `+N` count of that paper's other
 hits, the paper's `pa<id>` + cite key, year and title, and the best
 chunk's keywords; order is the relevance signal.
 `unique_per='chunk'` (implied by `scope=`) returns one row per matching
@@ -171,9 +169,9 @@ When one phrasing isn't finding it, escalate (details in
 
 ```python
 # Broad: fuse rephrasings + hypothetical-answer passages in one call
-search(kind="paper", q="…", args={"queries": ["…", "…"], "answers": ["…"]})
+search {"t": "paper", "q": "…", "queries": ["…", "…"], "answers": ["…"]}
 # Deep: async triage campaign — returns a job handle, poll for the curated result
-search(kind="paper", q="…", args={"good": True})  # → poll get(kind='job', id=…)
+search {"t": "paper", "q": "…", "good": true}  # → poll get {"path": "job/get", "id": "<id>"}
 ```
 
 The default free-text `q=` search matches paper **bodies** and folds
@@ -187,8 +185,8 @@ more reliable.
 ## I know the title (or an author) — get the record, not body hits
 
 ```python
-search(kind="paper", args={"title": "attention is all you need"})  # → the paper record
-search(kind="paper", args={"author": "Vaswani"})  # → papers with that author
+search {"t": "paper", "title": "attention is all you need"}  # → the paper record
+search {"t": "paper", "author": "Vaswani"}  # → papers with that author
 ```
 
 `title=` / `author=` return paper **records** — one row per paper, each
@@ -196,8 +194,7 @@ leading with the `pa<id>` handle plus a one-line citation — not body-block
 hits. They match the structured `refs.title` (trigram + full-text) and
 `refs.authors` byline directly, held copies first, so an exact title or a
 bare surname lands the paper *itself* rather than other papers that merely
-mention those words. Each result row hands you a `get(id='pa<id>',
-view='bibtex')` cite path and a `view='toc'` read path. Use these instead
+mention those words. Each result row hands you a `get {"path": "paper/get", "id": "pa<id>", "view": "bibtex"}` cite path and a `view='toc'` read path. Use these instead
 of `q=` whenever you already know the byline; fall back to `q=` for topic
 search. (Pass one of `title=`/`author=`, not both.)
 
@@ -215,7 +212,7 @@ Ref-level filters compose here the same way they do on the listings —
 scope all narrow the records returned:
 
 ```python
-search(kind="paper", args={"title": "catalyst screening", "unread": True})
+search {"t": "paper", "title": "catalyst screening", "unread": true}
 ```
 
 Args the record listing can't express — `q=`, `scope=`, `mode=`,
@@ -228,7 +225,7 @@ filter; a dispatch scope can't respell, so the hint says to re-add it.
 ## Fix a wrong or missing author
 
 ```python
-get(kind="paper", id="pa40", view="authors")  # position, source, links, verified tick
+get {"path": "paper/get", "id": "pa40", "view": "authors"}  # position, source, links, verified tick
 ```
 
 `view='authors'` renders one row per byline position — identity links,
@@ -241,11 +238,9 @@ the tier that wrote it, a `✓ verified` mark. Fixing a byline
 ## Where does any paper mention this specific string?
 
 ```python
-search(kind="paper", q="LiBF4", mode="lexical")  # exact token, FTS only — no embedding
-search(kind="paper", q="LiBF4")  # hybrid also floats rare tokens high
-search(
-    kind="paper", q="10.1038/nature10352"
-)  # finds papers citing this DOI in body text
+search {"t": "paper", "q": "LiBF4", "mode": "lexical"}  # exact token, FTS only — no embedding
+search {"t": "paper", "q": "LiBF4"}  # hybrid also floats rare tokens high
+search {"t": "paper", "q": "10.1038/nature10352"}  # finds papers citing this DOI in body text
 ```
 
 `mode='lexical'` pins the search to the Postgres full-text leg (no
@@ -254,7 +249,7 @@ numeric like `1.523 eV`, where embeddings blur the match. Note it's the
 `english` FTS config, so it stems and drops stop-words — precise on rare
 tokens, **not** a verbatim substring grep. Default hybrid also ranks rare
 tokens high, so either works for a unique string. Searching a DOI this way
-finds *citing* papers; use `get(kind='paper', id='<DOI>', view='full')` to read the
+finds *citing* papers; use `get {"path": "paper/get", "id": "<DOI>", "view": "full"}` to read the
 paper itself. A `q=` that *is* a bare DOI short-circuits to the held
 paper's record — honouring the call's ref-level filters, so on a cohort
 search (`unread`, an id bound, a `cited=`/`uncited=` scope) a filtered
@@ -270,8 +265,8 @@ stays unfindable repairs in place (`title=`, `authors=`, `doi=`, `year=`,
 
 See [[precis-paper-ref-help]] — identifier repair, `merge_into`,
 `redirect_to`, `retire`, the body doors (`drop_body`/`move_body_to`/
-`split_body`/`clear_abstract`), `clear_stamp`, and `put` with
-`args={'pdf_url': …}` to attach a legal open copy to a body-less stub or
+`split_body`/`clear_abstract`), `clear_stamp`, and `paper/put` with
+`"pdf_url": "<pdf_url>"` to attach a legal open copy to a body-less stub or
 replace a short held preview with the full paper.
 No fetchable copy? A person can also hand-drop the PDF into the papers
 inbox — named `pa<id>.pdf` it folds into a body-less stub
@@ -280,7 +275,7 @@ inbox — named `pa<id>.pdf` it folds into a body-less stub
 ## Convert a misfiled slide deck to a presentation
 
 ```python
-edit(kind="paper", id="pa123", args={"convert_to": "pres", "reason": "slide deck"})
+create {"path": "paper/edit", "id": "pa123", "convert_to": "pres", "args_reason": "slide deck"}
 ```
 
 `dry_run=True` previews without writing. The held PDF must be available
@@ -322,13 +317,13 @@ removes incoming `supersedes` edges, and records the restoration. A live ref is
 an explicit no-op. Garden-merged refs are refused: use the returned
 `precis garden undo <merge-id>` command to restore their original links.
 A plain retired ref instead uses
-`edit(kind='paper', id='pa509714', args={'retire': False, 'reason': 'undo retirement'})`.
+`create {"path": "paper/edit", "id": "pa509714", "retire": false, "args_reason": "undo retirement"}`.
 
 This is a limited un-merge: identifiers, body/PDF, bibliography references and
 ordinary links stay where the merge put them. Audit history stays intact.
 It does not reject a source, refresh from DOI, or move identifiers back.
 
-`edit`, `link`, `put` and `tag` calls that follow a superseded handle announce
+`paper/edit`, `paper/link`, `paper/put` and `paper/tag` calls that follow a superseded handle announce
 the actual target once in each response's hint footer:
 `[info] resolved pa509714 -> pa512121 (superseded)`.
 Reads keep a cooled-down `was merged into pa512121` note in the footer.
@@ -339,7 +334,7 @@ Deleting a superseded handle refuses and names the survivor's delete call.
 ## Does a search hit in SI text cite the SI or the paper?
 
 ```python
-put(kind="paper", id="smith2023", mode="fetch-si")  # queue the SI fetch
+create {"path": "paper/put", "id": "smith2023", "mode": "fetch-si"}  # queue the SI fetch
 ```
 
 This only **queues**: the fetch worker's next tick looks for the SI
@@ -351,7 +346,7 @@ Records on the paper: `meta.si_checked_at`, `si_found` (candidates),
 `si_fetched` (PDFs queued), `si_misses` (`{url, source, reason}` —
 `cloudflare_403` is a recorded miss, never retried around), `si_skipped`
 (non-PDF files not ingested), and one `si_found` / `si_none` /
-`si_blocked` / `si_error` row in `get(view='log')`. A paper with no SI
+`si_blocked` / `si_error` row in `get {"path": "paper/get", "id": "<id>", "view": "log"}`. A paper with no SI
 is not re-checked until you call again; a check cut short by budget or
 transient failure retries up to 3 times.
 
@@ -366,7 +361,7 @@ carrying `meta.role='supplement'`); its chunks are searchable like any
 body text and it carries no DOI of the parent's. **An SI ref cites as its
 parent:** a search hit in SI text reads `SI of <parent> — cite as
 <parent>`, and a `pc<id>`/`pa<id>` handle of the SI exports as the
-parent's citation. `get(id=<parent>)` lists its SI refs; `get(id=<SI>)`
+parent's citation. `get {"path": "paper/get", "id": "<parent>"}` lists its SI refs; `get {"path": "paper/get", "id": "<SI>"}`
 names its parent. To attach an SI PDF by hand, inbox it with a sidecar
 `role: supplement` and `ref_id` = the parent; to supply the PDF for a
 wanted stub, inbox it named by the stub's handle (`pa<id>.pdf` or
@@ -378,8 +373,7 @@ linking on `/account` — asa queues it and replies with the handle. One
 `pa<id>` requests the same stub fold; multiple handles are refused as
 ambiguous.
 To declare an existing record as an SI after the fact:
-`edit(kind="paper", id="<si handle>", mode="replace",
-args={"supplement_of": "<parent slug or paN>"})`; refuses when the record
+`create {"path": "paper/edit", "id": "<si handle>", "supplement_of": "<parent slug or paN>"}`; refuses when the record
 is already an SI, holds its own DOI, or the parent is itself an SI. Draft
 exports cite an SI record as its parent with an SI postnote
 (`\cite[SI]{parent}` in LaTeX, `\cites{a}[SI]{parent}` in a group,
@@ -389,7 +383,7 @@ exports cite an SI record as its parent with an SI postnote
 ## What if there are more hits than I see?
 
 ```python
-search(kind="paper", q="photocatalytic NOx reduction selectivity", page_size=20)
+search {"t": "paper", "q": "photocatalytic NOx reduction selectivity", "page_size": 20}
 ```
 
 Search returns a bounded top-N set, not continuation pages. Navigate it with
@@ -399,11 +393,10 @@ or reduce `page_size=`: `precis-search-help`.
 ## How many papers? Is ingestion landing full text?
 
 ```python
-search(kind="paper", view="count")                                  # total
-search(kind="paper", view="count", tags=["STUDYTYPE:review"],
-       args={"group_by": "tag:STUDYTYPE", "since": "2026-10-01"})   # filtered + facets
-search(kind="paper", view="count", args={"group_by": "fulltext"})   # full-text vs thin-text vs card-only vs stub + passages
-search(kind="paper", view="ingest", args={"days": 14})              # landings per UTC day
+search {"t": "paper", "view": "count"}                                  # total
+search {"t": "paper", "view": "count", "tags": ["STUDYTYPE:review"], "group_by": "tag:STUDYTYPE", "since": "2026-10-01"}   # filtered + facets
+search {"t": "paper", "view": "count", "group_by": "fulltext"}   # full-text vs thin-text vs card-only vs stub + passages
+search {"t": "paper", "view": "ingest", "days": 14}              # landings per UTC day
 ```
 
 `view='count'` = the numeric-ref count view (`precis-search-help`).
@@ -419,8 +412,8 @@ or `view='count'` is the filterable door for those.
 ## Which of these papers are full text, abstract-card only, or stubs?
 
 ```python
-search(kind="paper", view="status", args={"ids": ["pa123", "wang2020state"]})
-get(kind="paper", id="pa123", view="status")   # same table, one paper
+search {"t": "paper", "view": "status", "ids": ["pa123", "wang2020state"]}
+get {"path": "paper/get", "id": "pa123", "view": "status"}   # same table, one paper
 ```
 
 `view='status'` (up to 200 handles/slugs/DOIs): one row per *input* id,
@@ -444,8 +437,8 @@ chunks, body count, and breakdowns by `chunk_kind` and `section_path`
 tail:
 
 ```python
-get(kind="paper", id="pa5044", view="chunks")
-get(kind="paper", id=["pa5044", "pa31"], view="chunks")
+get {"path": "paper/get", "id": "pa5044", "view": "chunks"}
+get {"path": "paper/get", "id": ["pa5044", "pa31"], "view": "chunks"}
 ```
 
 ## Filter a paper search to a cohort — serves, links, venue, stamps
@@ -453,8 +446,8 @@ get(kind="paper", id=["pa5044", "pa31"], view="chunks")
 To filter a paper search to a quest's servers / to full text only:
 
 ```python
-search(kind="paper", q="ammonia", args={"serves": "quest:164903"})
-search(kind="paper", q="ammonia", args={"serves": "quest:164903", "has_fulltext": True})
+search {"t": "paper", "q": "ammonia", "serves": "quest:164903"}
+search {"t": "paper", "q": "ammonia", "serves": "quest:164903", "has_fulltext": true}
 ```
 
 To list papers by their link neighbourhood — inbound-linked from a
@@ -462,14 +455,14 @@ kind, or lacking a link to a kind (`tags=` then filters the
 `linked_from` side, not the papers):
 
 ```python
-search(kind="paper", args={"linked_from": "memory", "lacks": "finding"})
+search {"t": "paper", "linked_from": "memory", "lacks": "finding"}
 ```
 
 Add `tags=[...]` to narrow the linking side — e.g. a `SPACE:` tag
 filters the memories that link, not the papers.
 
 No `q=` gives a paged listing; `view='count'` the filtered total. The
-same `args=` cohort keys compose there — `serves`, `linked_from`/`lacks`,
+same cohort arguments compose there — `serves`, `linked_from`/`lacks`,
 `stamp`, `record_type`, `has_fulltext`, `min_quartile`, `unread`,
 `ingested_after`/`ingested_before`, `id_min`/`id_max` — and args the
 count can't express (`chunk_kind`, ranking/paging knobs) refuse instead
@@ -481,8 +474,8 @@ source stats, loaded into `venue_metrics` by `precis venue-metrics`
 and stays out):
 
 ```python
-search(kind="paper", q="ammonia", args={"min_quartile": "Q1"})   # Q1 venues only
-search(kind="paper", q="ammonia", args={"min_quartile": "Q2"})   # Q1 or Q2
+search {"t": "paper", "q": "ammonia", "min_quartile": "Q1"}   # Q1 venues only
+search {"t": "paper", "q": "ammonia", "min_quartile": "Q2"}   # Q1 or Q2
 ```
 
 `min_quartile` joins the paper's `meta.issn` to the venue's **latest**
@@ -497,10 +490,10 @@ To keep only chunks of one body kind — e.g. table-chunk hits across
 the corpus, the search-side companion to `view='tables'`:
 
 ```python
-search(kind="paper", q="sticking prefactor", args={"chunk_kind": "table"})
+search {"t": "paper", "q": "sticking prefactor", "chunk_kind": "table"}
 ```
 
-`args={'chunk_kind': …}` takes one slug or a list from the
+`"chunk_kind": "<chunk_kind>"` takes one slug or a list from the
 `chunk_kinds` catalogue (`paragraph`, `table`, `caption`, `equation`,
 `figure`, …), implies the per-chunk hit shape like `scope=`, and
 refuses an unknown slug with the valid list.
@@ -510,21 +503,20 @@ the `refs.meta` keys a pass writes to stop re-claiming a paper
 (`s2_enrich_failed`, `s2_enriched_at`, …):
 
 ```python
-search(kind="paper", args={"stamp": "s2_enrich_failed"})
+search {"t": "paper", "stamp": "s2_enrich_failed"}
 ```
 
 With no `q=` this is a paged listing — handle, truncated stamp value,
 title — with the cohort total in the headline; with `q=` it restricts
-the hits to stamped papers. `edit(kind='paper', id=…,
-args={'clear_stamp': '<key>'})` (precis-paper-ref-help) removes the
+the hits to stamped papers. `create {"path": "paper/edit", "id": "<id>", "clear_stamp": "<key>"}` (precis-paper-ref-help) removes the
 stamp to re-open the pass.
 
 ## Find open-access papers or papers with an arXiv ID
 
 ```python
-search(kind="paper", q="photocatalysis", tags=["ACCESS:open"])
-search(kind="paper", tags=["ACCESS:arxiv"])
-search(kind="paper", view="count", tags=["ACCESS:open", "!ACCESS:arxiv"])
+search {"t": "paper", "q": "photocatalysis", "tags": ["ACCESS:open"]}
+search {"t": "paper", "tags": ["ACCESS:arxiv"]}
+search {"t": "paper", "view": "count", "tags": ["ACCESS:open", "!ACCESS:arxiv"]}
 ```
 
 `ACCESS:arxiv` matches stored arXiv identifiers, including arXiv DOI and
@@ -532,7 +524,7 @@ paper-ID aliases and legacy arXiv metadata. `ACCESS:open` includes those
 papers and papers whose `meta.openalex.oa_status` is gold, green, hybrid,
 diamond or bronze. These read-only markers reflect the current metadata.
 They describe public availability. Check the specific version's licence
-before redistributing text or chunks. Add `args={"has_fulltext": True}`
+before redistributing text or chunks. Add `"has_fulltext": true`
 to require a locally indexed body.
 
 ## List unread papers / papers ingested since a date
@@ -544,14 +536,14 @@ and/or bound by *ingest* time — a recurring's daily sweep or a retro
 backlog walk:
 
 ```python
-search(kind="paper", args={"unread": True, "ingested_after": "2026-11-12"})
-search(kind="paper", tags=["area:nanoreactor"], args={"unread": True})
-search(kind="paper", q="photocatalysis", args={"unread": True})
-search(kind="paper", args={"unread": True, "queries": ["nitrate ammonia"]})  # ranked over the cohort
+search {"t": "paper", "unread": true, "ingested_after": "2026-11-12"}
+search {"t": "paper", "tags": ["area:nanoreactor"], "unread": true}
+search {"t": "paper", "q": "photocatalysis", "unread": true}
+search {"t": "paper", "unread": true, "queries": ["nitrate ammonia"]}  # ranked over the cohort
 ```
 
 `unread` is paper-only (`False` keeps only read papers); a hidden note
-(`delete` `args={'comment': K}`) re-opens the paper. `ingested_after`/
+(`paper/delete` with `"comment": "<K>"`) re-opens the paper. `ingested_after`/
 `ingested_before` take ISO dates/timestamps and bound the **landing**
 stamp — first body chunk, ref-mint for card-only stubs (`since=`/
 `until=` bound ref mint, `after=`/`before=` publish year) — so a stub
@@ -562,7 +554,7 @@ restricts ranked hits to the cohort; `view='count'` totals.
 
 The listing orders by ref id newest-first and pages by keyset, not
 `page=`/`offset=` (both refuse): the `next:` row re-issues the same
-call with `args={'id_max': <last id − 1>}` added, so a backlog deeper
+call with `"id_max": "<last id − 1>"` added, so a backlog deeper
 than `page_size` (≤100) still walks — `id_min`/`id_max` on their own
 are also a plain "papers since id N" listing. Every filter on the call
 (tags, cohort args, `exclude=`, year/created windows) rides the
@@ -578,9 +570,9 @@ a hint never widens a filtered sweep.
 ## Only papers published after / before a year
 
 ```python
-search(kind="paper", q="solid-state batteries", after=2019)  # 2019→present
-search(kind="paper", q="solid-state batteries", before=2015)  # up to 2015
-search(kind="paper", q="solid-state batteries", after=2019, before=2023)  # 2019–2023
+search {"t": "paper", "q": "solid-state batteries", "after": 2019}  # 2019→present
+search {"t": "paper", "q": "solid-state batteries", "before": 2015}  # up to 2015
+search {"t": "paper", "q": "solid-state batteries", "after": 2019, "before": 2023}  # 2019–2023
 ```
 
 `after=` / `before=` are **inclusive publication-year bounds** (the
@@ -601,16 +593,16 @@ search hit, a citation, a TOC row)? Skip the map and read it in
 context directly.
 
 ```python
-get(kind="paper", id="pa40", view="toc")  # whole-paper survey start
-get(kind="paper", id="pa40", view="summaries")  # per-chunk gloss + keywords
-get(kind="paper", id="pa40~49..151", view="summaries")  # inclusive chunk range
-get(id="pc512")  # single block by chunk handle
-get(id="pc512", extent="fisheye")  # a known block + its surrounding context
-get(kind="paper", id="pa40", view="abstract")
-get(kind="paper", id="pa40")  # full overview
-get(kind="paper", id="pa40/toc")  # path form = view='toc'
-get(kind="paper", id="<slug>~63..89")  # drill a slug range
-get(kind="paper", id="<slug>~63..89", view="toc")  # sub-TOC of a range
+get {"path": "paper/get", "id": "pa40", "view": "toc"}  # whole-paper survey start
+get {"path": "paper/get", "id": "pa40", "view": "summaries"}  # per-chunk gloss + keywords
+get {"path": "paper/get", "id": "pa40~49..151", "view": "summaries"}  # inclusive chunk range
+get {"path": "paper/get", "id": "pc512"}  # single block by chunk handle
+get {"path": "paper/get", "id": "pc512", "extent": "fisheye"}  # a known block + its surrounding context
+get {"path": "paper/get", "id": "pa40", "view": "abstract"}
+get {"path": "paper/get", "id": "pa40"}  # full overview
+get {"path": "paper/get", "id": "pa40/toc"}  # path form = view='toc'
+get {"path": "paper/get", "id": "<slug>~63..89"}  # drill a slug range
+get {"path": "paper/get", "id": "<slug>~63..89", "view": "toc"}  # sub-TOC of a range
 ```
 
 TOC rows are drillable: each row leads with the block handle (`pc<id>`,
@@ -638,17 +630,16 @@ Views: `lookup`, `abstract`, `toc`, `summaries`, `tables`, `figures`, `measures`
 paper's own reference list), `bibtex` (`cite/bib`), `ris` (`cite/ris`),
 `endnote` (`cite/endnote`), `links`, `raw` (the stored record — every
 column plus the `meta` JSON; an oversized value elides and
-`args={'meta_key': '<key>'}` serves it whole), `claims`, `authors`,
+`"meta_key": "<key>"` serves it whole), `claims`, `authors`,
 `comments` (the note timeline — see Add a note to a paper),
 `corrections` (human/inferred fixes of glyph-damaged passages — see
-[[precis-glyph-correction-help]]; recorded with `put(id='pa…',
-args={'correction': {…}})`),
+[[precis-glyph-correction-help]]; recorded with `create {"path": "paper/put", "id": "pa…", "correction": {}}`),
 `ops` (full-state JSON dump — see precis-paper-ref-help), `pdf_link`
 (signed download URL for the held PDF — see precis-paper-ref-help). The
 `view=` kwarg and `slug/<view>` path are equivalent (except for DOIs — see
 above). All are ref-level except `sentences`, which is chunk-scoped: a
 `pc<id>` chunk handle takes no other `view=` —
-`get(id='pc512', view='abstract')` is refused; use the paper handle
+`get {"path": "paper/get", "id": "pc512", "view": "abstract"}` is refused; use the paper handle
 (`pa<id>`) for every view but `'toc'` and `'summaries'` (which also
 scope to `pa<id>~N..M`) and `'sentences'` (which needs the chunk —
 `id='pc512'` or `pa<id>~N`).
@@ -663,21 +654,21 @@ rows you cite back as `pc<id> row R col C`. A big table ingest split
 into consecutive chunks stays one `T<n>` — continuations are labelled
 `T1 (part 2)` and share the caption. A table chunk that isn't a
 well-formed pipe grid renders raw rather than being guessed at.
-`args={'table': 2}` (or a `pc` handle) renders one table;
-`args={'match': 'sticking prefactor'}` keeps tables whose header,
+`"table": 2` (or a `pc` handle) renders one table;
+`"match": "sticking prefactor"` keeps tables whose header,
 caption or row labels hold any of the words. With no
 `chunk_kind='table'` chunks at all, the view instead lists body chunks
 that look like labeled tables (`Table <n>` caption — including
 `**Table 2** …` and `Table S1:` — or a pipe grid) with their `pc`
-handles. Read a chunk directly with `get(id='pc…')`. The fallback lists
+handles. Read a chunk directly with `get {"path": "paper/get", "id": "pc…"}`. The fallback lists
 up to 12 matches in body order. If more matches exist, follow the
-`Next:` call with `args={'after_ord': N}` to list the next page.
+`Next:` call with `"after_ord": "<N>"` to list the next page.
 
 The **Needs refinement** warning means the extracted text refers to pages
 beyond the held PDF. Treat its extracted tables as untrusted and follow the
 repair steps in [[precis-paper-ref-help]]. When a second reading is stored,
-`args={'reading': 'vision'}` lists its zero-based PDF page indices and
-`args={'reading': 'vision', 'page': N}` opens one page's independent
+`"reading": "vision"` lists its zero-based PDF page indices and
+`"reading": "vision", "page": "<N>"` opens one page's independent
 image-based reading with provenance. Use the vision selector on its own.
 
 `view='measures'` lists outputs grouped by table (`T<n>`), then prose,
@@ -685,13 +676,13 @@ with the same eligibility as default paper-scoped measure search. It
 matches the paper as subject or anchor owner and includes flagged outputs
 with their `escalated: <rule>` reasons. `view='tables'` counts unsuperseded
 outputs anchored in each table chunk.
-Read a result with `get(kind='measure', id=…)` for its table-cell anchor.
+Read a result with `get {"path": "measure/get", "id": "<id>"}` for its table-cell anchor.
 
 ```python
-get(kind="paper", id="pa40", view="tables")
-get(kind="paper", id="pa40", view="tables", args={"table": 2})
-get(kind="paper", id="pa40", view="tables", args={"match": "sticking"})
-get(kind="paper", id="pa40", view="measures")
+get {"path": "paper/get", "id": "pa40", "view": "tables"}
+get {"path": "paper/get", "id": "pa40", "view": "tables", "table": 2}
+get {"path": "paper/get", "id": "pa40", "view": "tables", "match": "sticking"}
+get {"path": "paper/get", "id": "pa40", "view": "measures"}
 ```
 
 ## Number a chunk's sentences for a measure anchor
@@ -699,17 +690,16 @@ get(kind="paper", id="pa40", view="measures")
 ## Which sentence is 's3' on this chunk?
 
 `view='sentences'` is the chunk-scoped numbered-sentence read, built for
-verifying a measure anchor before writing it: `get(id='pc512',
-view='sentences')` (or `get(id='pa40~63', view='sentences')`, the path
-form `get(id='pa40~63/sentences')`, or a `~A..B` range) renders the
+verifying a measure anchor before writing it: `get {"path": "paper/get", "id": "pc512", "view": "sentences"}` (or `get {"path": "paper/get", "id": "pa40~63", "view": "sentences"}`, the path
+form `get {"path": "paper/get", "id": "pa40~63/sentences"}`, or a `~A..B` range) renders the
 block split into sentence spans by the anchor
 splitter, one `s<N>: …` line per span, numbered from `s0` per chunk.
-The path form routes without `kind=` too — `get(id='pc512/sentences')`
+The path form works on a chunk handle too — `get {"path": "paper/get", "id": "pc512/sentences"}`
 self-identifies. The `s<N>` you see is the `span` a measure anchor
 names — `anchor={'chunk': 'pc512', 'anchor_scheme': 'sentence', 'span': 's2'}`.
 On the paper handle alone it refuses and names the chunk-addressed call —
 sentence spans are per-chunk. When a page reaches the response budget,
-follow the printed `rest: get(id='pa40~63/sentences/s40..80')` window to
+follow the printed `rest: get {"path": "paper/get", "id": "pa40~63/sentences/s40..80"}` window to
 continue with the original numbering. Use `s40..` to read from s40 to
 the end of the chunk. If one sentence exceeds the page budget, the read
 marks it as an excerpt and continues with the following sentence. Verify
@@ -721,8 +711,8 @@ Recipe and write path: `precis-measure-help` §Evidence.
 ## Where does this paper discuss X?
 
 ```python
-search(kind="paper", q="Z-scheme", scope="pa40")  # scope by handle
-search(kind="paper", q="Z-scheme band alignment", scope="pa40", page_size=10)
+search {"t": "paper", "q": "Z-scheme", "scope": "pa40"}  # scope by handle
+search {"t": "paper", "q": "Z-scheme band alignment", "scope": "pa40", "page_size": 10}
 ```
 
 Same hybrid search as cross-corpus, scoped to one paper's blocks.
@@ -735,12 +725,12 @@ Same hybrid search as cross-corpus, scoped to one paper's blocks.
 printed at the end of the paper, not the citations pointing at it
 (that's `view='bibliography'`). Parsed rows show the real `[N]` marker,
 the entry, its resolved DOI and a held-ref handle when we hold the
-cited paper — read that one with `get(id='<pa>')` to mine its
+cited paper — read that one with `get {"path": "paper/get", "id": "<pa>"}` to mine its
 bibliography in turn. If no parsed entries are available, the view shows
 any raw `references` chunks. `view='references'` is the same view.
 
 ```python
-get(kind="paper", id="pa40", view="refs")
+get {"path": "paper/get", "id": "pa40", "view": "refs"}
 ```
 
 `view='si'` lists a paper's supplementary-information records with
@@ -758,9 +748,9 @@ and `/cite/endnote`. Use `view=` for other views or when the ID is a DOI.
 A `pc<id>` chunk handle supports scoped `toc` and `sentences` reads.
 
 ```python
-get(kind="paper", id="pa40", view="si")
-get(kind="paper", id="pa40~38", view="sentences")
-get(kind="paper", id="pc512", view="sentences")  # split the chunk behind a pc handle
+get {"path": "paper/get", "id": "pa40", "view": "si"}
+get {"path": "paper/get", "id": "pa40~38", "view": "sentences"}
+get {"path": "paper/get", "id": "pc512", "view": "sentences"}  # split the chunk behind a pc handle
 ```
 
 ## Cite a paper
@@ -768,16 +758,16 @@ get(kind="paper", id="pc512", view="sentences")  # split the chunk behind a pc h
 ## I need to cite this in my manuscript
 
 ```python
-get(kind="paper", id="pa40", view="bibtex")
-get(kind="paper", id="pa40", view="ris")
-get(kind="paper", id="pa40", view="endnote")
+get {"path": "paper/get", "id": "pa40", "view": "bibtex"}
+get {"path": "paper/get", "id": "pa40", "view": "ris"}
+get {"path": "paper/get", "id": "pa40", "view": "endnote"}
 ```
 
 ## Cite a figure (caption only — no image binaries)
 ## Reference a figure by its legend
 ## How do I cite Figure 3 of this paper?
 
-`get(kind='paper', id='pa40', view='figures')` lists figure chunks and
+`get {"path": "paper/get", "id": "pa40", "view": "figures"}` lists figure chunks and
 standalone caption chunks without a leading numbered table label such as
 `Table 1` or `Table S2`. Each row gives the `pc` and `~ord` handles.
 
@@ -785,7 +775,7 @@ Image files aren't served. The figure block holds a markdown image
 marker; the legend is on the next block.
 
 ```python
-get(id="pc517")  # the figure block, by handle
+get {"path": "paper/get", "id": "pc517"}  # the figure block, by handle
 ```
 
 ```text
@@ -803,20 +793,20 @@ kind is a different thing — a drawable SVG canvas, see
 ## Where do per-paper notes live?
 
 ```python
-put(kind="paper", id="pa40", text="replication code: github.com/…")
-get(kind="paper", id="pa40")                     # overview shows the newest note
-get(kind="paper", id="pa40", view="comments")    # all notes, oldest first
-delete(kind="paper", id="pa40", args={"comment": 2})          # hide a stale note
-delete(kind="paper", id="pa40", args={"comment": 2, "restore": True})  # undo
+create {"path": "paper/put", "id": "pa40", "text": "replication code: github.com/…"}
+get {"path": "paper/get", "id": "pa40"}                     # overview shows the newest note
+get {"path": "paper/get", "id": "pa40", "view": "comments"}    # all notes, oldest first
+destroy {"path": "paper/delete", "id": "pa40", "comment": 2}          # hide a stale note
+destroy {"path": "paper/delete", "id": "pa40", "comment": 2, "restore": true}  # undo
 ```
 
-Notes are append-only (`paper_note` chunks): `put(id=…, text=…)` on an
+Notes are append-only (`paper_note` chunks): `paper/put` with `id` and `text` on an
 existing paper appends one and takes no other field in the call. They
 are not body text — body search, embeddings, citations, `slug~N` chunk
 reads and body rewrites (`drop_body`, `reextract`, merges, restores)
 never see or touch them; `view='comments'` is their read surface, with
-`args={'comment': K}` for one note and `args={'comments': K|'A-B'}` for
-the newest K or a number window. `put(id=…)` without `text=` keeps its
+`"comment": "<K>"` for one note and `"comments": "<K|A-B>"` for
+the newest K or a number window. `paper/put` with `id` and no `text` keeps its
 other doors (`fetch-si`, `pdf_url`, `record_type`, `restore`).
 
 ## Tag a paper or cross-link it
@@ -824,12 +814,12 @@ other doors (`fetch-si`, `pdf_url`, `record_type`, `restore`).
 ## How do I mark this paper as topic:X?
 
 ```python
-tag(kind="paper", id="pa40", add=["topic:photocatalysis"])
-tag(kind="paper", id="pa40", add=["SRC:primary"])
-tag(kind="paper", id="pa40", remove=["topic:photocatalysis"])
-tag(kind="paper", id="pa40", remove=["quest:164903"], reason="backfill: quest retired")
+create {"path": "paper/tag", "id": "pa40", "add": ["topic:photocatalysis"]}
+create {"path": "paper/tag", "id": "pa40", "add": ["SRC:primary"]}
+create {"path": "paper/tag", "id": "pa40", "remove": ["topic:photocatalysis"]}
+create {"path": "paper/tag", "id": "pa40", "remove": ["quest:164903"], "reason": "backfill: quest retired"}
 
-link(kind="paper", id="pa40", target="pa57", rel="cites")  # target is also a handle
+create {"path": "paper/link", "id": "pa40", "target": "pa57", "rel": "cites"}  # target is also a handle
 ```
 
 Closed-prefix axes for paper: `SRC:`, `CACHE:`. Open tags
@@ -839,26 +829,26 @@ selectors and view paths are rejected.
 
 Pass `reason=` on a retag to say why — one `agent/retagged` row per
 affected paper lands on `ref_events`, visible in
-`get(kind="paper", id="pa40", view="log")`; omit it and the retag
+`get {"path": "paper/get", "id": "pa40", "view": "log"}`; omit it and the retag
 stays silent.
 
 ## See a paper's link graph
 ## What is this paper linked to — cites, cited-by, related-to?
 
 ```python
-get(kind="paper", id="pa40", view="links")
+get {"path": "paper/get", "id": "pa40", "view": "links"}
 ```
 
 Every link touching the paper, both directions — outbound
 `cites`/`related-to`/… and inbound rows rendered in passive form
 (`cited by`, `supported by`, …). Each row is expandable via the
-`get(...)` call it prints.
+`get` call it prints.
 
 ## What Taproot claim hubs does this paper ground?
 ## Does this paper already establish/corroborate/contradict a claim?
 
 ```python
-get(kind="paper", id="pa40", view="claims")
+get {"path": "paper/get", "id": "pa40", "view": "claims"}
 ```
 
 Every live Taproot claim hub this paper carries an inbound evidence edge
@@ -874,7 +864,7 @@ frontier signal, not a citable claim yet. This is NOT the patent kind's
 
 Cluster-side only (`inbound_chase` pass, dark behind the
 `inbound_chase.enabled` settings flag — flippable via
-`put(kind='job', id='/settings')` only after your explicit
+`create {"path": "job/put", "id": "/settings"}` only after your explicit
 confirmation, per `precis-job-observe-help`; a per-host service_config
 priority stays the operator's stop): once
 a paper has been read
@@ -884,7 +874,7 @@ at chunk granularity, using an LLM to verify support
 machinery (`precis-finding-help`). When live, a chunk that itself
 cites another paper with a resolved verdict shows a capped
 "Cites (verified):" sidecar under its body — best-first, ≤5 rows,
-`no` verdicts dropped, each row a `get(...)` handle, never eagerly
+`no` verdicts dropped, each row a `get` handle, never eagerly
 expanded. Nothing to configure from the agent side; this is a reading
 affordance that either shows up or doesn't.
 
@@ -904,25 +894,26 @@ Nothing to configure from the agent side.
 ## Request a paper the library doesn't have
 ## Get a paper we don't hold yet
 
-`put` on a paper mints a **stub** (a request) — it never writes a body
+`paper/put` mints a **stub** (a request) — it never writes a body
 (bodies are import-only). The `fetch_oa` worker chases an OA PDF for
 any stub carrying an identifier:
 
 ```python
-put(kind="paper", args={"doi": "10.1038/nature10352"})  # best — resolvable id
-put(kind="paper", title="…", args={"arxiv": "2401.00001"})  # or an arXiv id
-put(kind="paper", tags=["reading-list"], args={"doi": "10.1038/nature10352"})  # tags= applied to the stub
-put(kind="paper", title="Some Paper With No DOI Yet")  # title-only backlog stub
-put(kind="paper", title="A Book", tags=["is-book"], args={"year": 2024, "authors": ["Doe, Jane"]})
-put(kind="paper", args={"doi": ["10.1038/nature10352", "10.1126/…"]})  # bulk: one ingest job per DOI
+create {"path": "paper/put", "doi": "10.1038/nature10352"}  # best — resolvable id
+create {"path": "paper/put", "title": "…", "arxiv": "2401.00001"}  # or an arXiv id
+create {"path": "paper/put", "tags": ["reading-list"], "doi": "10.1038/nature10352"}  # tags= applied to the stub
+create {"path": "paper/put", "title": "Some Paper With No DOI Yet"}  # title-only backlog stub
+create {"path": "paper/put", "title": "A Book", "tags": ["is-book"], "year": 2024, "authors": ["Doe, Jane"]}
+create {"path": "paper/put", "doi": ["10.1038/nature10352", "10.1126/…"]}  # bulk: one ingest job per DOI
 ```
 
 The kind-specific fields (`doi`/`arxiv`/`identifier`/`year`/`authors`)
-ride `args={...}`; `title=`/`tags=`/`meta=` are verb-level. `authors=`
+are plain arguments of `paper/put`, as are
+`title=`/`tags=`/`meta=`. `authors=`
 stores the fresh stub's byline
 and seeds its citation key. Use names or `{given, family}` dictionaries;
 omit the field if unknown. A duplicate keeps the existing byline and the
-receipt names `edit(kind='paper', id=…, args={'authors': […]})` to change it.
+receipt names `create {"path": "paper/edit", "id": "<id>", "authors": []}` to change it.
 
 Idempotent (already-held / already-wanted is a no-op). A DOI Semantic
 Scholar doesn't know is tried against Crossref, then DataCite, before
@@ -935,31 +926,25 @@ Full contract + backlog view in `precis-stubs-help`.
 
 **A slow put is expected.** Let it finish without re-issuing it.
 
-Submit up to 50 DOIs in one `args={'doi': [...]}` call. The server queues a
+Submit up to 50 DOIs in one `paper/put` call as a `"doi"` list. The server queues a
 `paper_ingest` job per eligible DOI and handles resolver backoff in the
 worker. The receipt reports DOIs already held, already queued, or failed
-within 24 hours. For queued jobs it offers `get(kind='job', id=…)` if
+within 24 hours. For queued jobs it offers `get {"path": "job/get", "id": "<id>"}` if
 you can read jobs. Otherwise it asks you to retry the paper read in a few minutes.
-Use single puts for `tags=`, `args={'arxiv': …}`, or
-`args={'verify': False}`.
+Use single puts for `tags=`, `"arxiv": "<arxiv>"`, or
+`"verify": false`.
 
 ## Find the paper to request — walk a citation graph
 ## What does this paper cite? Who cites it?
 
 To find the *right* primary source to stub, navigate a known paper's
 citation graph via Semantic Scholar. Each row carries the neighbour's
-DOI — feed it straight into a `put(kind='paper', args={'doi': …})` request:
+DOI — feed it straight into a `create {"path": "paper/put", "doi": "<doi>"}` request:
 
 ```python
-get(
-    kind="semanticscholar", id="refs:10.1038/nature10352"
-)  # papers it cites (its bibliography)
-get(
-    kind="semanticscholar", id="cites:10.1038/nature10352"
-)  # papers citing it (forward citations)
-get(
-    kind="semanticscholar", id="<title or topic>"
-)  # or search by topic → ranked hits + DOIs
+get {"path": "semanticscholar/get", "id": "refs:10.1038/nature10352"}  # papers it cites (its bibliography)
+get {"path": "semanticscholar/get", "id": "cites:10.1038/nature10352"}  # papers citing it (forward citations)
+get {"path": "semanticscholar/get", "id": "<title or topic>"}  # or search by topic → ranked hits + DOIs
 ```
 
 `<paper-id>` is any S2-resolvable handle — a bare DOI, an arXiv id

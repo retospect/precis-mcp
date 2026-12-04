@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from precis.errors import BadInput
 from precis.handlers._gripe_title import cut_at_word_boundary
+from precis.mcpd.verbcall import render_verb
 from precis.store.types import ActorSlug, Ref, Relation, Tag
 from precis.taproot import hub as hublib
 from precis.taproot.canon import TAPROOT_NAMESPACE
@@ -77,8 +78,8 @@ def fetch_ref_any_kind(store: Store, ref_id: int) -> Ref:
             f"cited_in target ref_id={ref_id} not found",
             next=(
                 "the target was deleted or never existed — find a live one "
-                "with search(kind='paper', q='<topic>') or look up by DOI "
-                "with get(kind='paper', id='<doi>')"
+                'with search {"t": "paper", "q": "<topic>"} or look up by DOI '
+                'with get {"path": "paper/get", "id": "<doi>"}'
             ),
         )
     return _row_to_ref(row)
@@ -150,7 +151,7 @@ def check_put_extras(
         if rel is not None:
             raise BadInput(
                 "rel= requires link= on create",
-                next=f"put(kind='finding', ..., link='<handle>', rel={rel!r})",
+                next=render_verb("put", "finding", link="<handle>", rel=rel),
             )
     else:
         if relation in hublib.HUB_ROLES:

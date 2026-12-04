@@ -8,7 +8,7 @@ answers:
   - how do I resolve people and pronouns before saving a memory?
   - can MakeMemory suggest edits to existing memories?
   - how do I decide whether a pet needs its own record?
-applies-to: get/search/put/edit/link (kind='memory')
+applies-to: memory/get, search t="memory", memory/put, memory/edit, memory/link
 tags: [drafting, workflow]
 kinds: [memory]
 status: active
@@ -29,7 +29,7 @@ where each of its claims is homed: [[how-to-split-memory]].
    their source sentence, time/scope and pronoun interpretation. Infer no extra
    facts. Choose the caller's memory space and preserve that scope in retrieval.
 2. Batch independent identity searches, then read the plausible candidates.
-   Retrieve several bodies with `get(kind='memory', id=['me12', 'me34'])`;
+   Retrieve several bodies with `get {"path": "memory/get", "id": ["me12", "me34"]}`;
    use a single-node fisheye when links or neighbouring context are needed.
 3. Follow resolved subjects' links and batch remaining claim searches by
    subject/property. Search results propose candidates; read the evidence.
@@ -46,7 +46,7 @@ where each of its claims is homed: [[how-to-split-memory]].
    items concisely; retrying the same input should add nothing. An existing
    claim can still receive a missing link to genuinely new supplied evidence.
 
-Link each held source by handle in the claim or with `link`. Mark external
+Link each held source by handle in the claim or with `memory/link`. Mark external
 sources as not held or queue a paper stub.
 
 Notation: follow [[precis-notation-canon]] (UTF-8 units/exponents, no TeX outside quotes or derivations); if the canon does not fit what you are writing, file a gripe linked to skill:precis-notation-canon instead of improvising.
@@ -54,10 +54,7 @@ Notation: follow [[precis-notation-canon]] (UTF-8 units/exponents, no TeX outsid
 One call can ask several independent questions, preserving labelled results:
 
 ```python
-search(kind='memory', page_size=5, args={'batch': [
-    {'key': 'jane', 'q': 'Jane'},
-    {'key': 'bill', 'q': 'Bill'},
-]})
+search {"calls": [{"t": "memory", "q": "Jane", "page_size": 5}, {"t": "memory", "q": "Bill", "page_size": 5}]}
 ```
 
 Apply the intended `SPACE:` tags to the outer search when known; a child's

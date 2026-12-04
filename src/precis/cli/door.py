@@ -38,9 +38,7 @@ EXIT_LOCAL = 2
 #: The door refused, answered unexpectedly, or could not be reached.
 EXIT_DOOR = 3
 
-_FRESH_LINK = (
-    "mint a fresh link: put(kind='pcb', id='<slug>', args={'op': 'batch_upload_link'})"
-)
+_FRESH_LINK = 'mint a fresh link: create {"path": "pcb/put", "id": "<slug>", "op": "batch_upload_link"}'
 
 #: What fixes each door refusal (``precis_web.routes.files.upload_batch``).
 _NEXT_BY_STATUS: dict[int, str] = {
@@ -72,7 +70,7 @@ def add_parser(sub: argparse._SubParsersAction) -> argparse.ArgumentParser:
     dsub = p.add_subparsers(dest="door_kind", required=True)
     pcb = dsub.add_parser(
         "pcb",
-        help="Stage a pcb batch JSON for put(kind='pcb', args={'batch_ref': ...}).",
+        help='Stage a pcb batch JSON for create {"path": "pcb/put", "batch_ref": "<batch_ref>"}.',
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -82,7 +80,7 @@ def add_parser(sub: argparse._SubParsersAction) -> argparse.ArgumentParser:
     pcb.add_argument(
         "--url",
         required=True,
-        help="The signed upload URL put(args={'op':'batch_upload_link'}) minted.",
+        help='The signed upload URL create {"path": "pcb/put", "op": "batch_upload_link"} minted.',
     )
     pcb.add_argument(
         "--timeout",

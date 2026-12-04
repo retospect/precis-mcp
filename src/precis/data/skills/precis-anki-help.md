@@ -28,16 +28,10 @@ recall-rating or interval state in precis; the forgetting curve lives in Anki.
 ## Capture an atomic fact for spaced repetition
 
 ```python
-put(kind="anki", text="{{c1::Paris::city}}: capital of {{c2::France::country}}.")
+create {"path": "anki/put", "text": "{{c1::Paris::city}}: capital of {{c2::France::country}}."}
 # → returns integer id (e.g. 204)
 
-put(
-    kind="anki",
-    text="The {{c2::mitochondrion::cellular organelle}} is the {{c1::powerhouse::popculture function name}} of the cell.",
-    tags=["topic:cell-bio"],
-    link="pc12",
-    rel="derived-from",
-)
+create {"path": "anki/put", "text": "The {{c2::mitochondrion::cellular organelle}} is the {{c1::powerhouse::popculture function name}} of the cell.", "tags": ["topic:cell-bio"], "link": "pc12", "rel": "derived-from"}
 ```
 
 Every card needs **at least one** `{{cN::…}}` deletion, or the put is rejected.
@@ -62,13 +56,7 @@ carries no symbol, variable or acronym: each one is defined there
 ([[precis-cloze]] rule 7):
 
 ```python
-put(
-    kind="anki",
-    text="""\
-The {{c1::Krebs}} cycle occurs in the mitochondrial matrix.
----
-<ul><li>TCA = tricarboxylic acid</li></ul><hr>aka the citric-acid / TCA cycle""",
-)
+create {"path": "anki/put", "text": "The {{c1::Krebs}} cycle occurs in the mitochondrial matrix.\n---\n<ul><li>TCA = tricarboxylic acid</li></ul><hr>aka the citric-acid / TCA cycle"}
 ```
 
 Everything before `---` is the cloze card; everything after is Back Extra.
@@ -90,15 +78,7 @@ pending submission and its page link if nothing else uses the link.
 ## Attach a photo to a card
 
 ```python
-put(
-    kind="anki",
-    text=(
-        "At the poster session, ask {{c1::Avery Chen}} (Example Lab) "
-        "about replication data."
-    ),
-    args={"image": "https://example.org/speakers/avery-chen.jpg"},
-    tags=["deck-conference"],
-)
+create {"path": "anki/put", "text": "At the poster session, ask {{c1::Avery Chen}} (Example Lab) about replication data.", "image": "https://example.org/speakers/avery-chen.jpg", "tags": ["deck-conference"]}
 ```
 
 Use a direct public HTTPS URL serving a PNG or JPEG up to 1 MiB. The card
@@ -125,9 +105,9 @@ that split) is fine alongside it — just don't substitute for the raw text.
 ## List recent Anki cards
 
 ```python
-get(kind="anki")  # /recent (default)
-get(kind="anki", id="/recent")  # 20 newest
-get(kind="anki", id=204)  # one card — body + note meta
+get {"path": "anki/get"}  # /recent (default)
+get {"path": "anki/get", "id": "/recent"}  # 20 newest
+get {"path": "anki/get", "id": 204}  # one card — body + note meta
 ```
 
 ## Search across cards
@@ -137,8 +117,8 @@ get(kind="anki", id=204)  # one card — body + note meta
 ## Check whether I already made a card about X
 
 ```python
-search(kind="anki", q="capital of france")
-search(kind="anki", q="citric acid cycle", tags=["topic:cell-bio"])
+search {"t": "anki", "q": "capital of france"}
+search {"t": "anki", "q": "citric acid cycle", "tags": ["topic:cell-bio"]}
 ```
 
 Your **whole** Anki collection is searchable here — cards you authored in precis
@@ -152,7 +132,7 @@ duplicates (see `precis-cloze`).
 ## What should I fix or restudy?
 
 ```python
-get(kind="anki", id="/leeches")  # high-lapse / collapsed-ease cards, worst first
+get {"path": "anki/get", "id": "/leeches"}  # high-lapse / collapsed-ease cards, worst first
 ```
 
 Reads the recall stats (`meta.anki_stats`, refreshed each sync) across the whole
@@ -166,10 +146,10 @@ Tag `deck-<topic>` to file an authored card under the `Precis::<topic>` sub-deck
 (no tag → the base `Precis` deck):
 
 ```python
-put(kind="anki", text="{{c1::heart}} pumps blood.", tags=["deck-anatomy"])
-tag(kind="anki", id=204, add=["topic:cell-bio"])
-link(kind="anki", id=204, target="pc12", rel="derived-from")
-link(kind="anki", id=204, target="cn42", rel="represented-by")  # card → its concept
+create {"path": "anki/put", "text": "{{c1::heart}} pumps blood.", "tags": ["deck-anatomy"]}
+create {"path": "anki/tag", "id": 204, "add": ["topic:cell-bio"]}
+create {"path": "anki/link", "id": 204, "target": "pc12", "rel": "derived-from"}
+create {"path": "anki/link", "id": 204, "target": "cn42", "rel": "represented-by"}  # card → its concept
 ```
 
 Linking a card to the concept it renders: the stored edge is always
@@ -179,8 +159,7 @@ refuses (`represents` is domain `concept` → range `anki`). You can wire it
 in one put:
 
 ```python
-put(kind="anki", text="{{c1::ATP}} is the cell's energy currency.",
-    link="cn42", rel="represented-by")
+create {"path": "anki/put", "text": "{{c1::ATP}} is the cell's energy currency.", "link": "cn42", "rel": "represented-by"}
 ```
 
 The direction matters: the mastery pass folds the linked cards' review
@@ -191,10 +170,10 @@ and a legacy `card —represented-by→ concept` row. A backwards
 `card —represents→ concept` row matches neither, so both miss it.
 
 To re-file a card, retag it — add the new `deck-<topic>` tag and remove the
-old one in the same `tag()` call; a set of cards moves in one call with
+old one in the same `anki/tag` call; a set of cards moves in one call with
 `id=[204, 205, ...]` (up to 300, all or nothing). To select cards by tag,
-page through `search(kind="anki", tags=["aixmat-2026"])` and pass the
-matching card IDs to `tag()`. `meta.deck` follows the surviving deck tag
+page through `search {"t": "anki", "tags": ["aixmat-2026"]}` and pass the
+matching card IDs to `anki/tag`. `meta.deck` follows the surviving deck tag
 and the Anki move lands on the **next successful `anki-sync` push**. Keep one deck tag
 per card: the filed deck wins while its tag remains, so a second deck tag
 does nothing until the first is removed. A card you move by hand inside Anki
@@ -205,7 +184,7 @@ apply. If a push requires a full sync, the retag stays pending for retry.
 ## Edit or remove a card
 
 Bodies are immutable (like all numeric-ref kinds): to reword a card,
-`delete(kind='anki', id=204)` then `put` the new wording. Deleting a card
+`destroy {"path": "anki/delete", "id": 204}` then `anki/put` the new wording. Deleting a card
 removes it from the corpus.
 
 ## Sync to AnkiWeb
@@ -221,8 +200,7 @@ account or mirror. The sync is account-safe: it will download to resolve a
 divergence but **refuses any full upload** that would overwrite AnkiWeb.
 
 **Sync now.** After a batch of edits, don't wait for the next tick:
-`put(kind='job', job_type='anki_sync', parent_id=<todo id>,
-params={'user': '<your login>'})` syncs just your cards. `user` binds to
+`create {"path": "job/put", "job_type": "anki_sync", "parent_id": "<todo id>", "params": {"user": "<your login>"}}` syncs just your cards. `user` binds to
 your own login (it may be omitted; you cannot sync another user's account,
 and a session with no authenticated login is refused). It is refused within 10
 minutes of your last manual sync and while a failed sync is backing off,

@@ -17,7 +17,7 @@
 # `scripts/prod-precis memory index --export-dir ~/.cache/precis/memory-nodes`
 # (no longer by the SessionStart hook; one `<handle>.md` per node; default
 # ~/.cache/precis/memory-nodes, PRECIS_MEMORY_NODES overrides). Findings name
-# the handle and the graph fix (delete / edit(kind='memory')). Checks 1a/1b
+# the handle and the graph fix (delete / create {"path": "memory/edit"}). Checks 1a/1b
 # have nothing to read and stay skipped; with no node cache yet, 2/3b/5/6 are
 # skipped with one line. Graph mode adds a stray-write check: a memory-dir file
 # edited after MEMORY.md.pre-cutover was written to a file the graph never
@@ -25,8 +25,8 @@
 #
 # ROLE: this script is the cached-export DIAGNOSTIC (offline hygiene over the
 # session-start snapshot), not the memory gardening pass — the pass runs live
-# over MCP calls (procedure: get(kind='skill',
-# id='precis-gardener-memory-help')), starting with the subtree smells, pending
+# over MCP calls (procedure: get {"path": "skill/get",
+# "id": "precis-gardener-memory-help"}), starting with the subtree smells, pending
 # /garden proposals, open memory-review todos and project:memory gripes
 # (ruling me688123). An operator export/refresh is a separate explicit ask,
 # never a reflex. Findings here are candidates re-verified live, not verdicts.
@@ -307,7 +307,7 @@ if (( GRAPH )); then
             echo "memory-lint: graph mode — node bodies from $NODEDIR (snapshot generation time UNKNOWN); checks 2, 3b, 5, 6 run over them"
         fi
         if (( SNAP_STALE )); then
-            echo "memory-lint: STALE/UNKNOWN snapshot — findings below are candidate discovery from cached bodies, NOT live verification; live corrections or pass records may not be exported yet. Recheck each finding live (get(kind='memory', id=<handle>), a bounded few) before correcting it, and before claiming the graph clean or reconsolidation DUE"
+            echo "memory-lint: STALE/UNKNOWN snapshot — findings below are candidate discovery from cached bodies, NOT live verification; live corrections or pass records may not be exported yet. Recheck each finding live (get {\"path\": \"memory/get\", \"id\": \"<handle>\"}, a bounded few) before correcting it, and before claiming the graph clean or reconsolidation DUE"
         fi
     else
         echo "memory-lint: graph mode — no node cache yet — scripts/hooks/session-start-memory.sh writes it"
@@ -497,7 +497,7 @@ if (( GRAPH )); then
         threads=$(awk -F'\t' '$2 == "threads" { print $1 ".md" }' "$MANIFEST")
     elif [[ -n "$SCAN_DIR" ]]; then
         if [[ -n "$MANIFEST" ]]; then
-            echo "  no memory node carries a section:<slug> tag — the index renders one flat Unfiled list and the landed-thread scan falls back to every node (runbooks/gotchas citing a landed fix may false-positive): tag each node into a section (tag(kind='memory', id=…, add=['section:threads']))"
+            echo "  no memory node carries a section:<slug> tag — the index renders one flat Unfiled list and the landed-thread scan falls back to every node (runbooks/gotchas citing a landed fix may false-positive): tag each node into a section (create {\"path\": \"memory/tag\", \"id\": \"…\", \"add\": [\"section:threads\"]})"
             problems=$((problems+1))
         fi
         threads=$(cd "$SCAN_DIR" && ls -- *.md 2>/dev/null || true)
@@ -531,7 +531,7 @@ while IFS= read -r b; do
         v=$(thread_verdict "$tf")
         if [[ "$v" == retire ]]; then
             if (( GRAPH )); then
-                echo "  landed thread → $(label_of "$b" "$tf") — verify, then delete(kind='memory', id='${b%.md}', dry_run=True) and retire with args={'superseded_by': …}"
+                echo "  landed thread → $(label_of "$b" "$tf") — verify, then destroy {\"path\": \"memory/delete\", \"id\": \"${b%.md}\", \"dry_run\": true} and retire with \"superseded_by\": …"
             else
                 echo "  landed thread → $b (all cited commits in main, no open-work words) — verify + delete"
             fi
@@ -551,7 +551,7 @@ for tf in "$SCAN_DIR"/*.md; do
     fences=$(grep -c '^```' "$tf" 2>/dev/null || true); fences=${fences:-0}
     if (( fences >= 2 )); then
         if (( GRAPH )); then
-            echo "  payload-smell → $(label_of "$b" "$tf") ($((fences / 2)) code fence(s) — recipe body? move to docs/runbooks/, keep a symptom→pointer body: edit(kind='memory', id='${b%.md}'))"
+            echo "  payload-smell → $(label_of "$b" "$tf") ($((fences / 2)) code fence(s) — recipe body? move to docs/runbooks/, keep a symptom→pointer body: create {\"path\": \"memory/edit\", \"id\": \"${b%.md}\"})"
         else
             echo "  payload-smell → $b ($((fences / 2)) code fence(s) — recipe body? move to docs/runbooks/, keep a symptom→pointer line)"
         fi
@@ -583,23 +583,23 @@ if (( GRAPH )) && [[ -n "$MANIFEST" ]]; then
         [[ -n "$dead" ]] || continue          # pre-shape manifest: nothing to check
         tf="$SCAN_DIR/$h.md"
         if (( chars > eye )); then
-            echo "  eye-truncated → $(label_of "$h.md" "$tf"): fisheye shows $eye of $chars chars — split it (a summary node + part-of detail nodes, one per thread/pass; keep the resume state first): edit(kind='memory', id='$h')"
+            echo "  eye-truncated → $(label_of "$h.md" "$tf"): fisheye shows $eye of $chars chars — split it (a summary node + part-of detail nodes, one per thread/pass; keep the resume state first): create {\"path\": \"memory/edit\", \"id\": \"$h\"}"
             problems=$((problems+1))
         fi
         if (( live == 0 )); then
-            echo "  orphan → $(label_of "$h.md" "$tf"): no live links, reachable by search only — link it to its hub and neighbours: link(kind='memory', id='$h', target='memory:<numeric id, no me prefix>')"
+            echo "  orphan → $(label_of "$h.md" "$tf"): no live links, reachable by search only — link it to its hub and neighbours: create {\"path\": \"memory/link\", \"id\": \"$h\", \"target\": \"memory:<numeric id, no me prefix>\"}"
             problems=$((problems+1))
         fi
         if (( hidden > 0 )) && [[ "$sec" != index ]]; then   # hubs list members uncapped
             if (( members > 8 )); then
-                echo "  sub-hub without section:index → tag it: $(label_of "$h.md" "$tf"): $members part-of children — tag(kind='memory', id='$h', add=['section:index'])"
+                echo "  sub-hub without section:index → tag it: $(label_of "$h.md" "$tf"): $members part-of children — create {\"path\": \"memory/tag\", \"id\": \"$h\", \"add\": [\"section:index\"]}"
             else
                 echo "  flat hub → $(label_of "$h.md" "$tf"): fisheye+1hop hides $hidden neighbour(s) past its per-relation cap — prune weak links or route them through a hub node"
             fi
             problems=$((problems+1))
         fi
         if (( dead > 0 )); then
-            echo "  dead links → $(label_of "$h.md" "$tf"): $dead link(s) to retired/missing refs — repoint or unlink: get(kind='memory', id='$h', view='links')"
+            echo "  dead links → $(label_of "$h.md" "$tf"): $dead link(s) to retired/missing refs — repoint or unlink: get {\"path\": \"memory/get\", \"id\": \"$h\", \"view\": \"links\"}"
             problems=$((problems+1))
         fi
         if [[ -n "${review:-}" && "$review" != "-" ]]; then
@@ -610,7 +610,7 @@ if (( GRAPH )) && [[ -n "$MANIFEST" ]]; then
                 rid="${rv%%:*}"; rday="${rv#*:}"
                 rday_e=$(epoch_of "$rday" || true)
                 if [[ -n "$rday_e" ]] && (( ($(date +%s) - rday_e) / 86400 > 7 )); then
-                    echo "  stalled review → $(label_of "$h.md" "$tf"): $rid open since $rday — settle it or escalate (waiting-for:reto): get(kind='todo', id='$rid')"
+                    echo "  stalled review → $(label_of "$h.md" "$tf"): $rid open since $rday — settle it or escalate (waiting-for:reto): get {\"path\": \"todo/get\", \"id\": \"$rid\"}"
                     problems=$((problems+1))
                 else
                     echo "  under review → $(label_of "$h.md" "$tf"): $rid (opened $rday)"
@@ -634,7 +634,7 @@ if (( GRAPH )) && [[ -n "$MANIFEST" ]]; then
             fi
         fi
         if [[ "$hubh" == "-" ]]; then
-            echo "  no hub → $(label_of "$h.md" "$tf"): not part-of any section:index hub — link it: link(kind='memory', id='$h', target='memory:<hub numeric id, e.g. 477655>', rel='part-of')"
+            echo "  no hub → $(label_of "$h.md" "$tf"): not part-of any section:index hub — link it: create {\"path\": \"memory/link\", \"id\": \"$h\", \"target\": \"memory:<hub numeric id, e.g. 477655>\", \"rel\": \"part-of\"}"
             problems=$((problems+1))
         elif [[ "$sec" == threads ]] && [[ "$qual" != "?" ]] && (( qual == 0 && hubgot >= 1 )) \
                 && [[ "$gnone" != 1 && "$parsec" != threads ]]; then
@@ -741,7 +741,7 @@ if (( GRAPH )) && [[ -n "$MANIFEST" && -n "$SCAN_DIR" ]]; then
         while IFS= read -r t; do
             [[ -z "$t" ]] && continue
             printf '%s\n' "$sup" | tr ',' '\n' | grep -qxF "$t" && continue
-            echo "  prose-only supersedes → $(label_of "$h.md" "$tf"): body says 'supersedes $t' but no such edge exists — link(kind='memory', id='$h', target='$t', rel='supersedes'), then delete(kind='memory', id='$t') (or drop the claim)"
+            echo "  prose-only supersedes → $(label_of "$h.md" "$tf"): body says 'supersedes $t' but no such edge exists — create {\"path\": \"memory/link\", \"id\": \"$h\", \"target\": \"$t\", \"rel\": \"supersedes\"}, then destroy {\"path\": \"memory/delete\", \"id\": \"$t\"} (or drop the claim)"
             problems=$((problems+1))
         done < <( { grep -oiE 'supersedes[[:space:]]+me[0-9]+' "$tf" || true; } | grep -oiE 'me[0-9]+' | tr 'A-Z' 'a-z' | sort -u )
     done < <(awk -F'\t' '{ print $1 "\t" ((NF >= 15) ? $15 : "?") }' "$MANIFEST")
@@ -749,7 +749,7 @@ if (( GRAPH )) && [[ -n "$MANIFEST" && -n "$SCAN_DIR" ]]; then
     # 10b. duplicate thread title prefix
     while IFS=$'\t' read -r prefix handles; do
         [[ -z "$prefix" ]] && continue
-        echo "  dup thread prefix → $handles — '$prefix': one section:threads node per campaign — keep one and rewrite it in place (edit(kind='memory', mode='replace')), link(rel='supersedes') + delete the rest"
+        echo "  dup thread prefix → $handles — '$prefix': one section:threads node per campaign — keep one and rewrite it in place (create {\"path\": \"memory/edit\", \"mode\": \"replace\"}), link with rel supersedes + delete the rest"
         problems=$((problems+1))
     done < <(
         for h in $(awk -F'\t' '$2 == "threads" { print $1 }' "$MANIFEST"); do
@@ -832,7 +832,7 @@ if [[ -n "$SCAN_DIR" ]]; then
             fi
             _tok=$(printf '%s' "$_ln" | grep -oE "$_home_tok_re" | head -n1)
             if (( GRAPH )); then
-                echo "  home path → $(label_of "$b" "$tf"): '$_tok' names one machine's home — a sibling repo is ../<name> relative to this checkout, a repo file ./relative: edit(kind='memory', id='${b%.md}'), or mark 'home-path: allow — <reason>'"
+                echo "  home path → $(label_of "$b" "$tf"): '$_tok' names one machine's home — a sibling repo is ../<name> relative to this checkout, a repo file ./relative: create {\"path\": \"memory/edit\", \"id\": \"${b%.md}\"}, or mark 'home-path: allow — <reason>'"
             else
                 echo "  home path → $b: '$_tok' names one machine's home — a sibling repo is ../<name> relative to this checkout, a repo file ./relative, or mark 'home-path: allow — <reason>'"
             fi
@@ -874,7 +874,7 @@ if flagged:
     print(
         f"  notation → {len(flagged)} node(s) break precis-notation-canon "
         f"(spots in parens; worst: {worst}): normalize by "
-        "edit(kind='memory', id='me…', find='<old>', text='<new>'), quotes "
+        'create {"path": "memory/edit", "id": "me…", "find": "<old>", "text": "<new>"}, quotes '
         "untouched; flagged nodes carry AUDIT:notation after their next write"
     )
 PY
@@ -1127,7 +1127,7 @@ PY
     if (( cur_suspect == 0 )); then
         echo "  ✓ all git+fs anchors verify"
     elif (( GRAPH )); then
-        echo "  currency: $cur_suspect memory node(s) with stale anchors — adjust via edit(kind='memory', id=…) / kill via delete(kind='memory', id=…, args={'superseded_by': …}) / promote-to-doc (judgment pass)"
+        echo "  currency: $cur_suspect memory node(s) with stale anchors — adjust via create {\"path\": \"memory/edit\", \"id\": \"…\"} / kill via destroy {\"path\": \"memory/delete\", \"id\": \"…\", \"superseded_by\": \"…\"} / promote-to-doc (judgment pass)"
     else
         echo "  currency: $cur_suspect file(s) with stale anchors — adjust / kill / promote-to-doc (judgment pass)"
     fi
@@ -1172,7 +1172,7 @@ elif [[ "$last" == "$today" ]]; then
     echo "reconsolidation: done today ($last) — skip the heavy pass"
 elif (( GRAPH )); then
     (( SNAP_STALE )) && echo "reconsolidation: cached log may predate a live pass (snapshot STALE/UNKNOWN) — read the live memory_consolidation_log node before running the heavy pass"
-    echo "reconsolidation: DUE (last $last) — the pass runs live over MCP, not over this snapshot: start with the live reads (search(kind='memory', view='smells'/'shape', args={'under': 'me<hub>'}), get(kind='job', id='/garden/proposals'), open memory-review todos, project:memory gripes; procedure: get(kind='skill', id='precis-gardener-memory-help')), recheck this script's findings live, then judgment-resolve each suspect (adjust via edit(kind='memory', id=…) / kill via delete(kind='memory', id=…, args={'superseded_by': …}) / promote-to-doc) + delete(kind='memory', args={'superseded_by': …}) any landed thread flagged above, and record the pass as a dated entry at the top of the memory_consolidation_log node. 'scripts/memory-lint --currency' is the cached-snapshot ledger — a diagnostic, not the pass"
+    echo "reconsolidation: DUE (last $last) — the pass runs live over MCP, not over this snapshot: start with the live reads (search {\"t\": \"memory\", \"view\": \"smells\" or \"shape\", \"under\": \"me<hub>\"}, get {\"path\": \"job/get\", \"id\": \"/garden/proposals\"}, open memory-review todos, project:memory gripes; procedure: get {\"path\": \"skill/get\", \"id\": \"precis-gardener-memory-help\"}), recheck this script's findings live, then judgment-resolve each suspect (adjust via create {\"path\": \"memory/edit\", \"id\": \"…\"} / kill via destroy {\"path\": \"memory/delete\", \"id\": \"…\", \"superseded_by\": \"…\"} / promote-to-doc) + destroy {\"path\": \"memory/delete\", \"superseded_by\": \"…\"} any landed thread flagged above, and record the pass as a dated entry at the top of the memory_consolidation_log node. 'scripts/memory-lint --currency' is the cached-snapshot ledger — a diagnostic, not the pass"
 else
     echo "reconsolidation: DUE (last $last) — run 'scripts/memory-lint --currency' for the per-claim ledger, then judgment-resolve each suspect (adjust / kill / promote-to-doc) + delete any landed thread flagged above. Append a dated line to memory_consolidation_log.md"
 fi

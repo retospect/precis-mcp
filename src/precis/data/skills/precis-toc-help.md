@@ -7,7 +7,7 @@ answers:
   - how do I see what's inside a long paper or skill before reading the whole thing?
   - what do the columns in a TOC table mean?
   - I picked a TOC row — how do I drill into it?
-applies-to: get(view='toc'), slug~N / slug~A..B / slug/toc
+applies-to: get {"path": "paper/get", "view": "toc"}, slug~N / slug~A..B / slug/toc
 status: active
 tags: addressing, verbs
 kinds: paper, skill, draft, markdown, tex, plan, python, datasheet, edgar, cfp
@@ -27,9 +27,9 @@ its range.
 ## How do I see what's inside a paper or skill?
 
 ```python
-get(kind="paper", id="pa5", view="toc")  # kwarg form (handle)
-get(kind="paper", id="pa5/toc")  # path form, equivalent
-get(kind="skill", id="precis-overview/toc")  # same on skills
+get {"path": "paper/get", "id": "pa5", "view": "toc"}  # kwarg form (handle)
+get {"path": "paper/get", "id": "pa5/toc"}  # path form, equivalent
+get {"path": "skill/get", "id": "precis-overview/toc"}  # same on skills
 ```
 
 Path form and kwarg form are interchangeable. Pick whichever reads
@@ -64,9 +64,9 @@ cluster. Drilling is different: see below.
 ## I picked a row — now what?
 
 ```python
-get(kind="paper", id="pa5~15..29")  # read the range
-get(kind="paper", id="pa5~15..29", view="toc")  # sub-TOC of the range
-get(kind="paper", id="pa5~15..29/toc")  # path form
+get {"path": "paper/get", "id": "pa5~15..29"}  # read the range
+get {"path": "paper/get", "id": "pa5~15..29", "view": "toc"}  # sub-TOC of the range
+get {"path": "paper/get", "id": "pa5~15..29/toc"}  # path form
 ```
 
 Sub-TOC re-clusters the chosen range into its own sub-groups —
@@ -86,19 +86,19 @@ the exact remaining range to ask for next.
 
 ## Browse the skill catalogue — id='toc'
 
-`get(kind='skill', id='toc')` lists every skill grouped by purpose.
-Each row's `open` column in the **Categories** menu gives the `args=`
-value as an assignment, such as `args={'category': 'drafting'}`. Copy
+`get {"path": "skill/get", "id": "toc"}` lists every skill grouped by purpose.
+Each row's `open` column in the **Categories** menu gives the argument
+as an assignment, such as `"category": "drafting"`. Copy
 that assignment into the call to open only that group's table.
 
 ```python
-get(kind="skill", id="toc", args={"category": "drafting"})  # one group only
+get {"path": "skill/get", "id": "toc", "category": "drafting"}  # one group only
 ```
 
 Case-insensitive substring, unique match required — the error names
-the real category list. `args={'tag': '<t>'}` / `args={'kinds': '<k>'}`
-/`args={'family': '<f>'}` filter the whole listing instead;
-`args={'by': 'family'}` regroups it. `search(kind='skill', q=…)` is
+the real category list. `"tag": "<t>"` / `"kinds": "<k>"`
+/`"family": "<f>"` filter the whole listing instead;
+`"by": "family"` regroups it. `search {"t": "skill", "q": "<q>"}` is
 the fuzzy alternative when no category name fits.
 
 ## See also

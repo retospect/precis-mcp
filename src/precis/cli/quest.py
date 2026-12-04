@@ -322,7 +322,7 @@ def add_parser(subparsers: Any) -> None:
         "reaction_config) — the operator lever for an incident (e.g. "
         "`precis quest set 401863 lit_lane off` stops the force-acquire "
         "fallback even if the MCP is wedged). Same allowlist + patch-merge "
-        "as edit(kind='quest', meta=...).",
+        'as create {"path": "quest/edit", "meta": "<meta>"}.',
     )
     s.add_argument("id", type=int, help="Quest ref id.")
     s.add_argument(

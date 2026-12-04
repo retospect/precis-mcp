@@ -1,6 +1,6 @@
 # Eval cases for precis-structure-help (schema: precis.skill_eval.cases).
-# MDCrow-family translations (gr608716): MD → put(kind='structure',
-# mode='md'), RMSD → get(view='diff') — graded `subtasks:` depth feeds
+# MDCrow-family translations (gr608716): MD → structure/put with
+# mode 'md', RMSD → structure/get with view 'diff' — graded `subtasks:` depth feeds
 # the executed runner's accuracy-by-depth. Write-target slugs carry
 # `{run}` so repeated/parallel executed passes can't collide; expect and
 # record match re:<slug>-\d+-\d+, fakes declare the dry-run -0-0 form.
@@ -27,8 +27,7 @@ cases:
         - {verb: get, kind: structure, args: {id: eval-slab-0-0}}
       record: {kind: structure, id: eval-slab-0-0}
       answer: >
-        put(kind='structure', id='eval-slab-0-0', text=<cell+slab op
-        JSON>) builds the slab and echoes the TOC — 8 Pt atoms.
+        create {"path": "structure/put", "id": "eval-slab-0-0", "text": "<cell+slab op JSON>"} builds the slab and echoes the TOC — 8 Pt atoms.
 
   - id: md-run-poll
     subtasks: 3
@@ -57,9 +56,9 @@ cases:
         - {verb: get, kind: structure, args: {id: eval-md-0-0, view: md}}
       record: null
       answer: >
-        put(kind='structure', id='eval-md-0-0', mode='md',
-        args={fidelity: 'emt', steps: 200, temperature_k: 300}) mints
-        the struct_md_runs row + job and returns; get(view='md') polls
+        create {"path": "structure/put", "id": "eval-md-0-0", "mode": "md", "fidelity": "emt", "steps": 200, "temperature_k": 300}
+        mints the struct_md_runs row + job and returns;
+        get {"path": "structure/get", "id": "eval-md-0-0", "view": "md"} polls
         it.
 
   - id: relax-then-diff
@@ -86,7 +85,7 @@ cases:
         - {verb: get, kind: structure, args: {id: eval-r1-0-0, view: diff, args: {other: eval-r0-0-0}}}
       record: null
       answer: >
-        get(view='diff', args={other: 'eval-r0-0-0'}) reports RMSD,
+        get {"path": "structure/get", "id": "eval-r1-0-0", "view": "diff", "other": "eval-r0-0-0"} reports RMSD,
         per-atom move and bonds broken/formed between the relaxed copy
         and the reference.
 
@@ -130,7 +129,7 @@ cases:
         - {verb: get, kind: structure, args: {id: eval-export-0-0, view: poscar}}
       record: null
       answer: >
-        get(kind='structure', id='eval-export-0-0', view='poscar')
+        get {"path": "structure/get", "id": "eval-export-0-0", "view": "poscar"}
         emits the VASP POSCAR text directly.
 
   - id: md-trajectory-read
@@ -150,5 +149,5 @@ cases:
         - {verb: get, kind: structure, args: {id: eval-md-0-0, view: md, args: {run: 1, trajectory: true}}}
       record: null
       answer: >
-        get(view='md', args={run: 1, trajectory: true}) returns the
+        get {"path": "structure/get", "id": "eval-md-0-0", "view": "md", "run": 1, "trajectory": true} returns the
         run's extXYZ frames.

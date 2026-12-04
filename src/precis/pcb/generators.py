@@ -2004,7 +2004,7 @@ def _parse_sink_grid(params: dict[str, Any], name: str) -> _SinkGrid | None:
         raise ValueError(
             "ewod_pad_array: sink_grid needs EXACTLY one of 'part' (an LCSC "
             "C-number) or 'footprint' (a local footprint name authored via "
-            "this same put()'s own 'footprints' block) -- the generator "
+            'this same create {"path": "pcb/put"}\'s own \'footprints\' block) -- the generator '
             "wires connections to the sink, it never authors the sink's "
             "own footprint geometry"
         )

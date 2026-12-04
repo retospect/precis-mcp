@@ -4,7 +4,7 @@
 one-off `precis draft audio` export, diagnosing why a daily cast didn't
 publish, or touching the `cast_audio` service config. Agent-facing voice
 score / pronunciation-lexicon usage lives in
-`get(kind='skill', id='precis-audio-help')`; this is the host-operator
+`get {"path": "skill/get", "id": "precis-audio-help"}`; this is the host-operator
 half.
 
 ## Narrate a draft on the CLI

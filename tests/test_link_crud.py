@@ -28,6 +28,8 @@ from precis.handlers.gripe import GripeHandler
 from precis.handlers.memory import MemoryHandler
 from precis.handlers.todo import TodoHandler
 from precis.ingest.dedup import merge_refs
+from precis.mcpd.calls import extract
+from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from precis.store import ChunkInsert, Store
 from precis.store.types import Relation
@@ -165,9 +167,10 @@ class TestParseLinkTarget:
         msg = str(exc.value)
         assert "rel=" in msg
         assert "kind:identifier" in msg
-        assert "link(" in msg
-        assert "target='me538195'" in msg
-        assert "rel='part-of'" in msg
+        by_path = {path: params for _, _, path, params in extract(msg)}
+        link_call = by_path["<kind>/link"]
+        assert link_call["target"] == "me538195"
+        assert link_call["rel"] == "part-of"
 
     def test_numeric_kind_rejects_slug_id(self, store: Store) -> None:
         with pytest.raises(BadInput, match="numeric - identifier must be an integer"):
@@ -897,8 +900,11 @@ class TestMemoryHandlerLink:
         with pytest.raises(BadInput, match="already exists") as ei:
             memory_handler.put(id=new_id, text="new body")
         nxt = str(ei.value.next)
-        assert f"edit(kind='memory', id={new_id}, mode='replace'" in nxt
-        assert f"link='memory:{new_id}'" in nxt
+        assert (
+            f"{render_verb('edit', 'memory', id=new_id, mode='replace').removesuffix('}')}"
+            in nxt
+        )
+        assert f'"link": "memory:{new_id}"' in nxt
 
     def test_put_id_with_link_adds_edge(
         self, memory_handler: MemoryHandler, store: Store
@@ -911,7 +917,7 @@ class TestMemoryHandlerLink:
         out = memory_handler.put(
             id=new_id, link="paper:wang2020state", rel="cites", tags=["topic-x"]
         )
-        assert "link(kind='memory'" in out.body
+        assert 'create {"path": "memory/link"' in out.body
         got = memory_handler.get(id=new_id, view="fisheye+1hop")
         assert "wang2020state" in got.body
         assert "topic-x" in memory_handler.get(id=new_id).body
@@ -981,7 +987,10 @@ class TestMemoryHandlerLink:
         listing kinds."""
         with pytest.raises(BadInput, match="is a relation, not a kind") as exc:
             memory_handler.put(text="m", link="part-of:me1")
-        assert "rel='part-of'" in str(exc.value)
+        by_path = {path: params for _, _, path, params in extract(str(exc.value))}
+        assert by_path["<kind>/link"]["rel"] == "part-of"
+        assert by_path["<kind>/put"]["link"] == "me1"
+        assert by_path["<kind>/put"]["rel"] == "part-of"
 
 
 # ── handler: view='links' ──────────────────────────────────────────
@@ -998,12 +1007,13 @@ class TestMemoryHandlerLinksView:
         new_id = id_of(m.body)
         out = memory_handler.get(id=new_id, view="links")
         assert "(no links)" in out.body
-        # Hint points at the ``link()`` verb.
-        assert "link(kind='memory'" in out.body
-        assert "target='kind:identifier'" in out.body
+        # Hint points at the link action.
+        hinted = [(path, params) for _, _, path, params in extract(out.body)]
+        assert [path for path, _ in hinted] == ["memory/link"]
+        assert hinted[0][1]["target"] == "kind:identifier"
         # Stale ``put(link=)`` form must not appear.
-        assert "put(kind='memory'" not in out.body
-        assert "link='kind:identifier'" not in out.body
+        assert "memory/put" not in out.body
+        assert '"link": "kind:identifier"' not in out.body
 
     def test_outbound_rendering(
         self, memory_handler: MemoryHandler, store: Store

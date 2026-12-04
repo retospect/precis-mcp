@@ -36,6 +36,8 @@ import re
 from difflib import get_close_matches
 from typing import Any
 
+from precis.mcpd.verbcall import render_verb
+
 #: Suggestions shown per kind; the remainder folds into a "+N more" line.
 TOP_N = 6
 
@@ -59,11 +61,11 @@ def _v3(v: Any) -> list[float]:
 
 
 def _op_line(slug: str, op: dict[str, Any]) -> str:
-    return f"edit(kind='se', id={slug!r}, ops=[{op!r}])"
+    return f"{render_verb('edit', 'se', id=slug, ops=[op])}"
 
 
 def _ray_get_line(slug: str, args: dict[str, Any]) -> str:
-    return f"get(kind='se', id={slug!r}, view='ray', args={args!r})"
+    return f"{render_verb('get', 'se', id=slug, view='ray', args=args)}"
 
 
 class _Proposals:

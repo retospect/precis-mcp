@@ -1159,9 +1159,9 @@ def _detect_child_failed_parked(store: Store) -> list[Symptom]:
                     f"queued/running behind a busy dispatch backlog; check "
                     f"the job's job_result chunk (view='result') and its "
                     f"job_event chunks on the default read "
-                    f"get(kind='job', id=<job>) — view='log' reads "
+                    f'get {{"path": "job/get", "id": "<job>"}} — view=\'log\' reads '
                     f"ref_events, not job events — the recovery verb is "
-                    f"put(kind='job', id=<job>, mode='retry')"
+                    f'create {{"path": "job/put", "id": "<job>", "mode": "retry"}}'
                 ),
                 total=int(r[4]),
             )
@@ -1224,12 +1224,12 @@ def _detect_child_failed_final(store: Store) -> list[Symptom]:
                 f"only a human unparks these now. Removing `child-failed-final` "
                 f"alone does NOT work: the sweeper re-latches it while the "
                 f"live `child-failed:<job_id>` tag is still there and "
-                f"unpark_attempts is at the cap. Use `put(kind='job', "
-                f"id=<failed_job_id>, mode='retry')` (clears both tags and "
+                f'unpark_attempts is at the cap. Use `create {{"path": "job/put", "id": "<failed_job_id>", "mode": "retry"}}'
+                f"` (clears both tags and "
                 f"resets the unpark budget), or by hand in ONE call: "
-                f"tag(kind='todo', id=<parent_id>, "
-                f"remove=['child-failed-final', 'child-failed:<job_id>']). See "
-                f"search(kind='todo', tags=['child-failed-final']) for the list"
+                f'create {{"path": "todo/tag", "id": "<parent_id>", "remove": ["child-failed-final", "child-failed:<job_id>"]}}'
+                f". See "
+                f'search {{"t": "todo", "tags": ["child-failed-final"]}} for the list'
             ),
             fingerprint_key="child-failed-final:aggregate",
         )
@@ -2281,9 +2281,8 @@ def _detect_unadmitted_load(store: Store) -> list[Symptom]:
                     "(<owner> is the launching user — '*' matches any "
                     "owner and is required for a container, where <name> "
                     "is the exact container name or image): "
-                    "put(kind='job', mode='setting', args={'key': "
-                    "'census.resident.<host>:<owner>:<name>', 'value': True, "
-                    "'reason': '<why>'})." + declare
+                    'create {"path": "job/put", "mode": "setting", "key": "census.resident.<host>:<owner>:<name>", "value": true, "reason": "<why>"}'
+                    "." + declare
                 ),
             )
         )

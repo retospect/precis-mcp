@@ -86,7 +86,11 @@ def test_kwarg_alias_hint_none_on_unrelated_typeerror() -> None:
 
 
 def test_command_link_to_kwarg_names_target(mounted_runtime: PrecisRuntime) -> None:
-    out = server.precis(command="link(kind='gripe', id=1, to='gripe:2')")
+    # Built from keywords: the command profile parses only the legacy
+    # verb(key=literal) form, which the call-form codemod would rewrite.
+    params = {"kind": "gripe", "id": 1, "to": "gripe:2"}
+    command = "link(" + ", ".join(f"{k}={v!r}" for k, v in params.items()) + ")"
+    out = server.precis(command=command)
     assert _is_error(out)
     body = _body(out)
     assert "[error:BadInput]" in body

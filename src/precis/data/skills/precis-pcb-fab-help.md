@@ -12,7 +12,7 @@ answers:
   - how do I hand board outline + heights to a cad enclosure?
   - where does a part's refdes label go, and why is a silk outline open at the board edge?
   - which gerber file does a coverlay/stiffener/adhesive/bend-zone feature land in?
-applies-to: get/put (kind='pcb'); see also kind='cad', kind='part'
+applies-to: pcb/get, pcb/put; see also cad, part
 status: active
 tags: [design]
 kinds: [pcb]
@@ -24,25 +24,21 @@ Downstream of authoring and placement
 ([[precis-pcb-help]]): export is the only place the design leaves
 the graph. Artifacts land under `<PRECIS_CORPUS_DIR>/pcb/<slug>/`, or
 the server's temp dir when that is unset (override with
-`args={'dir':'…'}` — must resolve under that export root or the system
+`"dir": "…"` — must resolve under that export root or the system
 temp dir; anything else refuses). That path is on the serving host: the
 MCP returns the
 path, not the file. BOM and CPL responses inline a preview; gerber and
 fab do not. epro names a web UI download path (below).
 
-## Export the design — `get(view=…)`
+## Export the design — `view` on `pcb/get`
 
 ```python
-get(kind="pcb", id="s", view="bom")  # JLCPCB BOM CSV (grouped designators)
-get(
-    kind="pcb", id="s", view="cpl"
-)  # JLCPCB pick-and-place CSV (rotation converted to CCW)
-get(kind="pcb", id="s", view="netlist")  # KiCad s-expr netlist
-get(kind="pcb", id="s", view="dsn")  # Specctra .dsn (an external autorouter's input)
-get(
-    kind="pcb", id="s", view="mechanical"
-)  # outline + mounting holes + height-blocks → a cad enclosure
-get(kind="pcb", id="s", view="gerber")  # the fab bundle: gerbers + drill, zipped
+get {"path": "pcb/get", "id": "s", "view": "bom"}  # JLCPCB BOM CSV (grouped designators)
+get {"path": "pcb/get", "id": "s", "view": "cpl"}  # JLCPCB pick-and-place CSV (rotation converted to CCW)
+get {"path": "pcb/get", "id": "s", "view": "netlist"}  # KiCad s-expr netlist
+get {"path": "pcb/get", "id": "s", "view": "dsn"}  # Specctra .dsn (an external autorouter's input)
+get {"path": "pcb/get", "id": "s", "view": "mechanical"}  # outline + mounting holes + height-blocks → a cad enclosure
+get {"path": "pcb/get", "id": "s", "view": "gerber"}  # the fab bundle: gerbers + drill, zipped
 ```
 
 `view='gerber'` runs DRC first and **leads its response with the verdict**.
@@ -52,7 +48,7 @@ and the first findings. Do not send that bundle to a fab: fix the board and
 re-export until the first line reads `DRC: 0 errors`.
 
 Synthesized (guessed) pad bounds refuse the export. For a look anyway pass
-`args={'allow_synthesized': True}` — the response opens `PREVIEW` and the
+`"allow_synthesized": true` — the response opens `PREVIEW` and the
 file is named `{slug}-preview.zip`, never the order-upload `-fab.zip`, so a
 preview can't be sent to a fab by mistake. `view='fab'` and `op='order'`
 never accept the flag; the real fix is `op='footprint'` with the part's
@@ -111,7 +107,7 @@ Past those it tries spots further out, walking outward from bottom-left.
 A label never goes inside the outline — ink under the assembled part is
 invisible, so a part with no clear outside spot drops its label and DRC
 reports `silk_missing`. To move one label by hand, set a per-part spot:
-`put(kind='pcb', id='<slug>', args={'op':'move','refdes':'U1','label_spot':'top-right'})`
+`create {"path": "pcb/put", "id": "<slug>", "op": "move", "refdes": "U1", "label_spot": "top-right"}`
 (any of the eight names above; `null` clears it).
 
 ## Non-copper fab layers — coverlay, stiffener, adhesive, bend zone
@@ -122,7 +118,7 @@ example below. Board-script DSL: `board.coverlay_opening(poly, side)`,
 `board.stiffener(poly, material, thickness_mm, side)`,
 `board.adhesive(poly, side)`, `board.tape_mask(poly, kind='parylene')`,
 `board.doc_note(text, at, layer='Dwgs.User')`,
-`board.bend_zone(line, radius_mm, angle_deg)`. Via `put`, the matching
+`board.bend_zone(line, radius_mm, angle_deg)`. Via `pcb/put`, the matching
 `features[]` row — e.g.
 `{"ftype":"stiffener","layer":"bottom","geom":{"polygon":[[…]],"material":"fr4","thickness_mm":0.5}}`
 (`side` is `top`/`bottom`; a `doc_note` carries `x`,`y`,`note`,`layer` flat,
@@ -150,8 +146,8 @@ the zone are not checked yet.
 ## Hand the board to EasyEDA Pro — `view='epro'`
 
 ```python
-get(kind="pcb", id="s", view="epro")  # writes {slug}.epro2
-get(kind="pcb", id="s", view="epro", args={"verify": True})  # + diff
+get {"path": "pcb/get", "id": "s", "view": "epro"}  # writes {slug}.epro2
+get {"path": "pcb/get", "id": "s", "view": "epro", "verify": true}  # + diff
 ```
 
 The file carries the board only: outline, parts with their footprints,
@@ -162,9 +158,9 @@ schematic, on purpose: Pro reports a clean import with no schematic pages;
 do not run "Update PCB from schematic" there, it rewrites the netlist. Every dropped
 item is a `⚠️` line in the response (an unplaced part, a pad with no
 placed part, a blind via written through-hole). Synthesized pads refuse
-the export unless `args={'allow_synthesized': True}`.
+the export unless `"allow_synthesized": true`.
 
-`args={'verify': True}` re-reads the written bytes through the
+`"verify": true` re-reads the written bytes through the
 importer's own reader and diffs them against the board: parts (position,
 rotation, side, LCSC), pads (position, net, shape, size, drill), net
 declarations, track segments, vias, pour count, outline, and an imported
@@ -180,14 +176,14 @@ to the human. The board page links the same download.
 Copy a board — `op='fork'`, not a re-import:
 
 ```python
-put(kind="pcb", id="s-copy", args={"op": "fork", "from": "s"})
+create {"path": "pcb/put", "id": "s-copy", "op": "fork", "from_": "s"}
 ```
 
 `fork` is the lossless copy: every pcb table row (parts with
 LCSC/footprint/poses, pins, all nets — single-pin ones included —,
 routed copper, vias, zones, stackup, rules) in one transaction, with
 `derived-from` provenance and the source untouched.
-`args={'dry_run': True}` reports the per-table counts without writing.
+`"dry_run": true` reports the per-table counts without writing.
 `op='import_epro'` refuses a board source — the .epro2 round-trip drops
 part/LCSC fields, routed copper and sub-2-pin nets. It is for EasyEDA
 interop only: a real `.epro2` file imports with the CLI
@@ -196,7 +192,7 @@ interop only: a real `.epro2` file imports with the CLI
 ## Check the BOM is still buyable — `view='availability'` (the EOL sweep)
 
 ```python
-get(kind="pcb", id="s", view="availability")  # stock/lifecycle per BOM line
+get {"path": "pcb/get", "id": "s", "view": "availability"}  # stock/lifecycle per BOM line
 ```
 
 One row per component type: `refdes · qty · lcsc · mfr_part · lib · stock ·
@@ -226,7 +222,7 @@ part-kind side.
 
 ## Order at JLCPCB — `view='fab'`, `op='order'`
 
-`view='fab'` (args `{dir}` — under the export root only) writes `{slug}-fab.zip`, `{slug}-bom.csv`,
+`view='fab'` (argument `dir` — under the export root only) writes `{slug}-fab.zip`, `{slug}-bom.csv`,
 `{slug}-cpl.csv` — the zip is the order upload; BOM/CPL attach by hand at
 jlcpcb.com checkout (the order API has no PCBA endpoints). When the board
 sources a part outside JLC assembly (a `supply` record, below), a fourth
@@ -234,13 +230,13 @@ file `{slug}-consigned.csv` (MPN, manufacturer, qty, designators, vendor,
 lead time) joins the package and the summary reads `consign: N line(s),
 longest lead X d`.
 
-`put(args={'op':'order'})` builds the JLCPCB order payload — layers/size
+`create {"path": "pcb/put", "id": "<id>", "op": "order"}` builds the JLCPCB order payload — layers/size
 from the board; `qty`, `thickness_mm`, `pcb_param={...}` (JLC's int craft
 codes — surface finish, color), `smt_stencil`, `shipping_address`,
 `shipping_method`, `country`/`postcode`/`city`. `dry_run` defaults true:
 prints the exact `pcb/create` body and attempts the read-only quote.
-Placing it is explicit: `{'op':'order','dry_run':False,
-'confirm':'add-to-cart','shipping_address':{...}}` uploads the zip, quotes
+Placing it is explicit: `"op": "order", "dry_run": false,
+"confirm": "add-to-cart", "shipping_address": "<address>"` uploads the zip, quotes
 with the file key, then `pcb/create` — an **unpaid order awaiting your
 checkout** (the API's cart equivalent; there is no pay or submit endpoint
 and this op exposes none). Batch/order id lands in the board's meta as
@@ -251,34 +247,12 @@ and this op exposes none). Batch/order id lands in the board's meta as
 Add non-electrical geometry so the board can drive an enclosure:
 
 ```python
-put(
-    kind="pcb",
-    id="s",
-    args={
-        "features": [
-            {
-                "ftype": "outline",
-                # corner_radius_mm (optional) rounds every outline corner
-                # (fillet, polygonized); pours/DRC/silk all inherit it.
-                "geom": {"path": [[0, 0], [30, 0], [30, 20], [0, 20]],
-                         "corner_radius_mm": 2.0},
-            },
-            # bare screw hole (unplated; copper must clear it — DRC npth rule)
-            {"ftype": "mounting_hole", "x": 2, "y": 2, "geom": {"diameter": 3.2}},
-            # solder-on nut: plated hole + copper ring on every layer
-            # (rendered, gerber'd, and cleared like a pad; pours and DRC
-            # clear both kinds automatically)
-            {"ftype": "mounting_hole", "x": 28, "y": 18,
-             "geom": {"diameter": 5.6, "ring_dia_mm": 8.0, "plated": True,
-                      "style": "solder_nut_m4"}},
-        ]
-    },
-)
+create {"path": "pcb/put", "id": "s", "features": [{"ftype": "outline", "geom": {"path": [[0, 0], [30, 0], [30, 20], [0, 20]], "corner_radius_mm": 2.0}}, {"ftype": "mounting_hole", "x": 2, "y": 2, "geom": {"diameter": 3.2}}, {"ftype": "mounting_hole", "x": 28, "y": 18, "geom": {"diameter": 5.6, "ring_dia_mm": 8.0, "plated": true, "style": "solder_nut_m4"}}]}  # corner_radius_mm (optional) rounds every outline corner; (fillet, polygonized); pours/DRC/silk all inherit it.; bare screw hole (unplated; copper must clear it — DRC npth rule); solder-on nut: plated hole + copper ring on every layer; (rendered, gerber'd, and cleared like a pad; pours and DRC; clear both kinds automatically)
 ```
 
 ### Corner mounting nuts
 
-`put(kind='pcb', id='s', args={'op': 'corner_nuts'})` replaces the outline
+`create {"path": "pcb/put", "id": "s", "op": "corner_nuts"}` replaces the outline
 with a rounded one and puts four SMT nuts (SMTSO family; default Sinhoo
 SMTSO3030CTJ, LCSC C2915308, M3 x 3 through-thread) one per corner of a
 plain rectangular outline. Each nut sits on the arc that rounds its corner:

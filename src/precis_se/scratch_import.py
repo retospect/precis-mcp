@@ -28,6 +28,7 @@ from typing import Any
 from psycopg.conninfo import conninfo_to_dict
 
 from precis.dispatch import Hub
+from precis.mcpd.verbcall import render_verb
 from precis.store import Store
 from precis.workers._mint import mint_background_job
 from precis_se.handler import SeHandler
@@ -157,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
     print(res.echo())
     if body is not None:
         print(body)
-    print(f"get(kind='se', id='{design}', view='trace')")
+    print(f"{render_verb('get', 'se', id=str(design), view='trace')}")
     return 0
 
 

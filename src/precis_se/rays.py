@@ -955,11 +955,7 @@ def render_rays(tree: Any, slug: str = "") -> str:
 
     rows = all_rays(tree)
     if not rows:
-        return (
-            "no rays on this design — edit(kind='se', id=…, ops=[{'op': "
-            "'add_ray', 'block': …, 'name': …, 'origin': …, 'direction': …, "
-            "'length': …}])"
-        )
+        return 'no rays on this design — create {"path": "se/edit", "id": "<id>", "ops": [{"op": "add_ray", "block": "<block>", "name": "<name>", "origin": "<origin>", "direction": "<direction>", "length": "<length>"}]}'
     out = [f"{len(rows)} ray(s)"]
     for bname, spec in rows:
         try:

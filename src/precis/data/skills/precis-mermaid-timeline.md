@@ -5,7 +5,7 @@ title: precis — timeline / chronology / history / roadmap of events
 summary: a mermaid timeline — dated events in chronological order
 answers:
   - how do I diagram a chronology of dated events?
-applies-to: kind='mermaid'
+applies-to: mermaid/put, mermaid/edit
 tags: [orientation, drafting]
 kinds: [mermaid]
 status: active

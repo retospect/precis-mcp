@@ -59,6 +59,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from precis.mcpd.verbcall import render_verb
+
 if TYPE_CHECKING:
     from precis.runtime.core import PrecisRuntime
     from precis.store import Store
@@ -142,57 +144,57 @@ def _require(rid: int | None, what: str) -> int:
 
 def sample_todo_tree(ctx: Ctx) -> SampleResult:
     rid = _require(_recent_ref_id(ctx.store, "todo"), "todo refs")
-    call = f"get(kind='todo', id={rid}, view='tree')"
+    call = f"{render_verb('get', 'todo', id=rid, view='tree')}"
     text = ctx.dispatch("get", {"kind": "todo", "id": rid, "view": "tree"})
     return SampleResult(text, call, ref_handle=f"todo:{rid}")
 
 
 def sample_todo_doable(ctx: Ctx) -> SampleResult:
-    call = "search(kind='todo', view='doable')"
+    call = render_verb("search", "todo", view="doable")
     text = ctx.dispatch("search", {"kind": "todo", "view": "doable"})
     return SampleResult(text, call)
 
 
 def sample_paper_read(ctx: Ctx) -> SampleResult:
     rid = _require(_recent_ref_id(ctx.store, "paper"), "paper refs")
-    call = f"get(kind='paper', id={rid})"
+    call = f"{render_verb('get', 'paper', id=rid)}"
     text = ctx.dispatch("get", {"kind": "paper", "id": rid})
     return SampleResult(text, call, ref_handle=f"paper:{rid}")
 
 
 def sample_quest_tree(ctx: Ctx) -> SampleResult:
     rid = _require(_recent_ref_id(ctx.store, "quest"), "quest refs")
-    call = f"get(kind='quest', id={rid}, view='tree')"
+    call = f"{render_verb('get', 'quest', id=rid, view='tree')}"
     text = ctx.dispatch("get", {"kind": "quest", "id": rid, "view": "tree"})
     return SampleResult(text, call, ref_handle=f"quest:{rid}")
 
 
 def sample_draft_toc(ctx: Ctx) -> SampleResult:
     rid = _require(_recent_ref_id(ctx.store, "draft"), "draft refs")
-    call = f"get(kind='draft', id={rid}, view='toc')"
+    call = f"{render_verb('get', 'draft', id=rid, view='toc')}"
     text = ctx.dispatch("get", {"kind": "draft", "id": rid, "view": "toc"})
     return SampleResult(text, call, ref_handle=f"draft:{rid}")
 
 
 def sample_gripe_open(ctx: Ctx) -> SampleResult:
     # The open-gripe list is a get list-view (``id='/open'``), not a search;
-    # ``search(kind='gripe', status='open')`` is rejected (needs q=/tags=).
-    call = "get(kind='gripe', id='/open')"
+    # ``search {"t": "gripe", "status": "open"}`` is rejected (needs q/tags).
+    call = render_verb("get", "gripe", id="/open")
     text = ctx.dispatch("get", {"kind": "gripe", "id": "/open"})
     return SampleResult(text, call)
 
 
 def sample_cross_kind_search(ctx: Ctx) -> SampleResult:
     # A representative broad query — not scoped to one kind — to exercise the
-    # cross-kind fan-out surface (`kind='*'`).
+    # cross-kind fan-out surface (a search with no `t`).
     q = "catalyst reaction pathway"
-    call = f"search(kind='*', q={q!r})"
+    call = f"{render_verb('search', '*', q=q)}"
     text = ctx.dispatch("search", {"kind": "*", "q": q})
     return SampleResult(text, call)
 
 
 def sample_skill_toc(ctx: Ctx) -> SampleResult:
-    call = "get(kind='skill', id='toc')"
+    call = render_verb("get", "skill", id="toc")
     text = ctx.dispatch("get", {"kind": "skill", "id": "toc"})
     return SampleResult(text, call, ref_handle="skill:toc")
 
@@ -202,22 +204,22 @@ def sample_skill_overview(ctx: Ctx) -> SampleResult:
     # recency pick, since which skill was last edited is meaningless here;
     # `precis-overview` is the master kinds table, always present.
     slug = "precis-overview"
-    call = f"get(kind='skill', id={slug!r})"
+    call = f"{render_verb('get', 'skill', id=slug)}"
     text = ctx.dispatch("get", {"kind": "skill", "id": slug})
     return SampleResult(text, call, ref_handle=f"skill:{slug}")
 
 
-# ── todo triage-surface views (search(kind='todo', view=…)) ──────────
+# ── todo triage-surface views (search {"t": "todo", "view": …}) ──────────
 
 
 def _sample_todo_view(view: str) -> Callable[[Ctx], SampleResult]:
-    """Build a sampler for one of the tree-aware ``search(kind='todo',
-    view=…)`` triage surfaces (`_todo_views.py`'s ``TodoView`` enum) — each
+    """Build a sampler for one of the tree-aware ``search {"t": "todo",
+    "view": …}`` triage surfaces (`_todo_views.py`'s ``TodoView`` enum) — each
     is a plain search with no id, so there's nothing per-view to vary
     beyond the ``view=`` string itself."""
 
     def _sampler(ctx: Ctx) -> SampleResult:
-        call = f"search(kind='todo', view={view!r})"
+        call = f"{render_verb('search', 'todo', view=view)}"
         text = ctx.dispatch("search", {"kind": "todo", "view": view})
         return SampleResult(text, call)
 
@@ -232,7 +234,7 @@ sample_todo_ask_user = _sample_todo_view("ask-user")
 sample_todo_waiting = _sample_todo_view("waiting")
 
 
-# ── quest per-view get (get(kind='quest', id=N, view=…)) ─────────────
+# ── quest per-view get (get {"path": "quest/get", "id": N, "view": …}) ─────────────
 
 
 def _sample_quest_view(view: str) -> Callable[[Ctx], SampleResult]:
@@ -242,7 +244,7 @@ def _sample_quest_view(view: str) -> Callable[[Ctx], SampleResult]:
 
     def _sampler(ctx: Ctx) -> SampleResult:
         rid = _require(_recent_ref_id(ctx.store, "quest"), "quest refs")
-        call = f"get(kind='quest', id={rid}, view={view!r})"
+        call = f"{render_verb('get', 'quest', id=rid, view=view)}"
         text = ctx.dispatch("get", {"kind": "quest", "id": rid, "view": view})
         return SampleResult(text, call, ref_handle=f"quest:{rid}")
 
@@ -257,7 +259,7 @@ sample_quest_dossier = _sample_quest_view("dossier")
 
 def sample_draft_wordcount(ctx: Ctx) -> SampleResult:
     rid = _require(_recent_ref_id(ctx.store, "draft"), "draft refs")
-    call = f"get(kind='draft', id={rid}, view='wordcount')"
+    call = f"{render_verb('get', 'draft', id=rid, view='wordcount')}"
     text = ctx.dispatch("get", {"kind": "draft", "id": rid, "view": "wordcount"})
     return SampleResult(text, call, ref_handle=f"draft:{rid}")
 
@@ -265,14 +267,14 @@ def sample_draft_wordcount(ctx: Ctx) -> SampleResult:
 def sample_memory_sticky(ctx: Ctx) -> SampleResult:
     # The pinned set — a list view (`id='/sticky'`), not a search; mirrors
     # ``sample_gripe_open``'s `id='/<view>'` shape.
-    call = "get(kind='memory', id='/sticky')"
+    call = render_verb("get", "memory", id="/sticky")
     text = ctx.dispatch("get", {"kind": "memory", "id": "/sticky"})
     return SampleResult(text, call)
 
 
 def sample_memory_recent(ctx: Ctx) -> SampleResult:
     rid = _require(_recent_ref_id(ctx.store, "memory"), "memory refs")
-    call = f"get(kind='memory', id={rid})"
+    call = f"{render_verb('get', 'memory', id=rid)}"
     text = ctx.dispatch("get", {"kind": "memory", "id": rid})
     return SampleResult(text, call, ref_handle=f"memory:{rid}")
 
@@ -281,7 +283,7 @@ def sample_gripe_read(ctx: Ctx) -> SampleResult:
     # The default per-ref render, complementing ``sample_gripe_open``'s
     # `id='/open'` list view.
     rid = _require(_recent_ref_id(ctx.store, "gripe"), "gripe refs")
-    call = f"get(kind='gripe', id={rid})"
+    call = f"{render_verb('get', 'gripe', id=rid)}"
     text = ctx.dispatch("get", {"kind": "gripe", "id": rid})
     return SampleResult(text, call, ref_handle=f"gripe:{rid}")
 
@@ -290,7 +292,7 @@ def sample_search_keywords(ctx: Ctx) -> SampleResult:
     # Cross-kind keyword-only TOON (F20 discovery layer) — "what topics span
     # the corpus" for a query, no preview text.
     q = "catalyst reaction pathway"
-    call = f"search(kind='*', view='keywords', q={q!r})"
+    call = f"{render_verb('search', '*', view='keywords', q=q)}"
     text = ctx.dispatch("search", {"kind": "*", "view": "keywords", "q": q})
     return SampleResult(text, call)
 
@@ -299,7 +301,7 @@ def sample_search_stubs(ctx: Ctx) -> SampleResult:
     # Paper acquire backlog — store-only (`Store.stub_backlog`), no
     # PaperHandler/marker/semanticscholar import, so this is host-safe
     # despite being paper-flavored.
-    call = "search(view='stubs')"
+    call = 'search {"view": "stubs"}'
     text = ctx.dispatch("search", {"view": "stubs"})
     return SampleResult(text, call)
 
@@ -309,7 +311,7 @@ def sample_search_source_recency(ctx: Ctx) -> SampleResult:
     # (`sort=`/`since=`/`until=`) — one best-chunk-per-ref cross-kind hit
     # list ordered by recency rather than relevance.
     q = "catalyst reaction pathway"
-    call = f"search(kind='*', q={q!r}, sort='recency')"
+    call = f"{render_verb('search', '*', q=q, sort='recency')}"
     text = ctx.dispatch("search", {"kind": "*", "q": q, "sort": "recency"})
     return SampleResult(text, call)
 

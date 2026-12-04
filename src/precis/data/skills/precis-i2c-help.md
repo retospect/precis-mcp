@@ -6,7 +6,7 @@ summary: wire an I²C bus on a pcb design — SCL/SDA as a shared two-wire net w
 answers:
   - how do I wire an I2C bus on a PCB design?
   - how do I check that an I2C bus is wired correctly?
-applies-to: put (kind='pcb'); pattern playbook
+applies-to: pcb/put; pattern playbook
 tags: design
 kinds: pcb
 status: active
@@ -35,42 +35,7 @@ playbook for the `pcb` kind ([[precis-pcb-help]]).
 ## Capture it
 
 ```python
-put(
-    kind="pcb",
-    id="s",
-    args={
-        "components": [
-            {
-                "refdes": "R1",
-                "label": "4.7k 0402",
-                "part": "C25900",
-                "pins": [{"name": "1"}, {"name": "2"}],
-            },  # SCL pull-up
-            {
-                "refdes": "R2",
-                "label": "4.7k 0402",
-                "part": "C25900",
-                "pins": [{"name": "1"}, {"name": "2"}],
-            },  # SDA pull-up
-            # U1 = master (MCU), U2 = a sensor — both already have SCL/SDA pins
-        ],
-        "nets": [
-            {"name": "I2C_SCL", "class": "i2c"},
-            {"name": "I2C_SDA", "class": "i2c"},
-            {"name": "VCC3V3", "class": "power"},
-        ],
-        "connections": [
-            {"net": "I2C_SCL", "refdes": "U1", "pin": "SCL"},
-            {"net": "I2C_SDA", "refdes": "U1", "pin": "SDA"},
-            {"net": "I2C_SCL", "refdes": "U2", "pin": "SCL"},
-            {"net": "I2C_SDA", "refdes": "U2", "pin": "SDA"},
-            {"net": "I2C_SCL", "refdes": "R1", "pin": "1"},
-            {"net": "VCC3V3", "refdes": "R1", "pin": "2"},
-            {"net": "I2C_SDA", "refdes": "R2", "pin": "1"},
-            {"net": "VCC3V3", "refdes": "R2", "pin": "2"},
-        ],
-    },
-)
+create {"path": "pcb/put", "id": "s", "components": [{"refdes": "R1", "label": "4.7k 0402", "part": "C25900", "pins": [{"name": "1"}, {"name": "2"}]}, {"refdes": "R2", "label": "4.7k 0402", "part": "C25900", "pins": [{"name": "1"}, {"name": "2"}]}], "nets": [{"name": "I2C_SCL", "class": "i2c"}, {"name": "I2C_SDA", "class": "i2c"}, {"name": "VCC3V3", "class": "power"}], "connections": [{"net": "I2C_SCL", "refdes": "U1", "pin": "SCL"}, {"net": "I2C_SDA", "refdes": "U1", "pin": "SDA"}, {"net": "I2C_SCL", "refdes": "U2", "pin": "SCL"}, {"net": "I2C_SDA", "refdes": "U2", "pin": "SDA"}, {"net": "I2C_SCL", "refdes": "R1", "pin": "1"}, {"net": "VCC3V3", "refdes": "R1", "pin": "2"}, {"net": "I2C_SDA", "refdes": "R2", "pin": "1"}, {"net": "VCC3V3", "refdes": "R2", "pin": "2"}]}  # SCL pull-up; SDA pull-up; U1 = master (MCU), U2 = a sensor — both already have SCL/SDA pins
 ```
 
 Add more devices by adding two more `connections` (their SCL/SDA → the same two
@@ -78,9 +43,9 @@ nets). **Don't** add more pull-ups.
 
 ## Check it
 
-- `get(kind='pcb', id='s@I2C_SCL')` — should list **every** device's SCL pin
+- `get {"path": "pcb/get", "id": "s@I2C_SCL"}` — should list **every** device's SCL pin
   **plus** R1; same for `@I2C_SDA` + R2. Exactly one resistor per line.
-- `get(kind='pcb', id='s', view='trace', args={'net':'I2C_SCL'})` to walk it.
+- `get {"path": "pcb/get", "id": "s", "view": "trace", "net": "I2C_SCL"}` to walk it.
 - Two devices with the same fixed address → a real bug; resolve before
   ordering.
 

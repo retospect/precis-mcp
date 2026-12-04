@@ -200,7 +200,7 @@ def test_put_with_a_backdated_ruled_on_floors_review_by_at_today(
 def test_ruling_keys_on_a_non_ruling_put_are_refused(handler: MemoryHandler) -> None:
     with pytest.raises(BadInput, match="only apply to a node tagged 'ruling'") as exc:
         handler.put(text="plain note", meta={"status": "absorbed"})
-    assert "tags=['ruling']" in str(exc.value.next)
+    assert '"tags": ["ruling"]' in str(exc.value.next)
 
 
 def test_ruling_keys_on_a_non_ruling_edit_are_refused(
@@ -285,7 +285,7 @@ def test_view_groups_by_status_and_hides_non_live_by_default(
     assert f"Live one (me{live})" in body
     assert "Done one" not in body
     assert "## in-force (1)" in body
-    assert "1 absorbed hidden" in body and "'status': '*'" in body
+    assert "1 absorbed hidden" in body and '"status": "*"' in body
 
 
 def test_view_status_star_lists_every_status_in_group_order(

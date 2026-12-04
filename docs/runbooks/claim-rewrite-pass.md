@@ -10,7 +10,7 @@ whose measured failure modes are what each rule below exists to stop.
 1. **Prove semantic search works before dispatching anything.**
 
    ```python
-   search(kind='paper', q='<a full natural-language sentence on a topic the corpus covers>', mode='semantic')
+   search {"t": "paper", "q": "<a full natural-language sentence on a topic the corpus covers>", "mode": "semantic"}
    ```
 
    Zero or incoherent hits means the embedder is mocked or down. The campaign
@@ -43,8 +43,8 @@ which passage said so.
 Apply both halves together:
 
 ```python
-edit(kind='finding', id='fi<id>', title='<sentence>')       # old pub_id kept as alias
-link(kind='finding', id='fi<id>', rel='establishes', target='pc<id>')
+create {"path": "finding/edit", "id": "fi<id>", "title": "<sentence>"}       # old pub_id kept as alias
+create {"path": "finding/link", "id": "fi<id>", "rel": "establishes", "target": "pc<id>"}
 ```
 
 A refusal takes the same shape and must be falsifiable:

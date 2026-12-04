@@ -11,7 +11,7 @@ Two independent walls present identically as "calls hang" (see
    and *every* call queues, including ones that touch nothing;
 2. Postgres connections — the dev DB has no pgbouncer in front of it.
 
-The discriminator is a **canary**: ``get(kind='skill')`` is served from files
+The discriminator is a **canary**: ``get {"path": "skill/get"}`` is served from files
 under ``src/precis/data/skills/`` and touches neither the DB nor the
 embedder. If canary latency climbs in lockstep with load, the queue is for a
 *thread*. If the canary stays flat while DB-backed verbs slow, the queue is
@@ -50,6 +50,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from precis.mcpd.wire import Refusal, to_wire
+
 # Concurrency steps. Ends well past the ~24 sessions the serving plan wants
 # so the curve shows a plateau rather than stopping at the target.
 DEFAULT_RAMP = [1, 2, 4, 8, 12, 16, 24, 32]
@@ -78,6 +80,17 @@ VERB_MIX: list[tuple[str, str, dict[str, Any], bool]] = [
 ]
 
 CANARY = VERB_MIX[0]
+
+
+def _wire_call(
+    tool: str, args: dict[str, Any], dispatch: bool
+) -> tuple[str, dict[str, Any]]:
+    if dispatch:
+        wire = to_wire(tool, args)
+        if isinstance(wire, Refusal):
+            raise ValueError(wire.reason)
+        return wire
+    return tool, args
 
 
 @dataclass
@@ -274,9 +287,17 @@ async def worker(
         async with streamablehttp_client(url, headers=headers) as (r, w, _):
             async with ClientSession(r, w) as session:
                 await session.initialize()
+                dispatch = any(
+                    t.name == "create"
+                    for t in (await asyncio.wait_for(session.list_tools(), 30.0)).tools
+                )
+                mix = [
+                    (label, *_wire_call(tool, args, dispatch))
+                    for label, tool, args, _ in VERB_MIX
+                ]
                 i = worker_id
                 while not stop.is_set():
-                    label, tool, args, _ = VERB_MIX[i % len(VERB_MIX)]
+                    label, tool, args = mix[i % len(mix)]
                     i += 1
                     t0 = time.perf_counter()
                     try:
@@ -328,6 +349,11 @@ async def sampler(
             async with ClientSession(r, w) as session:
                 await session.initialize()
                 _, tool, args, _ = CANARY
+                dispatch = any(
+                    t.name == "create"
+                    for t in (await asyncio.wait_for(session.list_tools(), 30.0)).tools
+                )
+                tool, args = _wire_call(tool, args, dispatch)
                 while not stop.is_set():
                     n_all = n_active = -1
                     if conn is not None:

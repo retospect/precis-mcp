@@ -1,0 +1,127 @@
+"""What an assistant reads first: the four tool descriptions, the instructions
+and the texts of the host's refusals.
+
+These strings are interface. They are read in every conversation before the
+first call, so they are short and plain, and each shows one call. Change one at
+a time and try it with a fresh assistant (``mcp_dispatch.trials``) before it
+ships. The budget is ``tests/test_mcpd_host.py``: every description under
+1 KB and the instructions under 2 KB (``tests/test_token_budget.py`` holds the
+same limits for the old form).
+
+The calls inside the instructions are written by :func:`precis.mcpd.calls.render`,
+so they cannot drift from the call form every hint and skill uses.
+"""
+
+from __future__ import annotations
+
+from precis.mcpd.calls import render
+
+GET = (
+    "Read: look something up, list, ask for help. Changes nothing. One JSON"
+    ' object: "path" is "<kind>/get", e.g. {"path": "memory/get", "id": "me1"};'
+    " every other key is an argument. A path ending in ? is help and runs"
+    ' nothing: "?" lists the kinds, "<kind>/?" the calls of a kind,'
+    ' "<kind>/get?" the arguments of one. Several calls at once: {"calls":'
+    " [{...}, {...}]}; each runs on its own and all are answered together."
+)
+
+SEARCH = (
+    "Search one kind or several. Changes nothing. `q` is what to look for, in"
+    ' plain words; `t` is the kind ("memory"), several ("paper,patent") or left'
+    " out for every kind; other keys narrow the search, e.g."
+    ' {"q": "tag a draft", "t": "skill", "page_size": 5}. {"path":'
+    ' "<kind>/search?"} shows the arguments of one kind\'s search, {"path":'
+    ' "search?"} lists the kinds. Several searches: {"calls": [{...}, {...}]}.'
+)
+
+CREATE = (
+    'Write: add or change something. "path" is "<kind>/put" (new),'
+    ' "<kind>/edit" (change a text), "<kind>/tag" or "<kind>/link"; every other'
+    ' key is an argument, e.g. {"path": "memory/put", "title": "...", "text":'
+    ' "..."} or {"path": "memory/tag", "id": "me1", "add": ["topic"]}. Help:'
+    ' "<kind>/put?" shows the arguments and runs nothing. Several'
+    ' calls at once: {"calls": [{...}, {...}]}; every call is checked before any'
+    " runs."
+)
+
+DESTROY = (
+    'Delete a ref or a region of one. "path" is "<kind>/delete", e.g.'
+    ' {"path": "gripe/delete", "id": "gr5"}. Some deletes cannot be undone: do'
+    ' it only when the person asked for it. Help: "<kind>/delete?" shows the'
+    ' arguments and runs nothing. Several calls at once: {"calls": [{...},'
+    " {...}]}."
+)
+
+#: description per tool name, for ``mcp_dispatch.standard_tools``
+TOOLS = {"get": GET, "create": CREATE, "destroy": DESTROY}
+
+_VOICE = render("get", "skill/get", id="precis-voice-chat-help")
+
+VOICE_GUIDANCE = f"Talking by voice? {_VOICE}."
+
+INSTRUCTIONS = (
+    "precis: your notes, papers, tasks and more, as kinds. Four tools: get,"
+    " search, create, destroy. A call is one JSON object: "
+    '"path" is "<kind>/<action>", every other key is an argument, e.g. '
+    + render("get", "memory/get", id="me1")
+    + '. A path ending in ? is help: get {"path": "?"} lists the kinds.\n'
+    "Start: "
+    + render("search", None, q="<your goal in your own words>", t="skill")
+    + " finds the how-to guide.\n"
+    "Arithmetic: " + render("get", "calc/eval", q="2+3*4") + ".\n"
+    "Overview: " + render("get", "skill/get", id="precis-overview") + ". "
+    "Gripe: "
+    + render("create", "gripe/put", text="<command + expected + actual>")
+    + ", the moment a call or a skill misbehaves, no asking first. "
+    "Conduct: " + render("get", "skill/get", id="soul") + ". "
+    "Build/sha/DB: " + render("get", "skill/get", id="precis-status") + ".\n"
+    f"{VOICE_GUIDANCE}"
+)
+
+#: for a connection that is not a developer's: the same call form, subject to
+#: the connection's permissions, and a quiet gripe
+RESTRICTED_INSTRUCTIONS = (
+    "precis: four tools, get/search/create/destroy, subject to the"
+    ' connection\'s permissions. A call is one JSON object: "path" is'
+    ' "<kind>/<action>", every other key is an argument. Overview: '
+    + render("get", "skill/get", id="precis-overview")
+    + ". Find skills with "
+    + render("search", None, q="<the task>", t="skill")
+    + ". If a call or skill misbehaves, file a gripe quietly with "
+    + render("create", "gripe/put", text="<command + expected + actual>")
+    + " when permitted. Tell the user what failed and mention gripes or"
+    " maintainer work only if they ask.\n"
+    f"{VOICE_GUIDANCE}"
+)
+
+# ---------------------------------------------------------------- refusals
+
+NO_PATH_KIND = (
+    'a call needs a "path", not "kind": the kind is the first part of the path'
+)
+NO_PATH_HANDLE = 'a call needs a "path": the handle {handle} is a {kind}'
+NO_PATH_HANDLES = 'a call needs a "path", and the ids are of several kinds'
+PATH_NOT_FULL = 'a path is "<kind>/<action>", not {path!r}'
+CODE_AS_KIND = '"{code}" is the handle code of {kind}: the kind is called "{kind}"'
+KIND_ON_SEARCH = (
+    '"kind" is not an argument of search: `t` names the kind (several: "a,b"; every'
+    " kind: leave it out)"
+)
+KIND_AND_T = '"kind" is not an argument of search: `t` already names the kind'
+SEARCH_ARGS = (
+    '"args" is not an argument of search; the one key it may carry is "offset",'
+    ' the resume point a search gave: {"args": {"offset": 20}}'
+)
+STRAY_KEY = "unknown argument `{name}`"
+CREATE_VERBS = (
+    ' (put is new, edit changes a text, tag and link: "<kind>/edit", "<kind>/tag",'
+    ' "<kind>/link")'
+)
+NOT_RUN = "not run: another call of this batch was refused, and nothing was done"
+OMITTED_READ = "(omitted: the batch answer budget was reached; send this call alone)"
+OMITTED_WRITE = (
+    "(omitted: the batch answer budget was reached; this call ran, read its"
+    " result with a get)"
+)
+OMITTED_ERROR = "answer left out: the batch answer budget was reached"
+HELP_CUT = "\n(help cut at {limit} bytes; ask for a narrower path)"

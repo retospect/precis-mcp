@@ -5,7 +5,7 @@ title: precis — xy chart / bar chart / line chart / plot / graph of values
 summary: a mermaid xychart — a bar and/or line chart over an x-axis
 answers:
   - how do I draw a bar or line chart of values over an x-axis?
-applies-to: kind='mermaid'
+applies-to: mermaid/put, mermaid/edit
 tags: [orientation, drafting]
 kinds: [mermaid]
 status: active

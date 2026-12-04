@@ -83,9 +83,9 @@ def test_memory_log_window_and_next_call(hub: Hub) -> None:
     assert "3 of 30" in response.body.splitlines()[0]
     assert "offset" in response.body.splitlines()[0]
     assert "next:" in response.body
-    assert "get(kind='memory'" in response.body
-    assert "'limit': 3" in response.body
-    assert "'offset': 7" in response.body
+    assert 'get {"path": "memory/get"' in response.body
+    assert '"limit": 3' in response.body
+    assert '"offset": 7' in response.body
     last = handler.get(id=ref_id, view="log", limit=3, offset=29)
     assert _listed_ids(last.body) == [ids[0]]
     assert last.result_count == 1
@@ -139,8 +139,8 @@ def test_memory_log_full_event_can_continue_unicode_payload(
         if "next:" not in response.body:
             break
         footer = response.body.rsplit("next:", 1)[1]
-        assert f"'event_id': {event_id}" in footer
-        continuation = re.search(r"'payload_offset': (\d+)", footer)
+        assert f'"event_id": {event_id}' in footer
+        continuation = re.search(r'"payload_offset": (\d+)', footer)
         assert continuation is not None
         next_offset = int(continuation[1])
         assert next_offset > offset
@@ -174,7 +174,7 @@ def test_memory_log_full_event_pages_reach_the_end_under_any_cap(
         seen += body.count(text[0])
         if "next:" not in body:
             break
-        continuation = re.search(r"'payload_offset': (\d+)", body.rsplit("next:", 1)[1])
+        continuation = re.search(r'"payload_offset": (\d+)', body.rsplit("next:", 1)[1])
         assert continuation is not None
         assert int(continuation[1]) > offset
         offset = int(continuation[1])
@@ -193,7 +193,7 @@ def test_memory_log_missing_event_is_scoped_to_ref(hub: Hub) -> None:
         with pytest.raises(NotFound) as caught:
             handler.get(id=ref_id, view="log", event_id=event_id)
         assert caught.value.next
-        assert "view='log'" in str(caught.value.next)
+        assert '"view": "log"' in str(caught.value.next)
 
 
 @pytest.mark.parametrize("value", ["bad", "1.5", 1.5, 0, -1, True, [], {}])

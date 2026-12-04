@@ -2,7 +2,7 @@
 id: precis-fisheye-help
 family: core
 title: precis — the fisheye neighborhood render (focus + context) on every kind
-summary: get(kind=<any>, id=…, extent='fisheye'|'fisheye+1hop'|'fisheye+2hop'[+recall]) — one node plus its surroundings, scaled by distance; the extent ladder, the spatial neighborhood (draft/plan sections), the cluster map (papers), the link neighborhood grouped by ring (memory, quest, taxon, concept, component, todo, finding, …). Every kind renders or says in one sentence why not.
+summary: the extent argument of get, on any kind — one node plus its surroundings, scaled by distance; the extent ladder, the spatial neighborhood (draft/plan sections), the cluster map (papers), the link neighborhood grouped by ring (memory, quest, taxon, concept, component, todo, finding, …). Every kind renders or says in one sentence why not.
 answers:
   - how do I read a chunk along with the text around it, not just the chunk itself?
   - how do I see the neighbourhood of a quest, a memory, a taxon or a todo?
@@ -12,7 +12,7 @@ answers:
   - how is fisheye different from view='toc'?
   - how do I walk a memory's links and see its mirror filename?
   - why does extent='fisheye' on a measure or a web page raise Unsupported?
-applies-to: get(kind=<any>, id=, extent=)
+applies-to: get, argument extent (any kind)
 tags: addressing, verbs
 status: active
 ---
@@ -32,16 +32,15 @@ Classifying refs into taxon nodes and walking their concept hierarchy:
 ## Is extent= the same as view='fisheye'?
 
 ```python
-get(kind="memory", id="me4641", extent="fisheye+1hop")  # the note + its links by ring
-get(kind="quest", id="qu202467", extent="fisheye+1hop")  # serves / served-by under Roadmap
-get(kind="taxon", id="tn88", extent="fisheye+1hop")  # specialises / has-instance under Taxonomy
-get(kind="paper", id="mao18", extent="fisheye")  # the cluster map; pc<id> rows to drill
-get(id="pc13234", extent="fisheye")  # a chunk, bare handle: the split within its cluster
-get(kind="draft", id="dc41", extent="fisheye+1hop")  # a section + reading order + reference ring
-get(kind="skill", id="precis-get-help", extent="verbatim")  # a skill: the body alone
-get(kind="skill", id="precis-get-help", extent="verbatim", q="find")  # search the body (find-in-ref)
-get(kind="skill", id="precis-get-help", extent="fisheye+1hop")  # a skill: the section map + its wikilink ring
-get(kind="finding", id=["fi12", "fi40", "fi41"], extent="fisheye+1hop")  # one combined eye
+get {"path": "memory/get", "id": "me4641", "extent": "fisheye+1hop"}  # the note + its links by ring
+get {"path": "quest/get", "id": "qu202467", "extent": "fisheye+1hop"}  # serves / served-by under Roadmap
+get {"path": "taxon/get", "id": "tn88", "extent": "fisheye+1hop"}  # specialises / has-instance under Taxonomy
+get {"path": "paper/get", "id": "mao18", "extent": "fisheye"}  # the cluster map; pc<id> rows to drill
+get {"path": "paper/get", "id": "pc13234", "extent": "fisheye"}  # a chunk, bare handle: the split within its cluster
+get {"path": "draft/get", "id": "dc41", "extent": "fisheye+1hop"}  # a section + reading order + reference ring
+get {"path": "skill/get", "id": "precis-get-help", "extent": "verbatim"}  # a skill: the body alone
+get {"path": "skill/get", "id": "precis-get-help", "extent": "fisheye+1hop"}  # a skill: the section map + its wikilink ring
+get {"path": "finding/get", "id": ["fi12", "fi40", "fi41"], "extent": "fisheye+1hop"}  # one combined eye
 ```
 
 A list `id=[…]` (up to 50) is **one combined eye**, not one per id:
@@ -77,8 +76,8 @@ Any rung takes a **`+recall` suffix** (`fisheye+1hop+recall`; bare
 what is *about* the same thing but was never linked. Refs already
 linked to the focus (either direction, any rel) are skipped — the ring
 rungs already show them — so every hit is a genuinely unlinked
-near-match, and each carries a ready `link(..., rel='related-to')`
-promote call you run yourself to make it a real edge (a sharper rel
+near-match, and each carries a ready `<kind>/link` promote call
+you run yourself to make it a real edge (a sharper rel
 from `precis-relations` is better when one applies). A recall line is
 a lead to check, not a connection. Not on draft/plan sections. On a
 memory, recall stays inside the focus's own `SPACE:` value (a
@@ -103,7 +102,7 @@ mint a handle — `paper`/`patent`/`datasheet`/`cfp`/`edgar` chunks do;
 `web`/`youtube` chunks don't (gr702962: their cluster-map rows print
 `<ref>~<ord>` selectors instead). Quest-log `ql<id>` chunk handles take
 the document eye, not the quest card eye. Read one with a plain `get` —
-`get(kind='web', id='wb<N>~3')`; under `extent=` that selector is
+`get {"path": "web/get", "id": "wb<N>~3"}`; under `extent=` that selector is
 refused, because an eye focuses the *whole* ref.
 
 A skill is an H2 tree, so its eye is a tree eye (gr568475): focus one
@@ -113,7 +112,7 @@ summary neighbours, `kwd` rim — over the skill's sections. A whole-skill
 eye at `fisheye` renders the section map instead: one `~N` row per
 section (heading, targeting questions, size), never the body — read a
 section by focusing its `~N` handle. `verbatim` on either eye still
-renders the text whole. A plain `get(kind='skill', id='<slug>')` over
+renders the text whole. A plain `get {"path": "skill/get", "id": "<slug>"}` over
 ~6 kB likewise serves the section index first; `extent='verbatim'`
 fetches the body (`full=true` is the deprecated spelling).
 
@@ -165,7 +164,7 @@ quest log, `datasheet`, `draft` and `plan` eyes.
   `[fi<id>+pa5]`) marks the pinned paper 📌 and notes a divergence from
   the derived originator. A hub nobody has chased yet shows the claim
   with `(no evidence derived yet)`. A composite hub's `conjunct-of`
-  atoms are not in the ring — `get(id='fi<id>', view='links')`.
+  atoms are not in the ring — `get {"path": "finding/get", "id": "fi<id>", "view": "links"}`.
 
 Edges only, both directions, each group capped with a visible
 `+N more — focus to expand` line. Each row ends `· <n>kB` when the
@@ -218,35 +217,33 @@ A row's why is composed: a link's `reason` appends ` — <reason>` (also in
 the Links table and `view='links'`); a `considered` edge appends its
 verdict, depth, date and reason. With more than one `considered` edge the
 label line is count-first, `considered (3: 2 not useful · 1 uncertain):`,
-then at most 3 rows and `… +K more · get(kind='memory', id='me<N>',
-view='considerations')` — the ledger. `precis-link-reason-help`.
+then at most 3 rows and `… +K more · get {"path": "memory/get", "id": "me<N>", "view": "considerations"}` — the ledger. `precis-link-reason-help`.
 
 ## The ring groups — relation → heading
 
 | Ring | Relations | Worked example |
 |---|---|---|
-| **Claim graph** | `establishes`, `corroborates`, `contradicts`, `refines`, `conjunct-of`, `disputes`, `motivated-by` | `get(kind='finding', id='fi42', extent='fisheye+1hop')` → `Claim graph:` · `<-establishes: pa5 — …` · `<-refines: fi77 — …` (fi77 refines this); a claim hub leads with its trust posture (`precis-finding-help`) |
-| **Roadmap** | `serves`, `served-by` | `get(kind='quest', id='qu12', extent='fisheye+1hop')` → `Roadmap:` · `serves: qu3 — Grow the mesh` · `served-by: qu40 — …` · `served-by: pa88 — …`; a todo that `serves` a quest shows the same block. Serving **sub-quests list before any paper** — a hub with hundreds of serving papers can't hide them behind the cap |
-| **Dependencies** | `blocks`, `blocked-by` | `get(kind='todo', id='td17', extent='fisheye+1hop')` → `Dependencies:` · `blocked-by: td9 — …`; either stored slug reads from the focus's side |
-| **Taxonomy** | `specialises`, `generalises`, `instance-of`, `has-instance`, `quantifies`, `quantified-by` | `get(kind='taxon', id='tn88', extent='fisheye+1hop')` → `Taxonomy:` · `specialises: tn2 — Faradaic efficiency` · `has-instance: me5 — FE at −0.5 V` |
-| **Concepts** | `has-prerequisite`, `prerequisite-of`, `analogy-of`, `contrasts-with` | `get(kind='concept', id='cn9', extent='fisheye+1hop')` → `Concepts:` · `has-prerequisite: cn4 — Maxwell counting` |
-| **Parts** | `contains`, `part-of`, `made-of`, `used-in` | `get(kind='component', id='cp3', extent='fisheye+1hop')` → `Parts:` · `contains: cp7 — Bipolar plate`; on `cp7` the same row reads `part-of: cp3`; a memory section `part-of` its file reads `contains:` on the file's eye |
-| **Argument** | `entails`, `entailed-by`, `qualifies`, `qualified-by`, `derived-from`, `derived-into` | `get(kind='memory', id='me12', extent='fisheye+1hop')` → `Argument:` · `derived-from: me3 — …` (the proof tree itself: `view='argument'`, `precis-memory-help`) |
-| **Notes & links** | `related-to`, `see-also`, `supports`, `cites`, `generalises`, `corrects` | `get(kind='paper', id='pa5', extent='fisheye+1hop')` → `Notes & links:` · `related-to: me77 — Read this for the floppy modes`; a finding joins a quest by `serves` (a `supports` edge on a quest is refused), so it reads `served-by:` under `Roadmap` on the quest, listed after sub-quests and before papers |
-| **Considered** (listed last) | `considered` (an inbound edge reads `<-considered`) | `get(kind='memory', id='me42', extent='fisheye+1hop')` → `Considered:` · `considered: pa5 — <title> — not useful (abstract, 2026-11-14): lithium-only; question is sodium`; on `pa5` the same edge reads `<-considered: me42 — … — not useful (abstract, 2026-11-14): …` |
+| **Claim graph** | `establishes`, `corroborates`, `contradicts`, `refines`, `conjunct-of`, `disputes`, `motivated-by` | `get {"path": "finding/get", "id": "fi42", "extent": "fisheye+1hop"}` → `Claim graph:` · `<-establishes: pa5 — …` · `<-refines: fi77 — …` (fi77 refines this); a claim hub leads with its trust posture (`precis-finding-help`) |
+| **Roadmap** | `serves`, `served-by` | `get {"path": "quest/get", "id": "qu12", "extent": "fisheye+1hop"}` → `Roadmap:` · `serves: qu3 — Grow the mesh` · `served-by: qu40 — …` · `served-by: pa88 — …`; a todo that `serves` a quest shows the same block. Serving **sub-quests list before any paper** — a hub with hundreds of serving papers can't hide them behind the cap |
+| **Dependencies** | `blocks`, `blocked-by` | `get {"path": "todo/get", "id": "td17", "extent": "fisheye+1hop"}` → `Dependencies:` · `blocked-by: td9 — …`; either stored slug reads from the focus's side |
+| **Taxonomy** | `specialises`, `generalises`, `instance-of`, `has-instance`, `quantifies`, `quantified-by` | `get {"path": "taxon/get", "id": "tn88", "extent": "fisheye+1hop"}` → `Taxonomy:` · `specialises: tn2 — Faradaic efficiency` · `has-instance: me5 — FE at −0.5 V` |
+| **Concepts** | `has-prerequisite`, `prerequisite-of`, `analogy-of`, `contrasts-with` | `get {"path": "concept/get", "id": "cn9", "extent": "fisheye+1hop"}` → `Concepts:` · `has-prerequisite: cn4 — Maxwell counting` |
+| **Parts** | `contains`, `part-of`, `made-of`, `used-in` | `get {"path": "component/get", "id": "cp3", "extent": "fisheye+1hop"}` → `Parts:` · `contains: cp7 — Bipolar plate`; on `cp7` the same row reads `part-of: cp3`; a memory section `part-of` its file reads `contains:` on the file's eye |
+| **Argument** | `entails`, `entailed-by`, `qualifies`, `qualified-by`, `derived-from`, `derived-into` | `get {"path": "memory/get", "id": "me12", "extent": "fisheye+1hop"}` → `Argument:` · `derived-from: me3 — …` (the proof tree itself: `view='argument'`, `precis-memory-help`) |
+| **Notes & links** | `related-to`, `see-also`, `supports`, `cites`, `generalises`, `corrects` | `get {"path": "paper/get", "id": "pa5", "extent": "fisheye+1hop"}` → `Notes & links:` · `related-to: me77 — Read this for the floppy modes`; a finding joins a quest by `serves` (a `supports` edge on a quest is refused), so it reads `served-by:` under `Roadmap` on the quest, listed after sub-quests and before papers |
+| **Considered** (listed last) | `considered` (an inbound edge reads `<-considered`) | `get {"path": "memory/get", "id": "me42", "extent": "fisheye+1hop"}` → `Considered:` · `considered: pa5 — <title> — not useful (abstract, 2026-11-14): lithium-only; question is sodium`; on `pa5` the same edge reads `<-considered: me42 — … — not useful (abstract, 2026-11-14): …` |
 
 A relation outside these groups (`parent`, `draft-of`, `touched`, …) is
 structural and not in the ring; `view='links'` lists everything — a page
-of rows, then `next:` with the exact `args={'cursor': …}` continuation
+of rows, then `next:` with the exact `"cursor": "<cursor>"` continuation
 until `complete`.
 
 ## Narrowing the rings — kinds, space, tags
 
-The rings narrow three ways — `args={'ring': {'kinds': 'memory,quest',
-'space': 'repo-dev', 'tags': ['scratch-for:td575121']}}` (every axis
+The rings narrow three ways — `"ring": {"kinds": "memory,quest", "space": "repo-dev", "tags": ["scratch-for:td575121"]}` (every axis
 optional; `space` selects inside the closed `SPACE:` tag axis and drops
 untagged neighbours; `tags` keeps only neighbours carrying *all* the
-listed tags — the AND of `search(tags=[…])`). First hop, second hop and
+listed tags — the AND of `tags` on `search`). First hop, second hop and
 `+recall` all honour it. The `?kind=&space=` state on the browser page
 `/eye/<handle>` is the same narrowing; a draft/plan section eye (reading
 order, not link edges) has no ring to narrow, and a skill eye's ring
@@ -292,13 +289,13 @@ hundreds of second-hop edges inside one response. To list one group,
 repeat the call with `q='<kind>:<label>'`:
 
 ```python
-get(kind="finding", id="fi42", extent="fisheye+2hop")  # counts
-get(kind="finding", id="fi42", extent="fisheye+2hop", q="paper:cites")  # that group, ≤40 refs
+get {"path": "finding/get", "id": "fi42", "extent": "fisheye+2hop"}  # counts
+get {"path": "finding/get", "id": "fi42", "extent": "fisheye+2hop", "q": "paper:cites"}  # that group, ≤40 refs
 ```
 
 `more()` is gone with the pages — a `+N more` fold is a render cap,
 not a page; expand a folded group by narrowing (`q=` here,
-`args={'ring': …}` on the ring).
+`"ring": "<ring>"` on the ring).
 
 For an **exploratory** memory/hub/index read — orienting a task or
 discovering useful connections — `fisheye+2hop` is the preferred
@@ -320,7 +317,7 @@ to the focus.
 
 For **mutation review** — "who relies on this ref before I edit or
 delete it" — `view='dependants'` is the paged answer, not the eye:
-`get(kind=..., id=N, view='dependants', args={'depth': 2, 'limit': 25})`
+`get {"path": "memory/get", "id": "me<N>", "view": "dependants", "depth": 2, "limit": 25}`
 lists rely-side refs (direct + transitive) with an explicit `complete` /
 `INCOMPLETE` footer and a `next:` cursor call. The fisheye rings stay
 the exploratory read — they fold at render caps and never claim a
@@ -345,7 +342,7 @@ its immediate surroundings rendered around it.
 
 - [[precis-draft-help]] — draft chunk addressing, editing
 - [[precis-toc-help]] — the recursive drill-down TOC render
-- [[precis-get-help]] — the get verb generally
+- [[precis-get-help]] — the get tool generally
 - [[precis-paper-help]] — paper chunk handles (pc<id>), citation export
 - [[precis-relations]] — link relation vocabulary (cites, see-also, …)
 - [[precis-taproot-help]] — the Claims group's claim hubs, evidence edges

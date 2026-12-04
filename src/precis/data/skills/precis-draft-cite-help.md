@@ -8,8 +8,8 @@ answers:
   - which handles count as citations in a draft and which are only links?
   - why was my put/edit refused with an unresolved handle?
   - can I type a DOI or arXiv id into draft prose?
-  - why is get(kind='todo') on the job id minted under my todo NotFound?
-applies-to: put/edit (kind='draft'), get (kind='finding'|'paper')
+  - why is get {"path": "todo/get"} on the job id minted under my todo NotFound?
+applies-to: draft/put, draft/edit, finding/get, paper/get
 status: active
 tags: [drafting]
 kinds: [draft]
@@ -41,25 +41,23 @@ Convert legacy `[pc<id>]`/`[pa<id>]` cites via backfill or
 `precis-citation-help`. Links (`[me<id>]`, cross-draft `[dc<id>]`) are
 provenance, not citations; intra-draft refs stay document-internal (TOC/`\ref`).
 
-**Rigor.** Read hub evidence (`get(id='fi<id>', view='evidence')`) and its
-grounding chunk (`get(id='pc<id>')`); both must directly support the claim.
+**Rigor.** Read hub evidence (`get {"path": "finding/get", "id": "fi<id>", "view": "evidence"}`) and its
+grounding chunk (`get {"path": "paper/get", "id": "pc<id>"}`); both must directly support the claim.
 If weak, soften it or find a better source, preferably primary. Never cite
 related-but-non-supporting work or overstate evidence: one study calls for a
 tentative claim; replication, reviews or meta-analyses can support stronger
 ones. The cite popover shows the chunk verbatim. A bare paper mention exposes
 only keywords; find a missing chunk with
-`get(kind='paper', id='<slug>~lo..hi', view='toc')`, then narrow the range.
+`get {"path": "paper/get", "id": "<slug>~lo..hi", "view": "toc"}`, then narrow the range.
 
 **Backfill raw cites to a living hub cite** via a todo:
-`put(kind='todo', text='taproot backfill <slug>',
-meta={'executor': 'claude_inproc', 'job_type': 'taproot_backfill',
-'params': {'scope': <slug-or-dc>}})` — converts `[pc<id>]`/`[pa<id>]`
+`create {"path": "todo/put", "text": "taproot backfill <slug>", "meta": {"executor": "claude_inproc", "job_type": "taproot_backfill", "params": {"scope": "<slug-or-dc>"}}}` — converts `[pc<id>]`/`[pa<id>]`
 cites to `[fi<id>]` claim-hub cites on the cluster worker. The put acks
 `created todo td<todo-id>` — the `jo<job-id>` job arrives later, minted under the
 todo on the minter's next pass (`job-minted` event;
-`get(kind='todo', id='td<todo-id>', view='tree')` shows it with a `⚙` marker).
-Poll that child with `get(kind='job', id='jo<job-id>')` — the job's number
-is a job id, not a todo id: `get(kind='todo', id=<job-id>)` is NotFound.
+`get {"path": "todo/get", "id": "td<todo-id>", "view": "tree"}` shows it with a `⚙` marker).
+Poll that child with `get {"path": "job/get", "id": "jo<job-id>"}` — the job's number
+is a job id, not a todo id: `get {"path": "todo/get", "id": "<job-id>"}` is NotFound.
 Copy each handle with its prefix intact. See
 `precis-taproot-backfill-help`.
 
@@ -81,10 +79,10 @@ hygiene list skip it, and exports emit `@software` / `@dataset` (EndNote
 Computer Program / Dataset) with `version` and `publisher`.
 
 ```python
-put(kind="paper", args={"doi": "10.5281/zenodo.22863181"})  # registers typed from DataCite
-put(kind="paper", id="pa496283", args={"record_type": "software"})  # declare / correct
-search(kind="paper", q="…", args={"record_type": "software"})  # list records
-get(kind="paper", id="pa496283")  # shows "software record — cite whole"
+create {"path": "paper/put", "doi": "10.5281/zenodo.22863181"}  # registers typed from DataCite
+create {"path": "paper/put", "id": "pa496283", "record_type": "software"}  # declare / correct
+search {"t": "paper", "q": "…", "record_type": "software"}  # list records
+get {"path": "paper/get", "id": "pa496283"}  # shows "software record — cite whole"
 ```
 
 `record_type=` takes only `software` | `dataset` and is refused on a paper
@@ -92,14 +90,14 @@ that has passages — normal papers stay on the hub rules. A claim *about*
 the software's behaviour still grounds on a passage (its README, its
 paper).
 
-**Never fabricate handles.** A `put`/`edit` introducing an unresolved
+**Never fabricate handles.** A `draft/put`/`draft/edit` introducing an unresolved
 handle-shaped ref (e.g. numeric `[45650]` or typo `[dc…]`) is refused with
 `BadInput` and writes nothing. Exception: a standalone one-to-four-digit
 bracketed number (`[001]`, `[110]`, `[12]`) is ordinary prose and writes
 literally; the five-digit cutoff is a lint heuristic, not a handle rule. Copy handles from search/get. Deliberate
 forward refs use `finding #<slug>`; verbatim reads flag them **⚠ unresolved**
 and they never autolink or export. Use `[fi<id>]`, creating the finding first
-with `put(kind='finding', …)` if needed.
+with `create {"path": "finding/put"}` if needed.
 
 **Formatting.** `` `code` ``, `$…$`/`$$…$$` math (KaTeX), `<sub>`/`<sup>`
 for chemistry/units (`NH<sub>2</sub>`, `g<sup>-1</sup>`); no emphasis
@@ -127,29 +125,23 @@ text. Verify the passage in the held publication before changing its anchor.
 
 ## Cite a paper we don't have yet — request it, don't fake it
 
-1. **Re-check the corpus.** `search(kind='paper', q=…)` — may already be
+1. **Re-check the corpus.** `search {"t": "paper", "q": "<q>"}` — may already be
    held under another slug/cite_key.
 2. **Find the source, never cite the finder.** Mine bibliographies of
-   held papers, or `get(kind="semanticscholar", id="refs:<doi>"|"cites:<doi>"|"<title or topic>")`;
-   `get(kind="perplexity-research", q="<question>")` as fallback — convert
+   held papers, or `get {"path": "semanticscholar/get", "id": "<refs:<doi>|cites:<doi>|title or topic>"}`;
+   `get {"path": "perplexity-research/get", "q": "<question>"}` as fallback — convert
    whatever it names to a resolvable id and ingest that, never cite the
    web page itself.
 3. **Request it + park the citing work behind the ingest.**
 
    ```python
-   put(kind="paper", args={"doi": "10.1038/nature10352"})  # idempotent request
-   put(
-       kind="todo",
-       text="[auto] wait for 10.1038/nature10352 ingested+indexed",
-       meta={"auto_check": {"type": "paper_ingested", "doi": "10.1038/nature10352",
-                             "timeout_at": "<ISO-8601, e.g. +7d>"}},
-   )
+   create {"path": "paper/put", "doi": "10.1038/nature10352"}  # idempotent request
+   create {"path": "todo/put", "text": "[auto] wait for 10.1038/nature10352 ingested+indexed", "meta": {"auto_check": {"type": "paper_ingested", "doi": "10.1038/nature10352", "timeout_at": "<ISO-8601, e.g. +7d>"}}}
    # Copy the new wait todo's td handle from the put acknowledgment.
-   link(kind="todo", id="td<citing-todo-id>", target="td<wait-todo-id>", rel="blocked-by")
+   create {"path": "todo/link", "id": "td<citing-todo-id>", "target": "td<wait-todo-id>", "rel": "blocked-by"}
    ```
 
-4. **No resolvable id, only a fuzzy claim?** `put(kind='finding',
-   text='<claim>', …)`; `finding_chase` resolves it, then cite on a re-tick.
+4. **No resolvable id, only a fuzzy claim?** `create {"path": "finding/put", "text": "<claim>"}`; `finding_chase` resolves it, then cite on a re-tick.
 5. **Still nothing?** Soften the claim to match the evidence, or drop it.
 
 Never invent a paper-chunk handle or write `paper:slug` for a paper not
@@ -160,8 +152,8 @@ hub is grounded on it. See
 ## Audit a draft's citations — lifecycle and two-draft diff
 
 ```python
-get(kind="draft", id="<slug>", view="citations")  # lifecycle + inclusive coverage
-get(kind="draft", id="<slug>", view="citations", args={"against": "<other-draft>"})
+get {"path": "draft/get", "id": "<slug>", "view": "citations"}  # lifecycle + inclusive coverage
+get {"path": "draft/get", "id": "<slug>", "view": "citations", "against": "<other-draft>"}
 ```
 
 The coverage line counts papers cited directly plus those reached one
@@ -175,8 +167,7 @@ alone.
 ## Count finding citations in a draft
 
 ```python
-get(kind="draft", id="<slug>", view="cites",
-    args={"handles": ["fi123", "fi456"], "by_section": "dc789"})
+get {"path": "draft/get", "id": "<slug>", "view": "cites", "handles": ["fi123", "fi456"], "by_section": "dc789"}
 ```
 
 One row per requested finding, including zero counts. Every literal

@@ -42,7 +42,7 @@ def _whole(raw: Any, *, name: str, where: str, coerce: bool) -> int:
     if val is None:
         raise BadInput(
             f"{where} '{name}' must be a whole number; got {raw!r}",
-            next=f"{where} slices with args={{'page': 1, 'page_size': 50}}",
+            next=f'{where} slices with "page": 1, "page_size": 50',
         )
     return val
 
@@ -83,7 +83,7 @@ def slice_window(
     if size is not None and size < 0:
         raise BadInput(
             f"{where} '{given[0]}' must be >= 0; got {size}",
-            next=f"{where} slices with args={{'page': 1, 'page_size': 50}}",
+            next=f'{where} slices with "page": 1, "page_size": 50',
         )
     if "limit" in sizes:
         readings.append(
@@ -95,7 +95,7 @@ def slice_window(
     if page_raw is not None and off_raw is not None:
         raise BadInput(
             f"{where} got both 'page' and 'offset' — pass one ('page' is canonical)",
-            next=f"{where} slices with args={{'page': 2, 'page_size': 50}}",
+            next=f'{where} slices with "page": 2, "page_size": 50',
         )
     offset = 0
     if off_raw is not None:
@@ -103,7 +103,7 @@ def slice_window(
         if offset < 0:
             raise BadInput(
                 f"{where} 'offset' must be >= 0; got {offset}",
-                next=f"{where} slices with args={{'page': 2, 'page_size': 50}}",
+                next=f'{where} slices with "page": 2, "page_size": 50',
             )
         readings.append(
             "'offset' read as an absolute row index — the deprecated "
@@ -114,13 +114,13 @@ def slice_window(
         if page < 1:
             raise BadInput(
                 f"{where} 'page' must be >= 1; got {page}",
-                next=f"{where} slices with args={{'page': 1, 'page_size': 50}}",
+                next=f'{where} slices with "page": 1, "page_size": 50',
             )
         eff = size if size is not None else default_size
         if not eff:
             raise BadInput(
                 f"{where} 'page' has no window without a page size",
-                next=f"{where} slices with args={{'page': {page}, 'page_size': 50}}}}",
+                next=f'{where} slices with "page": {page}, "page_size": 50}}',
             )
         offset = (page - 1) * eff
     return offset, size, readings

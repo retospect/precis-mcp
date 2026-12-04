@@ -10,7 +10,7 @@ this directory.
 
 **Dogfood rule.** Sampling (Step 0) reads a Store directly — point it at a
 read-only prod hop or a dev-DB precis, it never writes. Filing findings
-(Step 2 onward) goes through a **real `precis` MCP** `put` call — that is a
+(Step 2 onward) goes through a **real `precis` MCP** `create` call — that is a
 write. In a dev/test run, use a **dev-DB precis** (`scripts/dev`), never the
 session's own MCP connection casually pointed at prod for practice writes.
 When this procedure is run for real (filing findings that should persist),
@@ -47,7 +47,7 @@ For **each entry in `manifest.json`'s `rows` where `"skipped": false`**, in orde
 1. **Read** `out/<entry.file>`. The header (`source_call`, `ref_handle`)
    tells you which real call or builder produced it and which live ref it
    was sampled from — use that if you need to cross-check against the live
-   corpus (e.g. `get(kind='todo', id=<ref_handle's id>, view='tree')` on the
+   corpus (e.g. `get {"path": "todo/get", "id": "<the ref_handle's id>", "view": "tree"}` on the
    *live* MCP, not the captured snapshot, if something looks stale).
 
 2. **Apply `RUBRIC.md`** — walk all six dimensions against the artifact.
@@ -58,20 +58,21 @@ For **each entry in `manifest.json`'s `rows` where `"skipped": false`**, in orde
 
    a. Dedup-check — search before writing a duplicate:
       ```
-      search(kind='gripe', q='<the defect, in your own words>')
+      search {"t": "gripe", "q": "<the defect, in your own words>"}
       ```
-      Also worth a look: `search(kind='gripe', tags=['context-audit'])` to
+      Also worth a look: `search {"t": "gripe", "tags": ["context-audit"]}` to
       see prior runs' findings for this same slug. If an open gripe already
       covers this defect, **don't** file a new one — note the existing
       gripe's id in your per-context notes instead (so the tally below can
       still count it) and move on.
 
    b. File — a genuinely new defect becomes one `gripe`, via the real
-      `precis` MCP `put` verb:
+      `precis` MCP `create` tool (`gripe/put`):
       ```
-      put(kind='gripe', text='<defect + suggested_fix, one paragraph>',
-          tags=['context-audit', 'context-audit:<context_slug>',
-                'severity:<MAJOR-C|MAJOR-$|MINOR-C|NIT>'])
+      create {"path": "gripe/put",
+              "text": "<defect + suggested_fix, one paragraph>",
+              "tags": ["context-audit", "context-audit:<context_slug>",
+                       "severity:<MAJOR-C|MAJOR-$|MINOR-C|NIT>"]}
       ```
       Every finding's dimension (`skills-reachable`, `info-sufficient`,
       `breadcrumb-correctness`, `progressive-disclosure`,

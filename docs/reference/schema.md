@@ -2654,7 +2654,7 @@ erDiagram
 | `driver_ref` | text | — |  |
 | `params` | jsonb | — |  |
 | `created_at` | timestamp with time zone | — |  |
-| `requires` | jsonb | — | DECLARED target this transition is checked against (delta between ports, span, stimulus, bistable, cycles, ...) — distinct from params, the REALIZATION's per-driver numbers (quantum yield, barrier height). Vetted at write time by precis_se.compose.parse_requires; read back by search(kind='se', compose='<design>#<block>') (port-pose-and-composition-search.md Decision 3). {} means no requirement. Declared intent only — no validate/drc/clearance pass reads it. |
+| `requires` | jsonb | — | DECLARED target this transition is checked against (delta between ports, span, stimulus, bistable, cycles, ...) — distinct from params, the REALIZATION's per-driver numbers (quantum yield, barrier height). Vetted at write time by precis_se.compose.parse_requires; read back by search {"t": "se", "compose": "<design>#<block>"} (port-pose-and-composition-search.md Decision 3). {} means no requirement. Declared intent only — no validate/drc/clearance pass reads it. |
 
 ### `dream_log`
 

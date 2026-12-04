@@ -103,7 +103,7 @@ which registered env vars it still has set locally, and the probe flags
 any host where that env var is now shadowed by a DB row — the ansible
 template still sets it, but it no longer does anything, and is safe to
 remove. `info` severity — it's cleanup visibility, not a fault. See
-`get(kind='skill', id='precis-status')`'s Database section for a single
+`get {"path": "skill/get", "id": "precis-status"}`'s Database section for a single
 process's live resolution, or `precis settings list` for the full
 registered inventory with `updated_at`/`updated_by`.
 

@@ -65,6 +65,7 @@ from typing import TYPE_CHECKING, Any
 
 from precis.alerts import ACKED_SQL
 from precis.errors import BadInput
+from precis.mcpd.verbcall import render_verb
 from precis.plans.gates import MIN_SHA_LEN, read_prod_head
 from precis.response import Response
 from precis.store._secret_scope import link_fence, secret_fence, secret_fence_for
@@ -835,9 +836,12 @@ def render_asks(store: Store) -> Response:
     body = "\n".join(out)
     body += render_next_section(
         [
-            ("get(kind='todo', id=N)", "a row with its comment timeline"),
-            ("get(kind='gripe', id=N)", "a gripe row"),
-            ("search(kind='todo', view='work')", "the whole tree these sit in"),
+            (
+                'get {"path": "todo/get", "id": "<N>"}',
+                "a row with its comment timeline",
+            ),
+            ('get {"path": "gripe/get", "id": "<N>"}', "a gripe row"),
+            ('search {"t": "todo", "view": "work"}', "the whole tree these sit in"),
         ]
     )
     return Response(body=body)
@@ -1045,19 +1049,18 @@ def render_reto_queue(
         raise BadInput(
             "page/page_size must be positive integers, got "
             f"page={page!r}, page_size={page_size!r}",
-            next="search(kind='todo', view='reto-queue', page_size=40)",
+            next='search {"t": "todo", "view": "reto-queue", "page_size": 40}',
         ) from None
     if page_n < 1 or size < 0:
         raise BadInput(
             "page/page_size must be positive integers, got "
             f"page={page!r}, page_size={page_size!r}",
-            next="search(kind='todo', view='reto-queue', page_size=40)",
+            next='search {"t": "todo", "view": "reto-queue", "page_size": 40}',
         )
     if page_n > 1 and not size:
         raise BadInput(
             "page= needs page_size= to bound the window",
-            next="search(kind='todo', view='reto-queue', "
-            "page_size=40, args={'page': 2})",
+            next='search {"t": "todo", "view": "reto-queue", "page_size": 40, "page": 2}',
         )
     rows = reto_queue(store, q=q)
     if untriaged_only:
@@ -1076,7 +1079,7 @@ def render_reto_queue(
         if untriaged_only:
             body = f"# reto-queue — no todos awaiting automatic asks triage{q_frag}"
         body += render_next_section(
-            [("search(kind='todo', view='reto-queue')", "the unfiltered queue")]
+            [('search {"t": "todo", "view": "reto-queue"}', "the unfiltered queue")]
             if untriaged_only or q_frag
             else []
         )
@@ -1086,8 +1089,14 @@ def render_reto_queue(
         body += render_next_section(
             [
                 (
-                    "search(kind='todo', view='reto-queue'"
-                    f"{q_frag}, page_size={size}, args={dict(filter_args, page=1)!r})",
+                    render_verb(
+                        "search",
+                        "todo",
+                        view="reto-queue",
+                        q=q if q and q.strip() else None,
+                        page_size=size,
+                        args=dict(filter_args, page=1),
+                    ),
                     "back to the head of the queue",
                 )
             ]
@@ -1147,8 +1156,16 @@ def render_reto_queue(
     if remaining > 0:
         out += [
             "",
-            f"… {remaining} more — search(kind='todo', view='reto-queue'"
-            f"{q_frag}, page_size={size}, args={dict(filter_args, page=page_n + 1)!r})",
+            f"… {remaining} more — {
+                render_verb(
+                    'search',
+                    'todo',
+                    view='reto-queue',
+                    q=q if q and q.strip() else None,
+                    page_size=size,
+                    args=dict(filter_args, page=page_n + 1),
+                )
+            }",
         ]
     body = "\n".join(out)
     body += render_next_section(
@@ -1156,16 +1173,24 @@ def render_reto_queue(
             *(
                 [
                     (
-                        "search(kind='todo', view='reto-queue'"
-                        f"{q_frag}, args={{'untriaged_only': True}})",
+                        render_verb(
+                            "search",
+                            "todo",
+                            view="reto-queue",
+                            q=q if q and q.strip() else None,
+                            args={"untriaged_only": True},
+                        ),
                         "list todos awaiting automatic asks triage",
                     )
                 ]
                 if untriaged and not untriaged_only
                 else []
             ),
-            ("get(kind='todo', id=N)", "a row with its comment timeline"),
-            ("search(kind='todo', view='asks')", "the same rows grouped by quest"),
+            (
+                'get {"path": "todo/get", "id": "<N>"}',
+                "a row with its comment timeline",
+            ),
+            ('search {"t": "todo", "view": "asks"}', "the same rows grouped by quest"),
         ]
     )
     return Response(
@@ -1228,7 +1253,7 @@ def render_coordinator(store: Store) -> Response:
     if not rows:
         body = "# coordinator — nothing waits on the coordinator"
         body += render_next_section(
-            [("search(kind='todo', view='asks')", "the owner-facing list")]
+            [('search {"t": "todo", "view": "asks"}', "the owner-facing list")]
         )
         return Response(body=body, result_count=0)
     out = [f"# coordinator — {len(rows)} waiting, oldest first"]
@@ -1237,8 +1262,11 @@ def render_coordinator(store: Store) -> Response:
     body = "\n".join(out)
     body += render_next_section(
         [
-            ("get(kind='todo', id=N)", "a row with its comment timeline"),
-            ("search(kind='todo', view='asks')", "the owner-facing list"),
+            (
+                'get {"path": "todo/get", "id": "<N>"}',
+                "a row with its comment timeline",
+            ),
+            ('search {"t": "todo", "view": "asks"}', "the owner-facing list"),
         ]
     )
     return Response(

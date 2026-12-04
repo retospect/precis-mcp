@@ -44,8 +44,8 @@ def test_hint_lists_kind_skills(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_corpus(monkeypatch, files)
     hint = kind_skills.kind_skill_hint("se")
     assert hint == (
-        "skills for kind='se': get(kind='skill', id='precis-se-design-help') "
-        "· get(kind='skill', id='precis-se-help')"
+        'skills for kind=\'se\': get {"path": "skill/get", "id": "precis-se-design-help"} '
+        '· get {"path": "skill/get", "id": "precis-se-help"}'
     )
 
 
@@ -64,7 +64,10 @@ def test_hint_excludes_personas(monkeypatch: pytest.MonkeyPatch) -> None:
     }
     _patch_corpus(monkeypatch, files)
     hint = kind_skills.kind_skill_hint("se")
-    assert hint == "skills for kind='se': get(kind='skill', id='precis-se-help')"
+    assert (
+        hint
+        == 'skills for kind=\'se\': get {"path": "skill/get", "id": "precis-se-help"}'
+    )
     assert "persona" not in (hint or "")
 
 
@@ -76,7 +79,7 @@ def test_hint_caps_at_four(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_corpus(monkeypatch, files)
     hint = kind_skills.kind_skill_hint("se")
     assert hint is not None
-    assert hint.count("get(kind='skill'") == 4
+    assert hint.count('get {"path": "skill/get"') == 4
 
 
 def test_hint_degrades_silently_on_graph_build_failure(

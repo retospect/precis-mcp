@@ -16,22 +16,25 @@ channel through the dispatcher's accepted-kwargs gate (unknown key ->
 
 Backward compatibility: FastMCP's argument model silently drops undeclared
 top-level keys (``extra='ignore'``), which would turn every legacy
-``put(kind=..., rxn_smiles=...)`` into a silent no-op. :func:`allow_extra_arguments`
-swaps the registered tool's argument model for one that keeps extras, and the
-slim function treats them as if they had been passed inside ``args`` and
-appends a one-line deprecation note to the response.
+``put`` call with a top-level ``rxn_smiles=`` key into a silent no-op.
+:func:`allow_extra_arguments` swaps the registered tool's argument model for
+one that keeps extras, and the slim function treats them as if they had been
+passed inside ``args`` and appends a one-line deprecation note to the response.
 """
 
 from __future__ import annotations
 
+import functools
 import inspect
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any, cast
 
 from mcp.types import CallToolResult, TextContent
 from pydantic import ConfigDict
 
+from precis.mcpd.verbcall import render_verb
 from precis.runtime.dispatch import CORE_PARAMS, coerce_json_container
 
 #: FastMCP-injected, not part of the wire schema; kept in the signature so
@@ -63,7 +66,7 @@ _SEARCH_DOC = """Hybrid lexical + semantic search across kinds.
 `scope=` is find-in-ref (handle or slug) on supported kinds. A refusal lists them.
 `status=` filters `STATUS:` tags where supported. See the skill for row fields.
 In voice chat, describe the ref first. Speak its `word` handle, never its number.
-See get(kind='skill', id='precis-word-handles-help').
+See get {"path": "skill/get", "id": "precis-word-handles-help"}.
 `queries=` (ranked paper: `q=` and `answers=` optional; skill: fused
 sections) and `batch=` (memory) are verb params. Unsupported kinds
 refuse them with `not on <kind> yet`.
@@ -72,7 +75,7 @@ served elsewhere. Kind-specific fields go in
 `args={...}`; an unknown key fails the call with `[error:BadInput]`
 listing the kind's accepted keys.
 
-Full docs: get(kind='skill', id='precis-search-help').
+Full docs: get {"path": "skill/get", "id": "precis-search-help"}.
 """
 
 
@@ -119,8 +122,28 @@ def _gripe_export_call(kind: Any, kwargs: dict[str, Any], args: dict[str, Any]) 
     return gripe_export(kind if isinstance(kind, str) else None, {**args, **kwargs})
 
 
+#: Returned by :func:`_removed_search_arg_error` (``render=False``) in place
+#: of the rendered refusal: the caller only needs to know it would refuse.
+_WOULD_REFUSE = object()
+
+
+def _refusal(message: str, next_call: str, render: bool) -> Any:
+    if not render:
+        return _WOULD_REFUSE
+    from precis.errors import BadInput
+    from precis.tools.core import _get_runtime, _validation_error
+
+    return _validation_error(
+        _get_runtime().render_error(BadInput(message, next=next_call))
+    )
+
+
 def _removed_search_arg_error(
-    verb: str, kind: Any, kwargs: dict[str, Any], args: dict[str, Any]
+    verb: str,
+    kind: Any,
+    kwargs: dict[str, Any],
+    args: dict[str, Any],
+    render: bool = True,
 ) -> Any:
     if verb != "search":
         return None
@@ -142,39 +165,27 @@ def _removed_search_arg_error(
     )
     nested = sorted(set(args) & refused_aliases)
     if nested:
-        from precis.errors import BadInput
-        from precis.tools.core import _get_runtime, _validation_error
-
         key = "offset" if "offset" in nested else nested[0]
         if key == "offset":
             message = (
                 "'offset' counted items in the removed paging model — "
                 "search returns a bounded top-N set, not pages"
             )
-            next_call = (
-                f"search(kind={kind_name!r}, q='<more specific terms>', page_size=10)"
-            )
+            next_call = f"{render_verb('search', kind_name, q='<more specific terms>', page_size=10)}"
         else:
             message = (
                 f"'{key}' is a search-level spelling of 'page_size' — "
                 f"pass page_size={args[key]!r} top-level, not inside args="
             )
-            next_call = f"search(kind={kind_name!r}, q='…', page_size={args[key]!r})"
-        return _validation_error(
-            _get_runtime().render_error(BadInput(message, next=next_call))
-        )
-    if "kinds" in supplied and kind != "skill":
-        from precis.errors import BadInput
-        from precis.tools.core import _get_runtime, _validation_error
-
-        return _validation_error(
-            _get_runtime().render_error(
-                BadInput(
-                    "kinds= is only a skill catalogue filter; it does not "
-                    "select search kinds",
-                    next="search(kind='memory,finding', q='…')",
-                )
+            next_call = (
+                f"{render_verb('search', kind_name, q='…', page_size=args[key])}"
             )
+        return _refusal(message, next_call, render)
+    if "kinds" in supplied and kind != "skill":
+        return _refusal(
+            "kinds= is only a skill catalogue filter; it does not select search kinds",
+            'search {"t": "memory,finding", "q": "…"}',
+            render,
         )
     if "page" in supplied:
         # Memory index and reads listings are bounded enumerations —
@@ -199,26 +210,17 @@ def _removed_search_arg_error(
             if "page" in kwargs:
                 args["page"] = kwargs.pop("page")
         else:
-            from precis.errors import BadInput
-            from precis.tools.core import _get_runtime, _validation_error
-
-            return _validation_error(
-                _get_runtime().render_error(
-                    BadInput(
-                        "search no longer paginates; refine the query or reduce "
-                        "page_size instead of requesting another page",
-                        next=(
-                            f"search(kind={kind_name!r}, "
-                            "q='<more specific terms>', page_size=10)"
-                        ),
-                    )
-                )
+            return _refusal(
+                "search no longer paginates; refine the query or reduce "
+                "page_size instead of requesting another page",
+                f"{render_verb('search', kind_name, q='<more specific terms>', page_size=10)}",
+                render,
             )
     return None
 
 
 def _reto_queue_call(kind: Any, kwargs: dict[str, Any], args: dict[str, Any]) -> bool:
-    """True for ``search(kind='todo', view='reto-queue')``.
+    """True for ``search {"t": "todo", "view": "reto-queue"}``.
 
     The queue is a bounded enumeration ordered most-blocked-first —
     ``args={'page': N}`` walks it under the ``page_size`` cap, with or
@@ -298,6 +300,144 @@ def _handler_top_level(verb: str, kind: Any) -> frozenset[str] | None:
         return None
 
 
+@dataclass
+class Folded:
+    """Result of :func:`fold_call`.
+
+    ``call`` is the kwargs for the full verb function in
+    :mod:`precis.tools.core` (without ``ctx``); ``refusal`` is the rendered
+    refusal when the verb must not run (search only); ``deprecated`` lists
+    the top-level keys that were not declared (``legal_flat=False`` only).
+    """
+
+    call: dict[str, Any]
+    refusal: Any | None
+    deprecated: list[str]
+
+
+#: Each verb's own core names: a flat key with one of these goes top-level
+#: whatever the handler declares. put/edit/search use ``CORE_PARAMS`` (what
+#: the slim schema advertises); get and delete are not slimmed, so theirs
+#: are listed here. ``kind`` and ``args`` are handled by the fold itself.
+_CORE_NAMES: dict[str, frozenset[str]] = {
+    **{verb: frozenset(names) for verb, names in CORE_PARAMS.items()},
+    "get": frozenset({"id", "view", "q", "extent"}),
+    "delete": frozenset({"id", "mode", "reason", "dry_run"}),
+}
+
+#: Verbs with no ``args`` parameter: their keys all stay top-level.
+_NO_ARGS_VERBS = frozenset({"tag", "link"})
+
+
+@functools.cache
+def _full_signature(full: Callable[..., Any]) -> inspect.Signature:
+    return inspect.signature(full, eval_str=True)
+
+
+def fold_call(
+    verb: str,
+    kind: str | None,
+    flat: Mapping[str, Any],
+    *,
+    refuse: bool = True,
+    legal_flat: bool = True,
+    full: Callable[..., Any] | None = None,
+    drop_none: bool = True,
+) -> Folded:
+    """Fold flat keys into the kwargs of the full ``verb`` function.
+
+    A flat key goes top-level iff it is a parameter of the full verb function
+    AND (the target handler declares it as an explicit parameter, via
+    :func:`_handler_top_level`; or it is one of the verb's core names). Every
+    other key goes into ``args``. When the handler is tolerant or unknown
+    (``_handler_top_level`` is ``None``) every full-signature name is lifted.
+    ``tag`` and ``link`` have no ``args``: their keys stay top-level. A flat
+    key named ``kind`` always goes into ``args``: the discriminator is the
+    positional ``kind``.
+
+    ``refuse=False`` ignores search's removed-paging refusal (for the gates,
+    which only need the call shape). ``legal_flat=False`` is the legacy
+    slim-schema reading: an undeclared top-level key is reported in
+    ``deprecated``. ``full`` overrides the function whose signature is read
+    (default ``precis.tools.core.<verb>``). ``drop_none=False`` keeps
+    ``None``-valued keys (``slim`` passes what FastMCP gives it unchanged).
+    """
+    if full is None:
+        from precis.tools import core
+
+        full = cast(Callable[..., Any], getattr(core, verb))
+    full_sig = _full_signature(full)
+    kwargs: dict[str, Any] = dict(flat)
+    if drop_none:
+        kwargs = {k: v for k, v in kwargs.items() if v is not None}
+    stray_kind = kwargs.pop("kind", None)
+    stray_kind_given = stray_kind is not None or (not drop_none and "kind" in flat)
+    deprecated: list[str] = []
+    call: dict[str, Any] = {}
+    if verb in _NO_ARGS_VERBS:
+        call = kwargs
+        if stray_kind_given:
+            call["args"] = {**(call.get("args") or {}), "kind": stray_kind}
+        if kind is not None or not drop_none:
+            call["kind"] = kind
+        return Folded(call, None, deprecated)
+    args: dict[str, Any] = dict(kwargs.pop("args", None) or {})
+    if drop_none:
+        args = {k: v for k, v in args.items() if v is not None}
+    refused = _removed_search_arg_error(verb, kind, kwargs, args, render=refuse)
+    if refused is not None and refuse:
+        return Folded({}, refused, deprecated)
+    core_names = _CORE_NAMES.get(verb, frozenset())
+    for key, value in kwargs.items():
+        if key in core_names:
+            call[key] = value
+        elif key in _VERB_CONSUMED_PARAMS.get(verb, ()):
+            # Verb-level alias (search's k=/limit=/offset=): the full
+            # function consumes it — never a kind's args= key.
+            call[key] = coerce_json_container(
+                value, full_sig.parameters[key].annotation
+            )
+        else:
+            # Undeclared top-level key: treat it as if it had been passed
+            # inside ``args`` (a deprecated spelling only for ``slim``).
+            if not legal_flat:
+                deprecated.append(key)
+            args.setdefault(key, value)
+    if stray_kind_given:
+        args.setdefault("kind", stray_kind)
+    if kind is not None or not drop_none:
+        call["kind"] = kind
+    # Promote args keys that name a full-verb parameter back to that
+    # parameter, so the verb function's own validation/forwarding runs.
+    # Only lift what the target kind's handler declares top-level; any
+    # other key (``source`` on pcb ``op=import_epro``) stays in ``args``.
+    accepted_top = _handler_top_level(verb, kind)
+    full_names = set(full_sig.parameters)
+    nested_offset = verb == "search" and (
+        _source_search_call(kwargs, args) or _gripe_export_call(kind, kwargs, args)
+    )
+    for key in list(args):
+        if (
+            key in full_names
+            and key not in core_names
+            and key not in ("kind", "args")
+            and key not in _INJECTED
+        ):
+            # The source-search ``args={'offset': N}`` resume primitive
+            # (td610130) rides ``__extras__`` — promoting it to the
+            # verb-level param hits the removed-paging refusal.
+            if nested_offset and key == "offset":
+                continue
+            if accepted_top is not None and key not in accepted_top:
+                continue
+            call[key] = coerce_json_container(
+                args.pop(key), full_sig.parameters[key].annotation
+            )
+    if args:
+        call["args"] = args
+    return Folded(call, None, deprecated)
+
+
 def make_slim_verb(verb: str, full: Callable[..., Any]) -> Callable[..., Any]:
     """Build the slim twin of ``full`` advertising only ``CORE_PARAMS[verb]``."""
     full_sig = inspect.signature(full, eval_str=True)
@@ -306,56 +446,26 @@ def make_slim_verb(verb: str, full: Callable[..., Any]) -> Callable[..., Any]:
     missing = set(CORE_PARAMS[verb]) - set(full_sig.parameters)
     if missing:  # pragma: no cover - guarded by tests
         raise RuntimeError(f"slim {verb}: core params not on full verb: {missing}")
-    slim_names = {p.name for p in slim_params}
-    full_names = set(full_sig.parameters)
 
     def slim(**kwargs: Any) -> Any:
-        call: dict[str, Any] = {}
-        args: dict[str, Any] = dict(kwargs.pop("args", None) or {})
-        refused = _removed_search_arg_error(verb, kwargs.get("kind"), kwargs, args)
-        if refused is not None:
-            return refused
-        deprecated: list[str] = []
-        for key, value in kwargs.items():
-            if key in slim_names:
-                call[key] = value
-            elif key in _VERB_CONSUMED_PARAMS.get(verb, ()):
-                # Verb-level alias (search's k=/limit=/offset=): the full
-                # function consumes it — never a kind's args= key.
-                call[key] = coerce_json_container(
-                    value, full_sig.parameters[key].annotation
-                )
-            else:
-                # Undeclared top-level key (legacy call shape): treat it as
-                # if it had been passed inside ``args``.
-                deprecated.append(key)
-                args.setdefault(key, value)
-        # Promote args keys that name a full-verb parameter back to that
-        # parameter, so the verb function's own validation/forwarding runs.
-        # Only lift what the target kind's handler declares top-level; any
-        # other key (``source`` on pcb ``op=import_epro``) stays in ``args``.
-        accepted_top = _handler_top_level(verb, call.get("kind"))
-        nested_offset = verb == "search" and (
-            _source_search_call(kwargs, args)
-            or _gripe_export_call(call.get("kind"), kwargs, args)
+        injected = {k: kwargs.pop(k) for k in _INJECTED if k in kwargs}
+        had_kind = "kind" in kwargs
+        folded = fold_call(
+            verb,
+            kwargs.pop("kind", None),
+            kwargs,
+            legal_flat=False,
+            full=full,
+            drop_none=False,
         )
-        for key in list(args):
-            if key in full_names and key not in slim_names and key not in _INJECTED:
-                # The source-search ``args={'offset': N}`` resume primitive
-                # (td610130) rides ``__extras__`` — promoting it to the
-                # verb-level param hits the removed-paging refusal.
-                if nested_offset and key == "offset":
-                    continue
-                if accepted_top is not None and key not in accepted_top:
-                    continue
-                call[key] = coerce_json_container(
-                    args.pop(key), full_sig.parameters[key].annotation
-                )
-        if args:
-            call["args"] = args
-        result = full(**call)
-        if deprecated:
-            result = _append_note(result, deprecation_note(sorted(deprecated)))
+        if folded.refusal is not None:
+            return folded.refusal
+        call = folded.call
+        if not had_kind:
+            call.pop("kind", None)
+        result = full(**call, **injected)
+        if folded.deprecated:
+            result = _append_note(result, deprecation_note(sorted(folded.deprecated)))
         return result
 
     slim.__name__ = full.__name__

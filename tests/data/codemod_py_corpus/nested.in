@@ -1,0 +1,4 @@
+def f(items, ks):
+    a = f"x {', '.join(f'get(kind={k!r})' for k in ks)} y"
+    b = f"get(kind='paper') {', '.join(f'get(kind={k!r})' for k in ks)}"
+    return a, b

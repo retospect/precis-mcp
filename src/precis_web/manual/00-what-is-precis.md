@@ -44,8 +44,9 @@ worker can advance without you present.
 
 Everything in precis — a paper, a draft, a claim, a figure, a 3D
 structure, a PCB design, a todo, a quest, and dozens more — is a
-**kind**, and every kind sits behind the same small set of verbs: `get`,
-`search`, `put`, `edit`, `delete`, `tag`, `link`. Learn the verbs once
+**kind**, and every kind sits behind the same four tools: `get`, `search`,
+`create` and `destroy`. An operation is a path, `<kind>/<verb>`, such as
+`memory/put` or `todo/tag`. Learn the four tools and the path form once
 and you can work with any of it.
 
 That uniformity is not just tidiness. The same API a human's agent calls

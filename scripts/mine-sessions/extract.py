@@ -143,11 +143,6 @@ class Stats:
 # Source 1: --local — Claude Code session transcripts
 # ---------------------------------------------------------------------------
 
-#: The precis command-profile ``command="verb(kind='x', ...)"`` string. A
-#: regex is enough — this never tries to fully parse the call, just lift the
-#: kind= literal out of it (same contract as detect.py's D9).
-_KIND_RE = re.compile(r"kind\s*=\s*['\"]([^'\"]+)['\"]")
-
 
 def iter_local_files(
     projects_root: str | None, since: datetime | None = None
@@ -183,22 +178,6 @@ def iter_local_files(
     # Newest first, path as a deterministic tie-break (same-second writes).
     dated.sort(key=lambda t: (-t[0], str(t[1])))
     return [p for _, p in dated]
-
-
-def _extract_kind(tool_name: str | None, args: dict[str, Any]) -> str | None:
-    if not schema.is_precis_tool(tool_name):
-        return None
-    tail = (tool_name or "")[len(schema.PRECIS_TOOL_PREFIX) :]
-    if tail in schema.VERBS:
-        kind = args.get("kind")
-        return kind if isinstance(kind, str) else None
-    if tail == "precis":
-        cmd = args.get("command")
-        if isinstance(cmd, str):
-            m = _KIND_RE.search(cmd)
-            if m:
-                return m.group(1)
-    return None
 
 
 def _split_user_content(content: Any) -> tuple[list[str], list[dict[str, Any]]]:
@@ -528,8 +507,7 @@ def _extract_from_lines(
                     tool_name = name if isinstance(name, str) else None
                     raw_args = block.get("input")
                     args = raw_args if isinstance(raw_args, dict) else {}
-                    verb = schema.verb_of(tool_name, args) if tool_name else None
-                    kind = _extract_kind(tool_name, args)
+                    verb, kind = schema.call_identity(tool_name, args)
                     arg_keys = tuple(sorted(args.keys()))
                     digest_raw = json.dumps(
                         args, sort_keys=True, ensure_ascii=False, default=str

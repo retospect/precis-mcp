@@ -46,7 +46,7 @@ def test_threads_view_filters_by_edit_time(store: Store, hub: Hub) -> None:
     assert f"- {fresh} Fresh thread — Left: ship it" in out
     assert stale not in out
     assert "+1 older thread node" in out
-    assert "id='/threads', args={'days': 28}" in out
+    assert '"id": "/threads", "days": 28' in out
 
     assert h.get(id="/threads").body == out  # 14 days is the default
 
@@ -90,7 +90,7 @@ def test_days_is_refused_off_the_threads_view(store: Store, hub: Hub) -> None:
         h.get(id="/threads", days=0)
     with pytest.raises(BadInput, match="days= must be a positive integer"):
         h.get(id="/threads", days="soon")
-    with pytest.raises(BadInput, match="takes only args=\\{'days'"):
+    with pytest.raises(BadInput, match='takes only "days"'):
         h.get(id="/threads", days=7, page=2)
 
 
@@ -100,4 +100,4 @@ def test_memory_skill_names_the_threads_view() -> None:
         .joinpath("skills/precis-memory-help.md")
         .read_text(encoding="utf-8")
     )
-    assert "id='/threads'" in text
+    assert '"id": "/threads"' in text

@@ -92,9 +92,7 @@ def _parse_structured_input(raw: str) -> list[BibEntry] | None:
         raise BadInput(
             f"provenance: input looks like JSON but won't parse: {e}",
             next=(
-                "get(kind='provenance', "
-                'q=\'[{"doi":"10.x/foo","title":"..."}]\', '
-                "view='verify')"
+                'get {"path": "provenance/get", "q": "[{\\"doi\\":\\"10.x/foo\\",\\"title\\":\\"...\\"}]", "view": "verify"}'
             ),
         ) from e
 
@@ -223,12 +221,12 @@ class ProvenanceHandler(Handler):
             raise BadInput(
                 "provenance: id (or q) is required — a DOI, or a comma/"
                 "whitespace-separated batch of DOIs",
-                next="get(kind='provenance', id='10.1038/nature05095')",
+                next='get {"path": "provenance/get", "id": "10.1038/nature05095"}',
             )
         if not isinstance(raw, str):
             raise BadInput(
                 f"provenance id must be a string, got {type(raw).__name__}",
-                next="get(kind='provenance', id='10.1038/nature05095')",
+                next='get {"path": "provenance/get", "id": "10.1038/nature05095"}',
             )
 
         # Validate view eagerly so a typo doesn't run a 250-DOI batch
@@ -238,7 +236,7 @@ class ProvenanceHandler(Handler):
             raise BadInput(
                 f"provenance: unknown view={view!r}; "
                 f"supported views are {', '.join(_VALID_VIEWS)}",
-                next="get(kind='provenance', id='10.x/foo', view='blockers')",
+                next='get {"path": "provenance/get", "id": "10.x/foo", "view": "blockers"}',
             )
 
         # Phase 2.5: detect JSON-shaped structured input. When present,
@@ -259,7 +257,7 @@ class ProvenanceHandler(Handler):
             if not dois:
                 raise BadInput(
                     "provenance: no DOIs found in input after parsing",
-                    next="get(kind='provenance', id='10.1038/nature05095')",
+                    next='get {"path": "provenance/get", "id": "10.1038/nature05095"}',
                 )
 
         # The verify view is only meaningful with structured input. If
@@ -272,9 +270,7 @@ class ProvenanceHandler(Handler):
                 "(JSON list of {doi, title, authors, year}). Plain DOI "
                 "input has nothing to verify against.",
                 next=(
-                    "get(kind='provenance', "
-                    'q=\'[{"doi":"10.x/foo","title":"…","year":2020}]\', '
-                    "view='verify')"
+                    'get {"path": "provenance/get", "q": "[{\\"doi\\":\\"10.x/foo\\",\\"title\\":\\"…\\",\\"year\\":2020}]", "view": "verify"}'
                 ),
             )
 

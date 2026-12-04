@@ -39,11 +39,11 @@ Each private kind carries a narrower same-named capability: `learning` for
 private learning calls and `gtd` for private GTD calls. One may be offered
 instead of full access.
 
-This guide, `get(kind='skill', id='precis-learning-help')` with a learning
-grant, and `get(kind='profile', id='me')` — the session's own user, key-memory
+This guide, `get {"path": "skill/get", "id": "precis-learning-help"}` with a learning
+grant, and `get {"path": "profile/get", "id": "me"}` — the session's own user, key-memory
 handle, connection label and permission scope — are available to OAuth callers
 without extra view/args fields. So is one read of your own key memory,
-`get(kind='memory', id='me<N>')`: the startup text (and the first tool
+`get {"path": "memory/get", "id": "me<N>"}`: the startup text (and the first tool
 response on stateless HTTP) names the handle, and the call takes only `kind`
 and `id`. A scoped token cannot elevate itself
 by asking for another kind or supplying an owner. Scope refusals mean

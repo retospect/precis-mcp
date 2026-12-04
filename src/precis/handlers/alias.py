@@ -41,6 +41,7 @@ from typing import Any, ClassVar
 
 from precis.errors import BadInput, NotFound
 from precis.handlers._numeric_ref import NumericRefHandler
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import KindSpec
 from precis.response import Response
 from precis.store.types import Ref
@@ -86,8 +87,7 @@ def _side(value: Any, name: str) -> str:
     if not s:
         raise BadInput(
             f"{name}= is required and must be non-empty",
-            next="put(kind='alias', args={'a': '<short>', 'b': '<long>', "
-            "'rel': 'short-for'})",
+            next='create {"path": "alias/put", "a": "<short>", "b": "<long>", "rel": "short-for"}',
         )
     if len(s) > MAX_SIDE_CHARS:
         raise BadInput(
@@ -97,7 +97,7 @@ def _side(value: Any, name: str) -> str:
     if _ALIAS_HANDLE_RE.match(s):
         raise BadInput(
             f"{name}={s!r} is an alias handle; an alias side cannot be another alias",
-            next=f"get(kind='alias', id={s!r}) reads that pair",
+            next=f"{render_verb('get', 'alias', id=s)} reads that pair",
         )
     return s
 
@@ -166,10 +166,10 @@ class AliasHandler(NumericRefHandler):
         description=(
             "A typed pair a ⇄ b looked up from either side: short names for "
             "long strings, crosswalks between identifier systems, provisional "
-            "mappings tied to a gripe. put(kind='alias', args={'a':…, 'b':…, "
-            "'rel':'same-as'|'short-for'|'renamed-to'|'maps-to'|'see-also', "
-            "'expires':'7d', 'gripe':'gr<N>'}); get(id='<either side>') "
-            "returns the other side; get(id='/stale') lists cleanup "
+            'mappings tied to a gripe. create {"path": "alias/put", "a": "<a>", "b": "<b>", "rel": "<same-as|short-for|renamed-to|maps-to|see-also>", "expires": "7d", "gripe": "gr<N>"}'
+            "; "
+            'get {"path": "alias/get", "id": "<either side>"} '
+            'returns the other side; get {"path": "alias/get", "id": "/stale"} lists cleanup '
             "candidates. See precis-alias-help."
         ),
         supports_get=True,
@@ -240,7 +240,7 @@ class AliasHandler(NumericRefHandler):
         if ref is None:
             raise NotFound(
                 f"gripe={gripe!r} not found",
-                next="gripe='gr<N>' — search(kind='gripe', q='…') finds one",
+                next='gripe=\'gr<N>\' — search {"t": "gripe", "q": "…"} finds one',
             )
         return ref
 
@@ -260,7 +260,7 @@ class AliasHandler(NumericRefHandler):
         if rid is None:
             raise BadInput(
                 f"id={s!r} is not an alias handle",
-                next=f"get(kind='alias', id={s!r}) looks the string up; "
+                next=f"{render_verb('get', 'alias', id=s)} looks the string up; "
                 "edit/delete take the as<N> handle it prints",
             )
         return self._resolve_live_ref(rid)
@@ -354,12 +354,11 @@ class AliasHandler(NumericRefHandler):
             body += render_next_section(
                 [
                     (
-                        f"search(kind='alias', q={_short(s, 40)!r})",
+                        f"{render_verb('search', 'alias', q=_short(s, 40))}",
                         "substring match on either side",
                     ),
                     (
-                        f"put(kind='alias', args={{'a': {_short(s, 40)!r}, "
-                        "'b': '<other side>'}})",
+                        f"{render_verb('put', 'alias', a=_short(s, 40), b='<other side>')}",
                         "create the mapping",
                     ),
                 ]
@@ -383,8 +382,7 @@ class AliasHandler(NumericRefHandler):
             body += render_next_section(
                 [
                     (
-                        "put(kind='alias', args={'a': 'short', 'b': 'long', "
-                        "'rel': 'short-for'})",
+                        'create {"path": "alias/put", "a": "short", "b": "long", "rel": "short-for"}',
                         "create the first one",
                     )
                 ]
@@ -415,9 +413,12 @@ class AliasHandler(NumericRefHandler):
         body = "\n\n".join(parts)
         body += render_next_section(
             [
-                ("delete(kind='alias', id='as<N>')", "retire a pair the fix made moot"),
                 (
-                    "edit(kind='alias', id='as<N>', args={'gripe': '', 'expires': 'never'})",
+                    'destroy {"path": "alias/delete", "id": "as<N>"}',
+                    "retire a pair the fix made moot",
+                ),
+                (
+                    'create {"path": "alias/edit", "id": "as<N>", "gripe": "", "expires": "never"}',
                     "keep it as a permanent mapping",
                 ),
             ]
@@ -471,8 +472,8 @@ class AliasHandler(NumericRefHandler):
     ) -> Response:
         if id is not None:
             raise BadInput(
-                "put(kind='alias') takes the sides in args=, not id=",
-                next="put(kind='alias', args={'a': '<one side>', 'b': '<other>'})",
+                'create {"path": "alias/put"} takes the sides in args=, not id=',
+                next='create {"path": "alias/put", "a": "<one side>", "b": "<other>"}',
             )
         self._reject_mutating_put(
             id=None, mode=mode, untags=None, unlink=None, rel=None, link=None
@@ -531,7 +532,7 @@ class AliasHandler(NumericRefHandler):
                 if occupied is not None:
                     raise BadInput(
                         "code anchor handle is already allocated",
-                        next="look up the handle with get(kind='python', id='an<N>')",
+                        next='look up the handle with get {"path": "python/get", "id": "an<N>"}',
                     )
             ref = self.store.insert_ref(
                 kind=self.kind,
@@ -556,8 +557,14 @@ class AliasHandler(NumericRefHandler):
         )
         body += render_next_section(
             [
-                (f"get(kind='alias', id={_short(side_a, 40)!r})", "look it up by a"),
-                (f"get(kind='alias', id={_short(side_b, 40)!r})", "look it up by b"),
+                (
+                    f"{render_verb('get', 'alias', id=_short(side_a, 40))}",
+                    "look it up by a",
+                ),
+                (
+                    f"{render_verb('get', 'alias', id=_short(side_b, 40))}",
+                    "look it up by b",
+                ),
             ]
         )
         return Response(body=body)
@@ -576,13 +583,13 @@ class AliasHandler(NumericRefHandler):
         if id is None:
             raise BadInput(
                 "edit requires id=",
-                next="edit(kind='alias', id='as<N>', args={'expires': '30d'})",
+                next='create {"path": "alias/edit", "id": "as<N>", "expires": "30d"}',
             )
         ref = self._resolve_ref(id)
         if (ref.meta or {}).get("code_anchor"):
             raise BadInput(
                 "edit cannot change the alias pair of a code anchor",
-                next="put(kind='python', mode='anchor', id='<repo>/<file.py>~L12-L13') refreshes an overlapping observation",
+                next='create {"path": "python/put", "mode": "anchor", "id": "<repo>/<file.py>~L12-L13"} refreshes an overlapping observation',
             )
         p = payload_of(ref)
         changed: list[str] = []
@@ -622,7 +629,7 @@ class AliasHandler(NumericRefHandler):
             changed.append("gripe")
         if not changed:
             raise BadInput(
-                "edit(kind='alias') needs one of rel/scope/expires/gripe/note",
+                'create {"path": "alias/edit"} needs one of rel/scope/expires/gripe/note',
                 next="to change a side, delete the pair and put a new one",
             )
         self.store.update_ref(ref.id, meta_patch={META_KEY: p})
@@ -635,7 +642,8 @@ class AliasHandler(NumericRefHandler):
     ) -> Response:
         if id is None:
             raise BadInput(
-                "delete requires id=", next="delete(kind='alias', id='as<N>')"
+                "delete requires id=",
+                next='destroy {"path": "alias/delete", "id": "as<N>"}',
             )
         ref = self._resolve_ref(id)
         return self._delete(ref.id, reason=reason)

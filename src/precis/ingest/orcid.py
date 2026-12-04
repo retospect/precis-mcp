@@ -25,6 +25,7 @@ import time
 from typing import Any
 
 from precis.errors import BadInput, NotFound, Upstream
+from precis.mcpd.verbcall import render_verb
 from precis.utils.http import (
     VendorError,
     VendorUnavailable,
@@ -71,7 +72,7 @@ def normalize_orcid_id(raw: str) -> str:
     if not s:
         raise BadInput(
             "orcid requires an iD",
-            next="get(kind='orcid', id='0000-0002-1825-0097')",
+            next='get {"path": "orcid/get", "id": "0000-0002-1825-0097"}',
         )
     # Drop a leading ``orcid:`` handle prefix or any URL scheme/host.
     low = s.lower()
@@ -81,7 +82,7 @@ def normalize_orcid_id(raw: str) -> str:
     if m is None:
         raise BadInput(
             f"not a valid ORCID iD: {raw!r}",
-            next="get(kind='orcid', id='0000-0002-1825-0097')",
+            next='get {"path": "orcid/get", "id": "0000-0002-1825-0097"}',
         )
     canonical = "-".join(m.groups()).upper()
     if not _checksum_ok(canonical):
@@ -306,7 +307,7 @@ def _dead_error(path: str, resp: Any) -> RecordDead:
                 f"to {replacement}",
                 reason="deprecated",
                 replacement=replacement,
-                next=f"get(kind='orcid', id='{replacement}')",
+                next=f"{render_verb('get', 'orcid', id=str(replacement))}",
             )
         return RecordDead(
             f"ORCID iD {requested} is deprecated — ORCID merged it into another record",

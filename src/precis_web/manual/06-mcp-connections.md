@@ -79,8 +79,8 @@ Open **Account → Client capability tokens**, name the consumer (for example
 
 - `read` — the whole get/search read surface. Blank scope input means this.
 - `read:<kind>` — reads on one kind only, e.g. `read:paper`.
-- `write:<kind>` — all seven verbs on one kind (writes imply same-kind
-  reads). There is no whole-corpus write scope.
+- `write:<kind>` — every write path on one kind: put, edit, delete, tag,
+  link (writes imply same-kind reads). There is no whole-corpus write scope.
 - `feed` — the podcast `?t=` credential only; it grants no MCP verb.
 
 Copy the token once — it is shown exactly once and stored only as a digest.

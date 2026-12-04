@@ -7,7 +7,7 @@ answers:
   - how do I write mermaid source that's bindable to the chunks it depicts?
   - how do I name nodes so they're addressable?
   - what should I never author directly in mermaid source?
-applies-to: kind='mermaid' (the source you author via put/edit or the web turn loop)
+applies-to: mermaid/put, mermaid/edit (the source you author, or via the web turn loop)
 tags: [drafting, design]
 kinds: [mermaid]
 status: active

@@ -17,6 +17,7 @@ import pytest
 from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers.job import JobHandler
+from precis.mcpd.verbcall import render_verb
 from precis.store import Store
 
 pytestmark = pytest.mark.db
@@ -129,7 +130,10 @@ def test_run_files_view_unknown_file_refuses_with_options(
         jobs.get(id=job_id, view="run-files", file="routes.gbr")
 
     assert excinfo.value.options == sorted(_FILES)
-    assert excinfo.value.next == f"get(kind='job', id={job_id}, view='run-files')"
+    assert (
+        excinfo.value.next
+        == f"{render_verb('get', 'job', id=job_id, view='run-files')}"
+    )
 
 
 def test_run_files_view_clear_empty_answer_without_topo_run(

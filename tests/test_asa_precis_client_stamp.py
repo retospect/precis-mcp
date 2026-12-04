@@ -59,7 +59,9 @@ def test_run_meta_explicit_and_bound() -> None:
     seen: list[dict[str, Any]] = []
 
     class _Stub(PrecisClient):
-        async def request(self, method: str, params: dict[str, Any]) -> Any:
+        async def request(
+            self, method: str, params: dict[str, Any], *, legacy_call: bool = False
+        ) -> Any:
             seen.append(params)
             return {"content": [{"type": "text", "text": "ok"}]}
 

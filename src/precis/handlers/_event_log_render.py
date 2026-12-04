@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING, Any
 from precis._result_budget import result_context_cap
 from precis.errors import BadInput, NotFound, Unsupported
 from precis.format import render_agent_table
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.utils import handle_registry
 
@@ -150,8 +151,7 @@ def render_event_log(
 
 
 def _log_call(ref_id: int, *, kind: str = "memory", **args: int) -> str:
-    extra = f", args={args!r}" if args else ""
-    return f"get(kind={kind!r}, id={ref_id}, view='log'{extra})"
+    return render_verb("get", kind, id=ref_id, view="log", args=args)
 
 
 def log_integer(

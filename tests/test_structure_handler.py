@@ -412,11 +412,11 @@ def test_error_hints_carry_a_real_next(structure):
     closed vocabulary (options=), not prose."""
     with pytest.raises(BadInput) as excinfo:
         structure.put(id="nope", text="{not json")
-    assert "put(kind='structure'" in str(excinfo.value.next)
+    assert 'create {"path": "structure/put"' in str(excinfo.value.next)
 
     with pytest.raises(BadInput) as excinfo:
         structure.edit()
-    assert "get(kind='structure')" in str(excinfo.value.next)
+    assert 'get {"path": "structure/get"}' in str(excinfo.value.next)
 
     structure.put(id="pd_pair", text=_PD)
     with pytest.raises(BadInput) as excinfo:
@@ -425,7 +425,7 @@ def test_error_hints_carry_a_real_next(structure):
 
     with pytest.raises(NotFound) as not_found:
         structure.get(id="pd_pair", view="atom", args={"atom": "aXx9"})
-    assert "view='atoms'" in str(not_found.value.next)
+    assert '"view": "atoms"' in str(not_found.value.next)
 
     with pytest.raises(BadInput) as excinfo:
         structure.get(id="pd_pair", view="line")
@@ -492,7 +492,7 @@ def test_relax_ml_rung_dispatches_without_a_todo(structure, no_local_mlip):
     demanding a parent todo.)"""
     structure.put(id="pd_pair", text=_PD)
     resp = structure.edit(id="pd_pair", ops=[{"op": "relax", "fidelity": "ml"}])
-    assert "dispatched" in resp.body and "view='runs'" in resp.body
+    assert "dispatched" in resp.body and '"view": "runs"' in resp.body
 
 
 def test_relax_dispatch_pins_to_env_dft_node(
@@ -1416,7 +1416,7 @@ def test_energy_rung_mints_a_struct_relax_job_parented_on_the_structure(
     ref = structure.store.get_ref(kind="structure", id="pd_pair")
 
     resp = structure.edit(id="pd_pair", ops=[{"op": "relax", "fidelity": "ml"}])
-    assert "dispatched" in resp.body and "view='runs'" in resp.body
+    assert "dispatched" in resp.body and '"view": "runs"' in resp.body
 
     # The job hangs off the structure ref, not any todo.
     jobs = _child_jobs(store, ref.id)

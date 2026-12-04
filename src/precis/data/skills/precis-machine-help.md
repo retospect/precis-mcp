@@ -2,7 +2,7 @@
 id: precis-machine-help
 family: work
 title: precis — the machine kind (one ref per fleet host)
-summary: kind='machine' — one ref per host (id ma_<host>); stable facts in the body, live load/temperature/last-seen overlaid from the heartbeat at read time; sync mints the refs
+summary: the machine kind — one ref per host (id ma_<host>); stable facts in the body, live load/temperature/last-seen overlaid from the heartbeat at read time; sync mints the refs
 answers:
   - how do I point a job or memory at the host it ran on?
   - which hosts are live, stale, or have no heartbeat?
@@ -12,7 +12,7 @@ answers:
   - how do I create or refresh the machine refs?
   - where do load and temperature come from, and why does a host show 'no heartbeat'?
   - how do I record a host's platform, role or GPU?
-applies-to: get/search/put/tag/link (kind='machine')
+applies-to: machine/get, search t="machine", machine/put, machine/tag, machine/link
 status: active
 tags: [workflow]
 kinds: [machine]
@@ -24,13 +24,13 @@ One ref per host in the fleet, `ma_<host>` (also `mh<N>`). The body holds
 **stable facts only** — `host`, `platform`, `role`, `gpu` — so jobs,
 memories and web pages have something durable to link. Live state (load
 average, CPU temperature, last-seen) is **read at request time** from the
-heartbeat reporter and overlaid on `get` — it is never stored on the ref,
+heartbeat reporter and overlaid on `machine/get` — it is never stored on the ref,
 so a one-minute collector never churns the graph.
 
 ## Read one host
 
 ```python
-get(kind='machine', id='ma_alpha')     # or id='alpha', id='mh12'
+get {"path": "machine/get", "id": "ma_alpha"}     # or id='alpha', id='mh12'
 ```
 
 Body shows the stable facts, then the overlay:
@@ -43,7 +43,7 @@ Body shows the stable facts, then the overlay:
 
 ## Memory — where a host's RAM goes
 
-The same `get` joins the beat's memory sample (gr813107): a host line,
+The same `machine/get` joins the beat's memory sample (gr813107): a host line,
 then one row per service cgroup and container, biggest consumer first.
 
 ```
@@ -69,24 +69,24 @@ memory section, and every missing figure reads `—`, never 0.
 ## List / filter
 
 ```python
-search(kind='machine')                          # every ref, status per row
-search(kind='machine', platform='linux')        # case-insensitive substring on the fact
-search(kind='machine', role='worker')
-search(kind='machine', status='stale')          # live | stale | 'no heartbeat'
-search(kind='machine', q='alpha')               # match on host name
+search {"t": "machine"}                          # every ref, status per row
+search {"t": "machine", "platform": "linux"}        # case-insensitive substring on the fact
+search {"t": "machine", "role": "worker"}
+search {"t": "machine", "status": "stale"}          # live | stale | 'no heartbeat'
+search {"t": "machine", "q": "alpha"}               # match on host name
 ```
 
 ## Host temperatures
 
-`get(kind='machine', view='thermal')` lists the latest temperature in
+`get {"path": "machine/get", "view": "thermal"}` lists the latest temperature in
 degrees Celsius and heartbeat freshness for each reporting host,
 including hosts without machine refs. See [[precis-status-help]].
 
 ## Daemon cohort — release attestation
 
 ```python
-get(kind='machine', view='daemons')      # the live release daemon cohort
-search(kind='machine', view='daemons')   # same read via search
+get {"path": "machine/get", "view": "daemons"}      # the live release daemon cohort
+search {"t": "machine", "view": "daemons"}   # same read via search
 ```
 
 One row per live host that attests for a deploy — the cohort
@@ -102,15 +102,15 @@ age from `meta.code_sha_by_process`; names marked 'persistent keys'
 have no per-process evidence — a stopped process's merge key survives,
 so key presence is never liveness. Ephemeral, container-id and
 >60-min-stale beats are excluded; live non-attestors show as a note,
-never counted. A single host's `get` overlays the same `code_sha` /
+never counted. A single host's `machine/get` overlays the same `code_sha` /
 units lines. The header shows the ledger's deployed sha when published.
 
 ## Create or refresh refs — run by hand
 
 ```python
-put(kind='machine', mode='sync')                # one ref per host the heartbeat knows
-put(kind='machine', mode='sync', args={'hosts': ['gamma']})   # + hosts that never beat
-put(kind='machine', id='gamma', args={'platform': 'Linux', 'role': 'worker', 'gpu': 'none'})
+create {"path": "machine/put", "mode": "sync"}                # one ref per host the heartbeat knows
+create {"path": "machine/put", "mode": "sync", "hosts": ["gamma"]}   # + hosts that never beat
+create {"path": "machine/put", "id": "gamma", "platform": "Linux", "role": "worker", "gpu": "none"}
 ```
 
 `sync` refreshes `platform`/`release` from the reporter and preserves
@@ -123,9 +123,9 @@ plus the memory sentence rewritten to a dated event plus your handle.
 ## Link to it
 
 ```python
-link(kind='job', id=55, target='machine:ma_alpha')          # "ran on alpha"
-link(kind='machine', id='ma_alpha', target='memory:me47')   # host facts -> a note
-get(kind='machine', id='ma_alpha', view='links')
+create {"path": "job/link", "id": 55, "target": "machine:ma_alpha"}          # "ran on alpha"
+create {"path": "machine/link", "id": "ma_alpha", "target": "memory:me47"}   # host facts -> a note
+get {"path": "machine/get", "id": "ma_alpha", "view": "links"}
 ```
 
 ## Distinct from

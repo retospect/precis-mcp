@@ -10,7 +10,7 @@ answers:
   - how do I add my own checklist items for one board?
   - how do I make a todo wait until a checklist is clean?
   - how do I link a checklist to the papers or memory it came from?
-applies-to: get/put/edit/search/link (kind='checklist'); put (kind='todo' with auto_check checklist_clean)
+applies-to: checklist/get, checklist/put, checklist/edit, checklist/link, search {"t": "checklist"}; todo/put with auto_check checklist_clean
 status: active
 tags: [workflow, design]
 kinds: [checklist, pcb, memory, todo]
@@ -42,19 +42,19 @@ neither is ever rendered as clean.
 ## Which checklists apply to my target
 
 ```python
-get(kind='checklist', args={'target': 'pcb:sensor-node'})
+get {"path": "checklist/get", "target": "pcb:sensor-node"}
 ```
 
 Lists explicit assignments and **kind defaults** — `pcb-tapeout` applies
-to every pcb without an assign step. The bare `get(kind='checklist')`
-lists every checklist; `get(kind='checklist', id='pcb-tapeout')` renders
+to every pcb without an assign step. The bare `get {"path": "checklist/get"}`
+lists every checklist; `get {"path": "checklist/get", "id": "pcb-tapeout"}` renders
 the definition (phase, severity, decidability, `prevents` per item).
 
 ## Run a checklist on a target
 ## Read the status view
 
 ```python
-get(kind='checklist', id='pcb-tapeout', args={'target': 'pcb:sensor-node'})
+get {"path": "checklist/get", "id": "pcb-tapeout", "target": "pcb:sensor-node"}
 ```
 
 The first line is the gate verdict: `BLOCKED — n blocking failure(s)`,
@@ -70,7 +70,7 @@ order (pcb: schematic → netlist → layout → fab):
 | `stale (target changed)` | the design changed within the verdict's scope | re-check only this item |
 | `stale (target changed: U7 gone)` | an anchor you named no longer exists | re-check; anchor to what replaced it |
 | `stale (input changed: X)` | an input the verdict recorded (a policy/rule/fact revision) moved | re-derive against the new revision |
-| `not run (…)` | a tool checker has nothing to read yet | run the checker named in the reason (e.g. pcb `args={'op':'check'}`) |
+| `not run (…)` | a tool checker has nothing to read yet | run the checker named in the reason (e.g. pcb `"op": "check"`) |
 
 Below the table, the **argument** section lists the item threads: open
 questions first (`[OPEN]`), and `about` anchors that do not resolve on
@@ -83,12 +83,7 @@ verdicts carry forward, only `not checked` and `stale` rows need you.
 ## Anchor a verdict so it only goes stale when its scope changes
 
 ```python
-edit(kind='checklist', id='pcb-tapeout', target='pcb:sensor-node',
-     op='verdict', item='connector-mates-counterpart', verdict='pass',
-     anchors=['J1', 'J2'],
-     evidence={'reasoning': 'J1 is JST-PH 4-pin female; mates the PH cable in the BOM, pin 1 = GND matches the harness drawing',
-               'datasheet': 'da123456'},
-     checked_by='agent')
+create {"path": "checklist/edit", "id": "pcb-tapeout", "target": "pcb:sensor-node", "op": "verdict", "item": "connector-mates-counterpart", "verdict": "pass", "anchors": ["J1", "J2"], "evidence": {"reasoning": "J1 is JST-PH 4-pin female; mates the PH cable in the BOM, pin 1 = GND matches the harness drawing", "datasheet": "da123456"}, "checked_by": "agent"}
 ```
 
 - `verdict` is one of `pass | fail | n/a | waived`. `n/a` is a real
@@ -118,15 +113,14 @@ plan root goes stale when any section under it moves. A memory target
 takes the handle form `memory:me<id>` (e.g. `memory:me676794`) and does
 not accept `anchors=`. Kinds without a bridge accept an opaque
 `fingerprint='…'` string instead of `anchors`; pass the same string to
-`get(..., fingerprint=...)` to detect change yourself.
+`get {"path": "checklist/get", "fingerprint": "<fingerprint>"}` to detect change yourself.
 
 ## Forget machine verdicts so a pass re-derives them
 
 ```python
-edit(kind='checklist', id='pcb-tapeout', target='pcb:sensor-node',
-     op='forget')                     # every machine verdict on the target
-edit(..., op='forget', item='decoupling-adequate')        # one item
-edit(..., op='forget', consumed='margin:fixed-derating')  # only verdicts that read it
+create {"path": "checklist/edit", "id": "pcb-tapeout", "target": "pcb:sensor-node", "op": "forget"}                     # every machine verdict on the target
+create {"path": "checklist/edit", "op": "forget", "item": "decoupling-adequate"}        # one item
+create {"path": "checklist/edit", "op": "forget", "consumed": "margin:fixed-derating"}  # only verdicts that read it
 ```
 
 `op='forget'` retires live **machine-origin** verdicts so the next
@@ -140,9 +134,7 @@ shown stale, until a human re-confirms.
 A waiver is a verdict with a mandatory rationale:
 
 ```python
-edit(kind='checklist', id='pcb-tapeout', target='pcb:sensor-node',
-     op='verdict', item='drc-clean', verdict='waived',
-     evidence={'rationale': 'the one clearance error is the castellated edge pad JLC accepts at 0.15 mm; confirmed against their capability page'})
+create {"path": "checklist/edit", "id": "pcb-tapeout", "target": "pcb:sensor-node", "op": "verdict", "item": "drc-clean", "verdict": "waived", "evidence": {"rationale": "the one clearance error is the castellated edge pad JLC accepts at 0.15 mm; confirmed against their capability page"}}
 ```
 
 A current waiver is the only ledger verdict that overrides a live tool
@@ -152,14 +144,8 @@ A current waiver is the only ledger verdict that overrides a live tool
 ## Ask and answer in the item's argument thread
 
 ```python
-edit(kind='checklist', id='pcb-tapeout', target='pcb:sensor-node',
-     op='add_note', item='decoupling-adequate', name='q-u3-vdda',
-     note_kind='question', body='U3 VDDA has one 100n — is the 1u the datasheet wants on the LDO side enough?',
-     about=['U3', 'VDDA'])
-edit(kind='checklist', id='pcb-tapeout', target='pcb:sensor-node',
-     op='add_note', item='decoupling-adequate', name='d-u3-vdda',
-     note_kind='decision', re='q-u3-vdda',
-     body='no — add 1u at U3 pin 9; the LDO cap is 30 mm away through a via')
+create {"path": "checklist/edit", "id": "pcb-tapeout", "target": "pcb:sensor-node", "op": "add_note", "item": "decoupling-adequate", "name": "q-u3-vdda", "note_kind": "question", "body": "U3 VDDA has one 100n — is the 1u the datasheet wants on the LDO side enough?", "about": ["U3", "VDDA"]}
+create {"path": "checklist/edit", "id": "pcb-tapeout", "target": "pcb:sensor-node", "op": "add_note", "item": "decoupling-adequate", "name": "d-u3-vdda", "note_kind": "decision", "re": "q-u3-vdda", "body": "no — add 1u at U3 pin 9; the LDO cap is 30 mm away through a via"}
 ```
 
 `note_kind` is `question | answer | decision`; `re` names the note being
@@ -172,21 +158,16 @@ new notes).
 ## Author a local checklist
 ## Add an item for one board only
 
-Shipped checklists (`pcb-tapeout`) are owned by the repository: `edit`
+Shipped checklists (`pcb-tapeout`) are owned by the repository: `checklist/edit`
 on a shipped item is refused. Your two outlets:
 
 ```python
 # a board-specific concern, live immediately, scoped to one target
-edit(kind='checklist', id='pcb-tapeout', op='add_item',
-     item='sensor-node-battery-polarity-key',
-     target='pcb:sensor-node', phase='layout', severity='blocking',
-     prevents='the unkeyed battery lead plugs in reversed and the LDO has no reverse protection')
+create {"path": "checklist/edit", "id": "pcb-tapeout", "op": "add_item", "item": "sensor-node-battery-polarity-key", "target": "pcb:sensor-node", "phase": "layout", "severity": "blocking", "prevents": "the unkeyed battery lead plugs in reversed and the LDO has no reverse protection"}
 
 # a whole new checklist (every item needs prevents — no failure statement, no item)
-put(kind='checklist', id='bench-fixture-preflight', default_for=['pcb'],
-    items=[{'name': 'probe-clearance', 'phase': 'layout', 'severity': 'advisory',
-            'prevents': 'a test point is buried under a tall part and cannot be probed'}])
-edit(kind='checklist', id='bench-fixture-preflight', op='assign', target='pcb:sensor-node')
+create {"path": "checklist/put", "id": "bench-fixture-preflight", "default_for": ["pcb"], "items": [{"name": "probe-clearance", "phase": "layout", "severity": "advisory", "prevents": "a test point is buried under a tall part and cannot be probed"}]}
+create {"path": "checklist/edit", "id": "bench-fixture-preflight", "op": "assign", "target": "pcb:sensor-node"}
 ```
 
 A generally useful item: add it locally **and** file a `gripe` asking
@@ -203,21 +184,19 @@ Mentions in items, note bodies and current verdict evidence create
 `related-to` links on the checklist definition. A revision, note removal
 or re-check that drops the mention keeps the generated link — the ack
 hints at it, and dropping it is an explicit
-`link(kind='checklist', id=<name>, target=<handle>, mode='remove')`
+`create {"path": "checklist/link", "id": "<name>", "target": "<handle>", "mode": "remove"}`
 (gr826807). Mark external sources as not held or queue a paper stub.
 
 ```python
-link(kind='checklist', id='automated-loop-design', target='me711200',
-     rel='derived-from')
-link(kind='checklist', id='automated-loop-design', target='pa710294',
-     rel='derived-from')
+create {"path": "checklist/link", "id": "automated-loop-design", "target": "me711200", "rel": "derived-from"}
+create {"path": "checklist/link", "id": "automated-loop-design", "target": "pa710294", "rel": "derived-from"}
 ```
 
 The edge hangs on the **definition**, not on a target — it records
 where the checklist's rules came from so the rule is traceable from
 both ends: the definition's `get` shows a `Links:` section,
-`get(kind='checklist', id=<name>, view='links')` pages the whole graph
-(`args={'rel': …}` and `args={'of_kind': …}` narrow it), and the source
+`get {"path": "checklist/get", "id": "<name>", "view": "links"}` pages the whole graph
+(`"rel": "<rel>"` and `"of_kind": "<of_kind>"` narrow it), and the source
 paper or memory lists the checklist among its inbound links. The first
 `link` call mints the definition's `ck` handle, which resolves anywhere
 a handle is accepted. `mode='remove'` with the same `target=` (add
@@ -226,9 +205,7 @@ a handle is accepted. `mode='remove'` with the same `target=` (add
 ## Gate a todo on a checklist
 
 ```python
-put(kind='todo', text='[auto] sensor-node tapeout gate', parent_id=98,
-    meta={'auto_check': {'type': 'checklist_clean',
-                         'checklist': 'pcb-tapeout', 'target': 'pcb:sensor-node'}})
+create {"path": "todo/put", "text": "[auto] sensor-node tapeout gate", "parent_id": 98, "meta": {"auto_check": {"type": "checklist_clean", "checklist": "pcb-tapeout", "target": "pcb:sensor-node"}}}
 ```
 
 The leaf resolves when every **blocking** item is settled with no
@@ -246,7 +223,7 @@ auto_check mechanism: [[precis-auto-todo-help]].
    with one member; argue and waive the deliberate ones) and declared
    proximity intents.
 3. `layout` — `drc-clean` and `all-nets-routed` (tool; run
-   `put(kind='pcb', id=..., args={'op':'check'})` first) plus footprint,
+   `create {"path": "pcb/put", "id": "<id>", "op": "check"}` first) plus footprint,
    polarity silk, mechanical fit, return paths, clocks, thermals,
    residual soft measures, jig-ready test pads.
 4. `fab` — stackup vs what JLC builds, BOM lifecycle (re-check before

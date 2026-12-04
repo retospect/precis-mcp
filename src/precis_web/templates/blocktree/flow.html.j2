@@ -12,7 +12,7 @@
 {% if not pockets %}
 <p class="text-sm">This design has no flow chamber spec. Add a pocket shaped
 <code>flow:in=&lt;patch&gt;;out=&lt;patch&gt;;dv=&lt;D_v*&gt;</code> on the chamber block
-(see <code>get(kind='skill', id='precis-se-help')</code>) to play its particles here.</p>
+(see <code>get {"path": "skill/get", "id": "precis-se-help"}</code>) to play its particles here.</p>
 {% else %}
 {% if pockets | length > 1 %}
 <div class="flex flex-wrap gap-2 mb-3 text-xs">

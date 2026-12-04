@@ -8,7 +8,7 @@ answers:
   - when do I use math (Wolfram) instead of calc?
   - how do I force a fresh Wolfram call instead of the cached answer?
   - what env var does the math kind need?
-applies-to: get (kind='math')
+applies-to: math/get
 tags: [external-sources, troubleshooting]
 kinds: [math]
 status: active
@@ -24,23 +24,23 @@ Paid (~$0.002/call); cached automatically so repeats are free.
 ## I need a number Wolfram would know
 
 ```python
-get(kind="math", q="population of Ireland")
-get(kind="math", q="speed of light in km/h")
-get(kind="math", q="orbital period of Jupiter")
-get(kind="math", q="10000 BTC in USD")
-get(kind="math", q="integrate sin(x)*cos(x) dx")
-get(kind="math", q="eigenvalues of [[2,1],[1,3]]")
+get {"path": "math/get", "q": "population of Ireland"}
+get {"path": "math/get", "q": "speed of light in km/h"}
+get {"path": "math/get", "q": "orbital period of Jupiter"}
+get {"path": "math/get", "q": "10000 BTC in USD"}
+get {"path": "math/get", "q": "integrate sin(x)*cos(x) dx"}
+get {"path": "math/get", "q": "eigenvalues of [[2,1],[1,3]]"}
 ```
 
 `id=` and `q=` are equivalent. Queries are canonicalised (lowercase
 + whitespace collapse) so casing variants share one cache row.
 
-`get(kind='math', q=…)` computes a fresh answer via Wolfram (then
-caches). `search(kind='math', q=…)` does **not** call Wolfram — it
+`get {"path": "math/get", "q": "<q>"}` computes a fresh answer via Wolfram (then
+caches). `search {"t": "math", "q": "<q>"}` does **not** call Wolfram — it
 only searches prior cached results by semantic similarity, so a query
-never asked before returns nothing. Use `get` to compute.
+never asked before returns nothing. Use `math/get` to compute.
 
-`get(kind='math', id='/recent')` lists the most recently cached
+`get {"path": "math/get", "id": "/recent"}` lists the most recently cached
 queries, newest first — same cache-backed shape as `perplexity-*`.
 A **failed** Wolfram call (timeout, no-parse, empty result) is stored
 as a stale row holding the failure text, so it shows in `/recent` and
@@ -57,8 +57,8 @@ there isn't evidence the query resolved; read the row.
 | Paid (~$0.002/call, cached) | Free, local |
 
 ```python
-get(kind="calc", q="42 * 365")  # local SymPy, free
-get(kind="math", q="speed of light in km/h")  # Wolfram, paid
+get {"path": "calc/eval", "q": "42 * 365"}  # local SymPy, free
+get {"path": "math/get", "q": "speed of light in km/h"}  # Wolfram, paid
 ```
 
 If the answer doesn't need world data, prefer `calc`.
@@ -68,13 +68,13 @@ If the answer doesn't need world data, prefer `calc`.
 ## How do I bypass the cache for one query?
 
 Math results are pinned (deterministic for a fixed query), so
-`get` never re-fetches on its own. To force a fresh call:
+`math/get` never re-fetches on its own. To force a fresh call:
 
 ```python
-get(kind="math", q="<query>", args={"refresh": True})
+get {"path": "math/get", "q": "<query>", "refresh": true}
 ```
 
-The stored row is overwritten in place; `math` takes no `delete`.
+The stored row is overwritten in place; there is no `math/delete`.
 
 ## When math fails
 
@@ -91,7 +91,7 @@ link and a paste-ready citation.
 ## List recent math lookups
 
 ```python
-get(kind="math", id="/recent")
+get {"path": "math/get", "id": "/recent"}
 ```
 
 The generic cache-backed listing (`CacheBackedHandler`, shared with

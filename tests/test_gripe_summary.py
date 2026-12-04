@@ -28,6 +28,7 @@ from precis.errors import BadInput
 from precis.handlers import _gripe_summary as gs
 from precis.handlers.alias import AliasHandler
 from precis.handlers.gripe import GripeHandler
+from precis.mcpd.verbcall import render_verb
 from tests._refs import insert_gripe
 
 
@@ -146,7 +147,7 @@ class TestStageAppend:
         rid = _gripe(handler)
         out = handler.put(id=rid, text="dead end: not the coil", stage="test").body
         assert "summary not rebuilt" in out
-        assert f"edit(kind='gripe', id={rid}, mode='summary')" in out
+        assert f"{render_verb('edit', 'gripe', id=rid, mode='summary')}" in out
         view = handler.get(id=rid, view="comments").body
         assert "dead end: not the coil" in view
         # and the retry works once the model is back
@@ -204,7 +205,7 @@ class TestEditSummary:
         card = handler.get(id=rid).body
         # through=1 with the ledger at 2 → the stale mark names the rebuild
         assert "STALE" in card
-        assert "edit(kind='gripe', id=" in card
+        assert 'create {"path": "gripe/edit", "id": ' in card
 
     def test_manual_write_defaults_through(self, handler: GripeHandler) -> None:
         rid = _gripe(handler)
@@ -706,9 +707,9 @@ class TestReads:
 
 class TestMatch:
     def test_requires_trace(self, handler: GripeHandler) -> None:
-        with pytest.raises(BadInput, match="needs args=\{'trace'"):
+        with pytest.raises(BadInput, match='needs "trace"'):
             handler.get(id="/match")
-        with pytest.raises(BadInput, match="needs args=\{'trace'"):
+        with pytest.raises(BadInput, match='needs "trace"'):
             handler.get(id="/match", trace="   ")
 
     def test_view_refused(self, handler: GripeHandler) -> None:

@@ -7,7 +7,7 @@ answers:
   - which job types run a dark release pass (cut / poll / deploy / confirm)?
   - what does the release-fix loop do on a red CI run?
   - how does a release pass get started and what watches a stuck one?
-applies-to: put (kind='job', args={'job_type': …}); get/search (kind='job')
+applies-to: job/put (job_type=…); job/get, search t="job"
 tags: workflow, verbs
 kinds: job, todo
 status: active
@@ -24,7 +24,7 @@ dispatch recipe in [[precis-job-help]]. Check the starter's arming and
 kill controls before diagnosing a stalled release:
 
 ```python
-get(kind="job", id="/settings")  # Factory arming includes release_poll
+get {"path": "job/get", "id": "/settings"}  # Factory arming includes release_poll
 ```
 
 An armed schedule is not proof of activity. The shared hold can stop
@@ -60,12 +60,12 @@ controls with [[precis-job-observe-help]].
 
 ## Reading a release pass — one call
 
-`get(kind='todo', id=<pass root or any node in it>, view='release')` prints the pass on one screen from stored data only (no git, no network): the header (`r<N>`, branch, cut and head sha, cut host), the state, the newest CI verdict on the head, `head on main` / `on prod` (`unknown` when no record says), one line per node in pass order with its newest job and age, an indented `held:` line (the deploy's stored refusal and the review units it waits on, keyed `td<id>` or `sha:<sha12>`), and `asks:` with who must answer. A todo outside a pass is refused; `view='tree'` reads any subtree.
+`get {"path": "todo/get", "id": "<pass root or any node in it>", "view": "release"}` prints the pass on one screen from stored data only (no git, no network): the header (`r<N>`, branch, cut and head sha, cut host), the state, the newest CI verdict on the head, `head on main` / `on prod` (`unknown` when no record says), one line per node in pass order with its newest job and age, an indented `held:` line (the deploy's stored refusal and the review units it waits on, keyed `td<id>` or `sha:<sha12>`), and `asks:` with who must answer. A todo outside a pass is refused; `view='tree'` reads any subtree.
 
 ## See also
 
 - [[precis-job-factory-help]] — run_slice / land_slice / plan ticks / PR lanes
-- [[precis-job-help]] — submit shape, `args=` channel, the dispatch recipe
+- [[precis-job-help]] — submit shape, flat arguments, the dispatch recipe
 - [[precis-job-types-help]] — the non-factory `job_type` registry
 - [[precis-job-ops-help]] — cancel / retry / STATUS vocabulary
 - [[precis-job-find-help]] — read the queue and a job's card

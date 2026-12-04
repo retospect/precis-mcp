@@ -526,7 +526,7 @@ def test_read_over_refs_meta_carries_an_mcp_hint() -> None:
         'scripts/prod-psql --ro "SELECT ref_id, meta FROM refs WHERE ref_id = 5"'
     )
     assert out is not None and out["decision"] == "allow"
-    assert "view='meta'" in (out.get("context") or "")
+    assert '"view": "<meta|tags>"' in (out.get("context") or "")
     # Non-ro lone read path gets the same hint.
     out = evaluate("scripts/prod-psql 'SELECT ref_id FROM ref_tags WHERE ref_id = 5'")
     assert out is not None and out["decision"] == "allow"

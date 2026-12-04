@@ -127,7 +127,7 @@ def normalize_until(raw: Any, *, store: Store | None = None) -> dict[str, Any]:
         if store is not None and store.get_ref(kind=kind, id=ref_id) is None:
             raise BadInput(
                 f"until ref_done: {value} does not exist — park on a live ref",
-                next="list candidates with get(kind='gripe', id='/open')",
+                next='list candidates with get {"path": "gripe/get", "id": "/open"}',
             )
         out["value"] = ("gr" if kind == "gripe" else "td") + str(ref_id)
     elif typ == "sha_in_prod":
@@ -146,8 +146,7 @@ def normalize_until(raw: Any, *, store: Store | None = None) -> dict[str, Any]:
                 raise BadInput(
                     f"until spec_landed: {value} does not exist — "
                     "park on a live spec root",
-                    next="list candidates: search(kind='memory', "
-                    "tags=['spec:*'], view='toc')",
+                    next='list candidates: search {"t": "memory", "tags": ["spec:*"], "view": "toc"}',
                 )
             out["value"] = "me" + m.group(1)
         else:
@@ -165,7 +164,7 @@ def normalize_until(raw: Any, *, store: Store | None = None) -> dict[str, Any]:
                     f"until spec_landed: {value} does not exist — "
                     "park on a live plan todo",
                     next="the spec root body names its plan todo: "
-                    "get(kind='memory', id='me<N>')",
+                    'get {"path": "memory/get", "id": "me<N>"}',
                 )
             out["value"] = f"td{ref_id}"
     elif typ == "date":

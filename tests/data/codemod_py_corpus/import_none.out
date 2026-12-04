@@ -1,0 +1,4 @@
+from precis.mcpd.verbcall import render_verb
+
+def f(x):
+    return f"{render_verb('get', 'paper', id=x)}"

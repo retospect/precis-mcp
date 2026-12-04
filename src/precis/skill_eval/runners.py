@@ -79,6 +79,8 @@ DRY_RUN_TOKEN = "0-0"
 
 #: Prefix the typed MCP profile registers per-verb tools under.
 _MCP_TOOL_PREFIX = "mcp__precis__"
+#: Tools only the dispatch profile registers (``get``/``search`` exist in both).
+_DISPATCH_ONLY_TOOLS = frozenset({"create", "destroy"})
 
 #: A put/edit result is an error envelope (``[error:<Class>] …``) or a
 #: stream-json ``is_error`` tool_result — either way the write did not
@@ -416,6 +418,20 @@ def _precis_call_from_tool(name: str, inp: Any) -> VerbCall | None:
         return VerbCall(
             verb=verb, kind=str(kind) if kind is not None else None, args=kwargs
         )
+    if (
+        tool in _DISPATCH_ONLY_TOOLS
+        or "path" in inp
+        or (tool == "search" and "t" in inp)
+    ):
+        # The dispatch profile: ``get {"path": "paper/get", ...}``. Routed to
+        # the legacy verb and kind so ``expect.calls`` patterns match either
+        # profile; a call the adapter cannot route falls through unchanged.
+        from precis.mcpd.wire import Refusal, route_call
+
+        routed = route_call(tool, inp)
+        if not isinstance(routed, Refusal):
+            verb, routed_kind, rest = routed
+            return VerbCall(verb=verb, kind=routed_kind, args=dict(rest))
     kind = inp.get("kind")
     args = dict(inp.get("args") or {})
     args.update({k: v for k, v in inp.items() if k != "kind"})

@@ -1,8 +1,8 @@
 ---
 id: precis-get-help
 family: core
-title: precis — the get verb (read or compute)
-summary: the get verb — read existing refs by id, or compute fresh results via q=
+title: precis — the get tool (read or compute)
+summary: the get tool — read existing refs by id, or compute fresh results via q
 answers:
   - how do I browse a kind's listing when I don't have a slug yet?
   - what does slug~N mean when addressing a chunk range?
@@ -15,22 +15,23 @@ status: active
 
 # precis-get-help — read a ref or compute a value
 
-`get` is the read verb. Two shapes under one call:
+`get` is the read tool; its path is `<kind>/get`. Two shapes under one call:
 
 - **Read** — fetch an existing ref by its **handle** (`<2-char type
   code><decimal id>`, e.g. `pa5` a paper, `me47` a memory) — the canonical
   address shown in search/get output, copy it straight back **including the
   2-char prefix** (never strip it: `pa5`, not `5`). A bare number is **not** a
-  paper address — `get(kind='paper', id=5)` is read as a cite_key and fails;
+  paper address — `get {"path": "paper/get", "id": 5}` is read as a cite_key and fails;
   use its `pa5` handle.
-- **Compute** — pass `q=` (or `id=` for some kinds) and the handler
-  computes a fresh result. Used by `calc`, `time`, `math`, `web`, `youtube`,
-  `perplexity-research`, `perplexity-reasoning`, `websearch`.
+- **Compute** — pass `q` (or `id` for some kinds) and the handler
+  computes a fresh result. Used by `calc` (`calc/eval`), `time` (`time/at`,
+  `time/window`), `math`, `web`, `youtube`, `perplexity-research`,
+  `perplexity-reasoning`, `websearch`.
 
 ```python
-get(id="pa5")  # read by handle (prefix infers kind)
-get(kind="paper", id="pa5", view="abstract")  # read + view ('abstract' is a paper/patent view)
-get(kind="math", q="population of Ireland")  # compute
+get {"path": "paper/get", "id": "pa5"}  # read by handle
+get {"path": "paper/get", "id": "pa5", "view": "abstract"}  # read + view ('abstract' is a paper/patent view)
+get {"path": "math/get", "q": "population of Ireland"}  # compute
 ```
 
 ## What knobs does get have?
@@ -39,29 +40,28 @@ get(kind="math", q="population of Ireland")  # compute
 
 | Arg | Type | Meaning |
 |---|---|---|
-| `kind` | str | Optional when `id=` self-identifies (handle, bare ref id, slug, DOI, `kind:id`); otherwise required. Which kind to read from. |
-| `id` | str | Identifier — the **handle** (`<2-char code><id>`, e.g. `pa5`, `me47`) is canonical; copy it with its prefix. Papers also accept a DOI (`id='10.x/y'`). Some kinds accept `id` *or* `q`. |
+| `path` | str | `<kind>/get`: which kind to read from, always given. `<kind>/?` lists the kind's calls and `<kind>/get?` the arguments of this one; neither runs anything. |
+| `id` | str | Identifier — the **handle** (`<2-char code><id>`, e.g. `pa5`, `me47`) is canonical; copy it with its prefix. Papers also accept a DOI (`"id": "10.x/y"`). Some kinds accept `id` *or* `q`. |
 | `view` | str | Display variant. Kind-specific (`'abstract'`, `'toc'`, `'bibtex'`, `'cite/bib'`, …). A fisheye-ladder label here (`view='fisheye+1hop'`) is the deprecated spelling of `extent=`; `full=` is the deprecated spelling of `extent='verbatim'` — both still route and announce the read on `interpreted:`. |
 | `q` | str | Free-text query for compute-style kinds. |
 | `extent` | str | The fisheye ladder's rung on any kind — `fisheye`, `fisheye+1hop`, `fisheye+2hop`, optionally `+recall` (up to 8 nearest same-kind + finding refs by embedding, inside the focus's `SPACE:` when it has one — no `SPACE:` tag recalls unrestricted; a ring `space=` filter overrides) — the node with its neighborhood (`precis-fisheye-help`). |
-| `args` | dict | Typed extras for views that need them. An unknown key fails the call with `BadInput` listing the kind's accepted keys; reserved keys (`kind`, `id`, `view`, `q`) are rejected. |
+| other keys | | Typed extras for views that need them (`entry`, `depth`, `context`, …) are plain keys beside the others. An unknown key fails the call as `unknown argument`. |
 
 Most kinds list their views in `precis-<kind>-help`. For `websearch`,
 open `precis-perplexity-help`. The `cfp`, `email`, `make`, `route`,
 `schema`, `semanticscholar`, and `skill` kinds have no dedicated kind
 help skill.
-Use `search(kind='skill', q='<kind>')` to find related help or read the
+Use `search {"t": "skill", "q": "<kind>"}` to find related help or read the
 `options=` of an unknown-view refusal for that kind's supported views.
 
 Batch numeric-ref reads accept up to 300 IDs with `view='list'` (handle, title and tag chips)
 or `view='ids'` (bare handles). Both return one line per distinct ID in caller
 order; missing, deleted or other-kind rows get a one-line status. Other batch
-views keep the 50-ID cap. `view='titles'` returns each title whole, never cut like the summary or `view='list'` — use it for title-drift checks. Output pages under ~20 KB: unread ids come back as the `next:` call. `args={'tag_prefixes': 'thread,fix'}` overrides list chips.
+views keep the 50-ID cap. `view='titles'` returns each title whole, never cut like the summary or `view='list'` — use it for title-drift checks. Output pages under ~20 KB: unread ids come back as the `next:` call. `"tag_prefixes": "thread,fix"` overrides list chips.
 
-An `id` list may mix self-identifying handles from different kinds. Mixed
-batches resolve each address independently in caller order and render a scalar
-read per address; the mixed path caps at 300 IDs whatever the view. Shared
-options must be valid for every resolved kind. Same-kind lists keep their
+An `id` list belongs to the kind of the path. Handles of several kinds go in
+a `{"calls": [...]}` batch, one call per kind; a list with no path and mixed
+kinds is refused with that batch written out. Same-kind lists keep their
 native batch views and limits.
 
 ## Read a batch of bodies
@@ -74,10 +74,10 @@ remaining IDs.
 For a larger page, pass a positive byte count up to 1 MiB (1,048,576 bytes).
 
 ```python
-get(kind='memory', id=['me47', 'me48'], view='body', args={'max_bytes': 65536})
+get {"path": "memory/get", "id": ["me47", "me48"], "view": "body", "max_bytes": 65536}
 ```
 
-Every row requires an explicit `kind`. Batch rows require a nonempty ID
+The path names the kind. Batch reads require a nonempty ID
 list and omit `q`, `reason`, `extent` and deprecated `full=True`.
 Memory, gripe and job batches take whole-reference IDs. Memory also
 accepts a bracketed list string.
@@ -100,7 +100,7 @@ Batch `extent=` reads page at the default explicit cap.
 ## Render a ref with its neighbourhood and recall
 
 For a newly written or edited memory, check
-`get(kind='memory', id=N, view='processing')` **before testing recall**.
+`get {"path": "memory/get", "id": "<N>", "view": "processing"}` **before testing recall**.
 It reports current-revision keywords, body and title/hook embeddings under the
 active embedder, summaries and applicable categorization, with outstanding age
 and recorded failure guidance. Claims alone cannot prove that work is running;
@@ -112,7 +112,7 @@ the view reports the coarser `pending` state when necessary. See
 nearest same-kind + finding refs by embedding — inside the focus's
 `SPACE:` when it has one; no `SPACE:` tag recalls unrestricted) —
 rendering the node with its neighbourhood
-(get(kind='skill', id='precis-fisheye-help')).
+(get {"path": "skill/get", "id": "precis-fisheye-help"}).
 
 ## Read a host-gated kind
 
@@ -130,24 +130,20 @@ the serving node's role, not its hostname.
 ## How do I supply structured arguments?
 
 ```python
-get(kind="python", view="callgraph", args={"entry": "pkg.mod:func", "depth": 3})
+get {"path": "python/get", "view": "callgraph", "entry": "pkg.mod:func", "depth": 3}
 
-get(
-    kind="python",
-    view="runtrace",
-    args={"entry": "pkg.mod:main", "argv": ["--flag", "value"], "timeout": 10},
-)
+get {"path": "python/get", "view": "runtrace", "entry": "pkg.mod:main", "argv": ["--flag", "value"], "timeout": 10}
 ```
 
-Reserved keys (`kind`, `id`, `view`, `q`) inside `args=` raise
-`BadInput` — pass them as explicit kwargs.
+Typed extras are plain keys beside `view`; `path`, `id`, `view` and `q`
+keep their own meaning. An unknown key fails the call as `unknown argument`.
 
 ## Read a memory's recent log, a window, or one full event
 
 ```python
-get(kind='memory', id='me73', view='log')
-get(kind='memory', id='me73', view='log', args={'limit': 10, 'offset': 10})
-get(kind='memory', id='me73', view='log', args={'event_id': 123})
+get {"path": "memory/get", "id": "me73", "view": "log"}
+get {"path": "memory/get", "id": "me73", "view": "log", "limit": 10, "offset": 10}
+get {"path": "memory/get", "id": "me73", "view": "log", "event_id": 123}
 ```
 
 Memory logs list newest first, with bounded one-line previews and a
@@ -164,7 +160,7 @@ with clipped value previews. Details: `precis-memory-help`.
 ## Which pathways / structures / gripes are linked to this quest or todo?
 
 ```python
-get(kind="quest", id=164903, view="links", args={"of_kind": "pathway"})
+get {"path": "quest/get", "id": 164903, "view": "links", "of_kind": "pathway"}
 ```
 
 `of_kind` keeps only links whose other endpoint is a ref of that kind, in
@@ -178,10 +174,10 @@ the key.
 ## What if I don't have a slug yet?
 
 ```python
-get(kind="skill")  # every active skill — discovery starts here
-get(kind="paper")  # recent papers (one page)
-get(kind="patent")  # recent patents
-get(kind="memory")  # recent memories
+get {"path": "skill/get"}  # every active skill — discovery starts here
+get {"path": "paper/get"}  # recent papers (one page)
+get {"path": "patent/get"}  # recent patents
+get {"path": "memory/get"}  # recent memories
 ```
 
 Default pages return a slice of recent refs. On a large corpus this is
@@ -192,13 +188,13 @@ not "all of them" — use `search` for content-driven discovery.
 ## What's the `/<filter>` shape in id=?
 
 ```python
-search(kind="todo", view="active")  # open + doing + blocked (id='/open' is a deprecated alias)
-search(kind="todo", view="doing")  # by literal STATUS
-search(kind="todo", view="done")
-get(kind="gripe", id="/wontfix")  # STATUS:wontfix retrospect view
-get(kind="memory", id="/sticky")  # sticky:thread ∪ sticky:global
-search(kind="todo", view="roots")  # recurring schedules panel (cron/at, last tick)
-get(kind="<any>", id="/recent")  # universal — most-recent-N
+search {"t": "todo", "view": "active"}  # open + doing + blocked (id='/open' is a deprecated alias)
+search {"t": "todo", "view": "doing"}  # by literal STATUS
+search {"t": "todo", "view": "done"}
+get {"path": "gripe/get", "id": "/wontfix"}  # STATUS:wontfix retrospect view
+get {"path": "memory/get", "id": "/sticky"}  # sticky:thread ∪ sticky:global
+search {"t": "todo", "view": "roots"}  # recurring schedules panel (cron/at, last tick)
+get {"path": "memory/get", "id": "/recent"}  # any numeric-ref kind — most-recent-N
 ```
 
 `id='/<filter>'` is a kind-specific virtual selector. `recent` works
@@ -210,7 +206,7 @@ errors with the supported set as `options`).
 ## What if there are more refs than fit in one result?
 
 ```python
-search(kind="paper", q="perovskite tandem stability", page_size=10)
+search {"t": "paper", "q": "perovskite tandem stability", "page_size": 10}
 ```
 
 Search returns a bounded top-N set. Add distinctive terms or use
@@ -221,10 +217,10 @@ Search returns a bounded top-N set. Add distinctive terms or use
 ## What does slug~N mean?
 
 ```python
-get(id="pc38")  # one chunk by handle (prefix infers kind)
-get(kind="paper", id="<slug>~38..42")  # chunk range (ranges keep the slug form)
-get(kind="paper", id="<slug>", view="toc")
-get(kind="paper", id="<slug>~38..42", view="toc")  # sub-TOC of a range
+get {"path": "paper/get", "id": "pc38"}  # one chunk by handle
+get {"path": "paper/get", "id": "<slug>~38..42"}  # chunk range (ranges keep the slug form)
+get {"path": "paper/get", "id": "<slug>", "view": "toc"}
+get {"path": "paper/get", "id": "<slug>~38..42", "view": "toc"}  # sub-TOC of a range
 ```
 
 A single chunk is addressed by its handle `pc<chunk_id>` (e.g. `pc38`) — what
@@ -237,16 +233,16 @@ shared across TOC-capable kinds — see `precis-overview` and
 ## What's the difference between id='slug/abstract' and view='abstract'?
 
 ```python
-get(kind="paper", id="wang2020state/abstract")
-get(kind="paper", id="wang2020state", view="abstract")  # equivalent
-get(kind="paper", id="wang2020state/cite/bib")  # nested view path
+get {"path": "paper/get", "id": "wang2020state/abstract"}
+get {"path": "paper/get", "id": "wang2020state", "view": "abstract"}  # equivalent
+get {"path": "paper/get", "id": "wang2020state/cite/bib"}  # nested view path
 ```
 
 Exception: bare-DOI ids don't take a view path (DOI suffixes contain
 `/`). Use the kwarg:
 
 ```python
-get(kind="paper", id="10.1038/nature10352", view="toc")
+get {"path": "paper/get", "id": "10.1038/nature10352", "view": "toc"}
 ```
 
 ## Address a paper by DOI instead of slug
@@ -254,7 +250,7 @@ get(kind="paper", id="10.1038/nature10352", view="toc")
 ## Skip the slug lookup when I already know the identifier
 
 ```python
-get(kind="paper", id="10.1038/nature10352", view="bibtex")
+get {"path": "paper/get", "id": "10.1038/nature10352", "view": "bibtex"}
 ```
 
 The DOI resolves to the held paper. A named view answers `not held`
@@ -266,7 +262,7 @@ original read once the paper is held. See [[precis-paper-help]] for the
 queue limits and acquisition options.
 
 ```python
-get(kind="paper", id="10.1038/nature10352")
+get {"path": "paper/get", "id": "10.1038/nature10352"}
 ```
 <!-- /write -->
 
@@ -275,11 +271,11 @@ get(kind="paper", id="10.1038/nature10352")
 ## When do I pass q= instead of id=?
 
 ```python
-get(kind="calc", q="42 * 365")  # local arithmetic, free
-get(kind="math", q="speed of light in km/h")  # Wolfram, paid
-get(kind="time", q="in 3 hours", args={"to": "Asia/Tokyo"})  # clock + zone convert, free
-get(kind="web", q="https://example.com/page")  # fetch + extract a URL
-get(kind="youtube", q="dQw4w9WgXcQ")  # transcript
+get {"path": "calc/eval", "q": "42 * 365"}  # local arithmetic, free
+get {"path": "math/get", "q": "speed of light in km/h"}  # Wolfram, paid
+get {"path": "time/at", "q": "in 3 hours", "to": "Asia/Tokyo"}  # clock + zone convert, free
+get {"path": "web/get", "q": "https://example.com/page"}  # fetch + extract a URL
+get {"path": "youtube/get", "q": "dQw4w9WgXcQ"}  # transcript
 ```
 
 Results cache durably per kind. See `precis-cache` for TTLs and the
@@ -290,9 +286,9 @@ cost trailer.
 ## How do I locate a passage inside a ref I already have?
 
 ```python
-get(kind="memory", id=483106, q="plaza packing")  # passages + context
-get(kind="paper", id="<slug>", q="NOx", args={"context": 5})
-get(kind="markdown", id="notes", q="re:TODO|FIXME")  # bounded regex
+get {"path": "memory/get", "id": 483106, "q": "plaza packing"}  # passages + context
+get {"path": "paper/get", "id": "<slug>", "q": "NOx", "context": 5}
+get {"path": "markdown/get", "id": "notes", "q": "re:TODO|FIXME"}  # bounded regex
 ```
 
 `q=` on a concrete `id=` is find-in-ref on every text-bearing kind
@@ -310,13 +306,13 @@ and terms scattered across different lines stay a miss). The headline
 says which scan produced it: a rescanned hit reads `N matches in M
 chunks — term-wise (the literal phrase is absent)`; a total miss reads
 `no match — scanned N chunks (literal phrase and term-wise)`.
-`args={'context': N}` widens
+`"context": "<N>"` widens
 the window (≤25). `~SEL` on the id scopes the find (draft `~dc<N>`,
 file `~<block>` / `~L42-58`, paper `~A..B`). A get returns the body whole up to
-24 kB — `kind='skill'` excepted: a default whole-skill read over ~6 kB serves the
+24 kB — `skill` excepted: a default whole-skill read over ~6 kB serves the
 section index (one row per H2 with its `~N` handle) and `extent='verbatim'` keeps the body
 reachable (`full=true` is the deprecated spelling); `extent='verbatim'` plus `q=` on a skill
-returns the matching passages (`args={'context': N}` honoured). Over that cap a body returns the head that fits plus an outline and the targeted `next:`/`rest:` call for
+returns the matching passages (`"context": "<N>"` honoured). Over that cap a body returns the head that fits plus an outline and the targeted `next:`/`rest:` call for
 the remainder. A `~` selector (`slug~N`, `me<id>~<section>`) reads its part
 in full up to the same cap. `q=` does not combine with `view=`, a list
 (`id='/recent'`, `id=[…]`) or a missing `id` — and a kind that can't
@@ -326,25 +322,25 @@ query-addressed cache kinds (`web`, `youtube`, `wikipedia`, `websearch`,
 `id=` resolves a **stored row** — a cached ref's own free find, never a
 new upstream call. An unresolved `id=` + `q=` is refused as ambiguous.
 An explicitly blank `id=` lists recent cached refs (gr772063). To rank refs by
-content instead, use `search(kind=…, q=…)`.
+content instead, use `search {"t": "paper", "q": "<words>"}`.
 
 ## Find the help skill for a specific kind
 ## Where do I read about kind X?
 
 ```python
-search(kind="skill", q="<kind>")
+search {"t": "skill", "q": "<kind>"}
 ```
 
 `paper` → `precis-paper-help` (views, DOI shortcuts, selectors).
 `patent` → `precis-patent-help` (OPS, `view='biblio'` / `'claims'`).
-`python` → `precis-python-help` (callgraph, runtrace, `args=`).
+`python` → `precis-python-help` (callgraph, runtrace, `entry`).
 `markdown` / `plaintext` / `tex` → `precis-files-help` (file address
 grammar).
 
 ## See also
 
-- [[precis-overview]] — verbs and kinds
-- [[precis-search-help]] — the discovery verb
+- [[precis-overview]] — tools, paths and kinds
+- [[precis-search-help]] — the discovery tool
 - [[precis-edit-help]] — region edits
 - [[precis-files-help]] — file-backed address grammar
 - [[precis-cache]] — paid-tool caching, TTLs

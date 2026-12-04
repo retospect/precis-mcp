@@ -14,7 +14,8 @@ Subclass contract (what genuinely differs per kind):
         ``spec``), that row's id column (``prop_id`` / ``spec_id``), the
         registry noun's plural and the allowed ``method=`` vocabulary
     ``_VE_CREATE_HINT``
-        the "create the entity first" ``next=`` template (``{slug}`` filled in)
+        the "create the entity first" ``next=`` template (``{slug}`` filled in
+        as a JSON string)
     ``_ve_registry_row``
         get-or-mint the registry row (component also applies its category
         scoping here)
@@ -27,10 +28,12 @@ byte-identical to what the pre-extraction per-kind copies produced.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from typing import Any, ClassVar
 
 from precis.errors import BadInput, NotFound
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import Handler
 from precis.response import Response
 from precis.store import Store
@@ -135,18 +138,20 @@ class ValueEntityHandler(Handler):
         kind, arg = self._VE_KIND, self._VE_ARG
         if not key:
             raise BadInput(
-                f"put(kind={kind!r}) with {arg}= needs a non-empty {self._VE_ID}",
-                next=f"get(kind={kind!r}, view={self._VE_PLURAL!r}) to see the registry",
+                f"{render_verb('put', kind)} with {arg}= needs a non-empty {self._VE_ID}",
+                next=f"{render_verb('get', kind, view=self._VE_PLURAL)} to see the registry",
             )
         entity_ref = self.store.get_ref(kind=kind, id=slug)
         if entity_ref is None:
             raise NotFound(
                 f"{kind} {slug!r} not found - create the entity first",
-                next=self._VE_CREATE_HINT.format(slug=repr(slug)),
+                next=self._VE_CREATE_HINT.format(
+                    slug=json.dumps(slug, ensure_ascii=False)
+                ),
             )
         if conditions is not None and not isinstance(conditions, dict):
             raise BadInput(
-                f"put(kind={kind!r}) conditions= must be a dict",
+                f"{render_verb('put', kind)} conditions= must be a dict",
                 next="conditions={'temperature': '25 C'}",
             )
 
@@ -169,14 +174,12 @@ class ValueEntityHandler(Handler):
         if maturity is not None and maturity not in _MATURITIES:
             raise BadInput(
                 f"maturity={maturity!r} must be one of {list(_MATURITIES)}",
-                next=f"put(kind={kind!r}, id={slug!r}, {arg}={key!r}, "
-                f"value=..., maturity='lab')",
+                next=f"{render_verb('put', kind, id=slug, **{arg: key}, value='<value>', maturity='lab')}",
             )
         if method is not None and method not in self._VE_METHODS:
             raise BadInput(
                 f"method={method!r} must be one of {list(self._VE_METHODS)}",
-                next=f"put(kind={kind!r}, id={slug!r}, {arg}={key!r}, "
-                f"value=..., method='measured')",
+                next=f"{render_verb('put', kind, id=slug, **{arg: key}, value='<value>', method='measured')}",
             )
 
         source_ref_id, source_chunk, source_url = self._resolve_source(source, chunk)
@@ -231,12 +234,7 @@ class ValueEntityHandler(Handler):
         if allowed_values is not None and value_type != "categorical":
             raise BadInput(
                 "allowed_values= is only valid with value_type='categorical'",
-                next=(
-                    f"put(kind={cls._VE_KIND!r}, id=<slug>, "
-                    f"{cls._VE_ARG}=<{cls._VE_ID}>, "
-                    "value=..., value_type='categorical', "
-                    "allowed_values=['a', 'b'])"
-                ),
+                next=f"{render_verb('put', cls._VE_KIND, id='<slug>', **{cls._VE_ARG: f'<{cls._VE_ID}>'}, value='<value>', value_type='categorical', allowed_values=['a', 'b'])}",
             )
 
     @classmethod
@@ -250,20 +248,13 @@ class ValueEntityHandler(Handler):
                     f"unit={unit!r} is not {row_id}'s canonical "
                     f"unit ({canonical!r}) - v1 is canonical-unit-only, "
                     "no conversion",
-                    next=(
-                        f"put(kind={cls._VE_KIND!r}, id=<slug>, "
-                        f"{cls._VE_ARG}={row_id!r}, value=..., "
-                        f"unit={canonical!r})"
-                    ),
+                    next=f"{render_verb('put', cls._VE_KIND, id='<slug>', **{cls._VE_ARG: row_id}, value='<value>', unit=canonical)}",
                 )
         elif given is not None:
             raise BadInput(
                 f"{row_id} has no canonical unit "
                 "(dimensionless/categorical/boolean/text) - drop unit=",
-                next=(
-                    f"put(kind={cls._VE_KIND!r}, id=<slug>, "
-                    f"{cls._VE_ARG}={row_id!r}, value=...)"
-                ),
+                next=f"{render_verb('put', cls._VE_KIND, id='<slug>', **{cls._VE_ARG: row_id}, value='<value>')}",
             )
 
     @classmethod
@@ -284,10 +275,7 @@ class ValueEntityHandler(Handler):
             raise BadInput(
                 f"{row_id} is a {value_type} {noun} - value_low=/value_high= "
                 f"apply only to numeric (quantity/ratio) {plural}",
-                next=(
-                    f"put(kind={cls._VE_KIND!r}, id=<slug>, {noun}={row_id!r}, "
-                    "value=...) without value_low=/value_high="
-                ),
+                next=f"{render_verb('put', cls._VE_KIND, id='<slug>', **{noun: row_id}, value='<value>')} without value_low=/value_high=",
             )
 
         if value_type in ("quantity", "ratio"):
@@ -305,10 +293,7 @@ class ValueEntityHandler(Handler):
                     raise BadInput(
                         f"{row_id} is a {value_type} {noun} - value= must be "
                         f"numeric, got {value!r}",
-                        next=(
-                            f"put(kind={cls._VE_KIND!r}, id=<slug>, "
-                            f"{noun}={row_id!r}, value=<number>)"
-                        ),
+                        next=f"{render_verb('put', cls._VE_KIND, id='<slug>', **{noun: row_id}, value='<number>')}",
                     )
                 try:
                     num = float(value)
@@ -316,29 +301,20 @@ class ValueEntityHandler(Handler):
                     raise BadInput(
                         f"{row_id} is a {value_type} {noun} - value= must be "
                         f"numeric, got {value!r}",
-                        next=(
-                            f"put(kind={cls._VE_KIND!r}, id=<slug>, "
-                            f"{noun}={row_id!r}, value=<number>)"
-                        ),
+                        next=f"{render_verb('put', cls._VE_KIND, id='<slug>', **{noun: row_id}, value='<number>')}",
                     ) from None
             elif value_low is not None and value_high is not None:
                 num = (float(value_low) + float(value_high)) / 2
             elif has_band:
                 raise BadInput(
-                    f"put(kind={cls._VE_KIND!r}, {noun}={row_id!r}) needs "
+                    f"{render_verb('put', cls._VE_KIND, **{noun: row_id})} needs "
                     "value=, or both value_low= and value_high=",
-                    next=(
-                        f"put(kind={cls._VE_KIND!r}, id=<slug>, {noun}={row_id!r}, "
-                        "value_low=<low>, value_high=<high>)"
-                    ),
+                    next=f"{render_verb('put', cls._VE_KIND, id='<slug>', **{noun: row_id}, value_low='<low>', value_high='<high>')}",
                 )
             else:
                 raise BadInput(
-                    f"put(kind={cls._VE_KIND!r}, {noun}={row_id!r}) needs value=",
-                    next=(
-                        f"put(kind={cls._VE_KIND!r}, id=<slug>, {noun}={row_id!r}, "
-                        "value=<number>)"
-                    ),
+                    f"{render_verb('put', cls._VE_KIND, **{noun: row_id})} needs value=",
+                    next=f"{render_verb('put', cls._VE_KIND, id='<slug>', **{noun: row_id}, value='<number>')}",
                 )
             out: dict[str, Any] = {"value_num": num}
             if value_low is not None:
@@ -348,11 +324,8 @@ class ValueEntityHandler(Handler):
             return out
         if value is None:
             raise BadInput(
-                f"put(kind={cls._VE_KIND!r}, {noun}={row_id!r}) needs value=",
-                next=(
-                    f"put(kind={cls._VE_KIND!r}, id=<slug>, {noun}={row_id!r}, "
-                    "value=...)"
-                ),
+                f"{render_verb('put', cls._VE_KIND, **{noun: row_id})} needs value=",
+                next=f"{render_verb('put', cls._VE_KIND, id='<slug>', **{noun: row_id}, value='<value>')}",
             )
         if value_type == "boolean":
             b = coerce_bool(value)
@@ -388,8 +361,7 @@ class ValueEntityHandler(Handler):
             if chunk is not None:
                 raise BadInput(
                     "chunk= requires source= (the ref the chunk belongs to)",
-                    next=f"put(kind={kind!r}, id=<slug>, {arg}=..., "
-                    "value=..., source='paper:<slug>', chunk='<slug>~5')",
+                    next=f"{render_verb('put', kind, id='<slug>', **{arg: f'<{arg}>'}, value='<value>', source='paper:<slug>', chunk='<slug>~5')}",
                 )
             return None, None, None
         s = str(source).strip()
@@ -407,7 +379,7 @@ class ValueEntityHandler(Handler):
                 f"source={source!r} resolves to kind={target.kind!r}; "
                 f"{kind} sources must be one of {list(_SOURCE_KINDS)}, or "
                 "a bare http(s) URL",
-                next="search(kind='paper', q='...') to find a source ref",
+                next='search {"t": "paper", "q": "..."} to find a source ref',
                 options=list(_SOURCE_KINDS),
             )
         source_chunk: str | None = None

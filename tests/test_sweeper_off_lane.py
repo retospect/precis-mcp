@@ -14,6 +14,7 @@ leak in.
 from __future__ import annotations
 
 import json
+import re
 from uuid import uuid4
 
 import pytest
@@ -33,7 +34,9 @@ def handler(hub: Hub) -> TodoHandler:
 
 
 def _id_of(body: str) -> int:
-    return int(body.split("id=")[1].split()[0].rstrip(",.()"))
+    match = re.search(r'"id": (\d+)', body)
+    assert match is not None, body
+    return int(match[1])
 
 
 def _pass_log(store: Store, host: str, handler: str, *, age_minutes: float) -> None:

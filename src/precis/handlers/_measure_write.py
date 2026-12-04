@@ -119,11 +119,9 @@ _STRINGS = (
 )
 _NOTE_MAX = 500
 _PUT_NEXT = (
-    "put(kind='measure', text='95', meta={'measurand': 'measurand/faradaic-efficiency', "
-    "'subject': 'pa12', 'reported_unit': '%', 'tier': 'measured', 'anchor': "
-    "{'chunk': 'pc345', 'anchor_scheme': 'sentence', 'span': 's3'}}, "
-    "items=[{'measurand': 'measurand/potential', 'literal': '-0.5', 'reported_unit': 'V'}]) "
-    "— get(kind='skill', id='precis-measure-help')"
+    'create {"path": "measure/put", "text": "95", "meta": {"measurand": "measurand/faradaic-efficiency", "subject": "pa12", "reported_unit": "%", "tier": "measured", "anchor": {"chunk": "pc345", "anchor_scheme": "sentence", "span": "s3"}}, "items": [{"measurand": "measurand/potential", "literal": "-0.5", "reported_unit": "V"}]}'
+    " "
+    '— get {"path": "skill/get", "id": "precis-measure-help"}'
 )
 
 
@@ -500,12 +498,12 @@ class RunParser:
     ) -> ParsedRun:
         if not isinstance(text, str) or not text.strip():
             raise BadInput(
-                "put(kind='measure') needs text=<the output's printed literal>",
+                'create {"path": "measure/put"} needs text=<the output\'s printed literal>',
                 next=_PUT_NEXT,
             )
         if not isinstance(meta, dict) or not meta:
             raise BadInput(
-                "put(kind='measure') needs meta={measurand, subject, ...}",
+                'create {"path": "measure/put"} needs meta={measurand, subject, ...}',
                 next=_PUT_NEXT,
             )
         if items is not None and not isinstance(items, list):

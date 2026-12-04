@@ -844,14 +844,14 @@ class TestNoFetchServesCache:
         assert len(h.fetch_calls) == 1
 
         resp = h.get()  # bare get -> /recent listing
-        assert "no_fetch=True" in resp.body
+        assert '"no_fetch": true' in resp.body
 
         hints = assert_hints_round_trip(
             resp.body,
             lambda verb, kwargs: getattr(h, verb)(**kwargs),
             whole_body=True,
         )
-        assert any("no_fetch=True" in hint for hint in hints)
+        assert any('"no_fetch": true' in hint for hint in hints)
         assert len(h.fetch_calls) == 1, (
             "dispatching the advertised /recent hint must not spend a fetch"
         )
@@ -872,7 +872,7 @@ class TestNoFetchServesCache:
         query, not a placeholder name, so it must read as a template."""
         h = _FakeCacheKindAsMath(hub=hub)
         resp = h.search(q="no such thing matches this")
-        assert f"id='<{h.example_query}>'" in resp.body
+        assert f'"id": "<{h.example_query}>"' in resp.body
 
 
 # ── Chunk-selector range reads (gr533135) ────────────────────────────
@@ -971,7 +971,9 @@ def test_over_cap_range_rest_names_the_continuation(
     ref_id, slug, total = _cache_multi_chunk(h, query="cut range talk")
     blocks = h.store.chunks.list_chunks_for_ref(ref_id)
     resp = h.get(id=f"{slug}~1..{total - 1}")
-    m = re.search(rf"id='{slug}~(\d+)\.\.{total - 1}'", resp.result_budget_hint or "")
+    m = re.search(
+        rf'"id": "{slug}~(\d+)\.\.{total - 1}"', resp.result_budget_hint or ""
+    )
     assert m, resp.result_budget_hint
     cut = int(m.group(1))
     assert 1 < cut < total - 1
@@ -984,7 +986,7 @@ def test_over_cap_range_rest_names_the_continuation(
         read="explicit",
     )
     rest = next(ln for ln in fitted.split("\n") if ln.startswith("rest:"))
-    assert f"id='{slug}~{cut}..{total - 1}'" in rest
+    assert f'"id": "{slug}~{cut}..{total - 1}"' in rest
     assert blocks[cut - 1].text.strip() in fitted
     # No gap: nothing past the named chunk is shown.
     assert blocks[cut + 1].text.strip() not in fitted
@@ -997,7 +999,7 @@ def test_chunk_selector_out_of_range_names_first_range(hub: Hub) -> None:
         h.get(id=f"{slug}~{total + 5}")
     # The recovery names the literal first-range call (gr533135 ask 2).
     last_page = min(_RANGE_PAGE_CHUNKS - 1, total - 1)
-    assert f"id='{slug}~0..{last_page}'" in str(ei.value)
+    assert f'"id": "{slug}~0..{last_page}"' in str(ei.value)
 
 
 def test_chunk_selector_reversed_range_is_bad_input(hub: Hub) -> None:
@@ -1014,7 +1016,7 @@ def test_over_budget_body_hint_names_first_range_call(hub: Hub) -> None:
     _ref_id, slug, total = _cache_multi_chunk(h, query="huge whole body")
     resp = h.get(id=slug, no_fetch=True)
     hint = resp.result_budget_hint or ""
-    assert f"id='{slug}~0..{_RANGE_PAGE_CHUNKS - 1}'" in hint
+    assert f'"id": "{slug}~0..{_RANGE_PAGE_CHUNKS - 1}"' in hint
     assert f"of {total} chunks" in hint
 
 
@@ -1099,7 +1101,7 @@ def test_over_cap_hint_never_skips_newline_free_chunks(
         read="explicit",
     )
     assert _first_unshown(blocks, fitted) == 0  # the fitter shows no chunk
-    m = re.search(rf"id='{ref.slug}~(\d+)", resp.result_budget_hint or "")
+    m = re.search(rf'"id": "{ref.slug}~(\d+)', resp.result_budget_hint or "")
     assert m, resp.result_budget_hint
     assert int(m.group(1)) <= _first_unshown(blocks, fitted)
 

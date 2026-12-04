@@ -28,9 +28,16 @@ from precis.taproot.hub import attach_evidence, mint_hub
 from precis.utils import handle_registry
 
 
+def _receipt_id(body: str) -> int:
+    """The new ref's numeric id, read from the receipt's v1 next-call hint."""
+    m = re.search(r'"id": (\d+)', body)
+    assert m, body
+    return int(m.group(1))
+
+
 def _proj(hub: Hub, text: str = "proj") -> int:
     t = TodoHandler(hub=hub).put(text=text, meta={"rotation_root": True})
-    return int(t.body.split("id=")[1].split()[0].rstrip(",.()"))
+    return _receipt_id(t.body)
 
 
 def _handle_of(put_body: str) -> str:

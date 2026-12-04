@@ -15,7 +15,7 @@ kinds: skill
 # precis-startup-skills-help — pinned skills on the cold-start banner
 
 The cold-start banner is spare by default: it teaches discovery via
-`search(kind='skill', q=...)`. A deployment can pin skill ids so they
+`search {"t": "skill", "q": "<q>"}`. A deployment can pin skill ids so they
 surface to every connecting agent on the first message.
 
 ## What pinning surfaces to the agent
@@ -31,7 +31,7 @@ Pinned skills: precis-search-help, precis-paper-help, precis-patent-search-help.
 Bodies are not inlined — the banner stays small, and pinning is not
 limited by body size: even skills with very large bodies (the asa
 default set totals well past 50 KB) pin by name. Pre-fetch the ones
-the task needs via `get(kind='skill', id='<slug>')` or `prompts/get`.
+the task needs via `get {"path": "skill/get", "id": "<slug>"}` or `prompts/get`.
 The corresponding MCP prompts carry a `pinned` tag for clients that
 prioritise tagged prompts in their picker. Absent the line, nothing
 is pinned.
@@ -46,16 +46,16 @@ is pinned.
 A skill named in a warning line is not pinned: `unknown` ids resolve
 to no skill, and `unavailable kinds` ones document a kind this server
 has not loaded (see [[precis-kinds-disabled-help]]). Look any of them
-up with `search(kind='skill', q='<goal>')` as usual.
+up with `search {"t": "skill", "q": "<goal>"}` as usual.
 
 ## Pick skills yourself
 
 ```python
-get(kind="skill", id="toc")  # browse every skill, one-line synopsis
-search(kind="skill", q="patent search prior art")  # fuzzy lookup for a workflow
-search(kind="skill", q="schema", args={"family": "se"})  # one subject family (combines with tag)
-get(kind="skill", id="toc", args={"by": "family"})  # toc grouped by family
-get(kind="skill", view="usage")  # maintenance: coldest skills first, last read + open concerns
+get {"path": "skill/get", "id": "toc"}  # browse every skill, one-line synopsis
+search {"t": "skill", "q": "patent search prior art"}  # fuzzy lookup for a workflow
+search {"t": "skill", "q": "schema", "family": "se"}  # one subject family (combines with tag)
+get {"path": "skill/get", "id": "toc", "by": "family"}  # toc grouped by family
+get {"path": "skill/get", "view": "usage"}  # maintenance: coldest skills first, last read + open concerns
 ```
 
 ## See also

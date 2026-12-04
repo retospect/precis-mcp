@@ -446,9 +446,9 @@ def test_precis_status_points_at_introspection_reads(
     values and in-ref passages, so agents stop reaching for prod-psql."""
     body = runtime_with_store.dispatch("get", {"kind": "skill", "id": "precis-status"})
     assert "**Introspection (no SQL needed)**" in body
-    assert "view='meta'" in body
-    assert "view='tags'" in body
-    assert "q='<text>'" in body
+    assert '"view": "meta"' in body
+    assert '"view": "tags"' in body
+    assert '"q": "<text>"' in body
 
 
 @_NEEDS_SIGHUP

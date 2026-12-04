@@ -301,7 +301,7 @@ def resolve_kept_pdf(conn: Any, ref_id: int, *, named: str | None) -> tuple[str,
         raise BadInput(
             f"ref {ref_id} holds no pdf — keep_pdf has nothing to keep",
             next="run the plain drop_body (no keep_pdf), or attach a pdf "
-            "first with put(args={'pdf_url': ...})",
+            'first with create {"path": "paper/put", "pdf_url": "<pdf_url>"}',
         )
     elif len(attached) > 1:
         raise BadInput(

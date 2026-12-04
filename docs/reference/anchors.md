@@ -45,6 +45,6 @@ chunk. Existing paper sentence views and `s<N>` measure writes remain compatible
 The measure writer converts these selectors to ranges when it can resolve them.
 The original selector remains on the measure for review compatibility.
 
-Handle resolution: `ac<N>` resolves through `get(kind='python', id='ac<N>')`.
+Handle resolution: `ac<N>` resolves through `get {"path": "python/get", "id": "ac<N>"}`.
 `at<N>` and `ap<N>` are store-level handles for now (`Store.get_anchor_by_handle`);
 no read door resolves them yet, so measure detail does not print them.

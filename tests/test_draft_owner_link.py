@@ -42,7 +42,7 @@ def test_add_refuses_second_live_owner_then_remove_add(
     d = _draft(hub, "own-add", p1)
     with pytest.raises(BadInput) as ei:
         draft.link(id="own-add", target=f"todo:{p2}", rel="draft-of")
-    assert "mode='remove'" in str(ei.value.next)
+    assert '"mode": "remove"' in str(ei.value.next)
     draft.link(id="own-add", target=f"todo:{p1}", rel="draft-of", mode="remove")
     draft.link(id="own-add", target=f"todo:{p2}", rel="draft-of")
     assert hub.live_store.drafts.draft_owner(d) == p2

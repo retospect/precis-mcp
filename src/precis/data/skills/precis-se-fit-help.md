@@ -7,7 +7,7 @@ answers:
   - how do I check my design for interferences and wrong fits?
   - why does view='fit' sometimes serve a stored report, and how do I force a recompute?
   - how does the build-over-build diff (new/cleared/changed) work?
-applies-to: get (kind='se', view='fit'), workspace imports (manifest fit_rules/fit keys)
+applies-to: se/get (view="fit"), workspace imports (manifest fit_rules/fit keys)
 status: active
 tags: design
 kinds: se
@@ -15,7 +15,7 @@ kinds: se
 
 # precis-se-fit-help — the fit check
 
-`get(kind='se', id='<design>', view='fit')` tessellates every placed part
+`get {"path": "se/get", "id": "<design>", "view": "fit"}` tessellates every placed part
 (manifold3d, ~0.2 ms per pair) and measures every pair whose inflated
 AABBs can touch plus every connected pair. Geometry is the bound cad
 design — an envelope-only block is checked on its posed envelope and the
@@ -39,7 +39,7 @@ pairs and names every connect's endpoints. Unconnected pairs that touch
 or overlap are findings; a result inside the mesh's chord band is
 re-measured at chord/10 (`[refined]`). The `# mass` section weighs parts
 that carry a `material` line (missing/unknown materials refuse the mass
-line, not the report). `args={'recompute': true}` forces the live pass;
+line, not the report). `"recompute": true` forces the live pass;
 past the ~200 ms live budget the view serves the last import's stored
 report labelled with its build and age.
 

@@ -11,7 +11,7 @@ answers:
   - why is a quest still awaiting a sim?
   - how many jobs of one type ran, finished or failed in a window?
   - how do I read the status, events and meta of a specific job?
-applies-to: get/search (kind='job')
+applies-to: job/get, search t="job"
 tags: workflow, verbs, addressing
 kinds: job
 status: active
@@ -32,20 +32,20 @@ is [[precis-job-ops-help]]; submitting one is
 ## Show me the active queue
 
 ```python
-search(kind="job", tags=["STATUS:running"])
+search {"t": "job", "tags": ["STATUS:running"]}
 ```
 
 ## How long did a job run, and where?
 
-Every terminal `STATUS:` (succeeded, failed, cancelled, timeout kill) stamps `meta.finished_at` (UTC), `meta.wall_s` (finished minus first claim; 0 if it never ran) and `meta.node` (the pinned `target_node`, else the claiming host). `get(kind="job", id=N)` prints them under `status:` alongside `updated_at` (the row's own timestamp — compare it to your clock when a card looks stale). A seed's compute dir is kept until that stamp lands.
+Every terminal `STATUS:` (succeeded, failed, cancelled, timeout kill) stamps `meta.finished_at` (UTC), `meta.wall_s` (finished minus first claim; 0 if it never ran) and `meta.node` (the pinned `target_node`, else the claiming host). `get {"path": "job/get", "id": "<N>"}` prints them under `status:` alongside `updated_at` (the row's own timestamp — compare it to your clock when a card looks stale). A seed's compute dir is kept until that stamp lands.
 
 ## Show me everything queued up
 
 ```python
-search(kind="job", tags=["STATUS:queued"])
+search {"t": "job", "tags": ["STATUS:queued"]}
 ```
 
-`get(kind="job", id=N)` on a queued job adds `queue:` lines: its origin
+`get {"path": "job/get", "id": "<N>"}` on a queued job adds `queue:` lines: its origin
 class, its position in the executor's claim order (class, then
 factory-pipeline ops, then jobs past the class age threshold, then
 dispatch score, then aged priority, then time queued — advisory; the
@@ -66,17 +66,17 @@ position — a terminal job never renders as queued (gr592853).
 ## Find jobs that need attention
 
 ```python
-search(kind="job", tags=["STATUS:failed"])
+search {"t": "job", "tags": ["STATUS:failed"]}
 ```
 
 ## Show me a specific job
 ## How did this job go?
 
 ```python
-get(kind="job", id=101)
+get {"path": "job/get", "id": 101}
 # → header + current status + summary chunk (when finished) +
 #   recent job_event chunks
-get(id="jo101")  # the job's universal handle resolves the same way
+get {"path": "job/get", "id": "jo101"}  # the job's universal handle resolves the same way
 ```
 
 A `STATUS:failed` card leads with `error:` — the one-line failure
@@ -95,17 +95,17 @@ before the scalar block.
 The `job_summary` chunk is the human-readable account ("Fix
 landed on main at <remote> as abc123 (squash of gripe_42 onto
 def456), confirmed by ls-remote. 3 files changed, 47 insertions(+),
-12 deletions(-). Took 84s."), searchable via `search(kind='job', q=...)`.
+12 deletions(-). Took 84s."), searchable via `search {"t": "job", "q": "<q>"}`.
 `job_event` chunks (lease renewals, llm_output excerpts,
 commit_made markers) are forensic; default search excludes them.
 A `job_result` chunk (a job's structured deliverable — a ranking or
 proposal JSON) shows as a capped head on the card;
-`get(kind='job', id=<job>, view='result')` returns it in full.
+`get {"path": "job/get", "id": "<job>", "view": "result"}` returns it in full.
 `view='transcript'` is the compact forensic read (one line per tool
 call + the final report); a paged full-transcript view is not
 implemented — `view='raw'` is the only full-record read today (a
 top-level meta value over 2000 chars elides behind
-`args={'meta_key': '<key>'}`).
+`"meta_key": "<key>"`).
 A guessed spelling with one obvious reading is accepted with an
 `interpreted:` line rather than refused (gr635827): `view='compute'`
 is the card itself — its compute lines (`footprint:`, `node:`,
@@ -120,9 +120,9 @@ A finished `placer='topo'` `pcb_place` job keeps its run artifacts
 `refs.meta` paths by hand (gr524274):
 
 ```python
-get(kind='job', id=<job>, view='run-files')
+get {"path": "job/get", "id": "<job>", "view": "run-files"}
 # → file names + sizes, the summary text, the route meta
-get(kind='job', id=<job>, view='run-files', args={'file': 'manifest.json'})
+get {"path": "job/get", "id": "<job>", "view": "run-files", "file": "manifest.json"}
 # → one file's content (JSON sorted, text/SVG verbatim, capped with a note)
 ```
 
@@ -140,12 +140,11 @@ with the extxyz in a blob (gr540872). They are never embedded, never
 summarized, and never shown on the default job card; read them here:
 
 ```python
-get(kind='job', id=<job>, view='geometry')
+get {"path": "job/get", "id": "<job>", "view": "geometry"}
 # → the points: id, adsorbate, n, FAILED, stored parts + sizes
-get(kind='job', id=<job>, view='geometry', args={'point': '(111):O:4'})
+get {"path": "job/get", "id": "<job>", "view": "geometry", "point": "(111):O:4"}
 # → that point's final relaxed structure (extxyz)
-get(kind='job', id=<job>, view='geometry',
-    args={'point': '(111):O:4', 'frames': True})
+get {"path": "job/get", "id": "<job>", "view": "geometry", "point": "(111):O:4", "frames": true}
 # → a failed point's relax trajectory (multi-frame extxyz)
 ```
 
@@ -156,12 +155,12 @@ a point wins; an unknown point refuses listing the stored ids.
 ## History of fix attempts for a gripe
 
 ```python
-search(kind="job", link="gripe:42")  # most recent first
+search {"t": "job", "link": "gripe:42"}  # most recent first
 ```
 
 ## What jobs have run on this paper / ref / parent?
 
-Same shape: `search(kind='job', link='<kind>:<id>')`.
+Same shape: `search {"t": "job", "link": "<kind>:<id>"}`.
 
 ## Which jobs belong to this quest / todo / board / structure?
 
@@ -170,11 +169,10 @@ quest's todo tree, a coordinator's children, a board's build jobs.
 `view='tree'` renders the hierarchy, `depth=`/`status=`/`since=` narrow:
 
 ```python
-search(kind="job", under="qu459585")                # jobs beneath it
-search(kind="job", under="qu459585", view="tree")   # the skeleton
-search(kind="job", under="qu459585", view="count",
-       args={"group_by": "meta.job_type,state"})
-search(kind="job", under="qu459585", status="failed", depth=3)
+search {"t": "job", "under": "qu459585"}                # jobs beneath it
+search {"t": "job", "under": "qu459585", "view": "tree"}   # the skeleton
+search {"t": "job", "under": "qu459585", "view": "count", "group_by": "meta.job_type,state"}
+search {"t": "job", "under": "qu459585", "status": "failed", "depth": 3}
 ```
 
 The answer for "is the queue healthy *here*?" — never raw `refs`/`links`
@@ -184,7 +182,7 @@ hierarchy question.
 ## Why is a quest still awaiting a sim?
 
 ```python
-search(kind="job", view="sim-queue", under="qu459585")
+search {"t": "job", "view": "sim-queue", "under": "qu459585"}
 ```
 
 Pass the quest as `under=`. The view includes queued, waiting and running
@@ -196,20 +194,17 @@ Use `page_size=` and the returned continuation to see more rows.
 
 ## Jobs of one type — how many ran, finished, failed?
 
-`args={'job_type': ...}` filters on `meta.job_type` — listing, count, and
+`"job_type": "<job_type>"` filters on `meta.job_type` — listing, count, and
 `under=` all honour it, and `view='count'` + `group_by='state'` gives the
 status facets ("minted/finished/failed since <t>"):
 
 ```python
-search(kind="job", args={"job_type": "graph_garden"})                 # list, recency
-search(kind="job", args={"since": "24"})                              # minted last 24h, any type
-search(kind="job", args={"job_type": "graph_garden", "since": "48h"}) # one type, age spelling
-search(kind="job", view="count",
-       args={"job_type": "graph_garden", "group_by": "state"})        # counts by status
-search(kind="job", view="count", status="*",
-       args={"job_type": "graph_garden", "since": "2026-10-20",
-             "group_by": "state"})                                    # in a window
-search(kind="job", under="qu459585", args={"job_type": "graph_garden"})
+search {"t": "job", "job_type": "graph_garden"}                 # list, recency
+search {"t": "job", "since": "24"}                              # minted last 24h, any type
+search {"t": "job", "job_type": "graph_garden", "since": "48h"} # one type, age spelling
+search {"t": "job", "view": "count", "job_type": "graph_garden", "group_by": "state"}        # counts by status
+search {"t": "job", "view": "count", "status": "*", "job_type": "graph_garden", "since": "2026-10-20", "group_by": "state"}                                    # in a window
+search {"t": "job", "under": "qu459585", "job_type": "graph_garden"}
 ```
 
 `status=` narrows to one STATUS; `since=`/`until=` bound `created_at`
@@ -221,30 +216,27 @@ mode. This is the MCP answer for what used to need
 `refs.meta->>'job_type'` SQL.
 
 `sort='recent'` (alias `'recency'`) orders the whole filtered set newest
-created first — `search(kind='job', args={'job_type': 'release_poll'},
-sort='recent', page_size=1)` is the latest `release_poll` job,
+created first — `search {"t": "job", "job_type": "release_poll", "sort": "recent", "page_size": 1}` is the latest `release_poll` job,
 `since='2h'` bounds it. A `q=` beside `sort='recent'` stays title-lexical;
 without `sort=` the plain listing is last-touched first.
 
-`since=`/`until=` ride `args=` like `job_type=` on the queryless plain
-listing too — `search(kind='job', args={'since': '2026-10-20'},
-status='*')` is the same recency-ordered listing without a `job_type=`
+`since=`/`until=` work like `job_type=` on the queryless plain
+listing too — `search {"t": "job", "since": "2026-10-20", "status": "*"}` is the same recency-ordered listing without a `job_type=`
 filter (adding `q=` without `sort='recent'` makes it a ranked search and
-`sort='relevance'`/`mode=` legal again). A bare `search(kind='job')` — no window, no filter — is the
+`sort='relevance'`/`mode=` legal again). A bare `search {"t": "job"}` — no window, no filter — is the
 same listing over every job: "what ran lately".
 
 `view='parked'` lists jobs waiting on a clock or a lane (`STATUS:
 waiting_time`): handle, job_type, parent, lane/node, wake time (UTC), how
 long parked and the stored reason (`-` if none), furthest wake first. A
 `!` row wakes more than a day out — "3 parked for more than a day" — so a
-job parked into next year is visible: `search(kind='job',
-view='parked')`, narrowed by `q=`, `args={'job_type': ...}`, `page_size=`.
+job parked into next year is visible: `search {"t": "job", "view": "parked"}`, narrowed by `q=`, `"job_type": "<job_type>"`, `page_size=`.
 
 `view='count'` facet rows also name each group's newest/oldest member
 (`jo<N>` + created bounds) — "when did the last <type> run, how far
 back does the streak reach". The bare `group_by='job_type'` spelling
 reads as `meta.job_type`, so
-`args={'group_by': 'job_type,state'}` is the one-call diagnosis table
+`"group_by": "job_type,state"` is the one-call diagnosis table
 (counts by type × status, per-group span, error-heads trailer for
 the failed rows — the fastest lane-health read). Facet rows page
 like a listing: `page_size` groups per
@@ -255,13 +247,13 @@ and its `next:` is the next page's call.
 
 For the *trend* behind the snapshot — minted vs terminal per day,
 with mint→terminal percentiles per lane —
-`search(kind='job', view='flow', args={'job_type': '<type>'})`
+`search {"t": "job", "view": "flow", "job_type": "<type>"}`
 (`precis-search-help`'s flow section).
 
 ## Count jobs by executor and state
 
 ```python
-search(kind="job", view="count", args={"group_by": "meta.executor,state"})
+search {"t": "job", "view": "count", "group_by": "meta.executor,state"}
 ```
 
 Each group shows a count and the newest and oldest job IDs.

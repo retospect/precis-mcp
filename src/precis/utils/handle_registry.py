@@ -50,7 +50,7 @@ PLUGIN_GROUP = "precis.handle_codes"
 
 # --- record codes (the addressable persistent-ref kinds) ------------------
 # Authoritative kind list: dispatch.boot() composition root. Stateless
-# tools (calc/time/math/provenance/random) are addressed by
+# tools (math/provenance/random) are addressed by
 # query/compute. Private non-ref kinds retain their own store-local
 # addresses.
 
@@ -274,8 +274,6 @@ def parse_anchor(handle: str) -> tuple[str, int] | None:
 # live hub, so this tuple can't silently rot as new codeless kinds land.
 CODELESS_KINDS: Final[tuple[str, ...]] = (
     # stateless compute / lookups
-    "calc",
-    "time",
     "math",
     "provenance",
     "random",
@@ -288,6 +286,10 @@ CODELESS_KINDS: Final[tuple[str, ...]] = (
     "learning",
     "gtd",
 )
+
+# Whole precis-static packages have no handler or ref, but domains and skills
+# still name them. The dispatch wrapper inventory uses the same names.
+STATIC_SERVED: Final = frozenset({"calc", "time"})
 
 #: Codes whose body is the row's decimal primary key and which
 #: :func:`parse` can decode to a ``(kind, is_chunk, pk)`` triple —
@@ -382,10 +384,10 @@ def record_kinds() -> frozenset[str]:
 def is_known_kind(kind: str) -> bool:
     """True if ``kind`` is in the full registry — built-ins *plus*
     plugin-contributed kinds *plus* :data:`CODELESS_KINDS` (registered
-    kinds with no shared handle code). Validators must use
+    kinds with no shared handle code) and dispatch-only static packages. Validators must use
     this rather than the raw :data:`KIND_CODES` module dict, which is
     built-ins only and excludes codeless kinds entirely."""
-    return kind in _kind_codes() or kind in CODELESS_KINDS
+    return kind in _kind_codes() or kind in CODELESS_KINDS or kind in STATIC_SERVED
 
 
 def _chunk_codes() -> dict[str, str]:

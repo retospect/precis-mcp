@@ -48,6 +48,7 @@ from precis.handlers._slug_ref_shared import (
     resolve_live_slug_ref,
 )
 from precis.ingest import orcid as orcid_api
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import Handler, KindSpec
 from precis.response import Response
 from precis.store import SEMANTIC_DISTANCE_FLOOR, Store
@@ -271,12 +272,12 @@ class OrcidHandler(Handler):
         kind="orcid",
         title="ORCID author",
         description=(
-            "Researcher identity resolved from ORCID. get(kind='orcid', "
-            "id='0000-0002-1825-0097') resolves + stores the record (names, "
+            'Researcher identity resolved from ORCID. get {"path": "orcid/get", "id": "0000-0002-1825-0097"}'
+            " resolves + stores the record (names, "
             "bio, keywords, employments with ROR ids), links works already "
             "in the corpus, and reports how many are missing; fetching them "
-            "is LLM-gated — get(..., args={'enqueue': N}) (or 'all') mints "
-            "that many stubs. search(kind='orcid', q=...) runs over the "
+            'is LLM-gated — get {"path": "orcid/get", "id": "<id>", "enqueue": "<N>"} (or \'all\') mints '
+            'that many stubs. search {"t": "orcid", "q": "<q>"} runs over the '
             "embedded author card; link attaches authored / authored-by "
             "edges to papers. view='links' lists the node's edge graph "
             "(its authored papers; narrow with args={'rel'|'of_kind'}). "
@@ -349,7 +350,7 @@ class OrcidHandler(Handler):
                 label_plural="ORCID author(s)",
                 empty_next=[
                     (
-                        "get(kind='orcid', id='0000-0002-1825-0097')",
+                        'get {"path": "orcid/get", "id": "0000-0002-1825-0097"}',
                         "resolve an author by iD",
                     )
                 ],
@@ -361,8 +362,8 @@ class OrcidHandler(Handler):
             # resolved iD.
             if view != "links":
                 raise BadInput(
-                    f"kind='orcid' has no view {view!r}",
-                    next="get(kind='orcid', id='0000-…', view='links')",
+                    f"the orcid kind has no view {view!r}",
+                    next='get {"path": "orcid/get", "id": "0000-…", "view": "links"}',
                 )
             from precis.handlers._links_render import render_links_view
 
@@ -428,7 +429,7 @@ class OrcidHandler(Handler):
         if q is None or not q.strip():
             raise BadInput(
                 "search requires q=",
-                next="search(kind='orcid', q='spintronics PI')",
+                next='search {"t": "orcid", "q": "spintronics PI"}',
             )
         hits = self._card_hits(q, limit=page_size, mode=mode)
         if not hits:
@@ -579,7 +580,7 @@ class OrcidHandler(Handler):
         if id is None:
             raise BadInput(
                 "orcid id required",
-                next="tag(kind='orcid', id='0000-0002-1825-0097', add=['topic-...'])",
+                next='create {"path": "orcid/tag", "id": "0000-0002-1825-0097", "add": ["topic-..."]}',
             )
         raw = str(id).strip()
         reject_chunk_or_path_view(kind="orcid", slug=raw, sel=None, path_view=None)
@@ -591,7 +592,7 @@ class OrcidHandler(Handler):
             self.store,
             kind="orcid",
             id=raw,
-            next_hint="get(kind='orcid', id='0000-...') to resolve the author first",
+            next_hint='get {"path": "orcid/get", "id": "0000-..."} to resolve the author first',
         )
 
     def _is_fresh(self, ref) -> bool:
@@ -685,14 +686,13 @@ class OrcidHandler(Handler):
             if mwid - (summary.get("stubbed", 0) if summary else 0) > 0:
                 lines.append(
                     f"- To fetch the missing ones: "
-                    f"get(kind='orcid', id='{oid}', args={{'enqueue': N}}) "
+                    f"{render_verb('get', 'orcid', id=str(oid), enqueue='<N>')} "
                     f"(or 'all')"
                 )
         if stale:
             lines.append(
                 f"- ⚠ resolved {meta.get('fetched_at', '?')[:10]} — may be "
-                f"stale; refresh with get(kind='orcid', id='{oid}', "
-                f"args={{'refresh': true}})"
+                f"stale; refresh with {render_verb('get', 'orcid', id=str(oid), refresh='<true>')}"
             )
         lines.append(f"- Source: https://orcid.org/{oid}")
         return Response(body="\n".join(lines))

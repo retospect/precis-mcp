@@ -8,7 +8,7 @@ answers:
   - what does placer='topo' do differently from the default anneal?
   - how do I read a topo-place run's summary, pair map or elite archive?
   - how do I diff two topo-place runs on the same board?
-applies-to: put(kind='pcb', args={'op': 'place', 'placer': 'topo'}); get(kind='pcb', view='topo')
+applies-to: create {"path": "pcb/put", "op": "place", "placer": "topo"}; get {"path": "pcb/get", "view": "topo"}
 status: active
 tags: [design, troubleshooting]
 kinds: [pcb, job]
@@ -56,9 +56,9 @@ and offline `pcb.local.place`/`topo_place` share these readiness checks;
 `force=True` overrides placement DRC only, never input readiness.
 
 ```python
-put(kind="pcb", id="sensor-node", args={"op": "place", "placer": "topo"})
-put(kind="pcb", id="sensor-node", args={"op": "place", "placer": "topo", "route": True})
-put(kind="pcb", id="sensor-node", args={"op": "place", "placer": "topo", "route": True, "iters": 50000, "seed": 3})
+create {"path": "pcb/put", "id": "sensor-node", "op": "place", "placer": "topo"}
+create {"path": "pcb/put", "id": "sensor-node", "op": "place", "placer": "topo", "route": true}
+create {"path": "pcb/put", "id": "sensor-node", "op": "place", "placer": "topo", "route": true, "iters": 50000, "seed": 3}
 ```
 
 - `route=True` runs the in-job route stage after the pose commits;
@@ -80,11 +80,11 @@ A `placer='topo'` job stores its run files on the job ref's
 placement SVG). The view drills into them — it never runs a solve:
 
 ```python
-get(kind="pcb", id="sensor-node", view="topo")                          # latest run's summary
-get(kind="pcb", id="sensor-node", view="topo", args={"part": "pairs"})  # pair map, worst first
-get(kind="pcb", id="sensor-node", view="topo", args={"part": "elites"}) # elite archive table
-get(kind="pcb", id="sensor-node", view="topo", args={"part": "svg"})    # placement figure
-get(kind="pcb", id="sensor-node", view="topo", args={"run": <job ref_id>, "against": <job ref_id>})
+get {"path": "pcb/get", "id": "sensor-node", "view": "topo"}                          # latest run's summary
+get {"path": "pcb/get", "id": "sensor-node", "view": "topo", "part": "pairs"}  # pair map, worst first
+get {"path": "pcb/get", "id": "sensor-node", "view": "topo", "part": "elites"} # elite archive table
+get {"path": "pcb/get", "id": "sensor-node", "view": "topo", "part": "svg"}    # placement figure
+get {"path": "pcb/get", "id": "sensor-node", "view": "topo", "run": "<job ref_id>", "against": "<job ref_id>"}
 ```
 
 `run=` picks a stored run (a `pcb_place` job ref_id, or `'latest'` —

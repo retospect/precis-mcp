@@ -192,7 +192,7 @@
    (a heading's "all" implicitly covers its subtree — the fanout's own
    scope rule), convert to living cites (dry-run preview → confirm apply),
    and — once a human row exists — a diff-since-approval deep link into the
-   read-only console (``get(view='review-diff')``, not rebuilt here). #}
+   read-only console (``get {"path": "draft/get", "view": "review-diff"}``, not rebuilt here). #}
 {% macro sd_review_widget(n, review, ident) %}
 {%- if review is not none -%}
 {% set hr = review.human %}

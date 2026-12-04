@@ -169,7 +169,7 @@ def test_repair_briefs_one_per_failed_pair_with_direction() -> None:
         row(
             "fail",
             "discovery",
-            reasons=("expected call not made: put(kind='memory'",),
+            reasons=('expected call not made: create {"path": "memory/put"',),
             discovery_calls=4,
             discovery_bytes=8192,
         ),

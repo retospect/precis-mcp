@@ -2,13 +2,13 @@
 id: precis-mermaid-help
 family: mermaid
 title: precis — the mermaid diagram kind
-summary: mermaid diagrams you draw with the model — put/get/edit/delete/link, the three model-owned docs, node→chunk bindings, the /mermaid web editor, and the pure-Python mermaidx render/validate/export
+summary: mermaid diagrams you draw with the model — mermaid/put, mermaid/get, mermaid/edit, mermaid/delete, mermaid/link, the three model-owned docs, node→chunk bindings, the /mermaid web editor, and the pure-Python mermaidx render/validate/export
 answers:
   - which mermaid diagram types can precis actually render?
   - how do I bind a mermaid node to the chunk it depicts?
   - how do I validate, render, or export a mermaid diagram?
   - how do I draw a mermaid diagram together with the model in the browser?
-applies-to: kind='mermaid'
+applies-to: mermaid/get, mermaid/put, mermaid/edit, mermaid/delete, mermaid/link
 tags: [orientation, verbs]
 kinds: [mermaid]
 status: active
@@ -59,21 +59,21 @@ the quoted class cardinality limitation).
 
 ## Verbs
 
-- `put(kind='mermaid', id='<slug>', title='…', project=<todo>, text='<source>',
-  vocab='…')` — create. Source defaults to a starter flowchart.
-- `get(kind='mermaid', id=None)` lists; `id='<slug>'` renders (`## Lints` —
+- `create {"path": "mermaid/put", "id": "<slug>", "title": "…", "project": "<todo>", "text": "<source>", "vocab": "…"}` — create. Source defaults to a starter flowchart.
+- `get {"path": "mermaid/get"}` lists; `id='<slug>'` renders (`## Lints` —
   a bounded preview of the first 20 findings — + source + vocab + notes +
   `## Bindings`; a byte-capped read can only cut the prose, and each doc
   section header names its `mn<id>` handle). `id='mn<id>'` reads that one
-  chunk — whole when it fits, else page by `args={'offset': N}` following
+  chunk — whole when it fits, else page by `"offset": "<N>"` following
   the footer's `rest:` to the end. `view='links'|'log'|'raw'|'lints'` are
   the ref-inspection views — `'lints'` pages the full finding list by
-  `args={'offset': N}` (a node handle takes no `view=` — pass the owning
+  `"offset": "<N>"` (a node handle takes no `view=` — pass the owning
   slug).
-- `edit(kind='mermaid', id='<slug>', text=… | vocab=… | notes=…)` — set the
-  source, the shared vocabulary, or the notes.
-- `delete(kind='mermaid', id='<slug>')` — soft-retire.
-- `link(kind='mermaid', id='<slug>', element='<node id>', target='<dc…/pc…/me…>')`
+- `create {"path": "mermaid/edit", "id": "<slug>", "text": "<source>"}` (or
+  `"vocab"`, or `"notes"`, in place of `"text"`) — set the source, the shared
+  vocabulary, or the notes.
+- `destroy {"path": "mermaid/delete", "id": "<slug>"}` — soft-retire.
+- `create {"path": "mermaid/link", "id": "<slug>", "element": "<node id>", "target": "<dc…/pc…/me…>"}`
   — bind a node to the chunk it depicts (`mode='remove'` unbinds). Also
   `rel='parent'` for folder placement.
 
@@ -103,8 +103,8 @@ rendered diagram on the left, the shared vocabulary + chat on the right. Each
 turn the model sees the current source, the lints, the vocabulary, the prepared
 context, and your message, and rewrites the whole source (a broken reply
 auto-heals once, else the good source is kept). From MCP you drive the same data
-with `put`/`edit`. Attach the diagram to a draft chunk with
-`link(kind='mermaid', id='<slug>', rel='mermaid-of', target='dc42')`.
+with `mermaid/put`/`mermaid/edit`. Attach the diagram to a draft chunk with
+`create {"path": "mermaid/link", "id": "<slug>", "rel": "mermaid-of", "target": "dc42"}`.
 Attaching to another chunk moves the draft anchor. Use `mode='remove'`
 with the current anchor to detach.
 The drawer includes the draft outline and up to five relevant passages.

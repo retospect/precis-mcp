@@ -18,6 +18,7 @@ import pytest
 from precis.dispatch import Hub
 from precis.errors import BadInput, Unsupported
 from precis.handlers.gripe import GripeHandler
+from precis.mcpd.verbcall import render_verb
 from precis.store import Tag
 from precis.store.types import ChunkInsert
 
@@ -90,7 +91,7 @@ def test_bare_get_clips_a_long_body_naming_the_escape(hub: Hub) -> None:
     handler.put(text="Pad filler\n" + "pad " * 1000 + "the tail ask")
     rid = next(r.id for r in handler.store.list_refs(kind="gripe"))
     body = handler.get(id=rid).body
-    assert f"get(kind='gripe', id={rid}, view='body')" in body
+    assert f"{render_verb('get', 'gripe', id=rid, view='body')}" in body
     assert "the tail ask" in body  # tail survives the middle cut
     assert "chars cut" in body
 
@@ -130,7 +131,7 @@ def test_comments_view_pages_whole_comments_never_cut(hub: Hub) -> None:
     assert "## comment 5" not in view
     # the page names exactly what it elided and the one call that reads it
     assert "comments 5-8 elided" in view
-    assert "args={'comments': '5-8'}" in view
+    assert '"comments": "5-8"' in view
     rest = handler.get(id=rid, view="comments", comments="5-8").body
     for i in (5, 6, 7, 8):
         assert f"tail-{i}" in rest
@@ -184,13 +185,13 @@ def test_full_view_bounds_and_names_the_reads(hub: Hub) -> None:
         handler.put(id=rid, text="q" * 400 + f" ctail-{i}")
     body = handler.get(id=rid, view="full").body
     # the clipped body names view='body' (the same marker the card uses)
-    assert f"get(kind='gripe', id={rid}, view='body')" in body
+    assert f"{render_verb('get', 'gripe', id=rid, view='body')}" in body
     assert "the tail ask" in body
     # whatever comments the page couldn't hold are named as a window
     if "elided" in body:
         span = re.search(r"comments (\d+-\d+) elided", body)
         assert span is not None
-        assert f"args={{'comments': '{span.group(1)}'}}" in body
+        assert f'"comments": "{span.group(1)}"' in body
         # and that window really is a one-call read
         more = handler.get(id=rid, view="comments", comments=span.group(1)).body
         assert "chars cut" not in more
@@ -208,7 +209,7 @@ def test_full_view_with_no_room_lists_the_window(hub: Hub) -> None:
         handler.put(id=rid, text=f"small comment {i}")
     body = handler.get(id=rid, view="full").body
     assert "comments 1-3 elided" in body
-    assert "args={'comments': '1-3'}" in body
+    assert '"comments": "1-3"' in body
     assert "## comment" not in body
 
 

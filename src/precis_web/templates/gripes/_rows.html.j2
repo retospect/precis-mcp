@@ -53,10 +53,10 @@
   {% if rows_status == 'triaged' %}
   ✓ No triaged gripes — the pick list is empty. File friction as you hit
   it — use the form above, or
-  <span class="font-mono">put(kind='gripe', text='…')</span>.
+  <span class="font-mono">create {"path": "gripe/put", "text": "…"}</span>.
   {% elif rows_status == 'open' %}
   ✓ No open gripes. File friction as you hit it — use the form above, or
-  <span class="font-mono">put(kind='gripe', text='…')</span>.
+  <span class="font-mono">create {"path": "gripe/put", "text": "…"}</span>.
   {% elif rows_status == 'attention' %}
   ✓ Nothing needs attention — no open, triaged or auto_verify gripes.
   {% else %}

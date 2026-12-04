@@ -71,6 +71,9 @@ def test_precis_write_tools_are_denied(tmp_path: Path) -> None:
         "mcp__precis__delete",
         "mcp__precis__tag",
         "mcp__precis__link",
+        "mcp__precis__create",
+        "mcp__precis__destroy",
+        "mcp__precis__share",
     ):
         proc = _run(tree, tool, {"kind": "todo"})
         assert proc.returncode == 2, tool
@@ -110,8 +113,14 @@ def test_cwd_in_a_subdirectory_still_finds_the_file(tmp_path: Path) -> None:
 
 def test_no_settings_file_fails_closed(tmp_path: Path) -> None:
     tree = _tree(tmp_path, settings=None)
-    proc = _run(tree, "mcp__precis__put", {"kind": "todo"})
-    assert proc.returncode == 2 and "settings-unreadable" in proc.stderr
+    for tool in (
+        "mcp__precis__put",
+        "mcp__precis__create",
+        "mcp__precis__destroy",
+        "mcp__precis__share",
+    ):
+        proc = _run(tree, tool, {"kind": "todo"})
+        assert proc.returncode == 2 and "settings-unreadable" in proc.stderr
     proc = _run(tree, "Bash", {"command": "scripts/ship --quick"})
     assert proc.returncode == 2 and "settings-unreadable" in proc.stderr
     # Reads and ordinary file edits still pass: closed means contained,
@@ -126,6 +135,8 @@ def test_malformed_settings_fails_closed(tmp_path: Path, bad: str) -> None:
     tree = _tree(tmp_path, settings=bad)
     for tool, tool_input in (
         ("mcp__precis__put", {"kind": "todo"}),
+        ("mcp__precis__create", {"path": "todo/put"}),
+        ("mcp__precis__destroy", {"path": "todo/delete"}),
         ("Bash", {"command": "scripts/ship --quick"}),
     ):
         proc = _run(tree, tool, tool_input)

@@ -32,8 +32,14 @@ def test_open_list_pages_through_args(
     assert _rows(p1) and _rows(p2)
     assert not _rows(p1) & _rows(p2)
     assert len(_rows(p1)) + len(_rows(p2)) == 25
-    assert "get(kind='gripe', id='/open', args={'page': 2})" in p1
-    assert "search(kind='gripe', status='open', page_size=100)" in p1
+    assert 'get {"path": "gripe/get", "id": "/open", "page": 2}' in p1
+    assert 'search {"t": "gripe", "status": "open", "page_size": 100}' in p1
     assert "page 2 of 2 · 25 total · last page" in p2
-    assert "batch-read: get(kind='gripe', id=[<ids>], view='body'|'full')" in p1
-    assert "batch-read: get(kind='gripe', id=[<ids>], view='body'|'full')" in p2
+    assert (
+        'batch-read: get {"path": "gripe/get", "id": ["<ids>"], "view": "<body|full>"}'
+        in p1
+    )
+    assert (
+        'batch-read: get {"path": "gripe/get", "id": ["<ids>"], "view": "<body|full>"}'
+        in p2
+    )

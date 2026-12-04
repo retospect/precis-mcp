@@ -187,7 +187,7 @@ def test_languages_view_hint_interpolates_first_real_code(
     (``en``, per ``_StubApi.list``'s order) instead."""
     resp = handler.get(id="dQw4w9WgXcQ", view="languages")
     assert "LANG_CODE" not in resp.body
-    assert "args={'languages': 'en'}" in resp.body
+    assert '"languages": "en"' in resp.body
     # And the advertised call actually dispatches to that language —
     # ``args={'languages': ...}`` is the MCP-dispatch-layer shape
     # (unpacked to this handler's own ``languages=`` kwarg by the
@@ -461,7 +461,10 @@ def test_generic_upstream_error_names_languages_view(
     with pytest.raises(Upstream, match="YouTube API error") as exc:
         h.get(id="dQw4w9WgXcQ")
     assert exc.value.next is not None
-    assert "view='languages'" in str(exc.value.next)
+    assert (
+        'get {"path": "youtube/get", "id": "dQw4w9WgXcQ", "view": "languages"}'
+        in str(exc.value.next)
+    )
 
 
 # ── cached-video discovery (gr498108) ────────────────────────────────
@@ -533,7 +536,8 @@ class TestRecentListing:
         p2 = handler.get(id="/recent", page_size=10, page=2)
         assert "showing 1–10 of 25 (page 1 of 3)" in p1.body
         assert "showing 11–20 of 25 (page 2 of 3)" in p2.body
-        assert "page': 2" in p1.body  # next-page hint
+        # next-page hint
+        assert 'get {"path": "youtube/get", "id": "/recent", "page": 2}' in p1.body
         p4 = handler.get(id="/recent", page_size=10, page=4)
         assert "no entries" in p4.body
 
@@ -670,7 +674,7 @@ class TestSearch:
     def test_prose_query_on_get_hints_at_search(self, handler: YouTubeHandler) -> None:
         with pytest.raises(BadInput) as exc:
             handler.get(q="neighbouring ions")
-        assert "search(kind='youtube'" in str(exc.value.next)
+        assert 'search {"t": "youtube"' in str(exc.value.next)
 
 
 class TestDispatchArgs:
@@ -836,7 +840,9 @@ def test_long_transcript_walkable_in_chunk_ranges(
     # Whole-body render exceeds the context cap; the response carries
     # the literal first-range call the refusal prints as next=.
     assert len(resp.body.encode("utf-8")) > 4096
-    assert "id='dQw4w9WgXcQ~0..3'" in (resp.result_budget_hint or "")
+    assert 'get {"path": "youtube/get", "id": "dQw4w9WgXcQ~0..3"}' in (
+        resp.result_budget_hint or ""
+    )
 
     ref = h.store.list_refs(kind="youtube", limit=1)[0]
     total = h.store.chunks.count_chunks(ref.id)
@@ -855,7 +861,7 @@ def test_long_transcript_walkable_in_chunk_ranges(
     # Past-the-end refuses with the first-range call as next=.
     with pytest.raises(NotFound) as ei:
         h.get(id=f"dQw4w9WgXcQ~{total + 5}")
-    assert "id='dQw4w9WgXcQ~0..3'" in str(ei.value)
+    assert 'get {"path": "youtube/get", "id": "dQw4w9WgXcQ~0..3"}' in str(ei.value)
 
 
 def test_over_cap_get_refusal_names_range_call(

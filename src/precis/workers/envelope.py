@@ -21,11 +21,15 @@ consumes one resolver in this module:
   permissions.deny`` channel, at the
   :func:`precis.utils.claude_agent.call_claude_agent` chokepoint. The
   ``mcp__precis__<verb>`` names only resolve under the ``typed`` MCP
-  profile, so the precis half is backed by a **verb-level** deny that does
-  not depend on tool names: :func:`denied_verbs` is exported to the spawned
-  ``precis serve`` as ``PRECIS_MCP_DENY_VERBS`` and refused in
-  ``runtime/dispatch.py`` under either profile. The fetch/filesystem
-  built-in denies remain cooperative (they are Claude Code's own tools).
+  profile and ``mcp__precis__create``/``destroy`` only under the
+  ``dispatch`` profile (a deny of a name the profile does not serve matches
+  nothing: it fails open), so the precis half names **both generations** of
+  tool and is backed by a **verb-level** deny that does not depend on tool
+  names: :func:`denied_verbs` is exported to the spawned ``precis serve`` as
+  ``PRECIS_MCP_DENY_VERBS`` and refused in ``runtime/dispatch.py`` under
+  every profile (the host derives the legacy verb from the call's path). The
+  fetch/filesystem built-in denies remain cooperative (they are Claude
+  Code's own tools).
 * **Process-level** (real) — :func:`db_role` hands the task a read-only
   Postgres role (``agent_ro`` vs ``agent_rw``) so a write is refused by the
   database even if attempted. Consumed by the per-call ``precis serve`` the
@@ -104,12 +108,27 @@ DEFAULT = Envelope()
 # write boundary at the *tool* layer is the precis mutate verbs. The
 # fetch/search tools are the egress boundary at the tool layer. (These are
 # the cooperative tier; the DB role and no-net container are the real ones.)
-#: The precis verbs that mutate: source of truth for both the typed-profile
-#: tool names below and the profile-independent dispatch deny.
+#: The precis verbs that mutate: source of truth for the legacy tool names
+#: below and the profile-independent dispatch deny. Dispatch denies by these
+#: legacy verb names under every profile (the host derives the verb from the
+#: path of a ``create``/``destroy`` call).
 PRECIS_WRITE_VERB_NAMES: tuple[str, ...] = ("put", "edit", "delete", "tag", "link")
+#: The ``typed`` profile's write tools (one per legacy verb).
 _PRECIS_WRITE_VERBS: tuple[str, ...] = tuple(
     f"mcp__precis__{v}" for v in PRECIS_WRITE_VERB_NAMES
 )
+#: The ``dispatch`` profile's write tools: ``create`` carries put/edit/tag/link,
+#: ``destroy`` carries delete. ``share`` is not registered today (the host
+#: serves four tools) but is named in every deny list so a later registration
+#: cannot start out open.
+PRECIS_WRITE_TOOL_NAMES: tuple[str, ...] = ("create", "destroy", "share")
+_PRECIS_WRITE_TOOLS: tuple[str, ...] = tuple(
+    f"mcp__precis__{t}" for t in PRECIS_WRITE_TOOL_NAMES
+)
+#: Every write-capable tool name of either generation. A deny list that is
+#: meant to stop all writes names all of these; a deny list that names only
+#: one generation silently stops nothing under the other profile.
+PRECIS_WRITE_TOOLS_BOTH: tuple[str, ...] = (*_PRECIS_WRITE_VERBS, *_PRECIS_WRITE_TOOLS)
 #: Env var carrying the comma-joined denied verbs to the spawned ``precis
 #: serve``; read by ``runtime/dispatch.py`` (which pins the same literal).
 DENY_VERBS_ENV = "PRECIS_MCP_DENY_VERBS"
@@ -184,11 +203,15 @@ def disallowed_tools(env: Envelope) -> tuple[str, ...]:
 
     The caller merges this into ``claude -p``'s ``--settings
     permissions.deny`` (see :func:`precis.utils.claude_agent.call_claude_agent`).
-    These ``mcp__precis__*`` names are **profile-dependent**: they only exist
-    under the default ``typed`` MCP profile. Under ``PRECIS_MCP_PROFILE=
-    command`` the server collapses to a single ``precis(command, ...)`` tool
-    and none of these names match anything — the chokepoint refuses that
-    combination outright (``InertDenyListError``). The profile-independent
+    These ``mcp__precis__*`` names are **profile-dependent**: the legacy
+    verb names exist only under the ``typed`` MCP profile and
+    ``create``/``destroy`` only under ``dispatch``, so the list names both
+    generations (one of them is always inert, and harmless). Under
+    ``PRECIS_MCP_PROFILE=command`` the server collapses to a single
+    ``precis(command, ...)`` tool and none of these names match anything —
+    the chokepoint refuses that combination outright
+    (``InertDenyListError``), as it refuses a list none of whose precis names
+    the active profile serves. The profile-independent
     enforcement of the precis half is :func:`denied_verbs`, applied in
     dispatch. The built-in ``Write``/``Edit``/``WebFetch`` denies are Claude
     Code's own tool gate; beyond them the real boundaries are the DB role
@@ -196,17 +219,26 @@ def disallowed_tools(env: Envelope) -> tuple[str, ...]:
     """
     deny: list[str] = []
     if env.write == "none":
-        deny.extend(_PRECIS_WRITE_VERBS)
-        # Reto 2026-10-21 (review-container): ``put`` stays callable so the
-        # box can file gripes — dispatch carves ``put(kind='gripe')`` out of
-        # the deny, and Postgres (agent_ro + file_gripe_readonly) refuses
-        # every other put. Non-gripe puts still fail, just one layer deeper.
-        deny.remove("mcp__precis__put")
+        # Both generations (a deny of a tool the active profile does not
+        # serve matches nothing). Reto 2026-10-21 (review-container): the
+        # box may still file gripes, so the write door stays callable at
+        # tool level: ``put`` (``typed``) and ``create`` (``dispatch``) are
+        # NOT named here. A tool-name deny cannot carve out by path, so for
+        # ``create`` (put/edit/tag/link) the verb-level deny
+        # (:func:`denied_verbs`) does the work server-side: dispatch denies
+        # every mutate verb and carves ``put(kind='gripe')`` out of it, and
+        # Postgres (agent_ro + file_gripe_readonly) refuses every other put.
+        deny.extend(t for t in _PRECIS_WRITE_VERBS if t != "mcp__precis__put")
+        deny.extend(t for t in _PRECIS_WRITE_TOOLS if t != "mcp__precis__create")
         deny.extend(_FS_WRITE_TOOLS)
     elif env.write == "scoped":
         # Scoped still writes (agent_rw at the DB) but not the destructive
-        # verbs — a scoped task may put/edit/tag but not delete.
-        deny.append("mcp__precis__delete")
+        # verbs — a scoped task may put/edit/tag but not delete. ``destroy``
+        # carries delete under the ``dispatch`` profile, and ``share`` stays
+        # denied as everywhere.
+        deny.extend(
+            ("mcp__precis__delete", "mcp__precis__destroy", "mcp__precis__share")
+        )
     if env.egress == "none":
         deny.extend(_FETCH_TOOLS)
     if env.builtin_tools is not None:
@@ -222,8 +254,9 @@ def denied_verbs(env: Envelope) -> tuple[str, ...]:
     Profile-independent counterpart of the precis half of
     :func:`disallowed_tools`: ``write:none`` → every mutate verb;
     ``write:scoped`` → ``delete`` only. Exported to the spawned ``precis
-    serve`` as :data:`DENY_VERBS_ENV` and enforced in dispatch, so it holds
-    under both the ``typed`` and ``command`` MCP profiles. It guards only a
+    serve`` as :data:`DENY_VERBS_ENV` and enforced in dispatch on the legacy
+    verb (derived from the path of a ``create``/``destroy`` call), so it
+    holds under the ``typed``, ``dispatch`` and ``command`` MCP profiles. It guards only a
     server whose environment carries the variable — the one the worker
     spawns for this run.
     """
@@ -280,9 +313,10 @@ class UnknownEnvelopeError(ValueError):
 #: The registered boxes a ``meta.params.envelope`` name may resolve.
 #: ``'scout'`` — a reconnaissance tick: WebSearch as the whole built-in
 #: allowlist, and no MCP server at all. The write axis stays at the
-#: default because it is moot with no MCP — ``scoped`` would only add a
-#: dead ``mcp__precis__delete`` deny that trips the command-profile
-#: deny-list safety check. WebFetch is out on purpose: it would fetch
+#: default because it is moot with no MCP — ``scoped`` would only add
+#: dead ``mcp__precis__delete``/``destroy`` denies (naming a server that is
+#: never started; under ``PRECIS_MCP_PROFILE=command`` the inert-deny check
+#: in ``utils/claude_agent.py`` refuses them outright). WebFetch is out on purpose: it would fetch
 #: from the worker host with no SSRF guard; reading a provider page in
 #: full is a later slice where trusted worker code fetches agent-named
 #: URLs through ``safe_get``.
@@ -356,6 +390,8 @@ __all__ = [
     "DENY_VERBS_ENV",
     "EGRESS_VALUES",
     "ENVELOPES",
+    "PRECIS_WRITE_TOOLS_BOTH",
+    "PRECIS_WRITE_TOOL_NAMES",
     "PRECIS_WRITE_VERB_NAMES",
     "RETURN_VALUES",
     "WRITE_VALUES",

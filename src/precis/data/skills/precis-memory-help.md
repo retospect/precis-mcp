@@ -18,7 +18,7 @@ answers:
   - how do I check a memory is findable after writing?
   - how do I consolidate or supersede overlapping memories?
   - how many links should a memory have?
-applies-to: get/search (kind='memory'), put (kind='memory')
+applies-to: memory/get, memory/put, search with t="memory"
 tags: [drafting, addressing, workflow]
 kinds: [memory]
 status: active
@@ -39,8 +39,8 @@ never the displayed `Name (<@ID>, human)` / `Name (<@ID>, bot)` string.
 Keep that display string in the body. Use the same label for write and read:
 
 ```python
-put(kind="memory", text="Jane prefers brief replies.", tags=["user:jane-u123-human"])
-search(kind="memory", tags=["user:jane-u123-human"])
+create {"path": "memory/put", "text": "Jane prefers brief replies.", "tags": ["user:jane-u123-human"]}
+search {"t": "memory", "tags": ["user:jane-u123-human"]}
 ```
 
 On a whitespace refusal, retry with the corrected label in the error;
@@ -54,22 +54,21 @@ handle/link-target form that decodes to one).** A harness topic file's
 filename-stem slug (e.g. `backlog_foo`) is not an id, even for a node
 mirrored from that file (the filename lives in its `file_mirror` meta;
 recall and `view='index'` lines show it after the handle). Passing one
-to `get`/`delete`/`tag`/`link` raises `[error:BadInput] memory id must be an integer, got '<slug>'`.
-If you only have a topic, not the id: `search(kind='memory',
-q='<topic>')` first, then use the integer id from the hit.
+to `memory/get`/`memory/delete`/`memory/tag`/`memory/link` raises `[error:BadInput] memory id must be an integer, got '<slug>'`.
+If you only have a topic, not the id: `search {"t": "memory", "q": "<topic>"}` first, then use the integer id from the hit.
 
 A node over 24 kB returns a head plus a section outline —
-`get(kind='memory', id='me<N>~<section>')` reads one `##`-headed part,
+`get {"path": "memory/get", "id": "me<N>~<section>"}` reads one `##`-headed part,
 `id='me<N>~body'` the body prose (`view='body'` is the same read;
 `view='meta'` prints the meta JSON). A body over the result cap pages
 instead of truncating to a dead end: the cut footer names
-`get(kind='memory', id='me<N>~body', args={'offset': <chars shown>})`,
+`get {"path": "memory/get", "id": "me<N>~body", "offset": "<chars shown>"}`,
 and following those calls reassembles the whole body. Offsets count
 characters of the displayed body; an offset at the end refuses with
 the body's character count. Batch reads take `id=[...]`,
 `~<section>` ids included. `view='links'` narrows with
-`args={'rel': 'part-of'}`, `args={'of_kind': 'todo'}` or
-`args={'direction': 'out'}`.
+`"rel": "part-of"`, `"of_kind": "todo"` or
+`"direction": "out"`.
 
 ## Write a memory that will be found later
 ## Capture a durable fact so recall brings it back
@@ -91,25 +90,23 @@ transcript, not landed history (those live in `git log` and the docs).
 - No bare commit sha older than 30 days; cite a live `path/file.py::Symbol` instead.
 - Numbers ([[precis-notation-canon]]): en dash ranges `60–90%`, no grouping `10000`.
 
-1. **Search first.** `search(kind='memory', q='<the fact>',
-   scope='title')`, then plain `search(kind='memory', q='<the fact>')`.
-   On a near hit, `get(kind='memory', id='me<N>',
-   extent='fisheye+1hop+recall')` shows its links and nearest unlinked
+1. **Search first.** `search {"t": "memory", "q": "<the fact>", "scope": "title"}`, then plain `search {"t": "memory", "q": "<the fact>"}`.
+   On a near hit, `get {"path": "memory/get", "id": "me<N>", "extent": "fisheye+1hop+recall"}` shows its links and nearest unlinked
    neighbours.
 2. **Reconcile** using "Memory reconciliation policy" below. Free text with
    several subjects or claims follows [[precis-make-memory]].
 
-3. **Run the ack's `Next:` lines** — every memory `put`/`edit` ack lists
+3. **Run the ack's `Next:` lines** — every `memory/put`/`memory/edit` ack lists
    the ready-to-run `part-of`, `qualifies` and type-tag calls the node
    still needs, plus a prefilled copy of step 4. No lines means the node
    is in place.
 4. **Check processing before testing recall.** Read
-   `get(kind='memory', id=N, view='processing')` first. Use the "Process a
+   `get {"path": "memory/get", "id": "<N>", "view": "processing"}` first. Use the "Process a
    selected memory now" call below to promote pending embeddings; inspect
    its job and processing view until current body and title/hook embeddings
    are ready before judging recall quality. Then
-   `search(kind='memory', q='<the question you
-   will ask next time>', view='index')`. A miss is not yet a rewrite:
+   `search {"t": "memory", "q": "<the question you will ask next time>", "view": "index"}`.
+   A miss is not yet a rewrite:
    compare first — the three-way check (natural question, exact
    title via `scope='title'`, tag-scoped query). Exact-title and scoped
    hit but the paraphrase misses → the title/hook lacks the task words —
@@ -119,9 +116,12 @@ transcript, not landed history (those live in `git log` and the docs).
    back. Exact-title or scoped also misses → a recall regression —
    report it (a gripe), never rewrite the claim to chase rank.
    Retrieval keys and field fallbacks: `precis-firstline-help`.
-5. **Link it in.** One `part-of` to a hub (or to a summary node for a
-   detail node) plus 0–3 typed edges — more belongs in the body as
-   `[handle]` mentions (`precis-relations`, the memory↔memory block).
+
+## Link a new memory into its hub
+
+**Link it in.** One `part-of` to a hub (or to a summary node for a
+detail node) plus 0–3 typed edges — more belongs in the body as
+`[handle]` mentions (`precis-relations`, the memory↔memory block).
 
 | edge you write | where it shows (`fisheye+1hop`) |
 |---|---|
@@ -161,7 +161,7 @@ Notation: follow [[precis-notation-canon]] (UTF-8 units/exponents, no TeX outsid
 ## Check processing before testing recall
 
 ```python
-get(kind='memory', id=N, view='processing')
+get {"path": "memory/get", "id": "<N>", "view": "processing"}
 ```
 
 Check this view after a put/edit and before testing recall. It reports current
@@ -199,14 +199,13 @@ write is worth a promote request (below), not patience.
 
 ```python
 # After writing or editing the memory, inspect the current revision.
-get(kind='memory', id=N, view='processing')
-put(kind='memory', id=N, mode='process',
-    args={'stages': ['embeddings'], 'action': 'promote', 'wait_s': 5})
+get {"path": "memory/get", "id": "<N>", "view": "processing"}
+create {"path": "memory/put", "id": "<N>", "mode": "process", "stages": ["embeddings"], "action": "promote", "wait_s": 5}
 # Use the job handle returned by process, then recheck current artifacts.
-get(kind='job', id=J)
-get(kind='memory', id=N, view='processing')
+get {"path": "job/get", "id": "<J>"}
+get {"path": "memory/get", "id": "<N>", "view": "processing"}
 # Only after current body and title/hook embeddings are ready:
-search(kind='memory', q='<the question you will ask next time>', view='index')
+search {"t": "memory", "q": "<the question you will ask next time>", "view": "index"}
 ```
 
 One memory per call, at most 32 current body/header chunks. `embeddings`
@@ -230,11 +229,9 @@ indexing disabled, too many chunks, or an existing claim requiring inspection.
 
 ```python
 # Recorded failed work; completed embeddings are preserved.
-put(kind='memory', id=N, mode='process',
-    args={'stages': ['embeddings'], 'action': 'retry', 'wait_s': 5})
+create {"path": "memory/put", "id": "<N>", "mode": "process", "stages": ["embeddings"], "action": "retry", "wait_s": 5}
 # Deliberately replace completed embeddings of the current revision.
-put(kind='memory', id=N, mode='process',
-    args={'stages': ['embeddings'], 'action': 'recompute', 'wait_s': 5})
+create {"path": "memory/put", "id": "<N>", "mode": "process", "stages": ["embeddings"], "action": "recompute", "wait_s": 5}
 ```
 
 `retry` requires a recorded failure; `promote` refuses failed work.
@@ -255,13 +252,7 @@ left as they are.
 ## Jot something down before I forget
 
 ```python
-put(
-    kind="memory",
-    text="Wang2020 chunk 38 has the cleanest Z-scheme diagram.",
-    title="Wang2020 has the cleanest Z-scheme diagram",  # short header
-    tags=["topic:noxrr"],
-    link="pc38",
-)  # chunk handle
+create {"path": "memory/put", "text": "Wang2020 chunk 38 has the cleanest Z-scheme diagram.", "title": "Wang2020 has the cleanest Z-scheme diagram", "tags": ["topic:noxrr"], "link": "pc38"}  # title: short header; link: chunk handle
 # → returns integer id (e.g. 73)
 ```
 
@@ -280,14 +271,10 @@ Every write records its process (client, session, job) on its revision.
 Your model and any human source are yours to state:
 
 ```python
-put(
-    kind="memory",
-    text="...",
-    args={"writer": {"model": "claude-opus-5-5", "human": "reto"}},
-)
+create {"path": "memory/put", "text": "...", "writer": {"model": "claude-opus-5-5", "human": "reto"}}
 ```
 
-`put`, `edit` and `delete` take it. Give `model` every time, as your exact
+`memory/put`, `memory/edit` and `memory/delete` take it. Give `model` every time, as your exact
 model id. Give `human` only when the content is that person's direct input
 rather than your own thought; it reads `human reto via claude-opus-5-5`.
 Both are labelled claims (`model_source='self'`), not proof. A model the
@@ -297,8 +284,8 @@ line on a bare `get` shows the first and last writer.
 ## Edit a memory in place
 ## Rewrite a memory body without losing its id or links
 
-Rewrite a memory in place with `edit(kind='memory', id=42, mode='replace',
-text='new body'[, title='new header'])` — same id, links stay attached,
+Rewrite a memory in place with `create {"path": "memory/edit", "id": 42, "mode": "replace", "text": "new body"}`
+(add `title=` for a new header) — same id, links stay attached,
 old body kept in `view='log'`. An edge pinned on the body chunk itself
 (`memory:chunk:<id>`) re-points onto the rewritten chunk; the ack counts
 them (`re-pointed N edge(s)`). The one loss: an edge whose re-point
@@ -306,11 +293,9 @@ would land on an identical surviving edge, or self-loop, is dropped —
 the ack and the `dry_run` preview say so, and any evidence anchors it
 carried go with it.
 
-Tack an update onto the end with `edit(kind='memory', id=42,
-mode='append', text='…')` — no anchor needed.
+Tack an update onto the end with `create {"path": "memory/edit", "id": 42, "mode": "append", "text": "…"}` — no anchor needed.
 
-Fix one span of a long body without re-sending it: `edit(kind='memory',
-id=42, mode='find-replace', find='/old/path', text='/new/path')`, or
+Fix one span of a long body without re-sending it: `create {"path": "memory/edit", "id": 42, "mode": "find-replace", "find": "/old/path", "text": "/new/path"}`, or
 `mode='insert'` with `where='before'|'after'`. Same grammar as the file
 kinds: `before=`/`after=` anchors, `match='unique'` (default; an ambiguous
 `find=` is refused with the candidate lines) `|'first'|'all'|'nth'` + `nth=`.
@@ -318,18 +303,18 @@ A recurring token (an id cited twice) is ambiguous: `match='all'` rewrites
 every hit; `before=`/`after=` pin one. `mode='delete', find=...` deletes the span (`text=''` also works where
 the client passes it through; some clients mangle an empty string),
 `dry_run=True` returns the diff and writes
-nothing — it previews mutating calls (`put`/`edit`/`delete`), not `get`
-(a read writes nothing; `get(..., dry_run=True)` is refused with the
-mutating door named). `args={'meta': …}` rides along; `title`/`rule`/`warrant` (also
-in `args=`) ride any mode's transaction too — a retitle pairs with a span
+nothing — it previews mutating calls (`memory/put`/`memory/edit`/`memory/delete`), not `memory/get`
+(a read writes nothing; `memory/get` with `dry_run=True` is refused with the
+mutating door named). `meta=…` rides along; `title`/`rule`/`warrant`
+ride any mode's transaction too — a retitle pairs with a span
 fix in one call. `title` alone (no body arg) is the retitle door; a
-metadata-only `edit(id=…, args={'title': …, 'hook': …})` corrects the
+metadata-only `create {"path": "memory/edit", "id": "<id>", "title": "<title>", "hook": "<hook>"}` corrects the
 header and one-line index text in any mode — no `find=`/`text=` needed.
 Retitling preserves the displayed body. Replacing the complete displayed
 body with `find=` writes the replacement exactly, including when paired
-with `args={'title': ...}`; a hidden legacy title line is not retained.
+with `title=`; a hidden legacy title line is not retained.
 Before building `find=`, `before=` or `after=`, read the current body with
-`get(kind='memory', id='me42~body')`. Copy the entire anchor verbatim from
+`get {"path": "memory/get", "id": "me42~body"}`. Copy the entire anchor verbatim from
 the body, including punctuation and line breaks. Leave out generated
 headers, tags, the referenced-entities footer and truncation markers.
 If the edit reports `anchor not found`, read the body again and rebuild
@@ -345,16 +330,17 @@ refused, never taken as a whole-body overwrite.
 If another edit changes the body before the write, the edit is refused
 without changes; get the current memory and retry with fresh anchors.
 
-Several anchored fixes in one call — `edit(kind='memory', id=42,
-ops=[{'find': '/old/path', 'text': '/new/path'}, {'op': 'append',
-'text': 'new tail'}])`. Each dict takes the anchored grammar: `'op'`
+## Make several edits to one memory in one call
+## Batch anchored fixes so they land together or not at all
+
+Several anchored fixes in one call — `create {"path": "memory/edit", "id": 42, "ops": [{"find": "/old/path", "text": "/new/path"}, {"op": "append", "text": "new tail"}]}`. Each dict takes the anchored grammar: `'op'`
 picks `'find-replace'` (the default) / `'insert'` (+ `'where'`) /
 `'append'` (needs only `'text'`); `before`/`after`/`match`/`nth` work
 per op. The ops apply in order, each against the previous op's result,
 and land in a single transaction — a bad op refuses the whole call
 naming `ops[i]`, and nothing is written. Top-level `find`/`text` and
 the anchor args are refused alongside `ops=` (they belong inside each
-dict); `title`/`rule`/`warrant`/`hook`/`meta` (also in `args=`) apply to
+dict); `title`/`rule`/`warrant`/`hook`/`meta` apply to
 the whole call — a retitle pairs with the op batch in one transaction,
 same as any other mode. `reason=` and `dry_run=` ride along.
 
@@ -363,11 +349,7 @@ same as any other mode. `reason=` and `dry_run=` ride along.
 ## Pin a decision so I can find it later
 
 ```python
-put(
-    kind="memory",
-    text="Dropped mode-driven tag/link in favour of typed kwargs.",
-    tags=["confidence-strong", "project:precis-v2", "topic:api-design"],
-)
+create {"path": "memory/put", "text": "Dropped mode-driven tag/link in favour of typed kwargs.", "tags": ["confidence-strong", "project:precis-v2", "topic:api-design"]}
 ```
 
 Decisions are conventionally tagged with `confidence-*` and the
@@ -380,13 +362,7 @@ gets its extend/retire/transfer ask either way.
 ## Note something I'm unsure about
 
 ```python
-put(
-    kind="memory",
-    text="Does CACHE: pinning survive a re-ingest of the pinned source?\n"
-         "Checked 2026-11-10: the re-ingest path never reads CACHE: tags;\n"
-         "settling evidence would be a real re-ingest run.",
-    tags=["confidence-tentative", "topic:caching", "wip"],
-)
+create {"path": "memory/put", "text": "Does CACHE: pinning survive a re-ingest of the pinned source?\nChecked 2026-11-10: the re-ingest path never reads CACHE: tags;\nsettling evidence would be a real re-ingest run.", "tags": ["confidence-tentative", "topic:caching", "wip"]}
 ```
 
 `confidence-tentative` + `wip` is the convention for unresolved
@@ -396,8 +372,7 @@ the tag. When settling needs work, link a follow-up todo to the memory;
 the todo is the scheduled work, the memory is the tagged question:
 
 ```python
-put(kind="todo", text="re-ingest a CACHE:-pinned memory and check survival",
-    link="me<N>", rel="related-to")  # the returned question handle
+create {"path": "todo/put", "text": "re-ingest a CACHE:-pinned memory and check survival", "link": "me<N>", "rel": "related-to"}  # the returned question handle
 ```
 
 Tags alone implement no recurrence or backoff — nothing re-surfaces a
@@ -412,9 +387,9 @@ settling evidence in the body and bump confidence.
 ## Look up what I decided about X
 
 ```python
-search(kind="memory", q="kwargs vs modes")
-search(kind="memory", q="kwargs vs modes", tags=["topic:api-design"])
-search(kind="memory", tags=["project:precis-v2", "confidence-strong"])
+search {"t": "memory", "q": "kwargs vs modes"}
+search {"t": "memory", "q": "kwargs vs modes", "tags": ["topic:api-design"]}
+search {"t": "memory", "tags": ["project:precis-v2", "confidence-strong"]}
 ```
 
 `q=` runs over memory text (mechanics: `precis-search-help`). `tags=`
@@ -424,25 +399,25 @@ with `q=`. The `space`, `min_chars` and `min_reads` arguments require
 `view='reads'`, which rejects text queries.
 A memory's title and `meta.hook` are searchable too:
 `scope='title'` matches only those, `scope='body'` only the body prose,
-omitted matches both (`search(kind="memory", q="quokka", scope="title")`).
+omitted matches both (`search {"t": "memory", "q": "quokka", "scope": "title"}`).
 To search a memory subtree, use `under='me<id>'`; `scope='me<id>'`
 is accepted as an alias for `under=`. Pass the subtree once. This
-is `kind='memory'` only: `search(kind='gripe', scope='gr…')` is refused
+is memory-only: a gripe search with `"scope": "gr…"` is refused
 (`scope=` is not on gripe); search gripes with `q=`/`tags=`, or
-`get(kind='gripe', id='gr<id>')` to read one.
+`get {"path": "gripe/get", "id": "gr<id>"}` to read one.
 
 When `q` is a well-formed handle and `mode` is `lexical`, `verbatim`, or
 `literal`, memory search includes `DREAM:speculative` by default. Other
 queries hide speculative memories by default. Override either default with
-`args={'include_speculative': True}` to include them or
-`args={'include_speculative': False}` to hide them.
+`"include_speculative": true` to include them or
+`"include_speculative": false` to hide them.
 
 ## Recall what I already know before starting a task
 ## Match a memory hit to the topic file I may have loaded
 
 ```python
-search(kind="memory", tags=["SPACE:repo-dev"], q="<the task in a sentence>", view="index")
-get(kind="memory", id="me4641", extent="fisheye+1hop+recall")  # on the best hit
+search {"t": "memory", "tags": ["SPACE:repo-dev"], "q": "<the task in a sentence>", "view": "index"}
+get {"path": "memory/get", "id": "me4641", "extent": "fisheye+1hop+recall"}  # on the best hit
 ```
 
 `view='index'` prints each hit as an index bullet, one per line:
@@ -465,8 +440,8 @@ memory search takes `view='reads'`, `view='rulings'`, `view='smells'` and
 ## Bound a memory search to an ID range
 
 ```python
-search(kind='memory', view='index', args={'id_min': 741000, 'id_max': 741999})
-search(kind='memory', q='<topic>', args={'id_min': 741000})
+search {"t": "memory", "view": "index", "id_min": 741000, "id_max": 741999}
+search {"t": "memory", "q": "<topic>", "id_min": 741000}
 ```
 
 `id_min`/`id_max` are inclusive and either may be omitted. A ranked `q=`
@@ -476,10 +451,10 @@ omit `q=` and page `view='index'` to enumerate the whole range.
 ## Rank memories by reads or body size
 
 ```python
-search(kind='memory', view='reads')
-search(kind='memory', view='reads', args={'sort': 'size', 'space': 'repo-dev', 'min_chars': 4000})
-search(kind='memory', view='reads', args={'sort': 'score', 'min_reads': 10, 'page': 2, 'page_size': 25})
-search(kind='memory', view='reads', args={'space': 'untagged'})
+search {"t": "memory", "view": "reads"}
+search {"t": "memory", "view": "reads", "sort": "size", "space": "repo-dev", "min_chars": 4000}
+search {"t": "memory", "view": "reads", "sort": "score", "min_reads": 10, "page": 2, "page_size": 25}
+search {"t": "memory", "view": "reads", "space": "untagged"}
 ```
 
 All live memories participate, across every space, including memories without
@@ -504,19 +479,19 @@ are refused on this inventory view (`q='*'` means all).
 
 ## Read garden proposals and detector statistics
 
-`get(kind='memory', id='me73', view='smells')` groups existing garden
+`get {"path": "memory/get", "id": "me73", "view": "smells"}` groups existing garden
 proposals by detector: action, evidence, verdict and UTC proposal/decision
 times. It includes all open proposals and decisions from the last 30 days.
 No proposals does not mean the node passed review.
 
-`search(kind='memory', view='smells', args={'under': 'me<hub>'})` rolls
+`search {"t": "memory", "view": "smells", "under": "me<hub>"}` rolls
 the hub's live descendants up by detector and `section:<type>`, with pending,
 recently decided and node counts. `tags=` narrows further; omit `under`
 for all live memories. This is an aggregate, so `q`/`mode`/`scope`/`status`
 and pages beyond 1 are refused.
 
 ```python
-search(kind='memory', view='smells', args={'under': 'me<hub>', 'detector': 'anchor_rot', 'members': True})
+search {"t": "memory", "view": "smells", "under": "me<hub>", "detector": "anchor_rot", "members": true}
 ```
 
 `detector` keeps one detector's rows. `members` adds one line per row
@@ -532,8 +507,8 @@ gardening pass".
 ## Review a memory's graph neighbourhood and shape smells
 
 ```python
-get(kind='memory', id='me73', view='environment', args={'hops': 2})
-search(kind='memory', view='shape', args={'under': 'me<hub>'})
+get {"path": "memory/get", "id": "me73", "view": "environment", "hops": 2}
+search {"t": "memory", "view": "shape", "under": "me<hub>"}
 ```
 
 `view='environment'` walks every live memory-memory edge up to `hops`
@@ -546,7 +521,7 @@ with relation, origin (`mention` when generated by the write-path sync,
 else `explicit`) and age in days, the computed shape smells with their
 evidence handles, and co-read pairs: nodes fetched in the same session
 in 3+ sessions while more than 2 hops apart — missing-link candidates.
-`args={'mermaid': true}` appends a bounded mermaid sketch.
+`"mermaid": true` appends a bounded mermaid sketch.
 
 `view='shape'` rolls the same smells up over an `under=` scope (all live
 memories when omitted); `tags=` narrows further. It is an aggregate, so
@@ -559,31 +534,31 @@ read older than that is invisible to `r3d`/`r14d`/`sess` and co-read.
 Batch numeric-ref reads accept up to 300 IDs with `view='list'` (handle, title and tag chips)
 or `view='ids'` (bare handles). Both return one line per distinct ID in caller
 order; missing, deleted or other-kind rows get a one-line status. Other batch
-views keep the 50-ID cap. `view='titles'` returns each title whole, never cut like the summary or `view='list'` — use it for title-drift checks. Output pages under ~20 KB: unread ids come back as the `next:` call. `args={'tag_prefixes': 'thread,fix'}` overrides list chips.
+views keep the 50-ID cap. `view='titles'` returns each title whole, never cut like the summary or `view='list'` — use it for title-drift checks. Output pages under ~20 KB: unread ids come back as the `next:` call. `"tag_prefixes": "thread,fix"` overrides list chips.
 
 ## Read a memory I have the id for
 ## Open a memory by id
 
 ```python
-get(id="me73")  # handle — prefix infers kind=
-get(kind="memory", id=73)
-get(kind="memory", id=[73, 74])  # several, each in full, one call
+get {"path": "memory/get", "id": "me73"}  # handle
+get {"path": "memory/get", "id": 73}
+get {"path": "memory/get", "id": [73, 74]}  # several, each in full, one call
 ```
 
 `id=[...]` (up to 50) renders memories in caller order, duplicate IDs
 collapsed, separated by `---`; missing or deleted IDs get per-ID blocks.
 Malformed IDs refuse the batch. A single-id view maps over the batch
-(`get(kind='memory', id=[73, 74], view='links')`). Every fisheye rung,
+(`get {"path": "memory/get", "id": [73, 74], "view": "links"}`). Every fisheye rung,
 including `fisheye+1hop+recall`, also accepts a list: each focus gets the
-same `extent=`, `args={'ring': …}`, and `q=` with its own context.
+same `extent=`, `"ring": "<ring>"`, and `q=` with its own context.
 Oversized batch views keep whole blocks and name unread IDs for continuation.
 `q=` on a single id is find-in-ref — matching passages with context instead of the whole
-body (`get(kind='memory', id=73, q='…')`, see `precis-get-help`).
+body (`get {"path": "memory/get", "id": 73, "q": "…"}`, see `precis-get-help`).
 
-`get(kind='memory', id=N, view='trust')` reads one node's trust block
+`get {"path": "memory/get", "id": "<N>", "view": "trust"}` reads one node's trust block
 alone — the `grounding:`/`written:`/`trust:` lines a bare get trails,
 without the card. The `trust:` line carries the stamp and the sha
-`edit(mode='trust')` names as `expected_sha`, plus the runnable
+`memory/edit` with `mode="trust"` names as `expected_sha`, plus the runnable
 consider call on a write-capable session's first sight of it. It
 takes a single id; a batch `id=[...]` is refused.
 
@@ -602,9 +577,9 @@ These lines are computed on read; bodies and index bullets stay unchanged.
 ## Read recent edits and one complete audit event
 
 ```python
-get(kind='memory', id='me73', view='log')  # recent events, newest first
-get(kind='memory', id='me73', view='log', args={'limit': 10, 'offset': 10})
-get(kind='memory', id='me73', view='log', args={'event_id': 123})
+get {"path": "memory/get", "id": "me73", "view": "log"}  # recent events, newest first
+get {"path": "memory/get", "id": "me73", "view": "log", "limit": 10, "offset": 10}
+get {"path": "memory/get", "id": "me73", "view": "log", "event_id": 123}
 ```
 
 Use an `event_id` printed on a log line for the last call. The default
@@ -631,23 +606,15 @@ Set the link at creation time when the memory exists *because of*
 another ref:
 
 ```python
-put(
-    kind="memory",
-    text="Three-electron pathway — see §2.",
-    tags=["topic:noxrr"],
-    link="pc38",
-    rel="cites",
-)  # chunk handle
+create {"path": "memory/put", "text": "Three-electron pathway — see §2.", "tags": ["topic:noxrr"], "link": "pc38", "rel": "cites"}  # chunk handle
 ```
 
-After the fact, use `link()`:
+After the fact, use `memory/link`:
 
 ```python
-link(kind="memory", id=73, target="pa<id>", rel="related-to")  # ref handle
+create {"path": "memory/link", "id": 73, "target": "pa<id>", "rel": "related-to"}  # ref handle
 
-link(
-    kind="memory", id=73, target="pa<id>", rel="disputes"
-)  # the chen2021critique handle — memory-vs-paper disagreement
+create {"path": "memory/link", "id": 73, "target": "pa<id>", "rel": "disputes"}  # the chen2021critique handle — memory-vs-paper disagreement
    # files disputes, free and non-blocking, not contradicts.
    # (memory<->memory contradicts stays valid.)
 ```
@@ -665,19 +632,7 @@ is the memory (or quest) holding the question; the target is the judged
 source:
 
 ```python
-link(
-    kind="memory",
-    id=73,
-    target="pa<id>",
-    rel="considered",
-    meta={
-        "verdict": "not-useful",   # useful | not-useful | uncertain
-        "reason": "lithium-only; the question is sodium",
-        "depth": "abstract",       # none|metadata|abstract|partial|fulltext|passages
-        "passages": ["pc<id>"],    # optional evidence pins
-        "model": "…", "run": "…",  # optional provenance
-    },
-)
+create {"path": "memory/link", "id": 73, "target": "pa<id>", "rel": "considered", "meta": {"verdict": "not-useful", "reason": "lithium-only; the question is sodium", "depth": "abstract", "passages": ["pc<id>"], "model": "…", "run": "…"}}  # useful | not-useful | uncertain; none|metadata|abstract|partial|fulltext|passages; optional evidence pins; optional provenance
 ```
 
 Rules that bite:
@@ -703,7 +658,7 @@ Rules that bite:
 - If a chunk-grounded edge dies with its chunk (body chunks are replaced
   on re-ingest), the judgment is not lost: it sits in the reopen queue
   as `edge-lost` until re-judged. Removing the edge through the link
-  door (`link(mode='remove')`) is a deliberate withdrawal instead — the
+  door (`memory/link` with `mode="remove"`) is a deliberate withdrawal instead — the
   pair's history rows are stamped `withdrawn` and it leaves the queue,
   even when the edge is already gone (an `edge-lost` orphan). A
   re-judgment retires the older orphans of its pair, so withdrawing
@@ -724,20 +679,20 @@ an explicit `rel='considered'` call records one. Writing the reason:
 ## Where do I see the verdicts, and how does a search skip them?
 
 The ledger — current verdicts, the reopen queue, and the append-only
-judgment history (page it with `args={'limit': 20, 'offset': 20}`; each
+judgment history (page it with `"limit": 20, "offset": 20`; each
 row shows its passages, prompt and revision pins):
 
 ```python
-get(kind="memory", id=73, view="considerations")
+get {"path": "memory/get", "id": 73, "view": "considerations"}
 # a quest scope reads the same ledger:
-get(kind="quest", id="qu<N>", view="considerations")
+get {"path": "quest/get", "id": "qu<N>", "view": "considerations"}
 ```
 
 A novelty search for the same scope consumes the valid `not-useful`
 verdicts across every leg and reports what it excluded:
 
 ```python
-search(kind="paper", q="…", args={"novel_for": "me73"})
+search {"t": "paper", "q": "…", "novel_for": "me73"}
 ```
 
 The quest lit-search tick holds a quest's valid `not-useful` verdicts out
@@ -755,15 +710,11 @@ side too — not just by its own text. A handle is a ref to *something*, so
 one rule covers every kind:
 
 ```python
-put(
-    kind="memory",
-    text="[pa812] free-energy bound mirrors [pt913] clamp circuit.",
-    tags=["topic:thermo"],
-)
+create {"path": "memory/put", "text": "[pa812] free-energy bound mirrors [pt913] clamp circuit.", "tags": ["topic:thermo"]}
 # → related-to links to pa812 and pt913, materialised from the text
 ```
 
-Use a handle mention or an explicit `link` for every held source. If a
+Use a handle mention or an explicit `memory/link` for every held source. If a
 source is outside the corpus, mark it as not held or queue a paper stub.
 
 Write the `[handle]` exactly as a `search` / `get` result printed it
@@ -772,10 +723,10 @@ Write the `[handle]` exactly as a `search` / `get` result printed it
 (`me5` without brackets) is the same mention: it links the same and a
 dead one warns the same. Adding a mention adds the link; editing a
 mention out keeps the link and the receipt hints at the kept edge —
-dropping it is an explicit `link(..., mode='remove')`, never a
+dropping it is an explicit `memory/link` with `mode="remove"`, never a
 rewording side effect (gr826807). This is the lightweight alternative to
-an explicit `link()` — reach for it when the reference lives naturally in
-the prose, and `link()` when it doesn't. See `precis-addressing-help` for
+an explicit `memory/link` — reach for it when the reference lives naturally in
+the prose, and `memory/link` when it doesn't. See `precis-addressing-help` for
 the handle form.
 
 ## Numbers next to citations
@@ -802,19 +753,13 @@ as one.
 ## Distil a Sonar deep-research answer into a note
 ## Save the gist of an expensive cache call
 
-`get(kind='perplexity-research', ...)` returns a long, expensive answer. The
+`get {"path": "perplexity-research/get"}` returns a long, expensive answer. The
 durable distillation is a memory linked back to the cache:
 
 ```python
-get(kind="perplexity-research", q="mechanism of NOxRR")  # populates cache
+get {"path": "perplexity-research/get", "q": "mechanism of NOxRR"}  # populates cache
 
-put(
-    kind="memory",
-    text="Distilled mechanism: three-electron pathway via *NO → *N₂O₂ → N₂.",
-    tags=["SPACE:research", "topic:noxrr", "confidence-moderate"],
-    link="perplexity-research:mechanism-of-noxrr",
-    rel="derived-from",
-)
+create {"path": "memory/put", "text": "Distilled mechanism: three-electron pathway via *NO → *N₂O₂ → N₂.", "tags": ["SPACE:research", "topic:noxrr", "confidence-moderate"], "link": "perplexity-research:mechanism-of-noxrr", "rel": "derived-from"}
 ```
 
 The memory survives the cache's TTL and carries your own framing.
@@ -834,7 +779,7 @@ a finding worth keeping, file it before ending the turn.
    found later". A new memory defaults to `SPACE:research`; choose the
    intended `SPACE:` (`repo-dev` for work on this codebase) before
    reconciling, and scope every search to it:
-   `search(kind='memory', tags=['SPACE:<space>'], q='<the finding>')` for a
+   `search {"t": "memory", "tags": ["SPACE:<space>"], "q": "<the finding>"}` for a
    node carrying the claim. Follow "Memory reconciliation policy":
    - **No-op** — the claim and its evidence are already recorded.
    - **Attach provenance** — the claim is recorded but this fetch is new
@@ -844,7 +789,7 @@ a finding worth keeping, file it before ending the turn.
      `perplexity-research`, `yt` for `youtube`):
 
      ```python
-     link(kind="memory", id="me<N>", target="wb<id>", rel="derived-from")
+     create {"path": "memory/link", "id": "me<N>", "target": "wb<id>", "rel": "derived-from"}
      ```
 
    - **Anchored edit** — a supported correction or later state: edit the
@@ -853,13 +798,13 @@ a finding worth keeping, file it before ending the turn.
      ask before editing; attach nothing until the answer.
    - **Create** — the claim is absent.
 2. **Write** the terse summary memory only on create. Pass the chosen
-   space in `put(tags=["SPACE:<space>", ...])`. Cite the exact cached
+   space in `tags=["SPACE:<space>", ...]` on `memory/put`. Cite the exact cached
    handle using `link=` with `rel="derived-from"`. Attach any additional
-   source with the same relation through `link()`.
+   source with the same relation through `memory/link`.
 3. **Link it in — a new or an unfiled memory.** A matched node is filed
    if it has a live `part-of` parent. Leave space roots as they are.
    Check `Parts:` with
-   a `get(kind='memory', id='me<N>', extent='fisheye+1hop')`. After a
+   a `get {"path": "memory/get", "id": "me<N>", "extent": "fisheye+1hop"}`. After a
    no-op, a provenance-only attach or an anchored edit on a filed node:
    add no hub edge (a second `part-of` parent would split it), and name
    its existing home in the reply. An unfiled match — an earlier write
@@ -872,11 +817,11 @@ a finding worth keeping, file it before ending the turn.
    run a targeted hub or project search before settling:
 
    ```python
-   search(kind="memory", q="<the topic>", tags=["SPACE:<space>", "section:index"])  # hubs
-   search(kind="memory", q="<the project>", tags=["SPACE:<space>"])  # project root
+   search {"t": "memory", "q": "<the topic>", "tags": ["SPACE:<space>", "section:index"]}  # hubs
+   search {"t": "memory", "q": "<the project>", "tags": ["SPACE:<space>"]}  # project root
    ```
 
-   The `put`/`edit` ack's `Next:` lines also name the two nearest hubs.
+   The `memory/put`/`memory/edit` ack's `Next:` lines also name the two nearest hubs.
    In `SPACE:repo-dev` only, a survey or gap-analysis node is also
    `part-of` the prior-art hub `me608724`, besides its topical hub.
    Give the memory ID and its live parent in the reply. For a proposal
@@ -892,16 +837,16 @@ as a machine writer" for the evidence and filing calls.
 Under the machine-writer gate ([[precis-link-help]], "Machine-written
 edges"), use the cached passage itself as evidence. Find a phrase from
 the finding within the stored ref, for example
-`get(kind="web", id="wb<N>", q="<supporting phrase>")`. Take the matching
+`get {"path": "web/get", "id": "wb<N>", "q": "<supporting phrase>"}`. Take the matching
 chunk's ordinal from the passage label and combine it with the exact ref
 handle. A match labelled with `~0` on `wb<N>` gives `wb<N>~0`.
 The same single-ordinal form works with `wx<N>`, `rr<N>` and `yt<N>`.
 
-Keep the whole cached ref as the `derived-from` target. On `link()` and
-the `put(link=…)` creation edge, supply
+Keep the whole cached ref as the `derived-from` target. On `memory/link` and
+the `memory/put` `link=` creation edge, supply
 `meta={'model':…, 'prompt_version':…, 'run_id':…, 'why':…,
 'evidence': ['wb<N>~0']}` using the actual passage selector. Reuse this
-contract for the `part-of` call through `link()`. A garden proposal
+contract for the `part-of` call through `memory/link`. A garden proposal
 receipt means filing is pending until the proposal is applied. Choose
 exactly one hub. `related-to` is human-only, so a second context gets
 no edge — and a `[handle]` mention of it is refused and stops the
@@ -916,7 +861,7 @@ calls write the edges directly.
 than replace, so untag the old value and add the new in one call:
 
 ```python
-tag(kind="memory", id=73, add=["confidence-certain"], remove=["confidence-moderate"])
+create {"path": "memory/tag", "id": 73, "add": ["confidence-certain"], "remove": ["confidence-moderate"]}
 ```
 
 Levels: `confidence-tentative` → `confidence-moderate` →
@@ -931,9 +876,9 @@ carries exactly one `part-of` edge to its subject hub and one type tag
 the thread it applies to with `qualifies` (the thread reads `qualified-by`).
 
 ```python
-link(kind="memory", id="me12", target="me3", rel="part-of")      # me3 = hub
-tag(kind="memory", id="me12", add=["section:gotchas"])
-link(kind="memory", id="me12", target="me40", rel="qualifies")   # me40 = thread
+create {"path": "memory/link", "id": "me12", "target": "me3", "rel": "part-of"}      # me3 = hub
+create {"path": "memory/tag", "id": "me12", "add": ["section:gotchas"]}
+create {"path": "memory/link", "id": "me12", "target": "me40", "rel": "qualifies"}   # me40 = thread
 ```
 
 A detail node takes a unique claim title, one `part-of` to its summary,
@@ -943,32 +888,34 @@ the summary's `qualifies` scope and nearest hub; give the detail node no
 
 A summary node that grows past 8 children becomes a sub-hub (`section:index`), still `part-of` its parent hub; title it per "Title a hub or sub-hub".
 
-`get(kind="memory", id="me3", extent="fisheye+1hop")` on a hub lists every
+`get {"path": "memory/get", "id": "me3", "extent": "fisheye+1hop"}` on a hub lists every
 member on one line (handle, title, hook) — no cap. Other relation groups
 show 8 neighbours. The fisheye shows only the first 4000 characters of a
 body: past that, follow [[how-to-split-memory]] to make it terser or
 preserve the detail in linked nodes before trimming the original.
 
 Search inside one hub or summary node with
-`search(kind="memory", q="pump", args={"under": "me3"})` (short spelling: `scope="me3"`;
+`search {"t": "memory", "q": "pump", "under": "me3"}` (short spelling: `scope="me3"`;
 a numeric memory id works too); add
 `"depth": 1` for direct members, `tags=["section:gotchas"]` to narrow by type.
 
 Two generated outlines (gr631890) replace hand-maintained member lists:
-`get(kind="memory", id="me3", view="toc")` renders the node's part-of
+`get {"path": "memory/get", "id": "me3", "view": "toc"}` renders the node's part-of
 subtree as an indented tree with extracted keywords per line — children
 ordered by `meta.order`, then handle-mention position in the parent
-body, then title; `args={"depth": k}` collapses below a level with
+body, then title; `"depth": "<k>"` collapses below a level with
 subtree counts, `offset=` pages. And
-`search(kind="memory", tags=["spec:*"], view="toc")` renders a tag's
+`search {"t": "memory", "tags": ["spec:*"], "view": "toc"}` renders a tag's
 *forest* — every node carrying the tag whose own `part-of` parents do
 not — one line each with keywords and member count. A trailing `*` on
 a `tags=` entry prefix-matches the tag value inside this view only;
 `view='members'` stays the flat paged listing and pages with
-`args={'offset': N, 'depth': D}`; the footer prints the next call.
+`"offset": "<N>", "depth": "<D>"`; the footer prints the next call.
 The kind's own contents
-is `get(kind="memory", id="/toc")` (or bare `get(kind="memory", view="toc")`):
+is `get {"path": "memory/get", "id": "/toc"}` (or bare `get {"path": "memory/get", "view": "toc"}`):
 every root of the live graph, the same forest render (gr568237).
+
+## The prior-art hub and the Next: block after a write
 
 Named repo-dev hub — **Prior art surveyed** (`me608724`, part-of root
 me474312): one node per external project or group already surveyed as
@@ -979,15 +926,15 @@ gap analysis or filing a new survey; a gap-analysis or survey memory is
 to one hub per node.
 
 ```python
-search(kind='memory', tags=['SPACE:repo-dev'], args={'under': 'me608724'}, q='<group or project>')
+search {"t": "memory", "tags": ["SPACE:repo-dev"], "under": "me608724", "q": "<group or project>"}
 ```
 
-`put` and `edit` on a memory end with a `Next:` block of ready-to-run
+`memory/put` and `memory/edit` end with a `Next:` block of ready-to-run
 calls when a link, type tag or split is missing: the two nearest hubs, up to
-five unlinked gotchas for a thread — and, on a `put` whose
+five unlinked gotchas for a thread — and, on a `memory/put` whose
 `section:threads` title prefix matches a live thread node's, the
-`edit(mode='replace')` call that updates that node instead. No lines
-means the node is in place. `put(..., dry_run=True)` returns that block
+`memory/edit` call with `mode="replace"` that updates that node instead. No lines
+means the node is in place. `memory/put` with `dry_run=True` returns that block
 before anything is written (`id='<new>'` stands for the new memory), plus
 the three nearest memories in the same `SPACE:` by embedding distance, a
 `near-duplicate meN (0.05) — edit it instead?` line under 0.08, and a
@@ -999,33 +946,33 @@ choices between two memories:
 
 ## The live-threads roster
 
-The live-threads roster is `get(kind='memory', id='/threads')`: top-level
+The live-threads roster is `get {"path": "memory/get", "id": "/threads"}`: top-level
 `section:threads` nodes of `SPACE:repo-dev` edited in the last 14 days,
 newest first, each with its handle and `Left:` line; older ones are
-counted in the footer. Widen the window with `args={'days': 30}`.
+counted in the footer. Widen the window with `"days": 30`.
 
 ## Memories under review or with stalled processing
 
-`get(kind='memory', id='/review')` is the lint/health view. "Under
+`get {"path": "memory/get", "id": "/review"}` is the lint/health view. "Under
 review" lists live memories carrying an open `memory-review` todo or an
 open `raises-concern-about` gripe, each with the todo or gripe handle and
 date. "Processing outstanding" checks the 50 most recently edited
-memories that have sat untouched for at least `args={'hours': N}`
+memories that have sat untouched for at least `"hours": "<N>"`
 (default 6) and names the ones whose `view='processing'` report still has
 an outstanding stage, with the stage and since when plus the follow-up
 call. A fresh write is expected to be pending — lower the floor to see
 it:
 
 ```python
-get(kind='memory', id='/review', args={'hours': 0})
+get {"path": "memory/get", "id": "/review", "hours": 0}
 ```
 
 ## A `section:` tag was refused — the type set is closed per space
 ## Register a new `section:` type
 
 The type set is closed per space: it is the `section:<name>` values the
-space's root hub (no parent, other hubs under it) names in its body. `put`,
-`tag` and `edit` refuse any other value with `[error:BadInput]` listing the set; a
+space's root hub (no parent, other hubs under it) names in its body. `memory/put`,
+`memory/tag` and `memory/edit` refuse any other value with `[error:BadInput]` listing the set; a
 space whose root names none stays open. A new type is an edit of the root
 node's body, not a tag.
 
@@ -1034,13 +981,13 @@ and the root node's handle. Pick a registered type, or register the new
 one by naming it in the root's body and then tag:
 
 ```python
-edit(kind="memory", id="me1", mode="append", text=" Rulings carry section:rulings.")  # me1 = root hub
-tag(kind="memory", id="me12", add=["section:rulings"])
+create {"path": "memory/edit", "id": "me1", "mode": "append", "text": " Rulings carry section:rulings."}  # me1 = root hub
+create {"path": "memory/tag", "id": "me12", "add": ["section:rulings"]}
 ```
 
 Removing an unregistered value a node already carries is not refused:
-`tag(kind="memory", id="me12", remove=["section:rulings"], add=["section:workflow"])`.
-`edit` checks the node's stored tags, so a node still carrying an
+`create {"path": "memory/tag", "id": "me12", "remove": ["section:rulings"], "add": ["section:workflow"]}`.
+`memory/edit` checks the node's stored tags, so a node still carrying an
 unregistered `section:` value cannot be edited until that tag is removed.
 An `OPEN:section:x` spelling is checked like `section:x`. Operators list
 offenders with `precis memory audit-sections` (read-only).
@@ -1062,17 +1009,17 @@ their own `Spec:` / `Programme:` / claim titles.
 - Apply "Memory reconciliation policy" first: an unchanged claim is a
   no-op; unexplained conflicts remain unresolved. **Same claim, supported new
   state** → edit the node you have: an anchored
-  `edit(mode='find-replace', find='old', text='new')` for one span, or
-  `edit(mode='replace', text='…')` to rewrite the whole body. The id and
+  `create {"path": "memory/edit", "id": "<id>", "mode": "find-replace", "find": "old", "text": "new"}` for one span, or
+  `create {"path": "memory/edit", "id": "<id>", "mode": "replace", "text": "<text>"}` to rewrite the whole body. The id and
   its explicit links stay; generated mention links follow the new prose.
   The old body stays readable in `view='log'`.
-- **Replaced by a different node** → `link(rel='supersedes')` from the
+- **Replaced by a different node** → `create {"path": "memory/link", "id": "<new>", "target": "<old>", "rel": "supersedes"}` from the
   new node to the old, then dry-run the delete, fix the listed nodes,
   and retire. A successor can be any kind; pass its full handle as
-  `args={'superseded_by': '<handle>'}` when there is no edge.
+  `"superseded_by": "<handle>"` when there is no edge.
 - **`section:threads` resume nodes** — one per campaign. First body line
   is `Left: <what remains>` (`Left: none` when done); rewrite it in place
-  at each resume or compact rather than `put`-ing a fresh node. The daily
+  at each resume or compact rather than `memory/put`-ing a fresh node. The daily
   sweep retires `Left: none` nodes and superseded ones; a node untouched
   14 days is not retired — the sweep raises an `ask-user` todo (options
   `extend` / `retire` / `transfer`, see [[precis-architecture-help]])
@@ -1082,14 +1029,14 @@ their own `Spec:` / `Programme:` / claim titles.
   named and the decision re-raised.
 
 ```python
-delete(kind='memory', id='me42', dry_run=True)
+destroy {"path": "memory/delete", "id": "me42", "dry_run": true}
 # Rewrite each listed sentence to state the current truth, using its edit call.
-delete(kind='memory', id='me42', args={'superseded_by': 'me77'})
+destroy {"path": "memory/delete", "id": "me42", "superseded_by": "me77"}
 ```
 
 The preview finds prose mentions through the word index at any corpus
 size, even without links. With no successor,
-live claims refuse retirement unless `args={'force': True}` is explicit;
+live claims refuse retirement unless `"force": true` is explicit;
 dated history mentions are listed but exempt. A retired handle redirects
 to its successor; `view='retired'` reads the tombstone (`view='audit'`
 on a memory handle reads the same tombstone). Full recipe:
@@ -1098,20 +1045,20 @@ on a memory handle reads the same tombstone). Full recipe:
 ## Compact or split a memory without losing its context
 
 Before compacting or splitting, read the full body and
-`get(kind='memory', id=N, view='links')`. Review each edge's disposition:
+`get {"path": "memory/get", "id": "<N>", "view": "links"}`. Review each edge's disposition:
 keep it on this node, link it from the appropriate child, or deliberately
 drop it. Preserve evidence and provenance links even when the shortened
 body no longer names their handles. A body edit adds generated
 `related-to` mention edges for new mentions and keeps every existing
 edge: an edge whose mention you edited out stays, and the receipt hints
-at it. Dropping a link is always an explicit `link(..., mode='remove')`,
+at it. Dropping a link is always an explicit `memory/link` with `mode="remove"`,
 never a rewording side effect (gr826807).
 
 Preview an anchored rewrite with `dry_run=True` (or `ops=[...]` plus
 `dry_run=True`). The receipt's `Links:` section lists additions by
 relation and handle and labels generated versus explicit/provenance
 edges; the keep-hint names each kept edge whose mention the edit
-removed, with the `link(..., mode='remove')` call that drops it.
+removed, with the `memory/link` with `mode="remove"` call that drops it.
 Unchanged links produce no section. A whole-body `mode='replace'` takes
 `dry_run=True` too — the preview diffs the old body against the new one,
 and a metadata-only edit (no `text=`) previews the patch keys and title.
@@ -1124,7 +1071,7 @@ context), and compare with the dispositions you chose. For a split, do
 this on the parent and every child: a child gets its `part-of` edge and
 the evidence/scope edges its claim needs. Finish any explicit relinking
 before retiring a source node. A kept edge the compaction meant to lose
-goes with the hint's `link(..., mode='remove')` call; a retired target
+goes with the hint's `memory/link` with `mode="remove"` call; a retired target
 must be live again before a re-add can succeed. Receipts do not block
 edits or provide undo/reviewed apply.
 
@@ -1139,15 +1086,12 @@ less"; recall and `+recall` stay inside one `SPACE:`, so scratch never
 leaks into research or repo-dev recall.
 
 ```python
-put(kind="memory", text="probe: does the embedder see 'quokka'?",
-    tags=["SPACE:scratch"])
+create {"path": "memory/put", "text": "probe: does the embedder see 'quokka'?", "tags": ["SPACE:scratch"]}
 # Default TTL is 7 days from the last touch. Per-node override:
-put(kind="memory", text="keep this draft until the round closes",
-    tags=["SPACE:scratch"], meta={"expires": "30d"})   # or an ISO date
+create {"path": "memory/put", "text": "keep this draft until the round closes", "tags": ["SPACE:scratch"], "meta": {"expires": "30d"}}   # or an ISO date
 # Working notes for one task: name the owner and the clock keys to its
 # close, not the wall.
-put(kind="memory", text="dead end: pool recycle did not fix it",
-    tags=["SPACE:scratch", "scratch-for:td606756"])
+create {"path": "memory/put", "text": "dead end: pool recycle did not fix it", "tags": ["SPACE:scratch", "scratch-for:td606756"]}
 ```
 
 A `scratch-for:<handle>` open tag — `td<N>` for a todo, `gr<N>` for a
@@ -1164,21 +1108,18 @@ the node keeps the 7-day default.
 
 **Task-scoped scratch.** When several builds run concurrently, a plain
 `SPACE:scratch` node is one shared bucket — every task's probes show up
-in every other task's recall. Own your scratch: `args={'scratch_for':
-'td<T>'}` on put stamps `SPACE:scratch` + `scratch-for:td<T>` (the
+in every other task's recall. Own your scratch: `"scratch_for": "td<T>"` on put stamps `SPACE:scratch` + `scratch-for:td<T>` (the
 owner tag, `td<N>`/`gr<N>` — the task the agents share) in one call:
 
 ```python
-put(kind="memory", text="probe: ring filter tags dim — 2nd hop path",
-    args={"scratch_for": "td575121"})
+create {"path": "memory/put", "text": "probe: ring filter tags dim — 2nd hop path", "scratch_for": "td575121"}
 ```
 
 Read scoped the same way — the owner tag ANDs with the space:
 
 ```python
-search(kind="memory", tags=["SPACE:scratch", "scratch-for:td575121"])  # this task's scratch only
-get(kind="memory", id="me<N>", extent="fisheye+1hop+recall",
-    args={"ring": {"space": "scratch", "tags": ["scratch-for:td575121"]}})  # ring + recall narrowed
+search {"t": "memory", "tags": ["SPACE:scratch", "scratch-for:td575121"]}  # this task's scratch only
+get {"path": "memory/get", "id": "me<N>", "extent": "fisheye+1hop+recall", "ring": {"space": "scratch", "tags": ["scratch-for:td575121"]}}  # ring + recall narrowed
 ```
 
 A `scratch_for` call can't combine with another `SPACE:` value or a
@@ -1192,7 +1133,7 @@ exempt from the thread-expiry rules, so an `expires` override holds even
 on a scratch thread node (a second `SPACE:` value returns it to thread
 rules). Editing a scratch node renews its
 default TTL only when `expires` is unset. Retagging the node out of the
-space (`tag(remove=['SPACE:scratch'], add=['SPACE:research'])`) takes it
+space (`create {"path": "memory/tag", "id": "<id>", "remove": ["SPACE:scratch"], "add": ["SPACE:research"]}`) takes it
 out of the sweep. `section:index` hubs are exempt even when scratch-tagged.
 Retirement is the normal soft delete — `view='retired'` reads the
 tombstone.
@@ -1204,18 +1145,18 @@ turn. Tag them sticky:
 
 ```python
 # Pin to this thread
-tag(kind="memory", id=42, add=["sticky:thread"])
+create {"path": "memory/tag", "id": 42, "add": ["sticky:thread"]}
 
 # Pin globally — visible in every conv
-tag(kind="memory", id=42, add=["sticky:global"])
+create {"path": "memory/tag", "id": 42, "add": ["sticky:global"]}
 
 # Unpin
-tag(kind="memory", id=42, remove=["sticky:thread"])
+create {"path": "memory/tag", "id": 42, "remove": ["sticky:thread"]}
 ```
 
-**No TTL — the `tag()` verb doesn't accept `ttl_days=`.** A sticky
+**No TTL — `memory/tag` doesn't accept `ttl_days=`.** A sticky
 tag persists until you `remove=` it; nothing auto-expires it.
-(Don't confuse this with `tag(kind='memory', add=['DREAM:...'])` —
+(Don't confuse this with `create {"path": "memory/tag", "add": ["DREAM:..."]}` —
 a different, system-only axis.) **Memory survives forever** either
 way: the sticky tag is view-state on top of the memory, not a
 lifetime — unpinning drops it from the per-turn preamble but the
@@ -1234,22 +1175,15 @@ corpus source — a claim pinned to *one* source is a `finding` instead,
 see `precis-finding-help`), `tags=['kind:inference']` for a reasoning
 step that combines premises into a conclusion. An inference carries
 `meta.rule` (the operator, e.g. `'and-intro'`) and `meta.warrant`
-(free-text "why this step holds") — accepted on `put()` and `edit()`:
+(free-text "why this step holds") — accepted on `memory/put` and `memory/edit`:
 
 ```python
-put(
-    kind="memory",
-    text="...",
-    tags=["kind:inference"],
-    rule="and-intro",
-    warrant="both premises hold under the same ambient",
-)
+create {"path": "memory/put", "text": "...", "tags": ["kind:inference"], "rule": "and-intro", "warrant": "both premises hold under the same ambient"}
 
-edit(kind="memory", id=501, warrant="refined: …")  # no text= required
+create {"path": "memory/edit", "id": 501, "warrant": "refined: …"}  # no text= required
 ```
 
-Read the proof tree with `get(kind='memory', id=<inference-or-lemma-id>,
-view='argument')` — premises, rule/warrant, conclusion, plus two graph-only
+Read the proof tree with `get {"path": "memory/get", "id": "<inference-or-lemma-id>", "view": "argument"}` — premises, rule/warrant, conclusion, plus two graph-only
 flags (a premise citing a retracted/concerned source; an inherited,
 unaddressed caveat). Full workflow: `precis-argument-help`.
 
@@ -1262,7 +1196,7 @@ Memory accepts five closed UPPERCASE axes:
   development knowledge, `personal` is reserved, and `scratch` is the
   opt-in throwaway space (see "Scratch memories" below).
 - `DREAM:` (`consolidated` / `speculative` / `acquire`) — provenance;
-  `consolidated` and `acquire` are system-set: `tag()` refuses to add
+  `consolidated` and `acquire` are system-set: `memory/tag` refuses to add
   them. `speculative` remains author-writable for low-confidence hunches.
 - `MOVE:` (`analogy` / `contradiction` / `critique` / `extension` /
   `transfer` / `other` / `unknown` / `n-a`) — the argument-move
@@ -1270,7 +1204,7 @@ Memory accepts five closed UPPERCASE axes:
   `DREAM:speculative` hunches, an author-set value survives it.
 - `STALE:retracted-premise` — system-set when an inference's source
   carries `retracts` / `raises-concern-about`; recomputed as edges change.
-  `tag()` refuses to add or remove `STALE:` tags.
+  `memory/tag` refuses to add or remove `STALE:` tags.
 - `AUDIT:` — write checks set `ungrounded-number`, `grab-bag`,
   `unanchored-plan`, `old-sha`, `history-density`, `missing-route`,
   `title-shape` or `notation` (title/body breaks [[precis-notation-canon]];
@@ -1280,24 +1214,24 @@ Memory accepts five closed UPPERCASE axes:
   separate reject option above.
 
 A clean rewrite clears only system-set audit flags; hand-set flags stay.
-`missing-route` is also re-checked when `link` adds or removes a
+`missing-route` is also re-checked when `memory/link` adds or removes a
 `cites`/`derived-from` edge, with no body write — including a `cited-by`
 written from the evidence side (any link door re-derives the flag). To
 re-run every AUDIT
 detector on one node without rewriting it — e.g. a flag that went stale
 when its inputs moved outside a body write — use
-`edit(kind='memory', id=<n>, mode='audit')` (`id=[...]` sweeps a list;
+`create {"path": "memory/edit", "id": "<n>", "mode": "audit"}` (`id=[...]` sweeps a list;
 `dry_run=True` reports findings and writes nothing). It writes no body,
 so it is exempt from the stored-`section:` refusal that gates content
 edits — a node carrying an unregistered value can still be re-audited. An
 `AUDIT:`-tagged search names this door in its `Next:` block.
 Unavailable checks preserve their flags, including `old-sha` when Git
-cannot be queried. Preview a grab-bag with `put(..., dry_run=True)` or an
+cannot be queried. Preview a grab-bag with `memory/put` with `dry_run=True` or an
 anchored edit's `dry_run=True` to see proposed atomic titles; these are
 suggestions, not writes. Whole-body `mode='replace'` takes `dry_run=True`
 as well.
 
-`search(kind='memory', view='count', args={'group_by': 'tag:SPACE'})`
+`search {"t": "memory", "view": "count", "group_by": "tag:SPACE"}`
 counts every live memory per space; untagged nodes land in an
 `(untagged)` bucket so the buckets sum to the total. `group_by:
 'touched'` instead splits counts by last-touched — `<=7d` / `<=30d` /
@@ -1343,21 +1277,20 @@ ruling me564176.
 
 A ruling is a memory tagged `ruling`: a temporary patch on the
 documented system, integrated into skills/spec and then archived. Its
-meta (`put(meta=…)` / `edit(args={'meta': …})`, only on a `ruling`
-node — `tag`'s `meta=` is a todo-only door and refuses here): `ruled_by`,
+meta (`memory/put` `meta=…` / `memory/edit` `meta=…`, only on a `ruling`
+node — `todo/tag`'s `meta=` is a todo-only door and refuses here): `ruled_by`,
 `ruled_on` (ISO date, unset unless supplied in meta), `status` (`in-force` default,
 `absorbed` = integrated, `archived` = moot, `retired` = won't-do),
 `review_by` (ISO date). On create, `review_by` defaults to 14 days after the
 later of `ruled_on` and today (UTC), or 14 days after today if `ruled_on` is
 unset. The status lives in meta only; writing it drops a leftover
 `status:<v>` tag. Link what a
-ruling governs with `link(kind='memory', id=<ruling>, target='todo:N',
-rel='related-to', meta={'rel_intent': 'decides'})`.
+ruling governs with `create {"path": "memory/link", "id": "<ruling>", "target": "todo:N", "rel": "related-to", "meta": {"rel_intent": "decides"}}`.
 
 ```python
-search(kind="memory", tags=["ruling"], view="rulings")                    # in force
-search(kind="memory", tags=["ruling"], view="rulings", args={"status": "*"})  # all
-edit(kind="memory", id=N, args={"meta": {"status": "absorbed"}})          # integrated
+search {"t": "memory", "tags": ["ruling"], "view": "rulings"}                    # in force
+search {"t": "memory", "tags": ["ruling"], "view": "rulings", "status": "*"}  # all
+create {"path": "memory/edit", "id": "<N>", "meta": {"status": "absorbed"}}          # integrated
 ```
 
 The view groups by status, rulings due within 3 days (or overdue)
@@ -1371,7 +1304,7 @@ text mentions in lexical, verbatim, literal, and hybrid search.
 ## A recalled memory misled me
 ## Fix or escalate a stale memory
 
-**One line is enough.** `put(kind='gripe', text='fix: me123 (<what is wrong>)')`
+**One line is enough.** `create {"path": "gripe/put", "text": "fix: me123 (<what is wrong>)"}`
 files a memory complaint; see [[precis-gripe-help]] §A memory complaint is
 a plain gripe. Triage routes it to the gardener, which reviews only the
 memories a `fix: me<N> (<what is wrong>)` line names; a handle mentioned
@@ -1384,16 +1317,8 @@ involved handle, including entity refs of other kinds. Pass `link=` to
 create an edge; handles in gripe text alone do not create links.
 
 ```python
-put(kind='gripe', args={'project': 'memory'},
-    link='me123', rel='raises-concern-about',
-    text='memory: export notes disagree\n'
-         'Goal: choose the current export format.\n'
-         'Route: search export -> me123 said CSV; '
-         'export hub -> me456 said JSON.\n'
-         'Which is right: unknown; I have not checked the source yet.\n'
-         'fix: me123 (says CSV; me456 says JSON)\n'
-         'fix: me456 (says JSON; me123 says CSV)')
-link(kind='gripe', id=G, target='me456', rel='raises-concern-about')
+create {"path": "gripe/put", "project": "memory", "link": "me123", "rel": "raises-concern-about", "text": "memory: export notes disagree\nGoal: choose the current export format.\nRoute: search export -> me123 said CSV; export hub -> me456 said JSON.\nWhich is right: unknown; I have not checked the source yet.\nfix: me123 (says CSV; me456 says JSON)\nfix: me456 (says JSON; me123 says CSV)"}
+create {"path": "gripe/link", "id": "<G>", "target": "me456", "rel": "raises-concern-about"}
 ```
 
 Use the returned gripe ID for `G`; link each additional involved ref likewise.
@@ -1410,9 +1335,8 @@ anchor and date; preserve unrelated facts and history. Hold and ask on a
 `trust_origin='human'` node.
 
 ```python
-edit(kind='memory', id=N, find='old claim', text='verified claim, anchor, date',
-     reason='misled: <what was wrong; evidence checked>')
-get(kind='memory', id=N)
+create {"path": "memory/edit", "id": "<N>", "find": "old claim", "text": "verified claim, anchor, date", "reason": "misled: <what was wrong; evidence checked>"}
+get {"path": "memory/get", "id": "<N>"}
 ```
 
 `reason=` lands first in the edit's log line (`view='log'`). Resolve a
@@ -1424,12 +1348,7 @@ If evidence cannot settle it, keep the gripe open and ask through a review
 todo linked to it; name the disputed memories and what was checked:
 
    ```python
-   put(kind='todo', text='review memory me<N>: <the claim in doubt>',
-       body='Misled me: <what>. Found so far: <findings>. Looked at: <where>. '
-            'Brief: get(kind="skill", id="precis-memory-help"), section '
-            '"Working a memory-review todo".',
-       tags=['memory-review'], meta={'llm_tier': 'opus'},
-       link='gripe:G', rel='raises-concern-about')
+   create {"path": "todo/put", "text": "review memory me<N>: <the claim in doubt>", "body": "Misled me: <what>. Found so far: <findings>. Looked at: <where>. Brief: skill precis-memory-help, section \"Working a memory-review todo\".", "tags": ["memory-review"], "meta": {"llm_tier": "opus"}, "link": "gripe:G", "rel": "raises-concern-about"}
    ```
 
 Also link the todo to each disputed memory with `raises-concern-about`.
@@ -1438,12 +1357,11 @@ Nothing changes ranking.
 ## Working a memory-review todo
 
 You are the planner on a todo tagged `memory-review`; it links to the memory
-in doubt. Read the memory (`get(kind='memory', id=N, extent='fisheye+1hop')`)
+in doubt. Read the memory (`get {"path": "memory/get", "id": "<N>", "extent": "fisheye+1hop"}`)
 and its log, then verify against the repo through the python kind
-(`get(kind='python', id='main::<qualname>')`, `search(kind='python',
-mode='pattern', q=…)`) and the other precis kinds. For a linked memory gripe,
+(`get {"path": "python/get", "id": "main::<qualname>"}`, `search {"t": "python", "mode": "pattern", "q": "<q>"}`) and the other precis kinds. For a linked memory gripe,
 follow [[precis-fix-memory-gripe-help]]: classify the disagreement, repair
-with a direct anchored `edit` (`reason='misled: …'`) and a read-back, then
+with a direct anchored `memory/edit` (`reason='misled: …'`) and a read-back, then
 replay the routes. Ask for evidence when the
 claim cannot be verified and preserve still-true claims.
 
@@ -1461,13 +1379,11 @@ contradiction, leaves the review unsettled.
 
 When the review is settled:
 
-1. Check `get(kind='memory', id=N, view='links')` for an earlier closed
+1. Check `get {"path": "memory/get", "id": "<N>", "view": "links"}` for an earlier closed
    `memory-review` todo on the same memory. Read its findings and note
    any relevant prior review in your closing comment.
 2. If the claim checked out unchanged, record the review:
-   `edit(kind='memory', id=N, mode='trust', args={'trust': {'confidence':
-   'considered', 'reason': 'kg-review:<model>:<YYYY-MM-DD>:ok',
-   'expected_sha': '<sha from the trust line>'}})`.
+   `create {"path": "memory/edit", "id": "<N>", "mode": "trust", "trust": {"confidence": "considered", "reason": "kg-review:<model>:<YYYY-MM-DD>:ok", "expected_sha": "<sha from the trust line>"}}`.
    Use your reviewing model, the UTC review date and the SHA of the
    content you checked. For a repair, verify the updated content and use
    its SHA with the `fixed` verdict — `ok|fixed` is the verdict token at
@@ -1476,23 +1392,21 @@ When the review is settled:
    review-due and fresh-review checks read.
 3. Summarize what you checked, the evidence and any change you made. The
    done-tag is enforced: `STATUS:done` is refused while any linked live
-   memory lacks a current `kg-review` stamp, and an `edit` after stamping
+   memory lacks a current `kg-review` stamp, and a `memory/edit` after stamping
    voids it — restamp the new sha first. When the stamp succeeded, or
    step 2 was skipped because the repo check could not run, close — with
    the stamp:
-   `put(kind='todo', id=<this todo>, text=<review comment>, tags=['STATUS:done'])`.
+   `create {"path": "todo/put", "id": "<this todo>", "text": "<review comment>", "tags": ["STATUS:done"]}`.
    With step 2 skipped, the comment records the corroborating evidence
-   and the close is the tag call — a `put` close cannot carry `reason=`:
+   and the close is the tag call — a `todo/put` close cannot carry `reason=`:
 
    ```python
-   put(kind='todo', id=<this todo>, text='<review comment, repo check not run: why>')
-   tag(kind='todo', id=<this todo>, add=['STATUS:done'],
-       reason='repo-check-unavailable: <why>')
+   create {"path": "todo/put", "id": "<this todo>", "text": "<review comment, repo check not run: why>"}
+   create {"path": "todo/tag", "id": "<this todo>", "add": ["STATUS:done"], "reason": "repo-check-unavailable: <why>"}
    ```
 
 Still unsettled → append your findings to the todo body, then yield
-`tag(kind='todo', id=<this todo>, add=['ask-user:<the open
-question>'])` — the planner's human-input yield: it surfaces the todo
+`create {"path": "todo/tag", "id": "<this todo>", "add": ["ask-user:<the open question>"]}` — the planner's human-input yield: it surfaces the todo
 on the owner's asks list and takes it out of planner dispatch until the
 answer lands back in the todo body (`precis-todo-tree-help`). Not
 `waiting-for:reto`: a mid-task block on a reply is `ask-user`; the
@@ -1569,4 +1483,4 @@ to change human-origin nodes.
 
 ## Bound the result shape
 
-For `get`, `args={'page_size': 3}` bounds `view='members'` and `view='toc'` pages; continue with the returned offset. For `view='log'` or `view='considerations'`, page_size aliases limit. Other views refuse page_size; use the log view with offset/limit to page history.
+For `memory/get`, `"page_size": 3` bounds `view='members'` and `view='toc'` pages; continue with the returned offset. For `view='log'` or `view='considerations'`, page_size aliases limit. Other views refuse page_size; use the log view with offset/limit to page history.

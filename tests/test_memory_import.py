@@ -406,8 +406,8 @@ def test_live_threads_cut_at_14_days_newest_first_with_older_count(
         "## Live threads (edited ≤14 days)",
         f"- {h_new} Fresh — Left: ship it",
         f"- {h_mid} Mid — Left: wait",
-        "(+2 older thread nodes: search(kind='memory', "
-        "tags=['SPACE:repo-dev','section:threads']))",
+        '(+2 older thread nodes: search {"t": "memory", "tags": ["SPACE:repo-dev", "section:threads"]}'
+        ")",
     ]
     wide = render_memory_index(store, days=30)
     assert "Old —" in wide and "(+1 older thread nodes" in wide

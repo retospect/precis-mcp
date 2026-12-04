@@ -12,6 +12,7 @@ from precis.dispatch import Hub
 from precis.errors import BadInput, NotFound, ResultBudgetExceeded
 from precis.handlers.paper import _parse_paper_id
 from precis.handlers.presentation import PresentationHandler, _parse_pres_id
+from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from precis.store import Store
 from precis.store.types import ChunkInsert
@@ -56,17 +57,20 @@ def _register_budget_deck(runtime: PrecisRuntime, texts: list[str]) -> None:
 def test_runtime_id_hint_preserves_whole_slide_and_continuation(
     runtime_stateless: PrecisRuntime, monkeypatch: pytest.MonkeyPatch, fold: bool
 ) -> None:
-    monkeypatch.setenv("PRECIS_MAX_BODY_BYTES", "600")
+    # 600 bytes held block ~0 plus the old-form continuation line; the
+    # contract-v1 text of that line is 11 bytes longer.
+    budget = 600 + 11
+    monkeypatch.setenv("PRECIS_MAX_BODY_BYTES", str(budget))
     monkeypatch.delenv("PRECIS_TOOL_RESULT_CONTEXT_BYTES", raising=False)
     _register_budget_deck(runtime_stateless, ["x" * 450] * 3)
     body, is_error = runtime_stateless.dispatch_with_status(
         "get", {"kind": "pres", "id": "pr123/full\t8kB"}, fold=fold
     )
     assert not is_error, body
-    assert len(body.encode("utf-8")) <= 600
+    assert len(body.encode("utf-8")) <= budget
     assert re.findall(r"^## slide ~(\d+)$", body, re.M) == ["0"]
     assert "## slide ~0\n" + "x" * 450 + "\n\n" in body
-    assert "next: get(kind='pres', id='pr123~1..2')" in body
+    assert 'next: get {"path": "pres/get", "id": "pr123~1..2"}' in body
     assert "[info] id 'pr123/full\\t8kB' read as 'pr123/full'" in body
     assert body.count("… truncated:") == 1
     assert "search(" not in body
@@ -103,7 +107,7 @@ def test_runtime_hint_repaginating_previously_complete_deck(
     assert len(body.encode("utf-8")) <= 600
     assert re.findall(r"^## slide ~(\d+)$", body, re.M) == ["0"]
     assert "## slide ~0\n" + "x" * 260 + "\n\n" in body
-    assert "next: get(kind='pres', id='pr123~1..1')" in body
+    assert 'next: get {"path": "pres/get", "id": "pr123~1..1"}' in body
     assert "read as 'pr123/full'" in body
 
 
@@ -195,7 +199,7 @@ def test_runtime_continuation_walk_has_every_slide_once(
         seen.extend(positions)
         page_count += 1
         continuation = re.search(
-            r"^next: get\(kind='pres', id='([^']+)~(\d+)\.\.(\d+)'\)$",
+            r'^next: get \{"path": "pres/get", "id": "([^"]+)~(\d+)\.\.(\d+)"\}$',
             body,
             re.M,
         )
@@ -258,9 +262,9 @@ def test_continuation_uses_actual_sparse_positions(
     )
     handler = PresentationHandler(hub=Hub(store=store))
     body = handler.get(id=f"pr{ref.id}/full").body
-    assert f"next: get(kind='pres', id='pr{ref.id}~7..11')" in body
+    assert f"next: {render_verb('get', 'pres', id=f'pr{ref.id}~7..11')}" in body
     body = handler.get(id=f"pr{ref.id}~7..11").body
-    assert f"next: get(kind='pres', id='pr{ref.id}~11..11')" in body
+    assert f"next: {render_verb('get', 'pres', id=f'pr{ref.id}~11..11')}" in body
     assert "truncated" not in handler.get(id=f"pr{ref.id}~11..11").body
 
 

@@ -6,7 +6,6 @@ no git, no claude is ever spawned.
 
 from __future__ import annotations
 
-import ast
 import contextlib
 import hashlib
 import http.client
@@ -1443,7 +1442,7 @@ def test_brief_render_takes_newest_brief_or_handoff(seams: dict[str, Any]) -> No
     # (the deny list names scripts/ship as a path; the steps never do)
     assert "ship" not in tail
     assert "add=['STATUS:done']" not in brief
-    assert "put(kind='todo', id=42" not in brief
+    assert 'create {"path": "todo/put", "id": 42' not in brief
 
 
 def test_brief_states_the_one_turn_rule() -> None:
@@ -1703,17 +1702,21 @@ def test_generator_brief_creates_children_and_never_lands(
     tree = _job_tree(tmp_path, 42)
     brief = (tree / "scratch" / "brief.md").read_text(encoding="utf-8")
     assert "Split it." in brief
-    assert "put(kind='todo', text=..., body=..., meta={'llm_tier': None" in brief
-    assert "args={'parent_id': 42}" in brief
+    assert (
+        'create {"path": "todo/put", "text": "<text>", "body": "<body>", "meta": {"llm_tier": null'
+        in brief
+    )
+    assert '"parent_id": 42}' in brief
     # gr549046: the close pins each run_slice child's model in meta.op,
     # naming the lane's accepted ids.
     assert "'op': {'type': 'run_slice'" in brief
     assert "'model': '<id>'" in brief
     assert "'effort': '<low|medium|high>'" in brief
     assert "claude-sonnet-5-5" in brief
-    assert "get(kind='gripe', id='gr<N>')" in brief
+    assert 'get {"path": "gripe/get", "id": "gr<N>"}' in brief
     assert "Each put receipt starts with `created todo td<N>`" in brief
-    assert "rel='blocked-by'" in brief
+    assert 'create {"path": "todo/link", "id": "td<waiting id>"' in brief
+    assert '"rel": "blocked-by"' in brief
     assert "Do not tag this todo done: the dispatcher closes it" in brief
     # no land steps: no ship, no landed comment, no STATUS:done instruction
     assert "scripts/ship --quick" not in brief
@@ -1756,7 +1759,7 @@ def test_reviewer_brief_posts_one_verdict_and_mints_nothing(
     assert "git show" in tail
     # not the slicer's closing
     assert "create the child todos" not in brief
-    assert "args={'parent_id': 42}" not in brief
+    assert '"parent_id": 42' not in brief
     assert "scripts/ship --quick" not in brief
     assert "add=['STATUS:done']" not in brief
     # the grammar it names is the one the tick parses
@@ -1839,7 +1842,7 @@ def test_analyst_brief_posts_one_analysis_and_mints_nothing(
     assert "Do not land" in tail
     # neither the slicer's nor the reviewer's closing
     assert "create the child todos" not in brief
-    assert "args={'parent_id': 42}" not in brief
+    assert '"parent_id": 42' not in brief
     assert "review: LAND" not in brief
     assert "scripts/ship --quick" not in brief
     assert "add=['STATUS:done']" not in brief
@@ -1937,24 +1940,18 @@ def test_generator_close_links_not_prose_and_house_title() -> None:
 
 
 def test_generator_close_includes_valid_dependency_link() -> None:
+    """The brief's link recipe is one runnable call (td843472): a todo link
+    with both ids as handles and the dependency relation."""
+    from precis.mcpd.calls import extract
+
     brief = "\n".join(run_slice._generator_close(5))
-    example = re.search(r"`(link\([^`]+\))`", brief)
-    assert example is not None
-    call = ast.parse(
-        example[1].replace("<waiting id>", "12").replace("<prerequisite id>", "34"),
-        mode="eval",
-    ).body
-    assert isinstance(call, ast.Call)
-    assert isinstance(call.func, ast.Name)
-    assert call.func.id == "link"
-    assert not call.args
-    assert len(call.keywords) == 4
-    assert {kw.arg: ast.literal_eval(kw.value) for kw in call.keywords} == {
-        "kind": "todo",
-        "id": "td12",
-        "target": "td34",
-        "rel": "blocked-by",
-    }
+    filled = brief.replace("<waiting id>", "12").replace("<prerequisite id>", "34")
+    links = [
+        (tool, params)
+        for _span, tool, path, params in extract(filled)
+        if path == "todo/link"
+    ]
+    assert links == [("create", {"id": "td12", "target": "td34", "rel": "blocked-by"})]
 
 
 def test_generator_close_pins_child_model_in_meta() -> None:
@@ -5396,13 +5393,16 @@ def test_render_brief_read_mcp_paragraphs() -> None:
     }
     reader = run_slice.render_brief(**kw, read_mcp="reader")
     assert "read-only precis MCP (get and search)" in reader
-    assert "search(kind='python', mode='pattern', q='<name>')" in reader
-    assert "get(kind='python', id='main::<qualname>', view='source')" in reader
+    assert 'search {"t": "python", "mode": "pattern", "q": "<name>"}' in reader
+    assert (
+        'get {"path": "python/get", "id": "main::<qualname>", "view": "source"}'
+        in reader
+    )
     # gr741695: an attempt's clone is not a linked worktree, so the python
     # kind never indexes it: no ``wt-slice-td<id>`` id is promised
     assert "wt-slice-td" not in reader
     assert "your own clone is not indexed, read your files directly" in reader
-    assert "get(kind='todo', id='td<id>', view='comments')" in reader
+    assert 'get {"path": "todo/get", "id": "td<id>", "view": "comments"}' in reader
     assert "Nothing else is served and nothing is writable" in reader
     assert "no precis MCP. Do not try" not in reader
     triage = run_slice.render_brief(**kw, read_mcp="triage")
@@ -5412,9 +5412,9 @@ def test_render_brief_read_mcp_paragraphs() -> None:
     # nothing is writable (the shared close text's "read-only .git" is
     # a different claim).
     assert "read-only" not in para and "nothing is writable" not in para
-    assert "put(" in para and "tag" in para
+    assert '"path": "todo/put"' in para and "/tag" in para
     assert "STATUS:" in para and "claimed-by:" in para
-    assert "rel='fixes'" in para or 'rel="fixes"' in para
+    assert '"rel": "fixes"' in para
 
 
 def test_write_constrained_briefs_keep_the_missing_affordance_line() -> None:

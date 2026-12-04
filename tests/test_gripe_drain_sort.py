@@ -257,9 +257,9 @@ def test_open_listing_sort_survives_pagination(store: Store, hub: Hub) -> None:
     page1 = handler.get(id="/open", page_size=2, sort="newest").body
     assert "page-sort newest" in page1 and "page-sort middle" in page1
     assert "page-sort oldest" not in page1
-    assert "'sort': 'newest'" in page1
-    assert "fallback: search(kind='gripe'" in page1
-    assert "sort='newest'" in page1.split("fallback:", 1)[1]
+    assert '"sort": "newest"' in page1
+    assert 'fallback: search {"t": "gripe"' in page1
+    assert '"sort": "newest"' in page1.split("fallback:", 1)[1]
 
     page2 = handler.get(id="/open", page=2, page_size=2, sort="newest").body
     assert "page-sort oldest" in page2

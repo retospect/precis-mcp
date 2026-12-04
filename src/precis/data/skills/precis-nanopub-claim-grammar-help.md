@@ -9,7 +9,7 @@ answers:
   - why was my claim refused as past-passive or present-perfect?
   - may I normalize a quote to match the notation canon?
   - what does the claim title assert — the hub body or the quotes?
-applies-to: authoring and rewording taproot claim hubs (put/edit kind='finding'); approve (`precis nanopub approve`) verifies conformance
+applies-to: authoring and rewording taproot claim hubs (finding/put, finding/edit); approve (`precis nanopub approve`) verifies conformance
 status: active
 tags: [workflow, troubleshooting]
 kinds: [finding]

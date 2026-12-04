@@ -153,7 +153,7 @@ def test_the_bare_design_eye_names_view_tree(handler: SeHandler) -> None:
         text=json.dumps({"ops": [{"op": "add_block", "name": "b"}]}),
     )
     body = handler.eye(id="eye1", extent="fisheye+1hop").body
-    assert "view='tree'" in body
+    assert '"view": "tree"' in body
 
 
 def _indent_of(body: str, name: str) -> int:

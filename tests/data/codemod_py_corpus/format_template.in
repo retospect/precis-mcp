@@ -1,0 +1,5 @@
+TEMPLATE = "dropped {more} rows — read one: get(id='{first}')"
+OTHER = "search(kind='paper', q='x') for {name}"
+QUOTED = "get(kind='{}', id='pa1')"
+PERCENT = "get(kind='%s', id='pa1')"
+EMPTY_BRACES_ARE_NOT_A_TEMPLATE = "search(kind='paper', args={'a': 1}, q='x') {}"

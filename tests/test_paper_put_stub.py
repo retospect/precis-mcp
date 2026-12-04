@@ -175,7 +175,7 @@ def test_put_rejects_unusable_authors_before_acquire(authors: object) -> None:
     h, cap = _capturing_handler()
     with pytest.raises(BadInput, match="no usable author names") as caught:
         h.put(title="A book", args={"authors": authors})
-    assert "put(kind='paper'" in str(caught.value.next)
+    assert 'create {"path": "paper/put"' in str(caught.value.next)
     assert cap == {}
 
 

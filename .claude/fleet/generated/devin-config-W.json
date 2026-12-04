@@ -6,11 +6,8 @@
       "Exec(scripts/ship --checked)",
       "Exec(scripts/test)",
       "Exec(scripts/prod-psql)",
-      "mcp__precis__put",
-      "mcp__precis__edit",
-      "mcp__precis__tag",
-      "mcp__precis__link",
-      "mcp__precis__delete"
+      "mcp__precis__create",
+      "mcp__precis__destroy"
     ],
     "ask": [],
     "deny": [
@@ -19,6 +16,12 @@
       "Exec(scripts/round)",
       "Exec(scripts/host-ops/play)",
       "Exec(pkill -f)",
+      "mcp__precis__put",
+      "mcp__precis__edit",
+      "mcp__precis__delete",
+      "mcp__precis__tag",
+      "mcp__precis__link",
+      "mcp__precis__share",
       "Write(.claude/fleet/authority.md)",
       "Write(.claude/fleet/generated/**)",
       "Write(.devin/config.json)",

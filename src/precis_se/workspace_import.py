@@ -141,6 +141,7 @@ from precis.cad.scene import (
 )
 from precis.design import scenarios as design_scenarios
 from precis.errors import BadInput, NotFound
+from precis.mcpd.verbcall import render_verb
 from precis.provenance import refs as prov_refs
 from precis.store.types import ChunkInsert
 from precis.structure import check as chem_check
@@ -913,7 +914,7 @@ def _vet_manifest(
         if material is not None and not str(material).strip():
             raise BadInput(
                 f"manifest {where}: 'material' must be a non-empty "
-                "kind='material' slug ('copper-c110', 'steel-1045', …) — "
+                "material-kind slug ('copper-c110', 'steel-1045', …) — "
                 "or drop the key"
             )
         measures = raw.get("measures")
@@ -2109,7 +2110,7 @@ def import_workspace_run(
                     f"workspace {workspace!r} did not make: "
                     f"{', '.join(foreign)}",
                     next=[
-                        "put(kind='se', id='<fresh-slug>', ...) a fresh design",
+                        'create {"path": "se/put", "id": "<fresh-slug>"} a fresh design',
                         "'target': 'fork' imports into a derived copy instead",
                     ],
                 )
@@ -3391,15 +3392,14 @@ def import_workspace_op(store: Any, *, design: str, op: dict[str, Any]) -> str:
     if not workspace:
         raise BadInput(
             "import_workspace needs 'workspace' (the workspace slug)",
-            next="edit(kind='se', id=..., ops=[{'op':'import_workspace',"
-            "'workspace':'hexfold','run':{'manifest.json':'{...}', ...}}])",
+            next='create {"path": "se/edit", "id": "<id>", "ops": [{"op": "import_workspace", "workspace": "hexfold", "run": {"manifest.json": "{...}"}}]}',
         )
     _vet_workspace_slug(workspace)
     ref = store.get_ref(kind="se", id=design)
     if ref is None:
         raise NotFound(
             f"se design {design!r} not found",
-            next=f"put(kind='se', id={design!r}, title=...) first — "
+            next=f"{render_verb('put', 'se', id=design, title='<title>')} first — "
             "import_workspace imports into an existing design",
         )
     staged_sha: str | None = None
@@ -3416,8 +3416,11 @@ def import_workspace_op(store: Any, *, design: str, op: dict[str, Any]) -> str:
             raise BadInput(
                 f"import_workspace 'staged' must be the sha256 the upload "
                 f"POST answered, got {raw_sha!r}",
-                next=f"edit(kind='se', id={design!r}, ops=[{{'op': "
-                "'workspace_upload_link'}}]) for a fresh upload URL",
+                next=f"{
+                    render_verb(
+                        'edit', 'se', id=design, ops=[{'op': 'workspace_upload_link'}]
+                    )
+                } for a fresh upload URL",
             )
         staged_sha = sha
         run = None
@@ -3526,8 +3529,8 @@ def import_workspace_op(store: Any, *, design: str, op: dict[str, Any]) -> str:
                     "the sha comes from the upload POST's answer "
                     "(stagings bind to their token's design and "
                     "sweep after 24 h)",
-                    next=f"edit(kind='se', id={design!r}, ops="
-                    "[{'op': 'workspace_upload_link'}]) for a "
+                    next=f"{render_verb('edit', 'se', id=design, ops=[{'op': 'workspace_upload_link'}])}"
+                    " for a "
                     "fresh upload URL",
                 )
             if "manifest.json" not in _extract_staged_tree(Path(staged), out_dir):
@@ -3599,9 +3602,9 @@ def import_workspace_op(store: Any, *, design: str, op: dict[str, Any]) -> str:
         )
     parts.append(result.echo())
     parts.append(
-        f"Next: get(kind='se', id={result.design_slug!r}, view='tree')"
+        f"Next: {render_verb('get', 'se', id=result.design_slug, view='tree')}"
         + (
-            f" · the code: get(kind='python', id='ws-{workspace}::<qualname>')"
+            f" · the code: {render_verb('get', 'python', id=f'ws-{workspace}::<qualname>')}"
             if files is not None
             else ""
         )
@@ -3634,7 +3637,7 @@ def workspace_upload_link_op(store: Any, *, design: str, op: dict[str, Any]) -> 
     if ref is None:
         raise NotFound(
             f"se design {design!r} not found",
-            next=f"put(kind='se', id={design!r}, title=...) first — "
+            next=f"{render_verb('put', 'se', id=design, title='<title>')} first — "
             "the upload link binds the design's ref",
         )
     pdf_upload.require_uploads_dir()
@@ -3682,7 +3685,19 @@ def workspace_upload_link_op(store: Any, *, design: str, op: dict[str, Any]) -> 
         f"curl -f --data-binary @run.tar -H 'Content-Type: application/x-tar' '{url}'",
         "",
         "then import the sha256 the POST answers:",
-        f"edit(kind='se', id='{design}', ops=[{{'op': 'import_workspace', "
-        "'workspace': '<workspace slug>', 'staged': '<sha256>'}}])",
+        f"{
+            render_verb(
+                'edit',
+                'se',
+                id=design,
+                ops=[
+                    {
+                        'op': 'import_workspace',
+                        'workspace': '<workspace slug>',
+                        'staged': '<sha256>',
+                    }
+                ],
+            )
+        }",
     ]
     return "\n".join(lines)

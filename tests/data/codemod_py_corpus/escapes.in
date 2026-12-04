@@ -1,0 +1,5 @@
+A = "put(kind='memory', text='line1\\nline2 \"q\" \\\\ back')"
+B = "put(kind='memory', text=\"café — dash\")"
+C = 'get(kind="paper", id="pa1") — \t tab'
+D = "put(kind='memory', text='a\tb')"
+E = "put(kind='memory', text='caf\xe9 \N{EM DASH} \101')"

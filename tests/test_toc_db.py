@@ -20,6 +20,7 @@ from itertools import pairwise
 
 import pytest
 
+from precis.mcpd.calls import extract
 from precis.utils.toc_db import build_toc_segments, cluster_blocks, render_from_store
 
 
@@ -204,6 +205,15 @@ class TestBucketedPath:
 # ── drill-in hint (Next: block) ─────────────────────────────────────
 
 
+def _drill_in_lines(out: str) -> list[str]:
+    """The lines of ``out`` that hold a ``view: toc`` get call."""
+    return [
+        line
+        for line in out.splitlines()
+        if any(params.get("view") == "toc" for _, _, _, params in extract(line))
+    ]
+
+
 class TestDrillInHint:
     def test_next_block_fires_for_fat_cluster(self) -> None:
         """One huge same-topic cluster → Next: hint with its handle."""
@@ -215,15 +225,15 @@ class TestDrillInHint:
         out = _render(blocks)
         assert "Next:" in out and "drill a cluster" in out
         # The fat cluster's handle appears in a drill-in suggestion.
-        next_lines = [
-            line for line in out.splitlines() if "view='toc'" in line and "get(" in line
-        ]
+        next_lines = _drill_in_lines(out)
         assert next_lines, "expected at least one drill-in hint line"
         # At least one references a multi-chunk handle (`~lo..hi`),
         # not a singleton `~N`.
-        assert any(".." in line.split("'")[3] for line in next_lines), (
-            f"expected a multi-chunk fat-cluster handle in hints: {next_lines}"
-        )
+        assert any(
+            ".." in params["id"]
+            for line in next_lines
+            for _, _, _, params in extract(line)
+        ), f"expected a multi-chunk fat-cluster handle in hints: {next_lines}"
 
     def test_drill_in_hint_carries_universal_handle_no_chunk_comment(self) -> None:
         """Drill-in hints address by the universal handle (``pa<id>~lo..hi``)
@@ -232,13 +242,13 @@ class TestDrillInHint:
             _Stub(ord=i, keywords=["alpha", "beta", "gamma"]) for i in range(40)
         ] + [_Stub(ord=i, keywords=["delta", "epsilon", "zeta"]) for i in range(40, 70)]
         out = _render(blocks)
-        next_lines = [
-            line for line in out.splitlines() if "view='toc'" in line and "get(" in line
-        ]
+        next_lines = _drill_in_lines(out)
         assert next_lines
         for line in next_lines:
             # Universal handle prefix, never the legacy slug / kind:slug form.
-            assert "id='pa1~" in line
+            assert all(
+                params["id"].startswith("pa1~") for _, _, _, params in extract(line)
+            )
             # The "# N chunks" comment is gone.
             assert "#" not in line
             assert "chunks" not in line

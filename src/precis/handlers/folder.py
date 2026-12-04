@@ -26,6 +26,7 @@ from precis.handlers._placement import (
     RESERVED_PARENT_REL,
     place_ref,
 )
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import KindSpec
 from precis.response import Response
 from precis.store import Ref, Tag
@@ -53,12 +54,12 @@ class FolderHandler(NumericRefHandler):
         description=(
             "Organizational container for authored artifacts "
             "(draft, structure, cad, todo roots, other folders). "
-            "put(text='<name>') creates one (nest it with link(id='<id>', "
-            "target='folder:<parent-id>', rel='parent')); get lists the "
-            "folder tree; get(id='<id>') shows path + "
+            'create {"path": "folder/put", "text": "<name>"} creates one (nest it with create {"path": "folder/link", "id": "<id>", '
+            '"target": "folder:<parent-id>", "rel": "parent"}); get lists the '
+            'folder tree; get {"path": "folder/get", "id": "<id>"} shows path + '
             "contents; view='tree' renders the whole subtree. Place an "
-            "artifact with link(kind='<its kind>', id='<child-handle>', "
-            "target='folder:<id>', rel='parent'); mode='remove' unfiles it. "
+            'artifact with create {"path": "<kind>/link", "id": "<child-handle>", '
+            '"target": "folder:<id>", "rel": "parent"}; mode=\'remove\' unfiles it. '
             "delete refuses while "
             "the folder has live contents. Folders organize what you MAKE - "
             "papers, memories, and alerts stay out. Keep them shallow. "
@@ -133,7 +134,7 @@ class FolderHandler(NumericRefHandler):
         if text is None or not text.strip():
             raise BadInput(
                 "rename requires text=<new name>",
-                next=f"edit(kind='folder', id={ref_id}, text='New name')",
+                next=f"{render_verb('edit', 'folder', id=ref_id, text='New name')}",
             )
         if dry_run:
             return Response(
@@ -156,9 +157,9 @@ class FolderHandler(NumericRefHandler):
                 f"folder id={ref_id} has {n_children} live "
                 f"item{'s' if n_children != 1 else ''} - move them out first",
                 next=(
-                    f"get(kind='folder', id={ref_id}) lists contents; "
-                    "link(kind='<its kind>', id=..., rel='parent', "
-                    "mode='remove') unfiles each"
+                    f"{render_verb('get', 'folder', id=ref_id)} lists contents; "
+                    'create {"path": "<kind>/link", "id": "<id>", "rel": "parent", '
+                    '"mode": "remove"} unfiles each'
                 ),
             )
         return super().delete(id=id, **_kw)
@@ -244,15 +245,14 @@ class FolderHandler(NumericRefHandler):
             body += render_next_section(
                 [
                     (
-                        "link(kind='<its kind>', id='<child-handle>', "
-                        f"target='folder:{ref.id}', rel='parent')",
+                        f"{render_verb('link', '<kind>', id='<child-handle>', target=f'folder:{ref.id}', rel='parent')}",
                         "place an artifact here",
                     ),
                     (
-                        "put(kind='folder', text='<name>')",
+                        'create {"path": "folder/put", "text": "<name>"}',
                         "create a subfolder, then "
-                        f"link(kind='folder', id='<new>', target='folder:{ref.id}', "
-                        "rel='parent') to nest it",
+                        f"{render_verb('link', 'folder', id='<new>', target=f'folder:{ref.id}', rel='parent')}"
+                        " to nest it",
                     ),
                 ]
             )
@@ -324,7 +324,7 @@ class FolderHandler(NumericRefHandler):
             body += render_next_section(
                 [
                     (
-                        "put(kind='folder', text='<name>')",
+                        'create {"path": "folder/put", "text": "<name>"}',
                         "create your first folder",
                     ),
                 ]
@@ -366,13 +366,12 @@ class FolderHandler(NumericRefHandler):
         body += render_next_section(
             [
                 (
-                    f"get(kind='folder', id={first_fid})",
+                    f"{render_verb('get', 'folder', id=first_fid)}",
                     "open a folder (path + contents)",
                 ),
-                ("put(kind='folder', text='<name>')", "create a folder"),
+                ('create {"path": "folder/put", "text": "<name>"}', "create a folder"),
                 (
-                    "link(kind='<its kind>', id='<child-handle>', "
-                    f"target='folder:{first_fid}', rel='parent')",
+                    f"{render_verb('link', '<kind>', id='<child-handle>', target=f'folder:{first_fid}', rel='parent')}",
                     "place an artifact",
                 ),
             ]

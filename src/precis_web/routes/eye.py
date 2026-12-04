@@ -50,6 +50,8 @@ from starlette.concurrency import run_in_threadpool
 from precis import profiles
 from precis.eye_visits import EyeVisitStore
 from precis.handlers._eye import EYE_LADDER, is_eye_view
+from precis.mcpd.calls import extract
+from precis.mcpd.verbcall import render_verb
 from precis.user_context import user_scope
 from precis.users import WebUser
 from precis.utils import handle_registry
@@ -115,6 +117,23 @@ _MORE_HINT = re.compile(
     r"id='.*?>(?P<handle>[^<]+)</a>.*?', "
     r"extent='(?P<extent>[^']*)', q='(?P<label>[^']*)'\)"
 )
+
+#: The head of the same overflow line in the new call form: ``… +N more · ``
+#: then ``get {"path": "<kind>/get", "id": "<handle>", "extent": "…",
+#: "q": "<label>"}``. The call is read with ``precis.mcpd.calls.extract``
+#: from the tag-stripped, unescaped rest of the line
+#: (:func:`_more_hint_call`), not matched here.
+_MORE_HEAD = re.compile(r"(?P<more>… \+\d+ more) · ")
+
+#: One markup token: a whole hover-popover wrapper (``_anchor_html``'s
+#: ``<span x-data=…><a …>handle</a><template …>…</template></span>``, read
+#: as its handle text), a tag, an entity, or one character.
+_MARKUP_TOKEN = re.compile(
+    r"<span x-data=.*?</template></span>|<[^>]*>|&#?\w+;|[^<&]|[<&]"
+)
+
+#: The handle text inside a popover wrapper.
+_WRAPPED_TEXT = re.compile(r">([^<>]*)</a>")
 
 #: A rendered ``[ns:value]`` tag chip (gr575024). ``tag_chips`` renders a
 #: closed tag as ``ns:value`` and an ``OPEN``/``FLAG`` chip as its bare
@@ -326,17 +345,66 @@ def _linkify_more_hints(
     agent-facing call remains visible. The link keeps the ring filter;
     the rung comes from the hint itself (``fisheye+1hop``)."""
 
+    def _link(handle: str, extent: str, label: str, more: str) -> str:
+        href = _eye_href(handle, extent, kinds=kinds, spaces=spaces)
+        href += "&q=" + quote(label, safe="")
+        return f'<a class="eye-handle text-info underline" href="{href}">{more}</a>'
+
     def _sub(m: re.Match[str]) -> str:
-        href = _eye_href(
-            m.group("handle"), m.group("extent"), kinds=kinds, spaces=spaces
-        )
-        href += "&q=" + quote(html.unescape(m.group("label")), safe="")
-        return (
-            f'<a class="eye-handle text-info underline" href="{href}">'
-            f"{m.group('more')}</a>"
+        return _link(
+            m.group("handle"),
+            m.group("extent"),
+            html.unescape(m.group("label")),
+            m.group("more"),
         )
 
-    return _MORE_HINT.sub(_sub, body_html)
+    body_html = _MORE_HINT.sub(_sub, body_html)
+    out: list[str] = []
+    pos = 0
+    for head in _MORE_HEAD.finditer(body_html):
+        if head.start() < pos:
+            continue
+        hint = _more_hint_call(body_html[head.end() :])
+        if hint is None:
+            continue
+        handle, extent, label, consumed = hint
+        out.append(body_html[pos : head.start()])
+        out.append(_link(handle, extent, label, head.group("more")))
+        pos = head.end() + consumed
+    out.append(body_html[pos:])
+    return "".join(out)
+
+
+def _more_hint_call(markup: str) -> tuple[str, str, str, int] | None:
+    """The new-form scoped re-read at the start of ``markup`` (the rest of
+    an overflow line, escaped and possibly linkified): ``(handle, extent,
+    label, consumed)`` where ``consumed`` is how many markup characters the
+    call covers; ``None`` when it does not start with a ``get`` call that
+    names an id, an extent and a label."""
+    plain: list[str] = []
+    ends: list[int] = []  # markup offset after each plain character
+    pos = 0
+    for tok in _MARKUP_TOKEN.finditer(markup.split("\n", 1)[0]):
+        pos = tok.end()
+        text = tok.group()
+        if text.startswith("<span x-data="):
+            inner = _WRAPPED_TEXT.search(text)
+            text = html.unescape(inner.group(1)) if inner else ""
+        elif text.startswith("<"):
+            continue
+        else:
+            text = html.unescape(text)
+        for ch in text:
+            plain.append(ch)
+            ends.append(pos)
+    found = extract("".join(plain), ("get",))
+    if not found:
+        return None
+    (start, end), _tool, _path, params = found[0]
+    ident, extent, label = params.get("id"), params.get("extent"), params.get("q")
+    if start != 0 or not all(isinstance(v, str) for v in (ident, extent, label)):
+        return None
+    return str(ident), str(extent), str(label), ends[end - 1]
 
 
 def _handle_target(handle: str, store: Any = None) -> dict[str, Any] | None:
@@ -655,6 +723,12 @@ async def eye_focus(
         ring["space"] = sorted(spaces)
     if ring:
         args["ring"] = ring
+    # The call the page runs, shown in its header. ``_handle_target`` returns
+    # a target only for a handle whose kind it knows (a decimal code, an
+    # ``sk:`` skill, or a ``~``/``#`` form on a known base), so ``kind`` is
+    # always set here and the call is never the ``<kind>`` placeholder.
+    call_args = dict(args)
+    call_text = render_verb("get", call_args.pop("kind"), **call_args)
     body, is_error = await await_dispatch(request, "get", args)
     status = 200
     if is_error:
@@ -678,6 +752,7 @@ async def eye_focus(
             "eye/focus.html.j2",
             {
                 "handle": canonical,
+                "call": call_text,
                 "highlight_page_ref": page_ref,
                 "extent": extent,
                 "q": q or "",

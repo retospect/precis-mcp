@@ -1,0 +1,12 @@
+from precis.mcpd.verbcall import render_verb
+
+def f(a, b, noun, row_id, ok):
+    s1 = f"{render_verb('get', 'paper', id=f'pa{a:03d}')}"
+    s2 = f"get(kind='paper', view={a}{b})"
+    s3 = f"get(kind='paper', {noun}={row_id!r})"
+    s4 = f"get(kind='paper', id={a!s})"
+    s5 = f"get(kind={a}, id='pa1')"
+    s6 = f"get(kind='paper', id='{a!r}')"
+    s7 = f"get(kind='paper', id={'pa1' if ok else 'pa2'!r})"
+    s8 = f"get(id=<one of {a}>, view='toc')"
+    return s1, s2, s3, s4, s5, s6, s7, s8

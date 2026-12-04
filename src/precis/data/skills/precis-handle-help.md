@@ -6,7 +6,7 @@ summary: convert a numeric ref id to speakable words and back, for voice use
 answers:
   - how do I say a six-digit gripe or ref id aloud?
   - how do I turn spoken words like "amber brave dog" back into an id?
-applies-to: get(kind='handle'); put(kind='handle')
+applies-to: handle/get; handle/put
 kinds: [handle]
 tags: orientation
 status: active
@@ -25,7 +25,7 @@ reference kind.
 ## Number to words
 
 ```python
-get(kind="handle", id=648264)
+get {"path": "handle/get", "id": 648264}
 ```
 
 Returns `648264 = <adjective> <noun>`: two common, homophone-free words
@@ -38,21 +38,21 @@ and answers one `id = words` line per id.
 ## Words to number
 
 ```python
-get(kind="handle", q="amber brave dog")
+get {"path": "handle/get", "q": "amber brave dog"}
 ```
 
 Three words return the number; the map is deterministic and exactly
 reversible. Two words (`q="brave dog"`) return the live refs sharing
 that pair — handle, three-word form, kind, size, summary, newest first —
 because a pair is not unique; a long list reports its true total and
-pages with `args={'page': N}`. Case, spaces, hyphens and commas are
+pages with `"page": "<N>"`. Case, spaces, hyphens and commas are
 ignored. Words off the lists raise `BadInput`. Use the resulting number
 as `id=` in `get`/`put`/`tag`; those verbs do not take the words.
 
 ## Turn word handles on
 
 ```python
-put(kind="handle", text="on")
+create {"path": "handle/put", "text": "on"}
 ```
 
 Sets the switch for the live session, or on stateless HTTP for the OAuth
@@ -65,7 +65,7 @@ for when to say the words and how clashes resolve.
 ## Recover a reference from a spoken description
 
 ```python
-get(kind="handle", q="the Miller paper", args={"kind": "paper"})
+get {"path": "handle/get", "q": "the Miller paper", "candidate_kind": "paper"}
 ```
 
 Choose the matching reference from up to five candidates, shown as
@@ -76,4 +76,4 @@ todo and memory. Include the year or topic when several candidates fit.
 
 - [[precis-word-handles-help]] — voice conventions, the switch, clashes
 - [[precis-overview]] — verbs and kinds
-- [[precis-calc-help]] — other local conversions
+- [[calculate-and-convert]] — other local conversions

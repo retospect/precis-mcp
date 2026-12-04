@@ -9,7 +9,7 @@ answers:
   - what do I do when the corpus is too thin on my topic?
   - where do Semantic Scholar and the Perplexity tiers sit in the escalation order?
   - how do I keep the next literature search on this topic from starting cold?
-applies-to: search/get/put (kind='skill'|'memory'|'paper'|'source'|'semanticscholar'|'websearch'|'perplexity-reasoning'|'perplexity-research')
+applies-to: search (t=skill|memory|paper|source|semanticscholar|websearch|perplexity-reasoning|perplexity-research), <kind>/get, <kind>/put
 status: active
 tags: [workflow, external-sources]
 kinds: [paper, memory, semanticscholar, websearch, perplexity-reasoning, perplexity-research]
@@ -28,12 +28,12 @@ the detail.
 ## The order at a glance
 ## What is the first move in a literature search?
 
-1. **Skills** — `search(kind='skill', q='<task>')`: a domain playbook may
+1. **Skills** — `search {"t": "skill", "q": "<task>"}`: a domain playbook may
    already exist.
-2. **Memory** — `search(kind='memory', q='<topic>')`: prior corpus maps,
+2. **Memory** — `search {"t": "memory", "q": "<topic>"}`: prior corpus maps,
    rulings and cached external runs.
-3. **Corpus** — broad hybrid `search(kind='paper', …)`; cross-kind or
-   `kind='source'` when claim hubs should surface too.
+3. **Corpus** — broad hybrid `search {"t": "paper"}`; cross-kind or
+   `"t": "source"` when claim hubs should surface too.
 4. **Refine** — more hits than a page: narrow, never page.
 5. **Verify and widen** — read the hit's chunk, then
    `extent='fisheye+1hop+recall'` for its neighbourhood.
@@ -49,8 +49,8 @@ the detail.
 ## Has someone already thought about this topic?
 
 ```python
-search(kind="skill", q="literature search for <the task>")
-search(kind="memory", q="<the topic>")
+search {"t": "skill", "q": "literature search for <the task>"}
+search {"t": "memory", "q": "<the topic>"}
 ```
 
 A domain playbook beats re-deriving the procedure. Memory-first is the
@@ -63,22 +63,14 @@ part of the procedure, not polish.
 ## Search papers on the topic, wide net first
 
 ```python
-search(
-    kind="paper",
-    q="<the question>",
-    page_size=30,
-    args={
-        "queries": ["<rephrasing>", "<a broader framing>", "<a narrower one>"],
-        "answers": ["<a passage an ideal source would contain>"],
-    },
-)
+search {"t": "paper", "q": "<the question>", "page_size": 30, "queries": ["<rephrasing>", "<a broader framing>", "<a narrower one>"], "answers": ["<a passage an ideal source would contain>"]}
 ```
 
 `queries=` rephrases the question, `answers=` (HyDE) supplies a fake
 ideal passage — the fused list surfaces gold a single phrasing buries.
 `mode='lexical'` instead when you hold an exact string (an identifier,
-an acronym, a numeric like `1.523 eV`). Omit `kind=` for the
-cross-kind fan-out, or aim `kind='source'` when a settled claim hub
+an acronym, a numeric like `1.523 eV`). Leave out `t` for the
+cross-kind fan-out, or aim `"t": "source"` when a settled claim hub
 should rank alongside raw passages. Knobs and the `good=True`
 background campaign: [[precis-search-help]] → Broad retrieval.
 
@@ -86,29 +78,29 @@ background campaign: [[precis-search-help]] → Broad retrieval.
 ## What do I do with '12 of 87 papers'?
 
 When the result exceeds one page, use
-`search(kind='paper', q='…', view='toc')` with the same query. Follow
+`search {"t": "paper", "q": "…", "view": "toc"}` with the same query. Follow
 the keyword-filter calls in `Next:` to browse smaller groups of papers.
 You can also:
 
 - re-issue more specifically with a distinctive keyword, `scope=`, or
-  `args={'exclude': …}`;
+  `"exclude": "<exclude>"`;
 - re-issue less specifically by dropping a term or widening `queries=`;
 - `scope='pa…'` into the promising paper — it flips to one row per
   chunk inside it;
 - open that paper's keyword-labelled TOC
-  (`get(id='pa…', view='toc')`) and read only the ranges whose labels
+  (`get {"path": "paper/get", "id": "pa…", "view": "toc"}`) and read only the ranges whose labels
   match the topic.
 
-The dated source search (`sort=` top-level, `since=`/`until=` in
-`args=`) is the one path that genuinely paginates —
+The dated source search (`sort`, `since`, `until`)
+is the one path that genuinely paginates —
 [[precis-search-help]] → Refine a broad result set.
 
 ## Step 5 — verify a hit, then widen from it
 ## How do I check a hit and find its neighbours?
 
 ```python
-get(id="pc…")                                  # the full chunk
-get(id="pc…", extent="fisheye+1hop+recall")    # chunk + linked refs + near-misses
+get {"path": "paper/get", "id": "pc…"}                                  # the full chunk
+get {"path": "paper/get", "id": "pc…", "extent": "fisheye+1hop+recall"}    # chunk + linked refs + near-misses
 ```
 
 Cite only after reading the chunk — never off a keyword row. Once a
@@ -130,8 +122,8 @@ missing:
 `/recent` never spends:
 
 ```python
-search(kind="perplexity-research", q="<the topic>")
-get(kind="perplexity-research", id="/recent")   # also websearch / perplexity-reasoning
+search {"t": "perplexity-research", "q": "<the topic>"}
+get {"path": "perplexity-research/get", "id": "/recent"}   # also websearch / perplexity-reasoning
 ```
 
 **(b) Semantic Scholar first when a seed paper is held or the topic is
@@ -139,17 +131,17 @@ precise** — structured, cached, and it flags each DOI `held:` /
 `stub:` / `NEW` against the corpus, so you buy only what's missing:
 
 ```python
-get(kind="semanticscholar", id="<title or topic>")      # ranked hits + DOIs
-get(kind="semanticscholar", id="refs:<doi>")            # a held paper's bibliography
-get(kind="semanticscholar", id="cites:<doi>")           # its forward citations
-put(kind="paper", args={"doi": "<the NEW hit's doi>"})  # mint the stub
+get {"path": "semanticscholar/get", "id": "<title or topic>"}      # ranked hits + DOIs
+get {"path": "semanticscholar/get", "id": "refs:<doi>"}            # a held paper's bibliography
+get {"path": "semanticscholar/get", "id": "cites:<doi>"}           # its forward citations
+create {"path": "paper/put", "doi": "<the NEW hit's doi>"}  # mint the stub
 ```
 
 Topic search first, then `refs:`/`cites:` of the best held paper —
 `refs:` of a held review is the high-precision route to the missing
-primary source — then `put(args={'doi': …})` for the NEW hits. The `fetch_oa`
+primary source — then `create {"path": "paper/put", "doi": "<doi>"}` for the NEW hits. The `fetch_oa`
 worker pulls open-access PDFs out-of-band; a later
-`search(kind='paper', …)` reads what landed. Cached 30 days, 50 rows
+`search {"t": "paper"}` reads what landed. Cached 30 days, 50 rows
 per hop; the per-call cost isn't stated in [[precis-paper-help]] —
 check before a bulk walk.
 
@@ -161,7 +153,7 @@ search then re-queries by, and the papers worth chasing.
 **(d) `perplexity-research` last** — survey-grade only: minutes per
 call, up to ~$3 on a long prompt. The cache key includes the tier, so
 each escalation is a fresh paid call; a Pro web-UI answer imports the
-same row free via `put(mode='import')`. `id=`/`q=` on the Perplexity
+same row free via `create {"path": "perplexity-research/put", "mode": "import"}`. `id=`/`q=` on the Perplexity
 kinds is the *query text*, not a ref id — a digits-only query is
 refused. Tiers and gotchas: [[precis-perplexity-help]].
 
@@ -181,7 +173,7 @@ write mechanics and shape rules: [[precis-make-memory]],
 
 Record what you checked and rejected so the next run skips it: a
 `rel='considered'` verdict on the question's scope memory (or quest)
-per judged-out candidate — `search(..., args={'novel_for': 'me<N>'})`
+per judged-out candidate — `search {"q": "<q>", "novel_for": "me<N>"}`
 then excludes those sources across every leg and reports them
 ([[precis-memory-help]] §Record a considered verdict).
 

@@ -7,7 +7,7 @@ answers:
   - how do I generate a printed enclosure with a matching lid?
   - how do I size enclosure walls, draft, screw bosses and the lid lip?
   - why did enclosure_box reject my dimensions or screw layout?
-applies-to: put/edit(kind='se') with the enclosure_box op
+applies-to: se/put, se/edit with the enclosure_box op
 status: active
 tags: workflow, design
 kinds: se
@@ -19,15 +19,11 @@ Generate a rounded enclosure as two CAD-bound `se` blocks, `box` and `lid`, usin
 
 ## Create or resize an enclosure
 
-Supply `{"op":"enclosure_box","params":{...}}` through `put` or `edit`; a fresh title creates a design, while `edit` preserves the rest of an existing design. Generated CAD designs are `<design>-box` and `<design>-lid`, already in assembled coordinates with zero block poses. Repeating the op replaces its two parts under the same names; supply the full desired parameter set because omitted options take their defaults. Unrelated blocks or CAD designs occupying those names are refused; create a separately named enclosure.
+Supply `{"op":"enclosure_box","params":{...}}` through `se/put` or `se/edit`; a fresh title creates a design, while `se/edit` preserves the rest of an existing design. Generated CAD designs are `<design>-box` and `<design>-lid`, already in assembled coordinates with zero block poses. Repeating the op replaces its two parts under the same names; supply the full desired parameter set because omitted options take their defaults. Unrelated blocks or CAD designs occupying those names are refused; create a separately named enclosure.
 
 ```python
-put(kind='se', title='Sensor enclosure', ops=[
-    {'op': 'enclosure_box', 'params': {'x': 80, 'y': 50, 'z': 25}}
-])
-edit(kind='se', id='<design>', ops=[
-    {'op': 'enclosure_box', 'params': {'x': 80, 'y': 50, 'z': 30}}
-])
+create {"path": "se/put", "title": "Sensor enclosure", "ops": [{"op": "enclosure_box", "params": {"x": 80, "y": 50, "z": 25}}]}
+create {"path": "se/edit", "id": "<design>", "ops": [{"op": "enclosure_box", "params": {"x": 80, "y": 50, "z": 30}}]}
 ```
 
 ## Set the cavity, walls and draft

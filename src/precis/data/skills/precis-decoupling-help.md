@@ -6,7 +6,7 @@ summary: add the right bypass/decoupling capacitors to a pcb design — one 100n
 answers:
   - how do I add the right bypass/decoupling capacitors to a PCB design?
   - how do I check that decoupling caps are actually placed correctly?
-applies-to: put (kind='pcb'); pattern playbook
+applies-to: pcb/put; pattern playbook
 status: active
 tags: [design]
 kinds: [pcb, datasheet]
@@ -32,58 +32,7 @@ nothing. This is a pattern playbook for the `pcb` kind ([[precis-pcb-help]]).
 ## Capture it
 
 ```python
-put(
-    kind="pcb",
-    id="s",
-    args={
-        "components": [
-            # one bypass cap per VDD pin
-            {
-                "refdes": "C1",
-                "label": "100nF 0402",
-                "part": "C1525",
-                "pins": [{"name": "1"}, {"name": "2"}],
-            },
-            {
-                "refdes": "C2",
-                "label": "100nF 0402",
-                "part": "C1525",
-                "pins": [{"name": "1"}, {"name": "2"}],
-            },
-            # bulk on the 3V3 rail
-            {
-                "refdes": "C3",
-                "label": "10uF 0805",
-                "part": "C15850",
-                "pins": [{"name": "1"}, {"name": "2"}],
-            },
-        ],
-        "connections": [
-            {"net": "VCC3V3", "refdes": "C1", "pin": "1"},
-            {"net": "GND", "refdes": "C1", "pin": "2"},
-            {"net": "VCC3V3", "refdes": "C2", "pin": "1"},
-            {"net": "GND", "refdes": "C2", "pin": "2"},
-            {"net": "VCC3V3", "refdes": "C3", "pin": "1"},
-            {"net": "GND", "refdes": "C3", "pin": "2"},
-        ],
-        "measures": [
-            {
-                "metric": "proximity",
-                "operands": [{"instance": "C1"}, {"instance": "U1"}],
-                "goal": 2,
-                "strength": "hard",
-                "reason": "VDD bypass at U1 pin",
-            },
-            {
-                "metric": "proximity",
-                "operands": [{"instance": "C2"}, {"instance": "U1"}],
-                "goal": 2,
-                "strength": "hard",
-                "reason": "second VDD bypass at U1",
-            },
-        ],
-    },
-)
+create {"path": "pcb/put", "id": "s", "components": [{"refdes": "C1", "label": "100nF 0402", "part": "C1525", "pins": [{"name": "1"}, {"name": "2"}]}, {"refdes": "C2", "label": "100nF 0402", "part": "C1525", "pins": [{"name": "1"}, {"name": "2"}]}, {"refdes": "C3", "label": "10uF 0805", "part": "C15850", "pins": [{"name": "1"}, {"name": "2"}]}], "connections": [{"net": "VCC3V3", "refdes": "C1", "pin": "1"}, {"net": "GND", "refdes": "C1", "pin": "2"}, {"net": "VCC3V3", "refdes": "C2", "pin": "1"}, {"net": "GND", "refdes": "C2", "pin": "2"}, {"net": "VCC3V3", "refdes": "C3", "pin": "1"}, {"net": "GND", "refdes": "C3", "pin": "2"}], "measures": [{"metric": "proximity", "operands": [{"instance": "C1"}, {"instance": "U1"}], "goal": 2, "strength": "hard", "reason": "VDD bypass at U1 pin"}, {"metric": "proximity", "operands": [{"instance": "C2"}, {"instance": "U1"}], "goal": 2, "strength": "hard", "reason": "second VDD bypass at U1"}]}  # one bypass cap per VDD pin; bulk on the 3V3 rail
 ```
 
 The `proximity` `hard` measures are what survive autoplace — without them the
@@ -100,9 +49,9 @@ annealer is free to scatter the caps to cut a crossing. See
 
 ## Check it
 
-- `get(kind='pcb', id='s#U1')` — every VDD/GND pin should land on the rail and
+- `get {"path": "pcb/get", "id": "s#U1"}` — every VDD/GND pin should land on the rail and
   have a cap on the same net nearby.
-- `get(kind='pcb', id='s', view='measures')` after `autoplace` — the bypass
+- `get {"path": "pcb/get", "id": "s", "view": "measures"}` after `autoplace` — the bypass
   `proximity` rows should read `ok`.
 - The datasheet's "recommended decoupling" section is authoritative for *how
   many* and *what values* — [[precis-datasheet-help]].

@@ -14,7 +14,7 @@ answers:
   - how do I resume a wave after a crash?
   - where does a builder's task scratch live so other tasks can't recall it?
   - what happens to a builder's scratch when the todo closes?
-applies-to: put/tag/link(kind='todo') under the 'Code work from gripes' root; put(kind='gripe') work: mirrors; edit(kind='gripe', mode='fix') state stays readable
+applies-to: todo/put, todo/tag, todo/link under the 'Code work from gripes' root; gripe/put work: mirrors; gripe/edit mode=fix state stays readable
 tags: workflow
 kinds: [gripe, todo]
 governs: [factory]
@@ -24,8 +24,7 @@ scope: write
 
 # precis-gripe-loop-help — the gripe-fix loop, end to end
 
-**For one fix, prefer the factory** — `put(mode='plan', args={'template':
-'gripe-fix', 'gripe_id': <N>})`; [[precis-factory-submit-help]] is the
+**For one fix, prefer the factory** — `create {"path": "todo/put", "mode": "plan", "template": "gripe-fix", "gripe_id": "<N>"}`; [[precis-factory-submit-help]] is the
 recipe. The tmux wave below is the legacy manual form (Reto 2026-11-05):
 the coordinator's state model still holds — the factory reads the same
 tags, comments and links.
@@ -51,14 +50,14 @@ derivation (`/queue`, `/batch` still render pre-phase-1 gripes).
 | step | call | what moves |
 |---|---|---|
 | 1 triage | existing `STATUS:triaged`, `fix:`/`size:`/`cluster:` tags | — |
-| 2 mint + brief | `put(kind='todo', parent_id=559473, body=…, meta={'llm_tier': None, 'task_class': …}, link='gripe:N', rel='fixes')` | todo `open`, off `doable` |
+| 2 mint + brief | `create {"path": "todo/put", "parent_id": 559473, "body": "<body>", "link": "gripe:N", "rel": "fixes"}` | todo `open`, off `doable` |
 | 3 assign a builder | `claimed-by:fleet-<tree>` + a `lane:` comment on the todo; `claimed-by:` + `in progress` on the gripe | gripe `fixing` |
-| 4 handoff | `put(id=T, text='handoff: …')` | — |
-| 5 review verdict | `put(id=T, text='review: LAND\|LAND WITH FOLLOW-UPS\|FIX\|REVERT — …')` | — |
-| 5b fix round | `put(id=T, text='brief: round <n>: …')` | `attempt:<n>` bump |
+| 4 handoff | `todo/put` comment `handoff: …` | — |
+| 5 review verdict | `todo/put` comment `review: <LAND, LAND WITH FOLLOW-UPS, FIX or REVERT> — …` | — |
+| 5b fix round | `todo/put` comment `brief: round <n>: …` | `attempt:<n>` bump |
 | 6 landed on main | squash subject ends `(gr<N>, td<T>)`; land-notify moves both | todo `done` + `landed:`; gripe `auto_verify` + `resolved:` |
 | 7 deployed | nothing by hand — gripe-validate closes a check-less gripe; a `meta.fix.check` line on the todo makes the `gripe_autoclose` pass run it in prod and own the close | gripe `done` |
-| 8 close: harvest | `get(kind='todo', id=T, view='scratch')` → `put(id=T, text='harvest: none\|me<N> — …')` | — |
+| 8 close: harvest | `todo/get` with `"view": "scratch"` → `todo/put` comment `harvest: <none, or me<N>> — …` | — |
 
 A red attempt is no queue either: the todo goes back to `open` (claim
 drops, `attempt:<n>` bumps, the `handoff:` says why) plus one `work:`
@@ -86,9 +85,9 @@ The triage tick has already tagged most open gripes (`fix:<type>`,
 area — one builder tree can cover several:
 
 ```python
-search(kind="gripe", tags=["STATUS:triaged", "cluster:draft-reads"], view="list", page_size=50)
-search(kind="gripe", tags=["STATUS:open"], view="list", page_size=100)  # untriaged inbox
-get(kind="gripe", id=[514335, 514404, 514405], view="full")  # read the candidates
+search {"t": "gripe", "tags": ["STATUS:triaged", "cluster:draft-reads"], "view": "list"}
+search {"t": "gripe", "tags": ["STATUS:open"], "view": "list", "page_size": 100}  # untriaged inbox
+get {"path": "gripe/get", "id": [514335, 514404, 514405], "view": "full"}  # read the candidates
 ```
 
 A gripe that needs a design decision or a Reto ruling (`fix:spec`,
@@ -102,13 +101,7 @@ card lists inbound links) already has its work item: post the brief on
 that todo as a `brief:` comment, mint nothing.
 
 ```python
-put(kind="todo", parent_id=559473,
-    text="Fix gr514335: <gripe title, imperative>",
-    body="<the brief: slices, files, verify-first, how to test, rulings>",
-    prio=3,                            # the gripe's prio
-    tags=["waiting-for:fleet", "thread:draft-reads", "risk:spend"],
-    meta={"llm_tier": None, "task_class": "code", "retries": 2},
-    link="gripe:514335", rel="fixes")
+create {"path": "todo/put", "parent_id": 559473, "text": "Fix gr514335: <gripe title, imperative>", "body": "<the brief: slices, files, verify-first, how to test, rulings>", "prio": 3, "tags": ["waiting-for:fleet", "thread:draft-reads", "risk:spend"], "meta": {"llm_tier": null, "task_class": "code", "retries": 2}, "link": "gripe:514335", "rel": "fixes"}  # the gripe's prio
 ```
 
 The inert shape is the no-auto-spend guarantee, written on every code
@@ -133,18 +126,12 @@ between build and land.
 
 A two-pass fix — design, then build — mints two children of T the same
 way, the build `blocked-by` the design, and T carries no brief of its
-own:
+own. An item that must wait on another code todo is parked the same way —
+`blocked-by` the blocker — plus one mirror line on the gripe
+(`work: parked behind gr<M> (td<U>)`):
 
 ```python
-link(kind="todo", id=<build>, target="todo:<design>", rel="blocked-by")
-```
-
-An item that must wait on another code todo is parked the same way —
-`blocked-by` the blocker — plus one mirror line on the gripe:
-
-```python
-link(kind="todo", id=T, target="todo:<U>", rel="blocked-by")
-put(kind="gripe", id=514335, text="work: parked behind gr<M> (td<U>)")
+create {"path": "todo/link", "id": "<T>", "target": "todo:<U>", "rel": "blocked-by"}
 ```
 
 The brief itself is unchanged: numbered slices (one commit each), the
@@ -200,10 +187,10 @@ brief-writer and `slice-tree` slicer prompts carry it too.
 When the builder session starts, record who and where on both refs:
 
 ```python
-tag(kind="todo", id=T, add=["claimed-by:fleet-draft-reads"])   # CAS lease, 4 h
-put(kind="todo", id=T, text="lane: devin:devin-draft-reads@<host>, tree draft-reads, model swe-2")
-tag(kind="gripe", id=514335, add=["claimed-by:fleet-draft-reads"])  # → STATUS:fixing
-put(kind="gripe", id=514335, text="in progress draft-reads — covers all asks; work item td<T>")
+create {"path": "todo/tag", "id": "<T>", "add": ["claimed-by:fleet-draft-reads"]} 
+create {"path": "todo/put", "id": "<T>", "text": "lane: devin:devin-draft-reads@<host>, tree draft-reads, model swe-2"}
+create {"path": "gripe/tag", "id": 514335, "add": ["claimed-by:fleet-draft-reads"]}  # → STATUS:fixing
+create {"path": "gripe/put", "id": 514335, "text": "in progress draft-reads — covers all asks; work item td<T>"}
 ```
 
 The `lane:` comment is one line — `<vendor>:<window>@<host>, tree
@@ -228,22 +215,21 @@ goes on the todo — head sha, what is done, what is next, what is
 blocked:
 
 ```python
-put(kind="todo", id=T, text="handoff: Head 8aa66f699 on worktree-draft-reads. "
-    "Done: selectors + tests. Next: the ord window. Blocked: none.")
+create {"path": "todo/put", "id": "<T>", "text": "handoff: Head 8aa66f699 on worktree-draft-reads. Done: selectors + tests. Next: the ord window. Blocked: none."}
 ```
 
 A red round returns the item: drop the todo's lease, bump `attempt:`,
-post the handoff, and mirror one line on the gripe:
+post the handoff, and mirror one line on the gripe (`gripe/put`,
+`work: attempt 2 failed on devin — typecheck red in tests/test_draft.py`):
 
 ```python
-tag(kind="todo", id=T, add=["attempt:2"], remove=["attempt:1", "claimed-by:fleet-draft-reads"])
-put(kind="gripe", id=514335, text="work: attempt 2 failed on devin — typecheck red in tests/test_draft.py")
+create {"path": "todo/tag", "id": "<T>", "add": ["attempt:2"], "remove": ["attempt:1", "claimed-by:fleet-draft-reads"]}
 ```
 
 The `attempt:N` tag shape is the one `run_slice.release_todo` writes,
 so a later automated pass reads the same history — but `release_todo`
 only knows the `claimed-by:lane-<lane>` prefix; a `claimed-by:fleet-…`
-lease is dropped by hand in the same `tag` call, or kept when the same
+lease is dropped by hand in the same `todo/tag` call, or kept when the same
 tree re-takes the fix round. A wrong test is fixed inline (gr674030).
 
 ## Step 5 — record the review verdict
@@ -252,8 +238,7 @@ The reviewer's verdict is one word plus findings, a comment on the
 todo:
 
 ```python
-put(kind="todo", id=T, text="review: LAND (read-only, tests not run) — no defect found")
-put(kind="todo", id=T, text="review: FIX — mypy red in tests/test_draft.py")
+create {"path": "todo/put", "id": "<T>", "text": "review: LAND (read-only, tests not run) — no defect found"}
 ```
 
 `review: LAND|LAND WITH FOLLOW-UPS|FIX|REVERT — <findings>` is the line
@@ -294,7 +279,7 @@ the MCP** (td570413, Reto 2026-11-05). The line lives on the code todo's
 `meta.fix.check`, written — and grammar-checked at write time — with:
 
 ```python
-tag(kind="todo", id=T, meta={"fix": {"check": 'read skill 123 contains "new flag"'}})
+create {"path": "todo/tag", "id": "<T>", "meta": {"fix": {"check": "read skill 123 contains \"new flag\""}}}
 # or at mint: meta={..., "fix": {"check": "<line>"}}; {'check': None} clears
 ```
 
@@ -319,8 +304,7 @@ through the MCP (CI workflow, harness, docs-only) gets no check line —
 the brief says so — and closes on the sha-in-prod flip as today.
 
 ```python
-put(kind="gripe", id=514335, text="resolved: 98aa301d6 (r110) — deployed, probe ok",
-    tags=["STATUS:done"])
+create {"path": "gripe/put", "id": 514335, "text": "resolved: 98aa301d6 (r110) — deployed, probe ok", "tags": ["STATUS:done"]}
 ```
 
 A never-close gripe (`hold:no-autoclose`) keeps its `done` todo and
@@ -337,7 +321,7 @@ the task, never a worker (the worker cannot judge what is durable) —
 makes that call in one read:
 
 ```python
-get(kind="todo", id=T, view="scratch")   # every scratch-for:td<T> node, first line each
+get {"path": "todo/get", "id": "<T>", "view": "scratch"}  # every scratch-for:td<T> node, first line each
 ```
 
 - Nothing durable → post `harvest: none` on the todo and close; the
@@ -348,11 +332,8 @@ get(kind="todo", id=T, view="scratch")   # every scratch-for:td<T> node, first l
   scratch node it condenses, then post `harvest: me<N>` naming it:
 
 ```python
-put(kind="memory", text="<the one clean claim, shape-card form>",
-    tags=["SPACE:repo-dev", "section:gotchas"],
-    link="memory:<hub>", rel="part-of")
-link(kind="memory", id=<new>, target="memory:<scratch-id>", rel="supersedes")  # per condensed node
-put(kind="todo", id=T, text="harvest: me<N> — <one line: what it condenses>")
+create {"path": "memory/put", "text": "<the one clean claim, shape-card form>", "tags": ["SPACE:repo-dev", "section:gotchas"], "link": "memory:<hub>", "rel": "part-of"}
+create {"path": "memory/link", "id": "<new>", "target": "memory:<scratch-id>", "rel": "supersedes"}  # per condensed node
 ```
 
 The `supersedes` edge keeps the tangle readable after the scratch
@@ -370,13 +351,11 @@ your own task's by default:
 
 ```python
 # write — one call stamps SPACE:scratch + the owner tag
-put(kind="memory", text="probe: <what you tried and saw>",
-    args={"scratch_for": "td<T>"})
+create {"path": "memory/put", "text": "probe: <what you tried and saw>", "scratch_for": "td<T>"}
 
 # read — this task's scratch only (the builder default)
-search(kind="memory", tags=["SPACE:scratch", "scratch-for:td<T>"])
-get(kind="memory", id="me<N>", extent="fisheye+1hop+recall",
-    args={"ring": {"space": "scratch", "tags": ["scratch-for:td<T>"]}})
+search {"t": "memory", "tags": ["SPACE:scratch", "scratch-for:td<T>"]}
+get {"path": "memory/get", "id": "me<N>", "extent": "fisheye+1hop+recall", "ring": {"space": "scratch", "tags": ["scratch-for:td<T>"]}}
 ```
 
 The owner tag is the key the task-close expiry (gr605668) reads — one
@@ -394,19 +373,15 @@ A question that blocks the item is an ask-user todo under T — never a
 comment on the gripe:
 
 ```python
-put(kind="todo", parent_id=T, text="<the question, one sentence>",
-    tags=["ask-user", "thread:draft-reads"],
-    meta={"ask": {"kind": "ruling", "options": ["yes", "no"],
-                  "blocks": "td<T>", "context": "<one line>"}})
-tag(kind="gripe", id=514335, add=["needs:ruling"])
-put(kind="gripe", id=514335, text="work: asks Reto: td<ask>")
+create {"path": "todo/put", "parent_id": "<T>", "text": "<the question, one sentence>", "tags": ["ask-user", "thread:draft-reads"], "meta": {"ask": {"kind": "ruling", "options": ["yes", "no"], "blocks": "td<T>", "context": "<one line>"}}}
+create {"path": "gripe/put", "id": 514335, "text": "work: asks Reto: td<ask>"}
 ```
 
 `meta.ask.blocks` naming the item files the ask as a showstopper and
 writes the `blocked-by` link from T — [[precis-work-help]] has the full
 `meta.ask` grammar (`design-verdict`, `ruling`, `approval`). The answer
 (`answer:` comment + `STATUS:done` on the ask) re-arms the item; drop
-`needs:ruling` from the gripe then.
+`needs:ruling` from the gripe then (`gripe/tag` adds it with the ask).
 
 Held work — an item that may not start before a date — is a gate child
 todo, not a tag: mint a child under T carrying
@@ -415,19 +390,16 @@ todo, not a tag: mint a child under T carrying
 the gate:
 
 ```python
-put(kind="todo", parent_id=T, text="gate: not before the r112 rollout",
-    meta={"llm_tier": None,
-          "gate": {"kind": "not-before", "args": {"ts": "2026-11-10T09:00:00Z"}}})
-link(kind="todo", id=T, target="todo:<gate>", rel="blocked-by")
+create {"path": "todo/put", "parent_id": "<T>", "text": "gate: not before the r112 rollout", "meta": {"llm_tier": null, "gate": {"kind": "not-before", "args": {"ts": "2026-11-10T09:00:00Z"}}}}
 ```
 
 ## Which items are in build, in review, landing, awaiting deploy?
 
 ```python
-get(kind="todo", id=559473, view="tree")    # the whole wave, every state
-search(kind="todo", view="attention")       # what needs the coordinator now
-get(kind="todo", id=543210)                 # one item: lease, lane:, handoff:, review: lines
-get(kind="gripe", id=514335)                # the gripe: fixed-by td<T>, needs:ruling, work: mirrors
+get {"path": "todo/get", "id": 559473, "view": "tree"}  # the whole wave, every state
+search {"t": "todo", "view": "attention"}  # what needs the coordinator now
+get {"path": "todo/get", "id": 543210}  # one item: lease, lane:, handoff:, review: lines
+get {"path": "gripe/get", "id": 514335}  # the gripe: fixed-by td<T>, needs:ruling, work: mirrors
 ```
 
 The todo's own comments are its state: the newest `lane:` says who and
@@ -441,14 +413,14 @@ burn-down (`precis-search-help`).
 
 ## How do I resume a wave after a crash?
 
-Nothing is in files — `get(kind='todo', id=559473, view='tree')` is the
+Nothing is in files — the root's `"view": "tree"` is the
 state: `handoff:`-last items want a review spawned, `review: FIX` items
 want a fix brief, `done` rows carrying `landed:` are awaiting deploy.
 A `claimed-by` holder with no recent `lane:` or `handoff:` is a
 candidate for a dead build — the stored lease expiry is not shown by
 any view. From the gripe side, the `fixed-by` link on the card finds
 its todo; from a tree name,
-`search(kind='todo', q='<tree>')` finds the item (the `lane:` carries
+`search {"t": "todo", "q": "<tree>"}` finds the item (the `lane:` carries
 it).
 
 ## See also

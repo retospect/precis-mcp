@@ -20,7 +20,7 @@ axes: locking, captive, corrosion (always applies to metal/metal), bearing-face,
 ## Stage 1: expand (one agent per batch)
 
 For each node: ONE call
-`get(kind='perplexity-reasoning', q=<template>)`, then drain every `more(cursor=...)` page
+`get {"path": "perplexity-reasoning/get", "q": "<template>"}`, then drain every `more(cursor=...)` page
 sequentially (never in parallel). Record the `cite as perplexity-reasoning:<id>` and the
 `[cost: ~$X]` trailer. No other precis calls. Never put/edit/tag/link/delete. No deep research.
 

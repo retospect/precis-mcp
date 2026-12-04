@@ -16,6 +16,7 @@ from precis import file_links
 from precis import secrets as vault
 from precis.errors import BadInput, Unsupported
 from precis.ingest.pres import PHOTO_BATCH_SOURCE
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.store import Ref, Store
 from precis.utils import handle_registry
@@ -55,14 +56,14 @@ def render_pdf_link(
     if (ref.meta or {}).get("source") == PHOTO_BATCH_SOURCE:
         raise Unsupported(
             f"{handle}'s source PDF contains private slide photos",
-            next=f"get(kind='pres', id='{handle}/full') to read the OCR text",
+            next=f"{render_verb('get', 'pres', id=f'{handle}/full')} to read the OCR text",
         )
     sha = ref.pdf_sha256
     if not sha:
         next_hint = (
-            f"put(kind='paper', id='{handle}', args={{'pdf_url': 'https://…/x.pdf'}})"
+            f"{render_verb('put', 'paper', id=str(handle), pdf_url='https://…/x.pdf')}"
             if ref.kind == "paper"
-            else f"get(kind='skill', id='precis-{ref.kind}-help') for PDF ingest"
+            else f"{render_verb('get', 'skill', id=f'precis-{ref.kind}-help')} for PDF ingest"
         )
         raise BadInput(f"{handle} holds no PDF — nothing to link", next=next_hint)
     ttl_raw = (args or {}).get("ttl_s", file_links.DEFAULT_TTL_S)
@@ -71,7 +72,7 @@ def render_pdf_link(
     except (TypeError, ValueError, OverflowError):
         raise BadInput(
             f"args['ttl_s'] must be seconds, got {ttl_raw!r}",
-            next=f"get(kind='{ref.kind}', id='{handle}', view='pdf_link')",
+            next=f"{render_verb('get', ref.kind, id=str(handle), view='pdf_link')}",
         ) from None
     base = (vault.get_secret(file_links.WEB_BASE_URL_SECRET, store=store) or "").rstrip(
         "/"
@@ -83,7 +84,7 @@ def render_pdf_link(
             "and unfetchable",
             next="operator: set the web origin with `precis secret set "
             "PRECIS_WEB_BASE_URL <origin>` or on /secrets, then retry "
-            f"get(kind='{ref.kind}', id='{handle}', view='pdf_link')",
+            f"{render_verb('get', ref.kind, id=str(handle), view='pdf_link')}",
         )
     token = file_links.mint("get", sha, ref.id, ttl_s, store=store)
     exp = file_links.parse(token).exp

@@ -4,7 +4,7 @@ A ``route`` is a slug-addressed authored artifact (like ``structure`` /
 ``cad`` / ``pcb``): a target molecule whose synthetic route-graph
 (``meta.route``) is planned by a swappable engine on the compute lane and
 read back by the LLM as a graph — never a synchronous planner call. Maps
-onto the seven verbs:
+onto the path verbs (``route/put``, ``route/get``, …):
 
 - ``put``    — create a route to ``target=<SMILES>`` (``id=`` slug,
   ``engine=stub|aizynth``). Returns a content-addressed **cache hit** if the
@@ -39,6 +39,7 @@ from typing import Any, ClassVar
 
 from precis.dispatch import Hub, InitError
 from precis.errors import BadInput, NotFound
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import Handler, KindSpec
 from precis.response import Response
 from precis_chem import steer
@@ -65,9 +66,8 @@ class RouteHandler(Handler):
         title="Route",
         description=(
             "A retrosynthesis route-graph (precis-chem plugin). "
-            "put(id='<slug>', target='<SMILES>', engine='stub'|'aizynth', "
-            "requested_by=<todo>, constraints=['ewod-oil'], "
-            "strategy='<text>', max_routes=N) plans a synthetic "
+            'create {"path": "route/put", "id": "<slug>", "target": "<SMILES>", "engine": "<stub|aizynth>", "requested_by": "<todo>", "constraints": ["ewod-oil"], "strategy": "<text>", "max_routes": "<N>"} '
+            "plans a synthetic "
             "route — a content-addressed cache hit if already planned, else an "
             "in-process solve or a minted retrosynth compute job; a declared "
             "platform constraint (e.g. ewod-oil — EWOD digital microfluidics "
@@ -79,7 +79,7 @@ class RouteHandler(Handler):
             "(id=slug) — a scored strategy's pick leads the page; "
             "view='steer', q='<strategy>' reads the cached rerank of the kept "
             "candidate routes by an LLM's fit to that strategy (computed only "
-            "by put(strategy=…); refresh=True re-asks); delete "
+            'by create {"path": "route/put", "id": "<slug>", "target": "<SMILES>", "engine": "<engine>", "strategy": "<strategy>"}; refresh=True re-asks); delete '
             "soft-retires. The LLM traverses the graph, never runs a planner "
             "in the request path."
         ),
@@ -120,14 +120,14 @@ class RouteHandler(Handler):
     ) -> Response:
         if id is None or not str(id).strip():
             raise BadInput(
-                "put(kind='route') requires id= (the route slug)",
-                next="put(kind='route', id='aspirin', target='CC(=O)Oc1ccccc1C(=O)O')",
+                'create {"path": "route/put"} requires id= (the route slug)',
+                next='create {"path": "route/put", "id": "aspirin", "target": "CC(=O)Oc1ccccc1C(=O)O"}',
             )
         slug = str(id).strip()
         if target is None or not str(target).strip():
             raise BadInput(
-                "put(kind='route') requires target= (the product SMILES)",
-                next="put(kind='route', id='aspirin', target='CC(=O)Oc1ccccc1C(=O)O')",
+                'create {"path": "route/put"} requires target= (the product SMILES)',
+                next='create {"path": "route/put", "id": "aspirin", "target": "CC(=O)Oc1ccccc1C(=O)O"}',
             )
         tgt = normalize_smiles(target)
         # Resolve the engine now so an unknown name fails fast + we get its
@@ -337,7 +337,7 @@ class RouteHandler(Handler):
         if requester_id is not None:
             if job_resp.ref_id is None:  # defensive — put always reports the id
                 log.warning(
-                    "route._dispatch: job put() returned no ref_id for requester "
+                    "route._dispatch: JobHandler.put returned no ref_id for requester "
                     "#%s; skipping requester wiring",
                     requester_id,
                 )
@@ -366,7 +366,7 @@ class RouteHandler(Handler):
                 f"{strategy_note}"
                 f"{job_resp.body}\n\n"
                 f"{lands} "
-                f"Poll: get(kind='route', id='{ref.slug}')."
+                f"Poll: {render_verb('get', 'route', id=str(ref.slug))}."
             )
         )
 
@@ -450,8 +450,7 @@ class RouteHandler(Handler):
         except ValueError as exc:
             raise BadInput(
                 str(exc),
-                next=f"get(kind='route', id={ref.slug!r}, view='steer', "
-                "q='avoid protecting groups')",
+                next=f"{render_verb('get', 'route', id=ref.slug, view='steer', q='avoid protecting groups')}",
             ) from exc
         cache = (ref.meta or {}).get("steer") or {}
         hit = cache.get(steer.steer_key(strategy, graph))
@@ -472,19 +471,25 @@ class RouteHandler(Handler):
         """The exact ``put`` that reranks this route: it repeats the plan's
         content address so it lands as a cache hit, not a re-plan."""
         meta = ref.meta or {}
-        parts = [
-            f"id={ref.slug!r}",
-            f"target={meta.get('target', '?')!r}",
-            f"engine={meta.get('engine', '?')!r}",
-        ]
-        if meta.get("max_steps") not in (None, DEFAULT_MAX_STEPS):
-            parts.append(f"max_steps={meta['max_steps']}")
-        if meta.get("max_routes"):
-            parts.append(f"max_routes={meta['max_routes']}")
-        if meta.get("constraints"):
-            parts.append(f"constraints={list(meta['constraints'])!r}")
-        parts.append(f"strategy={strategy!r}")
-        return "put(kind='route', " + ", ".join(parts) + ")"
+        return f"{
+            render_verb(
+                'put',
+                'route',
+                id=ref.slug,
+                target=meta.get('target', '?'),
+                engine=meta.get('engine', '?'),
+                max_steps=(
+                    meta.get('max_steps')
+                    if meta.get('max_steps') not in (None, DEFAULT_MAX_STEPS)
+                    else None
+                ),
+                max_routes=meta.get('max_routes') or None,
+                constraints=(
+                    list(meta['constraints']) if meta.get('constraints') else None
+                ),
+                strategy=strategy,
+            )
+        }"
 
     def _page_render(self, meta: dict[str, Any], graph: RouteGraph) -> str:
         """The route page: when a recorded strategy has a cached rerank, lead
@@ -510,7 +515,9 @@ class RouteHandler(Handler):
     # ── delete ────────────────────────────────────────────────────────
     def delete(self, *, id: str | int | None = None, **_kw: Any) -> Response:
         if id is None or not str(id).strip():
-            raise BadInput("delete(kind='route') requires id= (the route slug)")
+            raise BadInput(
+                'destroy {"path": "route/delete"} requires id= (the route slug)'
+            )
         ref = self.store.get_ref(kind="route", id=str(id).strip())
         if ref is None:
             raise NotFound(f"route {id!r} not found")
@@ -522,8 +529,7 @@ class RouteHandler(Handler):
         routes = self.store.list_refs(kind="route", order_by="id_desc", limit=50)
         if not routes:
             return Response(
-                body="no routes yet\n\nNext: put(kind='route', id='aspirin', "
-                "target='CC(=O)Oc1ccccc1C(=O)O')"
+                body='no routes yet\n\nNext: create {"path": "route/put", "id": "aspirin", "target": "CC(=O)Oc1ccccc1C(=O)O"}'
             )
         lines = [f"# {len(routes)} route(s)"]
         for r in routes:

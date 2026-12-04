@@ -713,8 +713,8 @@ def test_put_md_cache_hit_from_an_identical_design_names_the_owner(
     resp = structure.put(id="ch_twin", mode="md", args={"fidelity": "emt"})
     assert "cached struct_md run" in resp.body
     assert f"st{run['structure_ref_id']} (ch_is)" in resp.body
-    assert "id='ch_is'" in resp.body
-    assert "id='ch_twin'" not in resp.body
+    assert '"id": "ch_is"' in resp.body
+    assert '"id": "ch_twin"' not in resp.body
     # The advertised pointer actually renders the run.
     got = structure.get(id="ch_is", view="md", args={"run": run["id"]})
     assert f"md run {run['id']}" in got.body
@@ -732,8 +732,8 @@ def test_put_md_inflight_from_an_identical_design_polls_the_owner(
     _md(structure)
     resp = structure.put(id="ch_twin", mode="md", args={"fidelity": "emt"})
     assert "already in flight" in resp.body
-    assert "id='ch_is'" in resp.body
-    assert "id='ch_twin'" not in resp.body
+    assert '"id": "ch_is"' in resp.body
+    assert '"id": "ch_twin"' not in resp.body
     assert store.struct_md_runs_for(_slug_ref(store, "ch_twin").id) == []
 
 

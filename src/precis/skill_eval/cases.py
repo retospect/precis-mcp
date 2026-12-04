@@ -60,6 +60,7 @@ from typing import Any, get_args
 import yaml
 
 from precis.errors import BadInput
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import Verb
 
 VERBS: frozenset[str] = frozenset(get_args(Verb))
@@ -86,9 +87,7 @@ class VerbCall:
     result_bytes: int | None = None
 
     def render(self) -> str:
-        parts = [f"kind={self.kind!r}"] if self.kind else []
-        parts += [f"{k}={v!r}" for k, v in self.args.items()]
-        return f"{self.verb}({', '.join(parts)})"
+        return render_verb(self.verb, self.kind or None, **self.args)
 
 
 @dataclass(frozen=True, slots=True)

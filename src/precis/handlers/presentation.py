@@ -78,6 +78,7 @@ from precis.handlers._slug_ref_shared import (
     resolve_live_slug_ref,
 )
 from precis.ingest.pres import PHOTO_BATCH_SOURCE
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import ArgsSpec, Handler, KindSpec
 from precis.response import Response
 from precis.store.types import ChunkInsert, Ref
@@ -199,7 +200,7 @@ class PresentationHandler(Handler):
                 f"unknown pres view {effective_view!r}",
                 options=self.accepted_views(id=slug),
                 next=(
-                    "view= for kind='pres' accepts: "
+                    "view= for the pres kind accepts: "
                     f"{self.accepted_views(id=slug)}; omit view= for the "
                     "overview, '~N' for one block, '/full' for the body"
                 ),
@@ -220,7 +221,7 @@ class PresentationHandler(Handler):
         if q is None or not q.strip():
             raise BadInput(
                 "search requires q=",
-                next="search(kind='pres', q='your query')",
+                next='search {"t": "pres", "q": "your query"}',
             )
         scope_ref_id: int | None = None
         if scope is not None:
@@ -228,7 +229,7 @@ class PresentationHandler(Handler):
                 self.store,
                 kind="pres",
                 id=scope,
-                next_hint="search(kind='pres', q='...')",
+                next_hint='search {"t": "pres", "q": "..."}',
             )
             scope_ref_id = scope_ref.id
         hits = self.store.chunks.search_chunks_fused(
@@ -315,17 +316,17 @@ class PresentationHandler(Handler):
         """
         if id is None or not str(id).strip():
             raise BadInput(
-                "put(kind='pres') requires id= (the pres slug)",
+                'create {"path": "pres/put"} requires id= (the pres slug)',
                 next=(
-                    "put(kind='pres', id='2026-06-talk-foo', "
-                    "text='...slide body...', pos=0, "
-                    "subtype='slides', title='Talk: Foo')"
+                    'create {"path": "pres/put", "id": "2026-06-talk-foo", "text": "...slide body...", "pos": 0, "subtype": "slides", "title": "Talk: Foo"}'
                 ),
             )
         if text is None or not str(text).strip():
             raise BadInput(
-                "put(kind='pres') requires text= (the block body)",
-                next=("put(kind='pres', id='<slug>', text='...', pos=N)"),
+                'create {"path": "pres/put"} requires text= (the block body)',
+                next=(
+                    'create {"path": "pres/put", "id": "<slug>", "text": "...", "pos": "<N>"}'
+                ),
             )
         slug = str(id).strip()
         body = str(text)
@@ -435,8 +436,8 @@ class PresentationHandler(Handler):
         """
         if id is None:
             raise BadInput(
-                "edit(kind='pres') needs a deck id",
-                next="edit(kind='pres', id='pr<id>', args={'reextract': True})",
+                'create {"path": "pres/edit"} needs a deck id',
+                next='create {"path": "pres/edit", "id": "pr<id>", "reextract": true}',
             )
         address = (
             handle_registry.format_handle("pres", id) if isinstance(id, int) else id
@@ -447,7 +448,7 @@ class PresentationHandler(Handler):
             if args["reextract"] is not True:
                 raise BadInput(
                     "reextract must be true",
-                    next="edit(kind='pres', id='pr<id>', args={'reextract': True})",
+                    next='create {"path": "pres/edit", "id": "pr<id>", "reextract": true}',
                 )
             if any(
                 value is not None
@@ -487,10 +488,9 @@ class PresentationHandler(Handler):
 
         if not patch and new_title is None:
             raise BadInput(
-                "edit(kind='pres') needs at least one field to change",
+                'create {"path": "pres/edit"} needs at least one field to change',
                 next=(
-                    "edit(kind='pres', id='<slug>', venue='...', "
-                    "date='2001', authors=['Payne, M. C.'])"
+                    'create {"path": "pres/edit", "id": "<slug>", "venue": "...", "date": "2001", "authors": ["Payne, M. C."]}'
                 ),
             )
 
@@ -500,8 +500,11 @@ class PresentationHandler(Handler):
         body = f"updated {handle}: {', '.join(changed)}"
         body += render_next_section(
             [
-                (f"get(id='{handle}', view='bibtex')", "get the BibTeX entry"),
-                (f"get(id='{handle}')", "see the overview"),
+                (
+                    f"{render_verb('get', None, id=str(handle), view='bibtex')}",
+                    "get the BibTeX entry",
+                ),
+                (f"{render_verb('get', None, id=str(handle))}", "see the overview"),
             ]
         )
         return Response(body=body)
@@ -514,7 +517,7 @@ class PresentationHandler(Handler):
         if (ref.meta or {}).get("source") == PHOTO_BATCH_SOURCE:
             raise Unsupported(
                 f"{handle} contains photo slides; fitz refresh would lose OCR",
-                next=f"get(kind='pres', id='{handle}/full') to read the OCR text",
+                next=f"{render_verb('get', 'pres', id=f'{handle}/full')} to read the OCR text",
             )
         sha = ref.pdf_sha256
         if not sha or self.store.pdf_missing(sha):
@@ -533,7 +536,7 @@ class PresentationHandler(Handler):
         state = "already queued" if getattr(response, "reused", False) else "queued"
         return Response(
             body=f"{state}: pres_reextract for {handle}; "
-            f"watch get(kind='job', id={response.ref_id}). "
+            f"watch {render_verb('get', 'job', id=response.ref_id)}. "
             "Reads the stored PDF with fitz only; no OCR or model calls. "
             "A truly image-only deck stays textless: reextract refreshes its "
             "low-text page count only. Unchanged slides keep their handles; "
@@ -547,8 +550,8 @@ class PresentationHandler(Handler):
         """Retire the deck; the store's trigger journals the transition."""
         if id is None:
             raise BadInput(
-                "delete(kind='pres') needs id=",
-                next="delete(kind='pres', id='pr<id>')",
+                'destroy {"path": "pres/delete"} needs id=',
+                next='destroy {"path": "pres/delete", "id": "pr<id>"}',
             )
         if isinstance(id, int):
             # Web routes pass ref IDs; a numeric slug may name a different deck.
@@ -573,7 +576,7 @@ class PresentationHandler(Handler):
             self.store,
             kind="pres",
             id=slug,
-            next_hint="search(kind='pres', q='...') to find existing slugs",
+            next_hint='search {"t": "pres", "q": "..."} to find existing slugs',
         )
         return slug, ref.id
 
@@ -590,8 +593,8 @@ class PresentationHandler(Handler):
             return self._tag_batch(id, add=add, remove=remove)
         if not isinstance(id, (str, int)) or isinstance(id, bool):
             raise BadInput(
-                "tag(kind='pres') needs a slug, handle or numeric id",
-                next="tag(kind='pres', id='pr<id>', add=['topic:slides'])",
+                'create {"path": "pres/tag"} needs a slug, handle or numeric id',
+                next='create {"path": "pres/tag", "id": "pr<id>", "add": ["topic:slides"]}',
             )
         slug, ref_id = self._resolve_pres_slug(id)
         n_added, n_removed = apply_tag_ops(
@@ -619,7 +622,7 @@ class PresentationHandler(Handler):
         if not ids:
             raise BadInput(
                 "id=[] is empty",
-                next="tag(kind='pres', id='pr<id>', add=['topic:slides'])",
+                next='create {"path": "pres/tag", "id": "pr<id>", "add": ["topic:slides"]}',
             )
         if len(ids) > BATCH_ID_CAP:
             raise BadInput(
@@ -634,7 +637,7 @@ class PresentationHandler(Handler):
                     if not isinstance(raw, (str, int)) or isinstance(raw, bool):
                         raise BadInput(
                             "each pres id must be a slug, handle or integer",
-                            next="tag(kind='pres', id=['pr<id>', '<slug>'], add=['topic:slides'])",
+                            next='create {"path": "pres/tag", "id": ["pr<id>", "<slug>"], "add": ["topic:slides"]}',
                         )
                     _, ref_id = self._resolve_pres_slug(raw)
                     if ref_id in seen:
@@ -726,8 +729,7 @@ class PresentationHandler(Handler):
             empty_body="no presentations recorded yet",
             empty_next=[
                 (
-                    "put(kind='pres', id='<slug>', text='...', "
-                    "subtype='slides', title='...')",
+                    'create {"path": "pres/put", "id": "<slug>", "text": "...", "subtype": "slides", "title": "..."}',
                     "ingest a new deck or writeup",
                 ),
             ],
@@ -763,17 +765,16 @@ class PresentationHandler(Handler):
                 + render_next_section(
                     [
                         (
-                            f"get(id='{handle}', view='pdf_link')"
+                            f"{render_verb('get', None, id=str(handle), view='pdf_link')}"
                             if count
-                            else f"get(id='{handle}/full')",
+                            else f"{render_verb('get', None, id=f'{handle}/full')}",
                             "inspect the stored PDF; OCR is needed to recover "
                             "image text."
                             if count
                             else "read the slides.",
                         ),
                         (
-                            f"edit(kind='pres', id='{handle}', "
-                            "args={'reextract': True})",
+                            f"{render_verb('edit', 'pres', id=str(handle), reextract=True)}",
                             "Refresh; fitz only, no OCR.",
                         ),
                     ]
@@ -783,21 +784,27 @@ class PresentationHandler(Handler):
         body = "\n".join(lines)
         next_steps = [
             (f"/pres/{ref.id}", "open the web reader"),
-            (f"get(id='{handle}/full')", "read the whole body"),
-            (f"get(id='{handle}~0')", "read the first block"),
+            (f"{render_verb('get', None, id=f'{handle}/full')}", "read the whole body"),
+            (f"{render_verb('get', None, id=f'{handle}~0')}", "read the first block"),
             (
-                f"search(kind='pres', q='...', scope='{handle}')",
+                f"{render_verb('search', 'pres', q='...', scope=str(handle))}",
                 "search this presentation",
             ),
         ]
         if ref.pdf_sha256 and not photo_batch:
             next_steps.append(
-                (f"get(id='{handle}', view='pdf_link')", "download the stored PDF")
+                (
+                    f"{render_verb('get', None, id=str(handle), view='pdf_link')}",
+                    "download the stored PDF",
+                )
             )
         # Offer the citation once any attribution is filled in.
         if authors or venue or date:
             next_steps.append(
-                (f"get(id='{handle}', view='bibtex')", "get the BibTeX entry")
+                (
+                    f"{render_verb('get', None, id=str(handle), view='bibtex')}",
+                    "get the BibTeX entry",
+                )
             )
         body += render_next_section(next_steps)
         return Response(body=body)
@@ -823,7 +830,7 @@ class PresentationHandler(Handler):
                 )
                 raise NotFound(
                     f"no blocks in {ref.slug} for range ~{lo}..{hi} — {bounds}",
-                    next=f"get(kind='pres', id='{handle}/full')",
+                    next=f"{render_verb('get', 'pres', id=f'{handle}/full')}",
                 )
             return Response(body=f"{slug}: no blocks")
         scope = "full" if pos_range is None else f"~{pos_range[0]}..{pos_range[1]}"
@@ -845,7 +852,7 @@ class PresentationHandler(Handler):
             for i, section in enumerate(sections[:-1]):
                 head += "\n\n" + section
                 shown = body_bytes(head)
-                next_call = f"get(kind='pres', id='{handle}~{blocks[i + 1].ord}..{blocks[-1].ord}')"
+                next_call = f"{render_verb('get', 'pres', id=f'{handle}~{blocks[i + 1].ord}..{blocks[-1].ord}')}"
                 candidate = (
                     head
                     + f"\n\n… truncated: showing {shown} of {total} bytes"
@@ -867,7 +874,7 @@ class PresentationHandler(Handler):
                 next=(
                     "increase PRECIS_MAX_BODY_BYTES (and "
                     "PRECIS_TOOL_RESULT_CONTEXT_BYTES if set), then retry "
-                    f"get(kind='pres', id='{handle}~{blocks[0].ord}..{blocks[-1].ord}')"
+                    f"{render_verb('get', 'pres', id=f'{handle}~{blocks[0].ord}..{blocks[-1].ord}')}"
                 ),
             )
 
@@ -881,7 +888,7 @@ class PresentationHandler(Handler):
         if not blocks:
             raise NotFound(
                 f"no block at ~{pos} in pres {slug!r}",
-                next=f"get(kind='pres', id='{slug}/full')",
+                next=f"{render_verb('get', 'pres', id=f'{slug}/full')}",
             )
         b = blocks[0]
         label = "slide" if b.chunk_kind == "pres_slide" else "block"

@@ -66,6 +66,7 @@ from typing import Any
 
 from precis.cli import memory_recall_set
 from precis.cli._common import resolve_dsn
+from precis.mcpd.verbcall import render_verb
 from precis.store import Store
 from precis.store.types import Tag
 from precis.utils.text import slugify
@@ -889,8 +890,8 @@ def _render_live_threads(
         older = total - n_shown
         if older:
             out.append(
-                f"(+{older} older thread nodes: search(kind='memory', "
-                f"tags=['{SPACE_TAG}','{THREADS_TAG}']))"
+                f"(+{older} older thread nodes: {render_verb('search', 'memory', tags=[str(SPACE_TAG), str(THREADS_TAG)])}"
+                f")"
             )
         return "\n".join(out) + "\n"
 

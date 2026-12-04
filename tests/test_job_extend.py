@@ -14,6 +14,7 @@ from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers import job as job_mod
 from precis.handlers.job import JobHandler
+from precis.mcpd.verbcall import render_verb
 from precis.store import Store
 from precis.store.types import Tag
 
@@ -83,7 +84,7 @@ def test_extend_bumps_wall_and_deadline_and_audits(
     assert f"job #{job_id}" in body
     assert "wall_seconds 5400 -> 9000" in body
     assert "deadline 20" in body  # old/new ISO stamps rendered
-    assert f"get(kind='job', id={job_id})" in body
+    assert f"{render_verb('get', 'job', id=job_id)}" in body
 
 
 def test_extend_keeps_other_params_and_resources(
@@ -209,9 +210,13 @@ def test_extend_refuses_mint_kwargs(jobs: JobHandler, store: Store) -> None:
 
 @pytest.mark.parametrize("mode", [None, "retry", "retarget", "setting", "wake"])
 def test_extend_args_refused_on_other_modes(jobs: JobHandler, mode: Any) -> None:
-    with pytest.raises(BadInput, match=r"only apply to put\(mode='extend'\)"):
+    with pytest.raises(
+        BadInput, match=r'only apply to create \{"path": "job/put", "mode": "extend"\}'
+    ):
         jobs.put(id=42, mode=mode, seconds=60)
-    with pytest.raises(BadInput, match=r"only apply to put\(mode='extend'\)"):
+    with pytest.raises(
+        BadInput, match=r'only apply to create \{"path": "job/put", "mode": "extend"\}'
+    ):
         jobs.put(id=42, mode=mode, under="qu1")
 
 

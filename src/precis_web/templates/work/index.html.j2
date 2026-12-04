@@ -16,7 +16,7 @@
   slices and live jobs. {{ model.quests | length }} quest{{ '' if model.quests | length == 1 else 's' }}:
   {{ model.n_running }} running · {{ model.n_queued }} queued · {{ model.n_idle }} idle ·
   {{ model.n_agents }} live agent{{ '' if model.n_agents == 1 else 's' }}.
-  Read-only; same data as <code>search(kind='todo', view='work')</code>.
+  Read-only; same data as <code>search {"t": "todo", "view": "work"}</code>.
   <a href="{{ '/work' if done_all else '/work?done=1' }}" class="underline">
     {{- 'Hide completed' if done_all else 'Completed (7d)' -}}
   </a>

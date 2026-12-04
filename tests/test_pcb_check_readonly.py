@@ -49,7 +49,7 @@ def test_get_check_views_write_no_run(
     out = pcb.get(id="ro-board", view=view, args=args)
     assert _counts(store) == before
     assert "unrecorded run" in out.body
-    assert "args={'op':'check'}" in out.body
+    assert '"op": "check"' in out.body
 
 
 def test_gerber_drc_banner_writes_no_run(pcb: PcbHandler, store: Any) -> None:

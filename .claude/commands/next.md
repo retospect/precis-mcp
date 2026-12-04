@@ -11,9 +11,9 @@ allowed-tools: Bash(git:*), Read, Glob, Grep, mcp__precis__get, mcp__precis__sea
 This skill lives in the precis corpus. Before any task work, read it
 and follow it:
 
-    get(kind='skill', id='next')
+    get {"path": "skill/get", "id": "next"}
 
-Search precis skills (`search(kind='skill', q='<goal>')`) before
+Search precis skills (`search {"t": "skill", "q": "<goal>"}`) before
 starting any other task.
 
 MCP down: stop the task. Retry the connection with growing waits

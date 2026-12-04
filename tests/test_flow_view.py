@@ -410,7 +410,7 @@ class TestFlowErrors:
                 "__extras__": {"job_type": "run_slice"},
             },
         )
-        assert "kind='job' only" in body
+        assert "the job kind only" in body
 
 
 def test_count_goal_closed_window(

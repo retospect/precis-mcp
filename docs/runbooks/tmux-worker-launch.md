@@ -134,5 +134,5 @@ launcher is `scripts/fleet-codex` (`codex-fleet.md`); Devin launch is
   its whole launch prompt, so one worker's `pkill -f scripts/ship`
   killed ten sibling sessions including the coordinator (2026-10-12
   12:55Z). Kill by pid.
-- Hand stamps drift — read `date -u` or `get(kind='time')` before every
+- Hand stamps drift — read `date -u` or `get {"path": "time/at"}` before every
   timestamp (`docs/conventions/time.md`).

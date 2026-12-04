@@ -29,6 +29,7 @@ from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers.memory import MemoryHandler
 from precis.handlers.todo import TodoHandler
+from precis.mcpd.verbcall import render_verb
 from precis.store import Store
 from precis.store.types import Tag
 from tests.conftest import id_of
@@ -216,9 +217,10 @@ def test_memory_user_tag_refusals_name_corrected_calls(
     with pytest.raises(BadInput, match="whitespace") as put_error:
         memory.put(text="a note", tags=[invalid], auto_refresh_days=180)
     for error in (search_error.value, put_error.value):
-        assert f"search(kind='memory', tags=[{label!r}])" in str(error)
-        assert f"put(kind='memory', text='<memory text>', tags=[{label!r}])" in str(
-            error
+        assert f"{render_verb('search', 'memory', tags=[label])}" in str(error)
+        assert (
+            f"{render_verb('put', 'memory', text='<memory text>', tags=[label])}"
+            in str(error)
         )
     created = id_of(memory.put(text="a note", tags=[label]).body)
     assert label in _tag_values(memory.store, created)

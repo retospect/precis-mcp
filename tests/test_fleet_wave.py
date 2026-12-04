@@ -1679,7 +1679,7 @@ if args[0] == "get":
     if ids:
         print("Links:")
         for i in ids:
-            print(f"has-plan td{{i}} | keywords | get(kind='todo', id={{i}}) | 0")
+            print(f'has-plan td{{i}} | keywords | get {{{{"path": "todo/get", "id": {{i}}}}}} | 0')
     else:
         print("(no links matching rel='plan-of', kind='todo')")
 elif args[0] == "tag" and "--add" in args:
@@ -3258,6 +3258,7 @@ def test_kimi_launch_applies_tier_r_and_the_footer(
         (tree / ".claude" / "settings.local.json").read_text(encoding="utf-8")
     )
     deny = local["permissions"]["deny"]
+    assert "mcp__precis__create" in deny
     assert "mcp__precis__put" in deny
     assert "Bash(scripts/ship:*)" in deny
     text = (tree / "scratch" / "kimi-brief.md").read_text(encoding="utf-8")

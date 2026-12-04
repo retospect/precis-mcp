@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from precis.errors import BadInput
+from precis.mcpd.verbcall import render_verb
 from precis.utils import reaction_graph as analysis
 from precis_pathway.toon_views import compare_toon
 from tests.test_trust_gate import _meta, _records, _results
@@ -32,7 +33,7 @@ def _cands(n: int) -> list[dict[str, Any]]:
 
 
 def _call(a: dict[str, Any]) -> str:
-    return f"get(kind='pathway', id='pw1', view='compare', args={a!r})"
+    return f"{render_verb('get', 'pathway', id='pw1', view='compare', args=a)}"
 
 
 def _cand_ea(slug: str, ea: float) -> dict[str, Any]:
@@ -92,7 +93,7 @@ def test_compare_limit_and_cursor() -> None:
     first = compare_toon(cands, lens_args={"limit": 5}, lens_call=_call)
     assert "(1–5 of 12 pathways)" in first
     assert "left out (7 pathways)" in first and "gate: " in first
-    m = re.search(r"'cursor': '([^']+)'", first)
+    m = re.search(r'"cursor": "([^"]+)"', first)
     assert m is not None
     rest = compare_toon(
         cands, lens_args={"limit": 5, "cursor": m.group(1)}, lens_call=_call

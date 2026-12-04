@@ -140,7 +140,7 @@ def test_dreamable_region_is_side_effect_free(store: Store) -> None:
 
 def _put_memory(rt: PrecisRuntime, text: str) -> int:
     out = rt.dispatch("put", {"kind": "memory", "text": text})
-    m = re.search(r"id=(\d+)", out)
+    m = re.search(r'"id": (\d+)', out)
     assert m, out
     return int(m.group(1))
 

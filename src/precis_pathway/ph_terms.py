@@ -120,7 +120,7 @@ def stored_protonation(results: dict[str, Any], product: str) -> float:
     ):
         raise BadInput(
             f"stored speciation for {product} has no finite dG; cannot reprice pH",
-            next="get(kind='pathway', id='<pathway>', view='analysis') "
+            next='get {"path": "pathway/get", "id": "<pathway>", "view": "analysis"} '
             "without an environment to read the stored footing",
         )
     return float(value)

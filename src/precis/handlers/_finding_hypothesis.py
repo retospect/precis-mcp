@@ -70,6 +70,7 @@ from typing import Any
 
 from precis.errors import BadInput
 from precis.handlers._finding_common import apply_put_extras, check_put_extras
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.store import Store
 from precis.store.types import Tag
@@ -228,7 +229,7 @@ def _propose(
                 "the sentence is read alone, years later: it needs an evidence "
                 "verb (predicts/shows/measures/observes/demonstrates/finds) AND "
                 "the technique that would test it (DFT, Raman, TEM, …) — see "
-                "get(kind='skill', id='precis-nanopub-help')"
+                'get {"path": "skill/get", "id": "precis-nanopub-help"}'
             ),
         )
     if not (motivation or "").strip():
@@ -460,8 +461,8 @@ def _propose(
             # idempotent, so a re-proposal would otherwise report zero.
             f"motivated by: {len(resolved)} edge(s) across {len(papers)} "
             f"independent source(s)\n"
-            f"check it before leaving it: get(kind='finding', id='{handle}', "
-            "view='mint-preflight')\n"
+            f"check it before leaving it: {render_verb('get', 'finding', id=str(handle), view='mint-preflight')}"
+            "\n"
             "a human approves/signs it — this door never does"
         )
     )
@@ -495,7 +496,7 @@ def update_hypothesis(
         if row is None or (row[0] or {}).get(META_ARTIFACT_TYPE) != ARTIFACT_HYPOTHESIS:
             raise BadInput(
                 f"fi{hub_ref_id} is not a live hypothesis",
-                next=f"get(kind='finding', id='fi{hub_ref_id}') — only a live "
+                next=f"{render_verb('get', 'finding', id=f'fi{hub_ref_id}')} — only a live "
                 "hypothesis (meta.artifact_type='hypothesis') has a sharpen door",
             )
         meta = dict(row[0] or {})
@@ -509,8 +510,7 @@ def update_hypothesis(
                 raise BadInput(
                     "a hypothesis needs testable_by= — the discriminating "
                     "experiment is what separates a conjecture from vibes.",
-                    next=f"edit(kind='finding', id='fi{hub_ref_id}', testable_by='conductance "
-                    "modulation under electrode displacement in junctions of …')",
+                    next=f"{render_verb('edit', 'finding', id=f'fi{hub_ref_id}', testable_by='conductance modulation under electrode displacement in junctions of …')}",
                 )
             prior = str(payload.get("testable_by") or "").strip()
             if prior != stripped:
@@ -521,9 +521,7 @@ def update_hypothesis(
             if not stripped:
                 raise BadInput(
                     "a hypothesis needs motivation= prose naming the inferential leap.",
-                    next=f"edit(kind='finding', id='fi{hub_ref_id}', motivation='Both systems "
-                    "attribute X to the same mechanism; the transfer to Y is "
-                    "untested.')",
+                    next=f"{render_verb('edit', 'finding', id=f'fi{hub_ref_id}', motivation='Both systems attribute X to the same mechanism; the transfer to Y is untested.')}",
                 )
             prior = str(payload.get("motivation") or "").strip()
             if prior != stripped:
@@ -571,8 +569,8 @@ def update_hypothesis(
             f"sharpened {handle}: {', '.join(changes)}\n"
             f"prior value(s) preserved in "
             f"meta.{'/meta.'.join(f'{f}_history' for f in changes)}\n"
-            f"check it before leaving it: get(kind='finding', id='{handle}', "
-            "view='mint-preflight')" + consumer_review.render_users(users)
+            f"check it before leaving it: {render_verb('get', 'finding', id=str(handle), view='mint-preflight')}"
+            + consumer_review.render_users(users)
         )
     )
 

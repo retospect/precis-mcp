@@ -42,6 +42,7 @@ from precis.draftimport.tex import (
     parse_bib,
     walk_document,
 )
+from precis.mcpd.calls import extract
 from precis.utils.quote_match import _match_quote as _match_quote
 from precis.utils.quote_match import _norm as _norm
 
@@ -103,7 +104,12 @@ class ImportResult:
 
 
 def _id_of(body: str) -> int:
-    return int(body.split("id=")[1].split()[0].rstrip(",.()"))
+    """The new row's numeric id: the first next-call in the receipt that names one."""
+    for _span, _tool, _path, params in extract(body):
+        ref_id = params.get("id")
+        if isinstance(ref_id, int):
+            return ref_id
+    raise ValueError(f"no numeric id in the receipt: {body[:200]!r}")
 
 
 def _tag_chunk(store: Any, chunk_id: int, pairs: list[tuple[str, str]]) -> None:

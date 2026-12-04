@@ -69,6 +69,10 @@ def test_apply_keeps_other_keys_replaces_permissions(primary: Path) -> None:
     assert json.loads(bak.read_text(encoding="utf-8")) == old
     devin = json.loads((tree / ".devin" / "config.json").read_text(encoding="utf-8"))
     assert "Exec(scripts/release)" in devin["permissions"]["deny"]
+    assert "mcp__precis__create" in devin["permissions"]["allow"]
+    assert "mcp__precis__destroy" in devin["permissions"]["allow"]
+    assert "mcp__precis__put" in devin["permissions"]["deny"]
+    assert "mcp__precis__share" in devin["permissions"]["deny"]
     assert not (tree / ".devin" / "config.json.bak").exists()
     # Both files are gitignored: nothing for scripts/ship to commit.
     assert _git(tree, "status", "--porcelain") == ""

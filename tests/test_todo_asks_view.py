@@ -572,7 +572,7 @@ def test_reto_queue_pages_under_page_size(
     one = handler.search(view="reto-queue", page_size=2).body
     assert one.startswith("# reto-queue — 2 of 3 waiting")
     assert (
-        "… 1 more — search(kind='todo', view='reto-queue', page_size=2, args={'page': 2})"
+        '… 1 more — search {"t": "todo", "view": "reto-queue", "page_size": 2, "page": 2}'
         in one
     )
 

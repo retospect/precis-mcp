@@ -52,6 +52,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from precis.errors import BadInput
+from precis.mcpd.verbcall import render_verb
 from precis.store._integration_ops import DISPOSITION_RELATIONS
 from precis.store._secret_scope import secret_fence, secret_fence_for
 from precis.taproot.cite import apply_pin, finding_cite_keys
@@ -556,7 +557,7 @@ def note_line(slug: str, new_rows: list[CiteGapRow], pending: int) -> str:
     return (
         f"cite-gap: {n} new relevant {('paper' if n == 1 else 'papers')} "
         f"({handles}{more}) — {pending} pending; "
-        f"get(kind='draft', id='{slug}', view='cite-gap')"
+        f"{render_verb('get', 'draft', id=str(slug), view='cite-gap')}"
     )
 
 

@@ -23,7 +23,7 @@ fasteners/threaded joints, bosses, enclosures, molds, or asks a
 print/mold/fabrication question about one.
 
 **Recipe.**
-1. `search(kind='skill', q='<the task>', args={'family': 'se'})` — or go
+1. `search {"t": "skill", "q": "<the task>", "family": "se"}` — or go
    straight to the two below.
 2. [[precis-se-help]] — the op grammar. Read before writing DSL: units on
    every vector (`"[x y z] m"`), one workspace slug per design (folder

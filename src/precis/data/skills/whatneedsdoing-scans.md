@@ -24,13 +24,12 @@ delegates to a named agent (`test-runner`), do that step yourself or run
 it in your runtime's background when no subagent runtime exists; Kimi maps
 commands via `/skill:<name>`.
 
-Host names are not kept in the repo: find them with `search(kind='memory', tags=['SPACE:repo-dev'], q='cluster roster hosts')`.
+Host names are not kept in the repo: find them with `search {"t": "memory", "tags": ["SPACE:repo-dev"], "q": "cluster roster hosts"}`.
 
 Live scan preview at invocation (migration collisions ⋅ code anchors ⋅
 skill-eval diff ⋅ backlog done-gunk ⋅ the cadence reviews ⋅
 nightly build ⋅ main on CI). The memory graph has no shell preview: its
-live pass starts from `search(kind='memory', view='smells', args={'under':
-'me474312'})` ([[reconsolidate]]):
+live pass starts from `search {"t": "memory", "view": "smells", "under": "me474312"}` ([[reconsolidate]]):
 !`scripts/migration-check --quiet 2>&1 || true; echo '— code anchors —'; uv run --quiet python scripts/coderef check docs 2>&1 | tail -6 || true; echo '— skill-eval —'; scripts/skill-eval --runner live --diff 2>&1 || true; echo '— backlog —'; scripts/backlog-lint 2>&1 | head -1 || true; echo '— tokens —'; scripts/token-review 2>&1 || true; echo '— surface —'; scripts/surface-review 2>&1 || true; echo '— db-thrash —'; scripts/db-thrash-review 2>&1 || true; echo '— skill-search —'; scripts/skill-search-review 2>&1 || true; echo '— gripe-gc —'; scripts/gripe-gc-review 2>&1 || true; echo '— fda-grant —'; scripts/fda-grant-review 2>&1 || true; echo '— secrets-check —'; scripts/secrets-check-review 2>&1 || true; echo '— nightly —'; scripts/nightly --check 2>&1 || true; echo '— main on CI —'; uv run --quiet python scripts/main-ci-status 2>&1 || true`
 
 ## Structural scans
@@ -76,17 +75,17 @@ live pass starts from `search(kind='memory', view='smells', args={'under':
 ## Rulings and eval cadences
 
 - **Rulings reaching skills** — list in-force rulings with
-  `search(kind='memory', tags=['ruling'], view='rulings')` (carrying
+  `search {"t": "memory", "tags": ["ruling"], "view": "rulings"}` (carrying
   `review_by` dates: `due today`, `overdue Nd`, or `in Nd, expiring`
   within 3 days), due-soon/overdue first. Rows include `decides:` targets
   when linked with that intent; this is not the full link list. For each
   due or overdue ruling, integrate it into the owning skill or convention
   through a linked gripe, then
-  `edit(kind='memory', id='me<N>', meta={'status': 'absorbed'})`; or
+  `create {"path": "memory/edit", "id": "me<N>", "meta": {"status": "absorbed"}}`; or
   extend `review_by` with `reason=` explaining the delay; or archive a
   moot ruling with `meta={'status': 'archived'}`. Flag every in-force
   ruling with no linked gripe (me548860): check
-  `get(kind='memory', id='me<N>', view='links')`, not just `decides:`.
+  `get {"path": "memory/get", "id": "me<N>", "view": "links"}`, not just `decides:`.
   View contract: `src/precis/utils/memory_rulings.py::render_rulings`.
 - **Skill-eval diff** (`scripts/skill-eval --runner live --diff`) — a
   budgeted planned-call `claude -p` dry run over the skills HEAD's
@@ -128,7 +127,7 @@ live pass starts from `search(kind='memory', view='smells', args={'under':
   hours unnoticed; migs 0077/0078.)
 - **Skill-search cadence** (`scripts/skill-search-review`) — on **DUE** (last
   pass >30 days ago) run the skill-search discoverability audit: reconstruct
-  `search(kind='skill')` calls from local + prod job transcripts (there's no
+  `search {"t": "skill"}` calls from local + prod job transcripts (there's no
   query log — skill-search tool calls aren't durably logged), segment out the
   never-executed (permission-blocked / rejected / hung) noise, stat the
   executed queries, then LLM-eval whether each returned menu + the caller's
@@ -184,7 +183,7 @@ live pass starts from `search(kind='memory', view='smells', args={'under':
   job, e.g. `pourbaix_bulk` with `failure_class=config`; runbook has the
   details.) The weekly `secret_check` scheduler cadence runs the same probes
   and raises one alert per `failed` credential — check
-  `search(kind='alert', q='secret_check')` for an already-filed finding
+  `search {"t": "alert", "q": "secret_check"}` for an already-filed finding
   before writing a todo.
 
 ## Build and landing-page health

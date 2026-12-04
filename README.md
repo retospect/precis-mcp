@@ -21,8 +21,8 @@ server for language-model agents:
 - **Work** — todos, quests, jobs, agent fleets and long-term memory,
   plus cached web, Wolfram, YouTube and Perplexity calls.
 
-Agents use seven verbs (`get`, `search`, `put`, `edit`, `delete`, `tag`,
-`link`) over every kind; content lives in PostgreSQL with `pgvector`,
+Agents use four tools (`get`, `search`, `create`, `destroy`) over every
+kind, each operation a `<kind>/<verb>` path such as `memory/put`; content lives in PostgreSQL with `pgvector`,
 with a web interface ([see how it works](guide/README.md)).
 
 | The tagline | Where to see it |
@@ -54,16 +54,17 @@ cluster (multi-host, ansible) — [`deploy/README.md`](deploy/README.md).
 > **Status.** Actively developed on the v8 line. There is no
 > CHANGELOG — `git log` is the change story. The kinds catalogue
 > below is a *living* set: the authoritative, build-specific
-> enumeration is always `get(kind='skill', id='precis-help')`
+> enumeration is always `get {"path": "skill/get", "id": "precis-help"}`
 > against a running server (it introspects the live registry),
-> paired with `get(kind='skill', id='precis-overview')` for the
+> paired with `get {"path": "skill/get", "id": "precis-overview"}` for the
 > guided tour. Agents should start at `precis-toolpath-help`
 > ("I want to X — what do I call?").
 
 ## What it does
 
-One tool surface — **seven verbs** discriminated by a single `kind=`
-argument — over three categories of content. Ref kinds are addressed
+One tool surface — **four tools** (`get`, `search`, `create`, `destroy`),
+each operation a `<kind>/<verb>` path with flat arguments — over three
+categories of content. Ref kinds are addressed
 by slug or integer id (output hands you a compact `<2-char><id>`
 handle, e.g. `pa5` a paper, `me42` a memory); tool kinds take `q=`
 or `id=` and hand back text.
@@ -124,22 +125,26 @@ or `id=` and hand back text.
 The active set depends on which optional extras and env vars are
 configured (see [Install](#install)) — a kind whose dependency or
 env var is missing simply drops off the surface. This list is a
-snapshot; `get(kind='skill', id='precis-help')` enumerates the kinds
-wired in *your* build, and `get(kind='skill', id='precis-overview')`
+snapshot; `get {"path": "skill/get", "id": "precis-help"}` enumerates the kinds
+wired in *your* build, and `get {"path": "skill/get", "id": "precis-overview"}`
 gives the design-rationale tour with an example handle per kind.
 
-## Seven verbs
+## Four tools
 
-| Verb     | Use when                                            |
-|----------|-----------------------------------------------------|
-| `get`    | You know the **name** (slug, id, file path) — or you're calling a tool. |
-| `search` | You're looking for **content** by topic or phrase. Hybrid lexical (tsvector) + semantic (pgvector) with RRF fusion. |
-| `put`    | Create a new ref. Optionally tag and link on creation. |
-| `edit`   | Rewrite a region of a file-kind ref by content anchors (`find-replace`, `append`, `insert`, `replace`). |
-| `delete` | Soft-delete a numeric ref, or delete a region from a file kind by selector. |
-| `tag`    | Add and/or remove tags. Three namespaces: closed (`STATUS:done`), flag (`pinned`), open (`topic-foo`). |
-| `link`   | Add or remove a cross-link to another ref. Vocabulary: `related-to`, `blocks`, `contradicts`, `cites`, `derived-from`, `supports`, … |
-Address by `id=` for names, `q=` for content. No URI selector strings
+| Tool | Path | Use when |
+|------|------|----------|
+| `get`     | `<kind>/get`    | You know the **name** (slug, id, file path) — or you're calling a tool. |
+| `search`  | — (`q`, `t`)    | You're looking for **content** by topic or phrase, in one kind (`t`), several or all. Hybrid lexical (tsvector) + semantic (pgvector) with RRF fusion. |
+| `create`  | `<kind>/put`    | Create a new ref. Optionally tag and link on creation. |
+| `create`  | `<kind>/edit`   | Rewrite a region of a file-kind ref by content anchors (`find-replace`, `append`, `insert`, `replace`). |
+| `create`  | `<kind>/tag`    | Add and/or remove tags. Three namespaces: closed (`STATUS:done`), flag (`pinned`), open (`topic-foo`). |
+| `create`  | `<kind>/link`   | Add or remove a cross-link to another ref. Vocabulary: `related-to`, `blocks`, `contradicts`, `cites`, `derived-from`, `supports`, … |
+| `destroy` | `<kind>/delete` | Soft-delete a numeric ref, or delete a region from a file kind by selector. |
+
+A call is one JSON object: `get {"path": "memory/get", "id": "me42"}`,
+`search {"q": "tag a draft", "t": "skill"}`. A path ending in `?` returns
+help and runs nothing (`get {"path": "?"}` lists the kinds); `{"calls": [...]}`
+batches calls. Address by `id=` for names, `q=` for content. No URI selector strings
 for ids; region selectors inside files use the compact `slug~SELECTOR`
 shape (e.g. `notes--meeting~L42-58`).
 
@@ -294,7 +299,7 @@ precis doctor                    # one line per install check; non-zero exit on 
 precis add /path/to/paper.pdf    # ingest one PDF (use --doi or --arxiv for metadata only)
 precis worker                    # second terminal: embeds the chunks; stop once
                                  #   `precis worker --status` shows nothing pending
-precis eval "search(kind='paper', q='a phrase from the paper')"
+precis eval "search {"t": "paper", "q": "a phrase from the paper"}"
 ```
 
 For the browser view of the same paper, create an account and run
@@ -305,7 +310,7 @@ For the browser view of the same paper, create an account and run
 Setting `PRECIS_MCP_PROFILE=command` in the server env collapses the
 eight-tool surface into a single `precis(command=..., text=None)`
 tool. `command` takes the same one-string call syntax the docs
-already teach — e.g. `get(kind='skill', id='toc')` — parsed by
+already teach — e.g. `get {"path": "skill/get", "id": "toc"}` — parsed by
 `src/precis/tools/command_parser.py`: one call, keyword args only,
 `ast.literal_eval`-safe literal values; a bad call gets an
 actionable `[error:BadInput]`, not a crash. `text=` is the escape
@@ -396,10 +401,10 @@ me694206 (me694206).
 
 ## Design highlights
 
-- **Seven verbs, one `kind=`**. The whole surface is
-  `get`/`search`/`put`/`edit`/`delete`/`tag`/`link`. No
-  per-kind bespoke tools.
-- **Content-anchored edits.** `edit(find=..., before=..., after=...)`
+- **Four tools, paths for kinds**. The whole surface is
+  `get`/`search`/`create`/`destroy`; the kind and verb are the path
+  (`memory/put`, `todo/tag`). No per-kind bespoke tools.
+- **Content-anchored edits.** A `<kind>/edit` call with `find`, `before` and `after`
   resolves by literal content match; unique/first/all/nth policy;
   fuzzy nearest-line hint on not-found. Pure resolver in
   `precis.utils.edit_resolve`; ships for `markdown`, `plaintext`, and
@@ -418,13 +423,13 @@ me694206 (me694206).
   `citation` kind closes the loop: an agent's writing-thread
   workflow can persist verified `claim → source quote` records (see
   [`precis-citation-help`](src/precis/data/skills/precis-citation-help.md)).
-- **Progressive disclosure.** Seven verbs and a `kind=` argument is
+- **Progressive disclosure.** Four tools and a `<kind>/<verb>` path is
   the *whole* visible surface. Behind it sits a fan-out of ~180
   help skills, dozens of read views, an anchored edit
-  protocol, args-dict view payloads, and a tag/link vocabulary —
+  protocol, view payloads, and a tag/link vocabulary —
   none of which the agent has to know up front. Every response can
   emit a `next=` breadcrumb, every error names the skill that
-  explains it, and `get(kind='skill', id='precis-<kind>-help')`
+  explains it, and `get {"path": "skill/get", "id": "precis-<kind>-help"}`
   unfolds the manual for whichever capability the agent just
   bumped into. Think *exploding pocket knife*: the tool grows
   blades as you reach for them, instead of advertising 20
@@ -464,9 +469,8 @@ me694206 (me694206).
 ## Extending
 
 Write a plugin handler in 3 steps — the contract is documented in the
-`precis.dispatch` docstrings (`_load_plugins`), with the
-canonical tiny example in
-[`src/precis/handlers/calc.py`](src/precis/handlers/calc.py).
+`precis.dispatch` docstrings (`_load_plugins`), with a stateless example in
+[`src/precis/handlers/handle.py`](src/precis/handlers/handle.py).
 
 ```toml
 # your plugin's pyproject.toml

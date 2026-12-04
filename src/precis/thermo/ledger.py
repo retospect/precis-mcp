@@ -73,10 +73,10 @@ def _check_T(T: float) -> float:
         t = float(T)
     except (TypeError, ValueError, OverflowError) as exc:
         raise BadInput(
-            f"T={T!r} must be a number (kelvin)", next="args={'T': 298.15}"
+            f"T={T!r} must be a number (kelvin)", next='"T": 298.15'
         ) from exc
     if not math.isfinite(t) or not t > 0:
-        raise BadInput(f"T={T!r} must be finite and > 0 K", next="args={'T': 298.15}")
+        raise BadInput(f"T={T!r} must be finite and > 0 K", next='"T": 298.15')
     return t
 
 
@@ -140,11 +140,11 @@ def reaction_energetics(
         except (TypeError, ValueError, OverflowError) as exc:
             raise BadInput(
                 "n_electrons must be a finite positive number",
-                next="args={'n_electrons': 5}",
+                next='"n_electrons": 5',
             ) from exc
         if not math.isfinite(n_electrons) or n_electrons <= 0:
             raise BadInput(
-                "n_electrons must be finite and > 0", next="args={'n_electrons': 5}"
+                "n_electrons must be finite and > 0", next='"n_electrons": 5'
             )
     return _energetics(parse_equation(equation), t, n_electrons)
 
@@ -156,7 +156,7 @@ def pathway_ledger(equations: list[str], *, T: float = T_REF) -> PathwayLedger:
     if not equations:
         raise BadInput(
             "no equations given",
-            next="get(kind='rxn', view='energetics', q='NO + 1/2 H2 -> HNO; HNO + 2 H2 -> NH3 + H2O')",
+            next='get {"path": "rxn/get", "view": "energetics", "q": "NO + 1/2 H2 -> HNO; HNO + 2 H2 -> NH3 + H2O"}',
         )
     steps = [_energetics(parse_equation(e), t, None) for e in equations]
     cum_h: list[float | None] = []

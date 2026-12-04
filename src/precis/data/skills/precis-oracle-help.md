@@ -9,7 +9,7 @@ answers:
   - how do I consult an oracle through a persona, like a scientist or a leader?
   - how do I cite an oracle entry with provenance in my writing?
   - how do I look up a specific oracle entry, like I-Ching hexagram 49?
-applies-to: get/search/tag/link (kind='oracle')
+applies-to: oracle/get, search t="oracle", oracle/tag, oracle/link
 status: active
 tags: [orientation, addressing]
 kinds: [oracle]
@@ -28,7 +28,7 @@ with `or<id>~N` (or at random).
 ## What wisdom traditions are loaded?
 
 ```python
-get(kind="oracle")  # list all traditions live in this build
+get {"path": "oracle/get"}  # list all traditions live in this build
 ```
 
 The list is build-specific — call it to see what's available. Each row
@@ -39,9 +39,9 @@ leads with the tradition's `or<id>` handle; copy it for the calls below.
 ## Get a random Stoic / Zen / I-Ching passage
 
 ```python
-get(id="or7")  # one random entry, by handle
-get(kind="oracle", id="zen")
-get(kind="oracle", id="iching")
+get {"path": "oracle/get", "id": "or7"}  # one random entry, by handle
+get {"path": "oracle/get", "id": "zen"}
+get {"path": "oracle/get", "id": "iching"}
 ```
 
 Calling a tradition with no selector returns one entry chosen
@@ -59,9 +59,9 @@ Same move, made legitimate by putting the check *after* the roll.
 ## Consult a persona — think as a scientist, leader, or artist
 
 ```python
-get(kind="oracle", id="scientists")  # a random scientist's stance
-get(kind="oracle", id="leadership")  # a commander/statesman stance
-get(kind="oracle", id="artists")  # an artist/composer stance
+get {"path": "oracle/get", "id": "scientists"}  # a random scientist's stance
+get {"path": "oracle/get", "id": "leadership"}  # a commander/statesman stance
+get {"path": "oracle/get", "id": "artists"}  # an artist/composer stance
 ```
 
 The `scientists` / `leadership` / `artists` traditions are *stances* to
@@ -72,8 +72,8 @@ connect — the same steps in a different register.
 ## Consult with a lens — bias the draw across traditions
 
 ```python
-get(kind="oracle", args={"lens": ["sci"]})  # 50% scientists, 50% the rest
-get(kind="oracle", args={"lens": ["sci", "art"]})  # union the favoured sets
+get {"path": "oracle/get", "lens": ["sci"]}  # 50% scientists, 50% the rest
+get {"path": "oracle/get", "lens": ["sci", "art"]}  # union the favoured sets
 ```
 
 A **lens** biases *which* tradition the random draw favours without
@@ -88,8 +88,8 @@ three). The dream cycle uses `sci` for its per-pass stance.
 ## What entries does the I-Ching contain?
 
 ```python
-get(id="or7", view="index")  # titled catalogue, by handle
-get(id="or7/index")  # path form
+get {"path": "oracle/get", "id": "or7", "view": "index"}  # titled catalogue, by handle
+get {"path": "oracle/get", "id": "or7/index"}  # path form
 ```
 
 Rows are drillable: paste the entry selector (`or7~N`) as `id=`.
@@ -99,8 +99,8 @@ Rows are drillable: paste the entry selector (`or7~N`) as `id=`.
 ## Get I-Ching hexagram 49
 
 ```python
-get(id="or7~4")  # entry 4 of stoic (or7), by handle
-get(kind="oracle", id="iching~49")  # Hexagram 49
+get {"path": "oracle/get", "id": "or7~4"}  # entry 4 of stoic (or7), by handle
+get {"path": "oracle/get", "id": "iching~49"}  # Hexagram 49
 ```
 
 Positions are 1-indexed; I-Ching numbers match the standard hexagram
@@ -111,30 +111,23 @@ sequence. The response trailer carries prev/next/index hops.
 ## Which passage talks about impermanence?
 
 ```python
-search(kind="oracle", q="impermanence")  # all traditions
-search(kind="oracle", q="timely change", scope="iching")  # within one
+search {"t": "oracle", "q": "impermanence"}  # all traditions
+search {"t": "oracle", "q": "timely change", "scope": "iching"}  # within one
 ```
 
 Searches entry **bodies**, not just tradition titles — a query for
 `impermanence` matches the hexagram / passage text itself (mechanics +
 degrade behavior: `precis-search-help`). Each result leads with the
 entry handle `or<id>~N` (the deterministic address); order is the
-relevance signal. To fetch the entry, call `get(id='or<id>~N')`.
+relevance signal. To fetch the entry, call `get {"path": "oracle/get", "id": "or<id>~N"}`.
 
 ## Cite an oracle entry in writing
 ## Quote a passage with provenance
 ## Record that this principle informed a decision
 
 ```python
-get(id="or7~9")  # fetch the entry text, by handle
-put(
-    kind="citation",
-    text="The impediment to action advances action.",
-    source_handle="or7~9",
-    source_quote="The impediment to action advances action.",
-    link="me88",
-    rel="supports",
-)
+get {"path": "oracle/get", "id": "or7~9"}  # fetch the entry text, by handle
+create {"path": "citation/put", "text": "The impediment to action advances action.", "source_handle": "or7~9", "source_quote": "The impediment to action advances action.", "link": "me88", "rel": "supports"}
 ```
 
 Cite by the entry handle `or<id>~N`. The entry title and tradition name
@@ -145,12 +138,12 @@ come back in the response header.
 ## Mark this passage as the one that decided X
 
 ```python
-tag(kind="oracle", id="or7", add=["topic:decision-aid"])
-link(kind="oracle", id="or7", target="me88", rel="supports")
+create {"path": "oracle/tag", "id": "or7", "add": ["topic:decision-aid"]}
+create {"path": "oracle/link", "id": "or7", "target": "me88", "rel": "supports"}
 ```
 
 Open tags (`topic:*`, `project:*`) work freely. Tradition bodies are
-curated; `put(kind='oracle', …)` is not exposed.
+curated; `oracle/put` is not exposed.
 
 ## When to reach for an oracle
 

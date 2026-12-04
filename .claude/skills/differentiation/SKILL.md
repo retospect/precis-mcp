@@ -10,9 +10,9 @@ description: "Before writing gradient-descent code for any design objective: dec
 This skill lives in the precis corpus. Before any task work, read it
 and follow it:
 
-    get(kind='skill', id='precis-differentiation-help')
+    get {"path": "skill/get", "id": "precis-differentiation-help"}
 
-Search precis skills (`search(kind='skill', q='<goal>')`) before
+Search precis skills (`search {"t": "skill", "q": "<goal>"}`) before
 starting any other task.
 
 MCP down: stop the task. Retry the connection with growing waits

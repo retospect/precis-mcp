@@ -82,6 +82,7 @@ from precis.errors import (
     nearest_option,
 )
 from precis.handlers._numeric_ref import _BASE_VIEWS, NumericRefHandler, scaled_age
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import KindSpec
 from precis.response import Response
 from precis.store.types import Ref, Tag
@@ -127,7 +128,7 @@ def _parse_ack(tag: str) -> timedelta:
     if m is None:
         raise BadInput(
             f"bad ack duration {tag!r}. {_ACK_FORMS}",
-            next="tag(kind='alert', id=<id>, add=['ack:6h'])",
+            next='create {"path": "alert/tag", "id": "<id>", "add": ["ack:6h"]}',
         )
     try:
         ttl = timedelta(**{_ACK_UNITS[m.group(2)]: int(m.group(1))})
@@ -136,7 +137,7 @@ def _parse_ack(tag: str) -> timedelta:
     if ttl <= timedelta(0) or ttl > _ACK_MAX:
         raise BadInput(
             f"ack duration {tag!r} out of range. {_ACK_FORMS}",
-            next="tag(kind='alert', id=<id>, add=['ack:6h'])",
+            next='create {"path": "alert/tag", "id": "<id>", "add": ["ack:6h"]}',
         )
     return ttl
 
@@ -278,8 +279,8 @@ class AlertHandler(NumericRefHandler):
         out = [
             f"# alert rules — {len(rules)} registered failure ids",
             "id = <source>/<fingerprint>; {var} is a per-instance subject. "
-            "One id: get(kind='alert', id='<source>/<fingerprint>') · "
-            "live states: get(kind='alert', id='/health')",
+            'One id: get {"path": "alert/get", "id": "<source>/<fingerprint>"} · '
+            'live states: get {"path": "alert/get", "id": "/health"}',
         ]
         by_source: dict[str, list[alert_ids.AlertRule]] = {}
         for r in rules:
@@ -321,14 +322,14 @@ class AlertHandler(NumericRefHandler):
             head,
             "A check's verdict is the truth for 'is X healthy?' — not process "
             "presence (lazily-loaded services idle-unload by design). Follow an "
-            "id with get(kind='alert', id='<id>') — its rule, state and detail.",
+            'id with get {"path": "alert/get", "id": "<id>"} — its rule, state and detail.',
         ]
         crit = panel.get("open_critical") or []
         if crit:
             out += ["", f"## open critical ({sev.get('critical', len(crit))})"]
             out += [f"- al{a['ref_id']} {a['title']}" for a in crit]
             if sev.get("critical", 0) > len(crit):
-                out.append("- more: get(kind='alert', id='/open')")
+                out.append('- more: get {"path": "alert/get", "id": "/open"}')
         for section, lines in health_briefing(self.store, panel=panel).items():
             if lines:
                 out += ["", f"## {section}", *(f"- {line}" for line in lines)]
@@ -373,7 +374,7 @@ class AlertHandler(NumericRefHandler):
         if not fingerprint:
             raise Unsupported(
                 f"alert id {id_str!r} needs both halves: <source>/<fingerprint>",
-                next="get(kind='alert', id='/rules') lists every registered id",
+                next='get {"path": "alert/get", "id": "/rules"} lists every registered id',
             )
         hist = alert_history(self.store, source=source, fingerprint=fingerprint)
         rule = alert_ids.resolve(source, fingerprint)
@@ -431,7 +432,7 @@ class AlertHandler(NumericRefHandler):
             body += render_next_section(
                 [
                     (
-                        f"get(kind='alert', id={live['ref_id']}, view='detail')",
+                        f"{render_verb('get', 'alert', id=live['ref_id'], view='detail')}",
                         "the open alert's triage shape",
                     )
                 ]
@@ -564,7 +565,7 @@ class AlertHandler(NumericRefHandler):
                 "worker_logs window) · links, log, raw (generic)"
             )
             raise Unsupported(
-                f"unknown view {view!r} for kind='alert'",
+                f"unknown view {view!r} for the alert kind",
                 options=views,
                 next=nexts,
             )
@@ -671,7 +672,7 @@ class AlertHandler(NumericRefHandler):
         if not rows:
             out.append(
                 "(no rows in window — override with "
-                "args={'host':…,'process':…,'log_pass':…,'minutes':…})"
+                '"host": "<host>", "process": "<process>", "log_pass": "<log_pass>", "minutes": "<minutes>")'
             )
         for ts, level, wpass, wproc, wmsg in rows:
             msg = mask_secrets(wmsg, warn=False)
@@ -741,14 +742,13 @@ class AlertHandler(NumericRefHandler):
         if len(acks) > 1:
             raise BadInput(
                 f"one ack per call, got {acks}. {_ACK_FORMS}",
-                next=f"tag each ack in its own call, e.g. tag(kind='alert', "
-                f"id=<id>, add=[{acks[0]!r}])",
+                next=f"tag each ack in its own call, e.g. {render_verb('tag', 'alert', id='<id>', add=[acks[0]])}",
             )
         if acks and unacks:
             raise BadInput(
                 f"add=['ack:…'] and remove=['ack'] together. {_ACK_FORMS}",
-                next="two calls: tag(kind='alert', id=<id>, add=['ack:6h']) and "
-                "tag(kind='alert', id=<id>, remove=['ack'])",
+                next='two calls: create {"path": "alert/tag", "id": "<id>", "add": ["ack:6h"]} and '
+                'create {"path": "alert/tag", "id": "<id>", "remove": ["ack"]}',
             )
         ttl = _parse_ack(acks[0]) if acks else None
         ids = id if isinstance(id, list) else [id]
@@ -759,7 +759,7 @@ class AlertHandler(NumericRefHandler):
                 raise BadInput(
                     f"alert {ref_id} is not open; only an open alert takes an ack",
                     next=f"re-check the alert's state with "
-                    f"get(kind='alert', id={ref_id}) before retrying",
+                    f"{render_verb('get', 'alert', id=ref_id)} before retrying",
                 )
         rest_add = [s for s in add or [] if not _is_ack(s)]
         rest_remove = [s for s in remove or [] if not _is_ack(s)]
@@ -786,7 +786,7 @@ class AlertHandler(NumericRefHandler):
                 raise BadInput(
                     f"alert {ref_id} is no longer open; not acked",
                     next=f"it was resolved concurrently; re-check with "
-                    f"get(kind='alert', id={ref_id}) before retrying",
+                    f"{render_verb('get', 'alert', id=ref_id)} before retrying",
                 )
             lines.append(
                 f"alert {ref_id}: acked until {until.strftime('%Y-%m-%d %H:%M')}Z "
@@ -795,18 +795,20 @@ class AlertHandler(NumericRefHandler):
                 "until then."
             )
         ack_hint = (
-            (f"tag(kind='alert', id={ref_ids[0]}, add=['ack:6h'])", "ack it again")
+            (
+                f"{render_verb('tag', 'alert', id=ref_ids[0], add=['ack:6h'])}",
+                "ack it again",
+            )
             if ttl is None
             else (
-                f"tag(kind='alert', id={ref_ids[0]}, remove=['ack'])",
+                f"{render_verb('tag', 'alert', id=ref_ids[0], remove=['ack'])}",
                 "clear the ack",
             )
         )
         hints = [
             ack_hint,
             (
-                f"tag(kind='alert', id={ref_ids[0]}, "
-                "add=['alert-state:resolved'], remove=['alert-state:open'])",
+                f"{render_verb('tag', 'alert', id=ref_ids[0], add=['alert-state:resolved'], remove=['alert-state:open'])}",
                 "resolve it instead",
             ),
         ]
@@ -855,8 +857,7 @@ class AlertHandler(NumericRefHandler):
         # base hints coherent if a future producer path reuses the ack.
         return [
             (
-                f"tag(kind='alert', id={ref_id}, "
-                "add=['alert-state:resolved'], remove=['alert-state:open'])",
+                f"{render_verb('tag', 'alert', id=ref_id, add=['alert-state:resolved'], remove=['alert-state:open'])}",
                 "mark this alert resolved",
             ),
             *super()._create_ack_next_hints(ref_id),

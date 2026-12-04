@@ -24,9 +24,12 @@ from typing import Any
 
 import pytest
 
+from precis.dispatch import Hub
 from precis.protocol import Handler, KindSpec
 from precis.response import Response
 from precis.runtime import PrecisRuntime
+from precis.store import Store
+from tests.test_random import _seed_oracle_with_embeddings
 
 
 def test_mro_forwarding_accepted_kwargs_unions_the_forwarding_chain() -> None:
@@ -94,7 +97,7 @@ def test_todo_put_executor_job_type_params_still_reach_meta(
         },
     )
     assert "[error:" not in out, out
-    m = re.search(r"id=(\d+)", out)
+    m = re.search(r'"id": (\d+)', out)
     assert m is not None, out
     ref = store.get_ref(kind="todo", id=int(m.group(1)))
     assert ref is not None
@@ -112,7 +115,7 @@ def test_draft_edit_mode_insert_where_still_reach_the_handler(
     ``DraftHandler.edit``'s own explicit params, not reject them (or —
     worse — let them fall through to a stale-behaviour catch-all)."""
     proj_out = runtime_with_store.dispatch("put", {"kind": "todo", "text": "proj"})
-    proj_id = int(re.search(r"id=(\d+)", proj_out).group(1))  # type: ignore[union-attr]
+    proj_id = int(re.search(r'"id": (\d+)', proj_out).group(1))  # type: ignore[union-attr]
 
     draft_out = runtime_with_store.dispatch(
         "put",
@@ -183,7 +186,7 @@ def test_search_scope_refusal_names_accepting_kinds(
     # gr729755: scope= is not a typo of chunk_scope= (a title/body filter
     # that never scopes to a ref) — no corrected call may suggest it.
     assert "chunk_scope" not in out.split("kinds accepting scope=")[0]
-    assert "args={'chunk_scope'" not in out
+    assert '"chunk_scope"' not in out
 
 
 def test_link_note_refusal_names_takers_without_invalid_workaround(
@@ -364,20 +367,21 @@ def test_link_note_refusal_on_todo_parent_edge_omits_reason_hint(
 
 
 def test_tolerant_handler_ignores_unrecognized_extras(
-    runtime_with_store: PrecisRuntime,
+    runtime_with_store: PrecisRuntime, store: Store, hub: Hub
 ) -> None:
     """``RandomHandler.get`` is explicitly opted out
     (``@tolerates_extra_kwargs``) — an unrecognized top-level kwarg must
     still be silently ignored, exactly as before the gate existed."""
+    _seed_oracle_with_embeddings(store, hub, "extras", ["only block"])
     out = runtime_with_store.dispatch(
         "get",
         {
             "kind": "random",
-            "view": "slug",
             "some_unrelated_kwarg_nobody_declared": True,
         },
     )
     assert "[error:" not in out, out
+    assert "`oracle:extras~0`" in out
 
 
 def test_patent_and_edgar_put_stubs_are_marked_tolerant() -> None:

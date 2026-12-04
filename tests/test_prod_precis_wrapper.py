@@ -233,9 +233,9 @@ def test_stale_refusal_is_also_on_stdout(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "expr",
     [
-        "get(kind='todo', id='td1')",
-        "search(kind='gripe', q='x')",
-        "  \n get(kind='todo', id='td1')",
+        'get {"path": "todo/get", "id": "td1"}',
+        'search {"t": "gripe", "q": "x"}',
+        '  \n get {"path": "todo/get", "id": "td1"}',
     ],
 )
 @pytest.mark.parametrize("json_flag", [False, True])
@@ -256,10 +256,10 @@ def test_stale_tree_eval_of_a_read_call_warns_and_runs(
 @pytest.mark.parametrize(
     "args",
     [
-        ("eval", "put(kind='todo', text='x')"),
-        ("eval", "--json", "put(kind='todo', text='x')"),
-        ("eval", "edit(kind='todo', id='td1', text='x')"),
-        ("eval", "tag(kind='todo', id='td1', add=['x'])"),
+        ("eval", 'create {"path": "todo/put", "text": "x"}'),
+        ("eval", "--json", 'create {"path": "todo/put", "text": "x"}'),
+        ("eval", 'create {"path": "todo/edit", "id": "td1", "text": "x"}'),
+        ("eval", 'create {"path": "todo/tag", "id": "td1", "add": ["x"]}'),
         ("eval", "getter(kind='todo')"),
         ("eval",),
     ],
@@ -276,7 +276,7 @@ def test_stale_tree_eval_of_anything_else_is_refused(
 
 def test_fresh_tree_eval_runs_silently(tmp_path: Path) -> None:
     clone, env = _stale_tree_fixture(tmp_path, stale=False)
-    r = _run(clone, env, "eval", "put(kind='todo', text='x')")
+    r = _run(clone, env, "eval", 'create {"path": "todo/put", "text": "x"}')
     assert r.returncode == 0, r.stderr
     assert "ran run --extra paper precis eval" in r.stdout
     assert r.stderr == ""

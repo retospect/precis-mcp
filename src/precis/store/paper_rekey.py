@@ -18,6 +18,7 @@ from precis.corpus_layout import (
 from precis.errors import BadInput, NotFound
 from precis.identity import is_junk_cite_key
 from precis.store._identifiers_ops import DROPPED_IDENTIFIERS_META_KEY
+from precis.utils.callform import render_verb
 from precis.utils.handle_registry import try_format
 
 if TYPE_CHECKING:
@@ -66,11 +67,8 @@ def rekey_paper(
     ``PaperHandler`` subclasses both re-key cfp/datasheet refs), so callers
     pass their own kind set rather than hard-coding ``'paper'``.
     """
-    next_call = "get(kind='skill', id='precis-paper-ref-help')"
-    reason_call = (
-        f"edit(kind='{kinds[0]}', id='{ref_id}', "
-        f"args={{'cite_key': {new_key!r}, 'reason': '<why>'}})"
-    )
+    next_call = 'get {"path": "skill/get", "id": "precis-paper-ref-help"}'
+    reason_call = f"{render_verb('edit', kinds[0], id=str(ref_id), args={'cite_key': new_key, 'reason': '<why>'})}"
     if not isinstance(new_key, str) or not re.fullmatch(r"[a-z0-9]+", new_key):
         raise BadInput(
             f"cite_key={new_key!r} is invalid — use lowercase letters and digits only",
@@ -82,7 +80,7 @@ def rekey_paper(
     if ref is None or ref.kind not in kinds:
         raise NotFound(
             f"no live {'/'.join(kinds)} with ref_id={ref_id}",
-            next=f"search(kind='{kinds[0]}', q='...')",
+            next=f"{render_verb('search', kinds[0], q='...')}",
         )
     old_key = ref.slug or ""
     handle = try_format(ref.kind, ref_id) or f"{ref.kind}:{ref_id}"

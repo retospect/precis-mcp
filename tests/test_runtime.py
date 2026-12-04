@@ -7,13 +7,14 @@ from uuid import uuid4
 import pytest
 
 from precis.hints import Hint, HintBus
+from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from precis.store import Store
 
 
-def test_calc_through_dispatch(runtime: PrecisRuntime) -> None:
-    out = runtime.dispatch("get", {"kind": "calc", "id": "2+3*4"})
-    assert "14" in out
+def test_handle_through_dispatch(runtime: PrecisRuntime) -> None:
+    out = runtime.dispatch("get", {"kind": "handle", "id": 648264})
+    assert "sticky otter" in out
 
 
 def test_pilcrow_id_routes_to_draft(runtime_with_store: PrecisRuntime) -> None:
@@ -52,7 +53,7 @@ def test_missing_kind(runtime: PrecisRuntime, args: dict[str, str]) -> None:
     assert "missing kind" in out
     assert "options:" in out
     assert "pass kind=<one of the listed options>" in out
-    assert "get(kind='skill', id='precis-overview')" in out
+    assert 'get {"path": "skill/get", "id": "precis-overview"}' in out
 
 
 def test_unknown_kind(runtime: PrecisRuntime) -> None:
@@ -76,13 +77,13 @@ def test_internal_error_names_the_gripe_procedure(
     out = runtime_with_store.dispatch("get", {"kind": "memory", "id": "me1"})
     assert "[error:Internal]" in out
     assert "server bug" in out
-    assert "get(kind='skill', id='precis-gripe-help')" in out
+    assert 'get {"path": "skill/get", "id": "precis-gripe-help"}' in out
 
 
 def test_unsupported_verb_for_kind(runtime: PrecisRuntime) -> None:
-    out = runtime.dispatch("put", {"kind": "calc", "mode": "replace", "text": "x"})
+    out = runtime.dispatch("link", {"kind": "handle", "id": "648264", "target": "x:y"})
     assert "[error:Unsupported]" in out
-    assert "calc does not support put" in out
+    assert "handle does not support link" in out
 
 
 def test_gripe_edit_body_refused_names_the_put_idiom(
@@ -95,7 +96,7 @@ def test_gripe_edit_body_refused_names_the_put_idiom(
     for kw in ("text", "body"):
         out = runtime_with_store.dispatch("edit", {"kind": "gripe", "id": 1, kw: "x"})
         assert "[error:BadInput]" in out
-        assert "put(kind='gripe', id=N, text='...')" in out
+        assert 'create {"path": "gripe/put", "id": "<N>", "text": "..."}' in out
 
 
 def test_gripe_edit_find_replace_refused_names_the_put_idiom(
@@ -119,12 +120,13 @@ def test_gripe_edit_find_replace_refused_names_the_put_idiom(
         },
     )
     assert "[error:BadInput]" in out
-    assert "put(kind='gripe', id=N, text='...')" in out
+    assert 'create {"path": "gripe/put", "id": "<N>", "text": "..."}' in out
 
 
-def test_calc_bad_input_renders(runtime: PrecisRuntime) -> None:
-    out = runtime.dispatch("get", {"kind": "calc", "id": "@@@"})
+def test_handle_bad_input_renders(runtime: PrecisRuntime) -> None:
+    out = runtime.dispatch("get", {"kind": "handle", "id": "@@@"})
     assert "[error:BadInput]" in out
+    assert "not a word handle: need at least 3 words, got 0" in out
     assert "next:" in out
 
 
@@ -155,23 +157,23 @@ def test_cad_dsl_error_renders_grammar_teaching_not_internal_error(
 def test_hints_appended_to_response(runtime: PrecisRuntime) -> None:
     """Verify hints emitted during a verb call land in the rendered output."""
 
-    # Wrap calc.get to emit a hint mid-call
-    calc = runtime.hub.handler_for("calc")
-    assert calc is not None
-    original = calc.get
+    # Wrap handle.get to emit a hint mid-call
+    handle = runtime.hub.handler_for("handle")
+    assert handle is not None
+    original = handle.get
 
     def wrapped(**kw):
-        runtime.hints.emit(Hint("calc tip", topic="test.tip"))
+        runtime.hints.emit(Hint("handle tip", topic="test.tip"))
         return original(**kw)
 
-    calc.get = wrapped
+    handle.get = wrapped
     try:
-        out = runtime.dispatch("get", {"kind": "calc", "id": "1+1"})
+        out = runtime.dispatch("get", {"kind": "handle", "id": 648264})
     finally:
-        calc.get = original
+        handle.get = original
 
-    assert "2" in out
-    assert "[tip] calc tip" in out
+    assert "sticky otter" in out
+    assert "[tip] handle tip" in out
 
 
 def test_kind_help_read_appends_skill_graph_hint(
@@ -268,7 +270,7 @@ def test_get_with_real_id_never_appends_kind_skill_footer(
         "kind_skill_hint",
         lambda kind, **kw: f"skills for kind={kind!r}: ...",
     )
-    out = runtime.dispatch("get", {"kind": "calc", "id": "2+3*4"})
+    out = runtime.dispatch("get", {"kind": "handle", "id": 648264})
     assert "[error:" not in out
     assert "skills for kind=" not in out
 
@@ -344,12 +346,12 @@ def test_search_without_kind_in_stateless_runtime_errors_with_hint(
     assert "[error:BadInput]" in out
     assert "no defensible default" in out or "no kinds available" in out
     # Hint must mention the new cross-kind affordances.
-    assert "kind='*'" in out or "kind='paper,memory'" in out
+    assert '"t": "*"' in out or '"t": "paper,memory"' in out
 
 
 def test_build_runtime_no_database() -> None:
     """Without PRECIS_DATABASE_URL set, build_runtime returns a
-    stateless runtime (calc only, no store)."""
+    stateless runtime (no store)."""
     import os
 
     from precis.runtime import build_runtime
@@ -358,7 +360,7 @@ def test_build_runtime_no_database() -> None:
     original = os.environ.pop("PRECIS_DATABASE_URL", None)
     try:
         rt = build_runtime()
-        assert "calc" in rt.hub
+        assert "handle" in rt.hub
         assert "memory" not in rt.hub
         assert rt.store is None
         assert isinstance(rt.hints, HintBus)
@@ -660,7 +662,7 @@ def test_cross_kind_tag_filter_matches_flag_namespace(
     # Extract ref id from the response so we can stamp the flag.
     import re
 
-    match = re.search(r"id=(\d+)", out)
+    match = re.search(r"created memory me(\d+)", out)
     assert match, f"could not parse ref id out of {out!r}"
     ref_id = int(match.group(1))
     from precis.store.types import Tag as _Tag
@@ -754,7 +756,7 @@ def test_expand_kind_code_record(runtime: PrecisRuntime) -> None:
 
 def test_expand_kind_code_known_kind_wins(runtime: PrecisRuntime) -> None:
     """A literal that's already a registered kind is never shadowed."""
-    assert runtime._expand_kind_code("calc") == "calc"
+    assert runtime._expand_kind_code("handle") == "handle"
     assert runtime._expand_kind_code("draft") == "draft"
 
 
@@ -826,7 +828,7 @@ def test_ref_kind_refuses_naming_the_typed_form(runtime: PrecisRuntime) -> None:
     out = runtime.dispatch("get", {"kind": "ref", "id": 460128})
     assert "[error:NotFound]" in out
     assert "unknown kind: ref" in out
-    assert "get(kind='paper', id='pa123')" in out
+    assert 'get {"path": "paper/get", "id": "pa123"}' in out
     # the generic breadcrumb still trails it
     assert "precis-help" in out
 
@@ -838,8 +840,8 @@ def test_ref_kind_names_the_real_kind_when_the_id_resolves(
     ref = store.insert_ref(kind="todo", slug=None, title="a task")
     out = runtime_with_store.dispatch("get", {"kind": "ref", "id": ref.id})
     assert "[error:NotFound]" in out
-    assert f"get(kind='todo', id={ref.id})" in out
-    assert f"get(id='td{ref.id}')" in out
+    assert f"{render_verb('get', 'todo', id=ref.id)}" in out
+    assert f"{render_verb('get', None, id=f'td{ref.id}')}" in out
 
 
 def test_ref_kind_with_a_handle_id_hints_the_kind_free_call(
@@ -849,7 +851,7 @@ def test_ref_kind_with_a_handle_id_hints_the_kind_free_call(
     is the kind-free call."""
     out = runtime.dispatch("get", {"kind": "ref", "id": "td504852"})
     assert "[error:NotFound]" in out
-    assert "get(id='td504852')" in out
+    assert 'get {"path": "todo/get", "id": "td504852"}' in out
 
 
 # ── complete-result budgets ───────────────────────────────────────────
@@ -860,7 +862,9 @@ def test_in_process_dispatch_skips_context_budget(
 ) -> None:
     monkeypatch.setenv("PRECIS_TOOL_RESULT_CONTEXT_BYTES", "1500")
     monkeypatch.setattr(runtime, "_render", lambda response: "x" * 5000)
-    out, is_error = runtime.dispatch_with_status("get", {"kind": "calc", "id": "2+3"})
+    out, is_error = runtime.dispatch_with_status(
+        "get", {"kind": "handle", "id": 648264}
+    )
     assert is_error is False
     assert out == "x" * 5000
 
@@ -871,7 +875,7 @@ def test_agent_context_oversize_returns_fitted_head(
     monkeypatch.setenv("PRECIS_TOOL_RESULT_CONTEXT_BYTES", "1500")
     monkeypatch.setattr(runtime, "_render", lambda response: "x" * 5000)
     out, is_error = runtime.dispatch_with_status(
-        "get", {"kind": "calc", "id": "2+3"}, fold=True
+        "get", {"kind": "handle", "id": 648264}, fold=True
     )
     assert is_error is False
     assert "… truncated: showing" in out
@@ -883,7 +887,9 @@ def test_frame_cap_fits_even_without_context_budget(
 ) -> None:
     monkeypatch.setenv("PRECIS_MAX_BODY_BYTES", "400")
     monkeypatch.setattr(runtime, "_render", lambda response: "x" * 5000)
-    out, is_error = runtime.dispatch_with_status("get", {"kind": "calc", "id": "2+3"})
+    out, is_error = runtime.dispatch_with_status(
+        "get", {"kind": "handle", "id": 648264}
+    )
     assert is_error is False
     assert "… truncated: showing" in out
     assert len(out.encode("utf-8")) <= 600
@@ -930,7 +936,7 @@ def test_default_get_13kb_returns_whole_and_logs_bytes(
     monkeypatch.setattr(runtime_with_store, "_render", lambda response: body)
     marker = str(uuid4().int % 10**9)
     out, is_error = runtime_with_store.dispatch_with_status(
-        "get", {"kind": "calc", "id": f"2+3+0*{marker}"}, fold=True
+        "get", {"kind": "handle", "id": marker}, fold=True
     )
     assert is_error is False
     assert out == body
@@ -940,14 +946,21 @@ def test_default_get_13kb_returns_whole_and_logs_bytes(
 def test_default_get_over_transport_cap_returns_head_and_outline(
     runtime_with_store: PrecisRuntime, store: Store, monkeypatch
 ) -> None:
+    from precis.response import Response
+
     monkeypatch.delenv("PRECIS_TOOL_RESULT_CONTEXT_BYTES", raising=False)
     monkeypatch.delenv("PRECIS_MAX_BODY_BYTES", raising=False)
     body = "# Top\n" + "\n".join(f"line {i} of prose padding" for i in range(1400))
     assert len(body.encode("utf-8")) > 30_000
+    # A kind with a search: the generic recovery names one. (``handle`` has
+    # no search, so its truncation carries no ``next:`` line.)
+    monkeypatch.setattr(
+        runtime_with_store, "_dispatch_inner", lambda *a: Response(body=body)
+    )
     monkeypatch.setattr(runtime_with_store, "_render", lambda response: body)
     marker = str(uuid4().int % 10**9)
     out, is_error = runtime_with_store.dispatch_with_status(
-        "get", {"kind": "calc", "id": f"2+3+0*{marker}"}, fold=True
+        "get", {"kind": "memory", "id": marker}, fold=True
     )
     assert is_error is False
     assert "… truncated: showing" in out
@@ -962,5 +975,5 @@ def test_table_kind_points_to_draft_tables(runtime: PrecisRuntime, kind: str) ->
     """gr685367: spreadsheet nouns lead to the chunk surface."""
     out = runtime.dispatch("get", {"kind": kind})
     assert "[error:NotFound]" in out
-    assert "tables are chunks of kind='draft'" in out
+    assert "tables are chunks of the draft kind" in out
     assert "precis-table-help" in out

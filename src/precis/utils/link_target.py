@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any
 
 from precis.errors import BadInput, NotFound
 from precis.hints import merged_redirect_hint
+from precis.mcpd.verbcall import render_verb
 from precis.utils import handle_registry
 from precis.utils.relations import _VALID_RELATIONS
 
@@ -133,7 +134,7 @@ def _parse_link_target(
         if resolved is None:
             raise NotFound(
                 f"link target {handle!r} resolves to no live ref",
-                next=f"check it exists: get(id={handle!r})",
+                next=f"check it exists: {render_verb('get', None, id=handle)}",
             )
         # resolve_handle already emitted the redirect hint if it followed a
         # merge; just carry the marker through.
@@ -178,9 +179,9 @@ def _parse_link_target(
             "relations go in the link tool's rel=; link= takes "
             "'kind:identifier' and applies the default rel 'related-to'",
             next=[
-                f"link(kind=<kind>, id=<id>, target={rest!r}, rel={kind!r})",
+                render_verb("link", "<kind>", id="<id>", target=rest, rel=kind),
                 "a create-time put takes the same pair: "
-                f"put(kind=..., link={rest!r}, rel={kind!r})",
+                f"{render_verb('put', '<kind>', link=rest, rel=kind)}",
             ],
         )
 
@@ -320,13 +321,17 @@ def _parse_link_target(
         if ref is None:
             if kind in ("part", "skill", "python"):
                 next_hint = (
-                    f"link(kind=..., id=..., target={target!r}) mints the {kind} "
-                    "ref on its first link; then this target resolves"
+                    f"{render_verb('link', '<kind>', id='<id>', target=target)} "
+                    f"mints the {kind} ref on its first link; then this target resolves"
                 )
             elif is_numeric:
-                next_hint = f"check it exists: get(kind={kind!r}, id={identifier})"
+                next_hint = (
+                    f"check it exists: {render_verb('get', kind, id=identifier)}"
+                )
             else:
-                next_hint = f"check it exists: get(kind={kind!r}, id={identifier!r})"
+                next_hint = (
+                    f"check it exists: {render_verb('get', kind, id=identifier)}"
+                )
             forms = (
                 ""
                 if is_numeric or kind in ("part", "skill", "python")
@@ -375,7 +380,7 @@ def _parse_link_target(
         if block is None:
             raise NotFound(
                 f"link target {target!r} - no block at pos={candidate} in {kind}:{identifier}",
-                next=f"check available blocks: get(kind={kind!r}, id={identifier!r})",
+                next=f"check available blocks: {render_verb('get', kind, id=identifier)}",
             )
         pos = candidate
     else:
@@ -386,7 +391,7 @@ def _parse_link_target(
             raise NotFound(
                 f"link target {target!r} - no block with slug={selector!r} "
                 f"in {kind}:{identifier}",
-                next=f"check available blocks: get(kind={kind!r}, id={identifier!r})",
+                next=f"check available blocks: {render_verb('get', kind, id=identifier)}",
             )
         pos = block.ord
 
@@ -549,7 +554,7 @@ def _lazy_link_target(target: str, *, store: Store, hub: Any, mint: bool) -> str
             "kind — it has no corpus refs to link",
             next=(
                 "link the file's store-backed ref instead: "
-                "link='markdown:<file-slug>' (get(kind='markdown') "
+                'link=\'markdown:<file-slug>\' (get {"path": "markdown/get"} '
                 "lists file slugs)"
             ),
         )
@@ -579,8 +584,8 @@ def _lazy_link_target(target: str, *, store: Store, hub: Any, mint: bool) -> str
             raise NotFound(
                 f"link target {target!r}: no symbol {identifier!r} in {where}",
                 next=(
-                    "check the qualname: get(kind='python', id='<alias>', "
-                    "view='toc'), or search(kind='python', q='<name>')"
+                    'check the qualname: get {"path": "python/get", "id": "<alias>", "view": "toc"}'
+                    ', or search {"t": "python", "q": "<name>"}'
                 ),
             )
         if not mint:
@@ -625,7 +630,7 @@ def _lazy_link_target(target: str, *, store: Store, hub: Any, mint: bool) -> str
         if not skill_exists(identifier):
             raise NotFound(
                 f"link target {target!r}: no skill {identifier!r}",
-                next="get(kind='skill', id='toc') lists the skill ids",
+                next='get {"path": "skill/get", "id": "toc"} lists the skill ids',
             )
         if not mint:
             return kind if store.get_ref(kind=kind, id=identifier) is None else None
@@ -691,7 +696,7 @@ def _email_target_slug(identifier: str) -> tuple[str, str, str, int, int]:
             f"link target {identifier!r}: an email target is "
             "'email:<account>:<folder>/<uidvalidity>/<uid>'",
             next=(
-                "get(kind='email') lists accounts; read a message with "
+                'get {"path": "email/get"} lists accounts; read a message with '
                 "id='<folder>/<uid>', then link it as "
                 "email:<account>:<folder>/<uidvalidity>/<uid>"
             ),
@@ -735,7 +740,7 @@ def _email_account_for_target(store: Store, account: str) -> Any:
     ):
         raise NotFound(
             f"link target {account!r} not found",
-            next="get(kind='email') lists the caller's own accounts",
+            next='get {"path": "email/get"} lists the caller\'s own accounts',
         )
     return row
 

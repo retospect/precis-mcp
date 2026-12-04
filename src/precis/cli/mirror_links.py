@@ -179,13 +179,23 @@ def _skill_edges(alias: str, files: Mapping[str, Path]) -> set[Edge]:
         wanted = [w for w in _WIKI.findall(texts[skill]) if w.startswith("precis-")]
         wanted += [f"precis-{k}-help" for k in fm.kinds or ()]
         applies = (fm.applies_to or "").lower()
-        wanted += [
-            f"precis-{v}-help" for v in _VERBS if re.search(rf"\b{v}\(", applies)
-        ]
+        wanted += [f"precis-{v}-help" for v in applies_verbs(applies)]
         for other in dict.fromkeys(w.strip() for w in wanted):
             if other in fms and other not in (skill, parent):
                 edges.add((ref(skill), "related-to", ref(other), None))
     return edges
+
+
+def applies_verbs(applies: str) -> list[str]:
+    """The verbs an ``applies-to:`` line names, in either call form: the old
+    ``get(``, the path ``memory/get``, or ``search`` (which has no path)
+    before ``t=``, ``(`` or ``{``."""
+    return [
+        v
+        for v in _VERBS
+        if re.search(rf"\b{v}\(|[\w-]/{v}\b", applies)
+        or (v == "search" and re.search(r"\bsearch\s*(?:t=|\(|\{)", applies))
+    ]
 
 
 def skill_tree_lines(parents: Mapping[str, str]) -> list[str]:

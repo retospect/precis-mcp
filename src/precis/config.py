@@ -134,11 +134,11 @@ class PrecisConfig(BaseSettings):
 
     The batch budget above is deliberately patient, and on a request path
     that patience is the bug (gripe 244419): ``embedder_timeout`` ×
-    (``embedder_max_retries`` + 1) is ~1800s, the seven verbs register as
-    plain sync callables so FastMCP runs each in an anyio worker thread,
+    (``embedder_max_retries`` + 1) is ~1800s, the typed profile's seven verbs
+    register as plain sync callables so FastMCP runs each in an anyio worker thread,
     and nothing sets ``current_default_thread_limiter`` — so ~40 such waits
     exhaust the default pool and every subsequent call to that ``precis
-    serve`` queues for a thread, including a static ``get(kind='skill')``
+    serve`` queues for a thread, including a static ``get {"path": "skill/get"}``
     that touches neither DB nor embedder. The observable is a process at 0%
     CPU in state S with a clean ``pg_stat_activity``.
 
@@ -184,7 +184,7 @@ class PrecisConfig(BaseSettings):
 
     4 of 40 leaves ~90% of the pool for calls that never touch the
     embedder, which is the property that matters: a static
-    ``get(kind='skill')`` must stay answerable while semantic search is
+    ``get {"path": "skill/get"}`` must stay answerable while semantic search is
     struggling. It also matches the service's own
     ``PRECIS_EMBEDDER_MAX_INFLIGHT`` (4), so no single ``precis serve`` can
     claim more than the whole service's admission budget.

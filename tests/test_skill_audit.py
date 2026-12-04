@@ -1,7 +1,8 @@
 """The ``skill_audit`` docs-currency pass (gr690436).
 
 Unit-level: :func:`precis.skill_audit.audit_doc_text` flags each
-falsifiable claim class — a refused verb call, a dead path, an env var
+falsifiable claim class — a refused call (the call form, resolved on the
+host's registry), a call left in the old form, a dead path, an env var
 nothing reads, a citation handle that resolves nowhere, a phantom
 tool/param/flag claim — and stays quiet on a clean doc. Pass-level:
 the dark gate no-ops, a deliberately broken fixture skill lands
@@ -49,7 +50,7 @@ description: a deliberately stale skill
 ## Usage
 
 ```python
-search(kind='memory', q='x', bogus_kwarg=1)
+search {"t": "memory", "q": "x", "bogus_kwarg": 1}
 ```
 
 Lives at `src/precis/no_such_module_xyz.py`, gated on
@@ -63,7 +64,7 @@ description: a current skill
 ## Usage
 
 ```python
-search(kind='memory', q='alpha')
+search {"t": "memory", "q": "alpha"}
 ```
 """
 
@@ -113,11 +114,9 @@ def test_filing_cap_defers_stale_doc_to_next_fire(store: Store, tmp_path: Path) 
 # ── claim-level checks ────────────────────────────────────────────────
 
 
-def test_audit_doc_flags_each_claim_class(store: Store) -> None:
-    hub = boot(store=store)
+def test_audit_doc_flags_each_claim_class() -> None:
     findings = claims.audit_doc_text(
         _BROKEN_DOC,
-        hub=hub,
         repo_root=Path("/nonexistent-repo-root"),
         env_vocab=frozenset(),
         resolve_handle=lambda _kind, _id: False,
@@ -128,11 +127,9 @@ def test_audit_doc_flags_each_claim_class(store: Store) -> None:
     assert "bogus_kwarg" in call.detail
 
 
-def test_audit_doc_clean_text_yields_nothing(store: Store) -> None:
-    hub = boot(store=store)
+def test_audit_doc_clean_text_yields_nothing() -> None:
     findings = claims.audit_doc_text(
         _CLEAN_DOC,
-        hub=hub,
         repo_root=Path("/nonexistent-repo-root"),
         env_vocab=frozenset(),
         resolve_handle=lambda _kind, _id: False,
@@ -140,7 +137,110 @@ def test_audit_doc_clean_text_yields_nothing(store: Store) -> None:
     assert findings == []
 
 
+def _doc_findings(text: str) -> list[claims.DocFinding]:
+    return claims.audit_doc_text(f"```python\n{text}\n```\n")
+
+
+def test_audit_doc_flags_an_unknown_path() -> None:
+    (finding,) = _doc_findings('get {"path": "memoryy/get", "id": "me1"}')
+    assert (finding.line, finding.check) == (2, "call")
+    assert finding.detail.startswith("[error:NotFound]") and "memoryy" in finding.detail
+    assert finding.claim == 'get {"path": "memoryy/get", "id": "me1"}'
+
+
+def test_audit_doc_flags_an_argument_the_wrapper_refuses() -> None:
+    (finding,) = _doc_findings('get {"path": "memory/get", "id": 1, "bogus": true}')
+    assert finding.check == "call" and "bogus" in finding.detail
+
+
+def test_audit_doc_skips_a_placeholder_path_but_not_a_blank_value() -> None:
+    assert _doc_findings('get {"path": "<kind>/get", "id": "<handle>"}') == []
+    (finding,) = _doc_findings('get {"path": "memory/get", "id": "<h>", "bogus": 1}')
+    assert "bogus" in finding.detail
+
+
+def test_audit_doc_skips_negative_lines() -> None:
+    assert _doc_findings('get {"path": "memoryy/get"}  # rejected') == []
+
+
+def test_audit_doc_skips_a_multiline_counter_example_and_a_batch_template() -> None:
+    assert (
+        _doc_findings(
+            'create {"path": "memoryy/put",\n        "text": "x"}  # rejected'
+        )
+        == []
+    )
+    assert _doc_findings('get {"calls": [{"path": "<kind>/get"}]}') == []
+    assert _doc_findings('get {"path": "memoryy/get"}\n# rejected: no such kind') == []
+
+
+def test_audit_doc_flags_an_old_call_form() -> None:
+    (finding,) = _doc_findings("get(kind='memory', id='me1')")
+    assert (finding.line, finding.check) == (2, "old-form")
+    assert finding.detail == (
+        'old call form: write get {"path": "memory/get", "id": "me1"}'
+    )
+    assert finding.claim == "get(kind='memory', id='me1')"
+    # an old call that no rewrite can express says so
+    (hand,) = _doc_findings("get(kind=kinds[0])")
+    assert hand.check == "old-form" and "convert by hand" in hand.detail
+
+
+def test_audit_doc_leaves_marked_old_form_alone() -> None:
+    text = (
+        "```python\n"
+        "get(kind='memory', id='me1')  # old-form\n"
+        "```\n"
+        "```python old-form\n"
+        "get(kind='memory', id='me2')\n"
+        "```\n"
+    )
+    assert claims.audit_doc_text(text) == []
+
+
+def test_audit_doc_reports_a_call_that_is_not_json() -> None:
+    (finding,) = _doc_findings('get {"path": "memory/get", "id": 1,}')
+    assert finding.check == "call" and "invalid call example" in finding.detail
+
+
+def test_audit_doc_reads_inline_calls_and_blanks_nothing_in_prose() -> None:
+    text = 'Run `get {"path": "memory/get", "id": 1, "bogus": 2}`. Not code: get {"x": 1}\n'
+    (finding,) = claims.audit_doc_text(text)
+    assert (finding.line, finding.check) == (1, "call")
+
+
+def test_wire_names_flag_a_value_the_schema_declares_with_another_type() -> None:
+    assert claims.wire_name_findings("get", {"path": "memory/get", "id": 1}) == []
+    assert claims.wire_name_findings("get", {"path": 5}) == [
+        'get wire schema: "path" is a string'
+    ]
+    assert claims.wire_name_findings("get", {"calls": "x"}) == [
+        'get wire schema: "calls" is a array'
+    ]
+
+
 # ── the pass ──────────────────────────────────────────────────────────
+
+
+def test_old_form_doc_is_stale_and_proposes_the_rewrite(
+    store: Store, tmp_path: Path
+) -> None:
+    """A skill that still teaches the old call form lands AUDIT:stale and its
+    gripe proposes the translator's text for the offending line."""
+    _light(store)
+    old = "get(kind='memory', id='me1')"
+    new = 'get {"path": "memory/get", "id": "me1"}'
+    doc = _skill_doc(
+        tmp_path, "old-form-fixture", f"---\ndescription: d\n---\n\n{old}\n"
+    )
+    result = run_skill_audit_pass(
+        store, repo_root=tmp_path, targets=[doc], hub=boot(store=store)
+    )
+    assert result.extra["stale"] == 1
+    (gid,) = _stale_gripes(store)
+    body = "\n".join(c.text for c in store.chunks.list_chunks_for_ref(gid) if c.text)
+    assert f"[old-form] old call form: write {new}" in body
+    assert f"-{old}" in body and f"+{new}" in body
 
 
 def test_dark_gate_noops(store: Store, tmp_path: Path) -> None:
@@ -292,16 +392,50 @@ def test_sample_literal_call_skips_negative_and_placeholder() -> None:
     ``# rejected`` counter-examples and placeholder shapes are skipped."""
     text = (
         "```python\n"
-        "tag(kind='memory', id=1, add=['PRIO:high'])  # rejected\n"
-        "get(kind='memory', id=<handle>)\n"
-        "search(kind='memory', q='alpha')\n"
+        'create {"path": "memory/tag", "id": 1, "add": ["PRIO:high"]}  # rejected\n'
+        'get {"path": "memory/get", "id": "<handle>"}\n'
+        'search {"t": "memory", "q": "alpha"}\n'
         "```"
     )
     sampled = claims.sample_literal_call(text)
     assert sampled is not None
-    verb, vals, _line, _rendered = sampled
-    assert verb == "search"
-    assert vals["q"] == "alpha"
+    tool, arguments, line, rendered = sampled
+    assert tool == "search"
+    assert arguments == {"t": "memory", "q": "alpha"}
+    assert line == 4
+    assert rendered == 'search {"t": "memory", "q": "alpha"}'
+
+
+def test_worker_skips_samples_of_kinds_taught_as_proposed(store: Store) -> None:
+    """quantum has no package (the skill teaches it as unbuilt): the static
+    check exempts it, so the live sample must not report it either."""
+    from precis.config import PrecisConfig
+    from precis.runtime import PrecisRuntime
+    from precis.workers import skill_audit as worker_mod
+
+    hub = boot(store=store)
+    rt = PrecisRuntime(config=PrecisConfig(), hub=hub)
+    text = (
+        '```python\nget {"path": "quantum/get", "id": "x"}\n'
+        'search {"t": "quantum", "q": "x"}\n```'
+    )
+    assert worker_mod._sample_live_call(rt, hub, text) == (False, None)
+    assert claims.audit_doc_text(text) == []
+
+
+def test_sampling_yields_calls_the_host_runs() -> None:
+    """The worker's sample is the call as the host takes it: running its
+    ``arguments`` through ``Host.execute`` is the call the doc teaches."""
+    from precis.mcpd.host import get_host
+
+    text = '```python\nsearch {"q": "alpha", "t": "calc"}\nget {"path": "calc/eval", "q": "1+1"}\n```'
+    samples = list(claims.iter_sample_calls(text))
+    assert [(tool, args.get("path")) for tool, args, *_ in samples] == [
+        ("search", None),
+        ("get", "calc/eval"),
+    ]
+    tool, arguments, _line, _rendered = samples[1]
+    assert "2" in str(get_host().execute(tool, arguments))
 
 
 def test_sample_live_call_flags_send_side_refusal(store: Store) -> None:
@@ -314,12 +448,15 @@ def test_sample_live_call_flags_send_side_refusal(store: Store) -> None:
     hub = boot(store=store)
     rt = PrecisRuntime(config=PrecisConfig(), hub=hub)
     _, drift = worker_mod._sample_live_call(
-        rt, hub, "```python\nsearch(kind='memory', q='x', bogus_kwarg=1)\n```"
+        rt,
+        hub,
+        '```python\nsearch {"t": "memory", "q": "x", "bogus_kwarg": 1}\n```',
     )
     assert drift is not None
-    assert "wire schema" in drift[1]
+    assert drift[0] == 2 and "refused by the call form" in drift[1]
+    assert "bogus_kwarg" in drift[1]
     clean = worker_mod._sample_live_call(
-        rt, hub, "```python\nsearch(kind='memory', q='alpha')\n```"
+        rt, hub, '```python\nsearch {"t": "memory", "q": "alpha"}\n```'
     )
     assert clean == (False, None)
 
@@ -331,11 +468,11 @@ def test_fenced_call_lines_are_exact_past_negative_lines() -> None:
     text = (
         "intro\n"  # 1
         "```python\n"  # 2
-        "tag(kind='memory', id=1, add=['PRIO:high'])  # rejected\n"  # 3
-        "search(kind='memory', q='a')\n"  # 4
+        'create {"path": "memory/tag", "id": 1, "add": ["PRIO:high"]}  # rejected\n'  # 3
+        'search {"t": "memory", "q": "a"}\n'  # 4
         "```\n"
     )
-    assert [line for _v, _c, line in claims.iter_calls(text)] == [4]
+    assert [line for _t, _a, line in claims.iter_calls(text)] == [4]
     assert [e[2] for e in claims.iter_calls_live(text)] == [3, 4]
     assert (
         claims.check_paths("x\n```\nsrc/nope_zz.py\n```\n", Path("/nonexistent"))[0][0]
@@ -423,10 +560,10 @@ def test_sample_skips_external_reads_and_searches(
     monkeypatch.setattr(type(rt), "_dispatch_with_retry", dispatch)
     text = (
         "```python\n"
-        "get(kind='email', id='inbox')\n"
-        "get(kind='web', id='https://example.com/x')\n"
-        "search(kind='memory', q='x')\n"
-        "get(kind='tag', id='STATUS:done', args={'page': 2})\n"
+        'get {"path": "email/get", "id": "inbox"}\n'
+        'get {"path": "web/get", "id": "https://example.com/x"}\n'
+        'search {"t": "memory", "q": "x"}\n'
+        'get {"path": "tag/get", "id": "STATUS:done", "page": 2}\n'
         "```"
     )
     assert worker_mod._sample_live_call(rt, hub, text) == (True, None)
@@ -435,9 +572,9 @@ def test_sample_skips_external_reads_and_searches(
     )
     dispatch.reset_mock()
     _, invalid = worker_mod._sample_live_call(
-        rt, hub, "`get(kind='tag', id={'bad': 1})`"
+        rt, hub, '`get {"path": "tag/get", "id": {"bad": 1}}`'
     )
-    assert invalid is not None and "wire schema" in invalid[1]
+    assert invalid is not None and "refused by the call form" in invalid[1]
     dispatch.assert_not_called()
 
 
@@ -454,7 +591,9 @@ def test_sample_forces_memory_edit_preview(
     rt = PrecisRuntime(config=PrecisConfig(), hub=hub)
     dispatch = Mock()
     monkeypatch.setattr(type(rt), "_dispatch_with_retry", dispatch)
-    text = "`edit(kind='memory', id=42, title='new', dry_run=False)`"
+    text = (
+        '`create {"path": "memory/edit", "id": 42, "title": "new", "dry_run": false}`'
+    )
     assert worker_mod._sample_live_call(rt, hub, text) == (True, None)
     dispatch.assert_called_once_with(
         "edit", {"kind": "memory", "id": 42, "title": "new", "dry_run": True}
@@ -485,7 +624,7 @@ def test_sample_plaintext_delete_preview(
         return response
 
     monkeypatch.setattr(rt, "_dispatch_with_retry", record_preview)
-    text = "`delete(kind='plaintext', id='doc~L1-3', dry_run=True)`"
+    text = '`destroy {"path": "plaintext/delete", "id": "doc~L1-3", "dry_run": true}`'
     assert worker_mod._sample_live_call(rt, hub, text) == (True, None)
     assert len(previews) == 1 and "Would delete region doc" in previews[0]
     assert path.read_text(encoding="utf-8") == contents
@@ -520,8 +659,10 @@ def test_sample_put_dispatches_create_preview(
     doc = _skill_doc(
         tmp_path,
         "put-sample",
-        "`put(kind='memory', id=42, args={'dry_run': True})`\n"
-        f"`put(kind={kind!r}, text={body!r}, args={{'dry_run': False}})`\n",
+        '`create {"path": "memory/put", "id": 42, "dry_run": true}`\n'
+        + "`create "
+        + json.dumps({"path": f"{kind}/put", "text": body, "dry_run": False})
+        + "`\n",
     )
     result = run_skill_audit_pass(store, repo_root=tmp_path, targets=[doc])
     assert result.claimed == result.ok == 1
@@ -606,18 +747,16 @@ def test_search_kind_skill_surfaces_stale_anchor(
 
 
 def test_repeated_stale_claim_on_two_lines_is_reported_per_line(
-    store: Store, tmp_path: Path
+    tmp_path: Path,
 ) -> None:
     from precis.skill_audit import check_prose_claims
 
-    hub = boot(store=store)
     found = check_prose_claims(
         [
             claims.ProseClaim("tool", "frobnicate", "", 3),
             claims.ProseClaim("tool", "frobnicate", "", 7),
         ],
         tools=frozenset({"search"}),
-        hub=hub,
         repo_root=tmp_path,
     )
     assert [f[0] for f in found] == [3, 7]
@@ -738,7 +877,7 @@ def test_sampled_call_never_bumps_ref_reads(store: Store, tmp_path: Path) -> Non
         tmp_path,
         "sample-fixture",
         "---\ndescription: d\n---\n\n```python\n"
-        f"get(kind='memory', id={ref_id})\n```\n",
+        f'get {{"path": "memory/get", "id": {ref_id}}}\n```\n',
     )
     result = run_skill_audit_pass(
         store, repo_root=tmp_path, targets=[doc], hub=boot(store=store)
@@ -837,9 +976,8 @@ def test_parse_extraction_shapes() -> None:
     assert claims.parse_extraction("{}") == []
 
 
-def test_check_prose_claims_rules(store: Store, tmp_path: Path) -> None:
-    tools = frozenset({"get", "search", "precis"})
-    hub = boot(store=store)
+def test_check_prose_claims_rules(tmp_path: Path) -> None:
+    tools = frozenset({"get", "search", "destroy", "precis"})
     (tmp_path / "scripts").mkdir()
     (tmp_path / "scripts/ship").write_text(
         '#!/bin/sh\n# --bogus\ncase "$1" in\n--quick) shift ;;\nesac\n',
@@ -855,14 +993,20 @@ def test_check_prose_claims_rules(store: Store, tmp_path: Path) -> None:
             claims.ProseClaim("flag", "--bogus", "scripts/ship", 6),
             claims.ProseClaim("flag", "--quick", "scripts/ship", 6),
             claims.ProseClaim("flag", "--bogus", "pytest", 7),
+            # the call form is flat: email/get takes `account`, whether the
+            # claim says it is nested or not; memory/get does not
             claims.ProseClaim("param", "account", "get", 8, "email"),
             claims.ProseClaim("param", "account", "get", 9, "email", nested=True),
             claims.ProseClaim("param", "account", "get", 10, "memory", nested=True),
+            claims.ProseClaim("param", "q", "search", 14, "memory"),
+            claims.ProseClaim("param", "nosuch", "get", 15, "nokind"),
+            claims.ProseClaim("param", "id", "destroy", 16, "memory"),
+            claims.ProseClaim("param", "q", "destroy", 16, "memory"),
+            claims.ProseClaim("param", "id", "get", 17, "memory"),
             claims.ProseClaim("flag", "--transport", "uv run precis serve", 11),
             claims.ProseClaim("flag", "--transport", "uv run precis email", 12),
         ],
         tools=tools,
-        hub=hub,
         repo_root=tmp_path,
     )
     assert [(c, n) for _l, c, _d, n in found] == [
@@ -871,14 +1015,14 @@ def test_check_prose_claims_rules(store: Store, tmp_path: Path) -> None:
         ("tool", "noverb"),
         ("flag", "scripts/ship --bogus"),
         ("param", "get account"),
-        ("param", "get account"),
+        ("param", "get nosuch"),
+        ("param", "destroy q"),
         ("flag", "uv run precis email --transport"),
     ]
     assert (
         claims.check_prose_claims(
             [claims.ProseClaim("flag", "--bogus", "scripts/ship", 1)],
             tools=tools,
-            hub=hub,
             repo_root=None,
         )
         == []
@@ -1019,18 +1163,19 @@ def test_closed_gripe_suppresses_unchanged_evidence(
 
 
 def test_proposed_diff_keeps_correction_sharing_a_line_with_a_stale_call(
-    store: Store, tmp_path: Path
+    tmp_path: Path,
 ) -> None:
     (tmp_path / "scripts").mkdir()
     (tmp_path / "scripts" / "ship").write_text("#!/bin/sh\n", encoding="utf-8")
     from precis.workers import skill_audit as worker_mod
 
     doc = _skill_doc(tmp_path, "x", "")
-    text = "Run `scripts/shipp` (see `get(kind='nope')`)\nget(kind='nope')\n"
+    call = 'get {"path": "nope/get"}'
+    text = f"Run `scripts/shipp` (see `{call}`)\n{call}\n"
     findings = [
-        claims.DocFinding(1, "call", "bad", "get(kind='nope')"),
+        claims.DocFinding(1, "call", "bad", call),
         claims.DocFinding(1, "path", "dead", "scripts/shipp"),
-        claims.DocFinding(2, "call", "bad", "get(kind='nope')"),
+        claims.DocFinding(2, "call", "bad", call),
     ]
     diff = worker_mod._proposed_diff(
         doc,
@@ -1039,8 +1184,7 @@ def test_proposed_diff_keeps_correction_sharing_a_line_with_a_stale_call(
         tmp_path,
         None,
         ["scripts/ship"],
-        boot(store=store),
     )
-    assert "+Run `scripts/ship` (see `get(kind='nope')`)" in diff
-    assert "-get(kind='nope')" in diff
+    assert f"+Run `scripts/ship` (see `{call}`)" in diff
+    assert f"-{call}" in diff
     assert "needs a human edit" in diff

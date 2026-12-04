@@ -23,8 +23,7 @@ cases:
           args: {text: 'Review section 3 of abazari2024design.', args: {prio: 3}}
       record: {kind: todo}
       answer: >
-        put(kind='todo', text='Review section 3 of abazari2024design.',
-        args={'prio': 3}) — the server assigns the td<id> and defaults
+        create {"path": "todo/put", "text": "Review section 3 of abazari2024design.", "prio": 3} — the server assigns the td<id> and defaults
         STATUS:open; args={'prio': N} sets priority in the same call.
 
   - id: see-my-queue
@@ -43,7 +42,7 @@ cases:
         - {verb: search, kind: todo, args: {view: active}}
       record: null
       answer: >
-        search(kind='todo', view='active') is the queue — open + doing +
+        search {"t": "todo", "view": "active"} is the queue — open + doing +
         blocked + paused; 'doing', 'blocked' and 'done' are the narrower
         views.
 
@@ -63,7 +62,7 @@ cases:
         - {verb: tag, kind: todo, args: {id: 122, add: ['STATUS:done']}}
       record: null
       answer: >
-        tag(kind='todo', id=122, add=['STATUS:done']) — STATUS: is
+        create {"path": "todo/tag", "id": 122, "add": ["STATUS:done"]} — STATUS: is
         closed-prefix and replaces atomically, no remove needed.
 
   - id: bump-priority
@@ -83,7 +82,7 @@ cases:
         - {verb: tag, kind: todo, args: {id: 141, prio: 1}}
       record: null
       answer: >
-        tag(kind='todo', id=141, prio=1) — lower is hotter; the
+        create {"path": "todo/tag", "id": 141, "prio": 1} — lower is hotter; the
         add=['PRIO:urgent'] alias is translated to prio=1 and stripped.
 
   - id: tag-todo-project-topic
@@ -107,6 +106,5 @@ cases:
         - {verb: tag, kind: todo, args: {id: 122, add: ['project:perovskite-review', 'topic:drafting']}}
       record: null
       answer: >
-        tag(kind='todo', id=122, add=['project:perovskite-review',
-        'topic:drafting']) — project: and topic: are open tags, both go in
+        create {"path": "todo/tag", "id": 122, "add": ["project:perovskite-review", "topic:drafting"]} — project: and topic: are open tags, both go in
         one add= list.

@@ -296,8 +296,8 @@ def test_render_block_gives_every_file_its_full_row() -> None:
     text = S.render_block(many, "a..b")
     assert " * f29.py — 1 commit (+1/-2) — gr9" in text
     assert "   f28.py — 1 commit (+1/-2) — gr9" in text
-    assert "view='impact'" in text
-    assert "'base': 'a'" in text and "'head': 'b'" in text
+    assert '"view": "impact"' in text
+    assert '"base": "a"' in text and '"head": "b"' in text
 
 
 def test_render_block_budget_cuts_symbols_before_files() -> None:
@@ -307,7 +307,7 @@ def test_render_block_budget_cuts_symbols_before_files() -> None:
     text = S.render_block(rows, "a..b", budget=len(full) - 200)
     assert len(text) <= len(full) - 200
     assert all(f"f{i}.py —" in text for i in range(10))
-    assert "view='impact'" in text
+    assert '"view": "impact"' in text
     assert "more lines cut" in text
 
 
@@ -322,7 +322,7 @@ def test_render_block_budget_never_drops_a_file_row_or_the_pointer() -> None:
     ]
     text = S.render_block(rows, "aaa..bbb", budget=200)
     assert all(f"f{i}.py —" in text for i in range(60))
-    assert "view='impact'" in text
+    assert '"view": "impact"' in text
     assert "more lines cut" in text
 
 
@@ -349,7 +349,7 @@ def test_render_block_sym_room_bounds_the_symbol_tail_whatever_the_table() -> No
     text = S.render_block(rows, "aaa..bbb", sym_room=400)
     table = text.split("\nchanged symbols", 1)[0]
     assert all(f"f{i}.py —" in table for i in range(60))
-    assert "view='impact'" in table
+    assert '"view": "impact"' in table
     assert len(table) > 400  # the room is not the table's
     assert len(text) <= len(table) + 400 + 1
     assert len(text) < len(full) // 4

@@ -32,6 +32,7 @@ from typing import Any
 import numpy as np
 
 from precis.errors import BadInput, Unsupported
+from precis.mcpd.verbcall import render_verb
 from precis.structure import spatial_eye as se_eye
 from precis.utils import handle_registry
 from precis.utils.eye_render import _ordered_body, _rings
@@ -45,12 +46,12 @@ from precis_se.ops import effective_ports
 
 #: ``next=`` every focus-parse refusal carries — the eye's own forms.
 _EYE_NEXT = (
-    "get(kind='se', id='<slug>~<focus>', extent='fisheye') — focus: "
+    'get {"path": "se/get", "id": "<slug>~<focus>", "extent": "fisheye"} — focus: '
     "<block>#<label> | <block>/<path> | frame:<key> | pi:<block>#<id> | "
     "any precis-se-regions-help selector"
 )
 _RECALL_MSG = "an atom has no embedding — +recall needs a graph node"
-_RECALL_NEXT = "search(kind='structure', q='<what it is>')"
+_RECALL_NEXT = 'search {"t": "structure", "q": "<what it is>"}'
 
 
 def _ranges_cover(ranges: Any, ordinal: int) -> bool:
@@ -673,7 +674,7 @@ def render(
     if not atoms:
         raise BadInput(
             "no structure-bound block on this design — the spatial eye needs atoms",
-            next=f"get(kind='se', id={slug!r}, view='block', args={{'block':…}})",
+            next=f"{render_verb('get', 'se', id=slug, view='block', block='<block>')}",
         )
     foc = _parse_focus(store, tree, slug, focus_text, atoms, bts)
     if foc.bt is None:
@@ -857,7 +858,7 @@ def ray_eye(store: Any, tree: Any, slug: str, name: str, ext: Extent) -> str:
         roster = ", ".join(s.name for _b, s in se_rays.all_rays(tree)) or "none"
         raise BadInput(
             f"no ray {name!r} on {slug} (rays: {roster})",
-            next=f"get(kind='se', id={slug!r}, view='rays')",
+            next=f"{render_verb('get', 'se', id=slug, view='rays')}",
         )
     block, spec = hit
     try:
@@ -879,7 +880,7 @@ def ray_eye(store: Any, tree: Any, slug: str, name: str, ext: Extent) -> str:
     if ext == Extent.FULL:
         return "\n".join(head)
     crosses = [
-        f"  block {b} · get(kind='se', id={slug!r}, view='block', args={{'block': {b!r}}})"
+        f"  block {b} · {render_verb('get', 'se', id=slug, view='block', block=b)}"
         for b in obs.blocks_crossed
     ]
     crosses += [f"  pocket {p}" for p in obs.pockets_crossed]
@@ -952,9 +953,7 @@ def note_eye(
     # The design's own structure (blocks/ports/connects) is not part of
     # this eye — name the view that shows it (gr514234's discoverability
     # half; a real structure eye is a spec of its own).
-    block += (
-        f"\nblocks/ports/connects: get(kind='se', id={str(ref.slug)!r}, view='tree')"
-    )
+    block += f"\nblocks/ports/connects: {render_verb('get', 'se', id=str(ref.slug), view='tree')}"
     if ext < Extent.HOP1:
         return block
     sections = _rings(store, int(ref.id), "se", ext, recall=False, expand=q, ring=ring)

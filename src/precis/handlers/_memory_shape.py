@@ -118,10 +118,7 @@ _STOP = frozenset(
     ]
 )
 _NOTATION_LINES = 6
-_NOTATION_GRIPE = (
-    "canon doesn't fit? put(kind='gripe', link='skill:precis-notation-canon', "
-    "rel='raises-concern-about', text=...)"
-)
+_NOTATION_GRIPE = 'canon doesn\'t fit? create {"path": "gripe/put", "link": "skill:precis-notation-canon", "rel": "raises-concern-about", "text": "<text>"}'
 _GIT_TIMEOUT = 0.05
 _GIT_MAX_SHAS = 16
 
@@ -342,7 +339,7 @@ def audit_shape(
                 "grab-bag",
                 f"this body carries ~{count} claims; {count} memories find better; "
                 "split into one claim per memory: "
-                "get(kind='skill', id='how-to-split-memory'), section "
+                'get {"path": "skill/get", "id": "how-to-split-memory"}, section '
                 '"Home each claim in the memory that owns it"',
                 titles,
             )

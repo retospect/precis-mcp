@@ -36,6 +36,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
+from precis.mcpd.verbcall import render_verb
+
 if TYPE_CHECKING:
     from precis.store import Store
 
@@ -86,7 +88,7 @@ def entry_rejection(entry: Any) -> str | None:
         return (
             f"sandbox_run: params.entry {entry!r} is not a relative .py path "
             "(letters, digits, '_', '.', '-', '/' segments; no '..'); next: "
-            "pass args={'entry': 'pkg/run.py'}"
+            'pass "entry": "pkg/run.py"'
         )
     return None
 
@@ -98,7 +100,7 @@ def block_rejection(block: Any) -> str | None:
     if not isinstance(block, int) or isinstance(block, bool) or block < 1:
         return (
             "sandbox_run: params.block must be a positive integer (1 is the "
-            "first ```python block); next: pass args={'block': 1}"
+            'first ```python block); next: pass "block": 1'
         )
     return None
 
@@ -151,7 +153,7 @@ def extract_python_block(body: str, *, block: int | None, label: str) -> str:
             raise ScriptRefError(
                 f"sandbox_run: code_ref {label} has {len(blocks)} ```python "
                 f"block(s), so block {block} does not exist; next: pass "
-                f"args={{'block': N}} with N between 1 and {len(blocks)}"
+                f'"block": "<N>" with N between 1 and {len(blocks)}'
                 if blocks
                 else f"sandbox_run: code_ref {label} has no ```python block; "
                 "next: add one, or pass the script inline as code="
@@ -166,7 +168,7 @@ def extract_python_block(body: str, *, block: int | None, label: str) -> str:
         )
     raise ScriptRefError(
         f"sandbox_run: code_ref {label} has {len(blocks)} ```python blocks; "
-        f"next: pass args={{'block': N}} (1..{len(blocks)}) to pick one"
+        f'next: pass "block": "<N>" (1..{len(blocks)}) to pick one'
     )
 
 
@@ -232,12 +234,12 @@ def _file_path(store: Store, ref: Any, *, root: Path | None) -> Path:
         raise ScriptRefError(
             f"sandbox_run: {ref.kind} ref {slug} has no readable file "
             f"(not a workspace file slug); next: check "
-            f"get(kind='{ref.kind}', id='{slug}')"
+            f"{render_verb('get', ref.kind, id=str(slug))}"
         )
     if not path.is_file():
         raise ScriptRefError(
             f"sandbox_run: {ref.kind} ref {ref.slug} has no file on disk; "
-            f"next: check get(kind='{ref.kind}', id='{ref.slug}')"
+            f"next: check {render_verb('get', ref.kind, id=str(ref.slug))}"
         )
     return path
 
@@ -269,12 +271,12 @@ def resolve_code_ref(
             if entry is None:
                 raise ScriptRefError(
                     f"sandbox_run: folder code_ref {code_ref} has no main.py; "
-                    "next: pass args={'entry': '<file>'} naming its entry "
+                    'next: pass "entry": "<file>" naming its entry '
                     f"script (it has {_preview(names)})"
                 )
             raise ScriptRefError(
                 f"sandbox_run: folder code_ref {code_ref} has no {entry}; "
-                f"next: pass args={{'entry': '<file>'}} with one of "
+                f'next: pass "entry": "<file>" with one of '
                 f"{_preview(names)}"
             )
         return ResolvedCode(entry=f"code/{chosen}", folder_id=int(ref.id))

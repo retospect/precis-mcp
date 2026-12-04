@@ -22,5 +22,5 @@ cases:
           args: {q: 'Bronsted Evans Polanyi scaling relation volcano plot', page_size: 5}
       record: null
       answer: >
-        search(kind='patent', q='…', page_size=5) — the result-count knob
+        search {"t": "patent", "q": "…", "page_size": 5} — the result-count knob
         is page_size=; page= walks further pages.

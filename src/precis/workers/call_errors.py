@@ -67,6 +67,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from precis.mcpd.calls import extract as extract_calls
 from precis.workers.runner import BatchResult
 
 if TYPE_CHECKING:
@@ -333,6 +334,19 @@ _PARAM_GAP_RE = re.compile(
 )
 
 
+def _call_form_snippets(text: str, verb: str, kind: str | None) -> list[str]:
+    """Call-form calls (``create {"path": "<kind>/<verb>", ...}``) inside a
+    skill doc that do ``verb`` on ``kind`` (any kind when ``kind`` is None)."""
+    out: list[str] = []
+    for (start, end), tool, path, params in extract_calls(text):
+        path_kind, _, word = (path or "").partition("/")
+        doing = {"create": word, "destroy": "delete"}.get(tool, tool)
+        named = params.get("t") if tool == "search" else path_kind
+        if doing == verb and (kind is None or named == kind):
+            out.append(text[start:end])
+    return out
+
+
 #: ``verb( ... )`` call snippets inside a skill doc — the "a skill shows
 #: this form" check scans these, bounded by the closing paren.
 def _call_snippets(text: str, verb: str) -> list[str]:
@@ -346,6 +360,10 @@ def _rejected_tokens(raw_head: str, *, verb: str, kind: str | None) -> list[str]
     the *rejected* things, e.g. ``'body'`` out of
     ``unknown key 'body' for put(kind='todo')``."""
     out: list[str] = []
+    # A call-form echo (``create {"path": "zzkind/put"}``) is the verb/kind
+    # echo too: its keys and path are not rejected things.
+    for (start, end), *_ in reversed(extract_calls(raw_head, tools=None)):
+        raw_head = raw_head[:start] + raw_head[end:]
     for single, double in re.findall(r"'([^']+)'|\"([^\"]+)\"", raw_head):
         tok = single or double
         if len(tok) < 2 or tok in (verb, kind):
@@ -357,9 +375,10 @@ def _rejected_tokens(raw_head: str, *, verb: str, kind: str | None) -> list[str]
 def _documenting_skill(cl: Cluster, skill_texts: dict[str, str]) -> str | None:
     """First skill id whose doc shows the rejected call shape, else None.
 
-    A skill "documents the call" when a ``verb(...)`` call snippet in its
-    text carries one of the rejected tokens — and, when the cluster has a
-    kind, that skill also names ``kind='<kind>'``. Reading the real
+    A skill "documents the call" when a call-form call to the cluster's
+    verb and kind (``create {"path": "<kind>/put", ...}``) carries one of
+    the rejected tokens, or a legacy ``verb(...)`` snippet does in a text
+    that also names ``kind='<kind>'``. Reading the real
     packaged skills keeps this honest: a fixed allowlist would drift.
     """
     tokens = _rejected_tokens(cl.raw_head, verb=cl.verb, kind=cl.kind)
@@ -367,13 +386,13 @@ def _documenting_skill(cl: Cluster, skill_texts: dict[str, str]) -> str | None:
         return None
     for sid in sorted(skill_texts):
         text = skill_texts[sid]
-        if cl.kind is not None and (
-            f"kind='{cl.kind}'" not in text and f'kind="{cl.kind}"' not in text
+        snippets = _call_form_snippets(text, cl.verb, cl.kind)
+        if cl.kind is None or (
+            f"kind='{cl.kind}'" in text or f'kind="{cl.kind}"' in text
         ):
-            continue
-        for snippet in _call_snippets(text, cl.verb):
-            if any(tok in snippet for tok in tokens):
-                return sid
+            snippets += _call_snippets(text, cl.verb)
+        if any(tok in snippet for snippet in snippets for tok in tokens):
+            return sid
     return None
 
 

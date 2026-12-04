@@ -108,7 +108,7 @@ def test_todo_edit_mode_replace_still_works_through_the_wrapper_default(
     assert "[error:" not in create_out, create_out
     import re
 
-    m = re.search(r"id=(\d+)", create_out)
+    m = re.search(r'"id": (\d+)', create_out)
     assert m is not None, create_out
     todo_id = int(m.group(1))
 

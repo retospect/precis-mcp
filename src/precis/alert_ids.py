@@ -496,7 +496,7 @@ ALERT_RULES: tuple[AlertRule, ...] = (
         "orphaned-coordinator:{ref_id}",
         "An active coordinator whose newest loop failed and nothing re-minted.",
         severity="critical",
-        triage="get(kind='todo', id=<ref_id>) — close or re-dispatch it.",
+        triage='get {"path": "todo/get", "id": "<ref_id>"} — close or re-dispatch it.',
     ),
     _nursery(
         "stale-claim",
@@ -540,8 +540,8 @@ ALERT_RULES: tuple[AlertRule, ...] = (
         "A worker process restarted repeatedly in the window (restart storm).",
         severity="critical",
         triage=(
-            "get(kind='job', id='/logs?host=<host>&process=<process>&level="
-            "ERROR&since=2') — the crash reason is the first ERROR after a boot."
+            'get {"path": "job/get", "id": "/logs?host=<host>&process=<process>&level=ERROR&since=2"}'
+            " — the crash reason is the first ERROR after a boot."
         ),
     ),
     _nursery(
@@ -576,7 +576,7 @@ ALERT_RULES: tuple[AlertRule, ...] = (
         severity="critical",
         triage=(
             "Ping/ssh the host; if it is up, the heartbeat pass or its worker "
-            "unit is down — read get(kind='job', id='/logs?host=<host>')."
+            'unit is down — read get {"path": "job/get", "id": "/logs?host=<host>"}.'
         ),
     ),
     _nursery(
@@ -841,7 +841,7 @@ ALERT_RULES: tuple[AlertRule, ...] = (
         "An LLM quota window is exhausted — the breaker is open.",
         "critical",
         None,
-        triage="get(kind='llm', id='/budget'); nothing LLM-backed runs until the "
+        triage='get {"path": "llm/get", "id": "/budget"}; nothing LLM-backed runs until the '
         "window rolls or the cap is raised.",
         budget="per window",
     ),
@@ -851,7 +851,7 @@ ALERT_RULES: tuple[AlertRule, ...] = (
         "An LLM spend cap for a window is hit — the breaker is open.",
         "critical",
         None,
-        triage="get(kind='llm', id='/budget'); raise the cap deliberately or wait "
+        triage='get {"path": "llm/get", "id": "/budget"}; raise the cap deliberately or wait '
         "for the window.",
         budget="per window",
     ),
@@ -861,7 +861,7 @@ ALERT_RULES: tuple[AlertRule, ...] = (
         "A WATCH-tagged call-for-proposal page changed (text or deadline dates).",
         "warn",
         None,
-        triage="get(kind='cfp', id=<ref>); re-read the call at its "
+        triage='get {"path": "cfp/get", "id": "<ref>"}; re-read the call at its '
         "meta.source_url, update proposal todos, then resolve the alert.",
     ),
     AlertRule(
@@ -942,7 +942,7 @@ ALERT_RULES: tuple[AlertRule, ...] = (
         "A plan closed itself as moot — its open nodes were set to won't-do.",
         "info",
         "plan_dispatch",
-        triage="get(kind='todo', id=<root>): the alert detail names why the "
+        triage='get {"path": "todo/get", "id": "<root>"}: the alert detail names why the '
         "plan was moot; reopen the root if that call was wrong.",
         # One-shot historical notices, not meant to auto-resolve — the
         # backlog-rot check must not read their age as rot (gr805156).
@@ -984,7 +984,7 @@ ALERT_RULES: tuple[AlertRule, ...] = (
         "deadline passed over 15 minutes ago; the lease is ignored.",
         "warn",
         "land_slice",
-        triage="get(kind='job', id=<job_id>): cancel or reap the dead job; "
+        triage='get {"path": "job/get", "id": "<job_id>"}: cancel or reap the dead job; '
         "its terminal status clears the lease row for good.",
     ),
     AlertRule(
@@ -996,7 +996,7 @@ ALERT_RULES: tuple[AlertRule, ...] = (
         "stale condition clears.",
         "warn",
         "pin_bump",
-        triage="get(kind='todo', id=<todo>, view='comments'): the pin_bump "
+        triage='get {"path": "todo/get", "id": "<todo>", "view": "comments"}: the pin_bump '
         "job failed, was never dispatched, handed off a land that never "
         "ran, or its gate image wait was cancelled (meta.pin_bump.image "
         "says what it last saw); clear the cause (an ask, a held land, "

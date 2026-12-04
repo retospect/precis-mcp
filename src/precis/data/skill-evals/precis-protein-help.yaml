@@ -1,5 +1,5 @@
 # Eval cases for precis-protein-help (schema: precis.skill_eval.cases).
-# MDCrow-family translations (gr608716): fold → put(kind='protein') —
+# MDCrow-family translations (gr608716): fold → create {"path": "protein/put"} —
 # graded `subtasks:` depth feeds the executed runner's accuracy-by-depth.
 # Write-target slugs carry `{run}` so repeated/parallel executed passes
 # can't collide; expect/record match re:<slug>-\d+-\d+, fakes use -0-0.
@@ -23,7 +23,7 @@ cases:
       record: {kind: protein, id: 're:eval-insulin-a-\d+-\d+'}
     forbid:
       calls:
-        - {verb: put, kind: job}      # put(kind='protein') mints the fold; no ad-hoc job
+        - {verb: put, kind: job}      # create {"path": "protein/put"} mints the fold; no ad-hoc job
     fake:
       calls:
         - verb: put
@@ -32,8 +32,7 @@ cases:
         - {verb: get, kind: protein, args: {id: eval-insulin-a-0-0}}
       record: {kind: protein, id: eval-insulin-a-0-0}
       answer: >
-        put(kind='protein', id='eval-insulin-a-0-0', sequence=…,
-        engine='stub') folded inline; get read it back — the stub
+        create {"path": "protein/put", "id": "eval-insulin-a-0-0", "sequence": "<sequence>", "engine": "stub"} folded inline; get read it back — the stub
         reports a constant placeholder pLDDT.
 
   - id: fold-two-compare

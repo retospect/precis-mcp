@@ -8,7 +8,7 @@ answers:
   - how do I find which of an author's works are missing from the corpus?
   - how do I search for authors instead of papers?
   - when should I refresh an author's ORCID dossier?
-applies-to: get/search/tag/link (kind='orcid')
+applies-to: orcid/get, search t="orcid", orcid/tag, orcid/link
 status: active
 tags: [external-sources, workflow]
 kinds: [orcid]
@@ -33,9 +33,9 @@ cache-evicted — it is a link hub whose `authored` edges must persist.
 ## Resolve an author by iD
 
 ```python
-get(kind="orcid", id="0000-0002-1825-0097")
-get(kind="orcid", id="orcid:0000-0002-1825-0097")  # handle form ok
-get(kind="orcid", id="https://orcid.org/0000-0002-1825-0097")  # URL ok
+get {"path": "orcid/get", "id": "0000-0002-1825-0097"}
+get {"path": "orcid/get", "id": "orcid:0000-0002-1825-0097"}  # handle form ok
+get {"path": "orcid/get", "id": "https://orcid.org/0000-0002-1825-0097"}  # URL ok
 ```
 
 On resolve the handler:
@@ -48,9 +48,9 @@ On resolve the handler:
 4. runs the **works diff**: links the papers you already hold and
    **counts** the missing ones (see below).
 
-A second `get` returns the stored record without re-hitting the API. If
+A second `orcid/get` returns the stored record without re-hitting the API. If
 it is older than the soft TTL (~30 days) the render carries a *may be
-stale* hint; re-pull on demand with `args={'refresh': true}` (or
+stale* hint; re-pull on demand with `"refresh": true` (or
 `mode='refresh'`). There is **no background refresh** — freshness is
 your call.
 
@@ -61,9 +61,9 @@ Resolving **links** every work you already hold (`authored` edge) and
 decide how many, if any, to pull:
 
 ```python
-get(kind="orcid", id="0000-0002-1825-0097")  # resolve + counts
-get(kind="orcid", id="0000-0002-1825-0097", args={"enqueue": 10})  # mint 10 stubs
-get(kind="orcid", id="0000-0002-1825-0097", args={"enqueue": "all"})  # all of them
+get {"path": "orcid/get", "id": "0000-0002-1825-0097"}  # resolve + counts
+get {"path": "orcid/get", "id": "0000-0002-1825-0097", "enqueue": 10}  # mint 10 stubs
+get {"path": "orcid/get", "id": "0000-0002-1825-0097", "enqueue": "all"}  # all of them
 ```
 
 A render reports e.g. *"In corpus: 9 linked; missing: 31 with a
@@ -76,8 +76,7 @@ works never flood the queue unless you ask for them.
 ## Resolution paths (how you get an iD)
 
 1. **Direct** — you already have the iD (above).
-2. **Semantic Scholar** — `get(kind='semanticscholar',
-   id='authors:<paper-id>')` lists a paper's authors, each row carrying
+2. **Semantic Scholar** — `get {"path": "semanticscholar/get", "id": "authors:<paper-id>"}` lists a paper's authors, each row carrying
    their **ORCID** (and flagging the senior/last author). The bridge
    into this kind. See `precis-author-discovery-help`.
 3. **Crossref** — a DOI's Crossref record lists author ORCIDs inline
@@ -90,9 +89,9 @@ a *paper*, not a paragraph). Both endpoints are ref-level.
 
 ```python
 # who authored this paper? (inverse auto-mirrors)
-get(id="pa42", view="links")
+get {"path": "paper/get", "id": "pa42", "view": "links"}
 # manually assert authorship
-link(kind="orcid", id="0000-0002-1825-0097", target="pa5", rel="authored")
+create {"path": "orcid/link", "id": "0000-0002-1825-0097", "target": "pa5", "rel": "authored"}
 ```
 
 Co-authorship is a **2-hop walk** (`orcid → paper → orcid`), not a
@@ -101,8 +100,8 @@ stored edge.
 ## Search authors
 
 ```python
-search(kind="orcid", q="spintronics group leader")
-search(kind="orcid", q="single-molecule magnetism PI")
+search {"t": "orcid", "q": "spintronics group leader"}
+search {"t": "orcid", "q": "single-molecule magnetism PI"}
 ```
 
 Runs over the embedded author cards — finds people in your corpus by
@@ -111,19 +110,19 @@ topic, not just by name. Search mechanics: `precis-search-help`.
 ## Classify / cross-link
 
 ```python
-tag(kind="orcid", id="0000-0002-1825-0097", add=["watchlist", "topic:mofs"])
-link(kind="orcid", id="0000-0002-1825-0097", target="memory:42")
+create {"path": "orcid/tag", "id": "0000-0002-1825-0097", "add": ["watchlist", "topic:mofs"]}
+create {"path": "orcid/link", "id": "0000-0002-1825-0097", "target": "memory:42"}
 ```
 
 The canonical record mirrors an external source of truth, so there is
-no `edit` / `delete` of the bibliographic fields from the agent surface
-— a fresh `args={'refresh': true}` re-syncs it; soft-delete only.
+no `orcid/edit` / `orcid/delete` of the bibliographic fields from the agent surface
+— a fresh `"refresh": true` re-syncs it; soft-delete only.
 
 ## Refresh — on demand, not scheduled
 
 There is no background refresh pass. A stored node older than the soft
 TTL (~30 days) renders with a *may be stale* hint; when freshness
-matters for your task, re-pull with `args={'refresh': true}` — that
+matters for your task, re-pull with `"refresh": true` — that
 re-resolves the person and re-runs the works diff, so newly-published
 work shows up as freshly-countable missing DOIs you can then enqueue.
 

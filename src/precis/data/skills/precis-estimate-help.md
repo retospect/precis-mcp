@@ -26,9 +26,9 @@ geometry).
 ## Composition tier
 
 ```python
-get(kind="estimate", q="Pd Zr H")
-get(kind="estimate", q="PdZrH")     # concatenated formula — same composition
-get(kind="estimate", q="Pd, Zr")    # comma-separated — also fine
+get {"path": "estimate/get", "q": "Pd Zr H"}
+get {"path": "estimate/get", "q": "PdZrH"}     # concatenated formula — same composition
+get {"path": "estimate/get", "q": "Pd, Zr"}    # comma-separated — also fine
 ```
 
 Returns one row per element (Z, group/period, Pauling electronegativity,
@@ -40,19 +40,15 @@ give ≥2 elements: electronegativity difference, covalent-radius mismatch
 strain-dominated alloying") derived only from those two numbers — never
 free-text generation.
 
-An unknown element symbol is refused by name (`get(kind='estimate',
-q='Pd Xx')` → error naming `Xx`), not silently dropped.
+An unknown element symbol is refused by name (`get {"path": "estimate/get", "q": "Pd Xx"}` → error naming `Xx`), not silently dropped.
 
 ## Structure tier
 
 ```python
-get(kind="estimate", id="st245406")                      # workup panel
-get(kind="estimate", id="st245406", args={"quest": "qu164903"})  # + dedup/BEP grounded in the quest
-get(kind="estimate", id="st245406",
-    args={"ops": [{"op": "add_atom_site", "element": "H",
-                    "site": {"type": "hollow", "anchors": [...]}}]})  # what-if — a copy, held design untouched
-get(kind="estimate", id="st245406", view="compare",
-    args={"against": "st237458"})                         # two workups + a numeric delta table
+get {"path": "estimate/get", "id": "st245406"}                      # workup panel
+get {"path": "estimate/get", "id": "st245406", "quest": "qu164903"}  # + dedup/BEP grounded in the quest
+get {"path": "estimate/get", "id": "st245406", "ops": [{"op": "add_atom_site", "element": "H", "site": {"type": "hollow", "anchors": ["<anchor>"]}}]}  # what-if — a copy, held design untouched
+get {"path": "estimate/get", "id": "st245406", "view": "compare", "against": "st237458"}                         # two workups + a numeric delta table
 ```
 
 `id=` is the structure's universal handle (`st<id>`, not its slug — the
@@ -65,30 +61,30 @@ route through `handle_registry`). The panel:
   nearest-neighbour distance vs covalent-radius-sum strain %.
 - **Symmetry** — spglib space group + Wyckoff letters (symprec 1e-3);
   degrades to a note (never a crash) if spglib can't resolve the cell.
-- **Dedup** — pymatgen `StructureMatcher` against `args={'quest': 'qu<id>'}`'s
-  served structures, composition-prefiltered first. A match says **skip
+- **Dedup** — pymatgen `StructureMatcher` against the
+  served structures of `quest="qu<id>"`, composition-prefiltered first. A match says **skip
   dispatch**. Omit `quest=` and the row says so explicitly rather than
   silently reading an empty set.
 - **BEP** — a line fit (own-campaign trusted barriers only —
   `barrier_trusted is not False`) of barrier vs the vendored Hammer-Nørskov
   εd of the dominant surface metal (composition-weighted mean when
-  alloyed). Needs ≥3 trusted points and `args={'quest': ...}`; fewer says
+  alloyed). Needs ≥3 trusted points and `quest="<quest>"`; fewer says
   `insufficient trusted barriers (n=N)`. The prediction pre-registers a
   `lower | on-trend | higher` branch call vs the campaign's own spread —
   the residual afterward is the anomaly detector, not the headline.
 
-`args={'ops': [...]}` (a `structure/ops.py` op list — `add_atom_site` is the
+`ops` (a `structure/ops.py` op list — `add_atom_site` is the
 site-symbolic, no-coordinate-guessing form) builds a what-if mutant on a
 **copy** before the workup runs; the held design is never touched. A bad
 op raises `BadInput` naming the `OpError`. `view='compare'` (with
-`args={'against': 'st<...>'}`) runs the primary id's workup (ops apply only
+`against="st<...>"`) runs the primary id's workup (ops apply only
 to it) and the `against` structure's plain workup, then a numeric delta
 table (strain %, mean coordination, predicted BEP barrier) — the
 doped-vs-pristine "what did it DO" argument form.
 
 Results are deterministic and cache-pinned per `(structure content sha,
 ops, quest, against, view)` — editing the held design (a new content sha)
-or changing `args=` always re-keys; an unchanged call is a free cache hit.
+or changing an argument always re-keys; an unchanged call is a free cache hit.
 
 ## Epistemic grade — read before citing
 

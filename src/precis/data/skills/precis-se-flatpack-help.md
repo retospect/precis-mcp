@@ -22,12 +22,12 @@ generator is `precis_se.flatpack.flatpack_box`; its signature and callers
 come from the python kind:
 
 ```python
-get(kind='python', id='precis::precis_se.flatpack.generator.flatpack_box')
+get {"path": "python/get", "id": "precis::precis_se.flatpack.generator.flatpack_box"}
 ```
 
 ## Put a box on an se design — the flatpack_box op
 
-`{"op": "flatpack_box", "params": {...}}` on `put`/`edit` of an se
+`{"op": "flatpack_box", "params": {...}}` on `se/put`/`se/edit` of an se
 design, where `params` are the generator's kwargs verbatim. One call
 mints a `cad` design per panel under `<design>-<panel>` slugs (the panel
 outline extruded: `add` boxes for the outline, `cut` boxes for slots,
@@ -48,7 +48,7 @@ checks regenerate from.
 ## Get the cut file — view='cut'
 
 ```text
-get(kind='se', id='cube50', view='cut', args={'format': 'svg'})
+get {"path": "se/get", "id": "cube50", "view": "cut", "format": "svg"}
 ```
 
 `format` is `svg` (LightBurn), `cricut` (Design Space) or `dxf`

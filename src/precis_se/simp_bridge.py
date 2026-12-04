@@ -815,7 +815,7 @@ def prepare_simp(
         if cad_store_reader is None:
             raise SimpBridgeError(
                 f"realize(simp): {key!r} is a manufacture group root — its fused "
-                "keep-in needs a store-aware caller (put/edit on kind='se')"
+                "keep-in needs a store-aware caller (put/edit on the se kind: `se/put`, `se/edit`)"
             )
         try:
             group_box = se_manufacture.simp_box(

@@ -79,7 +79,7 @@ def test_se_tag_verb(runtime_with_store: PrecisRuntime, store: Store) -> None:
 def test_tag_untagged_kind_still_refuses(runtime: PrecisRuntime) -> None:
     """The default is inert behind the flag — a kind that never declared
     ``supports_tag`` still gets the Unsupported envelope at dispatch."""
-    out = runtime.dispatch("tag", {"kind": "calc", "id": "x", "add": ["y"]})
+    out = runtime.dispatch("tag", {"kind": "handle", "id": "x", "add": ["y"]})
     assert "does not support tag" in out
 
 

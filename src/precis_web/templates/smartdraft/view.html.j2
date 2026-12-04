@@ -1760,7 +1760,7 @@ document.body.addEventListener('htmx:afterSwap', function (e) {
     if (rc) {
       // Forced post-mutation refresh — still goes through track() (pinned
       // + epoch-checked) so a pre-clear fetch can neither be shared for a
-      // possibly pre-write render nor put() over a newer cache entry.
+      // possibly pre-write render nor overwrite a newer cache entry.
       const r = await rc.track(url, fetchPanel, { pinned: true });
       if (r.status !== 'ok') { if (r.status === 'error') fallback(); return; }
       if (!r.entry) { fallback(); return; }

@@ -9,7 +9,7 @@ answers:
   - how do I find a specific slide or paragraph in a stored deck?
   - how do I delete or restore a presentation?
   - why are the slides empty and can I re-extract a stored deck?
-applies-to: get/search/put/edit/delete/tag/link (kind='pres')
+applies-to: pres/get, search t="pres", pres/put, pres/edit, pres/delete, pres/tag, pres/link
 tags: addressing, drafting
 kinds: pres
 status: active
@@ -36,13 +36,13 @@ paragraph (for writeups). Slug-addressed: pick a stable slug
 ## Convert a deck already stored as a paper
 
 ```python
-edit(kind="paper", id="pa123", args={"convert_to": "pres", "reason": "slide deck"})
+create {"path": "paper/edit", "id": "pa123", "convert_to": "pres", "args_reason": "slide deck"}
 ```
 
 Add `dry_run=True` to preview. Requires the paper's matching PDF in local
 storage. One transaction creates a new `pr` record with one slide per PDF
 page (including blank pages), transfers identifiers and compatible ref links,
-and retires the paper. The receipt names both handles; `get(kind='paper', id='pa123')`
+and retires the paper. The receipt names both handles; `get {"path": "paper/get", "id": "pa123"}`
 follows the existing redirect to the presentation. The PDF and original
 cite key are kept; a stable cite key is created if absent. New embeddings
 are filled by the worker.
@@ -62,34 +62,11 @@ this conversion.
 ## Capture an unpublished writeup
 
 ```python
-put(
-    kind="pres",
-    id="2026-06-talk-precis-architecture",
-    text="Slide 1 body: title, author, date.",
-    pos=0,
-    title="Precis architecture (talk @ Cluster Demo Day)",
-    subtype="slides",
-    ref_meta={
-        "venue": "cluster demo day",
-        "date": "2026-06-04",
-        "audience": "internal",
-        "source_pdf": "/path/to/talk.pdf",
-    },
-)
+create {"path": "pres/put", "id": "2026-06-talk-precis-architecture", "text": "Slide 1 body: title, author, date.", "pos": 0, "title": "Precis architecture (talk @ Cluster Demo Day)", "subtype": "slides", "ref_meta": {"venue": "cluster demo day", "date": "2026-06-04", "audience": "internal", "source_pdf": "/path/to/talk.pdf"}}
 
 # Subsequent slides — title and subtype are ignored on update.
-put(
-    kind="pres",
-    id="2026-06-talk-precis-architecture",
-    text="Slide 2 body: what is precis?",
-    pos=1,
-)
-put(
-    kind="pres",
-    id="2026-06-talk-precis-architecture",
-    text="Slide 3 body: 22 kinds…",
-    pos=2,
-)
+create {"path": "pres/put", "id": "2026-06-talk-precis-architecture", "text": "Slide 2 body: what is precis?", "pos": 1}
+create {"path": "pres/put", "id": "2026-06-talk-precis-architecture", "text": "Slide 3 body: 22 kinds…", "pos": 2}
 ```
 
 Omit `pos=` to append at the next free position. Re-putting at an
@@ -100,16 +77,7 @@ For writeups, pass `chunk_kind='paragraph'` so the renderer
 labels blocks as paragraphs instead of slides:
 
 ```python
-put(
-    kind="pres",
-    id="2026-06-draft-cluster-postmortem",
-    text="The cluster went down at 03:14 on 2026-06-02 because…",
-    pos=0,
-    title="Cluster postmortem — 2026-06-02 outage",
-    subtype="writeup",
-    chunk_kind="paragraph",
-    ref_meta={"authors": [{"family": "Stamm"}], "date": "2026-06-08"},
-)
+create {"path": "pres/put", "id": "2026-06-draft-cluster-postmortem", "text": "The cluster went down at 03:14 on 2026-06-02 because…", "pos": 0, "title": "Cluster postmortem — 2026-06-02 outage", "subtype": "writeup", "chunk_kind": "paragraph", "ref_meta": {"authors": [{"family": "Stamm"}], "date": "2026-06-08"}}
 ```
 
 ## Read a deck
@@ -118,18 +86,16 @@ put(
 ## Show me all the slides
 
 ```python
-get(kind="pres", id="2026-06-talk-precis-architecture")  # overview
-get(kind="pres", id="2026-06-talk-precis-architecture/full")  # all blocks
-get(
-    kind="pres", id="2026-06-talk-precis-architecture~2"
-)  # single block (output shows handle ps<id>; get(id='ps<id>') works too)
-get(kind="pres", id="pr123~2..10")  # inclusive range of stored block positions
+get {"path": "pres/get", "id": "2026-06-talk-precis-architecture"}  # overview
+get {"path": "pres/get", "id": "2026-06-talk-precis-architecture/full"}  # all blocks
+get {"path": "pres/get", "id": "2026-06-talk-precis-architecture~2"}  # single block (output shows handle ps<id>; get {"path": "pres/get", "id": "ps<id>"} works too)
+get {"path": "pres/get", "id": "pr123~2..10"}  # inclusive range of stored block positions
 ```
 
 Positions are zero-based. A range ending past the last block returns the
 available blocks; a range wholly outside the deck reports its valid bounds.
 `/full` and range reads stop at a slide boundary when the byte budget binds.
-Follow the footer's exact `next: get(kind='pres', id='pr123~N..M')` call
+Follow the footer's exact `next: get {"path": "pres/get", "id": "pr123~N..M"}` call
 until no continuation remains: each slide appears once, including tail
 references. A slide too large to fit whole refuses with a budget remedy.
 LaTeXiT payloads are removed during PDF extraction and when reading old decks;
@@ -141,7 +107,7 @@ The overview includes `pdf: present` with the stored page count and byte
 size, or `pdf: missing`, and a `/pres/<id>` web-reader continuation.
 
 ```python
-get(kind="pres", id="pr5", view="pdf_link")
+get {"path": "pres/get", "id": "pr5", "view": "pdf_link"}
 ```
 
 `pdf_link` returns a signed download URL, UTC expiry, SHA256, size, page
@@ -150,7 +116,7 @@ datasheets; a deck without an attached PDF refuses with ingest guidance.
 
 For a private photo deck, the overview reports `pdf: private slide photos`
 and `pdf_link` refuses. Read the recovered slide text with
-`get(kind="pres", id="pr5/full")` or use an individual `pc` slide handle.
+`get {"path": "pres/get", "id": "pr5/full"}` or use an individual `pc` slide handle.
 
 ## Empty slides and re-extraction
 
@@ -161,7 +127,7 @@ can also trigger this heuristic. The overview shows the count and next step;
 affected decks receive the allowed open tag `ocr:needed`.
 
 ```python
-edit(kind="pres", id="pr123", args={"reextract": True})
+create {"path": "pres/edit", "id": "pr123", "reextract": true}
 ```
 
 This queues a `pres_reextract` job on the deck, deduplicating active requests.
@@ -185,10 +151,10 @@ in `meta.reextract`, and job failures name the next step.
 ## Record views: links, log, raw
 
 ```python
-get(kind="pres", id="pr123", view="links")
-get(kind="pres", id="pr123", view="log")  # event log
-get(kind="pres", id="pr123", view="raw")  # full ref record + tags + links
-get(kind="pres", id="pr123~2/links")  # slide selector: still the deck's links
+get {"path": "pres/get", "id": "pr123", "view": "links"}
+get {"path": "pres/get", "id": "pr123", "view": "log"}  # event log
+get {"path": "pres/get", "id": "pr123", "view": "raw"}  # full ref record + tags + links
+get {"path": "pres/get", "id": "pr123~2/links"}  # slide selector: still the deck's links
 ```
 
 `links`, `log` and `raw` always describe the parent deck, even when the id
@@ -197,38 +163,28 @@ selects a slide (`~N`) or range (`~N..M`); the selector is ignored for them.
 ## Browse what's been stored
 
 ```python
-get(kind="pres")  # 20 most recent
-get(kind="pres", id="/recent")  # explicit
+get {"path": "pres/get"}  # 20 most recent
+get {"path": "pres/get", "id": "/recent"}  # explicit
 ```
 
 ## Find a slide or paragraph
 
 ```python
-search(kind="pres", q="hnsw index on chunk_embeddings")
-search(kind="pres", q="vector", scope="2026-06-talk-precis-architecture")
+search {"t": "pres", "q": "hnsw index on chunk_embeddings"}
+search {"t": "pres", "q": "vector", "scope": "2026-06-talk-precis-architecture"}
 ```
 
 Lexical search across all `pres` blocks. Cross-kind search
-(`search(kind='*', q='...')`) folds `pres` hits in alongside paper /
+(`search {"q": "..."}`) folds `pres` hits in alongside paper /
 memory matches when a question spans both.
 
 ## Link a deck back to the papers it cites
 ## Cross-reference a writeup with an internal decision
 
 ```python
-link(
-    kind="pres",
-    id="2026-06-talk-precis-architecture",
-    target="pa5",
-    rel="cites",
-)
+create {"path": "pres/link", "id": "2026-06-talk-precis-architecture", "target": "pa5", "rel": "cites"}
 
-link(
-    kind="pres",
-    id="2026-06-draft-cluster-postmortem",
-    target="gripe:3712",
-    rel="derived-from",
-)
+create {"path": "pres/link", "id": "2026-06-draft-cluster-postmortem", "target": "gripe:3712", "rel": "derived-from"}
 ```
 
 Open-tag axes only; no closed workflow vocabulary on `pres`. To
@@ -236,28 +192,24 @@ mark a draft's status, use a paired `todo` or `gripe`.
 
 ## Tags
 
-The overview shows stored tags; `get(kind='pres', id='pr5', view='tags')`
+The overview shows stored tags; `get {"path": "pres/get", "id": "pr5", "view": "tags"}`
 reads just the tag list. In the web reader's **Meta** panel, use the quick
 tags, **+ tag** box, or **×** beside an open tag. Closed-vocabulary chips
 are inert, as on the paper reader.
 
-`tag` and metadata `edit` accept `id=[...]` (slugs, `pr` handles or numeric
+`pres/tag` and metadata `pres/edit` accept `id=[...]` (slugs, `pr` handles or numeric
 ref IDs). They apply the same arguments to each deck in one transaction,
 return per-deck results, and roll everything back if any deck fails.
 
 ```python
-tag(
-    kind="pres",
-    id="2026-06-talk-precis-architecture",
-    add=["topic:agent-architecture", "audience:internal"],
-)
+create {"path": "pres/tag", "id": "2026-06-talk-precis-architecture", "add": ["topic:agent-architecture", "audience:internal"]}
 ```
 
 ## Delete or restore a presentation
 
 ```python
-delete(kind="pres", id="2026-06-talk-precis-architecture")
-delete(kind="pres", id="pr5")  # a deck handle also works
+destroy {"path": "pres/delete", "id": "2026-06-talk-precis-architecture"}
+destroy {"path": "pres/delete", "id": "pr5"}  # a deck handle also works
 ```
 
 Delete soft-deletes the whole deck and journals its retirement. It hides

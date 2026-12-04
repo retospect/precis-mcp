@@ -26,6 +26,7 @@ from urllib.parse import quote_plus
 
 from precis.errors import Upstream
 from precis.handlers._cache_base import CacheBackedHandler, FetchResult
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import KindSpec
 from precis.store.types import ChunkInsert
 from precis.utils.http import (
@@ -140,7 +141,7 @@ class MathHandler(CacheBackedHandler):
         except Exception as exc:
             raise Upstream(
                 f"Wolfram Alpha API error: {exc}",
-                next="retry, or use kind='calc' for offline arithmetic",
+                next=f"retry, or use {render_verb('get', 'calc', q=key)} for offline arithmetic",
             ) from exc
 
         body, is_answer = _format_outcome(doc, key)

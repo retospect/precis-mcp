@@ -93,6 +93,7 @@ from typing import TYPE_CHECKING, Any
 
 from precis.errors import BadInput
 from precis.handlers import _comment_timeline as tl
+from precis.mcpd.verbcall import render_verb
 
 if TYPE_CHECKING:
     from precis.store.types import ChunkRow, Ref
@@ -227,10 +228,9 @@ def _gate_refusal(problems: list[str], ref_id: int) -> BadInput:
         "summary gate refused the new text: " + "; ".join(problems),
         next=(
             "quote only code anchors and entry numbers that appear in the "
-            f"comment ledger (get(kind='gripe', id={ref_id}, "
-            "view='comments')) — mint a location's handle first: "
-            "put(kind='alias', args={'a': 'an<N>', 'b': '<path[::qual]>', "
-            "'rel': 'short-for'})"
+            f"comment ledger ({render_verb('get', 'gripe', id=ref_id, view='comments')}"
+            ") — mint a location's handle first: "
+            'create {"path": "alias/put", "a": "an<N>", "b": "<path[::qual]>", "rel": "short-for"}'
         ),
     )
 
@@ -317,8 +317,8 @@ def route_small(prompt: str) -> str:
 
         raise Upstream(
             f"the summary rebuild's small-model call failed: {res.error}",
-            next="retry edit(kind='gripe', id=<id>, mode='summary'), or "
-            "write the text yourself with args={'summary': '<text>'}",
+            next='retry create {"path": "gripe/edit", "id": "<id>", "mode": "summary"}, or '
+            'write the text yourself with "summary": "<text>"',
         )
     return res.text
 
@@ -652,8 +652,8 @@ def rebuild_summary(
     if not comments:
         raise BadInput(
             f"gripe id={ref.id} has no ledger entries — nothing to summarise",
-            next=f"put(kind='gripe', id={ref.id}, text='<entry>', "
-            "args={'stage': '<slug>'}) appends the first",
+            next=f"{render_verb('put', 'gripe', id=ref.id, text='<entry>', stage='<slug>')}"
+            " appends the first",
         )
     old = summary_of(ref.meta)
     # ``-1`` is the "nothing folded yet" floor: worker writers mint the
@@ -673,9 +673,9 @@ def rebuild_summary(
                 raise BadInput(
                     "the small model returned an empty summary — folds "
                     f"through comment {through} stand",
-                    next=f"retry edit(kind='gripe', id={ref.id}, "
-                    "mode='summary'), or write it with "
-                    "args={'summary': '<text>'}",
+                    next=f"retry {render_verb('edit', 'gripe', id=ref.id, mode='summary')}"
+                    ", or write it with "
+                    '"summary": "<text>"',
                 )
             text = scrub_summary(text, comments)
             problems = gate_summary(text, comments)
@@ -714,7 +714,7 @@ def write_summary_text(
         raise BadInput(
             f"args['through']={through} is outside the ledger "
             f"(0..{top} comment{'s' if top != 1 else ''})",
-            next=f"get(kind='gripe', id={ref.id}, view='comments')",
+            next=f"{render_verb('get', 'gripe', id=ref.id, view='comments')}",
         )
     problems = gate_summary(text, comments)
     if problems:
@@ -738,7 +738,7 @@ def _fresh_note(ref_id: int, summary: Summary, comments: list[ChunkRow]) -> str:
         return (
             f"through comment {summary.through} · STALE — ledger at "
             f"{newest_ord(comments)} · rebuild: "
-            f"edit(kind='gripe', id={ref_id}, mode='summary')"
+            f"{render_verb('edit', 'gripe', id=ref_id, mode='summary')}"
         )
     return f"through comment {summary.through} · current"
 
@@ -752,7 +752,7 @@ def card_lines(ref: Ref, comments: list[ChunkRow]) -> list[str]:
     body = tl.clip_middle(
         s.text,
         CARD_SUMMARY_CHARS,
-        f"get(kind='gripe', id={ref.id}, view='summary')",
+        f"{render_verb('get', 'gripe', id=ref.id, view='summary')}",
     )
     return ["", f"summary ({note}):", body]
 
@@ -763,10 +763,10 @@ def render_summary_view(ref: Ref, head: str, comments: list[ChunkRow]) -> str:
     if s is None:
         return (
             f"{head}\nsummary: none — a stage appends its entry with "
-            "put(kind='gripe', id="
-            f"{ref.id}, text=…, args={{'stage': '<slug>'}}) and the put "
+            f"{render_verb('put', 'gripe', id=ref.id, text='<text>', stage='<slug>')}"
+            f" and the put "
             "rebuilds it; on demand: "
-            f"edit(kind='gripe', id={ref.id}, mode='summary')"
+            f"{render_verb('edit', 'gripe', id=ref.id, mode='summary')}"
         )
     note = _fresh_note(ref.id, s, comments)
     by = f" · {s.by} {s.at}" if s.at else ""
@@ -1247,7 +1247,7 @@ def render_match(rows: list[MatchRow], *, n_open: int, trace_chars: int) -> str:
     if not rows:
         lines.append(
             "no open gripe's ledger names these symbols/files — file a new "
-            "one: put(kind='gripe', text='<the failure>')"
+            'one: create {"path": "gripe/put", "text": "<the failure>"}'
         )
     lines.append(
         "match is the trace's file/symbol tokens against each open gripe's "

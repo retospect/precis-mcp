@@ -59,3 +59,33 @@ def test_sample_deny_in_every_tier() -> None:
         )
         assert "Bash(scripts/release:*)" in claude["permissions"]["deny"], tier
         assert "Exec(scripts/release)" in devin["permissions"]["deny"], tier
+
+
+def test_mcp_write_denies_cover_legacy_and_current_names() -> None:
+    data = fa.load()
+    assert fa.resolve(data, "W")["allow_mcp"] == ["create", "destroy"]
+    for tier in fa.TIERS:
+        for build in (fa.claude_settings, fa.devin_config):
+            permissions = build(data, tier)["permissions"]
+            deny = set(permissions["deny"])
+            for tool in (*fa.MCP_LEGACY_WRITE_TOOLS, "share"):
+                assert fa._mcp(tool) in deny, (tier, tool)
+            if tier == "W":
+                assert permissions["allow"][-2:] == [
+                    fa._mcp("create"),
+                    fa._mcp("destroy"),
+                ]
+                assert fa._mcp("create") not in deny
+                assert fa._mcp("destroy") not in deny
+            else:
+                assert fa._mcp("create") in deny
+                assert fa._mcp("destroy") in deny
+
+
+def test_legacy_mcp_write_names_stay_denied_when_misconfigured() -> None:
+    data = fa.load()
+    data["tiers"]["W"]["allow_mcp"] = [*data["tiers"]["W"]["allow_mcp"], "put"]
+    for build in (fa.claude_settings, fa.devin_config):
+        permissions = build(data, "W")["permissions"]
+        assert fa._mcp("put") in permissions["allow"]
+        assert fa._mcp("put") in permissions["deny"]

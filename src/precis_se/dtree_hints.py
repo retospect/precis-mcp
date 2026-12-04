@@ -27,6 +27,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from precis import design_tree as core_design_tree
+from precis.mcpd.verbcall import render_verb
 
 if TYPE_CHECKING:
     from precis.store import Store
@@ -133,7 +134,7 @@ def leaf_hint_rows(
             if ref_id is not None:
                 rows.append(
                     (
-                        f"get(kind='finding', id='fi{ref_id}', extent='fisheye+1hop')",
+                        f"{render_verb('get', 'finding', id=f'fi{ref_id}', extent='fisheye+1hop')}",
                         f"read the {function} leaf {leaf!r} — then set "
                         "params.leaf on the connect",
                     )
@@ -141,7 +142,7 @@ def leaf_hint_rows(
             else:
                 rows.append(
                     (
-                        f"search(kind='finding', tags=['{_SPACE_TAG}'], q={leaf!r})",
+                        f"{render_verb('search', 'finding', tags=[str(_SPACE_TAG)], q=leaf)}",
                         f"find the {function} leaf {leaf!r}'s finding — "
                         "no imported row names it yet",
                     )

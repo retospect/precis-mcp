@@ -42,8 +42,8 @@ module-granularity and need the real import graph, so they lazy-import `grimp`
 (dev dependency-group) rather than pulling it into every invocation — absent,
 they print a one-line install nudge and exit 1 instead of failing the script.
 
-One more verb is the bounded LEXICAL half of `search(kind='python',
-mode='lexical')` — discovery, not resolution:
+One more verb is the bounded LEXICAL half of `search {"t": "python",
+"mode": "lexical"}` — discovery, not resolution:
 
     coderef find <name> [--limit N]   # top hits as `module::qualname  path:line`
 
@@ -70,8 +70,8 @@ the fallback when the Python kind serves a different checkout; `imports` remains
 the module dependency graph rather than a source reader.
 
 Python-only (the repo is ~all Python); stdlib ``ast``, no deps, no running index —
-deterministic, exact, fast. The precis python kind (``search(kind='python',
-mode='pattern', ...)``, ``get(kind='python', id='main::<qualname>')``) is for
+deterministic, exact, fast. The precis python kind (``search {"t": "python",
+"mode": "pattern", ...}``, ``get {"path": "python/get", "id": "main::<qualname>"}``) is for
 DISCOVERY (find the symbol the first time you write an anchor); this is for
 RESOLUTION (exact symbol -> line). Complementary, cleanly separated. Nudge only in
 citation surfaces (docs/ + memory) — NOT inline code comments, where a :line sits
@@ -716,7 +716,7 @@ def cmd_callers(root: Path, tokens: list[str]) -> int:
 
 # --- find: bounded lexical symbol search (the hook nudge's lookup) -----------
 #
-# `search(kind='python', mode='lexical')` walks the python kind's whole index —
+# `search {"t": "python", "mode": "lexical"}` walks the python kind's whole index —
 # right for a warm MCP server, too big for a ~1s PreToolUse hook budget.
 # `find` keeps the same question bounded: `git grep` narrows to files whose
 # text contains the needle (a lexical hit always does — name, qualname,

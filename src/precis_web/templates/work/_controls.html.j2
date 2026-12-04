@@ -1,5 +1,5 @@
 {# Pause/Resume controls for /work (td573297) — one-click twin of the MCP
-   edit(kind='quest', mode='pause'|'resume') and tag(kind='todo', ...).
+   the `quest/edit` call (mode pause or resume) and the `todo/tag` call.
    Callers gate both macros on ``can_write``; these macros render the
    button only, never the surrounding cell (the caller keeps that so
    column widths stay aligned for a row with no button). #}

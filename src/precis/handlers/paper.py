@@ -114,6 +114,7 @@ from precis.handlers._slug_ref_shared import (
 )
 from precis.ingest.cards import GENERATED_LABEL, rewrite_cards
 from precis.ingest.text_chunker import CHUNKER_VERSION as _PAPER_CHUNKER_VERSION
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import ArgsSpec, Handler, KindSpec
 from precis.response import Response, ResponseImage
 from precis.store import (
@@ -213,10 +214,13 @@ def _first_blocks_step(ref: Ref, n_blocks: int) -> tuple[str, str] | None:
     outcome. That view is paper-only — other kinds sharing this handler
     drop the row rather than name a call their view enum refuses."""
     if n_blocks:
-        return (f"get(id='{_pa(ref)}~0..5')", "read the first 6 chunks")
+        return (
+            f"{render_verb('get', None, id=_pa(ref) + '~0..5')}",
+            "read the first 6 chunks",
+        )
     if ref.kind == "paper":
         return (
-            f"get(id='{_pa(ref)}', view='status')",
+            f"{render_verb('get', None, id=str(_pa(ref)), view='status')}",
             "check the fetch state — no body chunks yet",
         )
     return None
@@ -236,8 +240,8 @@ def _blocks_range_not_found(store: Store, ref: Ref, lo: int, hi: int) -> NotFoun
         # TOC pointer alone.
         steps = []
         if ref.kind == "paper":
-            steps.append(f"get(id='{_pa(ref)}', view='status')")
-        steps.append(f"get(id='{_pa(ref)}', view='toc')")
+            steps.append(f"{render_verb('get', None, id=str(_pa(ref)), view='status')}")
+        steps.append(f"{render_verb('get', None, id=str(_pa(ref)), view='toc')}")
         return NotFound(
             f"no blocks in {ref.slug} for range ~{lo}..{hi} — "
             f"{ref.slug} has no body blocks",
@@ -247,8 +251,8 @@ def _blocks_range_not_found(store: Store, ref: Ref, lo: int, hi: int) -> NotFoun
         f"no blocks in {ref.slug} for range ~{lo}..{hi} — "
         f"{ref.slug} has {total} blocks, valid: ~0..{total - 1}",
         next=[
-            f"get(id='{_pa(ref)}~{max(0, total - 10)}..{total - 1}')",
-            f"get(id='{_pa(ref)}', view='toc')",
+            f"{render_verb('get', None, id=f'{_pa(ref)}~{max(0, total - 10)}..{total - 1}')}",
+            f"{render_verb('get', None, id=str(_pa(ref)), view='toc')}",
         ],
     )
 
@@ -455,8 +459,8 @@ def _refuse_system_dream(tags: list[str] | None, *, kind: str, verb: str) -> Non
                 "not author-writable",
                 next=(
                     "DREAM:acquire is stamped by the stub-mint itself — "
-                    "queue a paper with put(kind='paper', identifier=… "
-                    "or title=…) instead of tagging it"
+                    'queue a paper with create {"path": "paper/put", "identifier": "<identifier>"} '
+                    'or create {"path": "paper/put", "title": "<title>"} instead of tagging it'
                 ),
             )
 
@@ -783,8 +787,8 @@ def _stub_authors(raw: Any) -> list[dict[str, Any]] | None:
     if not authors:
         raise BadInput(
             "authors= contains no usable author names",
-            next="put(kind='paper', title='<title>', "
-            "authors=['Family, Given']); omit authors= if unknown",
+            next='create {"path": "paper/put", "title": "<title>", "authors": ["Family, Given"]}'
+            "; omit authors= if unknown",
         )
     return authors
 
@@ -1488,8 +1492,7 @@ class PaperHandler(Handler):
                 raise BadInput(
                     "a doi=[...] list queues one ingest job per DOI; it "
                     f"does not combine with: {', '.join(combined)}",
-                    next="put(kind='paper', args={'doi': "
-                    "['10.<registrant>/<suffix>', ...]})",
+                    next='create {"path": "paper/put", "doi": ["10.<registrant>/<suffix>"]}',
                 )
             return self._queue_doi_ingest_batch(doi)
         pdf_url = extras.get("pdf_url", _kw.get("pdf_url"))
@@ -1517,8 +1520,7 @@ class PaperHandler(Handler):
                 raise BadInput(
                     "args['restore'] and args['restore_abort'] are two "
                     "different doors — send them as separate calls",
-                    next="put(kind='paper', id='<pa-or-slug>', args="
-                    "{'restore': <one dump slice>, 'reason': '<why>'})",
+                    next='create {"path": "paper/put", "id": "<pa-or-slug>", "restore": "<one dump slice>", "reason": "<why>"}',
                 )
             # The restore door writes a body, so it shares nothing with
             # the stub-mint fields — a combined call is a caller error.
@@ -1545,8 +1547,7 @@ class PaperHandler(Handler):
                 raise BadInput(
                     f"args['{door}'] is a restore door; it does "
                     f"not combine with: {', '.join(combined)}",
-                    next="put(kind='paper', id='<pa-or-slug>', args="
-                    "{'restore': <one dump slice>, 'reason': '<why>'})",
+                    next='create {"path": "paper/put", "id": "<pa-or-slug>", "restore": "<one dump slice>", "reason": "<why>"}',
                 )
             if restore_abort:
                 return self._restore_abort(id, extras, dry_run=dry_run)
@@ -1580,8 +1581,8 @@ class PaperHandler(Handler):
                     "args['pdf_upload_link'] / args['pdf_upload'] are "
                     f"separate doors; the call does not combine with: "
                     f"{', '.join(combined)}",
-                    next="put(kind='paper', id='<pa-or-slug>', args="
-                    "{'pdf_upload_link': True}) then args={'pdf_upload': "
+                    next='create {"path": "paper/put", "id": "<pa-or-slug>", "pdf_upload_link": true}'
+                    " then args={'pdf_upload': "
                     "'<sha256>', 'reason': '<why>'}",
                 )
             if pdf_upload_link:
@@ -1593,9 +1594,7 @@ class PaperHandler(Handler):
                 raise BadInput(
                     "args['correction'] records a correction on an "
                     f"existing {self.spec.kind}: id= is required",
-                    next="put(kind='paper', id='<pa>', args={'correction': "
-                    "{'extracted_span': '…', 'corrected_span': '…', "
-                    "'tier': 'human-read', 'reader': '<who read the PDF>'}})",
+                    next='create {"path": "paper/put", "id": "<pa>", "correction": {"extracted_span": "…", "corrected_span": "…", "tier": "human-read", "reader": "<who read the PDF>"}}',
                 )
             # ``args={'correction': {...}}`` is the glyph-damage
             # correction-record door (gr724751) — first-class
@@ -1626,9 +1625,7 @@ class PaperHandler(Handler):
                 raise BadInput(
                     "args['correction'] records a passage correction; it "
                     f"does not combine with: {', '.join(combined)}",
-                    next="put(kind='paper', id='<pa>', args={'correction': "
-                    "{'extracted_span': '…', 'corrected_span': '…', "
-                    "'tier': 'human-read', 'reader': '<who read the PDF>'}})",
+                    next='create {"path": "paper/put", "id": "<pa>", "correction": {"extracted_span": "…", "corrected_span": "…", "tier": "human-read", "reader": "<who read the PDF>"}}',
                 )
             return self._record_correction(id=id, spec=correction_spec)
         note_text = text
@@ -1641,7 +1638,7 @@ class PaperHandler(Handler):
                 raise BadInput(
                     f"appending a note to {self.spec.kind} id={id!r} "
                     "requires non-empty text=",
-                    next=f"put(kind={self.spec.kind!r}, id={id}, text='your note')",
+                    next=f"{render_verb('put', self.spec.kind, id=id, text='your note')}",
                 )
             combined = [
                 name
@@ -1668,7 +1665,7 @@ class PaperHandler(Handler):
                 raise BadInput(
                     "text= on an existing paper appends a note; it does "
                     f"not combine with: {', '.join(combined)}",
-                    next=f"put(kind={self.spec.kind!r}, id={id}, text='your note')",
+                    next=f"{render_verb('put', self.spec.kind, id=id, text='your note')}",
                 )
             return self._append_note(id=id, text=note_text.strip())
         if authors is not None and (
@@ -1677,16 +1674,15 @@ class PaperHandler(Handler):
             raise BadInput(
                 "authors= applies only to minting a stub; it cannot combine "
                 "with pdf_url=, mode= or record_type=",
-                next="put(kind='paper', title='<title>', authors=['Family, Given']); "
-                "for an existing paper: edit(kind='paper', id='<pa-or-slug>', "
-                "authors=['Family, Given'])",
+                next='create {"path": "paper/put", "title": "<title>", "authors": ["Family, Given"]}; '
+                'for an existing paper: create {"path": "paper/edit", "id": "<pa-or-slug>", "authors": ["Family, Given"]}',
             )
         if tags:
             if pdf_url is not None or mode is not None:
                 raise BadInput(
                     "tags= applies only to minting a stub (doi=/arxiv=/title=); "
-                    "tag an existing paper with tag(kind='paper', id=…, add=[…])",
-                    next="tag(kind='paper', id='<slug-or-paN>', add=['<tag>'])",
+                    'tag an existing paper with create {"path": "paper/tag", "id": "<id>", "add": []}',
+                    next='create {"path": "paper/tag", "id": "<slug-or-paN>", "add": ["<tag>"]}',
                 )
             # Validate before minting so a bad tag leaves no stub behind.
             Tag.normalize_filter(tags, kind="paper")
@@ -1695,10 +1691,10 @@ class PaperHandler(Handler):
         if mode is not None:
             if mode != "fetch-si":
                 raise BadInput(
-                    f"put(kind={self.spec.kind!r}) only supports mode='fetch-si', "
+                    f"{render_verb('put', self.spec.kind)} only supports mode='fetch-si', "
                     f"got {mode!r}",
                     options=["fetch-si"],
-                    next=f"put(kind={self.spec.kind!r}, id='<slug>', mode='fetch-si')",
+                    next=f"{render_verb('put', self.spec.kind, id='<slug>', mode='fetch-si')}",
                 )
             return self._queue_si_fetch(id)
         if record_type is not None:
@@ -1722,8 +1718,7 @@ class PaperHandler(Handler):
                 raise BadInput(
                     "record_type= types an existing record; it does not "
                     f"combine with stub-mint field(s): {', '.join(combined)}",
-                    next="put(kind='paper', id='<slug-or-paN>', "
-                    "record_type='software')",
+                    next='create {"path": "paper/put", "id": "<slug-or-paN>", "record_type": "software"}',
                 )
             return self._set_record_type(
                 id, record_type, supporters=_kw.get("supporters"), tags=tags
@@ -1737,10 +1732,10 @@ class PaperHandler(Handler):
             raise Unsupported(
                 "paper does not support put with text= — ingest PDF bodies "
                 "with `precis add FILE.pdf` or drop a PDF into `inbox/papers/` "
-                "for `precis watch`; put(kind='paper') requests stubs or "
+                'for `precis watch`; create {"path": "paper/put"} requests stubs or '
                 "queues mode='fetch-si', never writes bodies",
                 next=f"to append a note to an existing paper: "
-                f"put(kind={self.spec.kind!r}, id='<slug>', text='your note')",
+                f"{render_verb('put', self.spec.kind, id='<slug>', text='your note')}",
             )
         ident = identifier.strip() if identifier and identifier.strip() else None
         if (
@@ -1775,11 +1770,11 @@ class PaperHandler(Handler):
                 ident = f"arxiv:{arxiv.strip()}"
         if ident is None and not (title and title.strip()):
             raise BadInput(
-                "put(kind='paper') mints a stub - pass args={'doi': …}, "
-                "args={'arxiv': …}, args={'identifier': …} "
-                "(doi:/arxiv:/s2:/pubmed:/pmcid:), args={'citation': …}, "
+                'create {"path": "paper/put"} mints a stub - pass "doi": "<doi>", '
+                '"arxiv": "<arxiv>", "identifier": "<identifier>" '
+                '(doi:/arxiv:/s2:/pubmed:/pmcid:), "citation": "<citation>", '
                 "or title=",
-                next="put(kind='paper', args={'doi': '10.1038/nature10352'})",
+                next='create {"path": "paper/put", "doi": "10.1038/nature10352"}',
             )
         return self.acquire(
             identifier=ident,
@@ -1827,15 +1822,13 @@ class PaperHandler(Handler):
         if not raw_dois:
             raise BadInput(
                 "doi=[] is empty",
-                next="put(kind='paper', args={'doi': "
-                "['10.<registrant>/<suffix>', ...]})",
+                next='create {"path": "paper/put", "doi": ["10.<registrant>/<suffix>"]}',
             )
         if len(raw_dois) > _BATCH_DOI_PUT_CAP:
             raise BadInput(
                 f"doi=[...] takes at most {_BATCH_DOI_PUT_CAP} DOIs, "
                 f"got {len(raw_dois)} — split the list",
-                next="put(kind='paper', args={'doi': "
-                "['10.<registrant>/<suffix>', ...]})",
+                next='create {"path": "paper/put", "doi": ["10.<registrant>/<suffix>"]}',
             )
         # Validate every element before minting anything — a bad member
         # leaves no half-queued batch behind (the tag-validation rule).
@@ -1848,8 +1841,7 @@ class PaperHandler(Handler):
                     f"doi=[...] element {i} is not a DOI (got {raw!r}) — "
                     "every element must resolve to a DOI; arxiv=, "
                     "identifier= and title= take single puts",
-                    next="put(kind='paper', args={'doi': "
-                    "['10.<registrant>/<suffix>', ...]})",
+                    next='create {"path": "paper/put", "doi": ["10.<registrant>/<suffix>"]}',
                 )
             if doi not in seen:
                 seen.add(doi)
@@ -1882,8 +1874,7 @@ class PaperHandler(Handler):
                 lines.append(
                     f"  {doi}  resolves only to a deleted paper "
                     f"(pa{tomb}) — restore with "
-                    f"edit(kind='paper', id='pa{tomb}', "
-                    "args={'retire': False, 'reason': '<why>'})"
+                    f"{render_verb('edit', 'paper', id=f'pa{tomb}', args={'retire': False, 'reason': '<why>'})}"
                 )
                 continue
             outcome = paper_ingest.ensure_queued(self.store, doi, origin="put")
@@ -1923,7 +1914,12 @@ class PaperHandler(Handler):
         if job_ids:
             if _kind_read_permitted("job"):
                 follow_up = render_next_section(
-                    [(f"get(kind='job', id={job_ids})", "poll the ingest jobs")]
+                    [
+                        (
+                            f"{render_verb('get', 'job', id=job_ids)}",
+                            "poll the ingest jobs",
+                        )
+                    ]
                 )
             else:
                 follow_up = "\nRetry the paper read in a few minutes."
@@ -1940,7 +1936,9 @@ class PaperHandler(Handler):
 
         from precis.workers.job_types import paper_pull
 
-        example = "put(kind='paper', id='<slug>', args={'pdf_url': 'https://…/x.pdf'})"
+        example = (
+            'create {"path": "paper/put", "id": "<slug>", "pdf_url": "https://…/x.pdf"}'
+        )
         if id is None or (isinstance(id, str) and not id.strip()):
             raise BadInput("pdf_url needs id=<paper slug>", next=example)
         url = pdf_url.strip() if isinstance(pdf_url, str) else ""
@@ -1960,7 +1958,7 @@ class PaperHandler(Handler):
                 f"{slug} {problem}",
                 next="pdf_url feeds a paper that still needs a PDF or a "
                 "body (a sha-less or bodiless ref); "
-                "get(kind='paper', id=...) to check its state",
+                'get {"path": "paper/get", "id": "<id>"} to check its state',
             )
         hub = self.hub if self.hub is not None else Hub(store=self.store)
         resp = hub.sibling("job").put(
@@ -1992,7 +1990,9 @@ class PaperHandler(Handler):
         from precis.ingest import pdf_upload as _uploads
         from precis.workers.job_types import paper_pull
 
-        example = "put(kind='paper', id='<slug>', args={'pdf_upload_link': True})"
+        example = (
+            'create {"path": "paper/put", "id": "<slug>", "pdf_upload_link": true}'
+        )
         if id is None or (isinstance(id, str) and not id.strip()):
             raise BadInput("pdf_upload_link needs id=<paper slug>", next=example)
         slug, ref_id = self._resolve_paper_slug(id)
@@ -2002,7 +2002,7 @@ class PaperHandler(Handler):
                 f"{slug} {problem}",
                 next="pdf_upload_link feeds a paper that still needs a PDF "
                 "or a body (a sha-less or bodiless ref); "
-                "get(kind='paper', id=...) to check its state",
+                'get {"path": "paper/get", "id": "<id>"} to check its state',
             )
         _uploads.require_uploads_dir()
         base = (
@@ -2032,8 +2032,7 @@ class PaperHandler(Handler):
             f"'{url}'",
             "",
             "then attach the sha256 the POST answers:",
-            f"put(kind='paper', id='{slug}', args="
-            "{'pdf_upload': '<sha256>', 'reason': '<why>'})",
+            f"{render_verb('put', 'paper', id=str(slug), pdf_upload='<sha256>', reason='<why>')}",
         ]
         return Response(body="\n".join(lines))
 
@@ -2054,10 +2053,7 @@ class PaperHandler(Handler):
         from precis.ingest import pdf_upload as _uploads
         from precis.workers.job_types import paper_pull
 
-        example = (
-            "put(kind='paper', id='<slug>', args="
-            "{'pdf_upload': '<sha256>', 'reason': '<why>'})"
-        )
+        example = 'create {"path": "paper/put", "id": "<slug>", "pdf_upload": "<sha256>", "reason": "<why>"}'
         if id is None or (isinstance(id, str) and not id.strip()):
             raise BadInput("pdf_upload needs id=<paper slug>", next=example)
         sha = sha_arg.strip().lower() if isinstance(sha_arg, str) else ""
@@ -2069,7 +2065,7 @@ class PaperHandler(Handler):
             )
         slug, ref_id = self._resolve_paper_slug(id)
         self._require_reason(
-            str(reason or ""), "pdf_upload", self.spec.kind, slug, arg="'<sha256>'"
+            str(reason or ""), "pdf_upload", self.spec.kind, slug, arg="<sha256>"
         )
         problem = paper_pull.target_problem(self.store, ref_id)
         if problem is not None:
@@ -2077,7 +2073,7 @@ class PaperHandler(Handler):
                 f"{slug} {problem}",
                 next="pdf_upload attaches to a paper that still needs a PDF "
                 "or a body (a sha-less or bodiless ref); "
-                "get(kind='paper', id=...) to check its state",
+                'get {"path": "paper/get", "id": "<id>"} to check its state',
             )
         _uploads.require_uploads_dir()
         staged = _uploads.staged_upload_path(sha, ref_id=ref_id)
@@ -2086,8 +2082,7 @@ class PaperHandler(Handler):
                 f"no staged upload named {sha[:16]}… for {slug} — the sha "
                 "must come from the upload POST's answer (stagings are bound "
                 "to their token's ref and swept after 24 h)",
-                next=f"put(kind='paper', id='{slug}', "
-                "args={'pdf_upload_link': True})",
+                next=f"{render_verb('put', 'paper', id=str(slug), pdf_upload_link=True)}",
             )
         if dry_run:
             return Response(
@@ -2125,7 +2120,7 @@ class PaperHandler(Handler):
         if id is None or (isinstance(id, str) and not id.strip()):
             raise BadInput(
                 "mode='fetch-si' needs id=<paper slug>",
-                next="put(kind='paper', id='<slug>', mode='fetch-si')",
+                next='create {"path": "paper/put", "id": "<slug>", "mode": "fetch-si"}',
             )
         slug, ref_id = self._resolve_paper_slug(id)
         with self.store.pool.connection() as conn:
@@ -2135,7 +2130,7 @@ class PaperHandler(Handler):
                 raise BadInput(
                     f"{slug} is itself supplementary information of "
                     f"{parent[1] or parent[0]}",
-                    next=f"put(kind='paper', id='{parent[1] or parent[0]}', mode='fetch-si')",
+                    next=f"{render_verb('put', 'paper', id=str(parent[1] or parent[0]), mode='fetch-si')}",
                 )
             conn.commit()
         state = "already queued" if status == "pending" else "queued"
@@ -2145,7 +2140,7 @@ class PaperHandler(Handler):
                 "fetch worker discovers it on its next tick; each SI PDF found "
                 "becomes its own paper ref linked to this one and cites as it. "
                 "The outcome lands on the paper "
-                "(get(id=..., view='log'): si_found / si_none / si_blocked / si_error)."
+                '(get {"path": "paper/get", "id": "<id>", "view": "log"}: si_found / si_none / si_blocked / si_error).'
             )
         )
 
@@ -2175,7 +2170,7 @@ class PaperHandler(Handler):
             raise BadInput(
                 f"record_type= takes 'software' or 'dataset', got {record_type!r}",
                 options=sorted(RECORD_TYPES),
-                next="put(kind='paper', id='<slug-or-paN>', record_type='software')",
+                next='create {"path": "paper/put", "id": "<slug-or-paN>", "record_type": "software"}',
             )
         if supporters:
             # A record carries no passage, so it can never ground a claim
@@ -2190,7 +2185,7 @@ class PaperHandler(Handler):
         if id is None or (isinstance(id, str) and not id.strip()):
             raise BadInput(
                 "record_type= types an existing paper record — pass id=<slug-or-paN>",
-                next="put(kind='paper', id='pa496283', record_type='software')",
+                next='create {"path": "paper/put", "id": "pa496283", "record_type": "software"}',
             )
         slug, ref_id = self._resolve_paper_slug(id)
         n_body = self.store.chunks.count_chunks(ref_id)
@@ -2240,8 +2235,7 @@ class PaperHandler(Handler):
             if is_chunk or kind != self.spec.kind:
                 raise BadInput(
                     f"restore id {id!r} is not a {self.spec.kind!r} ref handle",
-                    next=f"put(kind='{self.spec.kind}', id='<{self.spec.kind} "
-                    "handle or slug>', args={'restore': <slice>})",
+                    next=f"{render_verb('put', self.spec.kind, id=f'<{self.spec.kind} handle or slug>', restore='<slice>')}",
                 )
             return pk
         _slug, ref_id = self._resolve_paper_slug(str(id).strip())
@@ -2265,10 +2259,7 @@ class PaperHandler(Handler):
         """
         from precis.ingest import paper_dump
 
-        example = (
-            f"put(kind='{self.spec.kind}', id='<pa-or-slug>', args="
-            "{'restore': <one dump slice>, 'reason': '<why>'})"
-        )
+        example = f"{render_verb('put', self.spec.kind, id='<pa-or-slug>', restore='<one dump slice>', reason='<why>')}"
         raw: Any = extras["restore"]
         if isinstance(raw, str):
             text = raw.strip()
@@ -2362,10 +2353,7 @@ class PaperHandler(Handler):
         """
         from precis.ingest import paper_dump
 
-        example = (
-            f"put(kind='{self.spec.kind}', id='<pa-or-slug>', "
-            "args={'restore_abort': True, 'reason': '<why>'})"
-        )
+        example = f"{render_verb('put', self.spec.kind, id='<pa-or-slug>', restore_abort=True, reason='<why>')}"
         reason = extras.get("reason")
         dry = normalize_dry_run(dry_run) is not None
         if not dry and not (reason and str(reason).strip()):
@@ -2776,11 +2764,11 @@ class PaperHandler(Handler):
                         # rejection).
                         next=(
                             f"verify {kind_key}:{val} on doi.org / arxiv.org, "
-                            f"OR put(kind='paper', args={{'identifier': "
-                            f"{identifier!r}, 'title': '<best-known title>'}}) "
+                            f"OR {render_verb('put', 'paper', args={'identifier': identifier, 'title': '<best-known title>'})}"
+                            f" "
                             "to mint a stub that resolves best-effort, OR "
-                            f"put(kind='paper', args={{'identifier': "
-                            f"{identifier!r}, 'verify': False}}) if you know "
+                            f"{render_verb('put', 'paper', identifier=identifier, verify=False)}"
+                            f" if you know "
                             "the paper is real"
                         ),
                     )
@@ -3127,7 +3115,7 @@ class PaperHandler(Handler):
                 raise BadInput(
                     "view= doesn't combine with a bare-q get — the q is a "
                     "search query here",
-                    next=f"search(kind={self.spec.kind!r}, q={str(q).strip()!r})",
+                    next=f"{render_verb('search', self.spec.kind, q=str(q).strip())}",
                 )
             return self.search(q=str(q).strip())
         if isinstance(id, list):
@@ -3137,7 +3125,7 @@ class PaperHandler(Handler):
                 raise BadInput(
                     "find-in-ref needs q= on a batch",
                     next=(
-                        f"get(kind='{self.spec.kind}', id=[<id>, ...], q='your query')"
+                        f"{render_verb('get', self.spec.kind, id=['<id>'], q='your query')}"
                     ),
                 )
             if len(id) > _BATCH_ID_CAP:
@@ -3203,19 +3191,19 @@ class PaperHandler(Handler):
         if path_view is not None or s_window is not None:
             raise BadInput(
                 f"q= (find-in-ref) doesn't combine with a /{path_view or 'sentences'} path",
-                next=f"get(kind='{self.spec.kind}', id='{slug}', q={str(q).strip()!r})",
+                next=f"{render_verb('get', self.spec.kind, id=str(slug), q=str(q).strip())}",
             )
         ref = resolve_live_slug_ref(
             self.store,
             kind=self.spec.kind,
             id=slug,
-            next_hint=f"search(kind='{self.spec.kind}', q='your query') to find existing",
+            next_hint=f"{render_verb('search', self.spec.kind, q='your query')} to find existing",
         )
         if chunk_spec is not None and chunk_spec[0] < 0:
             raise BadInput(
                 "find-in-ref scans body chunks, not the synthetic card "
                 f"chunk (~{chunk_spec[0]})",
-                next=f"get(kind='{self.spec.kind}', id='{slug}', q={str(q).strip()!r})",
+                next=f"{render_verb('get', self.spec.kind, id=str(slug), q=str(q).strip())}",
             )
         pos_range = chunk_spec if chunk_spec is not None else None
         if pos_range is not None:
@@ -3258,7 +3246,7 @@ class PaperHandler(Handler):
             if id is None or q is not None:
                 raise BadInput(
                     "lookup requires id and does not accept q",
-                    next="get(kind='paper', id='<DOI or handle>', view='lookup')",
+                    next='get {"path": "paper/get", "id": "<DOI or handle>", "view": "lookup"}',
                 )
             if isinstance(id, list):
                 return self._get_batch(id, view=view, args=args)
@@ -3268,7 +3256,7 @@ class PaperHandler(Handler):
                     self.store,
                     kind=self.spec.kind,
                     id=slug,
-                    next_hint="search(kind='paper', q='<title>')",
+                    next_hint='search {"t": "paper", "q": "<title>"}',
                 )
             except NotFound:
                 return Response(
@@ -3331,7 +3319,7 @@ class PaperHandler(Handler):
             if tomb is None:
                 raise NotFound(
                     f"{kind} id={id!r} resolves to no ref (live or retired)",
-                    next=f"search(kind={kind!r}, q='...') to find the ref",
+                    next=f"{render_verb('search', kind, q='...')} to find the ref",
                 )
             from precis.handlers._retired_view import render_retired_ref
 
@@ -3341,7 +3329,7 @@ class PaperHandler(Handler):
             self.store,
             kind=kind,
             id=slug,
-            next_hint=f"search(kind='{kind}', q='your query') to find existing",
+            next_hint=f"{render_verb('search', kind, q='your query')} to find existing",
             # Lazy (gr674691): the suggestion scan only matters when the
             # slug misses — on a hit it was a full-corpus fetch thrown
             # away, once per element under ``id=[...]``.
@@ -3391,7 +3379,7 @@ class PaperHandler(Handler):
 
                     raise Unsupported(
                         f"figure view {effective_view!r} not implemented "
-                        f"for kind='paper'",
+                        f"for the paper kind",
                         options=accepted,
                         next=(
                             "use view='figures' for the figure-caption "
@@ -3442,8 +3430,8 @@ class PaperHandler(Handler):
                 "args={'table'|'match'|'after_ord'|'reading'} only apply to view='tables', "
                 f"not view={effective_view!r}",
                 next=(
-                    f"get(id='{_pa(ref)}', view='tables', "
-                    "args={'table': 1} or args={'match': 'word'})"
+                    f"{render_verb('get', None, id=_pa(ref), view='tables', table=1)} "
+                    f"or {render_verb('get', None, id=_pa(ref), view='tables', match='word')}"
                 ),
             )
 
@@ -3457,7 +3445,9 @@ class PaperHandler(Handler):
             raise BadInput(
                 "args={'comment'|'comments'} only apply to view='comments', "
                 f"not view={effective_view!r}",
-                next=(f"get(id='{_pa(ref)}', view='comments', args={{'comments': 5}})"),
+                next=(
+                    f"{render_verb('get', None, id=str(_pa(ref)), view='comments', comments=5)}"
+                ),
             )
 
         # Combined form: ``slug~A..B/<view>`` → a range-scoped read.
@@ -3491,9 +3481,9 @@ class PaperHandler(Handler):
                 # the range-scoped form that does exist.
                 next=(
                     f"the view is ref-level — drop the selector: "
-                    f"get(id='{_pa(ref)}', view={effective_view!r}); "
+                    f"{render_verb('get', None, id=str(_pa(ref)), view=effective_view)}; "
                     f"or keep the range with view='toc', 'sentences' or 'summaries': "
-                    f"get(id='{recovery_id}')"
+                    f"{render_verb('get', None, id=str(recovery_id))}"
                 ),
             )
 
@@ -3557,7 +3547,7 @@ class PaperHandler(Handler):
         if not ids:
             raise BadInput(
                 "id=[] is empty",
-                next=f"get(kind='{kind}', id=[<handle-or-slug>, ...])",
+                next=f"{render_verb('get', kind, id=['<handle-or-slug>'])}",
             )
         if len(ids) > _BATCH_ID_CAP:
             from precis.handlers._numeric_ref import _id_batch_next
@@ -3622,7 +3612,7 @@ class PaperHandler(Handler):
                     self.store,
                     kind=kind,
                     id=slug,
-                    next_hint=f"search(kind='{kind}', q='...') to find existing",
+                    next_hint=f"{render_verb('search', kind, q='...')} to find existing",
                 )
                 blocks.append(Response(body=self._batch_summary(ref)))
             except NotFound:
@@ -3643,18 +3633,18 @@ class PaperHandler(Handler):
         header = f"# {len(ids)} {kind}s (batch)\n\n"
         # A DOI navigation link must stay a read even if the paper is unheld.
         first_view = (
-            ", view='full'"
+            {"view": "full"}
             if kind == "paper" and _queueable_doi(str(ids[0]).strip())
-            else ""
+            else {}
         )
         trailer = render_next_section(
             [
                 (
-                    f"get(kind='{kind}', id={ids[0]!r}{first_view})",
+                    f"{render_verb('get', kind, id=ids[0], **first_view)}",
                     f"read the first {kind} in full",
                 ),
                 (
-                    f"search(kind='{kind}', view='status', ids=[…])",
+                    f"{render_verb('search', kind, view='status', ids=[])}",
                     "per-paper ingest/fetch state",
                 ),
             ]
@@ -3746,7 +3736,7 @@ class PaperHandler(Handler):
                 if resolved.kind != kind:
                     raise BadInput(
                         f"id element {raw!r} is a {resolved.kind} handle, not {kind}",
-                        next=f"get(kind={resolved.kind!r}, id={raw!r})",
+                        next=f"{render_verb('get', resolved.kind, id=raw)}",
                     )
                 if resolved.chunk_id is not None:
                     if resolved.chunk_ord is not None:
@@ -4021,8 +4011,8 @@ class PaperHandler(Handler):
         )
         if stamp is not None and stamp_norm is None:
             raise BadInput(
-                f"args={{'stamp': …}} takes a non-empty meta key, got {stamp!r}",
-                next="search(kind='paper', args={'stamp': 's2_enrich_failed'})",
+                f'"stamp": "<stamp>" takes a non-empty meta key, got {stamp!r}',
+                next='search {"t": "paper", "stamp": "s2_enrich_failed"}',
             )
         # ``args={'min_quartile': 'Qn'}`` — hoisted ahead of the view
         # dispatch like ``stamp_norm`` so view='count' sees the same
@@ -4032,9 +4022,9 @@ class PaperHandler(Handler):
             candidate = str(min_quartile).strip().upper()
             if candidate not in ("Q1", "Q2", "Q3", "Q4"):
                 raise BadInput(
-                    f"args={{'min_quartile': …}} takes 'Q1'–'Q4', got {min_quartile!r}",
+                    f"\"min_quartile\": \"<min_quartile>\" takes 'Q1'–'Q4', got {min_quartile!r}",
                     options=["Q1", "Q2", "Q3", "Q4"],
-                    next=f"search(kind='{kind}', q='…', args={{'min_quartile': 'Q1'}})",
+                    next=f"{render_verb('search', kind, q='…', min_quartile='Q1')}",
                 )
             quartile_norm = candidate
         # ``args={'unread': …}`` / ``args={'ingested_after'|
@@ -4044,14 +4034,14 @@ class PaperHandler(Handler):
         if unread is not None:
             if not isinstance(unread, bool):
                 raise BadInput(
-                    f"args={{'unread': …}} takes a boolean, got {unread!r}",
-                    next="search(kind='paper', args={'unread': true})",
+                    f'"unread": "<unread>" takes a boolean, got {unread!r}',
+                    next='search {"t": "paper", "unread": "<true>"}',
                 )
             if kind != "paper":
                 raise BadInput(
-                    f"args={{'unread': …}} is paper-only (kind={kind!r}) — "
+                    f'"unread": "<unread>" is paper-only (kind={kind!r}) — '
                     "the read-paper pass leaves notes only on papers",
-                    next="drop args={'unread': …}",
+                    next='drop "unread": "<unread>"',
                 )
         from precis.handlers._numeric_ref import _parse_id_range, _parse_window_bound
 
@@ -4069,8 +4059,7 @@ class PaperHandler(Handler):
             raise BadInput(
                 f"ingested_after={ingested_after!r} is not before "
                 f"ingested_before={ingested_before!r}",
-                next="args={'ingested_after': '2026-11-01', "
-                "'ingested_before': '2026-11-13'}",
+                next='"ingested_after": "2026-11-01", "ingested_before": "2026-11-13"',
             )
         read_state = (
             unread is not None
@@ -4095,7 +4084,7 @@ class PaperHandler(Handler):
         if kw is not None and view not in (None, "toc"):
             raise BadInput(
                 "kw= filters the ranked paper pool, not this view",
-                next="search(kind='paper', q='catalysis', view='toc', args={'kw': 'solar'})",
+                next='search {"t": "paper", "q": "catalysis", "view": "toc", "kw": "solar"}',
             )
         if view == "toc" or kw is not None:
             # Keyword navigation pools the same fused ranked set the
@@ -4166,17 +4155,16 @@ class PaperHandler(Handler):
                 )
                 if unapplied:
                     hints: list[str] = [
-                        f"search(kind={kind!r}, view='count', q=…, "
-                        "tags=[…], since=…, until=…, after=…, before=…, "
-                        "ids=[…], args={'group_by': …, 'serves': "
-                        "'quest:<id>', 'record_type': 'dataset', 'stamp': "
-                        "'<meta key>', 'has_fulltext': true, "
-                        "'linked_from'/'lacks': '<kind>'})"
+                        f"{render_verb('search', kind, view='count', q='<q>')} — "
+                        "selectors: tags=[…], since=…, until=…, after=…, before=…, "
+                        "ids=[…], group_by=…, serves='quest:<id>', record_type='dataset', "
+                        "stamp='<meta key>', has_fulltext=true, linked_from='<kind>' "
+                        "or lacks='<kind>'"
                     ]
                     if days is not None:
                         hints.append(
                             "days= is the view='ingest' spell: "
-                            f"search(kind={kind!r}, view='ingest', days=14)"
+                            f"{render_verb('search', kind, view='ingest', days=14)}"
                         )
                     if title or author:
                         hints.append(
@@ -4245,15 +4233,13 @@ class PaperHandler(Handler):
                             f"record_type= takes 'software' or 'dataset', "
                             f"got {record_type!r}",
                             options=sorted(RECORD_TYPES),
-                            next=f"search(kind='{kind}', "
-                            "args={'record_type': 'software'})",
+                            next=f"{render_verb('search', kind, record_type='software')}",
                         )
                     meta_eq = ("record_type", rt)
                 if has_fulltext is not None and not isinstance(has_fulltext, bool):
                     raise BadInput(
                         f"has_fulltext must be a boolean, got {has_fulltext!r}",
-                        next="args={'has_fulltext': true} keeps only refs "
-                        "with body chunks",
+                        next='"has_fulltext": true keeps only refs with body chunks',
                     )
                 if has_fulltext is not None:
                     extra_filters.append(f"has_fulltext={has_fulltext}")
@@ -4307,9 +4293,8 @@ class PaperHandler(Handler):
                     "listing apply the cohort/range, the byline lookup "
                     "takes title=/author=",
                     next=(
-                        f"search(kind={kind!r}, args={{'unread': true}}) · "
-                        f"search(kind={kind!r}, view='count', "
-                        "args={'unread': true})"
+                        f"{render_verb('search', kind, unread='<true>')} · "
+                        f"{render_verb('search', kind, view='count', unread='<true>')}"
                     ),
                 )
             if view in ("status", "ingest"):
@@ -4323,11 +4308,11 @@ class PaperHandler(Handler):
                 ["chase-queue", "toc"] if kind == "paper" else []
             )
             raise BadInput(
-                f"unknown view {view!r} for search(kind={kind!r})",
+                f"unknown view {view!r} for {render_verb('search', kind)}",
                 options=options,
                 next=(
-                    f"search(kind={kind!r}, view='count', "
-                    "args={'group_by': 'tag:studytype'}) · view='status' "
+                    f"{render_verb('search', kind, view='count', group_by='tag:studytype')}"
+                    " · view='status' "
                     "(ids=[…]) · view='ingest' (days=14)"
                 ),
             )
@@ -4354,12 +4339,12 @@ class PaperHandler(Handler):
             if kind != "paper":
                 raise BadInput(
                     f"title=/author= lookup is paper-only (kind={kind!r})",
-                    next="search(kind='paper', title='…')  # or author='…'",
+                    next='search {"t": "paper", "title": "…"}  # or author=\'…\'',
                 )
             if title_q and author_q:
                 raise BadInput(
                     "pass title= or author=, not both",
-                    next="search(kind='paper', author='Vaswani')",
+                    next='search {"t": "paper", "author": "Vaswani"}',
                 )
             q_byline = title_q or author_q
             assert q_byline is not None  # exactly one is set (guarded above)
@@ -4395,7 +4380,7 @@ class PaperHandler(Handler):
                     f"{'it' if len(unapplied_bl) == 1 else 'them'} would "
                     "return papers the call didn't ask for",
                     next=(
-                        f"search(kind='{kind}', q='…') for a block-hit "
+                        f"{render_verb('search', kind, q='…')} for a block-hit "
                         "search, or keep only ref-level filters "
                         "(unread/ingested_*/id_min/id_max/min_quartile/"
                         "tags/serves/stamp/linked_from/lacks/"
@@ -4411,13 +4396,13 @@ class PaperHandler(Handler):
                         f"record_type= takes 'software' or 'dataset', "
                         f"got {record_type!r}",
                         options=sorted(RECORD_TYPES),
-                        next="search(kind='paper', args={'record_type': 'software'})",
+                        next='search {"t": "paper", "record_type": "software"}',
                     )
                 meta_eq_bl = ("record_type", rt)
             if has_fulltext is not None and not isinstance(has_fulltext, bool):
                 raise BadInput(
                     f"has_fulltext must be a boolean, got {has_fulltext!r}",
-                    next="args={'has_fulltext': true} keeps only refs with body chunks",
+                    next='"has_fulltext": true keeps only refs with body chunks',
                 )
             bf = self._resolve_browse_filters(
                 include_ref_ids=include_ref_ids,
@@ -4706,10 +4691,10 @@ class PaperHandler(Handler):
                 and id_hi is None
             ):
                 raise BadInput(
-                    "args={'min_quartile': …} narrows a search — it needs "
+                    '"min_quartile": "<min_quartile>" narrows a search — it needs '
                     "q=, tags= or a listing filter (stamp/linked_from/lacks/"
                     "unread/ingested_after/id_min)",
-                    next=f"search(kind='{kind}', q='…', args={{'min_quartile': 'Q1'}})",
+                    next=f"{render_verb('search', kind, q='…', min_quartile='Q1')}",
                 )
             quartiled = self._resolve_quartile_scope(quartile_norm)
             include_ref_ids = sorted(
@@ -4755,7 +4740,7 @@ class PaperHandler(Handler):
                 raise BadInput(
                     f"{unapplied_rs!r} need a ranked search — the "
                     "unread/ingested listing has no hits to shape",
-                    next=f"search(kind='{kind}', q='…', args={{'unread': true}})",
+                    next=f"{render_verb('search', kind, q='…', unread='<true>')}",
                 )
             return self._render_read_state_search(
                 unread=unread,
@@ -4864,8 +4849,8 @@ class PaperHandler(Handler):
             raise BadInput(
                 "search requires q= or tags=",
                 next=(
-                    f"search(kind='{kind}', q='your query') or "
-                    f"search(kind='{kind}', tags=['<tag>'])"
+                    f"{render_verb('search', kind, q='your query')} or "
+                    f"{render_verb('search', kind, tags=['<tag>'])}"
                 ),
             )
 
@@ -4937,8 +4922,8 @@ class PaperHandler(Handler):
             )
             if not raw_kinds:
                 raise BadInput(
-                    "args={'chunk_kind': []} is empty",
-                    next="args={'chunk_kind': 'table'} keeps only table chunks",
+                    '"chunk_kind": [] is empty',
+                    next='"chunk_kind": "table" keeps only table chunks',
                 )
             with self.store.pool.connection() as conn:
                 known = {
@@ -4950,8 +4935,7 @@ class PaperHandler(Handler):
                 raise BadInput(
                     f"unknown chunk_kind {bad[0]!r} for kind={kind!r}",
                     options=sorted(known),
-                    next="args={'chunk_kind': 'table'} restricts hits to one "
-                    "body chunk kind",
+                    next='"chunk_kind": "table" restricts hits to one body chunk kind',
                 )
             chunk_kinds = [str(k) for k in raw_kinds]
 
@@ -4994,7 +4978,7 @@ class PaperHandler(Handler):
             if kind != "paper":
                 raise BadInput(
                     f"good=True is a paper-only deep search (kind={kind!r})",
-                    next="search(kind='paper', q='…', good=True)",
+                    next='search {"t": "paper", "q": "…", "good": true}',
                 )
             # The campaign has no venue cohort: submitting now would run
             # an unfiltered deep search the caller never asked for
@@ -5002,24 +4986,23 @@ class PaperHandler(Handler):
             if quartile_norm is not None:
                 raise BadInput(
                     "good=True mints an async deep-search campaign — "
-                    "args={'min_quartile': …} applies to the inline "
+                    '"min_quartile": "<min_quartile>" applies to the inline '
                     "search only",
-                    next=f"search(kind='{kind}', q='…', "
-                    f"args={{'min_quartile': {quartile_norm!r}}})",
+                    next=f"{render_verb('search', kind, q='…', min_quartile=quartile_norm)}",
                 )
             if read_state:
                 raise BadInput(
                     "good=True mints an async deep-search campaign — "
                     "args={'unread'/'ingested_after'/'ingested_before'} "
                     "apply to the inline search only",
-                    next=f"search(kind='{kind}', q='…', args={{'unread': True}})",
+                    next=f"{render_verb('search', kind, q='…', unread=True)}",
                 )
             if id_lo is not None or id_hi is not None:
                 raise BadInput(
                     "good=True mints an async deep-search campaign — "
                     "args={'id_min'/'id_max'} apply to the inline "
                     "search only",
-                    next=f"search(kind='{kind}', q='…', args={{'id_min': …}})",
+                    next=f"{render_verb('search', kind, q='…', id_min='<id_min>')}",
                 )
             from precis.handlers._good_search import submit_good_search
 
@@ -5062,7 +5045,7 @@ class PaperHandler(Handler):
         if has_fulltext is not None and not isinstance(has_fulltext, bool):
             raise BadInput(
                 f"has_fulltext must be a boolean, got {has_fulltext!r}",
-                next="args={'has_fulltext': true} keeps only refs with body chunks",
+                next='"has_fulltext": true keeps only refs with body chunks',
             )
         if record_type is not None:
             rt = str(record_type).strip().lower()
@@ -5070,8 +5053,7 @@ class PaperHandler(Handler):
                 raise BadInput(
                     f"record_type= takes 'software' or 'dataset', got {record_type!r}",
                     options=sorted(RECORD_TYPES),
-                    next="search(kind='paper', q='…', "
-                    "args={'record_type': 'software'})",
+                    next='search {"t": "paper", "q": "…", "record_type": "software"}',
                 )
             # The include-channel composition, same as serves= above:
             # an empty typed set means zero hits, never unfiltered.
@@ -5288,8 +5270,8 @@ class PaperHandler(Handler):
         """
         if not isinstance(value, str) or not value.strip():
             raise BadInput(
-                f"args={{'{arg}': …}} takes a kind slug, got {value!r}",
-                next=f"search(kind='{self.spec.kind}', args={{'{arg}': 'memory'}})",
+                f'"{arg}": "<{arg}>" takes a kind slug, got {value!r}',
+                next=f"{render_verb('search', self.spec.kind, **{arg: 'memory'})}",
             )
         slug = value.strip()
         from precis.utils import kind_facts
@@ -5304,9 +5286,9 @@ class PaperHandler(Handler):
             log.debug("link-scope kind check: kinds table unread", exc_info=True)
         if slug not in known:
             raise BadInput(
-                f"unknown kind {slug!r} for args={{'{arg}': …}}",
+                f'unknown kind {slug!r} for "{arg}": "<{arg}>"',
                 options=sorted(known),
-                next=f"search(kind='{self.spec.kind}', args={{'{arg}': 'memory'}})",
+                next=f"{render_verb('search', self.spec.kind, **{arg: 'memory'})}",
             )
         return slug
 
@@ -5376,8 +5358,7 @@ class PaperHandler(Handler):
             raise BadInput(
                 f"ingested_after={_iso_z(ingested_after)} is not "
                 f"before ingested_before={_iso_z(ingested_before)}",
-                next="args={'ingested_after': '2026-11-01', "
-                "'ingested_before': '2026-11-13'}",
+                next='"ingested_after": "2026-11-01", "ingested_before": "2026-11-13"',
             )
         from precis.store._refs_ops import filtered_ref_clauses
 
@@ -5421,8 +5402,8 @@ class PaperHandler(Handler):
                 f"the id range covers {count} {kind} entries — too many "
                 "to bound a ranked search",
                 next=(
-                    f"enumerate it instead: search(kind={kind!r}, "
-                    "args={'id_min': …, 'id_max': …}) — the no-q listing "
+                    f"enumerate it instead: {render_verb('search', kind, id_min='<id_min>', id_max='<id_max>')}"
+                    " — the no-q listing "
                     "pages by ref id"
                 ),
             )
@@ -5503,13 +5484,13 @@ class PaperHandler(Handler):
                 raise BadInput(
                     f"record_type= takes 'software' or 'dataset', got {record_type!r}",
                     options=sorted(RECORD_TYPES),
-                    next=f"search(kind='{kind}', args={{'record_type': 'software'}})",
+                    next=f"{render_verb('search', kind, record_type='software')}",
                 )
             meta_eq = ("record_type", rt)
         if has_fulltext is not None and not isinstance(has_fulltext, bool):
             raise BadInput(
                 f"has_fulltext must be a boolean, got {has_fulltext!r}",
-                next="args={'has_fulltext': true} keeps only refs with body chunks",
+                next='"has_fulltext": true keeps only refs with body chunks',
             )
         bf = self._resolve_browse_filters(
             include_ref_ids=include_ref_ids,
@@ -5616,7 +5597,7 @@ class PaperHandler(Handler):
             body += render_next_section(
                 [
                     (
-                        f"search(kind='{kind}', q='your topic')",
+                        f"{render_verb('search', kind, q='your topic')}",
                         "drop the read-state filter and search by topic instead",
                     ),
                 ]
@@ -5653,33 +5634,31 @@ class PaperHandler(Handler):
             # respell (cited=/uncited=/hubbed= resolve to id lists
             # before the handler sees them), so the note names them
             # for the caller to re-add.
-            args_bits: list[str] = []
+            args_bits: dict[str, Any] = {}
             if unread is not None:
-                args_bits.append(f"'unread': {'true' if unread else 'false'}")
+                args_bits["unread"] = unread
             if ingested_after is not None:
-                args_bits.append(f"'ingested_after': '{_iso_z(ingested_after)}'")
+                args_bits["ingested_after"] = _iso_z(ingested_after)
             if ingested_before is not None:
-                args_bits.append(f"'ingested_before': '{_iso_z(ingested_before)}'")
+                args_bits["ingested_before"] = _iso_z(ingested_before)
             if id_min is not None:
-                args_bits.append(f"'id_min': {id_min}")
+                args_bits["id_min"] = id_min
             if linked_from is not None:
-                args_bits.append(f"'linked_from': {linked_from!r}")
+                args_bits["linked_from"] = linked_from
             if lacks is not None:
-                args_bits.append(f"'lacks': {lacks!r}")
+                args_bits["lacks"] = lacks
             if stamp is not None:
-                args_bits.append(f"'stamp': {stamp!r}")
+                args_bits["stamp"] = stamp
             if serves is not None:
-                args_bits.append(f"'serves': {serves!r}")
+                args_bits["serves"] = serves
             if has_fulltext is not None:
-                args_bits.append(
-                    f"'has_fulltext': {'true' if has_fulltext else 'false'}"
-                )
+                args_bits["has_fulltext"] = has_fulltext
             if meta_eq is not None:
-                args_bits.append(f"'record_type': {meta_eq[1]!r}")
+                args_bits["record_type"] = meta_eq[1]
             if min_quartile is not None:
-                args_bits.append(f"'min_quartile': {min_quartile!r}")
-            args_bits.append(f"'id_max': {int(rows[-1][0]) - 1}")
-            kw_bits: list[str] = []
+                args_bits["min_quartile"] = min_quartile
+            args_bits["id_max"] = int(rows[-1][0]) - 1
+            kw_bits: dict[str, Any] = {}
             # With ``linked_from`` set the caller's ``tags=`` narrowed
             # the *source* refs — it arrived here as ``from_tags``, so
             # it re-issues under the same ``tags=`` spelling, re-spelled
@@ -5693,31 +5672,28 @@ class PaperHandler(Handler):
                 else list(tags or [])
             )
             if emit_tags:
-                kw_bits.append(f"tags={emit_tags!r}")
+                kw_bits["tags"] = emit_tags
             if ids:
-                kw_bits.append(f"ids={list(ids)!r}")
+                kw_bits["ids"] = list(ids)
             if exclude:
-                kw_bits.append(f"exclude={list(exclude)!r}")
+                kw_bits["exclude"] = list(exclude)
             if after is not None:
-                kw_bits.append(f"after={after!r}")
+                kw_bits["after"] = after
             if before is not None:
-                kw_bits.append(f"before={before!r}")
+                kw_bits["before"] = before
             if since is not None:
-                kw_bits.append(f"since={since!r}")
+                kw_bits["since"] = since
             if until is not None:
-                kw_bits.append(f"until={until!r}")
-            kw_bits.append(f"page_size={page_size}")
-            next_call = (
-                f"search(kind='{kind}', {', '.join(kw_bits)}, "
-                f"args={{{', '.join(args_bits)}}})"
-            )
+                kw_bits["until"] = until
+            kw_bits["page_size"] = page_size
+            next_call = f"{render_verb('search', kind, **kw_bits, args=args_bits)}"
             note = "see more entries (walk back past the last id)"
             if injected_scope:
                 note += " — re-add your cited=/uncited=/hubbed= scope"
             next_ops.append((next_call, note))
         next_ops.append(
             (
-                f"get(id='{handle_registry.format_handle(kind, int(rows[0][0]))}')",
+                f"{render_verb('get', None, id=str(handle_registry.format_handle(kind, int(rows[0][0]))))}",
                 "open one paper from the list (paste any handle above)",
             )
         )
@@ -5811,7 +5787,7 @@ class PaperHandler(Handler):
             body += render_next_section(
                 [
                     (
-                        f"search(kind='{kind}', q='your topic')",
+                        f"{render_verb('search', kind, q='your topic')}",
                         "drop the link filter and search by topic instead",
                     ),
                 ]
@@ -5835,11 +5811,11 @@ class PaperHandler(Handler):
             render_agent_table(table_rows, schema=["handle", "year", "preview"])
         )
         body = "\n".join(lines)
-        args_bit = ", ".join(
-            f"'{k}': '{v}'"
+        args_bit = {
+            k: v
             for k, v in (("linked_from", linked_from), ("lacks", lacks))
             if v is not None
-        )
+        }
         next_ops: list[tuple[str, str]] = []
         # The verb refuses ``page=`` (gr530420, gr634204): a "next page"
         # row would advertise a call that errors. Raising ``page_size``
@@ -5849,14 +5825,13 @@ class PaperHandler(Handler):
         if offset + len(rows) < total and page_size < 100:
             next_ops.append(
                 (
-                    f"search(kind='{kind}', args={{{args_bit}}}, "
-                    f"page_size={min(100, page_size * 2)})",
+                    f"{render_verb('search', kind, args=args_bit, page_size=min(100, page_size * 2))}",
                     "see more entries (raise page_size)",
                 )
             )
         next_ops.append(
             (
-                f"get(id='{handle_registry.format_handle(kind, int(rows[0][0]))}')",
+                f"{render_verb('get', None, id=str(handle_registry.format_handle(kind, int(rows[0][0]))))}",
                 "open one paper from the list (paste any handle above)",
             )
         )
@@ -5895,7 +5870,7 @@ class PaperHandler(Handler):
         if year_from is not None and year_to is not None and year_from > year_to:
             raise BadInput(
                 f"after={year_from} is later than before={year_to}",
-                next=f"search(kind='{kind}', q='…', after=2019, before=2023)",
+                next=f"{render_verb('search', kind, q='…', after=2019, before=2023)}",
             )
         from precis.handlers._numeric_ref import _parse_window_bound
 
@@ -5960,7 +5935,7 @@ class PaperHandler(Handler):
             if not isinstance(has_fulltext, bool):
                 raise BadInput(
                     f"has_fulltext must be a boolean, got {has_fulltext!r}",
-                    next="args={'has_fulltext': true} keeps only refs with body chunks",
+                    next='"has_fulltext": true keeps only refs with body chunks',
                 )
             clauses.append(
                 has_body_sql("r") if has_fulltext else f"NOT {has_body_sql('r')}"
@@ -5971,7 +5946,7 @@ class PaperHandler(Handler):
                 raise BadInput(
                     f"record_type= takes 'software' or 'dataset', got {record_type!r}",
                     options=sorted(RECORD_TYPES),
-                    next="search(kind='paper', args={'record_type': 'software'})",
+                    next='search {"t": "paper", "record_type": "software"}',
                 )
             clauses.append("r.meta->>'record_type' = %s")
             params.append(rt)
@@ -6016,8 +5991,7 @@ class PaperHandler(Handler):
             body += render_next_section(
                 [
                     (
-                        f"search(kind='{kind}', view='count', "
-                        "args={'group_by': 'meta.<key>'})",
+                        f"{render_verb('search', kind, view='count', group_by='meta.<key>')}",
                         "facet the corpus on a meta key instead",
                     ),
                 ]
@@ -6050,14 +6024,13 @@ class PaperHandler(Handler):
         if offset + len(rows) < total and page_size < 100:
             next_ops.append(
                 (
-                    f"search(kind='{kind}', args={{'stamp': {stamp!r}}}, "
-                    f"page_size={min(100, page_size * 2)})",
+                    f"{render_verb('search', kind, stamp=stamp, page_size=min(100, page_size * 2))}",
                     "see more entries (raise page_size)",
                 )
             )
         next_ops.append(
             (
-                f"get(id='{handle_registry.format_handle(kind, int(rows[0][0]))}')",
+                f"{render_verb('get', None, id=str(handle_registry.format_handle(kind, int(rows[0][0]))))}",
                 "open one paper from the list (paste any handle above)",
             )
         )
@@ -6222,12 +6195,11 @@ class PaperHandler(Handler):
                 render_next_section(
                     [
                         (
-                            f"search(kind='{kind}', view='count', "
-                            "args={'group_by': 'tag:studytype'})",
+                            f"{render_verb('search', kind, view='count', group_by='tag:studytype')}",
                             "facet by a tag axis (or 'meta.<key>')",
                         ),
                         (
-                            f"search(kind='{kind}', view='ingest')",
+                            f"{render_verb('search', kind, view='ingest')}",
                             "full-text vs card-only landings per day",
                         ),
                     ]
@@ -6239,7 +6211,7 @@ class PaperHandler(Handler):
         if self.spec.kind != "paper":
             raise BadInput(
                 f"view={view!r} is paper-only (kind={self.spec.kind!r})",
-                next=f"search(kind='paper', view={view!r})",
+                next=f"{render_verb('search', 'paper', view=view)}",
             )
 
     def _fetch_status_view(self, ids: list[str] | None) -> Response:
@@ -6265,8 +6237,7 @@ class PaperHandler(Handler):
         if not ids:
             raise BadInput(
                 "view='status' needs ids= (paper handles, slugs or DOIs)",
-                next="search(kind='paper', view='status', "
-                "ids=['pa123', 'wang2020state'])",
+                next='search {"t": "paper", "view": "status", "ids": ["pa123", "wang2020state"]}',
             )
         if len(ids) > _STATUS_MAX_IDS:
             raise BadInput(
@@ -6374,8 +6345,14 @@ class PaperHandler(Handler):
         lines.append(
             render_next_section(
                 [
-                    ("search(kind='paper', view='stubs')", "the papers still to get"),
-                    ("get(kind='paper', id='<handle>', view='log')", "full event log"),
+                    (
+                        'search {"t": "paper", "view": "stubs"}',
+                        "the papers still to get",
+                    ),
+                    (
+                        'get {"path": "paper/get", "id": "<handle>", "view": "log"}',
+                        "full event log",
+                    ),
                 ]
             )
         )
@@ -6393,7 +6370,7 @@ class PaperHandler(Handler):
         if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= 90:
             raise BadInput(
                 f"days must be an integer 1..90, got {days!r}",
-                next="search(kind='paper', view='ingest', args={'days': 14})",
+                next='search {"t": "paper", "view": "ingest", "days": 14}',
             )
         now = datetime.now(UTC)
         since = (now - timedelta(days=n - 1)).replace(
@@ -6417,10 +6394,13 @@ class PaperHandler(Handler):
             render_next_section(
                 [
                     (
-                        "search(kind='paper', view='status', ids=[…])",
+                        'search {"t": "paper", "view": "status", "ids": []}',
                         "per-paper body state + last fetch outcome",
                     ),
-                    ("search(kind='paper', view='stubs')", "the still-to-get backlog"),
+                    (
+                        'search {"t": "paper", "view": "stubs"}',
+                        "the still-to-get backlog",
+                    ),
                 ]
             )
         )
@@ -6491,10 +6471,9 @@ class PaperHandler(Handler):
             qn = str(min_quartile).strip().upper()
             if qn not in ("Q1", "Q2", "Q3", "Q4"):
                 raise BadInput(
-                    f"args={{'min_quartile': …}} takes 'Q1'–'Q4', got {min_quartile!r}",
+                    f"\"min_quartile\": \"<min_quartile>\" takes 'Q1'–'Q4', got {min_quartile!r}",
                     options=["Q1", "Q2", "Q3", "Q4"],
-                    next=f"search(kind='{self.spec.kind}', q='…', "
-                    "args={'min_quartile': 'Q1'})",
+                    next=f"{render_verb('search', self.spec.kind, q='…', min_quartile='Q1')}",
                 )
             quartiled = self._resolve_quartile_scope(qn)
             include_ref_ids = sorted(
@@ -6504,14 +6483,14 @@ class PaperHandler(Handler):
             )
         if unread is not None and not isinstance(unread, bool):
             raise BadInput(
-                f"args={{'unread': …}} takes a boolean, got {unread!r}",
-                next="search(kind='paper', q='…', args={'unread': true})",
+                f'"unread": "<unread>" takes a boolean, got {unread!r}',
+                next='search {"t": "paper", "q": "…", "unread": "<true>"}',
             )
         if unread is not None and self.spec.kind != "paper":
             raise BadInput(
-                f"args={{'unread': …}} is paper-only (kind={self.spec.kind!r}) — "
+                f'"unread": "<unread>" is paper-only (kind={self.spec.kind!r}) — '
                 "the read-paper pass leaves notes only on papers",
-                next="drop args={'unread': …}",
+                next='drop "unread": "<unread>"',
             )
         from precis.handlers._numeric_ref import _parse_id_range, _parse_window_bound
 
@@ -6682,9 +6661,7 @@ class PaperHandler(Handler):
         if not isinstance(spec, dict):
             raise BadInput(
                 f"args['correction'] must be a dict, got {type(spec).__name__}",
-                next="put(kind='paper', id='<pa>', args={'correction': "
-                "{'extracted_span': '…', 'corrected_span': '…', "
-                "'tier': 'human-read'}})",
+                next='create {"path": "paper/put", "id": "<pa>", "correction": {"extracted_span": "…", "corrected_span": "…", "tier": "human-read"}}',
             )
 
         def _opt_str(key: str) -> str | None:
@@ -6700,9 +6677,7 @@ class PaperHandler(Handler):
             raise BadInput(
                 "args['correction'] requires non-empty 'extracted_span' "
                 "and 'corrected_span'",
-                next="put(kind='paper', id='<pa>', args={'correction': "
-                "{'extracted_span': '<damaged text as extracted>', "
-                "'corrected_span': '<what it reads>', 'tier': 'human-read'}})",
+                next='create {"path": "paper/put", "id": "<pa>", "correction": {"extracted_span": "<damaged text as extracted>", "corrected_span": "<what it reads>", "tier": "human-read"}}',
             )
         if extracted == corrected:
             raise BadInput(
@@ -6711,10 +6686,7 @@ class PaperHandler(Handler):
                 "extraction is right and the print is wrong use "
                 "tier='confirmed-misprint' with corrected_span = the "
                 "evidence-backed true value (not the printed one)",
-                next="put(kind='paper', id='<pa>', args={'correction': "
-                "{'extracted_span': '<as printed>', 'corrected_span': "
-                "'<the true value>', 'tier': 'confirmed-misprint', "
-                "'reader': '<who>', 'note': '<evidence>'}})",
+                next='create {"path": "paper/put", "id": "<pa>", "correction": {"extracted_span": "<as printed>", "corrected_span": "<the true value>", "tier": "confirmed-misprint", "reader": "<who>", "note": "<evidence>"}}',
             )
         tier = str(spec.get("tier") or "").strip()
         if tier not in TIERS:
@@ -6722,9 +6694,7 @@ class PaperHandler(Handler):
                 f"args['correction']['tier'] must be one of {', '.join(TIERS)}; "
                 f"got {tier!r}",
                 options=list(TIERS),
-                next="put(kind='paper', id='<pa>', args={'correction': "
-                "{'extracted_span': '…', 'corrected_span': '…', "
-                "'tier': 'human-read', 'reader': '<who read the PDF>'}})",
+                next='create {"path": "paper/put", "id": "<pa>", "correction": {"extracted_span": "…", "corrected_span": "…", "tier": "human-read", "reader": "<who read the PDF>"}}',
             )
         if spec.get("page") is None:
             # The span is matched on the recorded page only (gr724751): a
@@ -6732,18 +6702,38 @@ class PaperHandler(Handler):
             raise BadInput(
                 "args['correction']['page'] is required — the span is "
                 "corrected on that PDF page only",
-                next="put(kind='paper', id='<pa>', args={'correction': "
-                "{'extracted_span': '…', 'corrected_span': '…', "
-                f"'tier': '{tier}', 'page': 4}})",
+                next=f"{
+                    render_verb(
+                        'put',
+                        'paper',
+                        id='<pa>',
+                        correction={
+                            'extracted_span': '<extracted_span>',
+                            'corrected_span': '<corrected_span>',
+                            'tier': tier,
+                            'page': 4,
+                        },
+                    )
+                }",
             )
         reader = _opt_str("reader")
         if tier in ("human-read", "confirmed-misprint") and not reader:
             raise BadInput(
                 f"tier={tier!r} means a person read the PDF — name them: "
                 "args['correction']['reader']",
-                next="put(kind='paper', id='<pa>', args={'correction': "
-                "{'extracted_span': '…', 'corrected_span': '…', "
-                f"'tier': '{tier}', 'reader': '<who read the PDF>'}}}}",
+                next=f"{
+                    render_verb(
+                        'put',
+                        'paper',
+                        id='<pa>',
+                        correction={
+                            'extracted_span': '<extracted_span>',
+                            'corrected_span': '<corrected_span>',
+                            'tier': tier,
+                            'reader': '<who read the PDF>',
+                        },
+                    )
+                }",
             )
         if tier in ("human-read", "confirmed-misprint"):
             missing = [
@@ -6759,13 +6749,27 @@ class PaperHandler(Handler):
             if missing:
                 raise BadInput(
                     f"tier={tier!r} needs its provenance: missing {', '.join(missing)}",
-                    next="put(kind='paper', id='<pa>', args={'correction': "
-                    "{'extracted_span': '…', 'corrected_span': '…', "
-                    f"'tier': '{tier}', 'reader': '<who>', "
-                    "'approved_by': '<who approved the restated sentence>', "
-                    "'source_file': '<pdf>', 'page': 4"
-                    + (", 'note': '<evidence>'" if tier == "confirmed-misprint" else "")
-                    + "}})",
+                    next=f"{
+                        render_verb(
+                            'put',
+                            'paper',
+                            id='<pa>',
+                            correction={
+                                'extracted_span': '<extracted_span>',
+                                'corrected_span': '<corrected_span>',
+                                'tier': tier,
+                                'reader': '<who>',
+                                'approved_by': '<who approved the restated sentence>',
+                                'source_file': '<pdf>',
+                                'page': 4,
+                                **(
+                                    {'note': '<evidence>'}
+                                    if tier == 'confirmed-misprint'
+                                    else {}
+                                ),
+                            },
+                        )
+                    }",
                 )
         page = spec.get("page")
         if page is not None:
@@ -6774,8 +6778,11 @@ class PaperHandler(Handler):
             except (TypeError, ValueError):
                 raise BadInput(
                     f"args['correction']['page'] must be an integer, got {page!r}",
-                    next="put(kind='paper', id='<pa>', args={'correction': "
-                    "{…, 'page': 4}})",
+                    next=(
+                        'create {"path": "paper/put", "id": "<pa>", '
+                        '"correction": {"extracted_span": "<extracted_span>", '
+                        '"corrected_span": "<corrected_span>", "tier": "<tier>", "page": 4}}'
+                    ),
                 ) from None
         chunk_id: int | None = None
         chunk_sel = spec.get("chunk")
@@ -6785,8 +6792,12 @@ class PaperHandler(Handler):
                 raise BadInput(
                     f"args['correction']['chunk'] must be a pc chunk handle, "
                     f"got {chunk_sel!r}",
-                    next="put(kind='paper', id='<pa>', args={'correction': "
-                    "{…, 'chunk': 'pc<id>'}})",
+                    next=(
+                        'create {"path": "paper/put", "id": "<pa>", '
+                        '"correction": {"extracted_span": "<extracted_span>", '
+                        '"corrected_span": "<corrected_span>", "tier": "<tier>", '
+                        '"chunk": "pc<id>"}}'
+                    ),
                 )
             chunk_id = int(parsed[2])
         # The anchor proof: the extracted span must occur in a live body
@@ -6804,8 +6815,12 @@ class PaperHandler(Handler):
                 f"extracted_span {extracted[:80]!r} occurs in no body chunk "
                 f"of {kind} {_pa(ref)} at PDF page {page!r} — quote the damaged passage "
                 "verbatim as extracted (whitespace may differ)",
-                next=f"get(id='{_pa(ref)}~<ord>') to re-read the passage, "
-                "then put(kind='paper', id='<pa>', args={'correction': …})",
+                next=(
+                    f"{render_verb('get', None, id=_pa(ref) + '~<ord>')} to re-read the passage, "
+                    'then create {"path": "paper/put", "id": "<pa>", '
+                    '"correction": {"extracted_span": "<extracted_span>", '
+                    '"corrected_span": "<corrected_span>", "tier": "<tier>", "page": 4}}'
+                ),
             )
         if chunk_id is not None and all(b.id != chunk_id for b in matching):
             raise BadInput(
@@ -6832,7 +6847,7 @@ class PaperHandler(Handler):
             + render_next_section(
                 [
                     (
-                        f"get(kind={kind!r}, id='{_pa(ref)}', view='corrections')",
+                        f"{render_verb('get', kind, id=str(_pa(ref)), view='corrections')}",
                         "list this paper's corrections",
                     )
                 ]
@@ -6847,9 +6862,8 @@ class PaperHandler(Handler):
         lines = [f"# {_pa(ref)} — corrections"]
         if not corrections:
             lines.append(
-                f"no corrections — put(kind={self.spec.kind!r}, id='{_pa(ref)}', "
-                "args={'correction': {'extracted_span': '…', "
-                "'corrected_span': '…', 'tier': 'human-read'}}) records one"
+                f"no corrections — {render_verb('put', self.spec.kind, id=str(_pa(ref)), correction={'extracted_span': '…', 'corrected_span': '…', 'tier': 'human-read'})}"
+                " records one"
             )
         for c in corrections:
             lines.append("")
@@ -6867,7 +6881,7 @@ class PaperHandler(Handler):
         if ref is None:
             raise NotFound(
                 f"{self.spec.kind} id={ref_id} not found",
-                next=f"search(kind={self.spec.kind!r}, q='...') to find existing",
+                next=f"{render_verb('search', self.spec.kind, q='...')} to find existing",
             )
         return ref
 
@@ -6909,8 +6923,8 @@ class PaperHandler(Handler):
         kind = self.spec.kind
         if id is None:
             raise BadInput(
-                f"delete(kind={kind!r}) requires id=",
-                next=f"delete(kind={kind!r}, id=<paper>, args={{'comment': <K>}})",
+                f"{render_verb('delete', kind)} requires id=",
+                next=f"{render_verb('delete', kind, id='<paper>', comment='<K>')}",
             )
         if args and "comment" in args:
             ref = self._resolve_paper_ref(id)
@@ -6932,14 +6946,13 @@ class PaperHandler(Handler):
         if args:
             raise BadInput(
                 f"unknown delete args {sorted(args)!r}",
-                next=f"delete(kind={kind!r}, id={id}, args={{'comment': <K>}})",
+                next=f"{render_verb('delete', kind, id=id, comment='<K>')}",
             )
         raise BadInput(
-            f"{kind} refs are not deletable through delete()",
+            f"{kind} refs are not deletable through {kind}/delete",
             next=[
-                f"retire a phantom stub: edit(kind={kind!r}, id={id}, "
-                "args={'retire': True, 'reason': '<why>'})",
-                f"hide a note: delete(kind={kind!r}, id={id}, args={{'comment': <K>}})",
+                f"retire a phantom stub: {render_verb('edit', kind, id=id, args={'retire': True, 'reason': '<why>'})}",
+                f"hide a note: {render_verb('delete', kind, id=id, comment='<K>')}",
             ],
         )
 
@@ -6954,10 +6967,9 @@ class PaperHandler(Handler):
         comments_sel = args.get("comments")
         if comment is not None and comments_sel is not None:
             raise BadInput(
-                "pass args={'comment': K} or args={'comments': K}, not both",
+                'pass "comment": "<K>" or "comments": "<K>", not both',
                 next=(
-                    f"get(kind={kind!r}, id='{_pa(ref)}', view='comments', "
-                    "args={'comments': 5})"
+                    f"{render_verb('get', kind, id=str(_pa(ref)), view='comments', comments=5)}"
                 ),
             )
         numbers = sorted(_note_number(c) for c in notes)
@@ -6966,10 +6978,9 @@ class PaperHandler(Handler):
         # call that works: the full valid window, or the card when there
         # are no notes (gr551839's single-comment twin).
         span_next = (
-            f"get(kind={kind!r}, id='{_pa(ref)}', view='comments', "
-            f"args={{'comments': '{numbers[0]}-{numbers[-1]}'}})"
+            f"{render_verb('get', kind, id=str(_pa(ref)), view='comments', comments=f'{numbers[0]}-{numbers[-1]}')}"
             if numbers
-            else f"get(kind={kind!r}, id='{_pa(ref)}')"
+            else f"{render_verb('get', kind, id=str(_pa(ref)))}"
         )
         if comment is not None:
             try:
@@ -7014,16 +7025,14 @@ class PaperHandler(Handler):
                     f"args['comments'] must be a count or 'A-B' range, "
                     f"got {comments_sel!r}",
                     next=(
-                        f"get(kind={kind!r}, id='{_pa(ref)}', view='comments', "
-                        "args={'comments': 5})"
+                        f"{render_verb('get', kind, id=str(_pa(ref)), view='comments', comments=5)}"
                     ),
                 ) from None
             if count < 1:
                 raise BadInput(
                     f"args['comments'] must be >= 1, got {count}",
                     next=(
-                        f"get(kind={kind!r}, id='{_pa(ref)}', view='comments', "
-                        "args={'comments': 5})"
+                        f"{render_verb('get', kind, id=str(_pa(ref)), view='comments', comments=5)}"
                     ),
                 )
             return _NoteWindow(last=count)
@@ -7050,7 +7059,7 @@ class PaperHandler(Handler):
         if not section:
             section = (
                 "no comments — "
-                f"put(kind={self.spec.kind!r}, id='{_pa(ref)}', text='...') "
+                f"{render_verb('put', self.spec.kind, id=str(_pa(ref)), text='...')} "
                 "adds a note"
             )
         return Response(body=f"# {_pa(ref)} — comments\n\n{section}")
@@ -7240,8 +7249,7 @@ class PaperHandler(Handler):
         if "force" in raw_args and not _args_truthy(raw_args.get("retire")):
             raise BadInput(
                 "force only modifies retire=True",
-                next=f"edit(kind='{self.spec.kind}', id='{id}', "
-                "args={'retire': True, 'force': True, 'reason': '<why>'})",
+                next=f"{render_verb('edit', self.spec.kind, id=str(id), args={'retire': True, 'force': True, 'reason': '<why>'})}",
             )
         if "clear_stamp" in raw_args:
             if (
@@ -7277,10 +7285,10 @@ class PaperHandler(Handler):
             )
         if isinstance(id, list):
             raise BadInput(
-                f"edit(kind='{self.spec.kind}') fields take one id= at a "
+                f"{render_verb('edit', self.spec.kind)} fields take one id= at a "
                 "time, not a list",
                 next=(
-                    "one call per ref — only args={'clear_stamp': ...} accepts id=[...]"
+                    'one call per ref — only "clear_stamp": "<clear_stamp>" accepts id=[...]'
                 ),
             )
         doors = [k for k in _EDIT_DOOR_ARGS if k in raw_args]
@@ -7289,8 +7297,7 @@ class PaperHandler(Handler):
             # be silently ignored and the pdf dropped.
             raise BadInput(
                 "args['keep_pdf'] only modifies the drop_body door",
-                next=f"edit(kind='{self.spec.kind}', id='{id}', args="
-                "{'drop_body': True, 'keep_pdf': True, 'reason': '<why>'})",
+                next=f"{render_verb('edit', self.spec.kind, id=str(id), args={'drop_body': True, 'keep_pdf': True, 'reason': '<why>'})}",
             )
         if "pdf_sha256" in raw_args and not {
             "drop_body",
@@ -7303,9 +7310,7 @@ class PaperHandler(Handler):
             raise BadInput(
                 "args['pdf_sha256'] only modifies the drop_body / reextract "
                 "/ move_pdf_to doors",
-                next=f"edit(kind='{self.spec.kind}', id='{id}', args="
-                "{'drop_body': True, 'keep_pdf': True, 'pdf_sha256': "
-                "'<sha>', 'reason': '<why>'})",
+                next=f"{render_verb('edit', self.spec.kind, id=str(id), args={'drop_body': True, 'keep_pdf': True, 'pdf_sha256': '<sha>', 'reason': '<why>'})}",
             )
         if doors:
             door = doors[0]
@@ -7387,9 +7392,7 @@ class PaperHandler(Handler):
                     raise BadInput(
                         "args['pdf_sha256'] names the attachment a keep_pdf "
                         "drop retains — it needs args['keep_pdf']: True",
-                        next=f"edit(kind='{self.spec.kind}', id='{id}', args="
-                        "{'drop_body': True, 'keep_pdf': True, 'pdf_sha256': "
-                        f"'{raw_args['pdf_sha256']}', 'reason': '<why>'}})",
+                        next=f"{render_verb('edit', self.spec.kind, id=str(id), args={'drop_body': True, 'keep_pdf': True, 'pdf_sha256': str(raw_args['pdf_sha256']), 'reason': '<why>'})}",
                     )
                 resp = self._drop_body(
                     id,
@@ -7487,9 +7490,7 @@ class PaperHandler(Handler):
             raise BadInput(
                 "abstract=<blank> does not clear the abstract — blank "
                 "fields keep the stored value",
-                next=f"edit(kind='{self.spec.kind}', "
-                f"id='{handle_registry.format_handle(self.spec.kind, ref_id)}', "
-                "args={'clear_abstract': True, 'reason': '<why>'})",
+                next=f"{render_verb('edit', self.spec.kind, id=str(handle_registry.format_handle(self.spec.kind, ref_id)), args={'clear_abstract': True, 'reason': '<why>'})}",
             )
         # gr548255: same blank-is-keep rule for the byline — an explicit
         # empty ``authors=[]``/``''`` used to fall through to the generic
@@ -7499,9 +7500,7 @@ class PaperHandler(Handler):
             raise BadInput(
                 "authors=<empty> does not clear the byline — blank "
                 "fields keep the stored value",
-                next=f"edit(kind='{self.spec.kind}', "
-                f"id='{handle_registry.format_handle(self.spec.kind, ref_id)}', "
-                "args={'clear': ['authors'], 'reason': '<why>'})",
+                next=f"{render_verb('edit', self.spec.kind, id=str(handle_registry.format_handle(self.spec.kind, ref_id)), args={'clear': ['authors'], 'reason': '<why>'})}",
             )
         # Same blank-is-keep rule for the chapter editors list (gr725252):
         # an explicit empty editors= is a refusal, not a silent no-op.
@@ -7641,10 +7640,9 @@ class PaperHandler(Handler):
                     dry=bool(dry_mode),
                 )
             raise BadInput(
-                f"edit(kind='{self.spec.kind}') needs at least one field to change",
+                f"{render_verb('edit', self.spec.kind)} needs at least one field to change",
                 next=(
-                    f"edit(kind='{self.spec.kind}', id=<slug|id>, "
-                    "authors=[...], year=2024)"
+                    f"{render_verb('edit', self.spec.kind, id='<slug|id>', authors=[], year=2024)}"
                 ),
             )
         if dry_mode:
@@ -7827,23 +7825,21 @@ class PaperHandler(Handler):
                 f"keys; got {bad if bad else stamps!r}",
                 options=sorted(allowed),
                 next=(
-                    f"edit(kind='{self.spec.kind}', id=<ref>, args="
-                    "{'clear_stamp': 's2_enriched_at'})"
+                    f"{render_verb('edit', self.spec.kind, id='<ref>', clear_stamp='s2_enriched_at')}"
                 ),
             )
         if id is None:
             raise BadInput(
                 "clear_stamp needs id= — one ref or a list of them",
                 next=(
-                    f"edit(kind='{self.spec.kind}', id=[<ref>, ...], args="
-                    "{'clear_stamp': 's2_enriched_at'})"
+                    f"{render_verb('edit', self.spec.kind, id=['<ref>'], clear_stamp='s2_enriched_at')}"
                 ),
             )
         ids = list(id) if isinstance(id, list) else [id]
         if not ids:
             raise BadInput(
                 "id=[] is empty — pass at least one ref",
-                next=f"edit(kind='{self.spec.kind}', id=[<ref>, ...], args=...)",
+                next=f"{render_verb('edit', self.spec.kind, id=['<ref>'], clear_stamp='s2_enriched_at')}",
             )
         ref_ids = [self._resolve_paper_ref_id(i) for i in ids]
         if dry:
@@ -7973,11 +7969,10 @@ class PaperHandler(Handler):
             "key that only redirects to the survivor; destructive doors "
             "don't take it",
             next=(
-                f"run the door by explicit id: edit(kind='{kind}', "
-                f"id='{survivor_h}', args={{'{door}': <value>, "
-                "'reason': '<why>'}}); if you meant the merged loser "
-                f"{loser_h}, restore it first: precis garden restore "
-                f"{loser_h} --reason '<why>'"
+                f"run the door by explicit id: "
+                f"{render_verb('edit', kind, id=survivor_h, args={door: '<value>', 'reason': '<why>'})}; "
+                f"if you meant the merged loser {loser_h}, restore it first: "
+                f"precis garden restore {loser_h} --reason '<why>'"
             ),
         )
 
@@ -8014,7 +8009,7 @@ class PaperHandler(Handler):
         if src is None:
             raise NotFound(
                 f"{kind} id={id!r} resolves to no ref (live or retired)",
-                next=f"search(kind='{kind}', q='...') to find the ref",
+                next=f"{render_verb('search', kind, q='...')} to find the ref",
             )
         src_h = _pa(src)
         if src.retired_at is None:
@@ -8022,8 +8017,7 @@ class PaperHandler(Handler):
                 f"{src_h} is live — redirect_to re-points a retired/merged "
                 "ref's supersede pointer only",
                 next=f"folding a live duplicate is a different door: "
-                f"edit(kind='{kind}', id='{src_h}', args="
-                "{'merge_into': 'pa<M>', 'reason': '<why>'})",
+                f"{render_verb('edit', kind, id=str(src_h), args={'merge_into': 'pa<M>', 'reason': '<why>'})}",
             )
         try:
             old_id = int(str((src.meta or {}).get("superseded_by")))
@@ -8046,22 +8040,20 @@ class PaperHandler(Handler):
                 raise BadInput(
                     f"{src_h} is retired with no meta.superseded_by — a plain "
                     "delete, not a merge fold",
-                    next=f"un-retire instead: edit(kind='{kind}', id='{src_h}', "
-                    "args={'retire': False, 'reason': '<why>'})",
+                    next=f"un-retire instead: {render_verb('edit', kind, id=str(src_h), args={'retire': False, 'reason': '<why>'})}",
                 )
         if not reason:
             raise BadInput(
                 "args['redirect_to'] needs args['reason'] — the "
                 "redirect_repointed ref_event carries it",
-                next=f"edit(kind='{kind}', id='{src_h}', args="
-                "{'redirect_to': 'pa<M>', 'reason': '<why>'})",
+                next=f"{render_verb('edit', kind, id=str(src_h), args={'redirect_to': 'pa<M>', 'reason': '<why>'})}",
             )
         tgt_raw = "" if target is None else str(target).strip()
         tgt = self._resolve_ref_incl_retired(tgt_raw) if tgt_raw else None
         if tgt is None:
             raise BadInput(
                 f"redirect_to={tgt_raw!r} resolves to no {kind} ref",
-                next=f"search(kind='{kind}', q='...') for the live "
+                next=f"{render_verb('search', kind, q='...')} for the live "
                 "target's pa<id> or slug",
             )
         tgt_h = _pa(tgt)
@@ -8077,13 +8069,12 @@ class PaperHandler(Handler):
                 raise BadInput(
                     f"{tgt_h} is itself merged into {end_h} — a redirect "
                     "must end on a live ref",
-                    next=f"edit(kind='{kind}', id='{src_h}', args="
-                    f"{{'redirect_to': '{end_h}', 'reason': '{reason}'}})",
+                    next=f"{render_verb('edit', kind, id=str(src_h), args={'redirect_to': str(end_h), 'reason': str(reason)})}",
                 )
             raise BadInput(
                 f"{tgt_h} is deleted (retired, no survivor) — a redirect "
                 "must end on a live ref",
-                next=f"search(kind='{kind}', q='...') for a live target",
+                next=f"{render_verb('search', kind, q='...')} for a live target",
             )
         with self.store.pool.connection() as conn:
             cycles = _supersede_chain_reaches(conn, tgt.id, src.id)
@@ -8151,14 +8142,10 @@ class PaperHandler(Handler):
             undo = (
                 f"Undo: re-retire {src_h} without a pointer — precis "
                 f"garden restore {src_h} clears it, then "
-                f"edit(kind='{kind}', id='{src_h}', args="
-                "{'retire': True, 'reason': '<why>'})"
+                f"{render_verb('edit', kind, id=str(src_h), args={'retire': True, 'reason': '<why>'})}"
             )
         else:
-            undo = (
-                f"Undo: edit(kind='{kind}', id='{src_h}', args="
-                f"{{'redirect_to': '{old_h}', 'reason': '<why>'}})"
-            )
+            undo = f"Undo: {render_verb('edit', kind, id=str(src_h), args={'redirect_to': str(old_h), 'reason': '<why>'})}"
         return Response(
             body=(
                 f"{verb} {src_h}: superseded_by {old_h or '—'} -> {tgt_h} "
@@ -8226,7 +8213,7 @@ class PaperHandler(Handler):
         if loser is None:
             raise NotFound(
                 f"{kind} id={id!r} resolves to no ref (live or retired)",
-                next=f"search(kind='{kind}', q='...') to find the ref",
+                next=f"{render_verb('search', kind, q='...')} to find the ref",
             )
         loser_h = _pa(loser)
         if loser.retired_at is not None:
@@ -8240,27 +8227,24 @@ class PaperHandler(Handler):
                 raise BadInput(
                     f"{loser_h} is already merged into {end_h} — nothing to fold",
                     next=f"to aim its redirect at a different survivor: "
-                    f"edit(kind='{kind}', id='{loser_h}', args="
-                    "{'redirect_to': 'pa<M>', 'reason': '<why>'})",
+                    f"{render_verb('edit', kind, id=str(loser_h), args={'redirect_to': 'pa<M>', 'reason': '<why>'})}",
                 )
             raise BadInput(
                 f"{loser_h} is already retired — merge_into folds a live ref only",
-                next=f"restore it first: edit(kind='{kind}', id='{loser_h}', "
-                "args={'retire': False, 'reason': '<why>'})",
+                next=f"restore it first: {render_verb('edit', kind, id=str(loser_h), args={'retire': False, 'reason': '<why>'})}",
             )
         if not reason:
             raise BadInput(
                 "args['merge_into'] needs args['reason'] — the dedup "
                 "ref_events carry it",
-                next=f"edit(kind='{kind}', id='{loser_h}', args="
-                "{'merge_into': 'pa<M>', 'reason': '<why>'})",
+                next=f"{render_verb('edit', kind, id=str(loser_h), args={'merge_into': 'pa<M>', 'reason': '<why>'})}",
             )
         tgt_raw = "" if target is None else str(target).strip()
         winner = self._resolve_ref_incl_retired(tgt_raw) if tgt_raw else None
         if winner is None:
             raise BadInput(
                 f"merge_into={tgt_raw!r} resolves to no {kind} ref",
-                next=f"search(kind='{kind}', q='...') for the live "
+                next=f"{render_verb('search', kind, q='...')} for the live "
                 "survivor's pa<id> or slug",
             )
         winner_h = _pa(winner)
@@ -8276,13 +8260,12 @@ class PaperHandler(Handler):
                 raise BadInput(
                     f"{winner_h} is itself merged into {end_h} — a merge "
                     "must land on a live ref",
-                    next=f"edit(kind='{kind}', id='{loser_h}', args="
-                    f"{{'merge_into': '{end_h}', 'reason': '{reason}'}})",
+                    next=f"{render_verb('edit', kind, id=str(loser_h), args={'merge_into': str(end_h), 'reason': str(reason)})}",
                 )
             raise BadInput(
                 f"{winner_h} is deleted (retired, no survivor) — a merge "
                 "must land on a live ref",
-                next=f"search(kind='{kind}', q='...') for a live target",
+                next=f"{render_verb('search', kind, q='...')} for a live target",
             )
         with self.store.pool.connection() as conn:
             row = conn.execute(
@@ -8314,9 +8297,8 @@ class PaperHandler(Handler):
                     gap[1]
                     if gap
                     else f"if they are the same paper, fix the disagreeing "
-                    f"field first (edit(kind='{kind}', id='{loser_h}', "
-                    "title=/year=/authors=[...])) then retry the merge_into "
-                    "call"
+                    f"field first ({render_verb('edit', kind, id=loser_h, title='<title>', year='<year>', authors=['<author>'])}) "
+                    "then retry the merge_into call"
                 ),
             )
         # Chunk-handle surface (gr690836): a body move re-mints every
@@ -8466,9 +8448,7 @@ class PaperHandler(Handler):
                 raise BadInput(
                     f"{loser_h}'s chunks carry {pinned} pinned dependant(s) "
                     f"({pin_detail}; {pin_outcome}). Confirm the merge to proceed",
-                    next=f"edit(kind='{kind}', id='{loser_h}', args="
-                    f"{{'merge_into': '{winner_h}', 'reason': '{reason}', "
-                    "'confirm_chunk_pins': True})",
+                    next=f"{render_verb('edit', kind, id=str(loser_h), args={'merge_into': str(winner_h), 'reason': str(reason), 'confirm_chunk_pins': True})}",
                 )
             merge_duplicate(
                 self.store,
@@ -8535,21 +8515,21 @@ class PaperHandler(Handler):
         if yearless:
             gaps.append(f"year unknown on {' and '.join(yearless)}")
             fixes.extend(
-                f"edit(kind='{kind}', id='{h}', year=<pub year>)" for h in yearless
+                f"{render_verb('edit', kind, id=str(h), year='<pub year>')}"
+                for h in yearless
             )
         a, b = _first_family(loser.authors), _first_family(winner.authors)
         authorless = [h for h, fam in ((loser_h, a), (winner_h, b)) if fam == ""]
         if authorless:
             gaps.append(f"no first author on {' and '.join(authorless)}")
             fixes.extend(
-                f"edit(kind='{kind}', id='{h}', authors=['Family, Given'])"
+                f"{render_verb('edit', kind, id=str(h), authors=['Family, Given'])}"
                 for h in authorless
             )
         elif a != b:
             gaps.append(f"first authors disagree ({a!r} vs {b!r})")
             fixes.append(
-                f"correct the byline on the wrong side: edit(kind='{kind}', "
-                "id=<handle>, authors=['Family, Given'])"
+                f"correct the byline on the wrong side: {render_verb('edit', kind, id='<handle>', authors=['Family, Given'])}"
             )
         if not gaps:
             return None
@@ -8595,13 +8575,10 @@ class PaperHandler(Handler):
         if ref is None:
             raise NotFound(
                 f"{kind} id={id!r} resolves to no ref (live or retired)",
-                next=f"search(kind='{kind}', q='...') to find the ref",
+                next=f"{render_verb('search', kind, q='...')} to find the ref",
             )
         handle = _pa(ref)
-        force_call = (
-            f"edit(kind='{kind}', id='{handle}', "
-            "args={'retire': True, 'force': True, 'reason': '<why>'})"
-        )
+        force_call = f"{render_verb('edit', kind, id=str(handle), args={'retire': True, 'force': True, 'reason': '<why>'})}"
         if not _args_truthy(retire):
             return self._unretire_stub(ref, reason=reason, dry=dry)
         if not reason:
@@ -8610,22 +8587,19 @@ class PaperHandler(Handler):
                 "ref_event carries it",
                 next=force_call
                 if force
-                else f"edit(kind='{kind}', id='{handle}', "
-                "args={'retire': True, 'reason': '<why>'})",
+                else f"{render_verb('edit', kind, id=str(handle), args={'retire': True, 'reason': '<why>'})}",
             )
         if ref.retired_at is not None:
             if (ref.meta or {}).get("superseded_by") is not None:
                 raise BadInput(
                     f"{handle} is already a merge tombstone — its "
                     "superseded_by pointer is the redirect",
-                    next=f"re-point it with edit(kind='{kind}', "
-                    f"id='{handle}', args={{'redirect_to': '<pa<M>>', "
-                    "'reason': '<why>'}})",
+                    next=f"re-point it with "
+                    f"{render_verb('edit', kind, id=handle, args={'redirect_to': '<pa<M>>', 'reason': '<why>'})}",
                 )
             raise BadInput(
                 f"{handle} is already retired",
-                next=f"undo with edit(kind='{kind}', id='{handle}', "
-                "args={'retire': False, 'reason': '<why>'})",
+                next=f"undo with {render_verb('edit', kind, id=str(handle), args={'retire': False, 'reason': '<why>'})}",
             )
         with self.store.pool.connection() as conn:
             blockers = [] if force else _retire_blockers(conn, ref)
@@ -8679,8 +8653,7 @@ class PaperHandler(Handler):
             body=(
                 f"retired {handle} (soft-deleted; ref_event 'deleted' "
                 "logged). Chunks, stored PDF, identifiers and links kept. "
-                f"Inbound links: {inbound}. Undo: edit(kind='{kind}', id='{handle}', "
-                "args={'retire': False, 'reason': '<why>'})"
+                f"Inbound links: {inbound}. Undo: {render_verb('edit', kind, id=str(handle), args={'retire': False, 'reason': '<why>'})}"
             )
         )
 
@@ -8700,22 +8673,19 @@ class PaperHandler(Handler):
             raise BadInput(
                 "args['retire']=False needs args['reason'] — the "
                 "restored ref_event carries it",
-                next=f"edit(kind='{kind}', id='{handle}', args="
-                "{'retire': False, 'reason': '<why>'})",
+                next=f"{render_verb('edit', kind, id=str(handle), args={'retire': False, 'reason': '<why>'})}",
             )
         if ref.retired_at is None:
             raise BadInput(
                 f"{handle} is live — retire=False only restores a retired ref",
-                next=f"retire it first: edit(kind='{kind}', id='{handle}', "
-                "args={'retire': True, 'reason': '<why>'})",
+                next=f"retire it first: {render_verb('edit', kind, id=str(handle), args={'retire': True, 'reason': '<why>'})}",
             )
         if (ref.meta or {}).get("superseded_by") is not None:
             raise BadInput(
                 f"{handle} is a merge tombstone — restoring it would "
                 "fork the supersede redirect",
-                next=f"re-point the redirect instead: edit(kind='{kind}', "
-                f"id='{handle}', args={{'redirect_to': '<pa<M>>', "
-                "'reason': '<why>'}})",
+                next=f"re-point the redirect instead: "
+                f"{render_verb('edit', kind, id=handle, args={'redirect_to': '<pa<M>>', 'reason': '<why>'})}",
             )
         if dry:
             return Response(
@@ -8760,7 +8730,7 @@ class PaperHandler(Handler):
         if ref is None:
             raise NotFound(
                 f"{kind} id={id!r} resolves to no ref (live or retired)",
-                next=f"search(kind='{kind}', q='...') to find the ref",
+                next=f"{render_verb('search', kind, q='...')} to find the ref",
             )
         handle = _pa(ref)
         if ref.retired_at is not None:
@@ -8768,8 +8738,7 @@ class PaperHandler(Handler):
                 raise self._merge_tombstone_body_refusal(ref, handle)
             raise BadInput(
                 f"{handle} is retired — {door} acts on a live ref",
-                next=f"restore it first: edit(kind='{kind}', id='{handle}', "
-                "args={'retire': False, 'reason': '<why>'})",
+                next=f"restore it first: {render_verb('edit', kind, id=str(handle), args={'retire': False, 'reason': '<why>'})}",
             )
         return ref, handle
 
@@ -8784,9 +8753,7 @@ class PaperHandler(Handler):
         otherwise the survivor manages it and the ``next=`` just names
         the redirect."""
         kind = self.spec.kind
-        hint = (
-            f"get(kind='{kind}', id='{handle}') to see which survivor it redirects to"
-        )
+        hint = f"{render_verb('get', kind, id=str(handle))} to see which survivor it redirects to"
         surv = (ref.meta or {}).get("superseded_by")
         try:
             surv_id = int(surv) if surv is not None else None
@@ -8805,8 +8772,7 @@ class PaperHandler(Handler):
                 surv_h = handle_registry.format_handle(kind, surv_id)
                 hint = (
                     "its leftover body moves to its own survivor only: "
-                    f"edit(kind='{kind}', id={ref.id}, args="
-                    f"{{'move_body_to': '{surv_h}', 'reason': '<why>'}})"
+                    f"{render_verb('edit', kind, id=ref.id, args={'move_body_to': str(surv_h), 'reason': '<why>'})}"
                 )
         return BadInput(
             f"{handle} is a merge tombstone — its leftover body is the "
@@ -8816,14 +8782,15 @@ class PaperHandler(Handler):
 
     @staticmethod
     def _require_reason(
-        reason: str, door: str, kind: str, handle: str, arg: str = "True"
+        reason: str, door: str, kind: str, handle: str, arg: Any = True
     ) -> None:
         """Every body door carries the caller's reason into its ref_event."""
         if not reason:
             raise BadInput(
                 f"args['{door}'] needs args['reason'] — the ref_event carries it",
-                next=f"edit(kind='{kind}', id='{handle}', args="
-                f"{{'{door}': {arg}, 'reason': '<why>'}})",
+                next=render_verb(
+                    "edit", kind, id=handle, args={door: arg, "reason": "<why>"}
+                ),
             )
 
     def _drop_body(
@@ -8924,9 +8891,7 @@ class PaperHandler(Handler):
                 raise BadInput(
                     f"{handle} was retired or merged since the check — "
                     "a body drop needs a live ref",
-                    next=f"re-resolve and retry: edit(kind='{kind}', "
-                    f"id='{handle}', args={{'drop_body': True, "
-                    f"'reason': '{reason}'}})",
+                    next=f"re-resolve and retry: {render_verb('edit', kind, id=str(handle), args={'drop_body': True, 'reason': str(reason)})}",
                 )
             report = body_ops.detach_body(
                 ref_id=ref.id,
@@ -8981,7 +8946,7 @@ class PaperHandler(Handler):
                 f"{', pdf_sha256 cleared' if report.pdf else ''}; "
                 "bibliographic metadata kept — the ref is a stub again "
                 "(ref_event 'body_dropped' logged). Refetch with "
-                f"put(kind='{kind}', id='{handle}', args={{'pdf_url': ...}})."
+                f"{render_verb('put', kind, id=str(handle), pdf_url='<pdf_url>')}."
             )
         )
 
@@ -9029,9 +8994,8 @@ class PaperHandler(Handler):
                 raise BadInput(
                     f"{handle} holds no pdf — there is no stored file to "
                     "re-extract from",
-                    next=f"attach one first: put(kind='{kind}', "
-                    f"id='{handle}', "
-                    "args={'pdf_url': 'https://…/x.pdf'}), then re-run "
+                    next=f"attach one first: {render_verb('put', kind, id=str(handle), pdf_url='https://…/x.pdf')}"
+                    ", then re-run "
                     "the reextract",
                 )
             kept_sha, switched = body_ops.resolve_kept_pdf(conn, ref.id, named=named)
@@ -9049,8 +9013,8 @@ class PaperHandler(Handler):
             raise BadInput(
                 f"{handle}'s pdf {kept_sha[:16]}… is held on no node — "
                 "there is no file to re-extract from",
-                next=f"attach a copy first: put(kind='{kind}', "
-                f"id='{handle}', args={{'pdf_url': 'https://…/x.pdf'}}), "
+                next=f"attach a copy first: {render_verb('put', kind, id=str(handle), pdf_url='https://…/x.pdf')}"
+                f", "
                 "or restore the file into the corpus, then re-run",
             )
         switch_note = (
@@ -9139,7 +9103,7 @@ class PaperHandler(Handler):
         if donor is None:
             raise NotFound(
                 f"{kind} id={id!r} resolves to no ref (live or retired)",
-                next=f"search(kind='{kind}', q='...') to find the ref",
+                next=f"{render_verb('search', kind, q='...')} to find the ref",
             )
         donor_h = _pa(donor)
         tombstone_surv: int | None = None
@@ -9152,17 +9116,15 @@ class PaperHandler(Handler):
             if tombstone_surv is None:
                 raise BadInput(
                     f"{donor_h} is retired — move_body_to acts on a live ref",
-                    next=f"restore it first: edit(kind='{kind}', "
-                    f"id='{donor_h}', "
-                    "args={'retire': False, 'reason': '<why>'})",
+                    next=f"restore it first: {render_verb('edit', kind, id=str(donor_h), args={'retire': False, 'reason': '<why>'})}",
                 )
-        self._require_reason(reason, "move_body_to", kind, donor_h, arg="'pa<M>'")
+        self._require_reason(reason, "move_body_to", kind, donor_h, arg="pa<M>")
         tgt_raw = "" if target is None else str(target).strip()
         tgt = self._resolve_ref_incl_retired(tgt_raw) if tgt_raw else None
         if tgt is None:
             raise BadInput(
                 f"move_body_to={tgt_raw!r} resolves to no {kind} ref",
-                next=f"search(kind='{kind}', q='...') for the live "
+                next=f"{render_verb('search', kind, q='...')} for the live "
                 "target's pa<id> or slug",
             )
         tgt_h = _pa(tgt)
@@ -9180,13 +9142,12 @@ class PaperHandler(Handler):
                 raise BadInput(
                     f"{tgt_h} is itself merged into {end_h} — a move must "
                     "land on a live ref",
-                    next=f"edit(kind='{kind}', id='{donor_h}', args="
-                    f"{{'move_body_to': '{end_h}', 'reason': '{reason}'}})",
+                    next=f"{render_verb('edit', kind, id=str(donor_h), args={'move_body_to': str(end_h), 'reason': str(reason)})}",
                 )
             raise BadInput(
                 f"{tgt_h} is deleted (retired, no survivor) — a move must "
                 "land on a live ref",
-                next=f"search(kind='{kind}', q='...') for a live target",
+                next=f"{render_verb('search', kind, q='...')} for a live target",
             )
         with self.store.pool.connection() as conn:
             src_probe = body_ops.probe_body(conn, donor.id)
@@ -9202,10 +9163,9 @@ class PaperHandler(Handler):
                 f"{tgt_h} already holds {tgt_probe.chunks} body chunk(s) — "
                 "a move lands only on an empty ref",
                 next=f"if the pair is the same paper, merge instead: "
-                f"edit(kind='{kind}', id='{donor_h}', args="
-                f"{{'merge_into': '{tgt_h}', 'reason': '<why>'}}); if {tgt_h}'s "
-                f"body is the wrong one, drop it first: edit(kind='{kind}', "
-                f"id='{tgt_h}', args={{'drop_body': True, 'reason': '<why>'}})",
+                f"{render_verb('edit', kind, id=str(donor_h), args={'merge_into': str(tgt_h), 'reason': '<why>'})}"
+                f"; if {tgt_h}'s "
+                f"body is the wrong one, drop it first: {render_verb('edit', kind, id=str(tgt_h), args={'drop_body': True, 'reason': '<why>'})}",
             )
         if src_probe.pdf and tgt_probe.pdf:
             raise BadInput(
@@ -9221,9 +9181,8 @@ class PaperHandler(Handler):
                 next=f"re-extract {tgt_h}'s body from its own pdf "
                 "instead ('precis bodiless-heal' judges and extracts a "
                 "pdf-holding bodiless ref); if this body truly is "
-                f"{tgt_h}'s, drop the pdf first: edit(kind='{kind}', "
-                f"id='{tgt_h}', args={{'drop_body': True, "
-                "'reason': '<why>'}})",
+                f"{tgt_h}'s, drop the pdf first: "
+                f"{render_verb('edit', kind, id=tgt_h, args={'drop_body': True, 'reason': '<why>'})}",
             )
         donor_end = (
             "stays a retired tombstone (meta.garden_merge records the carry)"
@@ -9292,9 +9251,7 @@ class PaperHandler(Handler):
                 if not ok:
                     raise BadInput(
                         msg,
-                        next=f"re-resolve and retry: edit(kind='{kind}', "
-                        f"id='{donor_h}', args={{'move_body_to': "
-                        f"'{retry_tgt}', 'reason': '{reason}'}})",
+                        next=f"re-resolve and retry: {render_verb('edit', kind, id=str(donor_h), args={'move_body_to': str(retry_tgt), 'reason': str(reason)})}",
                     )
             if conn.execute(
                 "SELECT 1 FROM chunks WHERE ref_id = %s AND ord >= 0 LIMIT 1",
@@ -9303,9 +9260,8 @@ class PaperHandler(Handler):
                 raise BadInput(
                     f"{tgt_h} gained a body since the check — a move "
                     "lands only on an empty ref",
-                    next=f"retry, or drop it first: edit(kind='{kind}', "
-                    f"id='{tgt_h}', args={{'drop_body': True, "
-                    "'reason': '<why>'}})",
+                    next=f"retry, or drop it first: "
+                    f"{render_verb('edit', kind, id=tgt_h, args={'drop_body': True, 'reason': '<why>'})}",
                 )
             if locked[tgt.id][1] is not None and locked[donor.id][1] is not None:
                 raise BadInput(
@@ -9321,8 +9277,7 @@ class PaperHandler(Handler):
                     "from a different file onto it",
                     next=f"re-extract {tgt_h} from its own pdf "
                     "('precis bodiless-heal'), or drop the pdf first: "
-                    f"edit(kind='{kind}', id='{tgt_h}', args="
-                    "{'drop_body': True, 'reason': '<why>'})",
+                    f"{render_verb('edit', kind, id=str(tgt_h), args={'drop_body': True, 'reason': '<why>'})}",
                 )
             moves: list[str] = []
             if tombstone_surv is not None:
@@ -9407,17 +9362,15 @@ class PaperHandler(Handler):
             raise BadInput(
                 f"{tgt_h} already holds {tgt_probe.chunks} body chunk(s) — "
                 "a pdf move lands only on a bodiless ref",
-                next=f"drop the body first: edit(kind='{kind}', "
-                f"id='{tgt_h}', args={{'drop_body': True, 'reason': '<why>'}})",
+                next=f"drop the body first: {render_verb('edit', kind, id=str(tgt_h), args={'drop_body': True, 'reason': '<why>'})}",
             )
         if tgt_probe.pdf:
             raise BadInput(
                 f"{tgt_h} already holds a pdf — one ref, one file",
                 next=f"re-extract it from that file instead: "
-                f"edit(kind='{kind}', id='{tgt_h}', args="
-                "{'reextract': True, 'reason': '<why>'}), or drop the "
-                f"pdf first: edit(kind='{kind}', id='{tgt_h}', args="
-                "{'drop_body': True, 'reason': '<why>'})",
+                f"{render_verb('edit', kind, id=str(tgt_h), args={'reextract': True, 'reason': '<why>'})}"
+                ", or drop the "
+                f"pdf first: {render_verb('edit', kind, id=str(tgt_h), args={'drop_body': True, 'reason': '<why>'})}",
             )
 
     def _rekey(
@@ -9456,7 +9409,7 @@ class PaperHandler(Handler):
                 "or a DB lock is not answering (the worker thread may "
                 "still complete the rename in the background)",
                 next=(
-                    f"get(kind='{self.spec.kind}', id='{ref_id}') to check "
+                    f"{render_verb('get', self.spec.kind, id=str(ref_id))} to check "
                     "the handle; retry the edit if it is unchanged"
                 ),
             ) from exc
@@ -9538,13 +9491,13 @@ class PaperHandler(Handler):
 
         kind = self.spec.kind
         donor, donor_h = self._require_live_body_ref(id, "move_pdf_to")
-        self._require_reason(reason, "move_pdf_to", kind, donor_h, arg="'pa<M>'")
+        self._require_reason(reason, "move_pdf_to", kind, donor_h, arg="pa<M>")
         tgt_raw = "" if target is None else str(target).strip()
         tgt = self._resolve_ref_incl_retired(tgt_raw) if tgt_raw else None
         if tgt is None:
             raise BadInput(
                 f"move_pdf_to={tgt_raw!r} resolves to no {kind} ref",
-                next=f"search(kind='{kind}', q='...') for the live "
+                next=f"{render_verb('search', kind, q='...')} for the live "
                 "target's pa<id> or slug",
             )
         tgt_h = _pa(tgt)
@@ -9560,13 +9513,12 @@ class PaperHandler(Handler):
                 raise BadInput(
                     f"{tgt_h} is itself merged into {end_h} — a move must "
                     "land on a live ref",
-                    next=f"edit(kind='{kind}', id='{donor_h}', args="
-                    f"{{'move_pdf_to': '{end_h}', 'reason': '{reason}'}})",
+                    next=f"{render_verb('edit', kind, id=str(donor_h), args={'move_pdf_to': str(end_h), 'reason': str(reason)})}",
                 )
             raise BadInput(
                 f"{tgt_h} is deleted (retired, no survivor) — a move must "
                 "land on a live ref",
-                next=f"search(kind='{kind}', q='...') for a live target",
+                next=f"{render_verb('search', kind, q='...')} for a live target",
             )
         named = None if pdf_sha256 is None else str(pdf_sha256).strip() or None
         with self.store.pool.connection() as conn:
@@ -9579,9 +9531,7 @@ class PaperHandler(Handler):
                 raise BadInput(
                     f"{donor_h} still holds {src_probe.chunks} body chunk(s) "
                     "— body and pdf move together",
-                    next=f"move the whole body instead: edit(kind='{kind}', "
-                    f"id='{donor_h}', args={{'move_body_to': '{tgt_h}', "
-                    f"'reason': '{reason}'}})",
+                    next=f"move the whole body instead: {render_verb('edit', kind, id=str(donor_h), args={'move_body_to': str(tgt_h), 'reason': str(reason)})}",
                 )
             if attached:
                 self._pdf_target_ready(tgt_probe, tgt_h, kind)
@@ -9601,15 +9551,17 @@ class PaperHandler(Handler):
                     f"the stored pages do not look like {tgt_h}: {detail or '-'}",
                     next="judge the refs again — if the file really is "
                     f"{tgt_h}'s, its title/doi needs repair first: "
-                    f"edit(kind='{kind}', id='{tgt_h}', title=…|doi=…)",
+                    f"{render_verb('edit', kind, id=tgt_h, title='<title>')} "
+                    f"or {render_verb('edit', kind, id=tgt_h, doi='<doi>')}",
                 )
             if verdict == "unchecked":
                 raise BadInput(
                     f"{tgt_h} has neither title words nor a DOI to check "
                     f"{donor_h}'s pdf against",
                     next=f"repair the target's metadata first: "
-                    f"edit(kind='{kind}', id='{tgt_h}', "
-                    "title=…|doi=…), then re-run the move",
+                    f"{render_verb('edit', kind, id=tgt_h, title='<title>')} "
+                    f"or {render_verb('edit', kind, id=tgt_h, doi='<doi>')}, "
+                    "then re-run the move",
                 )
         if dry:
             gate_note = (
@@ -9663,9 +9615,7 @@ class PaperHandler(Handler):
                     raise BadInput(
                         f"{handle} was retired or merged since the check — "
                         "a pdf move needs both refs live",
-                        next=f"re-resolve and retry: edit(kind='{kind}', "
-                        f"id='{donor_h}', args={{'move_pdf_to': '<live "
-                        f"target>', 'reason': '{reason}'}})",
+                        next=f"re-resolve and retry: {render_verb('edit', kind, id=str(donor_h), args={'move_pdf_to': '<live target>', 'reason': str(reason)})}",
                     )
             if conn.execute(
                 "SELECT 1 FROM chunks WHERE ref_id = %s AND ord >= 0 "
@@ -9675,9 +9625,7 @@ class PaperHandler(Handler):
                 raise BadInput(
                     f"{donor_h} gained a body since the check — body "
                     "and pdf move together",
-                    next=f"move the whole body instead: edit(kind='{kind}', "
-                    f"id='{donor_h}', args={{'move_body_to': '{tgt_h}', "
-                    f"'reason': '{reason}'}})",
+                    next=f"move the whole body instead: {render_verb('edit', kind, id=str(donor_h), args={'move_body_to': str(tgt_h), 'reason': str(reason)})}",
                 )
             if (
                 locked[tgt.id][1] is not None
@@ -9690,9 +9638,8 @@ class PaperHandler(Handler):
                 raise BadInput(
                     f"{tgt_h} gained a body or pdf since the check — "
                     "a pdf move lands only on a bodiless, pdf-less ref",
-                    next=f"re-extract from its own pdf: edit(kind='{kind}', "
-                    f"id='{tgt_h}', args={{'reextract': True, "
-                    "'reason': '<why>'}})",
+                    next=f"re-extract from its own pdf: "
+                    f"{render_verb('edit', kind, id=tgt_h, args={'reextract': True, 'reason': '<why>'})}",
                 )
             pdf_migrate.apply_pdf_move(
                 conn,
@@ -9737,13 +9684,12 @@ class PaperHandler(Handler):
 
         kind = self.spec.kind
         tgt, tgt_h = self._require_live_body_ref(id, "attach_pdf")
-        self._require_reason(reason, "attach_pdf", kind, tgt_h, arg="'<sha>'")
+        self._require_reason(reason, "attach_pdf", kind, tgt_h, arg="<sha>")
         sha = "" if sha_value is None else str(sha_value).strip().lower()
         if not sha:
             raise BadInput(
                 "attach_pdf needs a sha to adopt",
-                next=f"edit(kind='{kind}', id='{tgt_h}', args="
-                "{'attach_pdf': '<sha>', 'reason': '<why>'})",
+                next=f"{render_verb('edit', kind, id=str(tgt_h), args={'attach_pdf': '<sha>', 'reason': '<why>'})}",
             )
         with self.store.pool.connection() as conn:
             tgt_probe = body_ops.probe_body(conn, tgt.id)
@@ -9754,9 +9700,7 @@ class PaperHandler(Handler):
                 raise BadInput(
                     f"pdf {sha} already belongs to live {owner_h} — "
                     "attach_pdf only adopts orphans",
-                    next=f"re-home it instead: edit(kind='{kind}', "
-                    f"id='{owner_h}', args={{'move_pdf_to': '{tgt_h}', "
-                    f"'reason': '{reason}'}})",
+                    next=f"re-home it instead: {render_verb('edit', kind, id=str(owner_h), args={'move_pdf_to': str(tgt_h), 'reason': str(reason)})}",
                 )
             has_pdfs_row = (
                 conn.execute(
@@ -9769,8 +9713,7 @@ class PaperHandler(Handler):
             raise BadInput(
                 f"the corpus holds no pdfs row for {sha} — attach_pdf "
                 "adopts a stored file, it does not fetch one",
-                next=f"attach by URL instead: put(kind='{kind}', "
-                f"id='{tgt_h}', args={{'pdf_url': 'https://…/x.pdf'}})",
+                next=f"attach by URL instead: {render_verb('put', kind, id=str(tgt_h), pdf_url='https://…/x.pdf')}",
             )
         if dry:
             return Response(
@@ -9830,13 +9773,12 @@ class PaperHandler(Handler):
 
         kind = self.spec.kind
         ref, handle = self._require_live_body_ref(id, "pdf_pointer")
-        self._require_reason(reason, "pdf_pointer", kind, handle, arg="'<sha>'")
+        self._require_reason(reason, "pdf_pointer", kind, handle, arg="<sha>")
         sha = "" if sha_value is None else str(sha_value).strip().lower()
         if not sha:
             raise BadInput(
                 "pdf_pointer needs the sha to point at",
-                next=f"edit(kind='{kind}', id='{handle}', args="
-                "{'pdf_pointer': '<sha>', 'reason': '<why>'})",
+                next=f"{render_verb('edit', kind, id=str(handle), args={'pdf_pointer': '<sha>', 'reason': '<why>'})}",
             )
         with self.store.pool.connection() as conn:
             pointer, id_shas = body_ops._attached_pdf_shas(conn, ref.id)
@@ -9861,9 +9803,7 @@ class PaperHandler(Handler):
                     f"{handle} holds pdf_sha256: {', '.join(sorted(held))} "
                     "— pass one of those"
                     if held
-                    else f"attach the file first: edit(kind='{kind}', "
-                    f"id='{handle}', args={{'attach_pdf': '{sha}', "
-                    f"'reason': '{reason}'}})"
+                    else f"attach the file first: {render_verb('edit', kind, id=str(handle), args={'attach_pdf': str(sha), 'reason': str(reason)})}"
                 ),
             )
         if not has_pdfs_row:
@@ -9899,9 +9839,7 @@ class PaperHandler(Handler):
                 raise BadInput(
                     f"{handle} was retired or merged since the check — "
                     "a re-point needs a live ref",
-                    next=f"re-resolve and retry: edit(kind='{kind}', "
-                    "id='<live ref>', args={'pdf_pointer': "
-                    f"'{sha}', 'reason': '{reason}'}})",
+                    next=f"re-resolve and retry: {render_verb('edit', kind, id='<live ref>', args={'pdf_pointer': str(sha), 'reason': str(reason)})}",
                 )
             if (
                 conn.execute(
@@ -9971,17 +9909,13 @@ class PaperHandler(Handler):
             raise BadInput(
                 "args['split_body'] takes a metadata dict — "
                 "{'title': …, 'year': …, 'authors': […], 'journal': …, 'doi': …}",
-                next=f"edit(kind='{kind}', id='{donor_h}', args="
-                "{'split_body': {'title': '<the body\\'s real title>'}, "
-                "'reason': '<why>'})",
+                next=f"{render_verb('edit', kind, id=str(donor_h), args={'split_body': {'title': "<the body's real title>"}, 'reason': '<why>'})}",
             )
         new_title = spec.get("title")
         if not isinstance(new_title, str) or not new_title.strip():
             raise BadInput(
                 "split_body needs a 'title' — the minted ref's title",
-                next=f"edit(kind='{kind}', id='{donor_h}', args="
-                "{'split_body': {'title': '<the body\\'s real title>'}, "
-                "'reason': '<why>'})",
+                next=f"{render_verb('edit', kind, id=str(donor_h), args={'split_body': {'title': "<the body's real title>"}, 'reason': '<why>'})}",
             )
         new_title = new_title.strip()
         new_year = spec.get("year")
@@ -10007,8 +9941,7 @@ class PaperHandler(Handler):
                     f"split_body doi={str(new_doi).strip()!r} already belongs "
                     f"to {owner_h} — that is the move case, not a mint",
                     next=f"hand the body to that ref instead: "
-                    f"edit(kind='{kind}', id='{donor_h}', args="
-                    f"{{'move_body_to': '{owner_h}', 'reason': '{reason}'}})",
+                    f"{render_verb('edit', kind, id=str(donor_h), args={'move_body_to': str(owner_h), 'reason': str(reason)})}",
                 )
         with self.store.pool.connection() as conn:
             probe = body_ops.probe_body(conn, donor.id)
@@ -10018,7 +9951,7 @@ class PaperHandler(Handler):
             raise BadInput(
                 f"{donor_h} holds no body and no PDF — nothing to split off",
                 next=f"to mint the other work as a stub instead: "
-                f"put(kind='{kind}', title=..., doi=...)",
+                f"{render_verb('put', kind, title='<title>', doi='<doi>')}",
             )
         if dry:
             return Response(
@@ -10050,9 +9983,7 @@ class PaperHandler(Handler):
                 raise BadInput(
                     f"{donor_h} was retired or merged since the check — "
                     "a split needs a live donor",
-                    next=f"re-resolve and retry: edit(kind='{kind}', "
-                    f"id='<live ref>', args={{'split_body': {{'title': "
-                    f"'{new_title}'}}, 'reason': '{reason}'}})",
+                    next=f"re-resolve and retry: {render_verb('edit', kind, id='<live ref>', args={'split_body': {'title': str(new_title)}, 'reason': str(reason)})}",
                 )
             if (
                 not conn.execute(
@@ -10272,8 +10203,7 @@ class PaperHandler(Handler):
                 "args['clear'] takes a field name or a list of them"
                 + (f" — {unknown[0]!r} is not clearable" if unknown else ""),
                 options=sorted(_CLEARABLE_FIELDS),
-                next=f"edit(kind='{kind}', id='{handle}', args="
-                "{'clear': ['authors', 'year'], 'reason': '<why>'})",
+                next=f"{render_verb('edit', kind, id=str(handle), args={'clear': ['authors', 'year'], 'reason': '<why>'})}",
             )
         want_authors = "authors" in fields
         want_year = "year" in fields
@@ -10337,9 +10267,7 @@ class PaperHandler(Handler):
                 raise BadInput(
                     f"{handle} was retired or merged since the check — "
                     "a clear needs a live ref",
-                    next=f"re-resolve and retry: edit(kind='{kind}', "
-                    "id='<live ref>', args={'clear': "
-                    f"{fields}, 'reason': '{reason}'}})",
+                    next=f"re-resolve and retry: {render_verb('edit', kind, id='<live ref>', args={'clear': fields, 'reason': str(reason)})}",
                 )
             cleared: list[str] = []
             if want_authors and has_authors:
@@ -10448,8 +10376,8 @@ class PaperHandler(Handler):
         kind = self.spec.kind
         if kind != "paper":
             raise BadInput(
-                f"convert_to is supported only from kind='paper' "
-                f"(this door is kind='{kind}')",
+                f"convert_to is supported only from the paper kind "
+                f"(this door is the {kind} kind)",
                 next="only a paper converts to a datasheet or pres — the reverse "
                 "or other pairs need a migration decision first",
             )
@@ -10458,8 +10386,7 @@ class PaperHandler(Handler):
             raise BadInput(
                 f"convert_to={target_s!r} unsupported — supported "
                 "conversions are paper → datasheet or pres",
-                next="edit(kind='paper', id=<slug>, args="
-                "{'convert_to': 'datasheet', 'reason': '<why>'})",
+                next='create {"path": "paper/edit", "id": "<slug>", "convert_to": "datasheet", "args_reason": "<why>"}',
             )
         ref, handle = self._require_live_body_ref(id, "convert_to")
         self._require_reason(reason, "convert_to", kind, handle, arg=repr(target_s))
@@ -10467,8 +10394,7 @@ class PaperHandler(Handler):
             if str(subtype or "slides").strip() != "slides":
                 raise BadInput(
                     "paper → pres extracts slides; subtype must be 'slides'",
-                    next=f"edit(kind='paper', id='{handle}', args="
-                    "{'convert_to': 'pres', 'reason': '<why>'})",
+                    next=f"{render_verb('edit', 'paper', id=str(handle), args={'convert_to': 'pres', 'reason': '<why>'})}",
                 )
             return self._convert_to_pres(ref, handle, reason=reason, dry=dry)
         sub = str(subtype or "").strip() or "datasheet"
@@ -10517,9 +10443,8 @@ class PaperHandler(Handler):
                 raise BadInput(
                     f"{handle} changed kind or was retired/merged since "
                     "the check — a convert needs a live paper",
-                    next=f"re-resolve and retry: edit(kind='paper', "
-                    f"id='{handle}', args={{'convert_to': 'datasheet', "
-                    "'reason': '<why>'}})",
+                    next=f"re-resolve and retry: "
+                    f"{render_verb('edit', 'paper', id=handle, args={'convert_to': 'datasheet', 'reason': '<why>'})}",
                 )
             probe = kind_convert.probe_convert(conn, ref.id, target_s)
             self._convert_refuse(probe, handle, target_s)
@@ -10552,7 +10477,7 @@ class PaperHandler(Handler):
                 f"converted {handle} → kind='{target_s}': "
                 f"{self._convert_kept(probe)}.{self._convert_notes(probe)} "
                 f"(ref_event 'converted' logged). Address it as "
-                f"get(kind='datasheet', id='{ref.slug or new_handle}') "
+                f"{render_verb('get', 'datasheet', id=str(ref.slug or new_handle))} "
                 f"or {new_handle} — pa{ref.id} keeps resolving through "
                 "the converted_from_kind redirect; the cite_key slug "
                 "and every other identifier keep working."
@@ -10572,10 +10497,7 @@ class PaperHandler(Handler):
         from precis.ingest import kind_convert, pres_convert
         from precis.ingest import pres as pres_ingest
 
-        retry = (
-            f"edit(kind='paper', id='{handle}', "
-            "args={'convert_to': 'pres', 'reason': '<why>'})"
-        )
+        retry = f"{render_verb('edit', 'paper', id=str(handle), args={'convert_to': 'pres', 'reason': '<why>'})}"
         with self.store.pool.connection() as conn:
             probe = kind_convert.probe_convert(conn, ref.id, "pres")
             pres_convert.plan_links(conn, ref.id)
@@ -10688,7 +10610,7 @@ class PaperHandler(Handler):
         new_handle = handle_registry.format_handle("pres", result.ref_id)
         return Response(
             body=(
-                f"converted {handle} → {new_handle} (kind='pres'): "
+                f"converted {handle} → {new_handle} (pres kind): "
                 f"{result.n_slides} slide block(s), one per PDF page; PDF kept, "
                 "identifiers, links and eligible ref tags transferred; subtype:slides added. "
                 f"Paper-only tags omitted: {', '.join(probe.stripped_tags) or 'none'}. "
@@ -10697,7 +10619,7 @@ class PaperHandler(Handler):
                 "compatible ref links carried over and were restamped. "
                 f"Retired {handle}; it redirects to {new_handle}. Original chunks remain "
                 "on the retired paper; new slide embeddings are left for the worker "
-                f"(ref_event 'converted' logged). get(kind='pres', id='{new_handle}')."
+                f"(ref_event 'converted' logged). {render_verb('get', 'pres', id=str(new_handle))}."
             ),
             ref_id=result.ref_id,
         )
@@ -10718,7 +10640,7 @@ class PaperHandler(Handler):
                 f"{handle} has {probe.si_children} supplement record(s) "
                 "attached — converting the parent strands them",
                 next="convert or merge the SI records first "
-                "(args={'merge_into': <survivor>} / {'drop_body': True})",
+                '("merge_into": "<survivor>" / {\'drop_body\': True})',
             )
         if probe.violated_links:
             listing = ", ".join(
@@ -10802,9 +10724,7 @@ class PaperHandler(Handler):
             raise BadInput(
                 "drop_identifier needs {'scheme': '<scheme>', 'value': "
                 "'<value>'} — one identifier row per call",
-                next=f"edit(kind='{kind}', id='{handle}', args="
-                "{'drop_identifier': {'scheme': 'pubmed', 'value': "
-                "'24970080'}, 'reason': '<why>'})",
+                next=f"{render_verb('edit', kind, id=str(handle), args={'drop_identifier': {'scheme': 'pubmed', 'value': '24970080'}, 'reason': '<why>'})}",
             )
         if scheme == "cite_key":
             raise BadInput(
@@ -10819,8 +10739,8 @@ class PaperHandler(Handler):
             raise BadInput(
                 f"drop_identifier can't remove {scheme}={value!r} — it is "
                 "a content-derived id the body ops manage",
-                next=f"edit(kind='{kind}', id='{handle}', args="
-                "{'drop_body': True, 'reason': '<why>'}) to drop the "
+                next=f"{render_verb('edit', kind, id=str(handle), args={'drop_body': True, 'reason': '<why>'})}"
+                " to drop the "
                 "attachment too, 'keep_pdf': True to keep the file",
             )
         pointer = (ref.pdf_sha256 or "").strip() if ref.pdf_sha256 else ""
@@ -10828,8 +10748,8 @@ class PaperHandler(Handler):
             raise BadInput(
                 f"pdf_sha256={value!r} is {handle}'s pdf pointer — "
                 "dropping its identifier row orphans the attachment",
-                next=f"edit(kind='{kind}', id='{handle}', args="
-                "{'drop_body': True, 'reason': '<why>'}) to drop the pdf "
+                next=f"{render_verb('edit', kind, id=str(handle), args={'drop_body': True, 'reason': '<why>'})}"
+                " to drop the pdf "
                 "too, or 'keep_pdf': True to keep the file",
             )
         rows = self.store.list_ref_identifiers(ref.id)
@@ -10843,7 +10763,7 @@ class PaperHandler(Handler):
                     f"{handle} holds {scheme}: {', '.join(held)} — pass "
                     "one of those as 'value'"
                     if held
-                    else f"get(kind='{kind}', id='{handle}') lists the "
+                    else f"{render_verb('get', kind, id=str(handle))} lists the "
                     "identifiers it does hold"
                 ),
             )
@@ -10940,9 +10860,7 @@ class PaperHandler(Handler):
             raise BadInput(
                 "move_identifier_to takes a dict — {'scheme': '<scheme>', "
                 "'value': '<value>', 'to': '<target ref>'}",
-                next=f"edit(kind='{kind}', id='{src_h}', args="
-                "{'move_identifier_to': {'scheme': 'pdf_sha256', "
-                "'value': '<sha>', 'to': 'pa<M>'}, 'reason': '<why>'})",
+                next=f"{render_verb('edit', kind, id=str(src_h), args={'move_identifier_to': {'scheme': 'pdf_sha256', 'value': '<sha>', 'to': 'pa<M>'}, 'reason': '<why>'})}",
             )
         scheme = str(spec.get("scheme") or "").strip().lower()
         value = _normalise_identifier(scheme, str(spec.get("value") or ""))
@@ -10951,22 +10869,19 @@ class PaperHandler(Handler):
             raise BadInput(
                 "move_identifier_to needs 'scheme', 'value' and 'to' — "
                 "one identifier row per call",
-                next=f"edit(kind='{kind}', id='{src_h}', args="
-                "{'move_identifier_to': {'scheme': 'pdf_sha256', "
-                "'value': '<sha>', 'to': 'pa<M>'}, 'reason': '<why>'})",
+                next=f"{render_verb('edit', kind, id=str(src_h), args={'move_identifier_to': {'scheme': 'pdf_sha256', 'value': '<sha>', 'to': 'pa<M>'}, 'reason': '<why>'})}",
             )
         if scheme == "cite_key":
             raise BadInput(
                 "move_identifier_to cannot move a cite_key — a cite_key "
                 "is the ref's handle, not an external identifier",
-                next=f"re-key instead: edit(kind='{kind}', id='{src_h}', "
-                "args={'cite_key': '<newkey>', 'reason': '<why>'})",
+                next=f"re-key instead: {render_verb('edit', kind, id=str(src_h), args={'cite_key': '<newkey>', 'reason': '<why>'})}",
             )
         tgt = self._resolve_ref_incl_retired(to_raw)
         if tgt is None:
             raise BadInput(
                 f"move_identifier_to 'to'={to_raw!r} resolves to no {kind} ref",
-                next=f"search(kind='{kind}', q='...') for the live "
+                next=f"{render_verb('search', kind, q='...')} for the live "
                 "target's pa<id> or slug",
             )
         tgt_h = _pa(tgt)
@@ -10982,30 +10897,24 @@ class PaperHandler(Handler):
                 raise BadInput(
                     f"{tgt_h} is itself merged into {end_h} — a move "
                     "must land on a live ref",
-                    next=f"edit(kind='{kind}', id='{src_h}', args="
-                    f"{{'move_identifier_to': {{'scheme': '{scheme}', "
-                    f"'value': '{value}', 'to': '{end_h}'}}, "
-                    f"'reason': '{reason}'}})",
+                    next=f"{render_verb('edit', kind, id=str(src_h), args={'move_identifier_to': {'scheme': str(scheme), 'value': str(value), 'to': str(end_h)}, 'reason': str(reason)})}",
                 )
             raise BadInput(
                 f"{tgt_h} is deleted (retired, no survivor) — a move "
                 "must land on a live ref",
-                next=f"search(kind='{kind}', q='...') for a live target",
+                next=f"{render_verb('search', kind, q='...')} for a live target",
             )
         pointer = (src.pdf_sha256 or "").strip().lower()
         if scheme == "pdf_sha256" and value == pointer:
             raise BadInput(
                 f"pdf_sha256={value!r} is {src_h}'s pdf pointer — the "
                 "identifier row moves with the file, not alone",
-                next=f"move the attachment instead: edit(kind='{kind}', "
-                f"id='{src_h}', args={{'move_pdf_to': '{tgt_h}', "
-                "'pdf_sha256': "
-                f"'{value}', 'reason': '{reason}'}}) (or 'move_body_to' "
+                next=f"move the attachment instead: {render_verb('edit', kind, id=str(src_h), args={'move_pdf_to': str(tgt_h), 'pdf_sha256': str(value), 'reason': str(reason)})}"
+                f" (or 'move_body_to' "
                 "when the body goes too); when the pointer sits on the "
                 "wrong file, re-seat it at another pdf_sha256 the ref "
-                f"already claims first: edit(kind='{kind}', "
-                f"id='{src_h}', args={{'pdf_pointer': '<sha>', "
-                f"'reason': '{reason}'}}), then retry this move",
+                f"already claims first: {render_verb('edit', kind, id=str(src_h), args={'pdf_pointer': '<sha>', 'reason': str(reason)})}"
+                f", then retry this move",
             )
         with self.store.pool.connection() as conn:
             held = [
@@ -11032,7 +10941,7 @@ class PaperHandler(Handler):
                     f"{src_h} holds {scheme}: {', '.join(held)} — pass "
                     "one of those as 'value'"
                     if held
-                    else f"get(kind='{kind}', id='{src_h}') lists the "
+                    else f"{render_verb('get', kind, id=str(src_h))} lists the "
                     "identifiers it does hold"
                 ),
             )
@@ -11042,9 +10951,8 @@ class PaperHandler(Handler):
                 f"{scheme} is single-valued per ref, so the move would "
                 "leave it claiming two",
                 next=f"drop {tgt_h}'s row first if it is the wrong one: "
-                f"edit(kind='{kind}', id='{tgt_h}', args="
-                f"{{'drop_identifier': {{'scheme': '{scheme}', 'value': "
-                f"'{tgt_held[0]}'}}, 'reason': '<why>'}}), then retry",
+                f"{render_verb('edit', kind, id=str(tgt_h), args={'drop_identifier': {'scheme': str(scheme), 'value': str(tgt_held[0])}, 'reason': '<why>'})}"
+                f", then retry",
             )
         if dry:
             rest = (
@@ -11169,7 +11077,7 @@ class PaperHandler(Handler):
         except NotFound as exc:
             raise BadInput(
                 f"supplement_of={parent_handle!r}: no such live paper",
-                next="search(kind='paper', q='...') for the parent's slug or paN",
+                next='search {"t": "paper", "q": "..."} for the parent\'s slug or paN',
             ) from exc
         if parent_id == child_id:
             raise BadInput(
@@ -11185,8 +11093,8 @@ class PaperHandler(Handler):
                 f"{self.spec.kind} not found (child id={child_id} or "
                 f"parent id={parent_id} no longer resolves)",
                 next=(
-                    f"get(kind='{self.spec.kind}', id={child_id}) and "
-                    f"get(kind='{self.spec.kind}', id={parent_id}) to see "
+                    f"{render_verb('get', self.spec.kind, id=child_id)} and "
+                    f"{render_verb('get', self.spec.kind, id=parent_id)} to see "
                     "which is gone, then retry with the live pair"
                 ),
             )
@@ -11211,8 +11119,8 @@ class PaperHandler(Handler):
             raise BadInput(
                 f"{child_h} holds a DOI of its own; a supplement record carries "
                 "none (it cites as its parent)",
-                next=f"edit(kind='paper', id='{child_h}', mode='replace', "
-                "args={'doi': ''}) to drop it first, then retry",
+                next=f"{render_verb('edit', 'paper', id=str(child_h), mode='replace', doi='')}"
+                " to drop it first, then retry",
             )
         title = child.title or ""
         if not title.startswith("Supporting Information:"):
@@ -11428,7 +11336,7 @@ class PaperHandler(Handler):
             raise NotFound(
                 f"{self.spec.kind} id={ref_id} not found",
                 next=(
-                    f"search(kind='{self.spec.kind}', q='<title words>') for the "
+                    f"{render_verb('search', self.spec.kind, q='<title words>')} for the "
                     "current slug, then retry with it"
                 ),
             )
@@ -11453,10 +11361,8 @@ class PaperHandler(Handler):
                 raise BadInput(
                     f"{scheme}={str(value).strip()!r} already belongs to ref id={owner_id}",
                     next=(
-                        f"preview the merge: edit(kind='{self.spec.kind}', "
-                        f"id='{this_h}', args={{'merge_into': "
-                        f"'{owner_h}', 'reason': '<why>'}}, "
-                        "dry_run=True) — the ref with chunks/body and "
+                        f"preview the merge: {render_verb('edit', self.spec.kind, id=str(this_h), args={'merge_into': str(owner_h), 'reason': '<why>'}, dry_run=True)}"
+                        " — the ref with chunks/body and "
                         "inbound citations should be the survivor; "
                         f"flip the pair if that is {this_h}"
                     ),
@@ -11752,7 +11658,7 @@ class PaperHandler(Handler):
         body = "\n".join(lines)
         next_steps = [
             (
-                f"get(id='{_pa(ref)}', view='toc')",
+                f"{render_verb('get', None, id=str(_pa(ref)), view='toc')}",
                 "see the TOC",
             ),
         ]
@@ -11764,13 +11670,13 @@ class PaperHandler(Handler):
         if self.spec.corpus_role == "evidence":
             next_steps.append(
                 (
-                    f"get(id='{_pa(ref)}', view='bibtex')",
+                    f"{render_verb('get', None, id=str(_pa(ref)), view='bibtex')}",
                     "get the BibTeX entry",
                 )
             )
         next_steps.append(
             (
-                f"search(kind='{ref.kind}', q='...', scope='{_pa(ref)}')",
+                f"{render_verb('search', ref.kind, q='...', scope=str(_pa(ref)))}",
                 f"search blocks within this {ref.kind}",
             )
         )
@@ -11806,8 +11712,12 @@ class PaperHandler(Handler):
         return Response(
             body=body,
             result_budget_hint=(
-                f"get(id='{_pa(ref)}', view='toc') maps this {ref.kind}"
-                + (f"; get(id='{_pa(ref)}~<a>..<b>') reads a range" if n_blocks else "")
+                f"{render_verb('get', None, id=str(_pa(ref)), view='toc')} maps this {ref.kind}"
+                + (
+                    f"; {render_verb('get', None, id=_pa(ref) + '~<a>..<b>')} reads a range"
+                    if n_blocks
+                    else ""
+                )
             ),
         )
 
@@ -11837,8 +11747,8 @@ class PaperHandler(Handler):
             # Same fold-recovery hint as the se export: a folded dump's
             # middle is only reachable by slicing.
             result_budget_hint=(
-                f"get(kind='paper', id={handle!r}, view='ops', "
-                "args={'page': <n>, 'page_size': <count>}) fetches one "
+                f"{render_verb('get', 'paper', id=handle, view='ops', page='<n>', page_size='<count>')}"
+                " fetches one "
                 "slice of the dump — the concatenated slices' `chunks` "
                 "arrays are the whole export"
             ),
@@ -11888,11 +11798,10 @@ class PaperHandler(Handler):
         ord_raw: Any = a.get("ord")
         if (page_raw is None) == (ord_raw is None):
             raise BadInput(
-                "page_image wants exactly one of args={'page': N} "
-                "(0-based PDF page) or args={'ord': N} (a body chunk)",
+                'page_image wants exactly one of "page": "<N>" '
+                '(0-based PDF page) or "ord": "<N>" (a body chunk)',
                 next=(
-                    f"get(id='{handle}', view='page_image', "
-                    "args={'ord': <ord from a caption/figure chunk>})"
+                    f"{render_verb('get', None, id=str(handle), view='page_image', ord='<ord from a caption/figure chunk>')}"
                 ),
             )
         ttl_raw = a.get("ttl_s", file_links.DEFAULT_TTL_S)
@@ -11901,7 +11810,7 @@ class PaperHandler(Handler):
         except (TypeError, ValueError, OverflowError):
             raise BadInput(
                 f"args['ttl_s'] must be seconds, got {ttl_raw!r}",
-                next=f"get(id='{handle}', view='page_image')",
+                next=f"{render_verb('get', None, id=str(handle), view='page_image')}",
             ) from None
         ttl_s = max(1, min(ttl_s, file_links.MAX_TTL_S))
 
@@ -11935,13 +11844,13 @@ class PaperHandler(Handler):
             except (TypeError, ValueError, OverflowError):
                 raise BadInput(
                     f"args['ord'] must be a chunk ord, got {ord_raw!r}",
-                    next=f"get(id='{handle}', view='page_image', args={{'page': 0}})",
+                    next=f"{render_verb('get', None, id=str(handle), view='page_image', page=0)}",
                 ) from None
             chunk = self.store.chunks.get_chunk(ref.id, pos=ord_i)
             if chunk is None:
                 raise NotFound(
                     f"no body chunk at ~{ord_i} in {handle}",
-                    next=f"get(id='{handle}', view='toc')",
+                    next=f"{render_verb('get', None, id=str(handle), view='toc')}",
                 )
             hit = self.store.chunks.image_blobs_for_ords(ref.id, [ord_i]).get(ord_i)
             if hit is not None:
@@ -11953,7 +11862,7 @@ class PaperHandler(Handler):
                     raise NotFound(
                         f"~{ord_i} in {handle} has no stored figure image "
                         "and no page can be derived for it",
-                        next=f"get(id='{handle}', view='pdf_link')",
+                        next=f"{render_verb('get', None, id=str(handle), view='pdf_link')}",
                     )
                 page_raw = page
 
@@ -11982,20 +11891,19 @@ class PaperHandler(Handler):
         except (TypeError, ValueError, OverflowError):
             raise BadInput(
                 f"args['page'] must be a 0-based PDF page, got {page_raw!r}",
-                next=f"get(id='{handle}', view='page_image', args={{'page': 0}})",
+                next=f"{render_verb('get', None, id=str(handle), view='page_image', page=0)}",
             ) from None
         if page < 0:
             raise BadInput(
                 f"args['page'] must be >= 0, got {page}",
-                next=f"get(id='{handle}', view='page_image', args={{'page': 0}})",
+                next=f"{render_verb('get', None, id=str(handle), view='page_image', page=0)}",
             )
         sha = getattr(ref, "pdf_sha256", None)
         if not sha:
             raise BadInput(
                 f"{handle} holds no PDF — no page to render",
                 next=(
-                    f"put(kind='{ref.kind}', id='{handle}', "
-                    "args={'pdf_url': 'https://…/x.pdf'})"
+                    f"{render_verb('put', ref.kind, id=str(handle), pdf_url='https://…/x.pdf')}"
                 ),
             )
         with self.store.pool.connection() as conn:
@@ -12005,7 +11913,7 @@ class PaperHandler(Handler):
         if row and row[0] is not None and page >= int(row[0]):
             raise BadInput(
                 f"page {page} is past the end — {handle}'s PDF has {int(row[0])} pages",
-                next=f"get(id='{handle}', view='page_image', args={{'page': {int(row[0]) - 1}}})",
+                next=f"{render_verb('get', None, id=str(handle), view='page_image', page=(int(row[0]) - 1))}",
             )
         png, missing = self._local_page_png(ref, sha, page)
         images, image_line = _inline_image(png, "image/png", missing)
@@ -12043,13 +11951,13 @@ class PaperHandler(Handler):
 
         handle = _pa(ref)
         a = args or {}
-        nxt = f"get(id='{handle}', view='read_region', args={{'page': 0}})"
+        nxt = f"{render_verb('get', None, id=str(handle), view='read_region', page=0)}"
         page_raw: Any = a.get("page")
         ord_raw: Any = a.get("ord")
         if (page_raw is None) == (ord_raw is None):
             raise BadInput(
-                "read_region wants exactly one of args={'page': N} "
-                "(0-based PDF page) or args={'ord': N} (a body chunk)",
+                'read_region wants exactly one of "page": "<N>" '
+                '(0-based PDF page) or "ord": "<N>" (a body chunk)',
                 next=nxt,
             )
         if ord_raw is not None:
@@ -12063,7 +11971,7 @@ class PaperHandler(Handler):
             if chunk is None:
                 raise NotFound(
                     f"no body chunk at ~{ord_i} in {handle}",
-                    next=f"get(id='{handle}', view='toc')",
+                    next=f"{render_verb('get', None, id=str(handle), view='toc')}",
                 )
             page_raw, _exact = self._chunk_page_hint(ref.id, chunk)
             if page_raw is None:
@@ -12102,8 +12010,7 @@ class PaperHandler(Handler):
             raise BadInput(
                 f"{handle} holds no PDF — no page to read",
                 next=(
-                    f"put(kind='{ref.kind}', id='{handle}', "
-                    "args={'pdf_url': 'https://…/x.pdf'})"
+                    f"{render_verb('put', ref.kind, id=str(handle), pdf_url='https://…/x.pdf')}"
                 ),
             )
         dpi = _READ_REGION_DPI
@@ -12111,7 +12018,7 @@ class PaperHandler(Handler):
         if png is None:
             raise BadInput(
                 f"cannot read the region: {missing}",
-                next=f"get(id='{handle}', view='page_image', args={{'page': {page}}})",
+                next=f"{render_verb('get', None, id=str(handle), view='page_image', page=page)}",
             )
         prompt = _READ_REGION_PROMPT + (
             f"\nQuestion to answer from the image: {question}\n" if question else ""
@@ -12129,7 +12036,7 @@ class PaperHandler(Handler):
         if res.error or not (res.text or "").strip():
             raise BadInput(
                 f"the reading model gave no answer ({res.error or 'empty reply'})",
-                next=f"get(id='{handle}', view='page_image', args={{'page': {page}}})",
+                next=f"{render_verb('get', None, id=str(handle), view='page_image', page=page)}",
             )
         images, image_line = _inline_image(png, "image/png", "")
         region = "whole page" if clip is None else f"bbox {list(clip)}"
@@ -12197,7 +12104,7 @@ class PaperHandler(Handler):
         except IndexError:
             raise BadInput(
                 f"page {page} is past the end of {handle}'s PDF",
-                next=f"get(id='{handle}', view='page_image', args={{'page': 0}})",
+                next=f"{render_verb('get', None, id=str(handle), view='page_image', page=0)}",
             ) from None
         except (PrecisError, OSError, RuntimeError, ValueError) as e:
             return None, f"this node could not render the page ({type(e).__name__})"
@@ -12294,8 +12201,7 @@ class PaperHandler(Handler):
                 )
                 out[b.ord] = [
                     f"figure image: {img_handle} — "
-                    f"get(id='{handle}', view='page_image', "
-                    f"args={{'ord': {blob_ord}}})"
+                    f"{render_verb('get', None, id=str(handle), view='page_image', ord=blob_ord)}"
                 ]
                 continue
             page: int | None
@@ -12325,8 +12231,7 @@ class PaperHandler(Handler):
                 continue
             out[b.ord] = [
                 f"page {'≈' if approx else ''}{page} of {handle}: "
-                f"get(id='{handle}', view='page_image', "
-                f"args={{'page': {page}}})"
+                f"{render_verb('get', None, id=str(handle), view='page_image', page=page)}"
             ]
         return out
 
@@ -12377,7 +12282,7 @@ class PaperHandler(Handler):
                     )
                     abstract_steps = [
                         (
-                            f"get(id='{_pa(ref)}', view='toc')",
+                            f"{render_verb('get', None, id=str(_pa(ref)), view='toc')}",
                             "see the TOC",
                         ),
                     ]
@@ -12385,7 +12290,7 @@ class PaperHandler(Handler):
                     if n_blocks:
                         abstract_steps.append(
                             (
-                                f"get(id='{_pa(ref)}~0..5')",
+                                f"{render_verb('get', None, id=_pa(ref) + '~0..5')}",
                                 "read the first 6 chunks to check the source text",
                             )
                         )
@@ -12405,18 +12310,18 @@ class PaperHandler(Handler):
                 body = f"no abstract on file for {slug}"
                 no_abstract_steps = [
                     (
-                        f"get(id='{_pa(ref)}', view='toc')",
+                        f"{render_verb('get', None, id=str(_pa(ref)), view='toc')}",
                         "see the TOC and pick a section",
                     ),
                 ]
                 if self.store.chunks.count_chunks(ref.id):
                     no_abstract_steps += [
                         (
-                            f"get(id='{_pa(ref)}~0..5')",
+                            f"{render_verb('get', None, id=_pa(ref) + '~0..5')}",
                             "read the first 6 chunks (often include the abstract)",
                         ),
                         (
-                            f"search(kind='{ref.kind}', q='abstract', scope='{_pa(ref)}')",
+                            f"{render_verb('search', ref.kind, q='abstract', scope=str(_pa(ref)))}",
                             "search blocks within this paper",
                         ),
                     ]
@@ -12442,14 +12347,14 @@ class PaperHandler(Handler):
             body = f"# {slug} - abstract\n_{title}_\n\n{cleaned}"
             abstract_next = [
                 (
-                    f"get(id='{_pa(ref)}', view='toc')",
+                    f"{render_verb('get', None, id=str(_pa(ref)), view='toc')}",
                     "see the TOC",
                 ),
             ]
             if self.spec.corpus_role == "evidence":
                 abstract_next.append(
                     (
-                        f"get(id='{_pa(ref)}', view='bibtex')",
+                        f"{render_verb('get', None, id=str(_pa(ref)), view='bibtex')}",
                         "get the BibTeX entry",
                     )
                 )
@@ -12516,10 +12421,10 @@ class PaperHandler(Handler):
                 "sentences of one block so a measure span like 's3' can "
                 "be checked before writing",
                 next=(
-                    f"get(id='{_pa(ref)}~<ord>', view='sentences') over "
+                    f"{render_verb('get', None, id=_pa(ref) + '~<ord>', view='sentences')} over "
                     "the block the number prints on, or "
-                    "get(id='pc<id>', view='sentences') on a chunk handle "
-                    "from search"
+                    'get {"path": "paper/get", "id": "pc<id>", "view": "sentences"} '
+                    "on a chunk handle from search"
                 ),
             )
 
@@ -12629,7 +12534,7 @@ class PaperHandler(Handler):
             return self._fetch_status_view([_pa(ref)])
 
         raise Unsupported(
-            f"unknown view {view!r} for kind='paper'",
+            f"unknown view {view!r} for the paper kind",
             options=list(_SUPPORTED_VIEWS),
             next=f"see precis-paper-help - try views: {', '.join(_SUPPORTED_VIEWS)}",
         )
@@ -12673,11 +12578,11 @@ class PaperHandler(Handler):
             body += render_next_section(
                 [
                     (
-                        f"get(id='{_pa(ref)}', view='toc')",
+                        f"{render_verb('get', None, id=str(_pa(ref)), view='toc')}",
                         "browse segments to find drillable claims",
                     ),
                     (
-                        "get(kind='skill', id='precis-citation-help')",
+                        'get {"path": "skill/get", "id": "precis-citation-help"}',
                         "how to file a verified citation",
                     ),
                 ]
@@ -12727,13 +12632,13 @@ class PaperHandler(Handler):
         if first_citation_id is not None:
             nav.append(
                 (
-                    f"get(kind='citation', id={first_citation_id})",
+                    f"{render_verb('get', 'citation', id=first_citation_id)}",
                     "read one citation's full record (the verifier's caveats too)",
                 )
             )
         nav.append(
             (
-                "get(kind='skill', id='precis-citation-help')",
+                'get {"path": "skill/get", "id": "precis-citation-help"}',
                 "the verifier-workflow agent surface",
             )
         )
@@ -12785,11 +12690,11 @@ class PaperHandler(Handler):
             body += render_next_section(
                 [
                     (
-                        f"get(id='{_pa(ref)}', view='bibliography')",
+                        f"{render_verb('get', None, id=str(_pa(ref)), view='bibliography')}",
                         "the INBOUND list — citations of this paper, not its own list",
                     ),
                     (
-                        "get(kind='semanticscholar', id='refs:<doi>')",
+                        'get {"path": "semanticscholar/get", "id": "refs:<doi>"}',
                         "an unheld paper's reference list via the S2 graph",
                     ),
                 ]
@@ -12816,11 +12721,11 @@ class PaperHandler(Handler):
         body += render_next_section(
             [
                 (
-                    f"get(id='{_pa(ref)}', view='toc')",
+                    f"{render_verb('get', None, id=str(_pa(ref)), view='toc')}",
                     "the reference section may not be segmented yet — browse the tail blocks",
                 ),
                 (
-                    "get(kind='semanticscholar', id='refs:<doi>')",
+                    'get {"path": "semanticscholar/get", "id": "refs:<doi>"}',
                     "the same paper's reference list via the S2 graph",
                 ),
             ]
@@ -12857,7 +12762,7 @@ class PaperHandler(Handler):
                 body += render_next_section(
                     [
                         (
-                            f"get(id='{p}', view='si')",
+                            f"{render_verb('get', None, id=str(p), view='si')}",
                             "the parent's own SI list",
                         ),
                     ]
@@ -12897,7 +12802,7 @@ class PaperHandler(Handler):
             body += render_next_section(
                 [
                     (
-                        f"put(kind='paper', id='{slug}', mode='fetch-si')",
+                        f"{render_verb('put', 'paper', id=str(slug), mode='fetch-si')}",
                         "queue an SI fetch for this paper",
                     ),
                 ]
@@ -12943,12 +12848,10 @@ class PaperHandler(Handler):
             body += render_next_section(
                 [
                     (
-                        f"put(kind='finding', title='<claim sentence>', "
-                        f"supporters=[{{'paper': '{_pa(ref)}', "
-                        "'source_handle': '<pc_id>'}])",
+                        f"{render_verb('put', 'finding', title='<claim sentence>', supporters=[{'paper': str(_pa(ref)), 'source_handle': '<pc_id>'}])}",
                         "mint a claim hub grounded in this paper — "
                         f"get a pc<id> chunk handle from "
-                        f"get(id='{_pa(ref)}', view='toc') or any chunk read",
+                        f"{render_verb('get', None, id=str(_pa(ref)), view='toc')} or any chunk read",
                     ),
                 ]
             )
@@ -12983,7 +12886,7 @@ class PaperHandler(Handler):
         body += render_next_section(
             [
                 (
-                    f"get(kind='finding', id='{hub_handles[0]}')",
+                    f"{render_verb('get', 'finding', id=str(hub_handles[0]))}",
                     "read one hub's full evidence graph",
                 ),
             ]
@@ -13023,8 +12926,7 @@ class PaperHandler(Handler):
             body += render_next_section(
                 [
                     (
-                        f"edit(kind='paper', id='{_pa(ref)}', "
-                        "authors=['Family, Given'])",
+                        f"{render_verb('edit', 'paper', id=str(_pa(ref)), authors=['Family, Given'])}",
                         "add the byline (one 'Family, Given [ORCID]' line per author)",
                     ),
                 ]
@@ -13074,8 +12976,7 @@ class PaperHandler(Handler):
         body += render_next_section(
             [
                 (
-                    f"edit(kind='paper', id='{_pa(ref)}', "
-                    "authors=['Family, Given M. [0000-0002-1825-0097]', ...])",
+                    f"{render_verb('edit', 'paper', id=str(_pa(ref)), authors=['Family, Given M. [0000-0002-1825-0097]'])}",
                     "correct the byline (human edits always win over a later "
                     "tier's re-resolution)",
                 ),
@@ -13142,7 +13043,7 @@ class PaperHandler(Handler):
         except Exception as exc:
             raise BadInput(
                 f"paper view='health': cannot read identifiers for {ref.slug}: {exc}",
-                next=f"get(id='{_pa(ref)}', view='bibtex')",
+                next=f"{render_verb('get', None, id=str(_pa(ref)), view='bibtex')}",
             ) from exc
 
         doi: str | None = None
@@ -13156,7 +13057,7 @@ class PaperHandler(Handler):
             raise BadInput(
                 f"paper view='health': no DOI on file for {slug} — "
                 "provenance checks require a DOI",
-                next=f"get(id='{_pa(ref)}', view='abstract')",
+                next=f"{render_verb('get', None, id=str(_pa(ref)), view='abstract')}",
             )
 
         # Inherit the mailto convention from settings, same as the
@@ -13298,13 +13199,13 @@ class PaperHandler(Handler):
                 if pc is not None:
                     nav.append(
                         (
-                            f"get(id='{pc}', extent='fisheye')",
+                            f"{render_verb('get', None, id=str(pc), extent='fisheye')}",
                             "read this passage with its surrounding context",
                         )
                     )
             nav.append(
                 (
-                    f"search(kind='{ref.kind}', q='your query', scope='{_pa(ref)}')",
+                    f"{render_verb('search', ref.kind, q='your query', scope=str(_pa(ref)))}",
                     "search inside this paper "
                     "(fused lexical+embedding) - usually beats paging",
                 )
@@ -13337,7 +13238,7 @@ class PaperHandler(Handler):
             )
             nav.append(
                 (
-                    f"get(id='{hint_id}')",
+                    f"{render_verb('get', None, id=str(hint_id))}",
                     f"next {n_next} chunks" if n_next > 1 else "next chunk",
                 )
             )
@@ -13346,14 +13247,14 @@ class PaperHandler(Handler):
         # focused reads above cover the local question).
         nav.append(
             (
-                f"get(id='{_pa(ref)}', view='toc')",
+                f"{render_verb('get', None, id=str(_pa(ref)), view='toc')}",
                 "see the full TOC" if not single_block else "map the whole paper",
             )
         )
         if self.spec.corpus_role == "evidence":
             nav.append(
                 (
-                    f"get(id='{_pa(ref)}', view='bibtex')",
+                    f"{render_verb('get', None, id=str(_pa(ref)), view='bibtex')}",
                     "get the BibTeX entry",
                 )
             )
@@ -13388,7 +13289,7 @@ class PaperHandler(Handler):
                     else f"{_pa(ref)}~{next_ord}"
                 )
                 lines = lines[:cut_end] + [
-                    f"… cut at PRECIS_MAX_BODY_BYTES — rest: get(id='{rest}')"
+                    f"… cut at PRECIS_MAX_BODY_BYTES — rest: {render_verb('get', None, id=str(rest))}"
                 ]
 
         body = "\n".join(lines).rstrip() + trailer
@@ -13673,7 +13574,7 @@ class PaperHandler(Handler):
         body += render_next_section(
             [
                 (
-                    f"search(kind='{self.spec.kind}', q='your topic')",
+                    f"{render_verb('search', self.spec.kind, q='your topic')}",
                     "find a specific paper by topic",
                 ),
                 (
@@ -13682,7 +13583,7 @@ class PaperHandler(Handler):
                     # the first one (same fix _paper_search.py's
                     # equivalent affordance already applies) so the
                     # advertised call actually executes.
-                    f"get(id='{_pa(refs[0])}')",
+                    f"{render_verb('get', None, id=str(_pa(refs[0])))}",
                     "open one paper from the list (paste any handle above)",
                 ),
             ]
@@ -13785,7 +13686,7 @@ class PaperHandler(Handler):
             body += render_next_section(
                 [
                     (
-                        f"search(kind='{kind}', q='your topic')",
+                        f"{render_verb('search', kind, q='your topic')}",
                         "drop the tag filter and search by topic instead",
                     ),
                 ]
@@ -13812,22 +13713,27 @@ class PaperHandler(Handler):
                 browse_args["ids"] = ids
             if sort is not None:
                 browse_args["sort"] = sort
-            extras = f", args={browse_args!r}" if browse_args else ""
             next_ops.append(
                 (
                     # Echo the caller's tag spellings, not the
                     # normalized filter — ``~``/``=OPEN:`` emissions
                     # don't parse back, so replaying them refused the
                     # continuation outright (gr802627 review).
-                    f"search(kind='{kind}', "
-                    f"tags={list(tags) if tags else None!r}, "
-                    f"page_size={min(100, page_size * 2)}{extras})",
+                    f"{
+                        render_verb(
+                            'search',
+                            kind,
+                            tags=list(tags) if tags else None,
+                            page_size=min(100, page_size * 2),
+                            args=browse_args,
+                        )
+                    }",
                     "see more entries (raise page_size)",
                 )
             )
         next_ops.append(
             (
-                f"get(id='{_pa(refs[0])}')",
+                f"{render_verb('get', None, id=str(_pa(refs[0])))}",
                 f"open one {kind} from the list (paste any handle above)",
             )
         )
@@ -14119,7 +14025,7 @@ def _retraction_banner(ref: Ref) -> str | None:
     doi = (ref.meta or {}).get("doi") if ref.meta else None
     if doi:
         parts.append(
-            f"— see `get(kind='provenance', id={str(doi)!r})` for the full notice."
+            f"— see `{render_verb('get', 'provenance', id=str(doi))}` for the full notice."
         )
     else:
         parts.append("— see the provenance handler for the full notice.")
@@ -14255,7 +14161,7 @@ def _is_journal_template_heading(title: str) -> bool:
 def _existing_paper_authors_hint(ref_id: int, authors: list[dict[str, Any]]) -> str:
     return (
         "(supplied authors not applied to the existing paper; "
-        f"edit(kind='paper', id='pa{ref_id}', authors={authors!r}) "
+        f"{render_verb('edit', 'paper', id=f'pa{ref_id}', authors=authors)} "
         "to change its byline)"
     )
 
@@ -14268,7 +14174,7 @@ def _render_tracked_paper(ref: Ref) -> str:
     line = f"\n→ {where}: {handle}"
     if title and title.lower() != "paper":
         line += f" — {title[:120]}"
-    return line + f"\n  get(id='{handle}') to read it"
+    return line + f"\n  {render_verb('get', None, id=str(handle))} to read it"
 
 
 def _render_citation_candidates(citation: str, cands: list[dict[str, Any]]) -> str:
@@ -14292,12 +14198,12 @@ def _render_citation_candidates(citation: str, cands: list[dict[str, Any]]) -> s
         return summary + render_next_section(
             [
                 (
-                    "search(kind='paper', args={'title': '<title>'})",
+                    'search {"t": "paper", "title": "<title>"}',
                     "the paper may already be held",
                 ),
                 (
-                    "search(kind='semanticscholar', q='<title>')",
-                    "find the DOI, then put(kind='paper', args={'doi': '<doi>'})",
+                    'search {"t": "semanticscholar", "q": "<title>"}',
+                    'find the DOI, then create {"path": "paper/put", "doi": "<doi>"}',
                 ),
             ]
         )
@@ -14313,7 +14219,7 @@ def _render_citation_candidates(citation: str, cands: list[dict[str, Any]]) -> s
             f"{c['title']}"
         )
     lines.append(
-        f"Pick one: put(kind='paper', args={{'doi': '{cands[0]['doi']}'}})  "
+        f"Pick one: {render_verb('put', 'paper', doi=str(cands[0]['doi']))}  "
         "(substitute the right DOI)"
     )
     return "\n".join(lines)
@@ -14344,7 +14250,7 @@ def resolve_paper_slug(
         if ref is None or ref.kind != kind:
             raise NotFound(
                 f"{kind} id={ref_id} not found",
-                next=f"search(kind='{kind}', q='...') to find existing",
+                next=f"{render_verb('search', kind, q='...')} to find existing",
             )
         return ref.slug or str(ref_id), ref_id
     raw_id = _maybe_resolve_doi(store, str(id), kind=kind)
@@ -14359,7 +14265,7 @@ def resolve_paper_slug(
         store,
         kind=kind,
         id=slug,
-        next_hint=(f"search(kind='{kind}', q='...') to find existing slugs"),
+        next_hint=(f"{render_verb('search', kind, q='...')} to find existing slugs"),
         options=lambda: _suggest_paper_slugs(slug, store=store, kind=kind),
     )
     return ref.slug or str(ref.id), ref.id
@@ -14433,13 +14339,13 @@ def _maybe_resolve_doi(store: Store, raw: str, *, kind: str = "paper") -> str:
 
             ident = normalize_doi(base) or base
         mint = {
-            "doi": f"put(kind='paper', args={{'doi': {ident!r}}})",
-            "arxiv": f"put(kind='paper', args={{'arxiv': '{ident}'}})",
-            "s2": f"put(kind='paper', args={{'identifier': 's2:{ident}'}})",
-            "pubmed": f"put(kind='paper', args={{'identifier': 'pubmed:{ident}'}})",
+            "doi": f"{render_verb('put', 'paper', doi=ident)}",
+            "arxiv": f"{render_verb('put', 'paper', arxiv=str(ident))}",
+            "s2": f"{render_verb('put', 'paper', identifier=f's2:{ident}')}",
+            "pubmed": f"{render_verb('put', 'paper', identifier=f'pubmed:{ident}')}",
         }.get(
             scheme,
-            "put(kind='paper', title='<title>')",
+            'create {"path": "paper/put", "title": "<title>"}',
         )
         # Keep each action separate so a caller that may not write can
         # retain the search when the acquisition calls drop. Each write
@@ -14456,16 +14362,22 @@ def _maybe_resolve_doi(store: Store, raw: str, *, kind: str = "paper") -> str:
             nxt.append(mint)
         if _kind_write_permitted("finding"):
             nxt.append(
-                "put(kind='finding', title='<short claim>', "
-                "body='<claim>', "
-                f"args={{'wants': [{{{scheme!r}: {ident!r}}}], "
-                "'provenance': '<chunk you read the claim in>'})"
+                f"{
+                    render_verb(
+                        'put',
+                        'finding',
+                        title='<short claim>',
+                        body='<claim>',
+                        wants=[{scheme: ident}],
+                        provenance='<chunk you read the claim in>',
+                    )
+                }"
             )
         # The search offer names the requested kind, not always paper:
         # a ``read:cfp`` / ``read:datasheet`` token cannot run a paper
         # search, and every caller wants the corpus it asked for
         # (gr790191 review).
-        nxt.append(f"search(kind='{kind}', q='<title>')")
+        nxt.append(f"{render_verb('search', kind, q='<title>')}")
         raise NotFound(
             f"paper with {scheme.upper()} {base!r} not ingested",
             next=nxt,
@@ -14552,7 +14464,7 @@ def _kind_read_permitted(kind: str) -> bool:
 def _paper_job_follow_up(job_id: int | None) -> str:
     """Gate the job link on job read permission (gr816119)."""
     if job_id is not None and _kind_read_permitted("job"):
-        return f"Watch: get(kind='job', id={job_id})."
+        return f"Watch: {render_verb('get', 'job', id=job_id)}."
     return "Retry the paper read in a few minutes."
 
 
@@ -14581,15 +14493,15 @@ def _viewed_doi_not_held(raw: str, *, view: Any, kind: str) -> Response | None:
     if _paper_write_permitted():
         offers = [
             (
-                f"get(kind='paper', id={doi!r})",
+                f"{render_verb('get', 'paper', id=doi)}",
                 "queue a bounded ingest, then retry this read",
             ),
-            (f"put(kind='paper', args={{'doi': {doi!r}}})", "mint the stub directly"),
+            (f"{render_verb('put', 'paper', doi=doi)}", "mint the stub directly"),
         ]
     else:
         offers = [
             (
-                f"search(kind='{kind}', q='<title>')",
+                f"{render_verb('search', kind, q='<title>')}",
                 "find an edition already held",
             )
         ]
@@ -14633,20 +14545,18 @@ def _batch_paper_miss(raw: str, *, kind: str = "paper") -> str:
         # door instead of a refused recipe (gr790191 review). The
         # search names the requested kind — a ``read:cfp`` /
         # ``read:datasheet`` token cannot run a paper search.
-        return f"{raw}  not ingested — search(kind='{kind}', q='<title>')"
+        return f"{raw}  not ingested — {render_verb('search', kind, q='<title>')}"
     if kind == "paper":
         # The viewless get itself queues the ingest (gr819220) — the
         # cheapest door is the retry the caller was already making.
         return (
             f"{raw}  not ingested — request with a viewless "
-            f"get(kind='paper', id={doi!r}) or "
-            f"put(kind='paper', args={{'doi': {doi!r}}})"
+            f"{render_verb('get', 'paper', id=doi)} or "
+            f"{render_verb('put', 'paper', doi=doi)}"
         )
     # cfp/datasheet: a paper_ingest stub never satisfies their read —
     # keep the direct mint offer the resolver's hint also leads with.
-    return (
-        f"{raw}  not ingested — request with put(kind='paper', args={{'doi': {doi!r}}})"
-    )
+    return f"{raw}  not ingested — request with {render_verb('put', 'paper', doi=doi)}"
 
 
 def _queue_explicit(args: dict[str, Any] | None) -> bool:
@@ -14744,7 +14654,7 @@ def _queue_doi_ingest(
                 + render_next_section(
                     [
                         (
-                            f"get(kind='paper', id='pa{tomb}', view='retired')",
+                            f"{render_verb('get', 'paper', id=f'pa{tomb}', view='retired')}",
                             "read the tombstone",
                         )
                     ]
@@ -14776,9 +14686,9 @@ def _queue_doi_ingest(
         return Response(
             body=(
                 f"paper with DOI {doi!r} not ingested; daily get-queue "
-                "cap reached — resubmit with args={'queue': 'explicit'} "
+                'cap reached — resubmit with "queue": "explicit" '
                 "to queue it anyway, or "
-                f"put(kind='paper', args={{'doi': {doi!r}}}) to mint the stub directly"
+                f"{render_verb('put', 'paper', doi=doi)} to mint the stub directly"
             )
         )
     if outcome.state == "blocked":
@@ -14790,7 +14700,7 @@ def _queue_doi_ingest(
             render_next_section(
                 [
                     (
-                        f"get(kind='job', id={outcome.job_id})",
+                        f"{render_verb('get', 'job', id=outcome.job_id)}",
                         "see the failed ingest attempt",
                     )
                 ]
@@ -14821,7 +14731,7 @@ def _queue_doi_ingest(
         render_next_section(
             [
                 (
-                    f"get(kind='job', id={outcome.job_id})",
+                    f"{render_verb('get', 'job', id=outcome.job_id)}",
                     "check the ingest job",
                 )
             ]
@@ -14954,7 +14864,7 @@ def _retire_blockers(conn: Any, ref: Ref) -> list[str]:
                 )
             )
             + " — move each redirect to another survivor first "
-            "(edit(args={'redirect_to': <other pa<M>>}) on the tombstone)"
+            '(create {"path": "paper/edit", "id": "<pa<M>>", "redirect_to": "<other pa<M>>"} on the tombstone)'
         )
     if citers:
         blockers.append(
@@ -15063,7 +14973,7 @@ def _parse_paper_id(
             "specific to numeric kinds (memory/todo/anki/...)",
             next=(
                 f"{kind} doesn't accept '/recent' - use the bare list shape: "
-                f"get(kind='{kind}')"
+                f"{render_verb('get', kind)}"
             ),
         )
     m = _SLUG_RE.match(raw)

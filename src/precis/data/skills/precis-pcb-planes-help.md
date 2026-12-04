@@ -33,9 +33,9 @@ board per design.
 
 The 2026-10-23 ruling is **no flood fill by default**: copper area comes
 from routed traces or authored pours. A board that wants a pour authors
-one with `put(args={'op':'plane_net', ...})`,
-`put(args={'op':'stackup', ...})`, or
-`args={'op':'stackup','preset':'4l-two-sided'}` for the hybrid that pours
+one with `create {"path": "pcb/put", "id": "<id>", "op": "plane_net"}`,
+`create {"path": "pcb/put", "id": "<id>", "op": "stackup"}`, or
+`op="stackup"` with `preset="4l-two-sided"` for the hybrid that pours
 every layer. On a board whose front is spoken for, opening an inner
 signal layer is usually the difference between routing and not.
 
@@ -57,14 +57,10 @@ netlist.
 ## Read plane state — `view='planes'`, `view='stackup'`
 
 ```python
-get(
-    kind="pcb", id="s", view="planes"
-)  # authored plane assignments (op='plane_net', or an import's pour-carried
+get {"path": "pcb/get", "id": "s", "view": "planes"}  # authored plane assignments (op='plane_net', or an import's pour-carried
 #  net — a board-covering source fill lands the same row) — which nets are
 #  plane-served
-get(
-    kind="pcb", id="s", view="stackup"
-)  # every layer in order: role, plane net, routable, the unroutable nets
+get {"path": "pcb/get", "id": "s", "view": "stackup"}  # every layer in order: role, plane net, routable, the unroutable nets
 ```
 
 Related: [[precis-pcb-help]] (author and read the design),

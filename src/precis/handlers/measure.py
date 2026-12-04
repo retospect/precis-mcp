@@ -41,6 +41,7 @@ A measure has no neighbourhood, so the fisheye ladder is ``Unsupported``.
 
 from __future__ import annotations
 
+import json
 import re
 import shlex
 from datetime import UTC, datetime
@@ -57,6 +58,7 @@ from precis.handlers._measure_write import (
     flag_lines,
 )
 from precis.handlers._put_preview import DRY_RUN_HEADER
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import ArgsSpec, Handler, KindSpec, tolerates_extra_kwargs
 from precis.response import Response
 from precis.store._measures_ops import ANY_YEAR, ConditionFilter
@@ -169,7 +171,7 @@ def _write_dry(flag: Any, nested: Any) -> str | None:
     deep = normalize_dry_run(nested)
     if flag is not None and nested is not None and (top is None) != (deep is None):
         raise BadInput(
-            f"dry_run={flag!r} and args={{'dry_run': {nested!r}}} disagree — "
+            f'dry_run={flag!r} and "dry_run": {json.dumps(nested, ensure_ascii=False, default=str)} disagree — '
             "the preview flag is one argument",
             next="pass dry_run=True once — top-level or inside args=",
         )
@@ -192,12 +194,12 @@ class MeasureHandler(Handler):
             "One sourced number per row, about any subject (a paper, a material, a "
             "model...): the printed literal, the value stored in SI and shown in "
             "the measurand's display unit, its input conditions, tier, anchor "
-            "and reviews. get(kind='measure', id=12) reads one row; "
-            "search(kind='measure', property='measurand/faradaic-efficiency', "
-            "min=90, q='product=NH3 potential<-0.5 V', unit='%') filters by "
+            'and reviews. get {"path": "measure/get", "id": 12} reads one row; '
+            'search {"t": "measure", "property": "measurand/faradaic-efficiency", "min": 90, "q": "product=NH3 potential<-0.5 V", "unit": "%"}'
+            " filters by "
             "measurand, numeric range (in unit=) and the run's conditions. "
             "put writes one run (text=literal, meta={measurand, subject, anchor}, "
-            "items=[inputs]); edit(review=, verdict=) records a ledger review; "
+            'items=[inputs]); create {"path": "measure/edit", "review": "<review>", "verdict": "<verdict>"} records a ledger review; '
             "rows are append-only. See precis-measure-help."
         ),
         supports_get=True,
@@ -226,7 +228,7 @@ class MeasureHandler(Handler):
             return measure_id
         raise BadInput(
             f"measure id must be an integer or an mx handle, got {raw!r}",
-            next="get(kind='measure', id=12) — ids come from search(kind='measure', ...)",
+            next='get {"path": "measure/get", "id": 12} — ids come from search {"t": "measure"}',
         )
 
     def _taxon(self, spec: str) -> tuple[int, dict[str, Any]]:
@@ -237,7 +239,7 @@ class MeasureHandler(Handler):
         if ref is None:
             raise NotFound(
                 f"no taxon {spec!r}",
-                next="search(kind='taxon', q='...') to find the measurand, then use its handle",
+                next='search {"t": "taxon", "q": "..."} to find the measurand, then use its handle',
             )
         return ref_id, dict(ref.meta or {})
 
@@ -254,7 +256,7 @@ class MeasureHandler(Handler):
         raise Unsupported(
             "a measure is a row of a run, not a node: it has no neighbourhood "
             "to fish-eye",
-            next="get(kind='measure', id=N) reads the row with its conditions "
+            next='get {"path": "measure/get", "id": "<N>"} reads the row with its conditions '
             "and anchor; fish-eye the paper or the quest instead",
         )
 
@@ -269,13 +271,13 @@ class MeasureHandler(Handler):
             if is_eye_view(view):
                 return self.eye(id=id, extent=view)
             raise BadInput(
-                f"kind='measure' has no view {view!r}",
-                next="get(kind='measure', id=N) — the one view",
+                f"the measure kind has no view {view!r}",
+                next='get {"path": "measure/get", "id": "<N>"} — the one view',
             )
         if id is None or (isinstance(id, str) and not id.strip()):
             raise BadInput(
-                "get(kind='measure') needs id=<measures.id>",
-                next="search(kind='measure', property='<measurand>') lists rows with their ids",
+                'get {"path": "measure/get"} needs id=<measures.id>',
+                next='search {"t": "measure", "property": "<measurand>"} lists rows with their ids',
             )
         return Response(
             body=self._render_row(
@@ -498,8 +500,7 @@ class MeasureHandler(Handler):
                 raise BadInput(
                     "mode='recheck' writes nothing — it does not combine "
                     "with text/meta/items/id",
-                    next="put(kind='measure', mode='recheck', "
-                    "args={'papers': [<id>, …]})",
+                    next='create {"path": "measure/put", "mode": "recheck", "papers": ["<id>"]}',
                 )
             from precis.extract import recheck as _recheck
 
@@ -510,8 +511,8 @@ class MeasureHandler(Handler):
                     extras["dry_run"]
                 ):
                     raise BadInput(
-                        f"dry_run={dry_run!r} and args={{'dry_run': "
-                        f"{extras['dry_run']!r}}} disagree — the preview flag "
+                        f'dry_run={dry_run!r} and "dry_run": {json.dumps(extras["dry_run"], ensure_ascii=False, default=str)}'
+                        f" disagree — the preview flag "
                         "is one argument",
                         next="pass dry_run= once, top-level or inside args=",
                     )
@@ -521,8 +522,7 @@ class MeasureHandler(Handler):
             if not isinstance(raw_papers, (list, tuple)) or not raw_papers:
                 raise BadInput(
                     "measure recheck needs args={'papers': [<paper id or pa<id>>, …]}",
-                    next="put(kind='measure', mode='recheck', "
-                    "args={'papers': ['pa452964']})",
+                    next='create {"path": "measure/put", "mode": "recheck", "papers": ["pa452964"]}',
                 )
             dry = _recheck_dry(extras.get("dry_run", True))
             detail = extras.get("detail", False)
@@ -550,18 +550,18 @@ class MeasureHandler(Handler):
             if result["refused"] and dry:
                 lines.append(
                     "dry run — nothing changed; re-run with "
-                    "args={'dry_run': False} to record rejected reviews"
+                    '"dry_run": false to record rejected reviews'
                 )
             return Response(body="\n".join(lines))
         if mode is not None:
             raise BadInput(
-                f"put(kind='measure') has no mode {mode!r}",
+                f'create {{"path": "measure/put"}} has no mode {mode!r}',
                 next="omit mode= for a write, or mode='recheck' for the "
                 "extraction-guard recheck",
             )
         if id is not None and str(id).strip():
             raise BadInput(
-                "put(kind='measure') writes a new run; it takes no id=. Rows are "
+                'create {"path": "measure/put"} writes a new run; it takes no id=. Rows are '
                 "append-only",
                 next="to correct a row, put the corrected number with "
                 "meta={'supersedes': <mx id>, ...} (same measurand, subject and label)",
@@ -572,9 +572,9 @@ class MeasureHandler(Handler):
         if rest:
             raise BadInput(
                 f"args= keys {rest} belong to mode='recheck'; a run write "
-                "takes only args={'dry_run': ...}",
-                next="put(kind='measure', mode='recheck', args={'papers': "
-                "[<id>, …]}) for the recheck door",
+                'takes only "dry_run": "<dry_run>"',
+                next='create {"path": "measure/put", "mode": "recheck", "papers": ["<id>"]}'
+                " for the recheck door",
             )
         parsed = RunParser(self.store, lambda spec: self._taxon(spec)[0]).run(
             text, meta, items
@@ -697,37 +697,32 @@ class MeasureHandler(Handler):
                     {*touched, *(k for k, v in (("text", text), ("meta", meta)) if v)}
                 )
             raise BadInput(
-                "a measure row is append-only: edit(kind='measure') records a "
+                'a measure row is append-only: create {"path": "measure/edit"} records a '
                 "review and changes nothing else"
                 + (f" (got {', '.join(touched)})" if touched else ""),
                 next="to correct a number put the corrected run with "
-                "meta={'supersedes': <mx id>, ...}; to review: edit(kind='measure', "
-                "id=N, review='model', verdict='approved'|'rejected', "
-                "meta={'model': '<model id>'}, text='<why>')",
+                'meta={\'supersedes\': <mx id>, ...}; to review: create {"path": "measure/edit", "id": "<N>", "review": "model", "verdict": "<approved|rejected>", "meta": {"model": "<model id>"}, "text": "<why>"}',
             )
         if id is None or (isinstance(id, str) and not id.strip()):
             raise BadInput(
-                "edit(kind='measure', review=...) needs id=<measure id or mx handle>",
-                next="search(kind='measure', property='<measurand>') lists rows with ids",
+                'create {"path": "measure/edit", "review": "<review>"} needs id=<measure id or mx handle>',
+                next='search {"t": "measure", "property": "<measurand>"} lists rows with ids',
             )
         if review not in ("human", "model"):
             raise BadInput(
                 f"review= names the reviewer's kind, 'human' or 'model', got {review!r}",
-                next="edit(kind='measure', id=N, review='model', verdict='approved', "
-                "meta={'model': '<model id>'})",
+                next='create {"path": "measure/edit", "id": "<N>", "review": "model", "verdict": "approved", "meta": {"model": "<model id>"}}',
             )
         if verdict is None:
             raise BadInput(
                 "a review needs verdict='approved' or verdict='rejected'; it has "
                 "no default",
-                next="edit(kind='measure', id=N, review='model', verdict='approved', "
-                "meta={'model': '<model id>'})",
+                next='create {"path": "measure/edit", "id": "<N>", "review": "model", "verdict": "approved", "meta": {"model": "<model id>"}}',
             )
         if verdict not in ("approved", "rejected"):
             raise BadInput(
                 f"verdict {verdict!r} is not approved or rejected",
-                next="edit(kind='measure', id=N, review='model', verdict='rejected', "
-                "text='the literal is not in the chunk')",
+                next='create {"path": "measure/edit", "id": "<N>", "review": "model", "verdict": "rejected", "text": "the literal is not in the chunk"}',
             )
         extra = sorted(set(meta or {}) - {"model", "version", "actor"})
         if extra:
@@ -759,8 +754,8 @@ class MeasureHandler(Handler):
                 raise BadInput(
                     f"a human review has no model (got meta.model={model!r}); "
                     "a model review is review='model'",
-                    next="edit(kind='measure', id=N, review='model', ..., "
-                    "meta={'model': '<model id>'})",
+                    next='create {"path": "measure/edit", "id": "<N>", "review": "model", '
+                    '"verdict": "<verdict>", "meta": {"model": "<model id>"}}',
                 )
             if named is not None:
                 actor = named.strip()
@@ -770,15 +765,13 @@ class MeasureHandler(Handler):
             if model is None:
                 raise BadInput(
                     "a model review must name its model",
-                    next="edit(kind='measure', id=N, review='model', "
-                    "verdict='approved', meta={'model': '<your model id>'})",
+                    next='create {"path": "measure/edit", "id": "<N>", "review": "model", "verdict": "approved", "meta": {"model": "<your model id>"}}',
                 )
             if named is not None:
                 raise BadInput(
                     "meta.actor names the person for review='human'; a model "
                     "review's actor is the calling session",
-                    next="edit(kind='measure', id=N, review='human', "
-                    "meta={'actor': 'reto'})",
+                    next='create {"path": "measure/edit", "id": "<N>", "review": "human", "meta": {"actor": "reto"}}',
                 )
 
         measure_id = self._coerce_id(id)
@@ -805,7 +798,7 @@ class MeasureHandler(Handler):
     def _scope_ref(self, raw: Any, kind: str) -> int:
         """Resolve a scope without letting a foreign kind widen the search."""
         key = "paper" if kind == "paper" else "serves"
-        hint = f"search(kind='measure', args={{'{key}': '{kind}:<id>'}})"
+        hint = f"{render_verb('search', 'measure', **{str(key): f'{kind}:<id>'})}"
         if isinstance(raw, bool) or not isinstance(raw, (str, int)):
             raise BadInput(f"{kind} scope needs a handle or id", next=hint)
         text = str(raw).strip()
@@ -857,7 +850,7 @@ class MeasureHandler(Handler):
         if (min is not None or max is not None) and taxon_id is None:
             raise BadInput(
                 "min=/max= need property=: a bound is a number in the measurand's unit",
-                next="search(kind='measure', property='measurand/bond-length', min=1.4, unit='Å')",
+                next='search {"t": "measure", "property": "measurand/bond-length", "min": 1.4, "unit": "Å"}',
             )
         if min is not None and max is not None and min > max:
             raise BadInput(
@@ -878,10 +871,9 @@ class MeasureHandler(Handler):
             and serving is None
         ):
             raise BadInput(
-                "search(kind='measure') needs property=, or q= with condition terms "
-                "or subject words, or args={'paper': ...} / {'serves': ...}",
-                next="search(kind='measure', property='measurand/faradaic-efficiency', "
-                "min=90, unit='%', q='product=NH3')",
+                'search {"t": "measure"} needs property=, or q= with condition terms '
+                'or subject words, or "paper": "<paper>" / {\'serves\': ...}',
+                next='search {"t": "measure", "property": "measurand/faradaic-efficiency", "min": 90, "unit": "%", "q": "product=NH3"}',
             )
         min_si = self._to_si(min, unit, taxon_meta)
         max_si = self._to_si(max, unit, taxon_meta)

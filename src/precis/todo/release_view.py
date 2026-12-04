@@ -35,6 +35,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from precis.errors import BadInput
+from precis.mcpd.verbcall import render_verb
 from precis.plans import release as _release
 from precis.plans.gates import read_ci_verdicts, read_prod_head
 from precis.plans.nodes import DISPATCH_HOLD_KEY
@@ -520,13 +521,13 @@ def render_release(
     if root is None:
         raise BadInput(
             f"td{ref_id} is not in a release pass (no release-pass root above it)",
-            next=f"get(kind='todo', id={ref_id}, view='tree') reads any todo's subtree",
+            next=f"{render_verb('get', 'todo', id=ref_id, view='tree')} reads any todo's subtree",
         )
     rows = _subtree(store, root)
     if not any(r["id"] == root for r in rows):
         raise BadInput(
             f"the release pass td{root} above td{ref_id} is retired",
-            next="search(kind='todo', tags=['release-pass']) lists the passes",
+            next='search {"t": "todo", "tags": ["release-pass"]} lists the passes',
         )
     todo_ids = [r["id"] for r in rows if r["kind"] == "todo"]
     statuses = views._status_of_many(store, [r["id"] for r in rows])
@@ -672,8 +673,14 @@ def render_release(
     body = "\n".join(lines)
     body += render_next_section(
         [
-            (f"get(kind='todo', id={root}, view='tree')", "the whole pass subtree"),
-            (f"get(kind='todo', id={root}, view='meta')", "the stored release record"),
+            (
+                f"{render_verb('get', 'todo', id=root, view='tree')}",
+                "the whole pass subtree",
+            ),
+            (
+                f"{render_verb('get', 'todo', id=root, view='meta')}",
+                "the stored release record",
+            ),
         ]
     )
     return Response(body=body)

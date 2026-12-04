@@ -2,12 +2,12 @@
 id: precis-folder-help
 family: files
 title: precis — the folder kind (placement for authored artifacts)
-summary: kind='folder' — single-parent containers for what you MAKE (draft, structure, cad, todo roots); place via link(rel='parent'); search(folder=...) scopes to a subtree; papers/memories stay out
+summary: the folder kind — single-parent containers for what you MAKE (draft, structure, cad, todo roots); place via the link relation 'parent'; search {"folder": "<folder>"} scopes to a subtree; papers/memories stay out
 answers:
   - how do I organize drafts, structures, and CADs into folders?
   - how do I scope a search to just one folder's subtree?
   - what's the reserved 'parent' relation for placing something into a folder?
-applies-to: kind='folder'; link(rel='parent') on draft/structure/cad/todo; search(folder=...)
+applies-to: folder/put, folder/get, folder/delete; draft/link, structure/link, cad/link and todo/link with rel 'parent'; search {"folder": "<folder>"}
 tags: workflow, verbs
 kinds: folder, draft, structure, cad, todo
 status: active
@@ -15,7 +15,7 @@ status: active
 
 # precis-folder-help — the `folder` kind
 
-Project prose lives in the memory mesh: find the project hub with `search(kind='memory', tags=['project:<slug>'])`, then read its navigation links. Write linked memories or the bound draft; file kinds are import/export only. `meta.workspace` is the export home. Compile/export a draft only when requested. See [[precis-memory-help]] and [[precis-draft-help]].
+Project prose lives in the memory mesh: find the project hub with `search {"t": "memory", "tags": ["project:<slug>"]}`, then read its navigation links. Write linked memories or the bound draft; file kinds are import/export only. `meta.workspace` is the export home. Compile/export a draft only when requested. See [[precis-memory-help]] and [[precis-draft-help]].
 
 A **folder** is an organizational container (ADR 0045): a plain
 numeric ref whose children are the live refs pointing at it via
@@ -39,11 +39,11 @@ seen everything under X?" and for orienting at the start of a task.
 ## Verbs
 
 ```python
-put(kind='folder', text='Hardware')                    # create
-get(kind='folder')                                     # the whole folder tree
-get(kind='folder', id=12)                              # path + contents
-get(kind='folder', id=12, view='tree')                 # full subtree (all kinds)
-delete(kind='folder', id=12)                           # refused while non-empty
+create {"path": "folder/put", "text": "Hardware"}                    # create
+get {"path": "folder/get"}                                     # the whole folder tree
+get {"path": "folder/get", "id": 12}                              # path + contents
+get {"path": "folder/get", "id": 12, "view": "tree"}                 # full subtree (all kinds)
+destroy {"path": "folder/delete", "id": 12}                           # refused while non-empty
 ```
 
 ## Placing artifacts — the reserved `parent` relation
@@ -54,12 +54,12 @@ delete(kind='folder', id=12)                           # refused while non-empty
 folder**.
 
 ```python
-link(kind='draft',     id='<slug>', target='folder:12', rel='parent')
-link(kind='structure', id='<slug>', target='folder:12', rel='parent')
-link(kind='cad',       id='<slug>', target='folder:12', rel='parent')
-link(kind='todo',      id=42,       target='folder:12', rel='parent')  # strategic roots only
-link(kind='folder',    id=13,       target='folder:12', rel='parent')  # nest
-link(kind='<any>',     id=...,      rel='parent', mode='remove')       # unfile
+create {"path": "draft/link", "id": "<slug>", "target": "folder:12", "rel": "parent"}
+create {"path": "structure/link", "id": "<slug>", "target": "folder:12", "rel": "parent"}
+create {"path": "cad/link", "id": "<slug>", "target": "folder:12", "rel": "parent"}
+create {"path": "todo/link", "id": 42, "target": "folder:12", "rel": "parent"}  # strategic roots only
+create {"path": "folder/link", "id": 13, "target": "folder:12", "rel": "parent"}  # nest
+create {"path": "cad/link", "id": "<slug>", "rel": "parent", "mode": "remove"}  # unfile (any filed kind)
 ```
 
 Rules:
@@ -84,9 +84,9 @@ Rules:
 `fo<N>` handle, or the folder's unique name.
 
 ```python
-search(q='relaxation cache', folder=12)          # everything about X, in here
-search(kind='draft', q='intro', folder='Hardware')
-search(tags=['throwaway'], folder=12)            # tags-only sweep, scoped
+search {"q": "relaxation cache", "folder": 12}          # everything about X, in here
+search {"t": "draft", "q": "intro", "folder": "Hardware"}
+search {"tags": ["throwaway"], "folder": 12}            # tags-only sweep, scoped
 ```
 
 A folder-scoped search always runs through the cross-kind fan-out

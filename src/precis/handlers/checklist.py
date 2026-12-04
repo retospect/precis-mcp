@@ -67,6 +67,7 @@ from precis.errors import (
 from precis.format import render_agent_table
 from precis.handlers._links_render import render_links_section, render_links_view
 from precis.handlers._memory_link_receipt import MentionSync, unresolved_notices
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import Handler, KindSpec
 from precis.response import Response
 from precis.store import Ref
@@ -133,11 +134,11 @@ class ChecklistHandler(Handler):
         title="Checklist",
         description=(
             "A named, versioned check ledger — Checklist-Manifesto-style "
-            "argued gates. put(id=<name>, items=[{'name':..., "
-            "'prevents':'the failure this catches', 'severity':"
-            "'blocking'|'advisory', 'decidability':'tool'|'judgment', "
-            "'phase':..., 'applies':..., 'body':...}]) creates a local "
-            "checklist. edit(id=<name>, op=..., ...) covers add_item, "
+            "argued gates. "
+            'create {"path": "checklist/put", "id": "<name>", "items": [{"name": "<name>", "prevents": "the failure this catches", "severity": "<blocking|advisory>", "decidability": "<tool|judgment>", "phase": "<phase>", "applies": "<applies>", "body": "<body>"}]} '
+            "creates a local checklist. "
+            'create {"path": "checklist/edit", "id": "<name>", "op": "<op>"} '
+            "covers add_item, "
             "retire_item, verdict, forget, add_note, remove_note, assign, "
             "unassign — op='add_item'/'retire_item' on a shipped item rev "
             "is REJECTED (add a local item or file a gripe instead). "
@@ -151,14 +152,17 @@ class ChecklistHandler(Handler):
             "consumed inputs it re-derives against (a bumped input marks "
             "it stale). op='forget' drops the live machine-origin "
             "verdicts on target= — item=/consumed= narrow it; human "
-            "verdicts are kept. get(id=<name>) "
-            "renders the definition; get(id=<name>, target='<kind>:<id>') "
+            "verdicts are kept. "
+            'get {"path": "checklist/get", "id": "<name>"} '
+            "renders the definition; "
+            'get {"path": "checklist/get", "id": "<name>", "target": "<kind>:<id>"} '
             "the per-target status view (not checked / stale / live tool "
             "result / verdict per item, then the argument threads — an "
             "unassigned target says so, never empty-clean); "
-            "get(target=...) lists the checklists that apply. "
-            "search(q=...) matches checklist names. link(id=<name>, "
-            "target=<handle>, rel='derived-from') records definition provenance. See "
+            'get {"path": "checklist/get", "target": "<target>"} lists the checklists that apply. '
+            'search {"t": "checklist", "q": "<q>"} matches checklist names. '
+            'create {"path": "checklist/link", "id": "<name>", '
+            '"target": "<handle>", "rel": "derived-from"} records definition provenance. See '
             "precis-checklist-help."
         ),
         supports_get=True,
@@ -255,11 +259,9 @@ class ChecklistHandler(Handler):
     ) -> Response:
         if id is None or not str(id).strip():
             raise BadInput(
-                "put(kind='checklist') requires id=<name>",
+                'create {"path": "checklist/put"} requires id=<name>',
                 next=(
-                    "put(kind='checklist', id='my-checklist', items=["
-                    "{'name': 'item-one', 'prevents': "
-                    "'what breaks if this is skipped'}])"
+                    'create {"path": "checklist/put", "id": "my-checklist", "items": [{"name": "item-one", "prevents": "what breaks if this is skipped"}]}'
                 ),
             )
         name = str(id).strip()
@@ -267,16 +269,15 @@ class ChecklistHandler(Handler):
             raise BadInput(
                 f"checklist {name!r} already exists",
                 next=(
-                    f"edit(kind='checklist', id={name!r}, op='add_item', "
-                    "item=..., prevents=...) to add items to it"
+                    f"{render_verb('edit', 'checklist', id=name, op='add_item', item='<item>', prevents='<prevents>')}"
+                    " to add items to it"
                 ),
             )
         if items is not None and not isinstance(items, list):
             raise BadInput(
-                "put(kind='checklist') items= must be a list of dicts",
+                'create {"path": "checklist/put"} items= must be a list of dicts',
                 next=(
-                    "put(kind='checklist', id=<name>, items=[{'name': "
-                    "'item-one', 'prevents': 'what breaks if skipped'}])"
+                    'create {"path": "checklist/put", "id": "<name>", "items": [{"name": "item-one", "prevents": "what breaks if skipped"}]}'
                 ),
             )
         payloads = [_validate_item_payload(raw) for raw in (items or [])]
@@ -341,19 +342,19 @@ class ChecklistHandler(Handler):
     ) -> Response:
         if id is None or not str(id).strip():
             raise BadInput(
-                "edit(kind='checklist') requires id=<name>",
-                next="search(kind='checklist', q='<name>') to find it",
+                'create {"path": "checklist/edit"} requires id=<name>',
+                next='search {"t": "checklist", "q": "<name>"} to find it',
             )
         checklist_name = str(id).strip()
         checklist = self.store.checklist_get(checklist_name)
         if checklist is None:
             raise NotFound(
                 f"checklist {checklist_name!r} not found",
-                next="get(kind='checklist') lists all names",
+                next='get {"path": "checklist/get"} lists all names',
             )
         if op not in _EDIT_OPS:
             raise BadInput(
-                f"edit(kind='checklist') op={op!r} must be one of {list(_EDIT_OPS)}",
+                f'create {{"path": "checklist/edit"}} op={op!r} must be one of {list(_EDIT_OPS)}',
                 options=list(_EDIT_OPS),
             )
         if op == "add_item":
@@ -420,11 +421,12 @@ class ChecklistHandler(Handler):
         if current is not None and current["origin"] == "shipped":
             raise BadInput(
                 f"item {item_name!r} rev {current['rev']} on checklist "
-                f"{checklist['name']!r} is shipped — edit() cannot rewrite "
+                f"{checklist['name']!r} is shipped — "
+                'create {"path": "checklist/edit"} cannot rewrite '
                 "shipped content (git owns it)",
                 next=(
                     "add a local item under a new name for this target's own "
-                    "concern, or put(kind='gripe', ...) to propose changing "
+                    'concern, or create {"path": "gripe/put"} to propose changing '
                     "the shipped checklist"
                 ),
             )
@@ -445,10 +447,9 @@ class ChecklistHandler(Handler):
     ) -> Response:
         if item is None or not str(item).strip():
             raise BadInput(
-                "edit(kind='checklist', op='add_item') requires item=<name>",
+                'create {"path": "checklist/edit", "op": "add_item"} requires item=<name>',
                 next=(
-                    f"edit(kind='checklist', id={checklist['name']!r}, "
-                    "op='add_item', item='<item-name>', prevents=...)"
+                    f"{render_verb('edit', 'checklist', id=checklist['name'], op='add_item', item='<item-name>', prevents='<prevents>')}"
                 ),
             )
         item_name = str(item).strip()
@@ -478,9 +479,7 @@ class ChecklistHandler(Handler):
                     f"item {item_name!r} requires prevents= (the failure this "
                     "item catches) — no failure statement, no item",
                     next=(
-                        "edit(kind='checklist', id=..., op='add_item', "
-                        f"item={item_name!r}, prevents='what breaks if this is "
-                        "skipped')"
+                        f"{render_verb('edit', 'checklist', id='<id>', op='add_item', item=item_name, prevents='what breaks if this is skipped')}"
                     ),
                 )
             resolved_phase = (
@@ -536,8 +535,8 @@ class ChecklistHandler(Handler):
     ) -> Response:
         if item is None or not str(item).strip():
             raise BadInput(
-                "edit(kind='checklist', op='retire_item') requires item=<name>",
-                next=f"get(kind='checklist', id={checklist['name']!r}) lists live items",
+                'create {"path": "checklist/edit", "op": "retire_item"} requires item=<name>',
+                next=f"{render_verb('get', 'checklist', id=checklist['name'])} lists live items",
             )
         item_name = str(item).strip()
         with self.store.atomic() as conn:
@@ -550,7 +549,7 @@ class ChecklistHandler(Handler):
             if not removed:
                 raise NotFound(
                     f"item {item_name!r} has no live rev on checklist {checklist['name']!r}",
-                    next=f"get(kind='checklist', id={checklist['name']!r}) lists live items",
+                    next=f"{render_verb('get', 'checklist', id=checklist['name'])} lists live items",
                 )
             notices = self._sync_sources(checklist["id"], conn, previous_text=prior)
         return Response(body=f"retired {checklist['name']}.{item_name}{notices}")
@@ -604,12 +603,12 @@ class ChecklistHandler(Handler):
     ) -> Response:
         if item is None or not str(item).strip():
             raise BadInput(
-                "edit(kind='checklist', op='verdict') requires item=<name>",
-                next=f"get(kind='checklist', id={checklist['name']!r}) lists live items",
+                'create {"path": "checklist/edit", "op": "verdict"} requires item=<name>',
+                next=f"{render_verb('get', 'checklist', id=checklist['name'])} lists live items",
             )
         if verdict not in _VERDICTS:
             raise BadInput(
-                f"edit(kind='checklist', op='verdict') verdict={verdict!r} "
+                f'create {{"path": "checklist/edit", "op": "verdict"}} verdict={verdict!r} '
                 f"must be one of {list(_VERDICTS)}",
                 options=list(_VERDICTS),
             )
@@ -660,7 +659,7 @@ class ChecklistHandler(Handler):
         if current is None:
             raise NotFound(
                 f"item {item_name!r} has no live rev on checklist {checklist['name']!r}",
-                next=f"get(kind='checklist', id={checklist['name']!r}) lists live items",
+                next=f"{render_verb('get', 'checklist', id=checklist['name'])} lists live items",
             )
         fp = str(fingerprint).strip() if fingerprint else None
         note = ""
@@ -786,11 +785,9 @@ class ChecklistHandler(Handler):
     ) -> Response:
         if name is None or not str(name).strip():
             raise BadInput(
-                "edit(kind='checklist', op='add_note') requires name=<note-name>",
+                'create {"path": "checklist/edit", "op": "add_note"} requires name=<note-name>',
                 next=(
-                    f"edit(kind='checklist', id={checklist['name']!r}, "
-                    "op='add_note', name='<note-name>', note_kind='question', "
-                    "body=...)"
+                    f"{render_verb('edit', 'checklist', id=checklist['name'], op='add_note', name='<note-name>', note_kind='question', body='<body>')}"
                 ),
             )
         if note_kind not in NOTE_KINDS:
@@ -800,11 +797,9 @@ class ChecklistHandler(Handler):
             )
         if body is None or not str(body).strip():
             raise BadInput(
-                "edit(kind='checklist', op='add_note') requires body=",
+                'create {"path": "checklist/edit", "op": "add_note"} requires body=',
                 next=(
-                    f"edit(kind='checklist', id={checklist['name']!r}, "
-                    "op='add_note', name=..., note_kind='question', "
-                    "body='<the note text>')"
+                    f"{render_verb('edit', 'checklist', id=checklist['name'], op='add_note', name='<name>', note_kind='question', body='<the note text>')}"
                 ),
             )
         ref = self._resolve_target(target)
@@ -814,7 +809,7 @@ class ChecklistHandler(Handler):
                 raise NotFound(
                     f"item {item_name!r} has no live rev on checklist "
                     f"{checklist['name']!r}",
-                    next=f"get(kind='checklist', id={checklist['name']!r}) lists live items",
+                    next=f"{render_verb('get', 'checklist', id=checklist['name'])} lists live items",
                 )
         try:
             about_list = validate_about(about)
@@ -853,10 +848,9 @@ class ChecklistHandler(Handler):
     ) -> Response:
         if name is None or not str(name).strip():
             raise BadInput(
-                "edit(kind='checklist', op='remove_note') requires name=<note-name>",
+                'create {"path": "checklist/edit", "op": "remove_note"} requires name=<note-name>',
                 next=(
-                    f"edit(kind='checklist', id={checklist['name']!r}, "
-                    "op='remove_note', name='<note-name>', target='<kind>:<id>')"
+                    f"{render_verb('edit', 'checklist', id=checklist['name'], op='remove_note', name='<note-name>', target='<kind>:<id>')}"
                 ),
             )
         ref = self._resolve_target(target)
@@ -872,8 +866,8 @@ class ChecklistHandler(Handler):
                 raise NotFound(
                     f"no live note {name!r} on {checklist['name']!r}",
                     next=(
-                        f"get(kind='checklist', id={checklist['name']!r}, "
-                        f"target='{ref.kind}:{ref.label}') lists its notes"
+                        f"{render_verb('get', 'checklist', id=checklist['name'], target=f'{ref.kind}:{ref.label}')}"
+                        f" lists its notes"
                     ),
                 )
             notices = self._sync_sources(checklist["id"], conn, previous_text=prior)
@@ -906,8 +900,8 @@ class ChecklistHandler(Handler):
             raise NotFound(
                 f"{checklist['name']!r} is not assigned to {ref.kind}:{ref.label}",
                 next=(
-                    f"edit(kind='checklist', id={checklist['name']!r}, "
-                    f"op='assign', target='{ref.kind}:{ref.label}') creates it"
+                    f"{render_verb('edit', 'checklist', id=checklist['name'], op='assign', target=f'{ref.kind}:{ref.label}')}"
+                    f" creates it"
                 ),
             )
         return Response(
@@ -942,7 +936,7 @@ class ChecklistHandler(Handler):
             if v == "links":
                 raise BadInput(
                     "checklist links view requires a checklist name",
-                    next="get(kind='checklist', id=<name>, view='links')",
+                    next='get {"path": "checklist/get", "id": "<name>", "view": "links"}',
                 )
             if target is not None:
                 return self._render_for_target(self._resolve_target(target))
@@ -952,16 +946,14 @@ class ChecklistHandler(Handler):
             if target is not None:
                 raise BadInput(
                     "checklist links belong to the definition",
-                    next="get(kind='checklist', id=<name>, view='links')",
+                    next='get {"path": "checklist/get", "id": "<name>", "view": "links"}',
                 )
             ref = self._graph_ref(checklist)
             if ref is None:
                 return Response(
                     body=(
                         f"# checklist {checklist['name']} - links\n\n(no links)\n\n"
-                        f"add one with: link(kind='checklist', "
-                        f"id={checklist['name']!r}, target='kind:identifier', "
-                        "rel='related-to')"
+                        f"add one with: {render_verb('link', 'checklist', id=checklist['name'], target='kind:identifier', rel='related-to')}"
                     )
                 )
             if rel is not None:
@@ -979,7 +971,7 @@ class ChecklistHandler(Handler):
         if checklist is None:
             raise NotFound(
                 f"checklist {name!r} not found",
-                next="get(kind='checklist') lists all names",
+                next='get {"path": "checklist/get"} lists all names',
             )
         return checklist
 
@@ -995,9 +987,7 @@ class ChecklistHandler(Handler):
         rows = self.store.checklist_list(limit=50)
         if not rows:
             return Response(
-                body="no checklists yet\n\nNext: put(kind='checklist', "
-                "id='my-checklist', items=[{'name': 'item-one', "
-                "'prevents': 'what breaks if this is skipped'}])"
+                body='no checklists yet\n\nNext: create {"path": "checklist/put", "id": "my-checklist", "items": [{"name": "item-one", "prevents": "what breaks if this is skipped"}]}'
             )
         table = [{"checklist": r["name"], "origin": r["origin"]} for r in rows]
         return Response(
@@ -1011,8 +1001,7 @@ class ChecklistHandler(Handler):
         if not rows:
             return Response(
                 body=f"{head}\n\nno checklist assigned\n\nNext: "
-                "edit(kind='checklist', id=<name>, op='assign', "
-                f"target='{ref.kind}:{ref.label}')"
+                f"{render_verb('edit', 'checklist', id='<name>', op='assign', target=f'{ref.kind}:{ref.label}')}"
             )
         table = [
             {
@@ -1029,8 +1018,7 @@ class ChecklistHandler(Handler):
         return Response(
             body=f"{head}\n"
             + render_agent_table(table, schema=["checklist", "origin", "via"])
-            + f"\n\nNext: get(kind='checklist', id={rows[0]['name']!r}, "
-            f"target='{ref.kind}:{ref.label}')"
+            + f"\n\nNext: {render_verb('get', 'checklist', id=rows[0]['name'], target=f'{ref.kind}:{ref.label}')}"
         )
 
     def _render_definition(self, checklist: dict[str, Any]) -> Response:
@@ -1044,9 +1032,7 @@ class ChecklistHandler(Handler):
         )
         if not items:
             return Response(
-                body=f"{head}\n\n(no items yet){links}\n\nNext: edit(kind='checklist', "
-                f"id={checklist['name']!r}, op='add_item', item=..., "
-                "prevents=...)"
+                body=f"{head}\n\n(no items yet){links}\n\nNext: {render_verb('edit', 'checklist', id=checklist['name'], op='add_item', item='<item>', prevents='<prevents>')}"
             )
         table = [
             {
@@ -1093,9 +1079,7 @@ class ChecklistHandler(Handler):
         ):
             return Response(
                 body=f"{head}\n\nno checklist assigned\n\nNext: "
-                f"edit(kind='checklist', id={checklist['name']!r}, "
-                f"op='assign', target={ref.kind!r} + ':' + "
-                f"{ref.label!r})"
+                f"{render_verb('edit', 'checklist', id=checklist['name'], op='assign', target=f'{ref.kind}:{ref.label}')}"
             )
         if not explicit:
             head += f" (kind default for {ref.kind})"
@@ -1199,8 +1183,8 @@ class ChecklistHandler(Handler):
         q = fold_match_all_q(q)
         if q is None or not str(q).strip():
             raise BadInput(
-                "search(kind='checklist') needs q=",
-                next="search(kind='checklist', q='tapeout')",
+                'search {"t": "checklist"} needs q=',
+                next='search {"t": "checklist", "q": "tapeout"}',
             )
         rows = self.store.checklist_list(q=str(q).strip(), limit=page_size)
         if not rows:
@@ -1251,7 +1235,7 @@ class ChecklistHandler(Handler):
                 raise NotFound(
                     f"target {t!r} not found",
                     next=(
-                        f"search(kind={kind!r}, q='<name>') to find the ref"
+                        f"{render_verb('search', kind, q='<name>')} to find the ref"
                         + _handle_hint(kind)
                     ),
                 )
@@ -1375,13 +1359,13 @@ def _validate_item_payload(raw: Any) -> dict[str, Any]:
     cargo-cult filter (design doc: "no failure statement, no item")."""
     if not isinstance(raw, dict):
         raise BadInput(
-            "put(kind='checklist') items= entries must be dicts",
+            'create {"path": "checklist/put"} items= entries must be dicts',
             next="items=[{'name': 'item-one', 'prevents': 'what breaks if skipped'}]",
         )
     name = str(raw.get("name") or "").strip()
     if not name:
         raise BadInput(
-            "put(kind='checklist') each item requires name=",
+            'create {"path": "checklist/put"} each item requires name=',
             next="items=[{'name': '<item-name>', 'prevents': ...}]",
         )
     prevents = raw.get("prevents")
@@ -1390,8 +1374,7 @@ def _validate_item_payload(raw: Any) -> dict[str, Any]:
             f"item {name!r} requires prevents= (the failure this item "
             "catches) — no failure statement, no item",
             next=(
-                "put(kind='checklist', id=..., items=[{'name': "
-                f"{name!r}, 'prevents': 'what breaks if this is skipped'}}])"
+                f"{render_verb('put', 'checklist', id='<id>', items=[{'name': name, 'prevents': 'what breaks if this is skipped'}])}"
             ),
         )
     severity = raw.get("severity") or "advisory"

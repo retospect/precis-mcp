@@ -10,7 +10,7 @@ answers:
   - what if my conclusion is inferred but no source states it?
   - how do I link a synthesis to its premises and qualifications?
   - when should synthesis send me back to research analysis?
-applies-to: get/search (kind='paper'|'finding'|'memory'); put/edit/link for durable external-fetch findings or requested persistence
+applies-to: paper/get, finding/get, memory/get, search t="paper"|"finding"|"memory"; <kind>/put, <kind>/edit, <kind>/link for durable external-fetch findings or requested persistence
 tags: [workflow, drafting, external-sources]
 kinds: [paper, finding, memory, citation]
 status: active
@@ -77,7 +77,7 @@ remaining questions. Preserve access to the atomic claims from any summary.
 The summary provides organization; it need not repeat every claim body.
 
 A requested write-up — a summary, digest or report — is a precis draft,
-never a markdown file: persist it with `put(kind='draft', …)` bound to the
+never a markdown file: persist it with `create {"path": "draft/put"}` bound to the
 project's todo and cite `[fi…]` hubs or `[pc…]` passages, not hand-typed
 DOIs ([[precis-draft-help]], [[precis-draft-cite-help]]).
 

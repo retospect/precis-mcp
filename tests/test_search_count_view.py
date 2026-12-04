@@ -397,9 +397,9 @@ class TestCountGroupPaging:
         # types)" line) and carries a working next-page call.
         tail = resp.body.split("other:", 1)[1]
         assert "type_" in tail
-        assert "next: search(kind='job', view='count'" in tail
-        assert "'page': 2" in tail
-        assert "page_size=10" in tail
+        assert 'next: search {"t": "job", "view": "count"' in tail
+        assert '"page": 2' in tail
+        assert '"page_size": 10' in tail
 
     def test_page_size_expands_the_facet_listing(
         self, jobs: JobHandler, store: Store
@@ -428,7 +428,7 @@ class TestCountGroupPaging:
         m = re.search(r"other: (\d+) groups, (\d+) job entries", resp.body)
         assert m is not None, resp.body
         assert (int(m.group(1)), int(m.group(2))) == (5, 5)
-        assert "'page': 3" in resp.body
+        assert '"page": 3' in resp.body
         resp3 = jobs.search(view="count", group_by="meta.job_type", status="*", page=3)
         assert "other:" not in resp3.body
         assert list(_facet_counts(resp3.body)) == [
@@ -499,11 +499,11 @@ class TestCountGroupPaging:
         )
         assert resp.body.startswith("# 13 job entries"), resp.body
         tail = resp.body.split("other:", 1)[1]
-        assert "q='needle'" in tail
-        assert "status='succeeded'" in tail
-        assert re.search(r"'since': '\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z'", tail)
-        assert "'group_by': 'meta.job_type'" in tail
-        assert "'page': 2" in tail
+        assert '"q": "needle"' in tail
+        assert '"status": "succeeded"' in tail
+        assert re.search(r'"since": "\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"', tail)
+        assert '"group_by": "meta.job_type"' in tail
+        assert '"page": 2' in tail
         # Following the call keeps the filtered set — the failed and
         # out-of-window rows a filter-less page would recount stay out.
         page2 = jobs.search(
@@ -519,7 +519,7 @@ class TestCountGroupPaging:
         assert "zzold" not in page2.body
 
     def test_next_call_replays_job_type(self, jobs: JobHandler, store: Store) -> None:
-        """``args={'job_type': …}`` rides the continuation's args= —
+        """``job_type`` rides the continuation call —
         without it page 2 would count every type's statuses."""
         for i in range(15):
             _job(store, job_type="sweep", status=f"s{i:02d}")
@@ -528,8 +528,8 @@ class TestCountGroupPaging:
         resp = jobs.search(job_type="sweep", view="count", group_by="state", status="*")
         assert resp.body.startswith("# 15 job entries"), resp.body
         tail = resp.body.split("other:", 1)[1]
-        assert "'job_type': 'sweep'" in tail
-        assert "status='*'" in tail
+        assert '"job_type": "sweep"' in tail
+        assert '"status": "*"' in tail
         page2 = jobs.search(
             job_type="sweep", view="count", group_by="state", status="*", page=2
         )
@@ -568,9 +568,9 @@ class TestCountGroupPaging:
         )
         assert "# 12 job entries" in resp.body, resp.body
         tail = resp.body.split("other:", 1)[1]
-        assert f"under={root.id!r}" in tail
-        assert "depth=" in tail
-        assert "status='queued'" in tail
+        assert f'"under": {root.id}' in tail
+        assert '"depth":' in tail
+        assert '"status": "queued"' in tail
         assert "include_ref_ids" not in tail
         page2 = jobs.search(
             under=root.id,

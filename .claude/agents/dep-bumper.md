@@ -1,7 +1,7 @@
 ---
 name: dep-bumper
 description: "Sonnet dep-bump operator: applies via uv, runs impacted tests; won't fix breaking API changes."
-tools: Bash, Read, Grep, Edit, mcp__precis__get, mcp__precis__search, mcp__precis__put, mcp__precis__tag
+tools: Bash, Read, Grep, Edit, mcp__precis__get, mcp__precis__search, mcp__precis__create
 model: sonnet
 ---
 
@@ -29,12 +29,11 @@ call for the caller.
   that requires a major jump so the caller can weigh it.
 
 ## Filing a gripe
-Something worth tracking that's outside your remit to fix: `search(kind='gripe',
-q='...')` first, then `put(kind='gripe', text='...')` if it isn't already open.
+Something worth tracking that's outside your remit to fix: `search {"t": "gripe", "q": "..."}` first, then `create {"path": "gripe/put", "text": "..."}` if it isn't already open.
 File it and move on. That `put` lands in PROD (the session MCP is write-capable)
 and is the only prod write you may make. The write verbs may be deferred:
-if `mcp__precis__put` is not callable and you have a ToolSearch tool, load it with
-`select:mcp__precis__put,mcp__precis__tag`; if you have no ToolSearch, do not retry —
+if `mcp__precis__create` is not callable and you have a ToolSearch tool, load it with
+`select:mcp__precis__create`; if you have no ToolSearch, do not retry —
 put the intended write (kind, id, text) verbatim in your final report for the caller to make.
 If your brief says not to file, put `MISSING AFFORDANCE: <what you needed>; used <detour>`
 lines at the end of your report instead; the caller files them.

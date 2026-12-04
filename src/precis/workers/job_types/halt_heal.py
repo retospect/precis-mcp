@@ -26,9 +26,10 @@ investigates with read verbs only and ends with a fixed block (see
 
 **Tool posture.** The doctor's tier-1 deny list
 (:data:`precis.workers.review._REVIEWER_DISALLOWED_TOOLS` — imported, never
-forked) plus ``mcp__precis__put``: unlike the doctor, this session has no
-sanctioned write at all. ``route()`` applies the usage gates; nothing here
-bypasses it.
+forked) plus every write tool of both generations (``put``/``create`` and
+the rest): unlike the doctor, this session has no sanctioned write at all,
+so the tool-level deny is exact — no path-level carve-out is needed.
+``route()`` applies the usage gates; nothing here bypasses it.
 
 **Verdict grammar.** The final block must be the tail of the reply: a
 ``heal: CLEAR|ESCALATE <cause>`` line, one to five ``evidence:`` lines, a
@@ -58,6 +59,7 @@ from typing import Any
 
 from precis.utils.llm.router import Tier
 from precis.utils.secret_scan import mask_secrets
+from precis.workers.envelope import PRECIS_WRITE_TOOLS_BOTH
 from precis.workers.halt_heal import (
     HALTS,
     HaltSpec,
@@ -101,8 +103,13 @@ REQUIRES: frozenset[str] = frozenset({"claude_bin", "mcp_config"})
 _SOURCE = "halt_heal"
 _MAX_TURNS = 40
 _TIMEOUT_S = 1200.0
-#: The doctor's deny list plus ``put``: the session reads, it never writes.
-_DISALLOWED_TOOLS: tuple[str, ...] = (*_REVIEWER_DISALLOWED_TOOLS, "mcp__precis__put")
+#: The doctor's deny list plus every write tool, ``typed`` (``put``) and
+#: ``dispatch`` (``create``) generation alike: the session reads, it never
+#: writes. Unlike the doctor it keeps no gripe carve-out, so ``create`` is
+#: denied by name (a tool-name deny cannot split ``create`` by path).
+_DISALLOWED_TOOLS: tuple[str, ...] = tuple(
+    dict.fromkeys((*_REVIEWER_DISALLOWED_TOOLS, *PRECIS_WRITE_TOOLS_BOTH))
+)
 #: Same 1 MiB cap and idiom as ``claude_inproc``'s doctor/plan transcripts.
 _TRANSCRIPT_CAP = 1_000_000
 

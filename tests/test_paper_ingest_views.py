@@ -479,8 +479,8 @@ class TestStampSearch:
         # page_size raise, never a "next page" call that errors. (The
         # handler still paginates internally — the page-2 walk below
         # pins the partition.)
-        assert "page=" not in body
-        assert "page_size=2" in body
+        assert '"page":' not in body
+        assert '"page_size": 2' in body
         page2 = papers.search(stamp="s2_enriched_at", page_size=1, page=2).body
         handles = {handle_registry.format_handle("paper", i) for i in (a, b)}
         assert sum(h in body for h in handles) == 1
@@ -497,8 +497,8 @@ class TestStampSearch:
             self._stamped(store, f"cap-{i}", "s2_enriched_at")
         body = papers.search(stamp="s2_enriched_at", page_size=51).body
         assert " of 52" in body, body
-        assert "page_size=100" in body
-        assert "page_size=102" not in body
+        assert '"page_size": 100' in body
+        assert '"page_size": 102' not in body
 
     def test_unstamped_ref_excluded_and_retired_excluded(
         self, papers: PaperHandler, store: Store

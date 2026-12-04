@@ -1,0 +1,10 @@
+from precis.mcpd.verbcall import render_verb
+
+def render(ref, kind, handle):
+    return (
+        f"{kind} {ref.id} has no body. "
+        "Next: "
+        f"{render_verb('get', kind, id=handle, view='toc')}"
+        " or "
+        f"{render_verb('search', kind, q=ref.title, limit=5)}."
+    )

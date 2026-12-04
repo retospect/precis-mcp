@@ -160,7 +160,7 @@ def test_format_author_flags_senior_and_surfaces_orcid() -> None:
     text = _format_author(author, position=4, n_authors=5)
     assert "senior (last) author" in text
     assert _VALID_ID in text
-    assert "kind='orcid'" in text
+    assert '"path": "orcid/get"' in text
     assert "h-index" in text
 
 
@@ -314,7 +314,7 @@ def test_orcid_handler_resolve_then_gated_enqueue(
     assert "Jane Doe" in resp.body
     assert _VALID_ID in resp.body
     assert "1 with a DOI" in resp.body  # missing-with-id count surfaced
-    assert "'enqueue'" in resp.body  # the affordance
+    assert '"enqueue"' in resp.body  # the affordance
     assert store.find_paper_ref_by_identifier("10.1021/orcidtest.1") is None
 
     ref = store.get_ref(kind="orcid", id=f"orcid:{_VALID_ID}")

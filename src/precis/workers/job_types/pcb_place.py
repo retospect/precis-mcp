@@ -105,7 +105,7 @@ REQUIRES: frozenset[str] = frozenset()
 
 DESCRIPTION = (
     "Placement-only anneal (translate/rotate/swap) over a pcb design's "
-    "current graph — the enqueued half of put(args={'op':'place'})."
+    'current graph — the enqueued half of create {"path": "pcb/put", "op": "place"}.'
 )
 
 _DEFAULT_ITERS = PLACE_ITERS
@@ -2283,7 +2283,7 @@ def _dispatch(ctx: DispatchContext, spec: JobTypeSpec) -> None:
                 else ""
             )
             + "\nrun files: this job's meta.topo_run "
-            "(get(kind='pcb', id=<slug>, view='topo'))\n\n"
+            '(get {"path": "pcb/get", "id": "<slug>", "view": "topo"})\n\n'
             + pcb_session.ripup_note(n_ripped, fixed_rows, ripped)
             + flips
             + wired

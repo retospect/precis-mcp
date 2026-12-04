@@ -193,7 +193,7 @@ class TestValueErrorContract:
         h.put(id="6061-t6", property="fake_metric", value=2700)
         with pytest.raises(BadInput, match="must be numeric") as excinfo:
             h.put(id="6061-t6", property="fake_metric", value="heavy")
-        assert "put(kind='material'" in (excinfo.value.next or "")
+        assert 'create {"path": "material/put"' in (excinfo.value.next or "")
 
     def test_reversed_band_rejected_with_next_call(self, store: Any) -> None:
         h = _handler(store)
@@ -760,7 +760,7 @@ class TestErrorHints:
         h.put(id="6061-t6", property="density", value=2700, unit="kg/m3")
         with pytest.raises(BadInput) as excinfo:
             h.put(id="6061-t6", property="density", value="1", value_type="boolean")
-        assert "view='properties'" in str(excinfo.value.next)
+        assert '"view": "properties"' in str(excinfo.value.next)
 
     def test_categorical_mint_with_unit_shows_the_fixed_call(self, store: Any) -> None:
         h = _handler(store)
@@ -774,5 +774,5 @@ class TestErrorHints:
                 value_type="categorical",
                 allowed_values=["red", "green"],
             )
-        assert "put(kind='material'" in str(excinfo.value.next)
+        assert 'create {"path": "material/put"' in str(excinfo.value.next)
         assert "without unit=" in str(excinfo.value.next)

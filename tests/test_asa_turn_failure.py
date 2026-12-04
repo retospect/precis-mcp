@@ -274,6 +274,45 @@ def test_hung_precis_request_times_out_and_kills() -> None:
     asyncio.run(run())
 
 
+def test_serve_restart_renegotiates_before_next_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        client = PrecisClient(PrecisConfig(command=_ANSWERS))
+        names = ["put"]
+        calls = []
+
+        async def rpc(method: str, params: dict) -> dict:
+            if method == "tools/list":
+                return {"tools": [{"name": n} for n in names]}
+            if method == "tools/call":
+                calls.append(params)
+            return {}
+
+        monkeypatch.setattr(client, "_send_recv", rpc)
+        arguments = {"kind": "memory", "args": {"reason": "example"}}
+        raw = {"name": "get", "arguments": {"path": "memory/get", "id": "me7"}}
+        try:
+            await client.call_tool("put", arguments)
+            names[:] = ["create"]
+            await client.restart()
+            await client.call_tool("put", arguments, agentlog_id=4)
+            await client.request("tools/call", raw)
+        finally:
+            await client.stop()
+        assert calls == [
+            {"name": "put", "arguments": arguments},
+            {
+                "name": "create",
+                "arguments": {"path": "memory/put", "reason": "example"},
+                "_meta": {"precis": {"agentlog_id": 4}},
+            },
+            raw,
+        ]
+
+    asyncio.run(run())
+
+
 def test_restart_not_blocked_by_hung_request() -> None:
     async def run() -> None:
         client = PrecisClient(PrecisConfig(command=_SILENT, request_timeout_seconds=60))
@@ -311,7 +350,8 @@ _ANSWERS = [
     "for line in sys.stdin:\n"
     "    m = json.loads(line)\n"
     "    if 'id' in m and m['method'] != 'hang':\n"
-    "        print(json.dumps({'id': m['id'], 'result': {'ok': 1}}), flush=True)\n",
+    "        result = {'tools': []} if m['method'] == 'tools/list' else {'ok': 1}\n"
+    "        print(json.dumps({'id': m['id'], 'result': result}), flush=True)\n",
 ]
 
 
@@ -324,7 +364,7 @@ def test_request_after_timeout_kill_respawns() -> None:
         old = client._proc
         with pytest.raises(TimeoutError):
             await client.request("hang", {})
-        assert await client.request("tools/list", {}) == {"ok": 1}
+        assert await client.request("tools/list", {}) == {"tools": []}
         assert client._proc is not old
         await client.stop()
 

@@ -8,8 +8,8 @@ under it. Minting reuses the existing handle when its snippet overlaps
 the selected range in the same repository and symbol.
 
 ```python
-put(kind="python", mode="anchor", id="precis/src/precis/dispatch.py~L12-L14")
-get(kind="python", id="an123", view="meta")
+create {"path": "python/put", "mode": "anchor", "id": "precis/src/precis/dispatch.py~L12-L14"}
+get {"path": "python/get", "id": "an123", "view": "meta"}
 ```
 
 Mint also returns the immutable observation's `ac<N>` handle. Both
@@ -84,7 +84,7 @@ scripts/coderef outline <file.py> --symbol Qual.name  # exact decorated source f
   relative shorthand — that's what `check` validates.
 - **`ast`, not the semantic index.** `scripts/coderef` is deterministic exact
   resolution. The precis `python` kind
-  (`search(kind='python', mode='pattern', q=…)`) is for *discovery* — finding
+  (`search {"t": "python", "mode": "pattern", "q": "<q>"}`) is for *discovery* — finding
   the symbol before minting a persisted anchor. Checkout-local citation
   checks work without a running MCP.
 - Line numbers are fine in throwaway chat and terminal output (they're clickable

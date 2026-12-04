@@ -9,7 +9,7 @@ answers:
   - how do I put a threaded hole in a 3D-printed part?
   - what hole does a self-tapping (pointy) screw want?
   - why does view='fasten' refuse to stamp anything?
-applies-to: get/edit (kind='se'); put (kind='component', series=…); read precis-se-help first for the op grammar
+applies-to: se/get, se/edit; component/put (series=…); read precis-se-help first for the op grammar
 status: active
 tags: workflow, design
 kinds: se, component
@@ -25,7 +25,7 @@ the poses. Nothing about the stack is declared, so nothing about it can
 be declared wrong.
 
 Read `precis-se-help` first for the op grammar. Everything below is
-`edit(kind='se', id=…, ops=[…])` unless it says otherwise.
+`create {"path": "se/edit", "id": "<id>", "ops": []}` unless it says otherwise.
 
 ## 1 — pick the screw
 
@@ -48,9 +48,9 @@ registry:
 Find one and mint it:
 
 ```python
-get(kind="component", view="series")                 # the whole registry
-get(kind="component", id="iso-14585", view="series") # one size table
-put(kind="component", series="iso-10642", size="M4x12")   # → iso-10642-m4x12
+get {"path": "component/get", "view": "series"}                 # the whole registry
+get {"path": "component/get", "id": "iso-14585", "view": "series"} # one size table
+create {"path": "component/put", "series": "iso-10642", "size": "M4x12"}   # → iso-10642-m4x12
 ```
 
 **Prefer what is stocked.** Every size row carries an availability tier —
@@ -140,9 +140,8 @@ far material, boss diameter around it — are the leaf's `rules`, each with
 its source and confidence:
 
 ```python
-search(kind="finding", tags=["SPACE:design-conventions"],
-       q="join/service/threaded/thread-forming")
-get(kind="finding", id=<handle>, extent="fisheye+1hop")  # rules via part-of
+search {"t": "finding", "tags": ["SPACE:design-conventions"], "q": "join/service/threaded/thread-forming"}
+get {"path": "finding/get", "id": "<handle>", "extent": "fisheye+1hop"}  # rules via part-of
 ```
 
 What the *pass* does with them:
@@ -202,7 +201,7 @@ diameter is named).
 ## 4 — read `view='fasten'`
 
 ```python
-get(kind="se", id="switch1", view="fasten")
+get {"path": "se/get", "id": "switch1", "view": "fasten"}
 ```
 
 It gives you, per screw joint: the **stack** the axis walks (member, from,

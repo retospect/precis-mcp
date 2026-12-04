@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from precis.mcpd.verbcall import render_verb
 from precis.store import Store
 from precis.workers.job_types import skill_garden as sg
 from tests._refs import insert_gripe
@@ -409,8 +410,10 @@ def test_ungrounded_evidence_is_demoted(
 
 
 def test_run_example_refuses_writes_and_unlisted_kinds() -> None:
-    assert "not a read-only verb" in sg._run_example("put(kind='memory', text='x')")
-    assert "replay list" in sg._run_example("get(kind='paper', id='10.1/x')")
+    assert "not a read-only verb" in sg._run_example(
+        'create {"path": "memory/put", "text": "x"}'
+    )
+    assert "replay list" in sg._run_example('get {"path": "paper/get", "id": "10.1/x"}')
 
 
 def test_report_accounts_decided_and_empty(
@@ -503,10 +506,10 @@ def test_approved_proposal_is_not_reproposed_and_reports_its_state(
 
 def test_run_example_replay_allowlist_is_flat() -> None:
     for call in (
-        "search(kind='memory', q='x', batch=[{'key': 'a', 'q': 'b'}])",
-        "search(kind='memory', q='x', args={'batch': []})",
-        "get(kind='skill', id='paper:10.1/x')",
-        "search(kind='*', q='x')",
+        'search {"t": "memory", "q": "x", "batch": [{"key": "a", "q": "b"}]}',
+        'search {"t": "memory", "q": "x", "batch": []}',
+        'get {"path": "skill/get", "id": "paper:10.1/x"}',
+        'search {"q": "x"}',
     ):
         assert "skipped" in sg._run_example(call), call
 
@@ -531,11 +534,11 @@ def test_replay_runs_on_a_pruned_runtime(store: Store) -> None:
 
     before = read_records()
     assert before == ((None,), [])
-    out = sg._run_example(f"get(kind='gripe', id='{gid}')", store)
+    out = sg._run_example(f"{render_verb('get', 'gripe', id=str(gid))}", store)
     assert sg._replay_ok(out) and "replayable incident" in out
     assert read_records() == before
     assert not sg._replay_ok(
-        sg._run_example("get(kind='gripe', id='999999999')", store)
+        sg._run_example('get {"path": "gripe/get", "id": "999999999"}', store)
     )
 
 

@@ -46,7 +46,7 @@ def test_emitted_subtree_hint_reaches_native_search(runtime_with_store, monkeypa
     handler.put(text="Inside selected subtree", parent_id=root.ref_id)
     handler.put(text="Outside selected subtree", parent_id=other.ref_id)
     tree = handler.get(id=root.ref_id, view="tree").body
-    assert f"under={root.ref_id}" in tree
+    assert f'"under": {root.ref_id}' in tree
     assert "args=" not in tree
     result = core.search(kind="todo", view="doable", under=root.ref_id)
     assert "Inside selected subtree" in result

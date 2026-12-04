@@ -55,7 +55,7 @@
   # NOTE: docx (python-docx + latex2mathml), mermaid (mermaidx) and calc
   # (sympy + pint) are core deps now, not extras — the shared venv gets the
   # .docx OMML-math export route, /mermaid render/validate, and local
-  # get(kind='calc') automatically. See pyproject's "Deterministic, pure-
+  # calc/eval automatically. See pyproject's "Deterministic, pure-
   # code, no-API tool deps" note.
   #
   # No ``pcb`` extra: it was deleted from pyproject (2026-08-27; Flow B

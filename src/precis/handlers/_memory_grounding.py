@@ -149,7 +149,7 @@ def render_grounding_view(
             )
             if not entry.current and entry.stale_pins:
                 line += f" (moved: {', '.join(entry.stale_pins[:6])})"
-            lines.append(line + f" — inspect: args={{'audit': {entry.review_id}}}")
+            lines.append(line + f' — inspect: "audit": {entry.review_id}')
     if summary.freshness == "stale":
         consumers = _affected_consumers(store, ref_id)
         lines += ["", "## affected consumers"]
@@ -204,13 +204,13 @@ def _render_audit_view(
     except (TypeError, ValueError):
         raise BadInput(
             f"audit= must be a review id, got {audit_id!r}",
-            next="get(kind='memory', id=N, view='grounding')",
+            next='get {"path": "memory/get", "id": "<N>", "view": "grounding"}',
         ) from None
     record = audit_for_review(store, ref_id, rid)
     if record is None:
         raise BadInput(
             f"no grounding audit review {rid} on {handle}",
-            next="get(kind='memory', id=N, view='grounding')",
+            next='get {"path": "memory/get", "id": "<N>", "view": "grounding"}',
         )
     entry = next((e for e in summary.history if e.review_id == rid), None)
     state = "current" if entry is not None and entry.current else "stale"

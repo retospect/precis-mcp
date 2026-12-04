@@ -9,7 +9,7 @@ answers:
   - how do I keep parallel readers from minting near-duplicate hubs?
   - a reader found a useful fact unrelated to my question — mint it or not?
   - how do I turn a cross-paper inference into something citable?
-applies-to: search/get (kind='finding'|'paper'), put (kind='finding'|'todo'|'memory'), link
+applies-to: finding/search, paper/search, finding/get, paper/get, finding/put, todo/put, memory/put, finding/link
 status: active
 tags: workflow, drafting
 kinds: finding, paper, todo
@@ -33,8 +33,8 @@ five parallel readers do not produce five hubs for one fact.
 ## Search hubs first
 
 ```python
-search(kind="finding", q="<the question, as the answer sentence would read>", status="*", mode="semantic")
-search(kind="finding", q="<its rarest token: a number, a compound, a phrase>", status="*")
+search {"t": "finding", "q": "<the question, as the answer sentence would read>", "status": "*", "mode": "semantic"}
+search {"t": "finding", "q": "<its rarest token: a number, a compound, a phrase>", "status": "*"}
 ```
 
 `status='*'` is required; the default cohort hides most hubs. Read each
@@ -52,11 +52,9 @@ never lifts the "tubule" paper above the fold; excluding what is already
 hubbed or cited is what surfaces the nearby rest. So:
 
 ```python
-search(kind="paper", q="<question>",
-       queries=["<question, second phrasing>", "<the technique you would expect>"],
-       answers=["<a sentence that would state the result>"])
-search(kind="paper", q="<question>", hubbed=False)  # skip papers already backing a hub
-search(kind="source", q="<question>")  # papers + hubs together, one posture-prefixed table
+search {"t": "paper", "q": "<question>", "queries": ["<question, second phrasing>", "<the technique you would expect>"], "answers": ["<a sentence that would state the result>"]}
+search {"t": "paper", "q": "<question>", "hubbed": false}  # skip papers already backing a hub
+search {"t": "source", "q": "<question>"}  # papers + hubs together, one posture-prefixed table
 ```
 
 Rules for this step:
@@ -66,7 +64,7 @@ Rules for this step:
   `queries=`. There is no automatic synonym expansion; you are it.
 - **Exclude the well-trodden set.** `hubbed=False` drops every paper
   that's already a supporter of a live claim hub — no hand-built
-  `exclude=` list needed. `kind='source'` is the mirror move: the same
+  `exclude=` list needed. `"t": "source"` is the mirror move: the same
   question fanned out over papers and hubs together, each hub row
   carrying its posture (`◆ 4✓ unopposed` / `◆ refuted` / `◆ disputed`)
   so a settled answer is visible before you read a single passage
@@ -88,7 +86,7 @@ The leaf's `claimed-by:` lease is the only lock: nothing else stops two
 readers on one paper, and nothing needs to, because every write below is
 idempotent and the root dedups. The reader:
 
-1. `get(kind='paper', id='pa<id>', view='toc')` for the section map. If
+1. `get {"path": "paper/get", "id": "pa<id>", "view": "toc"}` for the section map. If
    the header reports the paper is not yet embedded, use `mode='lexical'`
    inside it, or park the leaf until it is (embedding lands from the
    worker, not from you).
@@ -97,9 +95,9 @@ idempotent and the root dedups. The reader:
    or supplementary:
 
    ```python
-   search(kind="paper", q="<facet of the question>", scope="pa<id>")
-   get(id="pc<chunk>", extent="fisheye")  # the hit in context — which neighbours matter
-   get(kind="paper", id="<slug>~A..B")  # pull those neighbours IN FULL
+   search {"t": "paper", "q": "<facet of the question>", "scope": "pa<id>"}
+   get {"path": "paper/get", "id": "pc<chunk>", "extent": "fisheye"}  # the hit in context — which neighbours matter
+   get {"path": "paper/get", "id": "<slug>~A..B"}  # pull those neighbours IN FULL
    ```
 
    A hit handle goes straight to the fisheye — the TOC is the
@@ -116,7 +114,7 @@ idempotent and the root dedups. The reader:
    falsifiable, self-contained, method-attributed, one assertion, the
    source's precision ([[precis-taproot-mint-help]]).
 5. A review paper returns the primaries' DOIs it attributes the result
-   to, not proposals. The root stubs those (`put(kind='paper', args={'doi': …})`)
+   to, not proposals. The root stubs those (`create {"path": "paper/put", "doi": "<doi>"}`)
    or registers a chase finding ([[precis-finding-help]]).
 6. Return proposals in the leaf's result, tagged `answers`, `partial` or
    `side`.
@@ -127,9 +125,7 @@ idempotent and the root dedups. The reader:
 For each proposal the root calls the hub door:
 
 ```python
-put(kind="finding", title="<sentence>",
-    args={"scope": {"<regime-key>": "<term>"},
-          "supporters": [{"paper": "pa<id>", "source_handle": "pc<chunk>"}]})
+create {"path": "finding/put", "title": "<sentence>", "scope": {"<regime-key>": "<term>"}, "supporters": [{"paper": "pa<id>", "source_handle": "pc<chunk>"}]}
 ```
 
 On a build where the door runs the semantic dedup itself, the response
@@ -137,10 +133,9 @@ says whether it minted, converged onto an existing hub, or minted and
 filed a review todo naming the nearest hub — act on that line. On an
 older build the root does the judging by hand first:
 [[precis-citation-help]] step 1 (sentence, then rarest token); same
-claim, same scope → `link(kind='finding', id='fi<id>', rel='corroborates',
-target='pc<chunk>')` and record `existing`; sharper or narrower → mint,
-then `link(rel='refines')` to the coarser hub; a number that disagrees →
-mint, then `link(rel='disputes')` ([[precis-taproot-hub-edit-help]]).
+claim, same scope → `create {"path": "finding/link", "id": "fi<id>", "rel": "corroborates", "target": "pc<chunk>"}` and record `existing`; sharper or narrower → mint,
+then `create {"path": "finding/link", "id": "fi<id>", "rel": "refines", "target": "fi<coarser hub>"}` to the coarser hub; a number that disagrees →
+mint, then `create {"path": "finding/link", "id": "fi<id>", "rel": "disputes", "target": "fi<other hub>"}` ([[precis-taproot-hub-edit-help]]).
 
 Identical wording twice is not how convergence happens; the judge over
 nearest hubs is. Trust it, and let the human approve queue be the last
@@ -179,11 +174,7 @@ That is not a claim; it has no grounding passage, and hand-bundling
 atoms into a composite is forbidden. It is a hypothesis:
 
 ```python
-put(kind="finding", title="<declarative sentence>",
-    args={"hypothesis": True,
-          "motivation": "<what A and B each established; which transfer is unproven>",
-          "testable_by": "<the measurement that would settle it>",
-          "motivated_by": ["fi<a>", "pc<b>"], "llm_models": ["<your model id>"]})
+create {"path": "finding/put", "title": "<declarative sentence>", "hypothesis": true, "motivation": "<what A and B each established; which transfer is unproven>", "testable_by": "<the measurement that would settle it>", "motivated_by": ["fi<a>", "pc<b>"], "llm_models": ["<your model id>"]}
 ```
 
 One pass over the new and existing ids after all readers return, its
@@ -193,7 +184,7 @@ When the question belongs to a quest, link the minted hypothesis into
 its service so the quest's gap list sees it as an open hypothesis:
 
 ```python
-link(kind="finding", id="fi<id>", target="quest:<id>", rel="serves")
+create {"path": "finding/link", "id": "fi<id>", "target": "quest:<id>", "rel": "serves"}
 ```
 
 ## What the root returns

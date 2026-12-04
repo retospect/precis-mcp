@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from precis.errors import BadInput
+from precis.mcpd.verbcall import render_verb
 from precis.store.types import ChunkInsert
 from precis.utils.url import canonical_url, host_of, is_http_url, slug_from_url
 
@@ -196,7 +197,7 @@ def _mint_stub(store: Store, *, key: str, request_hash: str, origin: str) -> int
         ord=0,
         text=(
             f"(citation registered from {origin} — page not fetched yet; "
-            f"get(kind='web', id={key!r}) fetches and caches the page)"
+            f"{render_verb('get', 'web', id=key)} fetches and caches the page)"
         ),
     )
     try:

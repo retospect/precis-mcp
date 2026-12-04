@@ -132,11 +132,10 @@ must still read `considered` (a demote or a content edit re-opens it).
 Reader complaints (`griped`) and the opt-in `review_due` detector are
 exempt.
 Reviewers stamp with the structured `kg-review:<model>:
-<YYYY-MM-DD>:ok|fixed` reason on `edit(mode='trust')`; the stamp's date
+<YYYY-MM-DD>:ok|fixed` reason on `<kind>/edit` with `mode="trust"`; the stamp's date
 decides freshness (a backdated review stays old).
 
-**Review coverage.** `get(kind='taxon', id='/coverage',
-args={'days': 30})` reports per kind: live refs, the share considered in
+**Review coverage.** `get {"path": "taxon/get", "id": "/coverage", "days": 30}` reports per kind: live refs, the share considered in
 the window on their current sha, and the breakdown by reviewing model.
 
 ## When was a memory last gardened?
@@ -155,23 +154,22 @@ An applied merge retires the loser, so its handle redirects to the
 winner — a plain `get` can no longer show what was folded. Two MCP
 doors close that gap:
 
-- `get(kind='job', id='/garden/merges', args={'since': '30d'})` — the
+- `get {"path": "job/get", "id": "/garden/merges", "since": "30d"}` — the
   merge slice of the review ledger, folded by `garden.key`: merge id,
   loser → survivor handles, verdict, proposed/decided times, the
   proposal's title/rationale/evidence, and `undone` (the merge was
   reversed).
-- `get(kind='<kind>', id='<loser handle>', view='retired')` — the
+- `get {"path": "memory/get", "id": "<loser handle>", "view": "retired"}` (the loser's own kind) — the
   tombstone itself, never the redirect: remaining identifiers, its own
   body chunks (count + first chunk), the links the merge repointed
   (the `meta.garden_merge` reversal record), `superseded_by`, and the
-  merge id. `args={'retired': True}` spells the same opt-in. A merged
+  merge id. `retired=true` spells the same opt-in. A merged
   paper's re-homed cite key resolves to the survivor — address the
   tombstone by its `pa<id>` handle, which the merges list prints.
 
 ## Pending proposals and rejections over MCP
 
-`get(kind='job', id='/garden/proposals', args={'action': 'merge',
-'limit': 20})` lists the proposals still awaiting a verdict: per row the
+`get {"path": "job/get", "id": "/garden/proposals", "action": "merge", "limit": 20}` lists the proposals still awaiting a verdict: per row the
 review id, action, target handle, a `stale` flag when the target moved
 since the proposal, title, rationale, and any consumer hold with its
 next step. `action` and `limit` are optional.
@@ -185,8 +183,7 @@ enabled, the consumer closes eligible proposals with a terminal, nonretryable
 target-row lock in the verdict transaction; a target restored since the scan
 stays pending for a fresh scan.
 
-`put(kind='job', mode='garden-reject', args={'review_id': <id>,
-'reason': '<why>'})` closes one pending proposal: the terminal
+`create {"path": "job/put", "mode": "garden-reject", "review_id": "<id>", "reason": "<why>"}` closes one pending proposal: the terminal
 `rejected` row records your reason and actor, and the key stays decided
 while the target is unchanged. Rejecting an `apply_error`,
 `unresolved` or `apply_refused` hold instead re-opens the key — that is
@@ -229,7 +226,7 @@ applied verdict remains the latest decision for the key. If the retry
 refuses, check `precis garden proposals` for a newer pending review.
 Correct changed evidence before retrying, or leave the merge undone.
 
-`get(kind='job', id='/garden')` reports `gardener: on|dark` plus
+`get {"path": "job/get", "id": "/garden"}` reports `gardener: on|dark` plus
 `cooling: yes|no` — whether a `service_config` row lights the pass and
 whether a dry-run streak has cooled it.
 
@@ -248,7 +245,7 @@ edges), and an approved relink mints one structural edge.
 
 For a `project:memory` reader complaint, use
 [[precis-fix-memory-gripe-help]]: replay its routes, classify the
-disagreement, repair with an anchored `edit` (`reason='misled: …'`) and a
+disagreement, repair with an anchored `memory/edit` (`reason='misled: …'`) and a
 read-back, then replay before closing.
 
 Treat `verdict='proposed'` rows as pending evidence, not truth. Do not

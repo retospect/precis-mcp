@@ -230,7 +230,7 @@ def test_surface_view_refuses_what_does_not_fit(
         se.get(id="no-bad", view="surface", args={"block": "mol", "multiplicity": 1})
     with pytest.raises(BadInput, match="unknown args key"):
         se.get(id="no-bad", view="surface", args={"block": "mol", "spin": 1})
-    with pytest.raises(BadInput, match="requires args"):
+    with pytest.raises(BadInput, match='requires "block"'):
         se.get(id="no-bad", view="surface")
     with pytest.raises(BadInput, match="'text' or 'json'"):
         se.get(id="no-bad", view="surface", args={"block": "mol", "format": "xyz"})

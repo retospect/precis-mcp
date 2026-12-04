@@ -175,7 +175,7 @@ ROUTE_RETIRED = (
     "was deleted (tag vroute-final); topological routing is the only router"
 )
 ROUTE_RETIRED_NEXT = (
-    "put(args={'op':'place','placer':'topo','route':True}) places and "
+    'create {"path": "pcb/put", "op": "place", "placer": "topo", "route": true} places and '
     "routes via topo; offline: pcb.local.route(board)"
 )
 

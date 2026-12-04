@@ -71,7 +71,7 @@ def test_quest_sim_queue(
     first = runtime_with_store.dispatch("search", {**args, "page_size": 1})
     assert f"job:{relax} " in first
     assert f"job:{blocked} " not in first
-    assert f"under='qu{quest.id}', page_size=1, args={{'page': 2}}" in first
+    assert f'"under": "qu{quest.id}", "page_size": 1, "page": 2' in first
     second = runtime_with_store.dispatch(
         "search", {**args, "page_size": 1, "__extras__": {"page": 2}}
     )

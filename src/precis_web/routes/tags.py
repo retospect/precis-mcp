@@ -228,7 +228,7 @@ async def delete_tag(
             status_code=400,
             detail=(
                 f"namespace {namespace!r} is protected; use the standard "
-                f"tag(remove=[...]) verb to drop it from a specific ref"
+                f'create {{"path": "<kind>/tag", "id": "<id>", "remove": ["<tag>"]}} verb to drop it from a specific ref'
             ),
         )
     store = get_store(request)

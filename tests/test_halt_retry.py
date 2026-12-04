@@ -129,3 +129,120 @@ def test_query_variant_is_explicitly_read_only() -> None:
             _result(),
         )
     )[0]
+
+
+# ── the ``dispatch`` call form: judged through ``wire.to_legacy`` ─────────
+
+
+@pytest.mark.parametrize(
+    "name,args",
+    [
+        ("mcp__precis__get", {"path": "memory/get", "id": "me1"}),
+        ("mcp__precis__get", {"path": "skill/get", "id": "precis-overview"}),
+        (
+            "mcp__precis__get",
+            {"path": "markdown/get", "id": "x", "view": "toc", "depth": 2},
+        ),
+        ("mcp__precis__get", {"path": "memory/get", "id": "me1", "view": "fisheye"}),
+        ("mcp__precis__search", {"t": "taxon", "q": "term"}),
+        ("mcp__precis__search", {"t": "taxon", "q": "term", "under": "tn1"}),
+        ("mcp__precis__search", {"t": "memory", "q": "term", "mode": "lexical"}),
+        ("mcp__precis__search", {"t": "memory", "q": "term", "k": 5}),
+    ],
+)
+def test_dispatch_form_proven_reads_are_retry_safe(
+    name: str, args: dict[str, Any]
+) -> None:
+    assert assess_halt_retry(_stream(_call(name, **args), _result()))[0]
+
+
+@pytest.mark.parametrize(
+    "name,args",
+    [
+        # the write tools never count, whatever the path says
+        ("mcp__precis__create", {"path": "memory/put", "text": "claim"}),
+        ("mcp__precis__create", {"path": "memory/get", "id": "me1"}),
+        ("mcp__precis__destroy", {"path": "memory/delete", "id": "me1"}),
+        ("mcp__precis__share", {"path": "memory/get", "id": "me1"}),
+        # a write path sent through a read tool
+        ("mcp__precis__get", {"path": "memory/put", "text": "claim"}),
+        ("mcp__precis__get", {"path": "memory/edit", "id": "me1", "text": "x"}),
+        ("mcp__precis__get", {"path": "memory/delete", "id": "me1"}),
+        # a kind-specific action is a compute door, not an ordinary read
+        ("mcp__precis__get", {"path": "memory/process", "id": "me1"}),
+        ("mcp__precis__get", {"path": "part/lookup", "id": "C25804"}),
+        # kind outside the allowlist
+        ("mcp__precis__get", {"path": "part/get", "id": "C25804"}),
+        ("mcp__precis__get", {"path": "paper/get", "id": "pa1"}),
+        # malformed or smuggled paths
+        ("mcp__precis__get", {"path": "memory", "id": "me1"}),
+        ("mcp__precis__get", {"path": "memory/get/extra", "id": "me1"}),
+        ("mcp__precis__get", {"path": "../memory/get", "id": "me1"}),
+        ("mcp__precis__get", {"path": "memory/get?", "id": "me1"}),
+        ("mcp__precis__get", {"path": 7, "id": "me1"}),
+        ("mcp__precis__get", {"path": "", "id": "me1"}),
+        ("mcp__precis__get", {"path": "memory/get", "kind": "part", "id": "x"}),
+        ("mcp__precis__get", {"path": "memory/get", "t": "memory", "id": "me1"}),
+        ("mcp__precis__get", {"path": "memory/get", "args": {"path": "x/put"}}),
+        # extras outside the read allowlist, flat or nested
+        ("mcp__precis__get", {"path": "memory/get", "id": "me1", "op": "process"}),
+        (
+            "mcp__precis__get",
+            {"path": "memory/get", "id": "me1", "args": {"process": True}},
+        ),
+        ("mcp__precis__get", {"path": "memory/get", "id": "me1", "mode": "x"}),
+        ("mcp__precis__get", {"path": "memory/get", "id": "me1", "view": "bogus"}),
+        ("mcp__precis__get", {"path": "memory/get", "id": "me1", "calls": []}),
+        # search: no kind, wildcard, comma list, a path
+        ("mcp__precis__search", {"q": "term"}),
+        ("mcp__precis__search", {"t": "*", "q": "term"}),
+        ("mcp__precis__search", {"t": "memory,paper", "q": "term"}),
+        ("mcp__precis__search", {"t": "", "q": "term"}),
+        ("mcp__precis__search", {"t": 3, "q": "term"}),
+        ("mcp__precis__search", {"path": "memory/get", "q": "term"}),
+        ("mcp__precis__search", {"path": "search?", "q": "term"}),
+        ("mcp__precis__search", {"t": "memory", "q": "x", "path": "memory/get"}),
+        ("mcp__precis__search", {"t": "memory", "q": "x", "op": "write"}),
+        ("mcp__precis__search", {"t": "taxon", "q": "x", "args": {"x": 1}}),
+        ("mcp__precis__search", {"t": "taxon", "q": "x", "args": "no"}),
+    ],
+)
+def test_dispatch_form_that_is_not_a_proven_read_fails_closed(
+    name: str, args: dict[str, Any]
+) -> None:
+    assert not assess_halt_retry(_stream(_call(name, **args), _result()))[0]
+
+
+def test_dispatch_form_is_judged_by_shape_without_a_runtime() -> None:
+    """The new form is judged from the path or ``t`` and the flat keys alone:
+    no wire fold, so no process runtime is built inside a worker."""
+    from precis.workers import halt_retry
+
+    assert not hasattr(halt_retry, "to_legacy")
+    read = halt_retry._query_is_read
+    assert read("mcp__precis__get", {"path": "memory/get", "id": "me1"})
+    assert read("mcp__precis__search", {"t": "memory", "q": "x", "k": 5})
+
+
+@pytest.mark.parametrize(
+    "name,args",
+    [
+        # a verb other than get on the get tool is not a read
+        ("mcp__precis__get", {"path": "memory/put", "id": "me1"}),
+        # a kind outside the allowlist, or no kind at all
+        ("mcp__precis__search", {"t": "*", "q": "x"}),
+        ("mcp__precis__search", {"t": "memory,paper", "q": "x"}),
+        ("mcp__precis__search", {"q": "x", "path": "memory/search"}),
+        # a malformed path
+        ("mcp__precis__get", {"path": "memory", "id": "me1"}),
+        ("mcp__precis__get", {"path": 3, "id": "me1"}),
+        # an argument no read takes
+        ("mcp__precis__get", {"path": "memory/get", "id": "me1", "text": "x"}),
+    ],
+)
+def test_dispatch_form_shape_check_fails_closed(
+    name: str, args: dict[str, Any]
+) -> None:
+    from precis.workers import halt_retry
+
+    assert halt_retry._query_is_read(name, args) is False

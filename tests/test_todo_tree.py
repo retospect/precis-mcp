@@ -250,7 +250,9 @@ def test_tag_meta_rejects_deliver(handler: TodoHandler) -> None:
     """``deliver`` (push target) must go through put(), not tag()."""
     r = handler.put(text="a leaf")
     rid = _id_of(r.body)
-    with pytest.raises(BadInput, match="cannot be set via tag"):
+    with pytest.raises(
+        BadInput, match=r'cannot be set via create \{"path": "todo/tag"\}'
+    ):
         handler.tag(id=rid, meta={"deliver": {"target": "conv:discord/g/c/t"}})
 
 
@@ -258,7 +260,9 @@ def test_tag_meta_rejects_workspace(handler: TodoHandler) -> None:
     """``workspace`` (the sandbox root) must go through put(), not tag()."""
     r = handler.put(text="a leaf")
     rid = _id_of(r.body)
-    with pytest.raises(BadInput, match="cannot be set via tag"):
+    with pytest.raises(
+        BadInput, match=r'cannot be set via create \{"path": "todo/tag"\}'
+    ):
         handler.tag(
             id=rid,
             meta={
@@ -275,7 +279,9 @@ def test_tag_meta_rejects_arbitrary_junk_key(handler: TodoHandler) -> None:
     """An unrecognized meta key is rejected outright, not silently dropped."""
     r = handler.put(text="a leaf")
     rid = _id_of(r.body)
-    with pytest.raises(BadInput, match="cannot be set via tag"):
+    with pytest.raises(
+        BadInput, match=r'cannot be set via create \{"path": "todo/tag"\}'
+    ):
         handler.tag(id=rid, meta={"totally_made_up": "value"})
 
 

@@ -2,7 +2,7 @@
 """PreToolUse hook (matcher: Grep) — nudge a symbol grep toward the python kind.
 
 When the loop greps for a bare Python IDENTIFIER (a symbol or string-value
-lookup, not a text/regex search), ``search(kind='python', ...)`` is the
+lookup, not a text/regex search), ``search {"t": "python", ...}`` is the
 better first call — lexical/semantic finds where the symbol lives,
 ``mode='literal'`` finds every use of a string VALUE, and
 ``scripts/coderef callers <file.py::Sym>`` is the exact who-calls once the
@@ -76,7 +76,7 @@ def main() -> int:
     note = (
         f"[pykind] grepping for the symbol `{tok}` — the python kind "
         "usually answers in one call: "
-        f"search(kind='python', mode='lexical'|'semantic', q='{tok}') "
+        f'search {{"t": "python", "mode": "<lexical|semantic>", "q": "{tok}"}} '
         f"finds where it lives, mode='literal' finds every use of "
         f"'{tok}' as a string VALUE, and `scripts/coderef callers "
         f"<file.py::{tok}>` is the exact who-calls once it's named. "

@@ -65,15 +65,15 @@ PRIVATE_KINDS: dict[str, PrivateKind] = {
         help_skill="precis-learning-help",
         oauth_scope="learning",
         handler="precis.handlers.learning:LearningHandler",
-        next_hint="get(kind='learning', id='/activity', args={'days': 14})",
-        permit_hint="get(kind='learning')",
+        next_hint='get {"path": "learning/get", "id": "/activity", "days": 14}',
+        permit_hint='get {"path": "learning/get"}',
     ),
     "gtd": PrivateKind(
         kind="gtd",
         help_skill="precis-gtd-help",
         oauth_scope="gtd",
         handler="precis.handlers.gtd:GtdHandler",
-        next_hint="put(kind='gtd', text='<the thing to capture>')",
+        next_hint='create {"path": "gtd/put", "text": "<the thing to capture>"}',
         # A maximal item (4000-byte text + captured + frame) reads back
         # whole under this bound.
         max_body_bytes=16000,

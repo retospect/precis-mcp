@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -13,14 +14,16 @@ from precis.errors import BadInput, NotFound, Unsupported
 from precis.handlers.draft import DraftHandler
 from precis.handlers.paper import PaperHandler, _maybe_resolve_doi, _parse_paper_id
 from precis.handlers.todo import TodoHandler
+from precis.mcpd.calls import extract
+from precis.mcpd.verbcall import render_verb
+from precis.mcpd.wire import Refusal, to_legacy
 from precis.runtime import PrecisRuntime
 from precis.store import ChunkInsert, Store
 from precis.store.types import Tag
-from precis.tools.command_parser import parse_command
 from precis.utils import handle_registry
 from precis.utils.eye_render import _CHUNK_SUMMARY_CAP, _HOME_BACK, _HOME_FWD
 from tests.conftest import chunk_handle, record_handle
-from tests.hintcheck import assert_hints_round_trip, extract_hints
+from tests.hintcheck import assert_hints_round_trip, extract_hints, parse_hint
 
 # ---------------------------------------------------------------------------
 # Slug parsing — pure logic, no DB
@@ -81,7 +84,10 @@ class TestParsePaperId:
         with pytest.raises(BadInput) as exc:
             _parse_paper_id("pa483138~pc4770053")
         nxt = exc.value.next
-        assert isinstance(nxt, str) and "get(id='pc4770053')" in nxt
+        assert (
+            isinstance(nxt, str)
+            and 'get {"path": "paper/get", "id": "pc4770053"}' in nxt
+        )
 
     def test_negative_chunk_single(self) -> None:
         """gr334152: a card-variant chunk's ord (``-1``) must parse — a
@@ -128,7 +134,9 @@ class TestParsePaperId:
         with pytest.raises(BadInput) as exc:
             _parse_paper_id("/recent", "cfp")
         assert "cfp has no list view" in str(exc.value)
-        assert exc.value.next is not None and "get(kind='cfp')" in exc.value.next
+        assert (
+            exc.value.next is not None and 'get {"path": "cfp/get"}' in exc.value.next
+        )
         # The default (paper) path is unchanged.
         with pytest.raises(BadInput) as exc2:
             _parse_paper_id("/recent")
@@ -237,7 +245,7 @@ class TestResolveDoi:
             _maybe_resolve_doi(store, "2401.99999")
         hint = exc_info.value.next
         assert isinstance(hint, list)
-        assert hint[0] == "put(kind='paper', args={'arxiv': '2401.99999'})"
+        assert hint[0] == 'create {"path": "paper/put", "arxiv": "2401.99999"}'
 
     def test_uningested_arxiv_get_names_the_ingest_call(
         self, store: Store, handler: PaperHandler
@@ -251,7 +259,7 @@ class TestResolveDoi:
                 handler.get(id="1412.6980", view=view)
             hint = exc_info.value.next
             assert isinstance(hint, list)
-            assert hint[0] == "put(kind='paper', args={'arxiv': '1412.6980'})", view
+            assert hint[0] == 'create {"path": "paper/put", "arxiv": "1412.6980"}', view
 
     def test_bare_digits_passthrough_to_slug_path(self, store: Store) -> None:
         """Digits look PubMed-shaped but are also the slug resolver's
@@ -274,19 +282,18 @@ class TestResolveDoi:
         assert hint is not None
         hint_text = hint if isinstance(hint, str) else " ".join(hint)
         assert "cited_in='doi:" not in hint_text
-        assert "put(kind='paper', args={'doi': '10.9999/nope'})" in hint_text
-        assert "'wants': [{'doi': '10.9999/nope'}]" in hint_text
-        assert "'provenance':" in hint_text
-        # Every advertised call must parse — the args={…} respelling is
-        # what the slim (claude.ai) tool schema accepts (gr799613); an
-        # unbalanced brace here leaves the recovery hint unrunnable.
+        assert 'create {"path": "paper/put", "doi": "10.9999/nope"}' in hint_text
+        assert '"wants": [{"doi": "10.9999/nope"}]' in hint_text
+        assert '"provenance":' in hint_text
+        # Every advertised call must parse — a malformed call here leaves
+        # the recovery hint unrunnable.
         assert isinstance(hint, list)
         for line in hint:
-            verb, _kwargs = parse_command(line)
+            verb, _kwargs = parse_hint(line)
             assert verb in ("put", "search")
-        verb, kwargs = parse_command("put(kind='paper', args={'doi': '10.9999/nope'})")
+        verb, kwargs = parse_hint('create {"path": "paper/put", "doi": "10.9999/nope"}')
         assert verb == "put"
-        assert kwargs == {"kind": "paper", "args": {"doi": "10.9999/nope"}}
+        assert kwargs == {"kind": "paper", "doi": "10.9999/nope"}
 
     def test_unknown_doi_hint_leads_with_mint(self, store: Store) -> None:
         """gr739681: the resolver's hint opens with the exact mint
@@ -300,7 +307,7 @@ class TestResolveDoi:
             _maybe_resolve_doi(store, "10.9999/nope")
         hint = exc_info.value.next
         assert isinstance(hint, list)
-        assert hint[0] == "put(kind='paper', args={'doi': '10.9999/nope'})"
+        assert hint[0] == 'create {"path": "paper/put", "doi": "10.9999/nope"}'
         assert "queue" not in "\n".join(hint)
         assert len(store.list_refs(kind="paper", limit=50)) == before
 
@@ -513,7 +520,7 @@ class TestOverview:
         assert "0 blocks" in body
         assert "~0..5" not in body
         pa = record_handle(store, "wang2020state")
-        assert f"get(id='{pa}', view='status')" in body
+        assert f"{render_verb('get', None, id=str(pa), view='status')}" in body
         # The steered call executes on the bodiless paper.
         status = handler.get(id=pa, view="status").body
         assert "fetch status" in status
@@ -585,7 +592,7 @@ class TestViews:
         assert "no abstract" in body
         assert "~0..5" not in body
         pa = record_handle(store, "wang2020state")
-        assert f"get(id='{pa}', view='status')" in body
+        assert f"{render_verb('get', None, id=str(pa), view='status')}" in body
 
     def test_meta_view_reads_as_the_overview(
         self, store: Store, handler: PaperHandler
@@ -764,19 +771,19 @@ class TestViews:
             link="paper:cited2024",
             rel="cites",
         )
-        m = re.search(r"id=(\d+)", put_resp.body)
+        m = re.search(r"created citation id=(\d+)", put_resp.body)
         assert m is not None, put_resp.body
         citation_id = int(m.group(1))
 
         out = handler.get(id="cited2024", view="bibliography").body
         assert f"citation:{citation_id}" in out
-        assert "id=<N>" not in out
-        assert f"get(kind='citation', id={citation_id})" in out
+        assert '"id": "<N>"' not in out
+        assert f"{render_verb('get', 'citation', id=citation_id)}" in out
 
         hints = extract_hints(out)
         assert hints
         for hint in hints:
-            verb, _kwargs = parse_command(hint)  # must not raise
+            verb, _kwargs = parse_hint(hint)  # must not raise
             assert verb == "get"
 
     def test_list_view_open_hint_interpolates_first_handle(
@@ -791,7 +798,7 @@ class TestViews:
         out = handler.get().body
         top_handle = record_handle(store, "listed2024")
         assert "id='pa<id>'" not in out
-        assert f"get(id='{top_handle}')" in out
+        assert f"{render_verb('get', None, id=str(top_handle))}" in out
 
         def _dispatch(verb: str, kwargs: dict[str, Any]) -> Any:
             kwargs.pop("kind", None)
@@ -815,8 +822,8 @@ class TestAuthorsView:
         ref = store.insert_ref(kind="paper", slug="noauthors2024", title="T")
         out = handler.get(id=ref.id, view="authors").body
         assert "no authors on file" in out
-        assert "edit(kind='paper'" in out
-        assert "authors=" in out
+        assert 'create {"path": "paper/edit"' in out
+        assert '"authors":' in out
 
     def test_renders_orcid_openalex_scholar_links_and_verified_tick(
         self, store: Store, handler: PaperHandler
@@ -917,7 +924,10 @@ class TestChunks:
         assert "3 blocks" in str(exc.value) and "valid: ~0..2" in str(exc.value)
         nxt = str(exc.value.next)
         pa = record_handle(store, "wang2020state")
-        assert f"get(id='{pa}~0..2')" in nxt and "view='toc'" in nxt
+        assert (
+            f"{render_verb('get', None, id=f'{pa}~0..2')}" in nxt
+            and '"view": "toc"' in nxt
+        )
 
     def test_chunk_range_past_the_last_on_find_in_ref(
         self, store: Store, handler: PaperHandler
@@ -943,8 +953,8 @@ class TestChunks:
             handler.get(id=f"{pa}~0..5")
         assert "has no body blocks" in str(exc.value)
         nxt = str(exc.value.next)
-        assert f"get(id='{pa}', view='status')" in nxt
-        assert "view='toc'" in nxt
+        assert f"{render_verb('get', None, id=str(pa), view='status')}" in nxt
+        assert '"view": "toc"' in nxt
 
     def test_overview_on_bodyless_stub_advertises_status_not_a_dead_read(
         self, store: Store, handler: PaperHandler
@@ -959,7 +969,7 @@ class TestChunks:
         body = handler.get(id=pa).body
         assert "0 blocks" in body
         assert f"{pa}~0..5" not in body
-        assert f"get(id='{pa}', view='status')" in body
+        assert f"{render_verb('get', None, id=str(pa), view='status')}" in body
         assert "~<a>..<b>" not in (handler.get(id=pa).result_budget_hint or "")
         # The advertised call answers on the stub — names the state.
         status = handler.get(id=pa, view="status").body
@@ -1009,21 +1019,29 @@ class TestChunks:
         _pa = record_handle(store, "wang2020state")
         _pc = chunk_handle(store, "wang2020state", ord=3)
         # Lead: the focused-context read on the chunk just read.
-        assert f"get(id='{_pc}', extent='fisheye')" in trailer
-        assert trailer.index("extent='fisheye'") < trailer.index("search(kind=")
+        assert f"{render_verb('get', None, id=str(_pc), extent='fisheye')}" in trailer
+        assert trailer.index('"extent": "fisheye"') < trailer.index(
+            'search {"t": "paper"'
+        )
         # Preserved: in-paper semantic search for the nonlocal question.
-        assert f"search(kind='paper', q='your query', scope='{_pa}')" in trailer
+        assert (
+            f"{render_verb('search', 'paper', q='your query', scope=str(_pa))}"
+            in trailer
+        )
         # Forward read is a 5-block absolute range anchored on the same
         # record handle as the other trailer hints — verifiable at a
         # glance from the response itself (read ~3 → next is ~4..8) —
         # not the opaque relative form ``pc<id>+1..5``.
-        assert f"get(id='{_pa}~4..8')" in trailer
+        assert f"{render_verb('get', None, id=f'{_pa}~4..8')}" in trailer
         assert "+1.." not in trailer
         # Demoted: the whole-paper TOC sits below the forward read.
-        assert f"get(id='{_pa}', view='toc')" in trailer
-        assert trailer.index("~4..8") < trailer.index("view='toc'")
+        assert f"{render_verb('get', None, id=str(_pa), view='toc')}" in trailer
+        assert trailer.index("~4..8") < trailer.index('"view": "toc"')
         # And the bare-block legacy hint is NOT the primary follow-up.
-        assert "next chunk: get(kind='paper', id='wang2020state~4')" not in resp.body
+        assert (
+            'next chunk: get {"path": "paper/get", "id": "wang2020state~4"}'
+            not in resp.body
+        )
 
     def test_chunk_trailer_hints_round_trip(
         self,
@@ -1045,19 +1063,30 @@ class TestChunks:
         _seed_paper(store, blocks=[f"para {i}" for i in range(10)])
         resp = handler.get(id="wang2020state~2..4")
         trailer = resp.body.split("Next:")[-1]
-        hints = re.findall(r"get\([^)]*\)", trailer)
-        assert hints, "trailer advertised no get() hints"
+        hints = [
+            (trailer[start:end], {"path": path, **params})
+            for (start, end), tool, path, params in extract(trailer)
+            if tool == "get"
+        ]
+        assert hints, "trailer advertised no get hints"
         # A range read asked for its own context — the single-focus
         # gate keeps the chunk fisheye out of its trailer.
-        assert "extent='fisheye'" not in trailer
-        for hint in hints:
-            verb, kwargs = parse_command(hint)
+        assert '"extent": "fisheye"' not in trailer
+
+        def legacy_get(call: dict[str, Any]) -> dict[str, Any]:
+            routed = to_legacy("get", call)
+            assert not isinstance(routed, Refusal), routed
+            verb, kwargs = routed
             assert verb == "get"
+            return kwargs
+
+        for hint, call in hints:
+            kwargs = legacy_get(call)
             out, err = runtime_with_store.dispatch_with_status("get", kwargs)
             assert not err, f"advertised hint {hint!r} failed: {out}"
         # The forward hint specifically: read ~2..4 → next 3 are 5..7.
-        forward = next(h for h in hints if ".." in h)
-        _, kwargs = parse_command(forward)
+        forward = next(call for hint, call in hints if ".." in hint)
+        kwargs = legacy_get(forward)
         body, err = runtime_with_store.dispatch_with_status("get", kwargs)
         assert not err
         for o in (5, 6, 7):
@@ -1079,9 +1108,12 @@ class TestChunks:
         _seed_paper(store, blocks=[f"para {i}" for i in range(10)])
         resp = handler.get(id="wang2020state~3")
         pc = chunk_handle(store, "wang2020state", ord=3)
-        m = re.search(r"get\(id='[^']+', extent='fisheye'\)", resp.body)
+        m = re.search(
+            r'get \{"path": "paper/get", "id": "[^"]+", "extent": "fisheye"\}',
+            resp.body,
+        )
         assert m is not None, f"no fisheye hint in trailer:\n{resp.body}"
-        verb, kwargs = parse_command(m.group(0))
+        verb, kwargs = parse_hint(m.group(0))
         assert verb == "get" and kwargs["id"] == pc
         # Bare pc handle — the eye keeps the requested chunk verbatim.
         out, err = runtime_with_store.dispatch_with_status("get", kwargs)
@@ -1154,7 +1186,7 @@ class TestChunks:
             handler.get(id="wang2020state~0", view="abstract")
         nxt = exc.value.next
         assert isinstance(nxt, str)
-        assert f"get(id='pa{ref_id}', view='abstract')" in nxt
+        assert f"{render_verb('get', None, id=f'pa{ref_id}', view='abstract')}" in nxt
 
     def test_fisheye_center_marks_a_long_chunk_cut(
         self, store: Store, runtime_with_store: PrecisRuntime
@@ -1176,7 +1208,7 @@ class TestChunks:
         assert f"▸ {pc}" in out
         assert tail not in out  # the center is a head, not the block
         assert f"cut: 4000 of {len(long_text)} chars" in out
-        assert f"full body: get(kind='paper', id='{pc}')" in out
+        assert f"full body: {render_verb('get', 'paper', id=str(pc))}" in out
         # The named call is the read the skill requires — it returns the
         # whole block, tail included.
         full, err = runtime_with_store.dispatch_with_status("get", {"id": pc})
@@ -1524,7 +1556,7 @@ class TestSearch:
             "search", {**kwargs, "page_size": 1, "ids": selected}
         )
         assert "of 2" in first_page
-        assert f"args={{'ids': {selected!r}}}" in first_page
+        assert f'"ids": {json.dumps(selected)}' in first_page
         for ids in ([untagged], ["missing-paper-slug"], []):
             empty = runtime_with_store.dispatch("search", {**kwargs, "ids": ids})
             assert "no paper entries" in empty
@@ -1667,8 +1699,8 @@ class TestSearch:
             store.add_tag(rid, Tag.open("studytype:review"), set_by="system")
         body = handler.search(tags=["studytype:review"], page_size=2).body
         assert " of 3" in body
-        assert "page=" not in body
-        assert "page_size=4" in body
+        assert '"page":' not in body
+        assert '"page_size": 4' in body
 
     def test_search_tags_only_page_size_doubling_clamps_at_cap(
         self, store: Store, handler: PaperHandler
@@ -1681,8 +1713,8 @@ class TestSearch:
             store.add_tag(rid, Tag.open("studytype:review"), set_by="system")
         body = handler.search(tags=["studytype:review"], page_size=51).body
         assert " of 52" in body
-        assert "page_size=100" in body
-        assert "page_size=102" not in body
+        assert '"page_size": 100' in body
+        assert '"page_size": 102' not in body
 
     def test_search_tags_only_no_matches(
         self, store: Store, handler: PaperHandler
@@ -1749,7 +1781,7 @@ class TestSearch:
         assert "cited_in='doi:" not in body
         # The headline recovery mints the stub directly — the args=
         # spelling the advertised (slim) schema accepts (gr799613).
-        assert "put(kind='paper', args={'doi': '10.1038/nature10352'})" in body
+        assert 'create {"path": "paper/put", "doi": "10.1038/nature10352"}' in body
         # ``scope={'...': '...'}`` (the ellipsis-dict footgun) is gone too.
         assert "scope={'...': '...'}" not in body
 
@@ -1760,10 +1792,10 @@ class TestSearch:
         hints = extract_hints(body)
         assert hints, "no hints found in the DOI-miss trailer"
         for hint in hints:
-            verb, kwargs = parse_command(hint)  # raises on non-literal args
+            verb, kwargs = parse_hint(hint)  # raises on a hint neither parser reads
             assert verb in ("get", "search", "put")
             if verb == "put" and kwargs.get("kind") == "paper":
-                assert kwargs["args"] == {"doi": "10.1038/nature10352"}
+                assert kwargs["doi"] == "10.1038/nature10352"
 
     def test_search_bare_doi_hit_returns_the_paper(
         self, store: Store, handler: PaperHandler
@@ -1916,7 +1948,7 @@ class TestSearch:
         # are more matches.
         assert " of " in resp.body
         # No continuation row advertises a call the verb refuses.
-        assert "page=" not in resp.body
+        assert '"page":' not in resp.body
         # Old: scope=<self> is not suggested, and neither is the
         # salient-term line — both were 100 % redundant on a singleton.
         assert "narrow to blocks inside" not in resp.body
@@ -2013,7 +2045,9 @@ class TestSearch:
             "search",
             {"kind": "paper", "q": "photocatalytic", "page_size": 3},
         )
-        m = re.search(r"get\(id='(pc\d+)', extent='fisheye'\)", body)
+        m = re.search(
+            r'get \{"path": "paper/get", "id": "(pc\d+)", "extent": "fisheye"\}', body
+        )
         assert m is not None, f"no fisheye drill hint:\n{body}"
         pc = m.group(1)
         assert pc in body.split("Next:", 1)[0]  # a handle the table shows
@@ -2036,7 +2070,7 @@ class TestSearch:
         card_handle = handle_registry.format_handle("paper", card_id, chunk=True)
         resp = handler.search(q="abstract", page_size=3)
         assert card_handle in resp.body  # the card was the hit
-        assert f"get(id='{card_handle}')" in resp.body
+        assert f"{render_verb('get', None, id=str(card_handle))}" in resp.body
         assert "extent='fisheye'" not in resp.body
 
     # ── exclude= ──────────────────────────────────────────────────
@@ -2214,7 +2248,9 @@ class TestSearch:
             doi="10.1/dr-b",
         )
         proj = TodoHandler(hub=hub).put(text="proj", meta={"rotation_root": True})
-        proj_id = int(proj.body.split("id=")[1].split()[0].rstrip(",.()"))
+        m = re.search(r'"id": (\d+)', proj.body)
+        assert m is not None, proj.body
+        proj_id = int(m[1])
         draft = DraftHandler(hub=hub)
         draft.put(id="exclude-draft", title="Cites paper-a", project=proj_id)
         paper_a_ref = store.get_ref(kind="paper", id="paper-a")
@@ -2328,7 +2364,7 @@ class TestSearch:
         exact = handler.search(q=text, mode="semantic", page_size=2, unique_per="chunk")
         headline = exact.body.split("\n", 1)[0]
         assert " of " not in headline
-        assert "page=" not in exact.body
+        assert '"page":' not in exact.body
 
         # One more matching chunk elsewhere pushes the true pool past
         # page_size — the probe must now open the steering block, still
@@ -2339,7 +2375,7 @@ class TestSearch:
         )
         headline2 = overflowing.body.split("\n", 1)[0]
         assert " of " not in headline2
-        assert "page=" not in overflowing.body
+        assert '"page":' not in overflowing.body
         assert "tighten the query with a hit-specific token" in overflowing.body
 
     def test_search_next_trailer_offers_no_page_continuation(
@@ -2361,7 +2397,7 @@ class TestSearch:
         resp = handler.search(q="photocatalytic", page_size=2)
         body = resp.body
         # No pageable continuation is advertised.
-        assert "page=" not in body
+        assert '"page":' not in body
         # And the total still surfaces so the agent sees how many remain.
         assert "5 hits" in body or "of 5" in body
         # The steering rows are the offered moves.
@@ -2414,7 +2450,7 @@ class TestSearch:
         resp = handler.search(q="alpha", page_size=1, unique_per="chunk")
         body = resp.body
         # No continuation row advertises a call the verb refuses.
-        assert "page=" not in body
+        assert '"page":' not in body
         # Singleton branch must not render an exclude continuation.
         assert "exclude=[" not in body
 
@@ -3223,4 +3259,4 @@ def test_put_tags_on_existing_paper_names_tag_call(
             args={"pdf_url": "https://example.org/x.pdf"},
         )
     assert exc.value.next is not None
-    assert "tag(kind='paper'" in str(exc.value.next)
+    assert 'create {"path": "paper/tag"' in str(exc.value.next)

@@ -3,7 +3,7 @@ skill: precis-perplexity-help
 cases:
   # source: tool_calls put|perplexity-research without mode BadInput
   # (call 407966) — paid-import kinds require mode='import'; a bare
-  # put(text=) is refused.
+  # put with only text is refused.
   - id: import-mode-required
     prompt: |
       I already asked Perplexity Pro in the web UI about the NO→NH3
@@ -26,7 +26,6 @@ cases:
           args: {mode: import, id: 'no-to-nh3-pathway', text: '<the Pro answer text>'}
       record: {kind: perplexity-research}
       answer: >
-        put(kind='perplexity-research', mode='import',
-        id='no-to-nh3-pathway', text='<the answer>') — the import door
+        create {"path": "perplexity-research/put", "mode": "import", "id": "no-to-nh3-pathway", "text": "<the answer>"} — the import door
         caches your free answer under an explicit id; a plain put is
         refused.

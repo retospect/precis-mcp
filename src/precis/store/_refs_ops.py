@@ -82,6 +82,7 @@ from precis.utils.authors import (
     entry_from_author_row,
     normalize_authors,
 )
+from precis.utils.callform import render_verb
 from precis.utils.canon import lexical_q
 from precis.utils.title_views import title_plain_sql
 
@@ -253,9 +254,9 @@ def finding_cited_error(conn: Connection, ref_id: int) -> BadInput | None:
         f"{shown}{truncated}",
         next=(
             f"re-point or remove each [fi{ref_id}] cite first — "
-            "edit(kind='draft', id=<doc>, chunk_kind=..., text=<revised text "
-            "without the cite, or citing the successor hub instead>) — then "
-            "retry delete(kind='finding', id=" + str(ref_id) + ")"
+            'create {"path": "draft/edit", "id": "<doc>", "chunk_kind": "<chunk_kind>", "text": "<revised text without the cite, or citing the successor hub instead>"}'
+            " — then "
+            f"retry {render_verb('delete', 'finding', id=ref_id)}"
         ),
     )
 
@@ -791,7 +792,7 @@ class RefsMixin:
                         f"slug {slug!r} is held as a cite_key_alias redirect "
                         f"by ref id={int(alias_owner[0])} — a displaced key "
                         "stays reserved, it is never re-minted",
-                        next=f"get(kind='{kind}', id='{slug}')",
+                        next=f"{render_verb('get', kind, id=str(slug))}",
                     )
                 # Routing decision: every slug-addressed
                 # kind uses id_kind='cite_key' uniformly so the
@@ -846,7 +847,7 @@ class RefsMixin:
                         f"slug {slug!r} is held by a live "
                         f"{holder_kind}:{slug} ref — the new {kind!r} ref "
                         "cannot take it",
-                        next=f"get(kind='{holder_kind}', id='{slug}')",
+                        next=f"{render_verb('get', holder_kind, id=str(slug))}",
                     )
             if kind == "paper" and authors:
                 self.set_paper_authors(
@@ -1346,7 +1347,7 @@ class RefsMixin:
                     f"paper identifier/title conflict on pa{ref_id}: "
                     f"requested {title!r}; stored {held_title!r}",
                     next=(
-                        f"inspect get(kind='paper', id='pa{ref_id}') and its "
+                        f"inspect {render_verb('get', 'paper', id=f'pa{ref_id}')} and its "
                         "identifiers; repair the mismatched identity before retrying"
                     ),
                 )
@@ -1364,8 +1365,7 @@ class RefsMixin:
                         handle = f"pa{row[0]}"
                         raise Gone(
                             f"acquire: {id_kind}:{id_value} is held by retired paper {handle}",
-                            next=f"edit(kind='paper', id='{handle}', "
-                            "args={'retire': False, 'reason': '<why>'})",
+                            next=f"{render_verb('edit', 'paper', id=str(handle), args={'retire': False, 'reason': '<why>'})}",
                         )
                     check_title(int(row[0]), row[1])
                     if i >= direct_count:
@@ -2897,7 +2897,7 @@ class RefsMixin:
         if row is None:
             raise NotFound(
                 f"ref id={ref_id} not found (or already deleted)",
-                next=f"check id with: get(kind=..., id={ref_id})",
+                next=f"check id with: {render_verb('get', '<kind>', id=ref_id)}",
             )
         return _row_to_ref(row)
 
@@ -2930,7 +2930,7 @@ class RefsMixin:
             if row is None:
                 raise NotFound(
                     f"ref id={ref_id} not found (or already deleted)",
-                    next=f"check id with: get(kind=..., id={ref_id})",
+                    next=f"check id with: {render_verb('get', '<kind>', id=ref_id)}",
                 )
             meta = row[0] or {}
             present = [k for k in key_list if k in meta]
@@ -3037,7 +3037,7 @@ class RefsMixin:
             if row is None:
                 raise NotFound(
                     f"ref id={ref_id} not found (or already deleted)",
-                    next=f"check id with: get(kind=..., id={ref_id})",
+                    next=f"check id with: {render_verb('get', '<kind>', id=ref_id)}",
                 )
             c.execute(
                 "INSERT INTO ref_events (ref_id, source, event, payload) "
@@ -3431,7 +3431,7 @@ class RefsMixin:
         if cur.rowcount == 0:
             raise NotFound(
                 f"ref id={ref_id} not found (or already deleted)",
-                next=f"get(kind='finding', id={ref_id}) to confirm",
+                next=f"{render_verb('get', 'finding', id=ref_id)} to confirm",
             )
 
     def clear_human_verified(
@@ -3806,10 +3806,16 @@ class RefsMixin:
                 raise BadInput(
                     f"cannot restore cite_key {value!r} to pa{dest}: "
                     f"pa{holder_id} holds it as a live cite_key",
-                    next=f"rekey the holder first (edit(kind='paper', "
-                    f"id='pa{holder_id}', args={{'cite_key': '<newkey>', "
-                    "'reason': '<why>'}})), then retry "
-                    f"precis garden restore pa{ref_id}",
+                    next=(
+                        "rekey the holder first ("
+                        + render_verb(
+                            "edit",
+                            "paper",
+                            id=f"pa{holder_id}",
+                            args={"cite_key": "<newkey>", "reason": "<why>"},
+                        )
+                        + f"), then retry precis garden restore pa{ref_id}"
+                    ),
                 )
             outside = self._alias_held_outside_chain(c, value, chain)
             if outside is not None:
@@ -3819,10 +3825,8 @@ class RefsMixin:
                     "the superseded_by chain",
                     next=(
                         f"detach the alias from pa{outside} first "
-                        f"(edit(kind='paper', id='pa{outside}', args="
-                        f"{{'drop_identifier': {{'scheme': "
-                        f"'cite_key_alias', 'value': '{value}'}}, "
-                        f"'reason': '<why>'}}), then retry "
+                        f"({render_verb('edit', 'paper', id=f'pa{outside}', args={'drop_identifier': {'scheme': 'cite_key_alias', 'value': str(value)}, 'reason': '<why>'})}"
+                        f", then retry "
                         f"precis garden restore pa{ref_id}"
                     ),
                 )
@@ -4232,8 +4236,7 @@ class RefsMixin:
             if value is None and not isinstance(prior, bool):
                 raise BadInput(
                     f"{key} is not stamped on this design — nothing to unset",
-                    next=f"put(kind='structure', id=<slug>, mode='trust', "
-                    f"args={{'stamp': {{{key!r}: <bool>, 'reason': 'why'}}}})",
+                    next=f"{render_verb('put', 'structure', id='<slug>', mode='trust', args={'stamp': {key: '<bool>', 'reason': 'why'}})}",
                 )
             prior_log = meta.get(log_key)
             entries = list(prior_log) if isinstance(prior_log, list) else []

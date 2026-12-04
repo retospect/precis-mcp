@@ -13,7 +13,7 @@ answers:
   - how do I see where a bound molecule is charged, H-bond donating or accepting, polar or nonpolar?
   - how do I bookmark a line through my design and see which atoms, π rings and pockets it passes?
   - what did the relax change along the pore (observe_ray, view='ray' against='last')?
-applies-to: get/edit/put (kind='se'); search/get (kind='taxon') to find a measurand; read precis-se-help first for the op grammar
+applies-to: se/get, se/edit, se/put; search {"t": "taxon"} and taxon/get to find a measurand; read precis-se-help first for the op grammar
 status: active
 tags: design
 kinds: se, taxon
@@ -30,11 +30,7 @@ separate object: everything below is `add_measure`.
 ## Declare a property with a measurand
 
 ```python
-edit(kind='se', id='rotor', ops=[{
-    'op': 'add_measure', 'block': 'cavity', 'name': 'q_floor',
-    'measurand': 'surface charge density',      # slug, name, path or tn<id>
-    'datum': 'patch:cavity.bottom@0,0+8e-10x4e-10',
-    'min': -1.0, 'max': -0.5, 'strength': 'hard'}])
+create {"path": "se/edit", "id": "rotor", "ops": [{"op": "add_measure", "block": "cavity", "name": "q_floor", "measurand": "surface charge density", "datum": "patch:cavity.bottom@0,0+8e-10x4e-10", "min": -1.0, "max": -0.5, "strength": "hard"}]}  # slug, name, path or tn<id>
 ```
 
 - `measurand` takes a slug (`surface-charge-density`), the name, a path
@@ -60,7 +56,7 @@ edit(kind='se', id='rotor', ops=[{
 Find a measurand:
 
 ```python
-search(kind='taxon', under='measurand', q='charge')
+search {"t": "taxon", "under": "measurand", "q": "charge"}
 ```
 
 ## Select a region
@@ -115,7 +111,7 @@ clearance < 0 is refused, 0 allowed).
 - `frame`, `port:<name>`, `face:<block>.<tag>`, `axis:<block>` and the
   `face:` predicates work too (`precis-se-help`).
 - `frame:<key>` cites a construction-trace frame (slice 2t) — the key
-  comes from `get(kind='se', id=..., view='trace')`; keys are stable
+  comes from `get {"path": "se/get", "id": "<id>", "view": "trace"}`; keys are stable
   across reruns of an unchanged script, so it needs no version pin. It
   resolves only on a workspace-built structure (a bound ref whose
   `generated.trace` names the run).
@@ -125,18 +121,7 @@ clearance < 0 is refused, 0 allowed).
 ## Group regions into a pocket
 
 ```python
-edit(kind='se', id='rotor', ops=[{
-    'op': 'add_pocket', 'block': 'cavity', 'name': 'ratchet_site',
-    'shape': 'sphere:r6e-10',                    # cad DSL, block frame; or 'hull'
-    'regions': [
-        {'selector': 'patch:cavity.side0@0,0+4e-10x4e-10',
-         'measures': [{'name': 'attract', 'measurand': 'net partial charge',
-                       'max': -0.3, 'strength': 'hard'}]},
-        {'selector': 'patch:cavity.side2@0,0+4e-10x4e-10',
-         'measures': [{'name': 'reject', 'measurand': 'net partial charge',
-                       'min': 0.3, 'strength': 'hard'}]},
-        {'selector': 'ring:cavity.top',
-         'measures': [{'name': 'rim', 'measurand': 'hydrophobicity index'}]}]}])
+create {"path": "se/edit", "id": "rotor", "ops": [{"op": "add_pocket", "block": "cavity", "name": "ratchet_site", "shape": "sphere:r6e-10", "regions": [{"selector": "patch:cavity.side0@0,0+4e-10x4e-10", "measures": [{"name": "attract", "measurand": "net partial charge", "max": -0.3, "strength": "hard"}]}, {"selector": "patch:cavity.side2@0,0+4e-10x4e-10", "measures": [{"name": "reject", "measurand": "net partial charge", "min": 0.3, "strength": "hard"}]}, {"selector": "ring:cavity.top", "measures": [{"name": "rim", "measurand": "hydrophobicity index"}]}]}]}  # cad DSL, block frame; or 'hull'
 ```
 
 - Each inline measure is written as `add_measure` with the pocket's
@@ -274,7 +259,7 @@ every band.
 **No tblite on this host?** (Q13 — the prod MCP image is linux-aarch64,
 which PyPI has no wheel for): the op then enqueues an
 `se_pocket_realize` job on the compute lane and the echo names the job;
-`get(kind='job', id=<job ref>)` shows the run — its `job_summary`
+`get {"path": "job/get", "id": "<job ref>"}` shows the run — its `job_summary`
 chunk carries the same ranking the op echoes inline, and the
 `job_result` chunk holds the full result JSON (capped on the card;
 `view='result'` returns it whole). If no compute
@@ -284,10 +269,10 @@ job nothing could claim.
 ## Read regions back
 
 ```python
-get(kind='se', id='rotor', view='pockets')    # one section per pocket
-get(kind='se', id='rotor', view='measures')   # measurand shown as [slug]
-get(kind='se', id='rotor', view='drc')        # measurand_unchecked per property
-get(kind='se', id='rotor', view='ops')        # round-trips measurand + pockets
+get {"path": "se/get", "id": "rotor", "view": "pockets"}    # one section per pocket
+get {"path": "se/get", "id": "rotor", "view": "measures"}   # measurand shown as [slug]
+get {"path": "se/get", "id": "rotor", "view": "drc"}        # measurand_unchecked per property
+get {"path": "se/get", "id": "rotor", "view": "ops"}        # round-trips measurand + pockets
 ```
 
 `view='pockets'` lists each region and one line per measure: measurand,
@@ -297,10 +282,8 @@ returns an empty list.
 ## Paint a molecule's surface — view='surface'
 
 ```python
-get(kind='se', id='nano', view='surface',
-    args={'block': 'no', 'multiplicity': 2})          # per-atom table
-get(kind='se', id='nano', view='surface',
-    args={'block': 'no', 'format': 'json'})           # every point
+get {"path": "se/get", "id": "nano", "view": "surface", "block": "no", "multiplicity": 2}          # per-atom table
+get {"path": "se/get", "id": "nano", "view": "surface", "block": "no", "format": "json"}           # every point
 ```
 
 One GFN2-xTB single point on the block's bound molecule, run on every
@@ -371,13 +354,10 @@ Rays never touch geometry.
 ### On an se design
 
 ```
-edit(kind='se', id='<slug>', ops=[{'op': 'add_ray', 'block': 'p',
-  'name': 'axis', 'origin': '[0 0 -2] nm', 'direction': [0, 0, 1],
-  'length': '12 nm', 'fields': ['pass', 'pi', 'frame'],
-  'reach': 1.5}])
-get(kind='se', id='<slug>', view='ray', args={'name': 'axis'})
-get(kind='se', id='<slug>', view='rays')
-get(kind='se', id='<slug>~ray:axis', extent='fisheye')
+create {"path": "se/edit", "id": "<slug>", "ops": [{"op": "add_ray", "block": "p", "name": "axis", "origin": "[0 0 -2] nm", "direction": [0, 0, 1], "length": "12 nm", "fields": ["pass", "pi", "frame"], "reach": 1.5}]}
+get {"path": "se/get", "id": "<slug>", "view": "ray", "name": "axis"}
+get {"path": "se/get", "id": "<slug>", "view": "rays"}
+get {"path": "se/get", "id": "<slug>~ray:axis", "extent": "fisheye"}
 ```
 
 - `origin`/`length` are metres (bare numbers) or unit strings; `step`
@@ -390,11 +370,11 @@ get(kind='se', id='<slug>~ray:axis', extent='fisheye')
 - `set_ray` updates the definition; `remove_ray` drops it;
   `observe_ray` (`name`, or all) stores a digest (event hash, structure
   versions, key numbers; last five kept).
-- `view='ray'` `args={'against': 'last' | <digest index>}` recomputes the
+- `view='ray'` `"against": "<last|digest index>"` recomputes the
   events at the digest's structure versions and lists hits added,
   removed and moved (`Δs`, `Δd`); unchanged hits fold to a count.
-  `args={'from': '14 Å'}` resumes past the 40-hit cap. A transient ray
-  takes `block`/`origin`/`direction`/`length` in `args` with no `name`.
+  `"from_": "14 Å"` resumes past the 40-hit cap. A transient ray
+  takes `block`/`origin`/`direction`/`length` with no `name`.
 - A relax write-back re-observes the rays on the blocks it relaxed, so
   `against='last'` after a relax reads what the relax moved.
 
@@ -443,9 +423,8 @@ echo shows the old and new lists.
 
 ### On a bare structure design
 
-`edit(kind='structure', id=…, ops=[{'op': 'ray', 'name': 'up',
-'origin': [x, y, z], 'direction': [0, 0, 1], 'length': 8}])` — Å
-throughout; `view='ray'` `args={'name': 'up'}`, `view='rays'`,
+`create {"path": "structure/edit", "id": "<id>", "ops": [{"op": "ray", "name": "up", "origin": ["<x>", "<y>", "<z>"], "direction": [0, 0, 1], "length": 8}]}` — Å
+throughout; `view='ray'` `"name": "up"`, `view='rays'`,
 `st<id>~ray:up` on the eye; `{'op': 'unmark', 'name': 'up'}` removes it.
 No trace, so `frame` is absent.
 
@@ -476,13 +455,9 @@ stored (stored rays stay `view='ray'`). `probe=` names what comes back:
 | `thickness` | face-on column map, one ray per `pitch` node (slow below 0.5 Å) |
 
 ```
-get(kind='se', id='<slug>', view='inspect', args={'block': 'p',
-  'probe': 'ray', 'origin': '[0 0 -1] nm', 'axis': [0, 0, 1],
-  'profile_samples': 200, 'radius': '0.4 nm'})
-get(kind='se', id='<slug>', view='inspect', args={'block': 'p',
-  'probe': 'overlap', 'target': 'frame:<tube>', 'with': 'frame:<guest>'})
-get(kind='structure', id='<slug>', view='inspect',
-  args={'probe': 'section', 'normal': [0, 0, 1]})
+get {"path": "se/get", "id": "<slug>", "view": "inspect", "block": "p", "probe": "ray", "origin": "[0 0 -1] nm", "axis": [0, 0, 1], "profile_samples": 200, "radius": "0.4 nm"}
+get {"path": "se/get", "id": "<slug>", "view": "inspect", "block": "p", "probe": "overlap", "target": "frame:<tube>", "with_": "frame:<guest>"}
+get {"path": "structure/get", "id": "<slug>", "view": "inspect", "probe": "section", "normal": [0, 0, 1]}
 ```
 
 `origin`, `pitch`, `radius`, `length`: metres or unit strings on se,

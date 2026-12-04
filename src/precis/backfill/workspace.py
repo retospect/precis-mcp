@@ -165,7 +165,7 @@ def _render_candidate_list(candidates: list[RecallCandidate]) -> str:
     if not candidates:
         return (
             "— candidate sources · no citable candidates found; "
-            "try search(kind='paper', q=…) —"
+            'try search {"t": "paper", "q": "<q>"} —'
         )
     lines = [
         f"— candidate sources · not yet cited · {len(candidates)} "
@@ -400,7 +400,7 @@ def render_backfill_draft(
     if truncated:
         lines.append(
             f"showing the top {max_candidates} candidates — narrow to a "
-            "section (get(kind='draft', id='dc<id>', view='backfill')) for "
+            'section (get {"path": "draft/get", "id": "dc<id>", "view": "backfill"}) for '
             "that section's full sweep"
         )
     lines.append("")

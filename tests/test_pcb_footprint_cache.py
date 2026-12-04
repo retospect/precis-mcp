@@ -228,8 +228,8 @@ def test_a_miss_warns_with_the_export_call(pcb, caplog):
         kernel._design(_batch(), None)
 
     assert "CREAL1" in caplog.text and "CGHOST1" in caplog.text
-    assert "view='footprints'" in caplog.text
-    assert "'format':'json'" in caplog.text
+    assert '"view": "footprints"' in caplog.text
+    assert '"format": "json"' in caplog.text
     assert "footprints.json" in caplog.text
     assert "PRECIS_FOOTPRINT_CACHE" in caplog.text
 

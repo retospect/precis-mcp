@@ -874,14 +874,14 @@ def render_series(
                 keep.append(line)
             if trimmed:
                 keep.append(
-                    f"(+{trimmed} candidate(s) omitted — args={{'budget': N}} widens)"
+                    f'(+{trimmed} candidate(s) omitted — "budget": "<N>" widens)'
                 )
                 block = "\n".join(keep)
         blocks.append(block)
         used += len(block)
     text = "\n\n".join(blocks)
     if dropped:
-        text += f"\n\n(+{dropped} series omitted — args={{'budget': N}} widens)"
+        text += f'\n\n(+{dropped} series omitted — "budget": "<N>" widens)'
     return text
 
 

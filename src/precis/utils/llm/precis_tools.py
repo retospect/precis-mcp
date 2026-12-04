@@ -1,17 +1,8 @@
-"""Bridge the precis verb registry + in-process dispatch to the OSS tool loop.
+"""Expose the active precis tool surface to the OSS loop without an MCP socket.
 
-Two adapters, so an open-source model can drive the precis verbs
-(get/search/put/edit/delete/tag/link) with **no MCP socket round-trip**:
-
-* :func:`precis_tool_specs` — render :data:`precis.tools.TOOL_REGISTRY` into
-  :class:`~precis.utils.llm.openai_tools.ToolSpec`s (name + doc + a JSON-Schema
-  built from each verb's signature). Pure over the registry.
-* :func:`runtime_executor` — wrap ``runtime.dispatch(verb, args) -> str`` as the
-  loop's ``execute`` callback. ``dispatch`` already renders errors as text and
-  never raises (MCP expects a string), so a bad call feeds the model a
-  legible error instead of aborting the run. The dispatcher is injectable so
-  this is unit-testable with a fake; the default uses the same process-global
-  runtime the MCP server path uses.
+The dispatch profile uses the host's JSON schemas and translates each call
+back to the verb and payload the runtime executes and records. The typed
+profile builds its schemas directly from the seven registered verbs.
 
 Kept out of :mod:`precis.utils.llm.router` so the router stays free of the
 worker/DB import chain — the provider imports this lazily, only when the
@@ -20,8 +11,17 @@ OpenAI tools loop actually runs.
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING, Any
 
+from precis.mcpd.wire import (
+    LEGACY_VERBS,
+    Refusal,
+    Routed,
+    legacy_payload,
+    route_call,
+)
+from precis.tools.mcp_slim import fold_call
 from precis.utils.llm.openai_tools import ToolSpec
 
 if TYPE_CHECKING:
@@ -30,6 +30,13 @@ if TYPE_CHECKING:
     from precis.utils.llm.openai_tools import ToolExecutor
 
 _DEFAULT_EXCLUDE: frozenset[str] = frozenset()
+
+
+def _dispatch_profile() -> bool:
+    # Share the pre-cutover default without importing the live MCP server.
+    from precis.utils.claude_agent import _DEFAULT_MCP_PROFILE
+
+    return os.environ.get("PRECIS_MCP_PROFILE", _DEFAULT_MCP_PROFILE) == "dispatch"
 
 
 def _json_schema_for(pinfo: dict[str, Any], *, description: str = "") -> dict[str, Any]:
@@ -85,7 +92,25 @@ def _spec_from_registry(name: str, info: dict[str, Any]) -> ToolSpec:
 
 
 def precis_tool_specs(*, exclude: frozenset[str] = _DEFAULT_EXCLUDE) -> list[ToolSpec]:
-    """The precis verbs as OpenAI tool specs."""
+    """The profile's advertised OpenAI tool specs."""
+    if _dispatch_profile():
+        from mcp_dispatch import Tool
+        from mcp_dispatch.mcp_tools import schema
+
+        descriptions = {
+            "get": 'Read one ref. Set path to "<kind>/get" and pass arguments flat.',
+            "search": "Search with q. Set t to a kind or comma-separated kinds, "
+            "or omit t to search all kinds.",
+            "create": "Write one ref using <kind>/put, <kind>/edit, <kind>/tag "
+            "or <kind>/link as path. Pass arguments flat.",
+            "destroy": 'Delete a ref. Set path to "<kind>/delete" and pass arguments flat.',
+        }
+        return [
+            ToolSpec(name, doc, schema(Tool(name, doc)))
+            for name, doc in descriptions.items()
+            if name not in exclude
+        ]
+
     from precis.tools import TOOL_REGISTRY
 
     return [
@@ -93,6 +118,67 @@ def precis_tool_specs(*, exclude: frozenset[str] = _DEFAULT_EXCLUDE) -> list[Too
         for name, info in TOOL_REGISTRY.items()
         if name not in exclude
     ]
+
+
+def legacy_tool_call(
+    name: str, arguments: dict[str, Any]
+) -> tuple[str, dict[str, Any]] | Refusal:
+    """Translate a single executable verb. Gate views of host actions are lossy.
+
+    The fold boots the runtime when none is up; a caller that must bind its
+    store first uses :func:`route_tool_call` and folds after.
+    """
+    routed = route_tool_call(name, arguments)
+    if isinstance(routed, Refusal):
+        return routed
+    verb, kind, rest = routed
+    return verb, legacy_payload(kind, fold_call(verb, kind, rest, refuse=False).call)
+
+
+def route_tool_call(name: str, arguments: dict[str, Any]) -> Routed | Refusal:
+    """The checks and renames of :func:`legacy_tool_call`, without the fold.
+
+    Returns ``(verb, kind, flat arguments)`` as :func:`route_call` does. It
+    never looks a handler up, so it never boots the runtime.
+    """
+    if "calls" in arguments:
+        return Refusal(
+            "send one call at a time here, or use the dispatch MCP host for a batch"
+        )
+    kind = arguments.get("t")
+    action = name
+    path = arguments.get("path")
+    if isinstance(path, str):
+        path = path.strip()
+        if path.endswith("?"):
+            return Refusal("path help is served by the dispatch MCP host")
+        kind, sep, action = path.partition("/")
+        if sep and action not in LEGACY_VERBS:
+            return Refusal(
+                f"{path!r} is not a legacy verb path; use the dispatch MCP host"
+            )
+    if name == "search" and "kind" in arguments and "t" not in arguments:
+        return Refusal('use "t" to select the kind to search')
+
+    # A wrapper spelling (e.g. args_q) can coexist with the verb's q.
+    # Feed the handler key to the shared fold at its explicit nested location.
+    from precis.mcpd.renames import RENAMES
+
+    renames = RENAMES.get(kind, {}).get(action, {}) if isinstance(kind, str) else {}
+    if renames.keys() & arguments.keys():
+        arguments = dict(arguments)
+        nested = arguments.get("args")
+        if nested is not None and not isinstance(nested, dict):
+            return Refusal('"args" is an object')
+        extra = dict(nested or {})
+        for public, target in renames.items():
+            if public in arguments:
+                key = target.removeprefix("args.")
+                if key in extra:
+                    return Refusal(f"{public!r} and args.{key} name the same argument")
+                extra[key] = arguments.pop(public)
+        arguments["args"] = extra
+    return route_call(name, arguments)
 
 
 def runtime_executor(
@@ -115,11 +201,21 @@ def runtime_executor(
         return lambda verb, args: runtime.dispatch(verb, args, fold=True)
 
     resolved = _resolve()
+    if not _dispatch_profile():
+        return resolved
 
     def execute(name: str, args: dict[str, Any]) -> str:
-        return resolved(name, args)
+        translated = legacy_tool_call(name, args)
+        if isinstance(translated, Refusal):
+            return f"[error:BadInput] {translated.reason}"
+        return resolved(*translated)
 
     return execute
 
 
-__all__ = ["precis_tool_specs", "runtime_executor"]
+__all__ = [
+    "legacy_tool_call",
+    "precis_tool_specs",
+    "route_tool_call",
+    "runtime_executor",
+]

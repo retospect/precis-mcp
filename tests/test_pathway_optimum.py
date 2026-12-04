@@ -186,7 +186,7 @@ def test_kinetics_without_che_still_reports_fixture_optimum(
 
     _validity(text)
     assert "no stored thermodynamic data" in text.lower()
-    assert "put(" in text and "run" in text
+    assert 'create {"path": "pathway/put"' in text and "run" in text
     assert "results.kinetics_sweep.optimum" in text
     assert "450" in text and "234.9" in text
     assert "run U" in text and "unknown" in text.lower()
@@ -198,7 +198,8 @@ def test_neither_half_names_both_next_calls(store: MagicMock) -> None:
     _validity(text)
     assert "no stored thermodynamic data" in text.lower()
     assert "no stored kinetic optimum" in text.lower()
-    assert "put(" in text and "run" in text and "recompute_kinetics" in text
+    assert 'create {"path": "pathway/put"' in text and "run" in text
+    assert "recompute_kinetics" in text
 
 
 def test_null_optimum_does_not_choose_a_sweep_point(
@@ -435,7 +436,8 @@ def test_coverage_temperature_must_match_pathway_for_window_measures(
     assert "shapley_ipr =" not in text
     assert "Feasible U_RHE intervals" not in text
     assert (
-        "Next: put(kind='job', job_type='surface_coverage_scan', parent_id=81" in text
+        'Next: create {"path": "job/put", "job_type": "surface_coverage_scan", "parent_id": 81'
+        in text
     )
     assert "results.kinetics_sweep.optimum" in text
     assert "recompute_kinetics" not in text

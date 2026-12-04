@@ -321,7 +321,7 @@ def test_hub_rollup_lists_member_handles_for_one_detector(
     assert not is_error, body
     handles = set(re.findall(r"\bme\d+\b", body)) - {f"me{root}"}
     assert handles == {f"me{first}", f"me{second}"}
-    assert "evidence" not in body.replace("evidence: get(", "")
+    assert "evidence" not in body.replace("evidence: get {", "")
     assert "anchor_rot" not in body
     plain_rows, member_rows = rendered
     assert member_rows == [

@@ -56,6 +56,7 @@ like the rest of the kind.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -73,6 +74,7 @@ from precis.format import render_agent_table
 from precis.handlers._interpret import interpreted
 from precis.handlers._python_worktrees import WorktreeRegistry
 from precis.handlers._roots import parse_alias_roots
+from precis.mcpd.verbcall import render_verb
 from precis.md_index import (
     MdBlockEntry,
     MdFileEntry,
@@ -137,7 +139,7 @@ class _ParsedMdId:
 def _parse_id(raw: str) -> _ParsedMdId:
     """Parse an address string. Raises ``BadInput`` on syntactic problems."""
     if not raw:
-        raise BadInput("empty id", next="get(kind='md')")
+        raise BadInput("empty id", next='get {"path": "md/get"}')
 
     base, sep, raw_selector = raw.partition("~")
     selector: str | None = raw_selector if sep else None
@@ -147,7 +149,7 @@ def _parse_id(raw: str) -> _ParsedMdId:
         if not alias:
             raise BadInput(
                 f"malformed id {raw!r}: missing alias before '/'",
-                next="get(kind='md') to list known aliases",
+                next='get {"path": "md/get"} to list known aliases',
             )
         file_opt: str | None = file or None
     else:
@@ -157,12 +159,12 @@ def _parse_id(raw: str) -> _ParsedMdId:
         if not selector:
             raise BadInput(
                 f"malformed id {raw!r}: empty selector after '~'",
-                next=f"get(kind='md', id='{alias}/path.md~Heading')",
+                next=f"{render_verb('get', 'md', id=f'{alias}/path.md~Heading')}",
             )
         if file_opt is None:
             raise BadInput(
                 f"selector ~{selector!r} requires a file id",
-                next=f"get(kind='md', id='{alias}/path.md~{selector}')",
+                next=f"{render_verb('get', 'md', id=f'{alias}/path.md~{selector}')}",
             )
 
     return _ParsedMdId(alias=alias, file=file_opt, selector=selector)
@@ -345,8 +347,8 @@ class MdHandler(Handler):
             raise BadInput(
                 "q= (find-in-ref) needs a file, not a whole md root",
                 next=(
-                    f"get(kind='md', id='{parsed.alias}/<file>.md', "
-                    f"q={str(q).strip()!r}) — or search(kind='md', q=…) "
+                    f"{render_verb('get', 'md', id=f'{parsed.alias}/<file>.md', q=str(q).strip())}"
+                    f' — or search {{"t": "md", "q": "<q>"}} '
                     "to rank blocks across the root"
                 ),
             )
@@ -357,7 +359,9 @@ class MdHandler(Handler):
         blocks: list[MdBlockEntry] = list(file_entry.blocks)
         if parsed.selector is not None:
             block, note = _resolve_selector(
-                file_entry, parsed.selector, next=f"get(kind='md', id='{display}')"
+                file_entry,
+                parsed.selector,
+                next=f"{render_verb('get', 'md', id=str(display))}",
             )
             if note is not None:
                 readings.append(note)
@@ -415,14 +419,14 @@ class MdHandler(Handler):
             raise Unsupported(
                 f"unknown md view {view!r}",
                 options=list(_SUPPORTED_VIEWS),
-                next=f"get(kind='md', id={raw_id!r}, view='outline')",
+                next=f"{render_verb('get', 'md', id=raw_id, view='outline')}",
             )
 
         if parsed.file is None:
             if view == "source":
                 raise BadInput(
                     "view='source' requires a file id",
-                    next=f"get(kind='md', id={parsed.alias!r})",
+                    next=f"{render_verb('get', 'md', id=parsed.alias)}",
                 )
             return interpreted(
                 Response(body=_render_overview(parsed.alias, idx)), readings
@@ -436,7 +440,7 @@ class MdHandler(Handler):
             block, note = _resolve_selector(
                 file_entry,
                 parsed.selector,
-                next=f"get(kind='md', id='{parsed.alias}/{parsed.file}')",
+                next=f"{render_verb('get', 'md', id=f'{parsed.alias}/{parsed.file}')}",
             )
             if note is not None:
                 readings.append(note)
@@ -491,7 +495,7 @@ class MdHandler(Handler):
         if not ids:
             raise BadInput(
                 "id=[] is empty",
-                next="get(kind='md', id=['<alias>/<file>.md', ...])",
+                next='get {"path": "md/get", "id": ["<alias>/<file>.md"]}',
             )
         # The split hints re-issue the call verbatim — ``view=`` and
         # ``q=`` ride along, same order the batch header prints them.
@@ -501,7 +505,7 @@ class MdHandler(Handler):
         if max_bytes is not None:
             # The cursor must keep the acknowledgement or the next page
             # would cut back to the frame cap.
-            extra += f", args={{'max_bytes': {max_bytes!r}}}"
+            extra += f', "max_bytes": {json.dumps(max_bytes, ensure_ascii=False, default=str)}'
         if len(ids) > BATCH_ID_CAP:
             raise BadInput(
                 f"id=[...] takes at most {BATCH_ID_CAP} ids, got {len(ids)}",
@@ -512,7 +516,7 @@ class MdHandler(Handler):
             if isinstance(raw, bool) or not isinstance(raw, (str, int)):
                 raise BadInput(
                     f"id[{pos}] must be an md address string, got {type(raw).__name__}",
-                    next="get(kind='md', id=['<alias>/<file>.md', ...])",
+                    next='get {"path": "md/get", "id": ["<alias>/<file>.md"]}',
                 )
             a = str(raw)
             if a not in addr:
@@ -540,10 +544,7 @@ class MdHandler(Handler):
             body += f", q={str(q).strip()!r}"
         body += ")\n\n" + "\n\n".join(shown)
         if rest:
-            body += (
-                f"\n\n{len(rest)} more — next: get(kind='md', "
-                f"id=[{', '.join(repr(a) for a in rest)}]{extra})"
-            )
+            body += f"\n\n{len(rest)} more — next: {render_verb('get', 'md', id=rest, view=view, q=str(q).strip() if q is not None else None, max_bytes=max_bytes)}"
         return Response(body=body, result_count=len(shown), stated_max_bytes=stated_cap)
 
     # ── search ─────────────────────────────────────────────────────
@@ -574,14 +575,14 @@ class MdHandler(Handler):
         if q is None or not q.strip():
             raise BadInput(
                 "search requires q=",
-                next="search(kind='md', q='your query')",
+                next='search {"t": "md", "q": "your query"}',
             )
 
         roots = self._roots_for_scope(scope)
         if not roots:
             raise NotFound(
                 f"no md root matches scope={scope!r}",
-                next="search(kind='md', q='...') to search all roots",
+                next='search {"t": "md", "q": "..."} to search all roots',
             )
 
         scope_prefix = _scope_path_prefix(scope)
@@ -704,8 +705,10 @@ class MdHandler(Handler):
                 *self._worktree_listing().items(),
             ]:
                 if alias != parsed.alias and (root / parsed.file).is_file():
-                    nexts.append(f"get(kind='md', id='{alias}/{parsed.file}')")
-        nexts.append(f"get(kind='md', id={parsed.alias!r})")
+                    nexts.append(
+                        f"{render_verb('get', 'md', id=f'{alias}/{parsed.file}')}"
+                    )
+        nexts.append(f"{render_verb('get', 'md', id=parsed.alias)}")
         return NotFound(
             f"file {parsed.file!r} not found in md root {parsed.alias!r}",
             next=nexts,
@@ -726,7 +729,7 @@ class MdHandler(Handler):
             raise NotFound(
                 f"md root {alias!r} unavailable: {root}; index freshness "
                 f"unknown ({type(exc).__name__})",
-                next="get(kind='md') to inspect configured roots",
+                next='get {"path": "md/get"} to inspect configured roots',
             ) from exc
         if self.worktrees is not None and alias not in self.roots:
             for gone in self.worktrees.touch(alias, root):
@@ -745,12 +748,12 @@ class MdHandler(Handler):
                 f"exist (or is not a registered git worktree under the "
                 f"mapped prefix)",
                 options=[*self.roots, *wts],
-                next="Read/`rg` (Bash) in your own tree, or get(kind='md') to list roots",
+                next='Read/`rg` (Bash) in your own tree, or get {"path": "md/get"} to list roots',
             )
         raise NotFound(
             f"unknown md root alias {alias!r}",
             options=list(self.roots),
-            next="get(kind='md') to list configured roots",
+            next='get {"path": "md/get"} to list configured roots',
         )
 
     def _roots_for_scope(self, scope: str | None) -> dict[str, Path]:
@@ -932,8 +935,8 @@ def _render_index(roots: dict[str, Path]) -> str:
     first = next(iter(roots))
     body += render_next_section(
         [
-            (f"get(kind='md', id={first!r})", "root overview"),
-            ("search(kind='md', q='your query')", "search across all roots"),
+            (f"{render_verb('get', 'md', id=first)}", "root overview"),
+            ('search {"t": "md", "q": "your query"}', "search across all roots"),
         ]
     )
     return body
@@ -971,10 +974,16 @@ def _render_overview(alias: str, idx: MdRepoIndex) -> str:
     hints: list[tuple[str, str]] = []
     if sample:
         hints.append(
-            (f"get(kind='md', id='{alias}/{sample}')", "view a file's heading outline")
+            (
+                f"{render_verb('get', 'md', id=f'{alias}/{sample}')}",
+                "view a file's heading outline",
+            )
         )
     hints.append(
-        (f"search(kind='md', q='your query', scope={alias!r})", "search this root")
+        (
+            f"{render_verb('search', 'md', q='your query', scope=alias)}",
+            "search this root",
+        )
     )
     body += render_next_section(hints)
     return body
@@ -1008,14 +1017,14 @@ def _render_file_outline(alias: str, file_entry: MdFileEntry) -> str:
     body = "\n".join(lines)
     hints = [
         (
-            f"get(kind='md', id='{alias}/{file_entry.file}', view='source')",
+            f"{render_verb('get', 'md', id=f'{alias}/{file_entry.file}', view='source')}",
             "full file text",
         )
     ]
     if headings:
         hints.append(
             (
-                f"get(kind='md', id='{alias}/{file_entry.file}~{headings[0].slug}')",
+                f"{render_verb('get', 'md', id=f'{alias}/{file_entry.file}~{headings[0].slug}')}",
                 "view one section",
             )
         )
@@ -1027,7 +1036,12 @@ def _render_source(alias: str, file_entry: MdFileEntry, root: Path) -> str:
     text = (root / file_entry.file).read_text(encoding="utf-8")
     body = f"# {alias}/{file_entry.file} (source)\n\n{text}"
     body += render_next_section(
-        [(f"get(kind='md', id='{alias}/{file_entry.file}')", "heading outline")]
+        [
+            (
+                f"{render_verb('get', 'md', id=f'{alias}/{file_entry.file}')}",
+                "heading outline",
+            )
+        ]
     )
     return body
 
@@ -1043,7 +1057,12 @@ def _render_section(alias: str, file_entry: MdFileEntry, block: MdBlockEntry) ->
         lines.append("")
     body = "\n".join(lines).rstrip("\n") + "\n"
     body += render_next_section(
-        [(f"get(kind='md', id='{alias}/{file_entry.file}')", "back to file outline")]
+        [
+            (
+                f"{render_verb('get', 'md', id=f'{alias}/{file_entry.file}')}",
+                "back to file outline",
+            )
+        ]
     )
     return body
 
@@ -1053,9 +1072,9 @@ def _render_no_hits(q: str, scope: str | None, roots: dict[str, Path]) -> str:
     hints: list[tuple[str, str]] = []
     if scope is not None:
         hints.append(
-            (f"search(kind='md', q={q!r})", "widen to all roots (drop scope=)")
+            (f"{render_verb('search', 'md', q=q)}", "widen to all roots (drop scope=)")
         )
-    hints.append((f"get(kind='md', id={first_alias!r})", "browse this root"))
+    hints.append((f"{render_verb('get', 'md', id=first_alias)}", "browse this root"))
     body = f"no md hits for {q!r}\n"
     body += render_next_section(hints)
     return body

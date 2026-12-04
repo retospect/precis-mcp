@@ -17,7 +17,7 @@ sentinel works too (`datasheets/tagging/<topic>/foo.pdf` → `topic:<topic>`).
 
 Every catalog `part` row also carries a `datasheet_url`
 ([[precis-part-select-help]]); link a datasheet to the part it documents with
-`link(kind='datasheet', id='<slug>', rel='datasheet-of', to='part:<C-number>')`
+`create {"path": "datasheet/link", "id": "<slug>", "rel": "datasheet-of", "target": "part:<C-number>"}`
 (inverse `has-datasheet`, seeded by migration 0054). Lazy fetch-on-first-
 reference from `datasheet_url` is still the planned automation.
 

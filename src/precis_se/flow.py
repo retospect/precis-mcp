@@ -904,7 +904,7 @@ def _render_flow_lumen(store: Any, tree: Any, node: Any, args: dict[str, Any]) -
         lines.append(
             f"player payload: frames {payload['frames']['shape']} f32 "
             f"({blob_bytes:,} B) — {sub['note']}; "
-            "get(format='json') serves the full payload"
+            'get {"path": "se/get", "id": "<id>", "view": "flow", "format": "json"} serves the full payload'
         )
     lines.append("")
     if card is None:
@@ -963,8 +963,8 @@ def flow_chamber(store: Any, tree: Any, args: dict[str, Any]) -> Chamber:
     block = str(args.get("block") or "").strip()
     if not block:
         raise BadInput(
-            "view='flow' requires args={'block': <chamber block>, "
-            "'inlet': <patch>, 'outlet': <patch>, 'dv': <d_v*>} — or "
+            'view=\'flow\' requires "block": "<chamber block>", "inlet": "<patch>", "outlet": "<patch>", "dv": "<d_v*>"'
+            " — or "
             "{'block': <structure-bound block>, 'alpha': <a>} on a lumen"
         )
     if block not in tree.blocks:
@@ -974,7 +974,7 @@ def flow_chamber(store: Any, tree: Any, args: dict[str, Any]) -> Chamber:
     outlet_sel = args.get("outlet")
     if not inlet_sel or not outlet_sel:
         raise BadInput(
-            "view='flow' needs args={'inlet': <patch>, 'outlet': <patch>} — "
+            'view=\'flow\' needs "inlet": "<patch>", "outlet": "<patch>" — '
             "patch: selectors tagging the two ports"
         )
     placed = _chamber_placed(store, tree, block, (str(inlet_sel), str(outlet_sel)))
@@ -1158,7 +1158,7 @@ def _render_flow_text(
         lines.append(
             f"player payload: frames {payload['frames']['shape']} f32 "
             f"({blob_bytes:,} B) — {sub['note']}; "
-            "get(format='json') serves the full payload"
+            'get {"path": "se/get", "id": "<id>", "view": "flow", "format": "json"} serves the full payload'
         )
     lines.append("")
     if card is None:

@@ -24,6 +24,8 @@ from precis.errors import (
 )
 from precis.handlers._numeric_ref import BATCH_ID_CAP
 from precis.handlers.memory import MemoryHandler
+from precis.mcpd.calls import parse as parse_call
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.runtime import PrecisRuntime
 from precis.store import Store, as_dream_actor
@@ -231,7 +233,7 @@ def test_get_view_trust_renders_the_stamp(handler: MemoryHandler) -> None:
     # the asked-for datum: the stamp and the sha edit(mode='trust')
     # names as expected_sha — the runnable consider call trails it.
     assert " · sha " in stamp
-    assert "mode='trust'" in stamp
+    assert '"mode": "trust"' in stamp
 
 
 def test_get_view_trust_refuses_a_batch(handler: MemoryHandler) -> None:
@@ -272,7 +274,7 @@ def test_get_view_trust_omits_the_recipe_in_read_scope(
     r = handler.get(id=new_id, view="trust")
     stamp = next(ln for ln in r.body.splitlines() if ln.startswith("trust: "))
     assert " · sha " in stamp
-    assert "mode='trust'" not in r.body
+    assert '"mode": "trust"' not in r.body
 
 
 def test_get_view_trust_serves_the_recipe_once_per_session(
@@ -291,9 +293,9 @@ def test_get_view_trust_serves_the_recipe_once_per_session(
         first = handler.get(id=a, view="trust")
         again = handler.get(id=a, view="trust")
         other = handler.get(id=b, view="trust")
-    assert "mode='trust'" in first.body
+    assert '"mode": "trust"' in first.body
     for r in (again, other):
-        assert "mode='trust'" not in r.body
+        assert '"mode": "trust"' not in r.body
         assert " · sha " in r.body
 
 
@@ -316,8 +318,8 @@ def test_get_view_trust_shares_the_recipe_ledger_with_bare_gets(
         stamped = runtime_with_store.dispatch(
             "get", {"kind": "memory", "id": new_id, "view": "trust"}
         )
-    assert "mode='trust'" in bare
-    assert "mode='trust'" not in stamped
+    assert '"mode": "trust"' in bare
+    assert '"mode": "trust"' not in stamped
     assert " · sha " in stamped
 
 
@@ -540,8 +542,8 @@ def test_get_links_batch_paged_continuation_keeps_filters(
     resp = handler.get(id=[wide, b, c], view="links", rel="part-of", direction="out")
     assert resp.result_count == 1
     assert (
-        f"2 more — next: get(kind='memory', id=[{b}, {c}], view='links', "
-        "args={'rel': 'part-of', 'direction': 'out'})" in resp.body
+        f"2 more — next: {render_verb('get', 'memory', id=[b, c], view='links', rel='part-of', direction='out')}"
+        in resp.body
     )
     # Re-issuing the continuation stays filtered.
     rest = handler.get(id=[b, c], view="links", rel="part-of", direction="out")
@@ -582,8 +584,8 @@ def test_gone_after_delete_with_reason_points_at_successor(
     with pytest.raises(Gone) as exc:
         handler.get(id=victim)
     assert f"superseded by me{hub}" in str(exc.value)
-    assert isinstance(exc.value.next, str) and f"id={hub}" in exc.value.next
-    assert "get(" in exc.value.next.splitlines()[0]
+    assert isinstance(exc.value.next, str) and f'"id": {hub}' in exc.value.next
+    assert exc.value.next.splitlines()[0].startswith("get {")
 
 
 def test_gone_after_delete_via_supersedes_edge(
@@ -615,7 +617,7 @@ def test_gone_after_bare_delete_next_is_search(
         handler.get(id=victim)
     nxt = exc.value.next or ""
     assert isinstance(nxt, str)
-    assert nxt.startswith("search(kind='memory'")
+    assert nxt.startswith('search {"t": "memory"')
     assert "orbit decay notes" in nxt
     assert "retired_at=NULL" in nxt
 
@@ -1071,7 +1073,7 @@ def test_write_body_on_deleted_memory_names_search(
     with pytest.raises(Gone) as exc:
         handler._write_body(replica_id, "after delete", new_title=None, meta_patch={})
     assert exc.value.next is not None
-    assert "search(kind='memory'" in str(exc.value.next)
+    assert 'search {"t": "memory"' in str(exc.value.next)
 
 
 # ---------------------------------------------------------------------------
@@ -1153,8 +1155,11 @@ def test_put_on_existing_meta_refusal_names_the_meta_edit(
         handler.put(id=mid, meta={"hook": "fix me"})
     nxt = exc.value.next
     assert isinstance(nxt, str)
-    assert f"edit(kind='memory', id={mid}, args=" in nxt
-    assert "'hook'" in nxt and "'title'" in nxt
+    assert (
+        f"{render_verb('edit', 'memory', id=mid, title='<title>', hook='<one-line index>')}"
+        in nxt
+    )
+    assert '"hook"' in nxt and '"title"' in nxt
 
 
 def test_runtime_edit_routes_hook_args_to_the_handler(
@@ -2082,7 +2087,7 @@ def test_mcp_default_find_replace_with_text_only_is_refused(
     mid = _make(handler)
     with pytest.raises(BadInput, match="find=") as exc:
         handler.edit(id=mid, mode="find-replace", text="oops")
-    assert "mode='replace'" in (exc.value.next or "")
+    assert '"mode": "replace"' in (exc.value.next or "")
     assert _body(handler, store, mid) == _BODY
 
 
@@ -2510,7 +2515,7 @@ def test_edit_lock_exhaustion_names_the_holder(
     assert "precis test-locker" in str(excinfo.value)
     assert "refs" in excinfo.value.cause
     assert excinfo.value.next is not None
-    assert "view='processing'" in excinfo.value.next
+    assert '"view": "processing"' in excinfo.value.next
     assert _body(handler, store, mid) == _BODY
 
 
@@ -3162,19 +3167,12 @@ def test_memory_dogfood_counts_whitespace_and_only_body_chunks(
 def test_memory_dogfood_missing_anchor_hint_performs_insert(
     handler: MemoryHandler, store: Store
 ) -> None:
-    import ast
-
     mid = _make(handler, "Before exact text after.")
     with pytest.raises(BadInput, match="requires find=") as exc:
         handler.edit(id=mid, mode="insert", meta={"hook": "must not land"})
     assert isinstance(exc.value.next, str)
-    call = ast.parse(exc.value.next, mode="eval").body
-    assert isinstance(call, ast.Call)
-    kwargs = {}
-    for kw in call.keywords:
-        assert kw.arg is not None
-        kwargs[kw.arg] = ast.literal_eval(kw.value)
-    assert kwargs.pop("kind") == "memory"
+    tool, path, kwargs = parse_call(exc.value.next)
+    assert (tool, path) == ("create", "memory/edit")
     assert kwargs["mode"] == "insert" and kwargs["where"] in ("before", "after")
     assert kwargs["id"] == mid
     handler.edit(**kwargs)
@@ -3451,7 +3449,7 @@ def test_mention_connection_loss_cannot_return_success(
     assert "the memory write did not commit" in failure.cause
     assert isinstance(failure.next, str)
     if mode == "put":
-        assert "retry the original put" in failure.next
+        assert 'retry the original create {"path": "memory/put"}' in failure.next
         retried = handler.put(text=text, title="new title", meta={"hook": "new hook"})
         new_id = id_of(retried.body)
         assert len(persisted_state()[0]) == len(before[0]) + 1
@@ -3461,7 +3459,7 @@ def test_mention_connection_loss_cannot_return_success(
             for link in store.links_for(new_id, direction="out", relation="related-to")
         ] == [new_target]
     else:
-        assert failure.next.startswith(f"get(kind='memory', id={mid})")
+        assert failure.next.startswith(f"{render_verb('get', 'memory', id=mid)}")
 
 
 # ---------------------------------------------------------------------------
@@ -3599,10 +3597,9 @@ def test_thread_edit_hint_echoes_an_unchanged_lead_line(
         out = handler.edit(id=mid, **kw)
         assert "hint: lead line still reads 'Left: wire the hook'" in out.body
         assert (
-            f"edit(kind='memory', id={mid}, mode='find-replace', "
-            "find='Left: wire the hook', text='Left: …')"
+            f"{render_verb('edit', 'memory', id=mid, mode='find-replace', find='Left: wire the hook', text='Left: …')}"
         ) in out.body
-        assert f"finished: delete(kind='memory', id={mid})" in out.body
+        assert f"finished: {render_verb('delete', 'memory', id=mid)}" in out.body
 
 
 def test_thread_edit_hint_truncates_a_long_lead_line(
@@ -3629,7 +3626,7 @@ def test_thread_edit_hint_find_is_a_body_substring_for_long_lead(
         ).body
     )
     out = handler.edit(id=mid, mode="find-replace", find="\nb", text="\nc")
-    m = re.search(r"find='([^']*)', text='Left: …'", out.body)
+    m = re.search(r'"find": "([^"]*)", "text": "Left: …"', out.body)
     assert m is not None
     assert m.group(1) in long and len(m.group(1)) < 120
 
@@ -3803,7 +3800,10 @@ def test_put_thread_node_hints_at_a_same_prefix_peer(
         tags=["SPACE:repo-dev", "section:threads"],
     )
 
-    assert f"edit(kind='memory', id='me{first_id}', mode='replace'" in second.body
+    assert (
+        f"{render_verb('edit', 'memory', id=f'me{first_id}', mode='replace').removesuffix('}')}"
+        in second.body
+    )
     assert "already covers 'fleet wave'" in second.body
 
 

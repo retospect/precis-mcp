@@ -75,6 +75,7 @@ from precis.errors import BadInput, Internal, NotFound, Unsupported, Upstream
 from precis.format import render_agent_table
 from precis.handlers._placement import RESERVED_PARENT_REL, place_ref
 from precis.handlers._slug_ref_shared import resolve_live_slug_ref
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import ArgsSpec, Handler, KindSpec
 from precis.response import Response
 from precis.store._mappers import SEMANTIC_DISTANCE_FLOOR
@@ -166,9 +167,8 @@ def _atom_arg(args: dict[str, Any], *, alias: str | None = None) -> str:
             return str(v).strip().split("#")[-1]
     named = " or ".join(f"{k}=" for k in keys)
     raise BadInput(
-        f"missing required arg {named} (an atom name or number, "
-        "e.g. args={'atom': 'Pd2'})",
-        next="get(kind='structure', id='<slug>', view='atoms') for the live labels",
+        f'missing required arg {named} (an atom name or number, e.g. "atom": "Pd2")',
+        next='get {"path": "structure/get", "id": "<slug>", "view": "atoms"} for the live labels',
     )
 
 
@@ -243,6 +243,10 @@ _VIEWS = (
 #: The default ``get`` never inlines (gr592665); the per-atom read is
 #: ``view='atoms'`` at any size.
 _TOC_INLINE_ATOMS = 40
+
+#: ``next_base`` for ``view='inspect'``'s refusals: a sentinel that
+#: ``inspectview.rewrite_next`` replaces with the finished call.
+_INSPECT_NEXT_BASE = "structure-inspect-next"
 
 #: ``meta['generated']`` keys ``view='generator'`` elides from the
 #: record dump — per-atom payloads (site lists, termination ordinals,
@@ -817,11 +821,7 @@ def _ops_establish_cell(ops: Any) -> bool:
 
 #: A minimal copy-pasteable ``put`` payload, shared by every raise that
 #: refuses a malformed or cell-less spec so the fix is one call.
-_PUT_EXAMPLE = (
-    "put(kind='structure', id='<slug>', text='"
-    '{"cell":{"a":8.4,"b":8.4,"c":24,"pbc":[true,true,false]},"ops":[]}'
-    "')"
-)
+_PUT_EXAMPLE = 'create {"path": "structure/put", "id": "<slug>", "text": "{\\"cell\\":{\\"a\\":8.4,\\"b\\":8.4,\\"c\\":24,\\"pbc\\":[true,true,false]},\\"ops\\":[]}"}'
 
 
 def _looks_like_cif(text: str | None) -> bool:
@@ -1145,7 +1145,7 @@ def _op_bad_input(exc: OpError) -> BadInput:
     return BadInput(
         f"op error: {exc}",
         next=exc.next
-        or "get(kind='skill', id='precis-structure-help') for the op vocabulary",
+        or 'get {"path": "skill/get", "id": "precis-structure-help"} for the op vocabulary',
         options=exc.options,
     )
 
@@ -1327,22 +1327,25 @@ class StructureHandler(Handler):
             "Atomistic cell + bond-graph design. put creates/replaces "
             "from JSON {cell:{a,b,c,pbc}|{lattice,pbc}, ops:[...]} (cell optional "
             "when ops start with a `slab` bulk template), or from a CIF "
-            "(args={'cif': text} or {'cif_url': url}); edit applies "
+            "(the flat key cif=<text> or cif_url=<url>); edit applies "
             "more ops (slab/set_cell/add_atom/set_element/vacancy/displace/add_bond/"
             "remove_bond/constrain, plus eye/measure/unmark/remove_measure "
             "markers, plus the fragment-building ops "
             "ring/attach/import_fragment/from_smiles); "
             "get lists designs, shows a TOC (id=slug), or probes "
-            "(view='atom|neighborhood|bonds|find|validate|markers', args={...}); "
+            "(view 'atom', 'neighborhood', 'bonds', 'find', 'validate' or 'markers', "
+            "its own keys flat on the call); "
             "view='literature' assembles a deterministic paper-search query "
             "from the design's own composition/description (no LLM) and runs "
             "it against the paper corpus (gr161578); "
-            "get(args={'source':'catalysis-hub', 'surface_composition':.., "
-            "'facet':.., 'config_id':..}) (or source 'qmof'|'core-mof' with "
+            'get {"path": "structure/get", "source": "catalysis-hub", '
+            '"surface_composition": "<surface_composition>", "facet": "<facet>", '
+            "\"config_id\": \"<config_id>\"} (or source 'qmof'|'core-mof' with "
             "config_id) on-demand hydrates a config from an "
             "external DB into a cited, read-only design "
             "(a repeat call by config_id is a cache hit, no refetch); "
-            "get(id='mp-<n>', args={'source':'materials-project'}) does the "
+            'get {"path": "structure/get", "id": "mp-<n>", '
+            '"source": "materials-project"} does the '
             "same for a Materials Project bulk crystal (needs the "
             "PRECIS_MP_API_KEY secret); "
             "link relates designs (rel='derived-from') or papers that "
@@ -1480,14 +1483,12 @@ class StructureHandler(Handler):
             raise BadInput(
                 "args source=/config_id= name a CIF import's source; they need "
                 "args cif= or cif_url=",
-                next="put(kind='structure', args={'cif': '<CIF text>', "
-                "'source': 'core-mof', 'config_id': '<refcode>'})",
+                next='create {"path": "structure/put", "cif": "<CIF text>", "source": "core-mof", "config_id": "<refcode>"}',
             )
         if id is None or not str(id).strip():
             raise BadInput(
-                "put(kind='structure') requires id= (the design slug)",
-                next="put(kind='structure', id='pd111', text='{\"cell\":{\"a\":8.4,"
-                '"b":8.4,"c":24,"pbc":[true,true,false]},"ops":[]}\')',
+                'create {"path": "structure/put"} requires id= (the design slug)',
+                next='create {"path": "structure/put", "id": "pd111", "text": "{\\"cell\\":{\\"a\\":8.4,\\"b\\":8.4,\\"c\\":24,\\"pbc\\":[true,true,false]},\\"ops\\":[]}"}',
             )
         slug = str(id).strip()
         existing = self.store.get_ref(kind="structure", id=slug)
@@ -1499,20 +1500,19 @@ class StructureHandler(Handler):
             raise BadInput(
                 "this is an imported reference config (provenance:external) "
                 "— derive a variant instead of overwriting it in place",
-                next=f"put(kind='structure', id='<new-slug>', "
-                f"args={{'derive_from': {slug!r}, 'ops': [...]}})",
+                next=f"{render_verb('put', 'structure', id='<new-slug>', derive_from=slug, ops=[])}",
             )
         payload = _payload(text, args)
         ops = payload.get("ops") or []
         if not isinstance(ops, list):
             raise BadInput(
-                "put(kind='structure') 'ops' must be a list of op objects",
+                'create {"path": "structure/put"} \'ops\' must be a list of op objects',
                 next=_PUT_EXAMPLE,
             )
         cell_spec = payload.get("cell")
         if cell_spec is not None and not isinstance(cell_spec, dict):
             raise BadInput(
-                f"put(kind='structure') 'cell' must be an object "
+                f'create {{"path": "structure/put"}} \'cell\' must be an object '
                 f"({{a, b, c, pbc}} or a 'lattice'), got {cell_spec!r}",
                 next=_PUT_EXAMPLE,
             )
@@ -1524,7 +1524,7 @@ class StructureHandler(Handler):
             scene = Scene(cell=Cell(np.eye(3), (True, True, True)))
         else:
             raise BadInput(
-                "put(kind='structure') payload needs a 'cell' (or a "
+                'create {"path": "structure/put"} payload needs a \'cell\' (or a '
                 "cell-establishing op like 'slab')",
                 next=_PUT_EXAMPLE,
             )
@@ -1601,9 +1601,9 @@ class StructureHandler(Handler):
         here."""
         if id is None or not str(id).strip():
             raise BadInput(
-                "put(kind='structure', mode='rerun') requires id= (the "
+                'create {"path": "structure/put", "mode": "rerun"} requires id= (the '
                 "candidate slug or st<N> handle)",
-                next="put(kind='structure', id='st<N>', mode='rerun')",
+                next='create {"path": "structure/put", "id": "st<N>", "mode": "rerun"}',
             )
         ref = resolve_live_slug_ref(self.store, kind="structure", id=str(id).strip())
         tier = (args or {}).get("tier")
@@ -1663,14 +1663,10 @@ class StructureHandler(Handler):
         revision trust_acts); these harvest stamps are a different axis —
         quest bookkeeping on meta, no revision.
         """
-        call = (
-            "put(kind='structure', id=<slug>, mode='trust', "
-            "args={'stamp': {'barrier_trusted': False, 'reason': 'why', "
-            "'evidence': 'pw<N>'}})"
-        )
+        call = 'create {"path": "structure/put", "id": "<slug>", "mode": "trust", "stamp": {"barrier_trusted": false, "reason": "why", "evidence": "pw<N>"}}'
         if id is None or not str(id).strip():
             raise BadInput(
-                "put(kind='structure', mode='trust') requires id= (the "
+                'create {"path": "structure/put", "mode": "trust"} requires id= (the '
                 "design slug or st<N> handle)",
                 next=call,
             )
@@ -1790,14 +1786,12 @@ class StructureHandler(Handler):
             )
         if unset or isinstance(prior, bool):
             lines.append(
-                f"reverse: put(kind='structure', id={handle!r}, mode='trust', "
-                f"args={{'stamp': {{{key!r}: {prior!r}, 'reason': 'why'}}}})"
+                f"reverse: {render_verb('put', 'structure', id=handle, mode='trust', args={'stamp': {key: prior, 'reason': 'why'}})}"
             )
         else:
             lines.append(
-                f"reverse: put(kind='structure', id={handle!r}, mode='trust', "
-                f"args={{'stamp': {{{key!r}: None, 'reason': 'why'}}}}) — "
-                "unsets the key"
+                f"reverse: {render_verb('put', 'structure', id=handle, mode='trust', args={'stamp': {key: None, 'reason': 'why'}})}"
+                " — unsets the key"
             )
         return Response(body="\n".join(lines))
 
@@ -1830,13 +1824,10 @@ class StructureHandler(Handler):
         receipt is the one row — λ, ω_log, T_c, band, verdict — the
         quest's mechanism rubric leg reads.
         """
-        call = (
-            "put(kind='structure', id='<slug>', mode='tc', "
-            "args={'n_ef': <states/eV/atom>, 'theta_d': <K>})"
-        )
+        call = 'create {"path": "structure/put", "id": "<slug>", "mode": "tc", "n_ef": "<states/eV/atom>", "theta_d": "<K>"}'
         if id is None or not str(id).strip():
             raise BadInput(
-                "put(kind='structure', mode='tc') requires id= (the "
+                'create {"path": "structure/put", "mode": "tc"} requires id= (the '
                 "design slug or st<N> handle)",
                 next=call,
             )
@@ -2048,13 +2039,13 @@ class StructureHandler(Handler):
         on packing, gr736332.)"""
         if cif_text is not None and cif_url is not None:
             raise BadInput(
-                "put(kind='structure') takes args cif= or cif_url=, not both",
+                'create {"path": "structure/put"} takes args cif= or cif_url=, not both',
                 next="drop one of args cif= / cif_url=",
             )
         if cif_text is not None and not isinstance(cif_text, str):
             raise BadInput(
                 "args cif= must be the CIF text as a string",
-                next="put(kind='structure', id='<slug>', args={'cif': '<CIF text>'})",
+                next='create {"path": "structure/put", "id": "<slug>", "cif": "<CIF text>"}',
             )
         source = args.get("source")
         source = str(source).strip().lower() if source is not None else None
@@ -2070,8 +2061,7 @@ class StructureHandler(Handler):
             if config_id is None:
                 raise BadInput(
                     f"a {source} import needs config_id= (the record id)",
-                    next=f"put(kind='structure', args={{'cif': '<CIF text>', "
-                    f"'source': {source!r}, 'config_id': '<id>'}})",
+                    next=f"{render_verb('put', 'structure', cif='<CIF text>', source=source, config_id='<id>')}",
                 )
             if id is not None and str(id).strip():
                 raise BadInput(
@@ -2083,22 +2073,21 @@ class StructureHandler(Handler):
                 raise BadInput(
                     f"{source} record {config_id!r} is already imported; a put "
                     "does not overwrite a reference record",
-                    next=f"get(kind='structure', args={{'source': {source!r}, "
-                    f"'config_id': {config_id!r}}}), or put the CIF under your "
+                    next=f"{render_verb('get', 'structure', source=source, config_id=config_id)}"
+                    f", or put the CIF under your "
                     "own id= without source=",
                 )
         elif id is None or not str(id).strip():
             raise BadInput(
-                "put(kind='structure') with a CIF requires id= (the design slug)",
-                next="put(kind='structure', id='<slug>', args={'cif': '<CIF text>'})",
+                'create {"path": "structure/put"} with a CIF requires id= (the design slug)',
+                next='create {"path": "structure/put", "id": "<slug>", "cif": "<CIF text>"}',
             )
         if cif_url is not None:
             url = str(cif_url).strip()
             if not url.lower().startswith(("http://", "https://")):
                 raise BadInput(
                     f"args cif_url= must be an http(s) URL, got {url!r}",
-                    next="put(kind='structure', id='<slug>', "
-                    "args={'cif_url': 'https://…/x.cif'})",
+                    next='create {"path": "structure/put", "id": "<slug>", "cif_url": "https://…/x.cif"}',
                 )
             import httpx
 
@@ -2109,7 +2098,7 @@ class StructureHandler(Handler):
             except httpx.HTTPError as exc:
                 raise Upstream(
                     f"fetching {url} failed: {exc}",
-                    next="retry in a minute, or pass the CIF text as args={'cif': ...}",
+                    next='retry in a minute, or pass the CIF text as "cif": "<cif>"',
                 ) from exc
         else:
             url = None
@@ -2144,8 +2133,7 @@ class StructureHandler(Handler):
             raise BadInput(
                 "this is an imported reference config (provenance:external) "
                 "— derive a variant instead of overwriting it in place",
-                next=f"put(kind='structure', id='<new-slug>', "
-                f"args={{'derive_from': {slug!r}, 'ops': [...]}})",
+                next=f"{render_verb('put', 'structure', id='<new-slug>', derive_from=slug, ops=[])}",
             )
         if normalize:
             normalize_scene(scene)
@@ -2189,14 +2177,12 @@ class StructureHandler(Handler):
         if not isinstance(extxyz_text, str):
             raise BadInput(
                 "args extxyz= must be the extXYZ text as a string",
-                next="put(kind='structure', id='<slug>', "
-                "args={'extxyz': '<extxyz text>'})",
+                next='create {"path": "structure/put", "id": "<slug>", "extxyz": "<extxyz text>"}',
             )
         if id is None or not str(id).strip():
             raise BadInput(
-                "put(kind='structure') with extXYZ requires id= (the design slug)",
-                next="put(kind='structure', id='<slug>', "
-                "args={'extxyz': '<extxyz text>'})",
+                'create {"path": "structure/put"} with extXYZ requires id= (the design slug)',
+                next='create {"path": "structure/put", "id": "<slug>", "extxyz": "<extxyz text>"}',
             )
         scene = extxyz_to_scene(extxyz_text)
         slug = str(id).strip()
@@ -2205,8 +2191,7 @@ class StructureHandler(Handler):
             raise BadInput(
                 "this is an imported reference config (provenance:external) "
                 "— derive a variant instead of overwriting it in place",
-                next=f"put(kind='structure', id='<new-slug>', "
-                f"args={{'derive_from': {slug!r}, 'ops': [...]}})",
+                next=f"{render_verb('put', 'structure', id='<new-slug>', derive_from=slug, ops=[])}",
             )
         if normalize:
             normalize_scene(scene)
@@ -2256,16 +2241,15 @@ class StructureHandler(Handler):
         dry_mode = normalize_dry_run(dry_run)
         if id is None or not str(id).strip():
             raise BadInput(
-                "edit(kind='structure') requires id= (the design slug)",
-                next="get(kind='structure') to list designs",
+                'create {"path": "structure/edit"} requires id= (the design slug)',
+                next='get {"path": "structure/get"} to list designs',
             )
         ref = resolve_live_slug_ref(self.store, kind="structure", id=str(id).strip())
         if self._external_provenance(ref.id) is not None:
             raise BadInput(
                 "this is an imported reference config (provenance:external) "
                 "— derive a variant instead of editing it in place",
-                next=f"put(kind='structure', id='<new-slug>', "
-                f"args={{'derive_from': {ref.slug!r}, 'ops': [...]}})",
+                next=f"{render_verb('put', 'structure', id='<new-slug>', derive_from=ref.slug, ops=[])}",
             )
         op_list = ops
         if op_list is None:
@@ -2273,10 +2257,8 @@ class StructureHandler(Handler):
             op_list = payload.get("ops", payload if isinstance(payload, list) else [])
         if not op_list:
             raise BadInput(
-                "edit(kind='structure') requires ops=",
-                next="edit(kind='structure', id='pd111', "
-                "ops=[{'op':'add_atom_site','element':'O',"
-                "'site':{'type':'fcc'}}])",
+                'create {"path": "structure/edit"} requires ops=',
+                next='create {"path": "structure/edit", "id": "pd111", "ops": [{"op": "add_atom_site", "element": "O", "site": {"type": "fcc"}}]}',
             )
         version = self.store.structure_version(ref.id)
         scene, handles = self.store.structure_load(ref.id)
@@ -2405,13 +2387,10 @@ class StructureHandler(Handler):
         atom labels, so the new design can be a label-matched NEB endpoint
         partner. ``id=`` is the NEW slug; ``derive_from`` is the parent."""
         slug = str(id).strip() if id is not None else ""
-        call = (
-            "put(kind='structure', id='<new-slug>', "
-            "args={'derive_from': '<parent-slug>', 'ops': [...]})"
-        )
+        call = 'create {"path": "structure/put", "id": "<new-slug>", "derive_from": "<parent-slug>", "ops": []}'
         if not slug:
             raise BadInput(
-                "put(kind='structure', args={'derive_from'}) requires id= "
+                'create {"path": "structure/put", "derive_from": "<parent-slug>"} requires id= '
                 "(the NEW design's slug — the parent goes in derive_from=)",
                 next=call,
             )
@@ -2424,14 +2403,13 @@ class StructureHandler(Handler):
         if self.store.get_ref(kind="structure", id=slug) is not None:
             raise BadInput(
                 f"design {slug!r} already exists",
-                next=f"put(kind='structure', id={slug + '-2'!r}, "
-                f"args={{'derive_from': {parent_slug!r}, 'ops': [...]}})",
+                next=f"{render_verb('put', 'structure', id=(slug + '-2'), derive_from=parent_slug, ops=[])}",
             )
         ops = args.get("ops") or []
         if not isinstance(ops, list):
             raise BadInput(
                 "args 'ops' must be a list of op objects",
-                next="args={'derive_from': '<parent>', 'ops': [{'op': ...}]}",
+                next='"derive_from": "<parent>", "ops": [{"op": "<op>"}]',
             )
         return self.derive(id=parent_slug, to=slug, ops=ops, title=title)
 
@@ -2459,8 +2437,7 @@ class StructureHandler(Handler):
         if not to_slug:
             raise BadInput(
                 "derive requires to= (the new design slug)",
-                next="put(kind='structure', id='<new-slug>', "
-                "args={'derive_from': '<parent-slug>', 'ops': [...]})",
+                next='create {"path": "structure/put", "id": "<new-slug>", "derive_from": "<parent-slug>", "ops": []}',
             )
         if self.store.get_ref(kind="structure", id=to_slug) is not None:
             raise BadInput(
@@ -2474,8 +2451,7 @@ class StructureHandler(Handler):
             raise BadInput(
                 "derive applies graph/marker ops only (no relax)",
                 next="drop the relax op, then relax the derived design with "
-                "edit(kind='structure', id='<new-slug>', "
-                "ops=[{'op':'relax','fidelity':'ml','steps':300}])",
+                'create {"path": "structure/edit", "id": "<new-slug>", "ops": [{"op": "relax", "fidelity": "ml", "steps": 300}]}',
             )
         # Same interception as put/edit so import_fragment works in a derive
         # too (relax was rejected above, so the returned relax tail is empty).
@@ -2570,13 +2546,10 @@ class StructureHandler(Handler):
             normalize_neb_params,
         )
 
-        call = (
-            "put(kind='structure', id='<is-slug>', mode='neb', "
-            "args={'final': '<fs-slug>'})"
-        )
+        call = 'create {"path": "structure/put", "id": "<is-slug>", "mode": "neb", "final": "<fs-slug>"}'
         if id is None or not str(id).strip():
             raise BadInput(
-                "put(kind='structure', mode='neb') requires id= (the "
+                'create {"path": "structure/put", "mode": "neb"} requires id= (the '
                 "initial-state design slug or st<N> handle)",
                 next=call,
             )
@@ -2671,8 +2644,7 @@ class StructureHandler(Handler):
                 "mode='neb': the IS and FS are the same design — an edge "
                 "needs two distinct endpoints",
                 next="derive a distinct FS — "
-                f"put(kind='structure', id='<new-slug>', "
-                f"args={{'derive_from': {is_ref.slug!r}, 'ops': [...]}})",
+                f"{render_verb('put', 'structure', id='<new-slug>', derive_from=is_ref.slug, ops=[])}",
             )
         is_scene, _ = self.store.structure_load(is_ref.id)
         fs_scene, _ = self.store.structure_load(fs_ref.id)
@@ -2699,8 +2671,8 @@ class StructureHandler(Handler):
                 f"neb pair {is_slug} ↔ {fs_slug} blocked — {detail}",
                 next=fails[0].next
                 or (
-                    f"get(kind='structure', id={is_slug!r}, view='pair', "
-                    f"args={{'other': {fs_slug!r}}}) for the gate table"
+                    f"{render_verb('get', 'structure', id=is_slug, view='pair', other=fs_slug)}"
+                    f" for the gate table"
                 ),
             )
         warns = [g for g in verdict.gates if g.verdict == pair_check.WARN]
@@ -2997,7 +2969,7 @@ class StructureHandler(Handler):
         if requester_id is not None:
             if job_resp.ref_id is None:  # defensive — put always reports the id
                 log.warning(
-                    "structure._dispatch_neb: job put() returned no ref_id "
+                    "structure._dispatch_neb: job put returned no ref_id "
                     "for requester #%s; skipping requester wiring",
                     requester_id,
                 )
@@ -3027,7 +2999,7 @@ class StructureHandler(Handler):
                     f"st{fs_ref.id} ({is_slug} → {fs_slug}){note}\n\n"
                     "An identical request is owned by that job — this call "
                     "collapsed onto it instead of minting a duplicate.\n\n"
-                    f"Poll: get(kind='structure', id={is_slug!r}, view='neb')."
+                    f"Poll: {render_verb('get', 'structure', id=is_slug, view='neb')}."
                 )
             )
         return Response(
@@ -3038,7 +3010,7 @@ class StructureHandler(Handler):
                 f"{engine_params['path_seeds']} seeds · wall cap "
                 f"{timeout_s / 3600.0:g} h\n"
                 f"{warn_lines}"
-                f"\nPoll: get(kind='structure', id={is_slug!r}, view='neb')."
+                f"\nPoll: {render_verb('get', 'structure', id=is_slug, view='neb')}."
             )
         )
 
@@ -3165,7 +3137,7 @@ class StructureHandler(Handler):
                 f"st{inflight['fs_ref_id']} ({is_slug} → {fs_slug})\n\n"
                 "An identical request is in flight — it collapses onto "
                 "that run instead of minting a duplicate.\n\n"
-                f"Poll: get(kind='structure', id={is_slug!r}, view='neb')."
+                f"Poll: {render_verb('get', 'structure', id=is_slug, view='neb')}."
             )
         )
 
@@ -3218,8 +3190,8 @@ class StructureHandler(Handler):
                 f"{self._neb_scalars(hit)}\n\n"
                 "An identical request (same endpoint geometry, params and "
                 "code version) already priced this edge — no job minted.\n\n"
-                f"Band + trust: get(kind='structure', id={is_slug!r}, "
-                f"view='neb', args={{'run': {hit['id']}}})."
+                f"Band + trust: {render_verb('get', 'structure', id=is_slug, view='neb', run=hit['id'])}"
+                f"."
             )
         )
 
@@ -3245,13 +3217,10 @@ class StructureHandler(Handler):
             normalize_md_params,
         )
 
-        call = (
-            "put(kind='structure', id='<slug>', mode='md', "
-            "args={'fidelity': 'ml', 'steps': 1000})"
-        )
+        call = 'create {"path": "structure/put", "id": "<slug>", "mode": "md", "fidelity": "ml", "steps": 1000}'
         if id is None or not str(id).strip():
             raise BadInput(
-                "put(kind='structure', mode='md') requires id= (the "
+                'create {"path": "structure/put", "mode": "md"} requires id= (the '
                 "design slug or st<N> handle)",
                 next=call,
             )
@@ -3483,7 +3452,7 @@ class StructureHandler(Handler):
         if requester_id is not None:
             if job_resp.ref_id is None:  # defensive — put always reports the id
                 log.warning(
-                    "structure._dispatch_md: job put() returned no ref_id "
+                    "structure._dispatch_md: job put returned no ref_id "
                     "for requester #%s; skipping requester wiring",
                     requester_id,
                 )
@@ -3515,7 +3484,7 @@ class StructureHandler(Handler):
                     f"({slug}){note}\n\n"
                     "An identical request is owned by that job — this call "
                     "collapsed onto it instead of minting a duplicate.\n\n"
-                    f"Poll: get(kind='structure', id={poll!r}, view='md')."
+                    f"Poll: {render_verb('get', 'structure', id=poll, view='md')}."
                 )
             )
         return Response(
@@ -3526,7 +3495,7 @@ class StructureHandler(Handler):
                 f"{engine_params['timestep_fs']} fs @ "
                 f"{engine_params['temperature_k']} K · wall cap "
                 f"{timeout_s / 3600.0:g} h\n"
-                f"\nPoll: get(kind='structure', id={slug!r}, view='md')."
+                f"\nPoll: {render_verb('get', 'structure', id=slug, view='md')}."
             )
         )
 
@@ -3557,8 +3526,8 @@ class StructureHandler(Handler):
                 f"{hit['n_frames']} frames · MSD(final) {msd_txt}\n\n"
                 "An identical request (same geometry, params and code "
                 "version) already ran this trajectory — no job minted.\n\n"
-                f"Summary + trajectory: get(kind='structure', id={handle!r}, "
-                f"view='md', args={{'run': {hit['id']}}})."
+                f"Summary + trajectory: {render_verb('get', 'structure', id=handle, view='md', run=hit['id'])}"
+                f"."
             )
         )
 
@@ -3573,7 +3542,7 @@ class StructureHandler(Handler):
                 f"{row['status']}\n\n"
                 "An identical request is owned by that run — this call "
                 "collapsed onto it instead of minting a duplicate.\n\n"
-                f"Poll: get(kind='structure', id={handle!r}, view='md')."
+                f"Poll: {render_verb('get', 'structure', id=handle, view='md')}."
             )
         )
 
@@ -3621,14 +3590,10 @@ class StructureHandler(Handler):
         single point rather than claiming a superseded version's
         evidence. ``requested_by=<todo>`` arms the wait exactly like a
         relax."""
-        call = (
-            "put(kind='structure', id='<slug>', mode='analyze', "
-            "args={'dopant': ['<atom>|el:<El>'], 'bonds': "
-            "[{'name': 'Pd-N', 'a': 'el:Pd', 'b': 'el:N'}]})"
-        )
+        call = 'create {"path": "structure/put", "id": "<slug>", "mode": "analyze", "dopant": ["<atom>|el:<El>"], "bonds": [{"name": "Pd-N", "a": "el:Pd", "b": "el:N"}]}'
         if id is None or not str(id).strip():
             raise BadInput(
-                "put(kind='structure', mode='analyze') requires id= (the "
+                'create {"path": "structure/put", "mode": "analyze"} requires id= (the '
                 "design slug or st<N> handle)",
                 next=call,
             )
@@ -3750,8 +3715,8 @@ class StructureHandler(Handler):
                     "An identical request (same version, geometry, atom "
                     "labels and descriptor spec) already completed — no "
                     "job minted.\n\n"
-                    f"Descriptors: get(kind='structure', id={slug!r}, "
-                    "view='electronic')."
+                    f"Descriptors: {render_verb('get', 'structure', id=slug, view='electronic')}"
+                    "."
                 )
             )
 
@@ -3834,7 +3799,7 @@ class StructureHandler(Handler):
         if requester_id is not None:
             if job_resp.ref_id is None:  # defensive — put always reports the id
                 log.warning(
-                    "structure._dispatch_analyze: job put() returned no "
+                    "structure._dispatch_analyze: job put returned no "
                     "ref_id for requester #%s; skipping requester wiring",
                     requester_id,
                 )
@@ -3851,9 +3816,9 @@ class StructureHandler(Handler):
                     "labels and descriptor spec) is owned by that job — "
                     "this call collapsed onto it instead of minting a "
                     "duplicate.\n\n"
-                    f"Poll: get(kind='job', id={job_resp.ref_id}); "
-                    f"descriptors land on get(kind='structure', "
-                    f"id={slug!r}, view='electronic')."
+                    f"Poll: {render_verb('get', 'job', id=job_resp.ref_id)}; "
+                    f"descriptors land on {render_verb('get', 'structure', id=slug, view='electronic')}"
+                    f"."
                 ),
             )
         return Response(
@@ -3866,8 +3831,8 @@ class StructureHandler(Handler):
                 f"{job_resp.body}\n\n"
                 "On completion the run stamps Bader/d-band/PDOS/COHP "
                 "descriptors + 'mechanism evidence' onto the design. "
-                f"Poll: get(kind='structure', id={slug!r}, "
-                "view='electronic')."
+                f"Poll: {render_verb('get', 'structure', id=slug, view='electronic')}"
+                "."
             ),
         )
 
@@ -3896,19 +3861,19 @@ class StructureHandler(Handler):
         if view == "log" and src is not None:
             raise BadInput(
                 "structure logs read stored events and cannot hydrate external sources",
-                next="get(kind='structure', id='<slug>', view='log') without source=",
+                next='get {"path": "structure/get", "id": "<slug>", "view": "log"} without source=',
             )
         if view in ("completion", "completion_digest") and src is not None:
             raise BadInput(
                 "completion reads cannot hydrate external sources",
-                next="get(kind='structure', id='<slug>', view='completion') "
+                next='get {"path": "structure/get", "id": "<slug>", "view": "completion"} '
                 "without source=",
             )
         if view == "raw" and src is not None:
             raise BadInput(
                 "structure raw records read stored refs and cannot hydrate "
                 "external sources",
-                next="get(kind='structure', id='<slug>', view='raw') without source=",
+                next='get {"path": "structure/get", "id": "<slug>", "view": "raw"} without source=',
             )
         if src is not None:
             query = q if q is not None else a.get("q")
@@ -3919,8 +3884,8 @@ class StructureHandler(Handler):
             if view in ("completion", "completion_digest"):
                 raise BadInput(
                     "completion requires a specific structure id",
-                    next="get(kind='structure') to list designs, then "
-                    "get(kind='structure', id='<slug>', view='completion')",
+                    next='get {"path": "structure/get"} to list designs, then '
+                    'get {"path": "structure/get", "id": "<slug>", "view": "completion"}',
                 )
             return self._render_list()
         ref = resolve_live_slug_ref(self.store, kind="structure", id=str(id).strip())
@@ -3943,7 +3908,7 @@ class StructureHandler(Handler):
             if body is None:
                 raise NotFound(
                     f"structure {id!r} no longer exists",
-                    next="get(kind='structure') to list live designs",
+                    next='get {"path": "structure/get"} to list live designs',
                 )
             return Response(body=body, ref_id=ref.id)
         if view == "pourbaix":
@@ -4121,9 +4086,8 @@ class StructureHandler(Handler):
                 or not math.isfinite(u_raw)
             ):
                 raise BadInput(
-                    f"args={{'U': {u_raw!r}}}: U must be a finite number (V vs RHE)",
-                    next="get(kind='structure', id='<slug>', view='staircase', "
-                    "args={'U': 0.9})",
+                    f'"U": {json.dumps(u_raw, ensure_ascii=False, default=str)}: U must be a finite number (V vs RHE)',
+                    next='get {"path": "structure/get", "id": "<slug>", "view": "staircase", "U": 0.9}',
                 )
             u = float(u_raw)
         from precis.quest import staircase as sq
@@ -4259,7 +4223,7 @@ class StructureHandler(Handler):
         )
         if nxt:
             body += (
-                f"\n\nnext: get(kind='pathway', id='{nxt}', view='analysis') · "
+                f"\n\nnext: {render_verb('get', 'pathway', id=str(nxt), view='analysis')} · "
                 "view='staircase' for the per-rung ΔG(U)"
             )
         return Response(body=body)
@@ -4282,9 +4246,8 @@ class StructureHandler(Handler):
         except ValueError as exc:
             raise BadInput(
                 str(exc),
-                next="get(kind='structure', args={'source': 'catalysis-hub'|"
-                "'qmof'|'core-mof', 'config_id': '<id>'}) or get(kind='structure', "
-                "id='mp-<n>', args={'source': 'materials-project'})",
+                next='get {"path": "structure/get", "source": "<catalysis-hub|qmof|core-mof>", "config_id": "<id>"}'
+                ' or get {"path": "structure/get", "id": "mp-<n>", "source": "materials-project"}',
             ) from exc
 
         config_id = args.get("config_id")
@@ -4371,8 +4334,7 @@ class StructureHandler(Handler):
             raise BadInput(
                 f"a {source} lookup needs config_id= (the record id); "
                 "there is no filter search over a bundle",
-                next=f"get(kind='structure', args={{'source': {source!r}, "
-                "'config_id': '<id>'})",
+                next=f"{render_verb('get', 'structure', source=source, config_id='<id>')}",
             )
         record_id = str(config_id).strip()
         index_dir = struct_bundle_index_dir()
@@ -4452,8 +4414,7 @@ class StructureHandler(Handler):
         if not materials_project.valid_material_id(material_id):
             raise BadInput(
                 f"materials-project needs an mp-<digits> id, got {material_id!r}",
-                next="get(kind='structure', id='mp-149', "
-                "args={'source': 'materials-project'})",
+                next='get {"path": "structure/get", "id": "mp-149", "source": "materials-project"}',
             )
         try:
             raw = materials_project.fetch_record(material_id)
@@ -4660,8 +4621,7 @@ class StructureHandler(Handler):
                 + render_next_section(
                     [
                         (
-                            "put(kind='structure', id='<slug>', mode='md', "
-                            "args={'fidelity': 'ml'})",
+                            'create {"path": "structure/put", "id": "<slug>", "mode": "md", "fidelity": "ml"}',
                             "queue an NVT run",
                         ),
                     ]
@@ -4702,9 +4662,7 @@ class StructureHandler(Handler):
                     "job",
                 ],
             )
-            + "\n\nOne run: get(kind='structure', id="
-            + repr(ref.slug)
-            + ", view='md', args={'run': N})."
+            + f"\n\nOne run: {render_verb('get', 'structure', id=ref.slug, view='md', args={'run': '<N>'})}."
         )
 
     def _render_md_run(self, ref: Any, run_arg: Any, args: dict[str, Any]) -> Response:
@@ -4716,14 +4674,14 @@ class StructureHandler(Handler):
         except (TypeError, ValueError) as exc:
             raise BadInput(
                 f"args 'run' must be a run id, got {run_arg!r}",
-                next=f"get(kind='structure', id={ref.slug!r}, view='md') "
+                next=f"{render_verb('get', 'structure', id=ref.slug, view='md')} "
                 "for the run list",
             ) from exc
         run = self.store.struct_md_get(run_id)
         if run is None or int(run["structure_ref_id"]) != ref.id:
             raise BadInput(
                 f"md run {run_id} doesn't belong to {ref.slug}",
-                next=f"get(kind='structure', id={ref.slug!r}, view='md') "
+                next=f"{render_verb('get', 'structure', id=ref.slug, view='md')} "
                 "for the run list",
             )
         if args.get("trajectory"):
@@ -4732,8 +4690,8 @@ class StructureHandler(Handler):
                 raise BadInput(
                     f"md run {run_id} has no stored trajectory "
                     f"(status {run['status']})",
-                    next=f"get(kind='structure', id={ref.slug!r}, view='md', "
-                    f"args={{'run': {run_id}}}) for the summary",
+                    next=f"{render_verb('get', 'structure', id=ref.slug, view='md', run=run_id)}"
+                    f" for the summary",
                 )
             return Response(body=traj)
         lines = [
@@ -4793,8 +4751,8 @@ class StructureHandler(Handler):
                 )
         if run.get("trajectory"):
             lines.append(
-                f"\nTrajectory: get(kind='structure', id={ref.slug!r}, "
-                f"view='md', args={{'run': {run_id}, 'trajectory': true}}) "
+                f"\nTrajectory: {render_verb('get', 'structure', id=ref.slug, view='md', run=run_id, trajectory='<true>')}"
+                f" "
                 f"— {run['n_frames']} extXYZ frames."
             )
         return Response(body="\n".join(lines))
@@ -4806,9 +4764,7 @@ class StructureHandler(Handler):
         if not runs:
             return Response(
                 body=f"# {ref.slug}: no compute runs yet\n\n"
-                "Next: edit(kind='structure', id='"
-                + str(ref.slug)
-                + "', ops=[{'op':'relax','fidelity':'clean'}])"
+                f"Next: {render_verb('edit', 'structure', id=str(ref.slug), ops=[{'op': 'relax', 'fidelity': 'clean'}])}"
             )
         prov = self._runs_provenance([r["id"] for r in runs])
         rows = []
@@ -4869,8 +4825,7 @@ class StructureHandler(Handler):
         if not other:
             raise BadInput(
                 "pair needs other= (the final-state design slug)",
-                next="get(kind='structure', id='<is-slug>', view='pair', "
-                "args={'other': '<fs-slug>'})",
+                next='get {"path": "structure/get", "id": "<is-slug>", "view": "pair", "other": "<fs-slug>"}',
             )
         oref = resolve_live_slug_ref(self.store, kind="structure", id=other)
         oscene, _ = self.store.structure_load(oref.id)
@@ -5049,11 +5004,7 @@ class StructureHandler(Handler):
                     + render_next_section(
                         [
                             (
-                                "put(kind='structure', id="
-                                f"{ref.slug!r}, mode='analyze', "
-                                "args={'dopant': ['<atom>|el:<El>'], "
-                                "'bonds': [{'name': 'Pd-N', 'a': 'el:Pd', "
-                                "'b': 'el:N'}]})",
+                                f"{render_verb('put', 'structure', id=ref.slug, mode='analyze', dopant=['<atom>|el:<El>'], bonds=[{'name': 'Pd-N', 'a': 'el:Pd', 'b': 'el:N'}])}",
                                 "queue the DFT single point",
                             ),
                         ]
@@ -5068,21 +5019,21 @@ class StructureHandler(Handler):
             except (TypeError, ValueError) as exc:
                 raise BadInput(
                     f"args 'run' must be a run id, got {run_arg!r}",
-                    next=f"get(kind='structure', id={ref.slug!r}, view='electronic')",
+                    next=f"{render_verb('get', 'structure', id=ref.slug, view='electronic')}",
                 ) from exc
             match = [r for r in runs if int(r["id"]) == wanted]
             if not match:
                 raise BadInput(
                     f"no electronic-analysis run {wanted} on this design",
-                    next=f"get(kind='structure', id={ref.slug!r}, "
-                    "view='electronic') lists them",
+                    next=f"{render_verb('get', 'structure', id=ref.slug, view='electronic')}"
+                    " lists them",
                 )
             run = match[0]
         cells = self._electronic_cell_map(run)
         rows = [{"descriptor": k, "value": cells[k]} for k in sorted(cells)]
         if len(runs) > 1:
             hist = ", ".join(str(r["id"]) for r in runs)
-            hist_line = f"\n\nall descriptor runs (newest first): {hist} — args={{'run': N}} pins one."
+            hist_line = f'\n\nall descriptor runs (newest first): {hist} — "run": "<N>" pins one.'
         else:
             hist_line = ""
         return Response(
@@ -5092,9 +5043,8 @@ class StructureHandler(Handler):
                 f"{self._electronic_verdict(ref, run)}\n\n"
                 + render_agent_table(rows, schema=["descriptor", "value"])
                 + hist_line
-                + "\n\nCompare with another design: get(kind='structure', "
-                f"id={ref.slug!r}, view='electronic', "
-                "args={'other': '<slug>'})."
+                + f"\n\nCompare with another design: {render_verb('get', 'structure', id=ref.slug, view='electronic', other='<slug>')}"
+                "."
             )
         )
 
@@ -5121,7 +5071,7 @@ class StructureHandler(Handler):
                     + render_next_section(
                         [
                             (
-                                f"put(kind='structure', id={s!r}, mode='analyze')",
+                                f"{render_verb('put', 'structure', id=s, mode='analyze')}",
                                 f"queue the single point on {s}",
                             )
                             for s in missing
@@ -5182,13 +5132,11 @@ class StructureHandler(Handler):
                 + render_next_section(
                     [
                         (
-                            f"get(kind='structure', id={ref.slug!r}, view='pair', "
-                            "args={'other': '<fs-slug>'})",
+                            f"{render_verb('get', 'structure', id=ref.slug, view='pair', other='<fs-slug>')}",
                             "gate the pair first",
                         ),
                         (
-                            "put(kind='structure', id='<is-slug>', mode='neb', "
-                            "args={'final': '<fs-slug>'})",
+                            'create {"path": "structure/put", "id": "<is-slug>", "mode": "neb", "final": "<fs-slug>"}',
                             "queue the CI-NEB edge",
                         ),
                     ]
@@ -5255,9 +5203,7 @@ class StructureHandler(Handler):
                     "job",
                 ],
             )
-            + "\n\nBand + trust: get(kind='structure', id="
-            + repr(ref.slug)
-            + ", view='neb', args={'run': N})."
+            + f"\n\nBand + trust: {render_verb('get', 'structure', id=ref.slug, view='neb', args={'run': '<N>'})}."
         )
 
     def _render_neb_run(self, ref: Any, run_arg: Any) -> Response:
@@ -5268,7 +5214,7 @@ class StructureHandler(Handler):
         except (TypeError, ValueError) as exc:
             raise BadInput(
                 f"args 'run' must be a run id, got {run_arg!r}",
-                next=f"get(kind='structure', id={ref.slug!r}, view='neb') "
+                next=f"{render_verb('get', 'structure', id=ref.slug, view='neb')} "
                 "for the run list",
             ) from exc
         run = self.store.struct_neb_get(run_id)
@@ -5279,7 +5225,7 @@ class StructureHandler(Handler):
         }:
             raise BadInput(
                 f"neb run {run_id} doesn't touch {ref.slug}",
-                next=f"get(kind='structure', id={ref.slug!r}, view='neb') "
+                next=f"{render_verb('get', 'structure', id=ref.slug, view='neb')} "
                 "for the run list",
             )
         from precis.structure.neb import neb_engine_token
@@ -5333,8 +5279,7 @@ class StructureHandler(Handler):
         return reason, (
             "retry with a denser band (more 'images') or more seeds "
             "('path_seeds'), or fix the endpoint geometry — "
-            "put(kind='structure', id='<is-slug>', mode='neb', "
-            "args={'final': '<fs-slug>', ...})"
+            'create {"path": "structure/put", "id": "<is-slug>", "mode": "neb", "final": "<fs-slug>"}'
         )
 
     def _neb_trust_table(
@@ -5578,7 +5523,7 @@ class StructureHandler(Handler):
             raise NotFound(
                 f"structure {slug!r} carries no generator record (authored "
                 "directly, or minted before the record existed)",
-                next=f"get(kind='structure', id={slug!r}) for the TOC",
+                next=f"{render_verb('get', 'structure', id=slug)} for the TOC",
             )
         lines = [f"# {slug}: generator {rec['generator']}"]
         fact_keys = (
@@ -5626,9 +5571,7 @@ class StructureHandler(Handler):
         if view == "rays":
             if not rays:
                 return Response(
-                    body="# no rays yet\n\nNext: edit(kind='structure', id=…, "
-                    "ops=[{'op':'ray','name':'axis','origin':[0,0,-5],"
-                    "'direction':[0,0,1],'length':20}])"
+                    body='# no rays yet\n\nNext: create {"path": "structure/edit", "id": "<id>", "ops": [{"op": "ray", "name": "axis", "origin": [0, 0, -5], "direction": [0, 0, 1], "length": 20}]}'
                 )
             pi = _pi_data(self.store, int(ref.id), scene)
             lines = [f"# {len(rays)} ray(s)"]
@@ -5645,7 +5588,7 @@ class StructureHandler(Handler):
             raise NotFound(
                 f"no ray {name!r} on {handle} (rays: "
                 f"{', '.join(str(x.name) for x in rays) or 'none'})",
-                next=f"get(kind='structure', id={handle!r}, view='rays')",
+                next=f"{render_verb('get', 'structure', id=handle, view='rays')}",
             )
         start = args.get("from")
         lines = render_structure_ray(
@@ -5670,17 +5613,28 @@ class StructureHandler(Handler):
         # stored-graph-empty design (rejected/never relaxed).
         _infer_bonds_for_read(scene)
         handle = handle_registry.try_format("structure", int(ref.id)) or str(ref.slug)
-        base = f"get(kind='structure', id={handle!r}, view='inspect'"
-        spec = iv.parse_spec(args, length=iv.bare_A, next_base=base)
+
+        def inspect_call(**keys: Any) -> str:
+            return render_verb("get", "structure", id=handle, view="inspect", **keys)
+
+        try:
+            spec = iv.parse_spec(args, length=iv.bare_A, next_base=_INSPECT_NEXT_BASE)
+        except BadInput as exc:
+            iv.rewrite_next(exc, _INSPECT_NEXT_BASE, inspect_call)
+            raise
         needs_pi = spec.probe == "ray" or (spec.target or "").startswith("pi:")
         try:
             res, n = iv.run(
                 spec,
                 scene,
                 pi_data=_pi_data(self.store, int(ref.id), scene) if needs_pi else None,
+                next_base=_INSPECT_NEXT_BASE,
             )
+        except BadInput as exc:
+            iv.rewrite_next(exc, _INSPECT_NEXT_BASE, inspect_call)
+            raise
         except ValueError as exc:
-            raise BadInput(str(exc), next=f"{base}, args={{'probe': ...}})") from exc
+            raise BadInput(str(exc), next=inspect_call(probe="<probe>")) from exc
         head = f"{handle} · {n}/{len(scene.atoms)} atoms · vdW union (Å)"
         return Response(body=iv.render(spec.probe, res, head=head))
 
@@ -5690,9 +5644,7 @@ class StructureHandler(Handler):
         scene.number_atoms()
         if not scene.measures:
             return Response(
-                body="# no eyes or measures yet\n\nNext: edit(kind='structure', "
-                "id=…, ops=[{'op':'eye','name':'active_site',"
-                "'atoms':['Pd12'],'reach':3.0,'for':'the reactive site'}])"
+                body='# no eyes or measures yet\n\nNext: create {"path": "structure/edit", "id": "<id>", "ops": [{"op": "eye", "name": "active_site", "atoms": ["Pd12"], "reach": 3.0, "for": "the reactive site"}]}'
             )
         rows: list[dict[str, str]] = []
         for m in scene.measures:
@@ -5824,7 +5776,7 @@ class StructureHandler(Handler):
             return Response(
                 body=f"{head}\n\nno matching papers\n\n"
                 "Next: enrich the design's description= for a sharper query, "
-                f"or search(kind='paper', q={query!r}) by hand for a wider net."
+                f"or {render_verb('search', 'paper', q=query)} by hand for a wider net."
             )
         rows = [
             {
@@ -5906,8 +5858,8 @@ class StructureHandler(Handler):
     def delete(self, *, id: str | int | None = None, **_kw: Any) -> Response:
         if id is None or not str(id).strip():
             raise BadInput(
-                "delete(kind='structure') requires id= (the design slug)",
-                next="get(kind='structure') to list designs",
+                'destroy {"path": "structure/delete"} requires id= (the design slug)',
+                next='get {"path": "structure/get"} to list designs',
             )
         ref = resolve_live_slug_ref(self.store, kind="structure", id=str(id).strip())
         n = self.store.structure_delete(ref.id)
@@ -5977,7 +5929,7 @@ class StructureHandler(Handler):
                 next=(
                     f"known designs: {roster}"
                     if roster
-                    else "put(kind='structure', id=..., ...) to create one first"
+                    else 'create {"path": "structure/put", "id": "<id>"} to create one first'
                 ),
             )
         src_scene, _ = self.store.structure_load(src_ref.id)
@@ -6723,7 +6675,7 @@ class StructureHandler(Handler):
         if nd.requester_id is not None:
             if job_resp.ref_id is None:  # defensive — put always reports the id
                 log.warning(
-                    "structure._dispatch_relax: job put() returned no ref_id "
+                    "structure._dispatch_relax: job put returned no ref_id "
                     "for requester #%s; skipping requester wiring",
                     nd.requester_id,
                 )
@@ -6748,7 +6700,7 @@ class StructureHandler(Handler):
                 f"{preflight_line}\n"
                 f"{job_resp.body}\n\n"
                 f"The run lands in the cache on completion. "
-                f"Poll: get(kind='structure', id='{slug}', view='runs')."
+                f"Poll: {render_verb('get', 'structure', id=str(slug), view='runs')}."
             ),
         )
 
@@ -6786,9 +6738,7 @@ class StructureHandler(Handler):
         designs = self.store.list_refs(kind="structure", order_by="id_desc", limit=50)
         if not designs:
             return Response(
-                body="no structures yet\n\nNext: put(kind='structure', id='pd111', "
-                'text=\'{"cell":{"a":8.4,"b":8.4,"c":24,"pbc":[true,true,false]},'
-                '"ops":[]}\')'
+                body='no structures yet\n\nNext: create {"path": "structure/put", "id": "pd111", "text": "{\\"cell\\":{\\"a\\":8.4,\\"b\\":8.4,\\"c\\":24,\\"pbc\\":[true,true,false]},\\"ops\\":[]}"}'
             )
         rows = [{"design": r.slug, "title": r.title} for r in designs]
         return Response(
@@ -6886,7 +6836,7 @@ class StructureHandler(Handler):
             head += (
                 f"\n# {t['natoms']} atoms not listed — "
                 "view='atoms' for coordinates; view='validate' for findings\n"
-                "# adjacency: view='neighborhood', args={'atom': '<label>', 'radius': 3.0} "
+                '# adjacency: view=\'neighborhood\', "atom": "<label>", "radius": 3.0 '
                 "for nearby atom labels, distances and periodic images (Å)"
             )
         body = head
@@ -7001,7 +6951,7 @@ class StructureHandler(Handler):
         except ValueError:
             raise BadInput(
                 f"run={run_arg!r} is not a run id (try 'r12' or 12)",
-                next="get(kind='structure', id='<slug>', view='runs') for the run ids",
+                next='get {"path": "structure/get", "id": "<slug>", "view": "runs"} for the run ids',
             ) from None
 
     def _atom_force_line(
@@ -7017,7 +6967,7 @@ class StructureHandler(Handler):
             if run_id is not None:
                 raise NotFound(
                     f"no run r{run_id} on this structure with forces recorded",
-                    next="get(kind='structure', id='<slug>', view='runs') "
+                    next='get {"path": "structure/get", "id": "<slug>", "view": "runs"} '
                     "for the recorded runs",
                 )
             return None, (
@@ -7072,7 +7022,7 @@ class StructureHandler(Handler):
             if label not in scene.atoms:
                 raise NotFound(
                     f"no atom {label!r} in this structure",
-                    next="get(kind='structure', id='<slug>', view='atoms') "
+                    next='get {"path": "structure/get", "id": "<slug>", "view": "atoms"} '
                     "for the live labels",
                 )
             atom = scene.atoms[label]
@@ -7129,7 +7079,7 @@ class StructureHandler(Handler):
             if center not in scene.atoms:
                 raise NotFound(
                     f"no atom {center!r} in this structure",
-                    next="get(kind='structure', id='<slug>', view='atoms') "
+                    next='get {"path": "structure/get", "id": "<slug>", "view": "atoms"} '
                     "for the live labels",
                 )
             radius = float(args.get("radius", 3.0))
@@ -7247,8 +7197,7 @@ class StructureHandler(Handler):
             if direction is None:
                 raise BadInput(
                     "line needs direction= (a 3-vector, Cartesian Å)",
-                    next="get(kind='structure', id='<slug>', view='line', "
-                    "args={'direction': [0, 0, 1]})",
+                    next='get {"path": "structure/get", "id": "<slug>", "view": "line", "direction": [0, 0, 1]}',
                 )
             radius = float(args.get("radius", 1.5))
             hits = probe.line(scene, origin, direction, radius)
@@ -7273,8 +7222,7 @@ class StructureHandler(Handler):
             if normal is None:
                 raise BadInput(
                     "plane needs normal= (a 3-vector, Cartesian)",
-                    next="get(kind='structure', id='<slug>', view='plane', "
-                    "args={'normal': [0, 0, 1]})",
+                    next='get {"path": "structure/get", "id": "<slug>", "view": "plane", "normal": [0, 0, 1]}',
                 )
             thickness = float(args.get("thickness", 1.0))
             phits = probe.plane(scene, point, normal, thickness)
@@ -7299,8 +7247,7 @@ class StructureHandler(Handler):
                 if normal is None:
                     raise BadInput(
                         "bonds_through_plane needs normal=",
-                        next="get(kind='structure', id='<slug>', "
-                        "view='bonds_through_plane', args={'normal': [0, 0, 1]})",
+                        next='get {"path": "structure/get", "id": "<slug>", "view": "bonds_through_plane", "normal": [0, 0, 1]}',
                     )
                 crossing = probe.bonds_through_plane(scene, point, normal)
                 head = f"# {len(crossing)} bonds cross the plane"
@@ -7310,9 +7257,7 @@ class StructureHandler(Handler):
                 if center is None:
                     raise BadInput(
                         "bonds_in_sphere needs center=",
-                        next="get(kind='structure', id='<slug>', "
-                        "view='bonds_in_sphere', "
-                        "args={'center': [0, 0, 0], 'radius': 3.0})",
+                        next='get {"path": "structure/get", "id": "<slug>", "view": "bonds_in_sphere", "center": [0, 0, 0], "radius": 3.0}',
                     )
                 radius = float(args.get("radius", 3.0))
                 crossing = probe.bonds_in_sphere(scene, center, radius)
@@ -7339,7 +7284,7 @@ class StructureHandler(Handler):
             if a not in scene.atoms or b not in scene.atoms:
                 raise NotFound(
                     "path needs a= and b= as live atom labels",
-                    next="get(kind='structure', id='<slug>', view='atoms') "
+                    next='get {"path": "structure/get", "id": "<slug>", "view": "atoms"} '
                     "for the live labels",
                 )
             chain = probe.path(scene, a, b)
@@ -7386,9 +7331,8 @@ class StructureHandler(Handler):
             if not other:
                 raise BadInput(
                     "diff needs other= (another structure slug to compare against)",
-                    next="get(kind='structure') to list designs, then "
-                    "get(kind='structure', id='<slug>', view='diff', "
-                    "args={'other': '<slug>'})",
+                    next='get {"path": "structure/get"} to list designs, then '
+                    'get {"path": "structure/get", "id": "<slug>", "view": "diff", "other": "<slug>"}',
                 )
             oref = resolve_live_slug_ref(self.store, kind="structure", id=other)
             oscene, _ = self.store.structure_load(oref.id)
@@ -7434,8 +7378,7 @@ class StructureHandler(Handler):
         if support_raw is None:
             raise BadInput(
                 "pov needs support= (an atom label or a list of labels)",
-                next="get(kind='structure', id='<slug>', view='pov', "
-                "args={'support': '<label>'})",
+                next='get {"path": "structure/get", "id": "<slug>", "view": "pov", "support": "<label>"}',
             )
         operands = [support_raw] if isinstance(support_raw, (str, int)) else support_raw
         support = [scene.resolve_atom(str(value)) for value in operands]
@@ -7443,7 +7386,7 @@ class StructureHandler(Handler):
         if missing:
             raise NotFound(
                 f"no such atom(s) in support: {', '.join(missing)}",
-                next="get(kind='structure', id='<slug>', view='atoms') "
+                next='get {"path": "structure/get", "id": "<slug>", "view": "atoms"} '
                 "for the live labels",
             )
         reach = float(args.get("reach", 3.0))
@@ -7521,8 +7464,8 @@ class StructureHandler(Handler):
         q = fold_match_all_q(q)
         if q is None or not str(q).strip():
             raise BadInput(
-                "search(kind='structure') requires q=",
-                next="search(kind='structure', q='OH on Pd(111)')",
+                'search {"t": "structure"} requires q=',
+                next='search {"t": "structure", "q": "OH on Pd(111)"}',
             )
         # Resolve once here — ``_card_search`` never embeds, so the vec the
         # store sees is always the one the caller resolved (gr614312).

@@ -54,7 +54,7 @@ def _assert_public_refusal(
     body, error = runtime.dispatch_with_status(verb, payload)
     assert error and "[error:Unsupported]" in body
     assert "options:" in body and all(verb in body for verb in ("get", "put", "edit"))
-    assert "get(kind='learning', id='/activity', args={'days': 14})" in body
+    assert 'get {"path": "learning/get", "id": "/activity", "days": 14}' in body
     owner.assert_not_called()
     store.assert_not_called()
     resolve.assert_not_called()
@@ -172,7 +172,7 @@ def test_malformed_learning_id_refuses_after_authentication(
     )
 
     assert error and "[error:BadInput]" in body
-    assert "get(kind='learning', id='/activity', args={'days': 14})" in body
+    assert 'get {"path": "learning/get", "id": "/activity", "days": 14}' in body
     owner.assert_called_once()
     resolve.assert_not_called()
 

@@ -65,7 +65,7 @@ def _taxon_id(hub: Any, token: Any) -> int:
             )
         raise NotFound(
             f"no taxon {token!r}",
-            next=f"search(kind='taxon', q='...') to find the node; {UNDER_NEXT}",
+            next=f'search {{"t": "taxon", "q": "..."}} to find the node; {UNDER_NEXT}',
         )
     return rid
 

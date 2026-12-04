@@ -268,7 +268,7 @@ def _dedup(
     scene: Scene, *, store: Any, quest_ref_id: int | None
 ) -> tuple[list[dict[str, str]], str]:
     if quest_ref_id is None:
-        return [], "no quest context given (args={'quest': N})"
+        return [], 'no quest context given ("quest": "<N>")'
     try:
         from pymatgen.analysis.structure_matcher import StructureMatcher
     except ImportError:
@@ -383,7 +383,7 @@ def _bep_branch(predicted: float, ys: np.ndarray) -> str:
 
 def _bep(scene: Scene, *, store: Any, quest_ref_id: int | None) -> dict[str, Any]:
     if quest_ref_id is None:
-        return {"note": "no quest context given (args={'quest': N})"}
+        return {"note": 'no quest context given ("quest": "<N>")'}
     points = _trusted_points(store, quest_ref_id)
     n = len(points)
     if n < _BEP_MIN_POINTS:

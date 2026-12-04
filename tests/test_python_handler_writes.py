@@ -696,7 +696,7 @@ def test_edit_requires_text(handler: PythonHandler) -> None:
     # forever otherwise. Regression for the dopamine-modulation sortie
     # hitting 33 identical retries before being killed.
     assert "find-replace" in str(exc.value)
-    assert "mode='edit'" not in str(exc.value)
+    assert '"mode": "edit"' not in str(exc.value)
 
 
 def test_missing_text_error_leads_with_delete_idiom(handler: PythonHandler) -> None:
@@ -990,7 +990,7 @@ def test_put_create_reject_includes_suggested_unprefixed_path(
     err = exc_info.value
     hint = str(err.next)
     # Correct form: alias + bare filename.
-    assert "'precis/foo.py'" in hint
+    assert '"id": "precis/foo.py"' in hint
     # Must NOT recreate the doubled form.
     assert f"precis/{root_name}/foo.py" not in hint
 
@@ -1138,4 +1138,4 @@ def test_expected_root_without_alias_names_the_scoped_get(
     with pytest.raises(BadInput, match="expected_root requires") as exc:
         handler.get(expected_root="/anywhere")
     assert exc.value.next is not None
-    assert "get(kind='python', id='<repo-alias>')" in str(exc.value.next)
+    assert 'get {"path": "python/get", "id": "<repo-alias>"}' in str(exc.value.next)

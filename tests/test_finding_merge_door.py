@@ -21,6 +21,7 @@ from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers._finding_merge import format_merge_plan
 from precis.handlers.finding import FindingHandler
+from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from precis.store.types import ChunkInsert
 from precis.taproot import hub as taproot_hub
@@ -225,7 +226,7 @@ class TestDryRun:
         assert f"fi{loser} is retired" in body
         assert f"fi{loser} --{MERGE_COLLAPSE_RELATION}--> fi{winner}" in body
         # The paste-ready apply call, minus dry_run.
-        assert f"'merge_into': 'fi{winner}'" in body
+        assert f'"merge_into": "fi{winner}"' in body
         assert _row_counts(store) == before
         assert not _is_retired(store, loser)
         assert _chunk_text(store, cite) == f"Claim [fi{loser}] stands."
@@ -373,10 +374,10 @@ class TestRefusals:
                 dry_run=dry_run,
             )
 
-        supersede = f"delete(kind='finding', id='fi{dup}', superseded_by='fi{kept}'"
+        supersede = f"{render_verb('delete', 'finding', id=f'fi{dup}', superseded_by=f'fi{kept}').removesuffix('}')}"
         assert "no merge is possible" in ei.value.cause
         assert supersede in str(ei.value.next)
-        assert f"id='fi{kept}', superseded_by" not in str(ei.value.next)
+        assert f'"id": "fi{kept}", "superseded_by"' not in str(ei.value.next)
         assert "swap" not in str(ei.value.next)
         assert "taproot merge" not in ei.value.cause
         assert "taproot merge" not in str(ei.value.next)
@@ -394,11 +395,7 @@ class TestRefusals:
         _mark_publish_state(store, loser, "reviewed")
         _mark_publish_state(store, winner, "reviewed")
         before = _row_counts(store)
-        call = (
-            f"delete(kind='finding', id='fi{loser}', superseded_by='fi{winner}', "
-            "reason='<why they are the same claim>', "
-            "args={'retire_published': True})"
-        )
+        call = f"{render_verb('delete', 'finding', id=f'fi{loser}', superseded_by=f'fi{winner}', reason='<why they are the same claim>', retire_published=True)}"
 
         with pytest.raises(BadInput, match="past 'candidate'") as ei:
             _handler(store).edit(
@@ -452,7 +449,7 @@ class TestRefusals:
         kept, dup = (loser, winner) if past == "loser" else (winner, loser)
         _mark_publish_state(store, kept, "reviewed")
         before = _row_counts(store)
-        call = f"delete(kind='finding', id='fi{dup}', superseded_by='fi{kept}'"
+        call = f"{render_verb('delete', 'finding', id=f'fi{dup}', superseded_by=f'fi{kept}').removesuffix('}')}"
 
         if dry_run:
             plan = merge_hubs(
@@ -569,7 +566,7 @@ class TestRefusals:
         loser, winner = _pair(store)
         with pytest.raises(BadInput, match="reason") as ei:
             _handler(store).edit(id=f"fi{loser}", merge_into=f"fi{winner}")
-        assert "'merge_into'" in str(ei.value.next)
+        assert '"merge_into"' in str(ei.value.next)
         assert not _is_retired(store, loser)
 
     def test_exclusive_with_the_other_edit_kwargs(self, store: Any) -> None:
@@ -918,8 +915,7 @@ class TestRepointRelationChecks:
         assert f"fi{src} --{relation}--> fi{dst}" in ei.value.cause
         steps = str(ei.value.next)
         assert (
-            f"link(kind='finding', id='fi{src}', target='fi{dst}', "
-            f"rel='{relation}', mode='remove')"
+            f"{render_verb('link', 'finding', id=f'fi{src}', target=f'fi{dst}', rel=str(relation), mode='remove')}"
         ) in steps
         assert "relink" not in steps
 
@@ -946,8 +942,11 @@ class TestMergePlanViewNamesTheDoor:
         body = (
             _handler(store).get(id=winner, view="merge-plan", loser=f"fi{loser}").body
         )
-        assert f"edit(kind='finding', id='fi{loser}'" in body
-        assert f"'merge_into': 'fi{winner}'" in body
+        assert (
+            f"{render_verb('edit', 'finding', id=f'fi{loser}').removesuffix('}')}"
+            in body
+        )
+        assert f'"merge_into": "fi{winner}"' in body
         assert "human door" not in body
 
 

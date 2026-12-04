@@ -12,7 +12,7 @@ and the one that let the 2026-09-26 outage (missing ``src/precis_surface``)
 through every test while it was still on main.
 
 On Linux, the installed wheel also runs a Pint conversion through the
-calculator's isolated worker with its production subprocess environment
+calculator precis serves (precis-static's ``calc``, run in-process)
 (gr840692); the script prints a marker for that branch and this test
 asserts it, so a Linux pass proves the conversion actually executed
 rather than passing with the branch silently skipped (gr841534).

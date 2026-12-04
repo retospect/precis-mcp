@@ -12,6 +12,7 @@ reaches the runtime.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import shutil
@@ -53,12 +54,16 @@ def _load_client(cfg_path: Path) -> types.ModuleType:
     return mod
 
 
-@pytest.fixture(scope="module")
-def served() -> Iterator[dict[str, Any]]:
+@contextlib.contextmanager
+def _serve(profile: str | None) -> Iterator[dict[str, Any]]:
+    """A read-only serve child on a unix socket, in the given profile (``None``
+    leaves the typed default)."""
     # A short path: AF_UNIX paths cap at ~104 bytes on macOS.
     tmp = Path(tempfile.mkdtemp(prefix="rmcp-", dir="/tmp"))
     sock = tmp / read_mcp.SOCKET_NAME
     env = {k: v for k, v in os.environ.items() if k != "PRECIS_MCP_PROFILE"}
+    if profile is not None:
+        env["PRECIS_MCP_PROFILE"] = profile
     proc = subprocess.Popen(
         [sys.executable, "-c", _SERVE, str(sock), _TOKEN],
         env=env,
@@ -87,6 +92,18 @@ def served() -> Iterator[dict[str, Any]]:
             proc.kill()
             proc.wait(timeout=5)
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+@pytest.fixture(scope="module")
+def served() -> Iterator[dict[str, Any]]:
+    with _serve(None) as info:
+        yield info
+
+
+@pytest.fixture(scope="module")
+def served_dispatch() -> Iterator[dict[str, Any]]:
+    with _serve("dispatch") as info:
+        yield info
 
 
 def test_socket_is_connectable_by_other_uids(served: dict[str, Any]) -> None:
@@ -317,3 +334,108 @@ def test_serve_cli_parses_uds_and_read_only() -> None:
     )
     assert args.uds == "/x.sock"
     assert args.read_only is True
+
+
+# ── the same serve in the dispatch profile (the call form of mcp-dispatch) ──
+# A refused call never reaches the runtime, so no database is needed; a call the
+# gate lets through would, and is covered in-process (tests/test_mcpd_scope_matrix.py).
+
+
+def _raw_call(client: types.ModuleType, tool: str, arguments: dict[str, Any]) -> Any:
+    """``tools/call`` over the socket as a hostile script would send it,
+    bypassing the client's own wire helper."""
+    client._connect(30)
+    _, msg = client._rpc("tools/call", {"name": tool, "arguments": arguments}, 60)
+    assert msg is not None
+    if "error" in msg:
+        return msg["error"].get("message", "")
+    result = msg["result"]
+    text = "".join(c.get("text", "") for c in result.get("content", []))
+    return f"[isError] {text}" if result.get("isError") else text
+
+
+def test_dispatch_tools_list_over_the_socket_is_the_two_read_tools(
+    served_dispatch: dict[str, Any],
+) -> None:
+    client = _load_client(served_dispatch["cfg"])
+    client._connect(30)
+    _, msg = client._rpc("tools/list", {}, 30)
+    tools = {t["name"]: t for t in msg["result"]["tools"]}
+    assert set(tools) == {"get", "search"}
+    assert "path" in tools["get"]["inputSchema"]["properties"]
+    assert client._dispatch is True
+
+
+@pytest.mark.parametrize("tool", ["create", "destroy", "put", "edit", "delete", "tag"])
+def test_dispatch_write_tools_do_not_exist_over_the_socket(
+    served_dispatch: dict[str, Any], tool: str
+) -> None:
+    client = _load_client(served_dispatch["cfg"])
+    out = _raw_call(client, tool, {"path": "memory/put", "text": "x"})
+    assert "Unknown tool" in out
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("get", {"path": "web/get", "id": "https://example.invalid/cache-miss"}),
+        ("get", {"path": "perplexity-reasoning/get", "q": "anything"}),
+        ("get", {"path": "websearch/get", "q": "anything"}),
+        ("get", {"path": "paper/get", "id": "pa1"}),
+        ("get", {"path": "web/?"}),
+        ("search", {"t": "paper", "q": "x"}),
+        ("search", {"t": "memory,paper", "q": "x"}),
+        ("search", {"t": "*", "q": "x"}),
+        ("search", {"t": "all", "q": "x"}),
+        ("search", {"q": "x"}),
+        ("search", {"path": "search?"}),
+        ("get", {"path": "?"}),
+        # a write path on a read tool, an old-form call, a path smuggled in
+        ("get", {"path": "memory/put", "text": "x"}),
+        ("get", {"path": "memory/delete", "id": "me1"}),
+        ("get", {"kind": "memory", "id": "me1"}),
+        ("search", {"path": "memory/get", "q": "x"}),
+        ("search", {"t": "paper", "path": "memory/get"}),
+        # a batch with one outside kind runs none of it
+        (
+            "get",
+            {
+                "calls": [
+                    {"path": "memory/get", "id": "me1"},
+                    {"path": "web/get", "id": "https://example.invalid/x"},
+                ]
+            },
+        ),
+        ("search", {"calls": [{"t": "memory", "q": "a"}, {"q": "b"}]}),
+        ("get", {"calls": "not json"}),
+    ],
+    ids=lambda v: json.dumps(v, default=str)[:48] if isinstance(v, dict) else str(v),
+)
+def test_dispatch_calls_outside_the_read_allowlist_are_refused_over_the_socket(
+    served_dispatch: dict[str, Any], tool: str, arguments: dict[str, Any]
+) -> None:
+    client = _load_client(served_dispatch["cfg"])
+    out = _raw_call(client, tool, arguments)
+    assert out.startswith("[isError] [error:"), out
+
+
+def test_the_client_helper_refuses_live_and_paid_kinds_in_the_dispatch_profile(
+    served_dispatch: dict[str, Any],
+) -> None:
+    client = _load_client(served_dispatch["cfg"])
+    with pytest.raises(RuntimeError, match=r"not served by the sandbox"):
+        client.call("get", wait_s=30, kind="web", id="https://example.invalid/x")
+    with pytest.raises(RuntimeError, match=r"not served by the sandbox"):
+        client.call("search", wait_s=30, q="anything")
+    with pytest.raises(RuntimeError, match=r"Unknown tool: put"):
+        client.call("put", wait_s=30, kind="memory", text="x")
+
+
+def test_dispatch_wrong_token_is_401(served_dispatch: dict[str, Any]) -> None:
+    bad = served_dispatch["tmp"] / "bad.json"
+    payload = json.loads(served_dispatch["cfg"].read_text(encoding="utf-8"))
+    payload["token"] = "not-the-token"
+    bad.write_text(json.dumps(payload), encoding="utf-8")
+    client = _load_client(bad)
+    with pytest.raises(RuntimeError, match="HTTP 401"):
+        client.call("get", wait_s=30, kind="skill", id="toc")

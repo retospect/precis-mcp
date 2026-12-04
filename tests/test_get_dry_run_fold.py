@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from precis.dispatch import Hub
 from precis.handlers.memory import MemoryHandler
+from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from tests.conftest import id_of
 
@@ -40,10 +41,10 @@ def test_dry_run_true_on_get_refuses_with_the_mutating_door(
     assert "dry_run" in body
     # The anchored preview example, with the caller's own id filled in.
     assert (
-        f"edit(kind='memory', id={rid}, mode='find-replace', "
-        "find='old', text='new', dry_run=True)" in body
+        f"{render_verb('edit', 'memory', id=rid, mode='find-replace', find='old', text='new', dry_run=True)}"
+        in body
     )
-    assert f"delete(kind='memory', id={rid}, dry_run=True)" in body
+    assert f"{render_verb('delete', 'memory', id=rid, dry_run=True)}" in body
 
 
 def test_extras_spelling_refuses_the_same(
@@ -57,8 +58,8 @@ def test_extras_spelling_refuses_the_same(
     assert "[error:BadInput]" in body
     assert "is a read" in body
     assert (
-        f"edit(kind='memory', id={rid}, mode='find-replace', "
-        "find='old', text='new', dry_run=True)" in body
+        f"{render_verb('edit', 'memory', id=rid, mode='find-replace', find='old', text='new', dry_run=True)}"
+        in body
     )
 
 
@@ -113,7 +114,7 @@ def test_view_delete_with_dry_run_names_the_delete_door(
     )
     assert "[error:BadInput]" in body
     assert "is a read" in body
-    assert f"delete(kind='memory', id={rid}, dry_run=True)" in body
+    assert f"{render_verb('delete', 'memory', id=rid, dry_run=True)}" in body
 
 
 def test_dry_run_false_is_a_noop(runtime_with_store: PrecisRuntime, hub: Hub) -> None:
@@ -154,4 +155,9 @@ def test_todo_get_dry_run_refuses_with_the_generic_door(
     )
     assert "[error:BadInput]" in body
     assert "is a read" in body
-    assert "put/edit/delete(kind='todo', ..., dry_run=True)" in body
+    # todo/put takes no dry_run; the hint names the paths that do.
+    assert (
+        f'create {{"path": "todo/edit", "id": {rid}, "dry_run": true}} '
+        "(or the todo/delete path)"
+    ) in body
+    assert "todo/put" not in body

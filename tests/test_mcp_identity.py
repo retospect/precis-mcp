@@ -417,8 +417,8 @@ def test_registered_tools_scope_personal_tokens_only(
             result = refused.json()["result"]
             body = result["content"][0]["text"]
             assert result["isError"] and "[error:Denied]" in body
-            assert "get(kind='learning')" in body
-            assert "get(kind='skill', id='precis-learning-help')" in body
+            assert 'get {"path": "learning/get"}' in body
+            assert 'get {"path": "skill/get", "id": "precis-learning-help"}' in body
             assert "PRIVATE_SCOPE_SENTINEL" not in body
             assert "PRIVATE_SCOPE_SENTINEL" not in caplog.text
             dispatched.assert_not_called()
@@ -726,7 +726,10 @@ def test_personal_token_cannot_bypass_tools_through_modalities(
                     envelope = response.json()
                     if credential == personal:
                         assert "[error:Denied]" in envelope["error"]["message"]
-                        assert "get(kind='learning')" in envelope["error"]["message"]
+                        assert (
+                            'get {"path": "learning/get"}'
+                            in envelope["error"]["message"]
+                        )
                     else:
                         assert "result" in envelope and "error" not in envelope
 

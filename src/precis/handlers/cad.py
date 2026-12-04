@@ -94,6 +94,7 @@ from precis.dispatch import Hub, InitError
 from precis.errors import BadInput, NotFound, Unsupported
 from precis.format import render_agent_table
 from precis.handlers._slug_ref_shared import resolve_live_slug_ref
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import ArgsSpec, Handler, KindSpec
 from precis.response import Response
 from precis.store._cad_ops import cad_source_sha
@@ -309,7 +310,7 @@ def _vec(args: dict[str, Any], key: str, *, lengths: bool = True) -> Vec3:
         raise BadInput(
             f"args.{key} must be a 3-element [x,y,z]"
             + (" with an explicit unit on each length" if lengths else ""),
-            next=f"get(kind='cad', id='<slug>', view='ray', args={{'{key}': {example}}})",
+            next=f"{render_verb('get', 'cad', id='<slug>', view='ray', **{key: example})}",
         )
     if not lengths:
         try:
@@ -317,7 +318,7 @@ def _vec(args: dict[str, Any], key: str, *, lengths: bool = True) -> Vec3:
         except (TypeError, ValueError):
             raise BadInput(
                 f"args.{key} must be three numbers",
-                next=f"get(kind='cad', id='<slug>', view='ray', args={{'{key}': [0, 0, 1]}})",
+                next=f"{render_verb('get', 'cad', id='<slug>', view='ray', **{key: [0, 0, 1]})}",
             ) from None
     return vec3(
         *(
@@ -527,7 +528,7 @@ class CadHandler(Handler):
             raise BadInput(
                 f"cad source error: {exc}",
                 next="fix the line the parser named, then retry the same call; "
-                "grammar: get(kind='skill', id='precis-cad-help')",
+                'grammar: get {"path": "skill/get", "id": "precis-cad-help"}',
             ) from exc
         spec.field_loader = self.store.field_loader()
         spec.hmap_loader = self.store.hmap_loader()
@@ -615,7 +616,7 @@ class CadHandler(Handler):
             raise BadInput(
                 f"cad design error: {exc}",
                 next="fix the node the error names, then retry the same call; "
-                "grammar: get(kind='skill', id='precis-cad-help')",
+                'grammar: get {"path": "skill/get", "id": "precis-cad-help"}',
             ) from exc
 
     @staticmethod
@@ -633,8 +634,7 @@ class CadHandler(Handler):
                 "args.state must be a dict of joint states, keyed by the "
                 "joint's subject instance / component name",
                 next=(
-                    "get(kind='cad', id='<slug>', view='point', "
-                    "args={'state': {'arm': '45deg'}, 'p': ['0mm', '0mm', '0mm']})"
+                    'get {"path": "cad/get", "id": "<slug>", "view": "point", "state": {"arm": "45deg"}, "p": ["0mm", "0mm", "0mm"]}'
                 ),
             )
         kinds = _joint_kind_map(spec)
@@ -686,13 +686,12 @@ class CadHandler(Handler):
             "rel='made-by' (align to a make-tree / step), or "
             "rel='realized-by' (a candidate procurable realization)",
             next=(
-                "link(kind='cad', id='<slug>', target='folder:N', "
-                "rel='parent') places; link(kind='cad', id='<slug>', "
-                "target='finding:<id>', rel='analyzed-by') attaches an "
-                "analysis (pins the design version); link(kind='cad', "
-                "id='<slug>', target='make:<slug>' or 'mk<id>', "
-                "rel='made-by') aligns; link(kind='cad', id='<slug>', "
-                "target='component:<slug>', rel='realized-by') names a "
+                'create {"path": "cad/link", "id": "<slug>", "target": "folder:N", "rel": "parent"}'
+                ' places; create {"path": "cad/link", "id": "<slug>", "target": "finding:<id>", "rel": "analyzed-by"}'
+                " attaches an "
+                'analysis (pins the design version); create {"path": "cad/link", "id": "<slug>", "target": "<make:<slug>|mk<id>>", "rel": "made-by"}'
+                ' aligns; create {"path": "cad/link", "id": "<slug>", "target": "component:<slug>", "rel": "realized-by"}'
+                " names a "
                 "realization; mode='remove' detaches"
             ),
         )
@@ -717,8 +716,7 @@ class CadHandler(Handler):
         if tgt.kind != "component":
             raise BadInput(
                 f"rel='realized-by' target must be a component, got kind={tgt.kind!r}",
-                next="link(kind='cad', id='<slug>', "
-                "target='component:<slug>', rel='realized-by')",
+                next='create {"path": "cad/link", "id": "<slug>", "target": "component:<slug>", "rel": "realized-by"}',
             )
         if mode == "remove":
             n = self.store.remove_link(
@@ -755,8 +753,7 @@ class CadHandler(Handler):
             raise BadInput(
                 f"rel='analyzed-by' target must be a finding or estimate, "
                 f"got kind={tgt.kind!r}",
-                next="link(kind='cad', id='<slug>', target='finding:<id>', "
-                "rel='analyzed-by')",
+                next='create {"path": "cad/link", "id": "<slug>", "target": "finding:<id>", "rel": "analyzed-by"}',
             )
         if mode == "remove":
             n = self.store.remove_link(
@@ -798,8 +795,10 @@ class CadHandler(Handler):
             raise BadInput(
                 f"rel='made-by' target must be a make tree or step, got "
                 f"kind={tgt.kind!r}",
-                next="link(kind='cad', id='<slug>', target='make:<slug>' "
-                "(whole tree) or 'mk<id>' (one step), rel='made-by')",
+                next='create {"path": "cad/link", "id": "<slug>", "target": "make:<slug>", "rel": "made-by"} '
+                "(whole tree) or "
+                'create {"path": "cad/link", "id": "<slug>", "target": "mk<id>", "rel": "made-by"} '
+                "(one step)",
             )
         if mode == "remove":
             n = self.store.remove_link(
@@ -984,24 +983,22 @@ class CadHandler(Handler):
     ) -> Response:
         if id is None or not str(id).strip():
             raise BadInput(
-                "put(kind='cad') requires id= (the design slug)",
-                next="put(kind='cad', id='flange', text='plate add cyl:r25mmh8mm')",
+                'create {"path": "cad/put"} requires id= (the design slug)',
+                next='create {"path": "cad/put", "id": "flange", "text": "plate add cyl:r25mmh8mm"}',
             )
         slug = str(id).strip()
         if text is None or not str(text).strip():
             raise BadInput(
-                "put(kind='cad') requires text= (the design source)",
+                'create {"path": "cad/put"} requires text= (the design source)',
                 next=(
-                    "put(kind='cad', id='flange', text='''\\n"
-                    "plate    add cyl:r25mmh8mm\\n"
-                    "hub_bore cut cyl:r8mmh10mm @0mm,0mm,-1mm\\n''')"
+                    'create {"path": "cad/put", "id": "flange", "text": "\\nplate    add cyl:r25mmh8mm\\nhub_bore cut cyl:r8mmh10mm @0mm,0mm,-1mm\\n"}'
                 ),
             )
         spec = self._parse_design(str(text))
         if not spec.nodes:
             raise BadInput(
                 "cad design has no nodes",
-                next="put(kind='cad', id='flange', text='plate add cyl:r25mmh8mm')",
+                next='create {"path": "cad/put", "id": "flange", "text": "plate add cyl:r25mmh8mm"}',
             )
         # Build eagerly so a bad config / geometry surfaces on put.
         built = self._expand(spec, own_slug=slug)
@@ -1079,7 +1076,7 @@ class CadHandler(Handler):
             raise BadInput(
                 "derive requires text= (the new design source)",
                 next="retry the same derive call with text= holding the new "
-                "design's source; grammar: get(kind='skill', id='precis-cad-help')",
+                'design\'s source; grammar: get {"path": "skill/get", "id": "precis-cad-help"}',
             )
         spec = self._parse_design(str(text))
         if not spec.nodes:
@@ -1335,8 +1332,8 @@ class CadHandler(Handler):
         except ExportError as exc:
             raise BadInput(
                 str(exc),
-                next="inspect the design with get(kind='cad', id='<slug>'), then "
-                "retry with a coarser args={'pitch': '0.5mm'}",
+                next='inspect the design with get {"path": "cad/get", "id": "<slug>"}, then '
+                'retry with a coarser "pitch": "0.5mm"',
             ) from exc
         policy = {
             "weights": dict(_PRINTABILITY_FLAT_WEIGHTS),
@@ -1655,7 +1652,7 @@ class CadHandler(Handler):
                 "STEP export of a design with rd/blend is not available — the "
                 "OpenCASCADE route has no rounded/blended leaves (slice 1 "
                 "ships the STL/3MF field backend only)",
-                next="export view='stl' or '3mf' (args={'pitch': '0.2mm'})",
+                next="export view='stl' or '3mf' (\"pitch\": \"0.2mm\")",
             )
         try:
             path = (
@@ -1666,8 +1663,8 @@ class CadHandler(Handler):
         except ExportError as exc:
             raise BadInput(
                 str(exc),
-                next="inspect the design with get(kind='cad', id='<slug>'), then "
-                "retry with a coarser args={'pitch': '0.5mm'} or another fmt=",
+                next='inspect the design with get {"path": "cad/get", "id": "<slug>"}, then '
+                'retry with a coarser "pitch": "0.5mm" or another fmt=',
             ) from exc
         size = path.stat().st_size
         if fmt == "step":
@@ -1934,9 +1931,9 @@ class CadHandler(Handler):
     def delete(self, *, id: str | int | None = None, **_kw: Any) -> Response:
         if id is None or not str(id).strip():
             raise BadInput(
-                "delete(kind='cad') requires id= (the design slug)",
-                next="search(kind='cad', q='<name>') for the slug, then "
-                "delete(kind='cad', id='<slug>')",
+                'destroy {"path": "cad/delete"} requires id= (the design slug)',
+                next='search {"t": "cad", "q": "<name>"} for the slug, then '
+                'destroy {"path": "cad/delete", "id": "<slug>"}',
             )
         ref = resolve_live_slug_ref(self.store, kind="cad", id=str(id).strip())
         n = self.store.cad_delete(ref.id)
@@ -1957,8 +1954,8 @@ class CadHandler(Handler):
         q = fold_match_all_q(q)
         if q is None or not str(q).strip():
             raise BadInput(
-                "search(kind='cad') requires q=",
-                next="search(kind='cad', q='6-bolt flange')",
+                'search {"t": "cad"} requires q=',
+                next='search {"t": "cad", "q": "6-bolt flange"}',
             )
         q = str(q)
         # Resolve once here — ``_card_search`` never embeds, so the vec the
@@ -2061,8 +2058,7 @@ class CadHandler(Handler):
         designs = self.store.list_refs(kind="cad", order_by="id_desc", limit=50)
         if not designs:
             return Response(
-                body="no cad designs yet\n\nNext: put(kind='cad', id='flange', "
-                "text='plate add cyl:r25mmh8mm')"
+                body='no cad designs yet\n\nNext: create {"path": "cad/put", "id": "flange", "text": "plate add cyl:r25mmh8mm"}'
             )
         rows = [{"design": r.slug, "title": r.title} for r in designs]
         return Response(
@@ -2129,7 +2125,7 @@ class CadHandler(Handler):
                 "\nblend: = smooth-min union of that node into its part — a "
                 "fillet-like seam, not an exact radius; rd in a config rounds "
                 "that node's own edges exactly. Either routes stl/3mf export "
-                "through the sampled-field backend (args={'pitch': …})."
+                'through the sampled-field backend ("pitch": "<pitch>").'
             )
         if any(n.config.startswith(f"{FIELD_ALIAS}:") for n in spec.nodes):
             out += (
@@ -2178,7 +2174,7 @@ class CadHandler(Handler):
         if rec is None:
             raise NotFound(
                 f"cad node ca{chunk_id} not found",
-                next="get(kind='cad', id='<design-slug>') lists the current "
+                next='get {"path": "cad/get", "id": "<design-slug>"} lists the current '
                 "node handles",
             )
         _ref_id, name, meta = rec
@@ -2599,7 +2595,7 @@ class CadHandler(Handler):
             if k not in (2, 3):
                 raise BadInput(
                     f"mold layout must be 'k2' | 'k3', got {lay!r}",
-                    next="args={'layout': 'k3'}",
+                    next='"layout": "k3"',
                 )
             layout = SlideLayout(
                 k=k,
@@ -2715,7 +2711,7 @@ class CadHandler(Handler):
             raise BadInput(
                 "view='mass' needs material assignments",
                 next="add 'material <component> <slug>' lines to the design "
-                "source (slugs are kind='material' refs with a density value)",
+                "source (slugs are material refs with a density value)",
             )
         rows: list[dict[str, Any]] = []
         total_g = 0.0
@@ -2729,7 +2725,7 @@ class CadHandler(Handler):
             if mref is None:
                 raise BadInput(
                     f"material {slug!r} (component {comp!r}) not found",
-                    next=f"put(kind='material', id={slug!r}, title='…') "
+                    next=f"{render_verb('put', 'material', id=slug, title='…')} "
                     "and give it a density first",
                 )
             dens = next(
@@ -2744,8 +2740,7 @@ class CadHandler(Handler):
             if dens is None:
                 raise BadInput(
                     f"material {slug!r} has no density value",
-                    next=f"put(kind='material', id={slug!r}, "
-                    "property='density', value=…, unit='kg/m3')",
+                    next=f"{render_verb('put', 'material', id=slug, property='density', value='<value>', unit='kg/m3')}",
                 )
             rho = float(dens["value_num"])  # canonical kg/m3
             vol = cad_volume(design, component=comp)

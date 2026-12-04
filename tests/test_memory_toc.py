@@ -168,7 +168,7 @@ def test_tag_toc_pages_by_page_size(hub: Hub, forest: dict[str, int]) -> None:
     assert "Spec: alpha" in first
     assert "Spec: other" in first
     assert "Spec: routing" not in first
-    assert "… 1 more — next: search(kind='memory'" in first
+    assert '… 1 more — next: search {"t": "memory"' in first
     second = h.search(tags=["spec:*"], view="toc", page_size=2, page=2).body
     assert "Spec: routing" in second
     assert "Spec: alpha" not in second
@@ -216,7 +216,7 @@ def test_tag_toc_q_echoes_in_the_next_call(hub: Hub, forest: dict[str, int]) -> 
         .search(q="spec", tags=["spec:*"], view="toc", page_size=1)
         .body
     )
-    assert "'q': 'spec'" in first
+    assert '"q": "spec"' in first
 
 
 def test_tag_toc_rejects_unapplied_facets(hub: Hub) -> None:
@@ -374,7 +374,7 @@ def test_kind_toc_pages_by_page_size(hub: Hub) -> None:
     assert "Alpha root" in first
     assert "Mid root" in first
     assert "Zeta root" not in first
-    assert "… 1 more — next: get(kind='memory', id='/toc'" in first
+    assert '… 1 more — next: get {"path": "memory/get", "id": "/toc"' in first
     second = h.get(id="/toc", page_size=2, page=2).body
     assert "Zeta root" in second
     assert "Alpha root" not in second
@@ -412,8 +412,8 @@ def test_node_toc_page_size(hub: Hub, forest: dict[str, int]) -> None:
     root = forest["spec_r"]
     first = h.get(id=root, view="toc", page_size=2)
     assert first.result_count == 3  # root plus two descendants
-    assert "'offset': 2" in first.body
-    assert "'page_size': 2" in first.body
+    assert '"offset": 2' in first.body
+    assert '"page_size": 2' in first.body
 
 
 def test_considerations_page_size_aliases_limit(hub: Hub) -> None:

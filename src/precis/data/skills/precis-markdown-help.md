@@ -8,7 +8,7 @@ answers:
   - how do I get the table of contents for a markdown file before reading it?
   - how do I rewrite just one paragraph without touching the rest of the file?
   - how do I make a surgical find-replace edit inside one chunk?
-applies-to: get/search/put/edit/delete (kind='markdown')
+applies-to: markdown/get, search t="markdown", markdown/put, markdown/edit, markdown/delete
 tags: addressing, verbs
 kinds: markdown
 status: active
@@ -16,7 +16,7 @@ status: active
 
 # precis-markdown-help — `.md` chunk grammar and recipes
 
-Project prose lives in the memory mesh: find the project hub with `search(kind='memory', tags=['project:<slug>'])`, then read its navigation links. Write linked memories or the bound draft; file kinds are import/export only. `meta.workspace` is the export home. Compile/export a draft only when requested. See [[precis-memory-help]] and [[precis-draft-help]].
+Project prose lives in the memory mesh: find the project hub with `search {"t": "memory", "tags": ["project:<slug>"]}`, then read its navigation links. Write linked memories or the bound draft; file kinds are import/export only. `meta.workspace` is the export home. Compile/export a draft only when requested. See [[precis-memory-help]] and [[precis-draft-help]].
 
 Markdown files under `PRECIS_ROOT`. Read `precis-files-help` for the
 shared address grammar, write modes, and two-track addressing. This
@@ -30,14 +30,12 @@ views, and slug stability under edits.
 Either form works; the handler accepts both.
 
 ```python
-get(kind="markdown", id="notes/meeting.md")  # path form
-get(kind="markdown", id="notes--meeting")  # slug form ('/' ↔ '--')
-get(kind="markdown", id="notes/meeting.md~L42-58")  # line range (1-indexed inclusive)
-get(kind="markdown", id="notes/meeting.md~conclusion")  # name selector
-get(
-    kind="markdown", id="notes/meeting.md~3"
-)  # by chunk pos (output shows the handle mc<id>; get(id='mc<id>') works too)
-get(kind="markdown", id="/Users/me/notes/meeting.md")  # absolute path also accepted <!-- home-path: allow — example absolute-path input -->
+get {"path": "markdown/get", "id": "notes/meeting.md"}  # path form
+get {"path": "markdown/get", "id": "notes--meeting"}  # slug form ('/' ↔ '--')
+get {"path": "markdown/get", "id": "notes/meeting.md~L42-58"}  # line range (1-indexed inclusive)
+get {"path": "markdown/get", "id": "notes/meeting.md~conclusion"}  # name selector
+get {"path": "markdown/get", "id": "notes/meeting.md~3"}  # by chunk pos (output shows the handle mc<id>; get {"path": "markdown/get", "id": "mc<id>"} works too)
+get {"path": "markdown/get", "id": "/Users/me/notes/meeting.md"}  # absolute path also accepted <!-- home-path: allow — example absolute-path input -->
 ```
 
 `/` and `--` are interchangeable in the file portion. `..` parent
@@ -67,7 +65,7 @@ The handler stores the old slug as an alias for one re-ingest cycle;
 stale references resolve with a rename hint.
 
 ```text
-get(kind='markdown', id='notes/meeting.md~old-intro')
+get {"path": "markdown/get", "id": "notes/meeting.md~old-intro"}
 → Chunk 'old-intro' was renamed to 'final-intro' after edit.
   # notes/meeting.md~final-intro  (chunk 5, lines 42-58)
   ...
@@ -78,17 +76,17 @@ get(kind='markdown', id='notes/meeting.md~old-intro')
 ## What's in this note?
 
 ```python
-get(kind="markdown", id="<slug>", view="toc")  # heading-driven TOC
-get(kind="markdown", id="<slug>/toc")  # path form is equivalent
-get(kind="markdown", id="<slug>/raw")  # untouched source text
-get(kind="markdown", id="<slug>", view="links", args={"limit": 20})
-get(kind="markdown", id="<slug>", view="log")  # ref event trail
-get(kind="markdown", id="<slug>")  # overview with TOC preview
+get {"path": "markdown/get", "id": "<slug>", "view": "toc"}  # heading-driven TOC
+get {"path": "markdown/get", "id": "<slug>/toc"}  # path form is equivalent
+get {"path": "markdown/get", "id": "<slug>/raw"}  # untouched source text
+get {"path": "markdown/get", "id": "<slug>", "view": "links", "limit": 20}
+get {"path": "markdown/get", "id": "<slug>", "view": "log"}  # ref event trail
+get {"path": "markdown/get", "id": "<slug>"}  # overview with TOC preview
 ```
 
 The overview previews the heading TOC. `/toc` gives the full table and
 `/raw` returns the file bytes verbatim. Use `view="links"` to list graph
-links, with optional `args.limit` and `args.cursor` for paging, and
+links, with optional `limit` and `cursor` for paging, and
 `view="log"` for the file ref's `ref_events` trail. A path ending in
 `/links` or `/log` addresses a file — pass the view explicitly.
 
@@ -97,26 +95,11 @@ links, with optional `args.limit` and `args.cursor` for paging, and
 ## How do I rewrite just one paragraph?
 
 ```python
-edit(
-    kind="markdown",
-    id="notes/meeting.md~conclusion",
-    text="## Final thoughts\n\nReplaced.",
-    mode="replace",
-)
+create {"path": "markdown/edit", "id": "notes/meeting.md~conclusion", "text": "## Final thoughts\n\nReplaced.", "mode": "replace"}
 
-edit(
-    kind="markdown",
-    id="notes/meeting.md~L42-58",  # from grep -n
-    text="Updated paragraph.",
-    mode="replace",
-)
+create {"path": "markdown/edit", "id": "notes/meeting.md~L42-58", "text": "Updated paragraph.", "mode": "replace"}  # from grep -n
 
-edit(
-    kind="markdown",
-    id="notes/meeting.md",
-    text="Action item: review the plan.",
-    mode="append",
-)
+create {"path": "markdown/edit", "id": "notes/meeting.md", "text": "Action item: review the plan.", "mode": "append"}
 ```
 
 Chunk kinds (paragraph / heading / code / table / list) are addressed
@@ -134,32 +117,11 @@ file with the heading as an anchor.
 ## How do I change one word without rewriting the paragraph?
 
 ```python
-edit(
-    kind="markdown",
-    id="notes--foo~intro",
-    mode="find-replace",
-    find="the",
-    before="over ",
-    after=" fence",
-    text="a",
-)
+create {"path": "markdown/edit", "id": "notes--foo~intro", "mode": "find-replace", "find": "the", "before": "over ", "after": " fence", "text": "a"}
 
-edit(
-    kind="markdown",
-    id="notes--foo",
-    mode="insert",
-    find="## Conclusion",
-    where="before",
-    text="\n## TL;DR\n\nQuick summary.\n\n",
-)
+create {"path": "markdown/edit", "id": "notes--foo", "mode": "insert", "find": "## Conclusion", "where": "before", "text": "\n## TL;DR\n\nQuick summary.\n\n"}
 
-edit(
-    kind="markdown",
-    id="notes--foo~intro",
-    mode="find-replace",
-    find="(draft) ",
-    text="",
-)  # empty text = delete the span
+create {"path": "markdown/edit", "id": "notes--foo~intro", "mode": "find-replace", "find": "(draft) ", "text": ""}  # empty text = delete the span
 ```
 
 `text=''` (empty string) is the span-delete idiom: `find-replace` with no
@@ -172,12 +134,7 @@ find-replace + insert grammar lives in `precis-edit-help`.
 ## Drafting a new file
 
 ```python
-put(
-    kind="markdown",
-    id="notes/proposal.md",
-    text="# Proposal\n\nFirst cut.\n\n## Goals\n\n- One\n- Two\n",
-    mode="create",
-)
+create {"path": "markdown/put", "id": "notes/proposal.md", "text": "# Proposal\n\nFirst cut.\n\n## Goals\n\n- One\n- Two\n", "mode": "create"}
 ```
 
 ## Limits
@@ -199,10 +156,10 @@ put(
 
 ## Preview a deletion
 
-`delete(kind='markdown', id='doc~L1-3', dry_run=True)` previews the region and line count without writing. Omit the selector to preview the whole-file delete — a preview needs no confirmation:
+`destroy {"path": "markdown/delete", "id": "doc~L1-3", "dry_run": true}` previews the region and line count without writing. Omit the selector to preview the whole-file delete — a preview needs no confirmation:
 
 ```text
-delete(kind='markdown', id='doc', dry_run=True)
+destroy {"path": "markdown/delete", "id": "doc", "dry_run": true}
 → would delete file 'doc' and retire ref 42 (3 chunks)
 ```
 

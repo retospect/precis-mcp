@@ -17,7 +17,7 @@ The reviewer personas are **shipped skills** — `*.md` files under
 - **Via this harness** (call `_load_skill(slug)` from the precis
   package — same code path the MCP server uses — then substitute
   `<handle>` for the target paper and pipe to `claude -p`).
-- **Via the MCP server** (`get(kind='skill', id='precis-adversarial-reviewer')`),
+- **Via the MCP server** (`get {"path": "skill/get", "id": "precis-adversarial-reviewer"}`),
   so any agent talking to precis can discover and adopt the persona
   on its own.
 

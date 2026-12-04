@@ -51,6 +51,7 @@ from precis.handlers._slug_ref_shared import (
     render_slug_ref_list,
     resolve_live_slug_ref,
 )
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import Handler, KindSpec
 from precis.response import Response
 from precis.store import SEMANTIC_DISTANCE_FLOOR, ChunkRow, Ref
@@ -141,7 +142,7 @@ class OracleHandler(Handler):
         if view is not None and path_view is not None and view != path_view:
             raise BadInput(
                 f"id= path view {path_view!r} conflicts with view={view!r}",
-                next=f"pick one: get(kind='oracle', id={slug!r}, view={view!r})",
+                next=f"pick one: {render_verb('get', 'oracle', id=slug, view=view)}",
             )
         effective_view = view or path_view
 
@@ -161,7 +162,9 @@ class OracleHandler(Handler):
                 raise BadInput(
                     f"unknown oracle view {effective_view!r}",
                     options=list(_ORACLE_VIEWS),
-                    next=(f"get(id={handle!r}, view='index') to list entry handles"),
+                    next=(
+                        f"{render_verb('get', None, id=handle, view='index')} to list entry handles"
+                    ),
                 )
             return self._render_index(ref, blocks)
 
@@ -174,7 +177,7 @@ class OracleHandler(Handler):
                     f"oracle selector must be an integer entry position, "
                     f"got {selector!r}",
                     next=(
-                        f"get(id={handle!r}, view='index') "
+                        f"{render_verb('get', None, id=handle, view='index')} "
                         "to see available entry positions"
                     ),
                 ) from None
@@ -214,7 +217,7 @@ class OracleHandler(Handler):
         if q is None or not q.strip():
             raise BadInput(
                 "search requires q=",
-                next="search(kind='oracle', q='your query')",
+                next='search {"t": "oracle", "q": "your query"}',
             )
 
         scope_ref_id: int | None = None
@@ -223,7 +226,7 @@ class OracleHandler(Handler):
                 self.store,
                 kind="oracle",
                 id=scope,
-                next_hint="get(kind='oracle') to list traditions",
+                next_hint='get {"path": "oracle/get"} to list traditions',
             )
             scope_ref_id = scope_ref.id
 
@@ -242,11 +245,11 @@ class OracleHandler(Handler):
             body += render_next_section(
                 [
                     (
-                        f"search(kind='oracle', q={q!r}, page_size=50)",
+                        f"{render_verb('search', 'oracle', q=q, page_size=50)}",
                         "widen the net",
                     ),
                     (
-                        "get(kind='oracle')",
+                        'get {"path": "oracle/get"}',
                         "list traditions to browse instead",
                     ),
                 ]
@@ -324,7 +327,7 @@ class OracleHandler(Handler):
             self.store,
             kind="oracle",
             id=id,
-            next_hint="search(kind='oracle', q='...') to find existing slugs",
+            next_hint='search {"t": "oracle", "q": "..."} to find existing slugs',
         )
         return ref.slug or "", ref.id
 
@@ -398,21 +401,21 @@ class OracleHandler(Handler):
             empty_body="no oracles defined yet",
             empty_next=[
                 (
-                    "get(kind='skill', id='precis-overview')",
+                    'get {"path": "skill/get", "id": "precis-overview"}',
                     "learn about the kind list",
                 ),
             ],
             populated_next=[
                 (
-                    "get(kind='oracle', id='<slug>')",
+                    'get {"path": "oracle/get", "id": "<slug>"}',
                     "consult one tradition (random pick)",
                 ),
                 (
-                    "get(kind='oracle', id='<slug>/index')",
+                    'get {"path": "oracle/get", "id": "<slug>/index"}',
                     "see all entries in a tradition",
                 ),
                 (
-                    "search(kind='oracle', q='your query')",
+                    'search {"t": "oracle", "q": "your query"}',
                     "search across all traditions",
                 ),
             ],
@@ -433,7 +436,7 @@ class OracleHandler(Handler):
         if draw is None:
             raise NotFound(
                 "no oracle traditions are loaded to draw from",
-                next="get(kind='oracle') to list traditions",
+                next='get {"path": "oracle/get"} to list traditions',
             )
         ref, block = draw.ref, draw.block
         slug = ref.slug or "???"
@@ -447,15 +450,15 @@ class OracleHandler(Handler):
         body += render_next_section(
             [
                 (
-                    f"get(kind='oracle', args={{'lens': {names!r}}})",
+                    f"{render_verb('get', 'oracle', lens=names)}",
                     "consult again under the same lens",
                 ),
                 (
-                    f"get(kind='oracle', id='{slug}~{block.ord}')",
+                    f"{render_verb('get', 'oracle', id=f'{slug}~{block.ord}')}",
                     "fetch THIS entry deterministically",
                 ),
                 (
-                    f"get(id='{handle}/index')",
+                    f"{render_verb('get', None, id=f'{handle}/index')}",
                     f"see all entries in {ref.title}",
                 ),
             ]
@@ -479,15 +482,15 @@ class OracleHandler(Handler):
         body += render_next_section(
             [
                 (
-                    f"get(id={handle!r})",
+                    f"{render_verb('get', None, id=handle)}",
                     "consult again (random pick)",
                 ),
                 (
-                    f"get(id='{handle}/index')",
+                    f"{render_verb('get', None, id=f'{handle}/index')}",
                     f"see all {len(blocks)} entries",
                 ),
                 (
-                    f"get(kind='oracle', id='{slug}~{block.ord}')",
+                    f"{render_verb('get', 'oracle', id=f'{slug}~{block.ord}')}",
                     "fetch THIS entry deterministically",
                 ),
             ]
@@ -514,7 +517,9 @@ class OracleHandler(Handler):
             raise NotFound(
                 f"oracle {slug!r} has no entry at position {pos} "
                 f"(valid range: {range_hint})",
-                next=(f"get(id='{handle}/index') to list entry positions"),
+                next=(
+                    f"{render_verb('get', None, id=f'{handle}/index')} to list entry positions"
+                ),
             )
         title = _entry_title(block) or f"entry {pos}"
         body = f"# oracle {slug}~{pos}\n_{ref.title} - {title}_\n\n{block.text}"
@@ -523,26 +528,26 @@ class OracleHandler(Handler):
         if pos > 0 and any(b.ord == pos - 1 for b in blocks):
             nav.append(
                 (
-                    f"get(kind='oracle', id='{slug}~{pos - 1}')",
+                    f"{render_verb('get', 'oracle', id=f'{slug}~{pos - 1}')}",
                     "previous entry",
                 )
             )
         if any(b.ord == pos + 1 for b in blocks):
             nav.append(
                 (
-                    f"get(kind='oracle', id='{slug}~{pos + 1}')",
+                    f"{render_verb('get', 'oracle', id=f'{slug}~{pos + 1}')}",
                     "next entry",
                 )
             )
         nav.append(
             (
-                f"get(id={handle!r})",
+                f"{render_verb('get', None, id=handle)}",
                 "another random entry",
             )
         )
         nav.append(
             (
-                f"get(id='{handle}/index')",
+                f"{render_verb('get', None, id=f'{handle}/index')}",
                 "full entry catalog",
             )
         )
@@ -580,11 +585,11 @@ class OracleHandler(Handler):
         body += render_next_section(
             [
                 (
-                    f"get(id={ref_handle!r})",
+                    f"{render_verb('get', None, id=ref_handle)}",
                     "random entry (default)",
                 ),
                 (
-                    f"get(kind='oracle', id='{slug}~{first_ord}')",
+                    f"{render_verb('get', 'oracle', id=f'{slug}~{first_ord}')}",
                     "fetch entry N (1-indexed; matches inherent numbering for I-Ching)",
                 ),
             ]

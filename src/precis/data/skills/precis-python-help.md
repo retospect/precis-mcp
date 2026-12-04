@@ -9,7 +9,7 @@ answers:
   - how do I find every caller of a function?
   - how do I trace the call path from a console script entry point to a function?
   - how do I replace a function body by its qualname?
-applies-to: get/search/put/edit/delete/link (kind='python')
+applies-to: python/get, python/put, python/edit, python/delete, python/link, search (t=python)
 tags: orientation, addressing
 kinds: python
 status: active
@@ -93,7 +93,7 @@ Every successful Python read/search carries ONE summary line per consulted
 root, right after the headline and before `Python content:`:
 
 ```
-checkout: main@/path/to/main · corpus 480d4806 (2677 files, stat-checked, 0 parse errors) · git 1a726c44 clean (observed) — details: get(kind='python', id='main', view='provenance')
+checkout: main@/path/to/main · corpus 480d4806 (2677 files, stat-checked, 0 parse errors) · git 1a726c44 clean (observed) — details: get {"path": "python/get", "id": "main", "view": "provenance"}
 ```
 
 `corpus` is the first 8 hex of the indexed-bytes fingerprint; the Git part is
@@ -144,21 +144,12 @@ metadata. Runtrace provenance does not attest executed bytes.
 
 ## Assert the expected root before indexing
 
-`get(kind='python')` lists configured aliases and availability without indexing
+`get {"path": "python/get"}` lists configured aliases and availability without indexing
 every root. Assert a known alias's expected root before indexing:
 
 ```python
-get(
-    kind="python",
-    id="precis::pkg.mod.func",
-    args={"expected_root": "/absolute/task/root"},
-)
-search(
-    kind="python",
-    q="cache",
-    scope="precis",
-    args={"expected_root": "/absolute/task/root"},
-)
+get {"path": "python/get", "id": "precis::pkg.mod.func", "expected_root": "/absolute/task/root"}
+search {"t": "python", "q": "cache", "scope": "precis", "expected_root": "/absolute/task/root"}
 ```
 
 `expected_root` requires an explicit alias id/scope and grants no access or
@@ -171,21 +162,19 @@ your id/scope as a callable `get`/`search` — when one exists (worktree
 aliases included, unless a static root of the same name shadows the alias:
 that name resolves to the static checkout, so it is never recommended);
 otherwise inspect the alias with
-`get(kind='python', id='<alias>')` without `expected_root`,
+`get {"path": "python/get", "id": "<alias>"}` without `expected_root`,
 or use local Read/`rg` (Bash) for your tree. Roots are
 registered at server construction; there is no request-time arbitrary-path fallback. Do not bind
 production to an unreviewed mutable task checkout or edit through another root.
 
 ```python
-get(kind="python", id="precis")  # repo overview
-get(kind="python", id="precis/src/precis/cli.py")  # file outline
-get(kind="python", id="precis/src/precis/cli.py~L120")  # one line (Track A)
-get(kind="python", id="precis/src/precis/cli.py~L96-130")  # line range
-get(kind="python", id="precis/src/precis/service.py~Hub")  # local symbol (Track B)
-get(kind="python", id="precis/src/precis/service.py~Hub.register_ability")
-get(
-    kind="python", id="precis::precis.service.Hub.register_ability"
-)  # qualname shortcut
+get {"path": "python/get", "id": "precis"}  # repo overview
+get {"path": "python/get", "id": "precis/src/precis/cli.py"}  # file outline
+get {"path": "python/get", "id": "precis/src/precis/cli.py~L120"}  # one line (Track A)
+get {"path": "python/get", "id": "precis/src/precis/cli.py~L96-130"}  # line range
+get {"path": "python/get", "id": "precis/src/precis/service.py~Hub"}  # local symbol (Track B)
+get {"path": "python/get", "id": "precis/src/precis/service.py~Hub.register_ability"}
+get {"path": "python/get", "id": "precis::precis.service.Hub.register_ability"}  # qualname shortcut
 ```
 
 Ambiguous qualnames return `BadInput` with `options=` listing every
@@ -201,8 +190,8 @@ only; reach nested ones by qualname.
 ## Orient in an unfamiliar Python codebase
 
 ```python
-search(kind="python", q="cache attribution", scope="precis")
-search(kind="python", q="stale data cache invalidation", scope="precis", page_size=10)
+search {"t": "python", "q": "cache attribution", "scope": "precis"}
+search {"t": "python", "q": "stale data cache invalidation", "scope": "precis", "page_size": 10}
 ```
 
 Default search is hybrid: lexical score fused with embedding similarity
@@ -224,18 +213,14 @@ semantic hits. Status: `python_vector_warmup` in `precis-status`.
 ## Open Python source
 
 ```python
-get(kind="python", id="<alias>")  # repo overview
-get(kind="python", id="<alias>", view="toc")  # module/package tree
-get(kind="python", id="<alias>", view="entries")  # console scripts + __main__
-get(kind="python", id="<alias>/<path>.py")  # file outline (default)
-get(
-    kind="python", id="<alias>/<path>.py", view="outline"
-)  # outline w/ type annotations
-get(kind="python", id="<alias>/<path>.py", view="source")  # raw source
-get(
-    kind="python", id="<alias>::<qualname>"
-)  # signature + docstring + callers + callees
-get(kind="python", id="<alias>::<qualname>", view="source")  # body verbatim
+get {"path": "python/get", "id": "<alias>"}  # repo overview
+get {"path": "python/get", "id": "<alias>", "view": "toc"}  # module/package tree
+get {"path": "python/get", "id": "<alias>", "view": "entries"}  # console scripts + __main__
+get {"path": "python/get", "id": "<alias>/<path>.py"}  # file outline (default)
+get {"path": "python/get", "id": "<alias>/<path>.py", "view": "outline"}  # outline w/ type annotations
+get {"path": "python/get", "id": "<alias>/<path>.py", "view": "source"}  # raw source
+get {"path": "python/get", "id": "<alias>::<qualname>"}  # signature + docstring + callers + callees
+get {"path": "python/get", "id": "<alias>::<qualname>", "view": "source"}  # body verbatim
 ```
 
 Every symbol view shows parent, callers, callees, raises — one call,
@@ -261,7 +246,7 @@ miss there names what the leaf actually is and the file/lines read
 | `outline` | per-file outline with type annotations |
 | `source` | raw source for the resolved region |
 | `entries` | console scripts + `__main__` guards |
-| `callgraph` | entry-rooted static call tree (needs `args={'entry': ...}`); a module entry lists its top-level callables |
+| `callgraph` | entry-rooted static call tree (needs `"entry": "<entry>"`); a module entry lists its top-level callables |
 | `provenance` | checkout/corpus/Git detail for an alias, file or symbol id |
 | `runtrace` | dynamic trace; gated by `PRECIS_PYTHON_ALLOW_EXEC=1` |
 | `callers` | call sites that reference a symbol (`<alias>::<qualname>`) |
@@ -274,9 +259,9 @@ miss there names what the leaf actually is and the file/lines read
 ## Check a function's parameter contract (`view='params'`)
 
 ```python
-get(kind="python", id="<alias>::<qualname>", view="params")  # all params
-get(kind="python", id="<alias>::<qualname>~<param>")  # one param's full doc
-get(kind="python", id="<alias>::Board.net", view="params")  # short qualname ok
+get {"path": "python/get", "id": "<alias>::<qualname>", "view": "params"}  # all params
+get {"path": "python/get", "id": "<alias>::<qualname>~<param>"}  # one param's full doc
+get {"path": "python/get", "id": "<alias>::Board.net", "view": "params"}  # short qualname ok
 ```
 
 `view='params'` answers "what do I pass here?" — the AST signature
@@ -309,11 +294,7 @@ and prose (`view='source'` / default symbol view).
 ## Orient around one symbol — the fisheye ladder (`extent=`)
 
 ```python
-get(
-    kind="python",
-    id="precis::precis_pathway.runner.run_kinetics_subprocess",
-    extent="fisheye+1hop",
-)
+get {"path": "python/get", "id": "precis::precis_pathway.runner.run_kinetics_subprocess", "extent": "fisheye+1hop"}
 ```
 
 The same `extent=` ladder every kind answers (`precis-fisheye-help`),
@@ -333,7 +314,7 @@ Every ring section states its character budget (`≤N chars`, ~4 per
 token) and overflows with a `… +N more` line naming the view that
 expands it — never a silent cut. `+recall`, `q=` and `ring=` are
 refused with a next step: semantic proximity is
-`search(kind='python', q=…)`.
+`search {"t": "python", "q": "<q>"}`.
 
 The same eye renders in the browser at `/python/<alias>::<qualname>`
 (e.g. `/python/main::precis_pathway.runner.run_kinetics_subprocess`) —
@@ -348,9 +329,8 @@ the source. Outline, source and callers views list existing handles beside
 their symbols. Cite the `an<N>` handle in findings and gripe comments.
 
 ```python
-put(kind="python", mode="anchor", id="main/src/precis/dispatch.py~L12-L14",
-    args={"note": "dispatch entry"})
-get(kind="python", id="an123", view="meta")
+create {"path": "python/put", "mode": "anchor", "id": "main/src/precis/dispatch.py~L12-L14", "note": "dispatch entry"}
+get {"path": "python/get", "id": "an123", "view": "meta"}
 ```
 
 Mint reuses the handle when its recorded snippet still matches inside the
@@ -360,7 +340,7 @@ range can name a separate observation.
 Use `bare` for the current location, `context` for surrounding source,
 `meta` for the recorded repository, symbol, commit and gripe comments,
 and `fisheye` for callers and callees. A registered worktree can be selected
-with `args={"checkout": "wt-<tree>"}` when it belongs to the recorded repo.
+with `"checkout": "wt-<tree>"` when it belongs to the recorded repo.
 Moved candidates, stale results and re-verification flags call for checking
 the current code before relying on the citation.
 
@@ -370,10 +350,9 @@ Write `python:<qualname>` (e.g. `python:precis.handlers.python.PythonHandler`)
 in a note or draft body to cite a symbol (a dotted qualname — a bare
 `python:word` stays prose). The qualname is validated
 against the live index and an anchor ref is minted on first mention;
-`link(kind='python', id='<qualname>', target=…)` adds or removes an edge
+`create {"path": "python/link", "id": "<qualname>", "target": "<target>"}` adds or removes an edge
 by hand. As an explicit `target=` (e.g.
-`link(kind='memory', id='me1', target='python:main::precis.reading.asked.f',
-rel='derived-from')`) the `python:<alias>::<qualname>` handle a search row
+`create {"path": "memory/link", "id": "me1", "target": "python:main::precis.reading.asked.f", "rel": "derived-from"}`) the `python:<alias>::<qualname>` handle a search row
 prints requires a registered static root. Add checks the symbol in that
 root. Unlink checks the alias and can remove an edge after the symbol
 leaves the index. Roots with the same qualname share one stored anchor.
@@ -381,8 +360,7 @@ A `python:<module>::<member>` spelling — `::` joining a dotted module
 path to its member, e.g. `python:precis.reading.asked::queue_asked_term`
 — resolves to the joined qualname `precis.reading.asked.queue_asked_term`
 when that symbol exists, and refuses like an unregistered root when it
-does not — the member alone is never resolved. `link(kind='python',
-id='pkg.mod::member')` takes the same form. Configured root aliases take
+does not — the member alone is never resolved. `create {"path": "python/link", "id": "pkg.mod::member"}` takes the same form. Configured root aliases take
 precedence. A missing checkout makes its alias fail on both add and
 remove; a hub booted while the checkout was missing never accepts the
 root later — its registration state is fixed at boot, so re-boot to pick
@@ -402,32 +380,18 @@ never the anchor's `py<N>` handle — it does not decode.
 ```python
 # Diff a revision pair (head defaults to the working tree — uncommitted
 # bytes get exact sha256 fingerprints):
-get(
-    kind="python",
-    id="precis",
-    view="impact",
-    args={"base": "origin/main", "head": "HEAD"},
-)
-get(kind="python", id="precis", view="impact", args={"base": "HEAD~1"})
+get {"path": "python/get", "id": "precis", "view": "impact", "base": "origin/main", "head": "HEAD"}
+get {"path": "python/get", "id": "precis", "view": "impact", "base": "HEAD~1"}
 # Scope to one file:
-get(
-    kind="python",
-    id="precis/src/precis/utils/link_target.py",
-    view="impact",
-    args={"base": "HEAD~1"},
-)
+get {"path": "python/get", "id": "precis/src/precis/utils/link_target.py", "view": "impact", "base": "HEAD~1"}
 # Or take one symbol as the change (no diff):
-get(
-    kind="python",
-    id="precis::precis.utils.link_target.parse_link_target",
-    view="impact",
-)
+get {"path": "python/get", "id": "precis::precis.utils.link_target.parse_link_target", "view": "impact"}
 ```
 
 Sections: changed symbols (`signature` / `removed` / `body` / `added` /
 `moved`, in that order; symbols whose lines only shifted collapse into
 one `shifted` line and seed no fan-out), bounded transitive callers and
-importers (`args={'depth': 1-6, 'max_results': 1-200}`; a transitive
+importers (`depth` 1-6, `max_results` 1-200; a transitive
 caller reads `reaches X via a -> b`), affected tests (same evidence
 ladder as `tests`), and docs/skills naming the qualname. Fingerprints
 list only files whose bytes differ from `HEAD`.
@@ -439,30 +403,28 @@ nothing executes source.
 ## Which tests cover this symbol?
 
 ```python
-get(
-    kind="python", id="precis::precis.utils.link_target.parse_link_target", view="tests"
-)
+get {"path": "python/get", "id": "precis::precis.utils.link_target.parse_link_target", "view": "tests"}
 ```
 
 Each row is a pytest nodeid labelled with evidence and confidence —
 strongest first: `measured` (per-test `.coverage` contexts verified
 against indexed bytes via `.coverage.precis.json`) > `strong` (direct
 call) > `medium` (indirect through helpers/fixtures within
-`args={'depth': N}`, default 3; the row names its `via` chain) > `low` (imports only) > `lowest`
+`depth`, default 3; the row names its `via` chain) > `low` (imports only) > `lowest`
 (name match). A `coverage:` line names the DB state; absent or
 unverifiable means static evidence only — never complete coverage.
 `Run:` lines give the exact `scripts/test <nodeid>` invocations.
 Produce measured evidence with `scripts/test --coverage` (opt-in; the
 default gate does not write per-test contexts). Bounds:
-`args={'depth': 1-6, 'max_results': 1-100}`.
+`depth` 1-6, `max_results` 1-100.
 
 ## Map a stack trace to a symbol
 ## I have a line number — what symbol is it in?
 
 ```python
-get(kind="python", id="precis/src/precis/service.py~L444")
+get {"path": "python/get", "id": "precis/src/precis/service.py~L444"}
 # Response resolves L444 → boot (lines 444-612). Then:
-get(kind="python", id="precis::precis.service.boot")
+get {"path": "python/get", "id": "precis::precis.service.boot"}
 ```
 
 A Track-A read ends with `range: L444-444 sha=1a2b3c4d` (see "Edit by
@@ -475,22 +437,17 @@ same `range:` line for its span.
 ## Walk the call graph from a console script
 
 ```python
-get(kind="python", id="precis", view="entries")
+get {"path": "python/get", "id": "precis", "view": "entries"}
 # → entry: precis.cli:main  (setuptools shorthand)
 
-get(
-    kind="python",
-    id="precis",
-    view="callgraph",
-    args={"entry": "precis.cli.main:main", "depth": 3},
-)
+get {"path": "python/get", "id": "precis", "view": "callgraph", "entry": "precis.cli.main:main", "depth": 3}
 ```
 
 `callgraph` resolves on the fully-qualified form
 (`precis.cli.main:main`), not the setuptools shorthand
 (`precis.cli:main`). If the shorthand returns a stub, expand it.
 
-`args=` keys for `callgraph` / `runtrace`:
+Arguments for `callgraph` / `runtrace`:
 
 | Key | View | Default |
 |---|---|---|
@@ -503,17 +460,14 @@ get(
 | `max_events` | `runtrace` | 2000 (1–1_000_000) |
 | `expand_stdlib` | `runtrace` | False — folds stdlib subtrees by default |
 
-Don't put reserved kwargs (`kind` / `id` / `view` / `q`) inside
-`args=` — the boundary rejects with `BadInput`.
-
 ## Find every caller of a function
 ## Who calls this symbol?
 
 ```python
-get(kind="python", id="precis::precis.service.Hub.register_ability")
+get {"path": "python/get", "id": "precis::precis.service.Hub.register_ability"}
 # Default symbol view includes Called by: and Calls: sections.
 
-get(kind="python", id="precis::precis.service.Hub.register_ability", view="callers")
+get {"path": "python/get", "id": "precis::precis.service.Hub.register_ability", "view": "callers"}
 # One row per call site: r::<caller-qualname>  file:line.
 ```
 
@@ -528,8 +482,8 @@ is invisible.
 ## Who imports this module, and what does it import?
 
 ```python
-get(kind="python", id="precis::precis.handlers.python", view="importers")
-get(kind="python", id="precis::precis.handlers.python", view="imports")
+get {"path": "python/get", "id": "precis::precis.handlers.python", "view": "importers"}
+get {"path": "python/get", "id": "precis::precis.handlers.python", "view": "imports"}
 ```
 
 `importers` rows are `r::<module>  file  [bound names]`. Imports inside
@@ -540,7 +494,7 @@ functions, `exec`, `importlib.import_module`.
 ## Find symbols by decorator, async, or regex
 
 ```python
-search(kind="python", mode="pattern", q="async @router\\.get")
+search {"t": "python", "mode": "pattern", "q": "async @router\\.get"}
 ```
 
 `mode='pattern'` ANDs whitespace-separated terms: `async`, `@regex`
@@ -555,7 +509,7 @@ and reports `query narrowed to '<term>'`; on a still-empty result the
 ## Who reads this enum/kind/status string?
 
 ```python
-search(kind="python", mode="literal", q="keepout")
+search {"t": "python", "mode": "literal", "q": "keepout"}
 ```
 
 `mode='literal'` (alias `verbatim`) matches `ast` string constants by
@@ -576,14 +530,7 @@ VALUE → `literal`.
 ## Replace a function body — preferred edit form
 
 ```python
-edit(
-    kind="python",
-    id="precis::precis.service.Hub.handler_for",
-    text='''    def handler_for(self, kind: str) -> Any | None:
-        """Return the handler registered for ``kind``, or None."""
-        return self.handlers.get(kind)''',
-    mode="replace",
-)
+create {"path": "python/edit", "id": "precis::precis.service.Hub.handler_for", "text": "    def handler_for(self, kind: str) -> Any | None:\n        \"\"\"Return the handler registered for ``kind``, or None.\"\"\"\n        return self.handlers.get(kind)", "mode": "replace"}
 ```
 
 ```text
@@ -605,16 +552,10 @@ ranges only when you have coordinates, and guard them: read, note the
 `range: L<a>-<b> sha=<8hex>` line, pass it back as `base_sha=`.
 
 ```python
-get(kind="python", id="precis/src/precis/service.py~L204-206")
+get {"path": "python/get", "id": "precis/src/precis/service.py~L204-206"}
 # ... range: L204-206 sha=1a2b3c4d
 
-edit(
-    kind="python",
-    id="precis/src/precis/service.py~L204-206",
-    text="        return self.handlers.get(kind)",
-    mode="replace",
-    base_sha="1a2b3c4d",
-)
+create {"path": "python/edit", "id": "precis/src/precis/service.py~L204-206", "text": "        return self.handlers.get(kind)", "mode": "replace", "base_sha": "1a2b3c4d"}
 ```
 
 ```text
@@ -626,8 +567,7 @@ ast.parse:       ok
 
 `sha` = first 8 hex of sha256 over the exact bytes of those lines
 (newlines included, `\n`-normalised). Works with replace, find-replace
-and insert, and `dry_run`. `delete(kind="python", id="...~L<a>-<b>",
-base_sha=...)` takes the same guard with the same semantics and messages.
+and insert, and `dry_run`. `destroy {"path": "python/delete", "id": "...~L<a>-<b>", "base_sha": "<base_sha>"}` takes the same guard with the same semantics and messages.
 - Lines still hash to `base_sha`: edit applies as addressed.
 - They moved (lines inserted/removed above): if exactly one same-length
   run hashes to it, the edit lands there and says `relocated: ...`.
@@ -647,44 +587,16 @@ permalink convention). `L120-128` is 9 lines; `L120` is one.
 
 ```python
 # Anchored rename within one symbol.
-edit(
-    kind="python",
-    id="precis::precis.service.boot",
-    mode="find-replace",
-    find="deprecated_call(",
-    text="new_call(",
-    match="all",
-)
+create {"path": "python/edit", "id": "precis::precis.service.boot", "mode": "find-replace", "find": "deprecated_call(", "text": "new_call(", "match": "all"}
 
 # Disambiguate via surrounding context.
-edit(
-    kind="python",
-    id="precis/src/precis/service.py",
-    mode="find-replace",
-    find="name",
-    before="len(",
-    after=")",
-    text="full_name",
-)
+create {"path": "python/edit", "id": "precis/src/precis/service.py", "mode": "find-replace", "find": "name", "before": "len(", "after": ")", "text": "full_name"}
 
 # Insert adjacent to an anchor.
-edit(
-    kind="python",
-    id="precis/src/precis/service.py",
-    mode="insert",
-    find="    return x + 1\n",
-    where="after",
-    text="\n\ndef twice(x: int) -> int:\n    return x * 2\n",
-)
+create {"path": "python/edit", "id": "precis/src/precis/service.py", "mode": "insert", "find": "    return x + 1\n", "where": "after", "text": "\n\ndef twice(x: int) -> int:\n    return x * 2\n"}
 
 # Span delete — text='' is the delete idiom.
-edit(
-    kind="python",
-    id="precis::precis.service.Hub.handler_for",
-    mode="find-replace",
-    find="    # TODO: revisit\n",
-    text="",
-)
+create {"path": "python/edit", "id": "precis::precis.service.Hub.handler_for", "mode": "find-replace", "find": "    # TODO: revisit\n", "text": ""}
 ```
 
 The selector decides the search region: `~L20-L40` scopes the
@@ -701,31 +613,10 @@ emits the post-edit region. Full grammar in `precis-edit-help`.
 
 ```python
 # Create.
-put(
-    kind="python",
-    id="precis/src/precis/handlers/audit.py",
-    text='''"""Audit handler."""
-from precis.protocol import Handler
-
-
-class AuditHandler(Handler):
-    pass
-''',
-    mode="create",
-)
+create {"path": "python/put", "id": "precis/src/precis/handlers/audit.py", "text": "\"\"\"Audit handler.\"\"\"\nfrom precis.protocol import Handler\n\n\nclass AuditHandler(Handler):\n    pass\n", "mode": "create"}
 
 # Append a top-level function.
-edit(
-    kind="python",
-    id="precis/src/precis/service.py",
-    text='''
-
-def registered_kinds(hub: Hub) -> list[str]:
-    """Snapshot of every kind currently registered on ``hub``."""
-    return sorted(hub.kinds)
-''',
-    mode="append",
-)
+create {"path": "python/edit", "id": "precis/src/precis/service.py", "text": "\n\ndef registered_kinds(hub: Hub) -> list[str]:\n    \"\"\"Snapshot of every kind currently registered on ``hub``.\"\"\"\n    return sorted(hub.kinds)\n", "mode": "append"}
 ```
 
 `mode='create'` refuses to overwrite; use `mode='replace'` on a
@@ -735,7 +626,7 @@ bare file id to swap a whole file.
 ## Drop a symbol from a class
 
 ```python
-delete(kind="python", id="precis::precis.service.Hub.deprecated")
+destroy {"path": "python/delete", "id": "precis::precis.service.Hub.deprecated"}
 ```
 
 ```text
@@ -749,7 +640,7 @@ ruff:                2 changes
 
 Whole-file delete is rejected — that's `rm` / `git rm` territory.
 precis manages content; delete the file with your OS tool and the
-next `get` soft-deletes the ref.
+next `python/get` soft-deletes the ref.
 
 ## Write gates and what can go wrong
 ## What does the AST + ruff pipeline check?
@@ -775,17 +666,16 @@ renames and accidental deletions when copying a class body.
 ## Workflow: read → modify → write
 
 ```python
-get(kind='python', id='precis::precis.utils.link_target.parse_link_target', view='source')
+get {"path": "python/get", "id": "precis::precis.utils.link_target.parse_link_target", "view": "source"}
 # returns indented body
 # modify locally
-edit(kind='python', id='precis::precis.utils.link_target.parse_link_target',
-    text=<modified source>, mode='replace')
+create {"path": "python/edit", "id": "precis::precis.utils.link_target.parse_link_target", "text": "<modified source>", "mode": "replace"}
 ```
 
 Step 1 returns native indentation; step 3 takes it back verbatim —
 indentation is preserved by construction.
 
-You handle yourself: imports (add via a separate `edit` at file
+You handle yourself: imports (add via a separate `python/edit` at file
 top), cross-file rename (delete + create + reference updates), and
 commits (working tree is left dirty).
 

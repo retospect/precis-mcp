@@ -276,6 +276,7 @@ def test_pass_writes_digest_on_happy_path(
 
     def _ok(*a, **kw) -> AgentResult:
         captured["disallowed"] = kw.get("disallowed_tools")
+        captured["overlay"] = kw.get("env_overlay")
         return AgentResult(
             final_text="Weekly review: nothing to archive. " + "Quiet week. " * 14,
             cost_usd=1.4,
@@ -299,6 +300,18 @@ def test_pass_writes_digest_on_happy_path(
     ):
         assert denied in disallowed
     assert "mcp__precis__put" not in disallowed
+    # The other tool generation: ``destroy`` (delete) and ``share`` by name,
+    # and ``create`` stays callable for the gripe carve-out.
+    assert "mcp__precis__destroy" in disallowed
+    assert "mcp__precis__share" in disallowed
+    assert "mcp__precis__create" not in disallowed
+    # Under the ``dispatch`` profile edit/tag/link ride ``create``, which no
+    # tool-name deny can split: the server-side verb deny keeps today's box.
+    from precis.workers.envelope import DENY_VERBS_ENV
+
+    overlay = captured["overlay"] or {}
+    assert overlay[DENY_VERBS_ENV] == "edit,delete,tag,link"
+    assert "put" not in overlay[DENY_VERBS_ENV].split(",")
     with store.pool.connection() as conn:
         row = conn.execute(
             """

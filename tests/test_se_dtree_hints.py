@@ -10,6 +10,7 @@ import pytest
 
 from precis import design_tree
 from precis.dispatch import Hub
+from precis.mcpd.verbcall import render_verb
 from precis.store import Store
 from precis_se.handler import SeHandler
 from precis_se.ops import OpError, SeTree, apply_ops
@@ -145,8 +146,10 @@ def test_leaf_rows_rank_and_degrade(
     assert "Next:" in body
     # the imported leaf names its fi<N> handle; the rest degrade to the
     # importer's search door.
-    assert f"get(kind='finding', id='fi{fi}', extent='fisheye+1hop')" in body
-    assert "search(kind='finding', tags=['SPACE:design-conventions']" in body
+    assert (
+        f"{render_verb('get', 'finding', id=f'fi{fi}', extent='fisheye+1hop')}" in body
+    )
+    assert 'search {"t": "finding", "tags": ["SPACE:design-conventions"]' in body
     # class+mechanism hits lead, ordered by implies.rank (helicoil 1,
     # clearance-tapped 2); the mechanism-free welded leaf trails
     # class-only; 'snap-fit' implies snap — a contradiction, dropped.

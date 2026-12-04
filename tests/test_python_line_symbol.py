@@ -41,7 +41,7 @@ def test_single_line_names_function(handler: PythonHandler) -> None:
     body = handler.get(id="r/pkg/m.py~L5").body
     assert "x = 1" in body
     assert "boot (lines 4-6)  r::pkg.m.boot" in body
-    assert "get(kind='python', id='r::pkg.m.boot')" in body
+    assert 'get {"path": "python/get", "id": "r::pkg.m.boot"}' in body
 
 
 def test_method_is_innermost(handler: PythonHandler) -> None:

@@ -19,6 +19,7 @@ import pytest
 from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers.finding import FindingHandler
+from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from precis.taproot.canon import CanonicalClaim
 from precis.taproot.hub import attach_evidence, mint_hub
@@ -38,6 +39,14 @@ PAST_CANDIDATE = [
 
 def _handler(store: Any) -> FindingHandler:
     return FindingHandler(hub=Hub(store=store))
+
+
+def _next_text(err: BadInput) -> str:
+    """The refusal's next-call hints as one text (``str()`` of the list
+    would escape the quotes of a hint)."""
+    nxt = err.next
+    assert isinstance(nxt, list), nxt
+    return "\n".join(nxt)
 
 
 def _pair(store: Any) -> tuple[int, int]:
@@ -150,10 +159,10 @@ class TestPlainDoor:
 
         assert state in ei.value.cause
         assert "plain delete door refuses" in ei.value.cause
-        nxt = str(ei.value.next)
-        assert f"id='fi{dup}'" in nxt
-        assert "args={'retire_published': True}" in nxt
-        assert (f"superseded_by='fi{survivor}'" in nxt) is superseded
+        nxt = _next_text(ei.value)
+        assert f'"id": "fi{dup}"' in nxt
+        assert '"retire_published": true' in nxt
+        assert (f'"superseded_by": "fi{survivor}"' in nxt) is superseded
         assert _counts(store) == before
         assert not _is_retired(store, dup)
 
@@ -188,9 +197,9 @@ class TestPlainDoor:
             _handler(store).delete(id=dup, superseded_by=f"pa{other}", reason="x")
 
         assert f"successor must be a finding, not pa{other}" in ei.value.cause
-        nxt = str(ei.value.next)
+        nxt = _next_text(ei.value)
         assert f"pa{other}" not in nxt
-        assert "superseded_by='fi<M>'" in nxt
+        assert '"superseded_by": "fi<M>"' in nxt
         assert "'Retire a hub past candidate'" in nxt
         assert not _is_retired(store, dup)
 
@@ -236,7 +245,7 @@ class TestProcedure:
         tomb = _handler(store).get(id=dup).body
         assert "[soft-deleted, read-only]" in tomb
         assert f"retired: superseded by fi{survivor} — same claim, minted twice" in tomb
-        assert f"get(kind='finding', id={survivor})" in tomb
+        assert f"{render_verb('get', 'finding', id=survivor)}" in tomb
         # Reviewed carries no signed artifact: no owner todo.
         assert _owner_todos(store) == []
 

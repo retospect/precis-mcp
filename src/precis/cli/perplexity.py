@@ -26,7 +26,8 @@ def add_parser(sub: argparse._SubParsersAction) -> argparse.ArgumentParser:
     """Register the ``import-perplexity`` subparser on ``sub``."""
     ip = sub.add_parser(
         "import-perplexity",
-        help="Bulk put(mode='import') a directory of Perplexity reports.",
+        help='Bulk create {"path": "<kind>/put", "mode": "import"} a directory of '
+        "Perplexity reports.",
     )
     ip.add_argument(
         "dir",

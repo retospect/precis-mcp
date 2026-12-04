@@ -55,6 +55,7 @@ from typing import Any, ClassVar
 
 from precis.errors import BadInput
 from precis.handlers._numeric_ref import NumericRefHandler
+from precis.mcpd.verbcall import render_verb
 from precis.patent.family import family_representative
 from precis.patent.ingest import FAMILY_STUB_META_KEY
 from precis.protocol import KindSpec
@@ -137,16 +138,14 @@ class CitationHandler(NumericRefHandler):
         )
         if not text or not text.strip():
             raise BadInput(
-                "put(kind='citation') requires text=<claim summary>",
+                'create {"path": "citation/put"} requires text=<claim summary>',
                 next=(
-                    "put(kind='citation', text='claim summary', "
-                    "source_handle='collins06~7', source_quote='...', "
-                    "verifier_confidence=0.95, link='pa5', rel='cites')"
+                    'create {"path": "citation/put", "text": "claim summary", "source_handle": "collins06~7", "source_quote": "...", "verifier_confidence": 0.95, "link": "pa5", "rel": "cites"}'
                 ),
             )
         if not source_handle or not str(source_handle).strip():
             raise BadInput(
-                "put(kind='citation') requires source_handle=<chunk address>",
+                'create {"path": "citation/put"} requires source_handle=<chunk address>',
                 next=(
                     "source_handle is the paper- or patent-side chunk "
                     "handle, e.g. 'collins06~7' or 'ep1234567b1~5..8'"
@@ -168,7 +167,7 @@ class CitationHandler(NumericRefHandler):
                 resolved_kind = resolved.kind
         if not source_quote or not str(source_quote).strip():
             raise BadInput(
-                "put(kind='citation') requires source_quote=<verbatim text>",
+                'create {"path": "citation/put"} requires source_quote=<verbatim text>',
                 next=(
                     "source_quote is the exact wording from the source "
                     "chunk that the verifier confirmed supports the claim"
@@ -194,7 +193,7 @@ class CitationHandler(NumericRefHandler):
         extracted = _extract_source_slug(sh, default_kind=resolved_kind or "paper")
         if extracted is None:
             raise BadInput(
-                f"put(kind='citation') source_handle={source_handle!r} names "
+                f'create {{"path": "citation/put"}} source_handle={source_handle!r} names '
                 "an unsupported source kind - citations may only point at "
                 "'paper' or 'patent' sources",
                 next="source_handle='paper:<slug>~N' or 'patent:<slug>~N'",
@@ -214,22 +213,16 @@ class CitationHandler(NumericRefHandler):
                     source_ref = self.store.get_ref(kind=source_kind, id=surv)
         if source_ref is None:
             if source_kind == "paper":
-                next_hint = (
-                    f"put(kind='finding', body='<claim>', "
-                    f"cited_in='paper:{source_slug}', "
-                    "verifier_confidence=0.5)"
-                )
+                next_hint = f"{render_verb('put', 'finding', body='<claim>', cited_in=f'paper:{source_slug}')}"
             else:
-                next_hint = (
-                    f"get(kind='patent', id='{source_slug}')  # ingest it from EPO OPS"
-                )
+                next_hint = f"{render_verb('get', 'patent', id=str(source_slug))}  # ingest it from EPO OPS"
             raise BadInput(
                 f"source_handle={source_handle!r} references "
                 f"{source_kind} {source_slug!r}, but no such {source_kind} "
                 "exists in the corpus. Citations must point at real papers "
                 "or patents; "
                 + (
-                    "mint a kind='finding' first to start the chase, then "
+                    "mint a finding first to start the chase, then "
                     "write the citation once it lands."
                     if source_kind == "paper"
                     else "ingest the patent first."
@@ -257,9 +250,9 @@ class CitationHandler(NumericRefHandler):
                     else " - no full family member is ingested yet"
                 ),
                 next=(
-                    f"put(kind='citation', ..., source_handle='{rep_slug}~N', ...)"
+                    f"{render_verb('put', 'citation', source_handle=f'{rep_slug}~N')}"
                     if rep_slug
-                    else f"get(kind='patent', id='{source_slug}')  # re-check the family"
+                    else f"{render_verb('get', 'patent', id=str(source_slug))}  # re-check the family"
                 ),
             )
 

@@ -2081,7 +2081,7 @@ class TestPutRun:
         del meta["measurand"]
         with pytest.raises(BadInput, match=r"meta\.measurand") as ei:
             h.put(text="95", meta=meta)
-        assert "put(kind='measure'" in (ei.value.next or "")
+        assert 'create {"path": "measure/put"' in (ei.value.next or "")
 
     def test_an_input_error_names_its_index(
         self, w: dict[str, Any], h: MeasureHandler
@@ -2501,7 +2501,7 @@ class TestPutEditThroughTheVerbs:
         assert seen["guc"] == "qu202467 pilot extraction"
         # no reason=: the verb names itself, as for edit
         self._put(verbs, w)
-        assert seen["ctx"] == ("put(kind='measure')", "agent")
+        assert seen["ctx"] == ('create {"path": "measure/put"}', "agent")
 
     def test_model_review_lands_current_and_shows_in_get(
         self, store: Store, w: dict[str, Any], verbs: Any
@@ -2647,7 +2647,7 @@ class TestReviewHandler:
             BadInput, match="verdict='approved' or verdict='rejected'"
         ) as excinfo:
             h.edit(id=mid, review="model", meta={"model": "m"})
-        assert "verdict='approved'" in (excinfo.value.next or "")
+        assert '"verdict": "approved"' in (excinfo.value.next or "")
         assert store.reviews_for("measure", mid) == []
 
     def test_bad_verdicts_and_ids(self, h: MeasureHandler, mid: int) -> None:

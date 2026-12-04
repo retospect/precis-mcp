@@ -55,14 +55,14 @@ findings as `retracted-source` / `eoc-source` /
 
 - **Claim ↔ source mismatch.** Pick the 10 most load-bearing
   citations in the paper. For each, open the cited paper if
-  in the corpus (`search(kind='paper', q='<title-fragment>')`).
+  in the corpus (`search {"t": "paper", "q": "<title-fragment>"}`).
   Read the cited section; if the claim is not there, read the
   rest of the paper before calling it a mismatch — support is
   judged against the full text and may span passages. Check
   polarity separately: does the source run against the claim's
   direction or strength for the same quantity and conditions?
   Before a contradiction or disputes call, open the claim's own
-  establishing passage (`get(kind='finding', id=<hub>, view='evidence')`)
+  establishing passage (`get {"path": "finding/get", "id": "<hub>", "view": "evidence"}`)
   and write down both setups (sample/material, method, conditions); a
   different setup is a different finding, not a contradiction.
   A finding attributed to a group must cite that group's paper;
@@ -71,7 +71,7 @@ findings as `retracted-source` / `eoc-source` /
   rule in full: [[precis-review-citation-faithfulness]].
 - **Right DOI, wrong paper.** Metadata (title, year, authors)
   for a citation doesn't match the DOI's actual resolution.
-  Use `get(kind='provenance', view='verify', ...)` for batch
+  Use `get {"path": "provenance/get", "view": "verify"}` for batch
   verification when structured input is available.
 - **Single-source dependency.** A foundational claim rests on
   exactly one citation. If that source is contested or

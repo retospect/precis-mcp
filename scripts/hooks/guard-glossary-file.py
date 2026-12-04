@@ -25,7 +25,7 @@ import os
 import sys
 
 _TAIL = "docs/glossary.md"
-_LOOKUP = "search(kind='taxon', q='<term>', args={'under': 'tn559460'})"
+_LOOKUP = 'search {"t": "taxon", "q": "<term>", "under": "tn559460"}'
 
 
 def evaluate(path: str) -> str | None:
@@ -38,9 +38,11 @@ def evaluate(path: str) -> str | None:
             "Refusing to write docs/glossary.md: the glossary was retired on "
             "2026-11-03 (gr559340). Coined and overloaded terms are taxa under "
             "tn559460 (repo-dev vocabulary): look one up with " + _LOOKUP + "; "
-            "add one with put(kind='taxon', text='<term> — <gloss> → <pointer>', "
-            "meta={'pointer': '<pointer>'}, link='taxon:<hub tn>', "
-            "rel='specialises'). Set ALLOW_GLOSSARY_FILE=1 to override."
+            'add one with create {"path": "taxon/put", '
+            '"text": "<term> — <gloss> → <pointer>", '
+            '"meta": {"pointer": "<pointer>"}, '
+            '"link": "taxon:<hub tn>", "rel": "specialises"}. '
+            "Set ALLOW_GLOSSARY_FILE=1 to override."
         )
     return None
 

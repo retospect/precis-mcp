@@ -139,7 +139,7 @@
 
 <!-- Health checks — the health_digest panel itself: literally the
      ``health_panel()`` object the agent surface renders at
-     ``get(kind='alert', id='/health')``, so the page and the agent can
+     ``get {"path": "alert/get", "id": "/health"}``, so the page and the agent can
      never disagree on a check's verdict. ``stale`` rows are findings
      (each carries a registered failure id); ``unknown`` means the
      check's own probe failed. Rows flagged ``live`` were re-probed at

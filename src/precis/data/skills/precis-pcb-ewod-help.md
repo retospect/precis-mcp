@@ -2,14 +2,14 @@
 id: precis-pcb-ewod-help
 family: pcb
 title: precis — generate an EWOD electrode-array board (ewod_pad_array)
-summary: generate a whole EWOD/digital-microfluidics electrode field — pads, neck stubs, via plazas, and a machine-readable capability map — from a few params via a generators block on put(kind='pcb'), instead of hand-authoring polygon pads one at a time. Covers grid/pads, variant, derived pitch/gap/via/hv_separation sizing, reserve slots, pad_sizes merges, tenting, and view='capability'.
+summary: generate a whole EWOD/digital-microfluidics electrode field — pads, neck stubs, via plazas, and a machine-readable capability map — from a few params via a generators block on pcb/put, instead of hand-authoring polygon pads one at a time. Covers grid/pads, variant, derived pitch/gap/via/hv_separation sizing, reserve slots, pad_sizes merges, tenting, and view='capability'.
 answers:
   - how do I make an EWOD / digital microfluidics electrode array board?
   - how do I generate a pad field instead of authoring pads by hand?
   - how do I merge several EWOD electrodes into one bigger pad?
   - how do I see which pads and via slots a generated array actually uses?
   - why did my ewod_pad_array pitch/gap/via get rejected?
-applies-to: put(kind='pcb', args={'generators': [...]}); see also kind='pcb'
+applies-to: put (kind='pcb', generators block); see also kind='pcb'
 status: active
 ---
 
@@ -24,11 +24,7 @@ polygon-pad-per-electrode authoring pass.
 ## Generate a pad field
 
 ```python
-put(
-    kind="pcb",
-    id="ewod-board",
-    args={"generators": [{"name": "ARR1", "generator": "ewod_pad_array", "params": {"grid": [9, 9]}}]},
-)
+create {"path": "pcb/put", "id": "ewod-board", "generators": [{"name": "ARR1", "generator": "ewod_pad_array", "params": {"grid": [9, 9]}}]}
 ```
 
 - `grid: [rows, cols]`, or `pads: N` (N must be a perfect square for a
@@ -112,16 +108,16 @@ will never neighbour another array.
 ## See what you actually got — `view='capability'`
 
 ```python
-get(kind="pcb", id="ewod-board", view="capability")  # SVG schematic
-get(kind="pcb", id="ewod-board", view="capability", args={"format": "ledger"})  # table form
-get(kind="pcb", id="ewod-board", view="capability", args={"name": "ARR1"})  # pick one generator
+get {"path": "pcb/get", "id": "ewod-board", "view": "capability"}  # SVG schematic
+get {"path": "pcb/get", "id": "ewod-board", "view": "capability", "format": "ledger"}  # table form
+get {"path": "pcb/get", "id": "ewod-board", "view": "capability", "name": "ARR1"}  # pick one generator
 ```
 
 Usable vs. unusable/reserved pads, each plaza's 8+1 slot allocation,
 pin names, and the computed sizing figures — a legend for "which pads
-can I actually drive," not exact fab geometry. `args={'name': ...}` is
+can I actually drive," not exact fab geometry. `name="<name>"` is
 required once a design has more than one generator call.
-`view='svg' args={'level':'fab'}` is the render that matches the
+`view='svg'` with `level="fab"` is the render that matches the
 exported gerbers bit-for-bit.
 
 ## Other params
@@ -137,7 +133,7 @@ Live, not a stub: it emits one bottom-side component per
 its electrode net, daisy-chains the sinks `DIN`->`DOUT`, and declares
 each instance's channel pins as one pin-swap group. Needs exactly one of
 `part` (an LCSC C-number) or `footprint` (a local footprint from this
-same `put()`'s `footprints` block) — the generator wires the sink, it
+same `pcb/put`'s `footprints` block) — the generator wires the sink, it
 never authors the sink's own geometry — plus `channel_pins`. Shares are
 balanced by chain order, not by spatial block (`per_tiles` is removed
 and refused by name).
@@ -197,8 +193,8 @@ other HV nets via `op='class_rules'`. Class keys: [[precis-pcb-help]] (the
 ## See also
 
 ```python
-get(kind="skill", id="precis-pcb-help")  # netlist/placement surface the array's pins plug into
-get(kind="skill", id="precis-net-class-help")  # classes — an ewod HV net's class keys ride net_classes
+get {"path": "skill/get", "id": "precis-pcb-help"}  # netlist/placement surface the array's pins plug into
+get {"path": "skill/get", "id": "precis-net-class-help"}  # classes — an ewod HV net's class keys ride net_classes
 ```
 
 ## Parylene coater size

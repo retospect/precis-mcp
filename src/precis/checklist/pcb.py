@@ -108,7 +108,7 @@ def _check_drc(store: Any, ref_id: int) -> ToolResult:
         return ToolResult(
             None,
             reason=(
-                "no DRC run recorded — put(kind='pcb', id=..., args={'op':'check'})"
+                'no DRC run recorded — create {"path": "pcb/put", "id": "<id>", "op": "check"}'
             ),
         )
     if store.pcb_drc_run_stale(ref_id, run_id):
@@ -116,7 +116,7 @@ def _check_drc(store: Any, ref_id: int) -> ToolResult:
             None,
             reason=(
                 f"stale, re-check — the board changed since DRC run "
-                f"{run_id[:12]}; put(kind='pcb', id=..., args={{'op':'check'}})"
+                f'{run_id[:12]}; create {{"path": "pcb/put", "id": "<id>", "op": "check"}}'
             ),
         )
     live = [f for f in findings if not f.get("waived_by")]

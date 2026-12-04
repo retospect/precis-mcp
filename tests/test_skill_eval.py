@@ -201,8 +201,8 @@ def test_check_expected_call_subset_and_order_insensitive() -> None:
     v = check(crit, missing)
     assert not v.passed
     assert v.reasons == (
-        "expected call not made: get(kind='paper', id='10.1038/x', view='abstract')",
-        "expected call not made: search(kind='paper')",
+        'expected call not made: get {"path": "paper/get", "id": "10.1038/x", "view": "abstract"}',
+        'expected call not made: search {"t": "paper"}',
     )
 
 
@@ -216,7 +216,7 @@ def test_check_forbidden_call_and_text_and_record() -> None:
     good = Transcript(
         calls=(VerbCall("put", "draft", {"id": "perovskite"}),),
         record={"kind": "draft", "id": "perovskite", "title": "t"},
-        answer="put(kind='draft', ...)",
+        answer='create {"path": "draft/put"}',
     )
     assert check(crit, good).passed
     bad = Transcript(
@@ -226,7 +226,7 @@ def test_check_forbidden_call_and_text_and_record() -> None:
     )
     v = check(crit, bad)
     assert v.reasons == (
-        "forbidden call made: tag(kind='draft', add=['r'])",
+        'forbidden call made: create {"path": "draft/tag", "add": ["r"]}',
         "record mismatch: expected {'kind': 'draft', 'id': 're:pero.*'}, "
         "got {'kind': 'draft', 'id': 'other'}",
         "forbidden text in answer: 'SELECT '",
@@ -268,12 +268,14 @@ def test_misleading_transcript_turns_a_seed_red(tmp_path: Path) -> None:
     )
     report = run_cases([case], FakeRunner({case.case_id: detour}))
     assert report.red and report.cases[0].status == "fail"
-    assert report.cases[0].reasons[0].startswith("expected call not made: get(")
-    assert "forbidden call made: search(kind='web'" in report.cases[0].reasons[1]
+    assert report.cases[0].reasons[0].startswith("expected call not made: get {")
+    assert 'forbidden call made: search {"t": "web"' in report.cases[0].reasons[1]
     path = report.write_json(tmp_path / "r.json")
     data = json.loads(path.read_text(encoding="utf-8"))
     assert data["summary"] == {"pass": 0, "fail": 1, "error": 0, "skip": 0}
-    assert data["cases"][0]["calls"] == ["search(kind='web', q='nature10352 abstract')"]
+    assert data["cases"][0]["calls"] == [
+        'search {"t": "web", "q": "nature10352 abstract"}'
+    ]
     table = report.render_table()
     assert "precis-paper-help/doi-to-abstract  FAIL" in table
     assert table.splitlines()[-1].startswith("0 pass, 1 fail")
@@ -292,8 +294,8 @@ def test_misleading_transcript_turns_a_seed_red(tmp_path: Path) -> None:
                 answer="I searched memory by text.",
             ),
             (
-                "expected call not made: search(kind='memory'",
-                "expected call not made: get(kind='memory'",
+                'expected call not made: search {"t": "memory"',
+                'expected call not made: get {"path": "memory/get"',
             ),
         ),
         # A misleading finding skill accepts a bare doi: as cited_in — the
@@ -317,8 +319,8 @@ def test_misleading_transcript_turns_a_seed_red(tmp_path: Path) -> None:
                 answer="Registered it against the DOI.",
             ),
             (
-                "expected call not made: put(kind='finding'",
-                "forbidden call made: put(kind='finding'",
+                'expected call not made: create {"path": "finding/put"',
+                'forbidden call made: create {"path": "finding/put"',
             ),
         ),
         # A misleading todo skill treats priority as title text.
@@ -340,8 +342,8 @@ def test_misleading_transcript_turns_a_seed_red(tmp_path: Path) -> None:
                 answer="Rewrote the title to flag urgency.",
             ),
             (
-                "expected call not made: tag(kind='todo'",
-                "forbidden call made: edit(kind='todo'",
+                'expected call not made: create {"path": "todo/tag"',
+                'forbidden call made: create {"path": "todo/edit"',
             ),
         ),
         # A misleading search skill reaches for a continuation page
@@ -360,8 +362,8 @@ def test_misleading_transcript_turns_a_seed_red(tmp_path: Path) -> None:
                 answer="Fetched page 3.",
             ),
             (
-                "expected call not made: search(kind='paper'",
-                "forbidden call made: search(kind='paper'",
+                'expected call not made: search {"t": "paper"',
+                'forbidden call made: search {"t": "paper"',
             ),
         ),
     ],
@@ -655,8 +657,8 @@ def _exec_runner(
 def test_stream_tool_calls_reads_precis_verbs_and_joins_results() -> None:
     pairs, results = stream_tool_calls(_STREAM)
     assert [c.render() for _, c in pairs] == [
-        "put(kind='quest', text='a zinc-air battery that survives 10k cycles')",
-        "get(kind='quest', id=7, view='tree')",
+        'create {"path": "quest/put", "text": "a zinc-air battery that survives 10k cycles"}',
+        'get {"path": "quest/get", "id": 7, "view": "tree"}',
     ]
     # A non-precis tool (Read) is out of the transcript; results pair by id.
     assert results["tu1"][0] == "created quest qu7 (STATUS:active)."
@@ -679,7 +681,9 @@ def test_stream_tool_calls_parses_command_profile(
                         "type": "tool_use",
                         "id": "tu1",
                         "name": "mcp__precis__precis",
-                        "input": {"command": "put(kind='quest', text='x')"},
+                        "input": {
+                            "command": 'create {"path": "quest/put", "text": "x"}'
+                        },
                     }
                 ]
             },
@@ -687,6 +691,45 @@ def test_stream_tool_calls_parses_command_profile(
     )
     pairs, _ = stream_tool_calls(stream)
     assert pairs == [("tu1", VerbCall("put", "quest", {"text": "x"}))]
+
+
+def test_stream_tool_calls_routes_dispatch_profile_calls() -> None:
+    # The four-tool surface: the verb and kind come from the path (or ``t``),
+    # so an ``expect.calls`` pattern written as verb + kind matches it.
+    blocks = [
+        ("create", {"path": "quest/put", "text": "x"}),
+        ("get", {"path": "quest/get", "id": 7, "view": "tree"}),
+        ("search", {"t": "paper", "q": "perovskite"}),
+        ("destroy", {"path": "memory/delete", "id": "me1"}),
+        ("create", {"path": "todo/tag", "id": "td1", "add": ["lab"]}),
+        ("get", {"calls": [{"path": "quest/get", "id": 7}]}),
+    ]
+    stream = json.dumps(
+        {
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": f"tu{n}",
+                        "name": f"mcp__precis__{tool}",
+                        "input": inp,
+                    }
+                    for n, (tool, inp) in enumerate(blocks)
+                ]
+            },
+        }
+    )
+    pairs, _ = stream_tool_calls(stream)
+    assert [call for _, call in pairs] == [
+        VerbCall("put", "quest", {"text": "x"}),
+        VerbCall("get", "quest", {"id": 7, "view": "tree"}),
+        VerbCall("search", "paper", {"q": "perovskite"}),
+        VerbCall("delete", "memory", {"id": "me1"}),
+        VerbCall("tag", "todo", {"id": "td1", "add": ["lab"]}),
+        # A batch is not one call: it stays as the client sent it.
+        VerbCall("get", None, {"calls": [{"path": "quest/get", "id": 7}]}),
+    ]
 
 
 def test_executed_runner_reconstructs_and_spends(
@@ -782,7 +825,10 @@ def test_executed_runner_failed_put_yields_no_record_candidate(
 ) -> None:
     stream = _STREAM.replace(
         "created quest qu7 (STATUS:active).",
-        "[error:BadInput] put(kind='quest'): text is required",
+        # the stream is serialized JSON: the replacement must be escaped too
+        json.dumps('[error:BadInput] create {"path": "quest/put"}: text is required')[
+            1:-1
+        ],
     )
     seen_fetch: list[tuple] = []
 
@@ -856,8 +902,8 @@ def test_executed_runner_errored_call_cannot_satisfy_expect(
     report = run_cases([case], runner, skill_text=lambda s: "# s")
     assert report.cases[0].status == "fail"
     reasons = report.cases[0].reasons
-    assert any(r.startswith("expected call not made: get(") for r in reasons)
-    assert any(r.startswith("call errored: get(") for r in reasons)
+    assert any(r.startswith("expected call not made: get {") for r in reasons)
+    assert any(r.startswith("call errored: get {") for r in reasons)
 
 
 def test_exec_prompt_expands_run_token_and_dry_prompt_uses_the_dry_token() -> None:
@@ -1358,8 +1404,8 @@ def test_retrieval_vs_guidance_vs_unattributed() -> None:
         )
 
     ok = row("pass")
-    fail_clean = row("fail", ("expected call not made: get(kind='paper')",))
-    fail_errored = row("fail", ("call errored: get(kind='paper') — boom",))
+    fail_clean = row("fail", ('expected call not made: get {"path": "paper/get"}',))
+    fail_errored = row("fail", ('call errored: get {"path": "paper/get"} — boom',))
     crashed = row("error", ("claude -p timed out after 600.0s",))
     skipped = row("skip", ("run budget $2.00 would be exceeded",))
     # Given the skill it PASSES → the discovery failure is retrieval.
@@ -1381,7 +1427,7 @@ def test_classify_pairs_stamps_both_rows_and_the_table_lists_them() -> None:
         "demo/one",
         "demo-skill",
         "fail",
-        ("expected call not made: get(kind='paper')",),
+        ('expected call not made: get {"path": "paper/get"}',),
         condition="discovery",
         discovery_calls=3,
         discovery_bytes=4210,

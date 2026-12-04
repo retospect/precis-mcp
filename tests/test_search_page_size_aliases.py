@@ -133,7 +133,7 @@ def test_positive_offset_next_echoes_the_callers_kind() -> None:
         (ln for ln in _body(out).splitlines() if ln.strip().startswith("next:")),
         "",
     )
-    assert "kind='memory'" in next_line
+    assert '"t": "memory"' in next_line
     assert "kind='paper'" not in next_line
 
 

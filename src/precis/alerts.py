@@ -68,6 +68,7 @@ from typing import Any
 
 from precis import alert_ids
 from precis.errors import BadInput
+from precis.mcpd.verbcall import render_verb
 from precis.store import Store
 from precis.store.types import Tag
 from precis.utils.db_retry import retry_locked
@@ -527,8 +528,7 @@ def sync_resolved_at_with_tags(
                 f"cannot reopen alert id={ref_id}: the condition was "
                 f"re-raised as alert id={int(conflict[0])}, which now "
                 "holds the open slot for this (source, fingerprint)",
-                next=f"triage the live alert instead: get(kind='alert', "
-                f"id={int(conflict[0])})",
+                next=f"triage the live alert instead: {render_verb('get', 'alert', id=int(conflict[0]))}",
             )
         conn.execute(
             "UPDATE refs SET resolved_at = NULL, "

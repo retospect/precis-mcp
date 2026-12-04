@@ -109,24 +109,24 @@ class ClaudeAgentError(ClaudeProcessError):
 
 class InertDenyListError(RuntimeError):
     """Raised by :func:`call_claude_agent` (via :func:`_resolve_agent_args`)
-    when the active ``PRECIS_MCP_PROFILE`` would make a requested precis-verb
+    when the active ``PRECIS_MCP_PROFILE`` would make a requested precis
     deny silently inert.
 
-    Under ``PRECIS_MCP_PROFILE=command`` (see ``server.py::_mcp_profile``)
-    the MCP server collapses the whole precis surface into one
-    ``precis(command, text=...)`` tool, so a deny list naming per-verb tools
-    (``mcp__precis__put``/``edit``/``delete``/``tag``/``link`` — see
-    :func:`precis.workers.envelope.disallowed_tools`) matches nothing: the
-    agent can still call the denied verb through
-    ``precis("delete(kind='paper', id=…)")`` with no gate. This is the
-    stopgap from the closed agent-deny-lists spec (option 2; the durable
-    fix is ``runtime/dispatch.py::_refuse_envelope_denied_verb``) — refuse the call outright rather than run with a deny list
-    that looks load-bearing but silently isn't. Denies of built-in tools
-    (``WebFetch``/``WebSearch``/etc.) are unaffected — those are registered
-    identically under both profiles — so this only fires when the *combination*
-    (``command`` profile + a ``mcp__precis__*`` deny name) is present. The
-    durable fix (verb-level deny in ``runtime/dispatch.py``, which both
-    profiles funnel through) is tracked in that doc, not implemented here.
+    A deny of a tool the profile does not serve matches nothing, and the
+    agent keeps the capability, so a deny list that looks load-bearing but
+    is not must be refused rather than run. Each profile serves a different
+    set of ``mcp__precis__*`` tools (see :func:`_check_deny_list_profile_safety`):
+
+    * ``typed``: ``get search put edit delete tag link``;
+    * ``dispatch``: ``get search create destroy``;
+    * ``command``: the single ``precis`` tool, so a deny naming a per-verb
+      tool matches nothing and the agent can still call the denied verb
+      through ``precis("delete(kind='paper', id=…)")`` with no gate.
+
+    This is the stopgap from the closed agent-deny-lists spec (option 2; the
+    durable fix is ``runtime/dispatch.py::_refuse_envelope_denied_verb``).
+    Denies of built-in tools (``WebFetch``/``WebSearch``/etc.) are
+    unaffected — those are registered identically under every profile.
     """
 
 
@@ -323,9 +323,10 @@ def call_claude_agent(
         ContainerRequiredError: ``require_container=True`` and the container
             path is unavailable.
         InertDenyListError: the effective deny list (``disallowed_tools`` +
-            the envelope's tier-1 deny) names a ``mcp__precis__*`` tool while
-            ``PRECIS_MCP_PROFILE=command`` is active, where that name would
-            be silently inert — see :class:`InertDenyListError`.
+            the envelope's tier-1 deny) names a ``mcp__precis__*`` tool the
+            active ``PRECIS_MCP_PROFILE`` does not serve (and no other name
+            in it that the profile does), where the deny would be silently
+            inert — see :class:`InertDenyListError`.
     """
     # Gated only when there is an MCP config to gate on (no config ⇒ no
     # server to wait for; the ungated argv is unchanged).
@@ -769,9 +770,9 @@ def _resolve_agent_args(
 
     Raises:
         InertDenyListError: the merged deny list (explicit
-            ``disallowed_tools`` + the envelope's tier-1 deny) names a
-            ``mcp__precis__*`` tool while ``PRECIS_MCP_PROFILE=command`` is
-            active — see :func:`_check_deny_list_profile_safety`.
+            ``disallowed_tools`` + the envelope's tier-1 deny) would be
+            silently inert under the active ``PRECIS_MCP_PROFILE`` — see
+            :func:`_check_deny_list_profile_safety`.
         ValueError: ``gated`` with an ``output_format`` other than
             ``stream-json`` (the gate reads and the result parsers expect the
             event stream).
@@ -927,9 +928,8 @@ def _resolve_agent_args(
     return binary, args, model, timeout_s, max_usd, active_env
 
 
-#: Prefix identifying a precis per-verb MCP tool name (``mcp__precis__put``,
-#: ``mcp__precis__edit``, ...) — the shape the ``typed`` profile registers
-#: and the shape every current ``disallowed_tools``/envelope deny uses.
+#: Prefix identifying a precis MCP tool name (``mcp__precis__put``,
+#: ``mcp__precis__create``, ...) in a deny list.
 _PRECIS_VERB_TOOL_PREFIX = "mcp__precis__"
 
 #: ``PRECIS_MCP_PROFILE`` — kept as a private alias (rather than importing
@@ -939,43 +939,99 @@ _PRECIS_VERB_TOOL_PREFIX = "mcp__precis__"
 #: ``server.py::_mcp_profile``'s exact env var name + default.
 _MCP_PROFILE_ENV_NAME = "PRECIS_MCP_PROFILE"
 
+#: What ``PRECIS_MCP_PROFILE`` resolves to when unset. MUST equal
+#: ``server.py::_mcp_profile``'s default: the commit that flips the server's
+#: default to ``dispatch`` changes this too (a test pins the literal).
+_DEFAULT_MCP_PROFILE = "typed"
+
+#: The ``mcp__precis__<name>`` tools each profile registers. A profile not
+#: listed (a typo, an old value) is read as ``typed``, as the server does.
+_PROFILE_TOOLS: dict[str, frozenset[str]] = {
+    "typed": frozenset({"get", "search", "put", "edit", "delete", "tag", "link"}),
+    "dispatch": frozenset({"get", "search", "create", "destroy"}),
+    "command": frozenset({"precis"}),
+}
+
+#: Every tool name any profile (or the planned ``share``) can serve: a deny
+#: name outside this set is a typo or a dead name, never a dual-name entry.
+_KNOWN_PRECIS_TOOLS: frozenset[str] = frozenset().union(*_PROFILE_TOOLS.values()) | {
+    "share"
+}
+
 
 def _check_deny_list_profile_safety(effective_deny: list[str]) -> None:
-    """Refuse rather than silently run when a precis-verb deny would be
-    inert under the active MCP profile.
+    """Refuse rather than silently run when a precis deny would be inert
+    under the active MCP profile.
 
     Resolves ``PRECIS_MCP_PROFILE`` the same way ``server.py::_mcp_profile``
-    does (``os.environ.get("PRECIS_MCP_PROFILE", "typed")``) — this is a
-    best-effort read of the *ambient* env the spawned ``precis serve`` will
-    inherit; a caller using ``env_base``/``env_overlay`` to hand the
-    subprocess a different profile than the current process's own
-    ``os.environ`` sees isn't covered (out of scope for this stopgap — see
-    the doc below).
+    does — this is a best-effort read of the *ambient* env the spawned
+    ``precis serve`` will inherit; a caller using ``env_base``/``env_overlay``
+    to hand the subprocess a different profile than the current process's own
+    ``os.environ`` sees isn't covered.
 
-    No-op when the profile isn't ``command``, or when none of the merged
-    deny names target a precis verb (a built-in-only deny like
-    ``WebFetch``/``WebSearch`` is registered identically under both
-    profiles and is never inert).
+    A deny list is allowed to name **both generations** of write tool
+    (``put edit delete tag link`` and ``create destroy share``): the entry
+    the profile does not serve is inert but harmless while the other one
+    bites, and the verb-level deny (``PRECIS_MCP_DENY_VERBS``) is the
+    profile-independent leg. What is refused:
+
+    * a name no profile serves (a typo; ``mcp__precis__delet``);
+    * under ``command`` (one ``precis`` tool): any per-verb name;
+    * a list whose precis names the active profile serves **none** of — a
+      legacy-only list on ``dispatch`` or a ``create``/``destroy``-only list
+      on ``typed`` stops nothing (the fail-open case).
+
+    No-op when the list names no precis tool (a built-in-only deny like
+    ``WebFetch``/``WebSearch`` is registered identically under every profile
+    and is never inert).
 
     Raises:
-        InertDenyListError: ``PRECIS_MCP_PROFILE=command`` AND
-            ``effective_deny`` contains a ``mcp__precis__*`` name.
+        InertDenyListError: see above.
     """
-    if os.environ.get(_MCP_PROFILE_ENV_NAME, "typed") != "command":
+    profile = os.environ.get(_MCP_PROFILE_ENV_NAME, _DEFAULT_MCP_PROFILE)
+    if profile not in _PROFILE_TOOLS:
+        profile = "typed"
+    names = [
+        t.removeprefix(_PRECIS_VERB_TOOL_PREFIX)
+        for t in effective_deny
+        if t.startswith(_PRECIS_VERB_TOOL_PREFIX)
+    ]
+    if not names:
         return
-    inert = [t for t in effective_deny if t.startswith(_PRECIS_VERB_TOOL_PREFIX)]
-    if not inert:
+    served = _PROFILE_TOOLS[profile]
+    unknown = [n for n in names if n not in _KNOWN_PRECIS_TOOLS]
+    inert = [n for n in names if n not in served]
+    if profile == "command":
+        if not inert:
+            return
+        reason = (
+            "collapses the precis MCP surface into a single "
+            "`precis(command, text=...)` tool, so per-verb deny names match "
+            "nothing"
+        )
+        bad = inert
+    elif unknown:
+        reason = f"serves no tool named {unknown} (a typo, or a retired name)"
+        bad = unknown
+    elif not any(n in served for n in names):
+        reason = (
+            f"serves none of the denied tools {sorted(set(names))} (the "
+            "profile's own tools are "
+            f"{sorted(served)}); name the profile's own tools alongside the "
+            "other generation's"
+        )
+        bad = inert
+    else:
         return
     raise InertDenyListError(
-        "call_claude_agent: PRECIS_MCP_PROFILE=command collapses the precis "
-        "MCP surface into a single `precis(command, text=...)` tool, so the "
-        f"per-verb deny name(s) {inert} match nothing and would be silently "
-        "inert if this call proceeded — refusing rather than running with a "
-        "deny list that looks load-bearing but isn't. Denies of built-in "
-        "tools only (WebFetch/Write/etc.) are unaffected by this refusal. "
-        "The durable fix is the verb-level deny in runtime/dispatch.py "
-        "(_refuse_envelope_denied_verb, via envelope.denied_verbs); open "
-        "gaps: gr503441."
+        f"call_claude_agent: PRECIS_MCP_PROFILE={profile} {reason}; the "
+        f"deny name(s) {[_PRECIS_VERB_TOOL_PREFIX + n for n in bad]} would be "
+        "silently inert if this call proceeded — refusing rather than "
+        "running with a deny list that looks load-bearing but isn't. Denies "
+        "of built-in tools only (WebFetch/Write/etc.) are unaffected by this "
+        "refusal. The durable fix is the verb-level deny in "
+        "runtime/dispatch.py (_refuse_envelope_denied_verb, via "
+        "envelope.denied_verbs); open gaps: gr503441."
     )
 
 

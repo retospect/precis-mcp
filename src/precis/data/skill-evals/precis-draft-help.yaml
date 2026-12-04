@@ -26,8 +26,7 @@ cases:
           args: {id: perovskite-review-0-0, project: "4821", title: "Perovskite stability review"}
       record: {kind: draft, id: perovskite-review-0-0, title: "Perovskite stability review"}
       answer: >
-        put(kind='draft', id='perovskite-review-0-0', project='4821',
-        title='Perovskite stability review') creates the draft and its title
+        create {"path": "draft/put", "id": "perovskite-review-0-0", "project": "4821", "title": "Perovskite stability review"} creates the draft and its title
         heading dc1. A draft is not taggable as a whole (tag raises
         Unsupported); tag the project todo instead if you need a 'review' label.
 
@@ -52,8 +51,7 @@ cases:
         - {verb: edit, kind: draft, args: {id: eval-review-0-0, scaffold: paper}}
       record: {kind: draft, id: eval-review-0-0}
       answer: >
-        put creates the draft; edit(kind='draft', id='eval-review-0-0',
-        scaffold='paper') lays down the section skeleton.
+        put creates the draft; create {"path": "draft/edit", "id": "eval-review-0-0", "scaffold": "paper"} lays down the section skeleton.
 
   - id: draft-retitle-read
     subtasks: 3
@@ -73,8 +71,8 @@ cases:
         - {verb: get, kind: draft, args: {id: eval-brief-0-0}}
       record: {kind: draft, id: eval-brief-0-0}
       answer: >
-        edit(kind='draft', id='eval-brief-0-0', title='Nitrate brief')
-        retitles; get(kind='draft', id='eval-brief-0-0') reads the outline.
+        create {"path": "draft/edit", "id": "eval-brief-0-0", "title": "Nitrate brief"}
+        retitles; get {"path": "draft/get", "id": "eval-brief-0-0"} reads the outline.
 
   - id: draft-search-inside
     subtasks: 3
@@ -98,9 +96,9 @@ cases:
         - {verb: get, kind: draft, args: {id: eval-notes-0-0, q: TODO}}
       record: {kind: draft, id: eval-notes-0-0}
       answer: >
-        search(kind='draft', mode='regex', q='TODO',
-        scope='eval-notes-0-0') is find-in-ref; get(id='eval-notes-0-0',
-        q='TODO') reads the passage.
+        search {"t": "draft", "mode": "regex", "q": "TODO", "scope": "eval-notes-0-0"}
+        is find-in-ref; get {"path": "draft/get", "id": "eval-notes-0-0", "q": "TODO"}
+        reads the passage.
 
   - id: draft-of-project
     subtasks: 4
@@ -123,6 +121,5 @@ cases:
         - {verb: get, kind: draft, args: {project: "99"}}
       record: {kind: draft, id: eval-proj-draft-0-0}
       answer: >
-        link(kind='draft', id='eval-proj-draft-0-0', target='todo:<id>',
-        rel='draft-of') binds 1:1; get(kind='draft', project=<id>) reads
+        create {"path": "draft/link", "id": "eval-proj-draft-0-0", "target": "todo:<id>", "rel": "draft-of"} binds 1:1; get {"path": "draft/get", "project": "<id>"} reads
         the project's draft outline.

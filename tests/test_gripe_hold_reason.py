@@ -43,7 +43,7 @@ def test_bare_hold_is_refused_with_the_fix_named(gripe: GripeHandler) -> None:
     gid = _new(gripe)
     with pytest.raises(BadInput) as exc:
         gripe.tag(id=gid, add=["hold:no-dispatch"])
-    assert "reason=" in str(exc.value.next)
+    assert '"reason":' in str(exc.value.next)
     assert "hold:no-dispatch" not in {str(t) for t in gripe.store.tags_for(gid)}
 
 
@@ -198,7 +198,7 @@ def test_stale_holds_report_overflow(gripe: GripeHandler) -> None:
         assert all(row.handle != f"gr{newest}" for row in holds.rows)
         assert "50 shown, +1 more" in gripe.get(id="/open").body
         assert "50 shown, +1 more" in work_view.render_work(store).body
-        assert "id='/holds', args={'offset': 50}" in gripe.get(id="/open").body
+        assert '"id": "/holds", "offset": 50' in gripe.get(id="/open").body
         page2 = work_gripes.stale_holds(store, page=2)
         assert [r.handle for r in page2.rows] == [f"gr{newest}"]
         assert page2.hidden == 0
@@ -240,15 +240,15 @@ def test_holds_view_honors_page_size_and_refuses_selectors(
         _age_hold(gripe, gid, 20)
     body = gripe.get(id="/holds", page_size=1).body
     assert "1 shown, +2 more" in body
-    assert "'offset': 1" in body
+    assert '"offset": 1' in body
     # sort is refused at the get door: /holds is not a sortable view and
     # the refusal names where sort does apply.
     with pytest.raises(BadInput) as exc:
         gripe.get(id="/holds", sort="recency")
-    assert "id='/open'" in str(exc.value.next)
+    assert '"id": "/open"' in str(exc.value.next)
     with pytest.raises(BadInput) as exc:
         gripe.get(id="/holds", closed_since="2026-01-01")
-    assert "id='/done'" in str(exc.value.next)
+    assert '"id": "/done"' in str(exc.value.next)
 
 
 def test_review_date_is_calendar_valid_and_bound_to_the_deadline() -> None:
@@ -297,7 +297,7 @@ def test_holds_offset_selector(gripe: GripeHandler) -> None:
     assert "no holds past offset 9" in gripe.get(id="/holds", offset=9).body
     with pytest.raises(BadInput) as exc:
         gripe.get(id="/open", offset=1)
-    assert "'/holds'" in str(exc.value.next)
+    assert '"/holds"' in str(exc.value.next)
     with pytest.raises(BadInput):
         gripe.get(id="/holds", offset=1, page=2)
     with pytest.raises(BadInput):
@@ -334,7 +334,8 @@ def _hold_rows(body: str) -> list[str]:
 
 def _next_offset(body: str) -> int | None:
     m = re.search(
-        r"more holds: get\(kind='gripe', id='/holds', args=\{'offset': (\d+)\}", body
+        r'more holds: get \{"path": "gripe/get", "id": "/holds", "offset": (\d+)\}',
+        body,
     )
     return int(m.group(1)) if m else None
 

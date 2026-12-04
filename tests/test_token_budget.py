@@ -74,6 +74,7 @@ def _tools_list_wire_shape() -> list[dict[str, object]]:
     return out
 
 
+@pytest.mark.usefixtures("profile_server")
 def test_tools_list_under_byte_budget() -> None:
     """``tools/list`` JSON serialisation stays under 16 KB.
 
@@ -221,6 +222,7 @@ def test_tools_list_under_byte_budget() -> None:
     )
 
 
+@pytest.mark.usefixtures("profile_server")
 def test_tools_list_carries_every_seven_verb() -> None:
     """Symmetric guard against accidental drop: every verb on the
     seven-verb surface must register a tool.
@@ -250,27 +252,27 @@ def test_tools_list_carries_every_seven_verb() -> None:
 def _server_with_profile(
     monkeypatch: pytest.MonkeyPatch, profile: str | None
 ) -> Iterator[ModuleType]:
-    """Reload ``precis.server`` with ``PRECIS_MCP_PROFILE`` set, then
-    restore the typed (default) profile on exit.
-
-    Tool registration runs once at module-import time, keyed off the
-    env var — so exercising the other profile needs a full reload of
-    the module-level ``mcp`` singleton. Always reloads back to the
-    default afterwards so later tests in the same worker see the
-    typed surface regardless of test order.
-    """
+    """Tool registration runs at import. Restore the caller's profile on exit."""
     from precis import server
 
-    if profile is None:
-        monkeypatch.delenv("PRECIS_MCP_PROFILE", raising=False)
-    else:
-        monkeypatch.setenv("PRECIS_MCP_PROFILE", profile)
     try:
-        importlib.reload(server)
-        yield server
+        with monkeypatch.context() as patch:
+            if profile is None:
+                patch.delenv("PRECIS_MCP_PROFILE", raising=False)
+            else:
+                patch.setenv("PRECIS_MCP_PROFILE", profile)
+            yield importlib.reload(server)
     finally:
-        monkeypatch.undo()
         importlib.reload(server)
+
+
+@pytest.fixture(scope="module")
+def profile_server(request: pytest.FixtureRequest) -> Iterator[ModuleType]:
+    """Pin typed unless parametrized. Share registration across same-profile tests."""
+    with _server_with_profile(
+        pytest.MonkeyPatch(), getattr(request, "param", "typed")
+    ) as server:
+        yield server
 
 
 def test_typed_profile_is_default(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -329,6 +331,7 @@ def test_command_profile_tools_list_under_byte_budget(
     "verb",
     ["get", "search", "put", "edit", "delete", "tag", "link"],
 )
+@pytest.mark.usefixtures("profile_server")
 def test_per_verb_description_under_budget(verb: str) -> None:
     """No single verb description should exceed 1 KB.
 
@@ -380,6 +383,7 @@ def _instructions_for_clean_runtime() -> str:
     )
 
 
+@pytest.mark.usefixtures("profile_server")
 def test_instructions_under_byte_budget_clean() -> None:
     """Stateless cold-start banner stays under 2 KB.
 
@@ -398,6 +402,7 @@ def test_instructions_under_byte_budget_clean() -> None:
     )
 
 
+@pytest.mark.usefixtures("profile_server")
 def test_instructions_under_relaxed_budget_with_features() -> None:
     """Banner stays under 4 KB even with every Phase-3-5 feature
     engaged simultaneously.
@@ -446,10 +451,11 @@ def test_instructions_under_relaxed_budget_with_features() -> None:
     "anchor",
     [
         "Discover:",
-        "args={'queries':",
+        '"queries": [',
         "Kinds:",
     ],
 )
+@pytest.mark.usefixtures("profile_server")
 def test_instructions_carries_anchor(anchor: str) -> None:
     """Every cold-start banner carries these structural anchors:
 
@@ -457,7 +463,7 @@ def test_instructions_carries_anchor(anchor: str) -> None:
       framing — the first thing an agent should do on a non-trivial
       request is a skill search. (Tersified from "First action" in v8.7.6;
       the CTA itself is the multi-question form since gr568491 —
-      ``args={'queries': [...]}`` with goals in the caller's own words.)
+      ``"queries": [...]`` with goals in the caller's own words.)
     - ``Kinds:`` pins the Phase-2 trailer — every banner
       reports the live registry, even on a stateless build.
 

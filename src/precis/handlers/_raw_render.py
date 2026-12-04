@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from precis.errors import BadInput
 from precis.handlers._links_render import DEFAULT_LINK_ROW_CAP, render_links_section
+from precis.mcpd.verbcall import render_verb
 
 if TYPE_CHECKING:
     from precis.store import Ref, Store, Tag
@@ -32,7 +33,7 @@ def render_raw(
             raise BadInput(
                 f"{ref.kind} {ref.public_id} meta has no key {meta_key!r}",
                 options=sorted(meta),
-                next=(f"get(kind={ref.kind!r}, id={ref.public_id}, view='meta')"),
+                next=(f"{render_verb('get', ref.kind, id=ref.public_id, view='meta')}"),
             )
         value = meta[meta_key]
         # A text value renders verbatim — the elided blob is usually
@@ -72,9 +73,9 @@ def render_raw(
         blob = json.dumps(value, sort_keys=True, default=str)
         if len(blob) > _RAW_META_ELIDE_CHARS:
             shown[key] = (
-                f"<{len(blob)} chars elided; get(kind={ref.kind}, "
-                f"id={ref.public_id}, view='raw', "
-                f"args={{'meta_key': '{key}'}}) for it whole>"
+                f"<{len(blob)} chars elided; "
+                f"{render_verb('get', ref.kind, id=ref.public_id, view='raw', meta_key=str(key))}"
+                " for it whole>"
             )
         else:
             shown[key] = value

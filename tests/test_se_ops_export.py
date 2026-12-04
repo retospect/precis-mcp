@@ -570,7 +570,7 @@ def test_a_slice_names_its_window_and_hands_the_next_call(
     handler.put(id="big-ops2", text=json.dumps({"ops": _BIG_OPS}))
     body = handler.get(id="big-ops2", view="ops", args={"offset": 40, "limit": 40}).body
     assert "ops 41–80" in body
-    assert "args={'page': 3, 'page_size': 40}" in body
+    assert '"page": 3, "page_size": 40' in body
     assert len(_fenced_ops(body)) == 40
 
 
@@ -583,8 +583,8 @@ def test_the_next_slice_hint_names_the_design(handler: SeHandler) -> None:
         id="big-ops-slug", view="ops", args={"offset": 0, "limit": 40}
     ).body
     assert (
-        "next slice: get(kind='se', id='big-ops-slug', view='ops', "
-        "args={'page': 2, 'page_size': 40})" in body
+        'next slice: get {"path": "se/get", "id": "big-ops-slug", "view": "ops", "page": 2, "page_size": 40}'
+        in body
     )
 
 
@@ -618,7 +618,7 @@ def test_an_oversize_unsliced_view_fits_with_the_slice_call(
         fold=True,
     )
     assert "… truncated: showing" in body
-    assert "view='ops', args={'page': <n>, 'page_size': <count>}" in body
+    assert '"view": "ops", "page": "<n>", "page_size": "<count>"' in body
 
 
 def test_slice_args_are_vetted_not_dropped(handler: SeHandler) -> None:

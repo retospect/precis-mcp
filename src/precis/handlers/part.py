@@ -77,6 +77,7 @@ from precis.handlers._numeric_ref import (
     _id_batch_next,
     batch_view_page_cap,
 )
+from precis.mcpd.verbcall import render_verb
 from precis.pcb import catalog, jlc_api, jlc_library
 from precis.pcb._http import VendorError
 from precis.pcb.catalog import min_unit_price
@@ -155,7 +156,7 @@ def _datasheet_line(state: dict[str, Any], *, in_flight: bool = False) -> str:
     ds = state["datasheet"]
     if ds is not None:
         slug = ds[1] or ds[0]
-        line = f"datasheet: {slug}  get(kind='datasheet', id='{slug}')"
+        line = f"datasheet: {slug}  {render_verb('get', 'datasheet', id=str(slug))}"
         pull = state["pull"]
         if pull is not None and pull.get("status") == "failed":
             line += f"; pull failed, reason {pull.get('reason')}"
@@ -168,11 +169,11 @@ def _datasheet_line(state: dict[str, Any], *, in_flight: bool = False) -> str:
             return (
                 "datasheet: pull queued or running now — the job writes "
                 "its outcome when it ends; recheck with "
-                "get(kind='part', id=…) shortly"
+                'get {"path": "part/get", "id": "<id>"} shortly'
             )
         return (
             "datasheet: not pulled yet (looking the part up queues the pull; "
-            "or put(kind='datasheet', args={'url': …, 'part': …}))"
+            'or create {"path": "datasheet/put", "url": "<url>", "part": "<part>"})'
         )
     if pull.get("status") == "failed":
         line = f"datasheet: pull failed, reason {pull.get('reason')}"
@@ -215,15 +216,15 @@ class PartHandler(Handler):
         title="Part",
         description=(
             "LCSC/JLCPCB catalog part — reference data addressed "
-            "by LCSC C-number (get(kind='part', id='C25804'); a pasted "
+            'by LCSC C-number (get {"path": "part/get", "id": "C25804"}; a pasted '
             "lcsc.com/jlcpcb.com product URL works too). Catalog-loaded "
             "(jlcparts dump + JLCPCB library top-up); a catalog miss on a "
             "C-number is looked up LIVE on jlcpcb.com and catalogued, and "
             "search falls back to the same live keyword search. Linkable: "
-            "link(target='part:C25804') mints its ref on first use. "
-            "search(kind='part', q='0.1uF 0402 X7R') filters "
+            'create {"path": "<kind>/link", "target": "part:C25804"} mints its ref on first use. '
+            'search {"t": "part", "q": "0.1uF 0402 X7R"} filters '
             "to JLCPCB-assemblable parts and prefers Basic + high-turnover + "
-            "cheap; args={'category': 'Capacitors'} narrows to a "
+            'cheap; "category": "Capacitors" narrows to a '
             "category substring. Used by a pcb design to pick "
             "manufacturable parts. "
             "view='facts' reads the extracted datasheet pin table / "
@@ -298,8 +299,8 @@ class PartHandler(Handler):
                 return self.eye(id=id, extent=view)
             if view not in ("brief", "categories", "facts", "footprint", "pinmap"):
                 raise BadInput(
-                    f"kind='part' has no view {view!r}",
-                    next="get(kind='part', id='C…', view='facts') — the "
+                    f"the part kind has no view {view!r}",
+                    next='get {"path": "part/get", "id": "C…", "view": "facts"} — the '
                     "datasheet-extracted pin table / required externals; "
                     "view='brief' is its sourced human-readable "
                     "distillation; view='footprint' is the cached "
@@ -312,8 +313,8 @@ class PartHandler(Handler):
                 return self._categories_view(id)
             if id is None or not str(id).strip():
                 raise BadInput(
-                    f"get(kind='part', view={view!r}) requires id= (an LCSC C-number)",
-                    next=f"get(kind='part', id='C25804', view={view!r})",
+                    f"{render_verb('get', 'part', view=view)} requires id= (an LCSC C-number)",
+                    next=f"{render_verb('get', 'part', id='C25804', view=view)}",
                 )
             lcsc = catalog.lcsc_id(id) or str(id).strip().upper()
             if view == "facts":
@@ -329,8 +330,8 @@ class PartHandler(Handler):
             return self._footprint_view(lcsc)
         if id is None or not str(id).strip():
             raise BadInput(
-                "get(kind='part') requires id= (an LCSC C-number)",
-                next="get(kind='part', id='C25804')  or  search(kind='part', q='...')",
+                'get {"path": "part/get"} requires id= (an LCSC C-number)',
+                next='get {"path": "part/get", "id": "C25804"}  or  search {"t": "part", "q": "..."}',
             )
         lcsc = catalog.lcsc_id(id) or str(id).strip().upper()
         row = self.store.part_row(lcsc)
@@ -356,7 +357,7 @@ class PartHandler(Handler):
                 f"part {lcsc} not in the catalog",
                 next=[
                     *([live_note] if live_note else []),
-                    "search(kind='part', q='...') for alternatives "
+                    'search {"t": "part", "q": "..."} for alternatives '
                     "(live-searched too on a catalog miss)",
                 ],
             )
@@ -422,7 +423,7 @@ class PartHandler(Handler):
         if not ids:
             raise BadInput(
                 "id=[] is empty",
-                next="get(kind='part', id='C25804')  or  id=['C…', 'C…']",
+                next='get {"path": "part/get", "id": "C25804"}  or  id=[\'C…\', \'C…\']',
             )
         if len(ids) > BATCH_ID_CAP:
             raise BadInput(
@@ -434,7 +435,7 @@ class PartHandler(Handler):
             if isinstance(raw, bool) or not isinstance(raw, (str, int)):
                 raise BadInput(
                     f"id[{pos}] must be a C-number string, got {type(raw).__name__}",
-                    next="get(kind='part', id=['C25804', ...])",
+                    next='get {"path": "part/get", "id": ["C25804"]}',
                 )
             lcsc = catalog.lcsc_id(raw) or str(raw).strip().upper()
             if lcsc not in lcses:
@@ -461,14 +462,11 @@ class PartHandler(Handler):
         body += f", view={view!r})\n\n" if view is not None else ")\n\n"
         body += "\n\n".join(shown)
         if rest:
-            extra = f", view={view!r}" if view is not None else ""
-            if max_bytes is not None:
-                # The cursor must keep the acknowledgement or the next
-                # page would cut back to the frame cap.
-                extra += f", args={{'max_bytes': {max_bytes!r}}}"
+            # The cursor must keep the acknowledgement or the next
+            # page would cut back to the frame cap.
             body += (
-                f"\n\n{len(rest)} more — next: get(kind='part', "
-                f"id=[{', '.join(repr(c) for c in rest)}]{extra})"
+                f"\n\n{len(rest)} more — next: "
+                f"{render_verb('get', 'part', id=rest, view=view, max_bytes=max_bytes)}"
             )
         return Response(body=body, result_count=len(shown), stated_max_bytes=stated_cap)
 
@@ -510,8 +508,8 @@ class PartHandler(Handler):
                 + render_agent_table(
                     rows, schema=["first sort", "id", "second sorts", "parts"]
                 )
-                + "\nnext: get(kind='part', view='categories', id='<first "
-                "sort>') drills in; id='<first>/<second>' lists the leaf's "
+                + '\nnext: get {"path": "part/get", "view": "categories", "id": "<first sort>"}'
+                " drills in; id='<first>/<second>' lists the leaf's "
                 "live parts; an unmatched name substring-matches every "
                 "category (id='solar')"
             )
@@ -528,8 +526,8 @@ class PartHandler(Handler):
                 if len(hits) > 20:
                     lines.append(f"_(+{len(hits) - 20} more)_")
                 lines.append(
-                    "\nnext: get(kind='part', view='categories', "
-                    "id='<path>') — a leaf path lists live parts"
+                    '\nnext: get {"path": "part/get", "view": "categories", "id": "<path>"}'
+                    " — a leaf path lists live parts"
                 )
                 return Response(body="\n".join(lines))
             where = " / ".join(n["name"] for n in matched)
@@ -541,7 +539,7 @@ class PartHandler(Handler):
                     if matched
                     else [n["name"] for n in tree][:10]
                 ),
-                next="get(kind='part', view='categories') — walk the "
+                next='get {"path": "part/get", "view": "categories"} — walk the '
                 "tree top-down instead",
             )
         node = matched[-1]
@@ -556,8 +554,7 @@ class PartHandler(Handler):
                 body=f"# {where} — {len(kids)} subcategories, "
                 f"{node['count']} parts\n"
                 + render_agent_table(rows, schema=["second sort", "id", "parts"])
-                + f"\nnext: get(kind='part', view='categories', "
-                f"id='{where}/<child>')"
+                + f"\nnext: {render_verb('get', 'part', view='categories', id=f'{where}/<child>')}"
             )
         rows = [
             {
@@ -597,8 +594,8 @@ class PartHandler(Handler):
                     "$ea",
                 ],
             )
-            + "\nnext: get(kind='part', id='<C-no>') for one of these, or "
-            "search(kind='part', q='...')"
+            + '\nnext: get {"path": "part/get", "id": "<C-no>"} for one of these, or '
+            'search {"t": "part", "q": "..."}'
         )
 
     def _footprint_view(self, lcsc: str) -> Response:
@@ -614,8 +611,8 @@ class PartHandler(Handler):
             raise NotFound(
                 f"part {lcsc}: no cached footprint",
                 next=(
-                    f"put(kind='pcb', args={{'op': 'footprint', 'part': {lcsc!r}}})"
-                    " fetches and caches it, or search(kind='part', q='...')"
+                    f"{render_verb('put', 'pcb', op='footprint', part=lcsc)}"
+                    ' fetches and caches it, or search {"t": "part", "q": "..."}'
                     " for another part"
                 ),
             )
@@ -653,8 +650,8 @@ class PartHandler(Handler):
             raise NotFound(
                 f"part {lcsc}: no cached footprint",
                 next=(
-                    f"put(kind='pcb', args={{'op': 'footprint', 'part': {lcsc!r}}})"
-                    " fetches and caches it, or search(kind='part', q='...')"
+                    f"{render_verb('put', 'pcb', op='footprint', part=lcsc)}"
+                    ' fetches and caches it, or search {"t": "part", "q": "..."}'
                     " for another part"
                 ),
             )
@@ -680,8 +677,8 @@ class PartHandler(Handler):
         q = fold_match_all_q(q)
         if q is None or not str(q).strip():
             raise BadInput(
-                "search(kind='part') requires q=",
-                next="search(kind='part', q='0.1uF 0402 X7R 16V')",
+                'search {"t": "part"} requires q=',
+                next='search {"t": "part", "q": "0.1uF 0402 X7R 16V"}',
             )
         q = str(q).strip()
         category = str(category).strip() if category is not None else None

@@ -10,11 +10,13 @@ so it exercises migration 0064's seeds + the tag-axis enforcement.
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
 import pytest
 
+from precis.mcpd.verbcall import render_verb
 from tests._autocatpath import needs_engine
 
 
@@ -170,20 +172,17 @@ class TestLogbook:
         assert "entry number 5" in page1 and "entry number 4" in page1
         assert "entry number 3" not in page1
         # the trailer names the older page — an until= call, never page=
-        m = re.search(
-            r"next: get\(kind='quest', id=\d+, view='logbook', "
-            r"args=\{([^}]*)\}\) — 4 older entries",
-            page1,
-        )
+        m = re.search(r"next: get (\{[^}]*\}) — 4 older entries", page1)
         assert m is not None, page1
         assert "page=" not in page1
-        until = re.search(r"'until': '([^']+)'", m.group(1))
-        assert until is not None and "'limit': 2" in m.group(1)
+        nxt = json.loads(m.group(1))
+        assert nxt["path"] == "quest/get" and nxt["view"] == "logbook"
+        assert isinstance(nxt.get("until"), str) and nxt["limit"] == 2
 
         page2 = h.get(
             id=qid,
             view="logbook",
-            args={"until": until.group(1), "limit": 2},
+            args={"until": nxt["until"], "limit": 2},
         ).body
         assert "entry number 3" in page2 and "entry number 2" in page2
         assert "entry number 5" not in page2 and "entry number 4" not in page2
@@ -325,7 +324,9 @@ class TestEdit:
         except BadInput:
             pass
         else:  # pragma: no cover - guard
-            raise AssertionError("edit(mode='replace') should require text=")
+            raise AssertionError(
+                'create {"path": "quest/edit", "mode": "replace"} should require text='
+            )
 
     # ── meta.demand / meta.supply (roadmap capability axes) ──────────
 
@@ -628,7 +629,9 @@ class TestServesAndTree:
         tree = h.get(id=qid, view="tree").body
         assert "paper (11) serving" in tree
         assert tree.count("▸ ") == 8
-        assert f"… +3 more — get(kind='quest', id={qid}, view='links')" in tree
+        assert (
+            f"… +3 more — {render_verb('get', 'quest', id=qid, view='links')}" in tree
+        )
         assert h.get(id=qid, view="links").body.count("(serves)") == 11
 
     def test_sub_quest_recurses_under_grand_quest(self, store: Any) -> None:
@@ -665,9 +668,11 @@ class TestCreateAckHintsRoundTrip:
             return getattr(h, verb)(**kwargs)
 
         hints = assert_hints_round_trip(resp.body, dispatch, whole_body=True)
-        link_hints = [hh for hh in hints if hh.startswith("link(")]
-        assert link_hints, f"expected a link(...) hint in the create ack: {hints!r}"
-        assert f"target='qu{qid}'" in link_hints[0]
+        link_hints = [hh for hh in hints if '"path": "todo/link"' in hh]
+        assert link_hints, (
+            f'expected a create {{"path": "todo/link"}} hint in the create ack: {hints!r}'
+        )
+        assert f'"target": "qu{qid}"' in link_hints[0]
         assert "<todo-id>" in link_hints[0]
 
 
@@ -712,9 +717,9 @@ class TestTreeNextBlock:
             return getattr(h, verb)(**kwargs)
 
         hints = assert_hints_round_trip(tree, dispatch)
-        link_hints = [hh for hh in hints if hh.startswith("link(")]
-        assert link_hints, f"expected a link(...) hint: {hints!r}"
-        assert "id='<todo-id>'" in link_hints[0]
+        link_hints = [hh for hh in hints if '"path": "todo/link"' in hh]
+        assert link_hints, f'expected a create {{"path": "todo/link"}} hint: {hints!r}'
+        assert '"id": "<todo-id>"' in link_hints[0]
 
 
 class TestListViews:
@@ -1050,7 +1055,7 @@ class TestTickDryrun:
         body = h.get(id=qid, view="tick-dryrun", args={"budget": budget}).body
         assert len(body.encode("utf-8")) <= budget * 4
         assert body.startswith("dry run: no model called, nothing written\n")
-        assert "(preview truncated; increase args={'budget': N})" in body
+        assert '(preview truncated; increase "budget": "<N>")' in body
         assert ("α" in body) == (budget > 23)
 
     @pytest.mark.parametrize("legacy_ledger", [False, True])

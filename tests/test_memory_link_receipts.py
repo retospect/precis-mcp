@@ -12,6 +12,7 @@ from precis.errors import BadInput
 from precis.handlers._memory_link_receipt import MentionSync
 from precis.handlers.memory import MemoryHandler
 from precis.handlers.todo import TodoHandler
+from precis.mcpd.verbcall import render_verb
 from precis.store import Store
 from precis.store.revision_context import revision_context
 from precis.utils import handle_registry
@@ -49,8 +50,7 @@ def _hint(source: int, handles: str, *, dry_run: bool = False, n: int = 1) -> st
     return (
         f"{subject} {verb} from {mention} {when}: {handles}. "
         f"Keep {pronoun} (default) or drop {pronoun}: "
-        f"link(kind='memory', id={source}, target='<handle>', "
-        "rel='related-to', mode='remove')"
+        f"{render_verb('link', 'memory', id=source, target='<handle>', rel='related-to', mode='remove')}"
     )
 
 
@@ -93,8 +93,7 @@ def test_mention_chain_from_target_side(handler: MemoryHandler, store: Store) ->
     assert f"me{second}" in hint_line
     assert (
         "Keep them (default) or drop them: "
-        f"link(kind='memory', id={source}, target='<handle>', "
-        "rel='related-to', mode='remove')"
+        f"{render_verb('link', 'memory', id=source, target='<handle>', rel='related-to', mode='remove')}"
     ) in hint_line
     assert_inbound(first, {source})
     assert_inbound(second, {source})

@@ -155,8 +155,8 @@ class TestCountAndPaging:
         assert " of 3" in body, body
         # gr634204: the verb refuses ``page=`` — the trailer offers a
         # page_size raise instead of a "next page" call that errors.
-        assert "page=" not in body
-        assert "page_size=4" in body
+        assert '"page":' not in body
+        assert '"page_size": 4' in body
 
     def test_page_size_doubling_clamps_at_cap(
         self, papers: PaperHandler, memories: MemoryHandler, store: Store
@@ -169,8 +169,8 @@ class TestCountAndPaging:
             _link(store, mem, _paper(store, f"cap-{i}"))
         body = papers.search(linked_from="memory", page_size=51).body
         assert " of 52" in body, body
-        assert "page_size=100" in body
-        assert "page_size=102" not in body
+        assert '"page_size": 100' in body
+        assert '"page_size": 102' not in body
 
 
 def test_args_dict_reaches_the_handler(

@@ -23,9 +23,9 @@ claim.
 
 ## Per-edge protocol
 
-1. Read the hub: `get(kind='finding', id='fi<hub>')`. The claim under test
+1. Read the hub: `get {"path": "finding/get", "id": "fi<hub>"}`. The claim under test
    is the title sentence.
-2. Read the anchored passage: `get(id='pc<chunk>')`.
+2. Read the anchored passage: `get {"path": "paper/get", "id": "pc<chunk>"}`.
 3. Score the **passage verdict** (vocabulary below) on the anchored chunk
    alone.
 4. If the passage verdict would be anything below SUPPORTED, you MUST
@@ -37,7 +37,7 @@ claim.
      (benign), regardless of distance. Topicality, not distance, is the
      signal.
    - Run a bounded keyword probe over the whole source
-     (`search(kind='paper', scope='pa<src>', q='…', mode='lexical')`) for
+     (`search {"t": "paper", "scope": "pa<src>", "q": "…", "mode": "lexical"}`) for
      the claim's key entities and quantities.
 5. Probe discipline:
    - **Word-boundary the probes.** Substring hits produce false zeros and

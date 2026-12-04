@@ -181,7 +181,7 @@ class StructureDraftHandler(Handler):
             return Response(body=str(views[view]))
         if view == "poscar":
             return Response(body=poscar)
-        return Response(body=f"unknown view {view!r} for kind='structure_draft'")
+        return Response(body=f"unknown view {view!r} for the structure_draft kind")
 
     # ── delete ───────────────────────────────────────────────────
 

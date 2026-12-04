@@ -112,6 +112,7 @@ import numpy as np
 from psycopg.types.json import Jsonb
 
 from precis.errors import BadInput, NotFound
+from precis.mcpd.verbcall import render_verb
 from precis.store._links_ops import (
     GARDEN_RELINK_META,
     LINK_DOOR_DETECTOR,
@@ -2065,7 +2066,7 @@ def _checked_memory_proposal(
         raise MergeRefused(
             "apply_refused",
             "the proposal is rejected on this unchanged target content",
-            next=f"get(kind='memory', id={target})",
+            next=f"{render_verb('get', 'memory', id=target)}",
         )
     if payload.get("base_sha") != sha:
         raise MergeRefused("apply_refused", "base_sha does not match the pinned target")
@@ -2249,7 +2250,7 @@ def _guard_memory_link_measures(conn: Any, links: list[dict[str, Any]]) -> None:
         raise MergeRefused(
             "apply_refused",
             "memory links anchor measures; resolve them before rewriting",
-            next="get(kind='skill', id='precis-measure-help')",
+            next='get {"path": "skill/get", "id": "precis-measure-help"}',
         )
 
 
@@ -4461,7 +4462,7 @@ def _retire_split_children(store: Store, conn: Any, pins: list[dict[str, Any]]) 
             raise MergeRefused(
                 "stale",
                 f"split child me{cid} changed after the split; undo is unsafe",
-                next=f"get(kind='memory', id='me{cid}')",
+                next=f"{render_verb('get', 'memory', id=f'me{cid}')}",
             )
         _guard_memory_link_measures(conn, links)
     for pin in pins:

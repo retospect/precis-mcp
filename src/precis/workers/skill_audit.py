@@ -8,9 +8,10 @@ batch of docs — never-audited docs first, most-read skills leading
 oldest-first after them — and runs every falsifiable claim in each doc
 through :mod:`precis.skill_audit`:
 
-* every literal ``verb(kind='…', …)`` example against the live dispatch
-  gates (same emulation the ``test_skill_example_drift`` deploy gate
-  runs — shared code, one implementation),
+* every call in the call form (``get {"path": "memory/get", …}``) against
+  the host's registry — the path names an action, the wrapper takes the
+  arguments (same check the ``test_skill_example_drift`` deploy gate runs —
+  shared code, one implementation) — and every call left in the old form,
 * standalone prose claims the literal checks can't see — the spec's
   local-model leg: one ``SMALL``-tier extraction call per bounded section
   (:func:`_extract_prose_claims`) yields candidate tool/param/flag
@@ -80,6 +81,7 @@ from typing import TYPE_CHECKING, Any
 
 from precis import skill_audit as claims
 from precis.errors import BadInput, Internal, PrecisError, Upstream
+from precis.mcpd.translate import Untranslatable, translate
 from precis.runtime.dispatch import _KIND_GATE
 from precis.store.types import ChunkInsert, Tag
 from precis.workers.runner import BatchResult
@@ -448,63 +450,89 @@ def _make_handle_probe(store: Store):
     return _probe
 
 
-def _safe_sample(hub: Hub, verb: str, vals: dict[str, Any]) -> dict[str, Any] | None:
-    """Allow reviewed local reads and explicitly scoped preview doors."""
-    kind = vals.get("kind")
+def _safe_sample(
+    hub: Hub, verb: str, kind: str | None, flat: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Allow reviewed local reads and explicitly scoped preview doors.
+
+    ``verb``, ``kind`` and ``flat`` are what the kind's wrapper forwarded for
+    the sampled call: today's verb, the kind, the arguments under the names the
+    handler reads, none of them folded yet. Returns the dispatch payload to
+    run, or ``None`` for a call that is not on the reviewed list."""
     handler = hub.handlers.get(kind) if isinstance(kind, str) else None
-    if handler is None or not handler.spec.supports(verb):
+    if kind is None or handler is None or not handler.spec.supports(verb):
         return None
     if (
         verb == "get"
         and kind == "memory"
-        and type(vals.get("id")) is int
-        and set(vals) == {"kind", "id"}
+        and type(flat.get("id")) is int
+        and set(flat) == {"id"}
     ):
-        return dict(vals)
-    if verb == "get" and kind == "tag" and set(vals) <= {"kind", "id", "args"}:
-        extras = vals.get("args", {})
-        if isinstance(extras, dict) and extras.keys() <= {"scope", "page", "page_size"}:
-            return dict(vals)
-    extras = vals.get("args", {})
+        return {"kind": kind, "id": flat["id"]}
+    if (
+        verb == "get"
+        and kind == "tag"
+        and set(flat) <= {"id", "scope", "page", "page_size"}
+    ):
+        extras = {k: v for k, v in flat.items() if k != "id"}
+        payload: dict[str, Any] = {"kind": kind}
+        if "id" in flat:
+            payload["id"] = flat["id"]
+        if extras:
+            payload["__extras__"] = extras
+        return payload
     if (
         verb == "put"
         and kind in {"memory", "concept"}
         # The preview can call a configured embedder for duplicate hints.
         and hub.embedder is None
-        and isinstance(vals.get("text"), str)
-        and set(vals) <= {"kind", "text", "title", "tags", "args"}
-        and ("title" not in vals or kind == "memory")
-        and isinstance(extras, dict)
-        and extras.keys() <= {"dry_run"}
+        and isinstance(flat.get("text"), str)
+        and set(flat) <= {"text", "title", "tags", "dry_run"}
+        and ("title" not in flat or kind == "memory")
     ):
-        return {**vals, "dry_run": True}
+        # The documented dry_run value is replaced: the preview is forced.
+        return {
+            "kind": kind,
+            **{k: v for k, v in flat.items() if k != "dry_run"},
+            "dry_run": True,
+        }
     if (
         verb == "edit"
         and kind == "memory"
-        and isinstance(vals.get("id"), (str, int))
-        and vals.get("mode", "find-replace") in ("find-replace", "replace")
-        and isinstance(vals.get("text", ""), str)
-        and set(vals) <= {"kind", "id", "mode", "title", "text", "find", "dry_run"}
+        and isinstance(flat.get("id"), (str, int))
+        and flat.get("mode", "find-replace") in ("find-replace", "replace")
+        and isinstance(flat.get("text", ""), str)
+        and set(flat) <= {"id", "mode", "title", "text", "find", "dry_run"}
     ):
-        return {**vals, "dry_run": True}
-    if verb == "delete" and isinstance(vals.get("id"), (str, int)):
+        return {
+            "kind": kind,
+            **{k: v for k, v in flat.items() if k != "dry_run"},
+            "dry_run": True,
+        }
+    if verb == "delete" and isinstance(flat.get("id"), (str, int)):
         # The file handlers share PlaintextHandler.delete. The audited
         # retirement handlers return their preview before retiring a ref.
-        if kind in {"plaintext", "markdown", "tex"} and set(vals) <= {
-            "kind",
+        if kind in {"plaintext", "markdown", "tex"} and set(flat) <= {
             "id",
             "reason",
             "dry_run",
         }:
-            return {**vals, "dry_run": True}
-        if kind in {"memory", "finding"} and set(vals) <= {
-            "kind",
+            return {
+                "kind": kind,
+                **{k: v for k, v in flat.items() if k != "dry_run"},
+                "dry_run": True,
+            }
+        if kind in {"memory", "finding"} and set(flat) <= {
             "id",
             "reason",
             "dry_run",
             "superseded_by",
         }:
-            return {**vals, "dry_run": True}
+            return {
+                "kind": kind,
+                **{k: v for k, v in flat.items() if k != "dry_run"},
+                "dry_run": True,
+            }
     return None
 
 
@@ -516,13 +544,12 @@ def _sample_live_call(
 ) -> tuple[bool, tuple[int, str, str] | None]:
     """Return whether a sample was eligible and any wire or live finding.
 
-    Calls on ``skip_lines`` already carry a static finding and are not
-    sampled, so a separate eligible example still runs."""
-    from mcp.server.fastmcp.utilities.func_metadata import func_metadata
-    from pydantic import ValidationError
-
-    from precis.tools import TOOL_REGISTRY
-    from precis.tools.mcp_slim import make_slim_verb
+    Each sampled call is resolved on the host's registry, as the host would
+    resolve it, and the wrapper's forwarded verb is what is judged and run:
+    the reviewed shapes of :func:`_safe_sample` go through the dispatch core
+    with ``dry_run`` forced on a preview. Calls on ``skip_lines`` already
+    carry a static finding and are not sampled, so a separate eligible
+    example still runs."""
 
     def check_kind(_verb: str, routed: dict[str, Any]) -> None:
         if routed.get("kind") != kind:
@@ -531,38 +558,26 @@ def _sample_live_call(
                 next="use an address that resolves within the documented kind",
             )
 
-    for verb, vals, line, rendered in claims.iter_sample_calls(text):
+    for tool, arguments, line, rendered in claims.iter_sample_calls(text):
         if line in skip_lines:
             continue
-        wire_errors = claims.wire_name_findings(verb, vals)
+        wire_errors = claims.wire_name_findings(tool, arguments)
         if wire_errors:
             return False, (line, wire_errors[0], rendered)
-        to_run = _safe_sample(hub, verb, vals)
-        if to_run is None:
-            continue
-        func = TOOL_REGISTRY[verb]["func"]
-        if verb in {"put", "edit"}:
-            func = make_slim_verb(verb, func)
-        model = func_metadata(func, skip_names=("ctx",), structured_output=False)
-        try:
-            validated = model.arg_model.model_validate(vals)
-        except ValidationError:
-            return True, (
+        recorder = claims.Recorder()
+        refusal, refused = claims.dry_run(tool, arguments, recorder)
+        if refused:
+            return False, (
                 line,
-                "sampled call has values refused by the wire schema",
+                f"sampled call refused by the call form: {refusal.splitlines()[0]}",
                 rendered,
             )
-        payload = validated.model_dump(exclude_unset=True, by_alias=True)
-        extras = payload.pop("args", None)
-        if verb == "put" and extras:
-            # The slim put tool promotes this handler option to the full
-            # verb. Drop the documented value before forcing the preview.
-            extras.pop("dry_run", None)
-        if extras:
-            payload["__extras__"] = extras
-        if "dry_run" in to_run:
-            payload["dry_run"] = to_run["dry_run"]
-        kind = to_run["kind"]
+        if len(recorder.calls) != 1:
+            continue  # nothing forwarded: a static action, no precis handler
+        verb, kind, flat = recorder.calls[0]
+        payload = _safe_sample(hub, verb, kind, flat)
+        if payload is None:
+            continue
         token = _KIND_GATE.set(check_kind)
         try:
             # Run the dispatch core without publishing search traces,
@@ -706,7 +721,7 @@ def _repo_paths(repo_root: Path) -> list[str]:
     return out
 
 
-_CALL_ONLY_LINE = re.compile(r"^[>*\-\s]*`*[a-z_]+\(.*\)`*$")
+_CALL_ONLY_LINE = re.compile(r"^[>*\-\s]*`*[a-z_]+ \{.*\}`*$")
 
 
 def _rewrite_line(
@@ -714,14 +729,13 @@ def _rewrite_line(
     line: str,
     repo_paths: list[str],
     env_vocab: frozenset[str] | None,
-    hub: Hub,
     repo_root: Path | None,
 ) -> tuple[str | None, str]:
     """The proposed replacement for the offending ``line`` (``""`` means
     delete it), or a reason when no mechanical fix exists."""
     if f.check in {"tool", "param", "flag"} and f.prose is not None:
         name = f.claim if f.check == "tool" else f.prose.name
-        candidates = claims.prose_name_candidates(f, hub, repo_root)
+        candidates = claims.prose_name_candidates(f, repo_root)
         near = difflib.get_close_matches(
             name, candidates, n=2, cutoff=_PROSE_MATCH_CUTOFF
         )
@@ -748,13 +762,20 @@ def _rewrite_line(
         return (
             (line.replace(f.claim, near[0]), "") if near else (None, "no close match")
         )
+    if f.check == "old-form" and f.claim in line:
+        # The claim is the call as written (clipped when long, then it is
+        # not found): the translator's text replaces it.
+        try:
+            return line.replace(f.claim, translate(f.claim)), ""
+        except Untranslatable as exc:
+            return None, f"convert by hand ({exc.reason})"
     if f.check in {"call", "sample"}:
         # A whole call on one line: propose dropping that example line.
         # Only when the line is nothing but the call; prose around it
-        # (``Use `serch` (see `get(...)`)``) needs a human edit.
+        # (``Use `serch` (see `get {...}`)``) needs a human edit.
         stripped = line.strip()
-        if _CALL_ONLY_LINE.match(stripped) and stripped.count("(") == stripped.count(
-            ")"
+        if _CALL_ONLY_LINE.match(stripped) and stripped.count("{") == stripped.count(
+            "}"
         ):
             return "", ""
     return None, "no mechanical rewrite"
@@ -767,7 +788,6 @@ def _proposed_diff(
     repo_root: Path | None,
     env_vocab: frozenset[str] | None,
     repo_paths: list[str],
-    hub: Hub,
 ) -> str:
     """The fix lane's proposal: a unified diff of mechanical rewrites
     (path/env → nearest live spelling, a stale one-line call → dropped)
@@ -785,7 +805,7 @@ def _proposed_diff(
             manual[f] = "source line unavailable"
             continue
         new, reason = _rewrite_line(
-            f, edits.get(i, lines[i]), repo_paths, env_vocab, hub, repo_root
+            f, edits.get(i, lines[i]), repo_paths, env_vocab, repo_root
         )
         if new is None:
             manual[f] = reason
@@ -1205,7 +1225,6 @@ def run_skill_audit_pass(
             )
             findings = claims.audit_doc_text(
                 text,
-                hub=hub,
                 repo_root=repo_root,
                 env_vocab=env_vocab,
                 resolve_handle=resolve_handle,
@@ -1250,7 +1269,7 @@ def run_skill_audit_pass(
                         claims.DocFinding(sample[0], "sample", sample[1], sample[2])
                     )
                 proposal = _proposed_diff(
-                    target, text, all_findings, repo_root, env_vocab, repo_paths, hub
+                    target, text, all_findings, repo_root, env_vocab, repo_paths
                 )
                 if target.skill_slug is not None:
                     skill_ref_id = store.ensure_skill_ref(target.skill_slug)

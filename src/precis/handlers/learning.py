@@ -19,7 +19,7 @@ from precis.learning import LearningStore
 from precis.protocol import ArgsSpec, Handler, KindSpec
 from precis.response import Response
 
-_NEXT = "get(kind='learning', id='/activity')"
+_NEXT = 'get {"path": "learning/get", "id": "/activity"}'
 
 
 class LearningHandler(Handler):
@@ -106,8 +106,7 @@ class LearningHandler(Handler):
         if not isinstance(key, str):
             raise BadInput(
                 "a check-in requires a string idempotency_key",
-                next="retry put(kind='learning', id='/checkin', args={"
-                "'status': 'studied', 'idempotency_key': '<new unique key>'})",
+                next='retry create {"path": "learning/put", "id": "/checkin", "status": "studied", "idempotency_key": "<new unique key>"}',
             )
         event = self._learning.checkin(
             study_date=args.get("date"),
@@ -132,14 +131,13 @@ class LearningHandler(Handler):
         if id not in (None, "/settings") or mode != "replace":
             raise BadInput(
                 "learning settings use id='/settings', mode='replace'",
-                next="edit(kind='learning', id='/settings', mode='replace', "
-                "args={'typical_session_minutes': 30, 'timezone': 'UTC'})",
+                next='create {"path": "learning/edit", "id": "/settings", "mode": "replace", "typical_session_minutes": 30, "timezone": "UTC"}',
             )
         args = args or {}
         if not args:
             raise BadInput(
                 "provide timezone and/or typical_session_minutes",
-                next="get(kind='learning', id='/settings')",
+                next='get {"path": "learning/get", "id": "/settings"}',
             )
         current = self._learning.settings()
         settings = self._learning.set_settings(

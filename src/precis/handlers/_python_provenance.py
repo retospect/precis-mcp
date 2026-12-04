@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from precis.errors import NotFound
+from precis.mcpd.verbcall import render_verb
 from precis.python_index.types import IndexObservation, ModuleIndex, RepoIndex
 from precis.response import Response
 
@@ -830,7 +831,7 @@ def _render_summary(
         parts.append(pinned)
     return (
         " · ".join(parts)
-        + f" — details: get(kind='python', id={drill_id!r}, view='provenance')"
+        + f" — details: {render_verb('get', 'python', id=drill_id, view='provenance')}"
     )
 
 

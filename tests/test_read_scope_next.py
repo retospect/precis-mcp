@@ -43,25 +43,31 @@ def read_scope(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 ROWS = [
-    ("get(kind='memory', id='me1')", "read the memory"),
-    ("put(kind='memory', text='x')", "jot a note"),
-    ("put(kind='gripe', text='misled')", "report a problem"),
-    ("edit(kind='memory', id='me1', find='a', replace='b')", "fix it"),
+    ('get {"path": "memory/get", "id": "me1"}', "read the memory"),
+    ('create {"path": "memory/put", "text": "x"}', "jot a note"),
+    ('create {"path": "gripe/put", "text": "misled"}', "report a problem"),
+    (
+        'create {"path": "memory/edit", "id": "me1", "find": "a", "replace": "b"}',
+        "fix it",
+    ),
 ]
 
 
 def test_next_section_drops_write_rows_in_read_scope(read_scope: None) -> None:
     body = render_next_section(ROWS)
     assert "Next:" in body
-    assert "get(kind='memory'" in body
-    assert "put(kind='gripe', text='misled')" in body  # the carve-out
-    assert "put(kind='memory'" not in body
-    assert "edit(kind='memory'" not in body
+    assert 'get {"path": "memory/get"' in body
+    assert 'create {"path": "gripe/put", "text": "misled"}' in body  # the carve-out
+    assert 'create {"path": "memory/put"' not in body
+    assert 'create {"path": "memory/edit"' not in body
 
 
 def test_next_section_all_writes_renders_no_header(read_scope: None) -> None:
     body = render_next_section(
-        [("put(kind='memory', text='x')", "jot"), ("tag(kind='x', id=1)", "tag")]
+        [
+            ('create {"path": "memory/put", "text": "x"}', "jot"),
+            ('create {"path": "x/tag", "id": 1}', "tag"),
+        ]
     )
     assert body == ""
     assert "Next:" not in body
@@ -76,22 +82,35 @@ def test_next_section_write_scope_keeps_every_row() -> None:
 def test_hint_bus_drops_write_recipe_hints(read_scope: None) -> None:
     bus = HintBus()
     with bus.request():
-        bus.emit(Hint(text="retry with put(kind='memory', text='x')", topic="a"))
-        bus.emit(Hint(text="report it: put(kind='gripe', text='misled')", topic="b"))
-        bus.emit(Hint(text="see get(kind='memory', id='me1')", topic="c"))
+        bus.emit(
+            Hint(
+                text='retry with create {"path": "memory/put", "text": "x"}', topic="a"
+            )
+        )
+        bus.emit(
+            Hint(
+                text='report it: create {"path": "gripe/put", "text": "misled"}',
+                topic="b",
+            )
+        )
+        bus.emit(Hint(text='see get {"path": "memory/get", "id": "me1"}', topic="c"))
         hints = bus.collect()
     texts = [h.text for h in hints]
-    assert not any("put(kind='memory'" in t for t in texts)
-    assert any("put(kind='gripe'" in t for t in texts)  # the carve-out
-    assert any("get(kind='memory'" in t for t in texts)
+    assert not any('create {"path": "memory/put"' in t for t in texts)
+    assert any('create {"path": "gripe/put"' in t for t in texts)  # the carve-out
+    assert any('get {"path": "memory/get"' in t for t in texts)
 
 
 def test_hint_bus_write_scope_keeps_everything() -> None:
     bus = HintBus()
     with bus.request():
-        bus.emit(Hint(text="retry with put(kind='memory', text='x')", topic="a"))
+        bus.emit(
+            Hint(
+                text='retry with create {"path": "memory/put", "text": "x"}', topic="a"
+            )
+        )
         hints = bus.collect()
-    assert hints and "put(kind='memory'" in hints[0].text
+    assert hints and 'create {"path": "memory/put"' in hints[0].text
 
 
 def _render(err: BadInput) -> str:
@@ -101,13 +120,16 @@ def _render(err: BadInput) -> str:
 def test_render_error_all_write_next_prints_the_pointer(read_scope: None) -> None:
     err = BadInput(
         "nope",
-        next=["put(kind='memory', text='x')", "edit(kind='memory', id='me1')"],
+        next=[
+            'create {"path": "memory/put", "text": "x"}',
+            'create {"path": "memory/edit", "id": "me1"}',
+        ],
     )
     body = _render(err)
-    assert "put(kind='memory'" not in body
-    assert "edit(kind='memory'" not in body
+    assert 'create {"path": "memory/put"' not in body
+    assert 'create {"path": "memory/edit"' not in body
     assert "next: (write recipe omitted: this connection is read-only" in body
-    assert "put(kind='gripe', text='...')" in body  # the door stays open
+    assert 'create {"path": "gripe/put", "text": "..."}' in body  # the door stays open
     assert body.count("next:") == 1
 
 
@@ -115,35 +137,41 @@ def test_render_error_mixed_next_keeps_read_hints(read_scope: None) -> None:
     err = BadInput(
         "nope",
         next=[
-            "get(kind='skill', id='precis-overview')",
-            "delete(kind='memory', id='me1')",
+            'get {"path": "skill/get", "id": "precis-overview"}',
+            'destroy {"path": "memory/delete", "id": "me1"}',
         ],
     )
     body = _render(err)
-    assert "next: get(kind='skill'" in body
-    assert "delete(kind='memory'" not in body
+    assert 'next: get {"path": "skill/get"' in body
+    assert 'destroy {"path": "memory/delete"' not in body
     assert "write recipe omitted" not in body
 
 
 def test_render_error_string_next_write_also_pointers(read_scope: None) -> None:
-    err = BadInput("nope", next="put(kind='memory', text='x')")
+    err = BadInput("nope", next='create {"path": "memory/put", "text": "x"}')
     body = _render(err)
     assert "next: (write recipe omitted" in body
 
 
 def test_render_error_gripe_create_next_survives(read_scope: None) -> None:
-    err = BadInput("nope", next="put(kind='gripe', text='what went wrong')")
+    err = BadInput(
+        "nope", next='create {"path": "gripe/put", "text": "what went wrong"}'
+    )
     body = _render(err)
-    assert "next: put(kind='gripe', text='what went wrong')" in body
+    assert 'next: create {"path": "gripe/put", "text": "what went wrong"}' in body
 
 
 def test_render_error_write_scope_is_unchanged() -> None:
     err = BadInput(
-        "nope", next=["put(kind='memory', text='x')", "get(kind='memory', id='me1')"]
+        "nope",
+        next=[
+            'create {"path": "memory/put", "text": "x"}',
+            'get {"path": "memory/get", "id": "me1"}',
+        ],
     )
     body = _render(err)
-    assert "next: put(kind='memory', text='x')" in body
-    assert "next: get(kind='memory', id='me1')" in body
+    assert 'next: create {"path": "memory/put", "text": "x"}' in body
+    assert 'next: get {"path": "memory/get", "id": "me1"}' in body
 
 
 # ── hintcheck's read-scope guard ─────────────────────────────────────
@@ -165,8 +193,8 @@ def test_hintcheck_passes_a_clean_read_scope_trailer(read_scope: None) -> None:
 
     body = (
         "rows\n\nNext:\n"
-        "get(kind='memory', id='me1')\tread it\n"
-        "put(kind='gripe', text='<what>')\treport a problem\n"
+        'get {"path": "memory/get", "id": "me1"}\tread it\n'
+        'create {"path": "gripe/put", "text": "<what>"}\treport a problem\n'
     )
     hints = assert_hints_round_trip(body, lambda v, k: "ok")
     assert len(hints) == 2

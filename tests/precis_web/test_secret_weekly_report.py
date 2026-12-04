@@ -13,6 +13,7 @@ import pytest
 
 from precis import secret_status
 from precis.cli import secret as secret_cli
+from precis.mcpd.verbcall import render_verb
 from precis.secret_status import CheckResult, SecretSpec, classify
 from precis.store import Tag
 
@@ -135,7 +136,7 @@ def test_unprobed_row_links_its_last_job_in_the_report(
     monkeypatch.setattr(secret_status, "run_checks", fake_run_checks)
     text = secret_status.format_report(asyncio.run(secret_status.weekly_report(store)))
     (line,) = [ln for ln in text.splitlines() if "PRECIS_MP_API_KEY" in ln]
-    assert f"get(kind='job', id={job_id})" in line
+    assert f"{render_verb('get', 'job', id=job_id)}" in line
 
 
 def test_unprobed_without_jobs_says_so() -> None:

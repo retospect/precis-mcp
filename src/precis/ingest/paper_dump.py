@@ -59,6 +59,7 @@ from psycopg.types.json import Jsonb
 
 from precis.errors import BadInput
 from precis.handlers._slice_args import slice_window
+from precis.mcpd.verbcall import render_verb
 from precis.store._identifiers_ops import (
     _HUMAN_EDIT_SOURCES,
     _cleared_schemes,
@@ -311,7 +312,7 @@ def undo_line(conn: Any, ref_id: int, handle: str) -> str:
     and how many default-size slices saving it takes."""
     n_slices = max(1, math.ceil(chunk_total(conn, ref_id) / DEFAULT_PAGE_SIZE))
     return (
-        f"undo: save get(kind='paper', id='{handle}', view='ops') first "
+        f"undo: save {render_verb('get', 'paper', id=str(handle), view='ops')} first "
         f"({n_slices} slice(s) at page_size {DEFAULT_PAGE_SIZE})"
     )
 
@@ -459,7 +460,7 @@ def slice_args(
     if size is not None and size > MAX_PAGE_SIZE:
         raise BadInput(
             f"{where} 'page_size' must be <= {MAX_PAGE_SIZE}; got {size}",
-            next=f"{where} slices with args={{'page': 1, 'page_size': 500}}",
+            next=f'{where} slices with "page": 1, "page_size": 500',
         )
     return offset, DEFAULT_PAGE_SIZE if size is None else size, readings
 
@@ -476,7 +477,7 @@ def render_ops(
     ``precis-paper-dump/1`` block, and a ``next slice:`` line while more
     chunks remain — the se ``view='ops'`` contract transferred to papers
     (:func:`precis_se.ops_export.render_ops`)."""
-    where = "get(kind='paper', view='ops')"
+    where = 'get {"path": "paper/get", "view": "ops"}'
     offset, size, readings = slice_args(args, where=where)
     payload = dump_ref(conn, ref_id, offset=offset, size=size)
     manifest = payload["manifest"]
@@ -514,14 +515,13 @@ def render_ops(
     if remaining > 0:
         nxt_off = offset + len(window)
         nxt_args = (
-            f"{{'page': {nxt_off // size + 1}, 'page_size': {size}}}"
+            {"page": nxt_off // size + 1, "page_size": size}
             if size and nxt_off % size == 0
-            else f"{{'offset': {nxt_off}, 'limit': {size}}}"
+            else {"offset": nxt_off, "limit": size}
         )
         lines += [
             "",
-            f"next slice: get(kind='paper', id='{handle}', view='ops', "
-            f"args={nxt_args})",
+            f"next slice: {render_verb('get', 'paper', id=handle, view='ops', args=nxt_args)}",
         ]
     body = "\n".join(lines)
     if readings:
@@ -673,7 +673,7 @@ def _restore_manifest(
     if not isinstance(dump, dict) or dump.get("format") != FORMAT:
         raise BadInput(
             f"{where} takes one {FORMAT} slice (a fenced block from view='ops')",
-            next="get(kind='paper', id=<pa>, view='ops')",
+            next='get {"path": "paper/get", "id": "<pa>", "view": "ops"}',
         )
     manifest = dump.get("manifest")
     if not isinstance(manifest, dict):
@@ -886,7 +886,7 @@ def restore_slice(
     check and write under a savepoint, then rolls it back — the report
     is real, nothing persists.
     """
-    where = "put(args={'restore': …})"
+    where = 'create {"path": "paper/put", "restore": "<restore>"}'
     manifest, lo, hi, chunks = _restore_manifest(dump, where=where)
     dump_ref_id = int(manifest["ref_id"])
     if target not in ("same", "new"):
@@ -898,8 +898,7 @@ def restore_slice(
         raise BadInput(
             f"{where} the dump is for pa{dump_ref_id} but the call pins "
             f"pa{expected_ref_id}",
-            next=f"resend on pa{dump_ref_id}, or mint a fresh ref with "
-            "args={'target': 'new'}",
+            next=f'resend on pa{dump_ref_id}, or mint a fresh ref with "target": "new"',
         )
     if dry:
         conn.execute("SAVEPOINT precis_restore_dry")
@@ -956,8 +955,7 @@ def restore_abort(
         raise BadInput(
             f"{handle} has no restore in flight — nothing to abort",
             next="to rebuild it anyway, send slice 0 of its dump: "
-            f"put(kind='{kind}', id='{handle}', "
-            "args={'restore': <slice>, 'reason': '…'})",
+            f"{render_verb('put', kind, id=str(handle), restore='<slice>', reason='…')}",
         )
     inserted = sorted(int(o) for o in (progress.get("inserted_ords") or []))
     doomed = 0
@@ -1081,11 +1079,9 @@ def _restore_dispatch(
                     f"{handle_registry.format_handle(ref_kind, target_id)} "
                     f"is already in flight under slug {have!r} — "
                     f"args['handle'] names {want!r}",
-                    next=f"resend with args={{'handle': {have!r}}}, or "
+                    next=f'resend with "handle": {json.dumps(have, ensure_ascii=False, default=str)}, or '
                     "abandon it: "
-                    f"put(kind='{kind}', "
-                    f"id='{handle_registry.format_handle(ref_kind, target_id)}', "
-                    "args={'restore_abort': True, 'reason': '…'})",
+                    f"{render_verb('put', kind, id=str(handle_registry.format_handle(ref_kind, target_id)), restore_abort=True, reason='…')}",
                 )
             report.slug = str(have or want) if (have or want) else None
     report.ref_id = target_id
@@ -1165,8 +1161,8 @@ def _restore_dispatch(
                 "this usually means the source was re-exported and the "
                 "body_sha changed",
                 next="finish the in-flight restore, or abandon it: "
-                f"put(kind='{kind}', id='{report.handle}', "
-                "args={'restore_abort': True, 'reason': '…'}), then "
+                f"{render_verb('put', kind, id=str(report.handle), restore_abort=True, reason='…')}"
+                ", then "
                 "resend the new dump's slice 0",
             )
         done = int(progress.get("chunks_done") or 0)
@@ -1218,8 +1214,8 @@ def _restore_dispatch(
                 "rolled back, nothing was written",
                 next="re-export the ref and diff the chunk lists; for a "
                 "stale dump, abandon this restore "
-                f"(put(kind='{kind}', id='{report.handle}', "
-                "args={'restore_abort': True, 'reason': '…'})) and "
+                f"({render_verb('put', kind, id=str(report.handle), restore_abort=True, reason='…')}"
+                ") and "
                 "drop_body before resending",
             )
         _restore_parent_fixup(conn, target_id, ords, parents)
@@ -1371,7 +1367,7 @@ def _mint_restore_ref(
         raise BadInput(
             "the dump carries no cite_key and args['handle'] names none "
             "— the mint has no slug",
-            next="resend with args={'handle': '<slug>'}",
+            next='resend with "handle": "<slug>"',
         )
     owner = conn.execute(
         "SELECT ri.ref_id, r.retired_at IS NULL, r.meta ? 'restore' "
@@ -1384,7 +1380,7 @@ def _mint_restore_ref(
         free = _suggest_free_slug(conn, slug)
         raise BadInput(
             f"slug {slug!r} is already taken by live pa{int(owner[0])}",
-            next=f"resend the same call with args={{'handle': {free!r}}}",
+            next=f'resend the same call with "handle": {json.dumps(free, ensure_ascii=False, default=str)}',
         )
     if owner is not None and owner[2]:
         # A retired owner still holding a restore stamp is a minted ref
@@ -1393,8 +1389,7 @@ def _mint_restore_ref(
         raise BadInput(
             f"slug {slug!r} is held by pa{int(owner[0])}'s in-flight restore",
             next="let it finish, or abandon it first: "
-            f"put(kind='{kind}', id='pa{int(owner[0])}', "
-            "args={'restore_abort': True, 'reason': '…'})",
+            f"{render_verb('put', kind, id=f'pa{int(owner[0])}', restore_abort=True, reason='…')}",
         )
     if owner is not None:
         conn.execute(
@@ -1474,7 +1469,7 @@ def _mint_restore_ref(
             f"slug {slug!r} was taken by a mint that committed after "
             "this restore checked it — the mint rolled back, nothing "
             "was written",
-            next=f"resend the same call with args={{'handle': {free!r}}}",
+            next=f'resend the same call with "handle": {json.dumps(free, ensure_ascii=False, default=str)}',
         ) from exc
     _restore_minted_side_rows(conn, new_id, dump, report)
     return new_id, slug
@@ -1654,8 +1649,8 @@ def _restore_identifiers(
                     f"identifier {s}={v!r} already belongs to live "
                     f"{owner_handle} — restoring it would fork the "
                     "identifier",
-                    next=f"get(kind='paper', id='{owner_handle}')",
-                    options=[f"edit(args={{'merge_into': '{owner_handle}'}})"],
+                    next=f"{render_verb('get', 'paper', id=str(owner_handle))}",
+                    options=[render_verb("edit", "paper", merge_into=owner_handle)],
                 )
             conn.execute(
                 "DELETE FROM ref_identifiers WHERE id_kind = %s AND id_value = %s",
@@ -1729,8 +1724,7 @@ def _restore_frontier_fresh(
             except (KeyError, TypeError, ValueError) as exc:
                 raise BadInput(
                     f"{where} {side}[{i}] is malformed: {exc}",
-                    next=f"re-export the ref: get(kind='{kind}', "
-                    f"id='pa{ref_id}', view='ops')",
+                    next=f"re-export the ref: {render_verb('get', kind, id=f'pa{ref_id}', view='ops')}",
                 ) from exc
     if not was_retired:
         dumped = {int(c["ord"]): c for c in dump.get("chunks") or []}
@@ -1760,10 +1754,10 @@ def _restore_frontier_fresh(
             raise BadInput(
                 f"pa{ref_id} still has a body ({len(live)} live chunk(s), "
                 f"{detail}) — restoring over it would fork the history",
-                next=f"undo: save get(kind='paper', id='pa{ref_id}', "
-                "view='ops') first, then edit(kind='paper', "
-                f"id='pa{ref_id}', args={{'drop_body': True, "
-                "'reason': …}})",
+                next=(
+                    f"undo: save {render_verb('get', 'paper', id=f'pa{ref_id}', view='ops')} first, "
+                    f"then {render_verb('edit', 'paper', id=f'pa{ref_id}', args={'drop_body': True, 'reason': '<reason>'})}"
+                ),
             )
     if dumped_ref is not None:
         dumped_meta = {

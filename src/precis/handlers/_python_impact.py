@@ -44,6 +44,7 @@ from pathlib import Path
 from precis.errors import BadInput
 from precis.handlers import _python_tests as ptests
 from precis.handlers._python_reverse import _import_target
+from precis.mcpd.verbcall import render_verb
 from precis.python_index import ModuleIndex, RepoIndex, Symbol
 from precis.python_index.indexer import _SKIP_DIRS, index_module_bytes
 from precis.utils.next_block import render_next_section
@@ -616,8 +617,8 @@ def impact_diff(
             raise BadInput(
                 f"impact: {only_file!r} unchanged between {base} and "
                 f"{head or 'worktree'}",
-                next=f"get(kind='python', id={alias!r}, view='impact', "
-                f"args={{'base': {base!r}}}) for the whole repo",
+                next=f"{render_verb('get', 'python', id=alias, view='impact', base=base)}"
+                f" for the whole repo",
             )
 
     base_tree = git.tree_paths(base_sha)
@@ -933,14 +934,13 @@ def render_impact(alias: str, imp: Impact, *, depth: int, limit: int) -> str:
         if first.live:
             hints.append(
                 (
-                    f"get(kind='python', id='{alias}::{first.qualname}', view='tests')",
+                    f"{render_verb('get', 'python', id=f'{alias}::{first.qualname}', view='tests')}",
                     "full evidence ladder for one changed symbol",
                 )
             )
             hints.append(
                 (
-                    f"get(kind='python', id='{alias}::{first.qualname}', "
-                    "view='callers')",
+                    f"{render_verb('get', 'python', id=f'{alias}::{first.qualname}', view='callers')}",
                     "its resolved call sites",
                 )
             )

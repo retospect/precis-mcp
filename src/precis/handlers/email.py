@@ -36,6 +36,7 @@ from precis.errors import BadInput, NotFound, Upstream
 from precis.mail import message as mail_message
 from precis.mail.account import Account, enabled_accounts, load_account
 from precis.mail.imap import ImapAuthError
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import Handler, KindSpec
 from precis.response import Response
 from precis.user_context import require_user
@@ -49,9 +50,9 @@ class EmailHandler(Handler):
         title="Email (IMAP browse)",
         description=(
             "Browse a configured mailbox live over IMAP (read-only; never "
-            "marks mail read). get(kind='email') lists recent mail; "
+            'marks mail read). get {"path": "email/get"} lists recent mail; '
             "id='INBOX' lists a folder; id='INBOX/<uid>' reads one message. "
-            "Pass args={'account': 'addr@host'} when more than one is "
+            'Pass "account": "addr@host" when more than one is '
             "configured. "
             "Configure accounts with the `precis email` CLI; the password "
             "lives in the owner's vault scope. Needs an authenticated user; "
@@ -128,7 +129,7 @@ class EmailHandler(Handler):
             raise BadInput(
                 "email: multiple accounts configured — pass account=",
                 options=[a.address for a in accts],
-                next="get(kind='email', args={'account': '<address>'})",
+                next='get {"path": "email/get", "account": "<address>"}',
             )
         return accts[0]
 
@@ -162,7 +163,9 @@ class EmailHandler(Handler):
         if len(acct.folders) > 1:
             others = ", ".join(f"`{f}`" for f in acct.folders if f != primary)
             lines.append("")
-            lines.append(f"Other folders: {others} — get(kind='email', id='<folder>')")
+            lines.append(
+                f'Other folders: {others} — get {{"path": "email/get", "id": "<folder>"}}'
+            )
         return Response(body="\n".join(lines))
 
     def _list_folder(self, acct: Account, *, folder: str, limit: int) -> Response:
@@ -180,7 +183,7 @@ class EmailHandler(Handler):
         if msg is None:
             raise NotFound(
                 f"email: no message {folder}/{uid} on {acct.address}",
-                next=f"get(kind='email', id={folder!r}) to list the folder",
+                next=f"{render_verb('get', 'email', id=folder)} to list the folder",
             )
         verdict = self._scan_verdicts(acct, folder, [uid]).get(uid)
         lines = [
@@ -297,7 +300,7 @@ def _render_header_table(
         badge = _badge(verdicts.get(h.uid))
         lines.append(f"- {badge}`{folder}/{h.uid}`  {sender} — {subject}")
     lines.append("")
-    lines.append("_Read one: get(kind='email', id='<folder>/<uid>')_")
+    lines.append('_Read one: get {"path": "email/get", "id": "<folder>/<uid>"}_')
     if any(v in ("high", "suspect") for v in verdicts.values()):
         lines.append("_⚠ suspect · 🚫 quarantined (suspected prompt injection)_")
     return "\n".join(lines)

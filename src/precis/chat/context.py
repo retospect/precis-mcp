@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
+from precis.mcpd.verbcall import render_verb
 from precis.utils.llm.json_reply import extract_json_object
 from precis.utils.timeutil import as_utc
 
@@ -114,7 +115,9 @@ def _clamp_hot(blob: str, slug: str, tokens: int) -> str:
         author = match[2].split(" · ", 1)[0].lower()
         if author in {"asa", "assistant"}:
             handle = match[1] if match[1].startswith("cc") else slug + match[1]
-            suffix = f"\n[Full turn: `precis get(kind='conv', id='{handle}')`]\n\n"
+            suffix = (
+                f"\n[Full turn: `{render_verb('get', 'conv', id=str(handle))}`]\n\n"
+            )
             body = _clip(body, tokens, suffix)
         parts.extend((match[0], body))
     return "".join(parts)
@@ -437,15 +440,15 @@ def _render_conv_pointer(
         f"You're {assistant_label} replying in {platform} — {where}. "
         f"The user is **{author_handle}**.\n\n"
         f"This conversation is `conv:{conv_slug}` in precis.\n"
-        f"- Read it back: `precis get(kind='conv', id='{conv_slug}/transcript')`\n"
-        f"- Search just this thread: `precis search(kind='conv', q='...', "
-        f"scope='{conv_slug}')`\n\n"
+        f"- Read it back: `{render_verb('get', 'conv', id=f'{conv_slug}/transcript')}`\n"
+        f"- Search just this thread: `{render_verb('search', 'conv', q='...', scope=str(conv_slug))}"
+        f"`\n\n"
         "Memories worth recalling are in precis. Thread-scoped memories\n"
         f"are LINKED to this conv (or tagged `sticky:thread:{conv_slug}`); "
         "globals are unscoped.\n"
-        "- Thread-scoped: `precis search(kind='memory', "
-        f"tags=['sticky:thread:{conv_slug}'])`\n"
-        "- Global: `precis search(kind='memory', q='...')`\n\n"
+        f"- Thread-scoped: `{render_verb('search', 'memory', tags=[f'sticky:thread:{conv_slug}'])}"
+        f"`\n"
+        '- Global: `search {"t": "memory", "q": "..."}`\n\n'
         "Your reply auto-captures to this conv ref. You don't need to "
         "write conv turns yourself."
     )
@@ -497,10 +500,10 @@ def _render_inner_life(
                 "*Start (or update) this with what's currently true for you — "
                 "open questions, recent shifts of position, what genuinely "
                 "interests you vs. what's just tractable. "
-                "`precis put(kind='memory', text='...', "
-                "tags=['internal-state', 'user:asa'])`. "
+                '`create {"path": "memory/put", "text": "...", "tags": ["internal-state", "user:asa"]}'
+                "`. "
                 "Older states aren't shown here — find them with "
-                "`precis search(kind='memory', tags=['internal-state'])`.*"
+                '`search {"t": "memory", "tags": ["internal-state"]}`.*'
             ),
         )
     )
@@ -511,12 +514,12 @@ def _render_inner_life(
             empty_label="*No `internal-thought` memories yet.*",
             instruction=(
                 "*Drop a fragment when something feels worth noting: "
-                "`precis put(kind='memory', text='I...', "
-                "tags=['internal-thought', 'user:asa'])`. "
+                '`create {"path": "memory/put", "text": "I...", "tags": ["internal-thought", "user:asa"]}'
+                "`. "
                 "Older fragments aren't shown here — find them with "
-                "`precis search(kind='memory', tags=['internal-thought'])`. "
+                '`search {"t": "memory", "tags": ["internal-thought"]}`. '
                 "When you record what someone told you rather than your own "
-                "thought, add `args={'writer': {'human': '<their handle>'}}`.*"
+                'thought, add `"writer": {"human": "<their handle>"}`.*'
             ),
         )
     )
@@ -531,7 +534,7 @@ def _render_inner_life(
                 "while it carries `DREAM:speculative` it stays out of "
                 "default `search`. "
                 "Older dreams aren't shown here — find them with "
-                "`precis search(kind='memory', tags=['DREAM:speculative'])`.*"
+                '`search {"t": "memory", "tags": ["DREAM:speculative"]}`.*'
             ),
         )
     )
@@ -587,14 +590,14 @@ def _render_user_note(blob: str, author_handle: str) -> str:
             f"*Keep these current — when you learn something durable "
             f"about this user (preference, goal, area of expertise, "
             f"ongoing project, what they hate), capture it: "
-            f"`precis put(kind='memory', text='…', tags=[{user_tag!r}])`.*"
+            f"`{render_verb('put', 'memory', text='…', tags=[user_tag])}`.*"
         )
     return (
         f"## About the user (`{author_handle}`)\n\n"
         f"*(no notes yet on this user)*\n\n"
         f"*Drop one when you learn something durable — preference, "
         f"goal, area of expertise, ongoing project: "
-        f"`precis put(kind='memory', text='…', tags=[{user_tag!r}])`.*"
+        f"`{render_verb('put', 'memory', text='…', tags=[user_tag])}`.*"
     )
 
 

@@ -378,6 +378,90 @@ def test_structure_view_inspect_refuses_with_next_and_options(store: Store) -> N
     assert "trace" in str(e3.value) and e3.value.next
 
 
+def test_structure_view_inspect_refusal_next_is_a_call_that_resolves(
+    store: Store,
+) -> None:
+    """Every ``next=`` hint the inspect grammar builds (the missing probe, an
+    unknown key, the overlap without a second solid) names the design in a
+    finished call of the new form, one the host binds to ``structure/get``;
+    the messages name flat keys, not an ``args`` dict."""
+    from mcp_dispatch import Bound
+
+    from precis.mcpd import calls
+    from precis.mcpd.host import get_host
+
+    sh = _put_structure(
+        store, "bz-insp3", [{"op": "from_smiles", "smiles": "c1ccccc1"}]
+    )
+    for args, expected in (
+        ({"probe": "slice"}, {"probe": "section", "normal": [0, 0, 1]}),
+        ({"probe": "section", "bogus": 1}, {"probe": "section"}),
+        (
+            {"probe": "overlap"},
+            {"probe": "overlap", "target": "frame:<tube>", "with_": "frame:<guest>"},
+        ),
+    ):
+        with pytest.raises(BadInput) as e:
+            sh.get(id="bz-insp3", view="inspect", args=args)
+        assert "args={" not in str(e.value) and "args={" not in str(e.value.next)
+        hint = e.value.next
+        assert isinstance(hint, str)
+        tool, path, params = calls.parse(hint)
+        assert (tool, path) == ("get", "structure/get")
+        handle = params.pop("id")
+        assert params == {"view": "inspect", **expected}
+        found = get_host().registry.resolve(
+            tool, {"path": path, "id": handle, **params}
+        )
+        assert isinstance(found, Bound)
+        assert found.action.path == "structure/get"
+
+
+def test_se_view_inspect_refusal_next_is_a_call_that_resolves(store: Store) -> None:
+    """The se leg builds the same hints through the shared rewrite: each is a
+    finished ``se/get`` call that carries the caller's block, and the overlap
+    refusal from the atomic probe is rewritten too."""
+    from mcp_dispatch import Bound
+
+    from precis.mcpd import calls
+    from precis.mcpd.host import get_host
+
+    _put_structure(store, "bz-se2", [{"op": "from_smiles", "smiles": "c1ccccc1"}])
+    se = SeHandler(hub=Hub(store=store))
+    se.put(
+        id="insp-se2",
+        text=json.dumps(
+            {
+                "ops": [
+                    {"op": "add_block", "name": "b", "envelope": "sphere:r2e-9"},
+                    {"op": "bind_structure", "block": "b", "design": "bz-se2"},
+                ]
+            }
+        ),
+    )
+    cases = (
+        ({"block": "b", "probe": "slice"}, {"probe": "section", "normal": [0, 0, 1]}),
+        (
+            {"block": "b", "probe": "overlap"},
+            {"probe": "overlap", "target": "frame:<tube>", "with_": "frame:<guest>"},
+        ),
+    )
+    for args, expected in cases:
+        with pytest.raises(BadInput) as e:
+            se.get(id="insp-se2", view="inspect", args=args)
+        assert "args={" not in str(e.value)
+        hint = e.value.next
+        assert isinstance(hint, str)
+        tool, path, params = calls.parse(hint)
+        assert (tool, path) == ("get", "se/get")
+        handle = params.pop("id")
+        assert params == {"view": "inspect", "block": "b", **expected}
+        found = get_host().registry.resolve(
+            tool, {"path": path, "id": handle, **params}
+        )
+        assert isinstance(found, Bound) and found.action.path == "se/get"
+
+
 def test_se_view_inspect_on_a_bound_block(store: Store) -> None:
     _put_structure(store, "bz-se", [{"op": "from_smiles", "smiles": "c1ccccc1"}])
     ref = store.get_ref(kind="structure", id="bz-se")

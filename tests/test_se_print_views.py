@@ -33,6 +33,7 @@ import pytest
 from precis.dispatch import Hub
 from precis.handlers.cad import CadHandler
 from precis.handlers.component import ComponentHandler
+from precis.mcpd.calls import extract
 from precis.store import Store
 from precis_se import modes as se_modes
 from precis_se import persist
@@ -43,19 +44,32 @@ from precis_se.validate import ValidationIssue
 from tests.test_cad_printability import _T_SHAPE
 from tests.test_se_fasten_seatclamp import _ensure_fastener_specs, _seat_clamp
 
-#: The one line every ``put(kind='component', series=..., size=...)``
-#: response ends with, whatever the rest of the body says (test_se_print_
-#: solid.py's own helper, transferred — a fresh mint's first line is prose,
-#: not a bare slug).
-_COMPONENT_SLUG_RE = re.compile(r"id='([^']+)'\)\s*$")
+#: The one call every component mint response ends with, whatever the rest of
+#: the body says: a ``get`` of the minted slug, read as the call form
+#: (``precis.mcpd.calls.extract``). Transferred from test_se_print_solid.py's
+#: own helper: a fresh mint's first line is prose, not a bare slug.
+#: Text written before the cutover ended in the legacy spelling of that call, so
+#: its ending is matched too (the pattern is the id and the closing parenthesis).
+_LEGACY_SLUG_RE = re.compile(r"id='([^']+)'\)\s*$")
+
+
+def _closing_slug(body: str) -> str | None:
+    """The slug in the closing ``get`` call of a mint response, or None."""
+    found = extract(body)
+    if found and not body[found[-1][0][1] :].strip():
+        ident = found[-1][3].get("id")
+        if isinstance(ident, str):
+            return ident
+    legacy = _LEGACY_SLUG_RE.search(body)
+    return legacy.group(1) if legacy else None
 
 
 def _mint_slug(hub: Hub, series: str, size: str) -> str:
     resp = ComponentHandler(hub=hub).put(series=series, size=size)
     assert "skipped" not in resp.body, f"incomplete mint: {resp.body}"
-    match = _COMPONENT_SLUG_RE.search(resp.body)
-    assert match is not None, f"could not find the minted slug in: {resp.body}"
-    return match.group(1)
+    found = _closing_slug(resp.body)
+    assert found is not None, f"could not find the minted slug in: {resp.body}"
+    return found
 
 
 @pytest.fixture
@@ -243,7 +257,7 @@ class TestBuildFrameProposal:
         summary = handler.get(id="print4-lazy-se", view="print").body
         assert (
             "shipped-mesh checks (floating_island, slicer_cantilever) not run in "
-            "this summary — view='print' args={'block': 'part'} runs them"
+            'this summary — view=\'print\' "block": "part" runs them'
         ) in summary
         body = handler.get(
             id="print4-lazy-se", view="print", args={"block": "part"}
@@ -408,7 +422,7 @@ class TestFab:
         assert "fdm" in resp.body
         assert "realized" in resp.body
         assert "view='print'" in resp.body
-        assert "'fmt': 'stl'" in resp.body
+        assert '"fmt": "stl"' in resp.body
         assert screw_slug in resp.body
         assert "view='bom'" in resp.body
         assert "totals:" in resp.body

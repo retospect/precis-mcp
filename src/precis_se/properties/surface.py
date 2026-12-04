@@ -547,6 +547,6 @@ def render_surface(store: Any, node: Any, args: dict[str, Any]) -> str:
             ),
             "",
             "every point (position, normal, atom, esp_V, hbond, hbond_dir, "
-            "polarity): args={'block': ..., 'format': 'json'}",
+            'polarity): "block": "<block>", "format": "json"',
         ]
     )

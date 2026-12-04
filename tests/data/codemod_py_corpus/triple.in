@@ -1,0 +1,8 @@
+PROMPT = """Use
+get(kind='memory',
+    id='me2') then
+put(kind='memory', text='say "hi"')
+"""
+CONT = "a \
+get(kind='paper', id='pa2') b"
+Q = '''edit(kind='draft', id='dc1', text="end")'''

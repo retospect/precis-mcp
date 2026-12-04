@@ -18,12 +18,13 @@ decisions 8–9 — not restated here.
 > **A skill describes the contract, not the implementation.**
 > **Write for the LLM. Terse, precise, no warm-up.**
 
-Skills are read by an LLM that is about to call a verb. Anything that
-doesn't help the LLM *call* the verb, *interpret* the response, or
+Skills are read by an LLM that is about to make a call. Anything that
+doesn't help the LLM *call*, *interpret* the response, or
 *pick the next move* is noise.
 
 The LLM cannot query our database, run our workers, file ADRs, or
-read CHANGELOG. It can call the seven verbs. Write to that audience.
+read CHANGELOG. It can call the four tools (`get`, `search`, `create`, `destroy`) with
+`<kind>/<verb>` paths. Write to that audience.
 
 Humans rarely read these. Optimise for the LLM:
 
@@ -82,7 +83,7 @@ Don't restate behavior that's universal across a verb:
 - `get` raises `NotFound` for missing refs. The LLM knows this from
   the first miss; don't write "raises NotFound if missing" on every
   kind's get-section.
-- `tag(remove=...)` is a no-op for tags that aren't present. Same.
+- A `<kind>/tag` call with `remove` is a no-op for tags that aren't present. Same.
 - `search` with no hits returns "no X matches" with a `Next:` block.
   Universal.
 
@@ -104,7 +105,7 @@ that works; drop the history of the other.
 ### 5b. Primitives that work in tests but mislead at scale
 
 Some verbs exist and return content but produce useless output on a
-real corpus — `get(kind='paper')` returns a page of 50 against a
+real corpus — `get {"path": "paper/get"}` returns a page of 50 against a
 5k-paper store. The LLM follows the lead and gets a slice that looks
 like "all of them" but isn't.
 
@@ -159,14 +160,14 @@ Drop these — nothing reads them:
 
 ## What to keep
 
-- **The verbs and arg shapes.** What `get` / `search` / `put` /
-  `edit` / `delete` / `tag` / `link` take and return for this kind.
+- **The paths and arg shapes.** What `<kind>/get`, `/search`, `/put`,
+  `/edit`, `/delete`, `/tag` and `/link` take and return for this kind.
 - **Address grammar.** `slug`, `slug~N`, `slug~A..B`, `view='toc'`,
   bare DOI for papers. Show, don't theorize.
 - **Realistic examples.** Real call + real response, copy-pasteable.
   One worked example per concept beats two paragraphs about it.
 - **Failure modes + the recovery path.** "If you don't know the
-  slug, list with `get(kind='X')` first." "If a DOI lookup misses,
+  slug, list with `get {"path": "paper/get"}` first." "If a DOI lookup misses,
   register a finding." A failure-mode line earns its place by
   pointing at the *next call*. A bare "X doesn't work" line does not.
 - **Decision aids.** "Use `kind='paper'` for ingested papers; use
@@ -209,7 +210,7 @@ Drop these — nothing reads them:
 > `view='toc'` returns one row per segment: a handle, keywords
 > (most-distinctive first), and a representative excerpt aligned to
 > your query when there is one. Drill into a segment with
-> `get(kind='paper', id='<handle>')`. Segmentation follows H1/H2
+> `get {"path": "paper/get", "id": "<handle>"}`. Segmentation follows H1/H2
 > headings when the paper has them; otherwise segments are clustered
 > by content.
 
@@ -223,8 +224,8 @@ the example (the LLM needs to see what a real slug looks like, what
 a DOI looks like), use a concrete value:
 
 ```python
-get(kind="paper", id="abazari2024design")
-get(kind="paper", id="10.1038/nature10352")
+get {"path": "paper/get", "id": "abazari2024design"}
+get {"path": "paper/get", "id": "10.1038/nature10352"}
 ```
 
 When the slug is incidental and the code is varying the view, the
@@ -232,9 +233,9 @@ selector, or the argument shape, use `<slug>` to make the slug
 visually disappear:
 
 ```python
-get(kind="paper", id="<slug>", view="toc")
-get(kind="paper", id="<slug>~63..89")
-get(kind="paper", id="<slug>~38..42")
+get {"path": "paper/get", "id": "<slug>", "view": "toc"}
+get {"path": "paper/get", "id": "<slug>~63..89"}
+get {"path": "paper/get", "id": "<slug>~38..42"}
 ```
 
 LLMs handle the `<...>` convention fine (it's standard in tech
@@ -307,7 +308,7 @@ rots silently as the API grows.
 - If the runtime error is confusing or unhelpful, **fix the error**
   (point at the alternative in the error string). The skill is the
   wrong place to paper over a bad error message.
-- If something is genuinely close to a real API (`get(id='arxiv:…')`
+- If something is genuinely close to a real API (`get {"path": "paper/get", "id": "arxiv:…"}`
   pattern-matching the bare-DOI form) and the LLM will predictably
   mis-attempt it, fold one line into the relevant working section —
   not into a separate negative list.
@@ -336,7 +337,7 @@ with its own embedding; an alias group with N headings = N chunks
 ## Page through search hits beyond the first batch
 
 ```python
-search(kind='paper', q='...', page=2)
+search {"t": "paper", "q": "...", "page": 2}
 ```
 
 `page=1` is the default. Bump `page=` to walk results.
@@ -438,7 +439,7 @@ handler serves: target 500–2000 tokens, hard cap ~4k tokens (chars/4
 estimate; over-cap needs a slot on the shrink-only list). One H1 (or
 `title:` front matter on flat skills), no skipped heading levels, no
 empty sections — stacked `##` alias groups are the sanctioned
-exception. Every `get(kind='skill', id=…)`, `[[wikilink]]`, `skill:slug`
+exception. Every `get {"path": "skill/get", "id": "<id>"}`, `[[wikilink]]`, `skill:slug`
 handle and `slug~N`/`slug~A..B` mention must resolve — dead xrefs fail
 the gate.
 

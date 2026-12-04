@@ -50,6 +50,21 @@ def test_write_verb_list_matches_dispatch_write_verbs() -> None:
     assert set(env_mod.PRECIS_WRITE_VERB_NAMES) == set(dispatch_mod._WRITE_VERBS)
 
 
+def test_verb_deny_covers_every_verb_a_write_tool_carries() -> None:
+    """The profile-independent leg: ``create`` carries put/edit/tag/link and
+    ``destroy`` carries delete (``mcpd.wire``), and the host derives the legacy
+    verb from the path, so the verb list must cover each of them. A new write
+    verb behind a new tool would otherwise be denied by no one."""
+    from precis.mcpd.wire import TOOL_VERBS
+
+    carried = {v for t in ("create", "destroy") for v in TOOL_VERBS[t]}
+    assert carried == set(env_mod.PRECIS_WRITE_VERB_NAMES)
+    assert carried <= set(denied_verbs(Envelope(write="none")))
+    assert {"mcp__precis__create", "mcp__precis__destroy"} <= set(
+        env_mod.PRECIS_WRITE_TOOLS_BOTH
+    )
+
+
 def test_overlay_cannot_loosen_denied_verbs() -> None:
     out = claude_agent._prepare_agent_env(
         active_env=Envelope(write="none"),
@@ -188,14 +203,24 @@ def test_typed_profile_scoped_refuses_only_delete(
 # ── enforcement, command profile (single precis(command=...) tool) ─
 
 
+def _command(verb: str, **kwargs: object) -> str:
+    """The command profile's input form: ``verb(key=literal, ...)``.
+
+    Built from keywords, not written as a literal: the command profile parses
+    only this legacy form (``precis.tools.command_parser``), and the call-form
+    codemod rewrites literal calls in tests to the dispatch form.
+    """
+    return f"{verb}({', '.join(f'{k}={v!r}' for k, v in kwargs.items())})"
+
+
 @pytest.mark.parametrize(
     "command",
     [
-        "put(kind='todo', text='x')",
-        "edit(kind='todo', id=1, text='y')",
-        "delete(kind='todo', id=1)",
-        "tag(kind='todo', id=1, add=['a'])",
-        "link(kind='todo', id=1, target='todo:2')",
+        _command("put", kind="todo", text="x"),
+        _command("edit", kind="todo", id=1, text="y"),
+        _command("delete", kind="todo", id=1),
+        _command("tag", kind="todo", id=1, add=["a"]),
+        _command("link", kind="todo", id=1, target="todo:2"),
     ],
 )
 def test_command_profile_write_none_refuses_every_write(
@@ -211,8 +236,10 @@ def test_command_profile_scoped_and_reads(
 ) -> None:
     monkeypatch.setenv("PRECIS_MCP_PROFILE", "command")
     monkeypatch.setenv(env_mod.DENY_VERBS_ENV, "delete")
-    assert "[error:Denied]" in _text(server.precis(command="delete(kind='todo', id=1)"))
-    assert "Denied" not in _text(server.precis(command="search(kind='todo', q='x')"))
+    deny = server.precis(command=_command("delete", kind="todo", id=1))
+    assert "[error:Denied]" in _text(deny)
+    read = server.precis(command=_command("search", kind="todo", q="x"))
+    assert "Denied" not in _text(read)
 
 
 def test_no_env_var_denies_nothing(

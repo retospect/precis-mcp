@@ -59,6 +59,7 @@ from typing import TYPE_CHECKING
 
 import httpx
 
+from precis.mcpd.verbcall import render_verb
 from precis.secrets import (
     ANTHROPIC_API_KEY,
     ANTHROPIC_API_KEY_LABEL,
@@ -1404,7 +1405,7 @@ def format_report(rows: list[ReportRow]) -> str:
             if state == "unprobed" and r.last_job is not None:
                 job_id, at = r.last_job
                 line += (
-                    f"  — last succeeded job: get(kind='job', id={job_id}) "
+                    f"  — last succeeded job: {render_verb('get', 'job', id=job_id)} "
                     f"at {at.astimezone(UTC):%Y-%m-%dT%H:%MZ}"
                 )
             elif state == "unprobed" and r.job_types:

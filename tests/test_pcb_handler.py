@@ -1093,7 +1093,7 @@ def test_autoplace_alias_enqueues_a_place_job_with_deprecation_note(pcb, store):
 
     resp = pcb.put(id="x", args={"autoplace": {"iters": 2000, "seed": 1}})
     assert "DEPRECATED" in resp.body
-    assert "'op':'place'" in resp.body
+    assert '"op": "place"' in resp.body
     assert "enqueued" in resp.body
 
     ref = store.get_ref(kind="pcb", id="x")
@@ -1119,7 +1119,7 @@ def test_op_place_refuses_unset_current_before_enqueue(pcb, store, placer):
         pcb.put(id="missing-current", args={"op": "place", "placer": placer})
     hint = str(exc.value.next)
     assert "N2" in hint and "1 net(s)" in hint
-    assert "put(kind='pcb'" in hint and "'current': 0.01" in hint
+    assert 'create {"path": "pcb/put"' in hint and '"current": 0.01' in hint
     ref = store.get_ref(kind="pcb", id="missing-current")
     assert ref is not None
     with store.pool.connection() as conn:
@@ -1168,7 +1168,7 @@ def test_op_place_never_computes_inline(pcb, store, monkeypatch):
     from precis.workers.job_types import pcb_place as pcb_place_job
 
     def _boom(*_a, **_k):
-        raise AssertionError("optimize() must never run inline from put()")
+        raise AssertionError("optimize() must never run inline from the pcb put method")
 
     monkeypatch.setattr(pcb_optimize, "optimize", _boom)
     monkeypatch.setattr(pcb_place_job, "optimize", _boom)
@@ -1206,7 +1206,7 @@ def test_enqueue_note_names_inproc_drain_when_no_worker_is_live(pcb, store):
         assert "cluster worker's code" not in resp.body
         assert "in-process" in resp.body
         assert "job ref_id=" in resp.body
-        assert "poll: get(kind='job'" not in resp.body
+        assert 'poll: get {"path": "job/get"' not in resp.body
         ref = store.get_ref(kind="pcb", id="no-worker")
         assert ref is not None
         with store.pool.connection() as conn:
@@ -1260,7 +1260,7 @@ def test_op_route_refuses_before_any_enqueue(pcb, store):
     assert ref is not None
     with pytest.raises(BadInput, match="routing is retired") as exc:
         pcb.put(id="retired-route", args={"op": "route", "seed": 0})
-    assert "op':'place'" in str(exc.value.next)
+    assert '"op": "place"' in str(exc.value.next)
     with store.pool.connection() as conn:
         row = conn.execute(
             "SELECT count(*) FROM refs WHERE kind = 'job' AND parent_id = %s",
@@ -1385,7 +1385,7 @@ def test_op_place_refuses_an_outline_outside_the_positive_quadrant(pcb, store):
     with pytest.raises(BadInput, match="negative") as exc:
         pcb.put(id="neg-outline", args={"op": "place"})
     assert "minimum at x=-10" in str(exc.value)
-    assert "'ftype':'outline'" in str(exc.value.next)
+    assert '"ftype": "outline"' in str(exc.value.next)
     # mints no job.
     ref = store.get_ref(kind="pcb", id="neg-outline")
     assert ref is not None
@@ -3342,7 +3342,7 @@ def test_batch_put_hole_under_a_placed_part_is_refused(pcb, store):
             },
         )
     assert "Nothing was changed" in (exc.value.next or "")
-    assert "op':'place'" in (exc.value.next or "")
+    assert '"op": "place"' in (exc.value.next or "")
     assert store.pcb_features_list(ref.id) == []
 
 
@@ -4655,7 +4655,7 @@ def test_topo_view_no_runs_points_at_the_enqueue(pcb):
     pcb.put(id="topo-none", args=_CROSSED)
     body = pcb.get(id="topo-none", view="topo").body
     assert "no topo-place runs" in body
-    assert "placer':'topo'" in body or "placer='topo'" in body
+    assert '"placer": "topo"' in body
 
 
 def test_topo_view_reads_the_stored_run(pcb, store):

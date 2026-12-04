@@ -85,7 +85,7 @@ def test_unknown_worktree_refusal_with_next(env):
     with pytest.raises(NotFound, match="not configured") as exc:
         h.get(id="wt-ghost/doc.md")
     assert exc.value.next is not None
-    assert "get(kind='md')" in str(exc.value.next)
+    assert 'get {"path": "md/get"}' in str(exc.value.next)
     assert exc.value.options is not None
     assert "wt-alpha" in exc.value.options
 
@@ -182,7 +182,7 @@ def test_missing_file_names_worktree_holding_it(env):
         h.get(id="main/extra.md")
     nxt = exc.value.next
     assert isinstance(nxt, list)
-    assert "get(kind='md', id='wt-alpha/extra.md')" in nxt
+    assert 'get {"path": "md/get", "id": "wt-alpha/extra.md"}' in nxt
 
 
 def test_no_registry_behaves_as_before(tmp_path: Path):

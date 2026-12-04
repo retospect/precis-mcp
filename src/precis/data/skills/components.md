@@ -29,11 +29,7 @@ Register every component **once** as a `term` leaf with `meta.registry='componen
 Call:
 
 ```
-put(kind='draft', id='<slug>', chunk_kind='term',
-    text='an operational amplifier that buffers the sensor output',
-    meta={'registry':'components', 'short':'op-amp', 'mpn':'LM358DR',
-          'manufacturer':'Texas Instruments',
-          'url':'https://…/lm358.pdf', 'surface_forms':['LM358','U3']})
+create {"path": "draft/put", "id": "<slug>", "chunk_kind": "term", "text": "an operational amplifier that buffers the sensor output", "meta": {"registry": "components", "short": "op-amp", "mpn": "LM358DR", "manufacturer": "Texas Instruments", "url": "https://…/lm358.pdf", "surface_forms": ["LM358", "U3"]}}
 ```
 
 **Callout numbers are taken as they go**: the leaf is assigned the next consecutive number (`1, 2, 3 …`) at add-time and it **stays stable** even if the list is later re-sorted — a BOM item number should not move. You do not set the number; it is frozen for you.

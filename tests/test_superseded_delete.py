@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 from psycopg import Connection
 
+from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from precis.store import Store
 from precis.store.types import ResolvedHandle
@@ -64,7 +65,7 @@ def test_superseded_delete_refuses_before_rewriting_source(
     assert is_error, body
     assert "[error:BadInput]" in body
     assert f"{loser_handle} was merged into {survivor_handle}" in body
-    assert f"next: delete(kind='{kind}', id='{survivor_handle}')" in body
+    assert f"next: {render_verb('delete', kind, id=str(survivor_handle))}" in body
     assert _snapshot(store, [loser, survivor]) == before
 
 

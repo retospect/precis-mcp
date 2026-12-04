@@ -79,6 +79,7 @@ from psycopg.types.json import Jsonb
 
 from precis.store._secret_scope import secret_fence
 from precis.utils import handle_registry
+from precis.utils.callform import render_verb
 
 if TYPE_CHECKING:
     from psycopg import Connection
@@ -791,10 +792,8 @@ class IdentifiersMixin:
                     raise BadInput(
                         f"{s}={v!r} already belongs to ref id={owner_id}",
                         next=(
-                            f"preview the merge: edit(kind='{this_kind}', "
-                            f"id='{this_h}', args={{'merge_into': "
-                            f"'{owner_h}', 'reason': '<why>'}}, "
-                            "dry_run=True) — the ref with chunks/body and "
+                            f"preview the merge: {render_verb('edit', this_kind, id=str(this_h), args={'merge_into': str(owner_h), 'reason': '<why>'}, dry_run=True)}"
+                            " — the ref with chunks/body and "
                             "inbound citations should be the survivor; "
                             f"flip the pair if that is {this_h}"
                         ),

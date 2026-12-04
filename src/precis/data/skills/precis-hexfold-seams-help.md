@@ -11,7 +11,7 @@ answers:
   - how do I close a tube between two reservoir sheets (sheet | tube | sheet)?
   - how do I build a hydrogen-free flanged doughnut with a closed k=3 seam?
   - what feature types does hexfold_scene take, and what are each one's params?
-applies-to: put/edit (kind='se', op='generate')
+applies-to: se/put, se/edit (op="generate")
 status: active
 tags: verbs, design
 kinds: se

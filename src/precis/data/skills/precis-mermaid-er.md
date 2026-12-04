@@ -5,7 +5,7 @@ title: precis — ER diagram / entity-relationship / database schema / data mode
 summary: a mermaid ER diagram — entities, attributes, and their relationships
 answers:
   - how do I draw a database schema / entity-relationship diagram?
-applies-to: kind='mermaid'
+applies-to: mermaid/put, mermaid/edit
 tags: [orientation, drafting]
 kinds: [mermaid]
 status: active

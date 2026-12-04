@@ -15,6 +15,7 @@ import re
 
 from precis.errors import BadInput
 from precis.format import render_agent_table
+from precis.mcpd.verbcall import render_verb
 from precis.python_index import ModuleIndex, RepoIndex, Symbol
 from precis.utils.next_block import render_next_section
 
@@ -104,7 +105,12 @@ def render_callers(alias: str, sym: Symbol, idx: RepoIndex) -> str:
     lines.append("Dynamic dispatch (getattr, registries) is invisible to this view.")
     body = "\n".join(lines)
     body += render_next_section(
-        [(f"get(kind='python', id='{alias}::{sym.qualname}', view='source')", "source")]
+        [
+            (
+                f"{render_verb('get', 'python', id=f'{alias}::{sym.qualname}', view='source')}",
+                "source",
+            )
+        ]
     )
     return body + "\n"
 
@@ -156,7 +162,12 @@ def render_importers(alias: str, module: str, idx: RepoIndex) -> str:
     lines.append("")
     body = "\n".join(lines)
     body += render_next_section(
-        [(f"get(kind='python', id='{alias}::{module}', view='imports')", "its imports")]
+        [
+            (
+                f"{render_verb('get', 'python', id=f'{alias}::{module}', view='imports')}",
+                "its imports",
+            )
+        ]
     )
     return body + "\n"
 
@@ -199,7 +210,7 @@ def render_imports(alias: str, mod: ModuleIndex, idx: RepoIndex) -> str:
     body += render_next_section(
         [
             (
-                f"get(kind='python', id='{alias}::{mod.qualname}', view='importers')",
+                f"{render_verb('get', 'python', id=f'{alias}::{mod.qualname}', view='importers')}",
                 "who imports it",
             )
         ]
@@ -231,7 +242,7 @@ def compile_pattern(q: str) -> list[tuple[str, re.Pattern[str] | None]]:
         except re.error as exc:
             raise BadInput(
                 f"bad regex {term!r}: {exc}",
-                next="search(kind='python', mode='pattern', q='async @router\\.get')",
+                next='search {"t": "python", "mode": "pattern", "q": "async @router\\\\.get"}',
             ) from exc
     return preds
 

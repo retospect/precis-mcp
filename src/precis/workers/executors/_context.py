@@ -167,7 +167,7 @@ class DispatchContext:
         )
         if resp.ref_id is None:  # pragma: no cover — put always reports the id
             raise RuntimeError(
-                f"spawn_child: job put() returned no ref_id: {resp.body!r}"
+                f'spawn_child: job create {{"path": "job/put"}} returned no ref_id: {resp.body!r}'
             )
         return resp.ref_id
 

@@ -1411,12 +1411,12 @@ def test_intermediates_and_steps_surface_structure_handles() -> None:
     inter = toon_views.intermediates_toon(meta_with_refs)
     assert "structure" in inter
     assert "st101" in inter and "st202" in inter
-    assert "get(kind='structure'" in inter  # the drill-down hint
+    assert 'get {"path": "structure/get"' in inter  # the drill-down hint
 
     steps = toon_views.steps_toon(meta_with_refs)
     assert "structures" in steps
     assert "st101" in steps or "st202" in steps
-    assert "get(kind='structure'" in steps
+    assert 'get {"path": "structure/get"' in steps
 
     # no structure_refs at all (older pathway / preview-only run) — never errors,
     # column present but blank, no drill-down hint dangling with nothing to point at.
@@ -1427,11 +1427,11 @@ def test_intermediates_and_steps_surface_structure_handles() -> None:
     }
     inter_bare = toon_views.intermediates_toon(meta_no_refs)
     assert "structure" in inter_bare  # column header still present
-    assert "get(kind='structure'" not in inter_bare
+    assert 'get {"path": "structure/get"' not in inter_bare
     assert "st101" not in inter_bare and "st202" not in inter_bare
 
     steps_bare = toon_views.steps_toon(meta_no_refs)
-    assert "get(kind='structure'" not in steps_bare
+    assert 'get {"path": "structure/get"' not in steps_bare
 
 
 def test_pathway_skill_discoverable() -> None:
@@ -1439,10 +1439,9 @@ def test_pathway_skill_discoverable() -> None:
 
     skill_common.skills_map_cache_clear()  # re-scan so the bundled skill is seen
     body = skill_common.load_skills_map().get("precis-pathway-help", "")
-    # The skill writes its example with double quotes (house style:
-    # `view="compare"`), matching every other precis skill — assert that
-    # form, not the single-quoted variant the test originally carried.
-    assert body and 'view="compare"' in body and "rate-limiting" in body
+    # The skill writes its example as a contract-v1 call
+    # (`"view": "compare"`), matching every other precis skill.
+    assert body and '"view": "compare"' in body and "rate-limiting" in body
 
 
 # ─────────────────────────── slab input seam (pure) ─────────────────────
@@ -4098,7 +4097,7 @@ def test_bare_get_lists_pathways_with_real_slugs(pathway_store: Store) -> None:
     # The next-hint names a real slug, and a ready one: view='analysis' on a
     # failed or computing pathway is a dead end.
     hint = body.rsplit("next: ", 1)[1]
-    assert "id='list-ready-a'" in hint
+    assert '"id": "list-ready-a"' in hint
 
 
 def test_bare_get_names_each_row_candidate(pathway_store: Store) -> None:

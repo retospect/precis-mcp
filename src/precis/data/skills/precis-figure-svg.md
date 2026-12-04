@@ -7,7 +7,7 @@ answers:
   - how do I write safe, addressable SVG for a figure?
   - how do I name figure elements so they're addressable?
   - what should I never author directly in figure SVG?
-applies-to: kind='figure' (the SVG source you author via put/edit or the web turn loop)
+applies-to: figure/put, figure/edit (the SVG source you author, or via the web turn loop)
 tags: drafting, design
 kinds: figure
 status: active
@@ -139,7 +139,7 @@ and CSS `@import` / external `url()` are still stripped — so your animation is
 safe *and* self-contained; SMIL that animates an `on*`/`href` attribute is
 dropped). Name the animated elements with stable `id=` so we can talk about
 "the flame" while it's moving. See
-`get(kind='skill', id='precis-figure-animate')` for how to do it well.
+`get {"path": "skill/get", "id": "precis-figure-animate"}` for how to do it well.
 
 (Only *file* export to an animated GIF/APNG is deferred — that later slice
 re-derives frames; it doesn't limit what you can animate live now.)

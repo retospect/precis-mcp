@@ -522,7 +522,7 @@ def test_scanned_pdf_caches_annotated_stub(handler: WebHandler) -> None:
     )
     resp = handler.get(id="https://example.com/scanned.pdf")
     assert "no extractable text" in resp.body
-    assert "put(kind='paper'" in resp.body
+    assert 'create {"path": "paper/put"' in resp.body
 
 
 def test_corrupt_pdf_raises_upstream(handler: WebHandler) -> None:
@@ -534,7 +534,7 @@ def test_corrupt_pdf_raises_upstream(handler: WebHandler) -> None:
     )
     with pytest.raises(Upstream, match="could not extract text") as exc:
         handler.get(id="https://example.com/broken.pdf")
-    assert "put(kind='paper'" in (exc.value.next or "")
+    assert 'create {"path": "paper/put"' in (exc.value.next or "")
 
 
 def test_missing_fitz_is_unsupported(
@@ -698,7 +698,7 @@ def test_tag_before_fetch_raises_notfound(handler: WebHandler) -> None:
         handler.tag(id="never-fetched-slug", add=["bookmark"])
     assert exc.value.next is not None
     # Recovery hint tells the agent to fetch first.
-    assert "get(kind='web'" in exc.value.next
+    assert 'get {"path": "web/get"' in exc.value.next
 
 
 def test_tag_requires_add_or_remove(handler: WebHandler) -> None:

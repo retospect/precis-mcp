@@ -13,6 +13,7 @@ scripts/agent-cli-update::main 1
 scripts/aider-local::main 1
 scripts/aider-local::serving_addr 1
 scripts/backlog-handles::_live_rows 1
+scripts/codemod_calls/cli.py::_format 1
 scripts/codex-fleet-session::main 1
 scripts/db-own/smoke.py::_cli 1
 scripts/docs-index::thread_gripes 1
@@ -104,8 +105,6 @@ src/precis/fixer/tick.py::_run_script_in_worktree 1
 src/precis/fixer/tick.py::_spawn_claude 1
 src/precis/handlers/_python_runtrace.py::run_trace 1
 src/precis/handlers/_python_write.py::run_ruff 2
-# Storeless calculator has two local slots and per-child time and memory limits.
-src/precis/handlers/calc.py::_run_calculation 1
 src/precis/ingest/marker.py::_run_in_subprocess_with_timeout 1
 src/precis/llm_eval/scorers.py::score_code 1
 src/precis/mcp_supervisor.py::Supervisor._run_prepare 1

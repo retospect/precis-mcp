@@ -8,7 +8,7 @@ answers:
   - what do the severity emojis in a preflight report mean?
   - how do I verify a DOI's metadata actually matches the paper I think I'm citing?
   - how do I check whether my own sources cite retracted work?
-applies-to: get (kind='provenance')
+applies-to: provenance/get
 kinds: [provenance]
 tags: troubleshooting, external-sources
 status: active
@@ -27,7 +27,7 @@ Collect every cited DOI from the bib and pass them in one call
 (comma, whitespace or newline separated):
 
 ```python
-get(kind="provenance", q="10.1234/foo, 10.5678/bar, 10.9999/baz")
+get {"path": "provenance/get", "q": "10.1234/foo, 10.5678/bar, 10.9999/baz"}
 ```
 
 🔴 must be fixed; 🟠 needs human judgement; 🟡 is usually housekeeping;
@@ -73,15 +73,7 @@ locate the citation in your bib.
 Requires structured input (DOI + title + authors + year):
 
 ```python
-get(
-    kind="provenance",
-    view="verify",
-    q="""
-[{"doi": "10.1234/foo", "title": "Quantum widgets in surface codes",
-  "authors": ["Smith"], "year": 2019},
- {"doi": "10.5678/bar", "title": "...", "authors": ["Doe"], "year": 2023}]
-""",
-)
+get {"path": "provenance/get", "view": "verify", "q": "\n[{\"doi\": \"10.1234/foo\", \"title\": \"Quantum widgets in surface codes\",\n  \"authors\": [\"Smith\"], \"year\": 2019},\n {\"doi\": \"10.5678/bar\", \"title\": \"...\", \"authors\": [\"Doe\"], \"year\": 2023}]\n"}
 ```
 
 Flags any DOI whose Crossref title or first author doesn't match
@@ -93,7 +85,7 @@ phonetic alternates (`Müller` ↔ `Mueller`).
 ## Audit depth-1 — do my sources cite bad papers?
 
 ```python
-get(kind="provenance", q="10.x/a, 10.x/b, ...", args={"transitive": True})
+get {"path": "provenance/get", "q": "10.x/a, 10.x/b, ...", "transitive": true}
 ```
 
 Clean-itself papers that cite retracted sources get promoted to 🟠.
@@ -101,12 +93,7 @@ Clean-itself papers that cite retracted sources get promoted to 🟠.
 ## Get candidate suggestions for unverified DOIs
 
 ```python
-get(
-    kind="provenance",
-    view="verify",
-    q='[{"doi": "10.1234/typo", "title": "..."}]',
-    args={"suggest_candidates": True},
-)
+get {"path": "provenance/get", "view": "verify", "q": "[{\"doi\": \"10.1234/typo\", \"title\": \"...\"}]", "suggest_candidates": true}
 ```
 
 The unverified DOI (status `unknown`) stays as given — no auto-substitution. The report lists
@@ -123,7 +110,7 @@ paragraph) and decide.
 ## Pre-release sequence
 
 1. Extract the DOIs from the bib.
-2. Run the batch with `args={"transitive": True}`.
+2. Run the batch with `"transitive": true`.
 3. Fix 🔴 first — non-negotiable.
 4. Read 🟠; decide per-citation.
 5. Skim 🟡 for substantive corrections.

@@ -10,7 +10,7 @@ answers:
   - how do I keep the plan section accountable week to week?
 flavor: runbook
 status: active
-applies-to: get/search/put/edit (kind='draft'); search (kind='job'); get (kind='quest','gripe'); put (kind='job')
+applies-to: draft/get, search t="draft", draft/put, draft/edit; search t="job"; quest/get, gripe/get; job/put
 tags: drafting, workflow
 kinds: draft, job, quest, gripe, todo
 parent: precis-draft-help
@@ -29,7 +29,7 @@ number with no call behind it does not go in.
 ## Scaffold the report once, as a draft with scaffold='report'
 
 ```python
-edit(kind='draft', id='<slug>', scaffold='report')
+create {"path": "draft/edit", "id": "<slug>", "scaffold": "report"}
 ```
 
 Scaffolding appends the section skeleton after whatever is already
@@ -43,7 +43,7 @@ The report's PDF never comes from a local typesetting run; it comes
 from a job:
 
 ```python
-put(kind='job', job_type='draft_export', parent_id=<project-todo-id>, params={'draft': '<slug>', 'doi_links': True, 'library_links': True})
+create {"path": "job/put", "job_type": "draft_export", "parent_id": "<project-todo-id>", "params": {"draft": "<slug>", "doi_links": true, "library_links": true}}
 ```
 
 `parent_id` is the report's owning todo. The job resolves citations,
@@ -80,11 +80,11 @@ change" instead.
 The calls behind the numeric sections:
 
 ```python
-search(kind='job', view='count', args={'group_by': 'job_type', 'since': '7d'})
-get(kind='quest', id='qu<N>', view='gaps')
-get(kind='quest', id='qu<N>', view='logbook')
-get(kind='gripe', id='/done', args={'closed_since': '<ISO>', 'closed_until': '<ISO>'})
-get(kind='gripe', id='/open')
+search {"t": "job", "view": "count", "group_by": "job_type", "since": "7d"}
+get {"path": "quest/get", "id": "qu<N>", "view": "gaps"}
+get {"path": "quest/get", "id": "qu<N>", "view": "logbook"}
+get {"path": "gripe/get", "id": "/done", "closed_since": "<ISO>", "closed_until": "<ISO>"}
+get {"path": "gripe/get", "id": "/open"}
 ```
 
 - Ticks and jobs by category, and compute and HPC: the job-count

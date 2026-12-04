@@ -4,7 +4,7 @@ A ``protein`` is a slug-addressed authored artifact (like ``structure`` /
 ``route``): a sequence whose predicted structure (``meta.fold``) is folded by
 a swappable engine on the compute lane and read back by the LLM as a
 confidence summary + sequence — never a synchronous GPU call. Maps onto the
-seven verbs:
+path verbs (``protein/put``, ``protein/get``, …):
 
 - ``put``    — create/fold a protein for ``sequence=<AA>`` (``id=`` slug,
   ``engine=stub|alphafold3``). Returns a content-addressed **cache hit** if the
@@ -28,6 +28,7 @@ from typing import Any, ClassVar
 
 from precis.dispatch import Hub, InitError
 from precis.errors import BadInput, NotFound
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import Handler, KindSpec
 from precis.response import Response
 from precis_bio.engine import DEFAULT_SEEDS, resolve_engine
@@ -52,8 +53,8 @@ class ProteinHandler(Handler):
         title="Protein",
         description=(
             "A predicted protein structure (precis-bio plugin). "
-            "put(id='<slug>', sequence='<AA>', engine='stub'|'alphafold3', "
-            "requested_by=<todo>) folds a sequence — a content-addressed cache "
+            'create {"path": "protein/put", "id": "<slug>", "sequence": "<AA>", "engine": "<stub|alphafold3>", "requested_by": "<todo>"} '
+            "folds a sequence — a content-addressed cache "
             "hit if already folded, else an in-process stub or a minted fold "
             "compute job on the GPU node. get lists proteins, renders one fold "
             "summary (id=slug), or returns the mmCIF (view='cif'); delete "
@@ -90,14 +91,14 @@ class ProteinHandler(Handler):
     ) -> Response:
         if id is None or not str(id).strip():
             raise BadInput(
-                "put(kind='protein') requires id= (the protein slug)",
-                next="put(kind='protein', id='insulin-a', sequence='GIVEQCCTSICSLYQLENYCN')",
+                'create {"path": "protein/put"} requires id= (the protein slug)',
+                next='create {"path": "protein/put", "id": "insulin-a", "sequence": "GIVEQCCTSICSLYQLENYCN"}',
             )
         slug = str(id).strip()
         if sequence is None or not str(sequence).strip():
             raise BadInput(
-                "put(kind='protein') requires sequence= (the amino-acid sequence)",
-                next="put(kind='protein', id='insulin-a', sequence='GIVEQCCTSICSLYQLENYCN')",
+                'create {"path": "protein/put"} requires sequence= (the amino-acid sequence)',
+                next='create {"path": "protein/put", "id": "insulin-a", "sequence": "GIVEQCCTSICSLYQLENYCN"}',
             )
         try:
             seq = validate_sequence(sequence)
@@ -224,7 +225,7 @@ class ProteinHandler(Handler):
         if requester_id is not None:
             if job_resp.ref_id is None:  # defensive — put always reports the id
                 log.warning(
-                    "protein._dispatch: job put() returned no ref_id for requester "
+                    "protein._dispatch: JobHandler.put returned no ref_id for requester "
                     "#%s; skipping requester wiring",
                     requester_id,
                 )
@@ -236,7 +237,7 @@ class ProteinHandler(Handler):
                 f"# protein '{ref.slug}' dispatched to {node}{note}\n\n"
                 f"{job_resp.body}\n\n"
                 f"The fold lands on the protein on completion. "
-                f"Poll: get(kind='protein', id='{ref.slug}')."
+                f"Poll: {render_verb('get', 'protein', id=str(ref.slug))}."
             )
         )
 
@@ -327,7 +328,7 @@ class ProteinHandler(Handler):
         if existing is not None:
             return Response(
                 body=f"# protein '{ref.slug}' → structure '{slug}' (cached)\n\n"
-                f"View in 3D: /structure/{slug} · get(kind='structure', id='{slug}')"
+                f"View in 3D: /structure/{slug} · {render_verb('get', 'structure', id=str(slug))}"
             )
 
         from precis_bio.converge import cif_to_scene
@@ -372,13 +373,15 @@ class ProteinHandler(Handler):
         return Response(
             body=f"# protein '{ref.slug}' → structure '{slug}'\n\n"
             f"{natoms} atoms{bonds_note}. View in 3D: /structure/{slug}\n"
-            f"get(kind='structure', id='{slug}')"
+            f"{render_verb('get', 'structure', id=str(slug))}"
         )
 
     # ── delete ────────────────────────────────────────────────────────
     def delete(self, *, id: str | int | None = None, **_kw: Any) -> Response:
         if id is None or not str(id).strip():
-            raise BadInput("delete(kind='protein') requires id= (the protein slug)")
+            raise BadInput(
+                'destroy {"path": "protein/delete"} requires id= (the protein slug)'
+            )
         ref = self.store.get_ref(kind="protein", id=str(id).strip())
         if ref is None:
             raise NotFound(f"protein {id!r} not found")
@@ -390,8 +393,7 @@ class ProteinHandler(Handler):
         proteins = self.store.list_refs(kind="protein", order_by="id_desc", limit=50)
         if not proteins:
             return Response(
-                body="no proteins yet\n\nNext: put(kind='protein', id='insulin-a', "
-                "sequence='GIVEQCCTSICSLYQLENYCN')"
+                body='no proteins yet\n\nNext: create {"path": "protein/put", "id": "insulin-a", "sequence": "GIVEQCCTSICSLYQLENYCN"}'
             )
         lines = [f"# {len(proteins)} protein(s)"]
         for r in proteins:

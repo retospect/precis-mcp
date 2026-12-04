@@ -149,6 +149,10 @@ _EXPECTED_MODES: dict[tuple[str, str], tuple[str, ...] | None] = {
     #    what id= already selects — 'create' (no id=) or 'comment' (id=<n>);
     #    a mismatch is BadInput (gr338441) -----------------------------
     ("gripe", "put"): ("create", "comment"),
+    # -- edit: gripe rewrites the title with no mode or 'replace'; 'fix'
+    #    records gripe-fix loop state (gr519361) and 'summary' the vetted
+    #    summary (gr595551), each with its own keys ---------------------
+    ("gripe", "edit"): ("replace", "fix", "summary"),
     # -- put: pathway frames the reaction network without ML compute;
     #    'recompute_kinetics' mints autocatpath_kinetics for a stored
     #    config (aggregate_job) ------------------------------------------
@@ -331,7 +335,8 @@ def test_declared_set_only_for_branching_handlers(full_hub: Hub) -> None:
                 stray.append(f"{kind}.{verb}: declared={declared!r}, not audited")
     assert not stray, (
         "non-None modes/edit_modes with no _EXPECTED_MODES entry — audit "
-        "the handler's put()/edit() and add it to the table above:\n" + "\n".join(stray)
+        "the handler's put/edit methods and add it to the table above:\n"
+        + "\n".join(stray)
     )
 
 
@@ -358,11 +363,11 @@ def test_todo_memory_edit_replace_only_and_gripe_put_create_comment(
         "audit",
     )
     assert gripe.modes == ("create", "comment")
-    # gripe's edit verb is title-only (Reto ruling 2026-10-19) — it takes
-    # no mode=, so edit_modes stays the None ("no concept") default, not
-    # the reject-all `()` (gr343755).
+    # gripe's edit rewrites the title (Reto ruling 2026-10-19); the fix
+    # (gr519361) and summary (gr595551) doors arrived later as modes, so
+    # edit declares them beside 'replace', the title spelling.
     assert gripe.supports_edit is True
-    assert gripe.edit_modes is None
+    assert gripe.edit_modes == ("replace", "fix", "summary")
 
 
 def test_job_retry_and_message_reject_all_are_distinct_sentinels(

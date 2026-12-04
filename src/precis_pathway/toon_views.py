@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 from precis.format import toon
 from precis.format.table_lens import lens_response, parse_lens_args
+from precis.mcpd.verbcall import render_verb
 from precis.quest.correction_policy import correction_policy, policy_era
 from precis.response import Response
 from precis.utils import pathway_conditions
@@ -44,7 +45,7 @@ if TYPE_CHECKING:
 # anywhere an agent could read it back out).
 _STRUCTURE_HINT = (
     "# {col} = precis structure handle for {what} relaxed geometry (slice 1b "
-    "ingest). get(kind='structure', id=<handle>, view='atom') for per-atom "
+    'ingest). get {{"path": "structure/get", "id": "<handle>", "view": "atom"}} for per-atom '
     "fields, view='runs' for calc metadata."
 )
 
@@ -418,8 +419,7 @@ def trust_toon(
             # override); an off-ladder screening pathway drops
             # `search.screening` from its config instead.
             door = (
-                f"put(kind='structure', id='{candidate_handle}', "
-                "mode='rerun', args={'tier': 'neb'})"
+                f"{render_verb('put', 'structure', id=str(candidate_handle), mode='rerun', tier='neb')}"
                 if candidate_handle
                 else "re-put the pathway config without `search.screening`"
             )
@@ -742,8 +742,7 @@ def trust_toon(
         nxt = sorted(run | {hi + 1, hi + 2})
         head += [
             "",
-            "next: put(kind='structure', "
-            f"id='{candidate_handle or '<st>'}', mode='rerun', args={{'seeds': {nxt}}})"
+            f"next: {render_verb('put', 'structure', id=str(candidate_handle or '<st>'), mode='rerun', seeds=nxt)}"
             " — ≥2 fresh seed numbers give endpoint_agreement independent "
             "basins to compare (a seed an earlier sibling ran is a repeat)",
         ]
@@ -1881,7 +1880,7 @@ def _solve_lines(
 _GATE_LEGEND = (
     "# gate = trust-gate verdict, replayed per row like view='trust': "
     "pass | blocked (…) | n/a (pre-trust-schema). "
-    "args={'gate': 'pass'} keeps only passing rows."
+    '"gate": "pass" keeps only passing rows.'
 )
 _ANCHOR_LEGEND = (
     "# anchor = the row's named credit anchor (gr543165), computed per row "

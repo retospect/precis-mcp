@@ -10,9 +10,7 @@ the operator recipes that skill deliberately leaves out.
 An operator write, not done by any deploy. One recurring todo; the minter
 turns it into a `plan_dispatch` job every 5 minutes:
 
-    put(kind='todo', text='plan_dispatch tick (dark factory)',
-        meta={'schedule': {'every': '5m'}, 'executor': 'job_inproc',
-              'job_type': 'plan_dispatch'})
+    create {"path": "todo/put", "text": "plan_dispatch tick (dark factory)", "meta": {"schedule": {"every": "5m"}, "executor": "job_inproc", "job_type": "plan_dispatch"}}
 
 Disarm: close or pause that todo.
 
@@ -33,9 +31,7 @@ for the service to light. `scripts/gripe-validate` honours the same hold —
 the shared close boundary either way. Same
 shape as the tick, every 15 minutes:
 
-    put(kind='todo', text='gripe_validate tick (verify gripes to done)',
-        meta={'schedule': {'every': '15m'}, 'executor': 'job_inproc',
-              'job_type': 'gripe_validate'})
+    create {"path": "todo/put", "text": "gripe_validate tick (verify gripes to done)", "meta": {"schedule": {"every": "15m"}, "executor": "job_inproc", "job_type": "gripe_validate"}}
 
 Disarm: close or pause that todo. Dry run by hand: a `gripe_validate` job
 with `params={'dry_run': true}` lists what would flip. Not covered by the
@@ -89,7 +85,7 @@ An unknown value reads as `report`. Manual reset when the cause is fixed:
 
 Mint one plan; the armed `plan_dispatch` tick drives it:
 
-    put(kind='todo', mode='plan', args={'template': 'release-pass'})
+    create {"path": "todo/put", "mode": "plan", "template": "release-pass"}
 
 The nodes run in order: `cut` (`release_cut`: `scripts/release --cut-only`
 in the slice host's checkout, then `meta.release = {rN, sha, range, repo}`
@@ -168,8 +164,8 @@ The `approval` node is an `ask-user` todo (`meta.ask.kind = approval`,
 options `deploy r<N>` | `hold`); it shows on `/asks` once the plan exists
 and opens once the gate is green and it is answered. To deploy:
 
-    put(kind='todo', id=<approval id>, text='answer: deploy r<N>')
-    tag(kind='todo', id=<approval id>, add=['STATUS:done'], remove=['ask-user'])
+    create {"path": "todo/put", "id": "<approval id>", "text": "answer: deploy r<N>"}
+    create {"path": "todo/tag", "id": "<approval id>", "add": ["STATUS:done"], "remove": ["ask-user"]}
 
 Any other answer (`hold`) closes the ask but deploys nothing: `release_deploy`
 refuses unless the newest `answer:` names `deploy r<N>` for the cut this plan
@@ -453,9 +449,7 @@ The loop starts itself: one recurring todo; every 10 minutes
 `release_poll` mints one `release-pass` plan only when its gates pass,
 and the armed `plan_dispatch` tick then drives it:
 
-    put(kind='todo', text='release_poll tick',
-        meta={'schedule': {'every': '10m'}, 'executor': 'job_inproc',
-              'job_type': 'release_poll'})
+    create {"path": "todo/put", "text": "release_poll tick", "meta": {"schedule": {"every": "10m"}, "executor": "job_inproc", "job_type": "release_poll"}}
 
 Before the first arm, check for an open release-pass root minted before
 the `release-pass` tag existed: the open-pass gate would miss it — close
@@ -515,14 +509,11 @@ One recurring todo; every 15 minutes `pr_poll` lists the repo's open PRs
 and mints one `pr-intake` plan (tagged `pr:<n>`) per non-draft PR that has
 none. The armed `plan_dispatch` tick drives each plan:
 
-    put(kind='todo', text='pr_poll tick',
-        meta={'schedule': {'every': '15m'}, 'executor': 'job_inproc',
-              'job_type': 'pr_poll'})
+    create {"path": "todo/put", "text": "pr_poll tick", "meta": {"schedule": {"every": "15m"}, "executor": "job_inproc", "job_type": "pr_poll"}}
 
 Disarm: close or pause that todo. Dry run by hand: a `pr_poll` job with
 `params={'dry_run': true}` lists what it would mint, with each PR's class.
-One PR by hand: `put(kind='todo', mode='plan', args={'template':
-'pr-intake', 'pr': <n>})`.
+One PR by hand: `create {"path": "todo/put", "mode": "plan", "template": "pr-intake", "pr": "<n>"}`.
 
 The class decides the nodes (`precis.plans.pr_class`): `dependabot` runs
 `dep_check` → (major bump: an `approval` ask, `land` / `ignore this major`
@@ -532,8 +523,8 @@ reviews; `harness` is only an ask (land it yourself with `/go`);
 `design-verdict` for a feature: `land as is` / `land after fixes: <list>`
 / `request changes on the PR` / `close`). Answer like the release ask:
 
-    put(kind='todo', id=<decision id>, text='answer: land')
-    tag(kind='todo', id=<decision id>, add=['STATUS:done'], remove=['ask-user'])
+    create {"path": "todo/put", "id": "<decision id>", "text": "answer: land"}
+    create {"path": "todo/tag", "id": "<decision id>", "add": ["STATUS:done"], "remove": ["ask-user"]}
 
 `pr_action` acts on the answer; nothing is posted to GitHub before it.
 
@@ -550,9 +541,7 @@ Sends every plan node that went silent to RESCUE (one `rescue:<class>`
 tag, one gripe per failure signature). Arm is an operator write — one
 recurring todo, a job every 5 minutes:
 
-    put(kind='todo', text='factory_rescue_tick (dark factory stall watchdog)',
-        meta={'schedule': {'every': '5m'}, 'executor': 'job_inproc',
-              'job_type': 'factory_rescue_tick'})
+    create {"path": "todo/put", "text": "factory_rescue_tick (dark factory stall watchdog)", "meta": {"schedule": {"every": "5m"}, "executor": "job_inproc", "job_type": "factory_rescue_tick"}}
 
 Disarm: close or pause that todo. Dry run by hand: a `factory_rescue_tick`
 job with `params={'dry_run': true}` — the job summary lists what it would
@@ -714,9 +703,7 @@ Silence one signature with an open `ci:mute` tag on its gripe.
 
 Armed by one recurring todo — a job every 30 minutes:
 
-    put(kind='todo', text='ci_watch tick (CI run to gripe)',
-        meta={'schedule': {'every': '30m'}, 'executor': 'job_inproc',
-              'job_type': 'ci_watch'})
+    create {"path": "todo/put", "text": "ci_watch tick (CI run to gripe)", "meta": {"schedule": {"every": "30m"}, "executor": "job_inproc", "job_type": "ci_watch"}}
 
 Disarm: close or pause that todo. The `fix:code` gripes reach a build
 lane by themselves: `gripe_dispatch` opens its door to a gripe carrying
@@ -750,7 +737,7 @@ build slots and found no eligible gripe may grow past it into those
 slots; at most 3 new chains per pass, none ever cancelled.
 
 For one todo, read the latest pass report with
-`get(kind='job', id='/logs?todo=td123')`. It shows that todo's decision
+`get {"path": "job/get", "id": "/logs?todo=td123"}`. It shows that todo's decision
 or the pass-wide reason the survey did not run. The default window is
 24 hours. Use `since=168` to widen the window to a week.
 
@@ -852,7 +839,7 @@ once per `PRECIS_PLAN_TICK_INTERVAL_S` (default 30 s), with no scheduler,
 todo or job in between. Once the lane is live, pause the recurring tick todo
 so there is one ticker:
 
-    tag(kind='todo', id=543894, add=['STATUS:paused'])
+    create {"path": "todo/tag", "id": 543894, "add": ["STATUS:paused"]}
 
 The kill switch is unchanged: `PRECIS_FACTORY=off` on the lane's
 environment, or a `service_config` row for `plan_dispatch` with `prio = 0`;
@@ -1215,8 +1202,7 @@ Known limits:
 How a second-repo batch is minted (`templates.mint_repo_batch`, the
 `repo-batch` plan template):
 
-    put(kind='todo', mode='plan', args={'template': 'repo-batch',
-        'repo': '<repo>', 'slices': 'td1, td2', 'glue': 'td3, td4'})
+    create {"path": "todo/put", "mode": "plan", "template": "repo-batch", "repo": "<repo>", "slices": "td1, td2", "glue": "td3, td4"}
 
 - `slices` names existing build todos. Each must be open, a leaf with no
   live job, carry its own `repo:<repo>` tag, and carry no tag that parks it
@@ -1462,8 +1448,7 @@ matters. Operator steps; the coordinator does not run them for a builder.
    pinned build-ref host and retry the land using the existing build.
 2. Hold the builder at zero before anything can claim: set the cap key
    `claim.executor_cap.ssh_node.<host>-coder` to 0 through the claim-setting
-   door (`put(kind='job', mode='setting', args={'key': ..., 'value': 0,
-   'reason': '...'})`). Placement advertises a lane the moment its binary and
+   door (`create {"path": "job/put", "mode": "setting", "key": "<key>", "value": 0, "reason": "..."}`). Placement advertises a lane the moment its binary and
    login exist, so an installed but logged-out CLI would otherwise take a
    build and fail it. Before holding an existing builder at zero, let
    its pending lands finish. Reviews and lands pinned to its hub need
@@ -1748,7 +1733,7 @@ nothing else changes.
 minted with `params.target_node` = that host (job `meta.hub_pin`); a
 `target_node` naming another host loses to the pin, with a note.
 
-**A task's newest work.** `get(kind='todo', id=T)` shows
+**A task's newest work.** `get {"path": "todo/get", "id": "<T>"}` shows
 `meta.build_ref = {state, ref, sha, head, wip, by, note, host, at}`:
 `ref` is the hub ref, `sha` its tip, `head` the builder's last real
 commit (`sha`, or the commit under a `wip:` snapshot; a land takes
@@ -1791,7 +1776,7 @@ To discard the work, remove the folder (bring its `precis-test-<folder
 name>` compose project down with `-v` first, if it has one). The alert
 clears at the next sweep on that host once the folder is gone (within
 about a minute while a worker runs there), or by hand:
-`tag(kind='alert', id=<id>, add=['alert-state:resolved'])`.
+`create {"path": "alert/tag", "id": "<id>", "add": ["alert-state:resolved"]}`.
 
 **A task pinned to a dead host.** The pinned job stays queued. After 30
 minutes the dispatcher files one ruling ask, `td<N>: job jo<J>
@@ -1938,8 +1923,8 @@ Arming ladder:
    `precis.slice_scope` log line records the same.
 2. After ~24 h of slice traffic, read the would-refuses:
 
-       get(kind='agentlog', id='/scope?since=24')
-       get(kind='agentlog', id='/scope?since=24&role=builder&rule=tag-allowlist')
+       get {"path": "agentlog/get", "id": "/scope?since=24"}
+       get {"path": "agentlog/get", "id": "/scope?since=24&role=builder&rule=tag-allowlist"}
 
    The view groups by role/rule/verb/kind and lists the newest rows
    (enforced Denied rows share the one k=v `error_head`, so the readout
@@ -1984,7 +1969,7 @@ as `rule=scope-triage`, so the effective refs bind at every layer.
 - `triage`: the reader surface plus gripe selection and the claim
   writes — `search`/`get` on any gripe, `put` comments on its todo and
   on gripes, `tag` `STATUS:`/`claimed-by:` on those, and
-  `link(kind='todo', id=<own>, target='gr<id>', rel='fixes')`. The one
+  `create {"path": "todo/link", "id": "<own>", "target": "gr<id>", "rel": "fixes"}`. The one
   claim is read-then-insert and races by design: the check reads the
   live links at the boundary while the insert lands in the link
   handler's own transaction, so two in-flight claims can both land —
@@ -2000,8 +1985,8 @@ slice's branch). The python kind's `wt-<tree>` aliases come from the
 checkout's linked-worktree registry, and an attempt clone is not a
 linked worktree, so the slice's own clone is never indexed: the session
 reads its files directly. Reads the brief tells the session:
-`search(kind='python', mode='pattern', q='<name>')` first, then
-`get(kind='python', id='main::<qualname>', view='source')`.
+`search {"t": "python", "mode": "pattern", "q": "<name>"}` first, then
+`get {"path": "python/get", "id": "main::<qualname>", "view": "source"}`.
 
 Arm per host: `PRECIS_SLICE_READ_MCP=triage` (or `reader`) in the
 slice worker's service environment, beside `PRECIS_MCP_SLICE_TOKEN_DIR`

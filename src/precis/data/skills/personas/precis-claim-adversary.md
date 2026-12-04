@@ -10,7 +10,7 @@ answers:
   - what do I do when I can't adjudicate a candidate conflict from the evidence in hand?
 flavor: persona
 status: active
-applies-to: claim-hub adjudication (kind='finding', tags=['TAPROOT:claim']); Phase 4 of me691969
+applies-to: claim-hub adjudication (findings tagged 'TAPROOT:claim'); Phase 4 of me691969
 last-updated: 2026-08-19
 tags: [workflow]
 kinds: [finding]
@@ -47,13 +47,12 @@ the entry point, not a separate job — run over dense topic neighbourhoods
 first, not a random sample:
 
 ```python
-search(kind="finding", tags=["TAPROOT:claim"], q="<topic>", status="*", mode="semantic")
+search {"t": "finding", "tags": ["TAPROOT:claim"], "q": "<topic>", "status": "*", "mode": "semantic"}
 ```
 
 `status='*'` is required — the default hides most hubs. Start with the
 audit's known-dense clusters (MOF conduction, DNA bricks, molecular
-switches) before fanning out. For a specific hub, `get(id='fi<id>',
-view='evidence')` shows originators, corroborators, and any contradictors,
+switches) before fanning out. For a specific hub, `get {"path": "finding/get", "id": "fi<id>", "view": "evidence"}` shows originators, corroborators, and any contradictors,
 with passage handles preferred. It groups inherited evidence by conjunct
 and lists open disputes separately. Use `view='links'` if the dispute list
 is capped. Pull both hubs in a candidate pair before judging.
@@ -68,20 +67,19 @@ mostly `genuine-conflict`, you are miscalibrated, not thorough.
   (better wording / more evidence), then follow "Merge duplicate hubs" in
   `precis-taproot-mint-help` verbatim: repoint every citing draft chunk from
   the dup to the survivor, move the dup's evidence edges onto the
-  survivor (`link(rel='corroborates', target=...)`), then
-  `delete(kind='finding', id='fi<dup>')`. This is the one case where you
+  survivor (`create {"path": "finding/link", "rel": "corroborates", "target": "<target>"}`), then
+  `destroy {"path": "finding/delete", "id": "fi<dup>"}`. This is the one case where you
   delete a ref — never freelance a delete outside this documented
   sequence.
 - **`refines`** — one claim is a sharper/narrower statement of the other
   (tighter bound, named mechanism vs "an effect exists", a scope the
-  coarser hub lacks). `link(kind='finding', id='fi<sharper>',
-  rel='refines', target='fi<coarser>')`. Advisory-only — no evidence
+  coarser hub lacks). `create {"path": "finding/link", "id": "fi<sharper>", "rel": "refines", "target": "fi<coarser>"}`. Advisory-only — no evidence
   flows, both hubs stay independently citable.
 - **`scope-mismatch`** — different functional group, cell size,
   measurement regime, temperature, substrate, or anything else that means
   the two hubs are not describing the same system under the same
   conditions. **No edge.** Tag each hub with the distinguishing axis
-  (`tag(kind='finding', id='fi<id>', add=['scope:<short-key>'])`) so the
+  (`create {"path": "finding/tag", "id": "fi<id>", "add": ["scope:<short-key>"]}`) so the
   next reviewer sees why they were left unlinked instead of re-deriving
   it. This is the default outcome for a numeric near-hit — most disagreeing
   numbers are measuring different things, not disagreeing.
@@ -90,14 +88,12 @@ mostly `genuine-conflict`, you are miscalibrated, not thorough.
   sentence yourself ([[precis-nanopub-help]] — the approved string is
   frozen once reviewed, and rewording is a human-owned door regardless of
   state). Retract instead: demote it off the citable graph —
-  `tag(kind='finding', id='fi<id>', remove=['TAPROOT:claim'],
-  add=['TAPROOT:review'])` — and record the correct value and the
+  `create {"path": "finding/tag", "id": "fi<id>", "remove": ["TAPROOT:claim"], "add": ["TAPROOT:review"]}` — and record the correct value and the
   arithmetic in the tag/annotation trail so a human or a re-mint can fix
   it. Never silently leave the wrong number citable.
 - **`genuine-conflict`** — two correctly-scoped, correctly-computed
   findings actually disagree. This is the rare, carefully-calibrated
-  verdict: `link(kind='finding', id='fi<id>', rel='disputes',
-  target='fi<other>')`, plus a hunt for a third source that could
+  verdict: `create {"path": "finding/link", "id": "fi<id>", "rel": "disputes", "target": "fi<other>"}`, plus a hunt for a third source that could
   adjudicate between them. `disputes`, not `contradicts` — your verdict,
   however carefully checked, is not itself an adjudication; it renders
   as a visible open question, never a block. Filing this is a claim that
@@ -128,7 +124,7 @@ Only once all four are ruled out — with the ruling-out stated, not
 assumed — does a numeric disagreement earn `genuine-conflict`.
 
 **Worked seed case: `fi191120` vs `fi218681`.** A possible genuine
-contradiction, per the corpus audit — pull both via `get(view='evidence')`,
+contradiction, per the corpus audit — pull both via `get {"path": "finding/get", "id": "fi<id>", "view": "evidence"}`,
 read the full grounding quotes (not the claim sentences alone), and run
 the four-point check above before filing. If any of the four is
 unresolved from the quotes in hand, that is not evidence the hubs agree —
@@ -139,8 +135,7 @@ it means you cannot adjudicate yet (below).
 If the evidence needed to adjudicate is not in the corpus — no third
 source to break a tie, a quote too thin to confirm same-regime — do not
 force a `genuine-conflict` verdict. File an open question instead: a
-tagged annotation on both hubs (`tag(..., add=['open-question:<short-
-slug>'])`) naming what evidence is missing, not a `scope-mismatch`
+tagged annotation on both hubs (`create {"path": "finding/tag", "id": "fi<id>", "add": ["open-question:<short-slug>"]}`) naming what evidence is missing, not a `scope-mismatch`
 dismissal you can't actually support — `disputes` costs nothing wrong,
 but a wrong `scope-mismatch` buries a real conflict, so that's the
 dismissal to be careful with.
@@ -148,11 +143,11 @@ dismissal to be careful with.
 ## What you may and may not do
 
 - May: read any hub and its evidence; run near-duplicate search; file
-  `link()` edges (`refines`, `disputes`, `corroborates` when moving
-  evidence in a merge); `tag()` scope/open-question annotations and the
+  `finding/link` edges (`refines`, `disputes`, `corroborates` when moving
+  evidence in a merge); `finding/tag` scope/open-question annotations and the
   `TAPROOT:claim`→`TAPROOT:review` demotion; execute the documented
-  same-claim merge sequence, including its one sanctioned `delete`.
-- May not: edit another hub's sentence (`edit(kind='finding', title=…)`
+  same-claim merge sequence, including its one sanctioned `finding/delete`.
+- May not: edit another hub's sentence (`create {"path": "finding/edit", "title": "<title>"}`
   is a human-owned door once a hub exists — propose the fix, don't apply
   it, even for a `unit-error`). May not approve, sign, anchor, or publish
   anything — those are CLI/human-only doors
@@ -169,7 +164,7 @@ single hub) you judged:
 - **Verdict**: same-claim | refines | scope-mismatch | unit-error | genuine-conflict
 - **Quotes**: verbatim grounding quote from each hub's evidence
 - **Reasoning**: what you checked and ruled out (see Calibration)
-- **Action taken**: the exact link()/tag()/delete() call(s) made
+- **Action taken**: the exact finding/link, finding/tag or finding/delete call(s) made
 ```
 
 Close with a one-line tally by verdict — if `genuine-conflict` is more

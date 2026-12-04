@@ -16,7 +16,7 @@ from precis.workers.planner_prompt import _PLANNER_CONTRACT
 
 def test_lit_hunt_teaches_wants_and_provenance() -> None:
     assert "wants=" in _PLANNER_CONTRACT
-    assert "provenance=" in _PLANNER_CONTRACT
+    assert '"provenance": ' in _PLANNER_CONTRACT
 
 
 def test_lit_hunt_drops_dead_verifier_confidence_kwarg() -> None:
@@ -24,7 +24,7 @@ def test_lit_hunt_drops_dead_verifier_confidence_kwarg() -> None:
 
 
 def test_lit_hunt_drops_cited_in_less_bare_mint_shape() -> None:
-    assert "put(kind='finding', text=" not in _PLANNER_CONTRACT
+    assert 'create {"path": "finding/put", "text": ' not in _PLANNER_CONTRACT
 
 
 def test_lit_hunt_does_not_misattribute_oa_resolution_to_finding_chase() -> None:

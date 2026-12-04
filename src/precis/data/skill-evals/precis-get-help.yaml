@@ -18,7 +18,7 @@ cases:
         - {verb: get, kind: pathway, args: {id: pw483780}}
       record: null
       answer: >
-        get(kind='pathway', id='pw483780') — the canonical handle includes
+        get {"path": "pathway/get", "id": "pw483780"} — the canonical handle includes
         the pw prefix; copy it back verbatim from the listing or link.
 
   # source: tool_calls get kind=<missing> BadInput x35+19 (e.g. call
@@ -43,6 +43,5 @@ cases:
           args: {id: 164903, view: links, args: {of_kind: pathway}}
       record: null
       answer: >
-        get(kind='quest', id=164903, view='links',
-        args={'of_kind': 'pathway'}) — a bare numeric id needs kind=
+        get {"path": "quest/get", "id": 164903, "view": "links", "of_kind": "pathway"} — a bare numeric id needs kind=
         (a 'pw483780'-style handle would infer it from the prefix).

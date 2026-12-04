@@ -89,7 +89,7 @@ anonymized slice:
 ```bash
 scripts/dev seed-prod-shaped               # --per-kind N (default 20)
 scripts/dev env PRECIS_DATABASE_URL=postgresql://postgres@precis-test-db:5432/precis_dev \
-    uv run --no-sync precis eval "get(kind='pcb', id=482131)"
+    uv run --no-sync precis eval "get {"path": "pcb/get", "id": 482131}"
 ```
 
 - **Reads prod only through `scripts/prod-psql --ro`** (the `agent_ro`
@@ -207,9 +207,9 @@ List available aliases without indexing them, then assert the expected root
 before any source lookup:
 
 ```python
-get(kind="python")
-get(kind="python", id="precis", args={"expected_root": "/absolute/task/root"})
-search(kind="python", q="cache", scope="precis", args={"expected_root": "/absolute/task/root"})
+get {"path": "python/get"}
+get {"path": "python/get", "id": "precis", "expected_root": "/absolute/task/root"}
+search {"t": "python", "q": "cache", "scope": "precis", "expected_root": "/absolute/task/root"}
 ```
 
 The assertion requires an explicit alias id/scope; unscoped assertions and

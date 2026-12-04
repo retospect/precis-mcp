@@ -148,7 +148,7 @@ def _parse_composition(query: str) -> list[str]:
     if not raw_tokens:
         raise BadInput(
             "estimate needs one or more element symbols as q= (or id=)",
-            next="get(kind='estimate', q='Pd Zr H')",
+            next='get {"path": "estimate/get", "q": "Pd Zr H"}',
         )
     symbols: list[str] = []
     for raw in raw_tokens:
@@ -159,7 +159,7 @@ def _parse_composition(query: str) -> list[str]:
     if unknown:
         raise BadInput(
             f"unknown element symbol(s): {', '.join(unknown)} (from query {query!r})",
-            next="get(kind='estimate', q='Pd Zr H')",
+            next='get {"path": "estimate/get", "q": "Pd Zr H"}',
         )
     return sorted(set(symbols))
 
@@ -183,18 +183,18 @@ class EstimateHandler(CacheBackedHandler):
             "Millisecond semi-empirical chemistry workup — a "
             "hypothesis-generator, NOT admissible for rulings (measure "
             "before citing as fact). Composition tier — "
-            "get(kind='estimate', q='Pd Zr H') (or 'PdZrH', 'Pd, Zr') "
+            'get {"path": "estimate/get", "q": "Pd Zr H"} (or \'PdZrH\', \'Pd, Zr\') '
             "returns per-element descriptors (electronegativity, covalent "
             "radius, magmom, d-electron count, Hammer-Norskov d-band "
             "center where known) plus pairwise alloying heuristics. "
-            "Structure tier — get(kind='estimate', id='st<...>') runs "
+            'Structure tier — get {"path": "estimate/get", "id": "st<...>"} runs '
             "geometry lint + coordination/strain + spglib symmetry + a "
             "StructureMatcher dedup + own-campaign BEP scaling on a held "
             "structure design; args={'ops': [...]} applies a what-if "
             "mutation first (a structure/ops.py op list, on a copy — the "
-            "held design is untouched); args={'quest': 'qu<...>'} grounds "
+            'held design is untouched); "quest": "qu<...>" grounds '
             "dedup/BEP in that quest's served structures; "
-            "view='compare', args={'against': 'st<...>'} runs both and "
+            'view=\'compare\', "against": "st<...>" runs both and '
             "adds a numeric delta table. See precis-estimate-help."
         ),
         supports_get=True,
@@ -247,11 +247,11 @@ class EstimateHandler(CacheBackedHandler):
         allowed = (*_PANEL_VIEWS, *_STRUCTURE_VIEWS)
         if v and v not in allowed and not self._is_listing_request(id, q):
             raise Unsupported(
-                f"unknown view {view!r} for kind='estimate'",
+                f"unknown view {view!r} for the estimate kind",
                 options=[*allowed, *_PLANNED_VIEWS],
                 next=(
-                    "get(kind='estimate', q='Pd Zr H') - composition-tier panel",
-                    "get(kind='estimate', id='st123') - structure-tier panel",
+                    'get {"path": "estimate/get", "q": "Pd Zr H"} - composition-tier panel',
+                    'get {"path": "estimate/get", "id": "st123"} - structure-tier panel',
                     f"planned (slice 3, not built yet): {', '.join(_PLANNED_VIEWS)}",
                 ),
             )
@@ -266,8 +266,7 @@ class EstimateHandler(CacheBackedHandler):
         if v == "compare":
             raise BadInput(
                 "view='compare' needs id='st<...>' (a structure handle)",
-                next="get(kind='estimate', id='st123', view='compare', "
-                "args={'against': 'st456'})",
+                next='get {"path": "estimate/get", "id": "st123", "view": "compare", "against": "st456"}',
             )
         # panel/compare were consumed above; the cache base only knows view='body'
         return super().get(id=id, q=q, view=None, **kw)
@@ -295,7 +294,7 @@ class EstimateHandler(CacheBackedHandler):
         if ref is None:
             raise NotFound(
                 f"structure ref {ref_id} not found",
-                next="search(kind='structure', q='...')",
+                next='search {"t": "structure", "q": "..."}',
             )
         base_scene, _handles = self.store.structure_load(ref_id)
         sha = structure_sha(base_scene)
@@ -311,9 +310,8 @@ class EstimateHandler(CacheBackedHandler):
             against_raw = args.get("against")
             if not against_raw:
                 raise BadInput(
-                    "view='compare' needs args={'against': 'st<...>'}",
-                    next="get(kind='estimate', id='st123', view='compare', "
-                    "args={'against': 'st456'})",
+                    'view=\'compare\' needs "against": "st<...>"',
+                    next='get {"path": "estimate/get", "id": "st123", "view": "compare", "against": "st456"}',
                 )
             against_ref_id = self._resolve_ref_arg("structure", against_raw)
             assert against_ref_id is not None  # non-empty raw ⇒ resolved or raised

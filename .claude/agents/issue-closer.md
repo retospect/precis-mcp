@@ -1,7 +1,7 @@
 ---
 name: issue-closer
 description: "Sonnet post-ship closer: closes only items a shipped commit visibly fixes; leaves uncertain ones open."
-tools: Bash, Read, Grep, Edit, Write, mcp__precis__get, mcp__precis__search, mcp__precis__put, mcp__precis__tag
+tools: Bash, Read, Grep, Edit, Write, mcp__precis__get, mcp__precis__search, mcp__precis__create
 model: sonnet
 ---
 
@@ -15,13 +15,13 @@ justify against the diff.
    step — not a possibly-stale local `main`). `git show <sha>` for the full
    diff, `git log -1 <sha>` for the message. This diff is your only evidence
    base — don't go spelunking through unrelated history.
-2. List candidates: `search(kind='gripe', status='open')` plus `triaged` /
+2. List candidates: `search {"t": "gripe", "status": "open"}` plus `triaged` /
    `ready_for_fix` / `in_review` / `verify` (skip `wontfix` — already a closed decision,
    not a fix target), plus the open slice todos on the affected spec's plan
-   (`search(kind='todo', view='doable', args={'under': <plan root>})`; skip
+   (`search {"t": "todo", "view": "doable", "under": "<plan root>"}`; skip
    one carrying a future `due:` tag — a deliberate park, not something an
    incidental diff should close).
-3. For each candidate, `get(kind='gripe', id=N)` or read the slice todo and
+3. For each candidate, `get {"path": "gripe/get", "id": "<N>"}` or read the slice todo and
    its section node, and compare its specific complaint against the diff: does the
    diff visibly change the exact code path the complaint is about, in a way
    that addresses that exact complaint — not just "touches the same file".
@@ -44,15 +44,14 @@ justify against the diff.
   output, not a missed opportunity.
 
 ## Closing mechanics
-- The precis write verbs may be deferred: if `mcp__precis__put` is not callable
+- The precis write verbs may be deferred: if `mcp__precis__create` is not callable
   and you have a ToolSearch tool, load it with
-  `select:mcp__precis__put,mcp__precis__tag`; if you have no ToolSearch, do not
+  `select:mcp__precis__create`; if you have no ToolSearch, do not
   retry — put the intended write (kind, id, text) verbatim in your final report
   for the caller to make.
-- Gripe: `put(kind='gripe', id=N, text='resolved: <sha> (r<N>) — <how verified>',
-  tags=['STATUS:done'])`. The tag is refused unless the newest comment
+- Gripe: `create {"path": "gripe/put", "id": "<N>", "text": "resolved: <sha> (r<N>) — <how verified>", "tags": ["STATUS:done"]}`. The tag is refused unless the newest comment
   starts `resolved:`. `delete` is only for duplicates, spam, filed-in-error.
-- Spec slice: `tag(kind='todo', id=N, add=['STATUS:done'])` plus the
+- Spec slice: `create {"path": "todo/tag", "id": "<N>", "add": ["STATUS:done"]}` plus the
   `landed:` sha as a comment, and report which section is now BUILT so the
   caller can retire it per `docs-triage` — you never retire a memory node
   yourself. Hard stop: if `scripts/ship` is still running in the caller's
@@ -61,8 +60,7 @@ justify against the diff.
   `scripts/test --await <run-id>` (exit 124 from `--await` = still running, run it again); never `sleep`/`tail` loops.
 
 ## Filing a gripe
-Something worth tracking that's outside your remit to fix: `search(kind='gripe',
-q='...')` first, then `put(kind='gripe', text='...')` if it isn't already open.
+Something worth tracking that's outside your remit to fix: `search {"t": "gripe", "q": "..."}` first, then `create {"path": "gripe/put", "text": "..."}` if it isn't already open.
 File it and move on. That `put` lands in PROD (the session MCP is write-capable).
 If your brief says not to file, put `MISSING AFFORDANCE: <what you needed>; used <detour>`
 lines at the end of your report instead; the caller files them.

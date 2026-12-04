@@ -223,7 +223,7 @@ def test_overview_hint_file_is_verifiable_on_the_page(handler: MdHandler) -> Non
     resp = handler.get(id="r")
     assert "docs/guide.md" in resp.body
     assert "Sample file: docs/guide.md" in resp.body
-    assert "get(kind='md', id='r/docs/guide.md')" in resp.body
+    assert 'get {"path": "md/get", "id": "r/docs/guide.md"}' in resp.body
     # And it actually dispatches.
     handler.get(id="r/docs/guide.md")
 
@@ -367,7 +367,7 @@ def test_get_missing_file_names_other_root_holding_it(tmp_path: Path) -> None:
         h.get(id="a/only.md")
     nxt = exc.value.next
     assert isinstance(nxt, list)
-    assert "get(kind='md', id='b/only.md')" in nxt
+    assert 'get {"path": "md/get", "id": "b/only.md"}' in nxt
 
 
 def test_get_missing_file_no_other_root_keeps_overview_hint(
@@ -377,7 +377,7 @@ def test_get_missing_file_no_other_root_keeps_overview_hint(
         handler.get(id="r/docs/nope.md")
     nxt = exc.value.next
     assert isinstance(nxt, list)
-    assert nxt == ["get(kind='md', id='r')"]
+    assert nxt == ['get {"path": "md/get", "id": "r"}']
 
 
 def test_find_in_ref_selector_prefix(handler: MdHandler) -> None:

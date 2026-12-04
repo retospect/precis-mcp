@@ -372,7 +372,7 @@ COMMANDS: tuple[Command, ...] = (
     _c(
         "eval",
         "eval_cmd",
-        "Execute one verb call, e.g. eval \"get(kind='skill', id='toc')\".",
+        'Execute one verb call, e.g. eval \'get {"path": "skill/get", "id": "toc"}\'.',
     ),
 )
 
@@ -403,7 +403,8 @@ JOB_COMMANDS: tuple[Command, ...] = (
     _c(
         "import-perplexity",
         "perplexity",
-        "Bulk put(mode='import') a directory of Perplexity reports.",
+        'Bulk create {"path": "<kind>/put", "mode": "import"} a directory of '
+        "Perplexity reports.",
     ),
     _c(
         "backfill-perplexity-cites",

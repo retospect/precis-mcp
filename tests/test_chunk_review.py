@@ -572,7 +572,7 @@ def test_review_diff_unknown_chunk_names_the_listing(
     draft.put(id="rv", title="T", project=proj)
     with pytest.raises(NotFound, match="dc999999") as ei:
         draft.get(id="dc999999", view="review-diff")
-    assert "view='toc'" in str(ei.value.next)
+    assert '"view": "toc"' in str(ei.value.next)
 
 
 # ---------------------------------------------------------------------------

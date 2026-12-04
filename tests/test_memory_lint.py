@@ -375,7 +375,7 @@ def test_graph_mode_flags_landed_and_payload_nodes_by_handle(
     assert "currency suspect → me464085 (Old campaign)" in res.stdout, res.stdout
     assert "me464086" not in res.stdout, res.stdout  # open-work words keep it
     assert "payload-smell → me464087 (Recipe) (1 code fence(s)" in res.stdout
-    assert "edit(kind='memory', id='me464087')" in res.stdout, res.stdout
+    assert 'create {"path": "memory/edit", "id": "me464087"}' in res.stdout, res.stdout
     assert "no `## Threads` heading" not in res.stdout, res.stdout
     assert "unindexed" not in res.stdout, res.stdout
     assert "memory-lint: 1 hygiene issue(s) above" in res.stdout, res.stdout
@@ -424,7 +424,7 @@ def test_graph_mode_currency_runs_over_the_nodes(
     assert "path src/precis/not_a_real_file.py missing on main" in res.stdout
     assert "me464091" not in res.stdout, res.stdout
     assert (
-        "1 memory node(s) with stale anchors — adjust via edit(kind='memory'"
+        '1 memory node(s) with stale anchors — adjust via create {"path": "memory/edit"'
         in res.stdout
     ), res.stdout
 
@@ -744,14 +744,17 @@ def test_graph_mode_reconsolidation_due_names_the_graph_verbs(
 
     line = next(ln for ln in res.stdout.splitlines() if ln.startswith("reconsol"))
     assert "DUE (last 2020-01-01)" in line
-    assert "edit(kind='memory'" in line and "delete(kind='memory'" in line
+    assert (
+        'create {"path": "memory/edit"' in line
+        and 'destroy {"path": "memory/delete"' in line
+    )
     assert "topic files" not in line, line
 
     # file mode keeps the original wording
     (mem / "MEMORY.md").write_text("- flat\n", encoding="utf-8")
     res = _run(lint_repo, home)
     line = next(ln for ln in res.stdout.splitlines() if ln.startswith("reconsol"))
-    assert "edit(kind='memory'" not in line, line
+    assert 'create {"path": "memory/edit"' not in line, line
     assert "adjust / kill / promote-to-doc" in line
 
 
@@ -1074,7 +1077,10 @@ def test_graph_mode_distinguishes_subhub_from_other_link_overflow(
     assert res.returncode == 0, res.stderr
     assert ("sub-hub without section:index → tag it: me2" in out) == (child_count > 8)
     if child_count > 8:
-        assert "tag(kind='memory', id='me2', add=['section:index'])" in out, out
+        assert (
+            'create {"path": "memory/tag", "id": "me2", "add": ["section:index"]}'
+            in out
+        ), out
     assert "flat hub → me2" not in out, out
     assert "flat hub → me3" in out, out
     assert "prune weak links or route them through a hub node" in out, out
@@ -1103,7 +1109,10 @@ def test_graph_mode_hub_checks_from_the_hub_columns(
 
     assert "big hub → me1 (section node): 45 members — split into sub-hubs" in out, out
     assert "no hub → me11 (Note me11): not part-of any section:index hub" in out, out
-    assert "link(kind='memory', id='me11', target='memory:<hub numeric id" in out, out
+    assert (
+        'create {"path": "memory/link", "id": "me11", "target": "memory:<hub numeric id'
+        in out
+    ), out
     assert "unqualified thread → me12 (Note me12): hub me1 has gotchas" in out, out
     assert "unqualified thread → me13" not in out, out
     assert "no hub → me14" not in out and "no hub → me12" not in out, out
@@ -1320,7 +1329,7 @@ def test_graph_mode_flags_a_prose_only_supersedes(
     out = _run(lint_repo, home, cache=cache, nodes=nodes).stdout
 
     assert "prose-only supersedes → me51 (Fleet wave)" in out, out
-    assert "rel='supersedes'" in out, out
+    assert '"rel": "supersedes"' in out, out
 
 
 def test_graph_mode_prose_supersedes_quiet_when_the_edge_exists(

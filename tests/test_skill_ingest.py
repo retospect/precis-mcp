@@ -18,6 +18,7 @@ from precis.ingest.skill_ingest import (
     scan_skill_dir,
 )
 from precis.ingest.skill_template import DocResolver, Includer
+from precis.utils.skill_common import static_guide_texts
 
 # ── basic shape ──────────────────────────────────────────────────────
 
@@ -55,7 +56,7 @@ def test_scan_single_valid_skill(tmp_path: Path) -> None:
             "---\n"
             "# precis-search-help\n\n"
             "## Find a paper by topic when you don't know the title\n\n"
-            "Use `search(kind='paper', q='...')`.\n"
+            'Use `search {"t": "paper", "q": "..."}`.\n'
         ),
     )
     r = scan_skill_dir(tmp_path)
@@ -648,7 +649,10 @@ def test_shipped_skill_corpus_has_zero_gate_findings(
         shutil.copytree(
             root, merged, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__*")
         )
-    failures = scan_skill_dir(merged, includer=includer).failures
+    # The precis-static guides are served from the wheel, not files here.
+    failures = scan_skill_dir(
+        merged, includer=includer, served_slugs=static_guide_texts()
+    ).failures
     assert failures == (), "\n".join(str(f) for f in failures)
 
 
@@ -685,7 +689,9 @@ def test_builtin_corpus_scans_clean_without_plugin_roots(
     monkeypatch.setattr(hr, "_plugins_loaded", True)
     monkeypatch.setattr(hr, "_plugin_kind_codes", plugin_kind_codes)
 
-    failures = scan_skill_dir(BUILTIN_SKILLS_DIR).failures
+    failures = scan_skill_dir(
+        BUILTIN_SKILLS_DIR, served_slugs=static_guide_texts()
+    ).failures
     assert failures == (), "\n".join(str(f) for f in failures)
 
 

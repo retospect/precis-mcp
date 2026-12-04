@@ -26,6 +26,7 @@ from collections.abc import Iterable
 
 from precis.handlers import _python_tests as ptests
 from precis.handlers._python_reverse import _import_target
+from precis.mcpd.verbcall import render_verb
 from precis.python_index import ModuleIndex, RepoIndex, Symbol
 from precis.workers.working_set import Extent
 
@@ -454,7 +455,7 @@ def render_eye(
         render_next_section(
             [
                 (
-                    f"get(kind='python', id='{alias}::{sym.qualname}', view='source')",
+                    f"{render_verb('get', 'python', id=f'{alias}::{sym.qualname}', view='source')}",
                     "source",
                 )
             ]

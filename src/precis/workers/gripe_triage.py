@@ -3174,10 +3174,23 @@ def _friction_tools(text: str) -> frozenset[str]:
     (``get(`` … ``link(``, bare or ``mcp__precis__``-prefixed) or a
     ``precis-*`` skill name. Sameness needs the shared token — two
     reports that share only words are not the same friction."""
-    return frozenset(
-        {f"verb:{v}" for v in _FRICTION_VERB_RE.findall(text)}
-        | {f"skill:{s}" for s in _FRICTION_SKILL_RE.findall(text)}
-    )
+    from precis.mcpd.calls import extract
+    from precis.mcpd.wire import Refusal, to_legacy
+
+    tokens = {f"skill:{s}" for s in _FRICTION_SKILL_RE.findall(text)}
+    body = text.replace("mcp__precis__", "")
+    end = 0
+    for (start, stop), tool, path, params in extract(body):
+        # A quoted example inside a JSON argument is data, not another call.
+        tokens.update(f"verb:{v}" for v in _FRICTION_VERB_RE.findall(body, end, start))
+        end = stop
+        if path is not None:
+            params["path"] = path
+        legacy = to_legacy(tool, params)
+        if not isinstance(legacy, Refusal):
+            tokens.add(f"verb:{legacy[0]}")
+    tokens.update(f"verb:{v}" for v in _FRICTION_VERB_RE.findall(body, end))
+    return frozenset(tokens)
 
 
 def _friction_run_key(ref_id: int, agent_tag: str | None, meta: dict[str, Any]) -> str:

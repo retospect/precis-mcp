@@ -7,7 +7,7 @@
     <p class="text-xs text-fg-subtle">
       <a href="/eye/" class="underline">eye</a>
       {% if reader_url %}· <a href="{{ reader_url }}" class="underline">open in its reader</a>{% endif %}
-      · <span class="font-mono">get(id='{{ handle }}', extent='{{ extent }}'{% if q %}, q='{{ q }}'{% endif %}{% if ring %}, args={'ring': {{ ring }}}{% endif %})</span>
+      · <span class="font-mono">{{ call }}</span>
     </p>
     {% if up %}
     <p class="mt-1 text-xs text-fg-subtle" aria-label="zoom out">

@@ -44,6 +44,7 @@ from precis.handlers.paper import PaperHandler
 from precis.handlers.structure import StructureHandler
 from precis.handlers.todo import TodoHandler
 from precis.identity import make_pub_id, make_taproot_hub_paper_id
+from precis.mcpd.verbcall import render_verb
 from precis.store import Store
 from precis.store.types import ChunkInsert, Tag
 from precis.taproot.canon import CanonicalClaim
@@ -209,7 +210,7 @@ def test_finding_retitle_dry_run_previews_and_does_not_write(store: Store) -> No
     new_pub_id = make_pub_id(make_taproot_hub_paper_id(new, scope))
     assert f"pub_id: {old_pub_id} -> {new_pub_id}" in body
     assert (
-        f"apply: edit(kind='finding', id='fi{ref_id}', title={new!r})"
+        f"apply: {render_verb('edit', 'finding', id=f'fi{ref_id}', title=new)}"
         in body.splitlines()
     )
     assert _snapshot_finding(store, ref_id) == before

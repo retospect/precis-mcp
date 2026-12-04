@@ -73,7 +73,7 @@ def test_capability_view_needs_name_when_multiple_generators(pcb):
             ]
         },
     )
-    with pytest.raises(BadInput, match="pass args={'name'"):
+    with pytest.raises(BadInput, match='pass "name"'):
         pcb.get(id="ewod-cap-2", view="capability")
     resp = pcb.get(id="ewod-cap-2", view="capability", args={"name": "ARR2"})
     assert "<svg" in resp.body

@@ -6,8 +6,8 @@ summary: adversarial review — unsupported claims, missing counterarguments, me
 answers:
   - what's the quality bar for an adversarial paper review?
   - what output format should my review findings take?
-  - when do I mint a kind='finding' ref during a review instead of just noting it?
-applies-to: get/search (kind='paper'|'chunk'|'citation'|'todo'), put (kind='finding')
+  - when do I mint a `finding` ref during a review instead of just noting it?
+applies-to: paper/get, citation/get, todo/get, search {"t": "paper,citation,todo"}, finding/put
 tags: troubleshooting, workflow
 kinds: paper, citation, todo, finding
 status: active
@@ -34,7 +34,7 @@ inconsistency. This pass adds:
 1. **Verifier-loop check.** Every cite token — `[pc<id>]` paper
    chunk, `[pa<id>]` whole paper, `[pk<id>]` patent, `[fi<id>]`
    claim hub — backs a specific claim. Pull the cited passage
-   (`get(id='pc<id>')`; for `[fi<id>]` read the hub's evidence) and
+   (`get {"path": "paper/get", "id": "pc<id>"}`; for `[fi<id>]` read the hub's evidence) and
    judge support strength. Wrong-passage / passage-doesn't-support-
    claim is the most common cite failure and the highest-value
    catch. Full mechanics + filing format:
@@ -124,11 +124,11 @@ A review task is splittable along **dimensions** of review:
 Each dimension done in parallel by a sibling subtask. The parent
 re-tick merges findings into one numbered list with deduplication.
 
-## When to mint a `kind='finding'` ref
+## When to mint a `finding` ref
 
 If the review surfaces something significant enough to track separately
 (e.g., a contradiction between two papers in our corpus that wasn't
-known before), mint a `kind='finding'` ref so the finding is reusable
+known before), mint a `finding` ref so the finding is reusable
 across future reviews. See [[precis-finding-help]].
 
 ## Anti-patterns (do not do)

@@ -71,11 +71,11 @@ once; do not retry blindly more than that.
   (lowercase open-tag form — the closed `STATUS:` axis is
   rejected on memory). Reap them at the end of the run.
 - **Use `precis` to ground every claim.**
-  - `get(kind='paper', id='<handle>')` to read.
-  - `get(kind='paper', id='<handle>~A..B')` to drill into a
+  - `get {"path": "paper/get", "id": "<handle>"}` to read.
+  - `get {"path": "paper/get", "id": "<handle>~A..B"}` to drill into a
     chunk range.
-  - `get(kind='paper', id='<handle>', view='toc')` for the map.
-  - `search(kind='paper', q='<term>', scope='<handle>')` for
+  - `get {"path": "paper/get", "id": "<handle>", "view": "toc"}` for the map.
+  - `search {"t": "paper", "q": "<term>", "scope": "<handle>"}` for
     intra-paper search.
 - **Do not file gripes.** Gripes are write-only — you cannot
   retract them. Your output is the report, not a gripe stream.
@@ -119,7 +119,7 @@ pass aggregation:
 
 ## Finding doesn't fit a synthesis pass
 
-`kind='finding'` doesn't fit here — it's a citation-chase target
+`finding` doesn't fit here — it's a citation-chase target
 (`cited_in=` mandatory, "your own synthesis with no single source →
 not a finding"; see `precis-finding-help`).
 
@@ -138,8 +138,8 @@ pass.
 Before exiting, reap your throwaways:
 
 ```
-search(kind='memory', tags=['topic:review-throwaway'])
-delete(kind='memory', id=<each id>)
+search {"t": "memory", "tags": ["topic:review-throwaway"]}
+destroy {"path": "memory/delete", "id": "<each id>"}
 ```
 
 Confirm the search returns empty. Note in the report if

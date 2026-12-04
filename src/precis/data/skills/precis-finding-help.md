@@ -11,7 +11,7 @@ answers:
   - how do I resolve a finding with multiple candidate sources?
   - how do I use a finding's handle in my draft?
   - what writer annotation does a machine-written finding or edge need (meta.model/prompt_version/run_id/why)?
-applies-to: put / get / search (kind='finding')
+applies-to: finding/put, finding/get, search (t=finding)
 tags: external-sources, workflow, troubleshooting
 kinds: finding
 status: active
@@ -39,12 +39,8 @@ present, `verdict`, `verifier`, and `checked_at` must all be nonempty
 strings:
 
 ```python
-put(kind="finding", title="<claim>", body="<verbatim source quote>",
-    tags=["STATUS:staged"],
-    meta={"quote": "<verbatim source quote>", "verdict": "supports",
-          "verifier": "<name>", "checked_at": "2026-10-28"},
-    args={"cited_in": "https://example.org/article"})
-# Or args={"cited_in": "web:example-article"} / the web ref handle.
+create {"path": "finding/put", "title": "<claim>", "body": "<verbatim source quote>", "tags": ["STATUS:staged"], "meta": {"quote": "<verbatim source quote>", "verdict": "supports", "verifier": "<name>", "checked_at": "2026-10-28"}, "cited_in": "https://example.org/article"}
+# Or "cited_in": "web:example-article" / the web ref handle.
 ```
 
 Creation stores `meta.draft_source` and does not fetch. Paper import
@@ -56,10 +52,9 @@ source metadata remains as provenance after promotion. Tracing follows
 the ordinary chase; a saved verifier verdict does not establish or
 upgrade trust.
 
-Find staged (draft) findings with `search(kind='finding', status='staged')`;
+Find staged (draft) findings with `search {"t": "finding", "status": "staged"}`;
 the default
-search cohort remains established findings plus claim hubs. `get(kind='finding',
-id='/recent')` shows `STATUS:staged` in its tags column; `search` results add
+search cohort remains established findings plus claim hubs. `get {"path": "finding/get", "id": "/recent"}` shows `STATUS:staged` in its tags column; `search` results add
 a `status` column only when a staged row is present.
 
 ## Register a finding so the worker can chase its source
@@ -67,32 +62,14 @@ a `status` column only when a staged row is present.
 ## I have a claim and a citation — log it for sourcing
 
 ```python
-put(
-    kind="finding",
-    title="gate-bias 2.4 kV / 30 s on Si/SiO2",
-    body=(
-        "Device prep: 2.4 kV applied across the 50 nm gate oxide "
-        "for 30 s on Si/SiO2 MOSCAPs with a Cu top contact "
-        "(sputtered), N2 ambient, room temp."
-    ),
-    args={
-        "scope": {
-            "electrode": "Cu",
-            "ambient": "N2",
-            "technique": "DC ramp",
-            "substrate": "Si/SiO2",
-        },
-        "cited_in": "pc42",
-    },
-)
+create {"path": "finding/put", "title": "gate-bias 2.4 kV / 30 s on Si/SiO2", "body": "Device prep: 2.4 kV applied across the 50 nm gate oxide for 30 s on Si/SiO2 MOSCAPs with a Cu top contact (sputtered), N2 ambient, room temp.", "scope": {"electrode": "Cu", "ambient": "N2", "technique": "DC ramp", "substrate": "Si/SiO2"}, "cited_in": "pc42"}
 # → created finding id=42  pub_id=ab12c3
 #   placeholder: [ab12c3]   (the base32 pub_id; precis resolve
 #                            substitutes the cite_key once established)
 ```
 
-Kind-specific fields go inside `args={...}` — top-level `scope=`/
-`cited_in=`/`wants=`/`provenance=`/`supporters=` still work but answer
-with a deprecation note.
+Pass the kind-specific fields `scope`, `cited_in`, `wants`, `provenance`
+and `supporters` as flat arguments of the call.
 
 For an ordinary chase finding, required: `title`, `body`, `cited_in`.
 Recommended: `scope` (dict —
@@ -110,7 +87,7 @@ as described above.
 `requires cited_in=…`; so does omitting `title=`. `finding` is not a
 free-text note tied to your current plan the way `memory`/`gripe`
 are — both `title=` and a source-chunk `cited_in=` are mandatory on
-ordinary chase `put`s. Patent sources work the same way:
+ordinary chase `finding/put`s. Patent sources work the same way:
 `cited_in='patent:ep1234567b1'`.
 
 ## What `cited_in=` accepts
@@ -122,10 +99,10 @@ where you read the claim (`pc<id>` / `pk<id>`, copied from
 search/get output):
 
 ```python
-args={"cited_in": "pc42"}  # paper chunk handle — what output hands you back
-args={"cited_in": "pk42"}  # patent chunk handle (pk<id> from patent output)
-args={"cited_in": "patent:ep1234567b1"}  # patent source, by DOCDB
-args={"cited_in": "patent:ep1234567b1~7"}  # patent source, one chunk
+"cited_in": "pc42"  # paper chunk handle — what output hands you back
+"cited_in": "pk42"  # patent chunk handle (pk<id> from patent output)
+"cited_in": "patent:ep1234567b1"  # patent source, by DOCDB
+"cited_in": "patent:ep1234567b1~7"  # patent source, one chunk
 ```
 
 **A bare `doi:`/`arxiv:` is NOT accepted** — `cited_in='doi:10.1234/xyz'`
@@ -134,7 +111,7 @@ through the link parser, which only knows corpus kinds. Draft mode
 instead accepts an HTTP(S) URL or web handle; it does not accept a bare
 DOI. For ordinary chase, if the source isn't in the corpus yet, stub
 it and wait for ingest first
-(`put(kind='paper', args={'doi': '10.1234/xyz'})` + a `paper_ingested` waiting
+(`create {"path": "paper/put", "doi": "10.1234/xyz"}` + a `paper_ingested` waiting
 todo — see precis-cite-paper-help), then point `cited_in=` at the
 resulting paper's chunk.
 
@@ -173,12 +150,12 @@ Ag / Ar.
 An ordinary chase finding points at the corpus chunk you read the claim
 in. For an unimported web source, create a `STATUS:staged` finding as
 above. If neither source form is available, do *not* retry the same
-ordinary `put` — use acquisition mode or record synthesis in a
+ordinary `finding/put` — use acquisition mode or record synthesis in a
 draft/memory:
 
 - source in the corpus → cite it (`cited_in='pc42'`);
-- source not ingested yet → `search(kind='paper', q='…')` to find it,
-  or stub it (`put(kind='paper', args={'doi': '…'})`) and cite the result;
+- source not ingested yet → `search {"t": "paper", "q": "…"}` to find it,
+  or stub it (`create {"path": "paper/put", "doi": "…"}`) and cite the result;
 - your own synthesis with no single source → write the account in a draft or
   memory, or use the explicit hypothesis workflow when its requirements fit;
   do not invent a `cited_in` passage for a conclusion the source never stated.
@@ -191,18 +168,7 @@ mode** instead: pass `wants=` (paper descriptors) and `provenance=`
 (where the claim came from) in place of `cited_in=`.
 
 ```python
-put(
-    kind="finding",
-    title="gate-bias 2.4 kV / 30 s on Si/SiO2",
-    body=(
-        "Device prep: 2.4 kV applied across the 50 nm gate oxide "
-        "for 30 s on Si/SiO2 MOSCAPs, N2 ambient."
-    ),
-    args={
-        "wants": [{"doi": "10.1234/xyz"}],  # or {'arxiv':…} or {'title':…,'url':…}
-        "provenance": "pc17",  # the research note / hunt todo / citing chunk
-    },
-)
+create {"path": "finding/put", "title": "gate-bias 2.4 kV / 30 s on Si/SiO2", "body": "Device prep: 2.4 kV applied across the 50 nm gate oxide for 30 s on Si/SiO2 MOSCAPs, N2 ambient.", "wants": [{"doi": "10.1234/xyz"}], "provenance": "pc17"}  # or {'arxiv':…} or {'title':…,'url':…}; the research note / hunt todo / citing chunk
 # → created finding id=43  pub_id=de45f6
 #   status: STATUS:acquiring
 #   awaiting evidence from 1 paper(s):
@@ -253,7 +219,7 @@ claim, it just weakens "traceable to a corpus chunk" to "traceable to
 *something*" at mint time.
 
 `acquiring` findings are excluded from the default
-`search(kind='finding')` cohort (same as `tracing`) — filter explicitly
+`search {"t": "finding"}` cohort (same as `tracing`) — filter explicitly
 with `status='acquiring'` to see the backlog.
 
 ## Find an existing finding before creating one
@@ -261,12 +227,12 @@ with `status='acquiring'` to see the backlog.
 ## Has someone already chased this claim?
 
 ```python
-search(kind="finding", q="2.4 kV gate dielectric 30 s")
+search {"t": "finding", "q": "2.4 kV gate dielectric 30 s"}
 ```
 
 Read the `setup` column of every hit. If one matches, reuse its
 `id` rather than spawning a parallel chase; attach your own context
-with `put(kind='memory', link='finding:<id>')`.
+with `create {"path": "memory/put", "link": "finding:<id>"}`.
 
 ## How settled is this claim? — the `trust=` axis
 ## Which of these claims can I lean on in a draft?
@@ -300,9 +266,9 @@ to file) doesn't move a hub off `'verified'` or into this tier; it
 surfaces instead as the `open-questions:<n>` flag below.
 
 ```python
-search(kind="finding", q="amine CO2 capacity", args={"trust": "verified"})  # lean-on-able
-search(kind="finding", q="amine CO2 capacity", args={"trust": "disputed"})  # what's opposed?
-search(kind="finding", q="amine CO2 capacity", args={"trust": "signed"})  # rare: 4 hubs
+search {"t": "finding", "q": "amine CO2 capacity", "trust": "verified"}  # lean-on-able
+search {"t": "finding", "q": "amine CO2 capacity", "trust": "disputed"}  # what's opposed?
+search {"t": "finding", "q": "amine CO2 capacity", "trust": "signed"}  # rare: 4 hubs
 ```
 
 An ordinary chase finding has no publish posture and never will, so it
@@ -348,13 +314,11 @@ when a human must handle the claim. Re-check the current state before citing.
 Read by the finding's handle `fi<id>` (copy it from output):
 
 ```python
-get(id="fi42")  # by handle (prefix infers kind)
-get(id="fi42", view="log")  # chase event history
-get(
-    id="fi42", view="evidence"
-)  # direct and inherited evidence, plus open disputes
-get(id="fi42", view="fisheye+1hop")  # the hub's claim-graph neighborhood
-get(id="fi42", view="judgments")  # what the refine judges withheld or removed, and why
+get {"path": "finding/get", "id": "fi42"}  # by handle (prefix infers kind)
+get {"path": "finding/get", "id": "fi42", "view": "log"}  # chase event history
+get {"path": "finding/get", "id": "fi42", "view": "evidence"}  # direct and inherited evidence, plus open disputes
+get {"path": "finding/get", "id": "fi42", "extent": "fisheye+1hop"}  # the hub's claim-graph neighborhood
+get {"path": "finding/get", "id": "fi42", "view": "judgments"}  # what the refine judges withheld or removed, and why
 ```
 
 The evidence view prefers passage handles and groups inherited evidence by
@@ -381,11 +345,11 @@ status: STATUS:established
 `view='titles'` (batch only, ≤50 ids) returns each title whole, never cut like the summary or `view='list'` — use it for title-drift checks. Output pages under ~20 KB: unread ids come back as the `next:` call.
 
 ```python
-get(kind="finding", id=[42, 43], view="titles")  # full titles, one per id
-search(kind="finding", q="...")  # default: established findings + claim hubs
-search(kind="finding", q="...", status="tracing")
-search(kind="finding", status="staged")  # URL-backed, awaiting paper import
-search(kind="finding", q="...", status="*")  # all states
+get {"path": "finding/get", "id": [42, 43], "view": "titles"}  # full titles, one per id
+search {"t": "finding", "q": "..."}  # default: established findings + claim hubs
+search {"t": "finding", "q": "...", "status": "tracing"}
+search {"t": "finding", "status": "staged"}  # URL-backed, awaiting paper import
+search {"t": "finding", "q": "...", "status": "*"}  # all states
 ```
 
 ## Find claim hubs — taproot's cross-paper evidence aggregation (opt-in)
@@ -396,7 +360,7 @@ world-claim other papers' evidence can attach to) or `TAPROOT:review`
 (an editorial note on a draft, excluded from the claim graph).
 
 ```python
-search(kind="finding", tags=["TAPROOT:claim"])  # every claim hub
+search {"t": "finding", "tags": ["TAPROOT:claim"]}  # every claim hub
 ```
 
 Claim hubs surface in the **default** `finding` search — no `status=`
@@ -441,14 +405,14 @@ or took an edge off, the line ends `· withheld 2 · removed 1`;
 `view='judgments'` lists each, newest first, with the judge's reason and
 the two setups it compared.
 
-`put(kind='finding', ...)` has distinct modes: `supporters=` (no `cited_in`/
+`create {"path": "finding/put"}` has distinct modes: `supporters=` (no `cited_in`/
 `wants=`) mints/converges a claim hub; `cited_in=` makes an ordinary
 chase-target finding, as above; `wants=`+`provenance=` mints an
 acquisition-mode finding (above). Explicit `hypothesis=True` is the separate
 conjecture workflow in [[precis-read-for-question]] Step 6; it carries motivation,
 not grounding evidence. Mixing modes errors. A hub is
 citable by its finding handle, `[fi<id>]`, the same handle you'd
-`get(id='fi42')` with; a bare `pub_id` also works as a get id — handy
+`get {"path": "finding/get", "id": "fi42"}` with; a bare `pub_id` also works as a get id — handy
 when all you hold is the placeholder token from a citation. Full mint
 contract, the `pub_id`/dedup semantics, evidence attach, and the
 living-citation pin grammar (`[fi<id>>pa5,pc293]`, `[fi<id>+pa5]`):
@@ -456,7 +420,7 @@ living-citation pin grammar (`[fi<id>>pa5,pc293]`, `[fi<id>+pa5]`):
 
 ## Preview and apply a directed claim mint {write}
 
-Call `put(kind='finding', mode='directed_mint', args={...})` with
+Call `create {"path": "finding/put", "mode": "directed_mint"}` with
 `proposed=` (the claim) and `source_handle=` (a live paper, patent,
 EDGAR, or datasheet body chunk) in `args`. Optional `demand=` records
 the requesting task handle. Review the preview's qualification, quote,
@@ -469,7 +433,7 @@ re-qualify against the live passage and apply placement. See
 Keep project claims in linked memories or a bound draft first. Compile/export
 only when requested. This is the standalone `precis resolve` CLI for explicit
 `.tex`/`.md` exports — it cites by base32 `[<pub_id>]`. It does not apply
-inside a `kind='draft'` document, where you cite a finding by its
+inside a `draft` document, where you cite a finding by its
 `[fi<id>]` handle instead (see `precis-draft-help`); the two surfaces
 don't interoperate.
 
@@ -495,8 +459,8 @@ unicode ⏳ for `*` on non-xetex/luatex engines.
 multi-cites the chase can't disambiguate. Pick the right one:
 
 ```python
-edit(kind="finding", id=42, args={"pick_candidate": "miller23a"})
-edit(kind="finding", id=42, args={"pick_candidate": 42})  # or by ref_id
+create {"path": "finding/edit", "id": 42, "pick_candidate": "miller23a"}
+create {"path": "finding/edit", "id": 42, "pick_candidate": 42}  # or by ref_id
 ```
 
 Add `dry_run=True` to preview a pick: it names the picked and the
@@ -508,7 +472,7 @@ writes nothing. `'self'` (below) has no preview and rejects `dry_run`.
 Read the live status before choosing `pick_candidate='self'`:
 
 ```python
-get(kind="finding", id="fi42")
+get {"path": "finding/get", "id": "fi42"}
 ```
 
 Use `'self'` only when the finding is `STATUS:dead_chain`, its chain
@@ -518,12 +482,7 @@ the finding to `STATUS:established`. `reason=` records the evidence
 for this close-out as `meta.close_out_reason`:
 
 ```python
-edit(
-    kind="finding",
-    id=42,
-    reason="held paper chunk states the figure; dead_chain stale",
-    args={"pick_candidate": "self"},
-)
+create {"path": "finding/edit", "id": 42, "reason": "held paper chunk states the figure; dead_chain stale", "pick_candidate": "self"}
 ```
 
 For `STATUS:established`, no chase close-out is needed. For
@@ -544,9 +503,8 @@ flowing prose) rewrites in place, same anchored grammar as the file
 kinds:
 
 ```python
-edit(kind="finding", id="fi42", find="overreaching clause", text="hedged clause")
-edit(kind="finding", id="fi42", mode="replace", text="…whole new body…",
-     reason="clause overstated the scope")
+create {"path": "finding/edit", "id": "fi42", "find": "overreaching clause", "text": "hedged clause"}
+create {"path": "finding/edit", "id": "fi42", "mode": "replace", "text": "…whole new body…", "reason": "clause overstated the scope"}
 ```
 
 `find`/`text` plus `before=`/`after=`/`match=`/`nth=` anchors;
@@ -562,7 +520,7 @@ written. A
 reword it through `title=` (below), which keeps `refs.title`, the chunk
 and the `pub_id` in sync.
 
-**`edit(kind='finding', ...)` accepts exactly one of** a body edit
+**`create {"path": "finding/edit"}` accepts exactly one of** a body edit
 (`find=`/`text=` with `mode='find-replace'|'replace'`) | `pick_candidate=`
 (above) | `title=` | `meta={'scope': {...}}` | `unacquirable_note=` |
 `testable_by=`/`motivation=` — passing more than one errors
@@ -594,12 +552,7 @@ stays as is. Unsupported keys and non-string writer values raise
 ## Merge a duplicate claim hub
 
 ```python
-edit(
-    kind="finding",
-    id="fi<dup>",  # the hub that retires
-    args={"merge_into": "fi<survivor>", "reason": "same claim, minted twice"},
-    dry_run=True,  # the plan; drop it to apply
-)
+create {"path": "finding/edit", "id": "fi<dup>", "merge_into": "fi<survivor>", "reason": "same claim, minted twice", "dry_run": true}  # the hub that retires; the plan; drop it to apply
 ```
 
 Evidence edges and draft `[fi<dup>]` cites move to the survivor and the
@@ -616,15 +569,8 @@ undigitized source is legitimately citeable despite no digital copy being
 obtainable:
 
 ```python
-edit(kind="finding", id=42, args={"unacquirable_note": "print-only 1962 monograph"})
-edit(
-    kind="finding",
-    id=42,
-    args={
-        "unacquirable_note": "abstract states the figure",
-        "unacquirable_mode": "abstract",
-    },
-)
+create {"path": "finding/edit", "id": 42, "unacquirable_note": "print-only 1962 monograph"}
+create {"path": "finding/edit", "id": 42, "unacquirable_note": "abstract states the figure", "unacquirable_mode": "abstract"}
 ```
 
 `unacquirable_mode=` picks the trust state: `'abstract'` → **Ⓐ** (the
@@ -658,7 +604,7 @@ control on its `/claim/<head>` web page.
 Everything above is outbound: X cites Y, chase it down to Y's
 supporting chunk. The inbound pass (dark behind the
 `inbound_chase.enabled` settings flag, flippable via
-`put(kind='job', id='/settings')` after your explicit confirmation per
+`create {"path": "job/put", "id": "/settings"}` after your explicit confirmation per
 `precis-job-observe-help`; a per-host service_config priority stays
 the operator's stop) runs the other
 direction — once a paper has been read, it exhaustively
@@ -676,7 +622,7 @@ A machine writer (a gardener/mesher/scout pass, any run under a
 `generated`/`computed` trust origin) annotates what it mints with
 **who produced it**: `meta={'model': '<model id>',
 'prompt_version': '<prompt>', 'run_id': '<run>', 'why': '<reason>'}`
-on `put(kind='finding')` merges into the new ref's meta. On a
+on `create {"path": "finding/put"}` merges into the new ref's meta. On a
 dedup converge no row is minted, so the annotation rides the run's
 **observation edge** instead: the hub door writes a `considered`
 link from the run's scope to the matched hub — verdict `useful`,
@@ -695,7 +641,7 @@ env-attributed agentlog — so a memory-scoped verdict still knows
 its writer. The edge shares the converge's transaction: a failed
 observation write fails the put outright rather than dropping the
 run's reason silently. The same annotation gates machine-written
-*edges* (`link` calls under a writer context): evidence pins in
+*edges* (`finding/link` calls under a writer context): evidence pins in
 `meta.evidence` plus `meta.{model,prompt_version,run_id,why}` — the
 admission rules and which rels are human-only are in
 [[precis-link-help]] §Machine-written edges.
@@ -711,4 +657,4 @@ admission rules and which rels are human-only are in
 
 ## Bound the result shape
 
-`search(kind='finding', q='catalysis', view='index')` lists one title, fi handle and STATUS per line, in the same order as the default search.
+`search {"t": "finding", "q": "catalysis", "view": "index"}` lists one title, fi handle and STATUS per line, in the same order as the default search.

@@ -8,7 +8,7 @@ answers:
   - should the section be called "AI disclosure"?
   - where does a model's credit go — contribution statement or acknowledgements?
   - how do I find out which models touched a draft?
-applies-to: get/search (kind='draft'|'agentlog'|'llm'|'finding'), edit (kind='draft')
+applies-to: draft/get, agentlog/get, llm/get, finding/get, search t="draft"|"agentlog"|"llm"|"finding", draft/edit
 tags: [drafting]
 kinds: [draft, agentlog, llm]
 status: active
@@ -96,8 +96,8 @@ In a draft a citation is a `[fi<id>]` finding hub, never a typed DOI
 the hub ([[precis-cite-paper-help]]):
 
 ```python
-put(kind="paper", args={"doi": "10.5281/zenodo.22863181"})  # idempotent request
-# once ingested: put(kind="finding", title="<claim>", args={"supporters": [{"paper": "pa<id>", "source_handle": "pc<id>"}]})
+create {"path": "paper/put", "doi": "10.5281/zenodo.22863181"}  # idempotent request
+# once ingested: create {"path": "finding/put", "title": "<claim>", "supporters": [{"paper": "pa<id>", "source_handle": "pc<id>"}]}
 ```
 
 Copy `pa<id>` / `pc<id>` from search output. A software record has no
@@ -111,8 +111,8 @@ the background. No `agentlog` run names them, so add one line each:
 
 | Model | Role | Where to read it |
 |---|---|---|
-| summariser | wrote the passage summaries that search displays | `get(kind='llm', id='op:llm_summarize', view='stats')` — the by-model split |
-| embedder | computed the vectors behind semantic search; generates no text | the Embedder block of `get(kind='skill', id='precis-status')` |
+| summariser | wrote the passage summaries that search displays | `get {"path": "llm/get", "id": "op:llm_summarize", "view": "stats"}` — the by-model split |
+| embedder | computed the vectors behind semantic search; generates no text | the Embedder block of `get {"path": "skill/get", "id": "precis-status"}` |
 | claim drafting | drafted the claim hubs the draft cites | the hub's `trust:` line; "unstamped" means unrecorded |
 
 The per-op stats view maps a source to its models (gr725421 fixed it):
@@ -133,12 +133,11 @@ draft says when the export will generate one.
 Never write a model name from memory. Read it from the records.
 
 ```python
-get(kind='draft', id='<slug>', view='links',
-    args={'rel': 'touched', 'of_kind': 'agentlog'})  # just the agentlog edges
-get(kind='agentlog', id=42)                    # one run: meta.model, meta.source, prompt, owning todo/job
-get(kind='agentlog', id='/recent')             # recent runs, newest first
-get(kind='llm', id='<model-slug>')             # catalog card: exact model facts for the version string
-get(kind='draft', id='dc<id>', view='fisheye+1hop')  # one chunk with what it references
+get {"path": "draft/get", "id": "<slug>", "view": "links", "rel": "touched", "of_kind": "agentlog"}  # just the agentlog edges
+get {"path": "agentlog/get", "id": 42}                    # one run: meta.model, meta.source, prompt, owning todo/job
+get {"path": "agentlog/get", "id": "/recent"}             # recent runs, newest first
+get {"path": "llm/get", "id": "<model-slug>"}             # catalog card: exact model facts for the version string
+get {"path": "draft/get", "id": "dc<id>", "extent": "fisheye+1hop"}  # one chunk with what it references
 ```
 
 Always pass the `rel`/`of_kind` filters on a draft's links view — the
@@ -149,7 +148,7 @@ rejected at the verb — `kind` is reserved; the endpoint-kind filter is
 
 **Roll up the models.** The filtered links view is the provenance helper:
 each `agentlog:<id>` row is one run that touched the draft. Get each
-listed run (`get(kind='agentlog', id=<n>)`), take `meta.model` (+ the
+listed run (`get {"path": "agentlog/get", "id": "<n>"}`), take `meta.model` (+ the
 run's timestamp/source), and roll up **distinct models with a count of
 runs and the first/last dates** — that map, not prose guesses, is the
 per-model line list for the contributions statement. A run's
@@ -162,7 +161,7 @@ from the `llm` card before writing it.
   card ([[precis-llm-help]]) and the run's job.
 - Edits made through an MCP session leave no `agentlog` run — the
   writer stamp sits on `chunk_events.source.writer` instead (gr725421;
-  `args={'writer': {'model': …}}` on put/edit, plus the client's
+  `"writer": {"model": "<model>"}` on put/edit, plus the client's
   declared model; an unnamed session gets a one-time nudge on draft
   writes). The generated export section rolls those up; to read
   them directly, query `chunk_events` on the draft's chunks.

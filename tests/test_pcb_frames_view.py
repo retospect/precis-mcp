@@ -54,7 +54,7 @@ def test_summary_lists_run_and_bound_counts(store: Store, tmp_path: Path) -> Non
     body = h.get(id="tb", view="frames").body
     assert f"{len(doc['frames'])} frames" in body
     assert "bound entities: 1 parts, 1 nets" in body
-    assert "args={'refdes'" in body
+    assert '"refdes"' in body
 
 
 def test_refdes_answers_its_maker_chain(store: Store, tmp_path: Path) -> None:

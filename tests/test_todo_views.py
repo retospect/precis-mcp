@@ -14,6 +14,7 @@ import pytest
 
 from precis.dispatch import Hub
 from precis.handlers.todo import TodoHandler
+from precis.mcpd.verbcall import render_verb
 from precis.store import Store
 
 
@@ -792,8 +793,8 @@ def test_search_view_queue_hint_names_the_working_spellings(
 
     with pytest.raises(Unsupported, match="unknown view") as ei:
         handler.search(view="queue")
-    assert "view='active'" in (ei.value.next or "")
-    assert "id='/queue'" in (ei.value.next or "")
+    assert 'search {"t": "todo", "view": "active"}' in (ei.value.next or "")
+    assert 'get {"path": "todo/get", "id": "/queue"}' in (ei.value.next or "")
 
 
 def test_search_view_open_hint_names_active(handler: TodoHandler) -> None:
@@ -803,7 +804,7 @@ def test_search_view_open_hint_names_active(handler: TodoHandler) -> None:
 
     with pytest.raises(Unsupported, match="unknown view") as ei:
         handler.search(view="open")
-    assert "view='active'" in (ei.value.next or "")
+    assert 'search {"t": "todo", "view": "active"}' in (ei.value.next or "")
 
 
 def test_search_view_recent_hint_names_the_path(handler: TodoHandler) -> None:
@@ -812,7 +813,7 @@ def test_search_view_recent_hint_names_the_path(handler: TodoHandler) -> None:
 
     with pytest.raises(Unsupported, match="unknown view") as ei:
         handler.search(view="recent")
-    assert "id='/recent'" in (ei.value.next or "")
+    assert 'get {"path": "todo/get", "id": "/recent"}' in (ei.value.next or "")
 
 
 def test_get_with_search_view_redirects_to_search(handler: TodoHandler) -> None:
@@ -822,7 +823,7 @@ def test_get_with_search_view_redirects_to_search(handler: TodoHandler) -> None:
 
     with pytest.raises(BadInput, match="search view") as ei:
         handler.get(view="projects")
-    assert "search(kind='todo', view='projects')" in (ei.value.next or "")
+    assert 'search {"t": "todo", "view": "projects"}' in (ei.value.next or "")
     # doable too (another search-only view)
     with pytest.raises(BadInput, match="search view"):
         handler.get(view="doable")
@@ -895,7 +896,7 @@ def test_eye_cut_marker_names_the_body_view(handler: TodoHandler) -> None:
     rid = _id_of(r.body)
     eye = handler.get(id=rid, view="fisheye").body
     assert "… cut:" in eye
-    assert f"get(kind='todo', id='td{rid}', view='body')" in eye
+    assert f"{render_verb('get', 'todo', id=f'td{rid}', view='body')}" in eye
 
 
 def test_fitted_default_card_names_the_body_view(
@@ -911,7 +912,7 @@ def test_fitted_default_card_names_the_body_view(
     body, is_error = rt.dispatch_with_status("get", {"kind": "todo", "id": rid})
     assert is_error is False
     assert "… truncated: showing" in body
-    assert f"get(kind='todo', id={rid}, view='body')" in body
+    assert f"{render_verb('get', 'todo', id=rid, view='body')}" in body
 
 
 # ── view='scratch' (gr605672) ────────────────────────────────────────
@@ -1032,7 +1033,7 @@ def test_raw_view_caps_the_links_section(handler: TodoHandler) -> None:
         handler.link(id=rid, target=f"todo:{_id_of(leaf.body)}")
     out = handler.get(id=rid, view="raw")
     assert "Links (20 of 30):" in out.body
-    assert "view='links'" in out.body
+    assert f"{render_verb('get', 'todo', id=f'td{rid}', view='links')}" in out.body
 
 
 def test_raw_view_in_unknown_view_options(handler: TodoHandler) -> None:
@@ -1176,7 +1177,7 @@ def test_get_unknown_view_names_the_todo_get_views(handler: TodoHandler) -> None
         and "raw" in options
     )
     nxt = str(exc.value.next)
-    assert "get(kind='todo'" in nxt and "search(kind='todo'" in nxt
+    assert 'get {"path": "todo/get"' in nxt and 'search {"t": "todo"' in nxt
 
 
 def test_get_search_view_still_redirects_to_search(handler: TodoHandler) -> None:
@@ -1271,7 +1272,7 @@ def test_attention_view_empty_when_nothing_pending(
 ) -> None:
     out = handler.search(view="attention")
     assert "no todos need attention" in out.body
-    assert "view='doable'" in out.body
+    assert 'search {"t": "todo", "view": "doable"}' in out.body
 
 
 def test_attention_view_lists_ask_user_leaves(
@@ -1510,6 +1511,18 @@ def _dispatch(handler: TodoHandler) -> Any:
     return _call
 
 
+def _hint_args(hint: str) -> dict[str, Any]:
+    """Keyword arguments of one advertised call, in the handler's words."""
+    from tests.hintcheck import parse_hint
+
+    return parse_hint(hint)[1]
+
+
+def _hint_id(hint: str) -> str:
+    """The id a hint addresses, as the bare number."""
+    return str(_hint_args(hint).get("id")).removeprefix("td")
+
+
 def test_projects_hint_round_trips(handler: TodoHandler) -> None:
     """``render_projects``'s ``get(...view='tree')`` hint used to advertise
     a bareword ``id=N``; it now interpolates the first listed project's id."""
@@ -1525,9 +1538,9 @@ def test_projects_hint_round_trips(handler: TodoHandler) -> None:
     root_id = _id_of(root.body)
     out = handler.search(view="projects")
     hints = assert_hints_round_trip(out.body, _dispatch(handler), whole_body=True)
-    tree_hints = [h for h in hints if "view='tree'" in h]
+    tree_hints = [h for h in hints if _hint_args(h).get("view") == "tree"]
     assert tree_hints, f"expected a view='tree' hint: {hints!r}"
-    assert f"id={root_id}" in tree_hints[0]
+    assert _hint_id(tree_hints[0]) == str(root_id)
 
 
 def test_strategic_hint_round_trips(handler: TodoHandler) -> None:
@@ -1540,9 +1553,9 @@ def test_strategic_hint_round_trips(handler: TodoHandler) -> None:
     handler.put(text="A tactical child.", parent_id=root_id)
     out = handler.search(view="strategic")
     hints = assert_hints_round_trip(out.body, _dispatch(handler), whole_body=True)
-    tree_hints = [h for h in hints if "view='tree'" in h]
+    tree_hints = [h for h in hints if _hint_args(h).get("view") == "tree"]
     assert tree_hints, f"expected a view='tree' hint: {hints!r}"
-    assert f"id={root_id}" in tree_hints[0]
+    assert _hint_id(tree_hints[0]) == str(root_id)
 
 
 def test_doable_hints_round_trip(handler: TodoHandler) -> None:
@@ -1558,10 +1571,10 @@ def test_doable_hints_round_trip(handler: TodoHandler) -> None:
     leaf_id = _id_of(leaf.body)
     out = handler.search(view="doable")
     hints = assert_hints_round_trip(out.body, _dispatch(handler), whole_body=True)
-    assert any(f"id={leaf_id}" in h for h in hints), hints
+    assert any(_hint_id(h) == str(leaf_id) for h in hints), hints
     claim_hints = [h for h in hints if "claimed-by" in h]
     assert claim_hints, f"expected a claimed-by hint: {hints!r}"
-    assert f"id={leaf_id}" in claim_hints[0]
+    assert _hint_id(claim_hints[0]) == str(leaf_id)
     assert "<self>" in claim_hints[0]  # still a template — see next test
 
 
@@ -1593,7 +1606,7 @@ def test_ask_user_hints_round_trip(handler: TodoHandler) -> None:
     ask_id = _id_of(ask.body)
     out = handler.search(view="ask-user")
     hints = assert_hints_round_trip(out.body, _dispatch(handler), whole_body=True)
-    assert any(f"id={ask_id}" in h for h in hints), hints
+    assert any(_hint_id(h) == str(ask_id) for h in hints), hints
 
 
 def test_attention_hints_round_trip_and_child_failed_uses_real_tag_value(
@@ -1615,7 +1628,7 @@ def test_attention_hints_round_trip_and_child_failed_uses_real_tag_value(
     hints = assert_hints_round_trip(out.body, _dispatch(handler), whole_body=True)
     cf_hints = [h for h in hints if "child-failed" in h]
     assert cf_hints, f"expected a child-failed removal hint: {hints!r}"
-    assert f"id={rid}" in cf_hints[0]
+    assert _hint_id(cf_hints[0]) == str(rid)
     # The bare job id (as producers write it), not the ``jb4711`` handle.
     assert "child-failed:4711" in cf_hints[0]
     assert "jb4711" not in cf_hints[0]
@@ -1664,7 +1677,7 @@ def test_open_path_aliases_active_with_deprecation_pointer(
     out = handler.get(id="/open")
     assert "alias survivor" in out.body
     assert "deprecated alias" in out.body
-    assert "view='active'" in out.body
+    assert 'search {"t": "todo", "view": "active"}' in out.body
 
 
 def test_blocked_path_aliases_the_tree_aware_view(handler: TodoHandler) -> None:
@@ -1674,7 +1687,7 @@ def test_blocked_path_aliases_the_tree_aware_view(handler: TodoHandler) -> None:
     handler.tag(id=rid, add=["STATUS:blocked"])
     out = handler.get(id="/blocked")
     assert "stuck leaf" in out.body
-    assert "view='blocked'" in out.body  # deprecation pointer
+    assert 'search {"t": "todo", "view": "blocked"}' in out.body  # deprecation pointer
 
 
 # ── gr453861: executor todo with no minted child ──────────────────

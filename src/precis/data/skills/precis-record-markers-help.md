@@ -74,7 +74,7 @@ the containing record's:
 
 ```text
 <quote src=gr716214>
-## gr716214: put(kind='memory' …
+## gr716214: memory/put …
 tags: STATUS:open
 </quote gr716214>
 ```

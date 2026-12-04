@@ -10,7 +10,7 @@ answers:
   - how do I check for a near-duplicate hub before minting a new one?
   - the paper calls it X but my claim says Y — what do I quote?
   - what does the unsupported-term advisory mean and how do I clear it?
-applies-to: put(kind='finding') hub-authoring door; precis taproot mint (CLI equivalent)
+applies-to: finding/put hub-authoring door; precis taproot mint (CLI equivalent)
 status: active
 tags: workflow, design
 kinds: finding
@@ -102,7 +102,7 @@ demonstrated — do not force it into a claim hub and go looking for a
 paper that props it up. That is the failure mode: search a corpus this
 size hard enough and something supports almost any proposition.
 
-Mint it as what it is: `put(kind='finding', args={'hypothesis': True, …})` with
+Mint it as what it is: `create {"path": "finding/put", "hypothesis": true}` with
 `motivation=` (the inferential leap) and `testable_by=` (the experiment
 that would settle it). A hypothesis hub carries **no evidence edges by
 type** — motivation replaces grounding, and `motivated-by` edges point at
@@ -132,8 +132,7 @@ source paragraph. The bar is therefore stricter than for an inline citation.
     "However", "Also" all point at prose the hub won't carry (e.g.
     "Subsequent DFT-D3 calculations reduced…" — subsequent to what?).
     Inline the referent ("Compared to X, …") or drop the connective.
-  - Fixing one found later: `edit(kind='finding', id='fi<id>',
-    title='<self-contained rewording>')` retitles the hub in place.
+  - Fixing one found later: `create {"path": "finding/edit", "id": "fi<id>", "title": "<self-contained rewording>"}` retitles the hub in place.
 - **A world-claim.** About materials, results, mechanisms — never about the
   literature's habits, the paper's own structure ("we will discuss…"), or a
   bare pointer ("see [12]").
@@ -159,7 +158,7 @@ source paragraph. The bar is therefore stricter than for an inline citation.
 - **Ground on the primary, not the proxy.** If the grounding passage
   attributes the fact onward ("Ganji et al. [15] showed…"), that passage
   is testimony, not the source. Search the corpus for the primary
-  (`search(kind='paper', author='…')`); if held, attach a chunk of it as
+  (`search {"t": "paper", "author": "…"}`); if held, attach a chunk of it as
   the supporter — seniority then derives it as originator automatically
   — and keep the citing passage as corroborator. If not held, it's a
   chase-finding candidate (`precis-finding-help`), not a hub grounding.
@@ -200,8 +199,7 @@ consensus-verified, never widened and not publishable as nanopubs — see
   grounding is fine for a definition/existence claim; a measurement,
   calculation or mechanism claim grounded only on an abstract/intro
   chunk also wants the body passage carrying its specifics attached —
-  `hub_refine`'s job when enabled, else `link(kind='finding',
-  rel='corroborates', target='pc<id>')` manually.
+  `hub_refine`'s job when enabled, else `create {"path": "finding/link", "rel": "corroborates", "target": "pc<id>"}` manually.
 - **Notation.** Claim sentences render as plain text (list views, page
   titles, MCP output) — write formulas with UTF-8 sub/superscripts and
   symbols (`C₆₀`, `g-C₃N₄`, `≈10⁴ cm² V⁻¹ s⁻¹`, `μB`), never TeX
@@ -246,8 +244,7 @@ hub (`fi<N>`) and its sentence, with three options:
 - **attach** — re-put the same call with `dedup='attach:fi<N>'`: your
   supporters become evidence on that hub (right when it already states
   your claim, or yours is an atomic piece of its compound).
-- **refine** — reword the neighbour (`edit(kind='finding', id='fi<N>',
-  title=...)`) so the two stay distinct, then re-put. Not offered once the
+- **refine** — reword the neighbour (`create {"path": "finding/edit", "id": "fi<N>", "title": "<title>"}`) so the two stay distinct, then re-put. Not offered once the
   neighbour's nanopub row is past `candidate`; the error says so.
 - **force** — re-put with `dedup='force'`: mints anyway and records
   `meta.dedup_override={neighbour, verdict, reason}` for the reviewer.
@@ -271,8 +268,7 @@ still use the LLM router. An identical re-put
 refused. Cost per put: up to 6 extra MEDIUM dedup calls and up to 9
 containment calls, typically 0–3.
 
-Found two already-minted hubs that are the same claim? `get(kind='finding',
-id='fi<winner>', view='merge-plan', args={'loser': 'fi<loser>'})` shows
+Found two already-minted hubs that are the same claim? `get {"path": "finding/get", "id": "fi<winner>", "view": "merge-plan", "loser": "fi<loser>"}` shows
 the dry-run plan for collapsing the loser into the winner: edges
 repointed, edges dropped as redundant (and the winner edge each collides
 with), self-loops dropped, and `can_merge` with the refusal reason (a
@@ -301,8 +297,8 @@ also found them. A confirmed match attaches automatically. When placement
 returns `new`, a near-duplicate found by the containment check causes
 a refusal unless you force the mint. Attach explicitly with
 `dedup='attach:fi<N>'`; force
-with `dedup='force'` (both ride in `args=` on the put, e.g.
-`args={'dedup': 'force'}`). A force can still merge into a fresh own
+with `dedup='force'` (both are arguments of `finding/put`, e.g.
+`"dedup": "force"`). A force can still merge into a fresh own
 hub, and files a review todo.
 
 **Mint waves.** Readers only propose hubs; a single root agent mints and
@@ -313,7 +309,7 @@ mints unjudged (`dedup_override` verdict `'unjudged'`, see force above),
 so forcing through a long outage can mint duplicates: pause the wave.
 
 **Transient errors.** "connection closed" on a put may have landed: read
-back (`search(kind='finding', ...)`) before retrying. A LockNotAvailable
+back (`search {"t": "finding"}`) before retrying. A LockNotAvailable
 clears on one retry.
 
 ## Search before you mint — strengthen, don't duplicate
@@ -341,7 +337,7 @@ defect-pair claim, minted independently and never merged.
 Before every mint, search the claim sentence you are about to write:
 
 ```python
-search(kind="finding", q="<the claim sentence>", status="*", mode="semantic")
+search {"t": "finding", "q": "<the claim sentence>", "status": "*", "mode": "semantic"}
 ```
 
 With `status=` omitted, the search returns every claim hub, whatever its
@@ -357,24 +353,26 @@ given in the response. If a search returns nothing on a topic the corpus
 plainly covers, round-trip a hub you know exists before trusting the empty
 result.
 
-Then judge each near hit:
+## Judge each near hit — attach, reword, refine, dispute, merge
+
+After the search in "Search before you mint", judge each near hit:
 
 - **Same claim, same scope** → *don't mint*. Attach your evidence to the
-  hub that exists: `link(kind='finding', id='fi<existing>',
-  rel='corroborates', target='pc<your chunk>')`. One hub with three
+  hub that exists: `create {"path": "finding/link", "id": "fi<existing>", "rel": "corroborates", "target": "pc<your chunk>"}`. One hub with three
   independent groundings outweighs three hubs with one each — the
   strengthening move, and **the default outcome, not the exception**.
 - **Same claim, grounded only ref-level** → attach your `pc<id>` passage,
   sharpening it from paper-level to passage-level grounding.
 - **Same claim, your wording is better** → reword in place
-  (`edit(kind='finding', id='fi<existing>', title=…)`; keeps the old
+  (`create {"path": "finding/edit", "id": "fi<existing>", "title": "<title>"}`; keeps the old
   `pub_id` as an alias, evidence untouched), then attach.
 - **Different scope, or your source carries a quantity bound the
-  existing hub lacks** → mint, then `link(rel='refines')` to the
-  coarser one.
+  existing hub lacks** → mint, then
+  `create {"path": "finding/link", "id": "fi<new>", "target": "fi<existing>", "rel": "refines"}`
+  to the coarser one.
 - **Your source disagrees with the existing hub's number** → mint, and
-  `link(rel='disputes')`. Never silently restate someone else's
-  quantity.
+  `create {"path": "finding/link", "id": "fi<new>", "target": "fi<existing>", "rel": "disputes"}`.
+  Never silently restate someone else's quantity.
 - **Two existing hubs are near-duplicates of each other** → merge rather
   than adding a third.
 
@@ -418,14 +416,7 @@ passage. `cited_in=` and `wants=`+`provenance=` register findings for
 sourcing (see [[precis-finding-help]]). Mixing modes errors.
 
 ```python
-put(
-    kind="finding",
-    title="Pd/C catalyzes Suzuki coupling at room temperature.",
-    args={
-        "scope": {"material": "Pd/C"},
-        "supporters": [{"paper": "pa5", "source_handle": "pc293"}],
-    },
-)  # -> "claim hub fi<id> …" — cite it as [fi<id>]
+create {"path": "finding/put", "title": "Pd/C catalyzes Suzuki coupling at room temperature.", "scope": {"material": "Pd/C"}, "supporters": [{"paper": "pa5", "source_handle": "pc293"}]}  # -> "claim hub fi<id> …" — cite it as [fi<id>]
 ```
 
 `supporters` is a list of `{paper, role, source_handle}`: `paper` is the
@@ -440,12 +431,12 @@ different supporting passages as separate supporters (same `paper`,
 different `source_handle`) to attach the whole set. Mints the hub (or
 converges onto an existing one for identical claim content, via the
 content-hash `pub_id`) and attaches each supporter's evidence edge
-idempotently — a re-`put` of the same spec attaches nothing twice (the
+idempotently — a repeated `finding/put` of the same spec attaches nothing twice (the
 dedup key includes the grounding chunk). Cite the resulting `[fi<id>]`
 afterward.
 
-`tags=`, `link=` and `rel=` on the same `put` are written with the hub —
-no follow-up `tag` or `link` call. They land on the hub the response
+`tags=`, `link=` and `rel=` on the same `finding/put` are written with the hub —
+no follow-up `finding/tag` or `finding/link` call. They land on the hub the response
 names, which on a converge is the matched hub; the response's
 `applied to fi<id>: …` line says which. A bare `link=` takes `cites`.
 `rel='refines'|'explains'|'disputes'|'conjunct-of'` needs a claim hub as
@@ -458,7 +449,7 @@ a suggestion.** A fresh mint appends
 `mint-preflight will REFUSE these (reword before approve)` whenever the
 sentence names no epistemic mode (`no-epistemic-mode`) or runs past 250
 chars (`over-long`): both hard-block approve, so reword immediately
-(`edit(kind='finding', id='fi<id>', title=...')`) instead of leaving a
+(`create {"path": "finding/edit", "id": "fi<id>", "title": "<title>"}`) instead of leaving a
 hub that fails every preflight as written. The
 `lint (advisory, hub already minted)` block beneath is softer —
 notation and scope flags the reviewer also sees, nothing more.
@@ -469,9 +460,9 @@ Query the whole corpus for the passage that carries this claim's
 specifics, then ground the edge on what you read:
 
 ```python
-search(kind="paper", q="<the claim's most distinctive phrase>")
-search(kind="paper", q="<claim terms> <the technique you'd expect>")
-get(id="pc<id>")  # read it before you attach it — excerpts are clipped
+search {"t": "paper", "q": "<the claim's most distinctive phrase>"}
+search {"t": "paper", "q": "<claim terms> <the technique you'd expect>"}
+get {"path": "paper/get", "id": "pc<id>"}  # read it before you attach it — excerpts are clipped
 ```
 
 Two queries, because the passage naming a *method* often doesn't repeat
@@ -484,14 +475,7 @@ not after.
 ## Qualify a proposed claim against one passage {write}
 
 ```python
-put(
-    kind="finding",
-    mode="directed_mint",
-    args={
-        "proposed": "The reported treatment reduced wear under dry conditions.",
-        "source_handle": "pc293",
-    },
-)
+create {"path": "finding/put", "mode": "directed_mint", "proposed": "The reported treatment reduced wear under dry conditions.", "source_handle": "pc293"}
 ```
 
 Use a live body chunk handle from a paper (`pc`), patent (`pk`), EDGAR
@@ -535,13 +519,12 @@ fires and the term is the paper's own coinage:
 1. Find where the paper first uses the label — the definition is at
    first use, often a figure caption or the methods opening. Search on
    the label, not the claim wording:
-   `search(kind='paper', q='<label>', scope='pa<id>')`, then read the
-   hit (`get(id='pc<id>')`). Search, don't scan: the same paper may
+   `search {"t": "paper", "q": "<label>", "scope": "pa<id>"}`, then read the
+   hit (`get {"path": "paper/get", "id": "pc<id>"}`). Search, don't scan: the same paper may
    write `$C_{60}$` in one passage and `C60` in another.
 2. Attach that passage as a further grounding of the same paper —
    another supporter entry with the same `paper` and the defining
-   `source_handle`, or `link(kind='finding', id='fi<id>',
-   rel='corroborates', target='pc<id>')` on an existing hub.
+   `source_handle`, or `create {"path": "finding/link", "id": "fi<id>", "rel": "corroborates", "target": "pc<id>"}` on an existing hub.
 3. Re-run the dry-run; the advisory clears once the defining passage is
    in the grounding set.
 
@@ -587,7 +570,7 @@ precis taproot mint --dry-run --spec spec.json  # resolve + report, write nothin
 ```
 
 `spec.json` is a JSON array of `{sentence, scope, supporters}` — same
-shape as the `put()` call above, one entry per claim.
+shape as the `finding/put` call above, one entry per claim.
 
 ## Change a hub that already exists — evidence, wording, sharpening, merging
 

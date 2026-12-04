@@ -9,7 +9,7 @@ answers:
   - how do I mark a todo as done?
   - how do I set the priority on a task?
   - how do I tag a todo with a project or topic?
-applies-to: get/search/put/edit/delete/tag/link (kind='todo')
+applies-to: todo/get, todo/put, todo/edit, todo/delete, todo/tag, todo/link, search
 status: active
 tags: verbs, workflow
 kinds: todo
@@ -27,28 +27,24 @@ Todos are work items in the store. The canonical address is the
 Follow [[precis-notation-canon]] §“Dates and source lines” when writing todo prose.
 
 ```python
-put(kind="todo", text="Review section 3 of abazari2024design.")
-put(kind="todo", text="Draft the abstract.", args={"prio": 3})
-put(
-    kind="todo",
-    text="Wait on reviewer feedback.",
-    tags=["project:precis-v2"],
-)
+create {"path": "todo/put", "text": "Review section 3 of abazari2024design."}
+create {"path": "todo/put", "text": "Draft the abstract.", "prio": 3}
+create {"path": "todo/put", "text": "Wait on reviewer feedback.", "tags": ["project:precis-v2"]}
 ```
 
 Server assigns the integer id and defaults to `STATUS:open`. Pass
-`args={'prio': N}` / `tags=` on `put` to set priority or project in one
+`"prio": "<N>"` / `tags=` on `todo/put` to set priority or project in one
 round-trip.
 
 ## Mint a plan from a template
 ## Which plan templates can I use?
 
 `mode='plan'` mints a fixed todo subtree. Supply the template name and
-its arguments in `args`; omit `title`, `text`, `tags`, and `link` because
+its arguments as plain arguments; omit `title`, `text`, `tags`, and `link` because
 the template supplies the nodes. Optional `parent_id` nests the root.
 
 ```python
-put(kind="todo", mode="plan", args={"template": "gripe-fix", "gripe_id": 123})
+create {"path": "todo/put", "mode": "plan", "template": "gripe-fix", "gripe_id": 123}
 ```
 
 | Template | Required args besides `template` | Optional args |
@@ -59,13 +55,13 @@ put(kind="todo", mode="plan", args={"template": "gripe-fix", "gripe_id": 123})
 | `hand-land` (internal; minted by `scripts/ship --factory-review`) | `title` | `summary`, `vendor`, `head` |
 | `slice-tree` | `section` | — |
 | `release-pass` | — | — |
-| `pr-intake` (internal only; unavailable via `put`) | — | — |
+| `pr-intake` (reads the PR from GitHub; refuses a PR that already has an intake plan) | `pr` | — |
 | `pcb-pipeline` | `board` | — |
 | `route-loop` | — | `iterations`, `after`, `context` |
 | `repo-batch` | `repo`, `slices` | `glue`, `bump` |
 
-`pr-intake` is minted automatically by PR polling; `put` cannot supply its
-required `pr` argument.
+`pr-intake` is minted automatically by PR polling; a hand call is
+`create {"path": "todo/put", "mode": "plan", "template": "pr-intake", "pr": 73}`.
 
 `gripe_id` is a numeric ID; `section` is a spec section address;
 `board` identifies a PCB. `repo-batch` adopts existing slice todos for
@@ -79,8 +75,7 @@ See [[precis-factory-submit-help]] for factory node shapes and submission.
 For your own title, details, tags and spec link, omit `mode`:
 
 ```python
-put(kind="todo", text="Implement the spec", body="Scope and acceptance checks…",
-    tags=["project:example"], link="me731878", rel="plan-of")
+create {"path": "todo/put", "text": "Implement the spec", "body": "Scope and acceptance checks…", "tags": ["project:example"], "link": "me731878", "rel": "plan-of"}
 ```
 
 This creates a plain todo with the spec edge; it does not mint a factory
@@ -90,30 +85,27 @@ subtree. For automatic execution use a template or the hand recipe in
 ## Comment on a todo
 
 ```python
-put(kind="todo", id=122, text="Blocked on the dataset; ETA Friday.")
+create {"path": "todo/put", "id": 122, "text": "Blocked on the dataset; ETA Friday."}
 ```
 
 `text=` on an existing todo appends a comment (the gripe idiom);
 `tags=`/`untags=` ride along in the same transaction — comment-then-close
-is one call: `put(kind='todo', id=122, text='done — pr merged',
-tags=['STATUS:done'])`; drop tags atomically with `untags=`, e.g.
-`put(kind='todo', id=122, text='answered', tags=['STATUS:done'],
-untags=['waiting-for:reto'])`. Tag-only changes use
-`tag(add=[...]/remove=[...])`. A list of asks takes ONE answer in one
-call — `put(kind='todo', id=[122, 124, 131], text='answer: <the one
-answer>', tags=['STATUS:done'], untags=['ask-user'])` appends the same
+is one call: `create {"path": "todo/put", "id": 122, "text": "done — pr merged", "tags": ["STATUS:done"]}`; drop tags atomically with `untags=`, e.g.
+`create {"path": "todo/put", "id": 122, "text": "answered", "tags": ["STATUS:done"], "untags": ["waiting-for:reto"]}`. Tag-only changes use
+`todo/tag` with `add=` / `remove=`. A list of asks takes ONE answer in one
+call — `create {"path": "todo/put", "id": [122, 124, 131], "text": "answer: <the one answer>", "tags": ["STATUS:done"], "untags": ["ask-user"]}` appends the same
 comment to every ask; each ask is checked on its own and a refusal (a
 lane-breaker / `release-review-wait:` / `approval` ask from a worker
-source) is named while the rest go through. A bare `get`
+source) is named while the rest go through. A bare `todo/get`
 shows the newest 3, older ones as one-liners — each newest comment longer
 than ~2500 characters is cut mid-text (head + tail, 2000-char budget) with
-a marker naming `args={'comment': K}` for the whole one; `spec:` / `brief:`
-work orders stay whole. `get(kind='todo', id=122, view='comments')` shows
-all, oldest first, paged whole — and selects: `args={'comments': 5}` the
-newest 5, `args={'comments': '3-7'}` a comment-number window,
-`args={'comment': 4}` one comment uncapped; on a bare get a selector reads
+a marker naming `"comment": "<K>"` for the whole one; `spec:` / `brief:`
+work orders stay whole. `get {"path": "todo/get", "id": 122, "view": "comments"}` shows
+all, oldest first, paged whole — and selects: `"comments": 5` the
+newest 5, `"comments": "3-7"` a comment-number window,
+`"comment": 4` one comment uncapped; on a bare get a selector reads
 as `view='comments'`. Use numbered comment headings to choose a window.
-An `args={'comment': K}` naming a number the todo does not have never
+An `"comment": "<K>"` naming a number the todo does not have never
 refuses (gr819217): the response names the miss and the valid span —
 the existing numbers instead when deleted comments left gaps — then
 shows the card on a bare get (the newest-3 / one-liner summary above),
@@ -129,9 +121,8 @@ reads alone via `view='body'` (title + untruncated `todo_body` — the call a
 `… cut:` marker names when the whole card can't fit). The ref's `meta`
 dict (workspace, llm_tier, op, …) reads via `view='meta'`.
 Hide a stale one with
-`delete(kind='todo', id=122, args={'comment': 2})` (`'restore': True` undoes it).
-Edit the details body in place with `edit(kind='todo', id=122,
-mode='find-replace', find='old', text='new')` (or `mode='insert'`).
+`destroy {"path": "todo/delete", "id": 122, "comment": 2}` (`"restore": true` undoes it).
+Edit the details body in place with `create {"path": "todo/edit", "id": 122, "mode": "find-replace", "find": "old", "text": "new"}` (or `mode='insert'`).
 
 ## Why did an automatic planner stop?
 
@@ -155,21 +146,20 @@ and clears the alert.
 ## Show me the queue
 
 ```python
-get(kind="todo")  # alias for /recent
-get(kind="todo", id="/recent")  # most recent 20, any status
-search(kind="todo", view="active")  # open + doing + blocked + paused (the queue)
-search(kind="todo", view="doing")  # in-progress only
-search(kind="todo", view="blocked")  # blocked-by links + STATUS:blocked
-search(kind="todo", view="done")  # completed
-search(kind="todo", view="flat")  # every live todo: id | status | parent | title (alias: 'index')
+get {"path": "todo/get"}  # alias for /recent
+get {"path": "todo/get", "id": "/recent"}  # most recent 20, any status
+search {"t": "todo", "view": "active"}  # open + doing + blocked + paused (the queue)
+search {"t": "todo", "view": "doing"}  # in-progress only
+search {"t": "todo", "view": "blocked"}  # blocked-by links + STATUS:blocked
+search {"t": "todo", "view": "done"}  # completed
+search {"t": "todo", "view": "flat"}  # every live todo: id | status | parent | title (alias: 'index')
 ```
 
-`get(kind='todo', id=[1, 2], view='titles')` returns full titles for a batch (≤50 ids, never cut; pages under ~20 KB with the unread ids as `next:`).
+`get {"path": "todo/get", "id": [1, 2], "view": "titles"}` returns full titles for a batch (≤50 ids, never cut; pages under ~20 KB with the unread ids as `next:`).
 
 (The old `id='/open'` `/queue` `/doing` `/blocked` `/done` paths still
-work as deprecated aliases of these views.) `get(kind='todo', id=N,
-q='…')` is find-in-ref — the matching passages inside one todo
-(`precis-get-help`). `get(kind='todo', id=N, extent='fisheye+1hop')`
+work as deprecated aliases of these views.) `get {"path": "todo/get", "id": "<N>", "q": "…"}` is find-in-ref — the matching passages inside one todo
+(`precis-get-help`). `get {"path": "todo/get", "id": "<N>", "extent": "fisheye+1hop"}`
 renders one todo plus its neighbourhood — the `— tree —` ring (parent,
 peers, children — `lone leaf` when it has none), `blocks`/`blocked-by`
 under `Dependencies:` and other link edges — the handoff view that
@@ -181,7 +171,7 @@ needs no full-tree walk
 ## How do I move a todo to doing?
 
 ```python
-tag(kind="todo", id=122, add=["STATUS:doing"])
+create {"path": "todo/tag", "id": 122, "add": ["STATUS:doing"]}
 ```
 
 `STATUS:` is closed-prefix and replaces atomically — setting a new
@@ -192,26 +182,26 @@ value removes the previous one. No separate remove needed.
 ## How do I close out a finished task?
 
 ```python
-tag(kind="todo", id=122, add=["STATUS:done"])
-tag(kind="todo", id=122, add=["STATUS:won't-do"])  # decided not to do it
-tag(kind="todo", id=[122, 123, 124], add=["STATUS:done"])  # several, one transaction
-put(kind="todo", id=122, text="done — what landed", tags=["STATUS:done"])  # comment + close, one call
+create {"path": "todo/tag", "id": 122, "add": ["STATUS:done"]}
+create {"path": "todo/tag", "id": 122, "add": ["STATUS:won't-do"]}  # decided not to do it
+create {"path": "todo/tag", "id": [122, 123, 124], "add": ["STATUS:done"]}  # several, one transaction
+create {"path": "todo/put", "id": 122, "text": "done — what landed", "tags": ["STATUS:done"]}  # comment + close, one call
 ```
 
-`id=[...]` (up to 50) also works on `get(kind='todo', id=[...])`, which
+`id=[...]` (up to 50) also works on `get {"path": "todo/get", "id": ["<id>"]}`, which
 returns one summary block per id instead of the full render; a single-id
-view maps over the batch (`get(kind='todo', id=[122, 123], view='comments')`).
+view maps over the batch (`get {"path": "todo/get", "id": [122, 123], "view": "comments"}`).
 
 ## Change priority
 ## Re-prioritise a todo
 ## Bump a todo to urgent
 
 ```python
-tag(kind="todo", id=141, prio=1)  # hottest — preempts the rotation
-tag(kind="todo", id=141, prio=8)  # cold
-tag(kind="todo", id=141, add=["PRIO:urgent"])  # alias for prio=1
-tag(kind="todo", id=141, add=["PRIO:3"])  # the number spelling — same axis
-put(kind="todo", text="Fix the gate.", args={"prio": 3})  # set at create
+create {"path": "todo/tag", "id": 141, "prio": 1}  # hottest — preempts the rotation
+create {"path": "todo/tag", "id": 141, "prio": 8}  # cold
+create {"path": "todo/tag", "id": 141, "add": ["PRIO:urgent"]}  # alias for prio=1
+create {"path": "todo/tag", "id": 141, "add": ["PRIO:3"]}  # the number spelling — same axis
+create {"path": "todo/put", "text": "Fix the gate.", "prio": 3}  # set at create
 ```
 
 Priority is the `prio` column (1..10, **lower = hotter**, default 5) —
@@ -229,12 +219,12 @@ card; an off-ladder number shows bare (`prio: 2`).
 ## How do I say this is blocked by another todo?
 
 ```python
-tag(kind="todo", id=141, add=["STATUS:blocked"])
-link(kind="todo", id=141, target="todo:158", rel="blocked-by")
-link(kind="todo", id=141, target="pa5", rel="blocked-by")
+create {"path": "todo/tag", "id": 141, "add": ["STATUS:blocked"]}
+create {"path": "todo/link", "id": 141, "target": "todo:158", "rel": "blocked-by"}
+create {"path": "todo/link", "id": 141, "target": "pa5", "rel": "blocked-by"}
 ```
 
-`STATUS:blocked` marks the state; `link(... rel='blocked-by')`
+`STATUS:blocked` marks the state; `todo/link` with `rel="blocked-by"`
 records what it's waiting on. Targets carry an explicit kind prefix
 (`todo:158`, `paper:<slug>`, `markdown:notes/x.md`). The edge sequences
 dispatch (gr656970): a todo with an open `blocked-by` target — a todo
@@ -242,7 +232,7 @@ or a gripe — is not dispatched by `plan_dispatch` until the blocker
 reaches a terminal STATUS, and a `run_slice` job already queued
 re-checks at claim, so a blocker linked after minting still holds the
 build. The blocked todo shows on the work board row as
-`after <handle>` and in `search(kind='todo', view='blocked')` naming
+`after <handle>` and in `search {"t": "todo", "view": "blocked"}` naming
 the blocker. The same holds in reverse: a gripe a todo is blocked on
 holds the todo, and a gripe blocked by anything stays out of the
 factory intake until its blocker closes (see [[precis-gripe-help]]).
@@ -252,10 +242,10 @@ survey, so clear the hold or resolve the blocker before re-offering it.
 
 `waiting-for:reto` marks a question for Reto. Once he has ruled and the
 todo carries the answer, remove the tag right after that write
-(`tag(kind='todo', id=T, remove=['waiting-for:reto'])`) so it leaves
+(`create {"path": "todo/tag", "id": "<T>", "remove": ["waiting-for:reto"]}`) so it leaves
 his decision queue. `waiting-for:coordinator` is the same shape aimed
 at the fleet coordinator — rows land on
-`search(kind='todo', view='coordinator')`, not the owner's asks list.
+`search {"t": "todo", "view": "coordinator"}`, not the owner's asks list.
 The `asks_triage` service (15-minute tick, dark unless its
 `service_config` prio lights it) reads each untriaged asks row and
 resolves, routes, or rewrites it before it reaches the owner; every
@@ -280,19 +270,19 @@ only as the batch drains the member, never to run the member itself.
 ## How do I nest one task under another?
 
 Todos form a tree. Move an existing todo with the `parent` relation
-on the `link` verb:
+on `todo/link`:
 
 ```python
-link(kind="todo", id=141, target="todo:158", rel="parent")  # 141 becomes a child of 158
-link(kind="todo", id=141, rel="parent", mode="remove")  # detach 141 to a top-level root
+create {"path": "todo/link", "id": 141, "target": "todo:158", "rel": "parent"}  # 141 becomes a child of 158
+create {"path": "todo/link", "id": 141, "rel": "parent", "mode": "remove"}  # detach 141 to a top-level root
 ```
 
 A move that would form a cycle, nest deeper than the tree's depth
 cap, or touch a strategic / tactical node from a worker source is
-rejected. To set the parent when *creating* a todo, pass `args={'parent_id': N}`
-on `put` instead. (`args={'parent': N}` — the rel's name — is a common
+rejected. To set the parent when *creating* a todo, pass `"parent_id": "<N>"`
+on `todo/put` instead. (`"parent": "<N>"` — the rel's name — is a common
 mis-spelling; it reads as `parent_id`.) The current parent shows under
-`## parent` in `get(kind='todo', id=141, view='links')`.
+`## parent` in `get {"path": "todo/get", "id": 141, "view": "links"}`.
 
 ## Rewrite a todo's text
 ## Edit / fix the wording of a todo
@@ -300,15 +290,10 @@ mis-spelling; it reads as `parent_id`.) The current parent shows under
 
 ```python
 # text= changes the title.
-edit(
-    kind="todo",
-    id=122,
-    mode="replace",
-    text="Review section 3 of abazari2024design (focus on the kinetics).",
-)
+create {"path": "todo/edit", "id": 122, "mode": "replace", "text": "Review section 3 of abazari2024design (focus on the kinetics)."}
 # body= replaces the complete details; the title stays attached.
-edit(kind="todo", id=122, mode="replace", body="Compare the rate constants in Table 2.")
-get(kind="todo", id=122, view="log")  # previous title/details
+create {"path": "todo/edit", "id": 122, "mode": "replace", "body": "Compare the rate constants in Table 2."}
+get {"path": "todo/get", "id": 122, "view": "log"}  # previous title/details
 ```
 
 Pass either or both fields. The id, parent, links, and tags stay attached;
@@ -321,8 +306,7 @@ edge; the ack names either. Owner-only on strategic / tactical nodes
 ## Fill a plan gate's sha after a hand land
 
 ```python
-edit(kind="todo", id=<gate td>, mode="gate",
-     args={"sha": "<7-40 hex sha>", "landed_by": "td<build todo>"})
+create {"path": "todo/edit", "id": "<gate td>", "mode": "gate", "sha": "<7-40 hex sha>", "landed_by": "td<build todo>"}
 ```
 
 `mode='gate'` is the MCP door for the post-land write the factory's
@@ -342,11 +326,7 @@ pass mints a tick child into the doable queue, so the check surfaces
 without anyone re-reading a due-tagged title (gr632810):
 
 ```python
-put(
-    kind="todo",
-    text="Check on job 632755.",
-    meta={"schedule": {"at": "2026-11-14T09:00:00Z"}},
-)
+create {"path": "todo/put", "text": "Check on job 632755.", "meta": {"schedule": {"at": "2026-11-14T09:00:00Z"}}}
 ```
 
 The one-shot `at` shape is **worker-settable** — an agent schedules its
@@ -354,7 +334,7 @@ own future checks. Recurring `cron`/`every` schedules stay owner-only.
 Add `meta={'deliver': {'target': 'conv:discord/<g>/<c>/<t>'}}` to push
 the fired prompt to a conversation instead of the doable queue
 (`precis-recurring-help`). Attaching a schedule to an EXISTING todo via
-`tag(meta=...)` is owner-only — mint a fresh one-shot todo instead.
+`todo/tag` with `meta` is owner-only — mint a fresh one-shot todo instead.
 A fired one-shot tags itself `STATUS:done`; cancel by tagging it
 `STATUS:paused` / `won't-do` before it fires.
 
@@ -362,24 +342,24 @@ For a **passive date label only** (no automatic fire), use a lowercase
 tag:
 
 ```python
-tag(kind="todo", id=122, add=["due:2026-06-15"])
-search(kind="todo", tags=["due:2026-06-15", "STATUS:open"])
+create {"path": "todo/tag", "id": 122, "add": ["due:2026-06-15"]}
+search {"t": "todo", "tags": ["due:2026-06-15", "STATUS:open"]}
 ```
 
 Date-driven views (`/today`, `/overdue`, `/due`) are not exposed —
-filter via `search(tags=['due:<date>'])`.
+filter via `search {"tags": ["due:<date>"]}`.
 
 ## Search todos by content
 ## Find a todo by keyword
 ## Look up todos matching a phrase
 
 ```python
-search(kind="todo", q="abstract draft")
-search(kind="todo", q="precis-v2 review", tags=["STATUS:open"])
-search(kind="todo", q="reviewer", tags=["STATUS:open", "project:precis-v2"])
-search(kind="todo", view="index", tags=["reto:ask"])
-search(kind="todo", q="verdict", scope="td777364")  # inside one todo's subtree
-search(kind="todo", view="index", q="verdict", scope="td777364", page_size=3)
+search {"t": "todo", "q": "abstract draft"}
+search {"t": "todo", "q": "precis-v2 review", "tags": ["STATUS:open"]}
+search {"t": "todo", "q": "reviewer", "tags": ["STATUS:open", "project:precis-v2"]}
+search {"t": "todo", "view": "index", "tags": ["reto:ask"]}
+search {"t": "todo", "q": "verdict", "scope": "td777364"}  # inside one todo's subtree
+search {"t": "todo", "view": "index", "q": "verdict", "scope": "td777364", "page_size": 3}
 ```
 
 `tags=` filters with AND semantics. In ordinary search, combine with
@@ -400,15 +380,15 @@ A positive or negated `STATUS:` filter (e.g. `STATUS:done` or
 ## See the executor / schedule / auto_check / workspace
 
 ```python
-get(kind="todo", id=40266, view="raw")
+get {"path": "todo/get", "id": 40266, "view": "raw"}
 ```
 
-The default `get(kind='todo', id=N)` shows the curated summary —
+The default `get {"path": "todo/get", "id": "<N>"}` shows the curated summary —
 `parent`, `prio`, `title`, `tags`. A todo's **behaviour**, though, is
 driven by `meta`, which that view hides. `view='raw'` dumps the
 verbatim record: every set column plus the `meta` JSON plus
 tags and links — a top-level meta value over 2000 chars collapses to
-an elision note, and `args={'meta_key': '<key>'}` returns it whole.
+an elision note, and `"meta_key": "<key>"` returns it whole.
 Reach for it when a todo isn't behaving and the default
 render looks fine — two todos can render identically yet behave
 completely differently. The meta keys that matter:
@@ -430,7 +410,7 @@ inspectable.
 ## Remove a todo I no longer want
 
 ```python
-delete(kind="todo", id=122)
+destroy {"path": "todo/delete", "id": 122}
 ```
 
 Prefer `STATUS:won't-do` over delete when the decision itself is
@@ -445,4 +425,4 @@ worth keeping a record of.
 
 ## Bound the result shape
 
-`search(kind='todo', ids=['td123', 456])` (also `args={'ids': ['td123', 456]}`) filters ordinary search or `view='count'` to those todos, AND-ed with other filters. Tree views do not accept ids.
+`search {"t": "todo", "ids": ["td123", 456]}` filters ordinary search or `view='count'` to those todos, AND-ed with other filters. Tree views do not accept ids.

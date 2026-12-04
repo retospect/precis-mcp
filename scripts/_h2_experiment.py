@@ -23,7 +23,7 @@ SECTIONS = [
         "Searching by content",
         "Finding a paper, memory, or web page when you know the topic but not the exact title or slug",
         "Find a paper, memory, or web page by topic when you don't know the exact title or slug",
-        "Use search(kind=..., q='...') to look up content by topic. The query embedding is matched against chunk embeddings; results return handles you can drill into. Default top_k is 5, capped at 100. Pass kind= to scope, omit to fan out across every search-supporting kind.",
+        'Use search {"t": "<kind>", "q": "<q>"} to look up content by topic. The query embedding is matched against chunk embeddings; results return handles you can drill into. Default top_k is 5, capped at 100. Pass "t" to scope, omit it to fan out across every search-supporting kind.',
     ),
     (
         "search",
@@ -45,14 +45,14 @@ SECTIONS = [
         "Creating a memory",
         "Saving a quick note or scratch thought to revisit later",
         "Save a quick note or scratch thought to revisit later",
-        "Use put(kind='memory', text='...') to create a numeric-ref memory. Add tags at creation with tags=['pinned']. For files use mode='create' instead.",
+        'Use create {"path": "memory/put", "text": "..."} to create a numeric-ref memory. Add tags at creation with tags=[\'pinned\']. For files use mode=\'create\' instead.',
     ),
     (
         "put",
         "Creating a file",
         "Writing a new markdown or plaintext file under PRECIS_ROOT",
         "Create a new markdown or plaintext file under PRECIS_ROOT",
-        "Use put(kind='markdown', mode='create', id='notes/foo.md', text='...') for files. mode='create' is required for file kinds. Region edits live on the edit verb, not put.",
+        'Use create {"path": "markdown/put", "mode": "create", "id": "notes/foo.md", "text": "..."} for files. mode=\'create\' is required for file kinds. Region edits live on the edit verb, not put.',
     ),
     (
         "put",

@@ -13,6 +13,7 @@ import pytest
 
 from precis.dispatch import Hub
 from precis.handlers.plan import PlanHandler
+from precis.mcpd.verbcall import render_verb
 from precis.store.types import ChunkInsert, Tag
 from precis.utils import handle_registry
 from precis.utils.eye_render import _cluster_map, _fisheye_split, render_eye
@@ -866,7 +867,7 @@ def test_empty_eye_rung_offers_explicit_recall_without_running_it(
     unit = "hop" if hops == 1 else "hops"
     expected = (
         f"no structural neighbours at {hops} {unit}; wider: "
-        f"get(kind='{kind}', id='{handle}', extent='fisheye+{hops}hop+recall')"
+        f"{render_verb('get', kind, id=str(handle), extent=f'fisheye+{hops}hop+recall')}"
     )
     assert [
         line for line in out.splitlines() if "no structural neighbours" in line
@@ -893,7 +894,7 @@ def test_empty_second_hop_preserves_the_nonempty_first_hop(hub: Hub, kind: str) 
     assert "wider:" not in first
     hint = (
         "no structural neighbours at 2 hops; wider: "
-        f"get(kind='{kind}', id='{handle}', extent='fisheye+2hop+recall')"
+        f"{render_verb('get', kind, id=str(handle), extent='fisheye+2hop+recall')}"
     )
 
     # Age chips may tick between calls; all other first-hop output stays intact.
@@ -904,7 +905,7 @@ def test_empty_second_hop_preserves_the_nonempty_first_hop(hub: Hub, kind: str) 
 
 
 def test_empty_filtered_eye_wider_call_preserves_the_ring(hub: Hub) -> None:
-    from precis.tools.command_parser import parse_command
+    from precis.mcpd.calls import parse
     from precis.utils.eye_render import RingFilter
 
     store = hub.live_store
@@ -921,12 +922,12 @@ def test_empty_filtered_eye_wider_call_preserves_the_ring(hub: Hub) -> None:
     out = render_eye(store, handle, "fisheye+1hop", ring=ring)
 
     hint = next(line for line in out.splitlines() if "wider:" in line)
-    verb, kwargs = parse_command(hint.split("wider: ", 1)[1])
-    assert verb == "get"
-    assert kwargs["kind"] == "memory"
-    assert kwargs["id"] == handle
-    assert kwargs["extent"] == "fisheye+1hop+recall"
-    assert RingFilter.parse(kwargs["args"]["ring"]) == RingFilter.parse(ring)
+    tool, path, params = parse(hint.split("wider: ", 1)[1])
+    assert tool == "get"
+    assert path == "memory/get"
+    assert params["id"] == handle
+    assert params["extent"] == "fisheye+1hop+recall"
+    assert RingFilter.parse(params["ring"]) == RingFilter.parse(ring)
 
 
 def test_empty_document_chunk_eye_wider_call_keeps_the_passage_focus(hub: Hub) -> None:
@@ -941,7 +942,7 @@ def test_empty_document_chunk_eye_wider_call_keeps_the_passage_focus(hub: Hub) -
 
     expected = (
         "no structural neighbours at 1 hop; wider: "
-        f"get(kind='paper', id='{handle}', extent='fisheye+1hop+recall')"
+        f"{render_verb('get', 'paper', id=str(handle), extent='fisheye+1hop+recall')}"
     )
     assert expected in out.splitlines()
 
@@ -1039,7 +1040,7 @@ def test_parse_extent_reads_the_recall_suffix() -> None:
 
 def _embedded_memory(runtime: Any, text: str) -> int:
     out = runtime.dispatch("put", {"kind": "memory", "text": text})
-    m = re.search(r"id=(\d+)", out)
+    m = re.search(r'"id": (\d+)', out)
     assert m, out
     ref_id = int(m.group(1))
     store = runtime.hub.live_store
@@ -1148,16 +1149,16 @@ def test_recall_hit_carries_a_promote_to_link_line(
     out = render_eye(
         rt.hub.live_store, handle_registry.format_handle("memory", a), "+recall"
     )
-    call = f"link(kind='memory', id='me{a}', target='memory:me{b}', rel='related-to')"
+    call = f"{render_verb('link', 'memory', id=f'me{a}', target=f'memory:me{b}', rel='related-to')}"
     assert call in out
     assert "precis-relations" in out
     # the advertised call parses through the real command parser
-    from precis.tools.command_parser import parse_command
+    from precis.mcpd.calls import parse
 
-    verb, kwargs = parse_command(call)
-    assert verb == "link"
-    assert kwargs["id"] == f"me{a}"
-    assert kwargs["target"] == f"memory:me{b}"
+    tool, path, params = parse(call)
+    assert (tool, path) == ("create", "memory/link")
+    assert params["id"] == f"me{a}"
+    assert params["target"] == f"memory:me{b}"
 
 
 # ── ring filters (RingFilter): kind + the SPACE: tag axis ────────────

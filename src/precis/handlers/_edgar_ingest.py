@@ -161,7 +161,7 @@ def ingest_filing(
     except EdgarNotFound as e:
         raise NotFound(
             f"no SEC filer with CIK {cik!r}",
-            next="search(kind='edgar', q='...') to find a filing",
+            next='search {"t": "edgar", "q": "..."} to find a filing',
         ) from e
 
     if account_download is not None:
@@ -171,7 +171,7 @@ def ingest_filing(
     if filing is None:
         raise NotFound(
             f"accession {slug!r} not found in CIK {cik} recent filings",
-            next="check the accession number, or search(kind='edgar', q='...')",
+            next='check the accession number, or search {"t": "edgar", "q": "..."}',
         )
 
     # 2. Primary filing document.

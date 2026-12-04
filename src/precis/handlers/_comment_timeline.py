@@ -47,6 +47,7 @@ from typing import Any, NamedTuple
 from psycopg.errors import ForeignKeyViolation, UniqueViolation
 
 from precis.errors import BadInput, Upstream
+from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.store.revision_context import current_revision_context
 from precis.store.types import ChunkInsert, ChunkRow, Ref
@@ -215,8 +216,7 @@ def render_comments(
                 None
                 if kind == "todo" and c.text.startswith(("spec:", "brief:"))
                 else policy.full_chars,
-                f"get(kind={kind!r}, id={ref.id}, view='comments', "
-                f"args={{'comment': {num(c)}}})",
+                f"{render_verb('get', kind, id=ref.id, view='comments', comment=num(c))}",
             )
         )
         for c in newest
@@ -246,8 +246,8 @@ def render_comments(
         )
     parts.append(
         f"comments: {shown}, older as one-liners · "
-        f"all, oldest first: get(kind={kind!r}, id={ref.id}, view='comments') · "
-        f"hide a stale one: delete(kind={kind!r}, id={ref.id}, args={{'comment': <K>}})"
+        f"all, oldest first: {render_verb('get', kind, id=ref.id, view='comments')} · "
+        f"hide a stale one: {render_verb('delete', kind, id=ref.id, comment='<K>')}"
     )
     return "\n\n".join(parts)
 
@@ -285,13 +285,15 @@ def valid_numbers_note(ords: list[int]) -> str:
 
 def _selector_footer(ref: Ref, kind: str, note: str) -> str:
     """The ``view='comments'`` trailer: window note + selector spellings."""
-    get = f"get(kind={kind!r}, id={ref.id}"
-    return (
-        f"{note} · one: {get}, view='comments', args={{'comment': <K>}}) · "
-        f"newest K: {get}, view='comments', args={{'comments': <K>}}) · "
-        f"range A-B: {get}, view='comments', args={{'comments': '<A>-<B>'}}) · "
-        f"+body: {get}, view='full')"
+    one = render_verb("get", kind, id=ref.id, view="comments", args={"comment": "<K>"})
+    newest = render_verb(
+        "get", kind, id=ref.id, view="comments", args={"comments": "<K>"}
     )
+    window = render_verb(
+        "get", kind, id=ref.id, view="comments", args={"comments": "<A>-<B>"}
+    )
+    full = render_verb("get", kind, id=ref.id, view="full")
+    return f"{note} · one: {one} · newest K: {newest} · range A-B: {window} · +body: {full}"
 
 
 def _comment_piece(c: ChunkRow, hidden: set[int], number: int) -> str:
@@ -367,8 +369,7 @@ def render_comment_view(
         parts.append(
             f"… comments {span} elided — the page held "
             f"{num(shown[0])}-{num(shown[-1])} whole; one call reads the "
-            f"rest: get(kind={kind!r}, id={ref.id}, view='comments', "
-            f"args={{'comments': '{span}'}})"
+            f"rest: {render_verb('get', kind, id=ref.id, view='comments', comments=str(span))}"
         )
     parts.append(_selector_footer(ref, kind, note))
     return "\n\n".join(parts)
@@ -392,27 +393,35 @@ def parse_comment_selectors(
     ref's sorted comment numbers, used to refuse a number that does
     not exist instead of rendering an empty page.
     """
-    view_call = f"get(kind={kind!r}, id={ref_id}, view='comments'"
     # gr573039: a bare ord list is not a callable ``next=`` (rule 2) —
     # the session re-issued the failing range get. The next is the call
     # that works: the full valid window, or the card when there are no
     # comments (gr551839's single-comment twin).
     span_next = (
-        f"{view_call}, args={{'comments': '{ords[0]}-{ords[-1]}'}})"
+        render_verb(
+            "get",
+            kind,
+            id=ref_id,
+            view="comments",
+            args={"comments": f"{ords[0]}-{ords[-1]}"},
+        )
         if ords
-        else f"get(kind={kind!r}, id={ref_id})"
+        else f"{render_verb('get', kind, id=ref_id)}"
     )
     if comment is not None and (comments is not None or last is not None):
         raise BadInput(
-            "pass args={'comment': K} or args={'comments': K}/"
-            "args={'last': K}, not both",
-            next=f"{view_call}, args={{'comments': 5}})",
+            'pass "comment": "<K>" or "comments": "<K>"/"last": "<K>", not both',
+            next=render_verb(
+                "get", kind, id=ref_id, view="comments", args={"comments": 5}
+            ),
         )
     if comments is not None and last is not None:
         raise BadInput(
-            "pass args={'comments': K} or args={'last': K}, not both — "
+            'pass "comments": "<K>" or "last": "<K>", not both — '
             "they spell the same newest-K read",
-            next=f"{view_call}, args={{'comments': 5}})",
+            next=render_verb(
+                "get", kind, id=ref_id, view="comments", args={"comments": 5}
+            ),
         )
     if comment is not None:
         try:
@@ -427,7 +436,7 @@ def parse_comment_selectors(
                 raise BadInput(
                     f"{kind} {ref_id} has no comments (0 comments); "
                     "stop requesting comment numbers",
-                    next=f"get(kind={kind!r}, id={ref_id}, view='full')",
+                    next=f"{render_verb('get', kind, id=ref_id, view='full')}",
                 )
             raise BadInput(
                 f"{kind} {ref_id} has no comment {number}" + valid_numbers_note(ords),
@@ -435,9 +444,15 @@ def parse_comment_selectors(
                     # gr819216: the number fell in a hole a replaced
                     # comment left — the working read is the whole
                     # timeline, which shows the real numbering.
-                    f"{view_call})"
+                    render_verb("get", kind, id=ref_id, view="comments")
                     if ords[-1] - ords[0] + 1 != len(ords)
-                    else f"{view_call}, args={{'comment': {ords[-1]}}})"
+                    else render_verb(
+                        "get",
+                        kind,
+                        id=ref_id,
+                        view="comments",
+                        args={"comment": ords[-1]},
+                    )
                 ),
             )
         return number, None, None, None
@@ -464,12 +479,16 @@ def parse_comment_selectors(
         except (TypeError, ValueError):
             raise BadInput(
                 f"args['comments'] must be a count or 'A-B' range, got {comments!r}",
-                next=f"{view_call}, args={{'comments': 5}})",
+                next=render_verb(
+                    "get", kind, id=ref_id, view="comments", args={"comments": 5}
+                ),
             ) from None
         if count < 1:
             raise BadInput(
                 f"args['comments'] must be >= 1, got {count}",
-                next=f"{view_call}, args={{'comments': 5}})",
+                next=render_verb(
+                    "get", kind, id=ref_id, view="comments", args={"comments": 5}
+                ),
             )
         return None, count, None, None
     if last is not None:
@@ -478,12 +497,16 @@ def parse_comment_selectors(
         except (TypeError, ValueError):
             raise BadInput(
                 f"args['last'] must be a count, got {last!r}",
-                next=f"{view_call}, args={{'last': 5}})",
+                next=render_verb(
+                    "get", kind, id=ref_id, view="comments", args={"last": 5}
+                ),
             ) from None
         if count < 1:
             raise BadInput(
                 f"args['last'] must be >= 1, got {count}",
-                next=f"{view_call}, args={{'last': 5}})",
+                next=render_verb(
+                    "get", kind, id=ref_id, view="comments", args={"last": 5}
+                ),
             )
         return None, count, None, None
     return None, None, None, None
@@ -701,16 +724,16 @@ def delete_comment(
     raw = args.get("comment")
     if isinstance(raw, bool) or raw is None:
         raise BadInput(
-            "args={'comment': K} needs the comment number K (the 'comment K' "
+            '"comment": "<K>" needs the comment number K (the \'comment K\' '
             "in its header)",
-            next=f"delete(kind={kind!r}, id={ref.id}, args={{'comment': <K>}})",
+            next=f"{render_verb('delete', kind, id=ref.id, comment='<K>')}",
         )
     try:
         number = int(raw)
     except (TypeError, ValueError):
         raise BadInput(
             f"comment must be an integer, got {raw!r}",
-            next=f"delete(kind={kind!r}, id={ref.id}, args={{'comment': <K>}})",
+            next=f"{render_verb('delete', kind, id=ref.id, comment='<K>')}",
         ) from None
     num = number_of or _number_by_ord
     chunks = chunks if chunks is not None else store.chunks.list_chunks_for_ref(ref.id)
@@ -756,7 +779,7 @@ def delete_comment(
         body=(
             f"hid comment {number} of {kind} {ref.id} (still searchable; "
             "view='comments' shows it marked [hidden]). Undo: "
-            f"delete(kind={kind!r}, id={ref.id}, "
-            f"args={{'comment': {number}, 'restore': True}})."
+            f"{render_verb('delete', kind, id=ref.id, comment=number, restore=True)}"
+            f"."
         )
     )

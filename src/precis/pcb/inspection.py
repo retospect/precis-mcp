@@ -36,9 +36,10 @@ from shapely.strtree import STRtree
 
 from precis.errors import BadInput, NotFound
 from precis.pcb import drc, gerber, pose, selectables
+from precis.utils.callform import render_verb
 
 VIEWS = ("wire", "part", "layer", "snippet")
-NEXT = "get(kind='skill', id='precis-pcb-help')"
+NEXT = 'get {"path": "skill/get", "id": "precis-pcb-help"}'
 MAX_BYTES = 3900
 type Node = tuple[str, float, float]
 
@@ -100,13 +101,13 @@ def page(lines: list[str], slug: str, view: str, args: dict[str, Any]) -> str:
         line = lines[i]
         hint_args = {**args, "offset": i + 1}
         hint = (
-            f"\nnext: get(kind='pcb', id={slug!r}, view={view!r}, args={hint_args!r})"
+            f"\nnext: {render_verb('get', 'pcb', id=slug, view=view, args=hint_args)}"
         )
         size = len(line.encode("utf-8")) + 1
         if used + size + len(hint.encode("utf-8")) > MAX_BYTES:
             continuation = {**args, "offset": i}
             out.append(
-                f"next: get(kind='pcb', id={slug!r}, view={view!r}, args={continuation!r})"
+                f"next: {render_verb('get', 'pcb', id=slug, view=view, args=continuation)}"
             )
             break
         out.append(line)

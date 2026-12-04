@@ -21,7 +21,7 @@ status: active
 Gripe is **the project's bug tracker**. File a complaint, find
 existing ones, add context as comments, hand off to an agent to
 prepare a candidate fix, close as `STATUS:done` when resolved
-(`delete` only junk/test artifacts). Same surface for humans and LLMs.
+(`gripe/delete` only junk/test artifacts). Same surface for humans and LLMs.
 
 The canonical address is the **handle** `gr<id>` (e.g. `gr42`) — copy
 it from search/get output.
@@ -29,7 +29,7 @@ it from search/get output.
 **Standing order — file at the point of friction.** When a call
 errors or misbehaves, or a skill does not match the tool it
 describes, file the gripe right then, without asking and without a
-dedup search — `put(kind='gripe', text='<command + expected + actual>')`.
+dedup search — `create {"path": "gripe/put", "text": "<command + expected + actual>"}`.
 Triage merges repeats; the miss you do not file is the one nobody
 fixes.
 
@@ -41,14 +41,11 @@ fixes.
 Follow [[precis-notation-canon]] §“Dates and source lines” when writing a gripe.
 
 ```python
-put(kind="gripe", text="paper lookup hides near matches",
-    body="Command: get(kind='paper', id='near-match-slug')\n"
-         "Expected: NotFound with near-match options. Actual: no options.",
-    tags=["dogfood", "topic:paper"])
+create {"path": "gripe/put", "text": "paper lookup hides near matches", "body": "Command: paper/get with id near-match-slug\nExpected: NotFound with near-match options. Actual: no options.", "tags": ["dogfood", "topic:paper"]}
 # → created gripe id=42 (STATUS:open)
 ```
 
-**Which project is it against?** `args={'project': '<slug>'}` sets the
+**Which project is it against?** `"project": "<slug>"` sets the
 open `project:<slug>` axis — `precis` by default, but gripes against
 anything can be filed (a gripe is against `precis` (default) or
 `autocatpath` (the separate repository); `memory` marks a memory-content
@@ -61,18 +58,17 @@ stays `precis`, and areas such as deploy, CI or platform go in `cluster:`.
 A `project:` tag the filer set is never overridden.
 
 ```python
-put(kind="gripe", text="catpath import drops unicode filenames",
-    args={"project": "autocatpath"})
+create {"path": "gripe/put", "text": "catpath import drops unicode filenames", "project": "autocatpath"}
 # after the fact, same axis:
-tag(kind="gripe", id=42, add=["project:autocatpath"])
+create {"path": "gripe/tag", "id": 42, "add": ["project:autocatpath"]}
 ```
 
 Filter a project cohort — and `project='precis'` also reaches the
 untagged-defaulted gripes (they read as the default):
 
 ```python
-search(kind="gripe", args={"project": "autocatpath"})
-search(kind="gripe", args={"project": "precis"})
+search {"t": "gripe", "project": "autocatpath"}
+search {"t": "gripe", "project": "precis"}
 ```
 
 File each pain point with the exact command, expected result, and actual
@@ -101,7 +97,7 @@ Make the first line `Area: what's wrong`, under 60 chars. A longer first
 line is shortened for the title (the ack shows it; the body keeps the
 full text).
 <!-- write -->
-`edit(kind='gripe', id=N, args={'title': '…'})` changes it.
+`create {"path": "gripe/edit", "id": "<N>", "title": "…"}` changes it.
 <!-- /write -->
 
 File freely: no duplicate search and no filing cap. The gripe-fix thread
@@ -123,9 +119,9 @@ is briefed with the skill file (`src/precis/data/skills/<id>.md`) and your notes
 
 ## A memory is wonky, inconsistent or unclear
 
-File with `args={'project': 'memory'}`. Include Goal, Route and the claim
+File with `"project": "memory"`. Include Goal, Route and the claim
 each route returned; name every involved memory and entity handle in the
-text, and pass `link=` to create an edge. Link additional refs with `link()`;
+text, and pass `link=` to create an edge. Link additional refs with `create {"path": "gripe/link", "id": "<gr>", "target": "<ref>"}`;
 handles in gripe text alone do not create links. Say "Which is right: unknown"
 when you only have a suspicion. The example is in [[precis-memory-help]],
 "A recalled memory misled me". Add one `fix: me<N> (<what is wrong>)` line
@@ -138,7 +134,7 @@ does not prevent filing, and the written story still supplies the goal.
 The gardener is the fixer for `project:memory`, never the coder lane.
 Triage judges project attribution; it does not send these gripes to a
 coder. Use [[precis-fix-memory-gripe-help]] to replay the routes, classify
-the disagreement, repair with an anchored `edit` (`reason='misled: …'`) and
+the disagreement, repair with an anchored `memory/edit` (`"reason": "misled: …"`) and
 a read-back, and close or ask.
 
 ## Why was my gripe folded into another one?
@@ -152,7 +148,7 @@ a `+1 (<first line>): <text>` comment only when its project and cluster
 tag sets match the filing's; the ack says so. No `project:` tag means
 `project:precis`; a missing cluster only matches another missing cluster.
 <!-- write -->
-It names `args={'new': True}` as the bypass if you meant a standalone
+It names `"new": true` as the bypass if you meant a standalone
 gripe. A keeper with a different project or cluster is only a suggestion:
 the receipt says `Possible duplicate` and asks you to review before merging.
 One match with no live keeper in the filing's scope tags the new gripe
@@ -166,24 +162,24 @@ carrying `thread:<slug>` only ever joins a scope-matched keeper inside
 that same thread; without one it files separately without a theme tag.
 Several matches file normally — the ack
 lists them (add the one you meant as `theme:<slug>` yourself if you want
-it on a keeper). Comments (`put(id=N, …)`) never match.
+it on a keeper). Comments (`create {"path": "gripe/put", "id": "<N>", "text": "<comment>"}`) never match.
 <!-- /write -->
 
 ```python
-put(kind="gripe", text="scripts/test <file> -q waits ~25s on container bring-up")
+create {"path": "gripe/put", "text": "scripts/test <file> -q waits ~25s on container bring-up"}
 <!-- write -->
 # → NOT filed as a new gripe: merged into gr514478 (theme test-speed) as comment 1.
-# next: repeat this put with args={'new': True}
+# next: repeat this put with "new": true
 <!-- /write -->
 ```
 
 <!-- write -->
 **Observations** — friction worth recording with nothing to fix (a
-one-off, already resolved): `args={'observation': True}` files it
+one-off, already resolved): `"observation": true` files it
 already closed — `STATUS:done` + an `observation` tag, with its own
 `resolved: observation, auto-closed at filing` comment. Browse them
-with `search(kind='gripe', tags=['observation'], status='*')`; reopen
-with `tag(kind='gripe', id=N, add=['STATUS:open'], remove=['STATUS:done'])`.
+with `search {"t": "gripe", "tags": ["observation"], "status": "*"}`; reopen
+with `create {"path": "gripe/tag", "id": "<N>", "add": ["STATUS:open"], "remove": ["STATUS:done"]}`.
 <!-- /write -->
 
 ## Has anyone griped about this before?
@@ -191,29 +187,28 @@ with `tag(kind='gripe', id=N, add=['STATUS:open'], remove=['STATUS:done'])`.
 ## Search the bug tracker
 
 ```python
-search(kind="gripe", q="near-match suggestions")
-search(kind="gripe", q="HNSW duplicates")
+search {"t": "gripe", "q": "near-match suggestions"}
+search {"t": "gripe", "q": "HNSW duplicates"}
 ```
 
 Search to investigate existing context or deduplicate during triage;
 filers do not search for duplicates. Body text and
-every comment chunk are searchable — and `get(kind='gripe', id=N,
-q='…')` finds the matching passages inside one gripe (find-in-ref,
+every comment chunk are searchable — and `get {"path": "gripe/get", "id": "<N>", "q": "…"}` finds the matching passages inside one gripe (find-in-ref,
 `precis-get-help`).
 
 **`status='open'` means the live cohort** — every non-terminal STATUS
 except `parked` and `held` (`open`, `triaged`, `fixing`, `ready_for_fix`, `in_review`,
 `verify`, `auto_verify`, `user_verify`, `needs_spec`), not the
 literal `STATUS:open` tag. It's also the implicit default on `q=`
-searches, so a bare `search(kind='gripe', q='…')` searches the backlog,
+searches, so a bare `search {"t": "gripe", "q": "…"}` searches the backlog,
 not just the untriaged inbox. For the literal `STATUS:open` cohort pin
 `tags=['STATUS:open']` instead. Queryless browse hides terminals the
 same way, with status per row and an exact hidden count.
 The response header names the default so it's never silent. Override it:
 
 ```python
-search(kind="gripe", q="X", status="wontfix")  # one other cohort
-search(kind="gripe", q="X", status="*")  # every status, no filter
+search {"t": "gripe", "q": "X", "status": "wontfix"}  # one other cohort
+search {"t": "gripe", "q": "X", "status": "*"}  # every status, no filter
 ```
 
 `status=` takes ONE value — a gripe carries exactly one `STATUS:` tag, so
@@ -234,9 +229,9 @@ header flags it (`⚠ N of M … also match q`) so the truncation is visible.
 ## Show me the inbox of new gripes
 
 ```python
-search(kind="gripe", tags=["STATUS:open"])  # untriaged only — a literal tag pin
-get(kind="gripe", id="/open")  # the live cohort (all non-terminal), 20 per page
-get(kind="gripe", id="/open", args={"sort": "size"})  # same queue, re-grouped
+search {"t": "gripe", "tags": ["STATUS:open"]}  # untriaged only — a literal tag pin
+get {"path": "gripe/get", "id": "/open"}  # the live cohort (all non-terminal), 20 per page
+get {"path": "gripe/get", "id": "/open", "sort": "size"}  # same queue, re-grouped
 ```
 
 Queryless gripe browse sorts by the shared **drain** order (gr595573 —
@@ -259,8 +254,8 @@ Need every id in a filtered set — a triage pass, a batch `get`?
 page never mid-elides under the result budget:
 
 ```python
-search(kind="gripe", tags=["STATUS:open"], view="ids")  # gr… one per line
-search(kind="gripe", q="chase", view="ids")  # ranked search too
+search {"t": "gripe", "tags": ["STATUS:open"], "view": "ids"}  # gr… one per line
+search {"t": "gripe", "q": "chase", "view": "ids"}  # ranked search too
 ```
 
 `view='list'` is the same one-line-per-hit shape with the summary
@@ -268,17 +263,17 @@ first line beside the handle — `gr514477 enumerate open gripes` — for
 triage reads that need the title, not just the id:
 
 ```python
-search(kind="gripe", tags=["STATUS:open"], view="list", page_size=100)
+search {"t": "gripe", "tags": ["STATUS:open"], "view": "list", "page_size": 100}
 ```
 
 Search rows default to `cluster:` chips. Choose open-tag prefixes with
-`args={'tag_prefixes': 'thread,fix,reto'}` on table or `view='list'`
+`"tag_prefixes": "thread,fix,reto"` on table or `view='list'`
 searches. The same argument appends those chips to default batch
-`get(id=[...])` summaries; omission keeps the existing summary.
+`get {"path": "gripe/get", "id": ["<gr>", "<gr>"]}` summaries; omission keeps the existing summary.
 
-`args={'id_min': N}` / `args={'id_max': M}` bound any search to a
+`"id_min": "<N>"` / `"id_max": "<M>"` bound any search to a
 ref-id range — a lone bound is legal — so "open gripes filed since
-gr514000" is `args={'id_min': 514000}`. The range applies on the
+gr514000" is `"id_min": 514000`. The range applies on the
 listing views, `view='count'`, and ranked `q=` searches; a range
 covering more than 20k live ids refuses on the ranked path (enumerate
 it with `view='ids'` instead). It does not narrow a `link=` listing —
@@ -287,26 +282,26 @@ that combination is refused.
 ## Find gripes that are ready for a fix attempt
 
 ```python
-search(kind="gripe", tags=["STATUS:triaged"])  # confirmed and unclaimed: the pick list
+search {"t": "gripe", "tags": ["STATUS:triaged"]}  # confirmed and unclaimed: the pick list
 ```
 
 ## Find gripes with a fix in flight
 
 ```python
-search(kind="gripe", tags=["STATUS:fixing"])  # claimed, not yet on main
+search {"t": "gripe", "tags": ["STATUS:fixing"]}  # claimed, not yet on main
 ```
 
 ## Find gripes landed and awaiting verification
 
 ```python
-search(kind="gripe", tags=["STATUS:auto_verify"])  # on main, the deploy check closes it
-search(kind="gripe", tags=["STATUS:user_verify"])  # on main, a human checks it
+search {"t": "gripe", "tags": ["STATUS:auto_verify"]}  # on main, the deploy check closes it
+search {"t": "gripe", "tags": ["STATUS:user_verify"]}  # on main, a human checks it
 ```
 
 ## Find gripes waiting on a spec
 
 ```python
-search(kind="gripe", tags=["STATUS:needs_spec"])
+search {"t": "gripe", "tags": ["STATUS:needs_spec"]}
 ```
 
 Triage parks a size-L or `fix: spec` verdict here only when the gripe
@@ -317,7 +312,7 @@ triage runs counts too.
 ## Find gripes marked won't-fix
 
 ```python
-search(kind="gripe", tags=["STATUS:wontfix"])
+search {"t": "gripe", "tags": ["STATUS:wontfix"]}
 ```
 
 ## Show me the held friction filings
@@ -336,10 +331,10 @@ it closes or is retired. Members of a group carry
 plus `meta.friction` (count, runs, outcome).
 
 ```python
-search(kind="gripe", status="held")           # the held shelf
-get(kind="gripe", id="/held")                 # same list, browsed
-search(kind="gripe", tags=["friction-group"]) # group keepers only
-get(kind="gripe", id="/stats")                # the measure — its last
+search {"t": "gripe", "status": "held"}           # the held shelf
+get {"path": "gripe/get", "id": "/held"}                 # same list, browsed
+search {"t": "gripe", "tags": ["friction-group"]} # group keepers only
+get {"path": "gripe/get", "id": "/stats"}                # the measure — its last
 # line reads filed · released · aged out + junk rate (aged out ÷ filed)
 ```
 
@@ -354,18 +349,15 @@ the condition** — `until` as a dict `{type, value, note}` or a
 shorthand string:
 
 ```python
-tag(kind="gripe", id=N, add=["STATUS:parked"],
-    meta={"until": {"type": "ref_done", "value": "gr123"}})
-put(kind="gripe", id=N, tags=["STATUS:parked"], args={"until": "td456"})
-put(kind="gripe", id=N, tags=["STATUS:parked"],
-    args={"until": "2026-12-01"})
+create {"path": "gripe/tag", "id": "<N>", "add": ["STATUS:parked"], "meta": {"until": {"type": "ref_done", "value": "gr123"}}}
+create {"path": "gripe/put", "id": "<N>", "tags": ["STATUS:parked"], "until": "td456"}
+create {"path": "gripe/put", "id": "<N>", "tags": ["STATUS:parked"], "until": "2026-12-01"}
 # spec_landed's value is a graph handle — the spec root or its plan
 # todo (specs live in graph memory; there is no repo path to name).
-# On put the condition rides in args= — meta= is tag's carrier:
-put(kind="gripe", id=N, tags=["STATUS:parked"],
-    args={"until": {"type": "spec_landed", "value": "me<spec root>"}})
-get(kind="memory", id=me<N>)             # the spec root, names its plan todo
-get(kind="todo", id=td<N>, view="tree")  # the plan and its slices
+# On gripe/put the condition rides in `until` — `meta` is gripe/tag's carrier:
+create {"path": "gripe/put", "id": "<N>", "tags": ["STATUS:parked"], "until": {"type": "spec_landed", "value": "me<spec root>"}}
+get {"path": "memory/get", "id": "me<N>"}             # the spec root, names its plan todo
+get {"path": "todo/get", "id": "td<N>", "view": "tree"}  # the plan and its slices
 ```
 
 Condition types: `ref_done` (gr/td handle; met when that ref reaches a
@@ -381,35 +373,34 @@ text — the cheapest tier judges met/not_met/unsure from the newest
 comments; unsure = not met). Shorthands: `gr<N>`/`td<N>` → `ref_done`,
 `me<N>` → `spec_landed`, a 9–40-hex sha → `sha_in_prod`, an ISO date →
 `date`, anything else →
-`text`. `get(kind="gripe", id="/parked")` lists the shelf with each
-condition and parked age; `tag(add=["STATUS:open"])` unparks by hand.
+`text`. `get {"path": "gripe/get", "id": "/parked"}` lists the shelf with each
+condition and parked age; `create {"path": "gripe/tag", "id": "<N>", "add": ["STATUS:open"]}` unparks by hand.
 
 To defer a todo, use `STATUS:paused`. A todo handle in a gripe's
 `until` condition is the wake target. Record the decision and clear
 any answered review tags on the todo in the same call:
 
 ```python
-put(kind="todo", id=T, text="Deferred pending the next review",
-    tags=["STATUS:paused"], untags=["reto:ask", "waiting-for:reto"])
+create {"path": "todo/put", "id": "<T>", "text": "Deferred pending the next review", "tags": ["STATUS:paused"], "untags": ["reto:ask", "waiting-for:reto"]}
 ```
 
-Resume the todo with `tag(kind="todo", id=T, add=["STATUS:open"])`.
+Resume the todo with `create {"path": "todo/tag", "id": "<T>", "add": ["STATUS:open"]}`.
 
 ## Show me a specific gripe
 ## Read a gripe with its comment thread
 ## What's the full thread on this bug?
 
 ```python
-get(kind="gripe", id=42)
+get {"path": "gripe/get", "id": 42}
 # → title card + body: header + tags + title + comment count + a one-line
 #   gist of the newest comment, then the body (a long one is head+tail-
 #   clipped; the cut marker names view='body'). A gripe with a summary
 #   also shows it — "summary (through comment N · current|STALE): …"
-get(kind="gripe", id=42, view="body")  # the body, uncapped
-get(kind="gripe", id=42, view="summary")  # the current-state summary, uncapped
-get(kind="gripe", id=42, view="comments")  # every comment, oldest first,
+get {"path": "gripe/get", "id": 42, "view": "body"}  # the body, uncapped
+get {"path": "gripe/get", "id": 42, "extent": "summary"}  # the current-state summary, uncapped
+get {"path": "gripe/get", "id": 42, "view": "comments"}  # every comment, oldest first,
                                          # paged whole (never cut mid-text)
-get(kind="gripe", id=42, view="full")  # summary + body + comments on one page
+get {"path": "gripe/get", "id": 42, "view": "full"}  # summary + body + comments on one page
 ```
 
 The `view=` vocabulary on one gripe: `body`, `summary`, `comments`,
@@ -422,16 +413,15 @@ names — `id='/open'` (the live queue), `'/wontfix'`, `'/done'`,
 `'/match'`, `'/recent'`; a list name passed as `view=` on a no-id get
 (or beside the same `id='/<name>'`) reads as that `id='/<name>'` call
 with an `interpreted:` line; on a concrete id it refuses. A kind name
-(`view='alert'`) is `kind=`: search that kind for its own id. The hint
+(`view='alert'`) names a kind, not a view: search that kind for its own id. The hint
 to search first applies only to a kind with a live search here; a
 get-only kind (`calc`) names its own get, and a kind this build did not
 load is reported unavailable, not pointed at a dead search.
-`view='count'` on a get redirects to `search(kind='gripe',
-view='count')`; `view='flow'` beside a concrete gripe id redirects the
+`view='count'` on a get redirects to `search {"t": "gripe", "view": "count"}`; `view='flow'` beside a concrete gripe id redirects the
 same way — a `/<list>` id is already the listing and refuses `view=`
 (`id='/open', view='flow'` → "list id '/open' takes no view=" —
 `/stats`, `/recent` and the rest refuse the same way). An id-less
-`get(kind='gripe', view='flow')` is served directly — the dispatcher
+`get {"path": "gripe/get", "view": "flow"}` is served directly — the dispatcher
 answers it as the flow view.
 
 A missing comment number reports the count and supplies a working
@@ -450,13 +440,13 @@ landed sha — and `view='fix'` reads those texts; the loop itself is
 `precis-gripe-loop-help`. The
 selectors work inside `view='comments'`
 or `view='full'` — and on a bare `get` a selector implies
-`view='comments'`, so `get(kind='gripe', id=42, args={'comments': 5})`
+`view='comments'`, so `get {"path": "gripe/get", "id": 42, "comments": 5}`
 reads the newest five with an `interpreted:` line naming the reading:
-`args={'comments': K}` is the newest K,
-`args={'comments': 'A-B'}` is comments A through B (also `'A-'`, A on),
-`args={'comment': K}` is one comment uncapped. Both views page *whole*
+`"comments": "<K>"` is the newest K,
+`"comments": "A-B"` is comments A through B (also `'A-'`, A on),
+`"comment": "<K>"` is one comment uncapped. Both views page *whole*
 comments — a page that can't hold the rest names the
-`args={'comments': 'A-B'}` call that reads the remainder in one fetch.
+`"comments": "A-B"` call that reads the remainder in one fetch.
 Plain `view='full'` is the bounded complete read: a long body clips
 naming `view='body'`, and comments the page can't hold are elided by
 ord with the windowed call named. `view='log'` remains the audit log.
@@ -465,46 +455,45 @@ ord with the windowed call named. `view='log'` remains the audit log.
 Batch numeric-ref reads accept up to 300 IDs with `view='list'` (handle, title and tag chips)
 or `view='ids'` (bare handles). Both return one line per distinct ID in caller
 order; missing, deleted or other-kind rows get a one-line status. Other batch
-views keep the 50-ID cap. `view='titles'` returns each title whole, never cut like the summary or `view='list'` — use it for title-drift checks. Output pages under ~20 KB: unread ids come back as the `next:` call. `args={'tag_prefixes': 'thread,fix'}` overrides list chips.
+views keep the 50-ID cap. `view='titles'` returns each title whole, never cut like the summary or `view='list'` — use it for title-drift checks. Output pages under ~20 KB: unread ids come back as the `next:` call. `"tag_prefixes": "thread,fix"` overrides list chips.
 
-Holding several ids, pass them at once: `get(kind='gripe', id=[42, 43, 44])`
+Holding several ids, pass them at once: `get {"path": "gripe/get", "id": [42, 43, 44]}`
 returns one summary block per id (tags, prio, link count, first line; up to
 50); add a single-id view to map it over the batch —
-`get(kind='gripe', id=[42, 43], view='comments')` (or `'body'`, `'full'`,
+`get {"path": "gripe/get", "id": [42, 43], "view": "comments"}` (or `'body'`, `'full'`,
 `'links'`, `'log'`). Batch `view='body'` is one title+body section per
 id — the comment timeline is not included. A batch whose joined view
 would overflow the page returns the whole blocks that fit and names the
-rest verbatim — `next: get(kind='gripe', id=[<unread ids>], view='full')`
+rest verbatim — `next: get {"path": "gripe/get", "id": ["<unread ids>"], "view": "full"}`
 — so re-issuing that call continues where the first left off.
 Batch `view='full'` blocks are whole (no body clip, no comment elision). A
-whole status cohort reads the same way: `search(kind='gripe',
-status='needs_spec', view='full')` packs many gripes per page under `gripes
-1-7 of 88`; follow `next: search(kind='gripe', status='needs_spec',
-view='full', args={'offset': 7})` until `complete`. Substitute `tags=[...]` for `status=` to export a
+whole status cohort reads the same way: `search {"t": "gripe", "status": "needs_spec", "view": "full"}` packs many gripes per page under `gripes
+1-7 of 88`; follow `next: search {"t": "gripe", "status": "needs_spec", "view": "full", "args": {"offset": 7}}` until `complete`. Substitute `tags=[...]` for `status=` to export a
 tagged cohort. Use `view='body'` for bodies and tags alone. A gripe too large for a
 page appears alone. If it exceeds the result cap, follow the exact
-`get(..., args={'block_offset': N})` call in its cut note to finish that
+`get` call in its cut note (it carries `"block_offset": "<N>"`) to finish that
 gripe, then use the original page's `next:` to resume the remaining gripes.
-`args={'comments': 'rulings'}` keeps only `Reto <date>:`, Ruling,
+`"comments": "rulings"` keeps only `Reto <date>:`, Ruling,
 `needs-spec:`, `spec:` and `resolved:` comments and says how many it hid.
 `view='index'` is accepted and equals the default listing; use `view='count'` /
 `'meta'` for aggregates.
 <!-- write -->
-`tag(kind='gripe', id=[...], add=[...])` applies one edit to all of them in
+`create {"path": "gripe/tag", "id": [42, 43], "add": ["<tag>"]}` applies one edit to all of them in
 a single transaction.
 <!-- /write -->
 
 A gripe's text routinely quotes the rows it is about by their
 universal handles — `pa509706` a paper, `pc5155615` one paper *chunk*,
 `jo512227` a job, `mx1118` a measure, `tn511707` a taxon. The title
-card lists them on a `refs in text:` line. Each resolves with a bare
-`get(id='<handle>')`, no `kind=` needed: a chunk handle returns that
-chunk's text; a record handle routes to its kind — `jo<N>` opens the
+card lists them on a `refs in text:` line. Each resolves with
+`get {"path": "paper/get", "id": "pa509706"}`, the path's kind being the one the handle's
+two-letter code names (a call with no path is refused with that call spelled out): a chunk handle returns that
+chunk's text; a record handle opens its record — `jo<N>` opens the
 job card (status, `wall_s`, and the `job_summary` chunk holding the
-run's counters, e.g. `proposals=`/`dropped=`). A `kind=` that
-disagrees with the handle's code is refused with `get(id='<handle>')`
-named as the fix. Chunk handles of the numeric kinds (`gc<N>`,
-`jc<N>`, …) have no chunk-level read — `get(id='jc<N>')` reads the
+run's counters, e.g. `proposals=`/`dropped=`). A path whose
+kind disagrees with the handle's code is refused with the call for the
+handle's own kind named as the fix. Chunk handles of the numeric kinds (`gc<N>`,
+`jc<N>`, …) have no chunk-level read — `get {"path": "job/get", "id": "jc<N>"}` reads the
 owning ref instead, whose views list the chunks.
 
 ## Add context to an existing gripe
@@ -512,37 +501,37 @@ owning ref instead, whose views list the chunks.
 ## Reply to a gripe thread {write}
 
 ```python
-put(kind="gripe", id=42, text="only triggers when the slug has a hyphen")
+create {"path": "gripe/put", "id": 42, "text": "only triggers when the slug has a hyphen"}
 ```
 
 Putting to an *existing* gripe appends a `gripe_comment` chunk —
 same verb as create, the `id` presence routes it to append.
 There is no separate `comment=` field. To hide a stale comment from the
 default read (it stays searchable, and `view='comments'` shows it marked
-`[hidden]`): `delete(kind='gripe', id=42, args={'comment': 3})`; undo with
-`args={'comment': 3, 'restore': True}`. This never deletes the gripe.
+`[hidden]`): `destroy {"path": "gripe/delete", "id": 42, "comment": 3}`; undo with
+`"comment": 3, "restore": true`. This never deletes the gripe.
 
 A comment can carry an edge and tag edits in the same call, in one
 transaction (a bad target, `rel=` or tag writes nothing): closing a
 duplicate is one call,
-`put(kind='gripe', id=42, text='resolved: wontfix — dup of gr7', link='gripe:7', rel='superseded-by', tags=['STATUS:wontfix'])`.
-Tag edits on an append run the same `tag()` validation —
+`create {"path": "gripe/put", "id": 42, "text": "resolved: wontfix — dup of gr7", "link": "gripe:7", "rel": "superseded-by", "tags": ["STATUS:wontfix"]}`.
+Tag edits on an append run the same `gripe/tag` validation —
 `STATUS:` is closed-prefix, so removing a `STATUS:` tag without a
-replacement is refused. `prio=` still belongs on `tag()`.
-With no `text=`, `put(kind='gripe', id=42, link='gripe:7')` (or `tags=`)
-runs as the `link()`/`tag()` call alone, and the reply's first line says
-so (`interpreted: … read as link(…)`). `view='full'` is the complete
+replacement is refused. `prio=` still belongs on `gripe/tag`.
+With no `text=`, `create {"path": "gripe/put", "id": 42, "link": "gripe:7"}` (or `tags=`)
+runs as the `gripe/link`/`gripe/tag` call alone, and the reply's first line says
+so (`interpreted: … read as gripe/link …`). `view='full'` is the complete
 read (body + every comment), and `PRIO:medium` is read as `PRIO:normal`,
 also announced.
 Priority is `prio` 1..10, **lower = hotter**, on a gripe exactly as on a
 todo — every value is accepted. `urgent`/`high`/`normal`/`low` are aliases
 for 1/3/5/8. A numeric `PRIO:3` is the same axis spelled as the column
-number — `PRIO:3` writes `prio=3`; `prio=3` on `tag()` is the kwarg form.
+number — `PRIO:3` writes `prio=3`; `prio=3` on `gripe/tag` is the kwarg form.
 
 Answering a `reto:ask`: when Reto's question is fully resolved, write
 the answer and drop the ask together —
-`put(kind='gripe', id=42, text='Reto 2026-11-11: do X')`, then
-`tag(kind='gripe', id=42, add=['STATUS:triaged'], remove=['reto:ask'])`.
+`create {"path": "gripe/put", "id": 42, "text": "Reto 2026-11-11: do X"}`, then
+`create {"path": "gripe/tag", "id": 42, "add": ["STATUS:triaged"], "remove": ["reto:ask"]}`.
 A stale `reto:ask` inflates his decision queue. The tag drops
 automatically when a `Reto <date>:` ruling comment lands or the
 gripe leaves `needs_spec`; the triage tick sheds a `reto:ask` older
@@ -565,11 +554,7 @@ not a question and never does. A gripe already on main
 Comments are append-only. Don't try to edit; append a follow-up:
 
 ```python
-put(
-    kind="gripe",
-    id=42,
-    text="retracting my earlier note — trigger is the hyphen, not the underscore",
-)
+create {"path": "gripe/put", "id": 42, "text": "retracting my earlier note — trigger is the hyphen, not the underscore"}
 ```
 
 ## Record a pipeline-stage finding on a gripe {write}
@@ -577,10 +562,10 @@ put(
 ## Read or rebuild a gripe's current-state summary
 
 ```python
-put(kind="gripe", id=42, text="suspected root cause: an12", args={"stage": "triage"})
+create {"path": "gripe/put", "id": 42, "text": "suspected root cause: an12", "stage": "triage"}
 ```
 
-`args={'stage': '<slug>'}` marks the comment as a pipeline-stage
+`"stage": "<slug>"` marks the comment as a pipeline-stage
 ledger entry (`triage`, `test`, `code`, … — lowercase letters, digits,
 `.`, `_`, `-`). It needs `text=` and an existing `id=` — a new filing
 has no ledger. After the entry commits, the put rewrites the gripe's
@@ -597,7 +582,7 @@ claim label (a later `test: X failed`) keeps `ruled out:` rather than
 resurrecting the `recommend:`. A claim several entries repeat cites
 them all — `see entries 1, 3`. Code locations in entries and the summary are
 code-anchor handles (`an<N>`) only, never paths or snippets — a
-stage `put` whose text still names a raw `path`/`path::qual` refuses:
+stage `gripe/put` whose text still names a raw `path`/`path::qual` refuses:
 mint the handle first, then write the entry naming it. The
 pipeline's own writers maintain the same contract: the triage tick
 stamps `stage='triage'` and mints `an<N>` handles for the code
@@ -611,8 +596,8 @@ stage's fold walks the new entries one at a time and `through` only
 advances past an entry the model saw whole.
 
 Mint an exact observation with
-`put(kind='python', mode='anchor', id='<repo>/<file.py>~L12-L14')`.
-Read it with `get(kind='python', id='an<N>', view='meta')`. Pipeline
+`create {"path": "python/put", "mode": "anchor", "id": "<repo>/<file.py>~L12-L14"}`.
+Read it with `get {"path": "python/get", "id": "an<N>", "view": "meta"}`. Pipeline
 writers that have only a path or symbol can still issue provisional
 aliases. Python reads return their recorded location as unverified.
 `id='/match'` uses location text from both records to rank ledger cites.
@@ -620,24 +605,24 @@ aliases. Python reads return their recorded location as unverified.
 If the rebuild fails the entry still stands — the ack names the retry:
 
 ```python
-edit(kind="gripe", id=42, mode="summary")  # rebuild from the ledger
-edit(kind="gripe", id=42, mode="summary", args={"summary": "<vetted text>"})
-edit(kind="gripe", id=42, mode="summary", args={"summary": ""})  # clear
+create {"path": "gripe/edit", "id": 42, "mode": "summary"}  # rebuild from the ledger
+create {"path": "gripe/edit", "id": 42, "mode": "summary", "summary": "<vetted text>"}
+create {"path": "gripe/edit", "id": 42, "mode": "summary", "summary": ""}  # clear
 ```
 
 A hard gate runs either way: every `an<N>`/`co<N>` anchor and every
 `entry N` pointer in the summary must exist in the ledger — an invented
 one refuses naming it — and a raw `path`/`path::qual` refuses outright
 (the summary carries handles only; mint with the `alias` put first).
-`args={'through': N}` pins the coverage point on
-a manual write. `get(kind="gripe", id=42, view="summary")` reads the
+`"through": "<N>"` pins the coverage point on
+a manual write. `get {"path": "gripe/get", "id": 42, "extent": "summary"}` reads the
 block uncapped.
 
 ## A stack trace fails — which gripe owns it?
 ## Match an integration failure to a gripe
 
 ```python
-get(kind="gripe", id="/match", args={"trace": "<the stack trace>"})
+get {"path": "gripe/get", "id": "/match", "trace": "<the stack trace>"}
 ```
 
 Ranks open gripes by which of the trace's file/symbol tokens their
@@ -659,7 +644,7 @@ that gripe. Closed gripes don't rank. No hits means file a new one.
 ## Mark a gripe ready for someone to fix {write}
 
 ```python
-tag(kind="gripe", id=42, add=["STATUS:triaged"])
+create {"path": "gripe/tag", "id": 42, "add": ["STATUS:triaged"]}
 ```
 
 `STATUS:triaged` means confirmed and ready to pick: sessions pick from
@@ -674,7 +659,7 @@ When a session starts work on a gripe it comments the tree doing the
 work, and the comment states the tree's coverage:
 
 ```python
-put(kind="gripe", id=42, text="in progress fix-gripe-42 — covers all asks")
+create {"path": "gripe/put", "id": 42, "text": "in progress fix-gripe-42 — covers all asks"}
 # or partial: "in progress small-feat — covers the enrich_ref ask only"
 ```
 
@@ -706,25 +691,24 @@ build at claim. The work board row names the blocker as
 send one gripe yourself:
 
 ```python
-put(kind="todo", mode="plan", args={"template": "gripe-fix", "gripe_id": 42})
+create {"path": "todo/put", "mode": "plan", "template": "gripe-fix", "gripe_id": 42}
 ```
 
 [[precis-factory-submit-help]] has the recipe and how to read the
 outcome. `hold:no-dispatch` keeps a gripe out of the intake. A hold
-needs its why and its until-when: `tag(kind='gripe', id=42,
-add=['hold:no-dispatch'], reason='<why, by whom, review by YYYY-MM-DD>')`.
+needs its why and its until-when: `create {"path": "gripe/tag", "id": 42, "add": ["hold:no-dispatch"], "reason": "<why, by whom, review by YYYY-MM-DD>"}`.
 Without `reason=`, without a `YYYY-MM-DD` review date in it, or with a
 bare deadline and no why, the tag is refused, and
-`put(tags=['hold:no-dispatch'])` at filing is refused too (file first,
+`create {"path": "gripe/put", "tags": ["hold:no-dispatch"]}` at filing is refused too (file first,
 then hold). Holds older than 14 days list oldest first, with reason,
-review date and setter, on `get(kind='gripe', id='/open')` page one, in
-the work view and at `get(kind='gripe', id='/holds')` (paged with
+review date and setter, on `get {"path": "gripe/get", "id": "/open"}` page one, in
+the work view and at `get {"path": "gripe/get", "id": "/holds"}` (paged with
 `page` / `page_size`; an over-budget page prints an
-`args={'offset': N}` continuation naming the first unshown row; `sort`
+`"offset": "<N>"` continuation naming the first unshown row; `sort`
 and closure bounds are refused there).
 
 **A session already working in that code** fixes it in its own tree:
-claim it (`tag(kind='gripe', id=42, add=['claimed-by:<you>'])` moves it
+claim it (`create {"path": "gripe/tag", "id": 42, "add": ["claimed-by:<you>"]}` moves it
 to `fixing`), comment the tree and its coverage (above), and end the
 squash subject with `(gr42)`. Landing writes the `resolved:` comment and
 `STATUS:auto_verify`.
@@ -736,26 +720,21 @@ reference page.
 ## Show me what is working this gripe
 
 ```python
-get(kind="gripe", id=42)  # status, claim, dispatch: and in-progress comments
-search(kind="todo", args={"link": "gripe:42"})  # the plan or code todo fixing it
+get {"path": "gripe/get", "id": 42}  # status, claim, dispatch: and in-progress comments
+search {"t": "todo", "link": "gripe:42"}  # the plan or code todo fixing it
 ```
 
 ## Mark a gripe as won't-fix
 ## Decided not to fix this bug {write}
 
 ```python
-put(
-    kind="gripe",
-    id=42,
-    text="resolved: wontfix — root cause is upstream in marker; tracking there instead",
-    tags=["STATUS:wontfix"],
-)
+create {"path": "gripe/put", "id": 42, "text": "resolved: wontfix — root cause is upstream in marker; tracking there instead", "tags": ["STATUS:wontfix"]}
 ```
 
 One call — the comment and the status flip land in the same
 transaction. A terminal or verify `STATUS:` needs the comment text itself
 to start `resolved:`. `wontfix` is a kept final
-state — it doesn't imply deletion. Use `delete` separately when
+state — it doesn't imply deletion. Use `gripe/delete` separately when
 you want the gripe gone from search.
 
 ## Defer a gripe without fixing or closing it
@@ -766,26 +745,21 @@ the condition is met ("Park a gripe until something happens" above lists
 the condition types):
 
 ```python
-put(kind="gripe", id=42, tags=["STATUS:parked"], args={"until": "the F20 freeze is over"})
+create {"path": "gripe/put", "id": 42, "tags": ["STATUS:parked"], "until": "the F20 freeze is over"}
 ```
 
 ## Close a gripe after the fix is merged
 ## Retire a gripe that's been resolved {write}
 
 ```python
-put(
-    kind="gripe",
-    id=42,
-    text="resolved: <sha> (r<N>) — <how verified>",
-    tags=["STATUS:done"],
-)
+create {"path": "gripe/put", "id": 42, "text": "resolved: <sha> (r<N>) — <how verified>", "tags": ["STATUS:done"]}
 ```
 
 One call — comment and close land together (two calls,
-`tag(kind='gripe', id=42, add=['STATUS:done'])` after the put, work
+`create {"path": "gripe/tag", "id": 42, "add": ["STATUS:done"]}` after the put, work
 too). `STATUS:done` and `STATUS:wontfix` are refused unless the gripe's
 newest comment starts `resolved:`. Won't-do is
-`resolved: wontfix — <reason>` plus `STATUS:wontfix`. `delete` is only for
+`resolved: wontfix — <reason>` plus `STATUS:wontfix`. `gripe/delete` is only for
 duplicates, spam and gripes filed in error; a soft-deleted gripe still
 `get`s read-only (title, last STATUS, last comment).
 
@@ -793,8 +767,8 @@ duplicates, spam and gripes filed in error; a soft-deleted gripe still
 If a tag call refuses, record the actual resolution first, then tag:
 
 ```python
-put(kind="gripe", id=42, text="resolved: <sha> (main, release pending) — <how verified>")
-tag(kind="gripe", id=42, add=["STATUS:auto_verify"])
+create {"path": "gripe/put", "id": 42, "text": "resolved: <sha> (main, release pending) — <how verified>"}
+create {"path": "gripe/tag", "id": 42, "add": ["STATUS:auto_verify"]}
 ```
 
 A gripe-loop mirror still starts `work:`, never `resolved:`. It is progress,
@@ -810,13 +784,13 @@ Near-miss status spellings with one reading run as canonical and say so
 A gripe folded into a planned-work spec stays `STATUS:triaged`; record
 the home in a comment ("home is <spec name>"). Separate homed from
 not-yet-homed:
-`search(kind='gripe', status='triaged', q='home is')`.
+`search {"t": "gripe", "status": "triaged", "q": "home is"}`.
 
 ## Soft-delete a duplicate I filed by mistake {write}
 
 ```python
-put(kind="gripe", id=42, text="duplicate of gripe:38")
-delete(kind="gripe", id=42)
+create {"path": "gripe/put", "id": 42, "text": "duplicate of gripe:38"}
+destroy {"path": "gripe/delete", "id": 42}
 ```
 
 ## Who filed this gripe?
@@ -824,7 +798,7 @@ delete(kind="gripe", id=42)
 
 New writable filings carry server-owned `meta.filed_by`: the available
 client, session, actor, producing source and agentlog id. Inspect it with
-`get(kind='gripe', id=N, view='raw')`. Callers cannot supply this metadata.
+`get {"path": "gripe/get", "id": "<N>", "view": "raw"}`. Callers cannot supply this metadata.
 The `/gripes/N` page shows the origin beside the filing time, with a short
 session prefix (full id on hover), plus the trust origin and confidence.
 Model stays **unknown** unless recorded by an agentlog or declared by the
@@ -898,12 +872,12 @@ It never edits the gripe body.
 ## Link a gripe to a related paper or chunk {write}
 
 ```python
-link(kind="gripe", id=42, target="pa5", rel="related-to")
-link(kind="gripe", id=42, target="gripe:38", rel="supersedes")
+create {"path": "gripe/link", "id": 42, "target": "pa5", "rel": "related-to"}
+create {"path": "gripe/link", "id": 42, "target": "gripe:38", "rel": "supersedes"}
 ```
 
 The supersession/related graph shows up in the `Links:` section of
-`get(kind='gripe', id=N)`, so a reader sees the relationship without
+`get {"path": "gripe/get", "id": "<N>"}`, so a reader sees the relationship without
 prose spelunking — but only if you actually make the link. A prose
 pointer ("supersedes gr38") in a comment is invisible to the graph;
 planner and search can't traverse it.
@@ -918,31 +892,17 @@ unit. Split it into focused children and record the relationship as a
 
 ```python
 # child carries the supersedes link from birth
-put(
-    kind="gripe",
-    text="embedder health signals lie — nothing can auto-heal a wedged embedder",
-    link="gripe:50906",
-    rel="supersedes",
-)
-put(
-    kind="gripe",
-    text="decouple the GPU-node embedder from the compute GPU",
-    link="gripe:50906",
-    rel="supersedes",
-)
+create {"path": "gripe/put", "text": "embedder health signals lie — nothing can auto-heal a wedged embedder", "link": "gripe:50906", "rel": "supersedes"}
+create {"path": "gripe/put", "text": "decouple the GPU-node embedder from the compute GPU", "link": "gripe:50906", "rel": "supersedes"}
 
 # then park (or wontfix / delete) the broad parent
-put(
-    kind="gripe",
-    id=50906,
-    text="split into gr51394 (health signals) + gr51395 (GPU contention)",
-)
-tag(kind="gripe", id=50906, add=["STATUS:wontfix"])  # kept on record, superseded
+create {"path": "gripe/put", "id": 50906, "text": "split into gr51394 (health signals) + gr51395 (GPU contention)"}
+create {"path": "gripe/tag", "id": 50906, "add": ["STATUS:wontfix"]}  # kept on record, superseded
 ```
 
 Use `rel='supersedes'` when the child *replaces* the parent's scope,
 `rel='related-to'` when it's merely adjacent. Retire the parent
-(`delete`) only once every live thread it carried is linked out —
+(`gripe/delete`) only once every live thread it carried is linked out —
 otherwise you lose the trail.
 
 ## Tag the repo a gripe is about {write}
@@ -957,26 +917,22 @@ instance, tag the gripe with the repo name so `fix_gripe` knows
 which tree to clone:
 
 ```python
-put(
-    kind="gripe",
-    text="auth handler chokes on empty cookies",
-    tags=["repo:my-other-project"],
-)
+create {"path": "gripe/put", "text": "auth handler chokes on empty cookies", "tags": ["repo:my-other-project"]}
 # or after the fact:
-tag(kind="gripe", id=42, add=["repo:my-other-project"])
+create {"path": "gripe/tag", "id": 42, "add": ["repo:my-other-project"]}
 ```
 
 Filter by repo when triaging:
 
 ```python
-search(kind="gripe", tags=["repo:my-other-project", "STATUS:open"])
+search {"t": "gripe", "tags": ["repo:my-other-project", "STATUS:open"]}
 ```
 
 Gripes with no `repo:` tag fall back to the deployment's
 `PRECIS_FIX_REPO_DIR` (the single-repo workflow). The set of
 allowed repo names is deployment-side
 (`PRECIS_FIX_REPOS` JSON map); submitting a fix_gripe job for an
-unknown repo is rejected at the `put` call.
+unknown repo is rejected at the `job/put` call.
 
 ## Gripe vs todo vs memory
 
@@ -1000,7 +956,7 @@ one string and move on, as a fix marker: the memory handle, then what is
 wrong with it in parentheses:
 
 ```python
-put(kind='gripe', text='fix: me123 (still says CSV export; the code writes JSON)')
+create {"path": "gripe/put", "text": "fix: me123 (still says CSV export; the code writes JSON)"}
 ```
 
 No tag, relation or Goal/Route block is needed for this quick form. The
@@ -1058,20 +1014,12 @@ citation audit emits findings and todos, not gripes.
 ## Pipeline questions — cohort counts, facets, flow
 
 ```python
-search(kind="gripe", view="count", args={"group_by": "state"})  # cohorts now
-search(kind="gripe", view="count", status="*",
-       args={"group_by": "tag:area"})                           # by theme
-search(kind="gripe", view="flow", since="7d")                   # opens/closes per day
-search(kind="gripe", status="done",
-       args={"closed_since": "2026-11-01",
-             "closed_until": "2026-11-08"})                     # closed in [A,B)
-search(kind="gripe", view="count", status="done",
-       args={"group_by": "tag:thread",
-             "closed_since": "2026-11-01"})                    # closings per thread
-search(kind="gripe", view="count", status="done",
-       args={"group_by": "tag:goal",
-             "closed_since": "2026-11-01",
-             "closed_until": "2026-11-08"})                    # fixed, by goal
+search {"t": "gripe", "view": "count", "group_by": "state"}  # cohorts now
+search {"t": "gripe", "view": "count", "status": "*", "group_by": "tag:area"}                           # by theme
+search {"t": "gripe", "view": "flow", "since": "7d"}                   # opens/closes per day
+search {"t": "gripe", "status": "done", "closed_since": "2026-11-01", "closed_until": "2026-11-08"}                     # closed in [A,B)
+search {"t": "gripe", "view": "count", "status": "done", "group_by": "tag:thread", "closed_since": "2026-11-01"}                    # closings per thread
+search {"t": "gripe", "view": "count", "status": "done", "group_by": "tag:goal", "closed_since": "2026-11-01", "closed_until": "2026-11-08"}                    # fixed, by goal
 ```
 
 `view='count'` + `group_by` (`state`, `meta.<key>`, `tag:<axis>`)
@@ -1080,9 +1028,9 @@ is the **snapshot** — "which cohorts are busy right now" — and
 `closed_since`/`closed_until` pair bounds **closure** time instead —
 the STATUS tag's set-time — on a queryless listing (newest-closed
 first) or `view='count'`; `status='resolved'` reads as `done`, and
-`get(kind="gripe", id="/done")` pages the same newest-closed list.
+`get {"path": "gripe/get", "id": "/done"}` pages the same newest-closed list.
 `view='flow'` is the **trend** — opened vs closed per bucket
-(`args={'bucket': 'hour'|'day'|'week'|'month'}`), net, and
+(`"bucket": "<hour|day|week|month>"`), net, and
 median/p90 open-to-close time read off the STATUS tag's set-times,
 plus a live `open now` count. Together they answer "is the backlog
 draining" and "which lanes are busy" without leaving the MCP — the
@@ -1090,7 +1038,7 @@ full vocabulary is in `precis-search-help`'s count/flow sections.
 
 ## Lifecycle reference
 
-`get(kind="gripe", id="/stats")` shows cumulative progress over the last
+`get {"path": "gripe/get", "id": "/stats"}` shows cumulative progress over the last
 1, 6, 12 and 24 hours, also displayed on the gripes web page. Fixed counts
 live gripes done or awaiting verification, timed by the current STATUS tag.
 Verified counts done gripes with a success comment written with that closure.
@@ -1107,7 +1055,7 @@ reports filed, groups released, groups aged out, and the junk rate
 |------------------------|-----------------------------------------|
 | `STATUS:open`          | Just filed, untriaged                   |
 | `STATUS:triaged`       | Real; the pick list — claim one and fix it |
-| `STATUS:fixing`        | Claimed: `tag(add=['claimed-by:<you>'])` writes it (4 h CAS lease, as on todos); dropping the lease without a `resolved:` comment returns it to `triaged` |
+| `STATUS:fixing`        | Claimed: `create {"path": "gripe/tag", "id": "<N>", "add": ["claimed-by:<you>"]}` writes it (4 h CAS lease, as on todos); dropping the lease without a `resolved:` comment returns it to `triaged` |
 | `STATUS:ready_for_fix` | Legacy (review-before-merge); new writes use `triaged` |
 | `STATUS:in_review`     | Legacy (review-before-merge); new writes use `auto_verify` |
 | `STATUS:verify`        | Legacy spelling of `auto_verify` (pre-split rows); still accepted |
@@ -1118,9 +1066,11 @@ reports filed, groups released, groups aged out, and the junk rate
 | `STATUS:held`          | A friction filing held for the `gripe_triage` grouping lane (gr764123) — off every open queue like `parked`, but machine-managed: no `until`, never set by hand. The sweep releases its group to `open` on reports from 3 separate runs inside 30 days, else closes it `wontfix` |
 | `STATUS:done`          | Fixed/resolved — terminal; hidden from the live queue |
 | `STATUS:wontfix`       | Decided not to act (kept on record)     |
-| (deleted)              | `delete` — duplicates, spam and gripes filed in error only. A *fixed* gripe is a `resolved: <sha> (r<N>) — <how verified>` comment + `STATUS:done` |
+| (deleted)              | `gripe/delete` — duplicates, spam and gripes filed in error only. A *fixed* gripe is a `resolved: <sha> (r<N>) — <how verified>` comment + `STATUS:done` |
 
-An answered ask sheds its tag: once the question is ruled on and the
+## An answered ask sheds its reto:ask tag
+
+Once the question is ruled on and the
 gripe carries the answer, remove `reto:ask` in that same write (a
 `Reto <date>:` ruling — comment or body line — or a move off
 `needs_spec` drops it for you; a ruling newer than the ask also
@@ -1131,7 +1081,7 @@ drop — the tick reads it and clears `reto:ask` itself (td776546).
 ## When precis stops responding
 ## A put timed out — did it land?
 
-A stalled `put` may have committed anyway, so don't blind-retry it —
+A stalled `gripe/put` may have committed anyway, so don't blind-retry it —
 that risks double-filing. While precis is down your only moves are to
 restore the connection or wait about five minutes — don't carry on
 without it (the MCP-down rule — [[mcp-down]]). For the writes that
@@ -1167,11 +1117,10 @@ Filings and triage infer the open tag `origin-class:human`,
 `origin-class:self-improvement` or `origin-class:specification` from explicit
 filing tags, then the first line. Known human writer context also counts.
 Unknown provenance stays untagged. An existing origin-class tag is preserved;
-use `tag` to remove the old value and add a corrected one.
+use `gripe/tag` to remove the old value and add a corrected one.
 
-Filter with `search(kind="gripe", tags=["origin-class:human"])`;
-count with `search(kind="gripe", view="count",
-args={"group_by": "tag:origin-class"})`.
+Filter with `search {"t": "gripe", "tags": ["origin-class:human"]}`;
+count with `search {"t": "gripe", "view": "count", "group_by": "tag:origin-class"}`.
 
 `precis gripe origin-backfill --status done` reports counts and unclassified
 handles without writes. Review the report, then pass `--apply` to stamp
@@ -1186,8 +1135,7 @@ the gripe's `thread:`/`cluster:` tags (ordered glob map — thread rules
 first); a hand-set `goal:` is never overwritten.
 
 Fixed-per-goal read:
-`search(kind="gripe", view="count", status="done",
-args={"group_by": "tag:goal", "closed_since": A, "closed_until": B})`.
+`search {"t": "gripe", "view": "count", "status": "done", "group_by": "tag:goal", "closed_since": "<A>", "closed_until": "<B>"}`.
 
 `precis gripe origin-backfill --goal` runs the same stamp as a backfill —
 dry-run by default, `--apply` writes. Existing `goal:` tags stay untouched.

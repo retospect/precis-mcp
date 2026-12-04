@@ -101,7 +101,8 @@ def run(args: argparse.Namespace) -> None:
                 print(apply_plan(handler, plan))
             else:
                 print(
-                    "dry run — nothing written; --apply writes through edit(mode='fix')"
+                    "dry run — nothing written; --apply writes through "
+                    'create {"path": "gripe/edit", "mode": "fix"}'
                 )
         elif args.op == "brief":
             body = handler.get(id="/batch", batch=args.slug).body

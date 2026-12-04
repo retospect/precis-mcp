@@ -75,7 +75,11 @@ def test_untrusted_html_is_escaped_not_rendered() -> None:
     (every inline ``<script>`` after it stopped firing — the Todo
     filter/collapse buttons went dead with no JS error). Input is plain
     text now: angle brackets are escaped, never opened as a tag."""
-    out = str(linkify_refs("search q='<title or DOI>' then mint put(kind='finding')"))
+    out = str(
+        linkify_refs(
+            'search q=\'<title or DOI>\' then mint create {"path": "finding/put"}'
+        )
+    )
     assert "<title" not in out  # no live element
     assert "&lt;title or DOI&gt;" in out
 
@@ -1035,8 +1039,8 @@ def test_toon_next_block_renders_as_table() -> None:
     body = (
         "A proverb.\n\nNext:\n"
         "{if you want to\texecute this call}\n"
-        "consult again (random pick)\tget(id='or50948')\n"
-        "see all 39 entries\tget(id='or50948/index')"
+        'consult again (random pick)\tget {"path": "oracle/get", "id": "or50948"}\n'
+        'see all 39 entries\tget {"path": "oracle/get", "id": "or50948/index"}'
     )
     out = str(linkify_toon(body))
     assert "<table" in out
@@ -1046,7 +1050,10 @@ def test_toon_next_block_renders_as_table() -> None:
     # two body rows, four data cells
     assert out.count("<tr>") == 3  # header row + 2 body rows
     # cell content is HTML-escaped (no raw quote breaking the attribute)
-    assert "get(id=&#x27;or50948&#x27;)" in out
+    assert (
+        "get {&quot;path&quot;: &quot;oracle/get&quot;, &quot;id&quot;: "
+        "&quot;or50948&quot;}"
+    ) in out
     # prose preserved outside the table
     assert "A proverb." in out
     assert "whitespace-pre-wrap" in out
