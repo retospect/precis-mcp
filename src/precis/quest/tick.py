@@ -1711,6 +1711,11 @@ def _candidate_job_summary(store: Store, fr: FrontierResult) -> str:
     A barrier tree can have live seeds before its aggregate job exists.
     Read the latest attempt per leaf in the newest tree, so superseded
     attempts and trees do not obscure what the tick can wait on.
+
+    A job can carry several ``STATUS`` tag rows (a writer that skipped
+    ``replace_prefix``); the newest row is the job's status, so both the
+    reported status and the ``status_at`` the relax diagnostic falls back
+    to come from that row, not an arbitrary one (gr841080).
     """
     candidates = [
         *fr.unevaluated,
@@ -1761,7 +1766,8 @@ def _candidate_job_summary(store: Store, fr: FrontierResult) -> str:
                 JOIN ref_tags rt ON rt.ref_id = j.ref_id
                 JOIN tags t ON t.tag_id = rt.tag_id AND t.namespace = 'STATUS'
                 WHERE j.kind = 'job' AND j.retired_at IS NULL
-                ORDER BY p.parent_id, p.job_type, j.ref_id DESC
+                ORDER BY p.parent_id, p.job_type, j.ref_id DESC,
+                         rt.created_at DESC, rt.tag_id DESC
             ), grouped_jobs AS (
                 SELECT candidate_id, job_type, status, count(*) AS attempts,
                        max(relax_job_id) AS relax_job_id, max(status_at) AS status_at

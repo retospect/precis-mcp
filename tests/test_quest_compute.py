@@ -14085,6 +14085,51 @@ class TestDuplicateProposalFeedback:
             in prompt
         )
 
+    def test_tick_relax_fallback_reads_the_latest_status_tag(self, store: Any) -> None:
+        from datetime import UTC, datetime, timedelta
+
+        from precis.quest.tick import build_tick_prompt
+
+        qid = _mk_quest(store, "A striving")
+        sid = compute_mod.ensure_candidate(
+            store, qid, {"name": "Fe", "structure": _SPEC}
+        )
+        assert sid is not None
+        job = store.insert_ref(
+            kind="job",
+            title="struct_relax",
+            slug=None,
+            parent_id=sid,
+            meta={"job_type": "struct_relax"},
+        )
+        # Two STATUS rows on one job (a writer that skipped replace_prefix):
+        # an old `queued` and a newer `succeeded`. The terminal tag stamps
+        # meta.finished_at — clear it so the relax diagnostic ages from the
+        # status row's created_at, which must be the newest row's, not an
+        # arbitrary one (gr841080).
+        store.add_tag(job.id, Tag.closed("STATUS", "queued"), set_by="system")
+        store.add_tag(job.id, Tag.closed("STATUS", "succeeded"), set_by="system")
+        store.update_ref(job.id, meta_patch={"finished_at": None})
+        now = datetime.now(UTC)
+        with store.pool.connection() as conn:
+            for value, at in (
+                ("queued", now - timedelta(hours=2)),
+                ("succeeded", now - timedelta(seconds=30)),
+            ):
+                conn.execute(
+                    "UPDATE ref_tags rt SET created_at = %s FROM tags t "
+                    "WHERE rt.tag_id = t.tag_id AND rt.ref_id = %s "
+                    "AND t.namespace = 'STATUS' AND t.value = %s",
+                    (at, job.id, value),
+                )
+        prompt = build_tick_prompt(
+            store, store.get_ref(kind="quest", id=qid), dry_run=True
+        )
+        assert f"st{sid}: relax succeeded" in prompt
+        m = re.search(r"success status recorded (\d+)s ago", prompt)
+        assert m is not None, prompt
+        assert int(m.group(1)) < 120
+
     def test_tick_explains_retry_policy_without_historical_skip_note(
         self, store: Any
     ) -> None:
