@@ -2574,6 +2574,12 @@ def _is_generator(store: Any, todo_id: int) -> bool:
 
 
 def _mints_children(store: Any, todo_id: int) -> bool:
+    """Return whether the todo is a generator expected to mint child todos.
+
+    Generators whose briefs use :func:`_generator_close` deliver child todos.
+    Document roles in :data:`_NO_COMMIT_ROLES` fulfill their briefs with a
+    comment or written chunk, so they never mint children.
+    """
     ref = store.get_ref(kind="todo", id=todo_id)
     return ref is not None and mints_children(ref.meta)
 
