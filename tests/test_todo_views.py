@@ -16,6 +16,7 @@ import pytest
 
 from precis.dispatch import Hub
 from precis.handlers.todo import TodoHandler
+from precis.runtime import PrecisRuntime
 from precis.store import Store
 from precis.workers.job_types.run_slice import _generator_close
 
@@ -211,13 +212,16 @@ def test_doable_skips_paused_subtree(handler: TodoHandler) -> None:
     _ = leaf
 
 
-def test_doable_skips_blocked_by_open_target(handler: TodoHandler) -> None:
+def test_doable_skips_blocked_by_open_target(runtime_with_store: PrecisRuntime) -> None:
+    handler = runtime_with_store.hub.handler_for("todo")
+    assert isinstance(handler, TodoHandler)
     root = handler.put(text="Strategic.", meta={"rotation_root": True})
     root_id = _id_of(root.body)
     blocker = handler.put(text="Blocker leaf.", parent_id=root_id)
     blocker_id = _id_of(blocker.body)
     leaf = handler.put(text="Downstream leaf.", parent_id=root_id)
     leaf_id = _id_of(leaf.body)
+    assert "Downstream leaf." in handler.search(view="doable").body
     # Replay the generator brief's link recipe with IDs from the put receipts.
     brief = "\n".join(_generator_close(root_id))
     example = re.search(r"`(link\([^`]+\))`", brief)
@@ -229,13 +233,14 @@ def test_doable_skips_blocked_by_open_target(handler: TodoHandler) -> None:
         mode="eval",
     ).body
     assert isinstance(call, ast.Call)
+    assert isinstance(call.func, ast.Name)
+    assert call.func.id == "link"
     kwargs = {
         kw.arg: ast.literal_eval(kw.value) for kw in call.keywords if kw.arg is not None
     }
-    assert kwargs.pop("kind") == "todo"
-    # The dispatch layer rewrites the `td<N>` own-kind handle to its id.
-    kwargs["id"] = kwargs["id"].removeprefix("td")
-    handler.link(**kwargs)
+    assert kwargs["kind"] == "todo"
+    assert kwargs["id"] == f"td{leaf_id}"
+    runtime_with_store.dispatch("link", kwargs)
     out = handler.search(view="doable")
     assert "Downstream leaf." not in out.body
     # Marking the blocker done unblocks the downstream leaf.
