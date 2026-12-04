@@ -42,6 +42,16 @@ search(kind='todo', tags=['memory-review', 'STATUS:open'])        # open review 
 search(kind='gripe', status='open', tags=['project:memory'])      # reader complaints
 ```
 
+Use `detector` and `members` only with `view='smells'`. This call lists
+the handles behind the `anchor_rot` proposal rows.
+
+```python
+search(kind='memory', view='smells', args={'under': 'me<hub>', 'detector': 'anchor_rot', 'members': True})
+```
+
+`view='shape'` already includes evidence handles for computed findings
+such as `slug-title` and `stale-hot`.
+
 1. **Scope first.** Name the handles or the subtree up front; an
    unqualified request scopes the repo-dev graph. Omit `under` for all
    live memories.
