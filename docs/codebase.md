@@ -385,7 +385,9 @@ which suppresses low-signal `tag:` and `link:` tokens and excludes private
 | **Chain geometry** | `src/precis_chain/`, `src/precis_se/chain/` | helix paths, frames and swept envelopes for DNA/RNA designs and imported protein C-alpha traces. The se dispatcher can read the original fold CIF via the converged structure link. |
 
 Editable geometry feature graphs live in `precis_geom.design.Recipe`, with
-stable feature IDs and isolated edit, snapshot and restore boundaries.
+stable feature IDs and isolated edit, snapshot and restore boundaries;
+`precis_geom.design.build` turns one into a cached `SceneSpec` (`Built`,
+`steps.shape_sha`, `Built.solid()` for `evaluate`).
 `precis_flow.slip` supplies Navier-slip gap profiles and Taylor dispersion
 coefficients through the species solver and tracer hooks.
 
