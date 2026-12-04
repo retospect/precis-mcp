@@ -281,16 +281,25 @@ def test_apply_edit_match_all_handles_offset_shift_correctly() -> None:
 
 
 def test_apply_edit_no_op_raises() -> None:
-    """find=text=text is a no-op and should error rather than silently
-    succeed."""
+    """An identical replacement is rejected with a next step."""
     op = EditOp(op="edit", find="hello", text="hello")
-    with pytest.raises(BadInput, match="no change"):
+    with pytest.raises(BadInput, match="no change") as exc:
         apply_edit("hello world", op)
+    assert "replacement leaves the matched text unchanged" in str(exc.value)
+    assert "use text= that changes the matched text" in str(exc.value)
+    assert "Retrying the same call fails again" in str(exc.value)
 
 
 # ---------------------------------------------------------------------------
 # Insert mode
 # ---------------------------------------------------------------------------
+
+
+def test_insert_empty_text_raises() -> None:
+    op = EditOp(op="insert", find="fence", text="", where="before")
+    with pytest.raises(BadInput, match="the insertion text is empty") as exc:
+        apply_edit("a fence", op)
+    assert "supply nonempty text= to insert" in str(exc.value)
 
 
 def test_insert_before_puts_text_in_front_of_anchor() -> None:

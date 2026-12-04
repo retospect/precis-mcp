@@ -110,6 +110,11 @@ edit(
 strict whitespace — that pin the match when `find=` alone is
 ambiguous. `mode='find-replace'` is the default.
 
+For `kind='memory'`, a replacement that leaves the body unchanged raises
+`BadInput`, even with `dry_run=True`. Retrying the same call fails again.
+If the body already has the desired text, stop. Otherwise supply a
+replacement that changes the matched text.
+
 ## Delete a matched span without touching the surrounding chunk
 ## Remove a line, cite, or token from a file
 ## Drop one field from a structured entry

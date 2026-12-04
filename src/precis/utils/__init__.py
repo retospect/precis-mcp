@@ -10,6 +10,9 @@ pattern. Module docstrings own the detail; this one only groups them.
 The eye renderer assembles todo ``parent_id`` tree neighbours before its
 empty-hop decision: link edges alone cannot establish an empty first hop.
 
+Anchored edit resolution rejects unchanged text so a preview or write
+cannot report an edit when the splice leaves the buffer intact.
+
 Mention kinds derive lazily from the handle registry plus codeless caches.
 Lazy discovery avoids cycles when handle-code plugins import mention consumers.
 

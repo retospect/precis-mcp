@@ -621,13 +621,18 @@ def splice_edit(
             edited_spans.append((line_start_abs, line_end_abs))
 
     if new_buffer == buffer:
-        # The edit was a literal no-op — same bytes in, same bytes out.
-        # Treat as an error so callers can't accidentally write a
-        # nothing-burger and assume their edit landed.
+        if op.op == "insert":
+            detail = "the insertion text is empty"
+            action = "supply nonempty text= to insert"
+        else:
+            detail = "the replacement leaves the matched text unchanged"
+            action = "use text= that changes the matched text"
         raise BadInput(
-            f"edit produced no change to {op.region_label or 'the buffer'} "
-            f"(find=text=text='{op.text}')",
-            next="check that find= and text= are different",
+            f"edit produced no change to {op.region_label or 'the buffer'}: {detail}",
+            next=(
+                f"leave the content as is if it is already right, or {action}. "
+                "Retrying the same call fails again."
+            ),
         )
 
     # Reverse so spans are returned in document order.
