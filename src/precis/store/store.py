@@ -105,7 +105,7 @@ from precis.store._material_ops import MaterialMixin
 from precis.store._measures_ops import MeasuresMixin
 from precis.store._nanopub_mirror_ops import NanopubMirrorMixin
 from precis.store._nanopub_ops import NanopubMixin
-from precis.store._pcb_ops import PcbMixin
+from precis.store._parts_ops import PartsMixin
 from precis.store._pdf_ops import PdfMixin
 from precis.store._receipt_ops import ReceiptsMixin
 from precis.store._refs_ops import RefsMixin
@@ -134,7 +134,7 @@ class Store(
     ArgumentGraphMixin,
     CadMixin,
     StructureMixin,
-    PcbMixin,
+    PartsMixin,
     MaterialMixin,
     MeasuresMixin,
     RxnMixin,
@@ -179,6 +179,63 @@ class Store(
 
     def __init__(self, pool: ConnectionPool, *, dsn: str | None = None) -> None:
         self.core = StoreCore(pool, dsn=dsn)
+
+    # -- plugin store ops ----------------------------------------------------
+
+    @classmethod
+    def attach_ops(cls, mixin: type, *, prefix: str | None = None) -> list[str]:
+        """Attach a plugin's store operations to :class:`Store`.
+
+        A plugin (``precis-pcb``) keeps the SQL for its own tables in a plain
+        mixin class and calls this once at import time, from the package
+        ``__init__`` that every one of its entry points imports first::
+
+            from precis.store import Store
+            Store.attach_ops(PcbMixin, prefix="pcb_")
+
+        Every attribute defined directly on ``mixin`` (methods public or
+        private, ``staticmethod``, ``classmethod``, ``property``, class
+        constants) becomes an attribute of ``Store``. Attaching is idempotent for the
+        same mixin and refuses a name the core or another plugin already
+        owns (:class:`TypeError`), so a plugin cannot silently replace a core
+        operation. ``prefix`` (when given) is the only way a plugin may name
+        a public method: every public name must start with it, and a
+        violation raises before anything is attached. Returns the attached
+        names.
+
+        Store has no import of any plugin, and a server without the plugin
+        simply lacks these attributes: core callers that reach for them go
+        through the kind's handler (``Handler`` optional methods), never
+        through a bare ``store.pcb_*`` call.
+        """
+        owned = getattr(cls, "_attached_ops", None)
+        if owned is None:
+            owned = {}
+            cls._attached_ops = owned  # type: ignore[attr-defined]
+        members = {
+            n: v
+            for n, v in vars(mixin).items()
+            if not (n.startswith("__") and n.endswith("__")) and n != "_abc_impl"
+        }
+        if prefix is not None:
+            bad = [
+                n for n in members if not n.startswith("_") and not n.startswith(prefix)
+            ]
+            if bad:
+                raise TypeError(
+                    f"{mixin.__name__}: public ops must start with {prefix!r}: {sorted(bad)}"
+                )
+        for name in members:
+            if name in owned and owned[name] is mixin:
+                continue
+            if hasattr(cls, name) and owned.get(name) is not mixin:
+                raise TypeError(
+                    f"{mixin.__name__}.{name} clashes with an existing Store attribute"
+                )
+        for name, value in members.items():
+            setattr(cls, name, value)
+            owned[name] = mixin
+        return sorted(members)
 
     # -- guessed-spelling hints (gr513891) ----------------------------------
     #

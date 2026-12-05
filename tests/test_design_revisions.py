@@ -20,11 +20,8 @@ import pytest
 
 from precis.design import history
 from precis.dispatch import Hub
-from precis.errors import NotFound
 from precis.handlers.structure import StructureHandler
 from precis.store import Store
-from precis_se import persist
-from precis_se.handler import SeHandler
 
 _PD = json.dumps(
     {
@@ -37,44 +34,10 @@ _PD = json.dumps(
     }
 )
 
-_CASTER_OPS = [
-    {
-        "op": "add_block",
-        "name": "fork",
-        "envelope": "box:w0.04d0.02h0.08",
-        "desc": "the load-bearing fork",
-    },
-    {
-        "op": "add_block",
-        "name": "hub",
-        "parent": "fork",
-        "envelope": "cyl:r0.008h0.03",
-        "use": "axle seat",
-    },
-    {"op": "add_port", "block": "fork", "name": "p1"},
-    {"op": "add_port", "block": "hub", "name": "p2"},
-    # Endpoints deliberately NOT in canonical order — save_tree sorts
-    # them, and the snapshot must show the rows, not the submitted tree.
-    {"op": "connect", "a": "hub.p2", "b": "fork.p1"},
-    {"op": "add_measure", "block": "hub", "name": "od", "min": 4e-3, "max": 8e-3},
-    {
-        "op": "add_note",
-        "name": "q-bore",
-        "kind": "question",
-        "text": "what bearing bore?",
-        "about": ["hub"],
-    },
-]
-
 
 @pytest.fixture
 def structure(store: Store) -> StructureHandler:
     return StructureHandler(hub=Hub(store=store))
-
-
-@pytest.fixture
-def se(hub: Hub, store: Store) -> SeHandler:
-    return SeHandler(hub=hub)
 
 
 def _ref_id(store: Store, kind: str, slug: str) -> int:
@@ -130,50 +93,6 @@ def test_structure_derive_records_revision_one_of_the_child(
 # ── S2 record: se ──────────────────────────────────────────────────────────
 
 
-def test_se_edit_records_one_revision_whose_snapshot_round_trips(
-    se: SeHandler, store: Store
-) -> None:
-    se.put(id="caster1", text=json.dumps({"ops": _CASTER_OPS}))
-    ref_id = _ref_id(store, "se", "caster1")
-    before = history.list_revisions(store, ref_id)
-    assert [r.rev for r in before] == [1]
-    assert before[0].ops == _CASTER_OPS
-
-    ops = [{"op": "add_block", "name": "cap", "parent": "hub", "pose": "[0 0 0.02] m"}]
-    se.edit(id="caster1", ops=ops)
-
-    after = history.list_revisions(store, ref_id)
-    assert len(after) == len(before) + 1
-    new = after[-1]
-    assert new.rev == 2
-    assert new.ops == ops
-    assert new.checkpoint_id is not None
-
-    # The snapshot is the design_checkpoints row labelled rev-2 …
-    checkpoint = history.load_checkpoint(store, ref_id, "rev-2")
-    assert checkpoint is not None and checkpoint.id == new.checkpoint_id
-    assert checkpoint.headline == {"rev": 2, "blocks": 3}
-    # … and it round-trips to exactly what load_tree returns — uids,
-    # canonicalised connect endpoints, stamped note timestamps and all.
-    restored = persist.tree_from_json(checkpoint.payload, store=store)
-    live = persist.load_tree(store, ref_id)
-    assert restored == live
-    assert {n.uid for n in restored.blocks.values()} == {
-        n.uid for n in live.blocks.values()
-    }
-    assert all(n.uid is not None for n in restored.blocks.values())
-
-    # rev-1 still describes the pre-edit tree (two blocks, no cap).
-    first = history.load_checkpoint(store, ref_id, "rev-1")
-    assert first is not None
-    assert set(persist.tree_from_json(first.payload).blocks) == {"fork", "hub"}
-
-
-def test_se_snapshot_rejects_a_foreign_payload() -> None:
-    with pytest.raises(ValueError, match="not an se tree snapshot"):
-        persist.tree_from_json({"blocks": []})
-
-
 # ── S2 scrubber (store): structure_load(version=N) ─────────────────────────
 
 
@@ -221,82 +140,3 @@ def test_structure_load_at_version_returns_the_atom_count_of_that_save(
 
 
 # ── put with no ops never empties a populated design (gripe 458472) ────────
-
-
-def test_se_put_with_no_ops_refuses_to_empty_a_populated_design(
-    se: SeHandler, store: Store
-) -> None:
-    from precis.errors import BadInput
-
-    se.put(id="caster", text=json.dumps({"ops": _CASTER_OPS}))
-    ref_id = _ref_id(store, "se", "caster")
-    # The two ways an empty op list reaches put: an explicit empty list, and
-    # a payload with no ops at all (an ops= kwarg the MCP put schema does not
-    # carry is dropped before dispatch, so this is what such a call becomes).
-    for text in ('{"ops": []}', ""):
-        with pytest.raises(BadInput, match="would replace a 2-block design"):
-            se.put(id="caster", text=text)
-    assert set(persist.load_tree(store, ref_id).blocks) == {"fork", "hub"}
-    # No revision was recorded for the refused calls.
-    assert [r.rev for r in history.list_revisions(store, ref_id)] == [1]
-    # A brand-new slug may still start empty (an unfilled design is a
-    # legitimate first save), and so may a design that has no blocks.
-    assert "no blocks yet" in se.put(id="blank", text="").body
-    assert "no blocks yet" in se.put(id="blank", text='{"ops": []}').body
-
-
-def _block_set(store: Store, ref_id: int) -> set[str]:
-    return set(persist.load_tree(store, ref_id).blocks)
-
-
-def test_se_restore_revision_brings_back_rev_n_and_records_itself(
-    se: SeHandler, store: Store
-) -> None:
-    se.put(id="caster1", text=json.dumps({"ops": _CASTER_OPS}))
-    ref_id = _ref_id(store, "se", "caster1")
-    se.edit(
-        id="caster1",
-        ops=[
-            {"op": "add_block", "name": "cap", "parent": "hub", "pose": "[0 0 0.02] m"}
-        ],
-    )
-    assert _block_set(store, ref_id) == {"fork", "hub", "cap"}
-    # Wipe the design down to a single block, then restore rev 2.
-    se.put(
-        id="caster1",
-        ops=[{"op": "add_block", "name": "only", "envelope": "box:w0.01d0.01h0.01"}],
-    )
-    assert _block_set(store, ref_id) == {"only"}
-    wiped_rev = len(history.list_revisions(store, ref_id))
-
-    restore = [{"op": "restore_revision", "rev": 2}]
-    out = se.edit(id="caster1", ops=restore)
-
-    assert "restored to rev 2" in out.body
-    assert _block_set(store, ref_id) == {"fork", "hub", "cap"}
-    revs = history.list_revisions(store, ref_id)
-    assert len(revs) == wiped_rev + 1
-    assert revs[-1].ops == restore
-    assert revs[-1].rev == wiped_rev + 1
-
-
-def test_se_restore_unknown_revision_names_the_available_range(
-    se: SeHandler,
-) -> None:
-    se.put(id="caster1", text=json.dumps({"ops": _CASTER_OPS}))
-    with pytest.raises(NotFound, match=r"available revisions: 1\.\.1"):
-        se.edit(id="caster1", ops=[{"op": "restore_revision", "rev": 9}])
-
-
-def test_se_view_revisions_lists_rev_time_ops_and_block_count(
-    se: SeHandler,
-) -> None:
-    se.put(id="caster1", text=json.dumps({"ops": _CASTER_OPS}))
-    se.edit(id="caster1", ops=[{"op": "add_block", "name": "cap", "parent": "hub"}])
-    body = se.get(id="caster1", view="revisions").body
-    rows = [ln for ln in body.splitlines() if ln.startswith("| ") and "rev" not in ln]
-    assert len(rows) == 2
-    assert rows[0].startswith("| 1 |") and "add_block" in rows[0]
-    assert rows[0].rstrip().endswith("| 2 |")
-    assert rows[1].startswith("| 2 |") and rows[1].rstrip().endswith("| 3 |")
-    assert "Z |" in rows[1]

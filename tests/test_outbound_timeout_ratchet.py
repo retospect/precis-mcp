@@ -394,6 +394,8 @@ def _files(tree: str) -> list[Path]:
         p
         for p in (ROOT / tree).rglob("*.py")
         if not _SKIP & set(p.relative_to(ROOT).parts)
+        # precis.testing is test-harness code (it was tests/conftest.py)
+        and p.relative_to(ROOT).parts[:3] != ("src", "precis", "testing")
     ]
 
 

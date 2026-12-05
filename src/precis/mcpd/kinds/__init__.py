@@ -1,4 +1,16 @@
-"""Precis wrapper plugins by public package name."""
+"""Precis wrapper plugins by public package name.
+
+:data:`KINDS` is the built-in table. A kind that ships in a plugin package
+(``pcb`` in ``precis-pcb``, ``se`` in ``precis-se``) lists its call-form
+wrapper class in the ``precis.mcpd_kinds`` entry-point group, name to class::
+
+    [project.entry-points."precis.mcpd_kinds"]
+    pcb = "precis_pcb.mcpd:Pcb"
+
+and :func:`all_kinds` merges both for the host. A built-in entry always wins
+a clash, so a plugin cannot replace a core kind's wrapper; a plugin that
+fails to load is logged and skipped.
+"""
 
 from .agentlog import Agentlog
 from .alert import Alert
@@ -44,7 +56,6 @@ from .paper import Paper
 from .part import Part
 from .patent import Patent
 from .pathway import Pathway
-from .pcb import Pcb
 from .perplexity_reasoning import PerplexityReasoning
 from .perplexity_research import PerplexityResearch
 from .plaintext import Plaintext
@@ -59,7 +70,6 @@ from .random import Random
 from .route import Route
 from .rxn import Rxn
 from .schema import Schema
-from .se import Se
 from .semanticscholar import Semanticscholar
 from .skill import Skill
 from .structure import Structure
@@ -117,7 +127,6 @@ KINDS = {
     "part": Part,
     "patent": Patent,
     "pathway": Pathway,
-    "pcb": Pcb,
     "perplexity-reasoning": PerplexityReasoning,
     "perplexity-research": PerplexityResearch,
     "plaintext": Plaintext,
@@ -132,7 +141,6 @@ KINDS = {
     "route": Route,
     "rxn": Rxn,
     "schema": Schema,
-    "se": Se,
     "semanticscholar": Semanticscholar,
     "skill": Skill,
     "structure": Structure,
@@ -145,3 +153,59 @@ KINDS = {
     "wikipedia": Wikipedia,
     "youtube": Youtube,
 }
+
+
+#: The entry-point group of plugin wrapper classes.
+MCPD_KINDS_GROUP = "precis.mcpd_kinds"
+
+
+_EP_ERRORS = (OSError, ValueError, TypeError)
+_PLUGIN_LOAD_ERRORS = (
+    ImportError,
+    AttributeError,
+    LookupError,
+    TypeError,
+    ValueError,
+    RuntimeError,
+    OSError,
+)
+
+
+def plugin_kinds() -> dict[str, type]:
+    """``{kind: wrapper class}`` from the ``precis.mcpd_kinds`` entry points,
+    by entry-point name. A failure to load one is logged and that kind is
+    skipped; nothing here raises."""
+    import logging
+    from importlib.metadata import entry_points
+
+    log = logging.getLogger(__name__)
+    out: dict[str, type] = {}
+    try:
+        eps = sorted(entry_points(group=MCPD_KINDS_GROUP), key=lambda e: e.name)
+    except _EP_ERRORS as exc:  # defensive — importlib surface is stable
+        log.warning("%s discovery failed: %s", MCPD_KINDS_GROUP, exc)
+        return out
+    for ep in eps:
+        try:
+            cls = ep.load()
+        except _PLUGIN_LOAD_ERRORS as exc:
+            log.warning(
+                "%s plugin %r failed to load (%s): %s",
+                MCPD_KINDS_GROUP,
+                ep.name,
+                type(exc).__name__,
+                exc,
+            )
+            continue
+        if isinstance(cls, type):
+            out[ep.name] = cls
+        else:
+            log.warning(
+                "%s plugin %r is not a class; skipped", MCPD_KINDS_GROUP, ep.name
+            )
+    return out
+
+
+def all_kinds() -> dict[str, type]:
+    """:data:`KINDS` plus the plugin wrappers; the built-in table wins."""
+    return {**plugin_kinds(), **KINDS}

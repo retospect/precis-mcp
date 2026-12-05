@@ -135,12 +135,12 @@ def _seed_bound_components(hub: Any, ops: list[dict[str, Any]]) -> list[str]:
 
 
 def seed(ops_path: str, slug: str) -> None:
+    from precis_se.handler import SeHandler
     from psycopg_pool import ConnectionPool
 
     from precis.dispatch import boot
     from precis.handlers.cad import CadHandler
     from precis.store import Store
-    from precis_se.handler import SeHandler
 
     payload = json.loads(pathlib.Path(ops_path).read_text(encoding="utf-8"))
     dsn = os.environ["PRECIS_DATABASE_URL"]

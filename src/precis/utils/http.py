@@ -25,7 +25,7 @@ transport errors only, Retry-After clamped and parked on the shared
 limiter row, one ``rate_limit`` token per attempt, a breaker, and a
 drain-aware sleep. :func:`polite_user_agent` is the one honest
 User-Agent. :func:`external_retry` and :func:`retry_transient` are shims
-over the same core; ``precis.pcb._http`` re-exports it.
+over the same core; ``precis.vendor._http`` re-exports it.
 
 Bespoke per-kind error messages and ``next=`` hints stay at the call site —
 deliberately tuned per kind, not duplication.
@@ -263,7 +263,7 @@ def is_retryable_external_error(exc: BaseException) -> bool:
 # ── The politeness core ────────────────────────────────────────────────────
 #
 # One outbound wrapper for third-party services (gr493222), promoted from
-# precis.pcb._http, which re-exports it. The rules, for every service:
+# precis.vendor._http, which re-exports it. The rules, for every service:
 #
 # * Retry only what retrying can fix: 429, 5xx and transport errors. A 4xx
 #   that is not 429 is a bug in our request; retrying it is noise.

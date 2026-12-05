@@ -18,7 +18,6 @@ from typing import Any, cast
 import pytest
 
 from precis import secrets as vault
-from precis.pcb import jlc_api
 from precis.supply import base
 from precis.supply.base import (
     Adapter,
@@ -31,6 +30,7 @@ from precis.supply.farnell import FarnellAdapter
 from precis.supply.jlcpcb import JlcPcbAdapter
 from precis.supply.mouser import MouserAdapter
 from precis.utils.http import VendorError
+from precis.vendor import jlc_api
 
 
 @pytest.fixture(autouse=True)

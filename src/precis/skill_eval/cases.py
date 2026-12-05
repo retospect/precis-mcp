@@ -343,11 +343,19 @@ def load_cases(
     if known_skills is None:
         known_skills = shipped_skill_slugs()
     want = set(skills) if skills is not None else None
+    # no directory named: the shipped corpus, then each installed kind
+    # package's (``precis.skill_evals`` entry points, precis.plugin_data)
+    roots = [root]
+    if directory is None:
+        from precis.plugin_data import SKILL_EVALS_GROUP, plugin_data_dirs
+
+        roots += plugin_data_dirs(SKILL_EVALS_GROUP)
     out: list[EvalCase] = []
-    for path in sorted(root.glob("*.yaml")):
-        if want is not None and path.stem not in want:
-            continue
-        out.extend(load_case_file(path, known_skills=known_skills))
+    for each in roots:
+        for path in sorted(each.glob("*.yaml")):
+            if want is not None and path.stem not in want:
+                continue
+            out.extend(load_case_file(path, known_skills=known_skills))
     return out
 
 

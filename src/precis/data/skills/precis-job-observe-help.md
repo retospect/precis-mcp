@@ -50,7 +50,6 @@ way (`create {"path": "job/put", "parent_id": "<parent_id>", "job_type": "<job_t
 
 | `job_type`          | Executor        | What it does                                  |
 |---------------------|-----------------|-----------------------------------------------|
-| `pcb_place` | `job_inproc` | The enqueued `create {"path": "pcb/put", "op": "place"}` — the placement anneal and, with `placer='topo'` + `route=True`, the topo route; `op='route'`/`pcb_route` is retired (refuses; see `precis-pcb-help`) |
 | `retrosynth`      | `ssh_node`      | Plan a retrosynthesis route to a target molecule on the compute lane (see `precis-rxn-help`) |
 | `autocatpath_seed` | `ssh_node`     | One `(model, seed)` unit of an autocatpath pathway exploration; stashes the JSON partial for the sibling aggregate (see `precis-pathway-help`) |
 | `autocatpath_aggregate` | `ssh_node` | Fold the seed fan-out's partials into the pathway's graph + pooled-uncertainty result on the pathway ref |
@@ -58,7 +57,6 @@ way (`create {"path": "job/put", "parent_id": "<parent_id>", "job_type": "<job_t
 | `autocatpath_kinetics` | `ssh_node` | Kinetics refresh as a detached child (no worker thread held, no gpu slot): the TPD check, a kinetics re-solve on the current engine and the (T, p_total) mean-field grid over an aggregated pathway; stores the refreshed `meta.kinetics_v2` and `meta.kinetics_sweep` (optimum + competitive coverage map) on the pathway ref. Minted by the `autocatpath_aggregate` of a verify- or neb-tier pathway while the setting `pathway.kinetics_mint_enabled` is on (screening never mints), or by hand with `create {"path": "pathway/put", "mode": "recompute_kinetics"}` |
 | `autocatpath_revalidate` | `ssh_node` | Re-validates a stored pathway result from its validation manifest on a CPU worker. It refuses with the mismatch named when the host's lock hash differs. Otherwise it re-runs the kinetics and sweep legs, judges drift per observable and appends the verdict to `meta.revalidation[<manifest_id>]` on the pathway ref. Job meta carries `verdict` and `complete`; `reproduced_partial(...)` with `complete: false` (relax/NEB and TPD not re-run) is not a validation. Only `create {"path": "pathway/put", "mode": "revalidate"}` or a direct job put mints it; nothing auto-mints it. It has no LLM executor |
 | `autocatpath_explore` | `ssh_node`   | Legacy single-shot autocatpath run — still registered so pre-existing queued rows don't error-loop; nothing new mints it (superseded by the seed/aggregate fan-out) |
-| `hexfold_relax`     | `ssh_node`   | Assembled-hexfold-block relax (hexfold H3): whole-block polish on a relax-ladder rung (`polish`, `ml` default) + `xtb` on H-capped buffer-frozen junction fragments (`fragment`, or `none`); the relaxed geometry becomes the structure's next version and per-mouth/per-seam strain before/after lands on `meta.generated.relax`. Params: `structure_ref_id` (required — a structure minted with junction bookkeeping), optional `on_version`, `polish`/`model`, `fragment`, `buffer_A` (12), `core_A` (4), `steps` (200), `target_node`. See `precis-hexfold-help`. |
 
 ## How does a quest get surface-coverage anchors?
 
@@ -410,8 +408,6 @@ reportable one-liner.
 
 - [[precis-job-help]] — submit, poll, cancel; the parent-todo contract
 - `precis-pathway-help` — the coverage-scan recipe and pathway lane
-- [[precis-pcb-help]] — the pcb place lane
 - [[precis-rxn-help]] — the retrosynthesis lane
 - [[precis-status-help]] — the build serving *your own* process
 - [[precis-nursery-help]] — alerts
-- [[precis-workspace-help]] — the workspace script loop a `sandbox_run` will execute

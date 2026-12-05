@@ -15,7 +15,7 @@ from pathlib import Path
 import psycopg
 import pytest
 
-import tests.conftest as conftest
+import precis.testing.db as conftest
 from precis.store import Migrator
 from precis.store.migrate import MigrationSource
 

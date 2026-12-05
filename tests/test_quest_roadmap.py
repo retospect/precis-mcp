@@ -27,11 +27,87 @@ from precis.quest.logbook import append_entry
 from precis.quest.search import AcquiringSearch, QueryReport
 from precis.quest.weave_tick import mark_roadmap_quest
 from precis.store.types import ChunkInsert
-from precis_se.handler import SeHandler
-from tests.test_quest_roadmap_ledger import KEY, _qid, make_root, make_rung
+from tests.conftest import id_of
 
 #: AC1 — the four materials-only prompt tokens (mirrors
 #: ``test_quest_tick.py::TestQuestBodyInquiry._MATERIALS_ONLY_TOKENS``).
+KEY = "positional_accuracy_nm"
+
+
+def _qid(resp: Any) -> int:
+    m = re.search(r"\bqu(\d+)\b", resp.body)
+    assert m is not None, f"no quest handle in ack: {resp.body!r}"
+    return int(m.group(1))
+
+
+def make_root(
+    store: Any,
+    *,
+    sense: str = "min",
+    unit: str | None = "nm",
+    demand: float | None = 2.0,
+    supply: float | None = 6.0,
+    supply_evidence: list[str] | None = None,
+    key: str = KEY,
+    cap_title: str = "Capability: positional accuracy",
+) -> tuple[int, int]:
+    """A roadmap root served by one capability with one axis. Returns
+    ``(root_id, capability_id)``. Goes through ``QuestHandler.edit`` so the
+    stored shapes are exactly what the write guards admit."""
+    h = _quests(store)
+    root = _qid(h.put(text="Bootstrap: a chain of assemblers"))
+    cap = _qid(h.put(text=cap_title))
+    axis: dict[str, Any] = {"key": key, "sense": sense}
+    if unit is not None:
+        axis["unit"] = unit
+    meta: dict[str, Any] = {"quest_body": "roadmap", "rubric_objectives": [axis]}
+    if demand is not None:
+        meta["demand"] = {
+            key: {"value": demand, "source": "se:hexfold-valve", "reason": "port pitch"}
+        }
+    if supply is not None:
+        meta["supply"] = {
+            key: {"value": supply, "evidence": supply_evidence or ["fi42"]}
+        }
+    h.edit(id=cap, meta=meta)
+    h.edit(id=root, meta={"quest_body": "roadmap"})
+    store.add_link(src_ref_id=cap, dst_ref_id=root, relation="serves")
+    return root, cap
+
+
+def make_rung(
+    store: Any,
+    cap: int,
+    *,
+    value: float,
+    evidence: list[str] | None = None,
+    status: str | None = None,
+    key: str = KEY,
+    title: str = "rung: place one tile",
+    produces_for: int | None = None,
+) -> int:
+    """A ``meta.rung`` todo serving ``cap`` and producing ``value`` on
+    ``key``. ``status=None`` leaves it untagged (resolves to ``open``)."""
+    th = _todos(store)
+    rung = {
+        "pathway": "qu161906",
+        "consumes": [],
+        "produces": [
+            {
+                "capability": f"qu{produces_for if produces_for is not None else cap}",
+                "key": key,
+                "value": value,
+                "evidence": evidence or ["fi7"],
+            }
+        ],
+    }
+    rid = id_of(th.put(text=title, meta={"rung": rung}).body)
+    store.add_link(src_ref_id=rid, dst_ref_id=cap, relation="serves")
+    if status is not None:
+        th.tag(id=rid, add=[f"STATUS:{status}"])
+    return rid
+
+
 _MATERIALS_ONLY_TOKENS = (
     "measured barriers",
     "awaiting a sim",
@@ -406,79 +482,7 @@ class TestParkedAxes:
 # ── AC1: demand role, dry run ─────────────────────────────────────────
 
 
-@pytest.fixture
-def se_handler(hub: Hub, store: Any) -> SeHandler:
-    return SeHandler(hub=hub)
-
-
 class TestDemandRole:
-    def test_dry_run_prints_demand_role_with_the_se_measures(
-        self, store: Any, se_handler: SeHandler
-    ) -> None:
-        root, _cap = make_root(store, demand=None, supply=None)
-        se_handler.put(
-            id="hexfold-valve",
-            text=json.dumps(
-                {
-                    "ops": [
-                        {
-                            "op": "add_block",
-                            "name": "port",
-                            "envelope": "box:w0.001d0.001h0.001",
-                        },
-                        {
-                            "op": "add_measure",
-                            "block": "port",
-                            "name": "port_pitch",
-                            "value": 2e-9,
-                        },
-                    ]
-                }
-            ),
-        )
-        se_ref = store.get_ref(kind="se", id="hexfold-valve")
-        assert se_ref is not None
-        store.add_link(src_ref_id=se_ref.id, dst_ref_id=root, relation="serves")
-
-        result = rt.roadmap_tick(_hub(store), None, root, dry_run=True)
-        assert result["ok"] and result["applied"] is False
-        assert result["role"] == "demand"
-        report = rt.render_role_report(result)
-        assert report.startswith("role: demand")
-        assert "se:hexfold-valve" in result["prompt"]
-        assert "port_pitch" in result["prompt"]  # the part's measure, by name
-        for token in _MATERIALS_ONLY_TOKENS:
-            assert token not in result["prompt"], token
-        # A dry run writes nothing: no demand, no logbook, no ledger chunk.
-        cap_ref = store.get_ref(kind="quest", id=_cap)
-        assert "demand" not in (cap_ref.meta or {})
-        assert _pinned_ledger_chunks(store, root) == []
-
-    def test_demand_prompt_degrades_to_the_part_title_without_the_se_plugin(
-        self, store: Any, se_handler: SeHandler
-    ) -> None:
-        """gr459054: the se measures come through ``hub.sibling('se')``, never
-        a ``precis_se`` import. A hub that cannot resolve ``se`` (the plugin
-        not installed) still yields a prompt that names the part."""
-        root, _cap = make_root(store, demand=None, supply=None)
-        se_handler.put(
-            id="hexfold-valve",
-            text=json.dumps({"ops": [{"op": "add_block", "name": "port"}]}),
-        )
-        se_ref = store.get_ref(kind="se", id="hexfold-valve")
-        store.add_link(src_ref_id=se_ref.id, dst_ref_id=root, relation="serves")
-
-        class NoSeHub(Hub):
-            def sibling(self, kind: str) -> Any:
-                if kind == "se":
-                    raise KeyError("se: plugin not installed")
-                return super().sibling(kind)
-
-        result = rt.roadmap_tick(NoSeHub(store=store), None, root, dry_run=True)
-        assert result["role"] == "demand"
-        assert "se:hexfold-valve" in result["prompt"]
-        assert "(measures view unavailable)" in result["prompt"]
-
     def test_live_demand_writes_meta_and_a_decision(self, store: Any) -> None:
         root, cap = make_root(store, demand=None, supply=None)
         client = ScriptedClient(

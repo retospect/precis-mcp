@@ -9,9 +9,6 @@ src/precis_web/design_turn.py 1
 src/precis_web/drive_tree.py 1
 src/precis_web/env_context.py 3
 src/precis_web/nav.py 2
-src/precis_web/pcb_design.py 3
-src/precis_web/pcb_parts.py 1
-src/precis_web/quest_board.py 1
 src/precis_web/readonly_dsn.py 1
 src/precis_web/relax_provenance.py 1
 src/precis_web/release_passes.py 4
@@ -19,7 +16,6 @@ src/precis_web/routes/agentlogs.py 2
 src/precis_web/routes/alerts.py 1
 src/precis_web/routes/anki.py 5
 src/precis_web/routes/asks.py 3
-src/precis_web/routes/blocktree_view.py 2
 src/precis_web/routes/cad.py 5
 src/precis_web/routes/clusters.py 6
 src/precis_web/routes/code_view.py 2

@@ -459,13 +459,12 @@ CI gate only, never out of a full run.
 cancelled at its cap (Linux: 40 minutes on a gate, 60 on the nightly) with
 no verdict for anything
 still queued behind the long test, so a test whose own `timeout` mark
-exceeds the cap can never report there. The three nano boards of
-`tests/test_pcb_examples_route.py` (25–90 minutes each) are skipped unless
-`PRECIS_PCB_LONG_BOARDS=1`; check.yml's nightly `long-boards` job sets it
-and runs exactly them, one xdist worker per board, under a cap sized from
-the longest board's timeout mark. Locally:
-`PRECIS_TEST_ENV="PRECIS_PCB_LONG_BOARDS=1" scripts/test
-tests/test_pcb_examples_route.py`.
+exceeds the cap can never report there. The three nano boards (25–90
+minutes each) moved with the `pcb` kind to the precis-pcb package, whose
+own workflow runs them as a nightly job of their own; precis-mcp's
+check.yml no longer carries a long-boards job. `scripts/nightly` still
+forwards `PRECIS_PCB_LONG_BOARDS=1` to the suite, which only matters where
+the pcb package is installed.
 
 ## Stale image: lock-pin skew refuses the run (gr564507)
 
@@ -696,7 +695,7 @@ Two lazy seams behave the same way:
   (`tests/test_type_ignore_ratchet.py`) counts every ignore. `setattr`
   dodges mypy but trips ruff B010. The working pattern annotates the fake
   itself: `mod: Any = ModuleType("fake_mod")` (or `cast(Any,
-  ModuleType(...))`, `tests/test_pcb_rows.py::_fake_client`), then
+  ModuleType(...))`), then
   attribute assignment is unchecked. Injecting the fake into
   `sys.modules` via `monkeypatch.setitem` keeps the
   `import`-machinery-resolution honest for the code under test.

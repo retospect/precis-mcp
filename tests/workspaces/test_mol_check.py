@@ -9,21 +9,14 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
-from collections import Counter
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 
-import precis_geom.assembly as pga
 import precis_geom.mol as mol
-from hexfold.prism import prism_tube
-from hexfold.stick import stick
-from precis.store import Store
 from precis.structure import check as chem
-from precis_se.atomic.generators import hexfold_spec
-from precis_se.workspace_import import import_workspace_run
 from tests.workspaces._script import load_script
 
 #: A methyl radical-by-omission: C with three H, bonds declared. The
@@ -98,60 +91,11 @@ def test_port_atom_exempts_open_valence(tmp_path: Path) -> None:
     assert not [f for f in ported if f.rule == "open_valence"]
 
 
-@pytest.fixture(scope="module")
-def prism() -> tuple[Any, Any, Any]:
-    net, _tube = prism_tube(4, 4, 2, "++++++")
-    xyz = stick(net)
-    return net, xyz, pga.geom(net, coords=xyz)
-
-
 def _open_labels(geom: Any) -> list[str]:
     """Labels ``open_valence`` names — read off ``_open_valence`` (the
     finding text names six), after the same normalising ``check`` does."""
     scene = chem._normalised(geom.flatten())
     return [lab for lab, _el, _d in chem._open_valence(scene, set())]
-
-
-def test_uncapped_prism_is_open_only_on_its_edge_atoms(prism: tuple) -> None:
-    """A stick-relaxed prism is a closed sp2 net plus open edges: the
-    interior sp2 carbons (bonds 3 x 4/3) are not under-valent; the open
-    atoms are exactly the hosts ``terminate_open_edges`` caps — 96 two-bond
-    atoms (one H) and 24 one-bond corners (two H): 120 atoms, 144 H."""
-    net, xyz, g = prism
-    hosts, _pos = hexfold_spec.terminate_open_edges(net, xyz, "H")
-    labels = list(g.scene.atoms)
-    assert (len(hosts), len(set(hosts))) == (144, 120)
-    got = _open_labels(g)
-    assert sorted(got) == sorted({labels[h] for h in hosts})
-    # and the deficit is the number of H a host takes (1 or 2)
-    scene = chem._normalised(g.flatten())
-    deficit = {lab: round(d) for lab, _el, d in chem._open_valence(scene, set())}
-    assert Counter(deficit.values()) == {1: 96, 2: 24}
-    texts = [f.text() for f in chem.check(g) if f.rule == "open_valence"]
-    assert len(texts) == 1 and "120 atom(s) below" in texts[0]
-
-
-def test_capped_prism_has_no_open_valence(prism: tuple) -> None:
-    _net, _xyz, g = prism
-    capped = mol.cap(g)
-    assert _open_labels(capped) == []
-    assert [f for f in chem.check(capped) if f.rule == "open_valence"] == []
-
-
-def test_decorated_then_capped_prism_checks_clean(prism: tuple) -> None:
-    """Decorate skips the five pocket sites (bond range of the opposite
-    rim's cap H), cap H-caps them through the Net path: no error finding —
-    no open_valence, over_valence or atom_overlap — only the pi_twist
-    advisory at the fin junctions."""
-    _net, _xyz, g = prism
-    decorated = mol.decorate(g, "open & face:out & every:3", group="COOH")
-    capped = mol.cap(decorated)
-    skipped = [f for f in capped.findings if "site_skipped" in f]
-    assert len(skipped) == 5  # the pockets, named in test_mol_decorate
-    assert _open_labels(capped) == []
-    found = chem.check(capped)
-    assert [f.rule for f in found if f.severity == "error"] == []
-    assert {f.rule for f in found} == {"pi_twist"}
 
 
 def test_benzene_has_no_open_valence() -> None:
@@ -222,33 +166,3 @@ def test_check_false_opts_out(tmp_path: Path) -> None:
     assert (out_dir / "manifest.json").is_file()
     assert not (out_dir / "check.json").exists()
     assert not (out_dir / "fit.json").exists()
-
-
-def test_import_yields_the_same_finding_text(store: Store, tmp_path: Path) -> None:
-    """The importer runs the same function on the same bytes: its block
-    findings are exactly ``check.json``'s texts."""
-    out_dir = _run(tmp_path)
-    finish_texts = _texts(out_dir)
-    assert finish_texts
-    store.insert_ref(kind="se", slug="mol-check", title="mol check", meta={})
-    job = store.insert_ref(kind="job", slug=None, title="ws run", meta={})
-    res = import_workspace_run(
-        store,
-        workspace="mol-check-ws",
-        design="mol-check",
-        out_dir=out_dir,
-        run_job=int(job.id),
-        script_sha="deadbee5",
-        lock_sha="1ock",
-        image_digest="sha256:img",
-        params={},
-        requested_by="agent:test",
-    )
-    prefix = "block 'ch3': "
-    imported = [f[len(prefix) :] for f in res.findings if f.startswith(prefix)]
-    chem_texts = [t for t in imported if t.startswith("mol.check ")]
-    assert chem_texts == finish_texts
-    assert any(
-        t.startswith("mol.check open_valence") and f"main.py:{_BLOCK_LINE}" in t
-        for t in chem_texts
-    )

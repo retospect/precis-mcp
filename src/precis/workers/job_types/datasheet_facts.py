@@ -2,13 +2,13 @@
 datasheet, stored as the part's fact block (datasheet-facts-mesh slice 2).
 
 Enqueued next to the pull at put time —
-:func:`precis.pcb.datasheets.enqueue_facts` mints one job per part that
+:func:`precis.vendor.datasheets.enqueue_facts` mints one job per part that
 has (or is pulling) a datasheet, parented on the board, idem
 ``datasheet_facts:<lcsc>``; a facts job that wins the race against its
 pull parks itself (``waiting_pull`` → ``ctx.defer``) rather than recording
 a spurious ``no_datasheet``. ``put(kind='datasheet')`` queues the same job
 for one part, parented on the part ref
-(:func:`precis.pcb.datasheets.enqueue_facts_one`). It also runs stand-alone:
+(:func:`precis.vendor.datasheets.enqueue_facts_one`). It also runs stand-alone:
 
     put(kind='job', job_type='datasheet_facts', parent_id=<pcb ref>,
         params={'lcsc': 'C5446'})
@@ -19,7 +19,7 @@ char-capped), asks the model for the extraction payload
 "brief": {one_line, envelope, key_numbers, gotchas,
 typical_application}}`` (gr520243)
 with a ``chunk_id`` + ``page`` citation per fact, and hands it to
-:func:`precis.pcb.datasheet_facts.write_facts`, which validates the schema
+:func:`precis.vendor.datasheet_facts.write_facts`, which validates the schema
 and every citation. The outcome — including ``no_datasheet``,
 ``llm:<class>`` and ``bad_payload`` — is recorded on the part ref's
 ``meta.datasheet_facts.extraction``, so "extracted" reads differently from
@@ -41,10 +41,10 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from precis.errors import BadInput
-from precis.pcb import datasheet_facts as facts
-from precis.pcb import datasheets as pcb_datasheets
 from precis.utils.llm.router import LlmRequest, LlmResult, Tier, route
 from precis.utils.timeutil import now_iso
+from precis.vendor import datasheet_facts as facts
+from precis.vendor import datasheets as pcb_datasheets
 from precis.workers.job_types import JobTypeSpec, defer_on_pause
 
 if TYPE_CHECKING:

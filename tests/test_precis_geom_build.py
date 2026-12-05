@@ -18,7 +18,16 @@ from precis.errors import BadInput
 from precis_geom import steps
 from precis_geom.design import Recipe, build
 from precis_geom.flow import domain_from_solid
-from tests.test_se_flow import HOLE_R, HOLES, TIP, H, L, W, _hex_design, _tip_patch
+from tests._flow_hex_chamber import (
+    HOLE_R,
+    HOLES,
+    TIP,
+    H,
+    L,
+    W,
+    _hex_design,
+    _tip_patch,
+)
 
 pytestmark = pytest.mark.filterwarnings("ignore:steps:UserWarning")
 

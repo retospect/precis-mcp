@@ -12,7 +12,7 @@ answers:
 applies-to: continuous-layer design optimisation (shape, sizing, placement, geometry)
 status: active
 tags: [design]
-kinds: [cad, se, pcb, structure]
+kinds: [cad, structure]
 ---
 
 # precis-differentiation-help — pick the derivative route first
@@ -277,5 +277,4 @@ process choice are the same: discrete, annealed, never descended.
 
 ## See also
 
-[[precis-measures-help]] · [[precis-estimate-help]] ·
-[[precis-cad-build-help]] · [[precis-pcb-help]]
+[[precis-estimate-help]] · [[precis-cad-build-help]]

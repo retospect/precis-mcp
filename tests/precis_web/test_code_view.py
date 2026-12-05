@@ -47,7 +47,7 @@ def code_client(runtime_with_store, tmp_path) -> TestClient:
     )
 
 
-def _design(store: Store, slug: str, *, kind: str = "se", ws_meta=None) -> int:
+def _design(store: Store, slug: str, *, kind: str = "cad", ws_meta=None) -> int:
     meta = {"workspaces": ws_meta} if ws_meta is not None else {}
     ref = store.insert_ref(kind=kind, slug=slug, title=f"design {slug}", meta=meta)
     return int(ref.id)
@@ -65,7 +65,8 @@ def _folder(
     children carrying ``harvest_orig_path`` and chunk bodies."""
     wmeta: dict = {"slug": ws, "created_by": "test"}
     if design is not None:
-        wmeta["design"] = design
+        # the design value is '<kind>:<slug>' (the bare slug is se-only)
+        wmeta["design"] = design if ":" in design else f"cad:{design}"
     folder = store.insert_ref(
         kind="folder",
         slug=None,
@@ -90,14 +91,14 @@ def _folder(
 
 
 def test_code_page_404(code_client: TestClient) -> None:
-    r = code_client.get("/se/no-such-design/code")
+    r = code_client.get("/cad/no-such-design/code")
     assert r.status_code == 404
     assert "not found" in r.text.lower()
 
 
 def test_code_page_empty_state(store: Store, code_client: TestClient) -> None:
     _design(store, "cv-empty-1")
-    r = code_client.get("/se/cv-empty-1/code")
+    r = code_client.get("/cad/cv-empty-1/code")
     assert r.status_code == 200
     assert "no code attached" in r.text.lower()
 
@@ -117,7 +118,7 @@ def test_code_page_renders_files_escaped(store: Store, code_client: TestClient) 
             "pkg/helper.py": HELPER_PY,
         },
     )
-    r = code_client.get("/se/cv-esc-1/code")
+    r = code_client.get("/cad/cv-esc-1/code")
     assert r.status_code == 200
     # Stored code is escaped text — the <script> shows, never runs. The
     # bare-script line fragments across token spans; the in-string copy
@@ -145,7 +146,7 @@ def test_code_page_highlights_python(store: Store, code_client: TestClient) -> N
         design="cv-hl-1",
         files={"main.py": MAIN_PY, "notes.zzz": "plain <b>text</b>\n"},
     )
-    r = code_client.get("/se/cv-hl-1/code")
+    r = code_client.get("/cad/cv-hl-1/code")
     assert r.status_code == 200
     assert '<span class="cv-kn">import</span>' in r.text
     assert '<span class="cv-k">def</span>' in r.text
@@ -161,7 +162,7 @@ def test_code_page_selects_file_param(store: Store, code_client: TestClient) -> 
         design="cv-sel-1",
         files={"a.py": "A = 1\n", "b.py": "B = 2\n"},
     )
-    r = code_client.get("/se/cv-sel-1/code?ws=cvws&file=b.py")
+    r = code_client.get("/cad/cv-sel-1/code?ws=cvws&file=b.py")
     assert r.status_code == 200
     assert "{ tab: &#34;f1&#34; }" in r.text
 
@@ -174,7 +175,7 @@ def test_code_page_file_param_selects_without_ws(
     _design(store, "cv-selfile-1")
     _folder(store, ws="one", design="cv-selfile-1", files={"a.py": "A = 1\n"})
     _folder(store, ws="two", design="cv-selfile-1", files={"b.py": "B = 2\n"})
-    r = code_client.get("/se/cv-selfile-1/code?file=b.py")
+    r = code_client.get("/cad/cv-selfile-1/code?file=b.py")
     assert r.status_code == 200
     assert "{ tab: &#34;f1&#34; }" in r.text
 
@@ -187,7 +188,7 @@ def test_code_page_file_param_first_match_across_workspaces(
     _design(store, "cv-seldup-1")
     _folder(store, ws="one", design="cv-seldup-1", files={"x.py": "X = 1\n"})
     _folder(store, ws="two", design="cv-seldup-1", files={"x.py": "X = 2\n"})
-    r = code_client.get("/se/cv-seldup-1/code?file=x.py")
+    r = code_client.get("/cad/cv-seldup-1/code?file=x.py")
     assert r.status_code == 200
     assert "{ tab: &#34;f0&#34; }" in r.text
 
@@ -197,7 +198,7 @@ def test_code_page_line_anchors(store: Store, code_client: TestClient) -> None:
     fragment lands on the call site (gr520540)."""
     _design(store, "cv-ln-1")
     _folder(store, ws="cvws", design="cv-ln-1", files={"main.py": MAIN_PY})
-    r = code_client.get("/se/cv-ln-1/code")
+    r = code_client.get("/cad/cv-ln-1/code")
     assert r.status_code == 200
     assert 'id="L1"' in r.text
     assert 'id="L3"' in r.text
@@ -214,7 +215,7 @@ def test_code_page_xdata_attribute_parses(
     ``&#34;`` back to ``"`` before Alpine parses the expression."""
     _design(store, "cv-xdata-1")
     _folder(store, ws="cvws", design="cv-xdata-1", files={"a.py": "A = 1\n"})
-    r = code_client.get("/se/cv-xdata-1/code")
+    r = code_client.get("/cad/cv-xdata-1/code")
     assert r.status_code == 200
     m = re.search(r'x-data="(\{ tab: [^"]*)"', r.text)
     assert m is not None
@@ -225,7 +226,7 @@ def test_code_page_truncation(store: Store, code_client: TestClient) -> None:
     big = "x" * (200 * 1024) + "\nMARKER_END\n"
     _design(store, "cv-big-1")
     _folder(store, ws="cvws", design="cv-big-1", files={"big.py": big})
-    r = code_client.get("/se/cv-big-1/code")
+    r = code_client.get("/cad/cv-big-1/code")
     assert r.status_code == 200
     assert "MARKER_END" not in r.text
     assert "truncated" in r.text.lower()
@@ -241,7 +242,7 @@ def test_code_page_foreign_folder_not_listed(
     _folder(store, ws="mine", design="cv-mine-1", files={"main.py": "CV_MINE\n"})
     _folder(store, ws="other", design="cv-other-1", files={"main.py": "CV_OTHER\n"})
     _folder(store, ws="stray", design=None, files={"main.py": "CV_STRAY\n"})
-    r = code_client.get("/se/cv-mine-1/code")
+    r = code_client.get("/cad/cv-mine-1/code")
     assert r.status_code == 200
     assert "CV_MINE" in r.text
     assert "CV_OTHER" not in r.text and "CV_STRAY" not in r.text
@@ -260,18 +261,19 @@ def test_code_page_part_of_folder(store: Store, code_client: TestClient) -> None
         part_of=design_id,
         files={"main.py": "POF\n"},
     )
-    r = code_client.get("/se/cv-pof-1/code")
+    r = code_client.get("/cad/cv-pof-1/code")
     assert r.status_code == 200
     assert "POF" in r.text
 
 
+@pytest.mark.needs_kind("se")
 def test_code_page_bare_design_slug_is_se_only(
     store: Store, code_client: TestClient
 ) -> None:
     """A bare ``meta.workspace.design`` slug binds only ``se`` designs:
     slugs are global cite_keys, so a bare value always names an se
     design — a pcb page must need the ``pcb:<slug>`` spelling."""
-    _design(store, "cv-se-1")
+    _design(store, "cv-se-1", kind="se")
     _design(store, "cv-pcb-1", kind="pcb")
     _folder(store, ws="sews", design="cv-se-1", files={"a.py": "SE_WS\n"})
     _folder(store, ws="bare", design="cv-pcb-1", files={"b.py": "BARE_WS\n"})
@@ -303,7 +305,7 @@ def test_code_page_entities_not_split_by_sibling_names(
             "q.py": "x = \"a\" + 'b'\n",
         },
     )
-    r = code_client.get("/se/cv-ent-1/code")
+    r = code_client.get("/cad/cv-ent-1/code")
     assert r.status_code == 200
     assert "&quot;" in r.text
     # The only ``quot``/``39`` strings on the page sit inside entities;
@@ -327,7 +329,7 @@ def test_code_page_byte_budget_lists_skipped(
             "c.py": "MARKER_C\n",
         },
     )
-    r = code_client.get("/se/cv-budget-1/code")
+    r = code_client.get("/cad/cv-budget-1/code")
     assert r.status_code == 200
     assert "MARKER_C" not in r.text
     assert "over the page byte budget" in r.text
@@ -344,7 +346,7 @@ def test_code_page_links_only_shown_files(
     files["aaa.py"] = "import zzz\n"
     files["zzz.py"] = "ZZZ = 1\n"
     _folder(store, ws="cvws", design="cv-many-1", files=files)
-    r = code_client.get("/se/cv-many-1/code")
+    r = code_client.get("/cad/cv-many-1/code")
     assert r.status_code == 200
     assert "file=zzz.py" not in r.text
     assert "more file(s) not shown" in r.text
@@ -385,6 +387,6 @@ def test_code_requires_auth() -> None:
         runtime=SimpleNamespace(store=store),
         web_config=WebConfig(corpus_dir=None, auth_required=True),
     )
-    r = TestClient(app).get("/se/x/code", follow_redirects=False)
+    r = TestClient(app).get("/cad/x/code", follow_redirects=False)
     assert r.status_code == 401
     assert r.headers["www-authenticate"].startswith("Basic realm=")

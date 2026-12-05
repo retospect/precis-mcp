@@ -58,7 +58,7 @@ classifiers = [
 ]
 
 dependencies = [
-    "mcp[cli]>=1.0,<3",
+    "mcp[cli]>=1.30,<2",
     # The MCP call form: the tools, paths, argument checks and help come from
     # mcp-dispatch (the host owns the ``skill`` package: builtin_skills=False,
     # 0.3.1; a call as text is read with its ``calltext``, 0.3.2).
@@ -83,24 +83,16 @@ dependencies = [
     # python_version = "3.12"): numpy 2.5 dropped py3.11 and ships PEP 695
     # `type`-statement stubs that only parse under a >=3.12 mypy target.
     "numpy>=1.24",
-    # PCB copper tiling (pcb-guided-place-route slice 5): polygon booleans,
-    # antipad subtraction, sliver detection, weighted-Voronoi expansion.
-    # CORE, not an extra, deliberately — DRC/plane reads run inline in serve,
-    # so extras-gating would repeat the asa-venv silent-fail trap (a feature
-    # that is simply absent in prod until someone notices). Imported at
-    # module top across the pcb copper path (drc, generators, gerber, ir,
-    # planes, realize, tiling — see pcb/__init__.py); only `pcb/geom.py`
-    # keeps the "no dependencies" convention, for its closed-form
-    # primitives. Originally justified by the TILING pass alone; that
-    # confinement is gone, so cutting tiling would no longer free the dep.
+    # Polygon booleans for the cad kind's mesh section check
+    # (`precis/cad/mesh_check.py`, lazy import). Core, not an extra, so the
+    # check never silently disappears from a venv. It was justified by the pcb
+    # copper path until that left for precis-pcb (2026-12-05), which declares
+    # its own dependency now.
     "shapely>=2.0",
-    # The PCB maze router's A* inner loop (`pcb/maze.py::_astar_kernel`),
-    # JIT-compiled: in pure Python it was ~450 s of a 1096 s realize on a
-    # real 140-part board. Core for the same reason as shapely above —
-    # route jobs run on every worker. Approved by Reto 2026-10-01. Also
-    # backs structure/_pair_kernel.py (pair-MIC + geo relax, inline in
-    # serve) and hexfold/_stick_kernel.py — those import numba lazily so
-    # the cli.main path (slim embedder venv) never pays the llvmlite load.
+    # JIT kernels of structure/_pair_kernel.py (pair-MIC + geo relax, inline
+    # in serve) and hexfold/_stick_kernel.py — both import numba lazily so the
+    # cli.main path (slim embedder venv) never pays the llvmlite load. The pcb
+    # maze router that first justified it left with the pcb kind.
     "numba>=0.67.0",
     "pydantic-settings>=2.0",
     "platformdirs>=4.0",
@@ -498,24 +490,6 @@ estimate = [
     "pymatgen>=2026.5",
     "tblite>=0.7 ; sys_platform == 'darwin' or platform_machine == 'x86_64'",
 ]
-# `chain` — nucleic-acid secondary-structure prediction for the `se` chain
-# domain's fold checks (`precis_se.chain.fold`:
-# `fold_layout`, `chain_fold_disagree`, `chain_offtarget`). ViennaRNA is a
-# compiled SWIG extension around RNAlib, so it is an extra rather than core
-# and every use site imports it lazily — a `[chain]`-less venv reports
-# `chain_fold_unavailable` (info) and keeps rendering `view='drc'`, and
-# `fold_layout` raises `Unsupported`. Not in `[all]`: same posture as
-# `estimate` — a real capability that isn't in every venv yet.
-#
-# The item's "promote to core when the wheel resolves on every CI/deploy
-# platform" condition is MET as of 2026-09-29 (measured: viennarna 2.7.2
-# resolves for manylinux x86_64, manylinux aarch64, win_amd64 and darwin, on
-# both 3.12 and 3.13), so a future promotion is a footprint decision about
-# every install carrying a compiled RNAlib, not a platform-availability one.
-# A promotion must also add `viennarna -> RNA` to
-# `scripts/lib/check-core-deps.py`'s IMPORT_NAME_OVERRIDES: the module the
-# distribution installs is `RNA`, which that script's default guess misses.
-chain = ["ViennaRNA>=2.7.2"]
 # `pourbaix` — the bulk Pourbaix verdict job (`pourbaix_bulk`,
 # src/precis_dft/pourbaix_bulk.py): pymatgen's PourbaixDiagram
 # (same pin as `[estimate]`) over Materials Project entries fetched with
@@ -551,20 +525,19 @@ hexfold = "hexfold.cli:main"
 # the `autocatpath` namespace (matches the value already applied in prod from
 # when the glue lived in the external autocatpath package). The kind is
 # gated on the `[catalyst]` extra being installed, not on a feature flag.
-# `precis_se` is the fourth keystone kind (me694842): the
-# `se` (structural envelope) kind — scale-agnostic block trees with
-# cad-DSL envelopes in metres, first-class arrays, manufacturing modes,
-# and the `se_propose_atomic`/`se_simp` job_types. It absorbed the retired `nm`
-# (nanomachine) kind as its `atomic` mode (docs/backlog/nm-se-merge.md):
-# `precis_nm`'s handler/ops/persist/migrations and its one `nm_propose`
-# job type are gone — the domain layer lives in `precis_se.atomic`, and
-# nm's tables are dropped by `precis_se/migrations/0008`.
+# `pcb` and `se` are NOT here: both kinds left this repository for the
+# `precis-pcb` and `precis-se` packages (ruled 2026-12-05), which register
+# their handler, job types, migrations (namespaces `precis_pcb` and
+# `precis_se`), skills, CLI commands, handle codes, call-form wrappers and
+# web routes through the same groups below. The core imports neither of them
+# anywhere (import-linter contract "core does not import the pcb and se
+# plugins"). Applied migrations of a plugin that is not installed stay
+# applied; their tables stay in the database untouched.
 [project.entry-points."precis.handlers"]
 route = "precis_chem.route:RouteHandler"
 protein = "precis_bio.protein:ProteinHandler"
 pathway = "precis_pathway.handler:PathwayHandler"
 estimate = "precis_estimate.handler:EstimateHandler"
-se = "precis_se.handler:SeHandler"
 
 [project.entry-points."precis.job_types"]
 retrosynth = "precis_chem.jobs:RETROSYNTH_SPEC"
@@ -585,33 +558,12 @@ autocatpath_revalidate = "precis_pathway.revalidate_job:SPEC"
 # inner CHE sweep (me692414,
 # slice 1). Same ssh_node/target_node seam as autocatpath_seed.
 surface_coverage_scan = "precis_pathway.coverage_job:SPEC"
-se_propose_atomic = "precis_se.atomic.propose:SPEC"
-# se_simp: the enqueued half of realize(kind='se', strategy='simp') — a
-# SIMP topology solve over one block's envelope, bound back as a cad
-# field-leaf design (me695531 slice 4).
-se_simp = "precis_se.simp_job:SPEC"
-# se_manufacture: the enqueued half of realize(kind='se',
-# strategy='manufacture') — a print-in-place fuse of one print group,
-# bound back as a cad field-leaf design on the group root (same item,
-# round B2). Small groups fuse inline; this job takes the rest.
-se_manufacture = "precis_se.manufacture_job:SPEC"
-# hexfold_relax: assembled-hexfold-block relax on the compute group —
-# whole-block polish + GFN2 on H-capped junction fragments, strain
-# before/after stored on the scene (hexfold H3,
-# spec `me629889`). Plugin spec, not a core
-# builtin: the core must never import precis_se.
-hexfold_relax = "precis_se.hexfold_relax_job:SPEC"
-# se_pocket_realize: the pocket realize loop's GFN2 candidate relaxes on
-# the compute group — the enqueued half of the pocket_realize op
-# (pocket spec me629036 ruling Q13, gr519389). Same ssh_node/target_node seam.
-se_pocket_realize = "precis_se.pocket_realize_job:SPEC"
 
 [project.entry-points."precis.migrations"]
 precis_chem = "precis_chem.migrations"
 precis_bio = "precis_bio.migrations"
 autocatpath = "precis_pathway.migrations"
 precis_estimate = "precis_estimate.migrations"
-precis_se = "precis_se.migrations"
 
 # Skill roots a plugin ships with itself (plugin-split step 3). Each value is
 # a package holding *.md skills; precis.handlers.skill walks it after the
@@ -626,10 +578,28 @@ precis_pathway = "precis_pathway.skills"
 [project.entry-points."precis.cli"]
 pathway = "precis_pathway.cli:COMMANDS"
 
+# Call-form wrapper classes of kinds that ship in a plugin: `{kind} = "pkg.mod:Class"`
+# (the class is a `mcp_dispatch.Plugin`, like the ones in
+# `precis.mcpd.kinds`). Read by `precis.mcpd.kinds.plugin_kinds()` when the
+# MCP host is built; a built-in wrapper in `precis.mcpd.kinds.KINDS` wins a
+# name clash. Nothing is registered by this repository: `precis-pcb` lists
+# `pcb`, `precis-se` lists `se`. Example entry in a plugin's pyproject:
+#   [project.entry-points."precis.mcpd_kinds"]
+#   pcb = "precis_pcb.mcpd:Pcb"
+[project.entry-points."precis.mcpd_kinds"]
+
+# Web routes of a plugin: `{name} = "pkg.mod:register"`, where
+# `register(app)` receives the FastAPI app once, after the core routers, and
+# adds routers, template directories, Jinja filters and static directories
+# (`precis_web.plugins`). Called by `precis_web.app.create_app`. Example
+# entry in a plugin's pyproject:
+#   [project.entry-points."precis.web"]
+#   pcb = "precis_pcb.web:register"
+[project.entry-points."precis.web"]
+
 [project.entry-points."precis.handle_codes"]
 pathway = "precis_pathway.handles"
 estimate = "precis_estimate.handles"
-se = "precis_se.handles"
 route = "precis_chem.handles"
 protein = "precis_bio.handles"
 
@@ -665,11 +635,6 @@ dev = [
     # image. Needs a dev-image rebuild to activate the grimp verbs in-container;
     # until then their tests `importorskip("grimp")`.
     "grimp>=3.17",
-    # ViennaRNA (the `[chain]` extra) in the dev image, so the `se` fold
-    # checks' *installed* branch is exercised by CI and not only the
-    # `chain_fold_unavailable` degradation. Needs a dev-image rebuild to
-    # activate in-container; until then those tests `importorskip("RNA")`.
-    "ViennaRNA>=2.7.2",
     # Architecture contracts (`uv run lint-imports`, wired into the ship
     # gate): mechanises the layering conventions that used to live only in
     # prose — see [tool.importlinter] below. Built on grimp (already here).
@@ -738,7 +703,7 @@ override-dependencies = ["pillow>=12.3.0", "filelock>=4.2.1"]
 autocatpath = { git = "https://github.com/retospect/catpath", rev = "d5e39088e7727fb7e92d7cab727220ab54f8952c" }  # v0.51.1
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/precis", "src/precis_web", "src/asa_bot", "src/asa_slack", "src/precis_chem", "src/precis_bio", "src/precis_pathway", "src/precis_dft", "src/precis_estimate", "src/precis_se", "src/hexfold", "src/precis_surface", "src/precis_chain", "src/precis_flow", "src/precis_geom", "src/precis_ws", "src/precis_diag"]
+packages = ["src/precis", "src/precis_web", "src/asa_bot", "src/asa_slack", "src/precis_chem", "src/precis_bio", "src/precis_pathway", "src/precis_dft", "src/precis_estimate", "src/hexfold", "src/precis_surface", "src/precis_chain", "src/precis_flow", "src/precis_geom", "src/precis_ws", "src/precis_diag"]
 
 # Note: hatchling ≥ 1.20 already includes non-Python files inside a
 # packaged directory (Jinja .j2 templates under
@@ -793,6 +758,10 @@ include = [
 # The smaller plugin-ish packages (asa_slack, precis_chem, precis_bio,
 # precis_pathway) are roots too so their edges are visible to contracts.
 [tool.importlinter]
+# External packages are in the graph so a contract can name a package that is
+# not part of this repository (`precis_pcb`, `precis_se` below); a forbidden
+# module that nothing imports is simply absent from the graph and passes.
+include_external_packages = true
 root_packages = [
     "precis",
     "precis_web",
@@ -813,6 +782,10 @@ root_packages = [
     # precis-geom wheel AND the server wheel (precis_se's adapters import
     # it).
     "precis_diag",
+    # `precis_ws` and `hexfold` are roots so the plugin contract below covers
+    # them too (the sandbox-side `out` writer and the hexfold builder).
+    "precis_ws",
+    "hexfold",
 ]
 
 [[tool.importlinter.contracts]]
@@ -826,6 +799,29 @@ ignore_imports = [
     "precis.cli.web -> precis_web.app",
     "precis.cli.web -> precis_web.config",
 ]
+
+[[tool.importlinter.contracts]]
+name = "core does not import the pcb and se plugins"
+type = "forbidden"
+source_modules = [
+    "precis",
+    "precis_web",
+    "precis_geom",
+    "precis_ws",
+    "precis_diag",
+    "precis_flow",
+    "precis_chain",
+    "hexfold",
+    "asa_bot",
+    "asa_slack",
+]
+forbidden_modules = ["precis_pcb", "precis_se"]
+# Both plugins register through entry points only (docs in the
+# `precis.handlers` group comment above). Nothing here may import them, not
+# lazily and not under `try`: grimp sees function-local imports too. A
+# plugin package is not a root package of this repository, so the contract
+# lists it as a forbidden external-name import (`as_packages` default).
+allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
 name = "surface daemons stay independent (web vs discord bridge)"
@@ -1075,8 +1071,6 @@ extend-exclude = [
     "scripts/overlay-sync",
     "scripts/paper-count",
     "scripts/paper-monitor-ingest-dir",
-    "scripts/pcb-loop",
-    "scripts/pcb-topo-bench",
     "scripts/perplexity-monitor-ingest-dir",
     "scripts/pgb-pools",
     "scripts/precis-add",
@@ -1259,6 +1253,12 @@ module = [
     "anki.*",
     "autocatpath",
     "autocatpath.*",
+    # the pcb and se kinds ship as their own packages: tests that need them
+    # import their modules behind `needs_kind` and an ImportError guard
+    "precis_pcb",
+    "precis_pcb.*",
+    "precis_se",
+    "precis_se.*",
     "chgnet.*",
     "discord",
     "discord.*",
@@ -1387,6 +1387,13 @@ testpaths = ["tests"]
 # every test it ran (~1400 ERRORs + INTERNALERROR). With 0 the run stops
 # at once with one failure naming the crashed worker.
 addopts = "-n auto --max-worker-restart=0"
+# One registered marker for a test that stays here but needs a kind that now
+# ships in another package: skipped (reason "needs the <kind> kind
+# (precis-<kind>)") by the collection hook of precis.testing while no handler
+# for the kind is installed, and runs by itself when it is.
+markers = [
+    "needs_kind(kind): needs the handler of this kind, served by the package precis-<kind> (pcb, se); skipped while it is not installed",
+]
 # Hang diagnostics (gr503084): a CI shard used to stall silently behind -n's
 # dots. faulthandler dumps every thread's stack once a test passes 600s;
 # pytest-timeout fails a test at 300s (thread method: dumps stacks, then

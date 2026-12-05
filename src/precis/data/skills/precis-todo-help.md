@@ -56,8 +56,6 @@ create {"path": "todo/put", "mode": "plan", "template": "gripe-fix", "gripe_id":
 | `slice-tree` | `section` | — |
 | `release-pass` | — | — |
 | `pr-intake` (reads the PR from GitHub; refuses a PR that already has an intake plan) | `pr` | — |
-| `pcb-pipeline` | `board` | — |
-| `route-loop` | — | `iterations`, `after`, `context` |
 | `repo-batch` | `repo`, `slices` | `glue`, `bump` |
 
 `pr-intake` is minted automatically by PR polling; a hand call is

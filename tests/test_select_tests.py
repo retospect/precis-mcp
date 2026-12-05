@@ -254,25 +254,6 @@ def test_deleted_module_still_selects_importers(selector: sel.Selector) -> None:
 
 
 @pytest.mark.nightly(
-    reason="56 s at run 42354225792 (me580555, gate-s2): tests >=30 s run on the nightly FULL shape (the gate's soak also deselects -m 'not nightly'), off the 5-minute gate"
-)
-def test_pcb_change_selects_workspace_pcb_local(selector: sel.Selector) -> None:
-    """gr543576 / the r159 red: the pcb offline kernel's behavioural
-    contract is tests/workspaces/test_pcb_local.py — a src/precis/pcb
-    change must select it (path-map: the examples reach the engines
-    through importlib, not an import edge). The file is wholly
-    slow-marked, so the '-m not slow' gate lanes still collect 0 tests
-    from it — the slow-lane note is what tells the caller that."""
-    targets, testmon = selector.select(["src/precis/pcb/__init__.py"])
-    assert (
-        testmon
-        or "tests/workspaces/test_pcb_local.py" in targets
-        or any(t.startswith("tests/workspaces/test_pcb_local.py::") for t in targets)
-    )
-    assert sel._all_slow(REPO / "tests/workspaces/test_pcb_local.py")
-
-
-@pytest.mark.nightly(
     reason="67.8 s for the untraced whole-repo selection locally. The coverage-db "
     "worker crashed in run 46774897447 (gr830684); run this assertion in the "
     "full matrix without coverage tracing."

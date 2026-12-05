@@ -43,7 +43,7 @@ from precis.workers.job_describe import (
     quest_ids_for_structures,
     structure_ref_id_from_meta,
 )
-from precis.workers.registry import SERVICES, ServiceKind
+from precis.workers.registry import ServiceKind, all_services
 from precis.workers.service_config import ALL_HOSTS, DEFAULT_PRIO
 from precis_web.config import WebConfig
 from precis_web.deps import get_store, get_web_config, templates
@@ -1472,7 +1472,7 @@ def _services_ctx(store: Store, host: str) -> dict[str, Any]:
             others.setdefault(s, []).append(f"{h2}={p}")
 
     by_category: dict[str, list[dict[str, Any]]] = {}
-    for spec in SERVICES:
+    for spec in all_services():
         act = activity.get(spec.log_handler, {})
         ex = exact.get(spec.name)
         row = {

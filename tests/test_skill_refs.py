@@ -263,9 +263,9 @@ def test_family_default_override_and_filter() -> None:
     assert _skill_family_of("sci-methods") == "drafting"
     assert _skill_family_of("precis-doi-resolution") == "paper"  # frontmatter override
     h = SkillHandler(hub=Hub())
-    se = {s for s in _list_skills() if _skill_family_of(s) == "se"}
+    se = {s for s in _list_skills() if _skill_family_of(s) == "science"}
     assert len(se) >= 5
-    body = h.search(q="schema", family="se", page_size=25).body
+    body = h.search(q="schema", family="science", page_size=25).body
     all_skills = set(_list_skills())
     hits = {
         ln.split()[0]
@@ -274,21 +274,21 @@ def test_family_default_override_and_filter() -> None:
     }
     assert hits and hits <= se
     # combinable with tag
-    h.search(q="schema", family="se", tag="design")
+    h.search(q="schema", family="science", tag="design")
     with pytest.raises(BadInput) as ei:
         h.search(q="schema", family="nope")
-    assert "se" in (ei.value.options or [])
+    assert "science" in (ei.value.options or [])
 
 
 def test_toc_groups_by_family_and_filters() -> None:
     h = SkillHandler(hub=Hub())
     grouped = h.get(id="toc", by="family").body
     assert "## se (" in grouped and "## paper (" in grouped
-    only = h.get(id="toc", family="pcb").body
-    assert "precis-i2c-help" in only and "precis-se-" not in only
+    only = h.get(id="toc", family="science").body
+    assert "precis-cad-help" in only and "precis-paper-help" not in only
     with pytest.raises(BadInput):
         h.get(id="toc", by="nonsense")
-    usage = h.get(view="usage", family="pcb").body
+    usage = h.get(view="usage", family="science").body
     assert "usage needs the database" in usage  # no store: fail-soft message
 
 
@@ -310,7 +310,7 @@ def test_skill_search_family_hint_only_when_it_narrows() -> None:
 
 def test_skill_render_header_and_toc_family_line() -> None:
     h = SkillHandler(hub=Hub())
-    body = h.get(id="precis-se-atomic-help", full=True).body
+    body = h.get(id="precis-diag-help", full=True).body
     assert body.startswith("family: se")
     assert 'siblings: get {"path": "skill/get", "id": "toc", "family": "se"}' in body
     solo = h.get(id="precis-gripe-help", full=True).body

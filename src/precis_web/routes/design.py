@@ -54,9 +54,19 @@ router = APIRouter(tags=["design"])
 _LIST_LIMIT = 100
 
 
+def se_tables_present(store: Store) -> bool:
+    """Whether the ``se`` plugin's tables exist here. They arrive with the
+    precis-se package's migrations, so a server without it has no
+    ``se_blocks`` and the ``se`` rows of a list page are simply empty."""
+    return store.relation_exists("se_blocks")
+
+
 def _se_rows(store: Store) -> list[tuple[Any, ...]]:
     """Every live ``se`` design LEFT JOINed against its live blocks —
-    one SQL statement, one round trip, whatever the design/block count."""
+    one SQL statement, one round trip, whatever the design/block count.
+    Empty when the ``se`` plugin is not installed."""
+    if not se_tables_present(store):
+        return []
     sql = """
         SELECT r.ref_id,
                (SELECT id_value FROM ref_identifiers

@@ -201,7 +201,6 @@ CONTRACT: list[str] = [
     "tests/test_skill_ingest.py::test_shipped_skill_corpus_has_zero_gate_findings",
     # DB-free walks that reddened main after --quick bursts (churn 2026-10-17)
     "tests/test_skill_size.py",
-    "tests/test_pcb_dead_exports.py",
     "tests/test_startup_skills.py",
     # schema/migration invariants (testmon has no edge to them — glob-driven)
     "tests/test_migration_numbering.py",
@@ -311,33 +310,6 @@ PATH_MAP: list[tuple[str, list[str]]] = [
     ("src/precis_web/static/*.css", ["tests/precis_web/test_colour_ratchet.py"]),
     ("src/precis_web/static/*.js", ["tests/precis_web/test_colour_ratchet.py"]),
     ("src/precis_web/**/*.py", ["tests/precis_web/test_colour_ratchet.py"]),
-    # pcb-workspace-code slice 4 (the offline kernel + tier-2 goldens):
-    # the geometric engine's behavioural contract lives in tests/workspaces —
-    # an optimize/realize change that alters a board's placement metrics is
-    # selected here, and the tier-2 test prints the delta naming the board.
-    (
-        "src/precis/pcb/**",
-        [
-            "tests/workspaces/test_geom_wheel_imports.py",
-            "tests/workspaces/test_pcb_local.py",
-            "tests/workspaces/test_pcb_tier2.py",
-        ],
-    ),
-    (
-        "src/precis_geom/**",
-        [
-            "tests/workspaces/test_pcb_board.py",
-            "tests/workspaces/test_pcb_local.py",
-            "tests/workspaces/test_pcb_tier2.py",
-        ],
-    ),
-    (
-        "examples/boards/**",
-        [
-            "tests/workspaces/test_pcb_board.py",
-            "tests/workspaces/test_pcb_tier2.py",
-        ],
-    ),
     ("packaging/geom/**", ["tests/workspaces/test_geom_wheel_imports.py"]),
     # molecular-workspace-code slice 5: the hexfold examples run end to end
     # against goldens (counts, coordinate SHA, findings, trace keys). A
@@ -357,15 +329,8 @@ PATH_MAP: list[tuple[str, list[str]]] = [
         ["tests/workspaces/test_mol_examples.py"],
     ),
     (
-        "src/precis_se/atomic/generators/**",
-        ["tests/workspaces/test_mol_examples.py"],
-    ),
-    (
         "examples/hexfold/**",
-        [
-            "tests/workspaces/test_mol_examples.py",
-            "tests/workspaces/test_import_entry.py",
-        ],
+        ["tests/workspaces/test_mol_examples.py"],
     ),
 ]
 

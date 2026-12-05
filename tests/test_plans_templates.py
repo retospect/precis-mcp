@@ -92,16 +92,14 @@ def _assert_plan_hygiene(store: Store, mint: PlanMint) -> None:
         }, key
 
 
-def test_registry_has_the_ten_templates() -> None:
+def test_registry_has_the_eight_templates() -> None:
     assert sorted(TEMPLATES) == [
         "gripe-fix",
         "gripe-fix-direct",
         "hand-land",
-        "pcb-pipeline",
         "pr-intake",
         "release-pass",
         "repo-batch",
-        "route-loop",
         "slice-tree",
         "spec-build",
     ]
@@ -697,71 +695,6 @@ def test_release_pass_shape(store: Store) -> None:
     _assert_plan_hygiene(store, mint)
 
 
-def _pcb(store: Store, slug: str = "amp") -> int:
-    ref, _created, _counts = store.pcb_apply(
-        slug=slug,
-        title=slug,
-        components=[{"refdes": "R1", "label": "R", "pins": [{"name": "1"}]}],
-        nets=[{"name": "SIG"}],
-        connections=[{"net": "SIG", "refdes": "R1", "pin": "1"}],
-    )
-    return int(ref.id)
-
-
-def test_pcb_pipeline_shape(store: Store) -> None:
-    pcb = _pcb(store)
-    mint = TEMPLATES["pcb-pipeline"].mint(store, None, board="pcb:amp")
-    assert _kinds(store, mint) == {
-        "root": "phase",
-        "place": "task",
-        "loop": "loop",
-        "drc": "task",
-        "review": "generator",
-    }
-    assert "route" not in mint.ids
-    assert _blocked_by(store, mint) == {
-        ("loop", "place"),
-        ("drc", "place"),
-        ("review", "drc"),
-    }
-    # The handle resolves at mint: the job ops carry what their
-    # PARAMS_SCHEMA requires, the gate and generator the pb<id> handle.
-    # Place and route are one job (td542269): pcb_place with the topo
-    # placer and route on.
-    assert _meta(store, mint.ids["place"])["op"] == {
-        "type": "pcb_place",
-        "params": {"pcb_ref_id": pcb, "placer": "topo", "route": True},
-    }
-    assert _meta(store, mint.ids["drc"])["op"] == {
-        "type": "pcb_review",
-        "params": {"pcb_ref_id": pcb},
-    }
-    loop = _meta(store, mint.ids["loop"])["loop"]
-    assert loop["until"] == {"kind": "drc-clean", "args": {"board": f"pb{pcb}"}}
-    assert loop["body"] == "pcb-fix"
-    assert _meta(store, mint.ids["review"])["generate"] == {
-        "role": "triage",
-        "from": f"pb{pcb}",
-    }
-    for key in ("drc", "review"):
-        assert _parent_of(store, mint.ids[key]) == mint.ids["loop"]
-    _assert_plan_hygiene(store, mint)
-
-
-def test_pcb_pipeline_op_params_pass_the_job_schemas(store: Store) -> None:
-    # gr542298: plan_dispatch's submit check refused {board} params.
-    from precis.workers.job_types import get_job_type
-    from precis.workers.job_types.plan_dispatch import _params_problem
-
-    mint = TEMPLATES["pcb-pipeline"].mint(store, None, board=f"pb{_pcb(store)}")
-    for key in ("place", "drc"):
-        op = _meta(store, mint.ids[key])["op"]
-        spec = get_job_type(op["type"])
-        assert spec is not None
-        assert _params_problem(spec.params_schema, op["params"]) is None
-        assert isinstance(op["params"]["pcb_ref_id"], int)
-
-
 @pytest.mark.parametrize(
     "spell",
     [
@@ -773,20 +706,6 @@ def test_pcb_pipeline_op_params_pass_the_job_schemas(store: Store) -> None:
     ],
     ids=["slug", "pcb:slug", "handle", "id-str", "id-int"],
 )
-def test_pcb_pipeline_accepts_board_spellings(store: Store, spell: Any) -> None:
-    pcb = _pcb(store)
-    mint = TEMPLATES["pcb-pipeline"].mint(store, None, board=spell(pcb))
-    assert _meta(store, mint.ids["place"])["op"]["params"]["pcb_ref_id"] == pcb
-
-
-@pytest.mark.parametrize("board", ["no-such-board", "", "pb999999999"])
-def test_pcb_pipeline_refuses_unknown_board(store: Store, board: str) -> None:
-    with pytest.raises(BadInput) as exc:
-        TEMPLATES["pcb-pipeline"].mint(store, None, board=board)
-    assert "names no pcb design" in exc.value.cause
-    assert exc.value.next and 'search {"t": "pcb"' in exc.value.next
-
-
 def _external_blockers(store: Store, todo_id: int) -> list[int]:
     with store.pool.connection() as conn:
         rows = conn.execute(
@@ -805,50 +724,6 @@ def _child_count(store: Store, todo_id: int) -> int:
         ).fetchone()
     assert row is not None
     return int(row[0])
-
-
-def test_route_loop_shape(handler: TodoHandler, store: Store) -> None:
-    """A loop whose until is an ``answer`` on the loop todo itself, minted
-    childless: the tick mints iteration 1 once ``after`` has closed, so a
-    loop minted ahead of its prerequisites never fires early (me570353).
-    ``context`` is the loop's body, the slicer brief's design section."""
-    before = id_of(
-        handler.put(text="Land the search first.", meta={"rotation_root": True}).body
-    )
-    mint = TEMPLATES["route-loop"].mint(
-        store,
-        None,
-        iterations=3,
-        after=f"td{before}",
-        context="Spec hub: me1. Pin every code child to lane claude-sub.",
-    )
-    assert set(mint.ids) == {"root", "loop"}
-    assert _kinds(store, mint) == {"root": "phase", "loop": "loop"}
-    assert _meta(store, mint.ids["loop"])["loop"] == {
-        "max": 3,
-        "until": {"kind": "answer"},
-        "body": "route-fix",
-    }
-    assert _body(store, mint.ids["loop"]).startswith("Spec hub: me1.")
-    # The only blocked-by edge leaves the plan: the loop waits for `after`.
-    assert _external_blockers(store, mint.ids["loop"]) == [before]
-    assert _external_blockers(store, mint.ids["root"]) == []
-    assert _child_count(store, mint.ids["loop"]) == 0
-    _assert_plan_hygiene(store, mint)
-
-
-def test_route_loop_defaults_and_refusals(store: Store) -> None:
-    mint = TEMPLATES["route-loop"].mint(store, None)
-    assert _meta(store, mint.ids["loop"])["loop"]["max"] == 6
-    assert _body(store, mint.ids["loop"]) == ""
-    assert _external_blockers(store, mint.ids["loop"]) == []
-    assert TEMPLATES["route-loop"].optional == ("iterations", "after", "context")
-    with pytest.raises(BadInput, match="iterations"):
-        TEMPLATES["route-loop"].mint(store, None, iterations=0)
-    with pytest.raises(BadInput, match="not a todo id"):
-        TEMPLATES["route-loop"].mint(store, None, after="soon")
-    with pytest.raises(BadInput, match="not found"):
-        TEMPLATES["route-loop"].mint(store, None, after="td999999999")
 
 
 def test_template_mints_under_a_parent(handler: TodoHandler, store: Store) -> None:
@@ -890,31 +765,6 @@ def test_put_mode_plan_direct_passes_lane(handler: TodoHandler, store: Store) ->
     assert _meta(store, int(match.group(1)))["op"]["params"] == {"lane": "codex"}
 
 
-def test_put_mode_plan_route_loop_passes_its_args(
-    handler: TodoHandler, store: Store
-) -> None:
-    """The handler passes the route-loop's optional args through
-    (``iterations``, ``after``, ``context``). Shipped without them in the
-    put signatures (handler and verb), the MCP layer refused the keys
-    before the handler ran and the template could not be used."""
-    before = id_of(handler.put(text="Stage.", meta={"rotation_root": True}).body)
-    resp = handler.put(
-        mode="plan",
-        template="route-loop",
-        iterations=2,
-        after=f"td{before}",
-        context="Route in math space first.",
-    )
-    assert "route-loop" in resp.body
-    tree = handler.get(id=id_of(resp.body), view="tree").body
-    match = re.search(r"td(\d+) \S+ Example boards", tree)
-    assert match is not None, tree
-    loop = int(match.group(1))
-    assert _meta(store, loop)["loop"]["max"] == 2
-    assert _external_blockers(store, loop) == [before]
-    assert "Route in math space first." in handler.get(id=loop).body
-
-
 def test_put_mode_plan_under_parent(handler: TodoHandler, store: Store) -> None:
     parent = id_of(handler.put(text="Umbrella.", meta={"rotation_root": True}).body)
     resp = handler.put(mode="plan", template="release-pass", parent_id=parent)
@@ -933,8 +783,6 @@ def test_put_mode_plan_refuses_unknown_template(handler: TodoHandler) -> None:
 def test_put_mode_plan_refuses_missing_argument(handler: TodoHandler) -> None:
     with pytest.raises(BadInput, match="gripe_id"):
         handler.put(mode="plan", template="gripe-fix")
-    with pytest.raises(BadInput, match="board"):
-        handler.put(mode="plan", template="pcb-pipeline")
     with pytest.raises(BadInput, match="section"):
         handler.put(mode="plan", template="spec-build")
 

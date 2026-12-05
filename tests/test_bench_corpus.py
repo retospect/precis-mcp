@@ -666,7 +666,7 @@ def _clone_template(store: Any, dsn: str) -> None:
     from psycopg import sql
     from psycopg.conninfo import conninfo_to_dict
 
-    from tests import conftest
+    from precis.testing import db as conftest
 
     name = str(conninfo_to_dict(dsn)["dbname"])
     with _admin_conn(store) as conn:

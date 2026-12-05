@@ -157,8 +157,8 @@ Read paper dispositions from the dossier with
 `get {"path": "draft/get", "id": "<dossier-slug>", "view": "integration"}`.
 
 For part selection, use `create {"path": "memory/link", "id": "<record>", "target": "part:C123", "rel": "rejects", "meta": {"reason": "<why rejected>"}}`.
-`get {"path": "pcb/get", "id": "<board>#<REFDES>"}` lists the catalog part's current
-selection records, selects before rejects. See [[precis-pcb-design-flow-help]].
+`get {"path": "memory/get", "id": "<record>"}` shows one selection record; the board
+side (the pcb kind, a separate package) lists the current ones per part.
 
 ## Cite a paper from a memory or another paper
 ## Record that A cites B

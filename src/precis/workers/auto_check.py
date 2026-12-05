@@ -36,7 +36,7 @@ from typing import Any
 from precis.errors import BadInput
 from precis.store import Store
 from precis.store.types import Tag
-from precis.workers.auto_check_evaluators import REGISTRY
+from precis.workers.auto_check_evaluators import evaluators
 from precis.workers.runner import BatchResult
 
 log = logging.getLogger(__name__)
@@ -213,7 +213,7 @@ def _process_one(store: Store, ref_id: int, spec: dict[str, Any]) -> str:
                 timeout_raw,
             )
     type_name = spec.get("type")
-    evaluator = REGISTRY.get(type_name) if isinstance(type_name, str) else None
+    evaluator = evaluators().get(type_name) if isinstance(type_name, str) else None
     if evaluator is None:
         log.warning(
             "auto_check: todo id=%d has unknown auto_check.type=%r — skipping",

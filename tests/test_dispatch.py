@@ -165,16 +165,18 @@ def test_sibling_unknown_kind_raises_key_error(store: Store) -> None:
 
 
 def test_sibling_reaches_an_installed_plugin_by_entry_point(store: Store) -> None:
-    """gr459054: a bare worker hub must reach the ``se`` plugin by kind name
-    through its ``precis.handlers`` entry point — the registration that
-    already exists — so core never imports ``precis_se``. The map stays
-    plugin-free; the entry point is the mapping."""
-    assert "se" not in Hub._SIBLING_HANDLERS
+    """gr459054: a bare worker hub must reach an installed plugin by kind
+    name through its ``precis.handlers`` entry point — the registration that
+    already exists — so core never imports the plugin. The map stays
+    plugin-free; the entry point is the mapping. (``route`` from
+    ``precis_chem`` stands for every plugin: ``se`` and ``pcb`` left the
+    repository and are not installed here.)"""
+    assert "route" not in Hub._SIBLING_HANDLERS
     r = Hub(store=store)
-    inst = r.sibling("se")
-    assert type(inst).__name__ == "SeHandler"
-    assert type(inst).__module__.startswith("precis_se.")
-    assert r.sibling("se") is inst
+    inst = r.sibling("route")
+    assert type(inst).__name__ == "RouteHandler"
+    assert type(inst).__module__.startswith("precis_chem.")
+    assert r.sibling("route") is inst
 
 
 def test_sibling_entry_point_miss_names_the_group(store: Store) -> None:
@@ -190,7 +192,11 @@ def _plugin_handler_kinds() -> set[str]:
 
     root = Path(__file__).resolve().parent.parent
     data = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
-    return set(data["project"]["entry-points"].get("precis.handlers", {}))
+    declared = set(data["project"]["entry-points"].get("precis.handlers", {}))
+    # ``se`` is a plugin kind registered by the precis-se package's own
+    # pyproject (it left this repository); core call sites reach it through
+    # the entry point there, never through the map.
+    return declared | {"se"}
 
 
 def test_every_sibling_call_site_kind_has_a_lazy_mapping() -> None:

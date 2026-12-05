@@ -12,7 +12,7 @@ answers:
 applies-to: se/cad design — screw bosses and ribs
 status: active
 tags: [design]
-kinds: [se, cad]
+kinds: [cad]
 ---
 
 # boss-design — bosses and gussets in plastic parts
@@ -72,7 +72,7 @@ pull-out, cracking, creep, repeat assembly.
 ## In this repo (se/precis)
 
 - `view='fasten'` stamps the pilot from the screw + strategy
-  ([[precis-se-fasten-help]]) — cut what it names; the 3.55 mm stamp
+  (the se kind's fasten op) — cut what it names; the 3.55 mm stamp
   (3.3 + 0.25 print comp) matches the 0.78–0.85d band above.
 - `precis.cad.inspect.thickness()` maps the material column behind a skin
   face and `sink_risks()` flags columns past `ratio × nominal` with the
@@ -92,6 +92,5 @@ pull-out, cracking, creep, repeat assembly.
 
 ## See also
 
-- [[precis-se-fasten-help]] — the fasten op that stamps the pilot hole.
-- [[se-design]] — the se skill family router; read it before authoring.
-- [[precis-se-help]] — the se DSL op grammar (units, workspaces, @z).
+- [[precis-cad-help]] — the cad kind: solids you author and probe analytically.
+

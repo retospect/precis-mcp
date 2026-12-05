@@ -10,10 +10,9 @@ Each job_type module exports:
 - ``dispatch(ctx, spec)`` (optional): plugin dispatch wrapper; built-in
   wrappers live in the executor module.
 
-``pcb_place`` reports outer LP legalisation re-route attempts separately
-from failure-driven part shoves; the counters and translation distances
-describe attempted work, candidates discarded by keep-best included.
-Corridor retries inside a route call have their own progress events.
+The pcb job types (``pcb_place``, ``pcb_argue``, ``pcb_review``) are not
+built in: ``precis-pcb`` registers them through the ``precis.job_types``
+entry-point group.
 
 Built-ins become :class:`JobTypeSpec` entries. Third-party ``precis.job_types``
 entry points use the failure isolation of :func:`precis.dispatch._load_plugins`.
@@ -395,6 +394,16 @@ class JobTypeSpec:
     #: whose runs are whole-graph passes where a second concurrent run
     #: adds nothing.
     dedupe_pending: bool = False
+    #: Optional factory-console row for the job type, a
+    #: :class:`precis.workers.registry.ServiceSpec`. A built-in job type
+    #: has its row in ``registry.SERVICES``; a plugin's rides here so it
+    #: has the same label, ``uses_model``, ``cost_sources`` and
+    #: ``doc_skill`` the console and the per-service cost lines read.
+    #: ``registry`` merges it into ``SERVICES`` / ``SERVICES_BY_NAME``
+    #: when the plugin is installed; the row's ``name`` must equal this
+    #: spec's ``name`` and its ``kind`` be ``ServiceKind.JOB``, else the
+    #: row is skipped with a warning (the job type still runs).
+    service: Any | None = None
     #: Optional post-failure hook, ``on_failed(ctx)``, invoked once by
     #: ``job_inproc`` after a job ends ``STATUS:failed`` *through the
     #: dispatch path* (a ``record_failure`` the dispatcher called itself,
@@ -909,16 +918,6 @@ def _load_embed_batch() -> JobTypeSpec:
     return embed_batch.SPEC
 
 
-def _load_pcb_place() -> JobTypeSpec:
-    # Placement-only anneal over a pcb design's graph (pcb-guided-place-
-    # route Slice 10 tool surface) — the enqueued half of
-    # put(kind='pcb', args={'op': 'place'}). Runs via plugin dispatch under
-    # the job_inproc executor.
-    from precis.workers.job_types import pcb_place
-
-    return pcb_place.SPEC
-
-
 def _load_datasheet_pull() -> JobTypeSpec:
     # Fetch + ingest + link one LCSC part's datasheet — the enqueued half of
     # the pcb datasheet auto-pull (minted by put(kind='pcb')). Runs via
@@ -926,26 +925,6 @@ def _load_datasheet_pull() -> JobTypeSpec:
     from precis.workers.job_types import datasheet_pull
 
     return datasheet_pull.SPEC
-
-
-def _load_pcb_argue() -> JobTypeSpec:
-    # me690151 slice 2: answer a pcb design's
-    # open argument notes in place (resolve handles, run the real
-    # machinery, store origin='proposed' answer notes). Plugin dispatch
-    # under job_inproc.
-    from precis.workers.job_types import pcb_argue
-
-    return pcb_argue.SPEC
-
-
-def _load_pcb_review() -> JobTypeSpec:
-    # me692814 slice 7: work the pcb-tapeout
-    # judgment items that are not checked or stale, one fresh-context
-    # call each, machine verdicts anchored + quoted. Plugin dispatch
-    # under job_inproc.
-    from precis.workers.job_types import pcb_review
-
-    return pcb_review.SPEC
 
 
 def _load_anki_sync() -> JobTypeSpec:
@@ -1100,6 +1079,19 @@ _REGISTRY: dict[str, JobTypeSpec] = {}
 #: once per worker process unless ``_reset_plugin_cache`` is
 #: called (used by tests).
 _PLUGIN_SPECS: dict[str, JobTypeSpec] | None = None
+#: True while the entry points load: a plugin that imports the service
+#: registry meanwhile must not start a second discovery of itself.
+_DISCOVERING = False
+#: Whether the last discovery lost a plugin to a load error, and how many
+#: discoveries have run: see :func:`_get_plugin_specs`.
+_LAST_DISCOVERY_FAILED = False
+_DISCOVERY_ATTEMPTS = 0
+_MAX_DISCOVERY_ATTEMPTS = 3
+
+
+def _plugin_discovery_final() -> bool:
+    """Whether the plugin specs are settled (cached) rather than pending."""
+    return _PLUGIN_SPECS is not None
 
 
 def _entry_points(group: str) -> list[Any]:
@@ -1125,6 +1117,8 @@ def _discover_job_type_plugins() -> dict[str, JobTypeSpec]:
     every ``Exception`` raised during load is caught and logged.
     One broken plugin must not brick the worker.
     """
+    global _LAST_DISCOVERY_FAILED
+    _LAST_DISCOVERY_FAILED = False
     out: dict[str, JobTypeSpec] = {}
     try:
         eps = _entry_points(JOB_TYPE_PLUGIN_GROUP)
@@ -1143,6 +1137,7 @@ def _discover_job_type_plugins() -> dict[str, JobTypeSpec]:
                 type(exc).__name__,
                 exc,
             )
+            _LAST_DISCOVERY_FAILED = True
             continue
 
         # Accept either a JobTypeSpec instance or a callable that
@@ -1168,6 +1163,7 @@ def _discover_job_type_plugins() -> dict[str, JobTypeSpec]:
                 type(exc).__name__,
                 exc,
             )
+            _LAST_DISCOVERY_FAILED = True
             continue
 
         if not isinstance(spec, JobTypeSpec):
@@ -1197,16 +1193,43 @@ def _discover_job_type_plugins() -> dict[str, JobTypeSpec]:
 
 def _get_plugin_specs() -> dict[str, JobTypeSpec]:
     """Return the cached plugin discovery, populating on first call."""
-    global _PLUGIN_SPECS
+    global _PLUGIN_SPECS, _DISCOVERING, _DISCOVERY_ATTEMPTS
     if _PLUGIN_SPECS is None:
-        _PLUGIN_SPECS = _discover_job_type_plugins()
+        if _DISCOVERING:
+            # a plugin module being loaded imported the service registry,
+            # which asks for the specs: answer empty, the rows are published
+            # when the discovery that loads that plugin completes
+            return {}
+        _DISCOVERING = True
+        try:
+            found = _discover_job_type_plugins()
+        finally:
+            _DISCOVERING = False
+        _DISCOVERY_ATTEMPTS += 1
+        # A plugin that failed to load is not the final answer: the next ask
+        # retries (a load can fail only because a module it imports was half
+        # initialised when the entry points were read). After
+        # ``_MAX_DISCOVERY_ATTEMPTS`` the partial answer is kept.
+        if not _LAST_DISCOVERY_FAILED or _DISCOVERY_ATTEMPTS >= _MAX_DISCOVERY_ATTEMPTS:
+            _PLUGIN_SPECS = found
+        _publish_service_rows(found)
+        return found
     return _PLUGIN_SPECS
+
+
+def _publish_service_rows(specs: dict[str, JobTypeSpec]) -> None:
+    """Hand the plugins' service rows to the registry (its import may be the
+    first, or may have happened before the plugins loaded)."""
+    from precis.workers.registry import merge_plugin_service_rows
+
+    merge_plugin_service_rows(specs)
 
 
 def _reset_plugin_cache() -> None:
     """Drop the plugin-discovery cache. Used by tests; not public."""
-    global _PLUGIN_SPECS
+    global _PLUGIN_SPECS, _DISCOVERY_ATTEMPTS
     _PLUGIN_SPECS = None
+    _DISCOVERY_ATTEMPTS = 0
 
 
 #: Built-in job_type names — the static-membership half of the
@@ -1268,11 +1291,8 @@ _BUILTIN_JOB_TYPES: tuple[str, ...] = (
     "quest_tick",
     "embed_batch",
     "derived_drain",
-    "pcb_place",
     "datasheet_pull",
     "datasheet_facts",
-    "pcb_argue",
-    "pcb_review",
     "paper_pull",
     "anki_sync",
     "paper_ingest",
@@ -1524,9 +1544,6 @@ def get_job_type(name: str) -> JobTypeSpec | None:
     if name == "derived_drain":
         _REGISTRY["derived_drain"] = _load_derived_drain()
         return _REGISTRY["derived_drain"]
-    if name == "pcb_place":
-        _REGISTRY["pcb_place"] = _load_pcb_place()
-        return _REGISTRY["pcb_place"]
     if name == "datasheet_pull":
         _REGISTRY["datasheet_pull"] = _load_datasheet_pull()
         return _REGISTRY["datasheet_pull"]
@@ -1537,12 +1554,6 @@ def get_job_type(name: str) -> JobTypeSpec | None:
 
         _REGISTRY[name] = SPEC
         return SPEC
-    if name == "pcb_argue":
-        _REGISTRY["pcb_argue"] = _load_pcb_argue()
-        return _REGISTRY["pcb_argue"]
-    if name == "pcb_review":
-        _REGISTRY["pcb_review"] = _load_pcb_review()
-        return _REGISTRY["pcb_review"]
     if name == "anki_sync":
         _REGISTRY["anki_sync"] = _load_anki_sync()
         return _REGISTRY["anki_sync"]

@@ -33,8 +33,7 @@ Modules:
   photoswitch's ``{trans, cis}`` states) and reports whether each is a
   stable equilibrium, whether they are two equilibria of *one*
   structure (``bistable``), and, when both are stable, an advisory-tier
-  energy-barrier estimate between them. Skill:
-  ``get(kind='skill', id='precis-structsolve-help')``.
+  energy-barrier estimate between them (its skill ships with precis-se).
 - :mod:`precis.structsolve.simp` — 3D density-field SIMP (the nTop leg,
   slice 4): a voxel domain plus nodal loads and supports goes in, a
   density field with a compliance history comes out, optionally through

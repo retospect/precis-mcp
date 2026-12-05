@@ -100,10 +100,10 @@ def test_unrelated_skill_view_still_refuses(skill: SkillHandler) -> None:
 
 
 def test_get_bare_kind_aliases_to_help_skill(skill: SkillHandler) -> None:
-    """gr338442: ``id='se'`` serves ``precis-se-help`` with a banner
+    """gr338442: ``id='cad'`` serves ``precis-cad-help`` with a banner
     naming the redirect instead of NotFound."""
-    out = skill.get(id="se")
-    assert "(aliased from 'se' → precis-se-help)" in out.body
+    out = skill.get(id="cad")
+    assert "(aliased from 'cad' → precis-cad-help)" in out.body
     assert len(out.body) > 100
 
 

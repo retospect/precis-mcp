@@ -55,7 +55,7 @@ from precis.workers.job_types.deferred_llm_call import (
     deferral_params,
     serialize_request,
 )
-from precis_web import ask, quest_board
+from precis_web import ask
 from precis_web.deps import (
     await_dispatch,
     get_store,
@@ -591,9 +591,22 @@ async def _quest_detail(request: Request, store: Store, ref: Any) -> HTMLRespons
     # Board panel (gr488206) — a quest served by kind='pcb' refs shows one
     # column per board instead of the Pareto front, which means nothing
     # for a board unless the quest declares its own numeric objectives.
-    board_panel = await asyncio.to_thread(quest_board.board_panel, store, live_servers)
-    show_frontier = board_panel is None or quest_board.declares_objectives(
-        getattr(ref, "meta", None)
+    # The panel comes from the pcb kind's handler (hooks
+    # ``quest_board_panel`` / ``quest_board_declares_objectives``); a server
+    # without pcb has none and always shows the front.
+    from precis.dispatch import kind_hook
+
+    panel_hook = kind_hook("pcb", "quest_board_panel")
+    board_panel = (
+        await asyncio.to_thread(panel_hook, store, live_servers)
+        if panel_hook is not None
+        else None
+    )
+    declares_hook = kind_hook("pcb", "quest_board_declares_objectives")
+    show_frontier = (
+        board_panel is None
+        or declares_hook is None
+        or declares_hook(getattr(ref, "meta", None))
     )
 
     # Lineage — the `serves` DAG one hop each way. Children are the

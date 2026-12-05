@@ -2386,13 +2386,14 @@ def _step_loops(
         if cap is not None and count >= cap:
             _close_loop(w, res, n, f"max {cap} iteration(s) reached ({until.why})")
             continue
-        if not isinstance(body, str) or body not in _templates.BODIES:
+        bodies = _templates.all_bodies()
+        if not isinstance(body, str) or body not in bodies:
             _close_loop(
                 w,
                 res,
                 n,
                 f"loop body {body!r} has no minter in "
-                f"precis.plans.templates.BODIES (known: {sorted(_templates.BODIES)}); "
+                f"precis.plans.templates.BODIES (known: {sorted(bodies)}); "
                 "register it, then reopen this loop",
             )
             continue

@@ -342,7 +342,7 @@ def _untouched_hosts(g: Geom, ref: Any) -> frozenset[int]:
 def _prospective_caps(g: Geom, ref: Any) -> tuple[list[int], list[np.ndarray]]:
     """The Net path's H (host ordinals, positions) on the hosts nothing has
     been bonded to yet — what ``cap`` would place on ``g`` right now."""
-    from precis_se.atomic.generators.hexfold_spec import terminate_open_edges
+    from precis_geom.mol._generators import terminate_open_edges
 
     return terminate_open_edges(
         ref.net,

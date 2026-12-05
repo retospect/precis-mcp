@@ -8,11 +8,13 @@
 # The AST allow-list (tests/workspaces/test_geom_wheel_imports.py) reads
 # sources only: it cannot catch a force-include entry that maps nothing,
 # a data file (hexfold_top_plans.json) left out of the wheel, or the
-# precis_se/__init__.py stub losing to the real server init — each would
-# pass every test and fail only inside the --network none sandbox. This
+# a stray server module shipping beside the geometry — each would pass
+# every test and fail only inside the --network none sandbox. This
 # script closes that: build the wheel, install it into a scratch venv,
-# and from a cwd outside the repo import precis_se.atomic.generators and
-# build one small hexfold_scene — the call a workspace script makes.
+# and from a cwd outside the repo import precis_geom and hexfold and
+# build one small hexfold net — what a workspace script does first. The
+# se structure generators and the pcb Board are not in this wheel; they
+# come with the precis-se and precis-pcb packages.
 #
 # Not run in the CI shards — a real uv build plus a real uv pip install
 # of numpy/numba/ase/rdkit/pint/manifold3d/scipy from PyPI is too heavy
@@ -54,22 +56,19 @@ uv pip install --python "$VENV_PY" "$WHEEL"
 
 # cwd is the scratch dir, not the repo, so this repo's src/ is NOT on
 # sys.path — an import that only worked because a worktree run happens to
-# have src/ on sys.path fails here instead of silently passing. The stub
-# check is the load-bearing half: the shipped precis_se/__init__.py must
-# be packaging/geom's stub (no SeHandler), never the server init.
+# have src/ on sys.path fails here instead of silently passing. The
+# server packages must NOT be importable from the wheel alone.
 (
     cd "$TMPDIR_SMOKE"
     "$VENV_PY" -c "
-import precis_se
-assert not hasattr(precis_se, 'SeHandler'), (
-    'wheel shipped the server precis_se/__init__.py, not the stub')
-from precis_se.atomic.generators import GENERATORS
-block = GENERATORS['hexfold_scene']({
-    'sheet': [30, 24],
-    'features': [{'name': 't', 'at': [13, 15], 'n': 6, 'radius': 3.0,
-                  'tube_len': 5, 'top': 'ball'}],
-})
-assert len(block.elements) > 0, 'hexfold_scene produced no atoms'
-print(f'geom-wheel-smoke ok ({len(block.elements)} atoms)')
+import importlib.util
+for gone in ('precis_se', 'precis_pcb'):
+    assert importlib.util.find_spec(gone) is None, (
+        f'wheel shipped {gone}, which is its own package')
+import precis_geom
+from hexfold.build import build
+net = build('hexfold 0.2\norigin t\nt: tube(5,0, len=3)\n')
+assert net is not None, 'hexfold build returned nothing'
+print('geom-wheel-smoke ok')
 "
 )

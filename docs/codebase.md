@@ -394,12 +394,9 @@ coefficients through the species solver and tracer hooks.
 Thin-gap extensions declare their token keys, evaluate keys, input measures
 and outputs in `src/precis_flow/physics.py::PHYSICS`; `TESTED` gates declared
 combinations before evaluation. Card builders register through
-`src/precis_flow/regime.py::REGIME_GROUPS`, and se computer import targets
-through `src/precis_se/flow_registry.py::COMPUTER_GROUPS`. The latter stays
-solver-free for property discovery; species computations live separately in
-`src/precis_se/flow_species.py::_species_run`.
+`src/precis_flow/regime.py::REGIME_GROUPS`. The se kind's computer import
+targets and species computations live in the precis-se package.
 
-PCB contract details: [kernel reference](reference/pcb-kernel-contracts.md).
 
 PCB selection binds raw board snapshots and instance IDs to optional Gerber
 SVG targets. The shared web design-chat engine stores proposals in conversations;
@@ -596,8 +593,8 @@ Use the section's live chunk handle from the draft's TOC and the talk's
 presentation handle.
 
 SE spring parts carry their constitutive law in a connect's
-`joint.params.spring`. `src/precis_se/joints.py::validate_joint` validates
-the part against its kinematic class. The axial load-path solve couples
+`joint.params.spring`. The precis-se package validates the part against
+its kinematic class. The axial load-path solve couples
 compression and extension springs to other axial members. The single-axis
 joint solve reads declared connect forces or torques for flexures and torsion
 springs. Both report equilibrium outside declared travel as an invalid

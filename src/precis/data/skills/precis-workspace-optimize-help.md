@@ -13,7 +13,7 @@ answers:
 applies-to: workspace scripts that build se/cad geometry and score it with physics
 status: active
 tags: [design]
-kinds: [se, cad]
+kinds: [cad]
 ---
 
 # precis-workspace-optimize-help — physics on a script-built design
@@ -99,8 +99,7 @@ cost = -w_b * o.measures["breakthrough-fraction"] + w_n * len(holes) / n_ref
 
 Annotate what set the weights: a paper/finding-derived `w_b` or `n_ref`
 carries `# <handle> (<why>)` on its line, same convention as the rest of
-workspace code ([[precis-workspace-help]] §Cite the DB in the script,
-gr514049).
+workspace code (gr514049).
 
 **Common random numbers.** `seed=` reseeds the tracer identically on
 every call. Use one seed for the whole search, so two candidate shapes
@@ -231,5 +230,10 @@ kept pocket or measure holds, the import refuses and says so.
 **Playing it.** The imported design opens in the Flow tab at
 `/se/<slug>/flow`. Until the workspace run loop lands (structure-workspaces
 slice 1) you run the script yourself and import the tree with the
-`import_workspace` op ([[precis-workspace-help]]). `budget='job'` waits
+`import_workspace` op (the se kind's). `budget='job'` waits
 on the same loop.
+
+## See also
+
+- [[precis-differentiation-help]] — choosing the derivative route before you optimise a design objective.
+- [[precis-cad-help]] — the cad kind: solids you author and probe analytically.

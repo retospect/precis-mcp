@@ -1,8 +1,8 @@
-"""The workbench turn engine — one tool-less chat turn against an ``se`` or
-``structure`` design (the design-workbench build, slice 3 (2026-09-18)).
+"""The workbench turn engine — one tool-less chat turn against a ``structure``
+design (the design-workbench build, slice 3 (2026-09-18)).
 
-Pure library, no routes: the ``/se/{slug}`` and ``/structure/{slug}`` chat
-POSTs call :func:`run_turn` (under ``asyncio.to_thread``) and render the
+Pure library, no routes: the ``/structure/{slug}`` chat POSTs call
+:func:`run_turn` (under ``asyncio.to_thread``) and render the
 :class:`TurnResult`; the human Apply button on a proposal calls
 :func:`apply_proposal`. The shape is ``workers/job_types/structure_propose``'s,
 run inline: the prompt carries a text **digest** of the design
@@ -13,31 +13,26 @@ written. The model never holds a tool: ``LlmRequest(tools_needed=False)``,
 no MCP config — so a reply that *narrates* a ``put(...)`` is just prose that
 fails to parse, never a write.
 
-**Routes** (slice 3): ``POST /se/{slug}/chat`` + ``/chat/apply`` and
-``POST /structure/{slug}/chat`` + ``/chat/apply`` share ``design_chat.py`` and
-``_design_chat.html.j2``. Each blocking POST returns 303 with its outcome; a
-past ``?rev=`` returns 409. ``run_turn`` makes one tool-less ``Tier.BIG``
-``route()`` call; an unknown op, raw coordinates, invalid JSON or failed dry
-run gets one repair round, then rejects the whole turn without writing. Each
-design has one ``conv`` (``design-chat-<slug>``, ``related-to``); each answered
-turn adds one applied/proposal/rejected/no-op block, and its revision stores
-``<conv-slug>~<block ordinal>`` as ``turn``.
+**The se and pcb workbenches left with their kinds.** This module also drove
+the ``se`` chat (auto-applied pure ops, store-aware proposals) and the ``pcb``
+chat (one ``move`` proposal bound to an exact shown selection) until those
+kinds moved to ``precis-se`` and ``precis-pcb``. Their branches were cut here
+rather than hidden behind an import of a plugin the core must not know; each
+plugin carries the turn engine for its own kind and serves its own chat route.
 
-**Apply policy by op class** (the spec's "Apply policy, by op class"):
+**Routes** (slice 3): ``POST /structure/{slug}/chat`` + ``/chat/apply`` share
+``design_chat.py`` and ``_design_chat.html.j2``. Each blocking POST returns 303
+with its outcome; a past ``?rev=`` returns 409. ``run_turn`` makes one
+tool-less ``Tier.BIG`` ``route()`` call; an unknown op, raw coordinates,
+invalid JSON or failed dry run gets one repair round, then rejects the whole
+turn without writing. Each design has one ``conv`` (``design-chat-<slug>``,
+``related-to``); each answered turn adds one applied/proposal/rejected/no-op
+block, and its revision stores ``<conv-slug>~<block ordinal>`` as ``turn``.
 
-* non-destructive pure se ops (:func:`precis_se.ops.known_ops`, L0–L2,
-  minus :data:`DESTRUCTIVE_SE_OPS`) — dry-run on a deep copy of the tree,
-  then **auto-applied** through ``SeHandler.edit`` as one revision whose
-  ``turn`` is this turn's transcript handle;
-* destructive pure se ops (:data:`DESTRUCTIVE_SE_OPS` — currently
-  ``remove_block``, ``remove_port``, ``remove_measure``, ``remove_bom``,
-  ``remove_note``, ``remove_threading``, ``disconnect``), store-aware se
-  ops (:data:`precis_se.atomic.apply.HANDLER_LEVEL_OPS`), and every
-  ``structure`` atom op — dry-run on a copy, returned as a **proposal**
-  (``applied=False``, ``proposal=ops``, ``valid``), nothing written; the
-  human's Apply is :func:`apply_proposal`, which goes through
-  ``StructureHandler.edit`` (version in place, never ``derive``) or
-  ``SeHandler.edit``.
+**Apply policy.** Every ``structure`` atom op is dry-run on a deep copy of the
+scene and returned as a **proposal** (``applied=False``, ``proposal=ops``,
+``valid``), nothing written; the human's Apply is :func:`apply_proposal`, which
+goes through ``StructureHandler.edit`` (version in place, never ``derive``).
 
 **Rejection is whole-turn, with one repair round.** An unknown op name,
 an op smuggling raw coordinates (:func:`_raw_coordinate_key`), a reply
@@ -46,13 +41,10 @@ fed back to the model ONCE (:func:`build_repair_prompt`: the original
 prompt + the rejected reply + the error, same tool-less contract) and the
 second reply is vetted from scratch. Still bad → **no design writes** —
 no revision, no ref of the kind a narrated ``put(...)`` named (acceptance
-S3): a parse/roster failure or a failed dry run of auto-apply ops is
-``TurnResult(applied=False, error=...)`` tagged ``rejected``; a failed dry
-run of proposal-class ops stays an INVALID proposal (as before — Apply
-re-vets). A transport failure on the repair call keeps the first verdict
-and says so in the ``repair`` note. The first prod use (2026-09-19) rejected 2 of 4 turns on
-op-shape errors the validator named exactly (a fused block name, a
-``set_load`` with no target); the repair round exists to convert those.
+S3): a parse/roster failure is ``TurnResult(applied=False, error=...)``
+tagged ``rejected``; a failed dry run of proposal-class ops stays an INVALID
+proposal (Apply re-vets). A transport failure on the repair call keeps the
+first verdict and says so in the ``repair`` note.
 
 **Transcript.** One ``conv`` ref per design, slug
 :func:`conv_slug` (``design-chat-<slug>``), linked ``related-to`` the
@@ -63,9 +55,7 @@ model transport failure writes nothing — user message, clicked handles,
 model rationale, ops, an optional ``repair:`` line (the first attempt's
 error when a repair round ran) and the ``outcome:`` tag, appended through
 the shared ``ConversationHandler.append_turn`` allocation with legacy
-``msg_id`` = the turn handle. Rejected
-and no-op turns were lost before 2026-09-19: two of the four first-use
-turns were informational answers the operator only saw as a flash. The turn handle stamped onto the revision row is
+``msg_id`` = the turn handle. The turn handle stamped onto the revision row is
 ``<conv-slug>~<block ordinal>``: the address ``get(kind='conv',
 id='<slug>~N')`` resolves and ``precis.utils.mentions`` parses (the
 computed ``format_handle`` form is a *chunk-id* handle, which a reader
@@ -73,18 +63,6 @@ cannot map back to "turn N of this design's chat" without a lookup). The
 ordinal is fixed *before* the edit so the revision row can name it; the
 block is written right after — the two are not one transaction (each
 handler owns its own), which is acceptable for a single operator.
-
-PCB is an additive binding: an exact shown instance/snapshot accompanies the
-same tool-less generation and one repair round. All PCB ops are proposals.
-Canonical Apply runs under the bounded PCB cache/row guard, committing history
-and consumption atomically. PCB transcripts use ``pcb-design-chat-<slug>``,
-whose fixed prefix cannot collide with any legacy ``design-chat-<slug>`` suffix,
-and the actual serialized append result. Typed reads, append and Apply check
-the live numeric parent link and ownership metadata; metadata-free legacy
-transcripts remain readable through their existing parent link. Generic conv
-puts retain their policy. No migration of unreleased PCB transcripts occurs;
-the legacy SE edit-before-transcript limitation
-above remains. No PCB model call holds database locks.
 
 The read side of that convention lives here too: :func:`transcript`
 parses the blocks back into :class:`TranscriptTurn` rows for the chat
@@ -118,30 +96,13 @@ from precis.structure.ops import OpError as StructureOpError
 from precis.structure.probe import toc as structure_toc
 from precis.utils.llm.json_reply import extract_json_object
 from precis.utils.llm.router import LlmRequest, Tier, route
-from precis_se import persist as se_persist
-from precis_se.atomic.apply import HANDLER_LEVEL_OPS, all_op_names
-from precis_se.atomic.bind import bind_structure, unbind_structure
-from precis_se.atomic.generate import prepare_generate, prepare_realize_chain
-from precis_se.atomic.join import prepare_join
-from precis_se.enclosure.se_op import prepare_enclosure_box
-from precis_se.flatpack.se_op import prepare_flatpack_box
-from precis_se.handler import (
-    SeHandler,
-    _binding_line,
-    _render_ports,
-    _render_topology,
-    _render_tree,
-)
-from precis_se.mold import prepare_mold
-from precis_se.ops import OpError as SeOpError
-from precis_se.ops import SeTree, effective_ports
-from precis_se.ops import apply_ops as se_apply_ops
-from precis_se.ops import known_ops as se_known_ops
-from precis_se.realize import prepare_realize
 
 log = logging.getLogger(__name__)
 
-DesignKind = Literal["se", "structure", "pcb"]
+#: The design kinds the core's workbench serves. ``se`` and ``pcb`` had their
+#: own branches here until those kinds left for ``precis-se`` / ``precis-pcb``;
+#: each plugin ships its own turn engine now (see ``SPLIT-NOTES.md`` there).
+DesignKind = Literal["structure"]
 
 #: ``prompt -> reply text``. The default is the router at ``Tier.BIG``
 #: (:func:`_router_call`); tests inject a stub and never reach the router.
@@ -178,88 +139,6 @@ _RAW_COORDINATE_KEYS = frozenset(
         "points",
     }
 )
-
-#: One-line signatures for the pure se ops shown to the model — a
-#: hand-kept table (the op functions' docstrings are prose, not
-#: signatures), checked by ``tests/test_design_turn.py`` to name only ops
-#: in :func:`precis_se.atomic.apply.all_op_names`. A roster op without an
-#: entry is still listed, by bare name.
-_SE_OP_SIGNATURES: dict[str, str] = {
-    "add_block": "add_block{name,parent?,envelope?,pose?:[x,y,z] m,rot?:[rx,ry,rz] rad,desc?,use?,dof?}",
-    "instance_block": "instance_block{name,template,parent?,pose?,rot?}",
-    "array_block": "array_block{name,template,parent?,linear?:{count,pitch,axis?}|polar?:{count,radius,axis?}}",
-    "remove_block": "remove_block{block}",
-    "set_pose": "set_pose{block,pose?:[x,y,z] m,rot?:[rx,ry,rz] rad,origin?:user|proposed}",
-    "set_envelope": "set_envelope{block,envelope:'box:w..d..h..'|'cyl:r..h..'|…,origin?}",
-    "set_desc": "set_desc{block,desc?,use?}",
-    "add_port": "add_port{block,name,roles?:[…],direction?:[x,y,z],pose?,rot?,annotations?,expected_element?,expected_hybridization?}",
-    "remove_port": "remove_port{block,name}",
-    "update_port": "update_port{block,name,roles?:[…],direction?:[x,y,z],annotations?}",
-    "set_port_pose": "set_port_pose{block,name,pose?,rot?,clear?}",
-    "connect": "connect{a:'block.port',b:'block.port',joint?:{class,axis?,mechanism?,params?},kind?:bond|interaction,objectives?}",
-    "disconnect": "disconnect{a,b}",
-    "set_joint": "set_joint{a,b,joint:{class,axis?,mechanism?,params?}|null}",
-    "set_load": "set_load{block|a+b,force?:[N],torque?:[N·m],duty?,cycles?,fixed?,clear?}",
-    "add_measure": "add_measure{block,name,value?,min?,max?,unit?:m|count|ratio|deg,relation?,origin?}",
-    "set_measure": "set_measure{block,name,value?,min?,max?,relation?,origin?}",
-    "remove_measure": "remove_measure{block,name}",
-    "set_mode": "set_mode{block,mode:'purchase'|'atomic'|'fdm/<material>'|…|null}",
-    "set_binding": "set_binding{block,kind:cad|structure|component|part,design}|{block,clear:true}",
-    "add_bom": "add_bom{block|a+b,item_kind:component|part,item,qty?,uom?,why?}",
-    "remove_bom": "remove_bom{block|a+b,item_kind,item}",
-    "add_note": "add_note{name,kind:question|answer|decision,text,re?,about?:[…],origin?}",
-    "remove_note": "remove_note{name}",
-    "declare_threading": "declare_threading{a,b}  (a threaded through b)",
-    "remove_threading": "remove_threading{a,b}",
-    "declare_dof": "declare_dof{block,kind:rotational|translational,axis_ports:[p,q]}",
-    "clear_dof": "clear_dof{block}",
-    "declare_states": (
-        "declare_states{block,states:[{name,envelope?,port_pose_overrides?,"
-        "occupancy?:{'<strand>.<ord>':'<helix>@<offset>'|null},descr?}]}"
-    ),
-    "declare_stations": (
-        "declare_stations{walker,legs:[strand…],footholds:['<helix>@<offset>'…],"
-        "driver_kind?,forward_driver?,reverse_driver?}"
-    ),
-    "declare_transitions": "declare_transitions{block,transitions:[{from_state,to_state,driver_kind,driver_ref?,params?:{guard?,duration_s?}}]}",
-    "make_steps": "make_steps{block,start?,make?}",
-    "set_current_state": "set_current_state{block,state}",
-}
-
-#: The store-aware se ops, shown with the propose-only marker.
-_SE_STORE_AWARE_SIGNATURES: dict[str, str] = {
-    "bind_structure": "bind_structure{block,design:<structure slug>,ports?:{port: atom label}}",
-    "unbind_structure": "unbind_structure{block}",
-    "generate": "generate{generator:cnt|fullerene|cone|cyclodextrin|hexfold,params:{…},name,parent?,pose?}",
-    "realize": "realize{block,mode}",
-    # The nucleic-acid domain's two handler-level chain ops
-    # (:mod:`precis_se.chain`). Both spend compute, so both arrive as
-    # proposals; ``fold_layout`` also needs
-    # the optional ``[chain]`` extra (ViennaRNA).
-    "relax_chain": (
-        "relax_chain{move?:'all'|[helix/segment names],iters?,"
-        "state?:{walker block:state name}}"
-    ),
-    "fold_layout": "fold_layout{strand,sequence?,nucleic?:DNA|RNA,parent?}",
-    # Atoms for one segment's worth of a helix (:mod:`precis_se.chain.atoms`)
-    # — a proposal because it mints a structure design and binds it.
-    "realize_chain": (
-        "realize_chain{block:helix,start,end,fidelity?:'allatom'|'backbone',"
-        "sites?:[offsets],loops?:bool}"
-    ),
-    # The flat-pack maker op (:mod:`precis_se.flatpack.se_op`) — mints one
-    # cad design + placed block per panel and binds them.
-    "flatpack_box": (
-        "flatpack_box{params:{W,H,D,material?,t?,shelves?,joint?,'fit'?,"
-        "kerf?,cutter_d?,sheet?,shelf_load_n?}}"
-    ),
-    "enclosure_box": (
-        "enclosure_box{params:{x,y,z,wall?,floor?,lid_thickness?,corner_radius?,"
-        "draft_angle?,lip_height?,lip_clearance?,boss_count?,boss_placement?,"
-        "boss_outer_diameter?,screw_size?,counterbore?,ribs?,rib_ratio?}}"
-        " (dimensions mm, draft_angle degrees)"
-    ),
-}
 
 #: Structure op signatures — ``structure_propose``'s vocabulary widened to
 #: the whole :data:`precis.structure.ops._OPS` table (Å throughout).
@@ -310,9 +189,7 @@ class TurnResult:
 
 def conv_slug(slug: str, *, kind: DesignKind | None = None) -> str:
     """The design's transcript ref slug — one ``conv`` per design."""
-    # No legacy slug suffix can turn the fixed design-chat- prefix into pcb-.
-    # Preserve SE/structure identities; the unreleased PCB namespace needs no migration.
-    return f"pcb-design-chat-{slug}" if kind == "pcb" else f"design-chat-{slug}"
+    return f"design-chat-{slug}"
 
 
 def _owned_conv(
@@ -345,10 +222,9 @@ def _owned_conv(
         ).fetchall()
         meta = conv.meta or {}
         exact_meta = meta.get("design_kind") == kind and meta.get("design") == slug
-        legacy_meta = kind != "pcb" and (
-            meta.get("design_kind") in (None, kind)
-            and meta.get("design") in (None, slug)
-        )
+        legacy_meta = meta.get("design_kind") in (None, kind) and meta.get(
+            "design"
+        ) in (None, slug)
         parent_ok = parent is not None and (
             expected_ref_id is None or parent.id == expected_ref_id
         )
@@ -383,63 +259,6 @@ def _design_ref(store: Any, kind: DesignKind, slug: str) -> Any:
     if ref is None:
         raise NotFound(f"{kind} design {slug!r} not found")
     return ref
-
-
-def _load_se_tree(store: Any, ref: Any) -> SeTree:
-    tree = se_persist.load_tree(store, ref.id)
-    tree.own_slug = str(ref.slug)
-    tree.foreign = se_persist.foreign_resolver(store)
-    return tree
-
-
-def _se_identity_lines(tree: SeTree) -> str:
-    """uid + realization per block — what ``view='tree'`` leaves out and a
-    turn needs (a clicked handle is a uid; a realize decision reads the
-    binding)."""
-    rows = []
-    for name in sorted(tree.blocks):
-        node = tree.blocks[name]
-        uid = f"#{node.uid}" if node.uid is not None else "(unsaved)"
-        ports = ", ".join(sorted(effective_ports(tree, node))) or "—"
-        rows.append(f"  {uid} {name}: ports {ports}; {_binding_line(tree, node)}")
-    return "\n".join(rows) if rows else "  (none)"
-
-
-def _se_connect_lines(tree: SeTree) -> str:
-    rows = []
-    for c in tree.connects:
-        extra = []
-        if c.joint:
-            extra.append(f"joint={json.dumps(c.joint)}")
-        if c.kind:
-            extra.append(f"kind={c.kind}")
-        if c.objectives:
-            extra.append(f"objectives={json.dumps(c.objectives)}")
-        tail = f"  ({'; '.join(extra)})" if extra else ""
-        rows.append(f"  {c.a_block}.{c.a_port} — {c.b_block}.{c.b_port}{tail}")
-    return "\n".join(rows) if rows else "  (none)"
-
-
-def _se_digest(store: Any, ref: Any) -> str:
-    tree = _load_se_tree(store, ref)
-    description = str((ref.meta or {}).get("description") or "").strip()
-    parts = [
-        _render_tree(tree, ref.title or str(ref.slug), description),
-        "## blocks (uid · ports · realization)\n" + _se_identity_lines(tree),
-        "## connects\n" + _se_connect_lines(tree),
-        _render_ports(tree),
-        _render_topology(tree),
-    ]
-    if tree.measures:
-        parts.append(
-            "## measures\n" + "\n".join(f"  {m.block}.{m.name}" for m in tree.measures)
-        )
-    if tree.notes:
-        parts.append(
-            "## notes\n"
-            + "\n".join(f"  {n.name} [{n.kind}] {n.body}" for n in tree.notes)
-        )
-    return "\n\n".join(parts)
 
 
 def _structure_digest(store: Any, ref: Any) -> str:
@@ -483,22 +302,10 @@ def _structure_digest(store: Any, ref: Any) -> str:
 
 
 def op_vocabulary(kind: DesignKind) -> str:
-    """The op roster the model may draw from, one signature per line, with
-    the apply class of each marked. Built from the live rosters
-    (:func:`all_op_names` / :data:`precis.structure.ops._OPS`) so an op
-    added to a kind shows up here by name even before its signature is
+    """The op roster the model may draw from, one signature per line. Built
+    from the live roster (:data:`precis.structure.ops._OPS`) so an op added
+    to the kind shows up here by name even before its signature is
     written."""
-    if kind == "pcb":
-        return "Explicit proposal/Apply only: move{refdes,x?:mm,y?:mm,rot?:degrees,fixed?:null|xy|rot|both}. Exactly one selected instance, no other keys or changes. Selections of a pad, via, silkscreen, outline segment, fiducial or net are discussion-only: ops must be empty."
-    if kind == "se":
-        pure = sorted(se_known_ops())
-        lines = ["Auto-applied on a valid reply (pure block-tree ops):"]
-        lines += [f"  {_SE_OP_SIGNATURES.get(n, n)}" for n in pure]
-        lines.append("Proposal only — a human applies these (store-aware ops):")
-        lines += [
-            f"  {_SE_STORE_AWARE_SIGNATURES.get(n, n)}" for n in HANDLER_LEVEL_OPS
-        ]
-        return "\n".join(lines)
     lines = ["Proposal only — a human applies these (atom ops, Å):"]
     lines += [f"  {_STRUCTURE_OP_SIGNATURES.get(n, n)}" for n in sorted(_STRUCTURE_OPS)]
     return "\n".join(lines)
@@ -507,17 +314,11 @@ def op_vocabulary(kind: DesignKind) -> str:
 def build_digest(
     hub: Hub, *, kind: DesignKind, slug: str, context: dict[str, Any] | None = None
 ) -> str:
-    """The text the model acts on: the design (se — tree, uids, ports,
-    connects, topology, measures, notes; structure — atom/bond/marker
-    tables, capped at :data:`MAX_DIGEST_ATOMS`) plus the op vocabulary."""
+    """The text the model acts on: the design (atom/bond/marker tables,
+    capped at :data:`MAX_DIGEST_ATOMS`) plus the op vocabulary."""
     store = _store_of(hub)
     ref = _design_ref(store, kind, slug)
-    if kind == "pcb":
-        from precis_web.pcb_design import digest
-
-        body = digest(store, slug, context=context)
-    else:
-        body = _se_digest(store, ref) if kind == "se" else _structure_digest(store, ref)
+    body = _structure_digest(store, ref)
     return (
         f"# Current design ({kind})\n{body}\n\n# Op vocabulary\n{op_vocabulary(kind)}"
     )
@@ -628,18 +429,12 @@ def _raw_coordinate_key(value: Any, path: str = "") -> str | None:
 
 
 def roster(kind: DesignKind) -> frozenset[str]:
-    if kind == "pcb":
-        return frozenset({"move"})
-    return all_op_names() if kind == "se" else frozenset(_STRUCTURE_OPS)
+    return frozenset(_STRUCTURE_OPS)
 
 
 def vet_ops(ops: list[dict[str, Any]], *, kind: DesignKind) -> str | None:
     """The whole-turn gate: every op name in the kind's roster and no raw
     coordinates anywhere. Returns the rejection message, or ``None``."""
-    if kind == "pcb":
-        from precis_web.pcb_design import vet_move
-
-        return vet_move(ops)
     names = roster(kind)
     for i, op in enumerate(ops):
         name = op.get("op")
@@ -655,116 +450,6 @@ def vet_ops(ops: list[dict[str, Any]], *, kind: DesignKind) -> str | None:
                 f"of the {kind} vocabulary — express geometry through the op's "
                 "own fields, or say the request cannot be expressed as ops"
             )
-    return None
-
-
-#: The destructive slice of :func:`precis_se.ops.known_ops` — computed by
-#: prefix rule off the live roster, never hand-listed, so a future op
-#: earns the propose gate by naming convention alone. Currently:
-#: ``remove_block``, ``remove_port``, ``remove_measure``, ``remove_bom``,
-#: ``remove_note``, ``remove_threading``, ``disconnect`` (no roster op
-#: today starts ``delete_``/``unbind``). These claim nothing physical the
-#: other pure ops don't, but undo a decision a human may not have meant to
-#: throw away — module docstring's apply-policy paragraph.
-DESTRUCTIVE_SE_OPS: frozenset[str] = frozenset(
-    name
-    for name in se_known_ops()
-    if name.startswith(("remove_", "delete_", "unbind", "disconnect"))
-)
-
-
-def is_auto_apply(ops: list[dict[str, Any]], *, kind: DesignKind) -> bool:
-    """Non-destructive pure se ops auto-apply; a destructive pure se op
-    (:data:`DESTRUCTIVE_SE_OPS`), a store-aware se op, or any structure op
-    makes the whole turn a proposal."""
-    if kind != "se":
-        return False
-    pure = se_known_ops()
-    return all(
-        op.get("op") in pure and op.get("op") not in DESTRUCTIVE_SE_OPS for op in ops
-    )
-
-
-# ── dry runs ───────────────────────────────────────────────────────────
-
-#: The handler-level ops (:data:`HANDLER_LEVEL_OPS`) :func:`dry_run_se`
-#: runs through their read-only/in-memory halves: ``bind_structure``/
-#: ``unbind_structure`` never write; ``generate``/``realize``/``join``/
-#: ``realize_chain`` run ``prepare_*`` on the scratch tree and skip
-#: ``finish_*``, the half that mints designs (the mint + bind are the
-#: proposal's Apply). Every handler-level op is either here or in
-#: :data:`_SE_DRY_RUN_SKIPPED` — a test pins that, because the roster was
-#: once maintained by hand and drifted (``join`` fell through to the pure
-#: table, which reported it as an unknown op in every workbench proposal).
-_SE_DRY_RUN_PREPARE: dict[str, Callable[[Any, SeTree, dict[str, Any], str], Any]] = {
-    "bind_structure": lambda store, tree, op, _slug: bind_structure(store, tree, op),
-    "unbind_structure": lambda _store, tree, op, _slug: unbind_structure(tree, op),
-    "generate": prepare_generate,
-    "realize": prepare_realize,
-    "realize_chain": prepare_realize_chain,
-    "join": prepare_join,
-    # Pure over the tree like ``realize``; the per-piece cad_save is
-    # ``finish_mold``, deferred to the proposal's Apply.
-    "mold": prepare_mold,
-    # The flat-pack op's read-only half: the generator run, block/port/
-    # connect rewrites on the scratch tree, plus the prior-panel read for
-    # the retire set. The cad mints and retires stay deferred, same as
-    # ``realize``.
-    "flatpack_box": prepare_flatpack_box,
-    "enclosure_box": prepare_enclosure_box,
-}
-
-#: Handler-level ops deliberately NOT run in the pure dry-run, or the work
-#: happens twice (see :mod:`precis_se.chain`) — these are the ops whose
-#: whole cost IS the work (a FIRE settle, an O(n³) fold, a ``make`` tree
-#: written to another kind), and the proposal's Apply runs them for real.
-#: ``fold_layout`` would also raise ``Unsupported`` here on a web host
-#: without the ``[chain]`` extra, turning a proposal into an error.
-#: Skipping is not the same as passing them to ``se_apply_ops``, which
-#: knows only the pure table and would report the op as unknown.
-_SE_DRY_RUN_SKIPPED: frozenset[str] = frozenset(
-    {
-        "relax_chain",
-        "fold_layout",
-        "make_steps",
-        # spec me629031 slice 2b: its whole cost IS the work — a
-        # GFN2 single point plus the paint/cluster — and it writes through
-        # the pure add_pocket/add_measure paths only, so the dry-run has
-        # nothing pure to prepare.
-        "pocket_from_molecule",
-        # spec me629033: a GFN2 relax per candidate wall —
-        # the whole cost IS the work, and it writes nothing (its answer
-        # is the echoed ranking).
-        "pocket_realize",
-        # se-multiphysics slice 1: reads trusted catpath solves off the
-        # store (and may run the apparent-order probe solves) to write a
-        # proposed wall-rate-constant measure — nothing pure to prepare.
-        "wall_rate",
-    }
-)
-
-
-def dry_run_se(
-    store: Any, tree: SeTree, ops: list[dict[str, Any]], *, design_slug: str
-) -> str | None:
-    """Walk ``ops`` on a deep copy of ``tree``: pure ops through
-    :func:`precis_se.ops.apply_ops`; the store-aware ones through
-    :data:`_SE_DRY_RUN_PREPARE` (their read-only/in-memory halves), and
-    :data:`_SE_DRY_RUN_SKIPPED` not at all. Returns the first error
-    message, or ``None``."""
-    scratch = copy.deepcopy(tree)
-    try:
-        for op in ops:
-            name = op["op"]
-            if name in _SE_DRY_RUN_SKIPPED:
-                continue
-            prepare = _SE_DRY_RUN_PREPARE.get(name)
-            if prepare is not None:
-                prepare(store, scratch, op, design_slug)
-            else:
-                se_apply_ops(scratch, [op])
-    except (SeOpError, BadInput, NotFound, ValueError) as exc:
-        return str(exc)
     return None
 
 
@@ -834,8 +519,6 @@ def _write_transcript(
     # Shared append locks ordered design/conv refs; ownership, insertion and
     # the numeric parent link observe one connection. No model runs here.
     with store.tx() as conn:
-        if kind == "pcb":
-            meta["context"] = context
 
         def validate(c: Any) -> None:
             _owned_conv(
@@ -847,18 +530,12 @@ def _write_transcript(
                 allow_empty=True,
                 expected_ref_id=design_ref.id,
             )
-            if kind == "pcb":
-                from precis_web.pcb_design import capture_view, resolve_selection
 
-                resolve_selection(
-                    capture_view(store, design_ref, conn=c), context, store
-                )
-
-        appended = ConversationHandler(hub=hub).append_turn(
+        ConversationHandler(hub=hub).append_turn(
             slug=cslug,
             body=body,
             author="design-chat",
-            msg_id=None if kind == "pcb" else turn,
+            msg_id=turn,
             title=f"design chat — {kind} {design_ref.slug}",
             meta=meta,
             ref_meta={"design_kind": kind, "design": str(design_ref.slug)},
@@ -866,7 +543,7 @@ def _write_transcript(
             conn=conn,
             before_append=validate,
         )
-        return appended.turn if kind == "pcb" else turn
+        return turn
 
 
 @dataclass(frozen=True)
@@ -1023,7 +700,7 @@ def transcript(
             else store.get_ref(kind="conv", id=cslug)
         )
     )
-    if ref is None or (kind is None and ref.meta.get("design_kind") == "pcb"):
+    if ref is None:
         return []
     blocks = (
         store.chunks.list_chunks_for_ref(ref.id, conn=conn)
@@ -1034,10 +711,8 @@ def transcript(
         blocks = [
             b
             for b in blocks
-            if (b.meta or {}).get("design_kind")
-            in ((kind,) if kind == "pcb" else (None, kind))
-            and (b.meta or {}).get("design")
-            in ((slug,) if kind == "pcb" else (None, slug))
+            if (b.meta or {}).get("design_kind") in (None, kind)
+            and (b.meta or {}).get("design") in (None, slug)
         ]
     return [_parse_turn(b, cslug) for b in blocks]
 
@@ -1142,17 +817,8 @@ def _vet_reply(
         return _Vetted([], rationale, rejection, "reply")
     if not ops:
         return _Vetted([], rationale)
-    if kind == "pcb":
-        from precis_web.pcb_design import dry_run
-
-        assert hub is not None
-        err = dry_run(hub, ref, context, ops)
-    elif kind == "se":
-        tree = _load_se_tree(store, ref)
-        err = dry_run_se(store, tree, ops, design_slug=str(ref.slug))
-    else:
-        scene, _handles = store.structure_load(ref.id)
-        err = dry_run_structure(scene, ops)
+    scene, _handles = store.structure_load(ref.id)
+    err = dry_run_structure(scene, ops)
     return _Vetted(ops, rationale, err, "dry_run" if err is not None else None)
 
 
@@ -1172,10 +838,6 @@ def run_turn(
     store = _store_of(hub)
     ref = _design_ref(store, kind, slug)
     _owned_conv(store, slug, kind, reject=True)
-    if kind == "pcb":
-        from precis_web.pcb_design import view_context
-
-        context = view_context(store, slug, context)
     clicked = list(handles or [])
     prompt = build_prompt(
         build_digest(hub, kind=kind, slug=slug, context=context),
@@ -1183,8 +845,6 @@ def run_turn(
         message=message,
         handles=clicked,
     )
-    if kind == "pcb":
-        prompt += "\n# Exact shown selection\n" + json.dumps(context, sort_keys=True)
     call = model_call or _router_call(ref.id)
     try:
         reply = call(prompt)
@@ -1207,11 +867,10 @@ def run_turn(
             )
     ops, rationale = vetted.ops, vetted.rationale
 
-    turn = "" if kind == "pcb" else _next_turn_handle(store, str(ref.slug))
+    turn = _next_turn_handle(store, str(ref.slug))
 
     def record(outcome: str) -> None:
-        nonlocal turn
-        stored_turn = _write_transcript(
+        _write_transcript(
             hub,
             kind=kind,
             design_ref=ref,
@@ -1224,8 +883,6 @@ def run_turn(
             repair=repair,
             context=context,
         )
-        if kind == "pcb":
-            turn = stored_turn
 
     def rejected(error: str) -> TurnResult:
         record(f"{_REJECTED_PREFIX}{error}")
@@ -1248,27 +905,6 @@ def run_turn(
             applied=False, ops=[], rationale=rationale, turn=turn, repair=repair
         )
     err = vetted.error
-    if kind == "se" and is_auto_apply(ops, kind="se"):
-        if err is not None:
-            return rejected(err)
-        try:
-            SeHandler(hub=hub).edit(id=str(ref.slug), ops=ops, turn=turn)
-        except (BadInput, NotFound) as exc:
-            return rejected(str(exc))
-        except IntegrityError:
-            return rejected(_CONCURRENT_SAVE_ERROR)
-        revision = _revision_of(store, ref.id)
-        record(f"applied as revision {revision}")
-        return TurnResult(
-            applied=True,
-            ops=ops,
-            rationale=rationale,
-            valid=True,
-            revision=revision,
-            turn=turn,
-            repair=repair,
-        )
-
     valid = err is None
     record(f"proposal ({len(ops)} op(s), {'valid' if valid else f'INVALID: {err}'})")
     return TurnResult(
@@ -1295,16 +931,6 @@ def apply_proposal(
     """The human Apply on a proposal: the same roster gate, then
     ``StructureHandler.edit`` (version in place — never ``derive``) or
     ``SeHandler.edit``, the revision stamped with the proposing ``turn``."""
-    if kind == "pcb":
-        from precis_web.pcb_design import apply_proposal as pcb_apply
-
-        if ops is not None:
-            return TurnResult(
-                applied=False,
-                error="PCB Apply accepts only the stored proposal",
-                turn=turn,
-            )
-        return pcb_apply(hub, slug, turn, shown)
     ops = ops or []
     store = _store_of(hub)
     ref = _design_ref(store, kind, slug)
@@ -1320,10 +946,7 @@ def apply_proposal(
     if not ops:
         return TurnResult(applied=False, error="nothing to apply", turn=turn)
     try:
-        if kind == "se":
-            SeHandler(hub=hub).edit(id=str(ref.slug), ops=ops, turn=turn)
-        else:
-            StructureHandler(hub=hub).edit(id=str(ref.slug), ops=ops, turn=turn)
+        StructureHandler(hub=hub).edit(id=str(ref.slug), ops=ops, turn=turn)
     except (BadInput, NotFound) as exc:
         return TurnResult(applied=False, ops=ops, error=str(exc), turn=turn)
     except IntegrityError:
@@ -1340,7 +963,6 @@ def apply_proposal(
 
 
 __all__ = [
-    "DESTRUCTIVE_SE_OPS",
     "MAX_DIGEST_ATOMS",
     "SYSTEM_PROMPT",
     "DesignKind",
@@ -1352,9 +974,7 @@ __all__ = [
     "build_prompt",
     "build_repair_prompt",
     "conv_slug",
-    "dry_run_se",
     "dry_run_structure",
-    "is_auto_apply",
     "op_vocabulary",
     "parse_reply",
     "pending_proposal",

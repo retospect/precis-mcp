@@ -25,7 +25,7 @@
 # default all skip it) and pre-deploy from scripts/deploy (see there).
 #
 # Extras: mirrors deploy/roles/precis_web/tasks/install.yml's
-# `precis-mcp[web,pcb,estimate]` install — the actual extra set prod
+# `precis-mcp[web,estimate]` install — the actual extra set prod
 # installs into the venv that serves precis_web.
 set -euo pipefail
 
@@ -61,8 +61,8 @@ if ! uv venv "${TMPDIR_SMOKE}/venv" --python 3.13 >/dev/null 2>&1; then
 fi
 VENV_PY="${TMPDIR_SMOKE}/venv/bin/python"
 
-echo "wheel-smoke: installing $(basename "$WHEEL")[web,pcb,estimate]"
-uv pip install --python "$VENV_PY" "${WHEEL}[web,pcb,estimate]"
+echo "wheel-smoke: installing $(basename "$WHEEL")[web,estimate]"
+uv pip install --python "$VENV_PY" "${WHEEL}[web,estimate]"
 
 # cwd is the scratch dir, not the repo, so this repo's src/ is NOT on
 # sys.path — an import that only worked because a worktree run happens to
@@ -76,7 +76,7 @@ uv pip install --python "$VENV_PY" "${WHEEL}[web,pcb,estimate]"
     "$VENV_PY" -c "
 import sys
 
-import precis_web.app, precis_se, precis.dispatch
+import precis_web.app, precis.dispatch
 
 precis_web.app.create_app()
 # Exercise Pint through the calculator precis serves: precis-static's

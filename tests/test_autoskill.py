@@ -32,8 +32,8 @@ from tests.conftest import id_of
 _TEXT = "autoskill probe: tighten the mounting boss on the enclosure lid"
 _CORE = "precis-get-help"  # a real, mid-sized skill (well under 24k chars)
 _TAIL_A = "precis-toon"
-_TAIL_B = "precis-i2c-help"
-_RARE = "precis-spi-help"
+_TAIL_B = "precis-markdown-help"
+_RARE = "precis-plaintext-help"
 
 
 @pytest.fixture(autouse=True)

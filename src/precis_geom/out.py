@@ -58,6 +58,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from precis_diag import RunResult
+from precis_geom import _board
 from precis_geom import extxyz as _extxyz
 from precis_geom import run_diag as _run_diag
 from precis_geom import trace as _trace
@@ -292,9 +293,7 @@ def _block_kind(scene_like: Any, name: str, scale: str | None) -> str:
     """
     if scale is not None and scale not in ("atomic", "macro"):
         raise ValueError(f"out.block {name!r}: scale must be 'atomic' or 'macro'")
-    from precis_geom import pcb as _pcb
-
-    if isinstance(scene_like, _pcb.Board):
+    if _board.is_board(scene_like):
         kind = "pcb"
     elif isinstance(scene_like, str):
         kind = "macro"
@@ -604,9 +603,7 @@ class Run:
         (:meth:`precis_geom.pcb.Board.manifest`, ``requests`` pass
         through) instead of the se blocks/instances document — a board
         run takes no ``block``/``instance``/``connect``/``ray`` rows."""
-        from precis_geom import pcb as _pcb
-
-        if not isinstance(b, _pcb.Board):
+        if not _board.is_board(b):
             raise ValueError(
                 f"out.board: want a precis_geom.pcb Board, got {type(b).__name__}"
             )

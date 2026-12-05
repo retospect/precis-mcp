@@ -11,7 +11,7 @@ answers:
 applies-to: workspace script runs that fail (out.run / import_workspace); o.probe in workspace scripts
 status: active
 tags: [design]
-kinds: [se, cad]
+kinds: [cad]
 ---
 
 # precis-diag-help — failed runs and probes
@@ -48,13 +48,11 @@ Nothing runs. In a workspace script,
 scene, flattened `pga.Geom`, hexfold `Net`) or a `frame:<key>` selector
 against the live trace, prints one `probe <label>: resolves to N <kind>`
 line and records `{label, count, kind, digest}` on the calling trace
-frame; the `view='trace'` frame card lists it there. On a board design,
-`pcb.local.probe(board, "pads_of('U3')")` or a `nets:` pattern resolves
-the same way, with no op run. An unresolvable selector raises a refusal
-whose `next` names the fix; inside `out.run` the failed run's record
-carries it.
+frame; the `view='trace'` frame card lists it there. An unresolvable
+selector raises a refusal whose `next` names the fix; inside `out.run` the
+failed run's record carries it.
 
 ## See also
 
-- [[precis-workspace-help]] — the script loop that produces the runs this layer reports on
-- [[precis-se-help]] — the se call surface the import refusal lands on
+- [[precis-cad-help]] — the cad kind: solids you author and probe analytically.
+

@@ -68,7 +68,11 @@ def test_constants_match_the_gripe_numbers() -> None:
 #: else under ``src/`` (precis, precis_web, asa_bot, asa_slack, …) must
 #: wrap; a DSN that skips ``with_tcp_keepalive`` is the next silent
 #: freeze. Adding an entry here means deciding the new site is exempt.
-KEEPALIVE_EXEMPT = {("precis", "bench"), ("precis", "skill_eval")}
+KEEPALIVE_EXEMPT = {
+    ("precis", "bench"),
+    ("precis", "skill_eval"),
+    ("precis", "testing"),  # the pytest plugin: test harness, not production
+}
 
 
 def _psycopg_connect_calls(tree: ast.AST) -> list[ast.Call]:

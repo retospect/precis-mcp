@@ -42,6 +42,7 @@ alternatives.
 
 from __future__ import annotations
 
+import functools
 import importlib
 import logging
 import os
@@ -255,7 +256,6 @@ class Hub:
         "memory": ("precis.handlers.memory", "MemoryHandler"),
         "profile": ("precis.handlers.profile", "ProfileHandler"),
         "youtube": ("precis.handlers.youtube", "YouTubeHandler"),
-        "pcb": ("precis.handlers.pcb", "PcbHandler"),
         "perplexity-reasoning": ("precis.handlers.perplexity", "ThinkHandler"),
     }
 
@@ -854,6 +854,102 @@ def _load_plugins(
                 hub.loadabilities[spec.kind] = Loadability(kind=spec.kind, loaded=True)
 
 
+#: What listing or loading an entry point can raise; a plugin that fails to
+#: load is logged and skipped, never fatal to the server.
+_EP_ERRORS = (OSError, ValueError, TypeError)
+_PLUGIN_LOAD_ERRORS = (
+    ImportError,
+    AttributeError,
+    LookupError,
+    TypeError,
+    ValueError,
+    RuntimeError,
+    OSError,
+)
+
+
+@functools.cache
+def plugin_handler_class(kind: str) -> type | None:
+    """The handler class a plugin registers for ``kind``, or ``None``.
+
+    Looks ``kind`` up by entry-point name in the :data:`PLUGIN_GROUP` group
+    and loads the class, with no :class:`Hub` and no instance: for the callers
+    that hold only a store (an auto-check evaluator, a checklist status
+    derivation, a plain worker) and still have to ask a kind's handler for
+    something. ``None`` when no plugin of that name is installed, or when it
+    fails to import (logged). Cached for the process; tests that install an
+    entry point call ``plugin_handler_class.cache_clear()``.
+    """
+    try:
+        eps = [ep for ep in _entry_points(group=PLUGIN_GROUP) if ep.name == kind]
+    except _EP_ERRORS as exc:  # defensive — importlib surface is stable
+        log.warning("precis plugin discovery failed: %s", exc)
+        return None
+    for ep in eps:
+        try:
+            cls = ep.load()
+        except _PLUGIN_LOAD_ERRORS as exc:
+            log.warning("precis plugin %r failed to load: %s", kind, exc)
+            return None
+        return cls if isinstance(cls, type) else None
+    return None
+
+
+def kind_hook(kind: str, name: str, *, hub: Hub | None = None) -> Any | None:
+    """An optional method of the handler that owns ``kind``, or ``None``.
+
+    The seam for core code that used to import a kind's module directly
+    (``precis.checklist.status`` reaching for the pcb checklist bridge, the
+    plan gates asking for a board's DRC verdict). The core never names the
+    plugin: it asks the registry for the kind's handler and for a method by
+    name, and treats absence as "this server does not serve that kind".
+
+    With ``hub`` the live handler instance wins (:attr:`Hub.handlers`, so the
+    returned method is bound); otherwise the class registered under the
+    entry-point name (:func:`plugin_handler_class`) is searched and the hook
+    must be a ``staticmethod`` or ``classmethod`` on it. A plain function
+    attribute found on a class is returned unbound; callers pass what the
+    hook's documentation says. Hooks a handler may provide are listed in
+    :class:`precis.protocol.KindHooks`.
+    """
+    if hub is not None:
+        inst = hub.handlers.get(kind)
+        if inst is not None:
+            return getattr(inst, name, None)
+    cls = plugin_handler_class(kind)
+    return getattr(cls, name, None) if cls is not None else None
+
+
+def iter_kind_hooks(name: str, *, hub: Hub | None = None) -> list[tuple[str, Any]]:
+    """Every ``(kind, hook)`` for which a handler offers the optional method
+    ``name``: the live handlers of ``hub`` first, then the classes of every
+    :data:`PLUGIN_GROUP` entry point not already seen. For contributions that
+    are keyed by something other than a kind (an auto-check evaluator type),
+    where the caller cannot name the kind that owns them. Order is stable:
+    hub handlers in registration order, then entry points by name."""
+    seen: set[str] = set()
+    out: list[tuple[str, Any]] = []
+    if hub is not None:
+        for kind, inst in hub.handlers.items():
+            seen.add(kind)
+            fn = getattr(inst, name, None)
+            if fn is not None:
+                out.append((kind, fn))
+    try:
+        eps = sorted(_entry_points(group=PLUGIN_GROUP), key=lambda e: e.name)
+    except _EP_ERRORS as exc:  # defensive — importlib surface is stable
+        log.warning("precis plugin discovery failed: %s", exc)
+        return out
+    for ep in eps:
+        if ep.name in seen:
+            continue
+        cls = plugin_handler_class(ep.name)
+        fn = getattr(cls, name, None) if cls is not None else None
+        if fn is not None:
+            out.append((ep.name, fn))
+    return out
+
+
 def _plugin_import_reason(exc: BaseException) -> str:
     """Banner reason for a plugin whose module failed to import.
 
@@ -926,7 +1022,6 @@ _STORE_DEFERRED_KINDS: tuple[str, ...] = (
     "paper",
     "part",
     "patent",
-    "pcb",
     "perplexity-reasoning",
     "perplexity-research",
     "plaintext",
@@ -1199,7 +1294,6 @@ def boot(
         from precis.handlers.oracle import OracleHandler
         from precis.handlers.paper import PaperHandler
         from precis.handlers.part import PartHandler
-        from precis.handlers.pcb import PcbHandler
         from precis.handlers.plan import PlanHandler
         from precis.handlers.presentation import PresentationHandler
         from precis.handlers.quest import QuestHandler
@@ -1257,7 +1351,6 @@ def boot(
         _gated(MermaidHandler)
         _gated(CadHandler)
         _gated(StructureHandler)
-        _gated(PcbHandler)
         _gated(PartHandler)
         _gated(DatasheetHandler)
         # material — CRC-handbook-style engineering properties store
@@ -1284,8 +1377,7 @@ def boot(
         # checklist — Checklist-Manifesto-style argued check ledgers
         # (me693927). Named, versioned items;
         # per-target verdicts accumulate in an append-only ledger instead
-        # of restarting. Core (not a plugin) because pcb — the first
-        # consumer — is core.
+        # of restarting.
         _gated(ChecklistHandler)
         # Shipped checklist definitions live in the wheel (src/precis/
         # data/checklists/*.yaml); reconcile them into the DB on every

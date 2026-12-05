@@ -62,8 +62,6 @@ _KNOWN_ISOLATED: tuple[str, ...] = (
     "precis-oauth-help",
     "precis-proposal-help",
     "precis-protein-help",
-    "precis-se-flow-help",
-    "precis-structsolve-help",
     "precis-structure-import-help",
     "precis-structure-slab-help",
     "scene-break",

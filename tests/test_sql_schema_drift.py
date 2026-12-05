@@ -218,6 +218,9 @@ def _extract_all() -> Extraction:
         for root in SCAN_ROOTS
         for p in sorted(root.rglob("*.py"))
         if "/migrations/" not in str(p)
+        # precis.testing is the pytest harness (it was tests/conftest.py,
+        # never scanned): its SQL touches its own bookkeeping tables
+        and "/precis/testing/" not in str(p)
     ]
     # First pass: gather every module-level string constant across the package
     # so cross-module references (e.g. finding.py interpolating _mappers'

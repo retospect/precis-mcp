@@ -857,7 +857,7 @@ def apply_link_ops(
         # A link to a part queues its datasheet pull + facts read —
         # the same jobs ``get(kind='part')`` runs, idempotent (gr520243).
         if n_added and target.kind == "part" and hub is not None:
-            from precis.pcb import datasheets
+            from precis.vendor import datasheets
 
             datasheets.queue_pull_facts_for_part_ref(
                 store, hub.sibling("job"), target.ref_id

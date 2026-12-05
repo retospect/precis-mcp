@@ -190,7 +190,6 @@ def create_app(
         alerts,
         anki,
         asks,
-        blocktree_view,
         budget,
         cad,
         categorizers,
@@ -222,7 +221,6 @@ def create_app(
         needs_you,
         papers,
         papers_needed,
-        pcb,
         podcast,
         pourbaix,
         pres,
@@ -230,8 +228,6 @@ def create_app(
         python,
         refs,
         rxn,
-        se_flow,
-        se_print,
         secrets,
         settings,
         smartdraft,
@@ -269,15 +265,11 @@ def create_app(
     app.include_router(clusters.router)
     app.include_router(structure.router)
     app.include_router(cad.router)
-    app.include_router(blocktree_view.router)
-    app.include_router(se_print.router)
-    app.include_router(se_flow.router)
     app.include_router(structure_package.router)
     app.include_router(design.router)
     app.include_router(categorizers.router)
     app.include_router(figure.router)
     app.include_router(mermaid.router)
-    app.include_router(pcb.router)
     app.include_router(nanopub.router)
     app.include_router(pourbaix.router)
     app.include_router(alerts.router)
@@ -301,6 +293,12 @@ def create_app(
     app.include_router(anki.router)
     app.include_router(learning.router)
     app.include_router(chat.router)
+
+    # Plugin routes (``precis.web`` entry points: precis-pcb, precis-se, ...).
+    # After the core routers, so a core path always wins a clash.
+    from precis_web.plugins import load_web_plugins
+
+    load_web_plugins(app)
 
     @app.get("/", include_in_schema=False)
     async def _root() -> RedirectResponse:

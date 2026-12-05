@@ -105,9 +105,9 @@ def _no_extra(name: str, params: dict[str, Any]) -> None:
 
 
 def _c60() -> Geom:
-    from precis_se.atomic.generators import GENERATORS
+    from precis_geom.mol import _generators
 
-    block = GENERATORS["fullerene"]({"atoms": 60})
+    block = _generators.generators()["fullerene"]({"atoms": 60})
     g = pga.geom(block, meta={"name": "c60"})
     if g.scene is None:  # pragma: no cover - a generated block is a scene
         raise BadInput("mol.lib('c60'): the fullerene generator returned no atoms")

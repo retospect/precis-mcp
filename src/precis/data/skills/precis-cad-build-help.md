@@ -136,7 +136,7 @@ only its own managed rows.
 
 The one probe that meshes (`manifold3d`, the export kernel): searches
 build-down directions for the one that prints best. se's fdm
-implementer (`precis-se-print-help`) shares it:
+implementer shares it:
 
 ```python
 get {"path": "cad/get", "id": "bracket", "view": "printability", "max_overhang": "50deg", "max_bridge": "8mm", "layer_height": "0.2mm", "min_bed_contact": 0.15}

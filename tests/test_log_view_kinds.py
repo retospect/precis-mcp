@@ -1,6 +1,6 @@
 """``view='log'`` serves the ``ref_events`` trail for more kinds.
 
-draft, cad, structure, pcb, news, markdown and plaintext route through the
+draft, cad, structure, news, markdown and plaintext route through the
 shared :func:`precis.handlers._event_log_render.render_event_log`.
 """
 
@@ -17,7 +17,6 @@ from precis.handlers.cad import CadHandler
 from precis.handlers.draft import DraftHandler
 from precis.handlers.markdown import MarkdownHandler
 from precis.handlers.news import NewsHandler
-from precis.handlers.pcb import PcbHandler
 from precis.handlers.plaintext import PlaintextHandler
 from precis.handlers.structure import StructureHandler
 from precis.handlers.tex import TexHandler
@@ -41,10 +40,6 @@ def _cad(hub: Hub, tmp_path: Path) -> _Made:
 
 def _structure(hub: Hub, tmp_path: Path) -> _Made:
     return _insert(hub, "structure", "logstruct", StructureHandler)
-
-
-def _pcb(hub: Hub, tmp_path: Path) -> _Made:
-    return _insert(hub, "pcb", "logpcb", PcbHandler)
 
 
 def _news(hub: Hub, tmp_path: Path) -> _Made:
@@ -84,7 +79,6 @@ _MAKERS: dict[str, Callable[[Hub, Path], _Made]] = {
     "draft": _draft,
     "cad": _cad,
     "structure": _structure,
-    "pcb": _pcb,
     "news": _news,
     "plaintext": _plaintext,
     "markdown": _markdown,
@@ -181,7 +175,6 @@ def test_log_view_missing_ref_is_not_found(hub: Hub) -> None:
         DraftHandler,
         CadHandler,
         StructureHandler,
-        PcbHandler,
         NewsHandler,
         PlaintextHandler,
         MarkdownHandler,

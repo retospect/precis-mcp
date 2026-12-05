@@ -24,7 +24,8 @@ from precis.mcpd.renames import RENAMES
 from precis.runtime.dispatch import _handler_accepted_kwargs
 
 _SCRIPT = Path(__file__).resolve().parents[1] / "scripts/gen_mcpd_wrappers.py"
-_KINDS = ("machine", "memory", "pcb")
+_KINDS = ("machine", "memory")
+_GEN_KINDS = (*_KINDS, "structure")
 
 
 @pytest.fixture(scope="module")
@@ -42,7 +43,7 @@ def test_generated_packages_register_and_forward(
         "--kind",
         "memory",
         "--kind",
-        "pcb",
+        "structure",
         "--out",
         str(out),
     ]
@@ -63,7 +64,7 @@ def test_generated_packages_register_and_forward(
 
     handlers = handler_kinds()
     packages = importlib.import_module("generated_kinds").KINDS
-    assert list(packages) == sorted(_KINDS)
+    assert list(packages) == sorted(_GEN_KINDS)
     dispatch = importlib.import_module("mcp_dispatch").Dispatch()
     for kind, plugin in packages.items():
         dispatch.add(kind, plugin)
@@ -83,23 +84,25 @@ def test_generated_packages_register_and_forward(
             assert all(p.default is None and not p.required for p in action.params)
             tool, example = action.doc.example.split(" ", 1)
             assert dispatch.registry.resolve(tool, json.loads(example))
-    pcb = packages["pcb"]()
-    hints = get_type_hints(pcb.put)
-    assert hints["meta"] == dict[str, Any] | None
-    assert hints["args_meta"] == Any | None
-    verb, kind, values, names = pcb.put(
-        lambda *parts: parts, from_="A1", meta={"core": 1}, args_meta={"board": 2}
+    # a renamed argument: the wrapper takes ``from_``, the handler key is ``from``
+    # (the pcb wrapper, with its nested ``args.meta``, moved to precis-pcb)
+    structure = packages["structure"]()
+    hints = get_type_hints(structure.get)
+    assert "from_" in hints
+    verb, kind, values, names = structure.get(lambda *parts: parts, from_="A1")
+    assert (kind, verb, values["from_"], names["from_"]) == (
+        "structure",
+        "get",
+        "A1",
+        "from",
     )
-    assert (kind, verb, values["from_"], names["from_"]) == ("pcb", "put", "A1", "from")
-    assert values["meta"] == {"core": 1}
-    assert values["args_meta"] == {"board": 2}
-    assert names.get("meta", "meta") == "meta"
-    assert names["args_meta"] == "args.meta"
 
 
 def test_check_all_renamed_wrappers(generator: Any, tmp_path: Path) -> None:
     selection = ["--out", str(tmp_path)]
-    for kind in sorted(RENAMES.keys() - STATIC_SERVED):
+    served = set(handler_kinds())  # pcb and se rename tables live in the core;
+    # their wrappers and handlers come with the plugin packages
+    for kind in sorted((RENAMES.keys() - STATIC_SERVED) & served):
         selection.extend(["--kind", kind])
     assert generator(selection) == 0
     assert generator([*selection, "--check"]) == 0
@@ -117,8 +120,6 @@ def test_inventory_uses_dispatch_and_args_declarations() -> None:
             )
             if verb == "get":
                 needed = needed | {"extent"}
-            if kind == "pcb" and verb == "put":
-                needed = needed | {"args.meta"}
             assert set(argument_set(cls, verb)) == {
                 name for name in needed if not name.startswith("_")
             }
@@ -126,13 +127,9 @@ def test_inventory_uses_dispatch_and_args_declarations() -> None:
     assert args["extent"].source == "verb"
     assert args["view"].annotation == str | None
     assert args["limit"].source == "param"
-    pcb_put = argument_set(kinds["pcb"], "put")
-    assert pcb_put["from"].source == "args"
-    assert pcb_put["meta"].source == "verb"
-    assert pcb_put["args.meta"].source == "args"
+    assert "from" in argument_set(kinds["structure"], "get")
     assert argument_set(kinds["quest"], "get")["q"].source == "param"
     assert "kind" in argument_set(kinds["handle"], "get")
-    assert "kind" in argument_set(kinds["se"], "get")
     # a handler parameter named kind (agentlog's /traces filter) is one too
     assert argument_set(kinds["agentlog"], "get")["kind"].source == "param"
     # keys the runtime reads above the handler: where they reach, typed
@@ -156,7 +153,7 @@ def test_static_packages_and_reserved_names(generator: Any, tmp_path: Path) -> N
                 "--kind",
                 "chem",
                 "--kind",
-                "se",
+                "structure",
                 "--out",
                 str(tmp_path),
             ]
@@ -181,10 +178,8 @@ def test_static_packages_and_reserved_names(generator: Any, tmp_path: Path) -> N
             )
             # the runtime reads ring and extent on every kind's get
             assert [a.arg for a in get.args.kwonlyargs] == ["ring", "extent"]
-    se = (tmp_path / "se.py").read_text(encoding="utf-8")
-    assert all(
-        f"{name}:" in se for name in ("from_", "with_", "node_kind", "file_path")
-    )
+    structure = (tmp_path / "structure.py").read_text(encoding="utf-8")
+    assert "from_:" in structure
 
 
 def test_a_float_parameter_takes_a_json_number_unchanged() -> None:
@@ -216,7 +211,7 @@ def test_regeneration_preserves_finished_work_and_check_reports_drift(
     before = path.stat().st_mtime_ns
     assert generator(argv) == 0
     assert path.stat().st_mtime_ns == before
-    assert generator(["--kind", "pcb", "--out", str(tmp_path)]) == 0
+    assert generator(["--kind", "structure", "--out", str(tmp_path)]) == 0
     assert '"machine": Machine' in (tmp_path / "__init__.py").read_text(
         encoding="utf-8"
     )
@@ -233,7 +228,7 @@ def test_regeneration_preserves_finished_work_and_check_reports_drift(
     assert path.read_text(encoding="utf-8") == drifted
     assert generator([*argv, "--force"]) == 0
     assert path.read_text(encoding="utf-8") == original
-    assert generator(["--print-stub", "pcb", "put", "from"]) == 0
+    assert generator(["--print-stub", "structure", "get", "from"]) == 0
     assert "from_:" in capsys.readouterr().out
 
 

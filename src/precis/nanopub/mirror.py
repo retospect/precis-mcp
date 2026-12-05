@@ -42,7 +42,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 
 from precis.alert_ids import RULES_BY_ID
-from precis.pcb._http import Policy, backoff_delay
+from precis.vendor._http import Policy, backoff_delay
 
 if TYPE_CHECKING:
     from precis.store import Store

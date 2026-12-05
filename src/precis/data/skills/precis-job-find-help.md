@@ -111,25 +111,6 @@ A guessed spelling with one obvious reading is accepted with an
 is the card itself — its compute lines (`footprint:`, `node:`,
 `wall_s:`, `executor:`, `wall_seconds:`) are the read callers wanted.
 
-## A finished topo pcb job's run files — view='run-files'
-
-A finished `placer='topo'` `pcb_place` job keeps its run artifacts
-(`summary.txt`, `manifest.json`, `elites.json`, `pairs.json`,
-`pins.json`, `placement.svg`) and the route-stage meta on its own
-`refs.meta.topo_run`. Read them through the view — never by digging
-`refs.meta` paths by hand (gr524274):
-
-```python
-get {"path": "job/get", "id": "<job>", "view": "run-files"}
-# → file names + sizes, the summary text, the route meta
-get {"path": "job/get", "id": "<job>", "view": "run-files", "file": "manifest.json"}
-# → one file's content (JSON sorted, text/SVG verbatim, capped with a note)
-```
-
-An unknown `file=` refuses listing the available names; a job with
-no `topo_run` gets a clear empty answer. For the board-side drill-down
-(run pick, diffs) see `precis-pcb-topo-help` (`view='topo'`).
-
 ## A coverage scan's per-point geometry — view='geometry'
 
 A `surface_coverage_scan` job on an engine with `keep_geometry`

@@ -38,7 +38,7 @@ from precis_flow.species import (
     transport,
     wall_sink_star,
 )
-from tests.test_se_flow import _hex_domain
+from tests._flow_hex_chamber import _hex_domain
 
 EPS, PE = 0.005, 10.0  # the spec's worked point: Pe·ε = 0.05
 

@@ -17,7 +17,6 @@ only the alias call carries the ``interpreted:`` line.
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 import pytest
@@ -26,12 +25,6 @@ from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers._slice_args import slice_window
 from precis.handlers.draft import DraftHandler
-from precis_se.handler import SeHandler
-
-
-@pytest.fixture
-def se(hub: Hub) -> SeHandler:
-    return SeHandler(hub=hub)
 
 
 @pytest.fixture
@@ -130,29 +123,6 @@ def test_coerce_accepts_digit_strings_for_query_string_sites() -> None:
 
 
 # ── handler level: both spellings return the same rows ─────────────────
-
-
-_OPS = [
-    {"op": "add_block", "name": f"b{i}", "desc": f"block {i} " + "x" * 40}
-    for i in range(90)
-]
-
-
-def _ops_window(body: str) -> list[dict]:
-    return list(json.loads(body.split("```json")[1].split("```")[0])["ops"])
-
-
-def test_se_ops_aliases_return_the_same_window(se: SeHandler) -> None:
-    """The gr514469 promise end to end: ``offset``/``limit`` and
-    ``page``/``page_size`` slice the identical window; only the alias
-    call announces itself."""
-    se.put(id="sliced", text=json.dumps({"ops": _OPS}))
-    aliased = se.get(id="sliced", view="ops", args={"offset": 40, "limit": 20}).body
-    canonical = se.get(id="sliced", view="ops", args={"page": 3, "page_size": 20}).body
-    assert _ops_window(aliased) == _ops_window(canonical)
-    assert aliased.startswith("interpreted: 'limit' read as 'page_size'")
-    assert "'offset' read as an absolute row index" in aliased.splitlines()[0]
-    assert not canonical.startswith("interpreted:")
 
 
 def test_draft_outline_aliases_return_the_same_rows(

@@ -24,15 +24,11 @@ import pytest
 
 pytest.importorskip("rdkit")
 
-import precis_geom.assembly as pga
 import precis_geom.mol as mol
-from hexfold.prism import prism_tube
-from hexfold.stick import stick
 from precis.errors import BadInput
 from precis.structure.cell import Cell
 from precis.structure.scene import Atom, Scene
 from precis_geom import steps, trace
-from precis_geom.mol.generate import GENERATOR_NAMES
 
 pytestmark = pytest.mark.filterwarnings("ignore:steps:UserWarning")
 
@@ -132,14 +128,6 @@ def test_lib_is_cached_across_call_sites_and_names_its_frame(tmp_path: Path) -> 
         mol.lib("OH", bogus=1)
 
 
-def test_lib_c60_is_a_step_with_its_makers() -> None:
-    a = mol.lib("c60")
-    b = mol.lib("c60")
-    assert len(a.scene.atoms) == 60 and _text(a) == _text(b)
-    assert {at.hybridization for at in a.scene.atoms.values()} == {"sp2"}
-    assert len(steps.ls("lib")) == 1
-
-
 # ── decorate / cap ───────────────────────────────────────────────────────
 
 
@@ -181,17 +169,6 @@ def test_decorate_accepts_a_site_list_and_a_geom_group(tmp_path: Path) -> None:
     assert [r["hits"] for r in steps.ls("decorate")] == [1]
 
 
-def test_cap_on_a_net_built_geom_keeps_the_net_path_across_a_hit() -> None:
-    net, _t = prism_tube(4, 4, 2, "++++++")
-    g = pga.geom(net, coords=stick(net))  # content-keyed: built outside a step
-    a = mol.cap(g)
-    b = mol.cap(g)
-    assert len(a.scene.atoms) == 600 and _text(a) == _text(b)
-    assert a.meta["capped"] == b.meta["capped"] == 144
-    assert b.meta["step"] == a.meta["step"]
-    assert [r["hits"] for r in steps.ls("cap")] == [1]
-
-
 def test_a_bare_scene_still_decorates_and_caps_uncached() -> None:
     """``pga.geom`` wraps a Scene / Net inside the (uncached) call — the old
     behaviour; only a Geom is a step parameter."""
@@ -214,92 +191,12 @@ def test_unkeyable_step_parameter_refuses_naming_the_way_out() -> None:
 # ── prism / generate ─────────────────────────────────────────────────────
 
 
-def test_prism_is_prism_tube_stick_and_geom_as_one_step(tmp_path: Path) -> None:
-    net, _t = prism_tube(4, 4, 2, "++++++")
-    want = pga.geom(net, coords=stick(net))
-    with trace.run(work_root=tmp_path) as tr:
-        a = mol.prism(4, 4, 2, "++++++")
-        b = mol.prism(4, 4, 2, "++++++")
-        assert _log(tr) == [("prism", False), ("prism", True)]
-        assert [f.qual for f in tr.root.children] == ["prism", "prism"]
-    assert _text(a) == _text(b)
-    assert len(a.scene.atoms) == len(want.scene.atoms) == 456
-    assert np.allclose(
-        [a.scene.cell.frac_to_cart(x.frac) for x in a.scene.atoms.values()],
-        [want.scene.cell.frac_to_cart(x.frac) for x in want.scene.atoms.values()],
-        atol=1e-9,
-    )
-    assert a.meta["census"] == want.meta["census"] and "_net" in b.meta
-    # the Net rides the cache entry: cap takes the Net path off a hit
-    assert mol.cap(b).meta["capped"] == 144
-
-
 def test_prism_refuses_what_prism_tube_refuses() -> None:
     with pytest.raises(BadInput, match="odd_rows") as ei:
         mol.prism(4, 5, 2, "++++++")
     assert ei.value.next is not None
     with pytest.raises(BadInput, match="mol.prism"):
         mol.prism(4, 4, 2, "+++")  # #plus - #minus != 6: closure fails
-
-
-def test_generate_cnt_carries_ports_kinds_and_hybridization(tmp_path: Path) -> None:
-    with trace.run(work_root=tmp_path) as tr:
-        a = mol.generate("cnt", n=6, m=6, length_A=15.0)
-        b = mol.generate("cnt", n=6, m=6, length_A=15.0)
-        assert _log(tr) == [("generate", False), ("generate", True)]
-        assert [f.qual for f in tr.root.children] == ["generate", "generate"]
-    assert _text(a) == _text(b) and a.ports == b.ports
-    sc = a.scene
-    assert len(sc.atoms) == 168 and len(sc.bonds) == 240
-    assert {bd.kind for bd in sc.bonds} == {"aromatic"}
-    assert {at.hybridization for at in sc.atoms.values()} == {"sp2"}
-    assert len(a.ports) == 24
-    p = a.ports["rim_b1"]
-    assert p.atom in sc.atoms and p.direction == (0.0, 0.0, -1.0)
-    assert "sp2-rim" in p.roles
-    assert a.meta["generator"] == "cnt" and a.meta["topology"]["chiral_index"] == [6, 6]
-    # another parameter set is another key
-    mol.generate("cnt", n=6, m=6, length_A=20.0)
-    assert len(steps.ls("generate")) == 2
-
-
-def test_generate_fullerene_cyclodextrin_and_scene() -> None:
-    c60 = mol.generate("fullerene", atoms=60)
-    assert len(c60.scene.atoms) == 60 and c60.ports == {}
-    cd = mol.generate("cyclodextrin", variant="alpha")
-    assert len(cd.scene.atoms) == 126 and len(cd.ports) == 12
-    assert {a.hybridization for a in cd.scene.atoms.values()} == {"sp3"}
-    assert cd.ports["prim_rim1"].atom in cd.scene.atoms
-    feat = {"name": "t", "at": [12, 9], "n": 6, "radius": 3.0, "tube_len": 1}
-    sc = mol.generate(
-        "hexfold_scene", sheet=[24, 18], features=[{**feat, "top": "ball"}]
-    )
-    assert len(sc.scene.atoms) > 900
-    port = next(iter(sc.ports.values()))
-    assert port.annotations["lattice"] == "sp2-hex" and port.annotations["atoms"]
-    for g in (c60, cd, sc):  # JSON-safe, so the entry was stored: a second call hits
-        assert g.meta["step"]
-    assert len(steps.ls("generate")) == 3
-
-
-def test_generate_refusals_name_the_way_out() -> None:
-    with pytest.raises(BadInput, match="unknown generator") as ei:
-        mol.generate("cone", n=5)
-    assert ei.value.options == list(GENERATOR_NAMES)
-    assert ei.value.next is not None and "generate" in ei.value.next
-    with pytest.raises(BadInput, match="mol.generate\\('cnt'\\)"):
-        mol.generate("cnt", n=6)  # missing m / length_A: the generator's own message
-    assert steps.ls("generate") == []
-
-
-def test_generated_scene_decorates_and_checks() -> None:
-    """A generated Geom is a first-class input to the other steps."""
-    tube = mol.generate("cnt", n=6, m=6, length_A=12.0)
-    d = mol.decorate(tube, "open & every:2", "OH")
-    c = mol.cap(d)
-    assert len(c.scene.atoms) > len(tube.scene.atoms)
-    # parent keys chain: the cap step's key depends on the decorate step's
-    assert c.meta["step"] != d.meta["step"] != tube.meta["step"]
 
 
 # ── the stale-hit guard: library code is key material ─────────────────────

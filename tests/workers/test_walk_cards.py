@@ -275,6 +275,7 @@ def test_the_owners_own_secret_concept_is_queued(store: Any) -> None:
 
 
 @pytest.mark.db
+@pytest.mark.needs_kind("se")
 def test_an_se_slug_focus_form_queues_the_one_hop_concept(store: Any) -> None:
     """``hcol-a2~p``-style walks resolve their slug base to the ``se``
     ref — the same fallback ``_handle_target`` runs."""

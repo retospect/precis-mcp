@@ -92,6 +92,17 @@ for the atomic side).
 Stdlib only in this ``__init__``: anything heavier lives in submodules
 or the wheel's other packages.
 Import alias convention (spec §Core design): ``import precis_geom as pg``.
+
+The package path is extended (:func:`pkgutil.extend_path`) so a separate
+distribution can contribute modules to it: ``precis-pcb`` ships
+``precis_geom/pcb.py`` (the ``Board`` builder), ``pcb_motifs``,
+``pcb_region`` and ``pcb_shape`` this way, since the pcb kind left
+precis-mcp. :mod:`precis_geom._board` is the only code here that reaches for
+them, through ``sys.modules`` or a named import.
 """
+
+from pkgutil import extend_path
+
+__path__ = extend_path(__path__, __name__)
 
 __version__ = "0.1.0"

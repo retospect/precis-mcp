@@ -155,7 +155,7 @@ from precis.nanopub.stale import candidate_stale_reason
 from precis.store import Store
 from precis.workers._embed_jobs import targeted_embed_job_sql
 from precis.workers.inbound_chase import inbound_chase_enabled
-from precis.workers.registry import SERVICES, ServiceKind, ServiceSpec
+from precis.workers.registry import SERVICES, ServiceKind, ServiceSpec, all_services
 from precis.workers.runner import BatchResult
 from precis.workers.scheduler import CADENCES
 
@@ -2772,7 +2772,7 @@ def _layer2_checks(
     :class:`~precis.workers.registry.ServiceSpec` is picked up with zero
     edits to this module.
     """
-    candidates = specs if specs is not None else list(SERVICES)
+    candidates = specs if specs is not None else list(all_services())
     pass_specs = [s for s in candidates if s.kind == ServiceKind.PASS and s.ref_pass]
     enabled = _resolve_enabled_somewhere(store, pass_specs)
     windows = _layer2_window_hours(store, pass_specs)

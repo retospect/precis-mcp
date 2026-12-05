@@ -2,7 +2,7 @@
 
 ``build_dispatch()`` makes the library's :class:`~mcp_dispatch.Dispatch` with
 the four tools (``get search create destroy``), every kind wrapper of
-``precis.mcpd.kinds.KINDS``, and precis-static's ``calc`` and ``time``.
+``precis.mcpd.kinds.all_kinds()``, and precis-static's ``calc`` and ``time``.
 :class:`Host` runs one request on it: help, one call, or a batch.
 
 What the host adds to the library's own dispatch:
@@ -83,8 +83,10 @@ _NOT_ARGS = frozenset({"ctx", "call", "kind"})
 
 
 def _wrapper_kinds() -> Mapping[str, type[Plugin]]:
-    """``precis.mcpd.kinds.KINDS``, imported when the host is built, so the
-    host works before the wrappers land and picks them up when they do."""
+    """``precis.mcpd.kinds.KINDS`` (the built-in table) plus the wrappers the
+    ``precis.mcpd_kinds`` entry points name, imported when the host is built,
+    so the host works before the wrappers land and picks them up when they
+    do."""
     try:
         module = importlib.import_module("precis.mcpd.kinds")
     except ModuleNotFoundError as exc:
@@ -92,7 +94,12 @@ def _wrapper_kinds() -> Mapping[str, type[Plugin]]:
             raise
         log.warning("precis.mcpd.kinds is not there: serving no kind wrappers")
         return {}
-    kinds: Mapping[str, type[Plugin]] = module.KINDS
+    kinds: dict[str, type[Plugin]] = dict(module.KINDS)
+    # plugin packages' wrappers (``precis.mcpd_kinds``); a built-in wins a clash
+    plugin_kinds = getattr(module, "plugin_kinds", None)
+    if plugin_kinds is not None:
+        for name, cls in plugin_kinds().items():
+            kinds.setdefault(name, cls)
     return kinds
 
 
@@ -100,7 +107,7 @@ def build_dispatch(kinds: Mapping[str, type[Plugin]] | None = None) -> Dispatch:
     """The library's host for precis: four tools, no library guides, every
     kind wrapper, precis-static's calc (guarded) and time.
 
-    ``kinds`` replaces ``precis.mcpd.kinds.KINDS`` (tests). The list is
+    ``kinds`` replaces ``precis.mcpd.kinds.all_kinds()`` (tests). The list is
     explicit: ``find_plugins()`` is not called, because precis-static's own
     entry points (``random``, ``chem``, ``words``) would clash with precis's.
     """

@@ -12,7 +12,6 @@ from typing import Any
 import pytest
 
 from precis import design_tree
-from precis_se import joints
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "design_tree"
 EXPORT = Path(design_tree.packaged_data_dir()) / "design_rules.json"
@@ -61,17 +60,6 @@ def test_export_is_valid_leaf_source(fixture_export: dict[str, Any]) -> None:
         assert fixture_export["nodes"][leaf]["role"] == "leaf"
 
 
-def test_joint_leaf_param_accepted(fixture_export: dict[str, Any]) -> None:
-    joint = joints.validate_joint(
-        {
-            "class": "rigid",
-            "mechanism": "screw",
-            "params": {"leaf": "join/service/threaded/clearance-tapped"},
-        }
-    )
-    assert joint["params"]["leaf"] == "join/service/threaded/clearance-tapped"
-
-
 def test_iso_2768_1_table_shape() -> None:
     """The shared ISO 2768-1 table the manifests cite via
     ``standard: ISO 2768-1``: every range row carries the four tolerance
@@ -99,68 +87,3 @@ def test_iso_2768_1_table_shape() -> None:
     assert lin[7]["m"] == 2.0
     ang = data["angular_arcmin"]["ranges"]
     assert ang[0]["m"] == 60 and ang[0]["v"] == 180
-
-
-def test_joint_leaf_param_packaged_leaf() -> None:
-    """A real S1 leaf resolves against the shipped export — no
-    monkeypatch, so ``validate_joint`` reads ``design_rules.json``."""
-    joint = joints.validate_joint(
-        {
-            "class": "rigid",
-            "mechanism": "screw",
-            "params": {"leaf": "join/integrate/one-body-print-mould"},
-        }
-    )
-    assert joint["params"]["leaf"] == "join/integrate/one-body-print-mould"
-
-
-def test_joint_leaf_param_unknown_refused(fixture_export: dict[str, Any]) -> None:
-    with pytest.raises(joints.JointError, match="leaf") as exc:
-        joints.validate_joint({"class": "rigid", "params": {"leaf": "join/bogus"}})
-    msg = str(exc.value)
-    assert "options:" in msg and "next:" in msg
-    assert "join/service/pinned" in msg  # known leaves listed
-    # the lookup hint names the meta.dtree.id search, not a bare get
-    assert 'search {"t": "finding"' in msg
-
-
-def test_joint_leaf_param_options_capped(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The options list never dumps the whole vocabulary — 10 nearest."""
-    leaves = [f"join/l{i:02d}" for i in range(20)]
-    monkeypatch.setattr(
-        design_tree,
-        "load_export",
-        lambda: {
-            "version": 1,
-            "nodes": {leaf: {"role": "leaf"} for leaf in leaves},
-            "leaves": leaves,
-            "axes": [],
-            "principles": [],
-        },
-    )
-    with pytest.raises(joints.JointError, match="leaf") as exc:
-        joints.validate_joint({"class": "rigid", "params": {"leaf": "join/l19x"}})
-    msg = str(exc.value)
-    options = msg.split("options:", 1)[1].split(";", 1)[0]
-    assert options.count("join/l") <= 10
-    assert "join/l19" in options  # the nearest match is listed
-
-
-def test_joint_leaf_param_non_string_refused(
-    fixture_export: dict[str, Any],
-) -> None:
-    with pytest.raises(joints.JointError, match="leaf"):
-        joints.validate_joint({"class": "rigid", "params": {"leaf": 3}})
-
-
-def test_joint_leaf_param_empty_export(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An empty export refuses every leaf with the honest 'no leaves'
-    options line — the fallback when the packaged file is absent."""
-    monkeypatch.setattr(
-        design_tree,
-        "load_export",
-        lambda: {"version": 1, "nodes": {}, "leaves": [], "axes": [], "principles": []},
-    )
-    with pytest.raises(joints.JointError, match="leaf") as exc:
-        joints.validate_joint({"class": "rigid", "params": {"leaf": "x"}})
-    assert "(none" in str(exc.value)

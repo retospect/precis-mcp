@@ -12,7 +12,6 @@ from precis.handlers.datasheet import DatasheetHandler
 from precis.handlers.draft import DraftHandler
 from precis.handlers.news import NewsHandler
 from precis.handlers.paper import PaperHandler
-from precis.handlers.pcb import PcbHandler
 from precis.handlers.structure import StructureHandler
 from precis.store import Store, Tag
 
@@ -24,7 +23,6 @@ from precis.store import Store, Tag
         pytest.param(DraftHandler, id="draft"),
         pytest.param(CadHandler, id="cad"),
         pytest.param(StructureHandler, id="structure"),
-        pytest.param(PcbHandler, id="pcb"),
         pytest.param(NewsHandler, id="news"),
         pytest.param(DatasheetHandler, id="datasheet"),
         pytest.param(CfpHandler, id="cfp"),
@@ -34,12 +32,7 @@ def test_raw_renders_stored_record(
     hub: Hub,
     store: Store,
     handler_type: type[
-        PaperHandler
-        | DraftHandler
-        | CadHandler
-        | StructureHandler
-        | PcbHandler
-        | NewsHandler
+        PaperHandler | DraftHandler | CadHandler | StructureHandler | NewsHandler
     ],
 ) -> None:
     handler = handler_type(hub=hub)

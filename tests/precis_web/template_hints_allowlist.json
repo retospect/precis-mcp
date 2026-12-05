@@ -8,7 +8,6 @@
  },
  "placeholder": {
   "account/index.html.j2": 6,
-  "blocktree/detail3d.html.j2": 1,
   "claim/_review.html.j2": 2,
   "datasheets/_meta_panel.html.j2": 1,
   "drafts/_editors.html.j2": 3,

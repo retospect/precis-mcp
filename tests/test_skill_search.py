@@ -397,7 +397,7 @@ def _strong_semantic_elsewhere(skill: SkillHandler, monkeypatch) -> None:
             variant="structural",
         ),
         SearchHit(
-            slug="precis-pcb-help",
+            slug="precis-draft-help",
             chunk_idx=1,
             heading="x",
             score=0.05,
@@ -422,9 +422,9 @@ def test_search_mode_verbatim_returns_only_literal_hits(
     _strong_semantic_elsewhere(skill, monkeypatch)
     out = skill.search(q="Five verbs, no new ones", mode="verbatim")
     rows = _rows(out.body)
-    # pcb-help (and draft-help, which says it too) — never the semantic
+    # draft-help — never the semantic
     # neighbour that only talks about "seven verbs".
-    assert "precis-pcb-help" in rows and "precis-overview" not in rows, out.body
+    assert "precis-draft-help" in rows and "precis-overview" not in rows, out.body
     assert all(
         "substring hit" in ln
         for ln in out.body.splitlines()
@@ -441,7 +441,7 @@ def test_search_verbatim_hit_not_replaced_by_weaker_semantic_row(
     discard that slug's (higher-scoring) verbatim lexical hit."""
     _strong_semantic_elsewhere(skill, monkeypatch)
     out = skill.search(q="Five verbs, no new ones")
-    row = next(ln for ln in out.body.splitlines() if ln.startswith("precis-pcb-help"))
+    row = next(ln for ln in out.body.splitlines() if ln.startswith("precis-draft-help"))
     assert "substring hit" in row, row
 
 
@@ -563,7 +563,7 @@ def test_search_hits_floors_semantic_leg(skill: SkillHandler, monkeypatch) -> No
         skill,
         "_semantic_hits",
         lambda q, *, page_size, query_vec=None: _sem_hits(
-            ("precis-overview", 0.8), ("precis-pcb-help", 0.10)
+            ("precis-overview", 0.8), ("precis-draft-help", 0.10)
         ),
     )
     monkeypatch.setattr(skill, "_lexical_hits", lambda q: [])
@@ -583,15 +583,15 @@ def test_search_hits_floor_runs_before_slug_merge(
     monkeypatch.setattr(
         skill,
         "_semantic_hits",
-        lambda q, *, page_size, query_vec=None: _sem_hits(("precis-pcb-help", 0.30)),
+        lambda q, *, page_size, query_vec=None: _sem_hits(("precis-draft-help", 0.30)),
     )
     monkeypatch.setattr(
         skill,
         "_lexical_hits",
-        lambda q: [("precis-pcb-help", 2, "five verbs", False, 0)],
+        lambda q: [("precis-draft-help", 2, "five verbs", False, 0)],
     )
     out = skill.search_hits(q="zzqxy-nonsense")
-    assert [h.slug for h in out] == ["precis-pcb-help"]
+    assert [h.slug for h in out] == ["precis-draft-help"]
     # The lexical row survived — never floored (word overlap, 2 words).
     assert out[0].score == pytest.approx(0.14)
 

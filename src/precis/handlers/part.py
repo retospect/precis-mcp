@@ -8,8 +8,8 @@ community ``jlcparts`` SQLite dump absent API credentials), never by
 ``put``. Selection prefers **JLCPCB-assemblable, high-turnover** parts.
 
 On a catalog miss ``get`` falls back to a **live** C-number lookup through
-the JLCPCB Open API (:func:`precis.pcb.jlc_api.live_lookup`, gr485250) and
-``search`` to a keyword query (:mod:`precis.pcb.jlc_library` -- the Open API
+the JLCPCB Open API (:func:`precis.vendor.jlc_api.live_lookup`, gr485250) and
+``search`` to a keyword query (:mod:`precis.vendor.jlc_library` -- the Open API
 has no keyword search, the one website call left); the hit is upserted into
 ``parts`` on the way out. Live misses are negative-cached briefly; a wedged endpoint degrades
 to the catalog's own answer with the failure noted.
@@ -51,7 +51,7 @@ first use:
 - ``get`` appends the ref's ring; after the catalog swap drops the row it
   renders the ref with "no longer in the catalog" instead of ``NotFound``.
 - A part's datasheet is pulled automatically when a board uses its C-number
-  (``precis.pcb.datasheets``; the ``datasheet_pull`` job): ``get`` shows the
+  (``precis.vendor.datasheets``; the ``datasheet_pull`` job): ``get`` shows the
   linked ``datasheet-of`` datasheet, or the recorded pull failure and its
   reason. A failed pull mints the part ref even for a C-number outside the
   catalog, so the reason has a place to live.
@@ -78,17 +78,17 @@ from precis.handlers._numeric_ref import (
     batch_view_page_cap,
 )
 from precis.mcpd.verbcall import render_verb
-from precis.pcb import catalog, jlc_api, jlc_library
-from precis.pcb._http import VendorError
-from precis.pcb.catalog import min_unit_price
-from precis.pcb.datasheet_facts import part_facts, render_brief, render_facts
-from precis.pcb.datasheets import datasheet_state, pull_in_flight
-from precis.pcb.datasheets import enqueue_facts_one as queue_facts
-from precis.pcb.datasheets import enqueue_one as queue_pull
 from precis.protocol import Handler, KindSpec
 from precis.response import Response
 from precis.utils import handle_registry
 from precis.utils.match_all import fold_match_all_q
+from precis.vendor import catalog, jlc_api, jlc_library
+from precis.vendor._http import VendorError
+from precis.vendor.catalog import min_unit_price
+from precis.vendor.datasheet_facts import part_facts, render_brief, render_facts
+from precis.vendor.datasheets import datasheet_state, pull_in_flight
+from precis.vendor.datasheets import enqueue_facts_one as queue_facts
+from precis.vendor.datasheets import enqueue_one as queue_pull
 
 log = logging.getLogger(__name__)
 
@@ -146,7 +146,7 @@ def _type_terms(q: str) -> list[str]:
 
 def _datasheet_line(state: dict[str, Any], *, in_flight: bool = False) -> str:
     """The part's datasheet: the linked ref, the recorded pull failure with
-    its reason, or "not pulled yet" (``precis.pcb.datasheets``).
+    its reason, or "not pulled yet" (``precis.vendor.datasheets``).
 
     ``in_flight`` names a queued/running ``datasheet_pull`` job: the job
     only writes its ``meta.datasheet_pull`` record when it *ends*, so
@@ -228,7 +228,7 @@ class PartHandler(Handler):
             "category substring. Used by a pcb design to pick "
             "manufacturable parts. "
             "view='facts' reads the extracted datasheet pin table / "
-            "required externals (precis.pcb.datasheet_facts); "
+            "required externals (precis.vendor.datasheet_facts); "
             "view='brief' is the same extraction's sourced, "
             "human-readable distillation (gr520243). "
             "view='footprint' returns the cached footprint row "
@@ -266,14 +266,14 @@ class PartHandler(Handler):
         #: None``; ``live_search``: ``(store, q, page_size=) -> rows``;
         #: ``live_categories``: ``(store, path) -> {tree, path,
         #: unmatched, parts, total}``.
-        #: Defaults: :mod:`precis.pcb.jlc_api` / :mod:`precis.pcb.jlc_library`.
+        #: Defaults: :mod:`precis.vendor.jlc_api` / :mod:`precis.vendor.jlc_library`.
         self._live_lookup = live_lookup
         self._live_search = live_search
         self._live_categories = live_categories
 
     def _live(self, lcsc: str) -> dict[str, Any] | None:
         """The injectable live lookup; resolves to the real endpoint
-        (:func:`precis.pcb.jlc_api.live_lookup`, the Open API) when no test double
+        (:func:`precis.vendor.jlc_api.live_lookup`, the Open API) when no test double
         was injected."""
         fn = self._live_lookup or jlc_api.live_lookup
         return fn(self.store, lcsc)

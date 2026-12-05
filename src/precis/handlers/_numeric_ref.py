@@ -5361,7 +5361,7 @@ class NumericRefHandler(Handler):
         write's facts-job cap (the cost policy, gr520243)."""
         if not deferred:
             return resp
-        from precis.pcb import datasheets
+        from precis.vendor import datasheets
 
         return dataclasses.replace(
             resp, body=resp.body + "\n" + datasheets.facts_deferred_note(deferred)
@@ -5439,7 +5439,7 @@ class NumericRefHandler(Handler):
             # failed (no live part ref). ``hub`` was bound above for the
             # python anchor mint.
             if lcscs and hub is not None and hasattr(self.store, "part_ref_id"):
-                from precis.pcb import datasheets
+                from precis.vendor import datasheets
 
                 return datasheets.queue_mentioned_parts(
                     self.store,
@@ -5465,7 +5465,7 @@ class NumericRefHandler(Handler):
         hub = getattr(self, "hub", None)
         if hub is None:
             return
-        from precis.pcb import datasheets
+        from precis.vendor import datasheets
 
         datasheets.queue_pull_facts_for_part_ref(
             self.store, hub.sibling("job"), part_ref_id

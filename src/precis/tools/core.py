@@ -2123,9 +2123,9 @@ def put(
     # at the verb level (the gr262482 pattern) for the same reason.
     force: bool | None = None,
     # todo plan mint (put(kind='todo', mode='plan'), see precis-todo-help):
-    # template= names the plan template, gripe_id=/section=/board= are its
+    # template= names the plan template, gripe_id=/section= are its
     # arguments, lane= the optional build-lane pin of the gripe-fix forms,
-    # iterations=/after=/context= the route-loop's, repo=/slices=/glue=/bump=
+    # repo=/slices=/glue=/bump=
     # the repo-batch's, pr= the pr-intake's, summary=/vendor=/head= the hand-land's
     # (scripts/ship --factory-review; its title= arg is the finding
     # title= declared above — a todo's title is text='s first line).
@@ -2134,11 +2134,7 @@ def put(
     template: str | None = None,
     gripe_id: int | str | None = None,
     section: str | None = None,
-    board: str | None = None,
     lane: str | None = None,
-    iterations: int | None = None,
-    after: str | None = None,
-    context: str | None = None,
     repo: str | None = None,
     slices: str | list[Any] | None = None,
     glue: str | list[Any] | None = None,
@@ -2479,11 +2475,7 @@ def put(
                 "template": template,
                 "gripe_id": gripe_id,
                 "section": section,
-                "board": board,
                 "lane": lane,
-                "iterations": iterations,
-                "after": after,
-                "context": context,
                 "repo": repo,
                 "slices": slices,
                 "glue": glue,

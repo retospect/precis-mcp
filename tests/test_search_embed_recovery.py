@@ -34,17 +34,13 @@ from precis.embedder import MockEmbedder
 from precis.handlers.cad import CadHandler
 from precis.handlers.edgar import EdgarHandler
 from precis.handlers.patent import PatentHandler
-from precis.handlers.pcb import PcbHandler
 from precis.handlers.structure import StructureHandler
 from precis.store import ChunkInsert, Store
-from precis_se.handler import SeHandler
 
 #: kind → (handler class, True when hits live in a ``card_combined`` chunk).
 _HANDLERS: dict[str, tuple[Any, bool]] = {
     "cad": (CadHandler, True),
-    "pcb": (PcbHandler, True),
     "structure": (StructureHandler, True),
-    "se": (SeHandler, True),
     "patent": (PatentHandler, False),
     "edgar": (EdgarHandler, False),
 }

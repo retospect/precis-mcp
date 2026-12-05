@@ -156,10 +156,10 @@ def block(
     census rides as ``census`` (gr514059). A
     :class:`precis_geom.pcb.Board` routes to :func:`board` — the run's
     whole ``kind='pcb'`` manifest, not a block file (gr513754)."""
-    from precis_geom import pcb as _pcb
+    from precis_geom import _board as _board_kind
     from precis_geom.out import _geom_parts, _relaxed_by
 
-    if isinstance(obj, _pcb.Board):
+    if _board_kind.is_board(obj):
         # gr513754 — a Board is the whole run's manifest, not a block;
         # route to board(), which vets and declares it (``name`` and
         # the block kwargs are unused on that path).
@@ -235,9 +235,11 @@ def board(b: Any, *, requests: Any = ()) -> None:
     se blocks/instances document. A board run takes no
     ``block``/``instance``/``connect``/``ray`` rows."""
     global _board, _board_requests
-    from precis_geom import pcb as _pcb
+    # the seam module under another name: ``_board`` is this module's
+    # global (the registered Board), which an import would rebind
+    from precis_geom import _board as _board_kind
 
-    if not isinstance(b, _pcb.Board):
+    if not _board_kind.is_board(b):
         raise ValueError(
             f"out.board: want a precis_geom.pcb Board, got {type(b).__name__}"
         )
@@ -272,8 +274,7 @@ def instance(
     own template (``instance("wheel", template="wheel")``) surfaces later
     as a generic "duplicate block name". The convention: a block that
     exists only to be instanced is named ``t_<part>`` (``t_spoke``) and
-    placements take the plain names (``spoke``, ``spoke2``) — the
-    ``precis-workspace-help`` skill's "``t_`` rule" is the long form;
+    placements take the plain names (``spoke``, ``spoke2``);
     ``template=True`` on :func:`block` (gr514241) is the typed marker —
     a flagged template reads as a library part, not an assembly part,
     even before any instance names it."""
@@ -372,7 +373,8 @@ def probe(board: Any, selector: str, *, label: str | None = None) -> dict[str, A
     """Resolve a design-time selector against ``board`` — no op runs
     (gr522028, shared-core-layers S1c): the pcb probe grammar,
     ``pads_of('<refdes>')`` for one instance's pads or ``nets:<glob>``
-    for the matching nets, through :func:`precis.pcb.local.probe` (the
+    for the matching nets, through the board's own
+    ``probe(selector, label=...)`` (``precis-pcb`` supplies it: the
     ``precis-geom[pcb-kernel]`` extra).
 
     A board script's ``out.probe`` is the same door the CAD lane's
@@ -383,9 +385,13 @@ def probe(board: Any, selector: str, *, label: str | None = None) -> dict[str, A
     own — and returns ``{"count", "digest", "sample"}``. An
     unresolvable selector raises :class:`precis_diag.ProbeError`
     carrying the refusal Diag."""
-    from precis.pcb import local as _local
-
-    return _local.probe(board, selector, label=label)
+    probe_fn = getattr(board, "probe", None)
+    if not callable(probe_fn):
+        raise ValueError(
+            f"out.probe: {type(board).__name__} cannot be probed (the pcb "
+            "Board's probe comes with the precis-pcb package)"
+        )
+    return probe_fn(selector, label=label)
 
 
 def finish() -> Path:

@@ -218,7 +218,7 @@ def _parse_link_target(
         # A part identifier is the C-number — accept it lowercase or as a
         # pasted lcsc.com/jlcpcb.com product URL (extracted, never fetched),
         # so every link door resolves the same ref the mint path made.
-        from precis.pcb.catalog import lcsc_id
+        from precis.vendor.catalog import lcsc_id
 
         identifier = lcsc_id(identifier) or identifier
 
@@ -406,7 +406,7 @@ def _resolve_part_pin(
     """Resolve ``part:<C#>~<pin>`` to the datasheet chunk citing that pin's
     pin-table row. An unknown pin quotes the valid pins; a pin with no
     page-cited provenance can't be a selector target at all."""
-    from precis.pcb import datasheet_facts as pf
+    from precis.vendor import datasheet_facts as pf
 
     facts = pf.part_facts_for_ref(store, ref.id)
     if facts is None:
@@ -642,7 +642,7 @@ def _lazy_link_target(target: str, *, store: Store, hub: Any, mint: bool) -> str
         # fetched). On a catalog miss ask the live listing endpoint once
         # (gr485250): the dump lacks the Extended range, so a catalog miss
         # is not proof the part does not exist.
-        from precis.pcb import catalog, jlc_api
+        from precis.vendor import catalog, jlc_api
 
         key = catalog.lcsc_id(identifier) or identifier
         if not mint:

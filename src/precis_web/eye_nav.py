@@ -50,14 +50,31 @@ _DETAIL_ENDPOINT_KINDS: dict[str, str] = {
     "precis_web.routes.smartdraft.reader": "draft",
     "precis_web.routes.agentlogs.agentlog_detail": "agentlog",
     "precis_web.routes.cad.cad_detail": "cad",
-    "precis_web.routes.blocktree_view.se_detail": "se",
-    "precis_web.routes.blocktree_view.se_detail_2d": "se",
     "precis_web.routes.structure.structure_detail": "structure",
     "precis_web.routes.figure.figure_detail": "figure",
     "precis_web.routes.mermaid.mermaid_detail": "mermaid",
-    "precis_web.routes.pcb.pcb_detail": "pcb",
     "precis_web.routes.gripes.detail": "gripe",
 }
+
+
+def register_detail_endpoint(endpoint: str, kind: str) -> None:
+    """Name a detail page a kind package serves, so the eye link on it
+    resolves the ref it shows.
+
+    ``endpoint`` is the dotted ``module.function`` key the page's route
+    carries (``precis_web.eye_nav`` matches it against the routed endpoint);
+    it must take exactly one path parameter naming the ref, a slug or a
+    numeric id. Called from the package's ``precis.web`` entry point
+    (:mod:`precis_web.plugins`), after the route is mounted. The pcb and se
+    detail pages register themselves this way; the core's table above names
+    only pages that ship here. Registering a name twice with the same kind is
+    a no-op; with another kind it raises ``ValueError``.
+    """
+    held = _DETAIL_ENDPOINT_KINDS.get(endpoint)
+    if held is not None and held != kind:
+        raise ValueError(f"{endpoint} is already the detail page of kind {held!r}")
+    _DETAIL_ENDPOINT_KINDS[endpoint] = kind
+
 
 #: Endpoints whose path params carry the ref identity differently than
 #: "one slug-or-id segment": the generic reader (``kind`` + ``ref_id``)

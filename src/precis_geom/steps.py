@@ -1043,11 +1043,11 @@ def _encode_board(b: Any, codec: _Codec) -> tuple[dict[str, bytes], dict[str, An
 
 
 def _decode_board(files: dict[str, bytes], doc: dict[str, Any]) -> Any:
-    from precis_geom import pcb as _pcb
+    from precis_geom import _board
 
     batch = _jdec(json.loads(files["board.json"].decode("utf-8")))
     state = _jdec(json.loads(files["board.state.json"].decode("utf-8")))
-    return _pcb.Board.from_batch(batch, state)
+    return _board.board_class().from_batch(batch, state)
 
 
 def _encode_dsl(text: str, codec: _Codec) -> tuple[dict[str, bytes], dict[str, Any]]:

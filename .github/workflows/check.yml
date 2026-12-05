@@ -110,7 +110,7 @@ permissions:
 # shards; me580555) plus its soak at <= 5 parallel, so two concurrent
 # gates with both soaks live is 2 x (12 + 5) = 34 <= 40. The nightly
 # full shape is 28 jobs
-# (plan + lint + coverage-db + long-boards + 2 Pythons x 2 macOS shards +
+# (plan + lint + coverage-db + 2 Pythons x 2 macOS shards +
 # 2 Pythons x 10 Linux shards), so nightly + one gate is 40 <= 40. Why not 6 or 8: measured shards
 # (2026-10-16) ran 32-40 min with 6 and 32-36 min with 8 against the 40 min
 # timeout-minutes (a timeout reads as 'cancelled'); identical shards differ by
@@ -798,8 +798,8 @@ jobs:
     # bound them to four and log memory/test names to check that inference.
     # `not nightly` on the suite step below: the job had never finished —
     # 0 green in 35 nightlies (2026-10-15..11-18). In run 44322386479
-    # pytest-timeout killed a worker inside tests/test_pcb_ewod_dogfood.py
-    # (a `nightly` pcb anneal, several times slower under the tracer);
+    # pytest-timeout killed a worker inside a `nightly` pcb anneal test
+    # (several times slower under the tracer);
     # worker restart is off, so the session ended at 42,743 passed and the
     # uploaded map held nothing for the 808 test files behind that point.
     # The `nightly` cluster is the >=30 s tests: under tracing they are
@@ -908,62 +908,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # Nightly long boards — the example boards whose route outlasts a shard
-  # (tests/test_pcb_examples_route.py `_LONG_BOARD`: nano and nano_usb_pd
-  # ~1500 s, nano_usb_pd_r2 5371 s measured). They are `nightly`-marked
-  # and sat in test-linux shard 7, whose 40-minute cap cancelled it on
-  # both Pythons for 11 nightlies running (2026-11-08..18, e.g. run
-  # 44322386479), so nothing behind them in the shard got a verdict; on
-  # macOS nano still held one of three workers when that shard's
-  # 90-minute cap hit.
-  # Every other lane now skips them (PRECIS_PCB_LONG_BOARDS unset) and
-  # this job is where they run. No Postgres and no node: the route is
-  # DB-free (it ran on the service-less macOS leg). One xdist worker per
-  # board — xdist deals three items round-robin to three workers, and
-  # the baselines were measured with the boards routing concurrently —
-  # so the cap is the longest board's own timeout mark (16200 s = 270 min)
-  # plus setup, not the sum: a board must time out by name before the
-  # job is cancelled anonymously
-  # (test_long_boards_job_runs_exactly_the_long_boards pins ids, flag
-  # and cap). The mark is 3x r2's dev-host baseline because no hosted
-  # runner has finished it yet; tighten both to 1.5x the measured time
-  # once long-boards-junit.xml has a number. Worker restart is off
-  # (pyproject addopts), so one board's timeout ends the session for the
-  # boards still routing.
-  # Not a verdict leg for any reader: last_gated_main_sha's LEG_PREFIXES
-  # and ship-wait's deciding set never match the name, and on gate
-  # shapes the job is skipped. ci_watch files a red here like any other
-  # nightly job.
-  long-boards:
-    if: github.event_name == 'schedule' || inputs.full == true
-    runs-on: ubuntu-latest
-    timeout-minutes: 300
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          python-version: '3.13'
-      - run: >-
-          uv run --all-extras --no-extra catalyst --no-extra catalyst-gpu
-          pytest -n 3 -v --durations=5 --junitxml=long-boards-junit.xml
-          "tests/test_pcb_examples_route.py::test_example_routes_fully_at_drc_zero[nano]"
-          "tests/test_pcb_examples_route.py::test_example_routes_fully_at_drc_zero[nano_usb_pd]"
-          "tests/test_pcb_examples_route.py::test_example_routes_fully_at_drc_zero[nano_usb_pd_r2]"
-        env:
-          PRECIS_PCB_LONG_BOARDS: "1"
-      # Per-board seconds on this runner (the baselines are dev-host
-      # numbers) and, on a timeout kill, the stacks that name the hang.
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: long-boards-diagnostics
-          path: |
-            long-boards-junit.xml
-            .test-hang-stacks/
-          include-hidden-files: true
-          if-no-files-found: ignore
-          retention-days: 7
-
   # macOS: no service-container support, so postgres is absent and the
   # db-tagged tests auto-skip via the conftest probe. This leg covers the
   # db-less suite + platform-specific paths. Nightly only (or
@@ -981,8 +925,8 @@ jobs:
     # Split each Python across two shards within the same cap (td568389).
     # Two shards did not fit either: 2026-11-08..18 shard 1 finished in
     # 49-86 min and shard 2 was cancelled at 90 on 17 legs (54% done on
-    # 11-18, with a long board holding one of three workers — those now
-    # run in `long-boards`). 180 is about twice the slowest finished leg (Reto
+    # 11-18, with a long board holding one of three workers). 180 is about
+    # twice the slowest finished leg (Reto
     # 2026-11-19: "extend timeout so it fits with margin").
     timeout-minutes: 180
     strategy:

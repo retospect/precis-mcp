@@ -12,11 +12,11 @@ Run from the repo root: ``uv run python examples/hexfold/pillar/main.py``
 from __future__ import annotations
 
 import numpy as np
+from precis_se.atomic.generators.sp2 import build_cnt, build_fullerene
 
 import precis_geom.assembly as pga
 from hexfold.sheetnet import strip
 from precis_geom import out
-from precis_se.atomic.generators.sp2 import build_cnt, build_fullerene
 
 
 def main() -> None:

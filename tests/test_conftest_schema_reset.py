@@ -13,7 +13,7 @@ from collections.abc import Iterator
 import psycopg
 import pytest
 
-import tests.conftest as conftest
+import precis.testing.db as conftest
 from precis.store import Store
 
 #: A schema no migration creates, standing in for a future module's own.

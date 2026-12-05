@@ -10,7 +10,7 @@ from __future__ import annotations
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
 
-from tests.conftest import (
+from precis.testing.db import (
     _active_dsn,
     _describe_backends,
     _leaked_backends,

@@ -132,17 +132,6 @@ def test_intercepted_search_paging_spellings_refuse_as_aliases(
     assert "page_size" in out, out
 
 
-def test_cross_kind_search_still_runs_when_args_apply(
-    runtime_with_store: PrecisRuntime,
-) -> None:
-    """The gate fires only on unconsumed keys — a plain fan-out and a
-    tags-only sweep are untouched."""
-    out = runtime_with_store.dispatch("search", {"q": "zz_no_such_token_zz"})
-    assert "[error" not in out, out
-    out = runtime_with_store.dispatch("search", {"tags": ["topic:zz-none"]})
-    assert "[error" not in out, out
-
-
 def test_source_search_refuses_unapplied_keys(
     runtime_with_store: PrecisRuntime,
 ) -> None:
@@ -827,21 +816,6 @@ def test_every_args_passthrough_verb_declares_its_keys() -> None:
         )
 
 
-def test_plugin_handlers_are_discovered() -> None:
-    """Guard: the entry-point scan must actually see the plugin kinds, or
-    the declaration check above passes vacuously for them."""
-    assert {"estimate", "pathway", "se"} <= set(_KIND_CLASS)
-
-
-def test_se_get_keys_are_union_of_view_args() -> None:
-    from precis_se.handler import _GLOBAL_ARGS, _VIEW_ARGS, SeHandler
-
-    # Every view's own inputs plus the display knobs every view accepts
-    # (``prefunits``) — the same two sets ``_vet_view_args`` unions.
-    union: set[str] = set().union(*_VIEW_ARGS.values()) | set(_GLOBAL_ARGS)
-    assert SeHandler.ARGS_KEYS["get"] == union
-
-
 def _se_dispatched_views() -> set[str]:
     """The view names ``SeHandler.get`` actually dispatches, read off the
     AST — every ``v == '…'`` / ``v in (…)`` / ``completion_view`` compare
@@ -875,24 +849,6 @@ def _se_dispatched_views() -> set[str]:
                     if isinstance(e, ast.Constant) and isinstance(e.value, str)
                 )
     return out
-
-
-def test_se_view_tables_agree_with_dispatch() -> None:
-    """gr514467 (+ merged gr514468): the three places that describe the
-    ``get(kind='se')`` view vocabulary — the dispatch itself,
-    :data:`_VIEW_ARGS` (the args-vetting table) and
-    ``SeHandler.spec.views`` (the advertised list) — had drifted:
-    ``view='order'`` was dispatched but unlisted, so its ``args`` were
-    silently dropped, and ~8 dispatched views were missing from
-    ``spec.views``. ``_VIEWS_ALL`` (the unknown-view hint's roster) is
-    held to the same set."""
-    from precis_se.handler import _VIEW_ARGS, _VIEWS_ALL, SeHandler
-
-    dispatched = _se_dispatched_views()
-    assert dispatched == set(_VIEW_ARGS)
-    advertised = dispatched - {""}
-    assert advertised == set(SeHandler.spec.views)
-    assert advertised == set(_VIEWS_ALL)
 
 
 def test_acquire_kwargs_in_args_reach_paper_put(
@@ -1476,3 +1432,14 @@ def test_memory_search_handle_scope_with_under_refuses(
     )
     assert "[error:BadInput]" in out, out
     assert "unknown scope" not in out, out
+
+
+def test_cross_kind_search_still_runs_when_args_apply(
+    runtime_with_store: PrecisRuntime,
+) -> None:
+    """The gate fires only on unconsumed keys — a plain fan-out and a
+    tags-only sweep are untouched."""
+    out = runtime_with_store.dispatch("search", {"q": "zz_no_such_token_zz"})
+    assert "[error" not in out, out
+    out = runtime_with_store.dispatch("search", {"tags": ["topic:zz-none"]})
+    assert "[error" not in out, out

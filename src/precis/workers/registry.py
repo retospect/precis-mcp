@@ -27,10 +27,15 @@ test). Later slices layer capability ``requires``, live ``prio`` from
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Container, Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Any
 
 from precis.utils.llm.router import Tier
+
+log = logging.getLogger(__name__)
 
 
 class ServiceKind(StrEnum):
@@ -831,20 +836,6 @@ SERVICES: tuple[ServiceSpec, ...] = (
         doc_skill="precis-job-help",
     ),
     ServiceSpec(
-        # pcb-guided-place-route Slice 10 tool surface: the enqueued half
-        # of put(kind='pcb', args={'op':'place'}) (and the retired
-        # `autoplace` alias, which enqueues the same job). CPU-bound,
-        # in-process, bounded — no `requires` (unlike embed_batch's
-        # {'embedder'}: nothing here reserves a counted external slot).
-        name="pcb_place",
-        label="PCB place (job)",
-        category="jobs",
-        kind=ServiceKind.JOB,
-        one_line="Placement-only anneal over a pcb design's graph — "
-        'minted by create {"path": "pcb/put", "op": "place"}.',
-        doc_skill="precis-pcb-help",
-    ),
-    ServiceSpec(
         # Fetch + ingest + link one LCSC part's datasheet; minted by
         # put(kind='pcb') for each C-number a board uses that has none.
         # job_inproc, bounded: one <=50 MB fetch + one ingest.
@@ -857,29 +848,10 @@ SERVICES: tuple[ServiceSpec, ...] = (
         doc_skill="precis-pcb-help",
     ),
     ServiceSpec(
-        # me690151 slice 2: answer a pcb
-        # design's open argument notes in place — resolve each question's
-        # handles through precis.pcb.argue, run the real machinery (one
-        # live geometric DRC run + measures + part-pair distances), and
-        # store one origin='proposed' answer note re each question.
-        # job_inproc (bounded in-proc; the MEDIUM-tier router call is
-        # in-process too — never a claude -p subprocess, so no `requires`,
-        # the derived_drain reasoning verbatim).
-        name="pcb_argue",
-        label="PCB argue (job)",
-        category="jobs",
-        kind=ServiceKind.JOB,
-        uses_model=True,
-        cost_sources=("pcb-argue",),
-        one_line="Answer a pcb design's open argument notes in place — "
-        'minted by create {"path": "job/put", "job_type": "pcb_argue", "parent_id": "<pcb>"}.',
-        doc_skill="precis-pcb-help",
-    ),
-    ServiceSpec(
         # Extract a part's datasheet facts (pin table, required externals,
         # conditional tables) into refs.meta.datasheet_facts — one BIG-tier
         # routed call; enqueued at pcb put time next to datasheet_pull
-        # (precis.pcb.datasheets.enqueue_facts — a facts job ahead of its
+        # (precis.vendor.datasheets.enqueue_facts — a facts job ahead of its
         # pull parks until the pull lands), at put(kind='datasheet') time
         # (enqueue_facts_one, parented on the part), or ad-hoc via
         # put(kind='job', job_type='datasheet_facts', parent_id=<pcb>).
@@ -892,21 +864,6 @@ SERVICES: tuple[ServiceSpec, ...] = (
         one_line="One BIG-tier read of a part's datasheet into its fact "
         "block — queued with the pull at pcb or datasheet put time.",
         doc_skill="precis-datasheet-help",
-    ),
-    ServiceSpec(
-        # me692814 slice 7: the re-check pass —
-        # work a design's not-checked/stale pcb-tapeout judgment items, one
-        # fresh-context MEDIUM-tier call each (in-process router, no
-        # `requires`), machine verdicts anchored + quoted.
-        name="pcb_review",
-        label="PCB review (job)",
-        category="jobs",
-        kind=ServiceKind.JOB,
-        uses_model=True,
-        cost_sources=("pcb-review",),
-        one_line="Re-check a pcb design against pcb-tapeout — minted by "
-        'create {"path": "pcb/put", "op": "review"}.',
-        doc_skill="precis-pcb-review-help",
     ),
     ServiceSpec(
         # Fetch an agent-supplied PDF URL into the watch inbox for a paper
@@ -1975,7 +1932,7 @@ SERVICES: tuple[ServiceSpec, ...] = (
     ServiceSpec(
         # gr264357: the JLCPCB catalog ingest, wired at last — prod `parts`
         # was EMPTY because nothing ever called the parsing layer in
-        # precis.pcb.catalog. Same shape as watch_poll/news_poll just
+        # precis.vendor.catalog. Same shape as watch_poll/news_poll just
         # above: no `default_profiles`, so this registers a pass only for
         # a manual/ad-hoc `--only parts_refresh` run. The STANDING trigger
         # is the `parts_refresh` scheduler-lease cadence (workers/
@@ -2224,8 +2181,54 @@ SERVICES: tuple[ServiceSpec, ...] = (
     ),
 )
 
+
 #: Fast lookup by ``name``.
-SERVICES_BY_NAME: dict[str, ServiceSpec] = {s.name: s for s in SERVICES}
+class _ServicesByName(dict[str, "ServiceSpec"]):
+    """``SERVICES_BY_NAME``: the built-in rows, plus the installed plugins' job
+    types' rows, which are added the first time the dict is read. They are not
+    added at import: a plugin's job-type module imports this module (through
+    the executors), so discovering the plugins while this module is being
+    imported meets half-initialised modules and loses job types."""
+
+    def _fill(self) -> None:
+        _ensure_plugin_services()
+
+    def __getitem__(self, key: str) -> ServiceSpec:
+        self._fill()
+        return super().__getitem__(key)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        self._fill()
+        return super().get(key, default)
+
+    def __contains__(self, key: object) -> bool:
+        self._fill()
+        return super().__contains__(key)
+
+    def __iter__(self) -> Iterator[str]:
+        self._fill()
+        return super().__iter__()
+
+    def __len__(self) -> int:
+        self._fill()
+        return super().__len__()
+
+    def keys(self) -> Any:
+        self._fill()
+        return super().keys()
+
+    def values(self) -> Any:
+        self._fill()
+        return super().values()
+
+    def items(self) -> Any:
+        self._fill()
+        return super().items()
+
+
+SERVICES_BY_NAME: dict[str, ServiceSpec] = _ServicesByName(
+    {s.name: s for s in SERVICES}
+)
 
 
 def service_names_for_profile(profile: Profile) -> frozenset[str]:
@@ -2257,6 +2260,85 @@ def agent_specs() -> tuple[ServiceSpec, ...]:
     return tuple(s for s in SERVICES if s.introspect is not None)
 
 
+def plugin_service_rows(
+    specs: Mapping[str, Any], taken: Container[str]
+) -> tuple[ServiceSpec, ...]:
+    """The :class:`ServiceSpec` rows plugin job types declare (their
+    ``JobTypeSpec.service``). A row is kept only when it is a JOB row named
+    like its job type and no built-in row already holds the name."""
+    rows: list[ServiceSpec] = []
+    for name, spec in specs.items():
+        row = getattr(spec, "service", None)
+        if row is None:
+            continue
+        if not isinstance(row, ServiceSpec) or row.name != name:
+            log.warning(
+                "job type %r: its service row is not a ServiceSpec of that name", name
+            )
+            continue
+        if row.kind is not ServiceKind.JOB:
+            log.warning("job type %r: its service row must be kind JOB", name)
+            continue
+        if isinstance(taken, dict):  # read without the lazy fill
+            held = dict.get(taken, name)
+            present = dict.__contains__(taken, name)
+        else:
+            held, present = None, name in taken
+        if held is row:
+            continue  # this very row is already in: a second merge is a no-op
+        if present:
+            log.warning(
+                "job type %r: a built-in service row already has the name", name
+            )
+            continue
+        rows.append(row)
+    return tuple(rows)
+
+
+def merge_plugin_service_rows(specs: Mapping[str, Any]) -> None:
+    """Add the plugin job types' service rows to ``SERVICES_BY_NAME`` (in
+    place, so modules that imported the dict see them) and to the tuple
+    :func:`all_services` returns. Idempotent: the row already present for a
+    name is kept without a warning; only a clash with a *different* row (a
+    built-in's, say) is logged and skipped."""
+    global _PLUGIN_ROWS
+    extra = plugin_service_rows(specs, SERVICES_BY_NAME)
+    if extra:
+        _PLUGIN_ROWS = (*_PLUGIN_ROWS, *extra)
+        dict.update(SERVICES_BY_NAME, {s.name: s for s in extra})
+
+
+#: The plugin rows merged so far (``SERVICES`` itself stays the built-in table).
+_PLUGIN_ROWS: tuple[ServiceSpec, ...] = ()
+_PLUGIN_ROWS_FINAL = False
+_ENSURING = False
+
+
+def _ensure_plugin_services() -> None:
+    """Merge the installed plugins' job-type rows once their discovery has
+    produced a final answer. A re-entrant ask (a plugin module is loading) or
+    a discovery that is not final yet returns without marking itself done, so
+    the next read tries again."""
+    global _PLUGIN_ROWS_FINAL, _ENSURING
+    if _PLUGIN_ROWS_FINAL or _ENSURING:
+        return
+    _ENSURING = True
+    try:
+        from precis.workers import job_types
+
+        merge_plugin_service_rows(job_types._get_plugin_specs())
+        _PLUGIN_ROWS_FINAL = job_types._plugin_discovery_final()
+    finally:
+        _ENSURING = False
+
+
+def all_services() -> tuple[ServiceSpec, ...]:
+    """Every service row: the built-ins (:data:`SERVICES`) then the installed
+    plugins' job-type rows."""
+    _ensure_plugin_services()
+    return (*SERVICES, *_PLUGIN_ROWS)
+
+
 __all__ = [
     "SERVICES",
     "SERVICES_BY_NAME",
@@ -2265,6 +2347,9 @@ __all__ = [
     "ServiceKind",
     "ServiceSpec",
     "agent_specs",
+    "all_services",
     "enable_env_for",
+    "merge_plugin_service_rows",
+    "plugin_service_rows",
     "service_names_for_profile",
 ]

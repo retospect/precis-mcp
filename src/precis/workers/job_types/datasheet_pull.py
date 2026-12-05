@@ -1,7 +1,7 @@
 """``datasheet_pull`` job_type — fetch, ingest and link one part's datasheet.
 
 The enqueued half of the datasheet auto-pull
-(``precis.pcb.datasheets.enqueue_pulls``; ``put(kind='pcb')`` mints one job
+(``precis.vendor.datasheets.enqueue_pulls``; ``put(kind='pcb')`` mints one job
 per C-number its board uses that has no datasheet yet). Steps:
 
 1. **Resolve the URL.** With JLCPCB API credentials, ``component_info`` (its
@@ -62,8 +62,6 @@ from urllib.parse import unquote, urlsplit
 import psycopg
 
 from precis.corpus_layout import corpus_pdf_dest, corpus_roots_from_env
-from precis.pcb.datasheets import datasheet_state
-from precis.pcb.jlc_api import JlcApiClient
 from precis.utils.http import (
     POLICIES,
     RETRY_STATUSES,
@@ -78,6 +76,8 @@ from precis.utils.http import (
 from precis.utils.rate_limit import RateLimited
 from precis.utils.safe_fetch import SsrfBlocked, safe_stream
 from precis.utils.timeutil import now_iso
+from precis.vendor.datasheets import datasheet_state
+from precis.vendor.jlc_api import JlcApiClient
 from precis.workers.job_types import JobTypeSpec
 
 if TYPE_CHECKING:
@@ -124,7 +124,7 @@ _MAGIC_WINDOW = 1024
 
 class _Failed(Exception):
     """A pull failure recorded on the part, not raised to the executor
-    (``precis.pcb.datasheets.is_transient`` says which ones a later put
+    (``precis.vendor.datasheets.is_transient`` says which ones a later put
     retries by itself)."""
 
     def __init__(self, reason: str, detail: str | None = None) -> None:

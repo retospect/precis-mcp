@@ -250,11 +250,7 @@ class Todo(Plugin):
         template: str | None = None,
         gripe_id: int | str | None = None,
         section: str | None = None,
-        board: str | None = None,
         lane: str | None = None,
-        iterations: int | None = None,
-        after: str | None = None,
-        context: str | None = None,
         repo: str | None = None,
         slices: str | list[Any] | None = None,
         glue: str | list[Any] | None = None,
@@ -293,15 +289,11 @@ class Todo(Plugin):
             job_type: Job type stored in meta for dispatching this todo, e.g. "run_slice".
             params: Executor job parameters stored in meta, e.g. {"branch": "main"}.
             template: With mode "plan", required: "gripe-fix", "gripe-fix-direct", "spec-build",
-                "hand-land", "slice-tree", "release-pass", "pr-intake", "pcb-pipeline",
-                "route-loop" or "repo-batch", e.g. "gripe-fix".
+                "hand-land", "slice-tree", "release-pass", "pr-intake" or "repo-batch",
+                e.g. "gripe-fix".
             gripe_id: With template "gripe-fix" or "gripe-fix-direct", the gripe number, e.g. 123.
             section: With template "spec-build" or "slice-tree", the spec section address, e.g. "me731878".
-            board: With template "pcb-pipeline", the board identifier, e.g. "controller".
             lane: Optional, with template "gripe-fix", "gripe-fix-direct" or "spec-build"; pins the build lane, e.g. "build".
-            iterations: With template "route-loop", how many iterations to plan, e.g. 3.
-            after: With template "route-loop", the dependency or start constraint, e.g. "placement".
-            context: With template "route-loop", extra context for the loop, e.g. "use the existing board".
             repo: With template "repo-batch", the repository the slices belong to, e.g. "precis-mcp".
             slices: With template "repo-batch", the existing slice todos to adopt, e.g. ["td122", "td123"].
             glue: With template "repo-batch", the glue work items between slices, e.g. ["integration test"].

@@ -24,7 +24,7 @@ through the JLCPCB Open API, and `search` to a keyword query against JLCPCB's
 public parts listing (the Open API has no keyword search); hits are
 catalogued — a catalog miss does not mean the part doesn't exist. The whole catalog is **JLCPCB-assemblable by
 definition**, so a part you find here can be placed and soldered by the fab.
-This skill feeds the `part` field of a `pcb` component ([[precis-pcb-help]]).
+This skill feeds the `part` field of a board component.
 
 ## Search the catalog — `search {"t": "part", "q": "<q>"}`
 
@@ -134,21 +134,14 @@ create {"path": "memory/link", "id": 42, "target": "part:C25804"}  # any kind wi
   build when opened.
 - `create {"path": "datasheet/edit", "id": "<id>", "part_lcsc": "C25804"}` links the datasheet
   `datasheet-of` the part ([[precis-datasheet-help]]).
-- A `pcb` design that places the part links it on its own: one `contains`
-  edge per board, with the refdes list and qty ([[precis-pcb-help]]).
+- A board design that places the part links it on its own: one `contains`
+  edge per board, with the refdes list and qty.
 
 ## Use it in a design — the auto-stamp
 
-When you give a `pcb` component a `part` C-number, precis **auto-stamps** the
-footprint / height / courtyard from the catalog onto the component, so the
-design stays self-contained even if the catalog later churns:
-
-```python
-create {"path": "pcb/put", "id": "s", "components": [{"refdes": "C1", "label": "100nF 0402", "part": "C1525", "pins": [{"name": "1"}, {"name": "2"}]}]}  # footprint '0402' + height copied from C1525
-```
-
-You can still pass an explicit `footprint`/`height_mm`/`courtyard` to override.
-Real pad geometry (the pin-name→pad map used by the DSN exporter) is fetched
+A board design (the pcb kind, a separate package) **auto-stamps** the
+footprint / height / courtyard from the catalog onto a component that names
+a `part` C-number. Real pad geometry (the pin-name→pad map used by the DSN exporter) is fetched
 lazily from `easyeda2kicad` and cached. Placeholder pads (synthesized when no
 real footprint is cached) are **not fabricable**: the export marks them "do not
 fabricate". Treat them as a gate failure (next section), not a fallback.
@@ -230,8 +223,7 @@ ladder — the top rungs cost nothing, the bottom ones cost board area.
    outside JLC. On the board script its line carries a `supply` record —
    `b.part(..., consign=Consign(mpn=…, mfr=…, lead_time_days=…))` — so it
    stays off the JLCPCB BOM and lands on the design's `consigned.csv`
-   instead; [[precis-pcb-design-flow-help]] §Consigned and non-assembled
-   parts gives the shape and effects, [[precis-pcb-fab-help]] the export.
+   instead.
    Its datasheet still pulls by MPN — `create {"path": "datasheet/put", "mfr_part": "<mfr_part>", "manufacturer": "<manufacturer>", "url": "<url>"}`
    ([[precis-datasheet-help]]).
 
@@ -249,8 +241,7 @@ A shortlist doesn't stay in chat or a todo comment: it becomes a
 candidates with one-line verdicts, the pick and the why, linked
 `derived-from` the facts it rests on and `serves` the requirement. The
 board script's part line cites it `# me<id> (why)`. Template and
-lifecycle (open → decided → superseded; rejects kept):
-[[precis-pcb-design-flow-help]].
+lifecycle (open → decided → superseded; rejects kept).
 
 ## Policy in one line
 
@@ -281,4 +272,3 @@ answering "does C<n> exist?"
 | MCU / module | by part name | module = fewer support parts |
 | LED + resistor | `0603 green LED` | Basic |
 
-See [[precis-decoupling-help]] for *how many* caps and where.

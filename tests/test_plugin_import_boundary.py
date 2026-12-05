@@ -170,6 +170,26 @@ def test_grandfathered_entries_still_violate() -> None:
     assert not stale, f"_GRANDFATHERED is out of date: {stale}"
 
 
+#: Tables of plugins that no longer live in this tree. ``precis_se`` left for
+#: its own package (its 28 migrations moved with it); core migrations must
+#: still never reference these. Names are what its ``CREATE TABLE``s made.
+_OUT_OF_TREE_PLUGIN_TABLES: dict[str, set[str]] = {
+    "precis_se": {
+        "se_blocks",
+        "se_bom",
+        "se_connects",
+        "se_hexfold_catalogue",
+        "se_measures",
+        "se_notes",
+        "se_optics",
+        "se_pockets",
+        "se_ports",
+        "se_rays",
+        "se_topology",
+    }
+}
+
+
 def _tables_by_package() -> dict[str, set[str]]:
     """``{package: {table, ...}}`` from every ``CREATE TABLE`` in each
     package's migrations. Core is keyed as ``precis``."""
@@ -188,6 +208,8 @@ def _tables_by_package() -> dict[str, set[str]]:
             )
         if owned:
             tables[package] = owned
+    for package, owned in _OUT_OF_TREE_PLUGIN_TABLES.items():
+        tables.setdefault(package, set()).update(owned)
     return tables
 
 
@@ -218,7 +240,11 @@ def _sql_boundary_offenders(owner: str, foreign: dict[str, set[str]]) -> list[st
 
 def test_core_sql_does_not_reference_a_plugin_table() -> None:
     tables = _tables_by_package()
-    plugins = {p: t for p, t in tables.items() if p in _plugin_packages()}
+    plugins = {
+        p: t
+        for p, t in tables.items()
+        if p in _plugin_packages() or p in _OUT_OF_TREE_PLUGIN_TABLES
+    }
     assert plugins, "no plugin migrations found — the scan is wrong"
 
     offenders = _sql_boundary_offenders("precis", plugins)

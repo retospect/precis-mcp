@@ -47,15 +47,6 @@ from precis.errors import BadInput, NotFound, Unsupported
 from precis.handlers.paper import _STATUS_MAX_IDS, PaperHandler, _args_truthy
 from precis.ingest.kind_convert import DATASHEET_SUBTYPES as _DATASHEET_SUBTYPES
 from precis.mcpd.verbcall import render_verb
-from precis.pcb import jlc_api
-from precis.pcb._http import VendorError
-from precis.pcb.datasheets import (
-    datasheet_state,
-    datasheet_states,
-    enqueue_facts_one,
-    enqueue_one,
-    pull_in_flight,
-)
 from precis.protocol import ArgsSpec, KindSpec
 from precis.response import Response
 from precis.store.types import Ref
@@ -63,6 +54,15 @@ from precis.utils import handle_registry
 from precis.utils.edit_resolve import normalize_dry_run
 from precis.utils.link_tag_ops import apply_link_ops
 from precis.utils.safe_fetch import SsrfBlocked, assert_public_http_url
+from precis.vendor import jlc_api
+from precis.vendor._http import VendorError
+from precis.vendor.datasheets import (
+    datasheet_state,
+    datasheet_states,
+    enqueue_facts_one,
+    enqueue_one,
+    pull_in_flight,
+)
 
 # Reader views a datasheet supports — paper's enum minus the bibliographic
 # citation-export formats (a datasheet is cited as a part's evidence, not a
@@ -546,7 +546,7 @@ class DatasheetHandler(PaperHandler):
         )
 
     def _resolve_part(self, part: str) -> str:
-        from precis.pcb.catalog import lcsc_id
+        from precis.vendor.catalog import lcsc_id
 
         lcsc = lcsc_id(part)
         if lcsc is not None:
@@ -601,8 +601,8 @@ class DatasheetHandler(PaperHandler):
         shows the pull record plus its linked datasheet, if any.
         """
         from precis.handlers._exclude_closure import resolve_exclude_paper_ids
-        from precis.pcb.catalog import lcsc_id
         from precis.utils.next_block import render_next_section
+        from precis.vendor.catalog import lcsc_id
 
         if isinstance(ids, str):
             ids = [ids]
@@ -961,7 +961,7 @@ class DatasheetHandler(PaperHandler):
                 )
             patch["subtype"] = sub
         if part_lcsc is not None:
-            from precis.pcb.catalog import lcsc_id
+            from precis.vendor.catalog import lcsc_id
 
             # blank clears the field; a bare C-number in any case or a
             # pasted product URL normalises to the canonical ``C<n>``

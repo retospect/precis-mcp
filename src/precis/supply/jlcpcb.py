@@ -1,6 +1,6 @@
 """JLCPCB/LCSC exact lookups — the one vendor whose numbers may persist.
 
-:func:`precis.pcb.jlc_api.live_lookup` already does the live C-number
+:func:`precis.vendor.jlc_api.live_lookup` already does the live C-number
 fetch (``getComponentDetailByCode``), the ``parts`` upsert and the
 five-minute miss cache; this adapter maps that normalized row onto
 :class:`~precis.supply.base.PartRecord` so a ``vendor:`` pull sees one
@@ -29,8 +29,8 @@ from precis.supply.base import (
 from precis.utils.coerce import to_int
 
 if TYPE_CHECKING:
-    from precis.pcb.jlc_api import JlcApiClient
     from precis.store import Store
+    from precis.vendor.jlc_api import JlcApiClient
 
 
 class JlcPcbAdapter:
@@ -68,7 +68,7 @@ class JlcPcbAdapter:
             return (
                 "JLCPCB lookups need a Store — live_lookup upserts the row into `parts`"
             )
-        from precis.pcb.jlc_api import credentials_available
+        from precis.vendor.jlc_api import credentials_available
 
         if not credentials_available(store=self._store):
             return (
@@ -96,8 +96,8 @@ class JlcPcbAdapter:
         why = self.configured()
         if why is not None:
             raise SupplierError("lookup", None, reason=why)
-        from precis.pcb import jlc_api
         from precis.utils.http import VendorError
+        from precis.vendor import jlc_api
 
         client = self._client
         store = self._store
@@ -157,7 +157,7 @@ def _price_breaks(raw: Any) -> tuple[tuple[int, float], ...]:
     (``[{"qFrom": 1, "qTo": 100, "price": 0.0023}]``) and the jlcparts
     text form (``"1-49:0.0204,5000-:0.0108"`` via ``parse_v2_price``)."""
     if isinstance(raw, str):
-        from precis.pcb.catalog import parse_v2_price
+        from precis.vendor.catalog import parse_v2_price
 
         raw = parse_v2_price(raw)
     if not isinstance(raw, list):

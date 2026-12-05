@@ -108,47 +108,10 @@ def _hex_run_failure(tmp_path: Path) -> tuple[RunResult, dict]:
     )
 
 
-#: ``build()`` reuses refdes ``U1`` — the second traced ``b.part``
-#: raises ``PcbBuilderError`` carrying ``diag_refs``/``diag_code``,
-#: which ``_error_entry`` serializes and the adapter folds into the
-#: run-failed Diag (gr522027).
-_PCB_SCRIPT = (
-    "import precis_geom.pcb as pcb\n"
-    "\n"
-    "\n"
-    "def build():\n"
-    "    b = pcb.Board('x')\n"
-    "    b.part('U1')\n"
-    "    b.part('U1')\n"
-)
-
-
-def _pcb_run_failure(tmp_path: Path) -> tuple[RunResult, dict]:
-    """A real board-script failure under ``out.run``: the stamped
-    ``diag_refs``/``diag_code`` ride ``manifest.error`` into the
-    run-failed Diag — ``pcb.builder-error`` with a ``part:`` ref."""
-    import precis_geom.pcb as pcb
-    from precis.pcb import diag as pcb_diag
-
-    mod = load_script(tmp_path, _PCB_SCRIPT)
-    out_dir = tmp_path / "out" / "x"
-    with pytest.raises(pcb.PcbBuilderError), geom_out.run(out_dir, work_root=tmp_path):
-        mod.build()
-    manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
-    trace_doc = trace_schema.loads((out_dir / "trace.json").read_text(encoding="utf-8"))
-    return (
-        pcb_diag.failed_run_result(
-            manifest, trace_doc, run=str(out_dir / "trace.json")
-        ),
-        trace_doc,
-    )
-
-
 #: name → ``(tmp_path -> (RunResult, trace_doc), expected error code)``.
 ADAPTERS = {
     "cad-run-failure": (_cad_run_failure, "cad.run-failed"),
     "hex-run-failure": (_hex_run_failure, "port.unknown"),
-    "pcb-run-failure": (_pcb_run_failure, "pcb.builder-error"),
 }
 
 
@@ -246,45 +209,6 @@ def _cad_probe(tmp_path: Path) -> tuple[Any, str]:
     return run_probe, "atoms"
 
 
-def _pcb_board() -> Any:
-    """A tiny two-part board: U3 declares 3 pins, LED1 ties two nets."""
-    import precis_geom.pcb as geom_pcb
-
-    b = geom_pcb.Board("probe-demo")
-    b.part("U3").declare(1, 2, 3)
-    led = b.part("LED1")
-    led.declare(1, 2)
-    led[1].etype("passive", fmax_hz=0.0, assume="led anode")
-    led[2].etype("passive", fmax_hz=0.0, assume="led cathode")
-    b.net("LED_A").tie(led[1])
-    b.net("LED_K").tie(led[2])
-    return b
-
-
-def _pcb_probe_pads(tmp_path: Path) -> tuple[Any, str]:
-    """The real pcb path: ``pcb.local.probe`` resolves pads_of('U3')
-    against the batch with no op run (gr522028)."""
-    from precis.pcb import local as pcb_local
-
-    board = _pcb_board()
-
-    def run_probe() -> dict[str, Any]:
-        return pcb_local.probe(board, "pads_of('U3')")
-
-    return run_probe, "pads"
-
-
-def _pcb_probe_nets(tmp_path: Path) -> tuple[Any, str]:
-    from precis.pcb.probe import resolver_for
-
-    board = _pcb_board()
-
-    def run_probe() -> dict[str, Any]:
-        return probe("nets:LED_*", resolver=resolver_for(board))
-
-    return run_probe, "nets"
-
-
 def _hex_probe(tmp_path: Path) -> tuple[Any, str]:
     """The real hex path: ``hexfold.probe.probe`` resolves an
     ``atoms:<inst>[…]`` selector against a built net — no op runs
@@ -303,8 +227,6 @@ def _hex_probe(tmp_path: Path) -> tuple[Any, str]:
 PROBES = {
     "cad-pg-object": (_cad_probe, "atoms"),
     "hex-atom-set": (_hex_probe, "atoms"),
-    "pcb-net-pattern": (_pcb_probe_nets, "nets"),
-    "pcb-pads-of": (_pcb_probe_pads, "pads"),
     "toy-adapter": (_toy_probe, "pins"),
 }
 

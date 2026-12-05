@@ -2187,6 +2187,12 @@ def _retry_sleep(attempt: int) -> None:
     time.sleep(random.uniform(0, _RETRY_BASE_S * 2**attempt))
 
 
+#: What a ``get`` says about a ref whose kind this server does not serve
+#: (:meth:`PrecisRuntime._absent_kind_get`). Fixed wording: callers and tests
+#: match it.
+KIND_NOT_INSTALLED_NOTE = "kind not installed on this server; data intact"
+
+
 class DispatchMixin(RuntimeShape):
     """Verb dispatch, kind/handler resolution, and handler invocation."""
 
@@ -4248,6 +4254,11 @@ class DispatchMixin(RuntimeShape):
                 ),
             )
 
+        if verb == "get":
+            absent = self._absent_kind_get(resolved_kind, args)
+            if absent is not None:
+                return absent
+
         try:
             handler = self._resolve_handler(resolved_kind, verb, raw_id=args.get("id"))
             # gr514482: edit(id=[...]) is uniform across kinds — the
@@ -4285,7 +4296,7 @@ class DispatchMixin(RuntimeShape):
         decorative."""
         if resolved_kind == "part":
             return
-        from precis.pcb.catalog import lcsc_id
+        from precis.vendor.catalog import lcsc_id
 
         lcsc = next(
             (
@@ -4718,6 +4729,49 @@ class DispatchMixin(RuntimeShape):
             f"{', '.join(claimants)}> for that kind's own not-found "
             '(which suggests near-misses), or get {"path": "<kind>/get", "id": "/"} '
             "to list its files"
+        )
+
+    def _absent_kind_get(self, kind: str, args: dict[str, Any]) -> Response | None:
+        """``get`` of a ref whose kind has no handler on this server because
+        the plugin that serves it is not installed: the title plus a one-line
+        notice, not an error (the split of pcb and se out of the core: their
+        rows, tables and links stay in the database).
+
+        ``None`` — fall through to the normal path — unless every condition
+        holds: no live handler for ``kind``; the hub holds no verdict for it
+        (a kind that is installed but gated off, or whose plugin failed to
+        import, keeps its own, more specific, refusal); and ``id`` names a
+        live ref of exactly that kind (slug, number or handle). A ref that
+        is not there still raises the usual ``unknown kind``/not-found."""
+        if self.hub.handler_for(kind) is not None or self.store is None:
+            return None
+        if getattr(self.hub, "loadabilities", {}).get(kind) is not None:
+            return None
+        raw = args.get("id")
+        if isinstance(raw, bool) or not isinstance(raw, (int, str)):
+            return None
+        ident: int | str = raw
+        if isinstance(raw, str):
+            text = raw.strip()
+            parsed = handle_registry.parse(text)
+            if parsed is not None and parsed[0] == kind and not parsed[1]:
+                ident = parsed[2]
+            elif text.isdecimal():
+                ident = int(text)
+            else:
+                ident = text
+        try:
+            ref = self.store.get_ref(kind=kind, id=ident)
+        except (PrecisError, ValueError):  # an odd id shape: the normal refusal
+            return None
+        if ref is None:
+            return None
+        title = str(ref.title or ref.slug or ref.id).split("\n", 1)[0]
+        handle = handle_registry.try_format(kind, int(ref.id), chunk=False)
+        head = f"{kind}:{ref.slug or ref.id}" + (f" ({handle})" if handle else "")
+        return Response(
+            body=f"{head} — {title}\n\n{KIND_NOT_INSTALLED_NOTE}",
+            result_count=1,
         )
 
     def _resolve_handler(self, kind: str, verb: str, *, raw_id: Any = None) -> Handler:

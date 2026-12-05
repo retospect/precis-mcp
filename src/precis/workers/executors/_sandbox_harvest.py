@@ -719,16 +719,28 @@ def harvest_out(
                 manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             except (ValueError, UnicodeError):
                 manifest = None
-            if isinstance(manifest, dict) and manifest.get("kind") == "pcb":
+            if isinstance(manifest, dict) and isinstance(manifest.get("kind"), str):
+                # A run manifest names the kind whose design the run produced;
+                # that kind's handler imports it (hook ``import_sandbox_run``,
+                # :class:`precis.protocol.KindHooks`). No hook, no import: the
+                # artifacts are harvested either way.
+                from precis.dispatch import kind_hook
                 from precis.errors import PrecisError
-                from precis.ingest.pcb_workspace import import_pcb_run
 
-                try:
-                    imported = import_pcb_run(store, out_dir, run_job=job_ref_id)
-                except PrecisError as exc:
-                    messages.append(f"PCB run import refused: {exc}")
+                run_kind = str(manifest["kind"])
+                importer = kind_hook(run_kind, "import_sandbox_run")
+                if importer is not None:
+                    try:
+                        imported = importer(store, out_dir, run_job=job_ref_id)
+                    except PrecisError as exc:
+                        messages.append(f"{run_kind} run import refused: {exc}")
+                    else:
+                        messages.append(f"{run_kind} run imported: {imported.body}")
                 else:
-                    messages.append(f"PCB run imported: {imported.body}")
+                    messages.append(
+                        f"{run_kind} run not imported: that kind is not "
+                        "installed on this server"
+                    )
 
     return HarvestResult(
         folder_ref_id=folder.id,

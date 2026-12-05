@@ -46,7 +46,7 @@ from urllib.parse import quote
 
 from ase.data import atomic_numbers
 
-from precis.pcb._http import Policy
+from precis.vendor._http import Policy
 
 #: ``fetch(url) -> (http_status, body_text)``. Raises on transport failure.
 Fetch = Callable[[str], tuple[int, str]]
@@ -889,10 +889,10 @@ def polite_fetch(
     (fail-open without it)."""
     import httpx
 
-    from precis.pcb._http import with_backoff
     from precis.utils import rate_limit
     from precis.utils.http import http_client
     from precis.utils.safe_fetch import safe_get
+    from precis.vendor._http import with_backoff
 
     def fetch(url: str) -> tuple[int, str]:
         if cache:

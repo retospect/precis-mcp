@@ -27,8 +27,8 @@ _SQL = re.compile(
 
 _GRANDFATHERED = frozenset(
     {
-        "claim_render", "design_turn", "env_context", "nav", "pcb_design",
-        "quest_board", "agentlogs", "blocktree_view", "cad",
+        "claim_render", "design_turn", "env_context", "nav",
+        "agentlogs", "cad",
         "clusters", "design", "drafts", "factory", "items", "papers",
         "preview", "refs",
     }

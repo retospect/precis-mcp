@@ -280,7 +280,7 @@ The dimension specs a mint writes (`outer_diameter`, `inner_diameter`,
 **mm**; a fastener row also carries `head_form`, `point_type`,
 `head_angle` and `drive_code` (migration 0163), which are what let the
 fastening pass decide between a counterbore, a 90° countersink and
-nothing at all — see `precis-se-fasten-help`. A countersunk row carries
+nothing at all. A countersunk row carries
 the **theoretical** sharp-cone `head_diameter` and no `head_height`: the
 sink depth is (head Ø − thread Ø)/2 by geometry, and a second
 transcription could only disagree with it — an outside diameter means the same thing on a screw shank, a

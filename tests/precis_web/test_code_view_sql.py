@@ -35,25 +35,25 @@ def _file(store, folder_id: int, path: str, text: str):
 
 
 def test_workspaces_match_design_spelling_and_part_of(store) -> None:
-    design = store.insert_ref(kind="se", slug="foo", title="foo", meta={})
-    other = store.insert_ref(kind="se", slug="bar", title="bar", meta={})
-    by_kind = _folder(store, "se:foo", "by-kind")
+    design = store.insert_ref(kind="cad", slug="foo", title="foo", meta={})
+    other = store.insert_ref(kind="cad", slug="bar", title="bar", meta={})
+    by_kind = _folder(store, "cad:foo", "by-kind")
     by_bare = _folder(store, "foo", "by-bare")  # bare spelling is se-only
     by_link = _folder(store, None, "by-link")
-    _folder(store, "se:bar", "unrelated")
+    _folder(store, "cad:bar", "unrelated")
     unmarked = store.insert_ref(
-        kind="folder", slug=None, title="plain", meta={"design": "se:foo"}
+        kind="folder", slug=None, title="plain", meta={"design": "cad:foo"}
     )
     store.add_link(src_ref_id=by_link.id, dst_ref_id=design.id, relation="part-of")
     _file(store, by_kind.id, "a.py", "x = 1\n")
     assert unmarked.id not in {by_kind.id, by_bare.id, by_link.id}
 
-    out = _workspaces(store, design, "se", None)
-    assert [w["slug"] for w in out] == ["by-kind", "by-bare", "by-link"]
+    out = _workspaces(store, design, "cad", None)
+    assert [w["slug"] for w in out] == ["by-kind", "by-link"]
     assert [f["path"] for f in out[0]["files"]] == ["a.py"]
-    assert out[1]["files"] == [] and out[2]["files"] == []
+    assert out[1]["files"] == []
 
-    assert [w["slug"] for w in _workspaces(store, other, "se", None)] == ["unrelated"]
+    assert [w["slug"] for w in _workspaces(store, other, "cad", None)] == ["unrelated"]
 
 
 def test_bare_design_spelling_is_ignored_for_non_se_kinds(store) -> None:
@@ -63,8 +63,8 @@ def test_bare_design_spelling_is_ignored_for_non_se_kinds(store) -> None:
 
 
 def test_files_sql_orders_by_path_and_skips_retired(store) -> None:
-    design = store.insert_ref(kind="se", slug="foo", title="foo", meta={})
-    folder = _folder(store, "se:foo")
+    design = store.insert_ref(kind="cad", slug="foo", title="foo", meta={})
+    folder = _folder(store, "cad:foo")
     _file(store, folder.id, "b.py", "b = 2\n")
     _file(store, folder.id, "a.py", "a = 1\n")
     gone = _file(store, folder.id, "c.py", "c = 3\n")
@@ -72,6 +72,6 @@ def test_files_sql_orders_by_path_and_skips_retired(store) -> None:
         conn.execute("UPDATE refs SET retired_at = now() WHERE ref_id = %s", (gone.id,))
 
     (ws,) = _workspaces(
-        store, SimpleNamespace(slug="foo", id=design.id, meta={}), "se", None
+        store, SimpleNamespace(slug="foo", id=design.id, meta={}), "cad", None
     )
     assert [f["path"] for f in ws["files"]] == ["a.py", "b.py"]

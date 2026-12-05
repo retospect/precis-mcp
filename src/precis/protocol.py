@@ -828,3 +828,47 @@ _ALL_VERBS: tuple[Verb, ...] = (
     "tag",
     "link",
 )
+
+
+class KindHooks:
+    """The optional methods a plugin's handler may provide for core code that
+    has to ask "the kind that owns X" without importing it.
+
+    Core modules reach these through :func:`precis.dispatch.kind_hook` (one
+    kind) or :func:`precis.dispatch.iter_kind_hooks` (every kind that offers
+    one) — never by importing the plugin. A hook is a ``staticmethod`` (or
+    ``classmethod``) on the handler class, so it can be called with no
+    :class:`~precis.dispatch.Hub`: the callers are an auto-check evaluator, a
+    checklist status derivation, a plan gate, a sandbox harvest, the quest
+    page — code that holds a store, not a hub. Absence is a supported answer:
+    the kind is not installed on this server and the core says so or skips
+    the feature. This class is documentation and a typing aid; nothing
+    inherits from it.
+
+    The hooks the core calls today (all by the ``pcb`` kind):
+
+    - ``checklist_bridge() -> KindBridge`` — the checklist bridge for the
+      kind's targets (fingerprint, live tool checks):
+      :func:`precis.checklist.status.bridge_for`.
+    - ``checklist_default_applies(store, checklist, ref_id) -> bool`` — refines
+      "this checklist is a default for the kind" per target (``pcb-mech-env``
+      applies only to boards that declare flex/fab/environment):
+      :func:`precis.checklist.status.default_applies`.
+    - ``drc_clean_verdict(store, ref_id, *, board) -> (bool, str)`` — the
+      ``drc-clean`` plan gate: open or closed, and why:
+      :func:`precis.plans.gates._drc_clean`.
+    - ``quest_board_panel(store, live_servers) -> dict | None`` and
+      ``quest_board_declares_objectives(quest_meta) -> bool`` — the board panel
+      on a quest page: ``precis_web.routes.refs``.
+    - ``import_sandbox_run(store, out_dir, *, run_job) -> Response`` — import
+      the design a harvested sandbox run produced, selected by the run
+      manifest's ``kind``: ``precis.workers.executors._sandbox_harvest``.
+    - ``auto_check_evaluators() -> {type: evaluator}`` — ``meta.auto_check``
+      evaluators the kind contributes (``placement_legal``, ``route_complete``,
+      ``netlist_drc_clean``):
+      :func:`precis.workers.auto_check_evaluators.evaluators`.
+
+    Store operations are not hooks: a plugin attaches its own with
+    :meth:`precis.store.Store.attach_ops`, and core code that wants one
+    checks ``hasattr(store, "pcb_apply")`` (or goes through a hook above).
+    """

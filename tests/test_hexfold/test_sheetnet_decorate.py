@@ -12,13 +12,7 @@ import pytest
 from hexfold import sheetnet
 from hexfold.build import Net, build
 from hexfold.check import SP3_CC_A, Relaxed, _findings_from_net, _geometry_findings
-from hexfold.report import Profile, Report
-from hexfold.stick import stick
-from precis_se.atomic.generators.hexfold_spec import (
-    HYDROGENATED_TAG,
-    TERMINATED_TAG,
-    _block_from_net,
-)
+from hexfold.report import Profile
 
 _SPEC = "hexfold 0.2\nlattice: element=C sigma=1.42\n\norigin s\ns: sheet(10,10)\n"
 
@@ -88,35 +82,6 @@ def test_counting_residual_is_the_undecorated_nets(sheet: Net) -> None:
     assert before  # the census exists
     for sites in (ring[:5], ring):  # an open arc and a closed band
         assert _euler(sheetnet.decorate(sheet, sites, 1)) == before
-
-
-def test_block_records_hydrogenated_beside_terminated(sheet: Net) -> None:
-    sites = list(_interior_ring(sheet))
-    plain = _block_from_net(
-        sheet, stick(sheet), spec=_SPEC, report=Report(), fidelity="stick"
-    )
-    net = sheetnet.decorate(sheet, sites, [1, -1] * 3)
-    block = _block_from_net(
-        net, stick(net), spec=_SPEC, report=Report(), fidelity="stick"
-    )
-    hyd = block.topology["hydrogenated"]
-    assert hyd["count"] == len(sites)
-    assert hyd["sites"] == sites
-    assert hyd["face"] == [1, -1] * 3
-    assert "hydrogenated" not in plain.topology
-    # the edge caps are the plain block's, not the decoration's
-    for key in ("count", "hosts", "closed", "trimmed", "dropped", "bare"):
-        assert block.topology["terminated"][key] == plain.topology["terminated"][key]
-    assert HYDROGENATED_TAG in block.tags
-    assert TERMINATED_TAG in block.tags
-    assert HYDROGENATED_TAG not in plain.tags
-    # decoration H are bonded C-H pairwise, never the sp2 aromatic order
-    kinds = {
-        k
-        for (i, j, _o, k) in block.bonds
-        if block.elements[i] == "H" or block.elements[j] == "H"
-    }
-    assert kinds == {"pairwise"}
 
 
 def _sp3_codes(net: Net) -> list[str]:

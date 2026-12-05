@@ -44,8 +44,6 @@ from precis.cad.scene import NodeSpec, SceneSpec
 from precis.errors import BadInput
 from precis.structure.scene import Atom
 from precis_geom import extxyz, out, steps, trace, trace_schema
-from precis_geom import pcb as pcbmod
-from precis_se.traceview import Trace, chain_line
 
 pytestmark = pytest.mark.filterwarnings("ignore:steps:UserWarning")
 
@@ -142,11 +140,6 @@ def site_a() -> Any:
     return graft_on(lib("COOH"), "x")
 
 
-def site_b() -> Any:
-    pad = lib("COOH")  # a different parent chain than site_a
-    return graft_on(pad, "x")
-
-
 def _run(fn: Any, *a: Any) -> tuple[Any, dict[str, Any], trace.Tracer]:
     with trace.run(work_root=_WORK_ROOT) as tr:
         res = fn(*a)
@@ -184,42 +177,6 @@ def test_hit_skips_the_function_and_equals_the_fresh_build() -> None:
     assert doc1["run"]["steps"]["hits"] == 0
     assert doc2["run"]["steps"]["hits"] == 3
     assert doc2["run"]["steps"]["rebuilt"] == 0
-
-
-def test_net_built_geom_keeps_its_net_across_a_hit() -> None:
-    """``pga.geom(net)`` carries the Net in ``meta['_net']`` (``mol.cap`` /
-    ``mol.sites`` read it): a hit must restore it, makers remapped, so
-    downstream chemistry behaves as after a fresh build."""
-    import precis_geom.mol as mol
-    from precis_geom.mol import selector
-
-    fresh, _d1, hit, _d2 = _twice(lambda: tube(4, 4, 2, "++++++"))
-    assert CALLS == ["tube"]
-    ref_f, ref_h = fresh.meta["_net"], hit.meta["_net"]
-    assert ref_h is not ref_f and ref_h.net == ref_f.net  # equal Net, own object
-    assert ref_h.scene is hit.scene  # pristine stays pristine (identity)
-    assert selector.net_pristine(hit) is not None
-    assert selector.hyb_map(hit) == selector.hyb_map(fresh)
-    capped_f, capped_h = mol.cap(fresh), mol.cap(hit)
-    assert [a.element for a in capped_h.scene.atoms.values()] == [
-        a.element for a in capped_f.scene.atoms.values()
-    ]
-    assert len(capped_h.scene.atoms) > len(hit.scene.atoms)  # H were added
-    cf = [
-        capped_f.scene.cell.frac_to_cart(a.frac) for a in capped_f.scene.atoms.values()
-    ]
-    ch = [
-        capped_h.scene.cell.frac_to_cart(a.frac) for a in capped_h.scene.atoms.values()
-    ]
-    assert np.allclose(cf, ch, atol=1e-9)
-
-
-def test_net_atom_makers_are_remapped_into_the_live_run() -> None:
-    _f, _d1, hit, doc = _twice(lambda: tube(4, 4, 2, "++++++"))
-    tv = Trace(doc)
-    makers = {a.maker for a in hit.meta["_net"].net.atoms}
-    assert makers and None not in makers
-    assert all(tv.maker_frame(m) is not None for m in makers)
 
 
 def test_hit_frames_carry_step_key_and_hit_flag() -> None:
@@ -393,92 +350,6 @@ def test_run_killed_without_cleanup_resumes(tmp_path: Path) -> None:
 
 
 # ── trace graft + maker remap ────────────────────────────────────────────
-
-
-def _chains(doc: dict[str, Any], g: Any) -> list[str]:
-    """Per atom (in atom order): the rendered root→creator chain."""
-    tv = Trace(doc)
-    out_: list[str] = []
-    for a in g.scene.atoms.values():
-        fr = tv.maker_frame(a.maker)
-        assert fr is not None, f"maker {a.maker} cites no frame"
-        out_.append(chain_line(tv.path(fr), fr))
-    return out_
-
-
-def test_hit_atom_chain_equals_fresh_plus_step_tag() -> None:
-    fresh, doc1, hit, doc2 = _twice(worked_a, 3)
-    c1, c2 = _chains(doc1, fresh), _chains(doc2, hit)
-    assert len(c1) == len(c2) > 50
-    tag = " · step "
-    for a, b in zip(c1, c2, strict=True):
-        assert "(built)" in a or tag not in a  # the step frames are tagged
-        assert b == a.replace("(built)", "(hit)")
-    # at least the cap's own H cites the step.cap frame, tagged as a hit
-    assert any("step.cap" in c and "(hit)" in c for c in c2)
-    # every frame key is unique and every parent present — loads validates
-    trace_schema.loads(trace_schema.dumps(doc2))
-    # identical keys frame for frame
-    assert [f["key"] for f in doc1["frames"]] == [f["key"] for f in doc2["frames"]]
-
-
-def _frame_checks(doc: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Every frame key re-derives from its parent chain: key ==
-    frame_key(parent.key, qual, occ)."""
-    by_key = {f["key"]: f for f in doc["frames"]}
-    for f in doc["frames"]:
-        if f["parent"] is None or f.get("collapsed"):
-            continue
-        assert f["key"] == trace_schema.frame_key(f["parent"], f["qual"], f["occ"])
-        assert f["parent"] in by_key
-    return by_key
-
-
-def test_lib_cached_from_one_call_site_grafts_valid_keys_at_another() -> None:
-    a, doc_a, _ = _run(site_a)
-    assert CALLS == ["lib:COOH", "graft_on:x"]
-    CALLS.clear()
-    b, doc_b, _ = _run(site_b)
-    assert CALLS == []  # both steps hit — lib and graft_on, across call sites
-    # same geometry; only the maker column (run-local ids) may differ
-    assert [x.element for x in b.scene.atoms.values()] == [
-        x.element for x in a.scene.atoms.values()
-    ]
-    by_key = _frame_checks(doc_b)
-    tv = Trace(doc_b)
-    # every atom's maker resolves, and to a frame under site_b's step.lib /
-    # step.graft_on — not under site_a (which does not exist in run b)
-    for atom in b.scene.atoms.values():
-        fr = tv.maker_frame(atom.maker)
-        assert fr is not None
-        path = [f["qual"] for f in tv.path(fr)]
-        assert "test_steps.site_b" in path
-        assert "test_steps.site_a" not in path
-        assert any(q.startswith("step.") for q in path)
-    # the grafted embed frame re-minted under site_b's lib step
-    embed = [f for f in doc_b["frames"] if f["qual"] == "embed"]
-    assert len(embed) == 1
-    ancestors = [f["qual"] for f in tv.path(embed[0])]
-    assert ancestors[-4:] == [
-        "test_steps.site_b",
-        "step.lib",
-        "test_steps.lib",
-        "embed",
-    ]
-
-
-def test_atoms_keep_the_parents_makers_through_a_child_hit() -> None:
-    """``mark`` copies the parent's atoms (parent makers) — after a hit
-    those makers must cite the parent step's frames in THIS run."""
-    _fresh, _doc1, hit, doc2 = _twice(worked_a, 3)
-    tv = Trace(doc2)
-    parent_quals: set[str] = set()
-    for a in hit.scene.atoms.values():
-        fr = tv.maker_frame(a.maker)
-        assert fr is not None
-        parent_quals.update(f["qual"] for f in tv.path(fr))
-    assert "step.tube" in parent_quals  # atoms made inside the tube step
-    assert "step.cap" in parent_quals  # the H made inside cap
 
 
 def test_nested_step_hit_marks_inner_frames_as_hits() -> None:
@@ -685,33 +556,6 @@ def stiffen(spec: Any) -> Any:
     )
 
 
-def plate_run(w: float) -> Any:
-    return stiffen(plate(w, 2))
-
-
-def _macro_bytes(spec: Any, tmp: Path) -> bytes:
-    (tmp / "blocks").mkdir(parents=True, exist_ok=True)
-    rel, _sha = out._write_macro(tmp, "m", spec)
-    return (tmp / rel).read_bytes()
-
-
-def test_cad_spec_step_round_trips_byte_identical(tmp_path: Path) -> None:
-    fresh, _d, _ = _run(plate_run, 40.0)
-    assert CALLS == ["plate", "stiffen"]
-    CALLS.clear()
-    hit, doc, _ = _run(plate_run, 40.0)
-    assert CALLS == []
-    assert _macro_bytes(hit, tmp_path / "h") == _macro_bytes(fresh, tmp_path / "f")
-    assert [n.frame for n in hit.nodes] == [n.frame for n in fresh.nodes]
-    tv = Trace(doc)
-    quals: list[list[str]] = []
-    for n in hit.nodes:
-        fr = tv.maker_frame(n.frame)
-        assert fr is not None
-        quals.append([f["qual"] for f in tv.path(fr)])
-    assert any("step.stiffen" in q for q in quals)
-
-
 def test_dsl_text_step_round_trips() -> None:
     a = dsl_plate(30.0)
     b = dsl_plate(30.0)
@@ -727,87 +571,6 @@ def test_a_mutated_spec_loses_its_stamp() -> None:
     spec.nodes.append(NodeSpec("late", "cut", "cyl:r1h5", "part"))
     stiffen(spec)  # content changed since the step returned it → miss
     assert CALLS == ["plate", "stiffen", "stiffen"]
-
-
-# ── the pcb scale ────────────────────────────────────────────────────────
-
-
-@steps.step
-def board(n: int) -> Any:
-    CALLS.append("board")
-    b = pcbmod.Board("steps-demo", profile="demo", stackup=4)
-    b.net_class("pwr", clearance_mm=0.3)
-    b.role("3v3", voltage=3.3)
-    fp = pcbmod.Footprint(
-        "0603",
-        [
-            pcbmod.pad("1", "rect", -0.8, 0, w=0.9, h=0.9),
-            pcbmod.pad("2", "rect", 0.8, 0, w=0.9, h=0.9),
-        ],
-    )
-    vcc = b.net("VCC", cls="pwr", voltage=3.3)
-    gnd = b.net("GND")
-    for i in range(n):
-        r = b.part(f"R{i + 1}", footprint=fp, value="10k", lcsc=f"C{1000 + i}")
-        r["1"].tag("sig").must_terminate()
-        r["1"].etype(
-            "power_in", max_current_a=0.001, max_voltage_v=3.3, assume="3v3 via 10k"
-        )
-        r["2"].etype(
-            "power_in", max_current_a=0.001, max_voltage_v=3.3, assume="gnd return"
-        )
-        vcc.tie(r["1"])
-        gnd.tie(r["2"], note="return")
-        r.at(5.0 * i, 2.0)
-    u = b.part("U1", value="mcu", pin_swap_groups=[[1, 2]])
-    u.pin(any_of=[1, 2, 3], name="BTN")
-    u.pin_functions({"1": ["GPIO"], "2": ["GPIO", "ADC"]}, source="ds:da1~c2")
-    b.outline(pcbmod.rect(30, 20))
-    b.meta["note"] = "meta survives"
-    return b
-
-
-@steps.step
-def board_plus(b: Any) -> Any:
-    CALLS.append("board_plus")
-    b2 = pcbmod.Board.from_batch(b.to_batch(), b.cache_state())
-    b2.net("EXTRA")
-    return b2
-
-
-def board_run(n: int) -> Any:
-    return board_plus(board(n))
-
-
-def test_board_step_round_trips_byte_identical() -> None:
-    fresh, _d, _ = _run(board_run, 3)
-    assert CALLS == ["board", "board_plus"]
-    CALLS.clear()
-    hit, doc, _ = _run(board_run, 3)
-    assert CALLS == []
-    assert pcbmod.canonical_json(hit.to_batch()) == pcbmod.canonical_json(
-        fresh.to_batch()
-    )
-    # not only the batch: the check (sites included) and the manifest
-    assert hit.check().summary() == fresh.check().summary()
-    assert json.dumps(hit.manifest(), sort_keys=True) == json.dumps(
-        fresh.manifest(), sort_keys=True
-    )
-    # parts/nets keep makers that cite frames of THIS run
-    tv = Trace(doc)
-    for row in hit.to_batch()["components"]:
-        assert tv.maker_frame(row["frame"]) is not None
-    assert hit.slug == fresh.slug == "steps-demo"
-    assert hit._parts["R1"].site == fresh._parts["R1"].site
-
-
-def test_board_to_batch_without_a_tracer_is_unchanged() -> None:
-    b = board(2)  # miss, no tracer: no frame keys in the batch
-    assert all("frame" not in r for r in b.to_batch()["components"])
-    again = board(2)
-    assert pcbmod.canonical_json(again.to_batch()) == pcbmod.canonical_json(
-        b.to_batch()
-    )
 
 
 # ── LRU, backends, ls/load/recipe/clear ──────────────────────────────────
@@ -887,16 +650,6 @@ def test_ls_and_load_and_clear() -> None:
         steps.load("ffffffffffff")
     n = steps.clear()
     assert n >= 2 and steps.ls() == []
-
-
-def test_load_under_a_tracer_grafts_a_load_frame() -> None:
-    g, _d, _ = _run(lambda: lib("COOH"))  # stored with its trace
-    with trace.run(work_root=_WORK_ROOT) as tr:
-        got = steps.load(g.meta["step"])
-        doc = tr.dump()
-    assert "step.load" in [f["qual"] for f in doc["frames"]]
-    tv = Trace(doc)
-    assert all(tv.maker_frame(a.maker) is not None for a in got.scene.atoms.values())
 
 
 def test_recipe_reads_json_beside_the_script(tmp_path: Path) -> None:
@@ -1070,20 +823,6 @@ def test_atomic_hit_is_bit_identical_in_everything_extxyz_drops() -> None:
     assert hit.meta["t"] == (1, 2) and np.array_equal(hit.meta["arr"], np.arange(3.0))
     assert hit.meta["chiral_index"] == [3, 3]
     assert _text(hit) == _text(fresh)
-
-
-def test_import_echo_prints_the_steps_digest_line() -> None:
-    from precis_se.workspace_import import ImportResult, TraceView
-
-    digest = {"hits": 1, "rebuilt": 3, "first_miss": "decorate#0", "wall_saved_s": 4.25}
-    res = ImportResult(
-        design_slug="d",
-        imported=["p"],
-        trace=TraceView(run={"steps": digest}, frames=[]),
-    )
-    assert "steps: 1 hit · 3 rebuilt (from decorate#0) · saved 4.2s" in res.echo()
-    plain = ImportResult(design_slug="d", trace=TraceView(run={}, frames=[]))
-    assert "steps:" not in plain.echo()
 
 
 def test_checkpoint_outlives_a_killed_step_and_is_dropped_on_completion(

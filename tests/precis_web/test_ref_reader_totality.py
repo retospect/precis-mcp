@@ -69,6 +69,9 @@ def test_registered_and_drive_kinds_have_readers(store, tmp_path):
                 conn.execute("SELECT slug, is_numeric FROM kinds").fetchall()
             )
         kinds = set(numeric) | hub.kinds | inventory.kinds | AFFECTED
+        # pcb and se are served by their own packages (not installed here):
+        # their readers are routes of those packages' web plugins.
+        kinds -= {"pcb", "se"} - hub.kinds
         for kind in sorted(kinds):
             # Empty designs are valid reader fixtures; slug readers must be
             # exercised with an actual stored slug, not only generic fallback.

@@ -356,8 +356,7 @@ not geometry — and `cad` joins the cross-kind fan-out `search {"q": "<q>"}`. H
 ## Export — `get {"path": "cad/get", "id": "<slug>", "view": "<scad|stl|3mf|step|density-3mf>"}`
 
 Meshing happens only at export. Set `"file_path": "/abs/out.<ext>"` to
-override the default temporary file. For SIMP infill modifiers see
-[[precis-se-print-help]].
+override the default temporary file.
 
 ```python
 get {"path": "cad/get", "id": "flange", "view": "scad"}  # OpenSCAD source (text; always available)

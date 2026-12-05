@@ -1451,9 +1451,9 @@ def test_classify_pairs_stamps_both_rows_and_the_table_lists_them() -> None:
 
 def test_discovery_tasks_name_no_skill() -> None:
     cases = load_discovery_cases()
-    # Ten families, each mapped to its own help skill.
-    assert len({c.case_id.split("/")[0] for c in cases}) == 10
-    assert len({c.skill for c in cases}) == 10
+    # Nine families, each mapped to its own help skill.
+    assert len({c.case_id.split("/")[0] for c in cases}) == 9
+    assert len({c.skill for c in cases}) == 9
     for case in cases:
         prompt = case.prompt
         assert case.skill not in prompt  # no slug…
@@ -1468,7 +1468,7 @@ def test_each_task_has_two_variants_and_a_fake_that_passes() -> None:
     for case in cases:
         task_id = re.sub(r"-v\d+$", "", case.case_id)
         tasks.setdefault(task_id, []).append(case)
-    assert len(tasks) == 10
+    assert len(tasks) == 9
     for task_id, group in tasks.items():
         assert len(group) == 2, task_id
         assert len({c.prompt for c in group}) == 2, task_id  # distinct wordings
@@ -1518,4 +1518,4 @@ def test_cli_loads_discovery_corpus(tmp_path: Path) -> None:
         assert {r["case_id"] for r in rows} == {
             c.case_id for c in load_discovery_cases()
         }
-        assert len(rows) == 20
+        assert len(rows) == 18

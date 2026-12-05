@@ -3765,14 +3765,9 @@ _SHIP_LINT_STEPS: tuple[str, ...] = (
     " tests/test_outbound_timeout_ratchet.py::test_no_new_unbounded_waits"
     " tests/test_dispatch_args_keys.py::test_verb_body_reads_only_declared_keys"
     " tests/test_dispatch_args_keys.py::test_every_args_passthrough_verb_declares_its_keys"
-    " tests/test_dispatch_args_keys.py::test_se_get_keys_are_union_of_view_args"
-    " tests/test_pcb_dead_exports.py::test_public_function_has_a_production_caller_or_is_known_unwired"
-    " tests/test_pcb_dead_exports.py::test_public_method_or_property_has_a_production_caller_or_is_known_unwired"
-    " tests/test_pcb_dead_exports.py::test_known_unwired_list_has_no_stale_entries"
     " tests/test_baseline_seed_tables.py::test_every_seeded_table_is_classified"
     " tests/test_size_ratchet.py::test_new_fetchable_tables_carry_size_or_are_exempt"
     " tests/test_scheduler_budget_gate.py::test_exactly_the_llm_cadences_are_marked_spending"
-    " tests/workspaces/test_workspace_help.py::test_manifest_key_list_matches_the_vet"
     " tests/test_gate_fast.py::test_every_marked_function_is_listed_in_nightly_tests"
     " tests/test_schema_baseline.py::test_baseline_lag_bounded",
 )

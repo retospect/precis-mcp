@@ -2166,14 +2166,23 @@ class JobHandler(NumericRefHandler):
         ``pcb_place`` job's run artifacts (``summary.txt``,
         ``manifest.json``, ``elites.json``, ``pairs.json``,
         ``pins.json``, ``placement.svg``) plus the route-stage meta, off
-        ``meta.topo_run`` via :meth:`Store.pcb_job_run_files` — the API
+        ``meta.topo_run`` via ``Store.pcb_job_run_files`` (a precis-pcb store op) — the API
         a reporting path reads instead of digging ``refs.meta`` by hand.
         Without ``args`` the view lists each file's name and size plus
         the summary text and route meta; ``args={'file': '<name>'}`
         returns one file's content (JSON re-serialized sorted, text and
         SVG verbatim), capped at :data:`_RUN_FILE_CONTENT_CAP` with a
         note. A job with no ``topo_run`` gets a clear empty answer."""
-        run = self.store.pcb_job_run_files(ref.id)
+        run_files = getattr(self.store, "pcb_job_run_files", None)
+        if run_files is None:
+            return Response(
+                body=(
+                    "view='run-files' reads the artifacts of a pcb_place job; "
+                    "the pcb kind is not installed on this server"
+                ),
+                result_count=0,
+            )
+        run = run_files(ref.id)
         if run is None:
             return Response(
                 body=(

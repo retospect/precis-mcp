@@ -112,6 +112,10 @@ def _se_summaries_bulk(store: Store, ref_ids: list[int]) -> dict[int, dict[str, 
     space for a badge, not a tree. Empty input skips the query."""
     if not ref_ids:
         return {}
+    from precis_web.routes.design import se_tables_present
+
+    if not se_tables_present(store):  # the se plugin is not installed
+        return {}
     sql = """
         SELECT ref_id,
                count(*)                                                AS n_blocks,

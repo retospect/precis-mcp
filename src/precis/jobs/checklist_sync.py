@@ -61,6 +61,16 @@ def _state_key(checklist_name: str) -> str:
     return f"{_KEY_PREFIX}{checklist_name}.sha256"
 
 
+def checklist_dirs() -> list[Path]:
+    """Every directory of shipped checklist definitions: the core's, then the
+    ones installed kind packages contribute (``precis.checklists`` entry
+    points, :mod:`precis.plugin_data`)."""
+    from precis.plugin_data import CHECKLISTS_GROUP, plugin_data_dirs
+
+    core = bundled_checklists_dir()
+    return ([core] if core is not None else []) + plugin_data_dirs(CHECKLISTS_GROUP)
+
+
 def bundled_checklists_dir() -> Path | None:
     """The bundled ``data/checklists/`` directory, or ``None`` if the
     package shipped without it (e.g. a sdist that excluded data)."""
@@ -283,14 +293,17 @@ def sync_all(
         return {"status": "no_store"}
 
     if src_dir is None:
-        src_dir = bundled_checklists_dir()
-    if src_dir is None:
-        return {"status": "no_data", "reason": "bundled checklist dir not found"}
-    src_dir = Path(src_dir)
-    if not src_dir.is_dir():
-        return {"status": "no_data", "reason": f"{src_dir} is not a directory"}
+        dirs = checklist_dirs()
+        if not dirs:
+            return {"status": "no_data", "reason": "bundled checklist dir not found"}
+    else:
+        if not Path(src_dir).is_dir():
+            return {"status": "no_data", "reason": f"{src_dir} is not a directory"}
+        dirs = [Path(src_dir)]
 
-    yaml_files = sorted(src_dir.glob("*.yaml")) + sorted(src_dir.glob("*.yml"))
+    yaml_files = [
+        f for d in dirs for f in sorted(d.glob("*.yaml")) + sorted(d.glob("*.yml"))
+    ]
     if not yaml_files:
         return {"status": "no_data", "reason": "no YAML files in dir"}
 
@@ -365,16 +378,15 @@ def check_drift(store: Any, *, src_dir: Path | None = None) -> list[dict[str, An
     deployed files"). Doctor wiring is a follow-up; this is the function
     + test only for slice 1.
     """
-    if src_dir is None:
-        src_dir = bundled_checklists_dir()
-    if src_dir is None:
-        return []
-    src_dir = Path(src_dir)
-    if not src_dir.is_dir():
+    dirs = checklist_dirs() if src_dir is None else [Path(src_dir)]
+    dirs = [d for d in dirs if d.is_dir()]
+    if not dirs:
         return []
 
     findings: list[dict[str, Any]] = []
-    for path in sorted(src_dir.glob("*.yaml")) + sorted(src_dir.glob("*.yml")):
+    for path in [
+        f for d in dirs for f in sorted(d.glob("*.yaml")) + sorted(d.glob("*.yml"))
+    ]:
         try:
             cf = load_checklist_file(path)
         except ValueError as exc:

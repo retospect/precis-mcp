@@ -28,9 +28,6 @@ What remains here:
   one file below. New specs use the graph shape in `precis-spec-help`.
 - **[`lint-baseline.txt`](./lint-baseline.txt)** — the crowded-prefix
   baseline `scripts/backlog-lint` reads.
-- **[`se-protein-interface-first.md`](./se-protein-interface-first.md)** —
-  one legacy spec file, deliberately not transferred to the graph. It keeps
-  working under the file convention described below.
 - **`llm-judge-reliability-data/`** — the replicate/gold data for the
   LLM-judge reliability measurement, with its scoring scripts.
 

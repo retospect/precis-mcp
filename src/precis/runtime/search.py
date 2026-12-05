@@ -3543,7 +3543,7 @@ class SearchMixin(RuntimeShape):
         # gr485250: a C-number query is almost certainly a part lookup.
         # ``part`` opts out of the cross-kind merge (per-kind TOON table),
         # so the fan-out never even tries it — name the door.
-        from precis.pcb.catalog import lcsc_id
+        from precis.vendor.catalog import lcsc_id
 
         lcsc_q = lcsc_id(q)
         if lcsc_q is not None:

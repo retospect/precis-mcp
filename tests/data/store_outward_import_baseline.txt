@@ -28,7 +28,7 @@ src/precis/store/_mappers.py -> precis.bench
 src/precis/store/_measures_ops.py -> precis.extract
 src/precis/store/_measures_ops.py -> precis.taxonomy
 src/precis/store/_nanopub_ops.py -> precis.nanopub
-src/precis/store/_pcb_ops.py -> precis.pcb
+src/precis/store/_parts_ops.py -> precis.vendor
 src/precis/store/_refs_ops.py -> precis.filing_origin
 src/precis/store/_refs_ops.py -> precis.hints
 src/precis/store/_refs_ops.py -> precis.identity

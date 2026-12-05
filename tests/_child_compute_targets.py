@@ -77,7 +77,6 @@ def relax_child_emt_xtb(*args: Any) -> Any:
     (the wheel is absent on the Mac), the same stub the in-process tests
     used."""
     from ase.calculators.emt import EMT
-
     from precis_se import hexfold_relax_job
 
     fake = types.ModuleType("tblite.ase")

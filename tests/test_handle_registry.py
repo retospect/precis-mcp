@@ -454,28 +454,3 @@ def test_every_registered_kind_is_coded_or_codeless(
             "not in CODELESS_KINDS — add a record code, or add it to "
             "CODELESS_KINDS if it's a provider/stateless/live-adapter kind"
         )
-
-
-def test_all_four_plugin_codes_plus_new_kinds_are_pairwise_distinct() -> None:
-    """Belt-and-suspenders collision check across every registered
-    ``precis.handle_codes`` plugin (pyproject.toml) plus the built-ins —
-    ``_load_plugin_codes`` already drops a colliding plugin code silently
-    (logging a warning), so this asserts nothing was actually dropped."""
-    from precis_bio import handles as bio_handles
-    from precis_chem import handles as chem_handles
-    from precis_estimate import handles as estimate_handles
-    from precis_pathway import handles as pathway_handles
-    from precis_se import handles as se_handles
-
-    plugin_modules = (
-        pathway_handles,
-        estimate_handles,
-        se_handles,
-        chem_handles,
-        bio_handles,
-    )
-    all_codes = [*hr.KIND_CODES.values(), *hr.CHUNK_CODES.values()]
-    for mod in plugin_modules:
-        all_codes.extend(mod.RECORD_CODES.values())
-        all_codes.extend(mod.CHUNK_CODES.values())
-    assert len(all_codes) == len(set(all_codes)), "duplicate handle code"

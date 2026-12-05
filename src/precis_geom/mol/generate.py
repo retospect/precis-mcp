@@ -6,7 +6,8 @@ generators as cached steps (molecular-workspace-code slice 5).
   as one step returning a Geom (its ``meta['_net']`` rides in the cache
   entry, so ``mol.cap`` / ``mol.sites`` keep the Net path after a hit).
 - :func:`generate` — one generic wrapper over the generator registry
-  (``precis_se.atomic.generators.GENERATORS``) for ``hexfold_scene``,
+  (the se package's ``GENERATORS``, registered through
+  :mod:`precis_geom.mol._generators`) for ``hexfold_scene``,
   ``cnt``, ``fullerene`` and ``cyclodextrin``: the params dict goes to the
   generator, the :class:`GeneratedBlock` comes back as a Geom — atoms with
   the generator's hybridization and bond kinds, one port per
@@ -75,14 +76,16 @@ def generate(name: str, **params: Any) -> Geom:
             next="pick one of the options; other generators (cone, tpms, "
             "smooth_drum, …) run through the structure 'generate' op",
         )
-    from precis_se.atomic.generators import GENERATORS, GeneratorError
+    from precis_geom.mol import _generators
 
+    generator_error = _generators.generator_error()
     try:
-        block = GENERATORS[name](copy.deepcopy(params))
-    except GeneratorError as exc:
+        block = _generators.generators()[name](copy.deepcopy(params))
+    except generator_error as exc:
         raise BadInput(
             f"mol.generate({name!r}): {exc}",
-            next=exc.fix or f"fix the {name} params the message names",
+            next=getattr(exc, "fix", None)
+            or f"fix the {name} params the message names",
         ) from exc
     if block.dry_run or not block.elements:
         raise BadInput(

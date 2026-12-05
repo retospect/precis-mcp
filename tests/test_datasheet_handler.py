@@ -146,7 +146,7 @@ def test_datasheet_put_ssrf_refusal_carries_next(store: Store) -> None:
 
 
 def _catalog_row(n: int) -> dict[str, object]:
-    from precis.pcb import catalog
+    from precis.vendor import catalog
 
     row = catalog.normalize_jlcparts_row(
         {
@@ -171,8 +171,8 @@ def test_put_stub_mints_linked_bodiless_datasheet(
     titled ``<mfr> <mfr_part>``, slugged ``<mfr>_<MPN>`` (the gr519904
     ruling), already linked ``datasheet-of`` the part's lazy ref — no
     pull, no facts job."""
-    from precis.pcb.datasheets import datasheet_state
     from precis.utils import handle_registry
+    from precis.vendor.datasheets import datasheet_state
 
     store.parts_import([_catalog_row(25900)])
     out = runtime_with_store.dispatch(
@@ -552,7 +552,7 @@ def test_datasheet_states_prefers_canonical_subtype(store: Store) -> None:
             (manual,),
         )
         conn.commit()
-    from precis.pcb.datasheets import datasheet_state
+    from precis.vendor.datasheets import datasheet_state
 
     assert datasheet_state(store, "C2895249")["datasheet"] == (manual, "refman")
 
@@ -814,7 +814,7 @@ def test_datasheet_states_tie_goes_to_newest_link(store: Store) -> None:
             (newer,),
         )
         conn.commit()
-    from precis.pcb.datasheets import datasheet_state
+    from precis.vendor.datasheets import datasheet_state
 
     # 'older' holds the newer link — recency beats the lower ref_id.
     assert datasheet_state(store, "C25804")["datasheet"] == (older, "olderds")
@@ -851,7 +851,7 @@ def test_datasheet_states_stub_never_primary(store: Store) -> None:
             (stub,),
         )
         conn.commit()
-    from precis.pcb.datasheets import datasheet_state
+    from precis.vendor.datasheets import datasheet_state
 
     assert datasheet_state(store, "C25804")["datasheet"] == (filled, "filledds")
 

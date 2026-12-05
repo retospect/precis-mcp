@@ -15,7 +15,7 @@ from typing import Any, cast
 
 import pytest
 
-import tests.conftest as conftest
+import precis.testing.db as conftest
 
 
 def _item(db: bool) -> SimpleNamespace:

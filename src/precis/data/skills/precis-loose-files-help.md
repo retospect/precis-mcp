@@ -38,7 +38,7 @@ its home. When emptying a directory, every file leaves it or is gripe'd.**
 | research answers (Perplexity) | the `perplexity-research` / `perplexity-reasoning` cache, read through the kind | never dump answers to files |
 | a decision with rationale | `memory` (tag `decision`) linked to what it decides | |
 | a durable fact with one source chunk | `finding` with `cited_in` | |
-| an ad-hoc analysis script for a design | the design's workspace (`precis-workspace-help`) | |
+| an ad-hoc analysis script for a design | the design's workspace | |
 | scratch you will delete within the hour | the worktree's `scratch/` (gitignored, survives reboot) | never `/tmp` |
 
 ## No home? Gripe the gap, then the meta-gripe

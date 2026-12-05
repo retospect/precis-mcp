@@ -138,11 +138,6 @@ ordinary conversion. Paid tools cache automatically (`precis-cache`).
 | `.tex` file store | `tex` kind (section-aware blocks) | `precis-tex-help` |
 | Parametric solid model | `cad` kind (node-list, analytic probes) | `precis-cad-help` |
 | Atomistic cell + bonds | `structure` kind (DFT ladder) | `precis-structure-help` |
-| Molecular-machine block tree (rotaxane, motor) | `se` kind with `"mode": "atomic"` (blocks, ports, connects, threading, `bind_structure` into a `structure` design) | `precis-se-help` |
-| Turn an `se` block into a printed part (STL/3MF) | `realize` (mint the cad implementation) → `view='print'` (build orientation, process DRC, export) → `view='fab'` (the whole design's fabrication plan) | `precis-se-print-help` |
-| Check a design's fit/interference | `get {"path": "se/get", "id": "<id>", "view": "fit"}` — mesh check on real cad; `"recompute": true` forces live, else the stored import report + new/cleared diff | `precis-se-fit-help` |
-| PCB netlist + placement | `pcb` kind + `part` / `datasheet` | `precis-pcb-help` |
-| PCB requirements → fab (record why a part was chosen, budgets, BOM home) | `memory` selection records + the `pcb` kind — the 11-step flow | `precis-pcb-design-flow-help` |
 
 ## Authoring artifacts — materials, components, reactions
 

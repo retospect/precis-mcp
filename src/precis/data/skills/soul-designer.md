@@ -29,9 +29,7 @@ claiming it.
 
 | Goal | Skill |
 |---|---|
-| Model a physical system | [[precis-se-help]] |
 | Construct or inspect solid geometry | [[precis-cad-help]] |
-| Design an electronic board | [[precis-pcb-help]] |
 
 ## See also
 

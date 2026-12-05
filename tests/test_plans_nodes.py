@@ -32,7 +32,7 @@ GENERATE = {"role": "slicer", "from": "docs/backlog/x.md#Section"}
     [
         ({"op": "plan_tick"}, "task"),
         ({"op": "run_slice"}, "task"),  # pending name, td542094
-        ({"op": {"type": "pcb_place", "params": {"board": 1}}}, "task"),
+        ({"op": {"type": "embed_batch", "params": {"board": 1}}}, "task"),
         ({"op": {"type": "plan_tick"}}, "task"),
         ({"auto_close": True}, "phase"),
         ({"gate": GATE_SHA}, "gate"),
@@ -42,7 +42,7 @@ GENERATE = {"role": "slicer", "from": "docs/backlog/x.md#Section"}
         ({"gate": GATE_TS}, "gate"),
         ({"gate": GATE_DRC}, "gate"),
         ({"loop": LOOP}, "loop"),
-        ({"loop": {**LOOP, "until": GATE_DRC, "body": "pcb-fix"}}, "loop"),
+        ({"loop": {**LOOP, "until": GATE_DRC, "body": "release-fix"}}, "loop"),
         ({"loop": {**LOOP, "count": 0}}, "loop"),  # the tick's iteration count
         ({"loop": {**LOOP, "count": 2}}, "loop"),
         # the exhausted-loop ruling ask the tick stamps (td573809)

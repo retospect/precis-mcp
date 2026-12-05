@@ -45,6 +45,14 @@ class KindsMixin:
 
     pool: Any
 
+    def relation_exists(self, name: str) -> bool:
+        """Whether table ``name`` exists in this database. A kind that ships
+        as its own package creates its tables with its own migrations, so a
+        core page that reads one asks first."""
+        with self.pool.connection() as conn:
+            row = conn.execute("SELECT to_regclass(%s) IS NOT NULL", (name,)).fetchone()
+        return bool(row and row[0])
+
     def upsert_kind_providers(
         self,
         specs: list[Any],

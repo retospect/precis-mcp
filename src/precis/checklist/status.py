@@ -87,36 +87,39 @@ class ItemStatus:
 
 
 def bridge_for(kind: str) -> KindBridge | None:
-    """The bridge registered for a ref kind, or ``None``. Imported lazily
-    so this module stays import-light for the evaluator."""
-    if kind == "pcb":
-        from precis.checklist.pcb import PcbBridge
-
-        return PcbBridge()
+    """The bridge registered for a ref kind, or ``None``. ``memory`` is the
+    core's own; any other kind supplies its bridge through its handler's
+    ``checklist_bridge()`` hook (:class:`precis.protocol.KindHooks`), so a
+    kind that is not installed has no bridge and its checklist targets fall
+    back to the caller-supplied opaque fingerprint."""
     if kind == "memory":
         from precis.checklist.memory import MemoryBridge
 
         return MemoryBridge()
-    return None
+    from precis.dispatch import kind_hook
+
+    hook = kind_hook(kind, "checklist_bridge")
+    return hook() if hook is not None else None
 
 
 def default_applies(
     store: Any, checklist: dict[str, Any], kind: str | None, ref_id: int
 ) -> bool:
-    """Kind defaults, with the pcb mechanical checklist's declaration gate.
+    """Kind defaults, with the kind's own declaration gate.
 
     Explicit assignments remain authoritative. This predicate is shared by
-    listing, status and review so a rigid board never acquires a hidden gate.
+    listing, status and review so a rigid board never acquires a hidden gate:
+    a kind's handler may refine a default through its
+    ``checklist_default_applies(store, checklist, ref_id)`` hook (pcb uses it
+    for the conditional ``pcb-mech-env`` checklist).
     """
     if kind not in (checklist.get("default_for") or []):
         return False
-    if kind == "pcb" and checklist["name"] == "pcb-mech-env":
-        from precis.checklist.pcb import mech_env_applies
+    from precis.dispatch import kind_hook
 
-        graph = store.pcb_graph(ref_id)
-        if mech_env_applies(graph):
-            return True
-        return mech_env_applies({**graph, "features": store.pcb_features_list(ref_id)})
+    refine = kind_hook(kind, "checklist_default_applies") if kind else None
+    if refine is not None:
+        return bool(refine(store, checklist, ref_id))
     return True
 
 

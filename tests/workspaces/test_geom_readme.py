@@ -34,13 +34,9 @@ def test_readme_python_blocks_execute(tmp_path: Path, monkeypatch) -> None:
     # least one ```python block exists (an empty match list fails them).
     src = "\n".join(body for kind, body in blocks if kind == "python")
     for anchor in (
-        "mod.build()",  # load and build a board main.py
-        "b.nets_of(",  # netlist queries
-        "b.check()",  # offline L0 check
-        "b.shape().fits(",  # mechanical fit against an enclosure
         "trace.run(",  # construction tracing
         "tr.dump()",  # trace document
-        'out.run("blinky")',  # importer-layout run record
+        'out.run("hexprism")',  # importer-layout run record
         "prism_tube(",  # hexfold atomic builder
         'o.block("prism"',  # geometry written under scratch/out/
     ):

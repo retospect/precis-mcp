@@ -142,6 +142,7 @@ def test_dry_call_routes_flat_keys_like_the_host() -> None:
     assert top_get == {"id": "ma_alpha", "extent": "fisheye"}
 
 
+@pytest.mark.needs_kind("pcb")  # no other handler reads `meta` from args
 def test_dry_call_refuses_a_flat_key_that_collides_with_a_core_parameter() -> None:
     # pcb put reads `meta` from args, but a flat `meta` is the core put's own
     # parameter and would go top-level

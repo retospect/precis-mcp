@@ -4,5 +4,11 @@
     "verb": "get",
     "finding": true,
     "reason": "A kindless old get(id=\"dc12+1\") is refused BadInput (missing kind); its translation names draft/get, which the handler answers NotFound."
+  },
+  {
+    "kind": "checklist",
+    "verb": "get",
+    "finding": true,
+    "reason": "precis-checklist-help's example target 'pcb:sensor-node' names the pcb kind, which precis-pcb serves; the core alone cannot resolve it (phase 2 of the split rewrites the example)."
   }
 ]

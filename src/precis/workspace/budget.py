@@ -50,6 +50,12 @@ def publish(
 
     pref = None
     if nets:
+        if not hasattr(store, "pcb_apply"):
+            raise BadInput(
+                "publishing rail currents onto a pcb needs the pcb kind, "
+                "which is not installed on this server",
+                next="publish the tables only (nets={}), or install precis-pcb",
+            )
         pref = store.get_ref(kind="pcb", id=pcb)
         if pref is None:
             raise BadInput(

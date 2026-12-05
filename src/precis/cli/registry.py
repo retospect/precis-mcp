@@ -102,12 +102,6 @@ COMMANDS: tuple[Command, ...] = (
     _c("schema-doc", "schema_doc", "Generate a Mermaid ER diagram of the DB schema."),
     _c("secret", "secret", "Manage the DB secrets vault."),
     _c("nanopub", "nanopub", "Mint, sign, anchor and audit claim nanopubs."),
-    _c("pcb", "pcb", "PCB board import and catalog maintenance."),
-    _c(
-        "door",
-        "door",
-        "Upload a file through a signed precis_web door (pcb batch JSON).",
-    ),
     _c(
         "structure",
         "structure",

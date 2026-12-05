@@ -39,7 +39,6 @@ reopen three-hop search to implement the preference.
 |---|---|
 | Find the right procedure | [[precis-search-help]] § "Find the right skill for a task" |
 | Read a focused object and its context | [[precis-fisheye-help]] § "One door" |
-| Work through explicit code | [[precis-workspace-help]] |
 
 ## See also
 

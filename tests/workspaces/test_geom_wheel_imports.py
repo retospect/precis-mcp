@@ -4,18 +4,15 @@
 package — only what the shipped modules use. Anything beyond the
 allow-list below (``precis.store``, ``precis.utils.http``,
 ``precis.handlers`` …) would drag the DB stack into a ``--network none``
-container. ``precis_se`` is partial the same way: the scene generators
-plus ``atomic/surface_target``, with a stub ``precis_se/__init__.py``
-(``packaging/geom/precis_se/``) standing in for the real one, which
-imports ``SeHandler`` and the DB stack. Walks the shipped sources with
-``ast`` — no wheel build, no imports — like
+container. The pcb Board and the se structure generators are not in this
+wheel: they ship with the precis-pcb and precis-se packages. Walks the
+shipped sources with ``ast`` — no wheel build, no imports — like
 ``test_hexfold_import_boundary`` but relative-import-aware.
 """
 
 from __future__ import annotations
 
 import ast
-import importlib
 import os
 import shutil
 import subprocess
@@ -42,14 +39,8 @@ _WHEEL = tomllib.loads(_GEOM_TOML.read_text(encoding="utf-8"))["tool"]["hatch"][
 #: the scan wasn't even looking at passed silently (gr514168).
 _WHEEL_TOPS = {dest.split("/")[0] for dest in _WHEEL["force-include"].values()}
 
-#: The wheel's ``precis_se/__init__.py``: the stub under packaging/,
-#: not ``src/precis_se/__init__.py`` (that one imports ``SeHandler``
-#: and the DB stack).
-_SE_STUB = _ROOT / "packaging" / "geom" / "precis_se" / "__init__.py"
-
 #: Repo source path → wheel destination, from the force-include map —
-#: keys resolve against ``packaging/geom`` so shipped sources outside
-#: ``src/`` (the stub) map to where they actually install.
+#: keys resolve against ``packaging/geom``.
 _SRC_TO_WHEEL = {
     (_GEOM_TOML.parent / k).resolve(): dest
     for k, dest in _WHEEL["force-include"].items()
@@ -67,8 +58,6 @@ _SHIPPED_DIRS = [
     _SRC / "precis" / "cad",
     _SRC / "precis" / "structsolve",
     _SRC / "precis" / "structure",
-    _SRC / "precis_se" / "atomic" / "generators",
-    _SRC / "precis" / "pcb",
     _SRC / "precis" / "format",
 ]
 
@@ -80,56 +69,25 @@ _SHIPPED_FILES = [
     _SRC / "precis" / "fit_classes.py",
     _SRC / "precis" / "utils" / "__init__.py",
     _SRC / "precis" / "utils" / "units.py",
-    _SRC / "precis_se" / "atomic" / "__init__.py",
-    _SRC / "precis_se" / "atomic" / "surface_target.py",
-    #: The wheel's ``precis_se/__init__.py`` is the stub under packaging/,
-    #: not ``src/precis_se/__init__.py`` (that one imports ``SeHandler``).
-    _SE_STUB,
     _SRC / "precis" / "utils" / "text.py",
     _SRC / "precis" / "utils" / "coerce.py",
     _SRC / "precis" / "utils" / "callform.py",
 ]
 
-#: Excluded inside a shipped dir (fetch paths, dead under --network none;
-#: and, for ``precis/pcb``, the store/network/server-side modules the
-#: ``[pcb-kernel]`` slice of the wheel never carries — see
-#: ``packaging/geom/pyproject.toml``'s exclude list, which must name the
-#: same set).
+#: Excluded inside a shipped dir (fetch paths, dead under --network none).
 #: ``precis/format/table_lens.py`` is server-side paging (builds a
-#: ``precis.response.Response``); nothing in the wheel imports it.
+#: ``precis.response.Response``); nothing in the wheel imports it. These
+#: must be the same set as ``packaging/geom/pyproject.toml``'s exclude list.
 _EXCLUDED = {
     _SRC / "precis" / "structure" / "importers",
     _SRC / "precis" / "format" / "table_lens.py",
-} | {
-    _SRC / "precis" / "pcb" / name
-    for name in (
-        "_http.py",
-        "argue.py",
-        "catalog.py",
-        "check_run.py",
-        "datasheet_facts.py",
-        "datasheets.py",
-        "easyeda.py",
-        "footprint.py",
-        "jlc_api.py",
-        "jlc_library.py",
-        "jlc_order.py",
-        "review.py",
-        "run_record.py",
-        "session_store.py",
-        "snapshot.py",
-    )
 }
 
 #: What wheel code may import (the wheel itself + its declared deps).
-#: ``precis_se.atomic`` is NOT allowed wholesale — the shipped slice is
-#: generators + surface_target; bind/apply/generate (the store-aware
-#: modules) must never be reachable from wheel code.
 _ALLOW = (
     "precis.cad",
     "precis.structsolve",
     "precis.structure",
-    "precis.pcb",
     "precis.format",
     "precis.errors",
     "precis.finding_id",
@@ -146,8 +104,6 @@ _ALLOW = (
     "precis_ws",
     "hexfold",
     "precis_surface",
-    "precis_se.atomic.generators",
-    "precis_se.atomic.surface_target",
 )
 
 #: Wheel packages that are precis.* — a `precis.` import not under _ALLOW
@@ -179,8 +135,7 @@ def _resolve(path: Path, node: ast.ImportFrom) -> str:
 
     Relative imports resolve against the file's location *inside the
     wheel*, not its repo path — a shipped source outside ``src/`` (the
-    ``packaging/geom`` ``precis_se`` stub, installed as
-    ``precis_se/__init__.py``) would otherwise crash on
+    force-include entry mapped to another name) would otherwise crash on
     ``relative_to(_SRC)`` (gr514169)."""
     if node.level == 0:
         return node.module or ""
@@ -201,12 +156,8 @@ def _is_allowed(mod: str) -> bool:
 
 
 def _module_source(mod: str) -> Path | None:
-    """The repo file a wheel-visible module name resolves to — the
-    packaging stub for ``precis_se`` itself (the real
-    ``src/precis_se/__init__.py`` is not shipped), else the ``src/``
-    file; ``None`` for symbols and nonexistent modules."""
-    if mod == "precis_se":
-        return _SE_STUB
+    """The repo file a wheel-visible module name resolves to, else
+    ``None`` for symbols and nonexistent modules."""
     parts = mod.split(".")
     for cand in (
         _SRC.joinpath(*parts).with_suffix(".py"),
@@ -230,11 +181,9 @@ def test_pyproject_lists_the_shipped_set() -> None:
     """The force-include map must name exactly the shipped dirs/files —
     a drift between it and this test silently widens the wheel.
 
-    Keys are relative to ``packaging/geom``: a source inside it (the
-    ``precis_se`` stub) takes a plain project-relative key, everything
-    else ``../../…``. Asserting the keys as map keys, not substrings —
-    a uniform ``../../`` prefix leaves the project dir and re-enters it
-    (gr514167), and the stub's wheel target would hide that."""
+    Keys are relative to ``packaging/geom`` (``../../…``). Asserting the
+    keys as map keys, not substrings — a uniform ``../../`` prefix leaves
+    the project dir and re-enters it (gr514167)."""
     includes = _WHEEL["force-include"]
     for p in [*_SHIPPED_DIRS, *_SHIPPED_FILES]:
         key = os.path.relpath(p, _GEOM_TOML.parent)
@@ -275,8 +224,7 @@ def test_wheel_import_graph() -> None:
                     continue
                 # The allow-list is a prefix gate; the wheel must also
                 # *contain* the module. A lazy in-function import of an
-                # allowed-but-unshipped file (gr514166:
-                # precis_se.atomic.surface_target) still raises
+                # allowed-but-unshipped file (gr514166) still raises
                 # ModuleNotFoundError at call time — the same hole a
                 # static scan misses when it only reads module-level
                 # imports.
@@ -299,8 +247,7 @@ def test_wheel_import_graph() -> None:
 
 def test_site_enumeration_ships_and_stays_db_free() -> None:
     """molecular-workspace-code slice 2: the pure site enumeration lives in
-    ``precis.structure.sites`` (not ``precis_se.atomic.sites``, whose
-    handler imports cannot ship), is inside the wheel's ``precis/structure``
+    ``precis.structure.sites``, is inside the wheel's ``precis/structure``
     tree, and imports only numpy/scipy and the carved ``precis.structure``."""
     sites = _SRC / "precis" / "structure" / "sites.py"
     assert sites in _iter_files() and _is_shipped(sites)
@@ -315,18 +262,12 @@ def test_site_enumeration_ships_and_stays_db_free() -> None:
     first_party = {m for m in seen if m.split(".")[0] in _WHEEL_TOPS}
     assert first_party == {"precis.structure"}, first_party
     assert all(_is_allowed(m) for m in first_party)
-    # the view renderer (not shipped) is the caller, never the other way round
-    assert _module_source("precis_se.atomic.sites") is not None
-    assert not _is_shipped(_SRC / "precis_se" / "atomic" / "sites.py")
 
 
 def test_wheel_is_dependency_light() -> None:
     """Module-level third-party imports stay inside the declared deps —
     everything heavier (torch/OCP/tblite/httpx) must stay lazy."""
-    # ``shapely`` is the pcb-kernel extra's one declared dep — declared,
-    # albeit optional, so module-level use is honest (a base install
-    # without the extra hits it only on a kernel path).
-    deps = {"numpy", "numba", "ase", "rdkit", "pint", "manifold3d", "scipy", "shapely"}
+    deps = {"numpy", "numba", "ase", "rdkit", "pint", "manifold3d", "scipy"}
     import sys
 
     stdlib = sys.stdlib_module_names
@@ -350,97 +291,38 @@ def test_wheel_is_dependency_light() -> None:
 
 
 def test_resolve_relative_import_against_wheel_location() -> None:
-    """gr514169: a relative import in a shipped source outside ``src/``
-    resolves against where it installs in the wheel — the ``precis_se``
-    stub installs as ``precis_se/__init__.py``, so ``from . import
-    atomic`` there names ``precis_se``, not a ``relative_to`` crash."""
-    node = ast.parse("from . import atomic").body[0]
+    """gr514169: a relative import resolves against where the file installs
+    in the wheel (the force-include map), not against its repo path."""
+    node = ast.parse("from . import cad").body[0]
     assert isinstance(node, ast.ImportFrom)
-    assert _resolve(_SE_STUB, node) == "precis_se"
-
-    node = ast.parse("from .surface_target import decode_target").body[0]
-    assert isinstance(node, ast.ImportFrom)
-    assert (
-        _resolve(_SRC / "precis_se" / "atomic" / "__init__.py", node)
-        == "precis_se.atomic.surface_target"
-    )
+    path = _SRC / "precis" / "structure" / "sites.py"
+    assert _resolve(path, node) == "precis.structure"
 
 
 def test_imports_must_resolve_into_the_shipped_set() -> None:
     """gr514166: the allow-list is a prefix gate, not a contents check —
-    an allowed-but-unshipped import (the ``surface_target`` hole:
-    imported lazily but unconditionally, so a wheel without the file
-    still raises ``ModuleNotFoundError`` at call time) must flag."""
-    # The stub, not the real src/precis_se/__init__.py, is what
-    # ``import precis_se`` resolves inside the wheel.
-    assert _module_source("precis_se") == _SE_STUB
-    # Allow-listed AND shipped.
-    shipped = _module_source("precis_se.atomic.surface_target")
+    an allowed-but-unshipped import (imported lazily but unconditionally, so
+    a wheel without the file still raises ``ModuleNotFoundError`` at call
+    time) must flag."""
+    shipped = _module_source("precis.structure.sites")
     assert shipped is not None and _is_shipped(shipped)
     # Allow-listed by the ``precis.structure`` prefix but excluded from
     # the wheel — the gap the coverage check closes.
     excluded = _module_source("precis.structure.importers")
     assert excluded is not None and not _is_shipped(excluded)
     # Exists in src, absent from the wheel.
-    unshipped = _module_source("precis_se.handler")
+    unshipped = _module_source("precis.store")
     assert unshipped is not None and not _is_shipped(unshipped)
     # A nonexistent module doesn't resolve at all.
     assert _module_source("precis.cad.does_not_exist") is None
 
 
-# ---------------------------------------------------------------------------
-# gr514458: the ``pcb.local`` lazy alias must lint clean — agents lint
-# their own scripts, and ``from precis_geom.pcb import local`` must not
-# read as a gotcha.
-# ---------------------------------------------------------------------------
-
-_PCB_SRC = _SRC / "precis_geom" / "pcb.py"
-
-
-def test_pcb_local_alias_declared_for_checkers() -> None:
-    """A lazy alias whose target can't be imported (the stdlib-only belt
-    in ``test_pcb_board`` walks ``TYPE_CHECKING`` blocks too) is
-    *declared*, not imported, so ``from precis_geom.pcb import local``
-    type-checks in an agent's own lint. ``local`` stays out of
-    ``__all__``: a star-import on a wheel without ``[pcb-kernel]`` would
-    call ``_kernel()`` and raise the install hint."""
-    tree = ast.parse(_PCB_SRC.read_text(encoding="utf-8"), filename=str(_PCB_SRC))
-    declared = {
-        node.target.id
-        for node in ast.walk(tree)
-        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
-    }
-    assert "local" in declared, (
-        "precis_geom.pcb must declare ``local`` under TYPE_CHECKING so "
-        "the lazy alias type-checks"
-    )
-    star_names = {
-        e.value
-        for node in tree.body
-        if isinstance(node, ast.Assign)
-        and any(isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets)
-        for e in (node.value.elts if isinstance(node.value, ast.List) else [])
-        if isinstance(e, ast.Constant)
-    }
-    assert "local" not in star_names
-
-
-def test_pcb_local_alias_resolves_or_names_the_extra(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``from precis_geom.pcb import local`` works with ``[pcb-kernel]``
-    and raises the install hint without it."""
-    import precis_geom.pcb as pcb
-
-    local = pcb.local
-    assert local.__name__ == "precis.pcb.local"
-
-    def fake_module(name: str) -> object:
-        raise ImportError("No module named 'precis.pcb.local'")
-
-    monkeypatch.setattr(importlib, "import_module", fake_module)
-    with pytest.raises(ImportError, match="pcb-kernel"):
-        _ = pcb.local
+def test_the_wheel_carries_neither_kind_package() -> None:
+    """The pcb and se kinds ship as precis-pcb and precis-se; their
+    modules are in none of the force-include targets."""
+    assert "precis_se" not in _WHEEL_TOPS and "precis_pcb" not in _WHEEL_TOPS
+    assert not any(d.endswith("precis/pcb") for d in _WHEEL["force-include"].values())
+    assert not (_ROOT / "packaging" / "geom" / "precis_se").exists()
 
 
 # Whether ruff is reachable from the test process (same probe as
@@ -462,35 +344,3 @@ def test_precis_geom_ruff_clean() -> None:
         encoding="utf-8",
     )
     assert result.returncode == 0, result.stdout + result.stderr
-
-
-# ---------------------------------------------------------------------------
-# topo-place (pcb-topo-place slice 1, Decision 21): the kernel ships in the
-# ``[pcb-kernel]`` wheel subset, so it must never import ``precis.store`` —
-# solver output reaches the DB only through the ``pcb_place`` job path.
-# ---------------------------------------------------------------------------
-
-_TOPOPLACE_DIR = _SRC / "precis" / "pcb" / "topoplace"
-
-
-def test_topoplace_never_imports_precis_store() -> None:
-    """AST check over every topoplace module: no ``precis.store``
-    (or any store-adjacent ``precis.store`` submodule) import at any
-    level, module or function — the package's own docstring is the only
-    place the name may appear."""
-    offenders: list[str] = []
-    for path in sorted(_TOPOPLACE_DIR.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in ast.walk(tree):
-            mods: list[str] = []
-            if isinstance(node, ast.Import):
-                mods = [a.name for a in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                mods = [_resolve(path, node)]
-            for m in mods:
-                if m == "precis.store" or m.startswith("precis.store."):
-                    offenders.append(f"{path.relative_to(_ROOT)}: {m}")
-    assert not offenders, (
-        "topoplace must stay store-free — solver output reaches the DB "
-        f"only through the pcb_place job path: {offenders}"
-    )

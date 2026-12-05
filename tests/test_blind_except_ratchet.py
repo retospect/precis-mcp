@@ -370,6 +370,10 @@ def _is_python_script(p: Path) -> bool:
     return head.startswith(b"#!") and b"python" in head
 
 
+def _is_test_harness(p: Path) -> bool:
+    return p.relative_to(ROOT).parts[:3] == ("src", "precis", "testing")
+
+
 def _files(tree: str) -> list[Path]:
     """Python sources under ``tree`` in one walk that prunes ``_SKIP`` dirs.
 
@@ -416,7 +420,8 @@ def _files(tree: str) -> list[Path]:
         except OSError as exc:
             raise ScanIncomplete(exc, f"walking {root}") from exc
         else:
-            return sorted(out)
+            # ``precis.testing`` is test-harness code (it was tests/conftest.py)
+            return sorted(p for p in out if not _is_test_harness(p))
     raise AssertionError("unreachable")
 
 

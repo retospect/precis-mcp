@@ -523,32 +523,6 @@ def test_out_writes_manifest_and_trace(tmp_path: Path, monkeypatch) -> None:
     out._reset()
 
 
-def test_out_board_writes_pcb_manifest(tmp_path: Path, monkeypatch) -> None:
-    """gr513754 — the sandbox lane's ``out.board(b)`` writes the
-    ``kind='pcb'`` manifest at ``finish``; a Board handed to
-    ``out.block`` routes to ``out.board``, and se rows refuse once a
-    board is declared."""
-    import precis_geom.pcb as pcb
-
-    monkeypatch.setenv("PRECIS_WS_OUT_DIR", str(tmp_path / "out"))
-    out._reset()
-    b = pcb.Board("t")
-    gnd = b.net("GND")
-    j1 = b.part("J1")
-    j1["1"].etype("power_in", max_current_a=0.1, max_voltage_v=5.0, assume="header gnd")
-    gnd.tie(j1["1"])
-    with trace.run(work_root=_WORK_ROOT):
-        out.block("board", b)  # a Board routes to out.board
-        with pytest.raises(ValueError, match="kind='pcb'"):
-            out.block("p", "box:w1")
-        od = out.finish()
-    manifest = json.loads((od / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["kind"] == "pcb"
-    assert manifest["board"]["components"][0]["refdes"] == "J1"
-    assert manifest["board"]["nets"][0]["name"] == "GND"
-    out._reset()
-
-
 def test_overhead_budget() -> None:
     """Bound trace CPU overhead on near-free calls, where a relative
     bound is meaningless. The real-primitive fixture (sheetnet

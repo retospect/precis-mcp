@@ -16,10 +16,9 @@ import pytest
 from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers.part import PartHandler
-from precis.pcb import catalog
-from precis.pcb import datasheet_facts as df
-from precis.pcb import datasheets as pcb_datasheets
 from precis.store.types import ChunkInsert
+from precis.vendor import catalog
+from precis.vendor import datasheet_facts as df
 
 # Excerpt shape a real LDO datasheet produces after Marker chunking:
 # a pin-functions table, an absolute-maximum table, and a strap table.
@@ -725,83 +724,6 @@ def test_dispatch_rejects_bad_lcsc(store):
 def test_registered(store):
     spec = get_job_type("datasheet_facts")
     assert spec is not None and "claude_inproc" in spec.compatible_executors
-
-
-def _job_handler(store):
-    from precis.handlers.job import JobHandler
-
-    return JobHandler(hub=Hub(store=store))
-
-
-def _board_with(store, lcsc: str = "C5446") -> int:
-    """A pcb ref whose live instance carries ``lcsc`` (the enqueue door's
-    ``live_lcscs`` needs a real board, not a bare ref). The put itself
-    already runs ``_queue_datasheets`` — pull first, then facts."""
-    from precis.handlers.pcb import PcbHandler
-
-    resp = PcbHandler(hub=Hub(store=store)).put(
-        id="b1",
-        args={
-            "components": [
-                {
-                    "refdes": "U1",
-                    "label": "ldo",
-                    "footprint": "SOT-23-5",
-                    "part": lcsc,
-                    "x": 10.0,
-                    "y": 10.0,
-                    "pins": [{"name": "1"}, {"name": "3"}],
-                }
-            ]
-        },
-    )
-    ref = store.get_ref(kind="pcb", id="b1")
-    assert ref is not None, resp.body
-    return ref.id
-
-
-def _facts_job(store):
-    with store.pool.connection() as conn:
-        return conn.execute(
-            "SELECT ref_id, parent_id, meta->'params'->>'lcsc' FROM refs "
-            "WHERE kind='job' AND meta->>'job_type'='datasheet_facts'"
-        ).fetchone()
-
-
-def test_put_enqueues_facts_next_to_pull(store):
-    """A put with a C-number queues the pull AND the extraction; the facts
-    job is parented on the board and idempotent on the lcsc."""
-    _catalog(store)
-    board_id = _board_with(store)
-    row = _facts_job(store)
-    assert row is not None
-    assert row[1] == board_id and row[2] == "C5446"
-    job = _job_handler(store)
-    assert pcb_datasheets.enqueue_facts(store, job, board_id) == 0
-
-
-def test_enqueue_facts_skips_extracted(store):
-    _with_facts(store)
-    board_id = _board_with(store)
-    job = _job_handler(store)
-    # Facts already extracted for this part -> no job minted.
-    assert pcb_datasheets.enqueue_facts(store, job, board_id) == 0
-
-
-def test_facts_job_parks_while_pull_in_flight(store):
-    """A facts job that wins the race against its pull defers instead of
-    recording no_datasheet."""
-    part_id = _catalog(store)
-    _board_with(store)  # the put queued a datasheet_pull for C5446
-    assert pcb_datasheets.pull_in_flight(store, "C5446")
-
-    ctx = _FakeCtx(store, 7, {"lcsc": "C5446"})
-    ctx.defer = ctx.park
-    fj._dispatch(ctx, fj.SPEC)
-    assert ctx.deferred and "in flight" in ctx.deferred[0]
-    # nothing recorded on the part — the state is a wait, not a failure
-    ref = store.get_ref(kind="part", id=part_id)
-    assert "datasheet_facts" not in (ref.meta or {})
 
 
 # ── the part:<C#>~<pin> link selector ────────────────────────────────

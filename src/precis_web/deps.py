@@ -42,8 +42,15 @@ def _make_jinja_env() -> jinja2.Environment:
     Kept as a small factory so test fixtures can mint a fresh env
     without re-registering filters by hand.
     """
+    from precis_web import plugins as _web_plugins
+
     env = jinja2.Environment(
-        loader=jinja2.FileSystemLoader(str(_TEMPLATES_DIR)),
+        loader=jinja2.ChoiceLoader(
+            [
+                jinja2.FileSystemLoader(str(_TEMPLATES_DIR)),
+                _web_plugins.PluginTemplateLoader(),
+            ]
+        ),
         # Our templates are named ``*.html.j2`` — they end in ``.j2``,
         # which the stock ``select_autoescape()`` does NOT recognise
         # (it only enables on ``.html``/``.htm``/``.xml``). That left
@@ -135,12 +142,9 @@ def _make_jinja_env() -> jinja2.Environment:
     # ago)') — ref page headers (gr496193); callers put abs_ts in title=.
     env.filters["when"] = when
 
-    # A pcb argue handle in its user-facing spelling: layout-only objects
-    # (vias, silk, outline, fiducials) carry the L: prefix the chat chips
-    # use, so the notes ledger reads the same grammar (workbench spec).
-    from precis.pcb.argue import display_handle
-
-    env.filters["pcb_handle"] = display_handle
+    # Filters a ``precis.web`` plugin added (``precis_web.plugins``): a fresh
+    # env minted here carries them too.
+    env.filters.update(_web_plugins.TEMPLATE_FILTERS)
 
     # ``planner_models()`` → the ordered list of picker rows
     # (``{alias, tier, model, placement, fallbacks, size, context}``) the

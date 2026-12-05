@@ -103,7 +103,8 @@ def test_clean_text_and_other_verbs_pass() -> None:
     _refuse_agent_secrets("search", {"kind": "k", "q": SECRET}, hub)
 
 
-# kind -> (module, class, opaque?) -- the per-kind decision table, pinned so a
+# kind -> (module, class, opaque?) -- the per-kind decision table (pcb and se:
+# decided in their own packages), pinned so a
 # change is a deliberate edit here. Kinds not listed use the default (gated).
 _OPAQUE = {
     "python": ("precis.handlers.python", "PythonHandler"),
@@ -112,7 +113,6 @@ _OPAQUE = {
     "material": ("precis.handlers.material", "MaterialHandler"),
     "rxn": ("precis.handlers.rxn", "RxnHandler"),
     "part": ("precis.handlers.part", "PartHandler"),
-    "pcb": ("precis.handlers.pcb", "PcbHandler"),
     "structure": ("precis.handlers.structure", "StructureHandler"),
     "paper": ("precis.handlers.paper", "PaperHandler"),
     "cfp": ("precis.handlers.cfp", "CfpHandler"),
@@ -171,7 +171,6 @@ _GATED = {
     "perplexity-reasoning": ("precis.handlers.perplexity", "ThinkHandler"),
     "perplexity-research": ("precis.handlers.perplexity", "ResearchHandler"),
     "pathway": ("precis_pathway.handler", "PathwayHandler"),
-    "se": ("precis_se.handler", "SeHandler"),
 }
 
 

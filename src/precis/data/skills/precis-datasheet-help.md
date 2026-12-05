@@ -57,10 +57,10 @@ signed image/PDF URLs (`page_image` / `pdf_link`) must run outside the sandbox.
 
 | From the datasheet | Into the design |
 |--------------------|-----------------|
-| **Pinout / pin functions** | `pins:[{name,tags}]` + net/class ([[precis-net-class-help]]) |
+| **Pinout / pin functions** | `pins:[{name,tags}]` + net/class |
 | **Absolute-max / supply range** | supply net `class:'power'` + `current` estimate |
-| **Recommended decoupling** ("100 nF per VDD + 10 µF bulk") | bypass caps + `proximity` measure ([[precis-decoupling-help]]) |
-| **Bus details** (I²C address, max SCK) | bus net class + pull-ups ([[precis-i2c-help]], [[precis-spi-help]]) |
+| **Recommended decoupling** ("100 nF per VDD + 10 µF bulk") | bypass caps + `proximity` measure |
+| **Bus details** (I²C address, max SCK) | bus net class + pull-ups |
 | **Typical application circuit** | reference topology to capture |
 | **Thermal / current** | trace `current`, a `thermal` measure (phase 2) |
 
@@ -176,7 +176,7 @@ the cited page and correct it if the sheet says otherwise.
 
 ## The move
 
-Encode what you read as net **classes** ([[precis-net-class-help]]) and
-**measures** ([[precis-measures-help]]) on the `pcb` design
-([[precis-pcb-help]]) — the datasheet is the *why*, the netlist is the
-*what*.
+Encode what you read as net **classes** and **measures** on the board
+design — the datasheet is the *why*, the netlist is the *what*. (Board
+designs are the pcb kind's, which ships as its own package; this server
+holds the datasheet and its facts either way.)

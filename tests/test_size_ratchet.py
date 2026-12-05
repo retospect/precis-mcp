@@ -101,7 +101,6 @@ _EXEMPT: dict[str, str] = {
     "handlers/tag.py::_render_metadata": "tag-vocab rows, not bodies",
     "handlers/cad.py::_tree_table": "op-tree rows inside one design",
     "handlers/cad.py::search": "design rows — sweep follow-up",
-    "handlers/pcb.py::search": "design rows — sweep follow-up",
     "handlers/structure.py::_render_hydrated": "dataset rows — sweep follow-up",
     "handlers/structure.py::_render_literature": "crossref rows — external",
     "handlers/structure.py::search": "design rows — sweep follow-up",

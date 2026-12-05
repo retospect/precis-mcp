@@ -2230,6 +2230,60 @@ def _claim_order_sql(
     return claim_rank, aged, (*rank_params, *aged_params)
 
 
+def installed_job_types() -> list[str] | None:
+    """The job types this process has a spec for (builtins plus the installed
+    ``precis.job_types`` plugins): what a claim may take. ``None`` means "no
+    restriction" -- production never returns it; ``tests/conftest.py`` swaps
+    this function for one that does, because the claim tests queue invented
+    job types (the gate itself is tested in ``tests/test_plugin_absent_kinds.py``)."""
+    from precis.workers.job_types import known_job_types
+
+    return known_job_types()
+
+
+#: Monotonic time of this process's last "uninstalled job types" status line;
+#: the line is written at most once per :data:`_UNINSTALLED_NOTE_EVERY_S`.
+_UNINSTALLED_NOTED_AT: float | None = None
+_UNINSTALLED_NOTE_EVERY_S = 6 * 3600.0
+
+
+def _note_uninstalled_job_types(conn: Connection, installed: list[str]) -> None:
+    """One status line per process (and per six hours) naming the job types
+    that have queued rows but no installed spec here, with their row counts.
+    The rows themselves are left alone by the claim SQL; this is the only
+    trace, so an operator can see why a queue is not draining. Never raises:
+    a failure of this report must not stop a claim."""
+    global _UNINSTALLED_NOTED_AT
+    now = time.monotonic()
+    if (
+        _UNINSTALLED_NOTED_AT is not None
+        and now - _UNINSTALLED_NOTED_AT < _UNINSTALLED_NOTE_EVERY_S
+    ):
+        return
+    _UNINSTALLED_NOTED_AT = now
+    try:
+        rows = conn.execute(
+            "SELECT r.meta->>'job_type', count(*) FROM refs r "
+            " WHERE r.kind = 'job' AND r.retired_at IS NULL "
+            "   AND r.meta->>'job_type' IS NOT NULL "
+            "   AND r.meta->>'job_type' <> ALL(%s) "
+            "   AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
+            "                WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' "
+            "                  AND t.value IN ('queued', 'yielded')) "
+            " GROUP BY 1 ORDER BY 1",
+            (installed,),
+        ).fetchall()
+    except Exception:
+        log.debug("claim: uninstalled-job-type report failed", exc_info=True)
+        return
+    if rows:
+        log.info(
+            "claim: job types with no installed spec on this process, rows "
+            "left queued untouched: %s",
+            ", ".join(f"{r[0]} x{r[1]}" for r in rows),
+        )
+
+
 def claim_executor_jobs(
     conn: Connection,
     *,
@@ -2641,6 +2695,20 @@ def claim_executor_jobs(
         suspend_sql = """
            AND COALESCE(r.meta->>'job_type', '') <> ALL(%s)"""
         suspend_params = (sorted(suspended),)
+
+    # A row whose job_type has no installed spec (its plugin is not installed
+    # on this process: precis-pcb / precis-se left the core) is never claimed:
+    # it waits queued, untouched, for a process that has the plugin. Claiming
+    # it only to fail it ("unknown job_type") would burn the row and, for the
+    # parents that re-mint, loop. A row with no job_type stays claimable (it
+    # fails as before with "missing meta.job_type").
+    installed = installed_job_types()
+    if installed is not None:
+        suspend_sql += (
+            " AND (r.meta->>'job_type' IS NULL OR r.meta->>'job_type' = ANY(%s))"
+        )
+        suspend_params += (installed,)
+        _note_uninstalled_job_types(conn, installed)
 
     # Restrict both fresh claims and stale reclaims on dedicated lanes.
     if include_job_types is not None:

@@ -36,11 +36,10 @@ _VERBS = ("get", "put")
 
 def _handler_classes() -> list[type]:
     from precis.handlers.cad import CadHandler
-    from precis.handlers.pcb import PcbHandler
     from precis.handlers.random import RandomHandler
     from precis.handlers.structure import StructureHandler
 
-    return [PcbHandler, CadHandler, StructureHandler, RandomHandler]
+    return [CadHandler, StructureHandler, RandomHandler]
 
 
 def _declares_args(method: Any) -> bool:
@@ -78,24 +77,3 @@ def test_tool_verb_accepts_args_when_a_handler_declares_it(verb: str) -> None:
         f"their payload from it — every documented {verb}(args={{...}}) call "
         f"raises 'unexpected keyword argument' before reaching dispatch."
     )
-
-
-def test_pcb_put_payload_reaches_the_handler_unflattened() -> None:
-    """The pcb write path specifically, end to end at the signature level.
-
-    ``PcbHandler.put`` must keep an explicit ``args`` parameter: dispatch
-    decides between passing extras through whole and flattening them into
-    top-level kwargs by testing for exactly that. Deleting it would make
-    the payload arrive as ``components=``/``nets=`` kwargs, which the
-    handler's ``**_kw`` catch-all swallows SILENTLY — a worse failure than
-    the TypeError this test's sibling covers, because it looks like success.
-    """
-    from precis.handlers.pcb import PcbHandler
-
-    params = inspect.signature(PcbHandler.put).parameters
-    assert "args" in params, (
-        "PcbHandler.put lost its explicit args= parameter; dispatch will now "
-        "flatten the payload into top-level kwargs and **_kw will swallow it "
-        "without error"
-    )
-    assert "args" in inspect.signature(TOOL_REGISTRY["put"]["func"]).parameters

@@ -1,13 +1,13 @@
 """Structure package downloads (gr504830; :mod:`precis_web.structure_package`).
 
-* ``GET /se/{slug}/package/{block}.png`` (also ``.svg``) — the package for the
-  structure an se block binds: title and intent from the block, the relax
-  verdict and atoms from the bound structure.
 * ``GET /structure/{slug}/package.png`` (also ``.svg``) — the same for a bare
   structure, without the se context.
 
 Rendered per request (seconds at worst; the atom cap bounds it) and served
 ``inline`` so a browser shows it and "copy image" works for chat.
+
+The se variant of the package (``GET /se/{slug}/package/{block}.png``) left
+with the se kind: ``precis-se`` serves it.
 """
 
 from __future__ import annotations
@@ -23,7 +23,6 @@ from fastapi.responses import PlainTextResponse, Response
 from precis.errors import NotFound
 from precis.handlers._slug_ref_shared import resolve_live_slug_ref
 from precis.utils import handle_registry
-from precis_se import persist as se_persist
 from precis_web import relax_provenance
 from precis_web import structure_package as pkg
 from precis_web.deps import get_store
@@ -94,27 +93,6 @@ def _struct_ref_line(struct_ref: Any) -> str:
     )
 
 
-def _se_package(store: Any, base: str, slug: str, block: str, fmt: str) -> bytes:
-    ref = resolve_live_slug_ref(store, kind="se", id=slug)
-    tree = se_persist.load_tree(store, ref.id)
-    node = tree.blocks.get(block)
-    if node is None:
-        raise NotFound(f"no block {block!r} in design {slug!r}")
-    if node.bound_kind != "structure" or not node.bound:
-        raise NotFound(f"block {block!r} is not bound to a structure")
-    struct_ref = resolve_live_slug_ref(store, kind="structure", id=node.bound)
-    return _render(
-        store,
-        struct_ref,
-        title=f"{block} — {ref.title or ref.slug}",
-        ref_line=f"se:{ref.slug}~{block} · {_struct_ref_line(struct_ref)}",
-        url=f"{base}/structure/{quote(str(struct_ref.slug), safe='')}",
-        intent=str(getattr(node, "descr", None) or ""),
-        record={"design": ref.slug, "block": block},
-        fmt=fmt,
-    )
-
-
 def _structure_package(store: Any, base: str, slug: str, fmt: str) -> bytes:
     struct_ref = resolve_live_slug_ref(store, kind="structure", id=slug)
     return _render(
@@ -145,28 +123,6 @@ async def _respond(fn: Any, filename: str, fmt: str, *args: Any) -> Response:
             "Content-Disposition": f'inline; filename="{filename}.{fmt}"',
             "Cache-Control": "no-store",
         },
-    )
-
-
-@router.get("/se/{slug}/package/{block_fmt}")
-async def se_structure_package(request: Request, slug: str, block_fmt: str) -> Response:
-    """The package of the structure ``block`` binds (``<block>.png``/``.svg``)."""
-    block, _, fmt = block_fmt.rpartition(".")
-    fmt = fmt.lower()
-    if not block or fmt not in _MEDIA:
-        return PlainTextResponse(
-            f"expected /se/<slug>/package/<block>.png (or .svg), got {block_fmt!r}\n",
-            status_code=404,
-        )
-    return await _respond(
-        _se_package,
-        f"{slug}-{block}-package",
-        fmt,
-        get_store(request),
-        _base(request),
-        slug,
-        block,
-        fmt,
     )
 
 

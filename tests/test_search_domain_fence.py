@@ -130,6 +130,7 @@ def test_domain_all_is_byte_identical_to_unfenced(
     assert seen["kinds"] == unfenced
 
 
+@pytest.mark.needs_kind("se")
 def test_explicit_kind_and_comma_list_outside_domain_still_run(
     runtime_with_store: PrecisRuntime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -144,6 +145,7 @@ def test_explicit_kind_and_comma_list_outside_domain_still_run(
         assert seen["kinds"] == ["se", "draft"]
 
 
+@pytest.mark.needs_kind("se")
 def test_explicit_outside_kind_answers_through_dispatch(
     runtime_with_store: PrecisRuntime,
 ) -> None:

@@ -12,7 +12,7 @@ import httpx
 import pytest
 
 from precis.handlers import _chem_resolve as cr
-from precis.pcb import _http as vendor_http
+from precis.vendor import _http as vendor_http
 
 URL = "https://www.ebi.ac.uk/opsin/ws/1%2C2-dichloroethane.json"
 

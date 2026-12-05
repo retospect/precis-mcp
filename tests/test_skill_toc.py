@@ -267,8 +267,8 @@ def test_toc_filter_by_kinds_actually_filters(
 def test_toc_filter_by_family_actually_filters(skill: SkillHandler) -> None:
     """The kwarg spelling that exercises what ``args={'family': …}``
     means: the toc narrows to one family (gr514727's intended test)."""
-    out = skill.get(id="toc", family="se")
-    assert "precis-se-help" in out.body
+    out = skill.get(id="toc", family="science")
+    assert "precis-cad-help" in out.body
     assert "precis-paper-help" not in out.body
 
 
@@ -445,7 +445,7 @@ def test_categorise_buckets_the_rest_by_tag_not_into_other() -> None:
     tags = {
         "precis-overview": ["orientation"],
         "precis-se-help": ["design"],
-        "precis-hexfold-help": ["workflow", "design"],
+        "precis-structure-help": ["workflow", "design"],
         "precis-figure-help": ["drafting"],
         "precis-doctor-help": ["troubleshooting", "workflow"],
         "precis-cache": [],
@@ -454,7 +454,10 @@ def test_categorise_buckets_the_rest_by_tag_not_into_other() -> None:
     groups, other = _categorise_skills(list(tags), tags_for=lambda s: tags[s])
     as_dict = dict(groups)
     assert as_dict["Orientation"] == ["precis-overview"]  # curated wins
-    assert as_dict["Design & engineering"] == ["precis-hexfold-help", "precis-se-help"]
+    assert as_dict["Design & engineering"] == [
+        "precis-se-help",
+        "precis-structure-help",
+    ]
     assert as_dict["Drafting & figures"] == ["precis-figure-help"]
     assert as_dict["Troubleshooting"] == ["precis-doctor-help"]
     assert as_dict["Workflow tools"] == ["precis-cache"]  # curated, untagged

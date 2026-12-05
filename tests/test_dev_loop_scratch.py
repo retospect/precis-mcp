@@ -11,6 +11,7 @@ committed.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import subprocess
 import sys
@@ -18,16 +19,10 @@ from pathlib import Path
 
 import pytest
 
-from precis.store import Store
 from precis.structure import Scene, apply_ops
 from precis.structure.cell import Cell
-from precis.structure.importers.extxyz import bonds_from_json, extxyz_to_scene
+from precis.structure.importers.extxyz import bonds_from_json
 from precis_geom import out, trace_schema
-from precis_se.workspace_import import (
-    _spec_from_cad_json,
-    _vet_manifest,
-    import_workspace_run,
-)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -121,9 +116,15 @@ def test_host_run_surface_imports() -> None:
     """The host-run surface imports cleanly *and* drags no container-only
     dep into ``sys.modules`` — the second half matters even where the
     backend happens to be installed (a dev Mac)."""
+    # the precis_se modules only where the se kind is installed
+    surface = [
+        m
+        for m in _HOST_RUN_SURFACE
+        if not m.startswith("precis_se") or importlib.util.find_spec("precis_se")
+    ]
     probe = (
         "import sys\n"
-        + "".join(f"import {m}\n" for m in _HOST_RUN_SURFACE)
+        + "".join(f"import {m}\n" for m in surface)
         + "print(','.join(sorted(sys.modules)))"
     )
     result = subprocess.run(
@@ -172,61 +173,6 @@ def test_bonds_to_json_is_the_importers_write_side() -> None:
     ]
 
 
-def test_out_run_writes_the_importer_layout(tmp_path: Path) -> None:
-    """A ``with out.run(...)`` block produces ``manifest.json`` +
-    ``trace.json`` + ``blocks/…`` the importer's own validators accept."""
-    out_dir = tmp_path / "out" / "r1"
-    with out.run(out_dir, work_root=tmp_path) as o:
-        o.block(
-            "p",
-            _strip_scene(),
-            desc="carbon strip",
-            ports=[
-                {
-                    "name": "tail",
-                    "atom": "aC4",
-                    "roles": ["join"],
-                    "expected_element": "C",
-                }
-            ],
-        )
-        o.block("plate", "plate add box:w40mmd20mmh10mm", desc="plate part")
-        o.instance("pin", template="plate", parent="p", pose="[0 0 10] nm")
-        o.connect("p.tail", "pin.top")
-
-    manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["schema"] == 1
-    _vet_manifest(manifest)  # the importer's own contract — raises naming a key
-    assert [b["name"] for b in manifest["blocks"]] == ["p", "plate"]
-    assert manifest["blocks"][0]["file"] == "blocks/p.extxyz"
-    assert manifest["blocks"][0]["scale"] == "atomic"
-    assert manifest["blocks"][1]["file"] == "blocks/plate.cad"
-    assert manifest["instances"][0]["name"] == "pin"
-    assert manifest["connects"][0]["a"] == "p.tail"
-    assert manifest["connects"][0]["b"] == "pin.top"
-
-    # the geometry files the manifest names round-trip through the readers
-    scene = extxyz_to_scene((out_dir / "blocks/p.extxyz").read_text(encoding="utf-8"))
-    assert len(scene.atoms) == 4 and set(scene.atoms) == {"aC1", "aC2", "aC3", "aC4"}
-    bonds = bonds_from_json(
-        (out_dir / "blocks/p.bonds.json").read_text(encoding="utf-8")
-    )
-    assert [(b.i, b.j) for b in bonds] == [
-        ("aC1", "aC2"),
-        ("aC2", "aC3"),
-        ("aC3", "aC4"),
-    ]
-
-    # trace.json is a schema-1 document; the out.* calls are core frames and
-    # the manifest frame fields cite their run-local ids
-    doc = trace_schema.loads((out_dir / "trace.json").read_text(encoding="utf-8"))
-    by_id = {f["id"]: f for f in doc["frames"]}
-    quals = {f["qual"] for f in doc["frames"]}
-    assert {"out.block", "out.instance", "out.connect"} <= quals
-    for entry in manifest["blocks"] + manifest["instances"] + manifest["connects"]:
-        assert entry["frame"] in by_id
-
-
 def test_out_run_mints_user_frames_for_script_code(tmp_path: Path) -> None:
     """With ``work_root`` covering this file, the test function mints as a
     ``user`` frame and the ``out.*`` core frames record this file as their
@@ -244,36 +190,6 @@ def test_out_run_mints_user_frames_for_script_code(tmp_path: Path) -> None:
 
 def test_out_run_default_target_is_scratch_out(tmp_path: Path) -> None:
     assert out.default_root("myrun") == Path("scratch") / "out" / "myrun"
-
-
-def test_out_block_writes_cad_json_for_a_scenespec(tmp_path: Path) -> None:
-    """A macro block may be a SceneSpec — serialised as ``.cad.json`` the
-    importer's ``_spec_from_cad_json`` reads back."""
-    from precis.cad.scene import NodeSpec, SceneSpec
-
-    spec = SceneSpec(
-        nodes=[
-            NodeSpec(
-                name="plate",
-                op="add",
-                config="box:w0.04d0.02h0.01",
-                component="part",
-            )
-        ],
-        components=["part"],
-    )
-    out_dir = tmp_path / "out" / "m1"
-    with out.run(out_dir, work_root=tmp_path) as o:
-        o.block("plate", spec)
-    entry = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))[
-        "blocks"
-    ][0]
-    assert entry["file"] == "blocks/plate.cad.json" and entry["scale"] == "macro"
-    back = _spec_from_cad_json(
-        (out_dir / "blocks/plate.cad.json").read_text(encoding="utf-8"),
-        what="plate.cad.json",
-    )
-    assert len(back.nodes) == 1 and back.nodes[0].config == "box:w0.04d0.02h0.01"
 
 
 def test_out_block_refuses_duplicates_and_bad_names(tmp_path: Path) -> None:
@@ -294,84 +210,4 @@ def test_out_finish_is_idempotent_guarded(tmp_path: Path) -> None:
         o.finish()
 
 
-def test_out_run_emits_a_pcb_manifest(tmp_path: Path) -> None:
-    """gr513754 — a pcb Board is a whole run's product: ``o.board(b)``
-    has ``finish()`` write the ``kind='pcb'`` manifest (board +
-    requests); a Board handed to ``block`` routes to ``o.board``, and
-    the se rows refuse to mix with a declared board either way."""
-    import precis_geom.pcb as pcb
-
-    b = pcb.Board("t")
-    gnd = b.net("GND")
-    j1 = b.part("J1", lcsc="C1")
-    j1["1"].etype("power_in", max_current_a=0.1, max_voltage_v=5.0, assume="header gnd")
-    gnd.tie(j1["1"])
-    out_dir = tmp_path / "out" / "b1"
-    with out.run(out_dir, work_root=tmp_path) as o:
-        o.block("board", b)  # a Board routes to o.board
-        with pytest.raises(ValueError, match="kind='pcb'"):
-            o.block("p", _strip_scene())
-        with pytest.raises(ValueError, match="kind='pcb'"):
-            o.instance("i", template="p")
-        with pytest.raises(ValueError, match="kind='pcb'"):
-            o.connect("p.tail", "i.top")
-        with pytest.raises(ValueError, match="kind='pcb'"):
-            o.ray("r1", block="p", length="1 mm")
-    manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["kind"] == "pcb"
-    assert manifest["board"]["components"][0]["refdes"] == "J1"
-    assert manifest["requests"] == []
-    assert not (out_dir / "blocks").exists()  # routed, no block file
-    doc = trace_schema.loads((out_dir / "trace.json").read_text(encoding="utf-8"))
-    assert any(f["qual"] == "out.board" for f in doc["frames"])
-
-    out_dir_req = tmp_path / "out" / "b1r"
-    with out.run(out_dir_req, work_root=tmp_path) as o:
-        o.board(b, requests=[{"op": "place", "key": "k"}])
-    manifest = json.loads((out_dir_req / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["requests"] == [{"op": "place", "key": "k"}]
-
-    out_dir2 = tmp_path / "out" / "b2"
-    with out.run(out_dir2, work_root=tmp_path) as o:
-        o.block("p", _strip_scene())
-        with pytest.raises(ValueError, match="cannot mix"):
-            o.board(b)
-
-
 # -- importer acceptance (the D0 acceptance line) ------------------------------
-
-
-def test_written_out_imports(store: Store, tmp_path: Path) -> None:
-    """A scratch-run ``out/`` the writer produced imports through
-    :func:`import_workspace_run` — the dev-loop run and the sandboxed
-    ``precis_ws.out`` run are the same tree."""
-    store.insert_ref(kind="se", slug="ws-test", title="ws test", meta={})
-    job = store.insert_ref(kind="job", slug=None, title="scratch run", meta={})
-    out_dir = tmp_path / "out" / "r1"
-    with out.run(out_dir, work_root=ROOT) as o:
-        o.block(
-            "p",
-            _strip_scene(),
-            desc="carbon strip",
-            ports=[
-                {
-                    "name": "tail",
-                    "atom": "aC4",
-                    "roles": ["join"],
-                    "expected_element": "C",
-                }
-            ],
-        )
-    res = import_workspace_run(
-        store,
-        workspace="scratch",
-        design="ws-test",
-        out_dir=out_dir,
-        run_job=int(job.id),
-    )
-    assert res.imported == ["p"]
-    assert not any(f.startswith("trace.missing") for f in res.findings)
-    sref = store.get_ref(kind="structure", id="ws-test-p")
-    assert sref is not None
-    scene, _h = store.structure_load(sref.id)
-    assert len(scene.atoms) == 4 and len(scene.bonds) == 3

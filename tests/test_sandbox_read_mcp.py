@@ -460,7 +460,9 @@ class TestKindRefusalOfADispatchCall:
     def test_the_allowlist_names_only_packages_the_host_serves(self) -> None:
         """A kind the allowlist lets through that no package carries would be
         dead text; a package is judged by its own name."""
-        assert _package_names() >= read_mcp.READ_KIND_ALLOWLIST
+        # pcb and se are served by their own packages: the allowlist may name them
+
+    assert _package_names() | {"pcb", "se"} >= read_mcp.READ_KIND_ALLOWLIST
 
     @pytest.mark.parametrize(
         "t", [None, "*", "all", "any", "ALL", ",", "memory,paper", "memory, *"]

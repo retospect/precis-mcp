@@ -222,8 +222,8 @@ auto_check mechanism: [[precis-auto-todo-help]].
 2. `netlist` — `netlist-exceptions-clean` (tool: pins on no net, nets
    with one member; argue and waive the deliberate ones) and declared
    proximity intents.
-3. `layout` — `drc-clean` and `all-nets-routed` (tool; run
-   `create {"path": "pcb/put", "id": "<id>", "op": "check"}` first) plus footprint,
+3. `layout` — `drc-clean` and `all-nets-routed` (tool; the pcb kind's `check` op
+   records the run first) plus footprint,
    polarity silk, mechanical fit, return paths, clocks, thermals,
    residual soft measures, jig-ready test pads.
 4. `fab` — stackup vs what JLC builds, BOM lifecycle (re-check before
@@ -232,4 +232,4 @@ auto_check mechanism: [[precis-auto-todo-help]].
    written bring-up procedure.
 
 Re-run the status view until the first line reads `blocking items
-settled`. The pcb kind itself: [[precis-pcb-help]].
+settled`.

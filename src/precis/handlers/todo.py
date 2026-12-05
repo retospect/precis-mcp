@@ -20,10 +20,10 @@ finding links. Virtual parent moves have no row to annotate.
 live under ``workers/auto_check_evaluators/``: ``paper_ingested``,
 ``discord_reply_received``, ``time_past``, ``tag_present``, ``ref_done``,
 ``child_job_succeeded``, ``derived_job_succeeded``,
-``all_child_findings_resolved``, ``placement_legal``, ``route_complete``,
-``netlist_drc_clean`` (the last three are the pcb-guided-place-route
-phase-machine gates), ``checklist_clean`` (every blocking item of a
-checklist settled on its target with no ``fail``).
+``all_child_findings_resolved``, ``checklist_clean`` (every blocking item of a
+checklist settled on its target with no ``fail``). Installed kinds add their
+own (``precis-pcb``: ``placement_legal``, ``route_complete``,
+``netlist_drc_clean``) through the handler hook ``auto_check_evaluators``.
 
 **Recurring (Watches).** ``meta.schedule`` presence *is* recurring — cron
 / ``every:`` shorthand, or a one-shot ``at``; no separate tag
@@ -1697,11 +1697,7 @@ class TodoHandler(NumericRefHandler):
         template: str | None = None,
         gripe_id: int | str | None = None,
         section: str | None = None,
-        board: str | None = None,
         lane: str | None = None,
-        iterations: int | None = None,
-        after: str | None = None,
-        context: str | None = None,
         repo: str | None = None,
         slices: str | list[Any] | None = None,
         glue: str | list[Any] | None = None,
@@ -1763,11 +1759,7 @@ class TodoHandler(NumericRefHandler):
                     "template": template,
                     "gripe_id": gripe_id,
                     "section": section,
-                    "board": board,
                     "lane": lane,
-                    "iterations": iterations,
-                    "after": after,
-                    "context": context,
                     "repo": repo,
                     "slices": slices,
                     "glue": glue,
@@ -1899,11 +1891,7 @@ class TodoHandler(NumericRefHandler):
                     template_args={
                         "gripe_id": gripe_id,
                         "section": section,
-                        "board": board,
                         "lane": lane,
-                        "iterations": iterations,
-                        "after": after,
-                        "context": context,
                         "repo": repo,
                         "slices": slices,
                         "glue": glue,
@@ -2286,7 +2274,8 @@ class TodoHandler(NumericRefHandler):
     ) -> Response:
         """``put(mode='plan', args={'template': name, …})``: mint a plan
         subtree (:mod:`precis.plans.templates`) and ack with its tree."""
-        names = sorted(plan_templates.TEMPLATES)
+        templates = plan_templates.all_templates()
+        names = sorted(templates)
         given = sorted(k for k, v in refused.items() if v not in (None, "", [], {}))
         if given:
             raise BadInput(
@@ -2296,7 +2285,7 @@ class TodoHandler(NumericRefHandler):
                 options=names,
                 next='create {"path": "todo/put", "mode": "plan", "template": "<name>"}',
             )
-        tpl = plan_templates.TEMPLATES.get(template) if template else None
+        tpl = templates.get(template) if template else None
         if tpl is None:
             raise BadInput(
                 f"unknown plan template {template!r}; templates: {names}"

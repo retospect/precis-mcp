@@ -1,6 +1,6 @@
 """parts_refresh — the standing JLCPCB catalog ingest (gr264357).
 
-Prod ``parts`` was EMPTY: :func:`precis.pcb.catalog.refresh_parts_from_sqlite`
+Prod ``parts`` was EMPTY: :func:`precis.vendor.catalog.refresh_parts_from_sqlite`
 existed but had zero callers, and there was no worker pass / CLI verb that
 called it. See the retired ``pcb-guided-place-route`` spec (deleted
 2026-11; git history) "Footprint + catalog reality" (the PREREQUISITE
@@ -10,9 +10,9 @@ a later slice ingests from) is dead until this table is populated.
 
 This module is the Flow B side of that fix: a bounded, resumable walk of the
 JLCPCB Open API's ``lastKey`` cursor
-(:meth:`precis.pcb.jlc_api.JlcApiClient.iter_components`) — the live,
+(:meth:`precis.vendor.jlc_api.JlcApiClient.iter_components`) — the live,
 incremental bulk pull, as opposed to the community jlcparts SQLite dump
-(:mod:`precis.pcb.catalog`, Flow A), which stays the manual
+(:mod:`precis.vendor.catalog`, Flow A), which stays the manual
 ``precis pcb refresh-parts --from-sqlite`` fallback for hosts without JLCPCB
 API credentials.
 
@@ -28,9 +28,9 @@ The walk is API-only (gr464537). The jlcpcb.com website listing it briefly
 leaned on while the Open API answered HTTP 500 is retired: that endpoint
 sits under ``/api``, which jlcpcb.com's robots.txt disallows. The 500 was
 our millisecond signing timestamp (now seconds,
-:func:`precis.pcb.jlc_api.signing_timestamp`), not an upstream outage.
+:func:`precis.vendor.jlc_api.signing_timestamp`), not an upstream outage.
 Pacing and backoff live in the client (``external_rate_limits`` row
-``jlcpcb``, :func:`precis.pcb._http.with_backoff`). Basic/Preferred parts
+``jlcpcb``, :func:`precis.vendor._http.with_backoff`). Basic/Preferred parts
 arrive with the walk (``normalize_api_row`` maps ``componentLibraryType``).
 """
 
@@ -42,8 +42,8 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from precis.alert_ids import RULES_BY_ID
 from precis.alerts import raise_alert, resolve_stale_alerts
-from precis.pcb._http import VendorError
-from precis.pcb.jlc_api import JlcApiClient, JlcPermissionError
+from precis.vendor._http import VendorError
+from precis.vendor.jlc_api import JlcApiClient, JlcPermissionError
 
 if TYPE_CHECKING:
     from precis.store import Store
@@ -53,7 +53,7 @@ log = logging.getLogger(__name__)
 
 class ComponentSource(Protocol):
     """What this pass actually needs of a catalog client — a cursor walk and
-    a readable checkpoint. Narrower than :class:`~precis.pcb.jlc_api.
+    a readable checkpoint. Narrower than :class:`~precis.vendor.jlc_api.
     JlcApiClient` on purpose: the ``client=`` argument is a documented test
     seam, so it should type-check against a fake without the fake having to
     inherit a concrete class it shares no implementation with."""
@@ -153,7 +153,7 @@ def run_parts_refresh_pass(
         error = str(exc)
     except VendorError as exc:
         # An outage, rate limiting, or the politeness circuit breaker open
-        # (precis.pcb._http) -- not a bug here, just a failed cycle.
+        # (precis.vendor._http) -- not a bug here, just a failed cycle.
         log.warning("parts_refresh: %s", exc)
         error = str(exc)
     finally:

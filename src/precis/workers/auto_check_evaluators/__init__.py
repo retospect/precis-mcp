@@ -21,6 +21,7 @@ when polled so existing specs still get checked.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -31,17 +32,16 @@ from precis.workers.auto_check_evaluators import (
     child_job_succeeded,
     derived_job_succeeded,
     discord_reply_received,
-    netlist_drc_clean,
     paper_ingested,
-    placement_legal,
     ref_done,
-    route_complete,
     tag_present,
     time_past,
 )
 
 if TYPE_CHECKING:
     from precis.store import Store
+
+log = logging.getLogger(__name__)
 
 
 class Evaluator(Protocol):
@@ -58,8 +58,12 @@ class Evaluator(Protocol):
     ) -> bool | None: ...
 
 
-#: Registry of ``type`` → evaluator callable. Add new evaluators
-#: here; the validator + the worker both read this single dict.
+#: Registry of the core's own ``type`` → evaluator callable. Add new core
+#: evaluators here. Installed kinds add theirs through their handler's
+#: ``auto_check_evaluators()`` hook (the pcb phase-machine gates
+#: ``placement_legal``, ``route_complete`` and ``netlist_drc_clean`` come
+#: that way); read the merged view with :func:`evaluators`, which the
+#: validator and the worker use.
 REGISTRY: dict[str, Evaluator] = {
     "paper_ingested": paper_ingested.evaluate,
     "discord_reply_received": discord_reply_received.evaluate,
@@ -69,14 +73,6 @@ REGISTRY: dict[str, Evaluator] = {
     "child_job_succeeded": child_job_succeeded.evaluate,
     "derived_job_succeeded": derived_job_succeeded.evaluate,
     "all_child_findings_resolved": all_child_findings_resolved.evaluate,
-    # pcb-guided-place-route Slice 10 (retired spec — git history) — the
-    # phase-machine gates.
-    "placement_legal": placement_legal.evaluate,
-    "route_complete": route_complete.evaluate,
-    # pcb-guided-place-route Slice 8 (retired spec — git history) —
-    # reads the latest persisted geometric-DRC run (precis.pcb.drc),
-    # never recomputes it.
-    "netlist_drc_clean": netlist_drc_clean.evaluate,
     # checklist-kind slice 2 (me693927) — every
     # blocking item of a checklist settled on the target, no fail.
     "checklist_clean": checklist_clean.evaluate,
@@ -95,6 +91,26 @@ VALIDATORS: dict[str, Callable[[dict[str, Any]], None]] = {
 STORE_VALIDATORS: dict[str, Callable[[Store, dict[str, Any]], None]] = {
     "ref_done": ref_done.validate_with_store,
 }
+
+
+def evaluators() -> dict[str, Evaluator]:
+    """The core :data:`REGISTRY` plus the evaluators installed kinds
+    contribute: each handler may offer an ``auto_check_evaluators()`` hook
+    returning ``{type: evaluator}`` (:class:`precis.protocol.KindHooks`). A
+    core type always wins a clash. Cheap after the first call: the plugin
+    handler classes are cached by :func:`precis.dispatch.plugin_handler_class`."""
+    from precis.dispatch import iter_kind_hooks
+
+    merged = dict(REGISTRY)
+    for kind, hook in iter_kind_hooks("auto_check_evaluators"):
+        try:
+            extra = hook()
+        except Exception:  # a broken plugin must not break the core evaluators
+            log.warning("auto_check_evaluators hook of %r failed", kind, exc_info=True)
+            continue
+        for type_name, fn in dict(extra or {}).items():
+            merged.setdefault(type_name, fn)
+    return merged
 
 
 def validate_auto_check_spec(spec: Any, *, store: Store | None = None) -> None:
@@ -121,13 +137,14 @@ def validate_auto_check_spec(spec: Any, *, store: Store | None = None) -> None:
             next=("meta={'auto_check': {'type': '<evaluator>', ...evaluator-args}}"),
         )
     type_name = spec.get("type")
-    if not isinstance(type_name, str) or type_name not in REGISTRY:
+    known = evaluators()
+    if not isinstance(type_name, str) or type_name not in known:
         raise BadInput(
             f"meta.auto_check.type {type_name!r} is not a registered evaluator",
-            options=sorted(REGISTRY.keys()),
+            options=sorted(known),
             next=(
                 "see precis-auto-todo-help for the evaluator catalogue; "
-                f"registered types: {sorted(REGISTRY.keys())}"
+                f"registered types: {sorted(known)}"
             ),
         )
     on_resolve = spec.get("on_resolve")
@@ -166,4 +183,10 @@ def validate_auto_check_spec(spec: Any, *, store: Store | None = None) -> None:
         store_validator(store, spec)
 
 
-__all__ = ["REGISTRY", "VALIDATORS", "Evaluator", "validate_auto_check_spec"]
+__all__ = [
+    "REGISTRY",
+    "VALIDATORS",
+    "Evaluator",
+    "evaluators",
+    "validate_auto_check_spec",
+]

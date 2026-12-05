@@ -783,12 +783,13 @@ def payload(*, broken: bool = False) -> dict[str, Any]:
 def _report(broken: bool) -> str:
     """Dry-run table: every block's y-span (world frame, mm) + the three
     defect sites' numbers, from the ops alone (no database)."""
+    from precis_se.ops import SeTree, apply_ops
+
     from precis.cad import dsl as cad_dsl
     from precis.cad.bulk import expr_aabb
     from precis.cad.graph import Design as CadDesign
     from precis.cad.vec import as_vec3 as cad_as_vec3
     from precis.cad.vec import pose as cad_pose
-    from precis_se.ops import SeTree, apply_ops
 
     tree = apply_ops(SeTree(), build_ops(broken=broken))
     design = CadDesign()

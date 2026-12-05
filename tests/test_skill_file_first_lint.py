@@ -15,7 +15,6 @@ ALLOWLIST = frozenset(
         "precis-plaintext-help",
         "precis-tex-help",
         "precis-python-help",
-        "precis-workspace-help",
         "precis-overview",
     }
 )

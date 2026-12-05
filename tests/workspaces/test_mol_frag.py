@@ -267,32 +267,6 @@ def test_attach_bond_length_override() -> None:
 # -- lib ------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("name", "params", "comp", "ports"),
-    [
-        ("OH", {}, {"O": 1, "H": 1}, ["a1"]),
-        ("NH2", {}, {"N": 1, "H": 2}, ["a1"]),
-        ("CH3", {}, {"C": 1, "H": 3}, ["a1"]),
-        ("COOH", {}, {"C": 1, "O": 2, "H": 1}, ["a1"]),
-        ("Ph", {}, {"C": 6, "H": 5}, ["a1"]),
-        ("PEG", {"n": 4}, {"C": 8, "O": 5, "H": 17}, ["a1"]),
-        ("CH2n", {"n": 3}, {"C": 3, "H": 6}, ["a1", "a2"]),
-        ("C2H4", {}, {"C": 2, "H": 4}, ["a1", "a2"]),
-        ("c60", {}, {"C": 60}, []),
-    ],
-)
-def test_lib_entries(name: str, params: dict, comp: dict, ports: list[str]) -> None:
-    g = mol.lib(name, **params)
-    assert g.scene.composition() == comp
-    assert sorted(g.ports) == ports
-
-
-def test_lib_c60_is_the_fullerene_generator() -> None:
-    g = mol.lib("c60")
-    assert len(g.scene.bonds) == 90
-    assert all(a.hybridization == "sp2" for a in g.scene.atoms.values())
-
-
 def test_lib_refusals() -> None:
     with pytest.raises(BadInput, match="unknown entry") as ei:
         mol.lib("benzyne")

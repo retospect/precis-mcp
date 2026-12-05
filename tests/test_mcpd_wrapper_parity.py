@@ -407,3 +407,18 @@ def test_no_skeleton_text_is_left(path: Path) -> None:
 def test_wrappers_are_plugins() -> None:
     for kind, cls in KINDS.items():
         assert issubclass(cls, Plugin), f"{kind}: {cls!r} is not a Plugin"
+
+
+# ── the public check a plugin's own tests call ────────────────────────────────
+
+
+@pytest.mark.parametrize("kind", sorted(KINDS))
+def test_public_wrapper_check_agrees_with_this_file(kind: str) -> None:
+    """``precis.testing.mcpd_wrapper`` is what a kind package (precis-pcb,
+    precis-se) runs against its own wrapper; it finds nothing here either."""
+    from precis.testing.mcpd_wrapper import wrapper_parity_problems
+
+    problems = wrapper_parity_problems(
+        kind, KINDS[kind], HANDLERS[kind], exclusions_file=EXCLUSIONS_FILE
+    )
+    assert problems == []

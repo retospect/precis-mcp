@@ -366,7 +366,7 @@ def _facts_deferred(body: str, deferred: int) -> str:
     """Append the facts-cap note to a write reply's body (gr520243)."""
     if not deferred:
         return body
-    from precis.pcb import datasheets
+    from precis.vendor import datasheets
 
     return body + "\n" + datasheets.facts_deferred_note(deferred)
 
@@ -1995,7 +1995,7 @@ class DraftHandler(Handler):
             if c.chunk_kind != "code":
                 self._raise_on_new_dangling_refs(new_text, c.text or "")
 
-        from precis.pcb import datasheets
+        from precis.vendor import datasheets
 
         facts_budget = datasheets.FactsBudget()
         deferred = 0
@@ -5158,7 +5158,7 @@ class DraftHandler(Handler):
         it into its reply note. ``budget`` lets one write spanning
         several chunks (the substitute loop) share a single facts
         allowance; ``None`` means a fresh
-        :data:`precis.pcb.datasheets.FactsBudget`.
+        :data:`precis.vendor.datasheets.FactsBudget`.
         """
         from precis.utils import draft_markup, mentions
 
@@ -5422,7 +5422,7 @@ class DraftHandler(Handler):
             # re-resolve path links only — a bulk refresh/export/
             # taproot/chunk-move/delete must not mint jobs (gr520243).
             if part_lcscs and restamp_chunk_ids is not None:
-                from precis.pcb import datasheets
+                from precis.vendor import datasheets
 
                 hub = self.hub if self.hub is not None else Hub(store=self.store)
                 return datasheets.queue_mentioned_parts(

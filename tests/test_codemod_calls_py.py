@@ -433,8 +433,7 @@ _DYNAMIC = 'def f(pid, kind):\n    return f"get(kind={kind!r}, id={pid!r})"\n'
         "src/precis/store/_refs_ops.py",  # the store ratchet forbids precis.mcpd
         "src/precis/store/types.py",
         "src/precis/finding_id.py",  # a shipped single file
-        "src/precis/pcb/inspection.py",  # shipped directories
-        "src/precis/pcb/currents.py",
+        "src/precis/cad/fold.py",  # shipped directories
         "src/precis/structure/pair_check.py",
         "src/precis/utils/callform.py",  # the core itself ships
     ],
