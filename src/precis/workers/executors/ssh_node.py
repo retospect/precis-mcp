@@ -101,6 +101,8 @@ from uuid import uuid4
 
 import psycopg
 
+from precis.jobrows import keys as jobrow_keys
+from precis.jobrows import lease as jobrow_lease
 from precis.store.advisory import try_xact_advisory_lock
 from precis.utils import job_footprint
 from precis.workers import admission
@@ -588,27 +590,8 @@ def _reap_detached_job(
     if isinstance(handle, dict) and handle.get("not_before"):
         return False  # parked: no process, nothing to kill or skip-log
     stamp = {"at": datetime.now(UTC).isoformat(), "action": "claimed"}
-    claimed = conn.execute(
-        """
-        UPDATE refs r
-           SET meta = meta || jsonb_build_object('detached_orphan_reaped', %s::jsonb)
-         WHERE r.ref_id = %s
-           AND r.kind = 'job' AND r.retired_at IS NULL
-           AND r.meta->>'executor' = %s
-           AND NOT (r.meta ? 'detached_orphan_reaped')
-           AND NOT (r.meta ? 'detached_orphan_skipped')
-           AND r.meta->>'compute_handle_released' IS DISTINCT FROM 'true'
-           AND r.meta->'compute_handle' = %s::jsonb
-           AND r.meta->'params'->>'target_node' = %s
-           AND EXISTS (
-                 SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                  WHERE rt.ref_id = r.ref_id
-                    AND t.namespace = 'STATUS' AND t.value = ANY(%s)
-                    AND (NOT %s OR
-                         rt.created_at < now() - make_interval(secs => %s))
-               )
-         RETURNING r.ref_id, r.meta ? 'finished_at'
-        """,
+    claimed = jobrow_keys.mark_detached_orphan_reaped(
+        conn,
         (
             Jsonb(stamp),
             ref_id,
@@ -619,7 +602,7 @@ def _reap_detached_job(
             require_grace,
             _ORPHAN_REAP_GRACE_S,
         ),
-    ).fetchone()
+    )
     if claimed is None:
         return False
 
@@ -653,9 +636,8 @@ def _reap_detached_job(
         except Exception:  # pragma: no cover — defensive
             log.warning("ssh_node: orphan reap of job %d raised", ref_id, exc_info=True)
     if reason is not None:
-        conn.execute(
-            "UPDATE refs SET meta = (meta - 'detached_orphan_reaped') || "
-            "jsonb_build_object('detached_orphan_skipped', %s::jsonb) WHERE ref_id = %s",
+        jobrow_keys.mark_detached_orphan_skipped(
+            conn,
             (Jsonb({"at": datetime.now(UTC).isoformat(), "reason": reason}), ref_id),
         )
         summary = f"runner: skipped orphaned detached compute — {reason}"
@@ -902,12 +884,7 @@ def run_ssh_node_pass(store: Store, *, limit: int = 1) -> dict[str, int]:
                 poisoned.append((ref_id, title, meta))
                 continue
             spec = get_job_type(str(meta.get("job_type") or ""))
-            conn.execute(
-                "UPDATE refs SET meta = meta || jsonb_build_object("
-                "  'lease_until', (now() + make_interval(secs => %s))::text"
-                ") WHERE ref_id = %s",
-                (_lease_seconds(meta, spec), ref_id),
-            )
+            jobrow_lease.stamp_lease(conn, (_lease_seconds(meta, spec), ref_id))
             _set_status(store, ref_id, _RUNNING, conn=conn)
             to_run.append((ref_id, title, meta))
         conn.commit()
@@ -1698,10 +1675,8 @@ def _poll_step(ctx: DispatchContext) -> bool:
         # ``factory_rescue_tick`` to judge on any host (td639132).
         stamp = _handle_log_mtime(handle)
         with store.pool.connection() as conn:
-            conn.execute(
-                "UPDATE refs SET meta = meta || jsonb_build_object("
-                "  'lease_until', (now() + make_interval(secs => %s))::text"
-                ") || %s::jsonb WHERE ref_id = %s",
+            jobrow_lease.renew_lease_with_log_freshness(
+                conn,
                 (
                     _lease_seconds(meta),
                     Jsonb(
@@ -1730,14 +1705,8 @@ def _pin_to_submitting_node(conn: Any, ref_id: int, handle: Any) -> bool:
     node = os.environ.get("PRECIS_NODE")
     if node is None or handle is None:
         return False
-    cur = conn.execute(
-        "UPDATE refs SET meta = meta || jsonb_build_object('params',"
-        "  COALESCE(meta->'params', '{}'::jsonb)"
-        "  || jsonb_build_object('target_node', %s::text))"
-        " WHERE ref_id = %s AND meta->'params'->>'target_node' IS NULL",
-        (node, ref_id),
-    )
-    return cur.rowcount > 0
+    cur = jobrow_lease.pin_to_submitting_node(conn, (node, ref_id))
+    return cur > 0
 
 
 def _persist_detached_handle(
@@ -1959,11 +1928,8 @@ def _run_one(ctx: DispatchContext) -> bool:
             # failure handler (STATUS:failed) — clear the marker so a
             # deliberate requeue isn't mistaken for a mid-submit crash.
             with store.pool.connection() as conn:
-                conn.execute(
-                    "UPDATE refs SET meta = meta - ARRAY["
-                    "'submit_started_at', 'submit_attempt', 'submit_host']"
-                    " WHERE ref_id = %s AND meta->>'submit_attempt' = %s",
-                    (ref_id, intent["submit_attempt"]),
+                jobrow_lease.clear_failed_submit_attempt(
+                    conn, (ref_id, intent["submit_attempt"])
                 )
                 conn.commit()
             raise

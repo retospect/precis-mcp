@@ -69,6 +69,7 @@ from typing import TYPE_CHECKING, Any
 import psycopg
 
 from precis import settings
+from precis.jobrows import transition as jobrow_transition
 from precis.utils.deadline import DeadlineExceeded, call_with_deadline
 from precis.utils.env import env_flag, env_float
 from precis.workers.runner import BatchResult, _emit_handler, inner_result_payload
@@ -286,23 +287,10 @@ def _supersede_stale_doctor_ticks(store: Store, conn: Any, current_key: str) -> 
         set_status,
     )
 
-    rows = conn.execute(
-        """
-        SELECT r.ref_id
-          FROM refs r
-          JOIN ref_tags rt ON rt.ref_id = r.ref_id
-          JOIN tags t ON t.tag_id = rt.tag_id
-         WHERE r.kind = 'job' AND r.retired_at IS NULL
-           AND r.meta->>'job_type' = 'doctor_tick'
-           AND r.meta->>'idem_key' LIKE 'doctor:%%'
-           AND r.meta->>'idem_key' <> %s
-           AND t.namespace = 'STATUS' AND t.value = ANY(%s)
-           AND rt.created_at < now() - %s::interval
-         ORDER BY r.ref_id
-           FOR UPDATE OF r SKIP LOCKED
-        """,
+    rows = jobrow_transition.supersede_stale_doctor_ticks(
+        conn,
         (current_key, list(_DOCTOR_NON_TERMINAL), f"{_DOCTOR_TICK_STALE_S} seconds"),
-    ).fetchall()
+    )
     for (ref_id,) in rows:
         append_chunk(
             store,

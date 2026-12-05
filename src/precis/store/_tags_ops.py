@@ -53,6 +53,7 @@ from psycopg import Connection, pq
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
+from precis.jobrows import transition as jobrow_transition
 from precis.store._chunks_ops import _vec_param
 from precis.store._mappers import _lookup_chunk_id, _upsert_tag
 from precis.store._secret_scope import SECRET_PREFIX, secret_fence, secret_fence_for
@@ -341,8 +342,8 @@ def _stamp_job_completion(conn: Connection, ref_id: int) -> None:
         if measured["cpu_s"] is not None
         else previous.get("cpu_s"),
     }
-    conn.execute(
-        "UPDATE refs SET meta = meta || %s::jsonb WHERE ref_id = %s",
+    jobrow_transition.stamp_completion(
+        conn,
         (
             Jsonb(
                 {

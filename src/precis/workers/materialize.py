@@ -64,6 +64,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from precis import settings
+from precis.jobrows import keys as jobrow_keys
 from precis.utils.env import env_int
 from precis.workers._embed_jobs import targeted_embed_job_sql
 from precis.workers.runner import BatchResult
@@ -608,23 +609,7 @@ def _rebalance_stuck_band(store: Store, src: _BacklogSource, *, stuck: bool) -> 
         args.append(src.params_pass)
     args.append(target)
     with store.pool.connection() as conn:
-        conn.execute(
-            f"""
-            UPDATE refs r
-               SET prio = %s
-             WHERE r.kind = 'job' AND r.retired_at IS NULL
-               AND r.meta->>'job_type' = %s
-               {pass_clause}
-               AND r.prio IS DISTINCT FROM %s
-               AND EXISTS (
-                     SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                      WHERE rt.ref_id = r.ref_id
-                        AND t.namespace = 'STATUS'
-                        AND t.value = 'queued'
-                   )
-            """,
-            tuple(args),
-        )
+        jobrow_keys.rebalance_stuck_band(conn, tuple(args), pass_clause=pass_clause)
         conn.commit()
 
 

@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any
 from psycopg import Connection
 from psycopg.errors import UniqueViolation
 
+from precis.jobrows import lease as jobrow_lease
 from precis.liveness import drain_requested
 from precis.quest import review_guard
 from precis.utils import job_footprint
@@ -356,14 +357,7 @@ def run_claude_inproc_pass(store: Store, *, limit: int = 4) -> dict[str, int]:
                 # a genuinely crashed worker's job stays `running` a bit
                 # longer before another worker rescues it (latency, not
                 # correctness — crashes are rare).
-                conn.execute(
-                    "UPDATE refs SET meta = meta || "
-                    "jsonb_build_object("
-                    "  'lease_until', (now() + interval '90 minutes')::text"
-                    ") "
-                    "WHERE ref_id = %s",
-                    (ref_id,),
-                )
+                jobrow_lease.stamp_inproc_lease(conn, (ref_id,))
                 _set_status(store, ref_id, _RUNNING, conn=conn)
                 ctxs.append(_build_dispatch_context(store, ref_id, title, meta))
             conn.commit()

@@ -964,6 +964,24 @@ forbidden_modules = [
     "precis.server",
 ]
 
+[[tool.importlinter.contracts]]
+name = "jobrows is below its worker, domain and store callers"
+type = "forbidden"
+source_modules = ["precis.jobrows"]
+allow_indirect_imports = true
+forbidden_modules = [
+    "precis.workers",
+    "precis.plans",
+    "precis.quest",
+    "precis.store",
+    "precis.handlers",
+    "precis.tools",
+    "precis.jobs",
+    "precis.ingest",
+    "precis.cli",
+    "precis.server",
+]
+
 [tool.ruff]
 target-version = "py312"
 line-length = 88

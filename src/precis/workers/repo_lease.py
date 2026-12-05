@@ -49,6 +49,7 @@ from typing import Any
 from psycopg import Connection
 
 from precis.alert_ids import RULES_BY_ID
+from precis.jobrows import lease as jobrow_lease
 from precis.store import Store
 from precis.workers._mint import JOB_TERMINAL_STATUSES
 from precis.workers.executors._common import set_meta
@@ -265,21 +266,15 @@ def acquire(
             _rows(store, conn, repo, job_id), repo, job_id=job_id, kind=kind, now=ts
         )
         if dec.blocker is not None:
-            conn.execute(
-                "UPDATE refs SET meta = meta - %s WHERE ref_id = %s"
-                " AND meta -> %s ->> 'repo' = %s",
-                (LEASE_KEY, job_id, LEASE_KEY, repo),
+            jobrow_lease.clear_blocked_repo_lease(
+                conn, (LEASE_KEY, job_id, LEASE_KEY, repo)
             )
         else:
-            conn.execute(
-                "UPDATE refs SET meta = meta - %s WHERE ref_id = %s", (WANT_KEY, job_id)
-            )
+            jobrow_lease.clear_repo_want(conn, (WANT_KEY, job_id))
             if dec.holder is None:
                 if dec.stale:
-                    conn.execute(
-                        "UPDATE refs SET meta = meta - %s"
-                        " WHERE ref_id = ANY(%s) AND meta -> %s ->> 'repo' = %s",
-                        (LEASE_KEY, dec.stale, LEASE_KEY, repo),
+                    jobrow_lease.clear_stale_repo_leases(
+                        conn, (LEASE_KEY, dec.stale, LEASE_KEY, repo)
                     )
                 set_meta(
                     conn,
@@ -318,10 +313,7 @@ def release(store: Store, repo: str, *, job_id: int) -> None:
     the lease anyway; this is for a job that is done with its critical
     section before it turns terminal."""
     with store.pool.connection() as conn:
-        conn.execute(
-            "UPDATE refs SET meta = meta - %s - %s WHERE ref_id = %s",
-            (LEASE_KEY, WANT_KEY, job_id),
-        )
+        jobrow_lease.release_repo_lease(conn, (LEASE_KEY, WANT_KEY, job_id))
 
 
 __all__ = [

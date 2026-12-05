@@ -24,6 +24,7 @@ import logging
 import re
 from typing import Any
 
+from precis.jobrows import keys as jobrow_keys
 from precis.plans import outcome as _outcome
 from precis.plans.nodes import finish_mint
 from precis.store import Store
@@ -266,14 +267,7 @@ def mint_review(store: Store, job: dict[str, Any]) -> int:
                 relation="related-to",
                 conn=conn,
             )
-        conn.execute(
-            """
-            UPDATE refs SET meta = jsonb_set(
-                meta, '{outcome,review,minted}', 'true'::jsonb)
-             WHERE ref_id = %s
-            """,
-            (int(job["id"]),),
-        )
+        jobrow_keys.mark_review_minted(conn, (int(job["id"]),))
         for minted in (root.id, task.id):
             finish_mint(store, minted, conn=conn)
     return int(root.id)

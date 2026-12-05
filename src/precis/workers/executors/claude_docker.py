@@ -95,6 +95,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from precis.jobrows import lease as jobrow_lease
 from precis.utils.container_limits import (
     KILLED_FOR_MEMORY,
     container_size_mb,
@@ -845,12 +846,7 @@ def _claim(
             if _poison_guard(store, conn, ref_id, meta):
                 poisoned += 1
                 continue
-            conn.execute(
-                "UPDATE refs SET meta = meta || jsonb_build_object("
-                "  'lease_until', (now() + make_interval(secs => %s))::text"
-                ") WHERE ref_id = %s",
-                (_lease_seconds(meta), ref_id),
-            )
+            jobrow_lease.stamp_lease(conn, (_lease_seconds(meta), ref_id))
             _set_status(store, ref_id, _RUNNING, conn=conn)
             claimed.append((ref_id, title, meta))
         conn.commit()
@@ -1446,12 +1442,8 @@ def _requeue_for_stage(
     reservation is refunded; the launching claim re-reserves and sizes the
     run lease and ``wall_seconds`` deadline afresh."""
     with store.pool.connection() as conn:
-        conn.execute(
-            "UPDATE refs SET meta = meta || jsonb_build_object("
-            "  'stage_job', %s::int,"
-            "  'lease_until', (now() + make_interval(secs => %s))::text"
-            ") WHERE ref_id = %s",
-            (stage_id, _sandbox_stage.RECHECK_S, ref_id),
+        jobrow_lease.requeue_for_stage(
+            conn, (stage_id, _sandbox_stage.RECHECK_S, ref_id)
         )
         _release_job_reservation(conn, ref_id)
         if first:
@@ -1695,12 +1687,7 @@ def _poll_job(store: Store, ref_id: int, meta: dict[str, Any]) -> str | None:
 
     # Alive and within budget — heartbeat the lease.
     with store.pool.connection() as conn:
-        conn.execute(
-            "UPDATE refs SET meta = meta || jsonb_build_object("
-            "  'lease_until', (now() + make_interval(secs => %s))::text"
-            ") WHERE ref_id = %s",
-            (_lease_seconds(meta), ref_id),
-        )
+        jobrow_lease.stamp_lease(conn, (_lease_seconds(meta), ref_id))
         conn.commit()
     return None
 

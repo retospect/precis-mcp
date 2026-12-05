@@ -55,6 +55,7 @@ from precis.handlers._numeric_ref import (
 )
 from precis.handlers._prio_tag import prio_display, validate_prio
 from precis.handlers._tag_redirect import redirect_long_tag_values
+from precis.jobrows import keys as jobrow_keys
 from precis.mcpd.verbcall import render_verb
 from precis.protocol import KindSpec
 from precis.response import Response
@@ -5791,10 +5792,8 @@ class JobHandler(NumericRefHandler):
                 self.store.stamp_ref_meta(parent_id, meta_updates, conn=conn)
             if cancel_floor_key is not None:
                 # Retrying an older job must never move a newer reset backwards.
-                conn.execute(
-                    "UPDATE refs SET meta = meta || jsonb_build_object(%s::text, %s::bigint) "
-                    "WHERE ref_id = %s AND (jsonb_typeof(meta->%s::text) IS DISTINCT "
-                    "FROM 'number' OR meta->%s::text < to_jsonb(%s::bigint))",
+                jobrow_keys.advance_retry_cancel_floor(
+                    conn,
                     (
                         cancel_floor_key,
                         job_id,
@@ -5819,12 +5818,7 @@ class JobHandler(NumericRefHandler):
             # rather than being re-latched immediately.
             cleared_final = self.store.remove_tag(parent_id, final, conn=conn)
             if cleared_final:
-                conn.execute(
-                    "UPDATE refs "
-                    "   SET meta = meta - 'unpark_attempts' - 'last_parked_at' "
-                    " WHERE ref_id = %s",
-                    (parent_id,),
-                )
+                jobrow_keys.reset_retry_parent_budget(conn, (parent_id,))
                 self.store.append_event(
                     parent_id,
                     source="job-retry",

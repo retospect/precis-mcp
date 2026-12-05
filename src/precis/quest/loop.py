@@ -122,6 +122,7 @@ import re
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from precis.alert_ids import RULES_BY_ID
+from precis.jobrows import transition as jobrow_transition
 from precis.quest.allocator import active_quest_ids, cool_stalled
 from precis.quest.compute import (
     _TIER_NEB,
@@ -567,40 +568,15 @@ def _reap_orphaned_loop(store: Store, quest_id: int, *, grace_s: int) -> int | N
         idem = f"quest_tick:{quest_id}"
         grace_interval = f"{grace_s} seconds"
         with store.tx() as conn:
-            row = conn.execute(
-                """
-                SELECT r.ref_id, r.meta->>'lease_until' AS lease_until,
-                       (SELECT MAX(c.created_at) FROM chunks c
-                         WHERE c.ref_id = r.ref_id) AS last_chunk_at
-                  FROM refs r
-                 WHERE r.kind = 'job'
-                   AND r.retired_at IS NULL
-                   AND r.meta->>'idem_key' = %s
-                   AND r.meta->>'executor' = 'coordinator'
-                   AND (r.meta->>'lease_until') IS NOT NULL
-                   AND (r.meta->>'lease_until')::timestamptz < now() - %s::interval
-                   AND NOT EXISTS (
-                         SELECT 1 FROM chunks c
-                          WHERE c.ref_id = r.ref_id
-                            AND c.created_at > now() - %s::interval
-                       )
-                   AND NOT EXISTS (
-                         SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                          WHERE rt.ref_id = r.ref_id
-                            AND t.namespace = 'STATUS'
-                            AND t.value = ANY(%s)
-                       )
-                 ORDER BY r.ref_id DESC
-                 LIMIT 1
-                   FOR UPDATE OF r SKIP LOCKED
-                """,
+            row = jobrow_transition.fail_orphaned_loop(
+                conn,
                 (
                     idem,
                     grace_interval,
                     grace_interval,
                     list(_TERMINAL_STATUSES) + list(_COORD_WAITING_STATUSES),
                 ),
-            ).fetchone()
+            )
             if row is None:
                 return None
             job_id = int(row[0])
@@ -715,38 +691,8 @@ def _reap_dead_node_pinned_loop(
         idem = f"quest_tick:{quest_id}"
         grace_interval = f"{grace_s} seconds"
         with store.tx() as conn:
-            row = conn.execute(
-                """
-                SELECT r.ref_id, r.meta->'params'->>'target_node' AS target_node
-                  FROM refs r
-                 WHERE r.kind = 'job'
-                   AND r.retired_at IS NULL
-                   AND r.meta->>'idem_key' = %(idem)s
-                   AND r.meta->>'executor' = 'coordinator'
-                   AND (r.meta->>'lease_until') IS NULL
-                   AND (r.meta->'params'->>'target_node') IS NOT NULL
-                   AND r.created_at < now() - %(grace)s::interval
-                   AND NOT EXISTS (
-                         SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                          WHERE rt.ref_id = r.ref_id
-                            AND t.namespace = 'STATUS'
-                            AND t.value = ANY(%(terminal)s)
-                       )
-                   AND NOT EXISTS (
-                         SELECT 1 FROM worker_logs wl
-                          WHERE wl.host = r.meta->'params'->>'target_node'
-                            AND wl.process = ANY(%(procs)s)
-                            AND wl.ts > now() - %(silence)s::interval
-                       )
-                   AND NOT EXISTS (
-                         SELECT 1 FROM host_heartbeat hh
-                          WHERE hh.host = r.meta->'params'->>'target_node'
-                            AND hh.ts > now() - interval '3 minutes'
-                       )
-                 ORDER BY r.ref_id DESC
-                 LIMIT 1
-                   FOR UPDATE OF r SKIP LOCKED
-                """,
+            row = jobrow_transition.fail_loop_on_dead_node(
+                conn,
                 {
                     "idem": idem,
                     "grace": grace_interval,
@@ -754,7 +700,7 @@ def _reap_dead_node_pinned_loop(
                     "procs": list(WORKER_CONTINUOUS_PROCESSES),
                     "silence": f"{DEAD_WORKER_SILENCE_MIN} minutes",
                 },
-            ).fetchone()
+            )
             if row is None:
                 return None
             job_id = int(row[0])

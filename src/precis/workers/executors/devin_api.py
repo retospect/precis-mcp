@@ -81,6 +81,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 
+from precis.jobrows import lease as jobrow_lease
 from precis.utils.http import VendorError, VendorUnavailable, with_backoff
 from precis.utils.rate_limit import RateLimited
 from precis.workers.executors._common import (
@@ -520,12 +521,7 @@ def _requeue(store: Store, ref_id: int, note: str, *, recheck_s: int = 900) -> N
     stage requeue). Reservation refunded; a queued row isn't claimable
     before its ``lease_until``."""
     with store.pool.connection() as conn:
-        conn.execute(
-            "UPDATE refs SET meta = meta || jsonb_build_object("
-            "  'lease_until', (now() + make_interval(secs => %s))::text"
-            ") WHERE ref_id = %s",
-            (recheck_s, ref_id),
-        )
+        jobrow_lease.stamp_lease(conn, (recheck_s, ref_id))
         _release_job_reservation(conn, ref_id)
         _append_chunk(store, ref_id, _JOB_EVENT_KIND, note, conn=conn)
         _set_status(store, ref_id, _QUEUED, conn=conn)
@@ -945,12 +941,7 @@ def run_devin_api_pass(
             if _poison_guard(store, conn, ref_id, meta):
                 poisoned += 1
                 continue
-            conn.execute(
-                "UPDATE refs SET meta = meta || jsonb_build_object("
-                "  'lease_until', (now() + make_interval(secs => %s))::text"
-                ") WHERE ref_id = %s",
-                (_LEASE_S, ref_id),
-            )
+            jobrow_lease.stamp_lease(conn, (_LEASE_S, ref_id))
             _set_status(store, ref_id, _RUNNING, conn=conn)
             claimed.append((ref_id, title, meta))
         conn.commit()

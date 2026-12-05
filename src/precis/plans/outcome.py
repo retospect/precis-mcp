@@ -85,6 +85,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from precis.jobrows import keys as jobrow_keys
 from precis.plans.review_findings import LAND_VERDICTS
 from precis.plans.templates import VALIDATE_TASK_CLASS
 
@@ -997,11 +998,7 @@ def record_verdict(
     if note:
         payload["note"] = note[:300]
     with store.tx() as conn:
-        conn.execute(
-            "UPDATE refs SET meta = jsonb_set(meta, '{verdict}', %s::jsonb) "
-            "WHERE ref_id = %s",
-            (json.dumps(payload), int(job_id)),
-        )
+        jobrow_keys.record_verdict(conn, (json.dumps(payload), int(job_id)))
 
 
 #: ``meta`` key of a build run's validated signal (gr761723).
@@ -1038,11 +1035,8 @@ def record_build_signal(
     field = "verdict" if kind == "review" else "result"
     payload = {field: value, "job": by_job, "at": _utcnow()}
     with store.tx() as conn:
-        conn.execute(
-            "UPDATE refs SET meta = jsonb_set(meta, ARRAY[%s::text], "
-            "COALESCE(meta->(%s::text), '{}'::jsonb) "
-            "|| jsonb_build_object(%s::text, %s::jsonb)) "
-            "WHERE ref_id = %s AND kind = 'job'",
+        jobrow_keys.record_build_signal(
+            conn,
             (
                 BUILD_SIGNAL_KEY,
                 BUILD_SIGNAL_KEY,

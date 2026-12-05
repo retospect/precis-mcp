@@ -71,6 +71,7 @@ from typing import TYPE_CHECKING, Any
 
 from psycopg import Connection
 
+from precis.jobrows import lease as jobrow_lease
 from precis.utils import job_footprint
 from precis.utils.env import env_float
 from precis.workers.executors._common import (
@@ -447,13 +448,8 @@ def run_coordinator_pass(
             # valid checkpoint in meta.coordinator_state. Requeue-
             # from-checkpoint (sweeper re-queues a stale coordinator
             # instead of failing it) is future work.
-            conn.execute(
-                "UPDATE refs SET meta = meta || "
-                "jsonb_build_object("
-                f"  'lease_until', (now() + interval '{_LEASE_MINUTES} minutes')::text"
-                ") "
-                "WHERE ref_id = %s",
-                (ref_id,),
+            jobrow_lease.stamp_coordinator_lease(
+                conn, (ref_id,), lease_minutes=_LEASE_MINUTES
             )
             _set_status(store, ref_id, _RUNNING, conn=conn)
             conn.commit()
@@ -630,10 +626,7 @@ def _persist_dispatch_result(store: Store, ref_id: int, result: Any) -> None:
             # waiting_time loops were cancelled mid-campaign on exactly
             # that stale lease (wake_runner's _clear_lease only covers
             # the re-queue side of the same window).
-            conn.execute(
-                "UPDATE refs SET meta = meta - 'lease_until' WHERE ref_id = %s",
-                (ref_id,),
-            )
+            jobrow_lease.clear_lease(conn, (ref_id,))
             _set_status(store, ref_id, status, conn=conn)
             conn.commit()
         return

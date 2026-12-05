@@ -118,6 +118,8 @@ from precis.alerts import (
     resolve_quiet_alerts,
     resolve_stale_alerts,
 )
+from precis.jobrows import keys as jobrow_keys
+from precis.jobrows import transition as jobrow_transition
 from precis.store import Store
 from precis.store.types import Tag
 from precis.todo import TERMINAL_TODO_STATUSES
@@ -516,21 +518,10 @@ def _gc_transcripts(store: Store) -> int:
     reaped."""
     days = _transcript_retention_days()
     with store.pool.connection() as conn:
-        cur = conn.execute(
-            "UPDATE refs SET meta = meta - 'transcript' - 'transcript_raw' "
-            "WHERE kind = 'job' AND (meta ? 'transcript' OR meta ? 'transcript_raw') "
-            "  AND created_at < now() - %s::interval",
-            (f"{days} days",),
-        )
-        reaped = cur.rowcount or 0
-        cur2 = conn.execute(
-            "UPDATE refs SET meta = meta - 'assembled_context' - 'assembled_context_at' "
-            "WHERE kind IN ('job', 'memory') "
-            "  AND (meta ? 'assembled_context' OR meta ? 'assembled_context_at') "
-            "  AND created_at < now() - %s::interval",
-            (f"{days} days",),
-        )
-        reaped += cur2.rowcount or 0
+        cur = jobrow_keys.drop_old_transcripts(conn, (f"{days} days",))
+        reaped = cur or 0
+        cur2 = jobrow_keys.drop_old_assembled_context(conn, (f"{days} days",))
+        reaped += cur2 or 0
         conn.commit()
         return reaped
 
@@ -1274,34 +1265,8 @@ def _transition_dead_node_orphan_to_failed(
     no longer holds by the time this locks it — e.g. the node came back).
     """
     with store.tx() as conn:
-        row = conn.execute(
-            """
-            SELECT r.ref_id
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.ref_id = %(ref_id)s
-               AND r.kind = 'job'
-               AND r.retired_at IS NULL
-               AND t.namespace = 'STATUS'
-               AND t.value = 'running'
-               AND r.meta->>'executor' = 'ssh_node'
-               AND (r.meta->>'lease_until') IS NOT NULL
-               AND (r.meta->>'lease_until')::timestamptz < now() - %(grace)s::interval
-               AND (r.meta->'params'->>'target_node') = %(node)s
-               AND NOT EXISTS (
-                     SELECT 1 FROM worker_logs wl
-                      WHERE wl.host = %(node)s
-                        AND wl.process = ANY(%(procs)s)
-                        AND wl.ts > now() - %(silence)s::interval
-                   )
-               AND NOT EXISTS (
-                     SELECT 1 FROM host_heartbeat hh
-                      WHERE hh.host = %(node)s
-                        AND hh.ts > now() - interval '3 minutes'
-                   )
-             FOR UPDATE OF r SKIP LOCKED
-            """,
+        row = jobrow_transition.fail_orphan_on_dead_node(
+            conn,
             {
                 "ref_id": orphan.ref_id,
                 "grace": f"{grace_s} seconds",
@@ -1309,7 +1274,7 @@ def _transition_dead_node_orphan_to_failed(
                 "procs": list(WORKER_CONTINUOUS_PROCESSES),
                 "silence": f"{DEAD_WORKER_SILENCE_MIN} minutes",
             },
-        ).fetchone()
+        )
         if row is None:
             return False
         store.add_tag(
@@ -1502,33 +1467,8 @@ def _transition_dead_node_queued_to_failed(
     (claimed, transitioned, or the node came back by the time this locks).
     """
     with store.tx() as conn:
-        row = conn.execute(
-            """
-            SELECT r.ref_id
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.ref_id = %(ref_id)s
-               AND r.kind = 'job'
-               AND r.retired_at IS NULL
-               AND t.namespace = 'STATUS'
-               AND t.value = ANY(%(claimable)s)
-               AND (r.meta->>'lease_until') IS NULL
-               AND (r.meta->'params'->>'target_node') = %(node)s
-               AND r.created_at < now() - %(grace)s::interval
-               AND NOT EXISTS (
-                     SELECT 1 FROM worker_logs wl
-                      WHERE wl.host = %(node)s
-                        AND wl.process = ANY(%(procs)s)
-                        AND wl.ts > now() - %(silence)s::interval
-                   )
-               AND NOT EXISTS (
-                     SELECT 1 FROM host_heartbeat hh
-                      WHERE hh.host = %(node)s
-                        AND hh.ts > now() - interval '3 minutes'
-                   )
-             FOR UPDATE OF r SKIP LOCKED
-            """,
+        row = jobrow_transition.fail_queued_on_dead_node(
+            conn,
             {
                 "ref_id": orphan.ref_id,
                 "grace": f"{grace_s} seconds",
@@ -1537,7 +1477,7 @@ def _transition_dead_node_queued_to_failed(
                 "silence": f"{DEAD_WORKER_SILENCE_MIN} minutes",
                 "claimable": list(CLAIMABLE),
             },
-        ).fetchone()
+        )
         if row is None:
             return False
         store.add_tag(
@@ -1720,24 +1660,9 @@ def _reap_overqueued(store: Store, *, limit: int) -> int:
         return 0
     oldest = min(ttls.values())
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id, r.meta->>'job_type' AS jt
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'job'
-               AND r.retired_at IS NULL
-               AND t.namespace = 'STATUS'
-               AND t.value = ANY(%s)
-               AND r.meta->>'job_type' = ANY(%s)
-               AND rt.created_at < now() - make_interval(secs => %s)
-             ORDER BY r.ref_id
-             LIMIT %s
-               FOR UPDATE OF r SKIP LOCKED
-            """,
-            (list(CLAIMABLE), sorted(ttls), oldest, limit),
-        ).fetchall()
+        rows = jobrow_transition.reap_overqueued(
+            conn, (list(CLAIMABLE), sorted(ttls), oldest, limit)
+        )
         n = 0
         for ref_id, jt in rows:
             ttl = ttls[str(jt)]
@@ -1915,26 +1840,8 @@ def _transition_off_lane_to_failed(
     (claimed, transitioned, or the node rejoined the lane).
     """
     with store.tx() as conn:
-        row = conn.execute(
-            """
-            SELECT r.ref_id
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.ref_id = %(ref_id)s
-               AND r.kind = 'job'
-               AND r.retired_at IS NULL
-               AND t.namespace = 'STATUS'
-               AND t.value = %(status)s
-               AND r.meta->'params'->>'target_node' = %(node)s
-               AND r.meta->>'executor' = %(executor)s
-               AND (
-                    t.value = ANY(%(claimable)s)
-                 OR (r.meta->>'lease_until')::timestamptz
-                      < now() - make_interval(secs => %(rgrace)s)
-               )
-             FOR UPDATE OF r SKIP LOCKED
-            """,
+        row = jobrow_transition.fail_off_lane(
+            conn,
             {
                 "ref_id": job.ref_id,
                 "status": job.status,
@@ -1943,7 +1850,7 @@ def _transition_off_lane_to_failed(
                 "rgrace": running_grace_s,
                 "claimable": list(CLAIMABLE),
             },
-        ).fetchone()
+        )
         if row is None:
             return None
         since = _off_lane_since(conn, job.target_node, job.executor, silence_s)
@@ -2729,27 +2636,9 @@ def _transition_to_failed(
     cancel = (orphan.meta or {}).get("job_type") in _SWEEP_CANCEL_JOB_TYPES
     status = "cancelled" if cancel else "failed"
     with store.tx() as conn:
-        row = conn.execute(
-            """
-            SELECT r.ref_id
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.ref_id = %s
-               AND r.kind = 'job'
-               AND r.retired_at IS NULL
-               AND t.namespace = 'STATUS'
-               AND t.value = 'running'
-               AND (r.meta->>'executor') IS DISTINCT FROM 'ssh_node'
-               AND rt.created_at < now() - %s::interval
-               AND (
-                    (r.meta->>'lease_until') IS NULL
-                 OR (r.meta->>'lease_until')::timestamptz < now()
-               )
-             FOR UPDATE OF r SKIP LOCKED
-            """,
-            (orphan.ref_id, f"{threshold_hours} hours"),
-        ).fetchone()
+        row = jobrow_transition.fail_expired_running(
+            conn, (orphan.ref_id, f"{threshold_hours} hours")
+        )
         if row is None:
             return False
         # Replace STATUS:running with the terminal status in one shot.

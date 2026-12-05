@@ -76,6 +76,8 @@ from typing import TYPE_CHECKING
 
 from psycopg import Connection
 
+from precis.jobrows import lease as jobrow_lease
+from precis.jobrows import transition as jobrow_transition
 from precis.plans.lanes import BREAKER_HOLD, LANE_PARK_WHY, RUN_SLICE
 from precis.utils.env import env_float
 from precis.workers.executors._common import (
@@ -137,43 +139,9 @@ def _wake_children_done(conn: Connection, *, limit: int) -> list[int]:
     an operator soft-deleting a stuck child unblocks the wake
     instead of parking the coordinator forever.
     """
-    rows = conn.execute(
-        """
-        SELECT r.ref_id
-          FROM refs r
-         WHERE r.kind = 'job'
-           AND r.retired_at IS NULL
-           AND EXISTS (
-                 SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                  WHERE rt.ref_id = r.ref_id
-                    AND t.namespace = %s
-                    AND t.value = %s
-               )
-           AND r.meta->'wake_when'->>'kind' = 'children_done'
-           AND NOT EXISTS (
-                 SELECT 1
-                   FROM refs c
-                   JOIN jsonb_array_elements_text(
-                            r.meta->'wake_when'->'payload'->'child_job_ids'
-                        ) AS child_id_text(child_id) ON true
-                  WHERE c.ref_id = child_id_text.child_id::bigint
-                    AND c.kind = 'job'
-                    AND c.retired_at IS NULL
-                    AND COALESCE(
-                          (SELECT t.value FROM ref_tags rt
-                             JOIN tags t ON t.tag_id = rt.tag_id
-                            WHERE rt.ref_id = c.ref_id
-                              AND t.namespace = 'STATUS'
-                            LIMIT 1),
-                          'open'
-                        ) NOT IN ('succeeded', 'failed', 'cancelled', 'timed-out')
-               )
-         ORDER BY r.ref_id
-         LIMIT %s
-           FOR UPDATE OF r SKIP LOCKED
-        """,
-        (_STATUS_NAMESPACE, _WAITING_CHILDREN, limit),
-    ).fetchall()
+    rows = jobrow_transition.wake_children_done(
+        conn, (_STATUS_NAMESPACE, _WAITING_CHILDREN, limit)
+    )
     return [int(r[0]) for r in rows]
 
 
@@ -225,28 +193,9 @@ def _wake_children_deadline_exceeded(
     deadline path exists only for a genuine timeout, not as a second route
     to the same happy ending.
     """
-    rows = conn.execute(
-        """
-        SELECT r.ref_id, r.meta->'wake_when'->'payload'->'child_job_ids'
-          FROM refs r
-         WHERE r.kind = 'job'
-           AND r.retired_at IS NULL
-           AND EXISTS (
-                 SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                  WHERE rt.ref_id = r.ref_id
-                    AND t.namespace = %s
-                    AND t.value = %s
-               )
-           AND r.meta->'wake_when'->>'kind' = 'children_done'
-           AND (r.meta->>'wake_deadline') IS NOT NULL
-           AND (r.meta->>'wake_deadline')::double precision
-               <= extract(epoch from now())
-         ORDER BY r.ref_id
-         LIMIT %s
-           FOR UPDATE OF r SKIP LOCKED
-        """,
-        (_STATUS_NAMESPACE, _WAITING_CHILDREN, limit),
-    ).fetchall()
+    rows = jobrow_transition.wake_children_deadline_exceeded(
+        conn, (_STATUS_NAMESPACE, _WAITING_CHILDREN, limit)
+    )
 
     out: list[tuple[int, list[int]]] = []
     for ref_id, child_ids_json in rows:
@@ -264,33 +213,8 @@ def _wake_at_time(conn: Connection, *, limit: int) -> list[int]:
     Compare the deadline to the original park time so old parks stay
     recognizable as their remaining delay shrinks.
     """
-    rows = conn.execute(
-        """
-        SELECT r.ref_id
-          FROM refs r
-         WHERE r.kind = 'job'
-           AND r.retired_at IS NULL
-           AND EXISTS (
-                 SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                  WHERE rt.ref_id = r.ref_id
-                    AND t.namespace = %s
-                    AND t.value = %s
-               )
-           AND r.meta->'wake_when'->>'kind' = 'at_time'
-           AND (
-               (r.meta->'wake_when'->'payload'->>'ts')::bigint
-                   <= extract(epoch from now())::bigint
-               OR (
-                   r.meta->>'job_type' = %s
-                   AND r.meta->'wake_when'->'payload'->>'why' LIKE %s
-                   AND (r.meta->'wake_when'->'payload'->>'ts')::bigint
-                       >= (r.meta->>'lane_park_at')::bigint + %s
-               )
-           )
-         ORDER BY r.ref_id
-         LIMIT %s
-           FOR UPDATE OF r SKIP LOCKED
-        """,
+    rows = jobrow_transition.wake_at_time(
+        conn,
         (
             _STATUS_NAMESPACE,
             _WAITING_TIME,
@@ -299,7 +223,7 @@ def _wake_at_time(conn: Connection, *, limit: int) -> list[int]:
             int((BREAKER_HOLD - timedelta(days=1)).total_seconds()),
             limit,
         ),
-    ).fetchall()
+    )
     return [int(r[0]) for r in rows]
 
 
@@ -311,25 +235,9 @@ def _wake_tag_cleared(conn: Connection, *, limit: int) -> list[int]:
     or a trailing-glob (``ask-user:propose:*``). Glob match is a
     SQL LIKE with the trailing ``*`` mapped to ``%``.
     """
-    rows = conn.execute(
-        """
-        SELECT r.ref_id, r.meta->'wake_when'->'payload'->>'tag'
-          FROM refs r
-         WHERE r.kind = 'job'
-           AND r.retired_at IS NULL
-           AND EXISTS (
-                 SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                  WHERE rt.ref_id = r.ref_id
-                    AND t.namespace = %s
-                    AND t.value = %s
-               )
-           AND r.meta->'wake_when'->>'kind' = 'tag_cleared'
-         ORDER BY r.ref_id
-         LIMIT %s
-           FOR UPDATE OF r SKIP LOCKED
-        """,
-        (_STATUS_NAMESPACE, _WAITING_ASK_USER, limit),
-    ).fetchall()
+    rows = jobrow_transition.wake_tag_cleared(
+        conn, (_STATUS_NAMESPACE, _WAITING_ASK_USER, limit)
+    )
 
     ready: list[int] = []
     for ref_id, tag in rows:
@@ -349,25 +257,9 @@ def _wake_tag_cleared(conn: Connection, *, limit: int) -> list[int]:
 
 def _wake_tag_added(conn: Connection, *, limit: int) -> list[int]:
     """Find ``waiting_manual_kick`` rows whose named tag is now present."""
-    rows = conn.execute(
-        """
-        SELECT r.ref_id, r.meta->'wake_when'->'payload'->>'tag'
-          FROM refs r
-         WHERE r.kind = 'job'
-           AND r.retired_at IS NULL
-           AND EXISTS (
-                 SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                  WHERE rt.ref_id = r.ref_id
-                    AND t.namespace = %s
-                    AND t.value = %s
-               )
-           AND r.meta->'wake_when'->>'kind' = 'tag_added'
-         ORDER BY r.ref_id
-         LIMIT %s
-           FOR UPDATE OF r SKIP LOCKED
-        """,
-        (_STATUS_NAMESPACE, _WAITING_MANUAL_KICK, limit),
-    ).fetchall()
+    rows = jobrow_transition.wake_tag_added(
+        conn, (_STATUS_NAMESPACE, _WAITING_MANUAL_KICK, limit)
+    )
 
     ready: list[int] = []
     for ref_id, tag in rows:
@@ -395,27 +287,9 @@ def _wake_cancel_override(conn: Connection, *, limit: int) -> list[int]:
     (``ssh_node._cancelling_jobs``) owns the stop. ``set_meta(key=None)``
     leaves a JSON null behind, hence ``->>`` rather than ``?``.
     """
-    rows = conn.execute(
-        """
-        SELECT r.ref_id
-          FROM refs r
-         WHERE r.kind = 'job'
-           AND r.retired_at IS NULL
-           AND EXISTS (
-                 SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                  WHERE rt.ref_id = r.ref_id
-                    AND t.namespace = %s
-                    AND t.value = %s
-               )
-           AND (r.meta ? 'wake_when' OR r.meta->>'park_reason' = 'memory')
-           AND r.meta->>'compute_handle' IS NULL
-           AND r.meta->>'submit_started_at' IS NULL
-         ORDER BY r.ref_id
-         LIMIT %s
-           FOR UPDATE OF r SKIP LOCKED
-        """,
-        (_STATUS_NAMESPACE, _CANCEL_REQUESTED, limit),
-    ).fetchall()
+    rows = jobrow_transition.wake_cancel_override(
+        conn, (_STATUS_NAMESPACE, _CANCEL_REQUESTED, limit)
+    )
     return [int(r[0]) for r in rows]
 
 
@@ -480,10 +354,7 @@ def _clear_lease(conn: Connection, ref_id: int) -> None:
     a freshly-minted one is in. The sweeper's ~1h stuck-job threshold
     remains the backstop if nothing claims it.
     """
-    conn.execute(
-        "UPDATE refs SET meta = meta - 'lease_until' WHERE ref_id = %s",
-        (ref_id,),
-    )
+    jobrow_lease.clear_lease(conn, (ref_id,))
 
 
 def _still_in(conn: Connection, ref_id: int, expect: tuple[str, ...]) -> bool:

@@ -51,6 +51,7 @@ import os
 import time
 from typing import TYPE_CHECKING, Any
 
+from precis.jobrows import lease as jobrow_lease
 from precis.utils import job_footprint
 from precis.workers.executors._common import (
     FAILED as _FAILED,
@@ -260,12 +261,7 @@ def run_job_inproc_pass(store: Store, *, limit: int = 1) -> dict[str, int]:
             if _poison_guard(store, conn, ref_id, meta):
                 poisoned += 1
                 continue
-            conn.execute(
-                "UPDATE refs SET meta = meta || jsonb_build_object("
-                "  'lease_until', (now() + make_interval(secs => %s))::text"
-                ") WHERE ref_id = %s",
-                (_lease_seconds(), ref_id),
-            )
+            jobrow_lease.stamp_lease(conn, (_lease_seconds(), ref_id))
             _set_status(store, ref_id, _RUNNING, conn=conn)
             to_run.append((ref_id, title, meta))
         conn.commit()

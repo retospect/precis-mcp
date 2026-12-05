@@ -93,6 +93,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from precis.jobrows import transition as jobrow_transition
+
 log = logging.getLogger(__name__)
 
 #: Matches every task class in :attr:`Lane.task_classes`.
@@ -895,35 +897,10 @@ def wake_lane_waiter(conn: Any, lane: str, now: datetime | None = None) -> int |
     ``ts <= now`` and is not picked again. Returns the woken job's ref id,
     or ``None`` when nothing is parked for the lane. Caller commits."""
     ts = int((now or datetime.now(UTC)).timestamp())
-    row = conn.execute(
-        """
-        UPDATE refs SET meta = jsonb_set(
-                   jsonb_set(meta, '{wake_when,payload,ts}', to_jsonb(%(ts)s::bigint)),
-                   '{lane_woken}', 'true')
-         WHERE ref_id = (
-               SELECT r.ref_id
-                 FROM refs r
-                WHERE r.kind = 'job'
-                  AND r.retired_at IS NULL
-                  AND r.meta->>'job_type' = %(job_type)s
-                  AND r.meta->'lane_wait' ? %(lane)s
-                  AND r.meta->'wake_when'->'payload'->>'why' LIKE %(why)s
-                  AND r.meta->'wake_when'->>'kind' = 'at_time'
-                  AND (r.meta->'wake_when'->'payload'->>'ts')::bigint > %(ts)s
-                  AND EXISTS (
-                        SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                         WHERE rt.ref_id = r.ref_id
-                           AND t.namespace = 'STATUS'
-                           AND t.value = 'waiting_time'
-                      )
-                ORDER BY r.ref_id
-                LIMIT 1
-                  FOR UPDATE OF r SKIP LOCKED
-           )
-        RETURNING ref_id
-        """,
+    row = jobrow_transition.wake_lane_waiter(
+        conn,
         {"ts": ts, "job_type": RUN_SLICE, "lane": lane, "why": f"{LANE_PARK_WHY}%"},
-    ).fetchone()
+    )
     return int(row[0]) if row else None
 
 
