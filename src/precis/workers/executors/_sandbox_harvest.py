@@ -113,6 +113,10 @@ class HarvestResult:
     summary that reported only ``n_projected`` read as "harvested 0
     files" on hosts without ``PRECIS_ROOT``, even though the tarball had
     real content — this pair keeps both counts visible.
+
+    ``import_messages`` also appear in ``messages``; keeping the import
+    step separate lets the summary report its outcome without depending
+    on a kind's name or the wording of its diagnostics.
     """
 
     folder_ref_id: int | None = None
@@ -123,6 +127,7 @@ class HarvestResult:
     run_recipe: dict[str, Any] | None = None
     projection_skipped_reason: str | None = None
     messages: tuple[str, ...] = field(default_factory=tuple)
+    import_messages: tuple[str, ...] = field(default_factory=tuple)
 
     @property
     def empty(self) -> bool:
@@ -712,6 +717,7 @@ def harvest_out(
         meta_updates["run_recipe"] = run_recipe
     store.stamp_ref_meta(job_ref_id, meta_updates)
 
+    import_messages: list[str] = []
     manifest_path = out_dir / "manifest.json"
     if succeeded and manifest_path.is_file() and not manifest_path.is_symlink():
         if manifest_path.stat().st_size <= MAX_HARVEST_FILE_BYTES:
@@ -733,14 +739,17 @@ def harvest_out(
                     try:
                         imported = importer(store, out_dir, run_job=job_ref_id)
                     except PrecisError as exc:
-                        messages.append(f"{run_kind} run import refused: {exc}")
+                        import_messages.append(f"{run_kind} run import refused: {exc}")
                     else:
-                        messages.append(f"{run_kind} run imported: {imported.body}")
+                        import_messages.append(
+                            f"{run_kind} run imported: {imported.body}"
+                        )
                 else:
-                    messages.append(
+                    import_messages.append(
                         f"{run_kind} run not imported: that kind is not "
                         "installed on this server"
                     )
+    messages.extend(import_messages)
 
     return HarvestResult(
         folder_ref_id=folder.id,
@@ -751,6 +760,7 @@ def harvest_out(
         run_recipe=run_recipe,
         projection_skipped_reason=projection_skipped_reason,
         messages=tuple(messages),
+        import_messages=tuple(import_messages),
     )
 
 
@@ -785,7 +795,7 @@ def summarize(result: HarvestResult) -> str:
         )
     if result.run_recipe is not None:
         bits.append("RUN.json recipe parsed.")
-    bits.extend(m for m in result.messages if m.startswith("PCB run import"))
+    bits.extend(result.import_messages)
     return " ".join(bits)
 
 

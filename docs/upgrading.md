@@ -1,0 +1,149 @@
+# Upgrading precis-mcp
+
+Use the environment that runs your service. Keep a database backup and a
+record of the installed versions before changing packages. Stop your
+`precis serve`, workers and web processes before upgrading; restart them
+after the checks below. Keep your existing database and file configuration.
+
+## 9.0.0: the kinds pcb and se are packages of their own
+
+The package split affects only installations that use `pcb` or `se`.
+Their handlers, jobs, skills and web pages moved out of `precis-mcp` into
+`precis-pcb` and `precis-se`. Installing `precis-mcp[all]` alone no longer
+installs these kinds. Each plugin's released 0.1.0 requires
+`precis-mcp>=9.0.0`.
+
+### Install
+
+1. Stop the processes above. Back up the database using your PostgreSQL
+   connection settings; replace `DB_NAME` with your database name:
+
+   ```bash
+   pg_dump --format=custom --file=precis-before-9.dump DB_NAME
+   ```
+
+2. Choose the installation method you already use. These commands select
+   the 9.0.1 fixes. Include only the plugin packages you use, and retain
+   any extras your installation needs.
+
+   For the README's `uv tool` installation:
+
+   ```bash
+   uv tool install --force --python 3.13 'precis-mcp[all]==9.0.1' \
+     --with 'precis-pcb==0.1.0' --with 'precis-se==0.1.0'
+   ```
+
+   `--with` installs the additional packages into the same isolated tool
+   environment as `precis`; `--force` recreates that environment.
+
+   For the README's pip installation, use that environment's Python:
+
+   ```bash
+   python -m pip install --upgrade 'precis-mcp[all]==9.0.1' \
+     'precis-pcb==0.1.0' 'precis-se==0.1.0'
+   ```
+
+3. Review and apply pending migrations with the database owner's credentials:
+
+   ```bash
+   precis migrate --dry-run
+   precis migrate
+   precis migrate --dry-run
+   ```
+
+   The last command should report `migrate: nothing to apply`.
+
+4. Check each kind you installed against the configured database:
+
+   ```bash
+   precis eval 'get {"path": "pcb/get"}'
+   precis eval 'get {"path": "se/get"}'
+   ```
+
+   Expect a design listing (possibly empty), rather than an unavailable
+   kind or an import error. Then restart your processes.
+
+### Discovery and the database
+
+The packages register their handlers in the `precis.handlers` entry-point
+group. Precis discovers them from the Python environment it runs in;
+there is no handler list for the operator to edit. Other entry points
+register their jobs, skills and web integration.
+
+The sealed SQL migrations for the `pcb_*` tables stay in
+`src/precis/migrations/` in `precis-mcp`, alongside the shared tables such
+as `refs`, `chunks`, `links` and `design_*`. `precis-pcb` 0.1.0 registers
+the `precis_pcb` migration namespace but ships no SQL migrations yet.
+`precis-se` 0.1.0 ships its `se_*` table migrations, numbered 0001 through
+0025 (with two 0011 files), under the existing `precis_se` namespace.
+
+`precis migrate` discovers these package directories through the
+`precis.migrations` entry-point group, applies core migrations first,
+and records each migration by namespace and version in `_migrations`.
+An already applied plugin migration is not applied again after the split.
+Removing a plugin does not remove its tables or its migration history.
+
+**9.0.0 does change the database compared with 8.37.0.** The release diff
+adds core migrations 0228 through 0386 and updates the core baseline
+snapshot. The package split preserves the existing migration namespaces;
+it does not make this whole version upgrade free of database changes.
+
+### Going back
+
+To return to 8.37.0, stop every process first. Restore the backup taken
+before upgrading into a fresh database and configure the old installation
+to use it. Migrations are forward-only; reinstalling an old package does
+not undo them. For example:
+
+```bash
+createdb precis_rollback
+pg_restore --exit-on-error --dbname=precis_rollback precis-before-9.dump
+```
+
+For `uv tool`, recreate the environment without the separate plugins:
+
+```bash
+uv tool install --force --python 3.13 'precis-mcp[all]==8.37.0'
+```
+
+For pip, remove the separate packages before reinstalling the old version,
+which owns their Python files:
+
+```bash
+python -m pip uninstall -y precis-pcb precis-se
+python -m pip install --force-reinstall 'precis-mcp[all]==8.37.0'
+```
+
+Use the restored database before restarting. Restoring this backup also
+returns content to the point when it was taken.
+
+## 9.0.1
+
+9.0.1 corrects two faults in 9.0.0: sandbox job summaries omitted run
+import outcomes, including refusals; the PCB batch upload door refused
+the `planes` section and told users to drop it. Summaries now retain the
+import outcome, and the core door accepts `planes` like the other sections.
+The latter also needs a `precis-pcb` whose put accepts planes: released
+0.1.0 does not; the release after it does.
+
+There are no new database migrations in 9.0.1. This is the last release
+line on the present database layout; corrections for this line come from
+the `release/9.0` branch.
+
+## Next: the database moves to a new layout
+
+This is planned, not released. The plan calls for one migration, written
+as SQL and shipped in the package as a command, run with the service
+stopped. Take a backup first. The old tables are kept aside until the
+operator chooses to drop them.
+
+The `pcb` and `se` tables are not copied into the new layout. Export every
+design to files first, including retired designs. The export commands are
+`precis pcb export-files --root DIR` and
+`precis se export-documents --root DIR`. Neither is in released 0.1.0;
+each comes with the release after it. Review their reports for incomplete
+exports before proceeding.
+
+The plan carries over todos, gripes, quests and all other content except
+job history. This section is replaced by the real steps in the release
+that ships the migration.

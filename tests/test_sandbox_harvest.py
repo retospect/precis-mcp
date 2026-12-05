@@ -12,6 +12,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -334,6 +335,64 @@ class TestProjectOut:
 
 
 class TestHarvestOut:
+    @pytest.mark.parametrize("run_kind", ["pcb", "se"])
+    @pytest.mark.parametrize("refused", [False, True])
+    def test_summary_reports_run_import_outcome(
+        self,
+        store: Store,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        run_kind: str,
+        refused: bool,
+    ) -> None:
+        from precis import dispatch
+        from precis.errors import BadInput
+        from precis.response import Response
+
+        jid = _mk_job(store)
+        work_dir = tmp_path / "work"
+        out_dir = work_dir / "out"
+        out_dir.mkdir(parents=True)
+        (out_dir / "manifest.json").write_text(
+            f'{{"kind": "{run_kind}"}}', encoding="utf-8"
+        )
+        importer = Mock(return_value=Response(body="design saved"))
+        if refused:
+            importer.side_effect = BadInput("invalid design", next="fix the design")
+        hook = Mock(return_value=importer)
+        monkeypatch.setattr(dispatch, "kind_hook", hook)
+        projection_message = "PCB run import is mentioned in a projected file"
+        monkeypatch.setattr(
+            harvest, "project_out", lambda *_a, **_k: ([], 0, [projection_message])
+        )
+
+        result = harvest.harvest_out(
+            store,
+            job_ref_id=jid,
+            container_name="sandbox-import",
+            work_dir=work_dir,
+            image="code-task:latest",
+            model="claude-opus",
+            root=tmp_path / "root",
+            artifact_store_root=tmp_path / "artifacts",
+        )
+
+        hook.assert_called_once_with(run_kind, "import_sandbox_run")
+        importer.assert_called_once_with(store, out_dir, run_job=jid)
+        outcome = (
+            f"{run_kind} run import refused: invalid design"
+            if refused
+            else f"{run_kind} run imported: design saved"
+        )
+        assert len(result.import_messages) == 1
+        assert outcome in result.import_messages[0]
+        assert result.messages == (projection_message, *result.import_messages)
+        summary = harvest.summarize(result)
+        assert result.import_messages[0] in summary
+        assert projection_message not in summary
+        if refused:
+            assert f"{run_kind} run imported:" not in summary
+
     def test_empty_out_dir_yields_empty_result(
         self, store: Store, tmp_path: Path
     ) -> None:

@@ -27,9 +27,9 @@ Why this shape:
   creating it would hide a write inside a mint; a slug-bound token would
   be a second binding scheme beside the ref-bound one.
 * A batch file carries only :data:`BATCH_KEYS` — what ``to_batch()``
-  emits plus ``trace``/``run_job``. ``op`` keys, the deprecated
-  ``autoplace`` alias and ``planes`` (not a put key; inline refuses it
-  too) refuse naming the fix; ``title``/``tags`` ride the put call.
+  emits plus ``trace``/``run_job``, including ``planes``. ``op`` keys and
+  the deprecated ``autoplace`` alias refuse naming the fix;
+  ``title``/``tags`` ride the put call.
 * No table, no ref kind: the staged file is the record and the daily
   sweep drops it after 24 h. The source-bundle programme
   (`me695350`) adds immutable snapshots and a
@@ -67,6 +67,7 @@ BATCH_KEYS: frozenset[str] = frozenset(
         "connections",
         "measures",
         "features",
+        "planes",
         "footprints",
         "generators",
         "meta",
@@ -140,13 +141,6 @@ def key_refusal(keys: Iterable[str], *, slug: str = "<slug>") -> tuple[str, str]
     if not unknown:
         return None
     cause = f"the batch carries keys a batch put does not take: {unknown}"
-    if "planes" in unknown:
-        return cause, (
-            "drop 'planes' — plane assignments are not a put key (inline "
-            "puts and the run import refuse them too); after the put, "
-            f"{render_verb('put', 'pcb', id=str(slug), op='plane_net', layer='In1.Cu', net='GND')}"
-            " per plane"
-        )
     return cause, (
         f"keep only {sorted(BATCH_KEYS)} in the file — ops and "
         f"title=/tags= ride their own call, e.g. {put_call(slug)}"

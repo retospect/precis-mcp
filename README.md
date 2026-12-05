@@ -243,6 +243,9 @@ Step-by-step single-machine runbook (worker, web UI, secrets):
 
 ### Upgrading
 
+Read the [upgrade guide](docs/upgrading.md) for the 9.0 package split,
+9.0.1 fixes, rollback steps and the planned database layout change.
+
 ```bash
 pip install -U 'precis-mcp[all]'     # or: uv tool upgrade precis-mcp
 precis migrate                       # then restart serve / worker / web

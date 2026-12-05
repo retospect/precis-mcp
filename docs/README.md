@@ -13,6 +13,7 @@ vocabulary's terms, and prefer deleting to archiving — git is the history,
 | Orientation + package map | `docs/codebase.md` (map is generated — see below) |
 | Subsystem architecture + why | the owning package's `__init__.py` **module docstring** |
 | Single-machine install/run | `docs/setup-single-machine.md` |
+| Upgrades and rollback | [upgrading.md](upgrading.md) |
 | Cluster topology / what runs where / cluster setup | `deploy/README.md` |
 | Cross-cutting invariants | `docs/conventions/` (citing sources: `citable-sources.md`) |
 | Controlled vocabulary | the prod taxonomy: one `taxon` per coined/overloaded term under root `tn559460`, `search {"t": "taxon", "q": "<term>", "under": "tn559460"}` (rule: `AGENTS.md` §Repo-dev graph memory) |
