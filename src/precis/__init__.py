@@ -115,4 +115,4 @@ from importlib.metadata import version as _dist_version
 try:
     __version__ = _dist_version("precis-mcp")
 except PackageNotFoundError:  # pragma: no cover — uninstalled source tree
-    __version__ = "9.0.0"
+    __version__ = "9.0.1"
