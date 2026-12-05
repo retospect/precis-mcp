@@ -603,13 +603,16 @@ def _rebalance_stuck_band(store: Store, src: _BacklogSource, *, stuck: bool) -> 
     """
     target = _STARVED_PRIO if stuck else _MINT_PRIO
     pass_clause = ""
-    args: list[Any] = [target, src.job_type]
     if src.params_pass is not None:
         pass_clause = "AND r.meta->'params'->>'pass' = %s"
-        args.append(src.params_pass)
-    args.append(target)
     with store.pool.connection() as conn:
-        jobrow_keys.rebalance_stuck_band(conn, tuple(args), pass_clause=pass_clause)
+        jobrow_keys.rebalance_stuck_band(
+            conn,
+            priority=target,
+            job_type=src.job_type,
+            params_pass=src.params_pass,
+            pass_clause=pass_clause,
+        )
         conn.commit()
 
 

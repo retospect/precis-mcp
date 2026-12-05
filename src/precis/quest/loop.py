@@ -570,12 +570,11 @@ def _reap_orphaned_loop(store: Store, quest_id: int, *, grace_s: int) -> int | N
         with store.tx() as conn:
             row = jobrow_transition.fail_orphaned_loop(
                 conn,
-                (
-                    idem,
-                    grace_interval,
-                    grace_interval,
-                    list(_TERMINAL_STATUSES) + list(_COORD_WAITING_STATUSES),
-                ),
+                idem_key=idem,
+                lease_grace=grace_interval,
+                chunk_grace=grace_interval,
+                excluded_statuses=list(_TERMINAL_STATUSES)
+                + list(_COORD_WAITING_STATUSES),
             )
             if row is None:
                 return None
@@ -693,13 +692,11 @@ def _reap_dead_node_pinned_loop(
         with store.tx() as conn:
             row = jobrow_transition.fail_loop_on_dead_node(
                 conn,
-                {
-                    "idem": idem,
-                    "grace": grace_interval,
-                    "terminal": list(_TERMINAL_STATUSES),
-                    "procs": list(WORKER_CONTINUOUS_PROCESSES),
-                    "silence": f"{DEAD_WORKER_SILENCE_MIN} minutes",
-                },
+                idem_key=idem,
+                grace=grace_interval,
+                terminal_statuses=list(_TERMINAL_STATUSES),
+                processes=list(WORKER_CONTINUOUS_PROCESSES),
+                silence=f"{DEAD_WORKER_SILENCE_MIN} minutes",
             )
             if row is None:
                 return None

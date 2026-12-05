@@ -449,7 +449,7 @@ def run_coordinator_pass(
             # from-checkpoint (sweeper re-queues a stale coordinator
             # instead of failing it) is future work.
             jobrow_lease.stamp_coordinator_lease(
-                conn, (ref_id,), lease_minutes=_LEASE_MINUTES
+                conn, job_id=ref_id, lease_minutes=_LEASE_MINUTES
             )
             _set_status(store, ref_id, _RUNNING, conn=conn)
             conn.commit()
@@ -626,7 +626,7 @@ def _persist_dispatch_result(store: Store, ref_id: int, result: Any) -> None:
             # waiting_time loops were cancelled mid-campaign on exactly
             # that stale lease (wake_runner's _clear_lease only covers
             # the re-queue side of the same window).
-            jobrow_lease.clear_lease(conn, (ref_id,))
+            jobrow_lease.clear_lease(conn, job_id=ref_id)
             _set_status(store, ref_id, status, conn=conn)
             conn.commit()
         return

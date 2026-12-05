@@ -36,8 +36,10 @@ from psycopg import Connection
 from psycopg.types.json import Jsonb
 
 from precis.jobrows import claim as jobrow_claim
+from precis.jobrows import history as jobrow_history
 from precis.jobrows import keys as jobrow_keys
 from precis.jobrows import lease as jobrow_lease
+from precis.jobrows import live as jobrow_live
 from precis.liveness import (
     NO_ADVERTISED_BOOT_ID,
     RECLAIM_WHY_EPOCH,
@@ -363,16 +365,13 @@ def _cap_lock_scope(
         return set()
     return {
         str(jt)
-        for (jt,) in conn.execute(
-            "SELECT DISTINCT r.meta->>'job_type' FROM refs r "
-            "WHERE r.kind = 'job' AND r.retired_at IS NULL "
-            "AND r.meta->>'executor' = %s "
-            "AND r.meta->>'job_type' = ANY(%s) "
-            "AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t "
-            "USING (tag_id) WHERE rt.ref_id = r.ref_id "
-            "AND t.namespace = %s AND t.value = ANY(%s))",
-            (executor, wanted, STATUS_NAMESPACE, list(CLAIMABLE)),
-        ).fetchall()
+        for (jt,) in jobrow_live.claimable_capped_types(
+            conn,
+            executor=executor,
+            job_types=wanted,
+            status_namespace=STATUS_NAMESPACE,
+            claimable_statuses=list(CLAIMABLE),
+        )
     }
 
 
@@ -381,18 +380,13 @@ def _running_by_type(conn: Connection, executor: str, host: str) -> dict[str, in
     ``meta.lease_host = host`` — the per-host count both the per-type
     caps and the executor lane cap bound."""
     out: dict[str, int] = {}
-    for jt, _ps, cnt in conn.execute(
-        "SELECT r2.meta->>'job_type', r2.meta->'params'->>'pass', "
-        "count(*) FROM refs r2 "
-        "WHERE r2.kind = 'job' AND r2.retired_at IS NULL "
-        "AND r2.meta->>'executor' = %s "
-        "AND r2.meta->>'lease_host' = %s "
-        "AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t "
-        "USING (tag_id) WHERE rt.ref_id = r2.ref_id "
-        "AND t.namespace = %s AND t.value = %s) "
-        "GROUP BY 1, 2",
-        (executor, host, STATUS_NAMESPACE, RUNNING),
-    ).fetchall():
+    for jt, _ps, cnt in jobrow_live.running_by_type(
+        conn,
+        executor=executor,
+        host=host,
+        status_namespace=STATUS_NAMESPACE,
+        running_status=RUNNING,
+    ):
         jt_s = str(jt)
         out[jt_s] = out.get(jt_s, 0) + int(cnt)
     return out
@@ -646,87 +640,36 @@ def lane_has_waiters(
         )
         my_key = f"({my_aged}, now(), me.ref_id)"
         waiter_key = "(o.aged, q.qs, r.ref_id)"
-    row = conn.execute(
-        f"""
-        WITH me AS (
-          SELECT r.ref_id AS ref_id,
-                 {_CLASS_RANK_CASE} AS base_class,
-                 COALESCE(r.prio, %s)::float8 AS prio,
-                 r.meta->>'job_type' AS job_type
-            FROM refs r WHERE r.ref_id = %s
-        )
-        SELECT 1
-          FROM refs r
-          CROSS JOIN me
-          CROSS JOIN LATERAL (
-                SELECT max(rt.created_at) AS qs
-                  FROM ref_tags rt JOIN tags t USING (tag_id)
-                 WHERE rt.ref_id = r.ref_id
-                   AND t.namespace = %s AND t.value = ANY(%s)
-              ) q
-          CROSS JOIN LATERAL (
-                SELECT COALESCE(EXTRACT(EPOCH FROM (now() - q.qs))::float8, 0)
-                       AS age_s,
-                       {_CLASS_RANK_CASE} AS base_class
-              ) b
-          CROSS JOIN LATERAL (
-                SELECT min({_CLASS_RANK_CASE.replace("r.", "r3.")}) AS top_class,
-                       bool_or({_CLASS_RANK_CASE.replace("r.", "r3.")}
-                               = {_RELEASE_LEG_RANK}) AS has_release
-                  FROM refs r3
-                 WHERE r3.kind = 'job' AND r3.retired_at IS NULL
-                   AND r3.meta->>'executor' = %s
-                   AND EXISTS (
-                         SELECT 1 FROM ref_tags rt3 JOIN tags t3 USING (tag_id)
-                          WHERE rt3.ref_id = r3.ref_id
-                            AND t3.namespace = %s AND t3.value = ANY(%s)
-                       )
-                   AND COALESCE(r3.prio, %s)::float8 <> 1
-              ) t
-          CROSS JOIN LATERAL (
-                SELECT {rank_sql} AS crank, {aged_sql} AS aged
-              ) o
-         WHERE r.kind = 'job' AND r.retired_at IS NULL
-           AND r.ref_id <> %s
-           AND r.meta->>'executor' = %s
-           AND (
-                (r.meta->'params'->>'target_node') IS NULL
-             OR (r.meta->'params'->>'target_node') = %s
-           )
-           AND EXISTS (
-                 SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                  WHERE rt.ref_id = r.ref_id
-                    AND t.namespace = %s AND t.value = ANY(%s)
-               )
-           AND (
-                (r.meta->>'lease_until') IS NULL
-             OR (r.meta->>'lease_until')::timestamptz < now()
-           ){suspend_sql}
-           AND {waiter_key} < {my_key}
-         LIMIT 1
-        """,
-        (
-            _DEFAULT_JOB_PRIO,
-            _DEFAULT_JOB_PRIO,
-            exclude_ref_id,
-            STATUS_NAMESPACE,
-            list(CLAIMABLE),
-            _DEFAULT_JOB_PRIO,
-            _DEFAULT_JOB_PRIO,
-            _DEFAULT_JOB_PRIO,
-            executor,
-            STATUS_NAMESPACE,
-            list(CLAIMABLE),
-            _DEFAULT_JOB_PRIO,
-            *order_params,
-            exclude_ref_id,
-            executor,
-            node,
-            STATUS_NAMESPACE,
-            list(CLAIMABLE),
-            *suspend_params,
-        ),
-    ).fetchone()
+    row = jobrow_live.lane_waiter(
+        conn,
+        class_default_priority=_DEFAULT_JOB_PRIO,
+        default_priority=_DEFAULT_JOB_PRIO,
+        job_id=exclude_ref_id,
+        status_namespace=STATUS_NAMESPACE,
+        claimable_statuses=list(CLAIMABLE),
+        waiter_default_priority=_DEFAULT_JOB_PRIO,
+        aged_default_priority=_DEFAULT_JOB_PRIO,
+        aged_base_priority=_DEFAULT_JOB_PRIO,
+        executor=executor,
+        top_status_namespace=STATUS_NAMESPACE,
+        top_claimable_statuses=list(CLAIMABLE),
+        top_default_priority=_DEFAULT_JOB_PRIO,
+        order_params=order_params,
+        excluded_job_id=exclude_ref_id,
+        waiter_executor=executor,
+        host=node,
+        waiter_status_namespace=STATUS_NAMESPACE,
+        waiter_claimable_statuses=list(CLAIMABLE),
+        suspend_params=suspend_params,
+        class_rank_case=_CLASS_RANK_CASE,
+        top_class_rank_case=_CLASS_RANK_CASE.replace("r.", "r3."),
+        release_leg_rank=_RELEASE_LEG_RANK,
+        rank_sql=rank_sql,
+        aged_sql=aged_sql,
+        suspend_sql=suspend_sql,
+        waiter_key=waiter_key,
+        my_key=my_key,
+    )
     return row is not None
 
 
@@ -765,7 +708,9 @@ def yield_claim(
             return live
         release_job_reservation(conn, ref_id)
         jobrow_lease.yield_claim(
-            conn, (Jsonb(mask_secrets_deep(_finite_json(meta_updates or {}))), ref_id)
+            conn,
+            fields=Jsonb(mask_secrets_deep(_finite_json(meta_updates or {}))),
+            job_id=ref_id,
         )
         set_status(store, ref_id, YIELDED, conn=conn)
         return None
@@ -927,40 +872,17 @@ def lane_seconds_in_window(
     reads as service — a small over-credit that errs toward the lane that
     already held the host."""
     key = _LANE_KEY_SQL.format(a="r2")
-    rows = conn.execute(
-        f"""
-        SELECT {key} AS lane,
-               sum(GREATEST(0, EXTRACT(EPOCH FROM (
-                   LEAST(CASE WHEN st.value = %s THEN now() ELSE st.stamp END,
-                         now())
-                   - GREATEST(COALESCE(
-                         precis_try_timestamptz(r2.meta->>'started_at'),
-                         st.stamp),
-                       now() - make_interval(secs => %s))))))::float8
-          FROM refs r2
-          CROSS JOIN LATERAL (
-                SELECT t2.value, rt2.created_at AS stamp
-                  FROM ref_tags rt2 JOIN tags t2 USING (tag_id)
-                 WHERE rt2.ref_id = r2.ref_id AND t2.namespace = %s
-                 ORDER BY rt2.created_at DESC LIMIT 1
-              ) st
-         WHERE r2.kind = 'job' AND r2.retired_at IS NULL
-           AND r2.meta->>'executor' = %s
-           AND r2.meta->>'lease_host' = %s
-           AND (st.value = %s
-                OR st.stamp > now() - make_interval(secs => %s))
-         GROUP BY 1
-        """,
-        (
-            RUNNING,
-            window_s,
-            STATUS_NAMESPACE,
-            executor,
-            host,
-            RUNNING,
-            window_s,
-        ),
-    ).fetchall()
+    rows = jobrow_history.lane_seconds_in_window(
+        conn,
+        running_status=RUNNING,
+        window_seconds=window_s,
+        status_namespace=STATUS_NAMESPACE,
+        executor=executor,
+        host=host,
+        active_status=RUNNING,
+        active_window_seconds=window_s,
+        key=key,
+    )
     return {str(lane): float(sec or 0.0) for lane, sec in rows}
 
 
@@ -1409,31 +1331,16 @@ def parent_pause_gaps(conn: Connection) -> dict[int, frozenset[str]]:
     so the alert fires exactly when (and only when) the claim gate
     blocks; a terminal parent's stale tags appear in no value, and
     neither does the wait a job itself resolves (gr738684)."""
-    rows = conn.execute(
-        f"""
-        SELECT r.ref_id, pt.value
-          FROM refs r
-          JOIN ref_tags prt ON prt.ref_id = r.parent_id
-          JOIN tags pt ON pt.tag_id = prt.tag_id
-         WHERE r.kind = 'job' AND r.retired_at IS NULL
-           AND r.meta->>'executor' = ANY(%s)
-           AND pt.namespace = 'OPEN'
-           AND {_doable_exclusion_clause("pt", "prt")}
-           AND {not_served_wait_sql("pt", "r")}
-           AND {parent_gate_exclusion_sql("r")}
-           AND EXISTS (
-                 SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                  WHERE rt.ref_id = r.ref_id
-                    AND t.namespace = %s AND t.value = ANY(%s)
-               )
-        """,
-        (
-            list(PARENT_GATED_EXECUTORS),
-            sorted(TERMINAL_TODO_STATUSES),
-            STATUS_NAMESPACE,
-            list(CLAIMABLE),
-        ),
-    ).fetchall()
+    rows = jobrow_live.parent_pause_gaps(
+        conn,
+        executors=list(PARENT_GATED_EXECUTORS),
+        terminal_todo_statuses=sorted(TERMINAL_TODO_STATUSES),
+        status_namespace=STATUS_NAMESPACE,
+        claimable_statuses=list(CLAIMABLE),
+        doable_exclusion_sql=_doable_exclusion_clause("pt", "prt"),
+        not_served_wait_sql=not_served_wait_sql("pt", "r"),
+        parent_gate_sql=parent_gate_exclusion_sql("r"),
+    )
     gaps: dict[int, set[str]] = {}
     for ref_id, value in rows:
         gaps.setdefault(int(ref_id), set()).add(str(value))
@@ -1612,13 +1519,11 @@ def renew_lease_if_mine(
     """
     row = jobrow_lease.renew_lease_if_mine(
         conn,
-        (
-            lease_seconds,
-            ref_id,
-            meta.get("lease_boot_id"),
-            meta.get("lease_process"),
-            meta.get("lease_host"),
-        ),
+        lease_seconds=lease_seconds,
+        job_id=ref_id,
+        boot_id=meta.get("lease_boot_id"),
+        process=meta.get("lease_process"),
+        host=meta.get("lease_host"),
     )
     return row is not None
 
@@ -1641,7 +1546,7 @@ def release_job_reservation(conn: Connection, ref_id: int) -> None:
     slots = reserved.get("slots") or {}
     if host and slots:
         release_resource_slots(conn, str(host), dict(slots))
-    jobrow_lease.release_reservation(conn, (ref_id,))
+    jobrow_lease.release_reservation(conn, job_id=ref_id)
 
 
 # ── Claim ─────────────────────────────────────────────────────────
@@ -1711,18 +1616,7 @@ def _queued_build_plan(
     from precis.workers.job_types import plan_dispatch as pd
 
     if parent_ids is None:
-        parent_ids = [
-            int(r[0])
-            for r in conn.execute(
-                "SELECT DISTINCT parent_id FROM refs j"
-                " WHERE j.kind = 'job' AND j.retired_at IS NULL"
-                " AND j.parent_id IS NOT NULL"
-                " AND j.meta->>'job_type' = 'run_slice'"
-                " AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)"
-                "  WHERE rt.ref_id = j.ref_id AND t.namespace = 'STATUS'"
-                "  AND t.value = 'queued')"
-            ).fetchall()
-        ]
+        parent_ids = [int(r[0]) for r in jobrow_live.queued_build_parents(conn)]
     if not parent_ids:
         return None, set()
     ancestors = {
@@ -2251,17 +2145,7 @@ def _note_uninstalled_job_types(conn: Connection, installed: list[str]) -> None:
         return
     _UNINSTALLED_NOTED_AT = now
     try:
-        rows = conn.execute(
-            "SELECT r.meta->>'job_type', count(*) FROM refs r "
-            " WHERE r.kind = 'job' AND r.retired_at IS NULL "
-            "   AND r.meta->>'job_type' IS NOT NULL "
-            "   AND r.meta->>'job_type' <> ALL(%s) "
-            "   AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
-            "                WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' "
-            "                  AND t.value IN ('queued', 'yielded')) "
-            " GROUP BY 1 ORDER BY 1",
-            (installed,),
-        ).fetchall()
+        rows = jobrow_live.uninstalled_job_types(conn, installed_job_types=installed)
     except Exception:
         log.debug("claim: uninstalled-job-type report failed", exc_info=True)
         return
@@ -2827,7 +2711,7 @@ def claim_executor_jobs(
             fields["reclaims"] = reclaims
             meta["attempts"] = attempts
             meta["reclaims"] = reclaims
-        jobrow_claim.stamp_lease_identity(conn, (Jsonb(fields), ref_id))
+        jobrow_claim.stamp_lease_identity(conn, fields=Jsonb(fields), job_id=ref_id)
         meta["lease_boot_id"] = lease_boot_id
         meta["lease_process"] = lease_process
         meta["lease_host"] = lease_host
@@ -3106,7 +2990,9 @@ def claim_executor_jobs(
                 # The admitted card — dispatch binds execution to it
                 # (struct_relax --gpus device=<i> / cuda:<i> in-proc).
                 reserved["gpu_card"] = gpu_card
-            jobrow_claim.stamp_reservation(conn, (json.dumps(reserved), ref_id))
+            jobrow_claim.stamp_reservation(
+                conn, reservation_json=json.dumps(reserved), job_id=ref_id
+            )
             meta["reserved"] = reserved
             meta.pop("requires_dropped", None)  # stale stamp from an earlier
             # unreserved claim — this run holds its declared gate
@@ -3115,7 +3001,9 @@ def claim_executor_jobs(
             # is popped at terminalization, so without the stamp a post-mortem
             # can't tell "ran under its slot gate" from "the gate silently
             # dropped" (the gr491098 timeout vs. a genuinely oversized seed).
-            jobrow_claim.stamp_requires_dropped(conn, (json.dumps(dropped), ref_id))
+            jobrow_claim.stamp_requires_dropped(
+                conn, requirements_json=json.dumps(dropped), job_id=ref_id
+            )
             meta["requires_dropped"] = dropped
         _footprint_admission.note_model_use(conn, meta=meta, res_host=res_host)
         _stamp_lease_identity(ref_id, meta, status_value)
@@ -3913,7 +3801,7 @@ def set_meta(conn: Connection, ref_id: int, **fields: Any) -> None:
     Job transcripts, results and errors are captured output that cannot be
     rephrased, so credential-shaped spans are masked on the way in."""
     jobrow_keys.merge_meta(
-        conn, (Jsonb(mask_secrets_deep(_finite_json(fields))), ref_id)
+        conn, fields=Jsonb(mask_secrets_deep(_finite_json(fields))), job_id=ref_id
     )
 
 
@@ -4044,7 +3932,10 @@ def park_job_until(
         # The wake can start another submit immediately after this commit.
         # Remove this attempt's launch intent and pin before exposing the park.
         jobrow_lease.park_submit_attempt(
-            conn, (temporary_submit_pin, os.environ.get("PRECIS_NODE"), ref_id)
+            conn,
+            temporary_pin=temporary_submit_pin,
+            host=os.environ.get("PRECIS_NODE"),
+            job_id=ref_id,
         )
     release_job_reservation(conn, ref_id)
     set_status(store, ref_id, WAITING_TIME, conn=conn)
@@ -4379,7 +4270,7 @@ def handle_memory_kill(
         else:
             fields["park_reason"] = "memory"
         release_job_reservation(c, ref_id)
-        jobrow_lease.reset_after_memory_kill(c, (Jsonb(fields), ref_id))
+        jobrow_lease.reset_after_memory_kill(c, fields=Jsonb(fields), job_id=ref_id)
 
         if requeue:
             # Requeue once, to the back of the queue at unchanged prio —

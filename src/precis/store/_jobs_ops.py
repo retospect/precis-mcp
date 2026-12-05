@@ -31,6 +31,8 @@ from typing import Any
 
 from psycopg import Connection
 
+from precis.jobrows import history as jobrow_history
+
 
 def predicted_rss_mb(
     conn: Connection,
@@ -53,18 +55,9 @@ def predicted_rss_mb(
     ``min_samples`` measured runs reads ``None``: the claim then
     carries no memory reservation rather than a made-up number.
     """
-    row = conn.execute(
-        "SELECT percentile_cont(0.95) WITHIN GROUP (ORDER BY "
-        "         (meta->'footprint'->>'ru_maxrss_mb')::float) AS p95, "
-        "       count(*)::int AS n "
-        "  FROM refs "
-        " WHERE kind = 'job' "
-        "   AND meta->>'job_type' = %s "
-        "   AND meta->'footprint'->>'ru_maxrss_mb' IS NOT NULL "
-        "   AND meta->'size'->>'name' IS NOT DISTINCT FROM %s "
-        "   AND meta->'size'->>'value' IS NOT DISTINCT FROM %s",
-        (job_type, size_name, size_value),
-    ).fetchone()
+    row = jobrow_history.predicted_rss_samples(
+        conn, job_type=job_type, size_name=size_name, size_value=size_value
+    )
     if row is None or int(row[1]) < min_samples or row[0] is None:
         return None
     return float(row[0])
@@ -99,33 +92,9 @@ class JobsMixin:
         dropping the row. ``days`` bounds the sample window on
         ``meta.finished_at``; ``None`` reads all history.
         """
-        sql = (
-            "SELECT meta->>'job_type' AS job_type, "
-            "       meta->'size'->>'name' AS size_name, "
-            "       meta->'size'->>'value' AS size_value, "
-            "       count(*)::int AS n, "
-            "       percentile_cont(0.5) WITHIN GROUP (ORDER BY "
-            "         (meta->'footprint'->>'ru_maxrss_mb')::float) AS rss_p50_mb, "
-            "       percentile_cont(0.95) WITHIN GROUP (ORDER BY "
-            "         (meta->'footprint'->>'ru_maxrss_mb')::float) AS rss_p95_mb, "
-            "       percentile_cont(0.5) WITHIN GROUP (ORDER BY "
-            "         (meta->'footprint'->>'cpu_s')::float) AS cpu_p50_s, "
-            "       percentile_cont(0.95) WITHIN GROUP (ORDER BY "
-            "         (meta->'footprint'->>'cpu_s')::float) AS cpu_p95_s "
-            "FROM refs "
-            "WHERE kind = 'job' "
-            "  AND meta->'footprint'->>'ru_maxrss_mb' IS NOT NULL "
-        )
-        params: tuple[Any, ...] = ()
-        if days is not None:
-            sql += (
-                "  AND (meta->>'finished_at')::timestamptz "
-                "    > now() - (%s || ' days')::interval "
-            )
-            params = (str(days),)
-        sql += "GROUP BY 1, 2, 3 ORDER BY 1, 2, 3"
+        window_days = str(days) if days is not None else None
         with self.pool.connection() as conn:
-            rows = conn.execute(sql, params).fetchall()
+            rows = jobrow_history.job_footprint_summary(conn, window_days=window_days)
         return [
             {
                 "job_type": r[0],

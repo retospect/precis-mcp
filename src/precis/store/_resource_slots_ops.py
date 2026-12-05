@@ -26,6 +26,8 @@ from typing import Any
 
 from psycopg import Connection
 
+from precis.jobrows import live as jobrow_live
+
 
 def lock_order[K: (str, tuple[str, str]), V](
     items: Mapping[K, V],
@@ -427,34 +429,6 @@ _HOLD_JOB_ID = (
 # terminal job's child may outlive the grace (the orphan reaper takes 25
 # jobs a pass and skips a child it cannot identify), so only its own host's
 # gone-child pass, which sees the group exit, or the TTL refunds it.
-_RECLAIM_SETTLED_JOB_HOLDS = (
-    "WITH doomed AS ("
-    "  DELETE FROM resource_slot_holds h "
-    "  WHERE h.holder LIKE 'job:%%' "
-    "    AND h.holder !~ '" + _JOB_CHILD_HOLDER_RE + "' "
-    "    AND NOT EXISTS ("
-    "      SELECT 1 FROM refs r "
-    f"      WHERE r.ref_id = {_HOLD_JOB_ID} "
-    "        AND r.kind = 'job' AND r.retired_at IS NULL "
-    "        AND NOT EXISTS ("
-    "          SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id) "
-    "          WHERE rt.ref_id = r.ref_id "
-    "            AND t.namespace = 'STATUS' AND t.value = ANY(%s)"
-    "            AND rt.created_at < now() - make_interval(secs => %s)"
-    "        )"
-    "    ) "
-    "  RETURNING h.host, h.resource, h.units"
-    "), grouped AS ("
-    "  SELECT host, resource, SUM(units) AS units_sum FROM doomed "
-    "  GROUP BY host, resource"
-    "), refunded AS ("
-    "  UPDATE resource_slots s SET free = LEAST(s.capacity, s.free + g.units_sum) "
-    "  FROM grouped g "
-    "  WHERE s.host = g.host AND s.resource = g.resource "
-    "  RETURNING s.host"
-    ") "
-    "SELECT (SELECT COUNT(*) FROM doomed), (SELECT COUNT(*) FROM refunded)"
-)
 
 
 def reclaim_settled_job_holds(
@@ -467,9 +441,13 @@ def reclaim_settled_job_holds(
     the orphan reaper's grace to exit. A ``job:<id>:<pgid>[:<ttl_s>]``
     hold is never touched here (td764135): only the owning host's
     gone-child pass or the TTL sweep refunds it. Returns holds deleted."""
-    row = conn.execute(
-        _RECLAIM_SETTLED_JOB_HOLDS, (list(terminal_statuses), float(grace_s))
-    ).fetchone()
+    row = jobrow_live.reclaim_settled_job_holds(
+        conn,
+        terminal_statuses=list(terminal_statuses),
+        grace_seconds=float(grace_s),
+        child_holder_pattern=_JOB_CHILD_HOLDER_RE,
+        holder_job_id_sql=_HOLD_JOB_ID,
+    )
     return int(row[0]) if row is not None else 0
 
 

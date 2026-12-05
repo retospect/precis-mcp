@@ -77,6 +77,7 @@ from typing import TYPE_CHECKING
 from psycopg import Connection
 
 from precis.jobrows import lease as jobrow_lease
+from precis.jobrows import live as jobrow_live
 from precis.jobrows import transition as jobrow_transition
 from precis.plans.lanes import BREAKER_HOLD, LANE_PARK_WHY, RUN_SLICE
 from precis.utils.env import env_float
@@ -140,7 +141,10 @@ def _wake_children_done(conn: Connection, *, limit: int) -> list[int]:
     instead of parking the coordinator forever.
     """
     rows = jobrow_transition.wake_children_done(
-        conn, (_STATUS_NAMESPACE, _WAITING_CHILDREN, limit)
+        conn,
+        status_namespace=_STATUS_NAMESPACE,
+        waiting_status=_WAITING_CHILDREN,
+        limit=limit,
     )
     return [int(r[0]) for r in rows]
 
@@ -155,25 +159,7 @@ def _non_terminal_children(conn: Connection, child_job_ids: list[int]) -> list[i
     """
     if not child_job_ids:
         return []
-    rows = conn.execute(
-        """
-        SELECT c.ref_id
-          FROM refs c
-         WHERE c.ref_id = ANY(%s)
-           AND c.kind = 'job'
-           AND c.retired_at IS NULL
-           AND COALESCE(
-                 (SELECT t.value FROM ref_tags rt
-                    JOIN tags t ON t.tag_id = rt.tag_id
-                   WHERE rt.ref_id = c.ref_id
-                     AND t.namespace = 'STATUS'
-                   LIMIT 1),
-                 'open'
-               ) NOT IN ('succeeded', 'failed', 'cancelled', 'timed-out')
-         ORDER BY c.ref_id
-        """,
-        (child_job_ids,),
-    ).fetchall()
+    rows = jobrow_live.nonterminal_children(conn, job_ids=child_job_ids)
     return [int(r[0]) for r in rows]
 
 
@@ -194,7 +180,10 @@ def _wake_children_deadline_exceeded(
     to the same happy ending.
     """
     rows = jobrow_transition.wake_children_deadline_exceeded(
-        conn, (_STATUS_NAMESPACE, _WAITING_CHILDREN, limit)
+        conn,
+        status_namespace=_STATUS_NAMESPACE,
+        waiting_status=_WAITING_CHILDREN,
+        limit=limit,
     )
 
     out: list[tuple[int, list[int]]] = []
@@ -215,14 +204,12 @@ def _wake_at_time(conn: Connection, *, limit: int) -> list[int]:
     """
     rows = jobrow_transition.wake_at_time(
         conn,
-        (
-            _STATUS_NAMESPACE,
-            _WAITING_TIME,
-            RUN_SLICE,
-            f"{LANE_PARK_WHY}run_slice: lane % pinned by params.lane is backed off until % after a host refusal",
-            int((BREAKER_HOLD - timedelta(days=1)).total_seconds()),
-            limit,
-        ),
+        status_namespace=_STATUS_NAMESPACE,
+        waiting_status=_WAITING_TIME,
+        job_type=RUN_SLICE,
+        why_pattern=f"{LANE_PARK_WHY}run_slice: lane % pinned by params.lane is backed off until % after a host refusal",
+        hold_seconds=int((BREAKER_HOLD - timedelta(days=1)).total_seconds()),
+        limit=limit,
     )
     return [int(r[0]) for r in rows]
 
@@ -236,7 +223,10 @@ def _wake_tag_cleared(conn: Connection, *, limit: int) -> list[int]:
     SQL LIKE with the trailing ``*`` mapped to ``%``.
     """
     rows = jobrow_transition.wake_tag_cleared(
-        conn, (_STATUS_NAMESPACE, _WAITING_ASK_USER, limit)
+        conn,
+        status_namespace=_STATUS_NAMESPACE,
+        waiting_status=_WAITING_ASK_USER,
+        limit=limit,
     )
 
     ready: list[int] = []
@@ -258,7 +248,10 @@ def _wake_tag_cleared(conn: Connection, *, limit: int) -> list[int]:
 def _wake_tag_added(conn: Connection, *, limit: int) -> list[int]:
     """Find ``waiting_manual_kick`` rows whose named tag is now present."""
     rows = jobrow_transition.wake_tag_added(
-        conn, (_STATUS_NAMESPACE, _WAITING_MANUAL_KICK, limit)
+        conn,
+        status_namespace=_STATUS_NAMESPACE,
+        waiting_status=_WAITING_MANUAL_KICK,
+        limit=limit,
     )
 
     ready: list[int] = []
@@ -288,7 +281,10 @@ def _wake_cancel_override(conn: Connection, *, limit: int) -> list[int]:
     leaves a JSON null behind, hence ``->>`` rather than ``?``.
     """
     rows = jobrow_transition.wake_cancel_override(
-        conn, (_STATUS_NAMESPACE, _CANCEL_REQUESTED, limit)
+        conn,
+        status_namespace=_STATUS_NAMESPACE,
+        cancel_status=_CANCEL_REQUESTED,
+        limit=limit,
     )
     return [int(r[0]) for r in rows]
 
@@ -354,7 +350,7 @@ def _clear_lease(conn: Connection, ref_id: int) -> None:
     a freshly-minted one is in. The sweeper's ~1h stuck-job threshold
     remains the backstop if nothing claims it.
     """
-    jobrow_lease.clear_lease(conn, (ref_id,))
+    jobrow_lease.clear_lease(conn, job_id=ref_id)
 
 
 def _still_in(conn: Connection, ref_id: int, expect: tuple[str, ...]) -> bool:

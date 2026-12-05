@@ -101,8 +101,10 @@ from uuid import uuid4
 
 import psycopg
 
+from precis.jobrows import held as jobrow_held
 from precis.jobrows import keys as jobrow_keys
 from precis.jobrows import lease as jobrow_lease
+from precis.jobrows import live as jobrow_live
 from precis.store.advisory import try_xact_advisory_lock
 from precis.utils import job_footprint
 from precis.workers import admission
@@ -267,27 +269,7 @@ _ORPHAN_REAP_LIMIT = 25
 #: reaper issues (gr573350). The partial index ``refs_orphan_handle_idx``
 #: (migration 0282) only applies while this WHERE clause implies its
 #: predicate — edit one, keep the other in step.
-_ORPHANED_DETACHED_SQL = """
-SELECT r.ref_id, r.title, r.meta
-  FROM refs r
- WHERE r.kind = 'job'
-   AND r.retired_at IS NULL
-   AND r.meta->>'executor' = %s
-   AND r.meta->'compute_handle' ? 'boot_id'
-   AND r.meta->>'compute_handle_released' IS DISTINCT FROM 'true'
-   AND NOT (r.meta ? 'detached_orphan_reaped')
-   AND NOT (r.meta ? 'detached_orphan_skipped')
-   AND (r.meta->'params'->>'target_node') = %s
-   AND EXISTS (
-         SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-          WHERE rt.ref_id = r.ref_id
-            AND t.namespace = 'STATUS'
-            AND t.value = ANY(%s)
-            AND rt.created_at < now() - make_interval(secs => %s)
-       )
- ORDER BY r.ref_id
- LIMIT %s
-"""
+_ORPHANED_DETACHED_SQL = jobrow_live._ORPHANED_DETACHED_SQL
 
 #: TERM→KILL grace for a ``STATUS:cancel_requested`` detached job
 #: (gr567620), spread across poll ticks via ``meta.cancel_term_at`` /
@@ -558,10 +540,14 @@ def _orphaned_detached_jobs(
 ) -> list[tuple[int, str, dict[str, Any]]]:
     """Unreleased identity-bearing handles, terminal on this node for 120s."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            _ORPHANED_DETACHED_SQL,
-            (_EXECUTOR_NAME, node, list(_TERMINAL), _ORPHAN_REAP_GRACE_S, limit),
-        ).fetchall()
+        rows = jobrow_live.orphaned_detached_jobs(
+            conn,
+            executor=_EXECUTOR_NAME,
+            host=node,
+            terminal_statuses=list(_TERMINAL),
+            grace_seconds=_ORPHAN_REAP_GRACE_S,
+            limit=limit,
+        )
     return [(int(r[0]), str(r[1]), dict(r[2] or {})) for r in rows]
 
 
@@ -592,16 +578,14 @@ def _reap_detached_job(
     stamp = {"at": datetime.now(UTC).isoformat(), "action": "claimed"}
     claimed = jobrow_keys.mark_detached_orphan_reaped(
         conn,
-        (
-            Jsonb(stamp),
-            ref_id,
-            _EXECUTOR_NAME,
-            Jsonb(handle),
-            node,
-            list(_TERMINAL),
-            require_grace,
-            _ORPHAN_REAP_GRACE_S,
-        ),
+        stamp=Jsonb(stamp),
+        job_id=ref_id,
+        executor=_EXECUTOR_NAME,
+        handle=Jsonb(handle),
+        host=node,
+        terminal_statuses=list(_TERMINAL),
+        require_grace=require_grace,
+        grace_seconds=_ORPHAN_REAP_GRACE_S,
     )
     if claimed is None:
         return False
@@ -638,7 +622,8 @@ def _reap_detached_job(
     if reason is not None:
         jobrow_keys.mark_detached_orphan_skipped(
             conn,
-            (Jsonb({"at": datetime.now(UTC).isoformat(), "reason": reason}), ref_id),
+            stamp=Jsonb({"at": datetime.now(UTC).isoformat(), "reason": reason}),
+            job_id=ref_id,
         )
         summary = f"runner: skipped orphaned detached compute — {reason}"
     else:
@@ -884,7 +869,9 @@ def run_ssh_node_pass(store: Store, *, limit: int = 1) -> dict[str, int]:
                 poisoned.append((ref_id, title, meta))
                 continue
             spec = get_job_type(str(meta.get("job_type") or ""))
-            jobrow_lease.stamp_lease(conn, (_lease_seconds(meta, spec), ref_id))
+            jobrow_lease.stamp_lease(
+                conn, lease_seconds=_lease_seconds(meta, spec), job_id=ref_id
+            )
             _set_status(store, ref_id, _RUNNING, conn=conn)
             to_run.append((ref_id, title, meta))
         conn.commit()
@@ -991,25 +978,9 @@ def _polling_jobs(
     submit/poll never carries ``compute_handle``, so it's naturally
     invisible here (it's driven the old way, inline in ``_run_one``)."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id, r.title, r.meta
-              FROM refs r
-             WHERE r.kind = 'job'
-               AND r.retired_at IS NULL
-               AND r.meta->>'executor' = %s
-               AND r.meta ? 'compute_handle'
-               AND (r.meta->'params'->>'target_node') IS NOT DISTINCT FROM %s
-               AND EXISTS (
-                     SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                      WHERE rt.ref_id = r.ref_id
-                        AND t.namespace = 'STATUS'
-                        AND t.value = %s
-                   )
-             ORDER BY r.ref_id
-            """,
-            (_EXECUTOR_NAME, node, _RUNNING),
-        ).fetchall()
+        rows = jobrow_live.polling_jobs(
+            conn, executor=_EXECUTOR_NAME, host=node, running_status=_RUNNING
+        )
     return [(int(r[0]), str(r[1]), dict(r[2] or {})) for r in rows]
 
 
@@ -1027,25 +998,9 @@ def _cancelling_jobs(
     blocking ``dispatch`` carries neither and stays out, exactly as it
     stays out of ``_polling_jobs``."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id, r.title, r.meta
-              FROM refs r
-             WHERE r.kind = 'job'
-               AND r.retired_at IS NULL
-               AND r.meta->>'executor' = %s
-               AND (r.meta ? 'compute_handle' OR r.meta ? 'submit_started_at')
-               AND (r.meta->'params'->>'target_node') IS NOT DISTINCT FROM %s
-               AND EXISTS (
-                     SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                      WHERE rt.ref_id = r.ref_id
-                        AND t.namespace = 'STATUS'
-                        AND t.value = %s
-                   )
-             ORDER BY r.ref_id
-            """,
-            (_EXECUTOR_NAME, node, _CANCEL_REQUESTED),
-        ).fetchall()
+        rows = jobrow_live.cancelling_jobs(
+            conn, executor=_EXECUTOR_NAME, host=node, cancel_status=_CANCEL_REQUESTED
+        )
     return [(int(r[0]), str(r[1]), dict(r[2] or {})) for r in rows]
 
 
@@ -1355,23 +1310,14 @@ def _legacy_deadline_owned(conn: Any, ctx: DispatchContext, handle: Any) -> bool
     node = os.environ.get("PRECIS_NODE")
     if node is None:
         return False
-    row = conn.execute(
-        """
-        SELECT r.ref_id FROM refs r
-         WHERE r.ref_id = %s AND r.kind = 'job' AND r.retired_at IS NULL
-           AND r.meta->>'executor' = %s
-           AND r.meta->'params'->>'target_node' = %s
-           AND r.meta->'compute_handle' = %s::jsonb
-           AND r.meta->>'compute_handle_released' IS DISTINCT FROM 'true'
-           AND EXISTS (
-                 SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                  WHERE rt.ref_id = r.ref_id
-                    AND t.namespace = 'STATUS' AND t.value = %s
-               )
-         FOR UPDATE OF r NOWAIT
-        """,
-        (ctx.ref_id, _EXECUTOR_NAME, node, Jsonb(handle), _RUNNING),
-    ).fetchone()
+    row = jobrow_held.lock_legacy_deadline_owner(
+        conn,
+        job_id=ctx.ref_id,
+        executor=_EXECUTOR_NAME,
+        host=node,
+        handle=Jsonb(handle),
+        running_status=_RUNNING,
+    )
     return row is not None
 
 
@@ -1677,13 +1623,11 @@ def _poll_step(ctx: DispatchContext) -> bool:
         with store.pool.connection() as conn:
             jobrow_lease.renew_lease_with_log_freshness(
                 conn,
-                (
-                    _lease_seconds(meta),
-                    Jsonb(
-                        {"log_fresh_at": stamp.isoformat()} if stamp is not None else {}
-                    ),
-                    ref_id,
+                lease_seconds=_lease_seconds(meta),
+                log_freshness=Jsonb(
+                    {"log_fresh_at": stamp.isoformat()} if stamp is not None else {}
                 ),
+                job_id=ref_id,
             )
             conn.commit()
     return terminal
@@ -1705,7 +1649,7 @@ def _pin_to_submitting_node(conn: Any, ref_id: int, handle: Any) -> bool:
     node = os.environ.get("PRECIS_NODE")
     if node is None or handle is None:
         return False
-    cur = jobrow_lease.pin_to_submitting_node(conn, (node, ref_id))
+    cur = jobrow_lease.pin_to_submitting_node(conn, host=node, job_id=ref_id)
     return cur > 0
 
 
@@ -1929,7 +1873,7 @@ def _run_one(ctx: DispatchContext) -> bool:
             # deliberate requeue isn't mistaken for a mid-submit crash.
             with store.pool.connection() as conn:
                 jobrow_lease.clear_failed_submit_attempt(
-                    conn, (ref_id, intent["submit_attempt"])
+                    conn, job_id=ref_id, submit_attempt=intent["submit_attempt"]
                 )
                 conn.commit()
             raise

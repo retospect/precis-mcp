@@ -135,6 +135,8 @@ from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any
 
+from precis.jobrows import history as jobrow_history
+
 if TYPE_CHECKING:
     from precis.workers.doctor_report import DoctorReport
 
@@ -835,13 +837,12 @@ def _diagnose_embed_pipeline_inner(conn: Any) -> str:
     # This diagnoses corpus backlog, so targeted memory work cannot establish
     # materializer activity or bulk progress (including its terminal outcomes).
     # Stage 1 — materializer minting?
-    minted_row = conn.execute(
-        "SELECT count(*) FROM refs WHERE kind = 'job' AND retired_at IS NULL "
-        "AND meta->>'job_type' = %(jt)s "
-        f"AND NOT {targeted_embed_job_sql('meta')} "
-        "AND created_at > now() - (%(w)s || ' hours')::interval",
-        {"jt": _DIAGNOSE_JOB_TYPE, "w": _DIAGNOSE_WINDOW_HOURS},
-    ).fetchone()
+    minted_row = jobrow_history.embed_mints_in_window(
+        conn,
+        job_type=_DIAGNOSE_JOB_TYPE,
+        window_hours=_DIAGNOSE_WINDOW_HOURS,
+        targeted_embed_sql=targeted_embed_job_sql("meta"),
+    )
     minted_n = int(minted_row[0]) if minted_row else 0
 
     if minted_n == 0:
@@ -868,21 +869,9 @@ def _diagnose_embed_pipeline_inner(conn: Any) -> str:
         )
 
     # Stage 2 — jobs claimable? (jobs ARE minting — is a slot advertised?)
-    queued_row = conn.execute(
-        f"""
-        SELECT count(*), min(r.created_at)
-          FROM refs r
-         WHERE r.kind = 'job' AND r.retired_at IS NULL
-           AND r.meta->>'job_type' = %(jt)s
-           AND NOT {targeted_embed_job_sql()}
-           AND EXISTS (
-                 SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                  WHERE rt.ref_id = r.ref_id
-                    AND t.namespace = 'STATUS' AND t.value = 'queued'
-               )
-        """,
-        {"jt": _DIAGNOSE_JOB_TYPE},
-    ).fetchone()
+    queued_row = jobrow_history.queued_embed_jobs(
+        conn, job_type=_DIAGNOSE_JOB_TYPE, targeted_embed_sql=targeted_embed_job_sql()
+    )
     queued_n = int(queued_row[0]) if queued_row and queued_row[0] else 0
     oldest_queued = queued_row[1] if queued_row else None
 
@@ -911,28 +900,12 @@ def _diagnose_embed_pipeline_inner(conn: Any) -> str:
         )
 
     # Stage 3 — jobs succeeding?
-    status_row = conn.execute(
-        f"""
-        SELECT
-            count(*) FILTER (WHERE t.value = 'running')::int,
-            count(*) FILTER (
-                WHERE t.value = 'succeeded'
-                  AND rt.created_at > now() - (%(w)s || ' hours')::interval
-            )::int,
-            count(*) FILTER (
-                WHERE t.value = 'failed'
-                  AND rt.created_at > now() - (%(w)s || ' hours')::interval
-            )::int
-          FROM refs r
-          JOIN ref_tags rt ON rt.ref_id = r.ref_id
-          JOIN tags t ON t.tag_id = rt.tag_id
-         WHERE r.kind = 'job' AND r.retired_at IS NULL
-           AND r.meta->>'job_type' = %(jt)s
-           AND NOT {targeted_embed_job_sql()}
-           AND t.namespace = 'STATUS'
-        """,
-        {"jt": _DIAGNOSE_JOB_TYPE, "w": _DIAGNOSE_WINDOW_HOURS},
-    ).fetchone()
+    status_row = jobrow_history.embed_job_status_counts(
+        conn,
+        job_type=_DIAGNOSE_JOB_TYPE,
+        window_hours=_DIAGNOSE_WINDOW_HOURS,
+        targeted_embed_sql=targeted_embed_job_sql(),
+    )
     running_n, succeeded_n, failed_n = (
         (int(status_row[0]), int(status_row[1]), int(status_row[2]))
         if status_row
@@ -940,24 +913,12 @@ def _diagnose_embed_pipeline_inner(conn: Any) -> str:
     )
 
     if failed_n > 0 and succeeded_n == 0:
-        err_row = conn.execute(
-            f"""
-            SELECT c.text
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-              LEFT JOIN chunks c
-                     ON c.ref_id = r.ref_id AND c.chunk_kind = 'job_event'
-             WHERE r.kind = 'job' AND r.retired_at IS NULL
-               AND r.meta->>'job_type' = %(jt)s
-               AND NOT {targeted_embed_job_sql()}
-               AND t.namespace = 'STATUS' AND t.value = 'failed'
-               AND rt.created_at > now() - (%(w)s || ' hours')::interval
-             ORDER BY rt.created_at DESC, c.ord DESC
-             LIMIT 1
-            """,
-            {"jt": _DIAGNOSE_JOB_TYPE, "w": _DIAGNOSE_WINDOW_HOURS},
-        ).fetchone()
+        err_row = jobrow_history.latest_embed_error(
+            conn,
+            job_type=_DIAGNOSE_JOB_TYPE,
+            window_hours=_DIAGNOSE_WINDOW_HOURS,
+            targeted_embed_sql=targeted_embed_job_sql(),
+        )
         err = err_row[0][:300] if err_row and err_row[0] else "no error detail recorded"
         return f"jobs claimed but failing: {err}"
 
@@ -1198,17 +1159,9 @@ def _check_card_forge(conn: Any) -> CheckResult:
     """Last successful ``card_forge`` job (a ``job_type``, not a worker
     pass — no ``worker_logs`` pass name to key off, so read the job
     lifecycle directly)."""
-    sql = """
-        SELECT max(rt.created_at)
-          FROM refs j
-          JOIN ref_tags rt ON rt.ref_id = j.ref_id
-          JOIN tags t ON t.tag_id = rt.tag_id
-         WHERE j.kind = 'job' AND j.retired_at IS NULL
-           AND j.meta->>'job_type' = 'card_forge'
-           AND t.namespace = 'STATUS' AND t.value = 'succeeded'
-    """
+
     try:
-        row = conn.execute(sql).fetchone()
+        row = jobrow_history.last_card_forge_success(conn)
         ts = row[0] if row else None
     except Exception:
         log.exception("health_digest: card_forge probe failed")
@@ -1507,20 +1460,9 @@ def _check_agent_jobs_completing(conn: Any) -> CheckResult:
     Idle-aware: zero completions in the window (nothing minted/ran) is
     ``ok`` — a quiet planner is not a broken one. Only "activity happened
     but every single completion failed" is stale."""
-    sql = """
-        SELECT
-            count(*) FILTER (WHERE t.value = 'succeeded')::int AS ok_n,
-            count(*) FILTER (WHERE t.value = 'failed')::int    AS failed_n
-          FROM refs j
-          JOIN ref_tags rt ON rt.ref_id = j.ref_id
-          JOIN tags t ON t.tag_id = rt.tag_id
-         WHERE j.kind = 'job' AND j.retired_at IS NULL
-           AND j.meta->>'executor' = 'claude_inproc'
-           AND t.namespace = 'STATUS' AND t.value IN ('succeeded', 'failed')
-           AND rt.created_at > now() - interval '6 hours'
-    """
+
     try:
-        row = conn.execute(sql).fetchone()
+        row = jobrow_history.agent_completion_counts(conn)
         ok_n, failed_n = int(row[0] or 0), int(row[1] or 0)
     except Exception:
         log.exception("health_digest: agent_jobs_completing probe failed")
@@ -2364,15 +2306,7 @@ def _garden_check(store: Store) -> CheckResult:
                 "  AND r.meta->>'job_type' = 'graph_garden' "
                 "ORDER BY r.ref_id",
             ).fetchall()
-            job = conn.execute(
-                "SELECT r.ref_id, r.created_at, "
-                "  (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id) "
-                "    WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' "
-                "    LIMIT 1) "
-                "FROM refs r WHERE r.kind = 'job' AND r.retired_at IS NULL "
-                "  AND r.meta->>'job_type' = 'graph_garden' "
-                "ORDER BY r.ref_id DESC LIMIT 1",
-            ).fetchone()
+            job = jobrow_history.latest_garden_run(conn)
     except Exception:
         log.warning("health_digest: graph_garden check failed", exc_info=True)
         return CheckResult(

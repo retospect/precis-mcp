@@ -261,7 +261,9 @@ def run_job_inproc_pass(store: Store, *, limit: int = 1) -> dict[str, int]:
             if _poison_guard(store, conn, ref_id, meta):
                 poisoned += 1
                 continue
-            jobrow_lease.stamp_lease(conn, (_lease_seconds(), ref_id))
+            jobrow_lease.stamp_lease(
+                conn, lease_seconds=_lease_seconds(), job_id=ref_id
+            )
             _set_status(store, ref_id, _RUNNING, conn=conn)
             to_run.append((ref_id, title, meta))
         conn.commit()

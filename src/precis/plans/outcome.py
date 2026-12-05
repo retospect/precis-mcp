@@ -998,7 +998,9 @@ def record_verdict(
     if note:
         payload["note"] = note[:300]
     with store.tx() as conn:
-        jobrow_keys.record_verdict(conn, (json.dumps(payload), int(job_id)))
+        jobrow_keys.record_verdict(
+            conn, payload_json=json.dumps(payload), job_id=int(job_id)
+        )
 
 
 #: ``meta`` key of a build run's validated signal (gr761723).
@@ -1037,13 +1039,11 @@ def record_build_signal(
     with store.tx() as conn:
         jobrow_keys.record_build_signal(
             conn,
-            (
-                BUILD_SIGNAL_KEY,
-                BUILD_SIGNAL_KEY,
-                kind,
-                json.dumps(payload),
-                int(job_id),
-            ),
+            signal_key=BUILD_SIGNAL_KEY,
+            existing_signal_key=BUILD_SIGNAL_KEY,
+            signal_kind=kind,
+            payload_json=json.dumps(payload),
+            job_id=int(job_id),
         )
 
 

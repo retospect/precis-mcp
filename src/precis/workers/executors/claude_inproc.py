@@ -357,7 +357,7 @@ def run_claude_inproc_pass(store: Store, *, limit: int = 4) -> dict[str, int]:
                 # a genuinely crashed worker's job stays `running` a bit
                 # longer before another worker rescues it (latency, not
                 # correctness — crashes are rare).
-                jobrow_lease.stamp_inproc_lease(conn, (ref_id,))
+                jobrow_lease.stamp_inproc_lease(conn, job_id=ref_id)
                 _set_status(store, ref_id, _RUNNING, conn=conn)
                 ctxs.append(_build_dispatch_context(store, ref_id, title, meta))
             conn.commit()

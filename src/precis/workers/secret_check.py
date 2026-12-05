@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any
 from precis import secret_status
 from precis.alert_ids import RULES_BY_ID
 from precis.alerts import raise_alert, resolve_stale_alerts
+from precis.jobrows import live as jobrow_live
 from precis.workers.runner import BatchResult
 
 if TYPE_CHECKING:
@@ -66,21 +67,9 @@ def _pending_fresh_status_job(conn: Any) -> bool:
     """A live ``secret_status`` job pending for less than the fresh bound —
     same non-terminal semantics as ``dispatch._pending_job_of_type_exists``,
     plus the age cutoff (wedged pending rows stop counting)."""
-    row = conn.execute(
-        """
-        SELECT 1 FROM refs r
-         WHERE r.kind = 'job' AND r.retired_at IS NULL
-           AND r.meta->>'job_type' = %s
-           AND r.created_at > now() - make_interval(secs => %s)
-           AND COALESCE(
-                 (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                   WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                 'open'
-               ) NOT IN ('succeeded', 'failed', 'cancelled', 'timed-out')
-         LIMIT 1
-        """,
-        (STATUS_JOB_TYPE, _PENDING_FRESH_S),
-    ).fetchone()
+    row = jobrow_live.fresh_status_job(
+        conn, job_type=STATUS_JOB_TYPE, fresh_seconds=_PENDING_FRESH_S
+    )
     return row is not None
 
 

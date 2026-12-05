@@ -267,7 +267,7 @@ def mint_review(store: Store, job: dict[str, Any]) -> int:
                 relation="related-to",
                 conn=conn,
             )
-        jobrow_keys.mark_review_minted(conn, (int(job["id"]),))
+        jobrow_keys.mark_review_minted(conn, job_id=int(job["id"]))
         for minted in (root.id, task.id):
             finish_mint(store, minted, conn=conn)
     return int(root.id)

@@ -144,6 +144,7 @@ from datetime import UTC, datetime
 from functools import partial
 from typing import Any
 
+from precis.jobrows import live as jobrow_live
 from precis.store import Store
 from precis.workers.bounded_heal import HealSpec, run_bounded_heal
 from precis.workers.health_digest import CheckResult
@@ -591,52 +592,6 @@ def _probe_pass_dead(store: Store) -> list[ConditionFinding]:
 #: ``run_loop`` ages to the front of a saturated rotation.
 _RESCUE_HANDLERS = RESCUE_SERVICES
 
-_LATEST_QUEST_LOOP_CTE = """
-WITH active_quests AS (
-    SELECT r.ref_id AS quest_id, rt.created_at AS active_since
-      FROM refs r
-      JOIN ref_tags rt ON rt.ref_id = r.ref_id
-      JOIN tags t ON t.tag_id = rt.tag_id
-     WHERE r.kind = 'quest' AND r.retired_at IS NULL
-       AND t.namespace = 'STATUS' AND t.value = 'active'
-), latest_loop AS (
-    SELECT DISTINCT ON (aq.quest_id)
-           aq.quest_id, aq.active_since,
-           j.ref_id AS job_id, j.meta->>'rest_reason' AS rest_reason,
-           jt.value AS job_status, jrt.created_at AS status_since,
-           j.meta->'wake_when'->>'kind' AS wake_kind,
-           j.meta->'wake_when'->'payload'->>'ts' AS wake_ts
-      FROM active_quests aq
-      LEFT JOIN refs j
-        ON j.kind = 'job' AND j.retired_at IS NULL
-       AND j.meta->>'idem_key' = 'quest_tick:' || aq.quest_id
-       AND j.meta->>'executor' = 'coordinator'
-      LEFT JOIN ref_tags jrt ON jrt.ref_id = j.ref_id
-      LEFT JOIN tags jt ON jt.tag_id = jrt.tag_id AND jt.namespace = 'STATUS'
-     -- A job's non-STATUS tags (e.g. reaped:reboot-orphan) also match jrt,
-     -- landing extra rows with jt NULL; the NULLS LAST tie-break makes
-     -- DISTINCT ON deterministically keep the row carrying the STATUS value.
-     ORDER BY aq.quest_id, j.ref_id DESC, jt.value NULLS LAST
-)
-"""
-
-_QUEST_RECONCILE_DEMAND_SQL = (
-    _LATEST_QUEST_LOOP_CTE
-    + """SELECT 1
-  FROM latest_loop
- WHERE (
-         job_id IS NULL
-         AND active_since < now() - make_interval(secs => %(budget_s)s)
-       )
-    OR (
-         job_status IN ('succeeded', 'cancelled')
-         AND NOT (job_status = 'succeeded' AND rest_reason = 'dry')
-         AND status_since < now() - make_interval(secs => %(budget_s)s)
-       )
- LIMIT 1
-"""
-)
-
 
 def _quest_reconcile_demand(store: Store, budget_s: float) -> bool:
     """True iff some active quest has gone ``budget_s`` without a live
@@ -655,9 +610,7 @@ def _quest_reconcile_demand(store: Store, budget_s: float) -> bool:
     deliberately resting, not starved.
     """
     with store.pool.connection() as conn:
-        row = conn.execute(
-            _QUEST_RECONCILE_DEMAND_SQL, {"budget_s": budget_s}
-        ).fetchone()
+        row = jobrow_live.quest_reconcile_demand(conn, budget_seconds=budget_s)
     return row is not None
 
 
@@ -730,29 +683,6 @@ SELECT hb.host, act.key AS process,
 """
 
 
-_QUEST_TICK_STALLED_SQL = (
-    _LATEST_QUEST_LOOP_CTE
-    + """SELECT quest_id, job_id, job_status,
-       EXTRACT(EPOCH FROM (now() - CASE
-           WHEN job_status = 'queued' THEN status_since
-           ELSE to_timestamp(wake_ts::bigint)
-       END)) / 60.0 AS stalled_min
-  FROM latest_loop
- WHERE (
-         job_status = 'queued'
-         AND status_since < now() - make_interval(secs => %(budget_s)s)
-       )
-    OR (
-         job_status = 'waiting_time' AND wake_kind = 'at_time'
-         AND wake_ts ~ '^[0-9]+$'
-         AND to_timestamp(wake_ts::bigint)
-             < now() - make_interval(secs => %(budget_s)s)
-       )
- ORDER BY quest_id
-"""
-)
-
-
 def _probe_quest_tick_stalled(store: Store) -> list[ConditionFinding]:
     """gr465967 — a quest's live ``quest_tick`` loop is due but nothing
     picked it up. Two shapes, each held past budget (default 3h): the loop
@@ -772,7 +702,7 @@ def _probe_quest_tick_stalled(store: Store) -> list[ConditionFinding]:
         ).fetchone()
         if alive is None:
             return []  # fleet dark — the dead-man's-switch class, not ours
-        rows = conn.execute(_QUEST_TICK_STALLED_SQL, {"budget_s": budget_s}).fetchall()
+        rows = jobrow_live.stalled_quest_ticks(conn, budget_seconds=budget_s)
     return [
         ConditionFinding(
             key=f"quest-tick-stalled:{qid}",

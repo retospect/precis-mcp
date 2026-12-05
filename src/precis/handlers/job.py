@@ -55,7 +55,9 @@ from precis.handlers._numeric_ref import (
 )
 from precis.handlers._prio_tag import prio_display, validate_prio
 from precis.handlers._tag_redirect import redirect_long_tag_values
+from precis.jobrows import history as jobrow_history
 from precis.jobrows import keys as jobrow_keys
+from precis.jobrows import live as jobrow_live
 from precis.mcpd.verbcall import render_verb
 from precis.protocol import KindSpec
 from precis.response import Response
@@ -1633,16 +1635,7 @@ class JobHandler(NumericRefHandler):
                 "GROUP BY verdict, hold_note",
                 (cutoff,),
             ).fetchall()
-            last = conn.execute(
-                "SELECT ref_id FROM refs WHERE kind = 'job' "
-                "AND retired_at IS NULL AND meta->>'job_type' = 'graph_garden' "
-                "AND meta ? 'garden' AND NOT (meta->'garden' ? 'skipped') "
-                "AND COALESCE(precis_try_timestamptz(meta->>'started_at'), "
-                "created_at) >= %s "
-                "ORDER BY COALESCE(precis_try_timestamptz(meta->>'started_at'), "
-                "created_at) DESC, ref_id DESC LIMIT 1",
-                (cutoff,),
-            ).fetchone()
+            last = jobrow_history.latest_garden_with_report(conn, cutoff=cutoff)
         counts = dict.fromkeys(
             ("proposed", "approved", "rejected", "held-for-human"), 0
         )
@@ -2998,16 +2991,9 @@ class JobHandler(NumericRefHandler):
         # job_type across hosts, for the executors that carry a cap or a
         # reservation — the numbers the bands above gate.
         with self.store.pool.connection() as conn:
-            occ_rows = conn.execute(
-                "SELECT r.meta->>'executor', r.meta->>'job_type', count(*) "
-                "FROM refs r "
-                "WHERE r.kind = 'job' AND r.retired_at IS NULL "
-                "AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t "
-                "USING (tag_id) WHERE rt.ref_id = r.ref_id "
-                "AND t.namespace = %s AND t.value = %s) "
-                "GROUP BY 1, 2 ORDER BY 1, 3 DESC, 2",
-                (STATUS_NAMESPACE, RUNNING),
-            ).fetchall()
+            occ_rows = jobrow_live.running_occupancy(
+                conn, status_namespace=STATUS_NAMESPACE, running_status=RUNNING
+            )
         capped = set(_EXECUTOR_CAP_DEFAULTS) | set(lane_caps) | set(reserves)
         occ = [
             {"executor": str(ex), "job_type": str(jt), "running": int(n)}
@@ -3122,50 +3108,10 @@ class JobHandler(NumericRefHandler):
         cutoff = datetime.now(UTC) - timedelta(hours=since_hours)
 
         with self.store.pool.connection() as conn:
-            rows = conn.execute(
-                """
-                WITH j AS (
-                  SELECT COALESCE(r.meta->>'lease_host', '?')    AS host,
-                         COALESCE(r.meta->>'lease_process', '?') AS process,
-                         (r.meta->>'started_at')::timestamptz    AS started,
-                         r.updated_at                            AS touched,
-                         (SELECT t.value FROM ref_tags rt
-                            JOIN tags t ON t.tag_id = rt.tag_id
-                           WHERE rt.ref_id = r.ref_id
-                             AND t.namespace = 'STATUS' LIMIT 1)  AS status
-                    FROM refs r
-                   WHERE r.kind = 'job' AND r.meta ? 'lease_host'
-                )
-                SELECT host, process,
-                       count(*) FILTER (WHERE started >= %(cutoff)s),
-                       count(*) FILTER (WHERE status = 'succeeded'
-                                         AND touched >= %(cutoff)s),
-                       count(*) FILTER (WHERE status = 'failed'
-                                         AND touched >= %(cutoff)s),
-                       count(*) FILTER (WHERE status = 'running'),
-                       max(started)
-                  FROM j
-                 GROUP BY 1, 2
-                HAVING count(*) FILTER (WHERE started >= %(cutoff)s
-                                           OR touched >= %(cutoff)s
-                                           OR status = 'running') > 0
-                 ORDER BY 1, 2
-                """,
-                {"cutoff": cutoff},
-            ).fetchall()
-            queued = conn.execute(
-                """
-                SELECT COALESCE(r.meta->>'executor', '?'), count(*)
-                  FROM refs r
-                  JOIN ref_tags rt ON rt.ref_id = r.ref_id
-                  JOIN tags t ON t.tag_id = rt.tag_id
-                 WHERE r.kind = 'job' AND r.retired_at IS NULL
-                   AND t.namespace = 'STATUS'
-                   AND t.value = ANY(%s)
-                 GROUP BY 1 ORDER BY 1
-                """,
-                (list(CLAIMABLE),),
-            ).fetchall()
+            rows = jobrow_history.throughput_by_process(conn, cutoff=cutoff)
+            queued = jobrow_history.queued_by_executor(
+                conn, claimable_statuses=list(CLAIMABLE)
+            )
             beating = conn.execute(
                 "SELECT host FROM host_heartbeat WHERE ts >= %s ORDER BY host",
                 (cutoff,),
@@ -3229,30 +3175,7 @@ class JobHandler(NumericRefHandler):
         host = (params.get("host") or "").strip() or None
 
         with self.store.pool.connection() as conn:
-            rows = conn.execute(
-                """
-                SELECT r.ref_id,
-                       COALESCE(r.meta->>'job_type', '?')      AS job_type,
-                       COALESCE(r.meta->>'executor', '?')      AS executor,
-                       COALESCE(r.meta->>'lease_host', '?')    AS host,
-                       COALESCE(r.meta->>'lease_process', '?') AS process,
-                       precis_try_timestamptz(r.meta->>'started_at')    AS started,
-                       precis_try_timestamptz(r.meta->>'lease_until')   AS lease_until
-                  FROM refs r
-                 WHERE r.kind = 'job'
-                   AND r.retired_at IS NULL
-                   AND r.meta->>'lease_host' IS NOT NULL
-                   AND EXISTS (
-                       SELECT 1 FROM ref_tags rt
-                       JOIN tags t ON t.tag_id = rt.tag_id
-                       WHERE rt.ref_id = r.ref_id
-                         AND t.namespace = 'STATUS' AND t.value = 'running'
-                   )
-                   AND (%(host)s::text IS NULL OR r.meta->>'lease_host' = %(host)s)
-                 ORDER BY 4, 1
-                """,
-                {"host": host},
-            ).fetchall()
+            rows = jobrow_live.running_leases(conn, host=host)
 
         fmt = "%Y-%m-%dT%H:%M:%SZ"
         now = datetime.now(UTC)
@@ -3338,22 +3261,7 @@ class JobHandler(NumericRefHandler):
         cutoff = datetime.now(UTC) - timedelta(hours=since_hours)
 
         with self.store.pool.connection() as conn:
-            rows = conn.execute(
-                """
-                SELECT COALESCE(r.meta->>'lease_host', '?')    AS host,
-                       COALESCE(r.meta->>'lease_process', '?') AS process,
-                       r.meta->>'lease_code'                   AS lease_code,
-                       count(*)                                AS jobs,
-                       max(r.updated_at)                        AS last_seen
-                  FROM refs r
-                 WHERE r.kind = 'job'
-                   AND r.meta ? 'lease_code'
-                   AND r.updated_at >= %(cutoff)s
-                 GROUP BY 1, 2, 3
-                 ORDER BY 1, 2, max(r.updated_at) DESC
-                """,
-                {"cutoff": cutoff},
-            ).fetchall()
+            rows = jobrow_history.builds_by_process(conn, cutoff=cutoff)
 
         header = (
             f"# fleet builds — from job lease stamps, since={since_hours}h "
@@ -4032,21 +3940,7 @@ class JobHandler(NumericRefHandler):
             return as_utc(parsed) or parsed, f"since={since_raw}"
 
         with self.store.pool.connection() as conn:
-            rows = conn.execute(
-                """
-                SELECT r.ref_id, r.meta->>'started_at' AS started,
-                       (SELECT t.value FROM ref_tags rt
-                          JOIN tags t ON t.tag_id = rt.tag_id
-                         WHERE rt.ref_id = r.ref_id
-                           AND t.namespace = 'STATUS'
-                         ORDER BY rt.tag_id DESC LIMIT 1) AS status
-                  FROM refs r
-                 WHERE r.kind = 'job'
-                   AND r.meta->>'job_type' = 'doctor_tick'
-                 ORDER BY r.created_at DESC
-                 LIMIT 10
-                """
-            ).fetchall()
+            rows = jobrow_history.recent_doctor_ticks(conn)
 
         def _pick(statuses: tuple[str, ...]) -> tuple[datetime, int] | None:
             for ref_id, started, status in rows:
@@ -5794,14 +5688,12 @@ class JobHandler(NumericRefHandler):
                 # Retrying an older job must never move a newer reset backwards.
                 jobrow_keys.advance_retry_cancel_floor(
                     conn,
-                    (
-                        cancel_floor_key,
-                        job_id,
-                        parent_id,
-                        cancel_floor_key,
-                        cancel_floor_key,
-                        job_id,
-                    ),
+                    floor_key=cancel_floor_key,
+                    job_id=job_id,
+                    parent_id=parent_id,
+                    type_key=cancel_floor_key,
+                    comparison_key=cancel_floor_key,
+                    floor_job_id=job_id,
                 )
             self.store.remove_tag(parent_id, bubble, conn=conn)
             # A leaf that exhausted the sweeper's ``unpark`` phase carries a
@@ -5818,7 +5710,7 @@ class JobHandler(NumericRefHandler):
             # rather than being re-latched immediately.
             cleared_final = self.store.remove_tag(parent_id, final, conn=conn)
             if cleared_final:
-                jobrow_keys.reset_retry_parent_budget(conn, (parent_id,))
+                jobrow_keys.reset_retry_parent_budget(conn, parent_id=parent_id)
                 self.store.append_event(
                     parent_id,
                     source="job-retry",
@@ -6397,116 +6289,49 @@ class JobHandler(NumericRefHandler):
             holds = queued_build_hold_reasons(conn) if executor == "ssh_node" else {}
             hold_sql = _BUILD_HOLD_FILTER_SQL if holds else ""
             hold_params = (sorted(holds),) if holds else ()
-            row = conn.execute(
-                f"""
-                WITH q AS (
-                  SELECT r.ref_id, q2.qs AS qs, {rank_sql} AS claim_rank,
-                         {asql} AS aged_prio, b.base_class AS bclass,
-                         {_factory_pref_sql(class_rank_on)} AS factory_pref,
-                         {bucket_sql} AS aged_past_class_age,
-                         {_DISPATCH_SCORE_SQL} AS dispatch_score
-                    FROM refs r
-                    CROSS JOIN LATERAL (
-                          SELECT max(rt.created_at) AS qs
-                            FROM ref_tags rt JOIN tags t USING (tag_id)
-                           WHERE rt.ref_id = r.ref_id
-                             AND t.namespace = %s AND t.value = ANY(%s)
-                        ) q2
-                    CROSS JOIN LATERAL (
-                          SELECT COALESCE(EXTRACT(EPOCH FROM (now() - q2.qs))::float8, 0)
-                                 AS age_s,
-                                 {_CLASS_RANK_CASE} AS base_class
-                        ) b
-                    CROSS JOIN LATERAL (
-                          SELECT min({_CLASS_RANK_CASE.replace("r.", "r3.")})
-                                 AS top_class,
-                                 bool_or({_CLASS_RANK_CASE.replace("r.", "r3.")}
-                                         = {_RELEASE_LEG_RANK}) AS has_release
-                            FROM refs r3
-                           WHERE r3.kind = 'job' AND r3.retired_at IS NULL
-                             AND r3.meta->>'executor' = %s
-                             AND EXISTS (
-                                   SELECT 1 FROM ref_tags rt3
-                                     JOIN tags t3 USING (tag_id)
-                                    WHERE rt3.ref_id = r3.ref_id
-                                      AND t3.namespace = %s AND t3.value = ANY(%s)
-                                 )
-                             AND COALESCE(r3.prio, %s)::float8 <> 1
-                             {hold_sql.format(alias="r3")}
-                        ) t
-                   WHERE r.kind = 'job' AND r.retired_at IS NULL
-                     AND r.meta->>'executor' = %s
-                     AND EXISTS (SELECT 1 FROM ref_tags rt
-                                   JOIN tags t USING (tag_id)
-                                  WHERE rt.ref_id = r.ref_id
-                                    AND t.namespace = %s AND t.value = ANY(%s))
-                     {susp_sql}
-                     {hold_sql.format(alias="r")}
-                ), ranked AS (
-                  SELECT q.*, row_number() OVER (
-                      ORDER BY {_CLAIM_ORDER_PREFIX_SQL}, aged_prio, qs, ref_id
-                  ) AS position
-                    FROM q
-                ), target AS (
-                  SELECT * FROM ranked WHERE ref_id = %s
-                ), ahead AS (
-                  SELECT * FROM ranked WHERE position < (SELECT position FROM target)
-                )
-                SELECT (SELECT count(*) FROM ranked),
-                       (SELECT count(*) FROM ahead),
-                       (SELECT qs FROM target),
-                       (SELECT bclass FROM target),
-                       (SELECT claim_rank FROM target),
-                       (SELECT jsonb_object_agg(bclass::text, c) FROM (
-                            SELECT bclass, count(*) AS c FROM ahead GROUP BY bclass
-                       ) s),
-                       (SELECT count(*) FROM ahead WHERE factory_pref = 0),
-                       (SELECT r2.meta FROM refs r2 WHERE r2.ref_id = %s),
-                       (SELECT r2.updated_at FROM refs r2
-                         WHERE r2.ref_id = %s),
-                       (SELECT t2.value FROM ref_tags rt2
-                          JOIN tags t2 ON t2.tag_id = rt2.tag_id
-                         WHERE rt2.ref_id = %s AND t2.namespace = %s
-                         ORDER BY rt2.created_at DESC LIMIT 1)
-                """,
-                (
-                    *aparams,
-                    *bucket_params,
-                    STATUS_NAMESPACE,
-                    list(CLAIMABLE),
-                    _DEFAULT_JOB_PRIO,
-                    _DEFAULT_JOB_PRIO,
-                    _DEFAULT_JOB_PRIO,
-                    executor,
-                    STATUS_NAMESPACE,
-                    list(CLAIMABLE),
-                    _DEFAULT_JOB_PRIO,
-                    *hold_params,
-                    executor,
-                    STATUS_NAMESPACE,
-                    list(CLAIMABLE),
-                    *susp_params,
-                    *hold_params,
-                    ref.id,
-                    ref.id,
-                    ref.id,
-                    ref.id,
-                    STATUS_NAMESPACE,
-                ),
-            ).fetchone()
-            running = conn.execute(
-                """
-                SELECT COALESCE(r.meta->>'job_type', '?'), count(*)
-                  FROM refs r
-                  JOIN ref_tags rt ON rt.ref_id = r.ref_id
-                  JOIN tags t ON t.tag_id = rt.tag_id
-                 WHERE r.kind = 'job' AND r.retired_at IS NULL
-                   AND r.meta->>'executor' = %s
-                   AND t.namespace = %s AND t.value = %s
-                 GROUP BY 1 ORDER BY 2 DESC, 1
-                """,
-                (executor, STATUS_NAMESPACE, RUNNING),
-            ).fetchall()
+            row = jobrow_live.queue_position(
+                conn,
+                aging_params=aparams,
+                bucket_params=bucket_params,
+                status_namespace=STATUS_NAMESPACE,
+                claimable_statuses=list(CLAIMABLE),
+                class_default_priority=_DEFAULT_JOB_PRIO,
+                rank_default_priority=_DEFAULT_JOB_PRIO,
+                aged_default_priority=_DEFAULT_JOB_PRIO,
+                executor=executor,
+                top_status_namespace=STATUS_NAMESPACE,
+                top_claimable_statuses=list(CLAIMABLE),
+                top_default_priority=_DEFAULT_JOB_PRIO,
+                top_hold_params=hold_params,
+                queue_executor=executor,
+                queue_status_namespace=STATUS_NAMESPACE,
+                queue_claimable_statuses=list(CLAIMABLE),
+                suspend_params=susp_params,
+                hold_params=hold_params,
+                job_id=ref.id,
+                meta_job_id=ref.id,
+                updated_job_id=ref.id,
+                status_job_id=ref.id,
+                target_status_namespace=STATUS_NAMESPACE,
+                rank_sql=rank_sql,
+                asql=asql,
+                factory_pref_sql=_factory_pref_sql(class_rank_on),
+                bucket_sql=bucket_sql,
+                dispatch_score_sql=_DISPATCH_SCORE_SQL,
+                class_rank_case=_CLASS_RANK_CASE,
+                top_class_rank_case=_CLASS_RANK_CASE.replace("r.", "r3."),
+                release_leg_rank=_RELEASE_LEG_RANK,
+                top_hold_sql=hold_sql.format(alias="r3"),
+                susp_sql=susp_sql,
+                hold_sql=hold_sql.format(alias="r"),
+                claim_order_prefix_sql=_CLAIM_ORDER_PREFIX_SQL,
+            )
+            running = jobrow_live.running_types_for_executor(
+                conn,
+                executor=executor,
+                status_namespace=STATUS_NAMESPACE,
+                running_status=RUNNING,
+            )
             # gr592838 want (b): when the lane reads claimer-less the
             # card says so and names the open alert/gripe owning the
             # outage — the bare "nothing running" line left the reader
@@ -7024,54 +6849,18 @@ class JobHandler(NumericRefHandler):
         page = max(1, int(page))
         page_size = max(1, min(int(page_size), 100))
         with self.store.pool.connection() as conn:
-            rows = conn.execute(
-                f"""
-                WITH RECURSIVE scope(ref_id) AS (
-                    (SELECT ref_id FROM refs WHERE ref_id = %s
-                     UNION
-                     SELECT s.ref_id FROM links l
-                     JOIN refs s ON s.ref_id = l.src_ref_id
-                     WHERE l.dst_ref_id = %s AND l.relation = 'serves'
-                       AND s.kind = 'structure' AND s.retired_at IS NULL)
-                    UNION
-                    SELECT child.ref_id FROM refs child
-                    JOIN scope p ON p.ref_id = child.parent_id
-                )
-                SELECT j.ref_id, j.title, j.meta, st.value, st.stamped,
-                       j.meta->>'executor' = ANY(%s)
-                           AND {parent_gate_exclusion_sql("j")} AS paused,
-                       (
-                           SELECT a.ref_id FROM refs a
-                            WHERE a.kind = 'alert' AND a.retired_at IS NULL
-                              AND a.resolved_at IS NULL
-                              AND a.alert_source = 'scheduler'
-                              AND a.fingerprint = 'unschedulable:' || j.ref_id
-                            ORDER BY a.ref_id DESC LIMIT 1
-                       ) AS unschedulable_alert
-                  FROM scope JOIN refs j USING (ref_id)
-                  JOIN LATERAL (
-                      SELECT t.value, rt.created_at AS stamped
-                        FROM ref_tags rt JOIN tags t USING (tag_id)
-                       WHERE rt.ref_id = j.ref_id AND t.namespace = 'STATUS'
-                         AND (rt.expires_at IS NULL OR rt.expires_at > now())
-                       ORDER BY rt.created_at DESC, rt.tag_id DESC LIMIT 1
-                  ) st ON st.value = ANY(%s)
-                 WHERE j.kind = 'job' AND j.retired_at IS NULL
-                   AND j.meta->>'job_type' = ANY(%s)
-                 ORDER BY st.stamped, j.ref_id
-                 LIMIT %s OFFSET %s
-                """,
-                (
-                    root.id,
-                    root.id,
-                    list(PARENT_GATED_EXECUTORS),
-                    sorted(TERMINAL_TODO_STATUSES),
-                    [*CLAIMABLE, *WAITING, RUNNING],
-                    list(SIM_JOB_TYPES),
-                    page_size + 1,
-                    (page - 1) * page_size,
-                ),
-            ).fetchall()
+            rows = jobrow_live.simulation_queue(
+                conn,
+                root_id=root.id,
+                served_root_id=root.id,
+                parent_gated_executors=list(PARENT_GATED_EXECUTORS),
+                terminal_todo_statuses=sorted(TERMINAL_TODO_STATUSES),
+                statuses=[*CLAIMABLE, *WAITING, RUNNING],
+                job_types=list(SIM_JOB_TYPES),
+                limit=page_size + 1,
+                offset=(page - 1) * page_size,
+                parent_gate_sql=parent_gate_exclusion_sql("j"),
+            )
             caps = job_type_running_caps(conn)
 
         suspended = suspended_job_types()
@@ -7663,54 +7452,25 @@ class JobHandler(NumericRefHandler):
         that writes on the resolved set (``mode='extend'``) must refuse
         on ``capped`` rather than act on a silently truncated group.
         """
-        clauses = [
-            "j.kind = 'job'",
-            "j.retired_at IS NULL",
-            "(j.parent_id = ANY(%s) OR lm.member_id IS NOT NULL)",
+        status_filter = (
+            status.strip()
+            if status is not None and status.strip() and status != "*"
+            else None
+        )
+        window_bounds = [
+            (_parse_window_bound(bound, "since" if op == ">=" else "until"), op)
+            for bound, op in ((since, ">="), (until, "<"))
+            if bound is not None
         ]
-        # Params bind in SQL text order: the two ``ANY(%s)`` inside the
-        # ``lm`` JOIN come before the WHERE clause's parent ``ANY(%s)``.
-        params: list[Any] = [member_ids, member_ids, member_ids]
-        if status is not None and status.strip() and status != "*":
-            clauses.append("st.value = %s")
-            params.append(status.strip())
-        for bound, op in ((since, ">="), (until, "<")):
-            if bound is not None:
-                clauses.append(f"j.created_at {op} %s")
-                params.append(
-                    _parse_window_bound(bound, "since" if op == ">=" else "until")
-                )
-        if job_type is not None:
-            clauses.append("j.meta->>'job_type' = %s")
-            params.append(job_type)
-        sql = f"""
-            SELECT j.ref_id, j.parent_id, lm.member_id, j.title,
-                   j.meta->>'job_type' AS job_type, st.value AS status,
-                   to_char(j.created_at, 'YYYY-MM-DD"T"HH24:MI:SS') AS created
-              FROM refs j
-              LEFT JOIN (
-                  SELECT rt.ref_id, t.value
-                    FROM ref_tags rt
-                    JOIN tags t ON t.tag_id = rt.tag_id
-                   WHERE t.namespace = 'STATUS'
-                     AND (rt.expires_at IS NULL OR rt.expires_at > now())
-              ) st ON st.ref_id = j.ref_id
-              LEFT JOIN (
-                  SELECT l.src_ref_id AS job_id, l.dst_ref_id AS member_id
-                    FROM links l
-                   WHERE l.dst_ref_id = ANY(%s)
-                  UNION ALL
-                  SELECT l.dst_ref_id AS job_id, l.src_ref_id AS member_id
-                    FROM links l
-                   WHERE l.src_ref_id = ANY(%s)
-              ) lm ON lm.job_id = j.ref_id
-             WHERE {" AND ".join(clauses)}
-             ORDER BY j.ref_id DESC
-             LIMIT %s
-        """
-        params.append(_UNDER_JOB_CAP)
         with self.store.pool.connection() as conn:
-            rows = conn.execute(sql, params).fetchall()
+            rows = jobrow_live.attached_jobs(
+                conn,
+                member_ids=member_ids,
+                status_filter=status_filter,
+                window_bounds=window_bounds,
+                job_type=job_type,
+                limit=_UNDER_JOB_CAP,
+            )
         capped = len(rows) >= _UNDER_JOB_CAP
         out: dict[
             int, tuple[int, int | None, int | None, str, str, str | None, str]
@@ -8682,54 +8442,14 @@ def _lane_dark(conn: Any) -> dict[str, tuple[int, float, float | None]]:
     from precis.todo import TERMINAL_TODO_STATUSES
     from precis.workers.executors._common import PARENT_GATED_EXECUTORS
 
-    rows = conn.execute(
-        f"""
-        WITH cand AS (
-          SELECT r.meta->>'executor' AS executor,
-                 rt.created_at,
-                 (r.meta->>'executor' = ANY(%s)
-                  AND {parent_gate_exclusion_sql("r")}) AS gated
-            FROM refs r
-            JOIN ref_tags rt ON rt.ref_id = r.ref_id
-            JOIN tags t ON t.tag_id = rt.tag_id
-           WHERE r.kind = 'job' AND r.retired_at IS NULL
-             AND t.namespace = 'STATUS' AND t.value = ANY(%s)
-             AND r.meta->>'executor' IS NOT NULL
-        ),
-        q AS (
-          SELECT executor,
-                 count(*) FILTER (WHERE NOT gated)::int AS queued,
-                 min(created_at) FILTER (WHERE NOT gated) AS oldest
-            FROM cand
-           GROUP BY 1
-          HAVING min(created_at) FILTER (WHERE NOT gated)
-                 < now() - %s::float8 * interval '1 minute'
-        )
-        SELECT q.executor, q.queued,
-               extract(epoch FROM now() - q.oldest) / 60.0,
-               extract(epoch FROM now() - s.last_claim) / 60.0
-          FROM q
-          LEFT JOIN LATERAL (
-            SELECT max((r2.meta->>'started_at')::timestamptz) AS last_claim
-              FROM refs r2
-             WHERE r2.kind = 'job' AND r2.retired_at IS NULL
-               AND r2.meta->>'executor' = q.executor
-          ) s ON true
-         WHERE NOT EXISTS (
-               SELECT 1 FROM refs r3
-                 JOIN ref_tags rt3 ON rt3.ref_id = r3.ref_id
-                 JOIN tags t3 ON t3.tag_id = rt3.tag_id
-                WHERE r3.kind = 'job' AND r3.retired_at IS NULL
-                  AND t3.namespace = 'STATUS' AND t3.value = 'running'
-                  AND r3.meta->>'executor' = q.executor)
-        """,
-        (
-            list(PARENT_GATED_EXECUTORS),
-            sorted(TERMINAL_TODO_STATUSES),
-            list(CLAIMABLE),
-            _LANE_DARK_MINUTES,
-        ),
-    ).fetchall()
+    rows = jobrow_live.dark_lanes(
+        conn,
+        parent_gated_executors=list(PARENT_GATED_EXECUTORS),
+        terminal_todo_statuses=sorted(TERMINAL_TODO_STATUSES),
+        claimable_statuses=list(CLAIMABLE),
+        dark_minutes=_LANE_DARK_MINUTES,
+        parent_gate_sql=parent_gate_exclusion_sql("r"),
+    )
     return {
         str(executor): (int(queued), float(oldest), None if gap is None else float(gap))
         for executor, queued, oldest, gap in rows
@@ -8797,38 +8517,16 @@ def _related_parked_lanes(conn: Any, executor: str) -> list[str]:
         if executor in PARENT_GATED_EXECUTORS
         else ""
     )
-    binds: list[Any] = []
-    for _ in range(2):
-        binds += [list(CLAIMABLE), executor]
-        if gate:
-            binds.append(sorted(TERMINAL_TODO_STATUSES))
+
     lanes.update(
         str(lane)
-        for (lane,) in conn.execute(
-            f"""
-            SELECT lane FROM (
-              SELECT r.meta->>'lane' AS lane
-                FROM refs r
-                JOIN ref_tags rt ON rt.ref_id = r.ref_id
-                JOIN tags t ON t.tag_id = rt.tag_id
-               WHERE r.kind = 'job' AND r.retired_at IS NULL
-                 AND t.namespace = 'STATUS' AND t.value = ANY(%s)
-                 AND r.meta->>'executor' = %s
-                 {gate}
-              UNION
-              SELECT r.meta->'params'->>'lane'
-                FROM refs r
-                JOIN ref_tags rt ON rt.ref_id = r.ref_id
-                JOIN tags t ON t.tag_id = rt.tag_id
-               WHERE r.kind = 'job' AND r.retired_at IS NULL
-                 AND t.namespace = 'STATUS' AND t.value = ANY(%s)
-                 AND r.meta->>'executor' = %s
-                 {gate}
-            ) q
-            WHERE lane IS NOT NULL
-            """,
-            tuple(binds),
-        ).fetchall()
+        for (lane,) in jobrow_live.parked_lanes(
+            conn,
+            executor=executor,
+            claimable_statuses=CLAIMABLE,
+            terminal_todo_statuses=sorted(TERMINAL_TODO_STATUSES) if gate else (),
+            gate=gate,
+        )
     )
     return sorted(lanes)
 

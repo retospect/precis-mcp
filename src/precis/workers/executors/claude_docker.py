@@ -95,7 +95,9 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from precis.jobrows import held as jobrow_held
 from precis.jobrows import lease as jobrow_lease
+from precis.jobrows import live as jobrow_live
 from precis.utils.container_limits import (
     KILLED_FOR_MEMORY,
     container_size_mb,
@@ -700,20 +702,7 @@ def _job_is_live(store: Store, job_id: int) -> bool:
     """A job is live when its ref exists, isn't deleted, and its STATUS is
     non-terminal (queued / running)."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            SELECT t.value
-              FROM refs r
-              LEFT JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              LEFT JOIN tags t
-                     ON t.tag_id = rt.tag_id AND t.namespace = 'STATUS'
-             WHERE r.ref_id = %s
-               AND r.kind = 'job'
-               AND r.retired_at IS NULL
-             LIMIT 1
-            """,
-            (job_id,),
-        ).fetchone()
+        row = jobrow_held.job_status(conn, job_id=job_id)
     if row is None:
         return False
     status = row[0]
@@ -846,7 +835,9 @@ def _claim(
             if _poison_guard(store, conn, ref_id, meta):
                 poisoned += 1
                 continue
-            jobrow_lease.stamp_lease(conn, (_lease_seconds(meta), ref_id))
+            jobrow_lease.stamp_lease(
+                conn, lease_seconds=_lease_seconds(meta), job_id=ref_id
+            )
             _set_status(store, ref_id, _RUNNING, conn=conn)
             claimed.append((ref_id, title, meta))
         conn.commit()
@@ -1443,7 +1434,10 @@ def _requeue_for_stage(
     run lease and ``wall_seconds`` deadline afresh."""
     with store.pool.connection() as conn:
         jobrow_lease.requeue_for_stage(
-            conn, (stage_id, _sandbox_stage.RECHECK_S, ref_id)
+            conn,
+            stage_job_id=stage_id,
+            lease_seconds=_sandbox_stage.RECHECK_S,
+            job_id=ref_id,
         )
         _release_job_reservation(conn, ref_id)
         if first:
@@ -1579,25 +1573,9 @@ def _running_jobs(store: Store, node: str | None) -> list[tuple[int, dict[str, A
     """In-flight claude_docker jobs (``STATUS:running`` + ``meta.container``)
     pinned to this node."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id, r.meta
-              FROM refs r
-             WHERE r.kind = 'job'
-               AND r.retired_at IS NULL
-               AND r.meta->>'executor' = %s
-               AND r.meta ? 'container'
-               AND (r.meta->'params'->>'target_node') IS NOT DISTINCT FROM %s
-               AND EXISTS (
-                     SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                      WHERE rt.ref_id = r.ref_id
-                        AND t.namespace = 'STATUS'
-                        AND t.value = %s
-                   )
-             ORDER BY r.ref_id
-            """,
-            (_EXECUTOR_NAME, node, _RUNNING),
-        ).fetchall()
+        rows = jobrow_live.running_sandboxes(
+            conn, executor=_EXECUTOR_NAME, host=node, running_status=_RUNNING
+        )
     return [(int(r[0]), dict(r[1] or {})) for r in rows]
 
 
@@ -1687,7 +1665,9 @@ def _poll_job(store: Store, ref_id: int, meta: dict[str, Any]) -> str | None:
 
     # Alive and within budget — heartbeat the lease.
     with store.pool.connection() as conn:
-        jobrow_lease.stamp_lease(conn, (_lease_seconds(meta), ref_id))
+        jobrow_lease.stamp_lease(
+            conn, lease_seconds=_lease_seconds(meta), job_id=ref_id
+        )
         conn.commit()
     return None
 

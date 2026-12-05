@@ -32,6 +32,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from precis.jobrows import history as jobrow_history
+
 if TYPE_CHECKING:
     from precis.store.store import Store
 
@@ -90,14 +92,7 @@ class StageState:
 
 
 def _latest(conn: Any, key: str) -> StageState | None:
-    row = conn.execute(
-        "SELECT r.ref_id, r.meta, "
-        "  (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id) "
-        "   WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1) "
-        "FROM refs r WHERE r.kind = 'job' AND r.retired_at IS NULL "
-        "AND r.meta->>'idem_key' = %s ORDER BY r.ref_id DESC LIMIT 1",
-        (key,),
-    ).fetchone()
+    row = jobrow_history.latest_stage_job(conn, idem_key=key)
     if row is None:
         return None
     return StageState(int(row[0]), row[2], dict(row[1] or {}))

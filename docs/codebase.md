@@ -185,9 +185,10 @@ todo graph (strategic/tactical gradient, `auto_check` leaves, `recurring`
 watches, planner coroutines) with **jobs** hanging off owner refs in two
 lanes — *intent* (parent is a `todo`) and *compute* (parent is a build
 artifact: derived, idempotent, content-addressed). This is "the factory."
-Job-row writes and claim/transition locking SQL live in `precis.jobrows`,
-below workers, domains and store. Callers retain transaction ownership and
-parameter preparation; ordinary job reads remain with their current callers.
+Job-row writes, claim/transition locking SQL and queue, agent-side and ops
+reads live in `precis.jobrows`, below workers, domains and store. Callers
+retain transaction ownership and pass named values; jobrows builds SQL
+parameters. Reads from the other layers remain with their current callers.
 Headless slice jobs delegate vendor launch/output protocols to
 `workers/job_types/_slice_adapters.py`; `run_slice` owns leases, credentials
 and the branch check before handing work to the lander.

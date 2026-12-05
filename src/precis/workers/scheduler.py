@@ -69,6 +69,7 @@ from typing import TYPE_CHECKING, Any
 import psycopg
 
 from precis import settings
+from precis.jobrows import history as jobrow_history
 from precis.jobrows import transition as jobrow_transition
 from precis.utils.deadline import DeadlineExceeded, call_with_deadline
 from precis.utils.env import env_flag, env_float
@@ -289,7 +290,9 @@ def _supersede_stale_doctor_ticks(store: Store, conn: Any, current_key: str) -> 
 
     rows = jobrow_transition.supersede_stale_doctor_ticks(
         conn,
-        (current_key, list(_DOCTOR_NON_TERMINAL), f"{_DOCTOR_TICK_STALE_S} seconds"),
+        idem_key=current_key,
+        nonterminal_statuses=list(_DOCTOR_NON_TERMINAL),
+        grace=f"{_DOCTOR_TICK_STALE_S} seconds",
     )
     for (ref_id,) in rows:
         append_chunk(
@@ -332,11 +335,7 @@ def _run_doctor_tick_mint(store: Store, batch_size: int) -> None:
     idem_key = f"doctor:{_doctor_tick_window(now)}"
     with store.pool.connection() as conn:
         _supersede_stale_doctor_ticks(store, conn, idem_key)
-        existing = conn.execute(
-            "SELECT 1 FROM refs WHERE kind = 'job' AND retired_at IS NULL "
-            "AND meta->>'idem_key' = %s LIMIT 1",
-            (idem_key,),
-        ).fetchone()
+        existing = jobrow_history.doctor_tick_minted(conn, idem_key=idem_key)
         if existing is not None:
             conn.commit()
             return
@@ -1505,10 +1504,7 @@ def _run_weekly_report(store: Store, batch_size: int) -> None:
     if draft and section:
         params.update(draft=draft, section=section)
     with store.pool.connection() as conn:
-        if conn.execute(
-            "SELECT 1 FROM refs WHERE kind='job' AND meta->>'idem_key' = %s AND retired_at IS NULL",
-            (key,),
-        ).fetchone():
+        if jobrow_history.weekly_report_minted(conn, idem_key=key):
             return
         mint_background_job(
             store,

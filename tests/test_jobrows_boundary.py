@@ -1,10 +1,9 @@
 """Guard job writes and locking SQL without importing the app or using a DB.
 
-Ordinary reads are not checked yet. The parser finds 204 remaining string
-expressions naming job rows outside jobrows: 200 SQL expressions and four
-prose strings. Five SQL expressions match the write/lock rule and stay where
-they are for now (``LOCKS_ANOTHER_ROW``): each locks or writes a row of another
-kind, or takes a locking read of one job, and moves with the reads.
+Queue, agent-side and ops reads are checked as well as writes and locks.
+The parser finds 135 remaining string expressions naming job rows outside
+jobrows: 131 SQL expressions and four prose strings. Two SQL expressions
+match the write/lock rule and stay for later layers (``LOCKS_ANOTHER_ROW``).
 """
 
 from __future__ import annotations
@@ -30,15 +29,36 @@ UPDATE_REFS = re.compile(r"\bUPDATE\s+refs\b", re.IGNORECASE)
 LOCKS_ANOTHER_ROW = {
     # locks pathways while it reads their jobs
     "precis/quest/loop.py": 1,
-    # writes the resource tables while it reads settled jobs
-    "precis/store/_resource_slots_ops.py": 1,
     # locks a todo while it reads its jobs
     "precis/workers/dispatch.py": 1,
-    # a locking read of one job (_legacy_deadline_owned)
-    "precis/workers/executors/ssh_node.py": 1,
-    # a locking read of one job (apply_verdict)
-    "precis/workers/job_types/memory_triage.py": 1,
 }
+
+# Files in the queue, agent-side and ops layers that held job reads. Guard
+# whole files, including SQL fragments, so new reads cannot bypass jobrows.
+READ_FILES = (
+    "precis/handlers/job.py",
+    "precis/store/_jobs_ops.py",
+    "precis/store/_resource_slots_ops.py",
+    "precis/workers/_mint.py",
+    "precis/workers/conditions.py",
+    "precis/workers/executors/_common.py",
+    "precis/workers/executors/_sandbox_stage.py",
+    "precis/workers/executors/claude_docker.py",
+    "precis/workers/executors/devin_api.py",
+    "precis/workers/executors/ssh_node.py",
+    "precis/workers/footprint_admission.py",
+    "precis/workers/halt_recovery.py",
+    "precis/workers/health_digest.py",
+    "precis/workers/heartbeat.py",
+    "precis/workers/job_types/memory_triage.py",
+    "precis/workers/scheduler.py",
+    "precis/workers/secret_check.py",
+    "precis/workers/sweeper.py",
+    "precis/workers/wake_runner.py",
+)
+
+# file -> count; any future exception must explain why it stays here.
+READ_ALLOWANCES: dict[str, int] = {}
 
 # UPDATE refs statements that stay in a function of EMPTIED_FUNCTIONS because
 # they write a row that is not a job: (module, function) -> how many.
@@ -148,6 +168,38 @@ def _functions(tree: ast.AST, prefix: str = "") -> dict[str, ast.AST]:
 
 
 class TestJobrowsBoundary(unittest.TestCase):
+    def test_selected_layer_reads_live_in_jobrows(self) -> None:
+        for name in READ_FILES:
+            path = SRC / name
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            lines = [line for line, sql in _strings(tree) if JOB_KIND.search(sql)]
+            self.assertEqual(
+                len(lines),
+                READ_ALLOWANCES.get(name, 0),
+                f"Job SQL remains in {name}: {lines}",
+            )
+        self.assertLessEqual(READ_ALLOWANCES.keys(), set(READ_FILES))
+
+    def test_public_functions_have_named_typed_arguments_and_docs(self) -> None:
+        for path in sorted(JOBROWS.glob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in tree.body:
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                if node.name.startswith("_"):
+                    continue
+                with self.subTest(module=path.name, function=node.name):
+                    self.assertTrue(ast.get_docstring(node))
+                    args = node.args
+                    self.assertFalse(args.posonlyargs)
+                    self.assertLessEqual(len(args.args), 1)
+                    if args.args:
+                        self.assertEqual(args.args[0].arg, "conn")
+                    self.assertIsNone(args.vararg)
+                    self.assertIsNone(args.kwarg)
+                    for arg in [*args.args, *args.kwonlyargs]:
+                        self.assertIsNotNone(arg.annotation, arg.arg)
+
     def test_job_writes_and_locks_live_in_jobrows(self) -> None:
         found: dict[str, list[int]] = {}
         for path in sorted(SRC.rglob("*.py")):

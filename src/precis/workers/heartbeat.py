@@ -94,6 +94,8 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import psycopg
 
+from precis.jobrows import live as jobrow_live
+
 if TYPE_CHECKING:
     from precis.store import Store
 
@@ -1483,22 +1485,7 @@ def _live_admissions(store: Any, names: frozenset[str]) -> dict[str, Any]:
             "       OR holder_host LIKE ANY(%(hosts)s))",
             {"hosts": host_like, "holders": holder_like},
         ).fetchall()
-        job_rows = conn.execute(
-            "SELECT r.ref_id, "
-            "       r.meta->'compute_handle' AS handle, "
-            "       r.meta->>'container' AS container, "
-            "       r.meta->'params' AS params, "
-            "       r.meta->>'lease_host' AS lease_host "
-            "  FROM refs r "
-            "  JOIN ref_tags rt ON rt.ref_id = r.ref_id "
-            "  JOIN tags t ON t.tag_id = rt.tag_id "
-            " WHERE r.kind = 'job' AND r.retired_at IS NULL "
-            "   AND t.namespace = 'STATUS' AND t.value = 'running' "
-            "   AND (r.meta->>'lease_host' LIKE ANY(%(hosts)s) "
-            "        OR r.meta->'params'->>'target_node' LIKE ANY(%(hosts)s)) "
-            "   AND r.meta->>'compute_handle_released' IS DISTINCT FROM 'true'",
-            {"hosts": host_like},
-        ).fetchall()
+        job_rows = jobrow_live.live_admissions(conn, hosts=host_like)
     for holder, resource, units, row_host, holder_host in hold_rows:
         holder = str(holder)
         units = int(units)
@@ -2720,22 +2707,9 @@ def collect_slices_running(store: object, host: str) -> int | None:
         return None
     try:
         with pool.connection() as conn:
-            row = conn.execute(
-                """
-                SELECT count(*) FROM refs r
-                 WHERE r.kind = 'job' AND r.retired_at IS NULL
-                   AND r.meta->>'job_type' = %s
-                   AND (r.meta->>'lease_host' = %s
-                        OR starts_with(r.meta->>'lease_host', %s))
-                   AND EXISTS (
-                         SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                          WHERE rt.ref_id = r.ref_id
-                            AND t.namespace = 'STATUS'
-                            AND t.value = 'running'
-                       )
-                """,
-                (_SLICE_JOB_TYPE, host, f"{host}-"),
-            ).fetchone()
+            row = jobrow_live.running_slices_on_host(
+                conn, job_type=_SLICE_JOB_TYPE, host=host, host_prefix=f"{host}-"
+            )
     except Exception:
         log.warning("heartbeat: slice-count probe failed", exc_info=True)
         return None

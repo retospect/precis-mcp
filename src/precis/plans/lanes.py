@@ -898,8 +898,7 @@ def wake_lane_waiter(conn: Any, lane: str, now: datetime | None = None) -> int |
     or ``None`` when nothing is parked for the lane. Caller commits."""
     ts = int((now or datetime.now(UTC)).timestamp())
     row = jobrow_transition.wake_lane_waiter(
-        conn,
-        {"ts": ts, "job_type": RUN_SLICE, "lane": lane, "why": f"{LANE_PARK_WHY}%"},
+        conn, now=ts, job_type=RUN_SLICE, lane=lane, why_pattern=f"{LANE_PARK_WHY}%"
     )
     return int(row[0]) if row else None
 

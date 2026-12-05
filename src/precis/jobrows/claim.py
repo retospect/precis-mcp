@@ -1,32 +1,38 @@
 """Job-row claim SQL on the caller's connection and transaction."""
 
 from psycopg import Connection, Cursor
-from psycopg.abc import Params
+from psycopg.types.json import Jsonb
 
 
-def stamp_lease_identity(conn: Connection | Cursor, params: Params) -> None:
+def stamp_lease_identity(
+    conn: Connection | Cursor, *, fields: Jsonb, job_id: int
+) -> None:
     """Merge the prepared lease identity and claim history into meta. Writes lease_boot_id,
     lease_process, lease_host, lease_code, started_at, last_claimed_at and optional
     attempts/reclaims.
     """
     conn.execute(
         "UPDATE refs SET meta = meta || %s::jsonb WHERE ref_id = %s",
-        params,
+        (fields, job_id),
     )
 
 
-def stamp_reservation(conn: Connection | Cursor, params: Params) -> None:
+def stamp_reservation(
+    conn: Connection | Cursor, *, reservation_json: str, job_id: int
+) -> None:
     """Store the claim's reserved slots and remove requires_dropped. Reads existing meta;
     writes reserved and removes requires_dropped.
     """
     conn.execute(
         "UPDATE refs SET meta = (meta - 'requires_dropped') || "
         "jsonb_build_object('reserved', %s::jsonb) WHERE ref_id = %s",
-        params,
+        (reservation_json, job_id),
     )
 
 
-def stamp_requires_dropped(conn: Connection | Cursor, params: Params) -> None:
+def stamp_requires_dropped(
+    conn: Connection | Cursor, *, requirements_json: str, job_id: int
+) -> None:
     """Record the requirements this claim could not reserve. Reads existing meta and writes
     requires_dropped.
     """
@@ -34,7 +40,7 @@ def stamp_requires_dropped(conn: Connection | Cursor, params: Params) -> None:
         "UPDATE refs SET meta = meta || "
         "jsonb_build_object('requires_dropped', %s::jsonb) "
         "WHERE ref_id = %s",
-        params,
+        (requirements_json, job_id),
     )
 
 
@@ -43,7 +49,8 @@ def reclaim_dead_leases(
 ) -> str:
     """Build the locking reclaim query for dead job leases. Reads executor,
     params.target_node, lease_until, lease_boot_id, lease_process and lease_host; writes
-    no meta keys.
+    no meta keys. Keeps the caller's prepared SQL pieces; claim_executor_jobs
+    still assembles the query and its parameter bundle.
     """
     return f"""
             SELECT r.ref_id, r.title, r.meta, r.created_at
@@ -97,6 +104,7 @@ def claimable_jobs_where(
 ) -> str:
     """Build the shared eligibility gate for fresh job claims. Reads executor,
     params.target_node and lease_until plus supplied filters; writes no meta keys.
+    Keeps the caller's prepared SQL pieces and its assembled parameter bundle.
     """
     return f"""
          WHERE r.kind = 'job'
@@ -139,7 +147,7 @@ def fresh_jobs(
 ) -> str:
     """Build the locking fresh-job query around the supplied eligibility and rank pieces.
     Reads executor, job_type, params and supplied rank/filter meta keys; writes no meta
-    keys.
+    keys. Keeps the prepared SQL pieces and parameter bundle with the claim assembler.
     """
     return f"""
         SELECT r.ref_id, r.title, r.meta, r.prio, r.created_at,

@@ -267,14 +267,18 @@ def acquire(
         )
         if dec.blocker is not None:
             jobrow_lease.clear_blocked_repo_lease(
-                conn, (LEASE_KEY, job_id, LEASE_KEY, repo)
+                conn, lease_key=LEASE_KEY, job_id=job_id, match_key=LEASE_KEY, repo=repo
             )
         else:
-            jobrow_lease.clear_repo_want(conn, (WANT_KEY, job_id))
+            jobrow_lease.clear_repo_want(conn, want_key=WANT_KEY, job_id=job_id)
             if dec.holder is None:
                 if dec.stale:
                     jobrow_lease.clear_stale_repo_leases(
-                        conn, (LEASE_KEY, dec.stale, LEASE_KEY, repo)
+                        conn,
+                        lease_key=LEASE_KEY,
+                        job_ids=dec.stale,
+                        match_key=LEASE_KEY,
+                        repo=repo,
                     )
                 set_meta(
                     conn,
@@ -313,7 +317,9 @@ def release(store: Store, repo: str, *, job_id: int) -> None:
     the lease anyway; this is for a job that is done with its critical
     section before it turns terminal."""
     with store.pool.connection() as conn:
-        jobrow_lease.release_repo_lease(conn, (LEASE_KEY, WANT_KEY, job_id))
+        jobrow_lease.release_repo_lease(
+            conn, lease_key=LEASE_KEY, want_key=WANT_KEY, job_id=job_id
+        )
 
 
 __all__ = [

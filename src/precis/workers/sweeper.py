@@ -118,7 +118,9 @@ from precis.alerts import (
     resolve_quiet_alerts,
     resolve_stale_alerts,
 )
+from precis.jobrows import history as jobrow_history
 from precis.jobrows import keys as jobrow_keys
+from precis.jobrows import live as jobrow_live
 from precis.jobrows import transition as jobrow_transition
 from precis.store import Store
 from precis.store.types import Tag
@@ -230,35 +232,15 @@ def _alert_starved_control_jobs(store: Store) -> int:
     (td593845 review)."""
     threshold_min = _starved_control_minutes()
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id, r.meta,
-                   max(rt.created_at) AS queued_since
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'job' AND r.retired_at IS NULL
-               AND r.meta->>'executor' = %s
-               AND t.namespace = 'STATUS' AND t.value = ANY(%s)
-               AND (
-                    r.meta->>'origin' = ANY(%s)
-                 OR r.meta->>'job_type' = ANY(%s)
-                 OR (r.meta->>'origin' IS NULL
-                     AND COALESCE(r.prio, %s)::float8 <= 2)
-               )
-             GROUP BY r.ref_id, r.meta
-             ORDER BY queued_since ASC
-             LIMIT %s
-            """,
-            (
-                "job_inproc",
-                list(CLAIMABLE),
-                list(_CONTROL_ORIGINS),
-                list(RELEASE_LEG_JOB_TYPES),
-                _DEFAULT_JOB_PRIO,
-                _UNSCHEDULABLE_SCAN_CAP,
-            ),
-        ).fetchall()
+        rows = jobrow_live.starved_control_jobs(
+            conn,
+            executor="job_inproc",
+            claimable_statuses=list(CLAIMABLE),
+            origins=list(_CONTROL_ORIGINS),
+            job_types=list(RELEASE_LEG_JOB_TYPES),
+            default_priority=_DEFAULT_JOB_PRIO,
+            limit=_UNSCHEDULABLE_SCAN_CAP,
+        )
     now = datetime.now(UTC)
     offenders: list[tuple[int, str, float]] = []
     for raw_id, raw_meta, queued_since in rows:
@@ -518,9 +500,9 @@ def _gc_transcripts(store: Store) -> int:
     reaped."""
     days = _transcript_retention_days()
     with store.pool.connection() as conn:
-        cur = jobrow_keys.drop_old_transcripts(conn, (f"{days} days",))
+        cur = jobrow_keys.drop_old_transcripts(conn, age=f"{days} days")
         reaped = cur or 0
-        cur2 = jobrow_keys.drop_old_assembled_context(conn, (f"{days} days",))
+        cur2 = jobrow_keys.drop_old_assembled_context(conn, age=f"{days} days")
         reaped += cur2 or 0
         conn.commit()
         return reaped
@@ -811,21 +793,9 @@ def _alert_unschedulable_jobs(store: Store) -> int:
         dark_by_host = dark_advertised_by_host(conn)
         lane_map = lane_adapter_map(conn)
         advertised = set().union(*by_host.values()) if by_host else set()
-        rows = conn.execute(
-            """
-            SELECT r.ref_id, r.meta
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'job'
-               AND r.retired_at IS NULL
-               AND t.namespace = 'STATUS'
-               AND t.value = ANY(%s)
-             ORDER BY r.ref_id
-             LIMIT %s
-            """,
-            (list(CLAIMABLE), _UNSCHEDULABLE_SCAN_CAP),
-        ).fetchall()
+        rows = jobrow_live.unschedulable_candidates(
+            conn, claimable_statuses=list(CLAIMABLE), limit=_UNSCHEDULABLE_SCAN_CAP
+        )
         paused_parents = parent_pause_gaps(conn)
     n = 0
     live: set[str] = set()
@@ -1122,27 +1092,12 @@ def _enumerate_orphans(
     executor" would silently strand a crashed coordinator slice forever.
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id, r.title, rt.created_at, r.meta
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'job'
-               AND r.retired_at IS NULL
-               AND t.namespace = 'STATUS'
-               AND t.value = 'running'
-               AND COALESCE(r.meta->>'executor', '') <> ALL(%s)
-               AND rt.created_at < now() - %s::interval
-               AND (
-                    (r.meta->>'lease_until') IS NULL
-                 OR (r.meta->>'lease_until')::timestamptz < now()
-               )
-             ORDER BY r.ref_id
-             LIMIT %s
-            """,
-            (list(_LEASE_OWNING_EXECUTORS), f"{threshold_hours} hours", limit),
-        ).fetchall()
+        rows = jobrow_live.expired_running_jobs(
+            conn,
+            lease_owning_executors=list(_LEASE_OWNING_EXECUTORS),
+            grace=f"{threshold_hours} hours",
+            limit=limit,
+        )
     return [
         _Orphan(
             ref_id=int(r[0]),
@@ -1203,41 +1158,13 @@ def _enumerate_dead_node_orphans(
        ``reclaim_stale_running``.
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id, r.meta->'params'->>'target_node' AS target_node, r.meta
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'job'
-               AND r.retired_at IS NULL
-               AND t.namespace = 'STATUS'
-               AND t.value = 'running'
-               AND r.meta->>'executor' = 'ssh_node'
-               AND (r.meta->>'lease_until') IS NOT NULL
-               AND (r.meta->>'lease_until')::timestamptz < now() - %(grace)s::interval
-               AND (r.meta->'params'->>'target_node') IS NOT NULL
-               AND NOT EXISTS (
-                     SELECT 1 FROM worker_logs wl
-                      WHERE wl.host = r.meta->'params'->>'target_node'
-                        AND wl.process = ANY(%(procs)s)
-                        AND wl.ts > now() - %(silence)s::interval
-                   )
-               AND NOT EXISTS (
-                     SELECT 1 FROM host_heartbeat hh
-                      WHERE hh.host = r.meta->'params'->>'target_node'
-                        AND hh.ts > now() - interval '3 minutes'
-                   )
-             ORDER BY r.ref_id
-             LIMIT %(limit)s
-            """,
-            {
-                "grace": f"{grace_s} seconds",
-                "procs": list(WORKER_CONTINUOUS_PROCESSES),
-                "silence": f"{DEAD_WORKER_SILENCE_MIN} minutes",
-                "limit": limit,
-            },
-        ).fetchall()
+        rows = jobrow_live.dead_node_orphans(
+            conn,
+            grace=f"{grace_s} seconds",
+            processes=list(WORKER_CONTINUOUS_PROCESSES),
+            silence=f"{DEAD_WORKER_SILENCE_MIN} minutes",
+            limit=limit,
+        )
     return [
         _DeadNodeOrphan(ref_id=int(r[0]), target_node=str(r[1]), meta=dict(r[2] or {}))
         for r in rows
@@ -1267,13 +1194,11 @@ def _transition_dead_node_orphan_to_failed(
     with store.tx() as conn:
         row = jobrow_transition.fail_orphan_on_dead_node(
             conn,
-            {
-                "ref_id": orphan.ref_id,
-                "grace": f"{grace_s} seconds",
-                "node": orphan.target_node,
-                "procs": list(WORKER_CONTINUOUS_PROCESSES),
-                "silence": f"{DEAD_WORKER_SILENCE_MIN} minutes",
-            },
+            job_id=orphan.ref_id,
+            grace=f"{grace_s} seconds",
+            host=orphan.target_node,
+            processes=list(WORKER_CONTINUOUS_PROCESSES),
+            silence=f"{DEAD_WORKER_SILENCE_MIN} minutes",
         )
         if row is None:
             return False
@@ -1402,42 +1327,14 @@ def _enumerate_dead_node_queued(
        :func:`_enumerate_dead_node_orphans`.
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id, r.meta->'params'->>'target_node' AS target_node, r.meta
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'job'
-               AND r.retired_at IS NULL
-               AND t.namespace = 'STATUS'
-               AND t.value = ANY(%(claimable)s)
-               AND (r.meta->>'lease_until') IS NULL
-               AND (r.meta->'params'->>'target_node') IS NOT NULL
-               AND COALESCE(r.meta->>'idem_key', '') NOT LIKE 'quest_tick:%%'
-               AND r.created_at < now() - %(grace)s::interval
-               AND NOT EXISTS (
-                     SELECT 1 FROM worker_logs wl
-                      WHERE wl.host = r.meta->'params'->>'target_node'
-                        AND wl.process = ANY(%(procs)s)
-                        AND wl.ts > now() - %(silence)s::interval
-                   )
-               AND NOT EXISTS (
-                     SELECT 1 FROM host_heartbeat hh
-                      WHERE hh.host = r.meta->'params'->>'target_node'
-                        AND hh.ts > now() - interval '3 minutes'
-                   )
-             ORDER BY r.ref_id
-             LIMIT %(limit)s
-            """,
-            {
-                "grace": f"{grace_s} seconds",
-                "procs": list(WORKER_CONTINUOUS_PROCESSES),
-                "silence": f"{DEAD_WORKER_SILENCE_MIN} minutes",
-                "limit": limit,
-                "claimable": list(CLAIMABLE),
-            },
-        ).fetchall()
+        rows = jobrow_live.dead_node_queued(
+            conn,
+            grace=f"{grace_s} seconds",
+            processes=list(WORKER_CONTINUOUS_PROCESSES),
+            silence=f"{DEAD_WORKER_SILENCE_MIN} minutes",
+            limit=limit,
+            claimable_statuses=list(CLAIMABLE),
+        )
     return [
         _DeadNodeOrphan(ref_id=int(r[0]), target_node=str(r[1]), meta=dict(r[2] or {}))
         for r in rows
@@ -1469,14 +1366,12 @@ def _transition_dead_node_queued_to_failed(
     with store.tx() as conn:
         row = jobrow_transition.fail_queued_on_dead_node(
             conn,
-            {
-                "ref_id": orphan.ref_id,
-                "grace": f"{grace_s} seconds",
-                "node": orphan.target_node,
-                "procs": list(WORKER_CONTINUOUS_PROCESSES),
-                "silence": f"{DEAD_WORKER_SILENCE_MIN} minutes",
-                "claimable": list(CLAIMABLE),
-            },
+            job_id=orphan.ref_id,
+            grace=f"{grace_s} seconds",
+            host=orphan.target_node,
+            processes=list(WORKER_CONTINUOUS_PROCESSES),
+            silence=f"{DEAD_WORKER_SILENCE_MIN} minutes",
+            claimable_statuses=list(CLAIMABLE),
         )
         if row is None:
             return False
@@ -1661,7 +1556,11 @@ def _reap_overqueued(store: Store, *, limit: int) -> int:
     oldest = min(ttls.values())
     with store.pool.connection() as conn:
         rows = jobrow_transition.reap_overqueued(
-            conn, (list(CLAIMABLE), sorted(ttls), oldest, limit)
+            conn,
+            claimable_statuses=list(CLAIMABLE),
+            job_types=sorted(ttls),
+            oldest_seconds=oldest,
+            limit=limit,
         )
         n = 0
         for ref_id, jt in rows:
@@ -1718,23 +1617,7 @@ def _off_lane_since(
     seen = _lane_sighting(conn, node, executor, silence_s)
     if seen is None or not seen.silent:
         return None
-    busy = conn.execute(
-        """
-        SELECT 1
-          FROM refs r
-          JOIN ref_tags rt ON rt.ref_id = r.ref_id
-          JOIN tags t ON t.tag_id = rt.tag_id
-         WHERE r.kind = 'job'
-           AND r.retired_at IS NULL
-           AND t.namespace = 'STATUS'
-           AND t.value = 'running'
-           AND r.meta->>'lease_host' = %s
-           AND r.meta->>'lease_process' IS NOT DISTINCT FROM %s
-           AND (r.meta->>'lease_until')::timestamptz > now()
-         LIMIT 1
-        """,
-        (node, seen.process),
-    ).fetchone()
+    busy = jobrow_live.running_on_process(conn, host=node, process=seen.process)
     return None if busy is not None else seen.last_seen
 
 
@@ -1775,26 +1658,6 @@ def retired_lane_nodes(
 #: (claimed before or not — nothing holds a queued job), or a lease-owning
 #: executor's running job whose lease expired past the running grace (the
 #: generic sweep owns the rest). Quest loops stay with ``quest/loop.py``.
-_PINNED_CANDIDATE_SQL = """
-      FROM refs r
-      JOIN ref_tags rt ON rt.ref_id = r.ref_id
-      JOIN tags t ON t.tag_id = rt.tag_id
-     WHERE r.kind = 'job'
-       AND r.retired_at IS NULL
-       AND t.namespace = 'STATUS'
-       AND (r.meta->'params'->>'target_node') IS NOT NULL
-       AND (r.meta->>'executor') IS NOT NULL
-       AND COALESCE(r.meta->>'idem_key', '') NOT LIKE 'quest_tick:%%'
-       AND (
-            (t.value = ANY(%(claimable)s)
-             AND r.created_at < now() - make_interval(secs => %(qgrace)s))
-         OR (t.value = 'running'
-             AND r.meta->>'executor' = ANY(%(lease_owning)s)
-             AND (r.meta->>'lease_until') IS NOT NULL
-             AND (r.meta->>'lease_until')::timestamptz
-                   < now() - make_interval(secs => %(rgrace)s))
-       )
-"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1842,14 +1705,12 @@ def _transition_off_lane_to_failed(
     with store.tx() as conn:
         row = jobrow_transition.fail_off_lane(
             conn,
-            {
-                "ref_id": job.ref_id,
-                "status": job.status,
-                "node": job.target_node,
-                "executor": job.executor,
-                "rgrace": running_grace_s,
-                "claimable": list(CLAIMABLE),
-            },
+            job_id=job.ref_id,
+            status=job.status,
+            host=job.target_node,
+            executor=job.executor,
+            running_grace_seconds=running_grace_s,
+            claimable_statuses=list(CLAIMABLE),
         )
         if row is None:
             return None
@@ -1953,18 +1814,17 @@ def _reap_off_lane_pinned(store: Store, *, limit: int) -> int:
     """
     silence_s = _off_lane_silence_s()
     running_grace_s = _dead_node_reap_grace_s()
-    params = {
-        "qgrace": _dead_node_queued_grace_s(),
-        "rgrace": running_grace_s,
-        "claimable": list(CLAIMABLE),
-        "lease_owning": sorted(_LEASE_OWNING_EXECUTORS),
-    }
+    queued_grace_s = _dead_node_queued_grace_s()
+    claimable_statuses = list(CLAIMABLE)
+    lease_owning_executors = sorted(_LEASE_OWNING_EXECUTORS)
     with store.pool.connection() as conn:
-        pairs = conn.execute(
-            "SELECT DISTINCT r.meta->'params'->>'target_node', r.meta->>'executor'"
-            + _PINNED_CANDIDATE_SQL,
-            params,
-        ).fetchall()
+        pairs = jobrow_live.pinned_candidate_lanes(
+            conn,
+            queued_grace_seconds=queued_grace_s,
+            running_grace_seconds=running_grace_s,
+            claimable_statuses=claimable_statuses,
+            lease_owning_executors=lease_owning_executors,
+        )
         off = [
             (str(node), str(ex))
             for node, ex in pairs
@@ -1972,21 +1832,16 @@ def _reap_off_lane_pinned(store: Store, *, limit: int) -> int:
         ]
         rows = []
         if off:
-            rows = conn.execute(
-                "SELECT r.ref_id, t.value, r.meta->'params'->>'target_node', "
-                "r.meta->>'executor', r.meta"
-                + _PINNED_CANDIDATE_SQL
-                + """ AND (r.meta->'params'->>'target_node', r.meta->>'executor')
-                      IN (SELECT * FROM unnest(%(nodes)s::text[], %(execs)s::text[]))
-                 ORDER BY r.ref_id
-                 LIMIT %(limit)s""",
-                {
-                    **params,
-                    "nodes": [n for n, _ in off],
-                    "execs": [e for _, e in off],
-                    "limit": limit,
-                },
-            ).fetchall()
+            rows = jobrow_live.pinned_candidates_on_lanes(
+                conn,
+                queued_grace_seconds=queued_grace_s,
+                running_grace_seconds=running_grace_s,
+                claimable_statuses=claimable_statuses,
+                lease_owning_executors=lease_owning_executors,
+                hosts=[n for n, _ in off],
+                executors=[e for _, e in off],
+                limit=limit,
+            )
     reaped: dict[tuple[str, str], tuple[datetime, list[int]]] = {}
     for raw_id, status, node, executor, meta in rows:
         job = _PinnedJob(
@@ -2223,24 +2078,7 @@ def _transient_retry_after(conn: Connection, ref_id: int) -> datetime | None:
     park transient; one non-transient failure in the set means a
     human/planner decision is still owed and the normal cool-down
     applies. Returns the latest ``retry_after`` of the set."""
-    row = conn.execute(
-        r"""
-        SELECT count(*) FILTER (WHERE j.meta ? 'retry_after'),
-               count(*),
-               max((j.meta->>'retry_after')::timestamptz)
-          FROM ref_tags rt
-          JOIN tags t ON t.tag_id = rt.tag_id
-          LEFT JOIN refs j
-            ON j.kind = 'job'
-           AND j.ref_id = NULLIF(
-                 substring(t.value FROM '^child-failed:(\d+)$'), ''
-               )::int
-         WHERE rt.ref_id = %s
-           AND t.namespace = 'OPEN'
-           AND t.value LIKE 'child-failed:%%'
-        """,
-        (ref_id,),
-    ).fetchone()
+    row = jobrow_history.transient_retry_history(conn, parent_id=ref_id)
     if row is None:
         return None
     with_retry, total, retry_after = int(row[0]), int(row[1]), row[2]
@@ -2284,25 +2122,9 @@ def _deterministic_park_error(
     parking jobs — the autocatpath pin/rev stamped at mint
     (``quest.compute.dispatch_autocatpath``) that *produced* the failure
     (gr498683). ``None`` for jobs minted before the stamp existed."""
-    row = conn.execute(
-        r"""
-        SELECT count(*) FILTER (WHERE j.meta->>'failure_class' = %s),
-               count(*),
-               max(j.meta->>'error'),
-               max(j.meta->'params'->>'engine_token')
-          FROM ref_tags rt
-          JOIN tags t ON t.tag_id = rt.tag_id
-          LEFT JOIN refs j
-            ON j.kind = 'job'
-           AND j.ref_id = NULLIF(
-                 substring(t.value FROM '^child-failed:(\d+)$'), ''
-               )::int
-         WHERE rt.ref_id = %s
-           AND t.namespace = 'OPEN'
-           AND t.value LIKE 'child-failed:%%'
-        """,
-        (INVALID_GEOMETRY_CLASS, ref_id),
-    ).fetchone()
+    row = jobrow_history.deterministic_failure_history(
+        conn, failure_class=INVALID_GEOMETRY_CLASS, parent_id=ref_id
+    )
     if row is None or int(row[1]) == 0 or int(row[0]) != int(row[1]):
         return None, None
     engine = str(row[3]) if row[3] else None
@@ -2637,7 +2459,7 @@ def _transition_to_failed(
     status = "cancelled" if cancel else "failed"
     with store.tx() as conn:
         row = jobrow_transition.fail_expired_running(
-            conn, (orphan.ref_id, f"{threshold_hours} hours")
+            conn, job_id=orphan.ref_id, grace=f"{threshold_hours} hours"
         )
         if row is None:
             return False

@@ -344,17 +344,15 @@ def _stamp_job_completion(conn: Connection, ref_id: int) -> None:
     }
     jobrow_transition.stamp_completion(
         conn,
-        (
-            Jsonb(
-                {
-                    "finished_at": now.isoformat(),
-                    "wall_s": round(wall_s, 3),
-                    "node": node,
-                    "footprint": footprint,
-                }
-            ),
-            ref_id,
+        fields=Jsonb(
+            {
+                "finished_at": now.isoformat(),
+                "wall_s": round(wall_s, 3),
+                "node": node,
+                "footprint": footprint,
+            }
         ),
+        job_id=ref_id,
     )
 
 

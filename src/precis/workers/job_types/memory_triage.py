@@ -33,6 +33,7 @@ import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from precis.jobrows import held as jobrow_held
 from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
 from precis.todo.guards import check_ask_meta
 from precis.utils.llm.router import LlmRequest, LlmResult, Tier, route
@@ -265,11 +266,7 @@ def apply_verdict(
     """
 
     def _act(c: Connection) -> int | None:
-        row = c.execute(
-            "SELECT meta->>'job_type' FROM refs WHERE ref_id = %s "
-            "AND kind = 'job' AND retired_at IS NULL FOR UPDATE",
-            (job_id,),
-        ).fetchone()
+        row = jobrow_held.lock_memory_triage_job(c, job_id=job_id)
         if row is None or current_status(c, job_id) != PARKED:
             return None
         jt = str(row[0] or "")

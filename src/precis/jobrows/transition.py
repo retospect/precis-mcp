@@ -1,13 +1,14 @@
 """Job-row transition SQL on the caller's connection and transaction."""
 
+from collections.abc import Sequence
 from typing import Any
 
 from psycopg import Connection, Cursor
-from psycopg.abc import Params
+from psycopg.types.json import Jsonb
 
 
 def wake_lane_waiter(
-    conn: Connection | Cursor, params: Params
+    conn: Connection | Cursor, *, now: int, job_type: str, lane: str, why_pattern: str
 ) -> tuple[Any, ...] | None:
     """Advance one lane waiter's wake time and stamp lane_woken. Reads job_type, lane_wait
     and wake_when; writes wake_when.payload.ts and lane_woken.
@@ -39,12 +40,17 @@ def wake_lane_waiter(
            )
         RETURNING ref_id
         """,
-        params,
+        {"ts": now, "job_type": job_type, "lane": lane, "why": why_pattern},
     ).fetchone()
 
 
 def fail_orphaned_loop(
-    conn: Connection | Cursor, params: Params
+    conn: Connection | Cursor,
+    *,
+    idem_key: str,
+    lease_grace: str,
+    chunk_grace: str,
+    excluded_statuses: Sequence[str],
 ) -> tuple[Any, ...] | None:
     """Lock a coordinator loop with an expired lease for failure. Reads idem_key, executor
     and lease_until; writes no meta keys.
@@ -76,12 +82,18 @@ def fail_orphaned_loop(
                  LIMIT 1
                    FOR UPDATE OF r SKIP LOCKED
                 """,
-        params,
+        (idem_key, lease_grace, chunk_grace, excluded_statuses),
     ).fetchone()
 
 
 def fail_loop_on_dead_node(
-    conn: Connection | Cursor, params: Params
+    conn: Connection | Cursor,
+    *,
+    idem_key: str,
+    grace: str,
+    terminal_statuses: Sequence[str],
+    processes: Sequence[str],
+    silence: str,
 ) -> tuple[Any, ...] | None:
     """Lock an unleased coordinator loop pinned to a silent node for failure. Reads
     idem_key, executor, lease_until and params.target_node; writes no meta keys.
@@ -118,12 +130,22 @@ def fail_loop_on_dead_node(
                  LIMIT 1
                    FOR UPDATE OF r SKIP LOCKED
                 """,
-        params,
+        {
+            "idem": idem_key,
+            "grace": grace,
+            "terminal": terminal_statuses,
+            "procs": processes,
+            "silence": silence,
+        },
     ).fetchone()
 
 
 def supersede_stale_doctor_ticks(
-    conn: Connection | Cursor, params: Params
+    conn: Connection | Cursor,
+    *,
+    idem_key: str,
+    nonterminal_statuses: Sequence[str],
+    grace: str,
 ) -> list[tuple[Any, ...]]:
     """Lock older nonterminal doctor ticks for cancellation. Reads job_type and idem_key;
     writes no meta keys.
@@ -143,12 +165,18 @@ def supersede_stale_doctor_ticks(
          ORDER BY r.ref_id
            FOR UPDATE OF r SKIP LOCKED
         """,
-        params,
+        (idem_key, nonterminal_statuses, grace),
     ).fetchall()
 
 
 def fail_orphan_on_dead_node(
-    conn: Connection | Cursor, params: Params
+    conn: Connection | Cursor,
+    *,
+    job_id: int,
+    grace: str,
+    host: str,
+    processes: Sequence[str],
+    silence: str,
 ) -> tuple[Any, ...] | None:
     """Lock an expired running job pinned to a dead node for failure. Reads executor,
     lease_until and params.target_node; writes no meta keys.
@@ -181,12 +209,25 @@ def fail_orphan_on_dead_node(
                    )
              FOR UPDATE OF r SKIP LOCKED
             """,
-        params,
+        {
+            "ref_id": job_id,
+            "grace": grace,
+            "node": host,
+            "procs": processes,
+            "silence": silence,
+        },
     ).fetchone()
 
 
 def fail_queued_on_dead_node(
-    conn: Connection | Cursor, params: Params
+    conn: Connection | Cursor,
+    *,
+    job_id: int,
+    grace: str,
+    host: str,
+    processes: Sequence[str],
+    silence: str,
+    claimable_statuses: Sequence[str],
 ) -> tuple[Any, ...] | None:
     """Lock an old unleased job pinned to a dead node for failure. Reads lease_until and
     params.target_node; writes no meta keys.
@@ -218,11 +259,25 @@ def fail_queued_on_dead_node(
                    )
              FOR UPDATE OF r SKIP LOCKED
             """,
-        params,
+        {
+            "ref_id": job_id,
+            "grace": grace,
+            "node": host,
+            "procs": processes,
+            "silence": silence,
+            "claimable": claimable_statuses,
+        },
     ).fetchone()
 
 
-def reap_overqueued(conn: Connection | Cursor, params: Params) -> list[tuple[Any, ...]]:
+def reap_overqueued(
+    conn: Connection | Cursor,
+    *,
+    claimable_statuses: Sequence[str],
+    job_types: Sequence[str],
+    oldest_seconds: float,
+    limit: int,
+) -> list[tuple[Any, ...]]:
     """Lock queued jobs exceeding their type's queue TTL for failure. Reads job_type;
     writes no meta keys.
     """
@@ -242,11 +297,20 @@ def reap_overqueued(conn: Connection | Cursor, params: Params) -> list[tuple[Any
              LIMIT %s
                FOR UPDATE OF r SKIP LOCKED
             """,
-        params,
+        (claimable_statuses, job_types, oldest_seconds, limit),
     ).fetchall()
 
 
-def fail_off_lane(conn: Connection | Cursor, params: Params) -> tuple[Any, ...] | None:
+def fail_off_lane(
+    conn: Connection | Cursor,
+    *,
+    job_id: int,
+    status: str,
+    host: str,
+    executor: str,
+    running_grace_seconds: float,
+    claimable_statuses: Sequence[str],
+) -> tuple[Any, ...] | None:
     """Lock a still-eligible off-lane job for failure. Reads params.target_node, executor
     and lease_until; writes no meta keys.
     """
@@ -270,12 +334,19 @@ def fail_off_lane(conn: Connection | Cursor, params: Params) -> tuple[Any, ...] 
                )
              FOR UPDATE OF r SKIP LOCKED
             """,
-        params,
+        {
+            "ref_id": job_id,
+            "status": status,
+            "node": host,
+            "executor": executor,
+            "rgrace": running_grace_seconds,
+            "claimable": claimable_statuses,
+        },
     ).fetchone()
 
 
 def fail_expired_running(
-    conn: Connection | Cursor, params: Params
+    conn: Connection | Cursor, *, job_id: int, grace: str
 ) -> tuple[Any, ...] | None:
     """Lock an expired non-detached running job for failure. Reads executor and
     lease_until; writes no meta keys.
@@ -299,12 +370,12 @@ def fail_expired_running(
                )
              FOR UPDATE OF r SKIP LOCKED
             """,
-        params,
+        (job_id, grace),
     ).fetchone()
 
 
 def wake_children_done(
-    conn: Connection | Cursor, params: Params
+    conn: Connection | Cursor, *, status_namespace: str, waiting_status: str, limit: int
 ) -> list[tuple[Any, ...]]:
     """Lock waiting jobs whose children have all settled. Reads wake_when; writes no meta
     keys.
@@ -344,12 +415,12 @@ def wake_children_done(
          LIMIT %s
            FOR UPDATE OF r SKIP LOCKED
         """,
-        params,
+        (status_namespace, waiting_status, limit),
     ).fetchall()
 
 
 def wake_children_deadline_exceeded(
-    conn: Connection | Cursor, params: Params
+    conn: Connection | Cursor, *, status_namespace: str, waiting_status: str, limit: int
 ) -> list[tuple[Any, ...]]:
     """Lock child waiters whose deadline has expired. Reads wake_when and wake_deadline;
     writes no meta keys.
@@ -374,11 +445,20 @@ def wake_children_deadline_exceeded(
          LIMIT %s
            FOR UPDATE OF r SKIP LOCKED
         """,
-        params,
+        (status_namespace, waiting_status, limit),
     ).fetchall()
 
 
-def wake_at_time(conn: Connection | Cursor, params: Params) -> list[tuple[Any, ...]]:
+def wake_at_time(
+    conn: Connection | Cursor,
+    *,
+    status_namespace: str,
+    waiting_status: str,
+    job_type: str,
+    why_pattern: str,
+    hold_seconds: int,
+    limit: int,
+) -> list[tuple[Any, ...]]:
     """Lock timed waiters ready to wake or exceed the lane hold. Reads wake_when, job_type
     and lane_park_at; writes no meta keys.
     """
@@ -409,12 +489,12 @@ def wake_at_time(conn: Connection | Cursor, params: Params) -> list[tuple[Any, .
          LIMIT %s
            FOR UPDATE OF r SKIP LOCKED
         """,
-        params,
+        (status_namespace, waiting_status, job_type, why_pattern, hold_seconds, limit),
     ).fetchall()
 
 
 def wake_tag_cleared(
-    conn: Connection | Cursor, params: Params
+    conn: Connection | Cursor, *, status_namespace: str, waiting_status: str, limit: int
 ) -> list[tuple[Any, ...]]:
     """Lock jobs waiting for a tag to be cleared. Reads wake_when; writes no meta keys."""
     return conn.execute(
@@ -434,11 +514,13 @@ def wake_tag_cleared(
          LIMIT %s
            FOR UPDATE OF r SKIP LOCKED
         """,
-        params,
+        (status_namespace, waiting_status, limit),
     ).fetchall()
 
 
-def wake_tag_added(conn: Connection | Cursor, params: Params) -> list[tuple[Any, ...]]:
+def wake_tag_added(
+    conn: Connection | Cursor, *, status_namespace: str, waiting_status: str, limit: int
+) -> list[tuple[Any, ...]]:
     """Lock jobs waiting for a tag to be added. Reads wake_when; writes no meta keys."""
     return conn.execute(
         """
@@ -457,12 +539,12 @@ def wake_tag_added(conn: Connection | Cursor, params: Params) -> list[tuple[Any,
          LIMIT %s
            FOR UPDATE OF r SKIP LOCKED
         """,
-        params,
+        (status_namespace, waiting_status, limit),
     ).fetchall()
 
 
 def wake_cancel_override(
-    conn: Connection | Cursor, params: Params
+    conn: Connection | Cursor, *, status_namespace: str, cancel_status: str, limit: int
 ) -> list[tuple[Any, ...]]:
     """Lock cancelled parked jobs with no outstanding submit or compute. Reads wake_when,
     park_reason, compute_handle and submit_started_at; writes no meta keys.
@@ -486,15 +568,15 @@ def wake_cancel_override(
          LIMIT %s
            FOR UPDATE OF r SKIP LOCKED
         """,
-        params,
+        (status_namespace, cancel_status, limit),
     ).fetchall()
 
 
-def stamp_completion(conn: Connection | Cursor, params: Params) -> None:
+def stamp_completion(conn: Connection | Cursor, *, fields: Jsonb, job_id: int) -> None:
     """Merge the prepared terminal timing and footprint into a job. Reads existing meta;
     writes finished_at, wall_s, node and footprint.
     """
     conn.execute(
         "UPDATE refs SET meta = meta || %s::jsonb WHERE ref_id = %s",
-        params,
+        (fields, job_id),
     )

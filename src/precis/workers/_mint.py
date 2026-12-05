@@ -41,6 +41,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from precis.jobrows import history as jobrow_history
+from precis.jobrows import live as jobrow_live
 from precis.store.types import Tag
 from precis.utils.idem import idem_lock_key
 
@@ -94,23 +96,9 @@ def active_job_id(conn: Any, idem_key: str) -> int | None:
     """The newest live job carrying ``meta.idem_key`` in a non-terminal
     STATUS, else ``None``. Runs on the caller's ``conn`` — inside the
     ``pg_advisory_xact_lock`` window when serialized minting matters."""
-    row = conn.execute(
-        """
-        SELECT r.ref_id
-          FROM refs r
-         WHERE r.kind = 'job' AND r.retired_at IS NULL
-           AND r.meta->>'idem_key' = %s
-           AND NOT EXISTS (
-                 SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                  WHERE rt.ref_id = r.ref_id
-                    AND t.namespace = 'STATUS'
-                    AND t.value = ANY(%s)
-               )
-         ORDER BY r.ref_id DESC
-         LIMIT 1
-        """,
-        (idem_key, list(JOB_TERMINAL_STATUSES)),
-    ).fetchone()
+    row = jobrow_live.active_job_for_idem(
+        conn, idem_key=idem_key, terminal_statuses=list(JOB_TERMINAL_STATUSES)
+    )
     return int(row[0]) if row else None
 
 
@@ -130,26 +118,7 @@ def latest_job_for_idem(
     ``add_tag`` stamps ``meta.finished_at``, but a STATUS written by
     another path or a hand-edit can leave it absent, and a terminal job
     with no readable stamp still ends the window on its row timestamp."""
-    row = conn.execute(
-        """
-        SELECT r.ref_id,
-               (SELECT t.value
-                  FROM ref_tags rt JOIN tags t USING (tag_id)
-                 WHERE rt.ref_id = r.ref_id
-                   AND t.namespace = 'STATUS'
-                 LIMIT 1),
-               COALESCE(r.meta->>'finished_at',
-                        (r.updated_at AT TIME ZONE 'UTC')::text,
-                        (r.created_at AT TIME ZONE 'UTC')::text),
-               r.meta->>'error'
-          FROM refs r
-         WHERE r.kind = 'job' AND r.retired_at IS NULL
-           AND r.meta->>'idem_key' = %s
-         ORDER BY r.ref_id DESC
-         LIMIT 1
-        """,
-        (idem_key,),
-    ).fetchone()
+    row = jobrow_history.latest_job_for_idem(conn, idem_key=idem_key)
     if row is None:
         return None
     return (
@@ -169,13 +138,9 @@ def meta_marked_mints_24h(
     gr551840 review; the ``struct_neb_quest_mints_24h`` shape). ``conn``
     runs the count inside the caller's mint-lock transaction so the check
     and the insert serialize."""
-    row = conn.execute(
-        "SELECT count(*) FROM refs "
-        "WHERE kind = 'job' AND retired_at IS NULL "
-        "AND meta->>'job_type' = %s AND meta ->> %s = %s "
-        "AND created_at > now() - interval '24 hours'",
-        (job_type, meta_key, meta_value),
-    ).fetchone()
+    row = jobrow_history.marked_mints_24h(
+        conn, job_type=job_type, meta_key=meta_key, meta_value=meta_value
+    )
     return int(row[0]) if row else 0
 
 

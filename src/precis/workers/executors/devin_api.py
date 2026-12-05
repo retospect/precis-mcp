@@ -82,6 +82,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 
 from precis.jobrows import lease as jobrow_lease
+from precis.jobrows import live as jobrow_live
 from precis.utils.http import VendorError, VendorUnavailable, with_backoff
 from precis.utils.rate_limit import RateLimited
 from precis.workers.executors._common import (
@@ -521,7 +522,7 @@ def _requeue(store: Store, ref_id: int, note: str, *, recheck_s: int = 900) -> N
     stage requeue). Reservation refunded; a queued row isn't claimable
     before its ``lease_until``."""
     with store.pool.connection() as conn:
-        jobrow_lease.stamp_lease(conn, (recheck_s, ref_id))
+        jobrow_lease.stamp_lease(conn, lease_seconds=recheck_s, job_id=ref_id)
         _release_job_reservation(conn, ref_id)
         _append_chunk(store, ref_id, _JOB_EVENT_KIND, note, conn=conn)
         _set_status(store, ref_id, _QUEUED, conn=conn)
@@ -827,25 +828,9 @@ def _running_jobs(store: Store, host: str | None) -> list[tuple[int, dict[str, A
     IS NOT DISTINCT FROM the host this worker would stamp — matching
     what :func:`worker_identity` records at claim."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id, r.meta
-              FROM refs r
-             WHERE r.kind = 'job'
-               AND r.retired_at IS NULL
-               AND r.meta->>'executor' = %s
-               AND r.meta ? 'devin_session_id'
-               AND (r.meta->>'lease_host') IS NOT DISTINCT FROM %s
-               AND EXISTS (
-                     SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                      WHERE rt.ref_id = r.ref_id
-                        AND t.namespace = 'STATUS'
-                        AND t.value = %s
-                   )
-             ORDER BY r.ref_id
-            """,
-            (_EXECUTOR_NAME, host, _RUNNING),
-        ).fetchall()
+        rows = jobrow_live.running_devin_jobs(
+            conn, executor=_EXECUTOR_NAME, host=host, running_status=_RUNNING
+        )
     return [(int(r[0]), dict(r[1] or {})) for r in rows]
 
 
@@ -941,7 +926,7 @@ def run_devin_api_pass(
             if _poison_guard(store, conn, ref_id, meta):
                 poisoned += 1
                 continue
-            jobrow_lease.stamp_lease(conn, (_LEASE_S, ref_id))
+            jobrow_lease.stamp_lease(conn, lease_seconds=_LEASE_S, job_id=ref_id)
             _set_status(store, ref_id, _RUNNING, conn=conn)
             claimed.append((ref_id, title, meta))
         conn.commit()

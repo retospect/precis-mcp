@@ -21,6 +21,7 @@ from psycopg.types.json import Jsonb
 
 from precis.alert_ids import RULES_BY_ID
 from precis.alerts import _flip_resolved, raise_alert
+from precis.jobrows import results as jobrow_results
 from precis.store.types import Tag
 from precis.workers.executors._common import TERMINAL
 from precis.workers.halt_retry import assess_halt_retry
@@ -78,11 +79,7 @@ def _receipt_safe(conn: Connection, parent_id: int, halt: dict[str, Any]) -> boo
     job_ref = halt.get("job_ref")
     if halt.get("retry_safe") is not True or not isinstance(job_ref, int):
         return False
-    row = conn.execute(
-        "SELECT meta->'halt' FROM refs WHERE ref_id = %s AND parent_id = %s "
-        "AND kind = 'job' AND retired_at IS NULL",
-        (job_ref, parent_id),
-    ).fetchone()
+    row = jobrow_results.halt_receipt(conn, job_id=job_ref, parent_id=parent_id)
     return bool(
         row
         and isinstance(row[0], dict)
@@ -169,15 +166,7 @@ def _trip(
         "ORDER BY ref_id DESC LIMIT 1",
         (SOURCE, FINGERPRINT),
     ).fetchone()
-    rows = conn.execute(
-        """
-        SELECT ref_id, parent_id, meta->'halt'->>'at'
-          FROM refs WHERE kind = 'job' AND retired_at IS NULL
-           AND meta->'halt'->>'class' = 'infra'
-           AND updated_at >= %s
-        """,
-        (now - timedelta(minutes=30),),
-    ).fetchall()
+    rows = jobrow_results.infra_halts_since(conn, since=now - timedelta(minutes=30))
     # Metadata edits must not turn historical receipts into fresh events.
     events = [
         row
@@ -209,10 +198,7 @@ def _trip(
 
 
 def _watermark(conn: Connection) -> int:
-    row = conn.execute(
-        "SELECT COALESCE(max(ref_id), 0) FROM refs WHERE kind = 'job' "
-        "AND meta->'halt'->>'class' = 'infra'"
-    ).fetchone()
+    row = jobrow_results.infra_halt_watermark(conn)
     return int(row[0]) if row else 0
 
 
@@ -223,18 +209,7 @@ def _probe_result(
     after = state.get("probe_after_job", 0)
     if not isinstance(parent, int) or not isinstance(after, int):
         return False
-    row = conn.execute(
-        """
-        SELECT r.meta, COALESCE((SELECT t.value FROM ref_tags rt
-               JOIN tags t ON t.tag_id = rt.tag_id
-               WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1), 'queued')
-          FROM refs r WHERE r.parent_id = %s AND r.kind = 'job'
-           AND r.retired_at IS NULL AND r.ref_id > %s
-           AND r.meta->>'job_type' = 'plan_tick'
-         ORDER BY r.ref_id LIMIT 1
-        """,
-        (parent, after),
-    ).fetchone()
+    row = jobrow_results.halt_probe_result(conn, parent_id=parent, after_job_id=after)
     if row is not None:
         meta, status = row
         if status not in TERMINAL:
@@ -258,25 +233,13 @@ def _probe_result(
 def _probe_available(conn: Connection, parent_id: int, cohort_tag: str) -> bool:
     """A separate hold or live child must not monopolize cohort sampling."""
     return (
-        conn.execute(
-            """
-        SELECT 1 WHERE NOT EXISTS (
-            SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE rt.ref_id = %s AND t.namespace = 'OPEN' AND t.value <> %s
-               AND (t.value = 'halt' OR t.value LIKE 'halt:%%'
-                    OR t.value = 'ask-user' OR t.value LIKE 'ask-user:%%'
-                    OR t.value LIKE 'waiting-for:%%' OR t.value LIKE 'child-failed:%%')
-        ) AND NOT EXISTS (
-            SELECT 1 FROM refs c JOIN ref_tags rt ON rt.ref_id = c.ref_id
-             JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE c.parent_id = %s AND c.retired_at IS NULL
-               AND t.namespace = 'STATUS'
-               AND ((c.kind = 'job' AND t.value <> ALL(%s))
-                    OR (c.kind = 'todo' AND t.value NOT IN ('done', 'won''t-do', 'auto-timeout')))
+        jobrow_results.halt_probe_available(
+            conn,
+            parent_id=parent_id,
+            cohort_tag=cohort_tag,
+            child_parent_id=parent_id,
+            terminal_statuses=list(TERMINAL),
         )
-        """,
-            (parent_id, cohort_tag, parent_id, list(TERMINAL)),
-        ).fetchone()
         is not None
     )
 
@@ -353,12 +316,9 @@ def advance_halt_recovery(store: Store) -> None:
                 if row and isinstance(row[0], dict) and row[0].get("class") == "infra":
                     halt = dict(row[0])
                     after = state.get("probe_after_job", 0)
-                    probe_job = conn.execute(
-                        "SELECT meta FROM refs WHERE kind = 'job' AND parent_id = %s "
-                        "AND ref_id > %s AND meta->>'job_type' = 'plan_tick' "
-                        "ORDER BY ref_id LIMIT 1",
-                        (probe, after),
-                    ).fetchone()
+                    probe_job = jobrow_results.halt_probe_meta(
+                        conn, parent_id=probe, after_job_id=after
+                    )
                     fresh_receipt = (
                         isinstance(halt.get("job_ref"), int) and halt["job_ref"] > after
                     )
@@ -409,10 +369,7 @@ def advance_halt_recovery(store: Store) -> None:
             halt = dict(raw_halt or {})
             if not _release(store, conn, int(parent_id), halt, tag):
                 continue
-            latest = conn.execute(
-                "SELECT COALESCE(max(ref_id), 0) FROM refs WHERE parent_id = %s AND kind = 'job'",
-                (parent_id,),
-            ).fetchone()
+            latest = jobrow_results.latest_child_job_id(conn, parent_id=parent_id)
             state.update(
                 breaker_state="half-open",
                 probe_parent=int(parent_id),
@@ -442,12 +399,9 @@ def _prior_attempt_audit(
     job_ref = halt.get("job_ref")
     if not isinstance(job_ref, int):
         return False, "halt receipt names no prior attempt to audit"
-    rows = conn.execute(
-        "SELECT ref_id, meta FROM refs WHERE parent_id = %s AND kind = 'job' "
-        "AND retired_at IS NULL AND ref_id >= %s "
-        "AND meta->>'job_type' = 'plan_tick' ORDER BY ref_id",
-        (parent_id, job_ref),
-    ).fetchall()
+    rows = jobrow_results.prior_attempt_audit(
+        conn, parent_id=parent_id, first_job_id=job_ref
+    )
     if not rows:
         return False, f"receipt's job {job_ref} is gone — nothing to audit"
     for job_id, meta in rows:
@@ -537,10 +491,6 @@ def infra_dispatch_allowed(conn: Connection, parent_id: int) -> bool:
     # never mint a second tick before that probe's result closes/reopens
     # the breaker. Admission and mint hold the same advisory lock.
     return (
-        conn.execute(
-            "SELECT 1 FROM refs WHERE kind = 'job' AND parent_id = %s "
-            "AND ref_id > %s AND meta->>'job_type' = 'plan_tick' LIMIT 1",
-            (parent_id, after),
-        ).fetchone()
+        jobrow_results.tick_after_halt(conn, parent_id=parent_id, after_job_id=after)
         is None
     )
