@@ -15,6 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from precis.jobrows.history import planning as jobrow_history
 from precis.quest import SIM_JOB_TYPES
 from precis.quest.logbook import LOG_KIND as _LOG_KIND
 
@@ -164,17 +165,12 @@ def _sim_job_rows(
     if not candidate_ids:
         return []
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            "SELECT j.ref_id, j.meta->>'job_type', j.parent_id, j.created_at, "
-            "  (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
-            "   WHERE rt.ref_id = j.ref_id AND t.namespace = 'STATUS' "
-            "   ORDER BY rt.ref_id DESC LIMIT 1) AS status "
-            "FROM refs j "
-            "WHERE j.kind = 'job' AND j.retired_at IS NULL "
-            "AND j.parent_id = ANY(%s) AND j.meta->>'job_type' = ANY(%s) "
-            "ORDER BY j.created_at DESC LIMIT %s",
-            (list(candidate_ids), list(SIM_JOB_TYPES), limit),
-        ).fetchall()
+        rows = jobrow_history.simulation_jobs(
+            conn,
+            candidate_ids=list(candidate_ids),
+            job_types=list(SIM_JOB_TYPES),
+            limit=limit,
+        )
     out: list[SimJobRow] = []
     for job_id, job_type, parent_id, created_at, status in rows:
         handle = handle_registry.try_format("structure", parent_id) or (
@@ -197,14 +193,7 @@ def _tick_events(store: Store, quest_id: int, *, n: int) -> list[TickEvent]:
     autonomous loop's tick/await/tick cycle) — dark today (rung 4d), so an
     empty list is the common case, not a bug."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT ref_id FROM refs "
-            "WHERE kind = 'job' AND retired_at IS NULL "
-            "AND meta->>'job_type' = 'quest_tick' "
-            "AND (meta #>> '{params,quest_id}')::bigint = %s "
-            "ORDER BY ref_id DESC LIMIT 1",
-            (quest_id,),
-        ).fetchone()
+        row = jobrow_history.latest_quest_tick(conn, quest_id=quest_id)
     if row is None:
         return []
     job_id = int(row[0])

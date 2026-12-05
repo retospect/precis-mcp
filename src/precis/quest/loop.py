@@ -122,7 +122,10 @@ import re
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from precis.alert_ids import RULES_BY_ID
+from precis.jobrows import results as jobrow_results
 from precis.jobrows import transition as jobrow_transition
+from precis.jobrows.history import planning as jobrow_history
+from precis.jobrows.live import planning as jobrow_live
 from precis.quest.allocator import active_quest_ids, cool_stalled
 from precis.quest.compute import (
     _TIER_NEB,
@@ -271,26 +274,7 @@ def _failed_rest_cooldown_active(
     try:
         idem = f"quest_tick:{quest_id}"
         with store.pool.connection() as conn:
-            rows = conn.execute(
-                """
-                SELECT
-                    (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
-                      WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
-                      LIMIT 1) AS status,
-                    (SELECT EXTRACT(EPOCH FROM (now() - rt.created_at))::float
-                       FROM ref_tags rt JOIN tags t USING (tag_id)
-                      WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
-                      LIMIT 1) AS age_s
-                  FROM refs r
-                 WHERE r.kind = 'job'
-                   AND r.retired_at IS NULL
-                   AND r.meta->>'idem_key' = %s
-                   AND r.meta->>'executor' = 'coordinator'
-                 ORDER BY r.ref_id DESC
-                 LIMIT 50
-                """,
-                (idem,),
-            ).fetchall()
+            rows = jobrow_history.failed_rest_history(conn, idem_key=idem)
         if not rows or rows[0][0] != "failed":
             return False
         failed_age_s = float(rows[0][1] or 0.0)
@@ -334,27 +318,7 @@ def _dry_rest_cooldown_active(
     try:
         idem = f"quest_tick:{quest_id}"
         with store.pool.connection() as conn:
-            rows = conn.execute(
-                """
-                SELECT
-                    (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
-                      WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
-                      LIMIT 1) AS status,
-                    (SELECT EXTRACT(EPOCH FROM (now() - rt.created_at))::float
-                       FROM ref_tags rt JOIN tags t USING (tag_id)
-                      WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
-                      LIMIT 1) AS age_s,
-                    r.meta->>'rest_reason' AS rest_reason
-                  FROM refs r
-                 WHERE r.kind = 'job'
-                   AND r.retired_at IS NULL
-                   AND r.meta->>'idem_key' = %s
-                   AND r.meta->>'executor' = 'coordinator'
-                 ORDER BY r.ref_id DESC
-                 LIMIT 50
-                """,
-                (idem,),
-            ).fetchall()
+            rows = jobrow_history.dry_rest_history(conn, idem_key=idem)
         if not rows or rows[0][0] != "succeeded" or rows[0][2] != "dry":
             return False
         dry_age_s = float(rows[0][1] or 0.0)
@@ -414,27 +378,7 @@ def _dry_rest_escalation_active(
     try:
         idem = f"quest_tick:{quest_id}"
         with store.pool.connection() as conn:
-            row = conn.execute(
-                """
-                SELECT
-                    (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
-                      WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
-                      LIMIT 1) AS status,
-                    (SELECT EXTRACT(EPOCH FROM (now() - rt.created_at))::float
-                       FROM ref_tags rt JOIN tags t USING (tag_id)
-                      WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
-                      LIMIT 1) AS age_s,
-                    r.meta->>'rest_reason' AS rest_reason
-                  FROM refs r
-                 WHERE r.kind = 'job'
-                   AND r.retired_at IS NULL
-                   AND r.meta->>'idem_key' = %s
-                   AND r.meta->>'executor' = 'coordinator'
-                 ORDER BY r.ref_id DESC
-                 LIMIT 1
-                """,
-                (idem,),
-            ).fetchone()
+            row = jobrow_history.latest_dry_rest(conn, idem_key=idem)
         if row is None or row[0] != "succeeded" or row[2] != "dry":
             # No dry-rest recency to key off — shouldn't happen once
             # escalated, but fail toward re-minting rather than a lockout.
@@ -808,57 +752,11 @@ def _pathway_job_tree_state(store: Store, pathway_id: int) -> _PathwayTreeState:
     """
     try:
         with store.pool.connection() as conn:
-            rows = conn.execute(
-                """
-                WITH agg AS (
-                  SELECT ref_id FROM refs
-                   WHERE kind = 'todo' AND retired_at IS NULL
-                     AND meta->'params'->>'pathway_ref_id' = %(pid)s
-                ),
-                tree AS (
-                  SELECT ref_id, TRUE AS is_root FROM agg
-                  UNION ALL
-                  SELECT t.ref_id, FALSE FROM refs t JOIN agg a ON t.parent_id = a.ref_id
-                   WHERE t.kind = 'todo' AND t.retired_at IS NULL
-                )
-                SELECT
-                  tr.is_root,
-                  tr.ref_id AS todo_id,
-                  COALESCE(
-                    (SELECT tg.value FROM ref_tags rt JOIN tags tg
-                        ON tg.tag_id = rt.tag_id
-                      WHERE rt.ref_id = tr.ref_id AND tg.namespace = 'STATUS'
-                      LIMIT 1),
-                    'open'
-                  ) AS todo_status,
-                  j.ref_id AS job_id,
-                  (SELECT tg2.value FROM ref_tags rt2 JOIN tags tg2
-                      ON tg2.tag_id = rt2.tag_id
-                    WHERE rt2.ref_id = j.ref_id AND tg2.namespace = 'STATUS'
-                    LIMIT 1) AS job_status,
-                  EXISTS (
-                    SELECT 1 FROM ref_tags rt3 JOIN tags tg3
-                        ON tg3.tag_id = rt3.tag_id
-                     WHERE rt3.ref_id = j.ref_id AND tg3.namespace = 'OPEN'
-                       AND tg3.value = ANY(%(wrongful_tags)s)
-                  ) AS job_wrongful,
-                  COALESCE(
-                    j.meta->>'error',
-                    (SELECT c.text FROM chunks c
-                      WHERE c.ref_id = j.ref_id AND c.chunk_kind = 'job_event'
-                        AND c.retired_at IS NULL
-                      ORDER BY c.ord DESC LIMIT 1)
-                  ) AS job_reason
-                  FROM tree tr
-                  LEFT JOIN refs j
-                    ON j.parent_id = tr.ref_id AND j.kind = 'job'
-                       AND j.retired_at IS NULL
-                """,
-                {
-                    "pid": str(pathway_id),
-                    "wrongful_tags": sorted(_PATHWAY_WRONGFUL_KILL_TAGS),
-                },
-            ).fetchall()
+            rows = jobrow_results.pathway_job_tree_state(
+                conn,
+                pathway_id=str(pathway_id),
+                wrongful_tags=sorted(_PATHWAY_WRONGFUL_KILL_TAGS),
+            )
     except Exception:
         log.exception(
             "_pathway_job_tree_state: failed to read tree for pathway %s", pathway_id
@@ -1048,32 +946,7 @@ def _finalise_partial_pathway(
             # write a re-mint may have landed a fresh job under the seed
             # todo, or auto_check may have resolved it — only a still-open
             # todo whose every job is still terminal-dead may close.
-            cur = conn.execute(
-                """
-                SELECT COALESCE(
-                         (SELECT t.value FROM ref_tags rt JOIN tags t
-                             ON t.tag_id = rt.tag_id
-                           WHERE rt.ref_id = %(t)s AND t.namespace = 'STATUS'
-                           LIMIT 1),
-                         'open') AS todo_status,
-                       count(j.ref_id) AS n_jobs,
-                       count(j.ref_id) FILTER (
-                         WHERE COALESCE(
-                                 (SELECT tj.value FROM ref_tags rj
-                                     JOIN tags tj ON tj.tag_id = rj.tag_id
-                                   WHERE rj.ref_id = j.ref_id
-                                     AND tj.namespace = 'STATUS' LIMIT 1),
-                                 'open')
-                           IN ('failed', 'cancelled')
-                       ) AS dead_jobs
-                  FROM refs st
-                  LEFT JOIN refs j ON j.parent_id = st.ref_id
-                       AND j.kind = 'job' AND j.retired_at IS NULL
-                 WHERE st.ref_id = %(t)s AND st.retired_at IS NULL
-                 GROUP BY st.ref_id
-                """,
-                {"t": todo_id},
-            ).fetchone()
+            cur = jobrow_results.partial_pathway_seed_state(conn, todo_id=todo_id)
             if (
                 cur is None
                 or cur[0] in ("done", "won't-do", "auto-timeout")
@@ -1299,34 +1172,12 @@ def _reconcile_stale_computing_pathways(store: Store) -> int:
     """
     try:
         with store.tx() as conn:
-            rows = conn.execute(
-                """
-                SELECT p.ref_id FROM refs p
-                 WHERE p.kind = 'pathway' AND p.retired_at IS NULL
-                   AND p.meta->>'status' = 'computing'
-                   AND p.updated_at < now() - %(max_age)s::interval
-                   AND NOT EXISTS (
-                         SELECT 1 FROM refs j
-                          WHERE j.kind = 'job' AND j.retired_at IS NULL
-                            AND j.meta->'params'->>'pathway_ref_id' = p.ref_id::text
-                            AND EXISTS (
-                                  SELECT 1 FROM ref_tags rt JOIN tags t
-                                      ON t.tag_id = rt.tag_id
-                                   WHERE rt.ref_id = j.ref_id
-                                     AND t.namespace = 'STATUS'
-                                     AND t.value != ALL(%(terminal)s)
-                                )
-                       )
-                 ORDER BY p.ref_id
-                 LIMIT %(limit)s
-                   FOR UPDATE OF p SKIP LOCKED
-                """,
-                {
-                    "max_age": f"{_PATHWAY_ORPHAN_MAX_AGE_DAYS} days",
-                    "terminal": list(_TERMINAL_STATUSES),
-                    "limit": _PATHWAY_ORPHAN_CATCHALL_LIMIT,
-                },
-            ).fetchall()
+            rows = jobrow_live.stale_computing_pathways(
+                conn,
+                max_age=f"{_PATHWAY_ORPHAN_MAX_AGE_DAYS} days",
+                terminal_statuses=list(_TERMINAL_STATUSES),
+                limit=_PATHWAY_ORPHAN_CATCHALL_LIMIT,
+            )
             n = 0
             for (raw_id,) in rows:
                 _stamp_pathway_failed(

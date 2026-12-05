@@ -135,7 +135,7 @@ from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any
 
-from precis.jobrows import history as jobrow_history
+from precis.jobrows.history import ops as jobrow_history
 
 if TYPE_CHECKING:
     from precis.workers.doctor_report import DoctorReport

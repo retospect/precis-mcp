@@ -64,6 +64,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from precis.alert_ids import RULES_BY_ID
+from precis.jobrows.live import planning as jobrow_live
 from precis.quest import COMPUTE_LANE_META_KEY
 from precis.quest import SIM_JOB_TYPES as _SIM_JOB_TYPES
 from precis.quest.allocator import active_quest_ids
@@ -296,38 +297,13 @@ def _sim_wait_ids(store: Store, quest_id: int) -> tuple[list[int], list[int]]:
     from precis.todo import TERMINAL_TODO_STATUSES
 
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            WITH RECURSIVE roots AS (
-                SELECT l.src_ref_id AS ref_id
-                  FROM links l
-                 WHERE l.dst_ref_id = %s AND l.relation = 'serves'
-            ),
-            subtree AS (
-                SELECT ref_id FROM roots
-                UNION
-                SELECT r.ref_id
-                  FROM refs r
-                  JOIN subtree s ON r.parent_id = s.ref_id
-                 WHERE r.retired_at IS NULL
-            )
-            SELECT j.ref_id,
-                   {parent_gate_exclusion_sql("j")} AS parent_gated
-              FROM refs j
-              JOIN subtree s ON s.ref_id = j.ref_id
-             WHERE j.kind = 'job'
-               AND j.retired_at IS NULL
-               AND (j.meta->>'job_type') = ANY(%s)
-               AND COALESCE(
-                     (SELECT t.value FROM ref_tags rt
-                        JOIN tags t ON t.tag_id = rt.tag_id
-                       WHERE rt.ref_id = j.ref_id AND t.namespace = 'STATUS'
-                       LIMIT 1),
-                     'queued'
-                   ) NOT IN ('succeeded', 'failed', 'cancelled')
-            """,
-            (quest_id, sorted(TERMINAL_TODO_STATUSES), list(_SIM_JOB_TYPES)),
-        ).fetchall()
+        rows = jobrow_live.simulation_wait_ids(
+            conn,
+            quest_id=quest_id,
+            terminal_todo_statuses=sorted(TERMINAL_TODO_STATUSES),
+            job_types=list(_SIM_JOB_TYPES),
+            parent_gate_sql=parent_gate_exclusion_sql("j"),
+        )
     pending = [int(r[0]) for r in rows if not r[1]]
     blocked = [int(r[0]) for r in rows if r[1]]
     return pending, blocked
@@ -346,24 +322,12 @@ def _queued_sim_count(store: Store) -> int:
     from precis.todo import TERMINAL_TODO_STATUSES
 
     with store.pool.connection() as conn:
-        row = conn.execute(
-            f"""
-            SELECT count(*)
-              FROM refs j
-             WHERE j.kind = 'job'
-               AND j.retired_at IS NULL
-               AND (j.meta->>'job_type') = ANY(%s)
-               AND NOT {parent_gate_exclusion_sql("j")}
-               AND COALESCE(
-                     (SELECT t.value FROM ref_tags rt
-                        JOIN tags t ON t.tag_id = rt.tag_id
-                       WHERE rt.ref_id = j.ref_id AND t.namespace = 'STATUS'
-                       LIMIT 1),
-                     'queued'
-                   ) NOT IN ('succeeded', 'failed', 'cancelled')
-            """,
-            (list(_SIM_JOB_TYPES), sorted(TERMINAL_TODO_STATUSES)),
-        ).fetchone()
+        row = jobrow_live.queued_simulation_count(
+            conn,
+            job_types=list(_SIM_JOB_TYPES),
+            terminal_todo_statuses=sorted(TERMINAL_TODO_STATUSES),
+            parent_gate_sql=parent_gate_exclusion_sql("j"),
+        )
     return int(row[0]) if row else 0
 
 

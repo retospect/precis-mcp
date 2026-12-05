@@ -41,8 +41,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from precis.jobrows import history as jobrow_history
-from precis.jobrows import live as jobrow_live
+from precis.jobrows.history import queue as jobrow_history
+from precis.jobrows.live import queue as jobrow_live
 from precis.store.types import Tag
 from precis.utils.idem import idem_lock_key
 

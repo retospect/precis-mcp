@@ -94,7 +94,7 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import psycopg
 
-from precis.jobrows import live as jobrow_live
+from precis.jobrows.live import queue as jobrow_live
 
 if TYPE_CHECKING:
     from precis.store import Store

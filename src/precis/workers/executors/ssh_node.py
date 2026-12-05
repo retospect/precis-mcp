@@ -104,7 +104,7 @@ import psycopg
 from precis.jobrows import held as jobrow_held
 from precis.jobrows import keys as jobrow_keys
 from precis.jobrows import lease as jobrow_lease
-from precis.jobrows import live as jobrow_live
+from precis.jobrows.live import queue as jobrow_live
 from precis.store.advisory import try_xact_advisory_lock
 from precis.utils import job_footprint
 from precis.workers import admission

@@ -126,6 +126,8 @@ from datetime import UTC, datetime
 from typing import Any
 
 from precis.alerts import notify_critical_alert, raise_alert, resolve_stale_alerts
+from precis.jobrows.history import planning as jobrow_history
+from precis.jobrows.live import planning as jobrow_live
 from precis.store import Store
 from precis.store._secret_scope import secret_fence, viewing_public_refs
 from precis.store._todo_sql import (
@@ -1417,23 +1419,7 @@ def _detect_plan_tick_spins(store: Store) -> list[Symptom]:
     that needs splitting.
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT j.parent_id, p.title, count(*)::int AS n
-              FROM refs j
-              JOIN refs p ON p.ref_id = j.parent_id
-             WHERE j.kind = 'job'
-               AND j.meta->>'job_type' = 'plan_tick'
-               AND j.created_at > now() - interval '24 hours'
-               AND j.parent_id IS NOT NULL
-               AND p.retired_at IS NULL
-             GROUP BY j.parent_id, p.title
-            HAVING count(*) > %s
-             ORDER BY count(*) DESC
-             LIMIT 50
-            """,
-            (PLAN_TICK_REMINT_24H,),
-        ).fetchall()
+        rows = jobrow_history.plan_tick_spins(conn, threshold=PLAN_TICK_REMINT_24H)
     return [
         Symptom(
             category="plan-tick-spin",
@@ -1469,29 +1455,7 @@ def _detect_quest_loop_failures(store: Store) -> list[Symptom]:
     but the work never resolves" shape, on the quest lane).
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT j.parent_id, q.title, count(*)::int AS n,
-                   max(rt.created_at) AS last_failed
-              FROM refs j
-              JOIN refs q ON q.ref_id = j.parent_id
-              JOIN ref_tags rt ON rt.ref_id = j.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE j.kind = 'job'
-               AND j.retired_at IS NULL
-               AND j.meta->>'job_type' = 'quest_tick'
-               AND j.parent_id IS NOT NULL
-               AND q.retired_at IS NULL
-               AND t.namespace = 'STATUS'
-               AND t.value = 'failed'
-               AND rt.created_at > now() - interval '24 hours'
-             GROUP BY j.parent_id, q.title
-            HAVING count(*) > %s
-             ORDER BY count(*) DESC
-             LIMIT 50
-            """,
-            (QUEST_LOOP_FAIL_24H,),
-        ).fetchall()
+        rows = jobrow_history.quest_loop_failures(conn, threshold=QUEST_LOOP_FAIL_24H)
     return [
         Symptom(
             category="quest-loop-failing",
@@ -1559,77 +1523,12 @@ def _detect_orphaned_coordinator(store: Store) -> list[Symptom]:
 
 def _detect_orphaned_coordinator_unsafe(store: Store) -> list[Symptom]:
     with store.pool.connection() as conn:
-        quest_rows = conn.execute(
-            """
-            WITH newest AS (
-                SELECT DISTINCT ON (j.parent_id)
-                       j.parent_id AS coord_id, j.ref_id AS job_id,
-                       t.value AS status, rt.created_at AS status_at
-                  FROM refs j
-                  JOIN ref_tags rt ON rt.ref_id = j.ref_id
-                  JOIN tags t ON t.tag_id = rt.tag_id AND t.namespace = 'STATUS'
-                 WHERE j.kind = 'job' AND j.retired_at IS NULL
-                   AND j.meta->>'job_type' = 'quest_tick'
-                   AND j.meta->>'executor' = 'coordinator'
-                   AND j.parent_id IS NOT NULL
-                 ORDER BY j.parent_id, j.ref_id DESC
-            )
-            SELECT n.coord_id, q.title, n.job_id, n.status_at
-              FROM newest n
-              JOIN refs q ON q.ref_id = n.coord_id
-             WHERE q.kind = 'quest' AND q.retired_at IS NULL
-               AND EXISTS (
-                   SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                    WHERE rt.ref_id = q.ref_id
-                      AND t.namespace = 'STATUS' AND t.value = 'active'
-               )
-               AND n.status = 'failed'
-               AND n.status_at < now() - %(stale)s::interval
-             ORDER BY n.coord_id
-             LIMIT 50
-            """,
-            {"stale": f"{ORPHANED_COORDINATOR_STALE_HOURS} hours"},
-        ).fetchall()
-        planner_rows = conn.execute(
-            """
-            WITH newest AS (
-                SELECT DISTINCT ON (j.parent_id)
-                       j.parent_id AS coord_id, j.ref_id AS job_id,
-                       t.value AS status, rt.created_at AS status_at
-                  FROM refs j
-                  JOIN ref_tags rt ON rt.ref_id = j.ref_id
-                  JOIN tags t ON t.tag_id = rt.tag_id AND t.namespace = 'STATUS'
-                 WHERE j.kind = 'job' AND j.retired_at IS NULL
-                   AND j.meta->>'job_type' = 'plan_tick'
-                   AND j.parent_id IS NOT NULL
-                 ORDER BY j.parent_id, j.ref_id DESC
-            )
-            SELECT n.coord_id, p.title, n.job_id, n.status_at
-              FROM newest n
-              JOIN refs p ON p.ref_id = n.coord_id
-             WHERE p.kind = 'todo' AND p.retired_at IS NULL
-               AND COALESCE(
-                     (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                       WHERE rt.ref_id = p.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                     'open'
-                   ) IN ('open', 'doing')
-               AND (p.meta ? 'llm_tier')
-               AND NOT EXISTS (
-                   SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                    WHERE rt.ref_id = p.ref_id AND t.namespace = 'OPEN'
-                      AND (
-                           t.value = 'halt'
-                        OR t.value LIKE 'halt:%%'
-                        OR t.value LIKE 'child-failed:%%'
-                      )
-               )
-               AND n.status = 'failed'
-               AND n.status_at < now() - %(stale)s::interval
-             ORDER BY n.coord_id
-             LIMIT 50
-            """,
-            {"stale": f"{ORPHANED_COORDINATOR_STALE_HOURS} hours"},
-        ).fetchall()
+        quest_rows = jobrow_history.orphaned_quest_coordinators(
+            conn, stale=f"{ORPHANED_COORDINATOR_STALE_HOURS} hours"
+        )
+        planner_rows = jobrow_history.orphaned_plan_coordinators(
+            conn, stale=f"{ORPHANED_COORDINATOR_STALE_HOURS} hours"
+        )
 
     out: list[Symptom] = []
     for r in quest_rows:
@@ -2477,59 +2376,11 @@ def _detect_dispatch_stalls(store: Store) -> list[Symptom]:
     the moment the queue drains.
     """
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            WITH inproc AS (
-                SELECT j.created_at, j.meta,
-                       (SELECT t.value
-                          FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                         WHERE rt.ref_id = j.ref_id AND t.namespace = 'STATUS'
-                         LIMIT 1) AS status,
-                       (SELECT rt.created_at
-                          FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                         WHERE rt.ref_id = j.ref_id AND t.namespace = 'STATUS'
-                         LIMIT 1) AS status_at
-                  FROM refs j
-                 WHERE j.kind = 'job'
-                   AND j.retired_at IS NULL
-                   AND j.meta->>'executor' = 'claude_inproc'
-            )
-            SELECT
-                count(*) FILTER (
-                    WHERE status = 'queued'
-                      AND created_at < now() - (%(mins)s || ' minutes')::interval
-                )::int AS n_stalled,
-                min(created_at) FILTER (
-                    WHERE status = 'queued'
-                      AND created_at < now() - (%(mins)s || ' minutes')::interval
-                ) AS oldest,
-                count(*) FILTER (
-                    WHERE status = 'running'
-                      AND (meta->>'lease_until') IS NOT NULL
-                      AND (meta->>'lease_until')::timestamptz > now()
-                )::int AS n_running,
-                count(*) FILTER (
-                    WHERE status = 'waiting_time'
-                      AND COALESCE((meta->>'pause_parks')::int, 0) > 0
-                      AND (meta->'wake_when'->'payload'->>'ts')::double precision
-                          > extract(epoch FROM now())
-                )::int AS n_parked,
-                COALESCE(
-                    GREATEST(
-                        max(status_at) FILTER (
-                            WHERE status NOT IN ('queued', 'running')
-                        ),
-                        max((meta->>'lease_until')::timestamptz) FILTER (
-                            WHERE status = 'running'
-                              AND (meta->>'lease_until') IS NOT NULL
-                        )
-                    ) > now() - (%(debounce)s || ' seconds')::interval,
-                    false
-                ) AS recent_life
-              FROM inproc
-            """,
-            {"mins": DISPATCH_STALL_MINUTES, "debounce": DISPATCH_STALL_DEBOUNCE_S},
-        ).fetchone()
+        row = jobrow_live.dispatch_stalls(
+            conn,
+            stall_minutes=DISPATCH_STALL_MINUTES,
+            debounce_seconds=DISPATCH_STALL_DEBOUNCE_S,
+        )
 
     if row is None:
         return []
@@ -2628,24 +2479,9 @@ def _detect_embed_lane_stalled(store: Store) -> list[Symptom]:
     stuck job); auto-resolves the moment a job succeeds.
     """
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            SELECT
-                count(*) FILTER (WHERE t.value = 'queued')::int AS n_queued,
-                count(*) FILTER (
-                    WHERE t.value = 'succeeded'
-                      AND rt.created_at > now() - (%(mins)s || ' minutes')::interval
-                )::int AS n_recent_succeeded
-              FROM refs j
-              JOIN ref_tags rt ON rt.ref_id = j.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE j.kind = 'job'
-               AND j.retired_at IS NULL
-               AND j.meta->>'job_type' = 'embed_batch'
-               AND t.namespace = 'STATUS'
-            """,
-            {"mins": EMBED_LANE_STALL_WINDOW_MIN},
-        ).fetchone()
+        row = jobrow_history.embed_lane_stalled(
+            conn, window_minutes=EMBED_LANE_STALL_WINDOW_MIN
+        )
 
     if row is None:
         return []
@@ -2696,48 +2532,12 @@ def _detect_lane_skipping(store: Store) -> list[Symptom]:
     recorded one.
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            WITH outcomes AS (
-                SELECT j.ref_id, j.meta->>'job_type' AS job_type, t.value AS status,
-                       rt.created_at AS at
-                  FROM refs j
-                  JOIN ref_tags rt ON rt.ref_id = j.ref_id
-                  JOIN tags t ON t.tag_id = rt.tag_id
-                 WHERE j.kind = 'job'
-                   AND j.retired_at IS NULL
-                   AND t.namespace = 'STATUS'
-                   AND t.value IN ('cancelled', 'succeeded')
-                   AND rt.created_at > now() - (%(hours)s || ' hours')::interval
-            ),
-            per_type AS (
-                SELECT job_type,
-                       count(*) FILTER (WHERE status = 'cancelled')::int AS n_cancelled,
-                       count(*) FILTER (WHERE status = 'succeeded')::int AS n_succeeded,
-                       (array_agg(ref_id ORDER BY at DESC)
-                          FILTER (WHERE status = 'cancelled'))[1] AS newest_cancelled
-                  FROM outcomes
-                 WHERE job_type IS NOT NULL
-                 GROUP BY job_type
-            )
-            SELECT p.job_type, p.n_cancelled, p.n_succeeded,
-                   (SELECT c.text FROM chunks c
-                     WHERE c.ref_id = p.newest_cancelled
-                       AND c.retired_at IS NULL
-                       AND c.chunk_kind = 'job_event'
-                     ORDER BY c.created_at DESC LIMIT 1) AS last_event
-              FROM per_type p
-             WHERE p.n_cancelled >= %(min_cancelled)s
-               AND p.n_cancelled >= %(ratio)s * p.n_succeeded
-             ORDER BY p.n_cancelled DESC
-             LIMIT 50
-            """,
-            {
-                "hours": LANE_SKIP_WINDOW_H,
-                "min_cancelled": LANE_SKIP_MIN_CANCELLED,
-                "ratio": LANE_SKIP_RATIO,
-            },
-        ).fetchall()
+        rows = jobrow_history.lane_skipping(
+            conn,
+            window_hours=LANE_SKIP_WINDOW_H,
+            min_cancelled=LANE_SKIP_MIN_CANCELLED,
+            ratio=LANE_SKIP_RATIO,
+        )
 
     out: list[Symptom] = []
     for job_type, n_cancelled, n_succeeded, last_event in rows:

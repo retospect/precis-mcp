@@ -26,7 +26,7 @@ from typing import Any
 
 from psycopg import Connection
 
-from precis.jobrows import live as jobrow_live
+from precis.jobrows.live import queue as jobrow_live
 
 
 def lock_order[K: (str, tuple[str, str]), V](

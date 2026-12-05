@@ -11,6 +11,7 @@ shim for the same pattern.
 
 from __future__ import annotations
 
+from precis.jobrows.history import planning as jobrow_history
 from precis.store import Store
 from precis.store._todo_sql import _doable_exclusion_clause, todo_root_sql
 from precis.utils import handle_registry
@@ -72,65 +73,12 @@ def _strategic_dashboard(store: Store) -> str:
     resolved the leaf yet.
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            WITH RECURSIVE
-              strat AS (
-                SELECT r.ref_id, r.title
-                  FROM refs r
-                 WHERE r.kind = 'todo' AND r.retired_at IS NULL
-                   AND {todo_root_sql("r")}
-                   AND COALESCE((r.meta->>'rotation_root')::boolean, false)
-                   AND NOT EXISTS (
-                       SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                        WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
-                          AND t.value IN ('done', 'won''t-do')
-                   )
-              ),
-              subtree AS (
-                SELECT s.ref_id AS ref_id, s.ref_id AS strategic_id FROM strat s
-                UNION ALL
-                SELECT r.ref_id, st.strategic_id
-                  FROM refs r JOIN subtree st ON r.parent_id = st.ref_id
-                 WHERE r.kind = 'todo' AND r.retired_at IS NULL
-              )
-            SELECT s.ref_id, s.title,
-                   (SELECT count(*) FROM subtree st WHERE st.strategic_id = s.ref_id) AS subtree_size,
-                   (SELECT count(*) FROM ref_events e
-                     WHERE e.ref_id IN (SELECT st.ref_id FROM subtree st WHERE st.strategic_id = s.ref_id)
-                       AND e.event = 'status:done'
-                       AND e.ts >= now() - interval '7 days') AS picks_7d,
-                   (SELECT count(*) FROM subtree st
-                     WHERE st.strategic_id = s.ref_id AND st.ref_id <> s.ref_id) AS desc_total,
-                   (SELECT count(*) FROM subtree st
-                     WHERE st.strategic_id = s.ref_id AND st.ref_id <> s.ref_id
-                       AND NOT EXISTS (
-                           SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                            WHERE rt.ref_id = st.ref_id AND t.namespace = 'STATUS'
-                              AND t.value IN ('done', 'won''t-do')
-                       )) AS desc_open,
-                   (SELECT count(*) FROM refs j
-                     WHERE j.kind = 'job' AND j.retired_at IS NULL
-                       AND j.parent_id IN (
-                           SELECT st.ref_id FROM subtree st WHERE st.strategic_id = s.ref_id
-                       )
-                       AND NOT EXISTS (
-                           SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                            WHERE rt.ref_id = j.ref_id AND t.namespace = 'STATUS'
-                              AND t.value = ANY(%(job_terminal)s)
-                       )) AS desc_job_open,
-                   (SELECT count(*) FROM subtree st
-                     WHERE st.strategic_id = s.ref_id AND st.ref_id <> s.ref_id
-                       AND EXISTS (
-                           SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                            WHERE rt.ref_id = st.ref_id AND t.namespace = 'OPEN'
-                              AND {_doable_exclusion_clause()}
-                       )) AS desc_decision_pending
-              FROM strat s
-             ORDER BY s.ref_id
-            """,
-            {"job_terminal": list(_JOB_TERMINAL)},
-        ).fetchall()
+        rows = jobrow_history.strategic_dashboard(
+            conn,
+            terminal_job_statuses=list(_JOB_TERMINAL),
+            todo_root_sql=todo_root_sql("r"),
+            doable_exclusion_sql=_doable_exclusion_clause(),
+        )
     if not rows:
         return "(no strategic todos yet)"
     lines: list[str] = []

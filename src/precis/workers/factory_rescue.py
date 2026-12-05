@@ -61,6 +61,8 @@ from typing import TYPE_CHECKING, Any, Literal
 from psycopg import Connection
 
 from precis.errors import BadInput, NotFound
+from precis.jobrows import held as jobrow_held
+from precis.jobrows.history import factory as jobrow_history
 from precis.plans.logbook import log_plan_event
 from precis.plans.nodes import (
     DISPATCH_HOLD_KEY,
@@ -776,26 +778,7 @@ def _signal_rows(store: Store, ids: list[int]) -> dict[int, tuple[Any, ...]]:
     if not ids:
         return {}
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id, r.created_at,
-                   (SELECT max(rt.created_at) FROM ref_tags rt
-                      JOIN tags t ON t.tag_id = rt.tag_id
-                     WHERE rt.ref_id = r.ref_id
-                       AND (r.kind = 'job' OR t.namespace <> 'OPEN'
-                            OR t.value NOT LIKE 'rescue:%%')),
-                   (SELECT max(c.created_at) FROM chunks c
-                     WHERE c.ref_id = r.ref_id
-                       AND (r.kind = 'job'
-                            OR c.chunk_kind
-                               NOT IN ('todo_comment', 'gripe_comment')
-                            OR c.text NOT LIKE 'rescue:%%')),
-                   (SELECT max(e.ts) FROM ref_events e
-                     WHERE e.ref_id = r.ref_id)
-              FROM refs r WHERE r.ref_id = ANY(%s)
-            """,
-            (ids,),
-        ).fetchall()
+        rows = jobrow_held.factory_signal_rows(conn, ref_ids=ids)
     return {int(r[0]): tuple(r[1:]) for r in rows}
 
 
@@ -1009,40 +992,7 @@ def _queue_moved_at(store: Store, job_type: str, executor: str) -> datetime | No
     moved, or a job too malformed to name its queue — falls back to the
     plain deadline, so a lone queued job still rescues on schedule."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            SELECT max(ts) FROM (
-                SELECT precis_try_timestamptz(r.meta->>'last_claimed_at') AS ts
-                  FROM refs r
-                 WHERE r.kind = 'job' AND r.retired_at IS NULL
-                   AND r.meta->>'job_type' = %s
-                   AND r.meta->>'executor' = %s
-                UNION ALL
-                SELECT precis_try_timestamptz(r.meta->>'started_at') AS ts
-                  FROM refs r
-                 WHERE r.kind = 'job' AND r.retired_at IS NULL
-                   AND r.meta->>'job_type' = %s
-                   AND r.meta->>'executor' = %s
-                UNION ALL
-                SELECT precis_try_timestamptz(rc.elem->>'at')
-                  FROM refs r
-                  JOIN LATERAL jsonb_array_elements(
-                         COALESCE(r.meta->'reclaims', '[]'::jsonb)
-                       ) AS rc(elem) ON TRUE
-                 WHERE r.kind = 'job' AND r.retired_at IS NULL
-                   AND r.meta->>'job_type' = %s
-                   AND r.meta->>'executor' = %s
-            ) claims
-            """,
-            (
-                job_type,
-                executor,
-                job_type,
-                executor,
-                job_type,
-                executor,
-            ),
-        ).fetchone()
+        row = jobrow_history.queue_moved_at(conn, job_type=job_type, executor=executor)
     return row[0] if row is not None else None
 
 
@@ -1196,46 +1146,14 @@ def _tick_dead_time(store: Store, since: datetime, now: datetime) -> timedelta:
         k for k in pd.PassResult(dry_run=False).counts() if k != "dry_run"
     )
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            WITH beats AS NOT MATERIALIZED (
-                SELECT rt.created_at AS ts
-                  FROM refs r
-                  JOIN ref_tags rt ON rt.ref_id = r.ref_id
-                  JOIN tags t ON t.tag_id = rt.tag_id
-                 WHERE r.kind = 'job' AND r.retired_at IS NULL
-                   AND r.meta->>'job_type' = 'plan_dispatch'
-                   AND r.meta->'plan_dispatch'->>'dry_run' = 'false'
-                   AND NOT (r.meta->'plan_dispatch' ? 'skipped')
-                   AND t.namespace = 'STATUS' AND t.value = 'succeeded'
-                   AND rt.created_at <= %s
-                UNION ALL
-                SELECT ts FROM worker_logs
-                 WHERE ((payload ? 'handler'
-                         AND payload->>'handler' = ANY(%s))
-                        OR pass = ANY(%s))
-                   AND payload ?& %s::text[]
-                   AND payload->>'report_only' = 'false'
-                   AND NOT (payload ? 'skipped')
-                   AND NOT (payload ? 'error')
-                   AND NOT (payload ? 'error_class')
-                   AND ts <= %s
-            )
-            SELECT ts FROM beats WHERE ts > %s
-            UNION ALL
-            SELECT max(ts) FROM beats WHERE ts <= %s
-            ORDER BY ts
-            """,
-            (
-                now,
-                list(_TICK_PASS_NAMES),
-                list(_TICK_PASS_NAMES),
-                count_keys,
-                now,
-                since,
-                since,
-            ),
-        ).fetchall()
+        rows = jobrow_history.tick_beats(
+            conn,
+            now=now,
+            handler_names=list(_TICK_PASS_NAMES),
+            pass_names=list(_TICK_PASS_NAMES),
+            count_keys=count_keys,
+            since=since,
+        )
     beats = [ts for (ts,) in rows if ts is not None]
     dead = timedelta(0)
     prev = None
@@ -2513,17 +2431,7 @@ def _heartbeat(store: Store, now: datetime, res: StallResult) -> None:
     answers "alive" (gr576145); with no live todo and nothing moving
     there is nothing to tag, so the check just notes the gap."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            SELECT max(rt.created_at)
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'job' AND r.retired_at IS NULL
-               AND r.meta->>'job_type' = 'plan_dispatch'
-               AND t.namespace = 'STATUS' AND t.value = 'succeeded'
-            """
-        ).fetchone()
+        row = jobrow_history.last_dispatch_success(conn)
         job_at = row[0] if row else None
         row = conn.execute(
             """

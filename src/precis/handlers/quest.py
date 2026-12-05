@@ -82,6 +82,7 @@ from precis.handlers._prio_tag import (
     validate_prio,
 )
 from precis.handlers._request_state import RequestState
+from precis.jobrows.history import planning as jobrow_history
 from precis.mcpd.verbcall import render_verb
 from precis.protocol import ArgsSpec, KindSpec
 from precis.quest import weave_tick as _weave_tick
@@ -2697,15 +2698,7 @@ class QuestHandler(NumericRefHandler):
         # job still queued (never claimed → no chunks yet) contributes
         # nothing and can't mask the previous loop's activity.
         with self.store.pool.connection() as conn:
-            row = conn.execute(
-                "SELECT MAX(c.created_at) FROM chunks c "
-                "JOIN refs j ON j.ref_id = c.ref_id "
-                "WHERE j.kind = 'job' AND j.retired_at IS NULL "
-                "AND j.meta->>'job_type' = 'quest_tick' "
-                "AND (j.meta #>> '{params,quest_id}')::bigint = %s "
-                "AND c.chunk_kind = 'job_event'",
-                (ref.id,),
-            ).fetchone()
+            row = jobrow_history.last_quest_tick_event(conn, quest_id=ref.id)
         last_tick = row[0] if row else None
         lines.append(
             "last tick: "

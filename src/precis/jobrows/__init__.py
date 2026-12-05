@@ -1,8 +1,8 @@
 """Job-row SQL, isolated from the workers and domain policy that use it.
 
 This package is the only home for job-row write SQL, including the locking
-queries used by claims and transitions, and for queue, agent-side and ops job
-reads. Planning, factory, other-kind, quest-domain and other surface reads
+queries used by claims and transitions, and for queue, agent-side, ops, planning
+and factory job reads. Other-kind, quest-domain and other surface reads
 remain with their callers until later extraction runs. Python store reads by
 kind also remain outside. Callers import the operation submodule directly.
 
@@ -19,4 +19,7 @@ the caller assembles a variable eligibility or ranking expression.
 and ``history`` reads finished runs for display or decisions. ``results`` marks
 reads that currently use finished jobs as a result store: their docstrings
 name the records or state keys that replace those reads after the migration.
+Live and history reads are split into layer modules to keep each SQL surface
+bounded; callers import their layer directly. Shared predicates stay beside
+their complete statements, while policy fragments come from the callers.
 """

@@ -36,10 +36,10 @@ from psycopg import Connection
 from psycopg.types.json import Jsonb
 
 from precis.jobrows import claim as jobrow_claim
-from precis.jobrows import history as jobrow_history
 from precis.jobrows import keys as jobrow_keys
 from precis.jobrows import lease as jobrow_lease
-from precis.jobrows import live as jobrow_live
+from precis.jobrows.history import queue as jobrow_history
+from precis.jobrows.live import queue as jobrow_live
 from precis.liveness import (
     NO_ADVERTISED_BOOT_ID,
     RECLAIM_WHY_EPOCH,

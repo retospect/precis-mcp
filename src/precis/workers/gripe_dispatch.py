@@ -190,6 +190,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from precis import settings as psettings
+from precis.jobrows.live import factory as jobrow_live
 from precis.plans import governs as _governs
 from precis.plans import lane_breaker as _lane_breaker
 from precis.plans import lanes as _lanes
@@ -832,22 +833,7 @@ def _idle_hours(store: Store, node_ids: tuple[int, ...]) -> float:
     node's ``updated_at``, any tag stamp on it (a STATUS or hold tag), or
     a job under it."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            WITH nodes AS (SELECT ref_id, updated_at FROM refs WHERE ref_id = ANY(%s))
-            SELECT extract(epoch FROM now() - max(g)) / 3600.0 FROM (
-                SELECT updated_at AS g FROM nodes
-                UNION ALL
-                SELECT rt.created_at FROM nodes
-                  JOIN ref_tags rt ON rt.ref_id = nodes.ref_id
-                UNION ALL
-                SELECT j.updated_at FROM refs j
-                  JOIN nodes ON j.parent_id = nodes.ref_id
-                 WHERE j.kind = 'job'
-            ) a
-            """,
-            (list(node_ids),),
-        ).fetchone()
+        row = jobrow_live.plan_idle_hours(conn, node_ids=list(node_ids))
     return float(row[0]) if row and row[0] is not None else 0.0
 
 
@@ -1480,15 +1466,7 @@ def build_queue_supply(
             cap, reserve = claims.executor_lane_limits(conn, "ssh_node", host)
             if cap is None:
                 continue
-            rows = conn.execute(
-                "SELECT r.meta->>'job_type', count(*) FROM refs r "
-                "JOIN ref_tags rt ON rt.ref_id = r.ref_id "
-                "JOIN tags t USING (tag_id) WHERE r.kind = 'job' "
-                "AND r.retired_at IS NULL AND r.meta->>'executor' = 'ssh_node' "
-                "AND r.meta->>'lease_host' = %s "
-                "AND t.namespace = 'STATUS' AND t.value = 'running' GROUP BY 1",
-                (host,),
-            ).fetchall()
+            rows = jobrow_live.running_build_types(conn, host=host)
             running = {str(jt): int(n) for jt, n in rows}
             total = sum(running.values())
             own = reserve.get("run_slice", 0)
@@ -1500,48 +1478,34 @@ def build_queue_supply(
                     available, max(build_cap - running.get("run_slice", 0), 0)
                 )
             free += available
-        row = conn.execute(
-            "SELECT count(*) FROM refs r JOIN ref_tags rt ON rt.ref_id = r.ref_id "
-            "JOIN tags t USING (tag_id) WHERE r.kind = 'job' "
-            "AND r.retired_at IS NULL AND r.meta->>'job_type' = 'run_slice' "
-            "AND EXISTS (SELECT 1 FROM refs b WHERE b.ref_id = r.parent_id "
-            "AND b.retired_at IS NULL AND NOT COALESCE(b.meta ? 'generate', FALSE) "
-            "AND NOT EXISTS (SELECT 1 FROM ref_tags bt JOIN tags s USING (tag_id) "
-            "WHERE bt.ref_id = b.ref_id AND s.namespace = 'STATUS' "
-            "AND s.value = ANY(%s))) "
-            "AND t.namespace = 'STATUS' AND t.value = 'queued'"
-            + (
-                # The inventory's validation, not metadata alone: the
-                # meta-carrying ancestor must be a live plan root with a
-                # related-to edge to the todo its source_todo names.
-                " AND NOT EXISTS (WITH RECURSIVE up(ref_id, parent_id) AS ("
-                "SELECT ref_id, parent_id FROM refs WHERE ref_id = r.parent_id "
-                "UNION SELECT x.ref_id, x.parent_id FROM refs x "
-                "JOIN up ON x.ref_id = up.parent_id) "
-                "SELECT 1 FROM up JOIN refs a ON a.ref_id = up.ref_id "
-                "AND a.kind = 'todo' AND a.retired_at IS NULL "
-                "AND EXISTS (SELECT 1 FROM ref_tags pt JOIN tags p "
-                "ON p.tag_id = pt.tag_id WHERE pt.ref_id = a.ref_id "
-                "AND p.namespace = 'OPEN' AND p.value = 'plan:' || a.ref_id) "
-                "AND NOT EXISTS (SELECT 1 FROM ref_tags st JOIN tags s "
-                "ON s.tag_id = st.tag_id WHERE st.ref_id = a.ref_id "
-                "AND s.namespace = 'STATUS' AND s.value = ANY(%s)) "
-                "AND EXISTS (SELECT 1 FROM links l JOIN refs g "
-                "ON g.ref_id = l.dst_ref_id "
-                "WHERE l.src_ref_id = a.ref_id AND l.relation = 'related-to' "
-                "AND g.kind = 'todo' AND a.meta->>%s = g.ref_id::text))"
-                if exclude_todo_chains
-                else ""
-            ),
-            (
-                sorted(TERMINAL_TODO_STATUSES),
-                *(
-                    [list(_TERMINAL_STATUSES), SOURCE_TODO_KEY]
-                    if exclude_todo_chains
-                    else []
-                ),
-            ),
-        ).fetchone()
+        row = jobrow_live.queued_build_supply(
+            conn,
+            terminal_todo_statuses=sorted(TERMINAL_TODO_STATUSES),
+            chain_params=[list(_TERMINAL_STATUSES), SOURCE_TODO_KEY]
+            if exclude_todo_chains
+            else [],
+            # The inventory's validation, not metadata alone: the
+            # meta-carrying ancestor must be a live plan root with a
+            # related-to edge to the todo its source_todo names.
+            chain_filter_sql=" AND NOT EXISTS (WITH RECURSIVE up(ref_id, parent_id) AS ("
+            "SELECT ref_id, parent_id FROM refs WHERE ref_id = r.parent_id "
+            "UNION SELECT x.ref_id, x.parent_id FROM refs x "
+            "JOIN up ON x.ref_id = up.parent_id) "
+            "SELECT 1 FROM up JOIN refs a ON a.ref_id = up.ref_id "
+            "AND a.kind = 'todo' AND a.retired_at IS NULL "
+            "AND EXISTS (SELECT 1 FROM ref_tags pt JOIN tags p "
+            "ON p.tag_id = pt.tag_id WHERE pt.ref_id = a.ref_id "
+            "AND p.namespace = 'OPEN' AND p.value = 'plan:' || a.ref_id) "
+            "AND NOT EXISTS (SELECT 1 FROM ref_tags st JOIN tags s "
+            "ON s.tag_id = st.tag_id WHERE st.ref_id = a.ref_id "
+            "AND s.namespace = 'STATUS' AND s.value = ANY(%s)) "
+            "AND EXISTS (SELECT 1 FROM links l JOIN refs g "
+            "ON g.ref_id = l.dst_ref_id "
+            "WHERE l.src_ref_id = a.ref_id AND l.relation = 'related-to' "
+            "AND g.kind = 'todo' AND a.meta->>%s = g.ref_id::text))"
+            if exclude_todo_chains
+            else "",
+        )
     return free, int(row[0]) if row else 0
 
 

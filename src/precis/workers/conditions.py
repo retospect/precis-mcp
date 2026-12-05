@@ -144,7 +144,7 @@ from datetime import UTC, datetime
 from functools import partial
 from typing import Any
 
-from precis.jobrows import live as jobrow_live
+from precis.jobrows.live import ops as jobrow_live
 from precis.store import Store
 from precis.workers.bounded_heal import HealSpec, run_bounded_heal
 from precis.workers.health_digest import CheckResult

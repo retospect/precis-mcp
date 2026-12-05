@@ -118,10 +118,10 @@ from precis.alerts import (
     resolve_quiet_alerts,
     resolve_stale_alerts,
 )
-from precis.jobrows import history as jobrow_history
 from precis.jobrows import keys as jobrow_keys
-from precis.jobrows import live as jobrow_live
 from precis.jobrows import transition as jobrow_transition
+from precis.jobrows.history import queue as jobrow_history
+from precis.jobrows.live import queue as jobrow_live
 from precis.store import Store
 from precis.store.types import Tag
 from precis.todo import TERMINAL_TODO_STATUSES

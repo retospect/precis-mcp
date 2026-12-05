@@ -161,6 +161,8 @@ from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
+from precis.jobrows.history import factory as jobrow_history
+from precis.jobrows.live import factory as jobrow_live
 from precis.plans import pr_class
 from precis.plans import release as _release
 from precis.plans.nodes import DISPATCH_HOLD_KEY, finish_mint
@@ -623,19 +625,7 @@ def _live_deploy_job(store: Any, pass_id: int) -> bool:
     from precis.workers._mint import JOB_TERMINAL_STATUSES
 
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT j.ref_id FROM refs j
-              JOIN refs m ON m.ref_id = j.parent_id
-              JOIN ref_tags rt ON rt.ref_id = m.ref_id
-              JOIN tags t USING (tag_id)
-             WHERE j.kind = 'job' AND j.retired_at IS NULL
-               AND j.meta ->> 'job_type' = 'release_deploy'
-               AND m.retired_at IS NULL
-               AND t.namespace = 'OPEN' AND t.value = %s
-            """,
-            (f"plan:{pass_id}",),
-        ).fetchall()
+        rows = jobrow_live.plan_deploy_jobs(conn, plan_tag=f"plan:{pass_id}")
     for (jid,) in rows:
         status = next(
             (str(t.value) for t in store.tags_for(int(jid)) if t.prefix == "STATUS"),
@@ -900,23 +890,9 @@ def _leg_job_activity(store: Any, root_id: int, stage: str) -> datetime | None:
     from precis.workers._mint import JOB_TERMINAL_STATUSES
 
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT j.ref_id, j.created_at, j.updated_at,
-                   (SELECT MAX(c.created_at) FROM chunks c
-                     WHERE c.ref_id = j.ref_id AND c.retired_at IS NULL
-                       AND c.chunk_kind = 'job_event') AS last_event
-              FROM refs j
-              JOIN refs m ON m.ref_id = j.parent_id
-              JOIN ref_tags rt ON rt.ref_id = m.ref_id
-              JOIN tags t USING (tag_id)
-             WHERE j.kind = 'job' AND j.retired_at IS NULL
-               AND j.meta ->> 'job_type' = ANY(%s)
-               AND m.retired_at IS NULL
-               AND t.namespace = 'OPEN' AND t.value = %s
-            """,
-            (sorted(_STAGE_LEG_JOBS[stage]), f"plan:{root_id}"),
-        ).fetchall()
+        rows = jobrow_live.release_leg_activity(
+            conn, job_types=sorted(_STAGE_LEG_JOBS[stage]), plan_tag=f"plan:{root_id}"
+        )
     newest: datetime | None = None
     for jid, created_at, updated_at, last_event in rows:
         status = next(
@@ -2059,15 +2035,7 @@ def _landed_jobs(store: Any) -> list[tuple[str, int, int]]:
     NULL) — neither blocks. ALL jobs are read, not the newest: a later
     failed re-land must not mask an earlier land."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT ref_id, meta FROM refs
-             WHERE kind = 'job' AND retired_at IS NULL
-               AND meta->>'job_type' = 'land_slice'
-               AND meta->>'landed_sha' IS NOT NULL
-             ORDER BY ref_id
-            """
-        ).fetchall()
+        rows = jobrow_history.landed_jobs(conn)
     out: list[tuple[str, int, int]] = []
     for ref_id, meta in rows:
         m = meta if isinstance(meta, dict) else {}

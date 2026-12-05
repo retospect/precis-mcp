@@ -33,6 +33,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from precis.jobrows.live import planning as jobrow_live
 from precis.store._secret_scope import link_fence, secret_fence, secret_fence_for
 from precis.workers.job_describe import (
     PLATFORM_UPKEEP,
@@ -77,23 +78,12 @@ def live_jobs(store: Store, *, conn: Any | None = None) -> list[dict[str, Any]]:
     yielded, ordered by ref_id.
     """
     with _connect(store, conn) as c:
-        rows = c.execute(
-            f"""
-            SELECT r.ref_id,
-                   CASE WHEN {secret_fence_for("r.parent_id", path="work_quest")}
-                        THEN r.parent_id END,
-                   r.title, t.value, r.meta
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'job' AND r.retired_at IS NULL
-               AND {secret_fence("r", path="work_quest")}
-               AND t.namespace = 'STATUS'
-               AND t.value = ANY(%s)
-             ORDER BY r.ref_id
-            """,
-            (list(_LIVE_STATUS),),
-        ).fetchall()
+        rows = jobrow_live.quest_board_jobs(
+            c,
+            live_statuses=list(_LIVE_STATUS),
+            parent_visibility_sql=secret_fence_for("r.parent_id", path="work_quest"),
+            job_visibility_sql=secret_fence("r", path="work_quest"),
+        )
     out: dict[int, dict[str, Any]] = {}
     for rid, parent_id, title, status, meta in rows:
         out[int(rid)] = {
@@ -126,35 +116,17 @@ def _resolve(
     ids = [int(i) for i in job_ids]
     jobs = {
         int(r[0]): r[1] or {}
-        for r in conn.execute(
-            "SELECT ref_id, meta FROM refs WHERE ref_id = ANY(%s) AND "
-            + secret_fence("refs", path="work_quest"),
-            (ids,),
-        ).fetchall()
-    }
-    ancestors = conn.execute(
-        f"""
-        WITH RECURSIVE up(job_id, ref_id, depth) AS (
-            SELECT j.ref_id, p.ref_id, 1
-              FROM refs j
-              JOIN refs p ON p.ref_id = j.parent_id
-             WHERE j.ref_id = ANY(%s)
-               AND {secret_fence("j", path="work_quest")}
-               AND p.kind = 'todo' AND p.retired_at IS NULL
-               AND {secret_fence("p", path="work_quest")}
-            UNION ALL
-            SELECT u.job_id, p.ref_id, u.depth + 1
-              FROM up u
-              JOIN refs cur ON cur.ref_id = u.ref_id
-              JOIN refs p ON p.ref_id = cur.parent_id
-             WHERE p.kind = 'todo' AND p.retired_at IS NULL
-               AND {secret_fence("p", path="work_quest")}
-               AND u.depth < %s
+        for r in jobrow_live.quest_board_job_meta(
+            conn, job_ids=ids, visibility_sql=secret_fence("refs", path="work_quest")
         )
-        SELECT job_id, ref_id, depth FROM up
-        """,
-        (ids, _MAX_ANCESTOR_DEPTH),
-    ).fetchall()
+    }
+    ancestors = jobrow_live.quest_board_job_ancestors(
+        conn,
+        job_ids=ids,
+        max_depth=_MAX_ANCESTOR_DEPTH,
+        job_visibility_sql=secret_fence("j", path="work_quest"),
+        parent_visibility_sql=secret_fence("p", path="work_quest"),
+    )
     chain: dict[int, list[tuple[int, int]]] = {}
     for jid, anc, depth in ancestors:
         jid, anc, depth = int(jid), int(anc), int(depth)

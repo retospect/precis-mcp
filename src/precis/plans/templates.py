@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from precis.errors import BadInput, NotFound, Upstream
+from precis.jobrows.live import factory as jobrow_live
 from precis.mcpd.verbcall import render_verb
 from precis.plans import lanes as _lanes
 from precis.plans import pr_class
@@ -953,11 +954,7 @@ def _adoption_problem(
     parked = _parking_tag(tags)
     if parked is not None:
         return f"carries {parked}, which parks it; remove the tag first"
-    kids = conn.execute(
-        "SELECT ref_id, kind FROM refs WHERE parent_id = %s "
-        "AND retired_at IS NULL AND kind IN ('todo', 'job')",
-        (todo_id,),
-    ).fetchall()
+    kids = jobrow_live.adoption_children(conn, parent_id=todo_id)
     for kid, kind in kids:
         if kind == "todo":
             return f"has a child todo td{kid}; a build slice is a leaf"

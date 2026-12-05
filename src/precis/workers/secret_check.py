@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any
 from precis import secret_status
 from precis.alert_ids import RULES_BY_ID
 from precis.alerts import raise_alert, resolve_stale_alerts
-from precis.jobrows import live as jobrow_live
+from precis.jobrows.live import ops as jobrow_live
 from precis.workers.runner import BatchResult
 
 if TYPE_CHECKING:

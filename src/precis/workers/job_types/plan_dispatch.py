@@ -666,6 +666,7 @@ from precis import alerts
 from precis.alert_ids import RULES_BY_ID
 from precis.alerts import raise_alert, resolve_stale_alerts
 from precis.errors import BadInput
+from precis.jobrows.live import factory as jobrow_live
 from precis.plans import gates as _gates
 from precis.plans import governs as _governs
 from precis.plans import lanes as _lanes
@@ -1591,18 +1592,9 @@ def _live_job_parents(store: Any, ids: list[int]) -> set[int]:
     if not ids:
         return set()
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT DISTINCT j.parent_id FROM refs j
-             WHERE j.kind = 'job' AND j.retired_at IS NULL
-               AND j.parent_id = ANY(%s)
-               AND NOT EXISTS (
-                     SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                      WHERE rt.ref_id = j.ref_id AND t.namespace = 'STATUS'
-                        AND t.value = ANY(%s))
-            """,
-            (list(ids), sorted(_JOB_TERMINAL)),
-        ).fetchall()
+        rows = jobrow_live.live_job_parents(
+            conn, parent_ids=list(ids), terminal_statuses=sorted(_JOB_TERMINAL)
+        )
     return {int(r[0]) for r in rows if r[0] is not None}
 
 
@@ -11326,93 +11318,16 @@ def _started_slices(
             ).fetchone()
             if not lock or not lock[0]:
                 return None
-        rows = conn.execute(
-            """
-            WITH live AS (
-                SELECT j.parent_id, bool_or(j.meta->>'job_type' = 'land_slice')
-                       AS landing,
-                       array_agg(DISTINCT j.meta->'params'->>'head')
-                           FILTER (WHERE j.meta->>'job_type' = 'land_slice')
-                           AS land_heads
-                  FROM refs j
-                 WHERE j.kind = 'job' AND j.retired_at IS NULL
-                   AND j.meta->>'job_type' IN ('run_slice', 'land_slice')
-                   AND j.parent_id IS NOT NULL
-                   AND (j.meta->>'job_type' = 'land_slice' OR EXISTS (
-                         SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                          WHERE rt.ref_id = j.ref_id AND t.namespace = 'STATUS'
-                            AND t.value = 'running'))
-                   AND NOT EXISTS (
-                         SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                          WHERE rt.ref_id = j.ref_id AND t.namespace = 'STATUS'
-                            AND t.value = ANY(%s))
-                 GROUP BY j.parent_id
-            ),
-            candidates AS (
-                SELECT parent_id AS ref_id FROM live
-                UNION
-                SELECT ref_id FROM refs
-                 WHERE kind = 'todo' AND retired_at IS NULL
-                   AND jsonb_typeof(meta->'pending_land') = 'object'
-            )
-            SELECT r.ref_id, COALESCE(live.landing, FALSE),
-                   (jsonb_typeof(r.meta->'pending_land') = 'object'
-                    AND NOT (COALESCE(land_dead.dead, FALSE)
-                             AND land_dead.job_head IS NOT DISTINCT FROM
-                                 (r.meta->'pending_land'->>'head'))),
-                   r.meta->%s,
-                   r.meta->>%s,
-                   CASE WHEN live.landing THEN live.land_heads
-                        ELSE ARRAY[r.meta->'pending_land'->>'head'] END,
-                   (SELECT count(*) FROM refs j
-                     WHERE j.kind = 'job' AND j.retired_at IS NULL
-                       AND j.parent_id = r.ref_id
-                       AND j.meta->>'job_type' = 'run_slice'
-                       AND NOT COALESCE(j.meta ? %s, FALSE)
-                       AND NOT COALESCE(j.meta ? 'host_refusal', FALSE)
-                       AND NOT COALESCE(j.meta ? 'host_fault', FALSE)
-                       AND EXISTS (
-                             SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                              WHERE rt.ref_id = j.ref_id
-                                AND t.namespace = 'STATUS'
-                                AND t.value = ANY(%s)))
-              FROM candidates c
-              JOIN refs r ON r.ref_id = c.ref_id
-              LEFT JOIN live ON live.parent_id = r.ref_id
-              LEFT JOIN LATERAL (
-                  SELECT EXISTS (
-                             SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                              WHERE rt.ref_id = j.ref_id AND t.namespace = 'STATUS'
-                                AND t.value = ANY(%s)) AS dead,
-                         j.meta->'params'->>'head' AS job_head
-                    FROM refs j
-                   WHERE j.kind = 'job' AND j.retired_at IS NULL
-                     AND j.meta->>'job_type' = 'land_slice'
-                     AND j.parent_id = r.ref_id AND j.parent_id IS NOT NULL
-                     AND jsonb_typeof(r.meta->'pending_land') = 'object'
-                   ORDER BY j.ref_id DESC LIMIT 1
-              ) land_dead ON TRUE
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND NOT COALESCE(r.meta ? 'generate', FALSE)
-               AND (live.parent_id IS NOT NULL
-                    OR NOT (COALESCE(land_dead.dead, FALSE)
-                            AND land_dead.job_head IS NOT DISTINCT FROM
-                                (r.meta->'pending_land'->>'head')))
-               AND NOT EXISTS (
-                         SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                          WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
-                            AND t.value = ANY(%s))
-            """,
-            (
-                sorted(_JOB_TERMINAL),
-                _templates.BRANCH_FILES_KEY,
-                _templates.BRANCH_FILES_HEAD_KEY,
-                ATTEMPT_FREE_KEY,
-                sorted(_JOB_TERMINAL - {"cancelled"}),
-                sorted(_JOB_TERMINAL - {"succeeded"}),
-                sorted(_RULING_STATUSES),
-            ),
-        ).fetchall()
+        rows = jobrow_live.started_slices(
+            conn,
+            terminal_statuses=sorted(_JOB_TERMINAL),
+            branch_files_key=_templates.BRANCH_FILES_KEY,
+            branch_head_key=_templates.BRANCH_FILES_HEAD_KEY,
+            attempt_free_key=ATTEMPT_FREE_KEY,
+            failed_run_statuses=sorted(_JOB_TERMINAL - {"cancelled"}),
+            dead_land_statuses=sorted(_JOB_TERMINAL - {"succeeded"}),
+            ruling_statuses=sorted(_RULING_STATUSES),
+        )
     out: dict[int, _Started] = {}
     # Read the cap only when there is a holder to judge.
     max_runs = _overlap_hold_max_runs(store) if rows else 0
@@ -13392,34 +13307,9 @@ def _stale_gripe_claims(
     re-claim, ``stamp_claim_lease``) has passed; a legacy row without one is
     judged by its tag ``created_at`` against :data:`CLAIM_STALE`.
     """
-    rows = conn.execute(
-        """
-        SELECT r.ref_id, t.value, rt.created_at, rt.expires_at
-          FROM refs r
-          JOIN ref_tags rt ON rt.ref_id = r.ref_id
-          JOIN tags t ON t.tag_id = rt.tag_id
-         WHERE r.kind = 'gripe' AND r.retired_at IS NULL
-           AND (%s::bigint IS NULL OR r.ref_id = %s::bigint)
-           AND t.namespace = 'OPEN' AND t.value LIKE 'claimed-by:%%'
-           AND EXISTS (SELECT 1 FROM ref_tags s JOIN tags st USING (tag_id)
-                        WHERE s.ref_id = r.ref_id AND st.namespace = 'STATUS'
-                          AND st.value = 'fixing')
-           AND NOT EXISTS (
-                 SELECT 1 FROM refs j
-                  WHERE j.kind = 'job' AND j.retired_at IS NULL
-                    AND (j.parent_id = r.ref_id OR EXISTS (
-                          SELECT 1 FROM links l
-                           WHERE l.src_ref_id = j.ref_id
-                             AND l.dst_ref_id = r.ref_id
-                             AND l.relation = 'fixes'))
-                    AND NOT EXISTS (
-                          SELECT 1 FROM ref_tags js JOIN tags jt USING (tag_id)
-                           WHERE js.ref_id = j.ref_id AND jt.namespace = 'STATUS'
-                             AND jt.value = ANY(%s)))
-         ORDER BY r.ref_id, t.value
-        """,
-        (gripe_id, gripe_id, sorted(_JOB_TERMINAL)),
-    ).fetchall()
+    rows = jobrow_live.stale_gripe_claims(
+        conn, gripe_id=gripe_id, terminal_statuses=sorted(_JOB_TERMINAL)
+    )
     out: dict[int, list[str]] = {}
     for ref_id, value, created_at, expires_at in rows:
         lapsed = (

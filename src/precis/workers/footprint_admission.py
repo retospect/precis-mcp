@@ -120,7 +120,7 @@ from typing import Any
 
 from psycopg import Connection
 
-from precis.jobrows import live as jobrow_live
+from precis.jobrows.live import queue as jobrow_live
 from precis.store._jobs_ops import model_footprint_vram_mb, predicted_rss_mb
 from precis.utils.container_limits import job_estimate_mb
 from precis.workers.admission import MEM_MB, VRAM_CARD_MB, VRAM_MB

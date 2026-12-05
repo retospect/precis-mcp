@@ -52,6 +52,7 @@ from collections.abc import Collection, Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
+from precis.jobrows.live import factory as jobrow_live
 from precis.plans import release as _release
 from precis.store.types import ChunkInsert, Tag
 from precis.todo import TERMINAL_TODO_STATUSES
@@ -841,36 +842,9 @@ def _fix_chain_live(store: Any, gripe_id: int) -> bool:
             ).fetchall()
         ]
         for root in roots:
-            row = conn.execute(
-                """
-                WITH nodes AS (
-                    SELECT n.ref_id, n.updated_at FROM refs n
-                      JOIN ref_tags pt ON pt.ref_id = n.ref_id
-                      JOIN tags p ON p.tag_id = pt.tag_id
-                                 AND p.namespace = 'OPEN' AND p.value = %s
-                     WHERE n.kind = 'todo' AND n.retired_at IS NULL
-                )
-                SELECT
-                  EXISTS (SELECT 1 FROM nodes
-                            JOIN ref_tags st ON st.ref_id = nodes.ref_id
-                            JOIN tags s ON s.tag_id = st.tag_id
-                                       AND s.namespace = 'STATUS'
-                                       AND s.value IN ('open', 'doing')),
-                  COALESCE((SELECT max(g) FROM (
-                      SELECT updated_at AS g FROM nodes
-                      UNION ALL
-                      SELECT st.created_at FROM nodes
-                        JOIN ref_tags st ON st.ref_id = nodes.ref_id
-                        JOIN tags s ON s.tag_id = st.tag_id
-                                   AND s.namespace = 'STATUS'
-                      UNION ALL
-                      SELECT j.updated_at FROM refs j
-                        JOIN nodes ON j.parent_id = nodes.ref_id
-                       WHERE j.kind = 'job'
-                  ) a) > now() - %s * interval '1 hour', false)
-                """,
-                (f"plan:{root}", FIX_CHAIN_ACTIVE_HOURS),
-            ).fetchone()
+            row = jobrow_live.fix_chain_live(
+                conn, plan_tag=f"plan:{root}", active_hours=FIX_CHAIN_ACTIVE_HOURS
+            )
             if row is not None and row[0] and row[1]:
                 return True
     return False

@@ -93,7 +93,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from precis.jobrows import held as jobrow_held
 from precis.jobrows import transition as jobrow_transition
+from precis.jobrows.history import factory as jobrow_history
+from precis.jobrows.live import factory as jobrow_live
 
 log = logging.getLogger(__name__)
 
@@ -767,24 +770,9 @@ def live_lane_counts(store: Any) -> dict[str, int]:
     still queued with no lane yet does not hold a slot.
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.meta->>'lane', count(*)
-              FROM refs r
-             WHERE r.kind = 'job'
-               AND r.retired_at IS NULL
-               AND r.meta->>'job_type' = %s
-               AND r.meta ? 'lane'
-               AND NOT EXISTS (
-                     SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                      WHERE rt.ref_id = r.ref_id
-                        AND t.namespace = 'STATUS'
-                        AND t.value = ANY(%s)
-                   )
-             GROUP BY 1
-            """,
-            (RUN_SLICE, list(_TERMINAL_STATUSES)),
-        ).fetchall()
+        rows = jobrow_live.live_lane_counts(
+            conn, job_type=RUN_SLICE, terminal_statuses=list(_TERMINAL_STATUSES)
+        )
     return {str(r[0]): int(r[1]) for r in rows if r[0] is not None}
 
 
@@ -801,19 +789,7 @@ def lane_backoffs(store: Any, now: datetime | None = None) -> dict[str, datetime
     """
     now = now or datetime.now(UTC)
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT DISTINCT ON (r.meta->>'lane')
-                   r.meta->>'lane', r.meta->'host_refusal'->>'until'
-              FROM refs r
-             WHERE r.kind = 'job'
-               AND r.retired_at IS NULL
-               AND r.meta->>'job_type' = %s
-               AND r.meta ? 'lane'
-             ORDER BY r.meta->>'lane', r.ref_id DESC
-            """,
-            (RUN_SLICE,),
-        ).fetchall()
+        rows = jobrow_history.lane_backoffs(conn, job_type=RUN_SLICE)
     out: dict[str, datetime] = {}
     for lane, raw in rows:
         if not raw:
@@ -861,23 +837,12 @@ def freed_lane(conn: Any, ref_id: int) -> str | None:
     Read BEFORE the job's terminal ``STATUS`` write: a job already terminal
     holds no slot, so a second terminal write on it frees nothing and must
     not wake a second waiter (gr611299)."""
-    row = conn.execute(
-        """
-        SELECT r.meta->>'lane'
-          FROM refs r
-         WHERE r.ref_id = %s
-           AND r.kind = 'job'
-           AND r.meta->>'job_type' = %s
-           AND r.meta ? 'lane'
-           AND NOT EXISTS (
-                 SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                  WHERE rt.ref_id = r.ref_id
-                    AND t.namespace = 'STATUS'
-                    AND t.value = ANY(%s)
-               )
-        """,
-        (ref_id, RUN_SLICE, list(_TERMINAL_STATUSES)),
-    ).fetchone()
+    row = jobrow_held.freed_lane(
+        conn,
+        job_id=ref_id,
+        job_type=RUN_SLICE,
+        terminal_statuses=list(_TERMINAL_STATUSES),
+    )
     return str(row[0]) if row and row[0] else None
 
 

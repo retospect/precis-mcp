@@ -430,6 +430,9 @@ from precis.alerts import (
     raise_alert,
     resolve_stale_alerts,
 )
+from precis.jobrows import held as jobrow_held
+from precis.jobrows import results as jobrow_results
+from precis.jobrows.history import factory as jobrow_history
 from precis.mcpd.verbcall import render_verb
 from precis.plans import governs as _governs
 from precis.plans import lanes as _lanes
@@ -2325,10 +2328,7 @@ def rearm_preland_review(store: Any, todo_id: int) -> list[int]:
         if _todo_status(store, rid) != "done":
             continue
         with store.pool.connection() as conn:
-            row = conn.execute(
-                "SELECT max(ref_id) FROM refs WHERE kind = 'job' AND parent_id = %s",
-                (rid,),
-            ).fetchone()
+            row = jobrow_history.latest_review_job_id(conn, parent_id=rid)
         if row and row[0] is not None:
             store.stamp_ref_meta(rid, {"rearmed_after_job": int(row[0])})
         store.add_tag(
@@ -5152,19 +5152,12 @@ def _pending_review_handback(store: Any, todo_id: int) -> tuple[str, int] | None
     if handback is None:
         return None
     with store.pool.connection() as conn:
-        launched = conn.execute(
-            """
-            SELECT 1
-              FROM refs r JOIN chunks c USING (ref_id)
-             WHERE r.kind = 'job' AND r.retired_at IS NULL
-               AND r.meta->>'job_type' = 'run_slice' AND r.parent_id = %s
-               AND r.meta->>'interrupted_build' IS DISTINCT FROM 'true'
-               AND c.chunk_kind = 'job_event' AND c.created_at >= %s
-               AND starts_with(c.text, %s)
-             LIMIT 1
-            """,
-            (todo_id, _utc(handback.created_at), f"run_slice: launched td{todo_id} "),
-        ).fetchone()
+        launched = jobrow_results.launched_since_handback(
+            conn,
+            todo_id=todo_id,
+            since=_utc(handback.created_at),
+            launch_prefix=f"run_slice: launched td{todo_id} ",
+        )
     return None if launched else (str(handback.text).lstrip(), int(handback.ord))
 
 
@@ -6853,22 +6846,7 @@ def _job_row(store: Any, job_id: int) -> tuple[str | None, dict[str, Any]] | Non
     never recorded ``meta.finished_at``."""
     try:
         with store.pool.connection() as conn:
-            row = conn.execute(
-                """
-                SELECT (SELECT t.value
-                          FROM ref_tags rt JOIN tags t USING (tag_id)
-                         WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
-                         LIMIT 1),
-                       r.meta,
-                       (SELECT rt.created_at
-                          FROM ref_tags rt JOIN tags t USING (tag_id)
-                         WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
-                         LIMIT 1)
-                  FROM refs r
-                 WHERE r.kind = 'job' AND r.ref_id = %s
-                """,
-                (job_id,),
-            ).fetchone()
+            row = jobrow_held.reviewed_job_row(conn, job_id=job_id)
     except Exception:
         log.warning("run_slice: job row %s unreadable", job_id, exc_info=True)
         return None

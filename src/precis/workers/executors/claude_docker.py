@@ -97,7 +97,7 @@ from typing import TYPE_CHECKING, Any
 
 from precis.jobrows import held as jobrow_held
 from precis.jobrows import lease as jobrow_lease
-from precis.jobrows import live as jobrow_live
+from precis.jobrows.live import agent_side as jobrow_live
 from precis.utils.container_limits import (
     KILLED_FOR_MEMORY,
     container_size_mb,

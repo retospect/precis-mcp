@@ -19,6 +19,8 @@ from typing import TYPE_CHECKING, Any
 
 from precis._result_budget import size_cell
 from precis.errors import BadInput
+from precis.jobrows.history import planning as jobrow_history
+from precis.jobrows.live import planning as jobrow_live
 from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.store._secret_scope import secret_fence, secret_fence_for
@@ -806,28 +808,12 @@ def _fetch_subtree(store: Store, root_id: int) -> list[dict[str, Any]]:
     not a tree anchor — so the seed row carries the kind filter.
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            WITH RECURSIVE walk(ref_id, parent_id, title, depth, kind) AS (
-                SELECT ref_id, parent_id, title, 0, kind
-                  FROM refs WHERE ref_id = %s
-                              AND kind = 'todo'
-                              AND retired_at IS NULL
-                              AND {secret_fence("refs", path="todo_views")}
-                UNION ALL
-                SELECT r.ref_id, r.parent_id, r.title, w.depth + 1, r.kind
-                  FROM refs r
-                  JOIN walk w ON r.parent_id = w.ref_id
-                 WHERE r.kind IN ('todo', 'job')
-                   AND r.retired_at IS NULL
-                   AND {secret_fence("r", path="todo_views")}
-                   AND w.depth < 10
-            )
-            SELECT ref_id, parent_id, title, depth, kind FROM walk
-             ORDER BY depth, ref_id
-            """,
-            (root_id,),
-        ).fetchall()
+        rows = jobrow_history.todo_job_subtree(
+            conn,
+            root_id=root_id,
+            root_visibility_sql=secret_fence("refs", path="todo_views"),
+            child_visibility_sql=secret_fence("r", path="todo_views"),
+        )
     return [
         {
             "id": int(r[0]),
@@ -2044,55 +2030,15 @@ def _attention_unminted(
     ``{id, title, age_min}`` dicts, oldest first.
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT r.ref_id, r.title,
-                   (EXTRACT(EPOCH FROM (now() - r.created_at)) / 60)::int
-              FROM refs r
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND {secret_fence("r", path="todo_views")}
-               AND COALESCE(r.meta->>'executor', '') <> ''
-               -- A recurring todo has no live job between cron ticks by design.
-               AND NOT (COALESCE(r.meta, '{{}}'::jsonb) ? 'schedule')
-               AND COALESCE(
-                     (SELECT t2.value FROM ref_tags rt2 JOIN tags t2 ON t2.tag_id = rt2.tag_id
-                       WHERE rt2.ref_id = r.ref_id AND t2.namespace = 'STATUS' LIMIT 1),
-                     'open'
-                   ) = 'open'
-               AND r.created_at < now() - make_interval(mins => %s)
-               AND NOT EXISTS (
-                     SELECT 1 FROM refs c
-                      WHERE c.parent_id = r.ref_id AND c.kind = 'job'
-                        AND c.retired_at IS NULL
-                        AND {secret_fence("c", path="todo_views")}
-                        AND COALESCE(
-                              (SELECT t3.value FROM ref_tags rt3
-                                 JOIN tags t3 ON t3.tag_id = rt3.tag_id
-                                WHERE rt3.ref_id = c.ref_id AND t3.namespace = 'STATUS' LIMIT 1),
-                              'queued'
-                            ) <> ALL(%s)
-                   )
-               -- A parent waiting on live child todos is not a stalled mint:
-               -- dispatch withholds its job until they resolve (the
-               -- autocatpath aggregate waits on its seed todos this way).
-               AND NOT EXISTS (
-                     SELECT 1 FROM refs ct
-                      WHERE ct.parent_id = r.ref_id AND ct.kind = 'todo'
-                        AND ct.retired_at IS NULL
-                        AND {secret_fence("ct", path="todo_views")}
-                        AND COALESCE(
-                              (SELECT t4.value FROM ref_tags rt4
-                                 JOIN tags t4 ON t4.tag_id = rt4.tag_id
-                                WHERE rt4.ref_id = ct.ref_id
-                                  AND t4.namespace = 'STATUS' LIMIT 1),
-                              'open'
-                            ) <> ALL(%s)
-                   )
-             ORDER BY r.created_at
-             LIMIT 50
-            """,
-            (threshold_min, list(_JOB_TERMINAL), sorted(TERMINAL_TODO_STATUSES)),
-        ).fetchall()
+        rows = jobrow_live.attention_unminted(
+            conn,
+            threshold_minutes=threshold_min,
+            terminal_job_statuses=list(_JOB_TERMINAL),
+            terminal_todo_statuses=sorted(TERMINAL_TODO_STATUSES),
+            todo_visibility_sql=secret_fence("r", path="todo_views"),
+            job_visibility_sql=secret_fence("c", path="todo_views"),
+            child_visibility_sql=secret_fence("ct", path="todo_views"),
+        )
     return [{"id": int(r[0]), "title": r[1], "age_min": int(r[2])} for r in rows]
 
 

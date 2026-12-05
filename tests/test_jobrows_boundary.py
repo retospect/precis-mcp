@@ -1,9 +1,9 @@
 """Guard job writes and locking SQL without importing the app or using a DB.
 
-Queue, agent-side and ops reads are checked as well as writes and locks.
-The parser finds 135 remaining string expressions naming job rows outside
-jobrows: 131 SQL expressions and four prose strings. Two SQL expressions
-match the write/lock rule and stay for later layers (``LOCKS_ANOTHER_ROW``).
+Queue, agent-side, ops, planning and factory reads are checked as well as
+writes and locks. The kind-equality parser finds 66 remaining string
+expressions outside jobrows: 62 SQL expressions and four prose strings.
+Selected files also guard mixed todo/job kind lists.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[1] / "src"
 JOBROWS = SRC / "precis" / "jobrows"
 JOB_KIND = re.compile(r"\bkind\s*=\s*(['\"])job\1", re.IGNORECASE)
+MIXED_JOB_KIND = re.compile(r"\bkind\s+IN\s*\([^)]*(['\"])job\1", re.IGNORECASE)
 WRITE_OR_LOCK = re.compile(
     r"\b(?:UPDATE|DELETE|INSERT)\b|\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b"
     r"|\bSKIP\s+LOCKED\b",
@@ -26,34 +27,64 @@ UPDATE_REFS = re.compile(r"\bUPDATE\s+refs\b", re.IGNORECASE)
 # Statements that match the write/lock rule and are not job writes of this
 # run: file -> how many. The number may only fall; an entry leaves when the
 # reads of its file move into jobrows.
-LOCKS_ANOTHER_ROW = {
-    # locks pathways while it reads their jobs
-    "precis/quest/loop.py": 1,
-    # locks a todo while it reads its jobs
-    "precis/workers/dispatch.py": 1,
-}
+LOCKS_ANOTHER_ROW: dict[str, int] = {}
 
-# Files in the queue, agent-side and ops layers that held job reads. Guard
+# Files in the extracted layers that held job reads. Guard
 # whole files, including SQL fragments, so new reads cannot bypass jobrows.
 READ_FILES = (
     "precis/handlers/job.py",
+    "precis/handlers/quest.py",
+    "precis/plans/lane_breaker.py",
+    "precis/plans/lanes.py",
+    "precis/plans/outcome.py",
+    "precis/plans/red_waiver.py",
+    "precis/plans/release.py",
+    "precis/plans/templates.py",
+    "precis/quest/loop.py",
+    "precis/quest/status.py",
+    "precis/quest/tick.py",
     "precis/store/_jobs_ops.py",
     "precis/store/_resource_slots_ops.py",
+    "precis/todo/guards.py",
+    "precis/todo/release_view.py",
+    "precis/todo/views.py",
+    "precis/todo/work_gripes.py",
+    "precis/todo/work_quest.py",
+    "precis/todo/work_view.py",
     "precis/workers/_mint.py",
+    "precis/workers/auto_check_evaluators/child_job_succeeded.py",
+    "precis/workers/auto_check_evaluators/derived_job_succeeded.py",
+    "precis/workers/backlog_groom.py",
     "precis/workers/conditions.py",
+    "precis/workers/deep_review.py",
+    "precis/workers/diagnose_scan.py",
+    "precis/workers/dispatch.py",
     "precis/workers/executors/_common.py",
     "precis/workers/executors/_sandbox_stage.py",
     "precis/workers/executors/claude_docker.py",
     "precis/workers/executors/devin_api.py",
     "precis/workers/executors/ssh_node.py",
     "precis/workers/footprint_admission.py",
+    "precis/workers/factory_rescue.py",
+    "precis/workers/gripe_dispatch.py",
     "precis/workers/halt_recovery.py",
     "precis/workers/health_digest.py",
     "precis/workers/heartbeat.py",
     "precis/workers/job_types/memory_triage.py",
+    "precis/workers/job_types/lane_health.py",
+    "precis/workers/job_types/pin_bump.py",
+    "precis/workers/job_types/plan_dispatch.py",
+    "precis/workers/job_types/quest_tick.py",
+    "precis/workers/job_types/release_poll.py",
+    "precis/workers/job_types/run_slice.py",
+    "precis/workers/nursery.py",
+    "precis/workers/repo_lease.py",
+    "precis/workers/run_quality.py",
+    "precis/workers/schedule/worker.py",
     "precis/workers/scheduler.py",
     "precis/workers/secret_check.py",
     "precis/workers/sweeper.py",
+    "precis/workers/transcript_audit.py",
     "precis/workers/wake_runner.py",
 )
 
@@ -172,7 +203,11 @@ class TestJobrowsBoundary(unittest.TestCase):
         for name in READ_FILES:
             path = SRC / name
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-            lines = [line for line, sql in _strings(tree) if JOB_KIND.search(sql)]
+            lines = [
+                line
+                for line, sql in _strings(tree)
+                if JOB_KIND.search(sql) or MIXED_JOB_KIND.search(sql)
+            ]
             self.assertEqual(
                 len(lines),
                 READ_ALLOWANCES.get(name, 0),
@@ -181,7 +216,7 @@ class TestJobrowsBoundary(unittest.TestCase):
         self.assertLessEqual(READ_ALLOWANCES.keys(), set(READ_FILES))
 
     def test_public_functions_have_named_typed_arguments_and_docs(self) -> None:
-        for path in sorted(JOBROWS.glob("*.py")):
+        for path in sorted(JOBROWS.rglob("*.py")):
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in tree.body:
                 if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):

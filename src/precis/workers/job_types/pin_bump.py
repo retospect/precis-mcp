@@ -146,6 +146,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from precis.jobrows.history import factory as jobrow_history
 from precis.plans import lanes as _lanes
 from precis.plans import release as _release
 from precis.utils.secret_scan import mask_secrets
@@ -881,16 +882,9 @@ def _recent_jobs(store: Any, job_type: str) -> list[tuple[int, int | None, bool]
     """``(job id, params.todo_id, terminal)`` of the newest
     :data:`SCAN_LIMIT` ``job_type`` job rows (seam)."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT j.ref_id, j.meta -> 'params' ->> 'todo_id' FROM refs j
-             WHERE j.kind = 'job' AND j.retired_at IS NULL
-               AND j.meta ->> 'job_type' = %s
-             ORDER BY j.ref_id DESC
-             LIMIT %s
-            """,
-            (job_type, SCAN_LIMIT),
-        ).fetchall()
+        rows = jobrow_history.recent_pin_bump_jobs(
+            conn, job_type=job_type, limit=SCAN_LIMIT
+        )
     out: list[tuple[int, int | None, bool]] = []
     for jid, tid in rows:
         terminal = any(

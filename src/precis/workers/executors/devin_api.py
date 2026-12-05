@@ -82,7 +82,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 
 from precis.jobrows import lease as jobrow_lease
-from precis.jobrows import live as jobrow_live
+from precis.jobrows.live import agent_side as jobrow_live
 from precis.utils.http import VendorError, VendorUnavailable, with_backoff
 from precis.utils.rate_limit import RateLimited
 from precis.workers.executors._common import (

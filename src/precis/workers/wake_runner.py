@@ -77,8 +77,8 @@ from typing import TYPE_CHECKING
 from psycopg import Connection
 
 from precis.jobrows import lease as jobrow_lease
-from precis.jobrows import live as jobrow_live
 from precis.jobrows import transition as jobrow_transition
+from precis.jobrows.live import queue as jobrow_live
 from precis.plans.lanes import BREAKER_HOLD, LANE_PARK_WHY, RUN_SLICE
 from precis.utils.env import env_float
 from precis.workers.executors._common import (

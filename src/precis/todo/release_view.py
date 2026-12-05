@@ -35,6 +35,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from precis.errors import BadInput
+from precis.jobrows.history import planning as jobrow_history
 from precis.mcpd.verbcall import render_verb
 from precis.plans import release as _release
 from precis.plans.gates import read_ci_verdicts, read_prod_head
@@ -138,26 +139,12 @@ def _pass_root(store: Store, ref_id: int) -> int | None:
 def _subtree(store: Store, root: int) -> list[dict[str, Any]]:
     """Every live todo and job under ``root`` (root included), id order."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            WITH RECURSIVE walk(ref_id, kind, depth) AS (
-                SELECT ref_id, kind, 0 FROM refs
-                 WHERE ref_id = %s AND kind = 'todo' AND retired_at IS NULL
-                   AND {secret_fence("refs", path="release_view")}
-                UNION ALL
-                SELECT r.ref_id, r.kind, w.depth + 1
-                  FROM refs r JOIN walk w ON r.parent_id = w.ref_id
-                 WHERE r.kind IN ('todo', 'job') AND r.retired_at IS NULL
-                   AND {secret_fence("r", path="release_view")}
-                   AND w.kind = 'todo' AND w.depth < 10
-            )
-            SELECT r.ref_id, r.parent_id, r.kind, r.title, r.meta,
-                   r.created_at, r.updated_at
-              FROM walk w JOIN refs r USING (ref_id)
-             ORDER BY r.ref_id
-            """,
-            (root,),
-        ).fetchall()
+        rows = jobrow_history.release_subtree(
+            conn,
+            root_id=root,
+            root_visibility_sql=secret_fence("refs", path="release_view"),
+            child_visibility_sql=secret_fence("r", path="release_view"),
+        )
     return [
         {
             "id": int(r[0]),

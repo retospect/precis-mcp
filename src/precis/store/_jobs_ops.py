@@ -31,7 +31,7 @@ from typing import Any
 
 from psycopg import Connection
 
-from precis.jobrows import history as jobrow_history
+from precis.jobrows.history import queue as jobrow_history
 
 
 def predicted_rss_mb(

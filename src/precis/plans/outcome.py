@@ -86,6 +86,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from precis.jobrows import keys as jobrow_keys
+from precis.jobrows.history import factory as jobrow_history
 from precis.plans.review_findings import LAND_VERDICTS
 from precis.plans.templates import VALIDATE_TASK_CLASS
 
@@ -507,18 +508,10 @@ def category_stats(
     """``{n, cost_p10, wall_p10}`` over the run category (``meta.task_kind``)
     — the run count behind the new-category rule and the bottom deciles
     the suspicious-cheap rule compares against."""
-    base = (
-        "  FROM refs\n"
-        " WHERE kind = 'job' AND retired_at IS NULL\n"
-        "   AND meta->>'job_type' = 'run_slice'\n"
-        "   AND meta->>'task_kind' = %s\n"
-        "   AND meta ? 'outcome'\n"
-        "   AND ref_id <> %s\n"
-    )
     n = int(
-        conn.execute(
-            "SELECT count(*)\n" + base, (task_kind, int(exclude_job_id or 0))
-        ).fetchone()[0]
+        jobrow_history.category_count(
+            conn, task_kind=task_kind, exclude_job_id=int(exclude_job_id or 0)
+        )[0]
     )
 
     # Deciles over positive figures only: a free lane's $0/0 s record
@@ -526,13 +519,12 @@ def category_stats(
     # a category whose real floor is $5 IS the suspicious case — the
     # comparison itself takes any non-None value.
     def _decile(field: str) -> float | None:
-        row = conn.execute(
-            "SELECT percentile_cont(0.1) WITHIN GROUP (\n"
-            f"        ORDER BY (meta->'outcome'->>'{field}')::float)\n"
-            + base
-            + f"   AND (meta->'outcome'->>'{field}')::float > 0\n",
-            (task_kind, int(exclude_job_id or 0)),
-        ).fetchone()
+        row = jobrow_history.category_positive_decile(
+            conn,
+            task_kind=task_kind,
+            exclude_job_id=int(exclude_job_id or 0),
+            field=field,
+        )
         return float(row[0]) if row and row[0] is not None else None
 
     return {"n": n, "cost_p10": _decile("cost_usd"), "wall_p10": _decile("wall_s")}
@@ -1079,27 +1071,7 @@ def build_signal_outcome(
 def pass_rate_table(conn: Any) -> list[dict[str, Any]]:
     """The pass-rate table the hard gates drive: per task category, the
     run count, how many passed every gate, and the outcome histogram."""
-    rows = conn.execute(
-        """
-        SELECT meta->>'task_kind' AS kind,
-               count(*) AS n,
-               count(*) FILTER (
-                   WHERE (meta->'outcome'->>'gate_pass')::boolean) AS gate_passed,
-               count(*) FILTER (
-                   WHERE meta->'outcome'->>'outcome' = 'completed') AS completed,
-               count(*) FILTER (
-                   WHERE meta->'outcome'->>'outcome' = 'completed_empty') AS empty,
-               count(*) FILTER (
-                   WHERE meta->'outcome'->>'outcome' = 'error') AS errors,
-               count(*) FILTER (
-                   WHERE meta->'outcome'->>'outcome' LIKE 'halted%%') AS halted
-          FROM refs
-         WHERE kind = 'job' AND retired_at IS NULL
-           AND meta->>'job_type' = 'run_slice'
-           AND meta ? 'outcome'
-         GROUP BY 1 ORDER BY 2 DESC
-        """
-    ).fetchall()
+    rows = jobrow_history.pass_rate_table(conn)
     return [
         {
             "task_kind": str(r[0]),
@@ -1118,21 +1090,7 @@ def gate_lied_rate(conn: Any) -> list[dict[str, Any]]:
     """How often the gates lied, per category: judged runs, gate-pass
     runs the review failed, and the lie rate — the calibration the
     sampling policy is for."""
-    rows = conn.execute(
-        """
-        SELECT meta->>'task_kind' AS kind,
-               count(*) FILTER (WHERE meta ? 'verdict') AS judged,
-               count(*) FILTER (
-                   WHERE (meta->'outcome'->>'gate_pass')::boolean
-                     AND meta->'verdict'->>'verdict' = 'fail') AS lied
-          FROM refs
-         WHERE kind = 'job' AND retired_at IS NULL
-           AND meta->>'job_type' = 'run_slice'
-           AND meta ? 'outcome'
-           AND meta ? 'verdict'
-         GROUP BY 1 ORDER BY 2 DESC
-        """
-    ).fetchall()
+    rows = jobrow_history.gate_lied_rate(conn)
     return [
         {
             "task_kind": str(r[0]),

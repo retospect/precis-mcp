@@ -25,6 +25,7 @@ import re
 from typing import Any
 
 from precis.jobrows import keys as jobrow_keys
+from precis.jobrows.history import factory as jobrow_history
 from precis.plans import outcome as _outcome
 from precis.plans.nodes import finish_mint
 from precis.store import Store
@@ -138,28 +139,7 @@ def candidates(conn: Any, limit: int) -> list[dict[str, Any]]:
     """Sampled run_slice jobs whose review is not yet minted, oldest
     first. A judge task's own run carries ``meta.judges`` on its todo —
     excluded, or judges would judge judges forever."""
-    rows = conn.execute(
-        """
-        SELECT r.ref_id, r.meta
-          FROM refs r
-         WHERE r.kind = 'job' AND r.retired_at IS NULL
-           AND r.meta->>'job_type' = 'run_slice'
-           AND (r.meta->'outcome'->'review'->>'sampled')::boolean
-           AND NOT COALESCE(
-                   (r.meta->'outcome'->'review'->>'minted')::boolean, false)
-           AND NOT EXISTS (
-                 SELECT 1 FROM refs j
-                  WHERE j.kind = 'todo' AND j.retired_at IS NULL
-                    AND (j.meta->'judges'->>'job')::bigint = r.ref_id)
-           AND NOT EXISTS (
-                 SELECT 1 FROM refs t
-                  WHERE t.ref_id = (r.meta->'params'->>'todo_id')::bigint
-                    AND t.meta ? 'judges')
-         ORDER BY r.ref_id
-         LIMIT %s
-        """,
-        (int(limit),),
-    ).fetchall()
+    rows = jobrow_history.quality_review_candidates(conn, limit=int(limit))
     return [{"id": int(r[0]), "meta": r[1] or {}} for r in rows]
 
 
@@ -302,19 +282,7 @@ def collect_verdicts(store: Store) -> int:
     newest ``verdict:`` comment on the judge todo and write it through
     :func:`plans.outcome.record_verdict`. Returns the count landed."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT t.ref_id,
-                   (t.meta->'judges'->>'job')::bigint AS job_id
-              FROM refs t
-             WHERE t.kind = 'todo' AND t.retired_at IS NULL
-               AND t.meta ? 'judges'
-               AND NOT EXISTS (
-                     SELECT 1 FROM refs j
-                      WHERE j.ref_id = (t.meta->'judges'->>'job')::bigint
-                        AND j.meta ? 'verdict')
-            """
-        ).fetchall()
+        rows = jobrow_history.unrecorded_verdict_jobs(conn)
     landed = 0
     for task_id, job_id in rows:
         found = _verdict_comments(store, int(task_id))

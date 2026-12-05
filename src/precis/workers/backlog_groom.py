@@ -78,6 +78,7 @@ from datetime import UTC, datetime
 
 import psycopg
 
+from precis.jobrows import results as jobrow_results
 from precis.store import Store
 from precis.store.types import Tag
 from precis.utils.db import with_tcp_keepalive
@@ -192,25 +193,7 @@ def _latest_succeeded_diagnosis_job_id(store: Store, gripe_id: int) -> int | Non
     brief unchanged.
     """
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            SELECT r.ref_id
-              FROM refs r
-             WHERE r.kind = 'job'
-               AND r.retired_at IS NULL
-               AND r.meta ->> 'job_type' = 'diagnose_gripe'
-               AND (r.meta -> 'params' ->> 'gripe_id')::bigint = %s
-               AND EXISTS (
-                     SELECT 1 FROM ref_tags rt JOIN tags t
-                       ON t.tag_id = rt.tag_id
-                      WHERE rt.ref_id = r.ref_id
-                        AND t.namespace = 'STATUS' AND t.value = 'succeeded'
-                   )
-             ORDER BY r.ref_id DESC
-             LIMIT 1
-            """,
-            (gripe_id,),
-        ).fetchone()
+        row = jobrow_results.latest_succeeded_diagnosis(conn, gripe_id=gripe_id)
     return int(row[0]) if row is not None else None
 
 

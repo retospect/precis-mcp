@@ -52,6 +52,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from precis.jobrows.live import planning as jobrow_live
 from precis.store import Store
 from precis.store._todo_sql import _doable_exclusion_clause
 from precis.store.types import Tag
@@ -142,48 +143,14 @@ def _parked_child_still_blocks_sql(parent_alias: str, child_alias: str) -> str:
     identically (same alias convention) in ``_candidate_parent_ids``
     and ``_claim_and_dispatch`` so the two stay symmetric.
     """
-    return f"""(
-           NOT EXISTS (
-               SELECT 1 FROM ref_tags rt2 JOIN tags t2 ON t2.tag_id = rt2.tag_id
-                WHERE rt2.ref_id = {child_alias}.ref_id
-                  AND t2.namespace = 'OPEN'
-                  AND {_replan_bypass_clause("t2")}
-           )
-           OR EXISTS (
-               SELECT 1 FROM ref_tags rt3 JOIN tags t3 ON t3.tag_id = rt3.tag_id
-                WHERE rt3.ref_id = {child_alias}.ref_id
-                  AND t3.namespace = 'OPEN'
-                  AND {_hard_block_clause("t3")}
-           )
-           OR EXISTS (
-               SELECT 1 FROM refs j
-                WHERE j.parent_id = {parent_alias}.ref_id
-                  AND j.kind = 'job'
-                  AND j.retired_at IS NULL
-                  AND j.meta->>'job_type' = 'plan_tick'
-                  AND j.created_at > now() - interval '{_PARKED_CHILD_REPLAN_COOLDOWN}'
-           )
-           OR EXISTS (
-               SELECT 1 FROM refs j2
-                WHERE j2.parent_id = {parent_alias}.ref_id
-                  AND j2.kind = 'job'
-                  AND j2.retired_at IS NULL
-                  AND j2.meta->>'job_type' = 'plan_tick'
-                  AND j2.created_at > now() - interval '{_PARKED_CHILD_UNCHANGED_SLOWPOLL}'
-                  AND {child_alias}.updated_at <= GREATEST(
-                          j2.created_at,
-                          COALESCE((SELECT max(jt.created_at) FROM ref_tags jt
-                                     WHERE jt.ref_id = j2.ref_id), j2.created_at))
-                  AND NOT EXISTS (
-                      SELECT 1 FROM ref_tags ct
-                       WHERE ct.ref_id = {child_alias}.ref_id
-                         AND ct.created_at > GREATEST(
-                              j2.created_at,
-                              COALESCE((SELECT max(jt2.created_at) FROM ref_tags jt2
-                                         WHERE jt2.ref_id = j2.ref_id), j2.created_at))
-                  )
-           )
-       )"""
+    return jobrow_live.parked_child_still_blocks(
+        parent_alias=parent_alias,
+        child_alias=child_alias,
+        replan_bypass_sql=_replan_bypass_clause("t2"),
+        hard_block_sql=_hard_block_clause("t3"),
+        replan_cooldown=_PARKED_CHILD_REPLAN_COOLDOWN,
+        unchanged_slowpoll=_PARKED_CHILD_UNCHANGED_SLOWPOLL,
+    )
 
 
 def _job_blocks_dispatch_sql(parent_alias: str, child_alias: str) -> str:
@@ -516,78 +483,15 @@ def _candidate_parent_ids(store: Store, *, limit: int) -> list[int]:
       cadence).
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id
-              FROM refs r
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND (
-                   r.meta ? 'executor'
-                   OR r.meta ? 'llm_tier'
-                   OR EXISTS (
-                       SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                        WHERE rt.ref_id = r.ref_id
-                          AND t.namespace = 'OPEN' AND t.value LIKE 'executor:%%'
-                   )
-               )
-               AND COALESCE(
-                     (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                       WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                     'open'
-                   ) = ANY(%s)
-               AND NOT EXISTS (
-                   SELECT 1 FROM refs c
-                    WHERE c.parent_id = r.ref_id
-                      AND c.kind = 'job'
-                      AND c.retired_at IS NULL
-                      AND """
-            + _job_blocks_dispatch_sql("r", "c")
-            + """
-               )
-               AND NOT EXISTS (
-                   SELECT 1 FROM refs c
-                    WHERE c.parent_id = r.ref_id
-                      AND c.kind = 'todo'
-                      AND c.retired_at IS NULL
-                      AND COALESCE(
-                            (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                              WHERE rt.ref_id = c.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                            'open'
-                          -- terminal statuses: TERMINAL_TODO_STATUSES — a
-                          -- child parked on auto-timeout is settled, not live
-                          -- (gr236586 planner wedge)
-                          ) <> ALL(%s)
-                      AND """
-            + _parked_child_still_blocks_sql("r", "c")
-            + """
-               )
-               AND NOT EXISTS (
-                   SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                    WHERE rt.ref_id = r.ref_id
-                      AND t.namespace = 'OPEN'
-                      AND """
-            + _doable_exclusion_clause()
-            + """
-               )
-               AND NOT (r.meta ? 'schedule')
-               AND (
-                   COALESCE(r.meta->>'executor',
-                       CASE WHEN r.meta ? 'llm_tier' THEN 'claude_inproc' ELSE '' END
-                   ) <> 'claude_inproc'
-                   OR NOT EXISTS (
-                       SELECT 1 FROM refs b WHERE b.kind = 'alert'
-                        AND b.retired_at IS NULL AND b.resolved_at IS NULL
-                        AND b.alert_source = 'breaker:infra-outage'
-                        AND b.fingerprint = 'infra'
-                        AND NOT COALESCE((b.meta->>'breaker_state' = 'half-open'
-                            AND b.meta->>'probe_parent' = r.ref_id::text), false)
-                   )
-               )
-             ORDER BY r.ref_id
-             LIMIT %s
-            """,
-            (sorted(_OPEN_PARENT_STATUSES), sorted(TERMINAL_TODO_STATUSES), limit),
-        ).fetchall()
+        rows = jobrow_live.dispatch_candidate_parents(
+            conn,
+            open_statuses=sorted(_OPEN_PARENT_STATUSES),
+            terminal_todo_statuses=sorted(TERMINAL_TODO_STATUSES),
+            limit=limit,
+            job_blocks_sql=_job_blocks_dispatch_sql("r", "c"),
+            parked_child_blocks_sql=_parked_child_still_blocks_sql("r", "c"),
+            doable_exclusion_sql=_doable_exclusion_clause(),
+        )
     return _drop_orphaned(store, [int(r[0]) for r in rows])
 
 
@@ -790,20 +694,7 @@ def _pending_job_of_type_exists(conn: Any, job_type: str) -> bool:
     (gr506771) to coalesce a recurring tick while an earlier run of the
     same type is still in flight.
     """
-    row = conn.execute(
-        """
-        SELECT 1 FROM refs r
-         WHERE r.kind = 'job' AND r.retired_at IS NULL
-           AND r.meta->>'job_type' = %s
-           AND COALESCE(
-                 (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                   WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                 'open'
-               ) NOT IN ('succeeded', 'failed', 'cancelled', 'timed-out')
-         LIMIT 1
-        """,
-        (job_type,),
-    ).fetchone()
+    row = jobrow_live.pending_job_of_type(conn, job_type=job_type)
     return row is not None
 
 
@@ -820,82 +711,15 @@ def _claim_and_dispatch(store: Store, parent_id: int) -> tuple[int, bool, bool]:
       the parent without a mint — a handled skip, not a failure.
     """
     with store.tx() as conn:
-        row = conn.execute(
-            """
-            SELECT r.ref_id,
-                   r.meta->>'executor' AS executor,
-                   r.meta->>'job_type' AS job_type,
-                   r.meta->'params' AS params,
-                   r.meta ? 'auto_check' AS has_auto_check,
-                   r.meta->>'llm_tier' AS llm_tier,
-                   r.meta->'llm_select' AS llm_select,
-                   (SELECT t.value FROM ref_tags rt
-                      JOIN tags t ON t.tag_id = rt.tag_id
-                     WHERE rt.ref_id = r.ref_id
-                       AND t.namespace = 'OPEN'
-                       AND t.value LIKE 'executor:%%'
-                     LIMIT 1) AS executor_tag,
-                   r.prio AS parent_prio
-              FROM refs r
-             WHERE r.ref_id = %s
-               AND r.kind = 'todo'
-               AND r.retired_at IS NULL
-               AND (
-                   r.meta ? 'executor'
-                   OR r.meta ? 'llm_tier'
-                   OR EXISTS (
-                       SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                        WHERE rt.ref_id = r.ref_id
-                          AND t.namespace = 'OPEN' AND t.value LIKE 'executor:%%'
-                   )
-               )
-               AND COALESCE(
-                     (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                       WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                     'open'
-                   ) = ANY(%s)
-               AND NOT EXISTS (
-                   SELECT 1 FROM refs c
-                    WHERE c.parent_id = r.ref_id
-                      AND c.kind = 'job'
-                      AND c.retired_at IS NULL
-                      AND """
-            + _job_blocks_dispatch_sql("r", "c")
-            + """
-               )
-               AND NOT EXISTS (
-                   SELECT 1 FROM refs c
-                    WHERE c.parent_id = r.ref_id
-                      AND c.kind = 'todo'
-                      AND c.retired_at IS NULL
-                      AND COALESCE(
-                            (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                              WHERE rt.ref_id = c.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                            'open'
-                          -- terminal statuses: TERMINAL_TODO_STATUSES — a
-                          -- child parked on auto-timeout is settled, not live
-                          -- (gr236586 planner wedge)
-                          ) <> ALL(%s)
-                      AND """
-            + _parked_child_still_blocks_sql("r", "c")
-            + """
-               )
-               AND NOT EXISTS (
-                   -- Re-check the exclusion registry inside the
-                   -- FOR UPDATE — guards against a halt / ask-user
-                   -- tag landing between candidate enumeration and
-                   -- the lock.
-                   SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                    WHERE rt.ref_id = r.ref_id
-                      AND t.namespace = 'OPEN'
-                      AND """
-            + _doable_exclusion_clause()
-            + """
-               )
-             FOR UPDATE OF r SKIP LOCKED
-            """,
-            (parent_id, sorted(_OPEN_PARENT_STATUSES), sorted(TERMINAL_TODO_STATUSES)),
-        ).fetchone()
+        row = jobrow_live.lock_dispatch_parent(
+            conn,
+            parent_id=parent_id,
+            open_statuses=sorted(_OPEN_PARENT_STATUSES),
+            terminal_todo_statuses=sorted(TERMINAL_TODO_STATUSES),
+            job_blocks_sql=_job_blocks_dispatch_sql("r", "c"),
+            parked_child_blocks_sql=_parked_child_still_blocks_sql("r", "c"),
+            doable_exclusion_sql=_doable_exclusion_clause(),
+        )
         if row is None:
             # Another worker holds it, or the parent's state changed
             # between enumeration and lock (status flipped, child

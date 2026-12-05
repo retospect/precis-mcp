@@ -110,6 +110,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from precis.errors import BadInput
+from precis.jobrows.history import planning as jobrow_history
 from precis.store import Store
 from precis.workers._mint import JOB_TERMINAL_STATUSES
 from precis.workers.runner import BatchResult
@@ -751,162 +752,16 @@ def _has_open_previous_tick_conn(
     A child with no job yet (the dispatch sweep hasn't minted, or the
     tick is plain agentic work) is still pending and blocks as before.
     """
-    row = conn.execute(
-        """
-        SELECT 1 FROM refs c
-         WHERE c.parent_id = %s
-           AND c.retired_at IS NULL
-           AND c.meta ? 'spawned_for_tick'
-           AND COALESCE(
-                 (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                   WHERE rt.ref_id = c.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                 'open'
-               ) NOT IN ('done', 'won''t-do', 'auto-timeout', 'failed')
-           -- A tick whose child job failed bubbles a ``child-failed:*``
-           -- open tag and stays STATUS:open; that is terminal-for-
-           -- scheduling, not in-flight. Don't let it block the cadence.
-           AND NOT EXISTS (
-                 SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                  WHERE rt.ref_id = c.ref_id
-                    AND t.namespace = 'OPEN'
-                    AND t.value LIKE 'child-failed:%%'
-               )
-           -- A still-open child older than ``stuck_hours`` is orphaned
-           -- (see docstring), not in-flight progress — exclude it so it
-           -- can't wedge the cadence forever.
-           AND c.created_at >= now() - %s::interval
-           -- The tick's work is still owed or in flight — any of:
-           -- no job minted under the child yet (dispatch pending); a
-           -- job that isn't settled (queued/running, or cancelled —
-           -- dispatch re-mints that work under this same todo); or a
-           -- live kind='todo' child (the child_job_succeeded
-           -- completion guard). Once every child job is settled and no
-           -- live todo remains, the tick is settled even while the
-           -- todo still reads STATUS:open — the auto_check flip that
-           -- closes it is a sampled sweep and can lag the job's own
-           -- terminal write (gr592215).
-           AND (
-                 NOT EXISTS (
-                     SELECT 1 FROM refs j
-                      WHERE j.parent_id = c.ref_id
-                        AND j.kind = 'job'
-                        AND j.retired_at IS NULL
-                 )
-                 OR EXISTS (
-                     SELECT 1 FROM refs j
-                      WHERE j.parent_id = c.ref_id
-                        AND j.kind = 'job'
-                        AND j.retired_at IS NULL
-                        AND COALESCE(
-                              (SELECT t.value
-                                 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                                WHERE rt.ref_id = j.ref_id
-                                  AND t.namespace = 'STATUS' LIMIT 1),
-                              'open'
-                            ) <> ALL(%s)
-                 )
-                 OR EXISTS (
-                     SELECT 1 FROM refs ct
-                      WHERE ct.parent_id = c.ref_id
-                        AND ct.kind = 'todo'
-                        AND ct.retired_at IS NULL
-                        AND COALESCE(
-                              (SELECT t.value
-                                 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                                WHERE rt.ref_id = ct.ref_id
-                                  AND t.namespace = 'STATUS' LIMIT 1),
-                              'open'
-                            ) NOT IN ('done', 'won''t-do')
-                 )
-               )
-         LIMIT 1
-        """,
-        (parent_id, f"{stuck_hours} hours", sorted(_TICK_SETTLED_JOB_STATUSES)),
-    ).fetchone()
+    row = jobrow_history.open_previous_tick(
+        conn,
+        parent_id=parent_id,
+        stuck_age=f"{stuck_hours} hours",
+        settled_job_statuses=sorted(_TICK_SETTLED_JOB_STATUSES),
+    )
     return row is not None
 
 
 # ── settled-tick close (gr601246) ─────────────────────────────────
-
-#: The "tick instance settled and closeable" WHERE clauses, over a
-#: spawned child aliased ``c`` — the same judgement
-#: :func:`_has_open_previous_tick_conn` makes for collision-skip,
-#: inverted into a row filter: only the minted ``open`` STATUS is a
-#: close candidate (an operator's ``doing``/``blocked``/``paused`` —
-#: or an already-terminal tag — wins over hygiene); ≥1 ``kind='job'``
-#: was minted under it; every minted job is settled
-#: (:data:`_TICK_SETTLED_JOB_STATUSES` — ``cancelled`` keeps the work
-#: owed since dispatch re-mints it); and no ``kind='todo'`` child of
-#: the tick is still live (the ``child_job_succeeded`` completion
-#: guard). Carries one ``<> ALL(%s)`` placeholder for the settled
-#: status list.
-_TICK_SETTLED_CHILD_SQL = """
-           AND c.meta ? 'spawned_for_tick'
-           AND COALESCE(
-                 (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                   WHERE rt.ref_id = c.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                 'open'
-               ) = 'open'
-           -- Owner signals on the tick itself also win over hygiene:
-           -- an ``ask-user``/``halt`` open tag keeps the instance
-           -- operator-owned. (``child-failed:`` is deliberately NOT
-           -- here — a failed tick closes ``won't-do``; the attention
-           -- view already hides terminal parents.)
-           AND NOT EXISTS (
-                 SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                  WHERE rt.ref_id = c.ref_id
-                    AND t.namespace = 'OPEN'
-                    AND (t.value = 'ask-user' OR t.value LIKE 'ask-user:%%'
-                         OR t.value = 'halt' OR t.value LIKE 'halt:%%')
-               )
-           AND EXISTS (
-                 SELECT 1 FROM refs j
-                  WHERE j.parent_id = c.ref_id
-                    AND j.kind = 'job'
-                    AND j.retired_at IS NULL
-               )
-           AND NOT EXISTS (
-                 SELECT 1 FROM refs j
-                  WHERE j.parent_id = c.ref_id
-                    AND j.kind = 'job'
-                    AND j.retired_at IS NULL
-                    AND COALESCE(
-                          (SELECT t.value
-                             FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                            WHERE rt.ref_id = j.ref_id
-                              AND t.namespace = 'STATUS' LIMIT 1),
-                          'open'
-                        ) <> ALL(%s)
-               )
-           AND NOT EXISTS (
-                 SELECT 1 FROM refs ct
-                  WHERE ct.parent_id = c.ref_id
-                    AND ct.kind = 'todo'
-                    AND ct.retired_at IS NULL
-                    AND COALESCE(
-                          (SELECT t.value
-                             FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                            WHERE rt.ref_id = ct.ref_id
-                              AND t.namespace = 'STATUS' LIMIT 1),
-                          'open'
-                        ) NOT IN ('done', 'won''t-do')
-               )
-"""
-
-#: The ``succeeded``-or-not column both close queries share: whether
-#: any job under the tick went ``STATUS:succeeded`` — ``True`` closes
-#: the tick ``done``, ``False`` (all jobs failed) closes it
-#: ``won't-do``.
-_TICK_HAD_SUCCESS_SQL = """
-               EXISTS (
-                     SELECT 1 FROM refs j
-                       JOIN ref_tags rt ON rt.ref_id = j.ref_id
-                       JOIN tags t ON t.tag_id = rt.tag_id
-                      WHERE j.parent_id = c.ref_id AND j.kind = 'job'
-                        AND j.retired_at IS NULL
-                        AND t.namespace = 'STATUS' AND t.value = 'succeeded'
-                   )
-"""
 
 
 def _close_tick_child_conn(
@@ -958,19 +813,9 @@ def _close_settled_tick_children_conn(store: Store, conn: Any, rec_id: int) -> i
     the close, the other skips a row that's about to be terminal
     anyway.
     """
-    rows = conn.execute(
-        f"""
-        SELECT c.ref_id, c.meta->>'spawned_for_tick' AS stamp,
-               {_TICK_HAD_SUCCESS_SQL} AS succeeded
-          FROM refs c
-         WHERE c.parent_id = %s
-           AND c.kind = 'todo' AND c.retired_at IS NULL
-{_TICK_SETTLED_CHILD_SQL}
-         ORDER BY c.ref_id
-         FOR UPDATE OF c SKIP LOCKED
-        """,
-        (rec_id, sorted(_TICK_SETTLED_JOB_STATUSES)),
-    ).fetchall()
+    rows = jobrow_history.settled_tick_children(
+        conn, parent_id=rec_id, settled_job_statuses=sorted(_TICK_SETTLED_JOB_STATUSES)
+    )
     for child_id, stamp, succeeded in rows:
         _close_tick_child_conn(
             store,
@@ -1018,24 +863,12 @@ def sweep_settled_tick_instances(store: Store, *, now: datetime) -> int:
     cursor = 0
     while True:
         with store.tx() as conn:
-            rows = conn.execute(
-                f"""
-                SELECT c.ref_id, c.meta->>'spawned_for_tick' AS stamp,
-                       p.ref_id AS rec_id,
-                       p.meta->'schedule'->>'cron' AS cron,
-                       {_TICK_HAD_SUCCESS_SQL} AS succeeded
-                  FROM refs c JOIN refs p ON p.ref_id = c.parent_id
-                 WHERE c.ref_id > %s
-                   AND c.kind = 'todo' AND c.retired_at IS NULL
-                   AND p.kind = 'todo'
-                   AND p.meta->'schedule' ? 'cron'
-{_TICK_SETTLED_CHILD_SQL}
-                 ORDER BY c.ref_id
-                 LIMIT %s
-                 FOR UPDATE OF c SKIP LOCKED
-                """,
-                (cursor, sorted(_TICK_SETTLED_JOB_STATUSES), _SWEEP_LIMIT),
-            ).fetchall()
+            rows = jobrow_history.settled_tick_instances(
+                conn,
+                after_id=cursor,
+                settled_job_statuses=sorted(_TICK_SETTLED_JOB_STATUSES),
+                limit=_SWEEP_LIMIT,
+            )
             if not rows:
                 break
             cursor = int(rows[-1][0])

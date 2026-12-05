@@ -48,6 +48,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from precis.errors import BadInput, NotFound
+from precis.jobrows.history import planning as jobrow_history
 from precis.mcpd.verbcall import render_verb
 from precis.store._todo_sql import todo_root_sql
 from precis.store.types import Tag
@@ -1359,20 +1360,7 @@ def check_status_done_artifact(
         return
     with store.pool.connection() as conn:
         # 1. Successful child job under this todo?
-        cur = conn.execute(
-            """
-            SELECT 1 FROM refs c
-              JOIN ref_tags rt ON rt.ref_id = c.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE c.parent_id = %s
-               AND c.kind = 'job'
-               AND c.retired_at IS NULL
-               AND t.namespace = 'STATUS'
-               AND t.value = 'succeeded'
-             LIMIT 1
-            """,
-            (ref_id,),
-        ).fetchone()
+        cur = jobrow_history.succeeded_child_artifact(conn, parent_id=ref_id)
         if cur:
             return
         # 2. All live child todos are STATUS:done / won't-do (stitching role)?

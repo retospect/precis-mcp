@@ -55,9 +55,9 @@ from precis.handlers._numeric_ref import (
 )
 from precis.handlers._prio_tag import prio_display, validate_prio
 from precis.handlers._tag_redirect import redirect_long_tag_values
-from precis.jobrows import history as jobrow_history
 from precis.jobrows import keys as jobrow_keys
-from precis.jobrows import live as jobrow_live
+from precis.jobrows.history import queue as jobrow_history
+from precis.jobrows.live import queue as jobrow_live
 from precis.mcpd.verbcall import render_verb
 from precis.protocol import KindSpec
 from precis.response import Response

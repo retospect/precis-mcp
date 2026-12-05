@@ -42,6 +42,8 @@ from typing import TYPE_CHECKING, Any, Literal, overload
 
 import numpy as np
 
+from precis.jobrows import held as jobrow_held
+from precis.jobrows import results as jobrow_results
 from precis.mcpd.verbcall import render_verb
 from precis.quest import commits as commits_mod
 from precis.quest import dossier as dossier_mod
@@ -264,10 +266,7 @@ def _persist_job_transcript(
             )
     try:
         with store.tx() as conn:
-            row = conn.execute(
-                "SELECT meta->>'transcript' FROM refs WHERE ref_id = %s",
-                (job_ref_id,),
-            ).fetchone()
+            row = jobrow_held.job_transcript(conn, job_id=job_ref_id)
             prior = row[0] if row and row[0] else None
             fields["transcript"] = _cap_transcript_digests(
                 prior + "\n---\n" + conclusion if prior else conclusion
@@ -1733,59 +1732,11 @@ def _candidate_job_summary(store: Store, fr: FrontierResult) -> str:
         if c.ref_id in awaiting or not c.converged or "energy" not in c.measures
     ]
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            WITH barrier_tree AS (
-                SELECT DISTINCT ON (parent_id) parent_id AS candidate_id, ref_id
-                FROM refs
-                WHERE parent_id = ANY(%(ids)s) AND kind = 'todo'
-                  AND retired_at IS NULL AND meta->>'job_type' = 'autocatpath_aggregate'
-                ORDER BY parent_id, ref_id DESC
-            ), job_parents AS (
-                SELECT sid AS candidate_id, sid AS parent_id, 'struct_relax' AS job_type
-                FROM unnest(%(ids)s::bigint[]) AS ids(sid)
-                UNION ALL
-                SELECT sid, sid, 'autocatpath_explore'
-                FROM unnest(%(ids)s::bigint[]) AS ids(sid)
-                WHERE NOT EXISTS (SELECT 1 FROM barrier_tree WHERE candidate_id = sid)
-                UNION ALL
-                SELECT candidate_id, ref_id, 'autocatpath_aggregate' FROM barrier_tree
-                UNION ALL
-                SELECT tree.candidate_id, seed.ref_id, 'autocatpath_seed'
-                FROM barrier_tree tree
-                JOIN refs seed ON seed.parent_id = tree.ref_id
-                WHERE seed.kind = 'todo' AND seed.retired_at IS NULL
-            ), latest_jobs AS (
-                SELECT DISTINCT ON (p.parent_id, p.job_type)
-                       p.candidate_id, p.job_type, t.value AS status,
-                       CASE WHEN p.job_type = 'struct_relax' AND t.value = 'succeeded'
-                                  AND p.candidate_id = ANY(%(inspect_relax)s)
-                            THEN j.ref_id END AS relax_job_id,
-                       rt.created_at AS status_at
-                FROM job_parents p
-                JOIN refs j ON j.parent_id = p.parent_id AND j.meta->>'job_type' = p.job_type
-                JOIN ref_tags rt ON rt.ref_id = j.ref_id
-                JOIN tags t ON t.tag_id = rt.tag_id AND t.namespace = 'STATUS'
-                WHERE j.kind = 'job' AND j.retired_at IS NULL
-                ORDER BY p.parent_id, p.job_type, j.ref_id DESC,
-                         rt.created_at DESC, rt.tag_id DESC
-            ), grouped_jobs AS (
-                SELECT candidate_id, job_type, status, count(*) AS attempts,
-                       max(relax_job_id) AS relax_job_id, max(status_at) AS status_at
-                FROM latest_jobs
-                GROUP BY candidate_id, job_type, status
-            )
-            SELECT l.candidate_id, l.job_type, l.status, l.attempts, j.ref_id,
-                   j.meta->>'finished_at', l.status_at,
-                   j.meta->>'struct_run_id', r.id, r.converged, r.energy IS NOT NULL
-            FROM grouped_jobs l
-            LEFT JOIN refs j ON j.ref_id = l.relax_job_id
-            LEFT JOIN struct_runs r ON r.ref_id = l.candidate_id
-                AND to_jsonb(r.id) = j.meta->'struct_run_id'
-            ORDER BY l.candidate_id, l.job_type, l.status
-            """,
-            {"ids": [c.ref_id for c in candidates], "inspect_relax": inspect_relax},
-        ).fetchall()
+        rows = jobrow_results.candidate_job_summary(
+            conn,
+            candidate_ids=[c.ref_id for c in candidates],
+            inspect_relax_ids=inspect_relax,
+        )
     labels = {
         "struct_relax": "relax",
         "autocatpath_explore": "barrier",

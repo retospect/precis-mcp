@@ -49,7 +49,10 @@ from typing import Any
 from psycopg import Connection
 
 from precis.alert_ids import RULES_BY_ID
+from precis.jobrows import held as jobrow_held
 from precis.jobrows import lease as jobrow_lease
+from precis.jobrows.live import factory as jobrow_live
+from precis.jobrows.live.factory import _CANDIDATE_SQL as _CANDIDATE_SQL
 from precis.store import Store
 from precis.workers._mint import JOB_TERMINAL_STATUSES
 from precis.workers.executors._common import set_meta
@@ -66,24 +69,6 @@ STALE_AFTER_S = 900
 #: Newest rows scanned per job type (live_deploy_job's shape).
 _SCAN_LIMIT = 50
 
-#: The candidate-row statement, lifted out of :func:`_rows` so tests can
-#: EXPLAIN the exact text the lease scan issues (gr685472). The partial
-#: index ``refs_job_repo_lease_idx`` (migration 0331) only applies while
-#: this WHERE clause implies its predicate — the ``meta ? 'repo_lease'``
-#: line is the clause the index keys on (the ``->> 'repo'`` comparisons
-#: that follow cannot prove it), so edit one, keep the other in step.
-#: The lease-key names are literals, not params: a bound parameter is
-#: opaque to the partial-index implication check.
-_CANDIDATE_SQL = """
-SELECT j.ref_id, j.meta FROM refs j
- WHERE j.kind = 'job' AND j.retired_at IS NULL
-   AND j.meta ->> 'job_type' = %s
-   AND (j.meta ? 'repo_lease' OR j.meta ? 'repo_lease_wanted')
-   AND (j.meta -> 'repo_lease' ->> 'repo' = %s
-        OR j.meta -> 'repo_lease_wanted' ->> 'repo' = %s)
- ORDER BY j.ref_id DESC
- LIMIT %s
-"""
 
 _ALERT_SOURCE = RULES_BY_ID["repo_lease/stale-holder:{repo}/{job_id}"].rule
 
@@ -199,14 +184,12 @@ def _rows(
     lease or want key for ``repo``, plus the asker's own row."""
     found: dict[int, dict[str, Any]] = {}
     for jt in JOB_TYPES:
-        for jid, meta in conn.execute(
-            _CANDIDATE_SQL, (jt, repo, repo, _SCAN_LIMIT)
-        ).fetchall():
+        for jid, meta in jobrow_live.repo_lease_candidates(
+            conn, job_type=jt, repo=repo, limit=_SCAN_LIMIT
+        ):
             found[int(jid)] = meta or {}
     if job_id is not None and job_id not in found:
-        own = conn.execute(
-            "SELECT meta FROM refs WHERE ref_id = %s AND kind = 'job'", (job_id,)
-        ).fetchone()
+        own = jobrow_held.repo_lease_job_meta(conn, job_id=job_id)
         if own is not None:
             found[job_id] = own[0] or {}
     return [_row(store, jid, meta) for jid, meta in found.items()]
@@ -299,10 +282,7 @@ def want(store: Store, repo: str, *, job_id: int) -> None:
     """Stamp the want flag on ``job_id`` (idempotent: a present flag for
     this repo keeps its original ``at``)."""
     with store.atomic() as conn:
-        row = conn.execute(
-            "SELECT meta -> %s ->> 'repo' FROM refs WHERE ref_id = %s",
-            (WANT_KEY, job_id),
-        ).fetchone()
+        row = jobrow_held.wanted_repo(conn, want_key=WANT_KEY, job_id=job_id)
         if row is not None and row[0] == repo:
             return
         set_meta(

@@ -49,6 +49,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from precis import settings as psettings
+from precis.jobrows.history import factory as jobrow_history
 from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
 from precis.todo import TERMINAL_TODO_STATUSES
 
@@ -226,22 +227,9 @@ def _ended_jobs(store: Any) -> list[tuple[int, int | None, str, str | None, str,
     """``(job id, todo id, lane, host, status, meta)`` of the newest ended
     ``run_slice`` jobs, newest first."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id, r.parent_id, r.meta->>'lane',
-                   r.meta->'params'->>'target_node', s.value, r.meta
-              FROM refs r
-              JOIN ref_tags st ON st.ref_id = r.ref_id
-              JOIN tags s ON s.tag_id = st.tag_id
-                         AND s.namespace = 'STATUS' AND s.value = ANY(%s)
-             WHERE r.kind = 'job' AND r.retired_at IS NULL
-               AND r.meta->>'job_type' = 'run_slice'
-               AND r.meta ? 'lane'
-             ORDER BY r.ref_id DESC
-             LIMIT %s
-            """,
-            (list(_ENDED), _WINDOW),
-        ).fetchall()
+        rows = jobrow_history.ended_lane_jobs(
+            conn, ended_statuses=list(_ENDED), limit=_WINDOW
+        )
     return [
         (
             int(r[0]),

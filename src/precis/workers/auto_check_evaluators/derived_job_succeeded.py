@@ -32,6 +32,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from precis.jobrows.history import planning as jobrow_history
+
 if TYPE_CHECKING:
     from precis.store import Store
 
@@ -45,21 +47,5 @@ def evaluate(store: Store, spec: dict[str, Any], *, ref_id: int) -> bool | None:
     build, and a planner drives its own STATUS rather than requesting
     a build to auto-close on."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            SELECT 1
-              FROM links l
-              JOIN refs j ON j.ref_id = l.dst_ref_id
-              JOIN ref_tags rt ON rt.ref_id = j.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE l.src_ref_id = %s
-               AND l.relation = 'requested'
-               AND j.kind = 'job'
-               AND j.retired_at IS NULL
-               AND t.namespace = 'STATUS'
-               AND t.value = 'succeeded'
-             LIMIT 1
-            """,
-            (ref_id,),
-        ).fetchone()
+        row = jobrow_history.succeeded_requested_job(conn, source_id=ref_id)
     return row is not None

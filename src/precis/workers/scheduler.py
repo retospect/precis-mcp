@@ -69,8 +69,8 @@ from typing import TYPE_CHECKING, Any
 import psycopg
 
 from precis import settings
-from precis.jobrows import history as jobrow_history
 from precis.jobrows import transition as jobrow_transition
+from precis.jobrows.history import queue as jobrow_history
 from precis.utils.deadline import DeadlineExceeded, call_with_deadline
 from precis.utils.env import env_flag, env_float
 from precis.workers.runner import BatchResult, _emit_handler, inner_result_payload

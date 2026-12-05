@@ -48,6 +48,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from precis.jobrows.history import factory as jobrow_history
 from precis.workers._mint import mint_background_job
 from precis.workers.backlog_groom import _OPT_OUT_TAG
 from precis.workers.job_types.diagnose_gripe import _DIAGNOSIS_PREFIX
@@ -100,12 +101,7 @@ def _keys_held(store: Store, gripe_ids: list[int]) -> set[int]:
         return set()
     keys = [f"diagnose:{gid}" for gid in gripe_ids]
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            "SELECT meta->>'idem_key' FROM refs "
-            "WHERE kind = 'job' AND retired_at IS NULL "
-            "AND meta->>'idem_key' = ANY(%s)",
-            (keys,),
-        ).fetchall()
+        rows = jobrow_history.diagnosis_keys(conn, idem_keys=keys)
     held: set[int] = set()
     for row in rows:
         raw = str(row[0] or "").split(":", 1)
@@ -120,11 +116,7 @@ def _mint(store: Store, *, gripe_id: int, prio: int | None) -> bool:
     exists (any status — the dedup working as intended, not an error)."""
     idem_key = f"diagnose:{gripe_id}"
     with store.pool.connection() as conn:
-        existing = conn.execute(
-            "SELECT 1 FROM refs WHERE kind = 'job' AND retired_at IS NULL "
-            "AND meta->>'idem_key' = %s LIMIT 1",
-            (idem_key,),
-        ).fetchone()
+        existing = jobrow_history.diagnosis_key_exists(conn, idem_key=idem_key)
         if existing is not None:
             conn.commit()
             return False

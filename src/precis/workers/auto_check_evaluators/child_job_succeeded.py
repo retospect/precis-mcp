@@ -65,6 +65,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from precis.jobrows.history import planning as jobrow_history
+
 if TYPE_CHECKING:
     from psycopg import Connection
 
@@ -153,18 +155,5 @@ def evaluate(store: Store, spec: dict[str, Any], *, ref_id: int) -> bool | None:
         # Guard 2: don't close while a child todo is still live.
         if _has_live_child_todo(conn, ref_id):
             return None
-        row = conn.execute(
-            """
-            SELECT 1 FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.parent_id = %s
-               AND r.kind = 'job'
-               AND r.retired_at IS NULL
-               AND t.namespace = 'STATUS'
-               AND t.value = 'succeeded'
-             LIMIT 1
-            """,
-            (ref_id,),
-        ).fetchone()
+        row = jobrow_history.succeeded_child_job(conn, parent_id=ref_id)
     return row is not None

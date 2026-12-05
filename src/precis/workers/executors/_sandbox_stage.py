@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from precis.jobrows import history as jobrow_history
+from precis.jobrows.history import agent_side as jobrow_history
 
 if TYPE_CHECKING:
     from precis.store.store import Store

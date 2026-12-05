@@ -56,6 +56,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from precis.jobrows.history import planning as jobrow_history
+from precis.jobrows.live import planning as jobrow_live
 from precis.mcpd.verbcall import render_verb
 from precis.plans.lanes import ladder, load_lanes
 from precis.plans.nodes import node_kind
@@ -655,12 +657,9 @@ def _job_fields(store: Store, job_ids: list[int]) -> dict[int, tuple[str, str, s
     if not job_ids:
         return {}
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            "SELECT ref_id, meta->>'lane', meta->>'model', meta->>'lease_host' "
-            "FROM refs WHERE ref_id = ANY(%s) AND "
-            + secret_fence("refs", path="work_view"),
-            (job_ids,),
-        ).fetchall()
+        rows = jobrow_live.board_job_placement(
+            conn, job_ids=job_ids, visibility_sql=secret_fence("refs", path="work_view")
+        )
     return {
         int(i): (lane or "", model or "", host or "") for i, lane, model, host in rows
     }
@@ -686,11 +685,9 @@ def _job_sentences(
     with store.pool.connection() as conn:
         metas = {
             int(rid): (m or {})
-            for rid, m in conn.execute(
-                "SELECT ref_id, meta FROM refs WHERE ref_id = ANY(%s) AND "
-                + secret_fence("refs", path="work_view"),
-                (ids,),
-            ).fetchall()
+            for rid, m in jobrow_live.board_job_meta(
+                conn, job_ids=ids, visibility_sql=secret_fence("refs", path="work_view")
+            )
         }
         latest: dict[tuple[int, str], str] = {}
         for rid, ckind, text in conn.execute(
@@ -754,13 +751,9 @@ def _newest_job_lanes(store: Store, job_ids: list[int]) -> dict[int, str]:
     if not job_ids:
         return {}
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            "SELECT DISTINCT ON (parent_id) parent_id, meta->>'lane' "
-            "FROM refs WHERE ref_id = ANY(%s) AND parent_id IS NOT NULL AND "
-            + secret_fence("refs", path="work_view")
-            + " ORDER BY parent_id, created_at DESC, ref_id DESC",
-            (job_ids,),
-        ).fetchall()
+        rows = jobrow_live.board_job_lanes(
+            conn, job_ids=job_ids, visibility_sql=secret_fence("refs", path="work_view")
+        )
     return {int(pid): str(lane) for pid, lane in rows if lane}
 
 
@@ -1447,13 +1440,11 @@ def render_tree_ring(store: Store, ref_id: int) -> str:
     if focus is None:
         return ""
     with store.pool.connection() as conn:
-        children = conn.execute(
-            "SELECT ref_id, title FROM refs WHERE parent_id = %s"
-            " AND kind IN ('todo', 'job') AND retired_at IS NULL AND "
-            + secret_fence("refs", path="work_view")
-            + " ORDER BY COALESCE(prio, 5), ref_id",
-            (ref_id,),
-        ).fetchall()
+        children = jobrow_history.tree_ring_children(
+            conn,
+            parent_id=ref_id,
+            visibility_sql=secret_fence("refs", path="work_view"),
+        )
         siblings: list[tuple[Any, ...]] = []
         parent: tuple[Any, ...] | None = None
         if focus.parent_id is not None:
