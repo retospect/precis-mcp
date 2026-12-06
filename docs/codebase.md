@@ -371,6 +371,7 @@ which suppresses low-signal `tag:` and `link:` tokens and excludes private
 | **Ingest** | `src/precis/ingest/` | input → refs + chunks |
 | **Calculator** | `precis-static` (a separate wheel) | The `calc` and `time` actions are mcp-dispatch plugins of the precis-static package; precis has no calc handler and no calc worker. |
 | **Storage / model** | `Store`, handlers, `migrations/` | refs + chunks + derived cascade |
+| **Named documents** | `src/precis/docstore/` | [Memory, directory and core record stores](reference/document-store.md); kinds receive a store and supply a namespace for design descriptions. |
 | **Supplier stock / sources** | `src/precis/supply/`, `component` handler | identity-only supplier links; single-component MCP reads live, bulk/stored reads offline; manufacturer datasheet evidence acquired by guarded worker |
 | **Workers** | `src/precis/workers/` | derived-queue passes; `system` profile (every node) + `agent` profile (the agent host only, `claude_inproc`) |
 | **Local services** | `src/precis/workers/local_services.py` | the system worker supervises deployment-configured service jobs with renewable host admission, liveness probes, and a nursery downtime alert |

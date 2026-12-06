@@ -3087,6 +3087,19 @@ wheels = [
 ]
 
 [[package]]
+name = "mcp-dispatch-pg"
+version = "0.1.0a1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "psycopg", extra = ["binary"] },
+    { name = "psycopg-pool" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/e2/16/c8d5f170e8d0d4aa2bc99aeb61f76f7890d54d17b6546df0ffbc9d41ca74/mcp_dispatch_pg-0.1.0a1.tar.gz", hash = "sha256:f7b504d9f31b11c9311a9afaa9097ac4e17d50fc3584164ef3211c39fb01dab1", size = 114489, upload-time = "2026-12-06T10:05:13.663Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/04/cd/ab02c70601122ff2033cfd3f7a207ec9d4e316154b3df9b84e22219ff340/mcp_dispatch_pg-0.1.0a1-py3-none-any.whl", hash = "sha256:cf221ac64e69f8ec126a0fec0c61015820f4fe7ab003b1db95e30f869ffcca86", size = 64439, upload-time = "2026-12-06T10:05:12.394Z" },
+]
+
+[[package]]
 name = "mdurl"
 version = "0.1.2"
 source = { registry = "https://pypi.org/simple" }
@@ -4216,6 +4229,7 @@ dependencies = [
     { name = "matplotlib" },
     { name = "mcp", extra = ["cli"] },
     { name = "mcp-dispatch" },
+    { name = "mcp-dispatch-pg" },
     { name = "mermaidx" },
     { name = "nanopub" },
     { name = "num2words" },
@@ -4388,6 +4402,7 @@ requires-dist = [
     { name = "matplotlib", specifier = ">=3.7" },
     { name = "mcp", extras = ["cli"], specifier = ">=1.30,<2" },
     { name = "mcp-dispatch", specifier = ">=0.3.2,<0.4" },
+    { name = "mcp-dispatch-pg", specifier = ">=0.1.0a1,<0.2" },
     { name = "mendeleev", marker = "extra == 'estimate'", specifier = ">=1.2.0" },
     { name = "mermaidx", specifier = ">=0.10.1" },
     { name = "mp-api", marker = "extra == 'pourbaix'", specifier = ">=0.47.0" },

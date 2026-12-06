@@ -12,6 +12,12 @@ clone of the ``precis_test`` template database, and the environment pins) and
 which environment variables it reads (``PRECIS_TEST_PG_URL``,
 ``PRECIS_TEST_ROOT``, ``PRECIS_TEST_LEAKCHECK``).
 
+``document_store`` yields ``(make, api)`` for memory, directory and, when
+a test server is reachable, core record documents. ``docstore_connection``
+creates an independent scratch core database; it never migrates today's
+store. ``design_documents(documents, namespace)`` adds MemoryThings to an
+in-process test; core record tests use RecordThings on their connection.
+
 Every name of :mod:`precis.testing.db` is mirrored into this module's
 namespace, private ones included, because pytest registers fixtures and hooks
 by scanning the namespace of the module named in ``pytest_plugins`` and the
@@ -28,5 +34,14 @@ no-DB tests (the ``db`` marker gates the clone).
 from __future__ import annotations
 
 from precis.testing import db as _db
+from precis.testing.docstore import (
+    design_documents as design_documents,
+)
+from precis.testing.docstore import (
+    docstore_connection as docstore_connection,
+)
+from precis.testing.docstore import (
+    document_store as document_store,
+)
 
 globals().update({k: v for k, v in vars(_db).items() if not k.startswith("__")})
