@@ -15,6 +15,8 @@ from __future__ import annotations
 import inspect
 import time
 
+import pytest
+
 from precis.plans.lanes import BREAKER_HOLD, HOST_REFUSAL_BACKOFF, LANE_PARK_WHY
 from precis.store import Store
 from precis.store.types import Tag
@@ -468,6 +470,129 @@ def _events(store: Store, ref_id: int) -> list[str]:
                 (ref_id,),
             ).fetchall()
         ]
+
+
+def _retire_job(store: Store, ref_id: int) -> None:
+    with store.pool.connection() as conn:
+        conn.execute("UPDATE refs SET retired_at = now() WHERE ref_id = %s", (ref_id,))
+        conn.commit()
+
+
+def test_a_due_wake_is_dropped_when_the_job_retires_after_selection(
+    store: Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    job = _mk_job(
+        store,
+        parent_id=None,
+        status="waiting_time",
+        meta={"wake_when": {"kind": "at_time", "payload": {"ts": 0, "why": "pause"}}},
+    )
+    requeue = wake_runner._requeue
+    consumed: list[int] = []
+
+    def retire_before_requeue(
+        store: Store,
+        ref_id: int,
+        reason: str,
+        *,
+        expect: tuple[str, ...] | None = None,
+    ) -> bool:
+        assert ref_id == job
+        consumed.append(job)
+        _retire_job(store, job)
+        return requeue(store, ref_id, reason, expect=expect)
+
+    monkeypatch.setattr(wake_runner, "_requeue", retire_before_requeue)
+    with caplog.at_level("INFO", logger=wake_runner.__name__):
+        result = wake_runner.run_wake_pass(store)
+    assert result == {"claimed": 0, "ok": 0, "failed": 0}
+    assert consumed == [job]
+    assert _status_of(store, job) == "waiting_time"
+    assert _events(store, job) == []
+    assert f"job {job} is gone; dropped queued wake" in caplog.text
+    assert wake_runner.run_wake_pass(store) == result
+    assert consumed == [job]
+
+
+def test_a_manual_wake_is_dropped_when_the_job_has_retired(store: Store) -> None:
+    job = _mk_job(store, parent_id=None, status="waiting_time")
+    _retire_job(store, job)
+
+    assert wake_runner._requeue(store, job, "manual") is False
+    assert _events(store, job) == []
+    assert _status_of(store, job) == "waiting_time"
+    assert wake_runner.run_wake_pass(store) == {"claimed": 0, "ok": 0, "failed": 0}
+
+
+def test_a_parked_cancel_is_dropped_when_the_job_retires_after_selection(
+    store: Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    job = _mk_job(
+        store,
+        parent_id=None,
+        status="cancel_requested",
+        meta={"wake_when": {"kind": "at_time", "payload": {"ts": 0}}},
+    )
+    cancel = wake_runner._cancel_parked
+    consumed: list[int] = []
+
+    def retire_before_cancel(store: Store, ref_id: int) -> bool:
+        assert ref_id == job
+        consumed.append(job)
+        _retire_job(store, job)
+        return cancel(store, ref_id)
+
+    monkeypatch.setattr(wake_runner, "_cancel_parked", retire_before_cancel)
+    with caplog.at_level("INFO", logger=wake_runner.__name__):
+        result = wake_runner.run_wake_pass(store)
+    assert result == {"claimed": 0, "ok": 0, "failed": 0}
+    assert consumed == [job]
+    assert _events(store, job) == []
+    assert _status_of(store, job) == "cancel_requested"
+    assert f"job {job} is gone; dropped parked cancel" in caplog.text
+    assert wake_runner.run_wake_pass(store) == result
+    assert consumed == [job]
+
+
+def test_a_degraded_wake_is_dropped_when_the_job_retires_after_selection(
+    store: Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    parent = store.insert_ref(kind="todo", slug=None, title="root", meta={})
+    child = _mk_job(store, parent_id=None, status="queued")
+    job = _mk_job(
+        store,
+        parent_id=parent.id,
+        status="waiting_children",
+        meta={
+            "wake_when": {
+                "kind": "children_done",
+                "payload": {"child_job_ids": [child]},
+            },
+            "wake_deadline": 0,
+        },
+    )
+    requeue = wake_runner._requeue_degraded
+    consumed: list[int] = []
+
+    def retire_before_requeue(store: Store, ref_id: int, children: list[int]) -> bool:
+        assert ref_id == job
+        assert children == [child]
+        consumed.append(job)
+        _retire_job(store, job)
+        return requeue(store, ref_id, children)
+
+    monkeypatch.setattr(wake_runner, "_requeue_degraded", retire_before_requeue)
+    with caplog.at_level("INFO", logger=wake_runner.__name__):
+        result = wake_runner.run_wake_pass(store)
+    assert result == {"claimed": 0, "ok": 0, "failed": 0}
+    assert consumed == [job]
+    assert _status_of(store, job) == "waiting_children"
+    assert _events(store, job) == []
+    assert "degraded_children" not in _job_meta(store, job)
+    assert f"child-failed:{child}" not in _tags_of(store, parent.id)
+    assert f"job {job} is gone; dropped degraded wake" in caplog.text
+    assert wake_runner.run_wake_pass(store) == result
+    assert consumed == [job]
 
 
 def test_cancel_on_a_parked_job_cancels_it_in_place(store: Store) -> None:

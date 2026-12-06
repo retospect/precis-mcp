@@ -1045,13 +1045,3 @@ def wake_open_tag(
             tag_value,
         ),
     ).fetchone()
-
-
-def lock_wake_job(conn: Connection | Cursor, *, job_id: int) -> None:
-    """Lock the parked job before rechecking its status; returns nothing. Reads no meta
-    keys.
-    """
-    conn.execute(
-        "SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE",
-        (job_id,),
-    )

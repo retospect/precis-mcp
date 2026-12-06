@@ -114,6 +114,12 @@ def _spec(
     )
 
 
+def _retire_job(store: Store, ref_id: int) -> None:
+    with store.pool.connection() as conn:
+        conn.execute("UPDATE refs SET retired_at = now() WHERE ref_id = %s", (ref_id,))
+        conn.commit()
+
+
 # ── tests ────────────────────────────────────────────────────────
 
 
@@ -2101,6 +2107,210 @@ def test_submit_deadline_reflects_an_extension_during_submit(
     extended = before + 5400 + ssh_node._LEASE_MARGIN_S
     assert meta["deadline"] >= extended - 5
     assert meta["deadline"] <= extended + 30
+
+
+def test_a_deadline_poll_releases_local_resources_when_the_job_has_retired(
+    store: Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.delenv("PRECIS_NODE", raising=False)
+    released: list[Any] = []
+    killed: list[Any] = []
+    polled: list[Any] = []
+    holds: list[tuple[int, bool]] = []
+
+    def poll(_ctx: Any, handle: Any) -> bool:
+        polled.append(handle)
+        return False
+
+    spec = replace(
+        _spec(poll=poll, submit=lambda _ctx, _job: None),
+        kill=lambda _ctx, handle: killed.append(handle),
+        release=lambda ctx, handle: released.append((ctx.ref_id, handle)),
+    )
+    monkeypatch.setattr(ssh_node, "get_job_type", lambda _name: spec)
+    monkeypatch.setattr(
+        ssh_node.admission,
+        "tend_job_holds",
+        lambda _store, ref_id, *, renew: holds.append((ref_id, renew)),
+    )
+    job = _mk_running_job(store, lease_offset_s=3600, compute_handle="remote-handle")
+    with store.pool.connection() as conn:
+        ssh_node._set_meta(conn, job, deadline=time.time() - 60)
+        conn.commit()
+    meta = _meta(store, job)
+    ctx = ssh_node._build_dispatch_context(store, job, "job", meta)
+    _retire_job(store, job)
+
+    # The lock helper still defers a missing row just like a busy one.
+    assert (
+        ssh_node._kill_and_terminalize(
+            ctx, "remote-handle", spec, swept_tag="deadline", summary="deadline"
+        )
+        is False
+    )
+    with caplog.at_level("INFO", logger=ssh_node.__name__):
+        assert ssh_node._poll_one(ctx) is True
+    assert released == [(job, "remote-handle")]
+    assert holds == [(job, False)]
+    assert killed == []
+    assert polled == []
+    assert _meta(store, job) == meta
+    assert _status(store, job) == "running"
+    assert _job_events(store, job) == []
+    assert f"job {job} is gone; dropped deadline poll" in caplog.text
+    assert ssh_node.run_ssh_node_pass(store) == {"claimed": 0, "ok": 0, "failed": 0}
+    assert released == [(job, "remote-handle")]
+    assert holds == [(job, False)]
+
+
+def test_a_detached_submit_releases_local_resources_when_the_job_retires_during_launch(
+    store: Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.delenv("PRECIS_NODE", raising=False)
+    launched: list[int] = []
+    released: list[Any] = []
+    killed: list[Any] = []
+    holds: list[tuple[int, bool]] = []
+
+    def submit(ctx: Any, _spec: Any) -> str:
+        launched.append(ctx.ref_id)
+        assert _meta(store, ctx.ref_id)["submit_started_at"]
+        _retire_job(store, ctx.ref_id)
+        return "remote-handle"
+
+    spec = replace(
+        _spec(submit=submit, poll=lambda _ctx, _handle: False),
+        kill=lambda _ctx, handle: killed.append(handle),
+        release=lambda ctx, handle: released.append((ctx.ref_id, handle)),
+    )
+    monkeypatch.setattr(ssh_node, "get_job_type", lambda _name: spec)
+    monkeypatch.setattr(
+        ssh_node.admission,
+        "tend_job_holds",
+        lambda _store, ref_id, *, renew: holds.append((ref_id, renew)),
+    )
+    job = _mk_job(store)
+
+    with caplog.at_level("INFO", logger=ssh_node.__name__):
+        result = ssh_node.run_ssh_node_pass(store)
+    assert result == {"claimed": 1, "ok": 1, "failed": 0}
+    assert launched == [job]
+    assert released == [(job, "remote-handle")]
+    assert killed == []
+    assert holds == [(job, False)]
+    assert "compute_handle" not in _meta(store, job)
+    assert "deadline" not in _meta(store, job)
+    assert _status(store, job) == "running"
+    assert _job_events(store, job) == []
+    assert f"job {job} is gone; dropped detached submit" in caplog.text
+    assert ssh_node.run_ssh_node_pass(store) == {"claimed": 0, "ok": 0, "failed": 0}
+    assert launched == [job]
+    assert released == [(job, "remote-handle")]
+
+
+def test_a_recovered_submit_releases_local_resources_when_the_job_retires_during_reconcile(
+    store: Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.delenv("PRECIS_NODE", raising=False)
+    released: list[Any] = []
+    killed: list[Any] = []
+    holds: list[tuple[int, bool]] = []
+    reconciled: list[int] = []
+
+    def reconcile(ctx: Any) -> Reconcile:
+        reconciled.append(ctx.ref_id)
+        _retire_job(store, ctx.ref_id)
+        return Reconcile(launched=True, handle="remote-handle")
+
+    spec = replace(
+        _spec(
+            reconcile=reconcile,
+            submit=lambda _ctx, _job: None,
+            poll=lambda _ctx, _handle: False,
+        ),
+        kill=lambda _ctx, handle: killed.append(handle),
+        release=lambda ctx, handle: released.append((ctx.ref_id, handle)),
+    )
+    monkeypatch.setattr(ssh_node, "get_job_type", lambda _name: spec)
+    monkeypatch.setattr(
+        ssh_node.admission,
+        "tend_job_holds",
+        lambda _store, ref_id, *, renew: holds.append((ref_id, renew)),
+    )
+    job = _mk_running_job(
+        store, lease_offset_s=-600, submit_started_at=time.time() - 900
+    )
+    with store.pool.connection() as conn:
+        ssh_node._set_meta(conn, job, submit_attempt="attempt")
+        conn.commit()
+    meta = _meta(store, job)
+
+    with caplog.at_level("INFO", logger=ssh_node.__name__):
+        assert ssh_node._reconcile_mid_submit(store, job, "job", meta) == "failed"
+    assert reconciled == [job]
+    assert released == [(job, "remote-handle")]
+    assert killed == []
+    assert holds == [(job, False)]
+    assert _meta(store, job) == meta
+    assert _status(store, job) == "running"
+    assert _job_events(store, job) == []
+    assert f"job {job} is gone; dropped recovered submit" in caplog.text
+    assert ssh_node.run_ssh_node_pass(store) == {"claimed": 0, "ok": 0, "failed": 0}
+    assert reconciled == [job]
+    assert released == [(job, "remote-handle")]
+
+
+def test_a_bounded_dispatch_releases_local_resources_when_the_job_retires_while_it_waits(
+    store: Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.delenv("PRECIS_NODE", raising=False)
+    unblock = Event()
+    retired = Event()
+    finished = Event()
+    released: list[int] = []
+    killed: list[Any] = []
+    holds: list[tuple[int, bool]] = []
+
+    def dispatch(ctx: Any, _spec: Any) -> None:
+        _retire_job(store, ctx.ref_id)
+        retired.set()
+        unblock.wait()
+        ctx.set_status("succeeded")
+        finished.set()
+
+    spec = replace(
+        _spec(dispatch=dispatch),
+        kill=lambda _ctx, handle: killed.append(handle),
+        release=lambda ctx, _handle: released.append(ctx.ref_id),
+    )
+    monkeypatch.setattr(ssh_node, "get_job_type", lambda _name: spec)
+    monkeypatch.setattr(ssh_node, "_wall_bound_seconds", lambda _meta, _spec=None: 1)
+    monkeypatch.setattr(
+        ssh_node.admission,
+        "tend_job_holds",
+        lambda _store, ref_id, *, renew: holds.append((ref_id, renew)),
+    )
+    job = _mk_running_job(store, lease_offset_s=3600)
+    meta = _meta(store, job)
+    ctx = ssh_node._build_dispatch_context(store, job, "job", meta)
+
+    try:
+        with caplog.at_level("INFO", logger=ssh_node.__name__):
+            assert ssh_node._dispatch_bounded(ctx, spec) is False
+        assert retired.is_set()
+        assert not finished.is_set()
+        assert released == [job]
+        assert killed == []
+        assert holds == [(job, False)]
+        assert _meta(store, job) == meta
+        assert f"job {job} is gone; dropped bounded dispatch" in caplog.text
+    finally:
+        unblock.set()
+        assert finished.wait(10)
+    assert _status(store, job) == "running"
+    assert _job_events(store, job) == []
+    assert ssh_node.run_ssh_node_pass(store) == {"claimed": 0, "ok": 0, "failed": 0}
+    assert released == [job]
 
 
 def test_poll_rechecks_the_deadline_under_the_row_lock(

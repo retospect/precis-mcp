@@ -1304,19 +1304,17 @@ def _cancel_one(ctx: DispatchContext) -> bool:
     return False
 
 
-def _legacy_deadline_owned(conn: Any, ctx: DispatchContext, handle: Any) -> bool:
-    """Recheck ownership without waiting; contention retries next pass."""
+def _legacy_deadline_owned(run: jobapi.Run, handle: Any) -> bool:
+    """Check ownership using the run already locked for its deadline."""
     node = os.environ.get("PRECIS_NODE")
     if node is None:
         return False
-    row = jobapi.try_hold(conn, ctx.ref_id)
     return (
-        row is not None
-        and row.executor == _EXECUTOR_NAME
-        and row.target_host == node
-        and row.handle == handle
-        and row.handle_open
-        and row.state == _RUNNING
+        run.executor == _EXECUTOR_NAME
+        and run.target_host == node
+        and run.handle == handle
+        and run.handle_open
+        and run.state == _RUNNING
     )
 
 
@@ -1366,8 +1364,6 @@ def _kill_and_terminalize(
     is same-call evidence for the legacy deadline exception only: it still
     requires a locked running row owned by this node. Returns False on
     lock contention without changing the row; True after terminalization."""
-    from psycopg.errors import LockNotAvailable
-
     from precis.store import Tag
     from precis.utils.job_bubble import bubble_job_failure
 
@@ -1378,6 +1374,7 @@ def _kill_and_terminalize(
     # A parked handle (``not_before``) has no process: nothing to verify.
     process_handle = isinstance(handle, dict) and not handle.get("not_before")
     skip_reason = _detached_identity_reason(handle) if process_handle else None
+    fresh = None
     with store.pool.connection() as conn:
         if swept_tag in {"wall-timeout", "deadline"}:
             # Serialize the kill decision with put(mode='extend')
@@ -1385,19 +1382,15 @@ def _kill_and_terminalize(
             # pass-start ``_polling_jobs`` snapshot, so an extension that
             # committed after it is invisible there. Re-read under the
             # row lock the extension writes hold — an in-flight extend
-            # fails the NOWAIT, deferring to the next pass's fresh
+            # is skipped, deferring to the next pass's fresh
             # snapshot; one queued behind us sees the terminal row and
             # skips. A deadline still past proceeds to the kill; one now
             # in the future defers instead of killing live compute. An
             # absent deadline proceeds unchanged — the kill path is only
             # reached with one stamped.
-            try:
-                fresh = jobrow_held.lock_job_deadline(conn, job_id=ref_id)
-            except LockNotAvailable:
-                conn.rollback()
-                return False
+            fresh = jobapi.try_hold(conn, ref_id)
             if fresh is None or (
-                fresh[0] is not None and time.time() <= float(fresh[0])
+                fresh.deadline is not None and time.time() <= fresh.deadline.timestamp()
             ):
                 conn.rollback()
                 return False
@@ -1405,15 +1398,9 @@ def _kill_and_terminalize(
             skip_reason == "missing-identity"
             and swept_tag in {"wall-timeout", "deadline"}
             and polled_alive
+            and fresh is not None
         ):
-            try:
-                owned = _legacy_deadline_owned(conn, ctx, handle)
-            except LockNotAvailable:
-                # No writes have occurred on this connection. Clear the
-                # failed NOWAIT transaction and leave the row for next pass.
-                conn.rollback()
-                return False
-            if owned:
+            if _legacy_deadline_owned(fresh, handle):
                 # This fact is local to _poll_one's current call, never persisted
                 # in meta or accepted by terminal-orphan/poison/operator paths.
                 skip_reason = None
@@ -1514,6 +1501,13 @@ def _settle_job_holds(ctx: DispatchContext, terminal: bool) -> None:
     admission.tend_job_holds(ctx.store, ctx.ref_id, renew=not terminal)
 
 
+def _drop_gone_job(ctx: DispatchContext, work: str) -> None:
+    """Stop following a missing run without signalling its remote process."""
+    log.info("ssh_node: job %d is gone; dropped %s", ctx.ref_id, work)
+    _release_job(ctx)
+    _settle_job_holds(ctx, True)
+
+
 def _poll_one(ctx: DispatchContext) -> bool:
     """Poll one in-flight detached job (:func:`_poll_step`), then settle
     its spawn holds on the outcome (:func:`_settle_job_holds`)."""
@@ -1597,7 +1591,7 @@ def _poll_step(ctx: DispatchContext) -> bool:
             if spec.poll(ctx, handle):
                 return True
             polled_alive = _detached_group_alive(handle)
-        return _kill_and_terminalize(
+        terminal = _kill_and_terminalize(
             ctx,
             handle,
             spec,
@@ -1606,6 +1600,16 @@ def _poll_step(ctx: DispatchContext) -> bool:
             failure_class="timeout",
             polled_alive=polled_alive,
         )
+        if not terminal:
+            # A skipped lock and a missing run both defer the kill. Only
+            # a missing run ends polling and releases local resources.
+            with store.pool.connection() as conn:
+                run = jobapi.get(conn, ref_id)
+            if run is None:
+                log.info("ssh_node: job %d is gone; dropped deadline poll", ref_id)
+                _release_job(ctx)
+                return True
+        return terminal
 
     terminal = bool(spec.poll(ctx, handle))
     if not terminal:
@@ -1654,7 +1658,7 @@ def _persist_detached_handle(
     meta: dict[str, Any],
     spec: JobTypeSpec | None,
     handle: Any,
-) -> None:
+) -> bool:
     """Persist a detached compute's handle + wall-clock deadline under
     the row lock — the post-``submit`` write shared with the
     mid-submit-crash reconcile's re-adoption (gr708457).
@@ -1666,20 +1670,24 @@ def _persist_detached_handle(
     put(mode='extend') bumps params.resources.wall_seconds under the
     same lock (td627156), so an extension committed between the claim
     snapshot and this stamp is already priced in — and one landing after
-    bumps the stamped deadline itself."""
-    fresh = jobrow_held.lock_submit_meta(conn, job_id=ref_id)
-    if fresh is None or fresh[0].get("submit_attempt") != meta.get("submit_attempt"):
-        return
+    bumps the stamped deadline itself. Returns False when the run is gone;
+    a superseded submit attempt still leaves the newer attempt alone."""
+    fresh = jobapi.hold(conn, ref_id)
+    if fresh is None:
+        return False
+    if (fresh.data or {}).get("submit_attempt") != meta.get("submit_attempt"):
+        return True
     _set_meta(
         conn,
         ref_id,
         compute_handle=handle,
-        deadline=_deadline_epoch(dict(fresh[0]), spec),
+        deadline=_deadline_epoch({"params": fresh.params}, spec),
         submit_started_at=None,
         submit_attempt=None,
         submit_host=None,
     )
     _pin_to_submitting_node(conn, ref_id, handle)
+    return True
 
 
 def _reconcile_mid_submit(
@@ -1712,9 +1720,21 @@ def _reconcile_mid_submit(
         # A recovered pid must never acquire a fresh process identity here.
         # A completed launch can resume poll even at the attempt cap.
         with store.pool.connection() as conn:
-            _persist_detached_handle(conn, ref_id, meta, spec, handle)
+            if not _persist_detached_handle(conn, ref_id, meta, spec, handle):
+                conn.rollback()
+                _drop_gone_job(
+                    replace(ctx, meta={**meta, "compute_handle": handle}),
+                    "recovered submit",
+                )
+                return "failed"
             fresh = jobrow_held.adopted_submit_meta(conn, job_id=ref_id)
-            assert fresh is not None
+            if fresh is None:
+                conn.rollback()
+                _drop_gone_job(
+                    replace(ctx, meta={**meta, "compute_handle": handle}),
+                    "recovered submit",
+                )
+                return "failed"
             adopted = dict(fresh[0])
             node = os.environ.get("PRECIS_NODE")
             if _readoptable(adopted, node):
@@ -1872,8 +1892,12 @@ def _run_one(ctx: DispatchContext) -> bool:
             # detached gate fails closed on an anonymous handle.
             _stamp_handle_identity(handle)
         with store.pool.connection() as conn:
-            _persist_detached_handle(conn, ref_id, meta, spec, handle)
+            present = _persist_detached_handle(conn, ref_id, meta, spec, handle)
             conn.commit()
+        if not present:
+            _drop_gone_job(
+                replace(ctx, meta={**meta, "compute_handle": handle}), "detached submit"
+            )
         return False
 
     if spec.dispatch is None:
@@ -1994,8 +2018,11 @@ def _dispatch_bounded(ctx: DispatchContext, spec: Any) -> bool:
     abandoned.set()
     if worker.is_alive():
         with ctx.store.pool.connection() as conn:
-            row = jobrow_held.bounded_dispatch_status(conn, job_id=ctx.ref_id)
-        if row is not None and row[0] != _RUNNING:
+            run = jobapi.get(conn, ctx.ref_id)
+        if run is None:
+            _drop_gone_job(ctx, "bounded dispatch")
+            return False
+        if run.state is not None and run.state != _RUNNING:
             # Reached a terminal state itself just before the guard closed.
             return False
         reason = (

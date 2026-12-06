@@ -390,28 +390,6 @@ def job_params(conn: Connection | Cursor, *, job_id: int) -> tuple[Any, ...] | N
     ).fetchone()
 
 
-def lock_job_deadline(
-    conn: Connection | Cursor, *, job_id: int
-) -> tuple[Any, ...] | None:
-    """Return meta.deadline under a NOWAIT row lock for the held job."""
-    return conn.execute(
-        "SELECT meta->'deadline' FROM refs WHERE ref_id = %s FOR UPDATE NOWAIT",
-        (job_id,),
-    ).fetchone()
-
-
-def lock_submit_meta(
-    conn: Connection | Cursor, *, job_id: int
-) -> tuple[Any, ...] | None:
-    """Return locked meta before stamping a detached handle; caller reads submit_attempt
-    and params.resources.wall_seconds. Returns the whole meta object.
-    """
-    return conn.execute(
-        "SELECT meta FROM refs WHERE ref_id = %s FOR UPDATE",
-        (job_id,),
-    ).fetchone()
-
-
 def adopted_submit_meta(
     conn: Connection | Cursor, *, job_id: int
 ) -> tuple[Any, ...] | None:
@@ -421,19 +399,6 @@ def adopted_submit_meta(
     """
     return conn.execute(
         "SELECT meta FROM refs WHERE ref_id = %s",
-        (job_id,),
-    ).fetchone()
-
-
-def bounded_dispatch_status(
-    conn: Connection | Cursor, *, job_id: int
-) -> tuple[Any, ...] | None:
-    """Return status value after the bounded dispatch stops waiting. Reads no meta keys;
-    also reads ref_tags and tags.
-    """
-    return conn.execute(
-        "SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id) "
-        "WHERE rt.ref_id = %s AND t.namespace = 'STATUS'",
         (job_id,),
     ).fetchone()
 
@@ -485,38 +450,6 @@ def lock_survey_sibling_meta(
     """
     return conn.execute(
         "SELECT meta FROM refs WHERE ref_id = %s FOR UPDATE",
-        (job_id,),
-    ).fetchone()
-
-
-def wake_payload_reason(
-    conn: Connection | Cursor, *, job_id: int
-) -> tuple[Any, ...] | None:
-    """Return meta.wake_when.payload.why for the job being requeued."""
-    return conn.execute(
-        "SELECT meta->'wake_when'->'payload'->>'why' FROM refs WHERE ref_id = %s",
-        (job_id,),
-    ).fetchone()
-
-
-def cancelled_wake_payload_reason(
-    conn: Connection | Cursor, *, job_id: int
-) -> tuple[Any, ...] | None:
-    """Return meta.wake_when.payload.why for the parked job being cancelled."""
-    return conn.execute(
-        "SELECT meta->'wake_when'->'payload'->>'why' FROM refs WHERE ref_id = %s",
-        (job_id,),
-    ).fetchone()
-
-
-def degraded_wake_parent(
-    conn: Connection | Cursor, *, job_id: int
-) -> tuple[Any, ...] | None:
-    """Return parent_id for the held job whose children exceeded their deadline. Reads no
-    meta keys.
-    """
-    return conn.execute(
-        "SELECT parent_id FROM refs WHERE ref_id = %s",
         (job_id,),
     ).fetchone()
 

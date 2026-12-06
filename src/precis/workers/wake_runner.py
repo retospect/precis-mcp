@@ -67,6 +67,7 @@ See ``dft-phase-0-pr-3-coordinator-executor`` (git-only) §3.2.
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -77,7 +78,6 @@ from typing import TYPE_CHECKING
 from psycopg import Connection
 
 from precis import jobapi
-from precis.jobrows import held as jobrow_held
 from precis.jobrows import lease as jobrow_lease
 from precis.jobrows import transition as jobrow_transition
 from precis.jobrows.live import queue as jobrow_live
@@ -336,8 +336,7 @@ def _clear_lease(conn: Connection, ref_id: int) -> None:
 
 
 def _still_in(conn: Connection, ref_id: int, expect: tuple[str, ...]) -> bool:
-    """Lock ``ref_id``'s row and report whether its ``STATUS:`` is still one
-    of ``expect`` — the re-check that makes two concurrent wake passes safe.
+    """Recheck status after the caller has acquired the run's row lock.
 
     The selectors' ``FOR UPDATE SKIP LOCKED`` is released at the selection
     commit, before the write, so a peer pass (another host, or this host's
@@ -347,8 +346,18 @@ def _still_in(conn: Connection, ref_id: int, expect: tuple[str, ...]) -> bool:
     flipping a job the winner woke — or an executor has since claimed —
     back to ``queued``.
     """
-    jobrow_live.lock_wake_job(conn, job_id=ref_id)
     return _current_status(conn, ref_id) in expect
+
+
+def _park_why(run: jobapi.Run) -> str:
+    """Render the optional wake reason as text for the audit line."""
+    wake = run.wake
+    payload = wake.get("payload") if isinstance(wake, dict) else None
+    why = payload.get("why") if isinstance(payload, dict) else None
+    if why is None:
+        return ""
+    text = why if isinstance(why, str) else json.dumps(why, ensure_ascii=False)
+    return text.strip()[:200]
 
 
 def _requeue(
@@ -376,11 +385,17 @@ def _requeue(
     (at_time)" lines and nothing about what it waited for (gr508162).
     """
     with store.pool.connection() as conn:
-        if expect is not None and not _still_in(conn, ref_id, expect):
+        run = (
+            jobapi.hold(conn, ref_id)
+            if expect is not None
+            else jobapi.get(conn, ref_id)
+        )
+        if run is None or (expect is not None and not _still_in(conn, ref_id, expect)):
+            if run is None:
+                log.info("wake_runner: job %d is gone; dropped queued wake", ref_id)
             conn.rollback()
             return False
-        row = jobrow_held.wake_payload_reason(conn, job_id=ref_id)
-        why = str(row[0]).strip()[:200] if row and row[0] else ""
+        why = _park_why(run)
         _set_status(store, ref_id, _QUEUED, conn=conn)
         _clear_lease(conn, ref_id)
         # Audit chunk so the lifecycle reads cleanly:
@@ -414,11 +429,13 @@ def _cancel_parked(store: Store, ref_id: int) -> bool:
     ``cancel_requested`` (a concurrent pass cancelled it first).
     """
     with store.pool.connection() as conn:
-        if not _still_in(conn, ref_id, (_CANCEL_REQUESTED,)):
+        run = jobapi.hold(conn, ref_id)
+        if run is None or not _still_in(conn, ref_id, (_CANCEL_REQUESTED,)):
+            if run is None:
+                log.info("wake_runner: job %d is gone; dropped parked cancel", ref_id)
             conn.rollback()
             return False
-        row = jobrow_held.cancelled_wake_payload_reason(conn, job_id=ref_id)
-        why = str(row[0]).strip()[:200] if row and row[0] else ""
+        why = _park_why(run)
         _append_chunk(
             store,
             ref_id,
@@ -464,11 +481,13 @@ def _requeue_degraded(
     from precis.store import Tag
 
     with store.pool.connection() as conn:
-        if not _still_in(conn, ref_id, (_WAITING_CHILDREN,)):
+        run = jobapi.hold(conn, ref_id)
+        if run is None or not _still_in(conn, ref_id, (_WAITING_CHILDREN,)):
+            if run is None:
+                log.info("wake_runner: job %d is gone; dropped degraded wake", ref_id)
             conn.rollback()
             return False
-        row = jobrow_held.degraded_wake_parent(conn, job_id=ref_id)
-        parent_id = int(row[0]) if row and row[0] is not None else None
+        parent_id = run.parent
         if parent_id is not None:
             for child_id in still_running_child_ids:
                 store.add_tag(
