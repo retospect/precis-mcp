@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -11,11 +10,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
+import mcp_dispatch_store as api
 import psycopg
 import pytest
 from psycopg.pq import TransactionStatus
 
-import precis.docstore as api
+from precis.docstore import DesignDocuments, Namespace, RecordStore, RecordThings
 
 
 @dataclass
@@ -128,8 +128,8 @@ class _Connection:
 
 def _store(
     connection: _Connection, *, prefix: str = "design", **kwargs: Any
-) -> api.RecordStore:
-    return api.RecordStore(
+) -> RecordStore:
+    return RecordStore(
         cast(psycopg.Connection[Any], connection),
         prefix=prefix,
         actor="writer",
@@ -265,19 +265,16 @@ def test_an_empty_record_unit_sends_no_statements() -> None:
     assert connection.statements == []
 
 
-def test_a_directory_writer_gives_up_on_a_lock_another_holds(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("backend", ["memory", "directory"])
+def test_design_documents_reject_non_record_stores(
+    backend: str, tmp_path: Path
 ) -> None:
-    fcntl = pytest.importorskip("fcntl")
-    from precis.docstore import _documents
-
-    store = api.DirectoryStore(tmp_path / "docs", create=True)
-    monkeypatch.setattr(_documents, "_LOCK_WAIT", 0.1)
-    held = os.open(store.root, os.O_RDONLY)
-    try:
-        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        with pytest.raises(TimeoutError, match="another writer"):
-            store.write_bytes("a.txt", b"x", expect=None)
-    finally:
-        os.close(held)
-    store.write_bytes("a.txt", b"x", expect=None)
+    documents = (
+        api.MemoryStore() if backend == "memory" else api.DirectoryStore(tmp_path)
+    )
+    with pytest.raises(TypeError, match=r"^DesignDocuments requires a RecordStore\.$"):
+        DesignDocuments(
+            cast(RecordStore, documents),
+            cast(Namespace, None),
+            cast(RecordThings, None),
+        )

@@ -3100,6 +3100,15 @@ wheels = [
 ]
 
 [[package]]
+name = "mcp-dispatch-store"
+version = "0.1.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/e7/ab/c073eb3d991299a1a9d515675b74dc6379246485c6849f717418c9bb45b1/mcp_dispatch_store-0.1.0.tar.gz", hash = "sha256:d6afc4c7c60735ed67d729088a41033e4e25cf4f69e13ed7e139f939d30ce476", size = 26942, upload-time = "2026-12-06T19:13:55.572Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/28/65/489461f718febf282005aa6298dd3c1120f1330c2748d6c9ff511245b643/mcp_dispatch_store-0.1.0-py3-none-any.whl", hash = "sha256:e63b05bb6c88f516780c89ab06dc926d92be2a43df2cf41a3448d7347de17787", size = 26714, upload-time = "2026-12-06T19:13:54.685Z" },
+]
+
+[[package]]
 name = "mdurl"
 version = "0.1.2"
 source = { registry = "https://pypi.org/simple" }
@@ -4230,6 +4239,7 @@ dependencies = [
     { name = "mcp", extra = ["cli"] },
     { name = "mcp-dispatch" },
     { name = "mcp-dispatch-pg" },
+    { name = "mcp-dispatch-store" },
     { name = "mermaidx" },
     { name = "nanopub" },
     { name = "num2words" },
@@ -4403,6 +4413,7 @@ requires-dist = [
     { name = "mcp", extras = ["cli"], specifier = ">=1.30,<2" },
     { name = "mcp-dispatch", specifier = ">=0.3.2,<0.4" },
     { name = "mcp-dispatch-pg", specifier = ">=0.1.0,<0.2" },
+    { name = "mcp-dispatch-store", specifier = ">=0.1.0,<0.2" },
     { name = "mendeleev", marker = "extra == 'estimate'", specifier = ">=1.2.0" },
     { name = "mermaidx", specifier = ">=0.10.1" },
     { name = "mp-api", marker = "extra == 'pourbaix'", specifier = ">=0.47.0" },

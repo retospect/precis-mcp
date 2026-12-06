@@ -9,29 +9,28 @@ from typing import Any, cast
 import psycopg
 from mcp_dispatch_pg.blob import blob_put
 from mcp_dispatch_pg.file import file_id, file_names, file_versions
-from psycopg.pq import TransactionStatus
-
-from ._documents import (
-    _REMOVE,
+from mcp_dispatch_store import (
     ANY,
+    REMOVE,
     Delete,
-    DirectoryStore,
     Document,
     DocumentMissing,
-    MemoryStore,
     Restore,
     RevisionConflict,
     Version,
     Write,
-    _above,
-    _bytes_name,
-    _expected,
-    _json_name,
-    _steps,
     canonical_json,
+    check_bytes_name,
+    check_directory_rules,
+    check_expectation,
+    check_json_name,
     check_name,
+    document_from_bytes,
     is_json_name,
+    parent_names,
+    prepare_changes,
 )
+from psycopg.pq import TransactionStatus
 
 
 @contextmanager
@@ -61,19 +60,19 @@ class _Actions:
         raise NotImplementedError
 
     def read_json(self, name: str) -> Any:
-        return self.read(_json_name(name)).json
+        return self.read(check_json_name(name)).json
 
     def read_bytes(self, name: str) -> bytes:
-        return cast(bytes, self.read(_bytes_name(name)).data)
+        return cast(bytes, self.read(check_bytes_name(name)).data)
 
     def write_json(self, name: str, value: Any, *, expect: Any) -> str:
         return cast(
-            str, self.apply([Write(_json_name(name), value, expect=expect)])[name]
+            str, self.apply([Write(check_json_name(name), value, expect=expect)])[name]
         )
 
     def write_bytes(self, name: str, data: bytes, *, expect: Any) -> str:
         return cast(
-            str, self.apply([Write(_bytes_name(name), data, expect=expect)])[name]
+            str, self.apply([Write(check_bytes_name(name), data, expect=expect)])[name]
         )
 
     def delete(self, name: str, *, expect: Any) -> None:
@@ -146,7 +145,7 @@ class RecordStore(_Actions):
         ).fetchone()
         if row is None or row[0] is None:
             raise DocumentMissing(name)
-        return DirectoryStore._document(name, bytes(row[0]))
+        return document_from_bytes(name, bytes(row[0]))
 
     def _lock(self, names: Iterable[str]) -> None:
         """Hold, to the end of the transaction, what the directory rule needs.
@@ -159,7 +158,7 @@ class RecordStore(_Actions):
         taken in one order, so two units cannot deadlock on them.
         """
         alone = set(names)
-        shared = {above for name in alone for above in _above(name)} - alone
+        shared = {above for name in alone for above in parent_names(name)} - alone
         for key in sorted(alone | shared):
             self.connection.execute(
                 "SELECT pg_catalog.pg_advisory_xact_lock"
@@ -172,7 +171,7 @@ class RecordStore(_Actions):
         """The documents that are a written name, lie above one or below one."""
         there: dict[str, str] = {}
         for name in names:
-            for candidate in (name, *_above(name)):
+            for candidate in (name, *parent_names(name)):
                 if candidate not in there and self.revision(candidate) is not None:
                     there[candidate] = ""
             there.update(dict.fromkeys(self.names(name + "/"), ""))
@@ -181,17 +180,14 @@ class RecordStore(_Actions):
     def apply(
         self, changes: Iterable[Write | Delete | Restore]
     ) -> dict[str, str | None]:
-        steps = _steps(changes)
+        steps = prepare_changes(changes)
         if not steps:
             return {}
         made: dict[str, str | None] = {}
         with transaction(self.connection):
             self._lock(name for name, _, _ in steps)
-            # Reuse the memory implementation's name/directory rule, fed
-            # with the documents it can concern: no listing of the prefix.
-            occupied = MemoryStore()
-            occupied._docs = self._near(name for name, _, _ in steps)
-            occupied._clear(steps)
+            # Check only nearby documents, without listing the whole prefix.
+            check_directory_rules(self._near(name for name, _, _ in steps), steps)
             payloads: list[tuple[str, bytes]] = []
             for name, expect, content in steps:
                 found = self.revision(name)
@@ -201,7 +197,7 @@ class RecordStore(_Actions):
                     ):
                         raise DocumentMissing(name)
                     made[name] = content.revision
-                elif content is _REMOVE:
+                elif content is REMOVE:
                     made[name] = None
                 else:
                     data = (
@@ -210,7 +206,7 @@ class RecordStore(_Actions):
                         else content
                     )
                     payloads.append((name, data))
-                _expected(name, expect, content, found)
+                check_expectation(name, expect, content, found)
             for name, data in payloads:
                 key = blob_put(
                     self.connection,

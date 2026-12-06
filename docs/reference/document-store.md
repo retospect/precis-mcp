@@ -1,6 +1,8 @@
 # Document stores
 
-`precis.docstore.DocumentStore` keeps named JSON values and byte documents.
+`mcp_dispatch_store.DocumentStore` keeps named JSON values and byte documents.
+The contract, memory/directory stores and `copy_documents` come from
+`mcp-dispatch-store`; `precis.docstore` owns core record stores and design descriptions.
 Names are relative lower-case paths; `.json` selects JSON. A revision is
 the SHA-256 of canonical JSON bytes or of the byte document. Every write,
 delete and restore supplies `expect=None` (absent), a revision, or `ANY`.
@@ -27,8 +29,8 @@ wait for each other.
 A kind supplies a `Namespace`: `design_of(name)` identifies the design,
 and `describe(slug, read)` describes the completed unit or returns None to
 retire it. `DesignDocuments(documents, namespace, things)` maintains these
-descriptions. Memory and directory tests use `MemoryThings`; `RecordStore`
-requires `RecordThings` on the same connection. For records, a placeholder
+descriptions for `RecordStore` with `RecordThings` on the same connection.
+Design numbers live only in the database. A placeholder
 exists before files are written; description fills it afterward. A different
 identity gets a new number, the alias moves, and all current file rows
 (including deleted names) move before the old thing retires. Historical
@@ -39,18 +41,17 @@ plugins put their facts beside it. Retirement retains the slug alias; an
 old number stops resolving to the slug when that alias moves. Documents
 outside a design have no root.
 
-Description and keeper failures roll back the documents and descriptions.
-Directory rollback uses backups under the directory lock; process death
-still has the ordinary directory store's limits. Custom stores and keepers
-need a rollback-capable `transaction()` context manager to join this unit.
+Description and keeper failures roll back the documents and descriptions
+together in one database savepoint.
 
 For plugin tests, load `pytest_plugins = ["precis.testing"]` and request
 `document_store`, which supplies `(make, api)` for all three backends.
+`api` is `mcp_dispatch_store`; `precis.testing.check_store(make, api)` runs
+that package's shared contract against the selected backend.
 The record case creates a disposable database using `Runner().migrate`
 and skips when the test server is unreachable. Set `MCP_DISPATCH_PG_TEST_URL`
 or `PRECIS_TEST_PG_URL`; the role needs database and extension creation
-privileges. `precis.testing.design_documents` adds `MemoryThings` to memory
-or directory documents. For database designs, construct `DesignDocuments`
+privileges. For design tests, construct `DesignDocuments`
 with `RecordThings` on the fixture connection.
 
 Code: `src/precis/docstore/__init__.py`, `RecordStore.apply`,

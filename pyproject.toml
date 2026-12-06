@@ -68,6 +68,7 @@ dependencies = [
     # The database layout of the port: schema `core`, its migrations and the
     # functions that write it. A pre-release until the port lands.
     "mcp-dispatch-pg>=0.1.0,<0.2",
+    "mcp-dispatch-store>=0.1.0,<0.2",
     "precis-static>=0.1.1,<0.2",
     "psycopg[binary,pool]>=3.3.6",
     # pgvector-python >=0.5 returns fetched vector columns as a non-iterable
@@ -1417,13 +1418,6 @@ module = [
     "precis.structure.preflight",
 ]
 warn_unused_ignores = false
-
-# The document-store contract is kept byte for byte with the copy the plugin
-# packages run (tests/test_docstore_contract.py asserts its SHA-256), so it
-# is not edited to satisfy this repository's checks.
-[[tool.mypy.overrides]]
-module = ["tests.docstore_contract"]
-ignore_errors = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

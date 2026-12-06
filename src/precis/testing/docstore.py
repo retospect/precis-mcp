@@ -1,7 +1,8 @@
 """Document-store factories for a plugin's own pytest contract tests.
 
 Load ``precis.testing`` as a pytest plugin and request ``document_store``
-to receive ``(make, api)`` for memory, directory and core records. Only
+to receive ``(make, api)`` for memory, directory and core records, with
+``api`` supplied by ``mcp_dispatch_store`` for its shared ``check_store``. Only
 the record parameter opens a database; it creates and drops its own scratch
 database with Runner rather than applying the existing precis migrations.
 """
@@ -15,13 +16,14 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import mcp_dispatch_store as api
 import psycopg
 import pytest
 from mcp_dispatch_pg import Runner
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
-import precis.docstore as api
+from precis.docstore import RecordStore
 from precis.modules import host_modules
 from precis.utils.db import with_tcp_keepalive
 
@@ -92,13 +94,4 @@ def document_store(
 
         return make_directory, api
     connection = request.getfixturevalue("docstore_connection")
-    return lambda: api.RecordStore(
-        connection, prefix=uuid.uuid4().hex, actor="writer"
-    ), api
-
-
-def design_documents(
-    documents: api.DocumentStore, namespace: api.Namespace
-) -> api.DesignDocuments:
-    """Give an in-process plugin test document storage and numbered designs."""
-    return api.DesignDocuments(documents, namespace, api.MemoryThings())
+    return lambda: RecordStore(connection, prefix=uuid.uuid4().hex, actor="writer"), api

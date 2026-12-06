@@ -5,14 +5,13 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-from threading import RLock
 from typing import Any, Protocol, runtime_checkable
 
 import psycopg
 from mcp_dispatch_pg.alias import alias_put
 from mcp_dispatch_pg.record import edit, put, restore, retire
+from mcp_dispatch_store import Document
 
-from ._documents import Document
 from ._record import transaction
 
 _META = "_docstore"
@@ -43,103 +42,6 @@ class Namespace(Protocol):
     ) -> Described | None:
         """Describe the state after a unit; None means the design is gone."""
         ...
-
-
-@runtime_checkable
-class Things(Protocol):
-    """The number holding a slug, and the slug still held by a number.
-
-    A retired thing is revived by a put only for the identity kept on it;
-    identity None is never revived by a put.
-    """
-
-    def thing(self, slug: str) -> int | None:
-        """Return a live or retired number, or None if the slug was never held."""
-        ...
-
-    def slug_of(self, number: int) -> str | None:
-        """Return the slug only while its alias still points at this number."""
-        ...
-
-
-class _Keeper(Things, Protocol):
-    """The host's write side, separate from the kind-facing Things protocol."""
-
-    def keep(self, slug: str, described: Described) -> int:
-        """Keep the description.
-
-        A retired thing is revived by a put only for the identity kept on it;
-        identity None is never revived by a put.
-        """
-        ...
-
-    def drop(self, slug: str) -> None:
-        """Retire the thing while retaining its alias."""
-        ...
-
-
-class MemoryThings:
-    """A counter and two dictionaries, with rollback for description failures.
-
-    A retired thing is revived by a put only for the identity kept on it;
-    identity None is never revived by a put.
-    """
-
-    def __init__(self) -> None:
-        self._next = 1
-        self._slugs: dict[str, int] = {}
-        self._things: dict[int, tuple[Described, bool]] = {}
-        self._lock = RLock()
-
-    def thing(self, slug: str) -> int | None:
-        with self._lock:
-            return self._slugs.get(slug)
-
-    def slug_of(self, number: int) -> str | None:
-        with self._lock:
-            return next((s for s, n in self._slugs.items() if n == number), None)
-
-    def keep(self, slug: str, described: Described) -> int:
-        with self._lock:
-            number = self._slugs.get(slug)
-            if (
-                number is None
-                or self._things[number][0].identity != described.identity
-                or (self._things[number][1] and described.identity is None)
-            ):
-                if number is not None:
-                    self._things[number] = (self._things[number][0], True)
-                number = self._next
-                self._next += 1
-                self._slugs[slug] = number
-            # The keeper owns its data, rather than a mutable plugin mapping.
-            self._things[number] = (
-                Described(
-                    described.title,
-                    described.text,
-                    dict(described.data),
-                    described.identity,
-                ),
-                False,
-            )
-            return number
-
-    def drop(self, slug: str) -> None:
-        with self._lock:
-            number = self._slugs.get(slug)
-            if number is not None:
-                self._things[number] = (self._things[number][0], True)
-
-    @contextmanager
-    def transaction(self) -> Iterator[None]:
-        """Restore all state when a surrounding document unit fails."""
-        with self._lock:
-            before = self._next, self._slugs.copy(), self._things.copy()
-            try:
-                yield
-            except BaseException:
-                self._next, self._slugs, self._things = before
-                raise
 
 
 class RecordThings:

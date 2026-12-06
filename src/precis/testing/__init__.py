@@ -15,8 +15,10 @@ which environment variables it reads (``PRECIS_TEST_PG_URL``,
 ``document_store`` yields ``(make, api)`` for memory, directory and, when
 a test server is reachable, core record documents. ``docstore_connection``
 creates an independent scratch core database; it never migrates today's
-store. ``design_documents(documents, namespace)`` adds MemoryThings to an
-in-process test; core record tests use RecordThings on their connection.
+store. Core design tests construct DesignDocuments with RecordThings on
+the same connection as their RecordStore.
+``check_store(make, api)`` from ``mcp_dispatch_store.testing`` runs the shared
+document contract; the fixture's ``api`` is ``mcp_dispatch_store``.
 
 ``content_db`` opts into core beside the legacy schema in the existing clone;
 ``content`` adds a deterministic eight-dimensional embedder. These fixtures
@@ -37,10 +39,9 @@ no-DB tests (the ``db`` marker gates the clone).
 
 from __future__ import annotations
 
+from mcp_dispatch_store.testing import check_store as check_store
+
 from precis.testing import db as _db
-from precis.testing.docstore import (
-    design_documents as design_documents,
-)
 from precis.testing.docstore import (
     docstore_connection as docstore_connection,
 )
