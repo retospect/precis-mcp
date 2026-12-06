@@ -520,6 +520,7 @@ class Where:
     job_type: str | Sequence[str] | None = None
     executor: str | None = None
     target_host: str | None = None
+    for_host: str | None = None  # Unpinned runs or runs pinned to this host.
     states: Sequence[str] | None = None
     idem_key: str | None = None
     idem_prefix: str | None = None
@@ -641,6 +642,9 @@ def _where(where: Where) -> tuple[str, tuple[Any, ...], bool]:
         if value is not None:
             clauses.append(f"{column} = %s")
             values.append(value)
+    if where.for_host is not None:
+        clauses.append("(r.target_host IS NULL OR r.target_host = %s)")
+        values.append(where.for_host)
     if where.idem_prefix is not None:
         # A fixed escape character avoids dependence on string literal settings.
         prefix = where.idem_prefix.replace("!", "!!").replace("%", "!%")

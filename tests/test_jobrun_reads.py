@@ -83,6 +83,20 @@ def _number(run: api.Run | None) -> int:
     return run.id
 
 
+def test_for_host_includes_matching_pins_and_unpinned_runs(
+    job_connection: psycopg.Connection[Any],
+) -> None:
+    here = _put(job_connection, target_host="maple")
+    _put(job_connection, target_host="cedar")
+    unpinned = _put(job_connection)
+    assert _ids(
+        api.runs(job_connection, api.Where(for_host="maple"), order="oldest")
+    ) == [
+        here,
+        unpinned,
+    ]
+
+
 def test_priority_changes_queued_and_yielded_runs_and_leaves_every_other_state_alone(
     job_connection: psycopg.Connection[Any],
 ) -> None:

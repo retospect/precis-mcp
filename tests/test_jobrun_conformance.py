@@ -342,6 +342,13 @@ def test_ids_and_record_select_the_same_created_run(pair: _Pair) -> None:
     pair.runs([one], record=[one])
 
 
+def test_for_host_includes_matching_pins_and_unpinned_runs(pair: _Pair) -> None:
+    here = pair.put(target_host="maple")
+    pair.put(target_host="cedar")
+    unpinned = pair.put()
+    pair.runs([here, unpinned], for_host="maple", order="oldest")
+
+
 @pytest.mark.parametrize("sequence", [False, True])
 def test_parent_selects_the_same_created_parent(pair: _Pair, sequence: bool) -> None:
     parent, other = pair.put(), pair.put()
