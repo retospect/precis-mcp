@@ -9,8 +9,6 @@ recently edited memories.
 
 from __future__ import annotations
 
-from importlib import resources
-
 import pytest
 
 from precis.dispatch import Hub
@@ -125,12 +123,3 @@ def test_hours_is_refused_off_the_review_view(store: Store, hub: Hub) -> None:
         h.get(id="/review", hours="later")
     with pytest.raises(BadInput, match='takes only "hours"'):
         h.get(id="/review", hours=6, page=2)
-
-
-def test_memory_skill_names_the_review_view() -> None:
-    text = (
-        resources.files("precis.data")
-        .joinpath("skills/precis-memory-help.md")
-        .read_text(encoding="utf-8")
-    )
-    assert '"id": "/review"' in text

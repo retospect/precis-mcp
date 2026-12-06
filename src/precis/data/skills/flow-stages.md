@@ -76,7 +76,7 @@ or map to your runtime's equivalent; Kimi maps commands via `/skill:<name>`.
 5. **Ship.** `[[qland]]` (ship only) then `[[go]]` (deploy), or `[[go]]` alone
    (ship + deploy); `[[land]]` is for harness diffs only. On ship, fold
    surviving truth into the owning package docstring and **retire the built
-   spec section**, superseded by the code handle that now carries it (the
+   spec section**, recording the code handle in the owning reference (the
    verdicts are [[docs-triage]]'s; repo-dev contract `docs/README.md` §Spec
    lifecycle). **Both commands already own the next two
    stages internally** — do not spawn `reviewer` or `issue-closer` yourself

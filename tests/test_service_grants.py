@@ -113,6 +113,11 @@ def test_grants_sql_limits_schemas_roles_and_privileges() -> None:
         "core",
         "job",
     }
+    assert set(re.findall(r"to_regclass\('([^']+)'\)", source)) == {"port.step"}
+    assert set(re.findall(r"\bON\s+(?:SCHEMA|TABLE)\s+port\b[.\w]*", source)) == {
+        "ON SCHEMA port",
+        "ON TABLE port.step",
+    }
 
 
 def test_grants_borrow_the_connection_without_transaction_control() -> None:

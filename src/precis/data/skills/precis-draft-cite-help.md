@@ -2,7 +2,7 @@
 id: precis-draft-cite-help
 family: evidence
 title: precis — citing and cross-referencing inside a draft (handles route by what they name)
-summary: in draft prose a [fi<id>] finding hub is a citation and every other handle ([dc<id>], [me<id>]) is a link — except a typed software/dataset record, cited whole as [pa<id>]; cite the hub, never its paper or chunk; never fabricate or type a bare DOI/arXiv id; a paper not held is requested and the citing work parked behind the ingest, never faked
+summary: in draft prose a [fi<id>] finding hub is a citation and other supported handles such as [dc<id>] is a link — except a typed software/dataset record, cited whole as [pa<id>]; cite the hub, never its paper or chunk; never fabricate or type a bare DOI/arXiv id; a paper not held is requested and the citing work parked behind the ingest, never faked
 answers:
   - how do I cite a paper I don't have yet without faking the reference?
   - which handles count as citations in a draft and which are only links?
@@ -30,7 +30,7 @@ Prose is **markdown**. Copy `[<handle>]` from search/get (never guess);
 | write | route | means | renders / exports |
 |---|---|---|---|
 | `[fi<id>]` finding hub (grounded on `[pc<id>]` paper / `[pk<id>]` patent chunks) | **citation** | this hub's evidence supports the claim | `cites` edge + one bibliography entry per originator paper at export |
-| `[dc<id>]` draft chunk, `[me<id>]` memory, any other kind | **link** | provenance / cross-ref | `related-to` backlink; never in the bibliography |
+| `[dc<id>]` draft chunk, other supported kinds | **link** | provenance / cross-ref | `related-to` backlink; never in the bibliography |
 | `[text](<handle>)` / `[text](https://…)` | (either) / web | display text / web link | hyperlink |
 
 Cite the **finding hub** (`[fi41]`), never its paper/chunk: it names exact
@@ -38,7 +38,7 @@ grounding chunks (`source_handle='pc234'`). Multiple hubs can support one
 sentence (`[fi41][fi92]`). Export resolves hubs to originator papers and
 creates `\cite{}` plus one bibliography entry per paper; never type `\cite{}`.
 Convert legacy `[pc<id>]`/`[pa<id>]` cites via backfill or
-`precis-citation-help`. Links (`[me<id>]`, cross-draft `[dc<id>]`) are
+`precis-citation-help`. Links (cross-draft `[dc<id>]`, for example) are
 provenance, not citations; intra-draft refs stay document-internal (TOC/`\ref`).
 
 **Rigor.** Read hub evidence (`get {"path": "finding/get", "id": "fi<id>", "view": "evidence"}`) and its

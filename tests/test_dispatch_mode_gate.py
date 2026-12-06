@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from precis.content.memory import MemoryHandler as CoreMemoryHandler
 from precis.runtime import PrecisRuntime
 from precis.utils import kind_facts
 
@@ -137,6 +138,8 @@ def test_documented_modes_match_handlers() -> None:
     the wrong way.
     """
     specs = {spec.kind: spec for spec in kind_facts.all_declared_specs()}
+    # The skills describe the memory handler on the new layout.
+    specs["memory"] = CoreMemoryHandler.spec
     skills = Path(__file__).resolve().parents[1] / "src/precis/data/skills"
     for verb, attribute in (("put", "modes"), ("edit", "edit_modes")):
         prose = (skills / f"precis-{verb}-help.md").read_text(encoding="utf-8")

@@ -44,8 +44,8 @@ place. The direct kwarg is the same axis —
 by `tags=['PRIO:...']`; nothing stores it.
 
 Closed prefixes are **kind-gated** — `PRIO:` applies to workflow kinds;
-`STATUS:` applies to workflow kinds and findings. `memory` and other
-free-form kinds reject both. `STATUS:` is one closed axis but each kind
+`STATUS:` applies to workflow kinds and findings. Other free-form kinds apply their own axis rules. Memory uses explicit
+tag names with registered namespace rules. `STATUS:` is one closed axis but each kind
 accepts only its own lifecycle subset (a `quest` is active / dormant /
 abandoned; a `todo` open / done / …); the union (37 values) is what
 `get {"path": "tag/get", "id": "STATUS:done"}` lists as siblings. See the per-kind
@@ -64,8 +64,7 @@ against a `STATUS:done` ref is a silent no-op. To switch axes, prefer
 the overwrite form `create {"path": "todo/tag", "id": "<id>", "add": ["STATUS:open"]}` — atomic, no separate
 remove needed. `remove=` runs the same canonical-form validation as
 `add=` — `remove=['urgent']` still raises (guarded `PRIO:` axis),
-while `remove=['speculative']` on a memory removes the
-`DREAM:speculative` row it resolves to. A bare flag removes *every*
+Memory removes the exact supplied tag name. A bare flag removes *every*
 stored shape it names — `remove=['unknown']` clears a `MOVE:unknown`
 row and any older plain `unknown` row; a displayed `OPEN:x` spelling
 removes exactly the stored open row it names.
@@ -84,8 +83,7 @@ search {"t": "todo", "q": "write", "tags": ["STATUS:open", "project:precis-v2"]}
 ```
 
 `tags=` runs canonical-form validation. A flag that resolves to one plain
-axis filters on its closed spelling (`tags=['speculative']` on memory →
-`DREAM:speculative`) and matching legacy OPEN/FLAG rows. On sorted or dated
+axis filters on its closed spelling  and matching legacy OPEN/FLAG rows. On sorted or dated
 source searches, a bare flag that collides and cannot resolve to a closed
 spelling still matches its legacy OPEN/FLAG rows. This covers unscoped
 multi-kind reads, ambiguous flags, and guarded axes such as `PRIO:urgent`.
@@ -173,8 +171,7 @@ in the same prefix; a bare flag such as `pinned` probes FLAG and OPEN. To enumer
 The runtime rejects unknown values inside a registered closed prefix.
 A bare flag colliding with a closed value is **read as the closed
 spelling** when the kind pins it to exactly one plain axis
-(`speculative` on a memory → `DREAM:speculative`, `personal` →
-`SPACE:personal`); it is refused when the kind can't disambiguate it
+(when the owning kind declares that alias); it is refused when the kind can't disambiguate it
 (several usable axes, or no kind in scope), or when the reading is a
 guarded axis — `STATUS:`/`PRIO:` (lifecycle/prio-column machinery),
 `WATCH:` (a scheduled re-fetch) or `CACHE:` (rendered state, not a
@@ -190,9 +187,9 @@ the canonical list:
 | `WATCH:` | `hourly` / `daily` / `weekly` / `monthly` | agent (cache-backed refs) |
 | `DREAM:` | `consolidated` / `speculative` / `acquire` | dreaming worker; `consolidated` (supersede) and `acquire` (paper stubs) are system-set -- agent `memory/put`/`memory/tag` of them on a memory is refused, `speculative` is writable |
 | `DENSITY:` | `dense` / `medium` / `sparse` | chunk pipeline (chunk-level — not applied to refs) |
-| `AUDIT:` | `missing-citation` / `empty-stub` / `unsupported-claim` / `citation-drift` / `missing-data` / `ungrounded-number` / `spliced-ref` / `spec-root-parent` / `stale` | content-QA audit (on the anchored change-request `todo`/`finding`); on a `memory`, `ungrounded-number` is derived: a number beside a citation is not in the cited text (write-time gate; a clean rewrite clears it); on a `paper`, `spliced-ref` is the `bib_parse` spliced-bibliography-entry flag (`precis-cite-resolve-help`); `spec-root-parent` is **retired** (gr631890) — the write-time spec-root placement audit it marked was replaced by generated `view='toc'` listings; rows stamped while it ran stay filterable; `stale` is the skill_audit pass's docs-currency mark (gr690436) — set on a `skill` ref (and its `fix:docs` gripe) when the doc carries a falsifiably-stale claim (a verb example the dispatch gates refuse, a path/env var/handle that no longer resolves). A complete clean re-audit clears the skill ref's tag. The gripe keeps its tag through human review |
+| `AUDIT:` | `missing-citation` / `empty-stub` / `unsupported-claim` / `citation-drift` / `missing-data` / `ungrounded-number` / `spliced-ref` / `spec-root-parent` / `stale` | content-QA audit (on the anchored change-request `todo`/`finding`); on a `paper`, `spliced-ref` is the `bib_parse` spliced-bibliography-entry flag (`precis-cite-resolve-help`); `spec-root-parent` is **retired** (gr631890) — the write-time spec-root placement audit it marked was replaced by generated `view='toc'` listings; rows stamped while it ran stay filterable; `stale` is the skill_audit pass's docs-currency mark (gr690436) — set on a `skill` ref (and its `fix:docs` gripe) when the doc carries a falsifiably-stale claim (a verb example the dispatch gates refuse, a path/env var/handle that no longer resolves). A complete clean re-audit clears the skill ref's tag. The gripe keeps its tag through human review |
 | `ATTEMPT:` | `open` / `active` / `tried` / `ruled-out` / `idea` | quest tick (chunk-level — on a dossier's ledger-node chunks, not refs); **deprecated** with the dossier — attempts now live as direction todos `part-of` the quest on the todo `STATUS` axis (`precis-quest-help`) |
-| `SPACE:` | `research` / `repo-dev` / `personal` / `scratch` — which corpus a node belongs to; `memory` defaults to `research`, `repo-dev` is dev-harness memory (`personal` is reserved, nothing writes it; `design-conventions` is the design-tree knowledge-graph corpus, loaded by `precis conventions`; `scratch` is the opt-in throwaway space — the memory sweep self-retires scratch nodes past a 7-day TTL, `meta.expires` overrides) | agent |
+| `SPACE:` | `research` / `repo-dev` / `personal` / `scratch` — which corpus a node belongs to; `memory` defaults to `research`, `repo-dev` is dev-harness memory (`personal` is reserved, nothing writes it; `design-conventions` is the design-tree knowledge-graph corpus, loaded by `precis conventions`; `scratch` is the opt-in space for working notes; review and retire them explicitly) | agent |
 | `TAPROOT:` | `claim` / `review` | `axis:taproot` classifier — `finding`-ref hub discriminator; agent add/remove allowed (legacy rows grandfathered) |
 
 Any UPPERCASE prefix outside that table, the categorizer table below,
@@ -294,7 +291,7 @@ axes and suggests the lowercase rewrite.
 | `job` | `STATUS` (lifecycle subsets — see table above) |
 | `paper`, `patent` | `SRC`, `CACHE` (`paper` also `DREAM` + the ref-level categorizer axes: `DOMAIN`, `MATERIAL`, `PROPERTY`, `DIM`, `SCALE`, `STUDYTYPE`, `TRANSPORT`) |
 | `perplexity-research`, `perplexity-reasoning`, `websearch`, `web`, `youtube` | `CACHE`, `WATCH` |
-| `memory` | `DREAM` (dreaming-worker provenance; `consolidated`/`acquire` system-set), `SPACE` (default `research`; a caller's `SPACE:` replaces it), `STALE` (system-set), `AUDIT` (`ungrounded-number`, set by the attribution gate), `MOVE` (analogy/critique axis) |
+| `memory` | `DREAM` (dreaming-worker provenance; `consolidated`/`acquire` system-set), `SPACE` (default `research`; a caller's `SPACE:` replaces it), `STALE` (system-set), `MOVE` (analogy/critique axis) |
 | `skill` | `SPACE`, `AUDIT` (`stale`, system-set by the skill_audit pass — the doc carries a stale claim) |
 | `alert` | no closed axes, but lowercase `alert-state:` (`open`/`resolved`) is mutually exclusive: adding one value replaces the other (like `STATUS:`) |
 | `anki`, `conv`, `oracle` | _none_ — use lowercase open tags or bare flags |
@@ -306,8 +303,7 @@ tags:
 create {"path": "memory/tag", "id": 48, "add": ["prio:high"]}  # lowercase = OK
 ```
 
-(`PRIO:high` on memory would be rejected — the runtime error names the
-allowed axes and suggests the lowercase form.)
+Memory takes exact tag names; consult the registered namespace and system-tag rules.
 
 ## What do validation errors look like?
 ## I got a BadInput on tag — what's the recovery?
@@ -360,8 +356,7 @@ works (memory has no `CACHE:` axis), but `create {"path": "paper/tag", "add": ["
 is rejected — a `CACHE:` row is rendered cache state, not a knob. When the
 kind narrows a colliding flag to one plain axis the spelling is *read as
 the closed form* rather than refused:
-`create {"path": "memory/put", "tags": ["speculative"]}` stores `DREAM:speculative`,
-`tags=['personal']` stores `SPACE:personal`.
+Memory stores explicit names: use `DREAM:speculative` or `SPACE:personal` when that is the intended tag.
 
 ## See also
 

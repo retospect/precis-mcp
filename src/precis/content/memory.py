@@ -26,6 +26,7 @@ class MemoryHandler(ContentHandler):
     )
     spec = KindSpec(
         kind="memory",
+        uses_legacy_content=False,
         title="Memory",
         description="Stored prose and its graph neighbourhood.",
         supports_get=True,

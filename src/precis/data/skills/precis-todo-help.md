@@ -73,7 +73,7 @@ See [[precis-factory-submit-help]] for factory node shapes and submission.
 For your own title, details, tags and spec link, omit `mode`:
 
 ```python
-create {"path": "todo/put", "text": "Implement the spec", "body": "Scope and acceptance checks…", "tags": ["project:example"], "link": "me731878", "rel": "plan-of"}
+create {"path": "todo/put", "text": "Implement the spec", "body": "Scope and acceptance checks…", "tags": ["project:example"]}
 ```
 
 This creates a plain todo with the spec edge; it does not mint a factory

@@ -11,7 +11,7 @@ answers:
   - may a memory keep TeX math?
   - what date format do I use in memory, todo or gripe prose?
   - how do I format a source line?
-applies-to: finding/put, finding/edit claim-hub title text; memory/put, memory/edit title and body (non-blocking AUDIT:notation warning); taproot/notation.py::lint_notation; nanopub mint-gate title checks; search with t="finding" query wording — see precis-search-help "Notation"
+applies-to: finding/put, finding/edit claim-hub title text; taproot/notation.py::lint_notation; nanopub mint-gate title checks; search with t="finding" query wording — see precis-search-help "Notation"
 status: active
 tags: [drafting, troubleshooting]
 kinds: [finding, memory]
@@ -23,10 +23,7 @@ The canon governs every authored claim sentence **and memory text** (title
 and body; Reto ruling 2026-11-13): `sp²` not `$sp^2$`, `cm²` not `cm^2`,
 `×`, `≈`, `−`, letter subscripts ASCII (`E_g`). A memory is not hashed, so
 there the reasons below reduce to the second one: a machine reads it far
-more often than its author does. `memory/put`/`memory/edit` run
-`lint_notation` over the authored text and append a non-blocking
-`AUDIT:notation` warning (the write always lands; a clean rewrite clears
-the tag; a gardener pass normalizes flagged nodes by anchored edit).
+more often than its author does. Use this canon when writing memory titles and bodies.
 Exceptions are listed under "Quotes are verbatim" below. If the canon does
 not fit what you are writing, file `create {"path": "gripe/put", "link": "skill:precis-notation-canon", "rel": "raises-concern-about", "text": "<text>"}`
 rather than improvising a spelling.
@@ -197,8 +194,7 @@ published title, venue and author names for bibliographic matching.
 
 **One exception for memory text: math that only works as math.** A
 multi-line derivation may stay `$…$` / `$$…$$` KaTeX. A single-line
-quantity never qualifies: write `sp²`, not `$sp^2$`. The memory writer's
-lint skips `$$…$$` blocks and multi-line `$…$`, and flags single-line `$…$`.
+quantity never qualifies: write `sp²`, not `$sp^2$`.
 
 ## See also
 

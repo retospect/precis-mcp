@@ -47,7 +47,7 @@ The territory is already well-populated — this pass's job is to put
   one turns a complete enumeration into a ranked filter and the count
   silently drops. Not `tags=['STATUS:open']`: that is the literal untriaged
   cohort, which auto-triage keeps empty.
-- the spec graph's surface family (`search {"t": "memory", "tags": ["spec:*"], "view": "toc"}`): `mcp-surface-economy`,
+- the spec graph's surface family (`search {"t": "memory", "tags": ["spec:*"], "view": "index"}`): `mcp-surface-economy`,
   `capability-discovery-on-a-sprawling-surface`, `vocab-compaction`,
   `token-review-hook-gaps`, `llm-prompt-surface-audit`,
   `tick-tool-lists-and-discovery-reflex`, `skill-eval-executed-runner`;

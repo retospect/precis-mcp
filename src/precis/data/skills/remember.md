@@ -40,7 +40,7 @@ Notation: follow [[precis-notation-canon]] (UTF-8 units/exponents, no TeX outsid
 The graph shape (root me474312 → subject hubs → nodes, `part-of` edges, one
 type tag, gotchas `qualifies` threads) is described in the root node and in
 [[precis-memory-help]] §"Hubs, part-of and qualifies". This skill is the
-write recipe; the `memory/put`/`memory/edit` response's `Next:` lines do most of it for you.
+write recipe; verify the hub, type tag and links explicitly.
 
 ## Write recipe
 
@@ -55,8 +55,8 @@ supplies repo-dev filing conventions after judgment.
 2. **Reconcile before writing.** An unchanged claim is a no-op; apply the shared
    policy to identity uncertainty and conflicting values. **Same claim with a
    supported update → edit it in place** — anchored
-   edit: `create {"path": "memory/edit", "id": "me…", "find": "<old>", "text": "<new>"}`;
-   a wrong fact takes `reason=`. No second node.
+   edit: `create {"path": "memory/edit", "id": "me…", "old": "<old>", "new": "<new>"}`;
+   record the correction evidence in the prose. No second node.
 3. **New → put it** — `create {"path": "memory/put", "tags": ["SPACE:repo-dev", "section:<type>"], "meta": {"hook": "<one line: status + what you need to resume>"}, "text": "<text>"}`.
    Type: `threads` (one campaign's resume state; see below), `gotchas` (trap), `runbooks`
    (how to do X), `workflow` (how agents/Reto work), `reference` (stable fact).
@@ -66,11 +66,9 @@ supplies repo-dev filing conventions after judgment.
    node holds only where this campaign stopped. Update `Left:` in the same
    session an item finishes or appears. AGENTS.md §"Repo-dev graph memory"
    owns the rule.
-4. **Run the `Next:` lines the response prints**: the `part-of` link to the
-   suggested hub (check it fits; the root lists all hubs), the `qualifies`
-   links from relevant gotchas to a new thread, the type tag if missing.
-   No `Next:` lines = the node is in place.
-5. **Size.** Keep the gloss under the fisheye's 4000 characters. Split
+4. **File explicitly:** add one `part-of` link to the right hub and the
+   relevant `qualifies` links; verify the type tag and read back links.
+5. **Size.** Keep the gloss compact. Split
    independent claims into atomic nodes; detail nodes take unique claim
    titles, the parent's type (`section:reference` for a result), one
    `part-of` to the summary only, and no `qualifies` links of their own —
@@ -82,14 +80,15 @@ supplies repo-dev filing conventions after judgment.
 
 ## Retire a finished or superseded node
 
-A thread at `Left: none` with no open linked due-item, or untouched 14
-days once anything that matters has moved → retire it: move any still-true
-gotcha or ruling into a live node, dry-run the delete, fix the listed nodes,
-then retire. Start with `destroy {"path": "memory/delete", "id": "me…", "dry_run": true}`; use
-each prefilled sentence-anchored edit to write the current truth. An inbound
-`supersedes` edge or `"superseded_by": "<full handle>"` supplies
-the successor (any kind). Live claims without one refuse retirement
-unless `"force": true`; dated history is listed but exempt.
+A thread at `Left: none` with no open linked due-item is ready for review.
+Preserve still-true claims and update dependent prose and links before retiring.
+
+```python
+destroy {"path": "memory/delete", "id": "me<old>", "replaced_by": "me<successor>"}
+```
+
+Omit `replaced_by` when there is no replacement memory. Retirement keeps tags
+and edges; restore with `memory/delete` and `restore=true`.
 
 ## A coined term is a taxon
 
@@ -112,7 +111,7 @@ A recalled node is wonky, inconsistent or unclear → first file
 a `create {"path": "gripe/put", "project": "memory", "link": "meN", "rel": "raises-concern-about", "text": "memory: <symptom>\nGoal: <goal>\nRoute: <query or link> -> meN said <claim>; <query or link> -> meM said <claim>"}`.
 Name every involved handle in the body and explicitly link each additional
 ref with `create {"path": "gripe/link", "id": "<G>", "target": "meM", "rel": "raises-concern-about"}`.
-Learned the truth with evidence → anchored `create {"path": "memory/edit", "reason": "misled: <evidence>"}` and full readback, following [[precis-memory-help]] "A recalled
+Learned the truth with evidence → anchored `create {"path": "memory/edit", "id": "me<N>", "old": "<wrong claim>", "new": "<correct claim and evidence>"}` and full readback, following [[precis-memory-help]] "A recalled
 memory misled me" and [[precis-fix-memory-gripe-help]]. Do not edit a
 human-origin node; hold and ask. Suspicion alone goes to the gardener, never
 a coder.
@@ -132,12 +131,11 @@ handles. One incident may need several narrative sections:
 Once the cause and fix are verified, compact the incident to a concise
 dated cause, the verified fix and any open uncertainty. Never invent a fix.
 Move still-true claims into gotchas or rulings before retiring the incident.
-The `compact` smell in `search {"t": "memory", "view": "smells", "under": "me<hub>"}` lists incidents past their 90-day expiry for review
-([[precis-gardener-memory-help]]); it never retires them. First examples: incident me564175, ruling me564176.
+Review incidents by searching `tags=['incident']`; preserve still-true claims and explicitly retire completed incident notes.
 
 ## See also
 
 - [[precis-gardener-memory-help]] — the live MCP gardening pass for periodic cleanup; [[reconsolidate]] is its repo-dev routing.
 - [[precis-memory-help]] — graph semantics, reconciliation policy, misled-me route.
 - [[precis-make-memory]] — extraction and batch recall for free text.
-- [[precis-fisheye-help]] — the fisheye read that sets the 4000-char gloss cap.
+- [[precis-fisheye-help]] — neighbourhood reads for reviewing linked claims.

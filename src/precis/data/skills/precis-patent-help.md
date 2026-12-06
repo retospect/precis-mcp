@@ -148,7 +148,6 @@ or memory as the source and the patent handle as the target.
 
 ```python
 create {"path": "paper/link", "id": "pa57", "target": "pt40", "rel": "cites"}
-create {"path": "memory/link", "id": "me88", "target": "pt40", "rel": "related-to"}
 ```
 
 ## Filter patents by tag
@@ -185,7 +184,7 @@ Patents are read-only — `patent/put` raises
 `Unsupported`. Park notes on a `memory` and link it to the patent:
 
 ```python
-create {"path": "memory/put", "text": "<note>", "link": "pt40", "rel": "cites"}
+create {"path": "memory/put", "text": "<note>"}
 ```
 
 ## See also

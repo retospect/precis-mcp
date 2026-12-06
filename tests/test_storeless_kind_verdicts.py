@@ -51,6 +51,8 @@ def test_stateless_boot_records_store_required_verdicts(
     # Compare core verdicts from both boot paths. Store-backed boot records
     # verdicts even when optional dependencies keep a kind from loading.
     monkeypatch.setattr("precis.dispatch._load_plugins", Mock())
+    # A mock store has no database to ask whether the copy has run.
+    monkeypatch.setattr("precis.content.is_copied", lambda store: False)
     store = Mock(spec=Store)
     store.embedding_dim.return_value = 3
     backed = boot(store=store, boot_writes=False)

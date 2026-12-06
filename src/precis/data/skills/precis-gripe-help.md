@@ -134,7 +134,7 @@ does not prevent filing, and the written story still supplies the goal.
 The gardener is the fixer for `project:memory`, never the coder lane.
 Triage judges project attribution; it does not send these gripes to a
 coder. Use [[precis-fix-memory-gripe-help]] to replay the routes, classify
-the disagreement, repair with an anchored `memory/edit` (`"reason": "misled: …"`) and
+the disagreement, repair with a unique anchored `memory/edit`, record the evidence in the gripe, and
 a read-back, and close or ask.
 
 ## Why was my gripe folded into another one?
@@ -963,7 +963,7 @@ No tag, relation or Goal/Route block is needed for this quick form. The
 triage tick classifies it, tags `project:memory`, links the memory with
 `raises-concern-about`, and the gardener fixes or declines it first on its
 next pass, closing it with a `resolved:` comment. Until then the
-memory's fisheye carries an `under review: gr<N> …` line. Use the full form below for route disagreements.
+gripe retains the review request and evidence. Use the full form below for route disagreements.
 
 The gardener reviews only the memories a marker line names:
 `fix: me<N> (<what is wrong>)` on a line of its own, in the gripe body or

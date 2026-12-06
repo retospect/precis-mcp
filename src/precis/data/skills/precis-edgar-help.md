@@ -130,8 +130,7 @@ section labels to answer "where does this 10-K discuss X?".
 ## Tag or cross-link a filing
 
 You can't — filings are read-only: `edgar/tag`, `edgar/link` and `edgar/put`
-all refuse (the `memory` link idiom below parks the edge on the other
-ref). The tags that *exist* are auto-applied at ingest — `form:<lower>`,
+all refuse. Record observations in a memory note with the filing address. The tags that *exist* are auto-applied at ingest — `form:<lower>`,
 `cik:<digits>`, `fiscal-year:<yyyy>` — and work as search filters:
 
 ```python
@@ -144,10 +143,10 @@ name / ticker / form live in `refs.meta`, not as tag rows.
 ## Write a note about a filing
 
 Filings are read-only — `edgar/put` raises `Unsupported`.
-Park notes on a `memory` and link it:
+Record the source address in a memory note:
 
 ```python
-create {"path": "memory/put", "text": "<note>", "link": "ed40", "rel": "cites"}
+create {"path": "memory/put", "text": "<note>\nSource: ed40; reviewed <UTC date>."}
 ```
 
 ## See also

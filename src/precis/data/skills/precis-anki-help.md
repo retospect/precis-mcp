@@ -89,7 +89,7 @@ download it.
 For conference prep, use a memory ref for a speaker or talk. Record the
 speaker's name and affiliation, the talk title, the event source and the
 direct portrait URL in the note. Pass the portrait URL as `args.image` when
-creating the card and link the memory with `link=` and `rel="derived-from"`.
+creating the card. Name the source memory handle in the card's context.
 Put the question you want to ask in the card text.
 
 ## Showing a card in chat

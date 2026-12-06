@@ -41,10 +41,10 @@ ref lands on `ref_events` (`view='log'`), the audit line a mass tag
 fold otherwise lacks:
 
 ```python
-create {"path": "memory/tag", "id": [172, 173], "remove": ["stale"], "reason": "folded into me77"}
+create {"path": "memory/tag", "id": [172, 173], "remove": ["stale"]}
 ```
 
-On a numeric-id kind (todo, gripe, memory, quest, …), open `view='log'`
+On a numeric-id kind with a log view (todo, gripe, quest, …), open `view='log'`
 and copy the `event_id` from the `agent/retagged` row into
 `"event_id": "<N>"` on the same get call. The JSON payload contains
 the full stored `reason`. If it spans pages, follow the emitted
@@ -60,7 +60,7 @@ meta moves through `<kind>/put` or `<kind>/edit` with `meta`.
 
 ```python
 create {"path": "todo/tag", "id": [158, 159], "add": ["STATUS:done"], "remove": ["STATUS:open"]}
-create {"path": "memory/tag", "id": [172, 173], "remove": ["stale"], "reason": "folded into me77"}
+create {"path": "memory/tag", "id": [172, 173], "remove": ["stale"]}
 create {"path": "paper/tag", "id": ["pa1190", "dynamat26", 160060], "add": ["aixmat-2026"], "reason": "conference reading list"}
 
 create {"path": "anki/tag", "id": [204, 205], "add": ["deck-aixmat-2026"], "remove": ["deck-ml-potentials"]}
@@ -98,7 +98,7 @@ and `prio=4` are as valid as `PRIO:high`. The value is stored in the
 `prio` column, not as a tag row — so a `tags=['PRIO:...']` search
 filter matches nothing; read it back with `"sort": "prio"` on a
 queryless workflow-kind search. Job takes `prio=` (the same column)
-but refuses a `PRIO:` tag; memory has no priority axis.
+but refuses a `PRIO:` tag. Memory tags use explicit names and registered namespace rules.
 
 Pair `add=` + `remove=` in one call to flip state cleanly. With
 closed UPPERCASE prefixes the explicit `remove=` is belt-and-braces
@@ -133,8 +133,7 @@ create {"path": "todo/put", "text": "Review section 3 of abazari2024design.", "t
 Closed prefixes are gated per kind (e.g. `STATUS:` on workflow
 kinds, `SRC:`/`CACHE:` on provenance kinds). The matrix lives in
 `precis-tags`; the error names the offending axis. Quick orientation:
-`memory`'s `SPACE:`/`MOVE:` are the only closed axes
-(`DREAM:`/`STALE:` are system-set); `web`/`perplexity-*`/`websearch`/
+`memory` uses explicit tag names with system-owned tags guarded; `web`/`perplexity-*`/`websearch`/
 `youtube` take `CACHE:`+`WATCH:`; `anki`/`conv`/`oracle`/`skill` have
 no closed axes (open tags only); `python`/`calc`/`math` don't support
 `tag` at all.

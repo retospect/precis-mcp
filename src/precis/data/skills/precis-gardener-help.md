@@ -56,23 +56,12 @@ run ids) for a judge to verify.
 - **merge** — same-kind node pairs that look like one term minted twice.
   Taxon pairs with a dimension clash (different `dimension_kind`, or both
   `si` with different `si_vector`) are never candidates: different units are
-  not dupes. A memory pair is judged on its body, never its title.
+  not dupes.
 - **paper-identity** — duplicate papers with equal normalized titles. Never
   a candidate when the DOIs differ, years are more than one apart, or
   first-author surnames differ; that first-author check only nominates,
   never settles. The identity gate settles or closes most pairs without
   a human ruling — see the paper-identity section below.
-- **memory** — memory-body smells (dangling mentions of retired handles,
-  thread shape, anchor rot and more). Null replacement text needs
-  evaluation; it is never a deletion instruction. Detail:
-  [[precis-gardener-memory-help]].
-- **memory-change** — selects `source_drift` and `entity_claim_stale` for
-  the recurring gardener after a consumer-off trial. The existing `memory`
-  pass covers `anchor_rot`.
-- **memory-review** — opt-in, proposal-only checks on live memory bodies.
-  Its remaining detectors (`review_due`, `title_shape`, `negative_undated`,
-  `notation` and `restated_claim`) stay off the cadence pending gr732278.
-  See [[precis-gardener-memory-help]] for the detector details.
 - **relink** — a `taxon` reaching no start node gets a `specialises`-edge
   proposal naming the nearest start node as candidate parent, only when that
   parent sits past the `+recall` distance floor: inside it the index already
@@ -138,15 +127,11 @@ decides freshness (a backdated review stays old).
 **Review coverage.** `get {"path": "taxon/get", "id": "/coverage", "days": 30}` reports per kind: live refs, the share considered in
 the window on their current sha, and the breakdown by reviewing model.
 
-## When was a memory last gardened?
+## Review a memory's current revision
 
-There is no per-memory `last_gardened_at`. A clean scan leaves no per-node
-trace, so nothing proves a memory's last scan time. Review currency is a
-`consider` trust act on the current content (`expected_sha` matching,
-`trust_confidence='considered'`, review date from the `kg-review` stamp);
-a proposal alone is not a completed review. An applied decision records an
-actual change; a merge also names loser and winner. Content changes
-invalidate review currency.
+Read its full prose, metadata and evidence. The metadata hash can guard an
+anchored edit through `expect`; the history view shows recorded changes.
+Record the review evidence and verdict in the owning gripe or task.
 
 ## Audit a merge
 
@@ -159,7 +144,7 @@ doors close that gap:
   loser → survivor handles, verdict, proposed/decided times, the
   proposal's title/rationale/evidence, and `undone` (the merge was
   reversed).
-- `get {"path": "memory/get", "id": "<loser handle>", "view": "retired"}` (the loser's own kind) — the
+- `get {"path": "finding/get", "id": "<loser handle>", "view": "retired"}` (the loser's own kind) — the
   tombstone itself, never the redirect: remaining identifiers, its own
   body chunks (count + first chunk), the links the merge repointed
   (the `meta.garden_merge` reversal record), `superseded_by`, and the
@@ -245,8 +230,8 @@ edges), and an approved relink mints one structural edge.
 
 For a `project:memory` reader complaint, use
 [[precis-fix-memory-gripe-help]]: replay its routes, classify the
-disagreement, repair with an anchored `memory/edit` (`reason='misled: …'`) and a
-read-back, then replay before closing.
+disagreement, repair with a unique anchored `memory/edit` and a full
+read-back, then replay before closing. Record the investigation in the gripe.
 
 Treat `verdict='proposed'` rows as pending evidence, not truth. Do not
 apply a proposal's payload by hand: the merge bookkeeping is what makes

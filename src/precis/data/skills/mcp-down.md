@@ -46,18 +46,16 @@ failed — the write may have committed anyway. Check-then-refile:
 - Once the connection is back, `search` for each one — did it land?
   Re-file only the missing ones; a write you have not checked is never
   reissued blind.
-- If the original create call carried `idem_key`, re-send it with the SAME
-  key — the server returns the first write's ref instead of minting a
-  duplicate. A fresh key cannot dedupe an earlier write; on an unkeyed
-  original it only makes the re-file's own retry safe, which is why
-  the search comes first.
-- Prefer an anchored `memory/edit` with `find` over a blind append — it refuses on
+- For a kind that accepts `idem_key`, reuse the original key when
+  retrying. For memory, inspect search results and re-file only a
+  confirmed missing claim.
+- Prefer an anchored `memory/edit` with a unique exact `old` passage — it refuses on
   zero matches, so a wrong retry is a no-op, not a duplicate.
 
 ```python
 search {"t": "memory", "q": "<the write's first line>"}   # did it land?
 create {"path": "todo/put", "text": "<the todo>", "idem_key": "outage-2026-11-13:2"}  # the original key if it had one
-create {"path": "memory/edit", "id": "me123456", "find": "<anchored text>", "text": "<replacement>"}
+create {"path": "memory/edit", "id": "me123456", "old": "<anchored text>", "new": "<replacement>"}
 ```
 
 The check-then-refile list is [[precis-gripe-help]] "When precis stops

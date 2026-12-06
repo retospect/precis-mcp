@@ -2,12 +2,12 @@
 id: precis-spec-consume-help
 family: work
 title: precis — reading a spec and how its consumers use it
-summary: how to read a specification in graph memory (toc, fisheye, plan tree) and how the slicer, the ready agent and a builder each consume it; the format, writer procedure, prune pass and retirement stay in precis-spec-help
+summary: how to read a specification in graph memory (index, fisheye, plan tree) and how the slicer, the ready agent and a builder each consume it; the format, writer procedure, prune pass and retirement stay in precis-spec-help
 answers:
   - how do I read a spec, and how do the slicer, ready agent and builder each consume it?
   - how do I list every spec root in the graph?
   - what does the ready agent check before it offers a leaf to the factory?
-applies-to: memory/get, search {"t": "memory", "tags": ["spec:*"], "view": "toc"}, todo/get, todo/tag, todo/put
+applies-to: memory/get, search {"t": "memory", "tags": ["spec:*"], "view": "index"}, todo/get, todo/tag, todo/put
 tags: [workflow]
 kinds: [memory, todo]
 status: active
@@ -21,24 +21,19 @@ how each consumer uses it.
 
 ## How do I read a spec?
 
-1. `get {"path": "memory/get", "id": "<spec root>", "view": "toc"}` — the generated
-   outline: the whole subtree as an indented tree with keywords,
-   ordered by `meta.order` then handle-mention position in the body
-   (`"depth": 2` collapses below a level with counts).
-   `search {"t": "memory", "tags": ["spec:*"], "view": "toc"}` lists every
-   spec root across the graph (gr631890).
-2. `get {"path": "memory/get", "id": "<spec root>", "extent": "fisheye"}` for the root
-   body, then `get` each section in the TOC's order. Use `fisheye+1hop`
-   when you need a section's evidence and rulings ring; the extent
-   ladder is [[precis-fisheye-help]].
-3. For execution state, cross to the plan: `get {"path": "todo/get", "id": "<plan root>", "view": "tree"}` shows the slices, their STATUS, leases and
-   `blocked-by` sequence.
+1. Search for spec roots with `search {"t": "memory", "tags": ["spec:*"], "view": "index"}`.
+2. Read the root with `get {"path": "memory/get", "id": "<spec root>", "view": "fisheye", "depth": 2}`.
+   Inspect `view='links'` for its sections, then read the selected section handles in full.
+   Use `search {"t": "memory", "under": "<spec root>", "view": "index", "limit": 100}`
+   and follow pagination to list the subtree. See [[precis-fisheye-help]].
+3. Read the plan todo named in the root body with `get {"path": "todo/get", "id": "<plan root>", "view": "tree"}`
+   for slices, STATUS, leases and `blocked-by` sequence.
 
 ## How do the slicer, the ready agent and a builder each consume a spec?
 
 - **Slicer** — reads the spec root plus its sections, then cuts slice
   todos under the plan root: one slice per section or feature, each
-  serving its feature node and pointing at the section's normative
+  naming its feature node in the body and pointing at the section's normative
   acceptance contract, sequenced with `blocked-by` edges
   (`precis-spec-help~6`). A slice whose diff adds a migration
   (`src/<pkg>/migrations/NNNN_*.sql`) also gets the squawk rules verbatim
@@ -70,6 +65,7 @@ how each consumer uses it.
 ## See also
 
 - [[precis-spec-help]] — the spec-in-memory format
-- [[precis-fisheye-help]] — the extent ladder for reading
+- [[precis-fisheye-help]] — neighbourhood views for reading
 - [[precis-todo-tree-help]] — plan roots, slices, blocked-by, leases
 - [[precis-work-help]] — claiming slices, the work view
+- [[precis-user-queue-help]] — decisions that need a person's answer

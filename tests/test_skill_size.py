@@ -60,7 +60,6 @@ _ALLOWLIST: dict[str, str] = {
         "precis-finding-help",
         "precis-gripe-help",
         "precis-measure-help",
-        "precis-memory-help",
         "precis-nanopub-help",
         "precis-overview",
         "precis-paper-help",

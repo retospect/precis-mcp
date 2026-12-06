@@ -206,7 +206,17 @@ def _gate_findings(text: str, name: str) -> list[str]:
     ]
 
 
-def test_skill_examples_survive_the_verb_gates() -> None:
+@pytest.fixture
+def _core_memory_examples(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    from precis.mcpd.host import get_host
+
+    monkeypatch.setenv("PRECIS_CORE_KINDS", "memory")
+    get_host.cache_clear()
+    yield
+    get_host.cache_clear()
+
+
+def test_skill_examples_survive_the_verb_gates(_core_memory_examples: None) -> None:
     """Every call in a shipped skill must name a path and arguments the host
     resolves, and no call may be left in the old form."""
     findings: list[str] = []
@@ -217,6 +227,19 @@ def test_skill_examples_survive_the_verb_gates() -> None:
         f"({len(findings)} finding(s); mark deliberate counter-examples "
         "`# rejected`):\n" + "\n".join(findings)
     )
+
+
+def test_core_memory_audit_preserves_supplied_null_without_wrapper_defaults(
+    _core_memory_examples: None,
+) -> None:
+    from precis.skill_audit import Recorder, dry_run
+
+    recorder = Recorder()
+    body, failed = dry_run(
+        "get", {"path": "memory/get", "id": "me1", "mark": None}, recorder
+    )
+    assert not failed, body
+    assert recorder.calls == [("get", "memory", {"id": "me1", "mark": None})]
 
 
 def test_gate_flags_an_unknown_path() -> None:

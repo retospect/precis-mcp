@@ -134,6 +134,20 @@ wins over incidental env presence.
 See `precis-kinds-disabled-help` (agent-facing skill) for the
 operator workflow.
 
+## Copied databases
+
+Boot reads copy completion through `precis.content.is_copied`, using
+`precis.port.runner.Runner.copied` and the existing step ledger reader.
+A missing ledger means the database has not been copied. A completed copy
+freezes the old content tables: the gate refuses a handler whose
+`KindSpec.uses_legacy_content` is true unless `core_kind_for` selects it.
+The flag defaults to true, including for plugins; only handlers verified
+to avoid the old content tables declare false. The verdict is
+`Loadability(kind, False, "not on the new layout yet")`, shown once per
+kind in `Kinds unavailable:`. Lazy construction uses the same boot verdict.
+Untyped reads and searches use selected core handlers and refuse unavailable
+kinds before legacy address, facet or search resolution.
+
 ## References
 
 - `src/precis/kind_gate.py` — `parse_disabled`, `Loadability`,

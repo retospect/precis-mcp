@@ -26,6 +26,8 @@ def _file_id(path: Path) -> str:
 class _ResolutionOnly(DryCall):
     """Stop once the bound wrapper forwards. Handler routing has its own tests."""
 
+    supplied: frozenset[str] | None = None
+
     def verb(self, verb: str, kind: str, /, **flat: Any) -> str:
         return "ok"
 
@@ -65,8 +67,16 @@ def _problems(
             yield f"{where}:{line}: {shown} — {reason}"
 
 
+@pytest.fixture
+def _core_memory_surface(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("PRECIS_CORE_KINDS", "memory")
+    get_host.cache_clear()
+    yield
+    get_host.cache_clear()
+
+
 @pytest.mark.parametrize("path", skill_files(), ids=_file_id)
-def test_skill_examples_resolve(path: Path) -> None:
+def test_skill_examples_resolve(path: Path, _core_memory_surface: None) -> None:
     problems = list(_problems(path.read_text(encoding="utf-8"), _file_id(path)))
     assert not problems, "\n" + "\n".join(problems)
 

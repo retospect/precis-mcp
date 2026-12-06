@@ -75,14 +75,14 @@ hits to one folder's live subtree — id, `folder:N`, `fo<N>` handle, or
 name — and forces the cross-kind fan-out (`precis-folder-help`).
 `under=` picks the tree by target: a taxon (`tn42`, `technique/afm`, or a
 list) selects its `instance-of` members (next section); any other handle
-(`"under": "me5"`) restricts hits to that ref's `part-of` subtree
-(`"depth": 1` keeps direct members only). Combines with `q=`/`tags=`;
+(`"under": "me5"`) restricts hits to that ref's `part-of` subtree.
+For memory, use `parent` to select direct children. Combines with `q` and `tags`;
 without `q=` memory hits list newest-first. Todo and taxon keep their
 own `under=` meanings (todo subtree, concept descendants).
 For a creation-time window on the default queryless memory listing, use
 `search {"t": "memory", "tags": ["project:x"], "since": "2026-11-17", "until": "2026-11-18"}`. The lower bound is inclusive and the upper bound
-is exclusive. Either bound may be omitted. Bounds accept ISO dates,
-timestamps, or relative spans such as `'7d'`.
+is exclusive. Either bound may be omitted. Memory bounds accept ISO dates
+or timestamps, labelled with a UTC offset where applicable.
 `angle=`/`like=`/`n=` run the diverse-cone salience spray seeded from a ref
 handle or `q=` — `search {"angle": 0.5, "like": "quest:164903", "n": 8}`. A bare `"n": 5` with no
 spray trigger is refused. Omit `t` for
@@ -145,7 +145,7 @@ Pin it with `mode=` when you know better:
 | `'hybrid'` *(default)* | Lexical + semantic, fused into one order. | General recall — concepts *and* keywords. |
 | `'lexical'` | Full-text match only; no embedding. | You know the **exact string** — an identifier, acronym, surname, code token, a numeric like `1.523 eV`, or an exact phrase. Embeddings blur these; lexical is precise and deterministic. Also the honest tool when the embedder is down (hybrid silently degrades to this anyway). |
 | `'semantic'` | Embedding-similarity match only. | Pure conceptual / paraphrase recall where the wording won't match but the meaning does. No embedder wired → degrades to lexical; an embedding error in single-kind search triggers one hybrid retry. The response reports embedding recovery or labels the lexical-only fallback `semantic leg skipped`. Retry the semantic call for vector coverage before concluding a match is absent. A capacity failure can supply a retry window. |
-| `'verbatim'` | Matches chunks containing **all** query words as extracted keywords, or the whole query as a contiguous, case-insensitive substring. The phrase check scans an explicit ref scope or the `memory` corpus directly. Otherwise it checks the newest 1,000 live TSV (full-text index) candidates. Embedder-independent, newest chunk first. | Find exact phrases that keyword extraction may have missed. Keyword matches can contain the terms apart. Use `literal` to confirm the phrase itself. Empty query returns nothing. |
+| `'verbatim'` | Matches chunks containing **all** query words as extracted keywords, or the whole query as a contiguous, case-insensitive substring. The phrase check scans an explicit ref scope. Otherwise it checks the newest 1,000 live TSV (full-text index) candidates. Embedder-independent, newest chunk first. | Find exact phrases that keyword extraction may have missed. Keyword matches can contain the terms apart. Use `literal` to confirm the phrase itself. Empty query returns nothing. |
 | `'literal'` | Exact substring match over the chunk text itself (case-insensitive; `%`/`_` are data, not wildcards). Newest chunk first. | The "is this exact string still anywhere" hunt — a filename like `./src/app/config.py`, a flag spelling, a sha, a quoted phrase. `get` with `id` and `q` is the same literal check scoped to one node. |
 
 Searching `skill` refuses `mode='literal'`. Use `mode='verbatim'` there
@@ -345,8 +345,8 @@ descendants, one node only.
 ## My query uses TOF but the text says turnover frequency
 
 ```python
-search {"t": "memory", "q": "TOF", "canon": true}
-search {"t": "memory", "q": "PEMFC durability", "canon": true}  # 4+ chars inside a longer q
+search {"t": "finding", "q": "TOF", "canon": true}
+search {"t": "finding", "q": "PEMFC durability", "canon": true}  # 4+ chars inside a longer q
 ```
 
 `canon=True` (off by default) looks each query word and adjacent word pair up
@@ -401,60 +401,12 @@ through the printed `"offset": "<N>"` call. See [[precis-gripe-help]].
 tail. An explicit `page_size=` shows the full bounded set; `mode='verbatim'`
 is never trimmed.
 
-## Rank memory reads and body size (view='reads')
+## Search memories by words or meaning
 
-```python
-search {"t": "memory", "view": "reads"}
-search {"t": "memory", "view": "reads", "sort": "score", "space": "repo-dev", "min_reads": 10, "min_chars": 4000, "page": 1, "page_size": 25}
-search {"t": "memory", "view": "reads", "sort": "size", "space": "untagged"}
-```
-
-This inventory includes every live memory across all spaces, untagged memories
-included. Rows show handle, title, SPACE tag or `untagged`, `n_agent`, `n_human`,
-`first_read_at`, `last_read_at` (UTC), and `body_chars`. Counters are lifetime
-totals, not a time window; neither the listing nor its row rendering counts
-as a read. Unread rows show zeros and `-` timestamps.
-
-Sort descending by `reads` (agent + human, default), `size` (live body
-characters), or `score` (reads × body characters); equal values sort by
-ascending ref id. `space` accepts `repo-dev` or `SPACE:repo-dev`, or `untagged`
-for no active SPACE tag. Omit it for all spaces; `tags=` also narrows.
-`min_chars`/`min_reads` are inclusive nonnegative integers. Unlike ranked
-text search, this view paginates: `"page": 2, "page_size": 25` or the
-printed next call. Page numbering starts at 1; page size defaults to 10 and
-is at most 100. Omit `q=` (blank and `'*'` also work); text queries,
-`mode=`, `scope=`, `status=` and date windows are refused.
-Oversized pages refuse with a smaller-page restart call, preserving filters;
-one oversized row requires a larger result byte budget.
-
-## Why are some memory hits omitted?
-## Weak memory matches leave the default result
-## The `weak match(es) omitted` line
-
-`search {"t": "memory"}` omits a hit that sits well behind the best
-candidate on embedding distance *and* that no lexical leg corroborated.
-Shown hits print that distance (`(0.21)`) in place of the opaque rank. The
-result ends with a count and a targeted alternative:
-
-```text
-── N weak match(es) omitted (distance > 0.25, gap cut); refine q= or use view='ids' for the complete top-N handle list ──
-```
-
-All-weak results say `no strong match` ahead of the same line. A
-partial-term (OR) lexical match counts as corroboration, so a long query is
-never judged on distance alone. Numeric body-search renderers show the omission
-line; paper, patent and web retain their own single-kind rendering.
-
-`search {"t": "memory", "view": "index"}` (the session-start recall shape)
-applies the same boundary as a hard cut with no hint. The omission applies to the
-default hybrid mode only: `mode='semantic'` and `mode='lexical'` never
-omit.
-
-Cross-kind search (`t` left out, `"*"` or a kind list) drops weak semantic matches
-before the merge, so a kind with no real match contributes nothing — the
-per-kind count line is real matches, not `min(k, page_size)`; the weak-hit
-omission additionally trims uncorroborated hits on kinds that apply it. A
-search of one kind (`"t": "paper"`, `"patent"` or `"web"`) does not omit.
+Memory modes are `words`, `meaning` and `both` (aliases: `lexical`,
+`semantic`, `hybrid`). Views are `index`, `summary`, `keywords` and `full`.
+Use `limit` and `offset` for pages. Memory selection and ranking come from
+the search engine; see [[precis-memory-help]] for the accepted filters.
 
 ## Filter search results by tag
 ## Find refs tagged with topic:X
@@ -513,15 +465,6 @@ prefer no-`q` when you want the whole set. When chunk search retries with any
 word (3+ words, or 2+ within a ref) and any title leg also has no strict
 matches, the header marks `q ran as ANY` and suggests a shorter query or a
 quoted phrase.
-Unscoped `memory` search never retries with any word on the rendered
-views: it returns the strict result plus "No lexical match contains all query
-words. Try 1–2 distinctive words or quote a shorter phrase." Retry with a
-shorter query. A bare-digit memory `q` (`q='199973'`) or a full handle
-(`q='me199973'`) matches as a substring of the chunk text in lexical, hybrid and
-verbatim modes, so it finds `[me199973]` and `memory:me199973` body citations. The machine recall paths (`view='index'`, the cross-kind
-stream) keep the any-word retry — no human reads the hint there, and a
-paraphrase must still recall.
-
 Some kinds fold a **default status** into this: `gripe` defaults to
 `status='open'` (live — every non-terminal STATUS; `tags=['STATUS:open']`
 pins the literal set) and `finding` to `STATUS:established` when you pass
@@ -534,7 +477,7 @@ exclusion is the multi-value form.
 ## Count and facet a filtered search (view='count')
 ## How many X are there? Group jobs/gripes/todos by status or tag
 
-On numeric-ref kinds (job, gripe, todo, memory, quest, …) `view='count'`
+On numeric-ref kinds (job, gripe, todo, quest, …) `view='count'`
 returns the **total** matching the same filters — no hit rows — and
 `"group_by": "<group_by>"` adds facet counts:
 
@@ -617,7 +560,7 @@ running it — mode, embedder, the vector index and *why*, the lexical leg,
 the caps. Use it to tell a slow search (global fallback) from a wrong one:
 
 ```python
-search {"t": "memory", "q": "deploy", "view": "plan"}   # one kind
+search {"t": "memory", "q": "deploy", "view": "summary", "limit": 20}
 search {"view": "plan"}                              # every fanned-out kind
 ```
 
@@ -849,24 +792,8 @@ hidden by your scope — pass
 quests stay live, abandoned ones don't; alerts read history via
 `alert-state:` (`status='resolved'`).
 
-## Search several memory questions in one call
+## Search independent memory questions
 
-Send the searches as one `{"calls": [...]}` request, each call a full
-search of its own. Every call runs on its own and the answers come back
-in the order sent, each under its number `[1]`, `[2]`, … after a header that counts
-the failures; a failed call does not stop or undo the others, and the rankings
-are never fused. A shared option (`tags`, `mode`) is written in every
-call that needs it.
-
-```
-search {"calls": [{"t": "memory", "q": "Jane", "tags": ["SPACE:repo-dev"], "mode": "lexical"}, {"t": "memory", "q": "Bill", "tags": ["SPACE:repo-dev"], "mode": "lexical", "page_size": 3}]}
-```
-
-Keep `tags` with the SPACE restriction in every call. If the answers together
-pass the batch budget, a later call's answer is replaced by `(omitted: the batch
-answer budget was reached; send this call alone)`: lower `page_size` or send
-that call alone. A call that is not valid is refused in its own answer.
-
-For value updates, search the subject/property ("Bill dog colour") so an
-existing conflicting value can surface. Whole-sentence search for only the
-proposed value can miss it. Reconciliation: `precis-make-memory`.
+Issue one memory search per question, using `limit` and `offset` for each
+result set. Read plausible hits in full before reconciling a claim; see
+[[precis-make-memory]].

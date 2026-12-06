@@ -1900,6 +1900,15 @@ def _slice_request_refusal(request: Any, ctx: Context) -> str | None:
     if grant_scope == "triage" and any(
         verb in slice_reader_scope._WRITE_VERBS for verb, _ in calls
     ):
+        if getattr(getattr(core._get_runtime(), "hub", None), "copied_database", False):
+            from precis.errors import Denied
+
+            return core._get_runtime().render_error(
+                Denied(
+                    "slice write grants: not on the new layout yet",
+                    next="use a credential with current content write permissions",
+                )
+            )
         fixes = slice_reader_scope.fixes_targets(
             getattr(core._get_runtime(), "store", None), refs
         )

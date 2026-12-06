@@ -72,7 +72,7 @@ and mermaid positions it. Don't try to place things; shape the graph.
 ## Bind nodes to the chunks they depict (the `links` field)
 
 A node can be **bound to the chunk it depicts** — a `dc…` draft chunk, a `pc…`
-paper chunk, a `me…` memory. When you edit, the prepared context shows each
+paper chunk. When you edit, the prepared context shows each
 bound node *next to the linked source text*, so you can build the diagram
 faithfully from the descriptions.
 
@@ -82,7 +82,7 @@ timeline, xychart, quadrant, gantt, pie, C4, Sankey and block diagrams.
 - The node's stable **id is the anchor**. The binding lives in the graph, not
   the source — you add nothing to the mermaid text.
 - Declare bindings in your reply's **`links`** field: a list of
-  `{"element": "<a node id>", "target": "<dc…/pc…/me… handle>", "relation":
+  `{"element": "<a node id>", "target": "<dc…/pc… handle>", "relation":
   "depicts"}`. The list is the **complete desired set** — it replaces the
   current bindings. **Omit `links`** to leave them unchanged; send `[]` to
   clear them.

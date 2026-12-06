@@ -1,4 +1,4 @@
-"""A memory-review todo has a named fallback when the python kind is off (gr667983)."""
+"""Memory reviews disclose missing evidence and verify any resulting edits."""
 
 from tests._skill_roots import skill_path
 
@@ -26,16 +26,16 @@ def test_python_off_names_the_fallback() -> None:
         assert phrase in section
 
 
-def test_python_off_review_records_no_stamp() -> None:
+def test_python_off_review_discloses_the_gap_and_checks_edits() -> None:
     """Agreement between memories is weaker evidence than the repo check;
-    the section must state which kg-review verdict such a review records so
-    the `ok` stamp does not read as allowed on it by default."""
+    the closing comment records that limit, and edits require evidence
+    followed by readback and replay of the recall route."""
     section = _section()
     for phrase in (
         "corroboration, not a repo check",
-        "records no `kg-review` verdict, neither `ok` nor `fixed`",
-        "Skip step 2",
-        "step 2 was skipped because the repo check could not run",
-        '"reason": "repo-check-unavailable: <why>"',
+        "State in the closing comment that the repo check was not run and why",
+        "Apply evidence-backed anchored edits only",
+        "read back the memory",
+        "repeat the original recall route",
     ):
         assert phrase in section

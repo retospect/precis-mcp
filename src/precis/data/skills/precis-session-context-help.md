@@ -96,7 +96,7 @@ auto-tagging would corrupt the shared store.
 
 ## Why didn't my tag add get the defaults?
 
-`create {"path": "memory/tag", "id": "<id>", "add": ["<tag>"]}` (any note-like kind) does **not** mutate the
+`create {"path": "todo/tag", "id": "<id>", "add": ["<tag>"]}` (any note-like kind) does **not** mutate the
 caller's set. The response suggests:
 
 ```text
@@ -105,7 +105,7 @@ caller's set. The response suggests:
 
 Re-issue with the merged set if you want the defaults applied.
 
-A default tag removed via `create {"path": "memory/tag", "id": "<id>", "remove": ["<tag>"]}` will be re-added on
+A default tag removed via `create {"path": "todo/tag", "id": "<id>", "remove": ["<tag>"]}` will be re-added on
 the next `put`.
 
 ## What does the `workspace` tag mean on a file?

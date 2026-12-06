@@ -429,6 +429,7 @@ class Recorder:
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, str | None, dict[str, Any]]] = []
+        self.supplied: frozenset[str] | None = None
 
     def verb(self, verb: str, kind: str | None, /, **flat: Any) -> str:
         self.calls.append((verb, kind, dict(flat)))
@@ -477,6 +478,8 @@ def resolve_item(host: Host, tool: str, item: Mapping[str, Any], call: _Call) ->
     # arguments. Precis verbs forward to the call.
     if bound.action.name not in LEGACY_VERBS:
         return "ok"
+    if isinstance(call, Recorder):
+        call.supplied = frozenset(bound.params)
     return bound.run(call)
 
 

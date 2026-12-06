@@ -27,8 +27,8 @@ it and materialises a `cites` graph edge from the draft to the paper.
 So drafts surface
 here in "who cites this paper" alongside `citation` records —
 citations are to the literature, and a draft pointing at a paper chunk
-is exactly that. (A draft pointing at a memory or another draft via
-`[me<id>]`/`[dc<id>]` is a `related-to` **link**, not a citation, and
+is exactly that. (A draft pointing at another draft via
+`[dc<id>]` is a `related-to` **link**, not a citation, and
 never appears in a bibliography.)
 
 A **whole-record cite** works the same way on the read side: a draft

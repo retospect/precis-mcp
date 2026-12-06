@@ -28,8 +28,7 @@ completeness.
 
 Exploratory memory navigation follows the one canonical procedure:
 [[precis-fisheye-help]] § "The second hop". It fires on exploration, not
-on every memory read: an explicit narrow request stays narrow and adds no
-`+recall`. This is agent guidance, not a runtime default; gr564250 is
+on every memory read: an explicit narrow request stays narrow. This is agent guidance, not a runtime default; gr564250 is
 wontfix — two-hop browsing was accepted as sufficient, so do not
 reopen three-hop search to implement the preference.
 
@@ -38,7 +37,7 @@ reopen three-hop search to implement the preference.
 | Goal | Skill |
 |---|---|
 | Find the right procedure | [[precis-search-help]] § "Find the right skill for a task" |
-| Read a focused object and its context | [[precis-fisheye-help]] § "One door" |
+| Read a focused object and its context | [[precis-fisheye-help]] § "Choose the neighbourhood door" |
 
 ## See also
 

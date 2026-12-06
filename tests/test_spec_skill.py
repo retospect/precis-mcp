@@ -41,7 +41,7 @@ _REQUIRED_MARKERS = (
     "Spec: <slug>: <purpose>",  # spec root title form (me568163)
     "3500",  # section size guidance (me568164, me568167)
     "Feature: <name>",  # feature node title (me568165)
-    "plan-of",  # one plan root todo per spec (me568166)
+    "naming its spec root in the body",  # one plan root todo per spec
     "blocked-by",  # slice sequencing (me568166)
     "40 direct members",  # sub-hub size rule (me568167)
     "llm_tier",  # parented put guard (me568166)

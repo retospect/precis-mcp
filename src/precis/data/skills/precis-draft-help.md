@@ -165,7 +165,7 @@ Affiliation | ROR`, posting to `/drafts/<slug>/authors`.
 
 ## Record a chunk's provenance
 
-`create {"path": "draft/link", "id": "dc<N>", "target": "memory:me<N>", "rel": "derived-from"}`
+`create {"path": "draft/link", "id": "dc<N>", "target": "dc<M>", "rel": "derived-from"}`
 starts the edge at that chunk; `mode='remove'` drops it. `id` must be a
 live chunk handle (a slug is refused).
 

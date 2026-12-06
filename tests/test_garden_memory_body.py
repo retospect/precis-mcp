@@ -295,7 +295,7 @@ def test_structural_prompt_keeps_the_legacy_title_key() -> None:
 
 
 def test_memory_prompt_version_covers_the_checklist() -> None:
-    assert MEMORY_PROMPT_VERSION == "garden-propose.memory.v6"
+    assert MEMORY_PROMPT_VERSION == "garden-propose.memory.v7"
     assert MEMORY_PROMPT_VERSION != PROMPT_VERSION
 
 

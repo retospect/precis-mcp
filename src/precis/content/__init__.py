@@ -28,8 +28,8 @@ Content.find, while kind hooks render its projections. Query counts refuse
 because Content counts ignore q; missing meaning search is disclosed rather
 than silently accepted. Shared tag, link and retirement doors retain
 the caller's transaction. Retirement keeps tags and edges for restoration;
-it does not scan prose or migrate edges to a successor. Link rendering reads
-the installation registry here because Content has no registry-list method.
+it does not scan prose or migrate edges to a successor. Link rendering uses
+Content's public link registry reader.
 Successors stay within the owning kind because its get door follows and
 renders them through that kind's hooks.
 
@@ -55,11 +55,21 @@ Shared enrichment and garden queues pause as a whole: reclaim and cross-kind
 edges can still contain pre-cutover memories, so filtering new candidates
 alone would leave a stale write path. These queues return only after their
 maintenance wrappers move to Content. The empty switch preserves old paths.
+
+Boot reads the copy ledger once. A completed copy freezes the old content
+tables: handlers using them stay unavailable until their core implementation
+is selected. KindSpec defaults to requiring this gate because numeric and
+codeless kinds can both persist content. Runtime uses the same boot verdict
+to keep untyped requests out of legacy resolution and search helpers.
+Namespace exemptions read current core tags; write scopes backed by old
+task grants refuse before inspecting those grants.
 """
 
 from __future__ import annotations
 
+import logging
 import os
+import time
 from collections.abc import Sequence
 from importlib.resources import files
 from typing import Any
@@ -68,7 +78,12 @@ from mcp_dispatch_pg import Content, Module
 from psycopg import Connection
 
 from precis.config import load_config
-from precis.embedder import Embedder, RemoteEmbedder, make_embedder_from_config
+from precis.embedder import (
+    Embedder,
+    EmbedderUnavailable,
+    RemoteEmbedder,
+    make_embedder_from_config,
+)
 
 MODULE = Module("precis_content", files(__package__).joinpath("migrations"))
 
@@ -130,6 +145,26 @@ def stood_down(kind: str, feature: str) -> str | None:
     return None
 
 
+def is_copied(store: Any) -> bool:
+    """Read copy completion once for a hub, using the copy runner's ledger."""
+    if store is None:
+        return False
+    from psycopg.errors import InsufficientPrivilege
+
+    from precis.port.runner import Runner
+
+    try:
+        with store.pool.connection() as connection, connection.transaction():
+            return Runner().copied(connection)
+    except InsufficientPrivilege as error:
+        # A ledger that exists but cannot be read must stop the boot: treating
+        # it as absent would serve the old tables of a copied database.
+        raise RuntimeError(
+            "This role cannot read the copy ledger port.step. Run `precis migrate` "
+            "as the owner of the tables; it grants the service roles that read."
+        ) from error
+
+
 def put_system(hub: Any, text: str, **kwargs: Any) -> int:
     """Share system-writer selection between legacy and Content handlers."""
     handler = hub.sibling("memory")
@@ -138,15 +173,11 @@ def put_system(hub: Any, text: str, **kwargs: Any) -> int:
 
 
 def link_types(content: Content) -> dict[str, tuple[str | None, bool]]:
-    """Read inverse names and symmetry until Content offers registry discovery.
+    """Read inverse names and symmetry through Content's public registry."""
+    return {row.slug: (row.inverse, row.symmetrical) for row in content.link_types()}
 
-    Keep the sole private connection access here, on the request's borrowed
-    connection, so handlers contain no SQL and see the installation's registry.
-    """
-    rows = content._connection.execute(
-        "SELECT slug, inverse, symmetrical FROM core.link_type ORDER BY slug"
-    ).fetchall()
-    return {slug: (inverse, symmetrical) for slug, inverse, symmetrical in rows}
+
+_log = logging.getLogger(__name__)
 
 
 class EmbedderAdapter:
@@ -163,24 +194,52 @@ class EmbedderAdapter:
         return self._embedder.embed(texts)
 
 
+#: Seconds an unreachable embedding service is left alone before the next ask.
+EMBEDDER_RETRY_SECONDS = 30.0
+
+_embedder_asked_again_at = 0.0
+
+
 def _configured_embedder(connection: Connection[Any]) -> EmbedderAdapter | None:
+    """Return the request's embedder, or None when there is none to use right now.
+
+    An embedding service that cannot be reached is not an error here: reads, writes
+    and searches by words carry on, and the service is asked again after
+    :data:`EMBEDDER_RETRY_SECONDS`. A record written meanwhile has no vector.
+    """
+    global _embedder_asked_again_at
     rows = dict(connection.execute("SELECT name, dim FROM core.embedder").fetchall())
     if not rows:
         return None
     config = load_config()
+    backend: Embedder
     if config.embedder == "remote":
         if not config.embedder_url:
             return None
-        backend: Embedder = RemoteEmbedder(
+        if time.monotonic() < _embedder_asked_again_at:
+            return None
+        backend = RemoteEmbedder(
             config.embedder_url,
             timeout=config.embedder_interactive_timeout,
             max_retries=config.embedder_interactive_max_retries,
         )
+        try:
+            # Asks the service for its model: this is also the reachability check.
+            model, dim = backend.model, backend.dim
+        except EmbedderUnavailable as error:
+            _embedder_asked_again_at = time.monotonic() + EMBEDDER_RETRY_SECONDS
+            _log.warning(
+                "embedding service unreachable; serving by words only for %.0f s: %s",
+                EMBEDDER_RETRY_SECONDS,
+                error,
+            )
+            return None
     else:
         if config.embedder not in rows:
             return None
         backend = make_embedder_from_config(config, dim=rows[config.embedder])
-    if backend.model not in rows or backend.dim != rows[backend.model]:
+        model, dim = backend.model, backend.dim
+    if model not in rows or dim != rows[model]:
         raise ValueError("Register the configured model and dimension in core.embedder")
     return EmbedderAdapter(backend)
 

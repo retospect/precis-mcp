@@ -117,9 +117,8 @@ constructed. The author never types LaTeX citation commands; the export
 engine resolves each `[fi<id>]` to its originator paper(s) and renders
 one bibliography entry per paper at compile time.
 
-**A memory / thought / other draft is a link, not a citation.** Drop a
-`[me<id>]` or `[dc<id>]` handle to record a `related-to` provenance
-edge — it never reaches the bibliography.
+**Another draft is a link, not a citation.** Drop a `[dc<id>]` handle to
+record a `related-to` provenance edge — it never reaches the bibliography.
 
 ## Cite a record — software and datasets
 ## The source has no passage to quote (Zenodo release, dataset)
@@ -236,7 +235,7 @@ contract: [[precis-finding-help]].
 | A corpus chunk that backs the claim | ground: `[pc<id>]` (or `[pk<id>]` for a patent) as `source_handle` on a hub, cite `[fi<id>]` | a passage-grounded evidence edge under one shared hub |
 | A claim whose *primary* source must be chased | chase `finding/put`, cite `[fi<id>]` | an in-flight cite + worker chase |
 | A paper that disagrees with the hub | `finding/link` with `rel="disputes"` + cite both hubs where the prose says so | a visible, non-blocking disagreement |
-| Our own note/thought/draft as provenance | inline `[me<id>]` / `[dc<id>]` | a `related-to` link, **not** a bibliography entry |
+| Another draft as provenance | inline `[dc<id>]` | a `related-to` link, **not** a bibliography entry |
 | Optional verification audit of a claim | `citation/put` (claim + `verifier_confidence`) | a verification record (not required to cite) |
 | A formatted reference string for a paper | `get {"path": "paper/get", "id": "pa<id>", "view": "bibtex"}` (or `"ris"`) | a BibTeX/RIS string |
 | A paper to cite that we don't hold | `create {"path": "paper/put", "doi": "<doi>"}` + waiting todo | a stub the fetcher chases |

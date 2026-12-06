@@ -39,7 +39,10 @@ _SECTION = "memory-reconciliation-policy"
 #: bare key "title" to "candidate_title" and the node's real title rides
 #: along as "node_title" — the judge's evidence changed, so decided
 #: questions re-ask once.
-MEMORY_POLICY_VERSION = "garden-propose.memory.v6"
+#: v7: the checklist follows the doors of the new layout (links are written
+#: explicitly, the trail goes to the gripe comment), so decided questions
+#: re-ask once.
+MEMORY_POLICY_VERSION = "garden-propose.memory.v7"
 
 #: The checklist skill and the H2 sections the evaluator pins verbatim
 #: (gr560762): the per-type checks, the disagreement shapes, the standard

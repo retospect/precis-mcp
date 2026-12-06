@@ -248,4 +248,4 @@ nearest matches.
 - [[precis-plaintext-help]] — .txt / .log specifics
 - [[precis-tex-help]] — .tex section-aware blocks
 - [[precis-python-help]] — Python navigation + AST-gated edits
-- [[precis-relations]] — typed links (file ↔ paper ↔ memory)
+- [[precis-relations]] — typed links between supported records

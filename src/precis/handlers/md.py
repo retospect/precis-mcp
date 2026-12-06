@@ -185,6 +185,7 @@ class MdHandler(Handler):
 
     spec: ClassVar[KindSpec] = KindSpec(
         kind="md",
+        uses_legacy_content=False,
         title="Markdown workspace index (DB-free)",
         description=(
             "Browse and hybrid-search workspace markdown (docs, backlog, "

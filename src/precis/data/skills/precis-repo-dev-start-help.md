@@ -39,7 +39,7 @@ get {"path": "memory/get", "id": "me489895"}  # rulings & preferences hub
 search {"t": "taxon", "q": "<coined or overloaded term>", "under": "tn559460"}
 ```
 
-Exploratory hub/index reads ride `extent='fisheye+2hop'`; an explicit
+Exploratory hub/index reads use `view='fisheye'`, `depth=2`; an explicit
 narrow read stays narrow, and a truncated render names its own next
 read. Graph root me474312 → `section:index` hubs; browse mechanics:
 [[precis-fisheye-help]].
@@ -60,7 +60,7 @@ live gardening pass.
 search {"t": "python", "mode": "pattern", "q": "<symbol>"}  # structure first, grep second
 get {"path": "python/get", "id": "main::<qualname>"}  # signature, callers, callees
 get {"path": "md/get", "id": "main/docs/codebase.md"}  # repo shape → owning package __init__.py
-search {"t": "memory", "tags": ["spec:*"], "view": "toc"}  # open specs; threads/<slug>.md = campaign resume state
+search {"t": "memory", "tags": ["spec:*"], "view": "index"}  # open specs; threads/<slug>.md = campaign resume state
 ```
 
 `wt-<tree>::<qualname>` reads your worktree; `scripts/coderef

@@ -44,7 +44,7 @@ get {"path": "math/get", "q": "population of Ireland"}  # compute
 | `id` | str | Identifier — the **handle** (`<2-char code><id>`, e.g. `pa5`, `me47`) is canonical; copy it with its prefix. Papers also accept a DOI (`"id": "10.x/y"`). Some kinds accept `id` *or* `q`. |
 | `view` | str | Display variant. Kind-specific (`'abstract'`, `'toc'`, `'bibtex'`, `'cite/bib'`, …). A fisheye-ladder label here (`view='fisheye+1hop'`) is the deprecated spelling of `extent=`; `full=` is the deprecated spelling of `extent='verbatim'` — both still route and announce the read on `interpreted:`. |
 | `q` | str | Free-text query for compute-style kinds. |
-| `extent` | str | The fisheye ladder's rung on any kind — `fisheye`, `fisheye+1hop`, `fisheye+2hop`, optionally `+recall` (up to 8 nearest same-kind + finding refs by embedding, inside the focus's `SPACE:` when it has one — no `SPACE:` tag recalls unrestricted; a ring `space=` filter overrides) — the node with its neighborhood (`precis-fisheye-help`). |
+| `extent` | str | The fisheye ladder's rung on kinds declaring it — `fisheye`, `fisheye+1hop`, `fisheye+2hop`, optionally `+recall` (up to 8 nearest same-kind + finding refs by embedding, inside the focus's `SPACE:` when it has one — no `SPACE:` tag recalls unrestricted; a ring `space=` filter overrides) — the node with its neighborhood (`precis-fisheye-help`). |
 | other keys | | Typed extras for views that need them (`entry`, `depth`, `context`, …) are plain keys beside the others. An unknown key fails the call as `unknown argument`. |
 
 Most kinds list their views in `precis-<kind>-help`. For `websearch`,
@@ -54,7 +54,7 @@ help skill.
 Use `search {"t": "skill", "q": "<kind>"}` to find related help or read the
 `options=` of an unknown-view refusal for that kind's supported views.
 
-Batch numeric-ref reads accept up to 300 IDs with `view='list'` (handle, title and tag chips)
+Kinds declaring compact numeric-ref batch views accept up to 300 IDs with `view='list'` (handle, title and tag chips)
 or `view='ids'` (bare handles). Both return one line per distinct ID in caller
 order; missing, deleted or other-kind rows get a one-line status. Other batch
 views keep the 50-ID cap. `view='titles'` returns each title whole, never cut like the summary or `view='list'` — use it for title-drift checks. Output pages under ~20 KB: unread ids come back as the `next:` call. `"tag_prefixes": "thread,fix"` overrides list chips.
@@ -66,6 +66,9 @@ native batch views and limits.
 
 ## Read a batch of bodies
 
+Memory accepts a nonempty ID list with any supported get view. Other kinds
+with paged body reads use the bounds described below.
+
 An ID list acknowledges a larger reply and skips the optional context cap.
 Batch body pages use the explicit-read cap (24 KiB by default), with room
 reserved for the header and the `next:` call. Follow that call to read the
@@ -74,17 +77,17 @@ remaining IDs.
 For a larger page, pass a positive byte count up to 1 MiB (1,048,576 bytes).
 
 ```python
-get {"path": "memory/get", "id": ["me47", "me48"], "view": "body", "max_bytes": 65536}
+get {"path": "memory/get", "id": ["me47", "me48"], "view": "full"}
 ```
 
 The path names the kind. Batch reads require a nonempty ID
 list and omit `q`, `reason`, `extent` and deprecated `full=True`.
-Memory, gripe and job batches take whole-reference IDs. Memory also
-accepts a bracketed list string.
+Memory, gripe and job batches take whole-reference IDs. Pass memory
+IDs as a nonempty JSON list; each result keeps its caller order.
 
 | Kind | ID shape | View |
 |---|---|---|
-| `memory` | Batch | `body`, `smells`, `links`, `index` |
+| `memory` | Batch | `full`, `summary`, `keywords`, `meta`, `links`, `history`, `fisheye` |
 | `gripe` | Batch | `body`, `full` |
 | `job` | Batch | `full`, `result`, `transcript`, `run-files`, `geometry` |
 | `md` | Batch | omitted, `outline`, `source` |
@@ -99,15 +102,12 @@ Batch `extent=` reads page at the default explicit cap.
 
 ## Render a ref with its neighbourhood and recall
 
-For a newly written or edited memory, check
-`get {"path": "memory/get", "id": "<N>", "view": "processing"}` **before testing recall**.
-It reports current-revision keywords, body and title/hook embeddings under the
-active embedder, summaries and applicable categorization, with outstanding age
-and recorded failure guidance. Claims alone cannot prove that work is running;
-the view reports the coarser `pending` state when necessary. See
-`precis-memory-help` for eligibility and categorization freshness limits.
+For a memory's neighbourhood, use `view='fisheye'`, with `depth` from
+1–3 and a positive `limit`. Read the focus in full, direct neighbours as
+summaries and more distant neighbours as keywords. Search separately to
+find unlinked candidates.
 
-`extent=` (every kind) selects the fisheye ladder's rung — `fisheye`,
+`extent=` on kinds declaring it selects the fisheye ladder's rung — `fisheye`,
 `fisheye+1hop`, `fisheye+2hop`, optionally `+recall` (adds up to 8
 nearest same-kind + finding refs by embedding — inside the focus's
 `SPACE:` when it has one; no `SPACE:` tag recalls unrestricted) —
@@ -138,23 +138,13 @@ get {"path": "python/get", "view": "runtrace", "entry": "pkg.mod:main", "argv": 
 Typed extras are plain keys beside `view`; `path`, `id`, `view` and `q`
 keep their own meaning. An unknown key fails the call as `unknown argument`.
 
-## Read a memory's recent log, a window, or one full event
+## Read a memory's recorded history
 
 ```python
-get {"path": "memory/get", "id": "me73", "view": "log"}
-get {"path": "memory/get", "id": "me73", "view": "log", "limit": 10, "offset": 10}
-get {"path": "memory/get", "id": "me73", "view": "log", "event_id": 123}
+get {"path": "memory/get", "id": "me73", "view": "history"}
 ```
 
-Memory logs list newest first, with bounded one-line previews and a
-shown/total header. `limit` defaults to 50 and caps positive integers at
-100; the byte budget may shorten a page. `offset` skips recent events;
-follow the footer's next call for the next window. Use the `event_id`
-printed on a line to read its complete payload. An oversized full event
-marks its cut and supplies an `event_id`/`payload_offset` continuation;
-here payload_offset counts JSON payload characters. Paper and finding
-logs remain oldest first
-with clipped value previews. Details: `precis-memory-help`.
+The history view renders the record's recorded changes as JSON.
 
 ## List only the neighbours of one kind
 ## Which pathways / structures / gripes are linked to this quest or todo?
@@ -165,7 +155,7 @@ get {"path": "quest/get", "id": 164903, "view": "links", "of_kind": "pathway"}
 
 `of_kind` keeps only links whose other endpoint is a ref of that kind, in
 both directions. It works on the numeric-id kinds (quest, todo, gripe,
-finding, memory, …) and on paper and draft's `view='links'`; plan, pres,
+finding, …) and on paper and draft's `view='links'`; plan, pres,
 patent, pcb, structure, make, cad and se do not accept it yet and reject
 the key.
 
@@ -177,7 +167,7 @@ the key.
 get {"path": "skill/get"}  # every active skill — discovery starts here
 get {"path": "paper/get"}  # recent papers (one page)
 get {"path": "patent/get"}  # recent patents
-get {"path": "memory/get"}  # recent memories
+search {"t": "memory", "view": "index"}  # memory listing
 ```
 
 Default pages return a slice of recent refs. On a large corpus this is
@@ -192,13 +182,11 @@ search {"t": "todo", "view": "active"}  # open + doing + blocked (id='/open' is 
 search {"t": "todo", "view": "doing"}  # by literal STATUS
 search {"t": "todo", "view": "done"}
 get {"path": "gripe/get", "id": "/wontfix"}  # STATUS:wontfix retrospect view
-get {"path": "memory/get", "id": "/sticky"}  # sticky:thread ∪ sticky:global
 search {"t": "todo", "view": "roots"}  # recurring schedules panel (cron/at, last tick)
-get {"path": "memory/get", "id": "/recent"}  # any numeric-ref kind — most-recent-N
 ```
 
-`id='/<filter>'` is a kind-specific virtual selector. `recent` works
-on every numeric-ref kind. Other filters are per-kind — see the
+`id='/<filter>'` is a kind-specific virtual selector. `recent` is available
+on the kinds that declare this virtual selector. Other filters are per-kind — see the
 relevant `precis-<kind>-help` for the full list (an unknown filter
 errors with the supported set as `options`).
 
@@ -286,7 +274,7 @@ cost trailer.
 ## How do I locate a passage inside a ref I already have?
 
 ```python
-get {"path": "memory/get", "id": 483106, "q": "plaza packing"}  # passages + context
+get {"path": "memory/get", "id": 483106, "view": "full"}  # read the stored prose
 get {"path": "paper/get", "id": "<slug>", "q": "NOx", "context": 5}
 get {"path": "markdown/get", "id": "notes", "q": "re:TODO|FIXME"}  # bounded regex
 ```

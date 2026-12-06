@@ -28,7 +28,7 @@ its home. When emptying a directory, every file leaves it or is gripe'd.**
 
 | file is… | home | how |
 |---|---|---|
-| a spec / design for repo work | a spec root plus section nodes in `memory` under the Specifications hub, state on a plan todo ([[precis-spec-help]]); find existing ones with `search {"t": "memory", "tags": ["spec:*"], "view": "toc"}` | open design only; a built section retires, superseded by the code handle that carries it |
+| a spec / design for repo work | a spec root plus section nodes in `memory` under the Specifications hub, state on a plan todo ([[precis-spec-help]]); find existing ones with `search {"t": "memory", "tags": ["spec:*"], "view": "index"}` | open design only; record the code handle in the owning reference, then retire the built section |
 | a ruling log / changelog of decisions | comments on the gripe or todo that owns the work | one comment per ruling set, Reto's words kept; `create {"path": "gripe/put", "id": "<N>", "text": "<text>"}` |
 | a red list / review queue | `checklist` on the target ref, or a comment on the finding concerned | a red list derivable from data is a query, not a file |
 | run metrics, costs, measured numbers | a gripe/todo comment; `measure` rows when the number is a property of a subject | per-batch tables may ride along in the repo as provenance |

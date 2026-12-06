@@ -171,6 +171,8 @@ class Hub:
     #: supplied. Hand-built hubs may fall back to the process config.
     python_roots: str | None = None
     python_roots_from_boot: bool = False
+    #: Completed copy, read once at boot; shared by eager and lazy gates.
+    copied_database: bool = False
 
     def __post_init__(self) -> None:
         # Wire the store's back-reference to this hub's hint bus so low-level
@@ -564,6 +566,13 @@ def _construct_handler(cls: Callable[..., Any], *, hub: Hub, **kw: Any) -> Any:
     spec = getattr(cls, "spec", None)
     kind = core_kind_for(spec.kind if spec is not None else None)
     if kind is None:
+        if hub.copied_database and (spec is None or spec.uses_legacy_content):
+            from precis.errors import Unsupported
+
+            raise Unsupported(
+                f"{getattr(spec, 'kind', 'handler')}: not on the new layout yet",
+                next="use an available kind",
+            )
         return cls(hub=hub, **kw)
     from precis.acting_user import actor_for
     from precis.profiles import ACTING, resolve_viewer
@@ -648,7 +657,12 @@ def _try(
 
     spec = getattr(cls, "spec", None)
     if spec is not None:
-        verdict = gate(spec, disabled=disabled, reasons=reasons)
+        verdict = gate(
+            spec,
+            disabled=disabled,
+            reasons=reasons,
+            copied_database=hub.copied_database,
+        )
         if not verdict.loaded:
             hub.loadabilities[spec.kind] = verdict
             log.info(
@@ -810,8 +824,15 @@ def _load_plugins(
         spec = getattr(cls, "spec", None)
         if not isinstance(spec, KindSpec):
             spec = None
+        if spec is None and hub.copied_database:
+            spec = KindSpec(kind=name, title=name, description="")
         if spec is not None:
-            verdict = gate(spec, disabled=disabled, reasons=reasons)
+            verdict = gate(
+                spec,
+                disabled=disabled,
+                reasons=reasons,
+                copied_database=hub.copied_database,
+            )
             if not verdict.loaded:
                 # setdefault: a built-in that already owns this kind keeps
                 # its own verdict — the plugin was never going to win it.
@@ -825,7 +846,7 @@ def _load_plugins(
                 continue
 
         try:
-            inst = cls(hub=hub)
+            inst = _construct_handler(cls, hub=hub)
         except (InitError, ImportError, ValueError) as exc:
             log.warning(
                 "precis plugin %r (%s) init failed: %s",
@@ -1124,7 +1145,7 @@ def boot(
     own copy of the dependency wiring.
 
     """
-    from precis.content import core_kinds
+    from precis.content import core_kinds, is_copied
 
     # Configuration errors must fail even a stateless or disabled-kind boot.
     core_kinds()
@@ -1140,6 +1161,7 @@ def boot(
 
     hub = Hub(
         store=store,
+        copied_database=is_copied(store),
         embedder=embedder,
         python_roots=python_roots,
         python_roots_from_boot=True,
@@ -1154,7 +1176,7 @@ def boot(
     # up front, and skip both write sites; see ``_boot_is_read_only``.
     # ``boot_writes=False`` skips them outright (and skips the probe —
     # with no writes to gate it answers nothing).
-    writes_store = store if boot_writes else None
+    writes_store = store if boot_writes and not hub.copied_database else None
     # Record the verdict for runtime.scope.current_scope() — the probe is
     # the expensive half of "read", so the scope caches its boot verdict
     # rather than re-probing per recipe serve (gr512233,
@@ -1670,6 +1692,7 @@ def boot(
                 KindSpec(kind=kind, title=kind, description=""),
                 disabled=kinds_disabled,
                 reasons=kinds_disabled_reasons,
+                copied_database=hub.copied_database,
             )
             hub.loadabilities[kind] = (
                 Loadability(kind=kind, loaded=False, reason="store required")
@@ -1740,6 +1763,24 @@ def boot(
             # the error in logs and can ship a fix without the cluster
             # going dark.
             log.exception("precis dispatch boot: kinds upsert failed (non-fatal)")
+
+    if hub.copied_database:
+        from precis.kind_gate import gate
+        from precis.protocol import KindSpec
+
+        # Include kinds skipped by root and optional-dependency guards, so
+        # the banner and explicit requests share the same layout verdict.
+        for kind in (*_STORE_DEFERRED_KINDS, "python", "handle", "provenance"):
+            handler = hub.handler_for(kind)
+            spec = handler.spec if handler else KindSpec(kind, kind, "")
+            verdict = gate(
+                spec,
+                disabled=kinds_disabled,
+                reasons=kinds_disabled_reasons,
+                copied_database=True,
+            )
+            if not verdict.loaded:
+                hub.loadabilities[kind] = verdict
 
     if failed_imports:
         # gr451358: a missing wheel package (or any other genuine import

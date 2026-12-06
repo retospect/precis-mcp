@@ -76,6 +76,11 @@ from precis.protocol import (
 )
 from precis.response import Response
 from precis.runtime._shared import CROSS_KIND_ALIASES as _CROSS_KIND_ALIASES
+from precis.runtime._shared import (
+    CROSS_KIND_SOURCE_ALIAS,
+    CROSS_KIND_SOURCE_KINDS,
+    RuntimeShape,
+)
 from precis.runtime._shared import CROSS_KIND_WILDCARD as _CROSS_KIND_WILDCARD
 from precis.runtime._shared import (
     PAPER_QUERIES_DECIDED_KEY as _PAPER_QUERIES_DECIDED_KEY,
@@ -88,7 +93,6 @@ from precis.runtime._shared import (
 from precis.runtime._shared import (
     UNCITED_UNSUPPORTED_KINDS as _UNCITED_UNSUPPORTED_KINDS,
 )
-from precis.runtime._shared import RuntimeShape
 from precis.runtime.canon import (
     canon_line,
     pop_canon_flag,
@@ -1593,6 +1597,17 @@ def _exempt_ref_ids(verb: str, args: dict[str, Any]) -> list[tuple[str, Any]]:
 
 def _ref_carries_ns(hub: Any, kind: str, ref_id: Any, ns: str) -> bool:
     """True when ``kind:ref_id`` is a live ref of ``kind`` tagged ``ns:*``."""
+    if getattr(hub, "copied_database", False):
+        handler = hub.handler_for(kind) if core_kind_for(kind) else None
+        if handler is None:
+            return False
+        try:
+            records = handler.records(ref_id, mark=None)
+            return bool(records) and any(
+                str(tag).startswith(f"{ns}:") for tag in records[0].tags
+            )
+        except Exception:
+            return False
     try:
         ref = hub.store.get_ref(kind=kind, id=ref_id)
     except Exception:
@@ -2345,6 +2360,53 @@ class DispatchMixin(RuntimeShape):
         before removing wrapper defaults. A resolved kind prevents a second read.
         """
         raw_id = args.get("id")
+        if self.hub.copied_database:
+            kind = args.get("kind")
+            if isinstance(kind, str) and "," not in kind:
+                kind = self._expand_kind_code(kind)
+                verdict = self.hub.loadabilities.get(kind)
+                if verdict is not None and not verdict.loaded:
+                    raise Unsupported(
+                        f"{kind}: {verdict.reason}", next="use an available kind"
+                    )
+            if (
+                kind is None
+                and verb in {"get", "edit", "tag", "link", "delete"}
+                and isinstance(raw_id, int | str)
+                and not isinstance(raw_id, bool)
+                and core_kind_for(None, raw_id) is None
+            ):
+                from precis.content.handler import ContentHandler
+
+                parsed = (
+                    handle_registry.parse(raw_id) if isinstance(raw_id, str) else None
+                )
+                if parsed is not None:
+                    raise Unsupported(
+                        f"{parsed[0]}: not on the new layout yet",
+                        next="use an available kind and its handle",
+                    )
+                # The generic probe is also available when no kind is enabled.
+                # It never constructs the legacy memory handler or reads refs.
+                handler = next(
+                    (
+                        self.hub.handler_for(k)
+                        for k in sorted(core_kinds())
+                        if self.hub.handler_for(k) is not None
+                    ),
+                    None,
+                )
+                probe = handler or ContentHandler(
+                    self.hub.live_store.pool, actor=request_actor
+                )
+                found = probe.record_type(raw_id)
+                if found is not None and core_kind_for(found):
+                    return {**args, "kind": found}
+                raise Unsupported(
+                    f"{found or 'record'}: not on the new layout yet",
+                    next="use an available kind and its handle",
+                )
+            return args
         if (
             args.get("kind") is None
             and verb in {"get", "edit", "tag", "link", "delete"}
@@ -2410,7 +2472,11 @@ class DispatchMixin(RuntimeShape):
         if core_kind_for(args.get("kind"), args.get("id")) is not None:
             result = self._dispatch_status(verb, args, fold=fold)
             # Feedback uses the cached hit handles, never a ref lookup.
-            if not result[1] and self.store is not None:
+            if (
+                not result[1]
+                and self.store is not None
+                and not self.hub.copied_database
+            ):
                 search_feedback.record(self.store, current_from_env(), verb, args)
             return result
         private = private_kind_of(args)
@@ -2418,6 +2484,8 @@ class DispatchMixin(RuntimeShape):
             from precis.runtime.private import dispatch_private
 
             return dispatch_private(self, verb, args, private)
+        if self.hub.copied_database:
+            return self._dispatch_status(verb, args, fold=fold)
         if (
             verb != "search"
             or self.store is None
@@ -2497,7 +2565,8 @@ class DispatchMixin(RuntimeShape):
         # anything parses them — a ``~`` selector under the junk still
         # counts as an explicit read for the shape classifier below.
         core_kind = core_kind_for(args.get("kind"), args.get("id"))
-        id_junk_rewrites = self._strip_id_junk(args) if core_kind is None else []
+        legacy = core_kind is None and not self.hub.copied_database
+        id_junk_rewrites = self._strip_id_junk(args) if legacy else []
         # Classified before dispatch — _invoke_handler pops extent=/ring=
         # from args, and the shape is a property of the caller's spelling.
         shape = read_shape(verb, args)
@@ -2506,7 +2575,7 @@ class DispatchMixin(RuntimeShape):
         # nested in ``args=`` (``_dispatch_inner`` hoists it either way —
         # this flag runs before that hoist, so check both spellings).
         memory_batch = (
-            core_kind is None
+            legacy
             and verb == "search"
             and (
                 args.get("batch") is not None
@@ -2545,9 +2614,7 @@ class DispatchMixin(RuntimeShape):
                             )
                         )
                 dispatch_args, deref_ack = (
-                    self._dereference_write_args(verb, args)
-                    if core_kind is None
-                    else (args, None)
+                    self._dereference_write_args(verb, args) if legacy else (args, None)
                 )
                 _refuse_envelope_denied_verb(verb, dispatch_args, self.hub)
                 _refuse_agent_secrets(verb, dispatch_args, self.hub)
@@ -2564,7 +2631,7 @@ class DispatchMixin(RuntimeShape):
                 # corpus (the filter is AND/exclusive) — append the
                 # coverage note while the axis sits below the
                 # filter-ready bar. Best-effort: never fails a search.
-                if verb == "search" and not memory_batch and core_kind is None:
+                if verb == "search" and not memory_batch and legacy:
                     response = _with_categorizer_filter_notes(self, args, response)
                 # Batch children have already rendered their own hints and
                 # filter notes. Appending prose would corrupt the envelope.
@@ -2591,7 +2658,7 @@ class DispatchMixin(RuntimeShape):
                 budget_fitted = body != rendered
                 if (
                     verb == "get"
-                    and core_kind is None
+                    and legacy
                     and self.store is not None
                     and args.get("kind") in (None, "memory")
                     and shape == "single"
@@ -2621,7 +2688,7 @@ class DispatchMixin(RuntimeShape):
                         log.debug("memory complaint hint skipped", exc_info=True)
                 if (
                     verb == "search"
-                    and core_kind is None
+                    and legacy
                     and self.store is not None
                     and args.get("kind") == "memory"
                     and args.get("view") in (None, "index")
@@ -2649,7 +2716,7 @@ class DispatchMixin(RuntimeShape):
                                 body = candidate
                     except Exception:
                         log.debug("memory search gripe hint skipped", exc_info=True)
-                if verb == "get" and self.store is not None and core_kind is None:
+                if verb == "get" and self.store is not None and legacy:
                     from precis.runtime.handle_deref import record_exact_read
 
                     record_exact_read(
@@ -3160,6 +3227,8 @@ class DispatchMixin(RuntimeShape):
         core_kind = core_kind_for(args.get("kind"), args.get("id"))
         if core_kind is not None:
             return self._dispatch_content(verb, args, kind=core_kind)
+        if self.hub.copied_database:
+            return self._dispatch_copied(verb, args)
         note: str | None = None
         listing_kinds: tuple[list[str] | None] | None = None
         canon_state = None
@@ -3244,6 +3313,78 @@ class DispatchMixin(RuntimeShape):
             )
         return response
 
+    def _dispatch_copied(self, verb: str, args: dict[str, Any]) -> Response:
+        """Keep every untyped or unavailable door outside legacy resolution.
+
+        Selected kinds use their native doors for searches as well as reads;
+        this avoids legacy facet, tag-only, identifier and introspection probes.
+        """
+        kind = args.get("kind")
+        if verb == "get" and isinstance(args.get("id"), list):
+            bodies = []
+            for ident in args["id"]:
+                try:
+                    child = self._resolve_content_address(verb, {**args, "id": ident})
+                    bodies.append(self._dispatch_inner(verb, child).body)
+                except PrecisError as error:
+                    bodies.append(self._render_failure(error))
+            return Response(body="\n\n".join(bodies))
+        if (
+            isinstance(kind, str)
+            and "," not in kind
+            and kind not in _CROSS_KIND_ALIASES
+        ):
+            kind = self._expand_kind_code(kind)
+        if verb == "search" and (
+            kind is None
+            or (isinstance(kind, str) and self._is_cross_kind_request(kind))
+        ):
+            enabled = sorted(k for k in core_kinds() if self.hub.handler_for(k))
+            requested = (
+                [self._expand_kind_code(k.strip()) for k in kind.split(",")]
+                if isinstance(kind, str) and "," in kind
+                else None
+            )
+            if (
+                isinstance(kind, str)
+                and kind.strip().lower() == CROSS_KIND_SOURCE_ALIAS
+            ):
+                requested = list(CROSS_KIND_SOURCE_KINDS)
+            selected = [k for k in enabled if requested is None or k in requested]
+            unavailable = sorted(
+                k
+                for k, verdict in self.hub.loadabilities.items()
+                if verdict.reason == "not on the new layout yet"
+                and (requested is None or k in requested)
+            )
+            if requested is not None:
+                unavailable = sorted(set(requested) - set(enabled))
+            if not selected:
+                raise Unsupported(
+                    f"{', '.join(unavailable) or 'content'}: not on the new layout yet",
+                    next="use an available kind",
+                )
+            responses = [self._dispatch_content(verb, args, kind=k) for k in selected]
+            note = (
+                f"{', '.join(unavailable)}: not on the new layout yet\n"
+                if unavailable
+                else ""
+            )
+            if len(responses) == 1:
+                return replace(responses[0], body=note + responses[0].body)
+            return Response(body=note + "\n\n".join(r.body for r in responses))
+        if kind is None:
+            ident = args.get("id")
+            parsed = handle_registry.parse(ident) if isinstance(ident, str) else None
+            kind = parsed[0] if parsed else None
+        handler = self.hub.handler_for(kind) if isinstance(kind, str) else None
+        if handler is None or handler.spec.uses_legacy_content:
+            raise Unsupported(
+                f"{kind or 'content'}: not on the new layout yet",
+                next="use an available kind and its handle",
+            )
+        return self._dispatch_content(verb, args, kind=str(kind))
+
     def _dispatch_content(
         self, verb: str, args: dict[str, Any], *, kind: str
     ) -> Response:
@@ -3270,12 +3411,9 @@ class DispatchMixin(RuntimeShape):
                 raise BadInput(f"{names} supplied twice", next=f"supply {names} once")
             clean.update(extras)
         self._apply_default_tags_policy(handler, verb, clean)
-        method = (
-            handler.eye
-            if verb == "get" and clean.get("view") == "fisheye"
-            else getattr(handler, verb)
-        )
-        if verb == "get" and clean.get("view") == "fisheye":
+        eye = verb == "get" and clean.get("view") == "fisheye" and core_kind_for(kind)
+        method = handler.eye if eye else getattr(handler, verb)
+        if eye:
             clean.pop("view")
         token = IN_FLIGHT_CALL.set((verb, kind, dict(clean)))
         try:

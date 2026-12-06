@@ -31,13 +31,9 @@ only.** `quest` accepts `replace`, `pause`, and `resume`
 `mode='find-replace'` is rejected there); see `precis-quest-help`.
 `todo` takes `replace` (title/body) plus `find-replace` / `insert` on its
 details body (literal `find=`, unique unless `match=`, `dry_run=True`
-previews; comments are untouched); see `precis-todo-tree-help`. `memory` takes `replace` plus the `find-replace` /
-`insert` anchors on its body — and `ops=[{find,text,...}]`, several
-anchored ops applied in order in one transaction, a bad op refusing the
-whole call as `ops[i]`; `mode='audit'` re-runs its AUDIT detectors with
-no body write — the stale-flag re-audit door, exempt from the
-stored-`section:` guard that refuses body edits on a node carrying an
-unregistered value (`precis-memory-help`).
+previews; comments are untouched); see `precis-todo-tree-help`. `memory` takes `replace` and `find-replace`. Pass `old` and `new` for
+one unique exact passage, or `mode='find-replace'`, `find` and `text`.
+Read `view='meta'` for a hash and pass it as `expect` to guard the edit.
 `finding` takes `replace`
 / `find-replace`; `fleet` and `learning` take `replace`. Most other
 kinds either ignore `mode=` (metadata-patch edits on `paper`/`structure`)
@@ -53,7 +49,8 @@ markdown chunk, `lc<id>` plaintext, `xc<id>` tex — and paste it straight into
 `id`. Append a `~<selector>` to scope within it (`~L42`, `~L42-58`, a content
 slug, …).
 
-After a successful exact-handle `get` within the preceding hour (same
+For kinds supporting text-reference envelopes, after a successful
+exact-handle `get` within the preceding hour (same
 credential; same live MCP session when unauthenticated), `text=` may be
 `{"$ref": "<handle>"}` instead of literal text. The server resolves current
 bytes at execution, enforces the same receipt and size rules as `put`, and
@@ -78,7 +75,7 @@ lands (relocated exact-hash run). Omit it to edit regardless.
 | python | `find-replace`, `insert`, `append`, `replace` |
 | todo | `replace`, `find-replace`, `insert`, `delete`, `gate` |
 | quest | `replace`, `pause`, `resume` |
-| memory | `replace`, `find-replace`, `insert`, `append`, `delete`, `audit` |
+| memory | `replace`, `find-replace` |
 | finding | `replace`, `find-replace` |
 | fleet | `replace` |
 | learning | `replace` |
@@ -86,10 +83,10 @@ lands (relocated exact-hash run). Omit it to edit regardless.
 
 Gripe's `replace` (or no mode) rewrites the title; `fix` and `summary`
 take their own keys (see [[precis-gripe-help]]). `"mode": "trust"` is
-the runtime's trust act on every kind, below.
+the runtime's trust act on kinds supporting it, below.
 Todo's `replace` accepts `text=` (title) and/or `body=` (details).
 Pass quest's `replace` explicitly for content edits; its default
-`find-replace` is rejected. Memory also takes `ops=[{find,text,...}]`.
+`find-replace` is rejected. Memory edits one handle per call.
 Draft's `replace-content` is handled within the handler rather than
 declared in `edit_modes`; its other edits use kind-specific fields.
 Paper and structure ignore `mode=` for metadata patches.
@@ -104,12 +101,11 @@ create {"path": "markdown/edit", "id": "mc512", "mode": "find-replace", "find": 
 
 `find=` is literal text. `before=` / `after=` are optional anchors —
 strict whitespace — that pin the match when `find=` alone is
-ambiguous. `mode='find-replace'` is the default.
+ambiguous. `mode='find-replace'` is the default for the file kinds; memory defaults to `replace`.
 
-For `kind='memory'`, a replacement that leaves the body unchanged raises
-`BadInput`, even with `dry_run=True`. Retrying the same call fails again.
-If the body already has the desired text, stop. Otherwise supply a
-replacement that changes the matched text.
+For memory, the nonempty `old` passage must match exactly once. A missing
+or ambiguous passage refuses the edit. Read the current full text and choose
+a unique exact passage before retrying.
 
 ## Delete a matched span without touching the surrounding chunk
 ## Remove a line, cite, or token from a file
@@ -121,7 +117,7 @@ create {"path": "plaintext/edit", "id": "refs.bib", "mode": "find-replace", "fin
 
 On a file kind, delete the match by passing an empty replacement:
 `mode='find-replace', find=…, text=''`. (`mode='delete'` with `find=`
-only is the memory/todo form — some clients mangle an empty string
+only is the todo form — some clients mangle an empty string
 before the call reaches the server, which is why that mode exists
 there — and a file kind's edit refuses it.) `destroy` with
 `<kind>/delete` removes
@@ -216,11 +212,11 @@ See `precis-structure-help` for relax preview behavior.
 
 ## Check dependants before a ref edit
 
-For store-backed kinds (`memory`, `finding`, `paper`), an `edit` dry-run
+For kinds such as `finding` and `paper`, an `edit` dry-run
 appends a `## Dependants` block — the refs that rely on the target,
 walked to depth 2 — and the real ack ends with a `dependants: X shown
 of Y` line, marked `INCOMPLETE` when the walk was cut. Page the full
-set with `get {"path": "memory/get", "id": "me<N>", "view": "dependants"}` (the path is the ref's own kind); an incomplete count
+set with `get {"path": "finding/get", "id": "fi<N>", "view": "dependants"}` (the path is the ref's own kind); an incomplete count
 is not "no dependants". Edits never refuse on dependants — the block
 is review surface, not a gate.
 
@@ -278,7 +274,7 @@ Per-kind gates:
 | Create a new file | `<kind>/put` with `"id": "<slug>"`, `"text": "..."`, `"mode": "create"` |
 | Rewrite a region of an existing file | `<kind>/edit` |
 | Remove a whole file or chunk | `<kind>/delete` (`destroy`) |
-| Remove one line or token | `<kind>/edit` — file kinds: `mode='find-replace', find=…, text=''`; memory/todo: `mode='delete', find=…` |
+| Remove one line or token | `<kind>/edit` — file kinds: `mode='find-replace', find=…, text=''`; memory: `old=…, new=''`; todo: `mode='delete', find=…` |
 
 `<kind>/put` on a file kind is creation-only; use `<kind>/edit` to modify.
 
@@ -312,14 +308,14 @@ in `precis-draft-help` § "Edit, review & retire a chunk".
 ## Say why you changed it
 ## Give a reason for the revision log
 
-`reason='…'` works on every kind. Findings, memories, concepts, taxa,
+`reason='…'` is accepted by the kinds that declare it. Findings, concepts, taxa,
 citations and links keep a revision log: one entry per change, holding the
 prior state and who made it. The reason goes on that entry:
 `create {"path": "finding/edit", "id": "fi42", "mode": "replace", "text": "<new claim>", "reason": "Cu(111), per the 2024 STM data"}`.
 Without one, the entry names the call that made the change.
 
 ## Mark a node considered, or take it back
-## Record a trust act on a memory, finding, concept, taxon, todo or gripe
+## Record a trust act on a finding, concept, taxon, todo or gripe
 
 Every ref and link carries an origin (`human`, `extracted`, `computed`,
 `generated`; `unknown` for legacy) and a confidence (`hunch`,
@@ -328,7 +324,7 @@ content edit sets them back to hunch. `considered` is an explicit act
 against the content you checked. `get` ends with a `trust:` line that
 gives the stamp and its sha:
 
-`create {"path": "memory/edit", "id": "me12", "mode": "trust", "trust": {"confidence": "considered", "reason": "checked against fi176861", "expected_sha": "<sha from the trust line>"}}`.
+`create {"path": "finding/edit", "id": "fi12", "mode": "trust", "trust": {"confidence": "considered", "reason": "checked against fi176861", "expected_sha": "<sha from the trust line>"}}`.
 
 `'confidence': 'hunch'` demotes. A link takes `'link': <link_id>`. A
 stale sha is refused, so re-read and decide again. On `put`,

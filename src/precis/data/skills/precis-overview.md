@@ -195,7 +195,7 @@ Paid tools cache automatically. Pro subscribers can import a free
 web-UI answer at $0 via `"mode": "import"` on the kind's `put` (e.g.
 `perplexity-research/put`) — see `precis-perplexity-help`. See `precis-cache` for TTLs. Cached answers
 carry universal handles (`yt`/`wb`/`wx`/`rr`/`rz`, `wp`/`ss`/`ch` for
-wikipedia/chem/semanticscholar) — cite them in a memory to auto-link.
+wikipedia/chem/semanticscholar) — cite them in memory prose as source references.
 
 ## What's the special discovery kind?
 ## How do I stumble into something I don't know to ask for?

@@ -31,15 +31,14 @@ The repo's own linters are advisory (they never delete and never fail a
 build); they surface candidates and you apply the judgment they can't. The
 spec inventory is generated, so nothing is hand-maintained:
 
-Repo-dev memory: the live MCP gardening pass ([[reconsolidate]]; smells and
-shape reads for stale current-state prose, orphans, expiry), with
-`scripts/memory-lint` only as a diagnostic someone asks for. Backlog:
+Repo-dev memory: read current prose, metadata and links through MCP,
+then verify the claims against their evidence ([[reconsolidate]]). Backlog:
 `scripts/backlog-lint` (the residual thread files); the
 ship contract is `docs/README.md` §Spec lifecycle.
 
 ```python
-search {"t": "memory", "tags": ["spec:*"], "view": "toc"}   # every spec root
-get {"path": "memory/get", "id": "<spec root>", "view": "toc"}     # its sections, in reading order
+search {"t": "memory", "tags": ["spec:*"], "view": "index"}   # every spec root
+search {"t": "memory", "under": "<spec root>", "view": "index"}  # its linked sections
 get {"path": "todo/get", "id": "<plan root>", "view": "tree"}      # what is actually being built
 ```
 
@@ -54,12 +53,12 @@ get {"path": "python/get", "id": "<alias>::<qualname>"}
 ```
 
 - **Built** — the behaviour is in the shipped code. Retire the section,
-  superseded by the symbol's handle; the group hub or spec root keeps a
+  recording the symbol's handle on the group hub or spec root as a
   one-line pointer naming the behaviour and the handle. Never leave a
   "DONE ✅" body; the graph is the active design, not an archive.
 
 ```python
-destroy {"path": "memory/delete", "id": "<id>", "superseded_by": "python:main::<qualname>"}
+destroy {"path": "memory/delete", "id": "<id>"}
 ```
 
 - **Partial** — keep only the open design, opening with **one Built
@@ -77,7 +76,7 @@ destroy {"path": "memory/delete", "id": "<id>", "superseded_by": "python:main::<
 - **Open** — keep. Compact if bloated (bar below).
 
 Before retiring, re-scan for stragglers and read the node's ring with
-`get {"path": "memory/get", "id": "<id>", "extent": "fisheye+1hop"}`, so no live spec,
+`get {"path": "memory/get", "id": "<id>", "view": "fisheye", "depth": 1}`, so no live spec,
 plan or gripe points at a node about to go; fix every surviving reference.
 
 ```bash
@@ -88,14 +87,14 @@ grep -rn "me<N>" . --exclude-dir=.git    # repo-dev: handle refs in files
 
 - A **spec root** holds purpose, owner handles, its plan todo, scope
   exclusions and dependencies — not a copy of its sections. When it
-  approaches the 4000-character fisheye limit, group sections into
+  grows too long for a useful overview, group sections into
   sub-hubs rather than trimming meaning.
 - A **section** is one design claim, prose only, under about 3500
   characters, with observable acceptance and explicit unknowns. Acceptance
   criteria and blast radius are load-bearing for the builder; don't compact
   a live section down to a title.
 - A section carrying several independent claims is a split, not a
-  compaction — the spec lint flags it.
+  compaction. Preserve each independent claim.
 - A **small item** — an idea, a finding, a one-paragraph annoyance — is a
   gripe, never a spec node.
 

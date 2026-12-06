@@ -180,26 +180,20 @@ Tree icons: `○` doable · `▶` doing · `◀ claimed-by:<x>` claimed ·
 
 ## Read a todo's task scratch — view='scratch'
 
+Review task notes by their explicit scratch and owner tags:
+
 ```python
-get {"path": "todo/get", "id": 42, "view": "scratch"}
+search {"t": "memory", "tags": ["SPACE:scratch", "scratch-for:td42"], "view": "index"}
 ```
 
-One line per live `SPACE:scratch` memory the todo owns through the
-`scratch-for:td42` tag — handle + the note's first line. This is the
-close-out read: the agent closing the task scans every probe and dead
-end in one call and decides what to promote before the owner-close
-expiry dissolves the rest. Ownerless scratch and other tasks' scratch
-stay out — the owner tag is the partition. The harvest rule itself
-(what to post on the todo, and where it is required) lives in
-[[precis-gripe-loop-help]]; the scratch space contract in
-[[precis-memory-help]] §Scratch memories.
+Read selected notes in full and preserve useful claims before explicitly retiring them.
+The harvest rule lives in [[precis-gripe-loop-help]]; memory operations are in [[precis-memory-help]].
 
 ## Doable leaves — what to pull next
 
 ```python
 search {"t": "todo", "view": "doable"}
 search {"t": "todo", "view": "doable", "under": 67}  # within a subtree
-search {"t": "todo", "view": "doable", "under": "me568215"}  # a memory scope
 search {"t": "todo", "view": "doable", "tags": ["spec:task-aware-routing"]}  # one spec's leaves
 search {"t": "todo", "view": "doable", "tags": ["!spec:old-quest"]}  # exclude a tag
 ```
@@ -217,19 +211,11 @@ tagged (e.g. `spec:<slug>`).
 | `reto-queue` | `q=` and `"untriaged_only": true` | `tags=` and `scope=` |
 | Other tree views | | `tags=`, `q=` and `scope=` |
 
-`under=` scopes by subtree: a todo id/handle lists that subtree's
-leaves; a memory handle (`me<N>`) resolves the `plan-of` todos of the
-memory and its `part-of` spec roots, then unions their subtrees — so
-`get {"path": "memory/get", "id": "me<programme>"}` plus this one search answers
-"next doable slice in programme X" when each spec root's plan todo is
-bound with `create {"path": "todo/link", "id": "<td>", "target": "me<spec>", "rel": "plan-of"}`.
-
-`scope=` is the same subtree narrowing on the default `q=`/`tags=`
-search and the `count`, `index` and `flat` views:
-`search {"t": "todo", "q": "…", "scope": "td<todo>"}`
-searches only that todo's subtree — a memory handle (`scope="me<N>"`)
-unions its `plan-of` subtrees, exactly as `under=` resolves them.
-Index and flat apply the subtree filter before the row limit.
+`under` scopes doable leaves to a todo subtree. Use the plan todo's handle
+for a programme or spec. `scope` narrows default query/tag search and the
+count, index and flat views to that todo's subtree. Index and flat apply
+the subtree filter before the row limit. On `view='doable'`, `scope` is
+the `under` spelling.
 On `view='doable'` `scope=` is the `under=` spelling.
 
 "Doable" = leaf with no live children, status open / doing, no

@@ -127,7 +127,7 @@ relevance signal. To fetch the entry, call `get {"path": "oracle/get", "id": "or
 
 ```python
 get {"path": "oracle/get", "id": "or7~9"}  # fetch the entry text, by handle
-create {"path": "citation/put", "text": "The impediment to action advances action.", "source_handle": "or7~9", "source_quote": "The impediment to action advances action.", "link": "me88", "rel": "supports"}
+create {"path": "citation/put", "text": "The impediment to action advances action.", "source_handle": "or7~9", "source_quote": "The impediment to action advances action."}
 ```
 
 Cite by the entry handle `or<id>~N`. The entry title and tradition name
@@ -139,7 +139,6 @@ come back in the response header.
 
 ```python
 create {"path": "oracle/tag", "id": "or7", "add": ["topic:decision-aid"]}
-create {"path": "oracle/link", "id": "or7", "target": "me88", "rel": "supports"}
 ```
 
 Open tags (`topic:*`, `project:*`) work freely. Tradition bodies are

@@ -95,7 +95,7 @@ a sourced claim, so record it as a `memory` node linked to the
 section it's about:
 
 ```python
-create {"path": "memory/put", "text": "Structure flag: intro promises a comparison of CNT vs\nGNR mobility but §4 only covers CNTs. The promised GNR comparison\nis missing.\n\nSpecifically:\n- Intro §1.2: \"We compare ballistic mobility in semiconducting\n  CNTs against armchair GNRs at room temperature.\"\n- §4 (Mobility): only CNTs covered. No GNR mobility data presented.\n\nSeverity: BLOCKER — the intro contract is broken. Either add a\n§4.2 GNR mobility subsection, or trim the intro's promise.", "tags": ["topic:section-structure-review"], "link": "xc<id>"}  # link: the §4 section handle, from the get output
+create {"path": "memory/put", "text": "Structure flag: intro promises a comparison of CNT vs\nGNR mobility but §4 only covers CNTs. The promised GNR comparison\nis missing.\n\nSpecifically:\n- Intro §1.2: \"We compare ballistic mobility in semiconducting\n  CNTs against armchair GNRs at room temperature.\"\n- §4 (Mobility): only CNTs covered. No GNR mobility data presented.\n\nSeverity: BLOCKER — the intro contract is broken. Either add a\n§4.2 GNR mobility subsection, or trim the intro's promise.", "tags": ["topic:section-structure-review"]}
 ```
 
 Severity guide:

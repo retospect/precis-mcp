@@ -55,7 +55,7 @@ Read the cited ref with `get {"path": "web/get", "id": "<id>"}`. If it is a stub
 look up its URL with `get {"path": "web/get", "id": "<url>"}` to fetch the page.
 Cache hits return the same body for free.
 Every answer also prints a `cite as [wx<id>]` (or `rr`/`rz`) pointer —
-paste it into a note/memory to auto-link this exact cached answer.
+cite it in a memory body to identify this exact cached answer.
 
 ## How do I retrieve an existing websearch ref by its number?
 

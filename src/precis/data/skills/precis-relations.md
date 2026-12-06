@@ -31,8 +31,8 @@ For link mechanics and target grammar, see `precis-link-help`.
 | `rel=` | Inverse | Use for |
 |---|---|---|
 | `related-to` (default) | self | Symmetric "see also"; no stronger claim fits. |
-| `kept-distinct` | self | Reviewed as possible duplicates, kept separate on purpose (findings too); why in `reason=`. |
-| `cites` | `cited-by` | A references B (paper → paper, memory → paper, etc.). |
+| `kept-distinct` | self | Reviewed as possible duplicates, kept separate on purpose (findings too); why in a memory edge note or the owning kind's evidence field. |
+| `cites` | `cited-by` | A references an existing readable B. |
 | `supports` | `supported-by` | A provides evidence for B. |
 | `disputes` | (none) | A appears to conflict with B — free to file, never blocks. The open-question edge for claim-graph disagreement (memory-vs-memory too). |
 | `contradicts` | `contradicted-by` | Claim-graph disagreement, **adjudication-derived only** — file `disputes`, not this. Fileable only where the constraint table below allows it. |
@@ -54,7 +54,7 @@ For link mechanics and target grammar, see `precis-link-help`.
 | `qualifies` | a `section:gotchas` node → the `section:threads` node it applies to (the thread reads `qualified-by`). |
 | `supersedes` | new node → the old it replaces, then `destroy` the old — the edge is the record, never prose alone. |
 | `derived-from` | a distilled note → its source (perplexity cache, paper, thread). |
-| `related-to` | the default "see also" — but prefer a `[handle]` mention in the body, which materialises the same edge. |
+| `related-to` | a deliberate "see also" edge; a handle mention in prose is a source reference. |
 
 Link budget: one `part-of` plus 0–3 typed edges per memory; anything
 more belongs in the body as `[handle]` mentions. Hub/member mechanics
@@ -73,7 +73,7 @@ and the write recipe: `precis-memory-help`; where each edge renders:
 | `corrects` | `corrected-by` | A corrects B (corrigendum → paper). |
 | `raises-concern-about` | `concern-raised-by` | A raises an expression of concern about B. |
 | `fixes` | `fixed-by` | A workflow job resolves a gripe / todo (job → gripe is the canonical pair; pairs with `job_type='fix_gripe'`). |
-| `supersedes` | `superseded-by` | A subsumes B; B is soft-deleted but graph-reachable via the inverse. Used by `memory.supersede` consolidation (survivor → originals). |
+| `supersedes` | `superseded-by` | A subsumes B; the edge itself preserves the relationship. Consolidation writes the edge deliberately; memory retirement uses `replaced_by`. |
 | `parent` | (children) | A is placed under B in the todo tree (todo only). `mode='remove'` detaches A to a root. |
 | `serves` | `served-by` | A (a slice todo) serves B, the feature node or spec section it implements; acyclic. See `precis-spec-help`. |
 | `plan-of` | `has-plan` | A (a plan root todo) is the reasoning outline of B (its spec root / project); functional — one per target. |
@@ -95,8 +95,8 @@ and the write recipe: `precis-memory-help`; where each edge renders:
 | `made-of` | `used-in` | Component A is made of material B. |
 | `used-in` | `made-of` | Material A is used in component B. |
 | `selects` | (none) | A memory selection record chooses a part or component; part selection only. |
-| `rejects` | (none) | A memory selection record rejects a part or component; requires nonblank `meta.reason`. |
-| `considered` | (none) | A scope (memory, quest, research node) was judged against a source: `"meta": {"verdict": …, "reason": …, "depth": …}` records the "checked, does not fit because" verdict (judgments land in the `considerations` history); `depth='none'` is acquisition state, not rejection. Read the ledger with `"view": "considerations"` on the scope. |
+| `rejects` | (none) | A memory selection record rejects a part or component; record the reason in the edge note or selection prose. |
+| `considered` | (none) | A source was judged against a scope. Memory can store an edge note; record the judgment and evidence in prose. |
 | `quantifies` | `quantified-by` | Paper chunk A states a number for measurand taxon B. One shared edge per chunk and measurand; each measure keeps its own span. Written by measure extraction (see `precis-measure-help`), never by hand. |
 | `datasheet-of` | `has-datasheet` | Datasheet A documents part B. `create {"path": "datasheet/edit", "part_lcsc": "C25804"}` writes it. |
 | `part-of` | `contains` | Memory → hub or summary (see above). SI ingest also links a supplementary PDF's paper ref → parent paper with `meta.role='supplement'`; the SI cites as the parent. No dedicated `supplements`/`has-supplement` pair yet. |
@@ -156,16 +156,14 @@ Inverse slugs are automatic and checked as the relation they mirror
 Read paper dispositions from the dossier with
 `get {"path": "draft/get", "id": "<dossier-slug>", "view": "integration"}`.
 
-For part selection, use `create {"path": "memory/link", "id": "<record>", "target": "part:C123", "rel": "rejects", "meta": {"reason": "<why rejected>"}}`.
-`get {"path": "memory/get", "id": "<record>"}` shows one selection record; the board
-side (the pcb kind, a separate package) lists the current ones per part.
+For a memory selection record, name the selected part, verified source and reasons in its prose.
 
-## Cite a paper from a memory or another paper
+## Cite a paper from another paper
 ## Record that A cites B
 ## How do I capture a citation edge?
 
 ```python
-create {"path": "memory/link", "id": 42, "target": "pa<id>", "rel": "cites"}  # chunk handle: one block
+create {"path": "paper/link", "id": 42, "target": "pa<id>", "rel": "cites"}  # chunk handle: one block
 ```
 
 Use `cites` for any reference edge — bibliographic citation, in-body
@@ -175,12 +173,12 @@ one paragraph. Lead targets with the ref/chunk **handle** (`pa<id>`,
 
 ## Record evidential support or disagreement
 ## A backs / counters B — which rel?
-## I have a memory that agrees (or argues against) a paper
+## A paper agrees with or argues against another paper
 
 ```python
-create {"path": "memory/link", "id": 89, "target": "pa5", "rel": "supports"}
+create {"path": "paper/link", "id": 89, "target": "pa5", "rel": "supports"}
 
-create {"path": "memory/link", "id": 89, "target": "pa6", "rel": "disputes"}
+create {"path": "paper/link", "id": 89, "target": "pa6", "rel": "disputes"}
 ```
 
 `supports` / `disputes` carry an evidential claim — stronger than
@@ -198,7 +196,7 @@ any two ref kinds (the constraint table above names the one fileable
 ## Mark one ref as derived from another
 
 ```python
-create {"path": "memory/link", "id": 12, "target": "pa5", "rel": "derived-from"}
+create {"path": "paper/link", "id": 12, "target": "pa5", "rel": "derived-from"}
 ```
 
 `derived-from` records that A's content was produced from B —
@@ -208,7 +206,7 @@ summaries, distillations, chase outputs, manual notes.
 ## A is broader / narrower than B
 
 ```python
-create {"path": "memory/link", "id": 51, "target": "memory:23", "rel": "generalises"}  # 51 is the broader claim
+create {"path": "memory/link", "id": 51, "target": "me23", "rel": "generalises"}  # 51 is the broader claim
 ```
 
 Use between concept-bearing refs (memory, anki, paper). The auto-mirror
@@ -232,7 +230,7 @@ one DAG across every kind — an edge that would close a loop is refused
 ## A retracts / corrects / raises concern about B
 
 ```python
-create {"path": "memory/link", "id": 7, "target": "pa7", "rel": "retracts"}
+create {"path": "paper/link", "id": 7, "target": "pa7", "rel": "retracts"}
 ```
 
 These attach a provenance notice to the affected ref. The renderer
@@ -265,7 +263,7 @@ caveat propagation): `precis-argument-help`.
 ## I want to nudge a reader toward B without claiming a stronger edge
 
 ```python
-create {"path": "memory/link", "id": 42, "target": "pa5", "rel": "see-also"}
+create {"path": "paper/link", "id": 42, "target": "pa5", "rel": "see-also"}
 ```
 
 `see-also` is asymmetric with **no** inverse. Use for "while reading A,
@@ -293,7 +291,7 @@ disposition edge yet). See me689904
 ## I just want a generic link, no specific claim
 
 ```python
-create {"path": "memory/link", "id": 47, "target": "pa5"}  # rel='related-to' by default
+create {"path": "memory/link", "id": 47, "target": "me48", "relation": "related-to"}
 ```
 
 `related-to` is symmetric — querying from either side surfaces the

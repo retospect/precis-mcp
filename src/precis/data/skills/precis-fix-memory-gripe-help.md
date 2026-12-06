@@ -4,6 +4,7 @@ family: memory
 title: precis — resolve a memory gripe by replaying its routes
 summary: classify conflicting or unclear memories, preserve scoped truth, replay the reader's routes, and close or ask
 answers:
+  - how do I replace an unclear trap label with a verified precondition and separate unrelated advice?
   - how do I fix a project:memory gripe?
   - what if two memories disagree about the same thing?
   - what if apparently contradictory memories name different referents?
@@ -25,26 +26,24 @@ status: active
    names, in the body or any comment; the reason in parentheses is the
    reader's ask. A memory the story only mentions is context: no marker,
    no review. To have one reviewed, add a comment with its marker line.
-2. Open every named memory with `view='fisheye+1hop'`, every named entity
+2. Open every named memory with `view='fisheye', depth=1`, every named entity
    ref, and the evidence they cite. Capture the hub's recall set before
    changing anything.
 3. Replay both routes as written. A route is the test, not the target:
    a circuitous route is fine. Establish what each route answers and why.
 4. Name the disagreement shape below. The agent repair path over MCP is
-   a direct anchored `memory/edit` with `reason='misled: <what was wrong;
-   evidence checked>'`, then a read-back of the node; "through the
-   review ledger" applies only to the gardener's own consumer — there is
-   no MCP apply or undo door ([[precis-gardener-help]]). Hold and ask on
-   a `trust_origin='human'` or currently `considered` node, and never
-   apply a pending proposal's payload by hand.
+   a direct anchored `memory/edit`, guarded with `expect` from the current
+   metadata hash, then a full read-back. Record the investigation and
+   evidence in the gripe comment. Hold and ask before changing a
+   human-origin node.
 
 ## Choose the disagreement shape
 
 | Shape | Evidence and repair | Edge |
 |---|---|---|
-| Same referent, one wrong | Resolve against the entity ref, the repo at main or a dated commit. Rewrite the wrong claim to the truth with one live anchor and a date; supersede when the right node already states it. | `supersedes` winner → loser; the tombstone redirects. |
-| Same referent, true at different times | Verify both dates. The entity ref carries current state; each memory keeps its dated event and the entity handle. | None, or `supersedes` when the older node is pure history. |
-| Different referents (Joe's dog, Brenda's dog) | Put the referent in each note's title and first line, and its handle in the body. Copy no facts from the sibling. | Mention note → referent; `related-to` between siblings with `meta.why='same question, different referent'`. |
+| Same referent, one wrong | Resolve against the entity ref, the repo at main or a dated commit. Rewrite the wrong claim to the truth with one live anchor and a date; supersede when the right node already states it. | `memory/delete` on the loser with `replaced_by` naming the winner. |
+| Same referent, true at different times | Verify both dates. The entity ref carries current state; each memory keeps its dated event and the entity handle. | None; retire pure history with a live memory successor when appropriate. |
+| Different referents | Put the referent in each note's title and first line, and its handle in the body. Copy no facts from the sibling. | `related-to` between siblings with a `note` naming the distinction. |
 | Unclear, not contradictory | Rewrite to the standard of done below. A grab-bag of claims needs a split, preserving every still-true claim. | None required. |
 | Undecidable | Record what was checked, then ask through a `memory-review` todo linked to the gripe. Leave the gripe open; do not close it or invent a tag. | `contradicts` between the two memories so both fisheyes show the dispute. |
 
@@ -88,10 +87,9 @@ On every type:
 - One claim per node, the title is the claim. A grab-bag under one
   campaign title is a split candidate, not a rewrite target.
 
-Forward rule for memory writes: the mention's role is the edge's
-relation — evidence is `cites`/`derived-from`, scope is `qualifies`, a
-bare prose mention means see-also only — so a future dangling edge
-resolves by its relation.
+Write explicit typed links between existing readable records: evidence
+uses `cites`/`derived-from`, scope uses `qualifies`, and a loose association
+uses `related-to`. Put the edge's contribution in `note`.
 
 ## Rewrite to the standard of done
 
@@ -99,7 +97,8 @@ Resolve the faulty reference now: read its tombstone and successor, the
 current entity ref, or the repo's python/md evidence. Write the claim as
 currently true, with one live anchor and a date or sha. Keep dated events
 and their handles; current state lives on the entity ref. Put the
-investigation trail in the change's `reason`, readable in `view='log'`.
+investigation trail in the gripe comment. Inspect the memory's recorded
+changes with `view='history'`.
 The body is no longer than before plus one clause. A cold reader gets the
 truth; stripping the claim or adding "unverified since" does not settle it.
 

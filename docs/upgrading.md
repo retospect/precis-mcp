@@ -152,6 +152,10 @@ scratch are not affected.
 
 ## Next: the database moves to a new layout
 
+After the copy, a kind is served only once it is on the new layout.
+`PRECIS_CORE_KINDS` names the kinds served there.
+The startup banner shows the remaining kinds as unavailable.
+
 This is planned, not released. The plan calls for one migration, written
 as SQL and shipped in the package as a command, run with the service
 stopped. Take a backup first. The old tables are kept aside until the
@@ -164,7 +168,8 @@ monitoring session may stay connected when its role is named with
 
 The service grants step grants only to `agent_rw` and `agent_ro`.
 If your service uses other role names, apply the same grants by hand using
-`src/precis/grants.sql` as the source.
+`src/precis/grants.sql` as the source. It also lets both roles read the
+copy's ledger, `port.step`, which is how a service recognises a copied database.
 
 The `pcb` and `se` tables are not copied into the new layout. Export every
 design to files first, including retired designs. The export commands are

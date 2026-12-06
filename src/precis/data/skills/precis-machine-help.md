@@ -124,7 +124,6 @@ plus the memory sentence rewritten to a dated event plus your handle.
 
 ```python
 create {"path": "job/link", "id": 55, "target": "machine:ma_alpha"}          # "ran on alpha"
-create {"path": "machine/link", "id": "ma_alpha", "target": "memory:me47"}   # host facts -> a note
 get {"path": "machine/get", "id": "ma_alpha", "view": "links"}
 ```
 

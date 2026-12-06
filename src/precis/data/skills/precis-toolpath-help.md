@@ -122,7 +122,7 @@ ordinary conversion. Paid tools cache automatically (`precis-cache`).
 | What needs my attention | `search {"t": "todo", "view": "attention"}` | `precis-todo-tree-help` |
 | Split a task | children via `create {"path": "todo/put", "text": "<subtask>", "parent_id": 122}` | `precis-decomposition-help` |
 | Sketch a thread's reasoning outline | `create {"path": "plan/put", "id": "x-plan", "title": "…", "project": "<N>"}`, then add `pe<id>` nodes | `precis-plan-help` |
-| Judge a business idea (go / pivot / no-go) | `search {"t": "memory", "tags": ["bizplan:*"], "view": "toc"}`, then a plan root + assumption nodes | `precis-business-plan-help` |
+| Judge a business idea (go / pivot / no-go) | `search {"t": "memory", "tags": ["bizplan:*"], "view": "index"}`, then a plan root + assumption nodes | `precis-business-plan-help` |
 | Wait on a condition | leaf with `meta.auto_check` | `precis-auto-todo-help` |
 | Recurring work | `meta.schedule` set | `precis-recurring-help` |
 | Run a job under a todo | set `meta.executor`; `minter` mints a `job` | `precis-minter-help`, `precis-job-help` |
@@ -161,7 +161,7 @@ ordinary conversion. Paid tools cache automatically (`precis-cache`).
 | What is this claim's shape in the graph? | `get {"path": "finding/get", "id": "fi<id>", "extent": "fisheye+1hop"}` — trust posture, then evidence/`refines`/`conjunct-of` one edge out | `precis-finding-help`, `precis-fisheye-help` |
 | Mint a claim hub | **`search {"t": "finding", "q": "<the sentence>", "status": "*", "mode": "semantic"}` first** — attach to an existing hub rather than mint a near-duplicate — then `create {"path": "finding/put", "title": "<the claim sentence>", "supporters": [{"paper": "pa5", "source_handle": "pc293"}]}` | `precis-taproot-mint-help`, `precis-notation-canon` |
 | Convert a draft's legacy `[pc]`/`[pa]` cites into hub cites | `create {"path": "job/put", "job_type": "taproot_backfill", "params": {"scope": "<slug>"}}` or `precis taproot backfill --draft <slug>` | `precis-taproot-backfill-help` |
-| Reusable reasoning step beside a draft | `memory` tagged `kind:lemma`/`kind:inference`, `entails`/`derived-from` edges → `get {"path": "memory/get", "id": "me<id>", "view": "argument"}` | `precis-argument-help` |
+| Reusable reasoning step beside a draft | `memory` tagged `kind:lemma`/`kind:inference`, `entails`/`derived-from` edges → `get {"path": "memory/get", "id": "me<id>", "view": "links"}` | `precis-argument-help` |
 | Spaced-repetition cards (Anki) | **`search {"t": "anki", "q": "<q>"}` first (dedup)** → `create {"path": "anki/put", "text": "… {{cN::…}} …", "tags": ["deck-<topic>"]}` → syncs to AnkiWeb | `precis-cloze` (craft), `precis-anki-help` (ref) |
 | Cards I keep forgetting | `get {"path": "anki/get", "id": "/leeches"}` → fix the cloze (tag `precis-fix` in Anki) or study more | `precis-anki-help` |
 

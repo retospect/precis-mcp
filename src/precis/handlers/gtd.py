@@ -24,6 +24,7 @@ class GtdHandler(Handler):
 
     spec: ClassVar[KindSpec] = KindSpec(
         kind="gtd",
+        uses_legacy_content=False,
         title="Personal gtd",
         description="Private inbox, actions and projects for the signed-in owner.",
         supports_get=True,

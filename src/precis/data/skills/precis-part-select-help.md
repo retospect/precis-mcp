@@ -107,12 +107,11 @@ them. An unmatched `id` substring-matches every category name
 
 ## Link a part — it becomes a ref on first use
 
-A part joins the graph lazily: the first add-mode link to `part:<C-no>` mints
+A component link to `part:<C-no>` joins a part to the graph: the first add-mode link mints
 its ref (handle `pn<id>`), and later links reuse it.
 
 ```python
 create {"path": "component/link", "id": "my-cap", "rel": "realized-by", "target": "part:C25804"}
-create {"path": "memory/link", "id": 42, "target": "part:C25804"}  # any kind with a link verb
 ```
 
 - A C-number that is not in the catalog gets one live-lookup shot at

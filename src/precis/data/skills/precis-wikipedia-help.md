@@ -120,7 +120,7 @@ Open tags (`bookmark`, `topic:x`, …) and `CACHE:` always allowed. The
 ```python
 create {"path": "wikipedia/link", "id": "photosynthesis", "target": "pa5", "rel": "related-to"}
 
-create {"path": "wikipedia/link", "id": "photosynthesis", "target": "memory:42"}  # rel defaults to related-to
+create {"path": "wikipedia/link", "id": "photosynthesis", "target": "pa42"}  # rel defaults to related-to
 ```
 
 Use Wikipedia as a **grounding / definition layer** the curated corpus

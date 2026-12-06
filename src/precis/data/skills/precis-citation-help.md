@@ -171,8 +171,8 @@ renders one bibliography entry per paper — you never write LaTeX
 citation commands or bibliography keys. The handle is a value you copy
 from search / put output, never constructed.
 
-**A memory or another draft is a link, not a citation.** `[me<id>]` /
-`[dc<id>]` record provenance and never reach the bibliography.
+**Another draft is a link, not a citation.** `[dc<id>]` records provenance
+and never reaches the bibliography.
 
 **Legacy `[pc<id>]` / `[pa<id>]` cites in an existing draft** convert
 in bulk ([[precis-taproot-backfill-help]]) or by hand with steps 1–3.

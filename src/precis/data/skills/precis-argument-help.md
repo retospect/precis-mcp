@@ -19,8 +19,7 @@ kinds: [memory, finding, draft]
 While writing, you cite sources and draw conclusions from them. The
 argument graph externalises *that reasoning* as small, individually
 defensible steps — so it survives the turn, is reusable across drafts
-and personas, and self-invalidates when a source it rests on is
-retracted.
+and personas. Review those steps when a source changes or is retracted.
 
 ## What the argument graph is (and is not)
 
@@ -34,9 +33,8 @@ new one). It is:
   layer behind it.
 - **NOT a proof checker.** precis does not verify that a conclusion
   follows from its premises — you *assert* the logical step
-  (`meta.rule`), precis *records and audits* it (stores the edges,
-  ripples a retraction, surfaces inherited caveats). Validity is your
-  judgment call, every time.
+  (`meta.rule`), and precis stores the records and typed edges. Verify
+  each premise, inference and caveat before relying on the conclusion.
 - **Sparse and opt-in.** A grounded lemma comes free from a `finding`
   you already made. Mint an inference node only at a genuinely
   contestable reasoning step — not one per sentence. If you're minting
@@ -58,16 +56,14 @@ source?**
   `kind:lemma`.**
 
 ```python
-create {"path": "memory/put", "text": "pc893 (Nature, unretracted) claims the reaction proceeds via a three-electron pathway.", "tags": ["kind:lemma"], "link": "pc893", "rel": "cites"}
+create {"path": "memory/put", "text": "The cited memory records a three-electron pathway.", "tags": ["kind:lemma"], "link": "me893", "rel": "cites"}
 
-create {"path": "memory/put", "text": "pc999 claims the same intermediate is observed under N2 ambient.", "tags": ["kind:lemma"], "link": "pc999", "rel": "cites"}
+create {"path": "memory/put", "text": "The cited memory records the intermediate under N2 ambient.", "tags": ["kind:lemma"], "link": "me999", "rel": "cites"}
 ```
 
-`rel='cites'` records *what this lemma rests on* — the "cited paper" the
-retraction ripple and the `view='argument'` stale-premise flag both
-check. No `TRUST:` tag: trust is the *absence* of a `retracts` /
-`raises-concern-about` edge on the cited source, plus any inherited
-caveats (see "Caveats" below) — never an asserted ordinal.
+`rel='cites'` records the readable source record this lemma rests on.
+Read that source and its evidence before relying on the lemma. State the
+scope and any caveats in prose so the inference can be checked later.
 
 ## Chain an inference
 
@@ -116,84 +112,46 @@ defaults, so prefer one when it fits:
 ## Read the argument
 
 ```python
-get {"path": "memory/get", "id": 501, "view": "argument"}
+get {"path": "memory/get", "id": 501, "view": "fisheye", "depth": 2}
+get {"path": "memory/get", "id": 501, "view": "links"}
 ```
 
-Renders the proof tree begat-style (like `finding`'s claim → begat chain):
-the inference's premises (recursing into any premise that is itself a
-lemma produced by an *earlier* inference), the rule + warrant, the
-conclusion, and two graph-only flags — no text reading, ADR 0054 §8:
-
-- **stale-premise** — a premise cites a source that now carries a
-  `retracts` / `raises-concern-about` edge. The `STALE:retracted-premise`
-  tag on the inference itself (set automatically the moment the
-  retraction edge is written — see "Retraction ripple" below) is the
-  authoritative, always-current signal; this view is the backstop for
-  arguments assembled *after* the retraction, before the tag catches up.
-- **inherited-caveat** — a premise (or something it was built on) carries
-  an unaddressed caveat via `qualified-by`, marked *"inherited — confirm
-  still addressed."*
-
-Call `view='argument'` on a `kind:lemma` id too — it shows the
-inference(s) that entail it (the "what produced this claim?" direction),
-recursed the same way.
+Read the focus and its neighbours, then follow each premise's handle.
+Link notes explain how a premise contributes to the conclusion.
 
 ## Recursion
 
 A conclusion lemma is just another `kind:lemma` memory — it can serve as
-a premise for the *next* inference exactly like a grounded `finding`
-premise does. This is how the graph deepens without any new machinery:
+a premise for the next inference. This is how the graph deepens without any new machinery:
 mint I2 with `derived-from` → the earlier conclusion (plus any other new
-premises), `entails` → a new lemma, and so on. There is no depth limit
-other than the view's recursion guard (a defensive cap, not a real
-ceiling).
+premises), `entails` → a new lemma, and so on. Inspect a bounded neighbourhood with `view='fisheye'`, then read
+premise handles individually to continue the review.
 
 ## The publication boundary
 
-Lemmas and inferences **never** `\cite{}` — the draft's reader-facing
-citation stays the primary source. To make the reasoning trail reachable
-from the prose without leaking it into the export, point a draft chunk
-at the inference with `see-also` (a writer's-aide pointer, not a
-citation):
-
-```python
-create {"path": "draft/link", "id": "dc123", "target": "me501", "rel": "see-also"}
-```
+Keep the inference's handle and scope in the writer's research notes.
+Published citations should name the primary source through a grounded
+finding hub; a memory inference is a reasoning aid. See
+[[precis-draft-cite-help]] for the draft's citation grammar.
 
 ## When NOT to use it
 
 - **First-time claims, opinions, rhetoric.** Those are prose — write
   them into the draft directly. A lemma is for a claim you'll *reuse* or
   whose *provenance/validity* matters enough to track.
-- **A single-source empirical claim.** That's a `finding` (see above),
-  not a `kind:lemma` memory.
+- **A single-source empirical claim.** That's a grounded `finding` (see above).
 - **Over-producing lemmas.** One inference node per genuinely
   contestable step, not per sentence — mirrors the `finding` spin-breaker
   guidance (`precis-finding-help`). If the argument graph for a short
   draft has dozens of nodes, you're probably mining connective tissue
   that belongs in prose.
 
-## Retraction ripple (what happens automatically)
+## Review premises when their evidence changes
 
-When a `retracts` or `raises-concern-about` edge is written against a
-paper (by the provenance write-through, or by hand — see
-`precis-relations`), precis walks the argument graph *from that paper*
-and tags every inference resting on it — directly or transitively
-through a chain of prior conclusions — `STALE:retracted-premise`. This
-is **system-set**: `create {"path": "memory/tag", "id": "<id>", "add": ["STALE:<reason>"]}` /
-`create {"path": "memory/tag", "id": "<id>", "remove": ["<tag>"]}` from
-the agent path is refused — the tag is derived and recomputed on every
-retraction-edge add *or* remove, so it always matches current
-reachability. Read it, don't set it:
-
-```python
-search {"t": "memory", "tags": ["STALE:retracted-premise"]}
-```
-
-For the corpus-wide sweep (every stale inference + every inference
-carrying an unaddressed caveat + every open lemma-vs-lemma
-`contradicts`), see `precis stats --argument` (a CLI report, exhaustive
-by SQL construction — not an LLM scan).
+Read the inference's `derived-from` links and verify every premise against
+its current evidence. If a source is retracted or its scope changes, review
+the downstream conclusions explicitly and correct or retire unsupported
+claims. Preserve the investigation on the owning research task.
 
 ## State where a claim breaks
 
@@ -205,16 +163,12 @@ A caveat is the *negative/limiting* complement to `finding.scope` — not
 **State a caveat.**
 
 ```python
-create {"path": "memory/put", "text": "The three-electron pathway was only validated for n < 100 cycles — long-run behaviour is untested.", "tags": ["kind:caveat"], "link": "me<lemma-or-finding-id>", "rel": "qualifies"}
+create {"path": "memory/put", "text": "The three-electron pathway was only validated for n < 100 cycles — long-run behaviour is untested.", "tags": ["kind:caveat"], "link": "me<lemma-id>", "rel": "qualifies"}
 ```
 
-**What propagates.** `view='argument'` surfaces every caveat a
-conclusion *inherited* through its premise chain, marked "inherited —
-confirm still addressed." You confirm or neutralise it in the
-inference's `meta.warrant` prose (record the judgment there — the graph
-doesn't have an "addressed" toggle in v1). precis never auto-decides
-whether a caveat still bites downstream — it only refuses to let you
-forget it's there (ADR 0054 §7/§8).
+**Review inherited limits.** Follow the premise chain explicitly and
+record in the inference's `warrant` how each caveat affects the conclusion.
+Read the linked records before deciding a limit has been addressed.
 
 ## See also
 

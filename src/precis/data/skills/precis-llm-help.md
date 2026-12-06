@@ -139,7 +139,6 @@ there's no llm-specific facet UI or search-filter semantics beyond that:
 
 ```python
 create {"path": "llm/tag", "id": "claude-opus-5-5", "add": ["topic:sql-migration"]}
-create {"path": "llm/link", "id": "claude-opus-5-5", "target": "memory:me812", "rel": "see-also"}
 ```
 
 

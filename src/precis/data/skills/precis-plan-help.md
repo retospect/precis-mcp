@@ -143,7 +143,7 @@ children into its slot.
 
 ```python
 create {"path": "plan/link", "id": "nanotrans-plan", "target": "folder:7", "rel": "parent"}
-create {"path": "plan/link", "id": "nanotrans-plan", "target": "me42", "rel": "related-to", "mode": "remove"}
+create {"path": "plan/link", "id": "nanotrans-plan", "target": "folder:7", "rel": "related-to", "mode": "remove"}
 ```
 
 Use `rel='parent'` for folder placement. Editing out a mention

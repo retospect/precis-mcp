@@ -130,10 +130,10 @@ reading it each turn, not by a linter.
 ## Bind elements to the chunks they depict (ADR 0057)
 
 An element (by its stable `id=`) can be **bound to the chunk it depicts** — a
-`dc…` draft chunk, a `pc…` paper chunk, a `me…` memory — so the diagram joins
+`dc…` draft chunk, a `pc…` paper chunk, another supported chunk — so the diagram joins
 the knowledge graph and the model edits with the linked source in hand.
 
-- `create {"path": "figure/link", "id": "<slug>", "element": "<id>", "target": "<dc…/pc…/me…>"}`
+- `create {"path": "figure/link", "id": "<slug>", "element": "<id>", "target": "<dc…/pc…>"}`
   binds an element; `mode='remove'` unbinds it. The binding is a chunk-level
   `depicts` link (the element id lives in the link's meta, **not** in the
   SVG) — reverse-queryable, and drift is caught by a `[binding]` lint when an

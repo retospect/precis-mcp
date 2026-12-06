@@ -246,6 +246,14 @@ class Runner:
                     print(f"{step:02d} {label}: {amount}")
             return statuses
 
+    def copied(self, connection: psycopg.Connection[Any]) -> bool:
+        """Whether every installed copy step has committed its completion.
+
+        Reuse the status reader so missing schemas, checksum validation and
+        contiguous progress have exactly the same meaning at service boot.
+        """
+        return self._status(connection)[-1].finished is not None
+
     def _exclusive(self, connection: psycopg.Connection[Any]) -> None:
         # A session that has just disconnected stays listed until its backend
         # has exited, so a service stopped a moment ago gets a few seconds.
@@ -417,6 +425,7 @@ class Runner:
                     "ordinal bigint NOT NULL, label text NOT NULL, amount bigint NOT NULL, "
                     "PRIMARY KEY (step, ordinal))"
                 )
+                grant_service_roles(connection)
             applied = []
             for status in selected:
                 self._check(connection)

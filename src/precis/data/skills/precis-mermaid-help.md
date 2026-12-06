@@ -73,7 +73,7 @@ the quoted class cardinality limitation).
   `"vocab"`, or `"notes"`, in place of `"text"`) — set the source, the shared
   vocabulary, or the notes.
 - `destroy {"path": "mermaid/delete", "id": "<slug>"}` — soft-retire.
-- `create {"path": "mermaid/link", "id": "<slug>", "element": "<node id>", "target": "<dc…/pc…/me…>"}`
+- `create {"path": "mermaid/link", "id": "<slug>", "element": "<node id>", "target": "<dc…/pc…>"}`
   — bind a node to the chunk it depicts (`mode='remove'` unbinds). Also
   `rel='parent'` for folder placement.
 

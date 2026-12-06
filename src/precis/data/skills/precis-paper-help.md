@@ -455,7 +455,7 @@ kind, or lacking a link to a kind (`tags=` then filters the
 `linked_from` side, not the papers):
 
 ```python
-search {"t": "paper", "linked_from": "memory", "lacks": "finding"}
+search {"t": "paper", "lacks": "finding"}
 ```
 
 Add `tags=[...]` to narrow the linking side — e.g. a `SPACE:` tag

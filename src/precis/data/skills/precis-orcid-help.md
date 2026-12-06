@@ -111,7 +111,7 @@ topic, not just by name. Search mechanics: `precis-search-help`.
 
 ```python
 create {"path": "orcid/tag", "id": "0000-0002-1825-0097", "add": ["watchlist", "topic:mofs"]}
-create {"path": "orcid/link", "id": "0000-0002-1825-0097", "target": "memory:42"}
+create {"path": "orcid/link", "id": "0000-0002-1825-0097", "target": "pa42"}
 ```
 
 The canonical record mirrors an external source of truth, so there is

@@ -33,7 +33,7 @@ structure `'rerun'` / `'neb'` / `'md'` / `'analyze'` / `'trust'` / `'tc'`,
 machine `'sync'`. Numeric-ref kinds mostly omit `mode=`. Exceptions:
 gripe accepts `create` / `comment` as confirmation of what `id=` selects;
 job accepts `retry` / `retarget` / `setting` / `wake` / `extend` /
-`garden-reject`; memory accepts `process`; measure accepts `recheck`
+`garden-reject`; measure accepts `recheck`
 (extraction-guard recheck); finding accepts `directed_mint`
 (the directed claim mint — qualify a proposed claim against one evidence
 chunk; [[precis-taproot-mint-help]]); fleet accepts `report` (collector
@@ -56,7 +56,6 @@ The template catalog and a spec-linked plain-todo recipe are in
 | machine | `sync` |
 | gripe | `create`, `comment` |
 | job | `retry`, `retarget`, `setting`, `wake`, `extend`, `garden-reject` |
-| memory | `process` |
 | measure | `recheck` |
 | finding | `directed_mint` |
 | fleet | `report` |
@@ -72,7 +71,7 @@ and apply placement. See [[precis-taproot-mint-help]] for the full recipe.
 
 `create {"path": "gripe/put", "id": "gr5", "text": "<comment>"}` (or `todo/put` with a todo id) appends a comment to an existing
 one; older comments are shown as one-liners, `view='comments'`
-shows all. On memory, id= with link= adds the edge (a repeat says it was already linked); id= with text= refuses, use edit.
+shows all. Use `memory/edit` to change memory prose and `memory/link` to add an edge to an existing memory.
 On gripe the append takes the `link` or `unlink` parameter with `rel=`, and
 `tags=`/`untags=`, in the same transaction. Both link fields accept a
 target of the form `kind:identifier[~selector]`. On todo the append takes
@@ -81,10 +80,8 @@ target of the form `kind:identifier[~selector]`. On todo the append takes
 and drops the waiting tag atomically. Tag-only changes stay on `todo/tag`.
 
 `text=` and `body=` are the same prose slot spelled two ways across
-kinds (finding says `body=`, memory/files say `text=`). On a kind
-that declares only one spelling the other is accepted as an alias, and
-passing both at once errors (memory reads the pair as `text=` title,
-`body=` prose). `todo` and `gripe` declare both — `text=` is the
+kinds (finding says `body=`, files say `text=`). Memory takes `text`
+for its complete body and an optional separate `title`. `todo` and `gripe` declare both — `text=` is the
 title/first line, `body=` the details — and take either or both.
 
 ## Make a retry safe with idem_key
@@ -108,7 +105,7 @@ collapse to one ref. Keep the key short and stable (`<session>:<serial>`,
 `<job>:<step>`); it is a name for the write, not a place for payload.
 
 Supported on creates for any kind whose `put` declares or forwards the
-kwarg — `job` (where it originated), `todo`, `gripe`, `memory`,
+kwarg — `job` (where it originated), `todo`, `gripe`,
 `quest`, `taxon`, and the other shared-create-path kinds — and on the
 append forms: a comment append (`todo/put` or `gripe/put` with `id` and `text`) dedupes the
 comment chunk, `create {"path": "quest/put", "id": "<N>", "text": "<text>"}` the logbook entry,
@@ -124,7 +121,7 @@ still need a manual check-then-refile (see `precis-gripe-help`,
 
 ```python
 get {"path": "draft/get", "id": "dc2445852"}
-create {"path": "memory/put", "text": {"$ref": "dc2445852"}}
+create {"path": "draft/put", "id": "<destination>", "text": {"$ref": "dc2445852"}}
 ```
 
 The whole `text=` value must be the exact `{"$ref": "<handle>"}` object.
@@ -137,7 +134,7 @@ and leads with `dereferenced text <- <handle> (N chars, sha256:…)` without
 echoing the body. A chunk handle expands to its exact chunk; a record handle
 joins live body chunks in order with a blank line. Unknown, retired,
 bodyless, exact-unreadable, oversized, or unreceived references refuse before
-mutation. Only the `text` of `<kind>/put` and `<kind>/edit` accepts this envelope; nested fields,
+mutation. Kinds supporting text-reference substitution accept it only in `text` on put or edit; nested fields,
 string interpolation, cursors, and literal-JSON escaping are out of scope.
 
 ## Jot a thought into memory
@@ -147,7 +144,7 @@ string interpolation, cursors, and literal-JSON escaping are out of scope.
 ```python
 create {"path": "memory/put", "text": "Wang20 cites our 2024 result indirectly."}
 create {"path": "memory/put", "text": "Schedule the next sortie review for 2026-Q3.", "tags": ["topic:sortie", "pinned"]}
-create {"path": "memory/put", "text": "Heterojunction comparison aligns with our hypothesis.", "link": "pa5", "rel": "cites"}
+create {"path": "memory/put", "text": "Heterojunction comparison aligns with our hypothesis."}
 ```
 
 Omit `id=` to mint a fresh numeric ref. The response returns the new
@@ -196,7 +193,7 @@ Cloze cards (`{{cN::…}}`) sync to AnkiWeb; Anki owns scheduling — see `preci
 ## How do I write the verifier output back?
 
 ```python
-create {"path": "citation/put", "text": "Z-scheme NOxRR achieves 78% selectivity at 1.2 V.", "link": "pa5", "rel": "cites", "source_handle": "wang2020state~38..42", "source_quote": "...selectivity reached 78% at 1.2 V vs RHE...", "verifier_confidence": 0.92}
+create {"path": "citation/put", "text": "Z-scheme NOxRR achieves 78% selectivity at 1.2 V.", "source_handle": "wang2020state~38..42", "source_quote": "...selectivity reached 78% at 1.2 V vs RHE...", "verifier_confidence": 0.92}
 ```
 
 Citation is the verifier's output kind. See `precis-citation-help`
@@ -208,7 +205,7 @@ Search the project hub before creating content:
 
 ```python
 search {"t": "memory", "tags": ["project:<slug>"], "view": "index"}
-create {"path": "memory/put", "text": "<one claim and its evidence>", "tags": ["project:<slug>"], "link": "memory:<hub>", "rel": "part-of"}
+create {"path": "memory/put", "text": "<one claim and its evidence>", "tags": ["project:<slug>"], "link": "me<hub>", "rel": "part-of"}
 ```
 
 Read back the returned handle and the hub's navigation links. For a bound
@@ -274,14 +271,14 @@ tags are universal. See `precis-tag-help`.
 
 ## Link a ref while creating it
 ## Attach an outbound edge on the same call
-## How do I cite a paper from a new memory?
+## How do I link a new memory to its hub?
 
 ```python
-create {"path": "memory/put", "text": "Anchors our claim.", "link": "pa5", "rel": "cites"}
-create {"path": "memory/put", "text": "Touches the same idea.", "link": "pc38", "rel": "related-to"}
+create {"path": "memory/put", "text": "Anchors our claim.", "link": "me<hub>", "rel": "part-of"}
+create {"path": "memory/put", "text": "Touches the same idea.", "link": "me<related>"}
 ```
 
-`link=` takes a single target `kind:identifier[~selector]` and `rel=`
+For memory, `link` takes one existing readable record handle or registered alias and `rel`
 defaults to `related-to`. For retroactive link changes use
 `<kind>/link`. See `precis-link-help` for the relation vocabulary.
 
@@ -289,10 +286,10 @@ defaults to `related-to`. For retroactive link changes use
 ## Attach a note to a read-only ref
 ## How do I add commentary to a patent?
 
-Patents are read-only via OPS — there is no `patent/put`. Hang a memory off the patent instead:
+Patents are read-only via OPS — there is no `patent/put`. Write a memory naming the patent and cited passage in its body:
 
 ```python
-create {"path": "memory/put", "text": "Verification batch — see patent.", "link": "patent:ep4123456a1", "rel": "cites"}
+create {"path": "memory/put", "text": "Verification batch — source pt<id>, passage <citation>."}
 ```
 
 Same trick works for any read-only kind.

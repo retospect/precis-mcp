@@ -231,8 +231,8 @@ search {"t": "finding", "q": "2.4 kV gate dielectric 30 s"}
 ```
 
 Read the `setup` column of every hit. If one matches, reuse its
-`id` rather than spawning a parallel chase; attach your own context
-with `create {"path": "memory/put", "link": "finding:<id>"}`.
+`id` rather than spawning a parallel chase; record your own context
+in a memory, naming the finding handle in its prose.
 
 ## How settled is this claim? — the `trust=` axis
 ## Which of these claims can I lean on in a draft?

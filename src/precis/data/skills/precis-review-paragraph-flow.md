@@ -89,7 +89,7 @@ sourced claim, so record it as a `memory` node linked to the
 reviewed block:
 
 ```python
-create {"path": "memory/put", "text": "Paragraph-flow flag in chapters/intro.tex block 4:\n\nSentence 1: \"Carbon nanotubes have been studied since the 1990s.\"\nSentence 3 carries the actual claim: \"Their ballistic transport at\nroom temperature is what makes them candidate transistors.\"\n\nSeverity: MEDIUM — the topic sentence is generic background;\nthe paragraph's actual point is buried mid-paragraph. Lift sentence\n3 to the lead and re-paragraph the historical context as a separate\n\"Background\" paragraph or trim it.", "tags": ["topic:paragraph-flow-review"], "link": "xc<id>"}  # link: the reviewed block's handle, from the get output
+create {"path": "memory/put", "text": "Paragraph-flow flag in chapters/intro.tex block 4:\n\nSentence 1: \"Carbon nanotubes have been studied since the 1990s.\"\nSentence 3 carries the actual claim: \"Their ballistic transport at\nroom temperature is what makes them candidate transistors.\"\n\nSeverity: MEDIUM — the topic sentence is generic background;\nthe paragraph's actual point is buried mid-paragraph. Lift sentence\n3 to the lead and re-paragraph the historical context as a separate\n\"Background\" paragraph or trim it.", "tags": ["topic:paragraph-flow-review"]}
 ```
 
 Severity guide:

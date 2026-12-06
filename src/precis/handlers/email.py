@@ -47,6 +47,7 @@ class EmailHandler(Handler):
 
     spec: ClassVar[KindSpec] = KindSpec(
         kind="email",
+        uses_legacy_content=False,
         title="Email (IMAP browse)",
         description=(
             "Browse a configured mailbox live over IMAP (read-only; never "

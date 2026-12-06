@@ -182,21 +182,16 @@ create {"path": "web/tag", "id": "https://example.com/article", "remove": ["read
 Closed-prefix axes for web: `CACHE:` only. Open tags
 (`bookmark`, `topic:x`, ...) always allowed.
 
-## Cross-link a page to a memory, paper, or todo
+## Cross-link a page to a paper or todo
 ## Tie a bookmarked URL to something else in the corpus
 ## Connect a web page to other refs
 
 ```python
-create {"path": "memory/put", "text": "Need this for the RAG review"}
-# → memory ref id=42
-
-create {"path": "web/link", "id": "https://example.com/article", "target": "memory:42"}  # rel defaults to related-to
-
 create {"path": "web/link", "id": "https://example.com/article", "target": "pa5", "rel": "cites"}
 
 create {"path": "web/link", "id": "https://example.com/article", "target": "todo:158", "rel": "supports"}
 
-create {"path": "web/link", "id": "https://example.com/article", "target": "memory:42", "mode": "remove"}
+create {"path": "web/link", "id": "https://example.com/article", "target": "pa5", "rel": "cites", "mode": "remove"}
 ```
 
 ## See also

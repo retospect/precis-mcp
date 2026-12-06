@@ -168,7 +168,6 @@ _ALLOWLIST: dict[str, dict[str, int]] = {
         "patent-image-part": 2,
         "patent-prior-art": 1,
         "precis-addressing-help": 2,
-        "precis-argument-help": 2,
         "precis-auto-todo-help": 1,
         "precis-automations": 1,
         "precis-cad-help": 1,

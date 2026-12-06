@@ -45,8 +45,8 @@ design — and a kind with no delete door refuses: `Unsupported`, or
 `NotFound` when it has no `delete` action at all (`<kind>/?` lists its actions).
 
 Soft-delete only. The ref disappears from list views and search;
-the row is retained for audit. Memory and finding retirement also clean up links and check live memory
-prose mentions; see the memory recipe below. Findings accept the same
+the row is retained for audit. Finding retirement also cleans up links and checks live memory
+prose mentions. Findings accept
 `dry_run=`, `superseded_by=` and `"force": true` options. For example,
 `destroy {"path": "finding/delete", "id": "fi42", "dry_run": true, "superseded_by": "fi77"}`
 previews retirement without writing; repeat without `dry_run` to retire and
@@ -59,86 +59,35 @@ record: see `precis-taproot-hub-edit-help` "Retire a hub past candidate".
 An anki card takes `superseded_by='ak<N>'` too, recorded as the successor
 when a duplicate card is folded away.
 
-Pass `reason=` to say why — it lands as an
+On kinds declaring it, pass `reason=` to say why — it lands as an
 `agent/deleted` row on the ref's `ref_events` log, the audit line a
 mass cleanup otherwise lacks (`draft/delete` accepts it too: the same
 row on a whole-draft delete, the chunk's `retired` event for one chunk;
 `pcb/delete` likewise on the design delete):
 
 ```python
-destroy {"path": "memory/delete", "id": 42, "reason": "stale duplicate, folded into me77"}
+destroy {"path": "finding/delete", "id": "fi42", "reason": "claim replaced by fi77", "superseded_by": "fi77"}
 ```
 
 ## Check dependants before you delete
 
-`destroy {"path": "memory/delete", "id": 42, "dry_run": true}` previews a soft-delete — nothing
-written — and ends with a `## Dependants` block: the refs that rely on
-the target (a hub that cites it, a draft grounded on it), walked
-depth-first to 2 hops and page-capped. The real delete's ack ends with
-a `dependants: X shown of Y` line that says `INCOMPLETE` when the walk
-was cut — an incomplete count is not "no dependants". Page the full
-set yourself:
+Read a memory's full text and incoming and outgoing links before retiring it.
+Preserve still-true claims and repair references that should point elsewhere.
 
 ```python
-get {"path": "memory/get", "id": 42, "view": "dependants", "depth": 2, "limit": 25}
+get {"path": "memory/get", "id": "me42", "view": "full"}
+get {"path": "memory/get", "id": "me42", "view": "links"}
+destroy {"path": "memory/delete", "id": "me42", "replaced_by": "me77"}
 ```
 
-Deletion never refuses on dependants — the block is review surface,
-not a gate.
-
-## Retire a memory without leaving stale claims behind
-
-Dry-run the delete, fix the listed nodes, then retire:
+`replaced_by` names a live memory successor. Reads of the old handle follow
+that successor. Without a successor, a retired handle answers `Gone`.
+Retirement preserves tags and edges; review them explicitly when replacing
+a record. Restore the original with:
 
 ```python
-destroy {"path": "memory/delete", "id": "me42", "dry_run": true}
-# Use each prefilled edit call: replace the sentence with the current truth.
-destroy {"path": "memory/delete", "id": "me42", "superseded_by": "me77"}
+destroy {"path": "memory/delete", "id": "me42", "restore": true}
 ```
-
-Both preview and delete list live memories whose bodies mention the handle,
-including mentions without links. Each entry gives the mentioning handle,
-the sentence, and an anchored edit with a retirement reason prefilled.
-Write the current truth into the placeholder; changing only the handle
-may leave the old claim false. The list shows at most 25 nodes, then
-`+N more`.
-
-An inbound `supersedes` edge supplies the successor. Without one, use
-`superseded_by=` or `"superseded_by": "<full handle>"`: the
-successor can be any kind, including a skill, a todo, a gripe, a docs
-section such as `md:main/docs/<file>.md~<heading>`, or a python symbol
-such as `python:<alias>::<qualname>` / `python:<alias>/<path>.py`.
-Chunk handles are refused; use their containing record or an `md:` section.
-Multiple live inbound successors require an explicit `superseded_by=` choice.
-Retirement preserves `supersedes` edges on the tombstone.
-The other links move to the successor, with one exception: a successor
-that already has a `part-of` parent keeps it, and the receipt reports the
-retired node's own `part-of` edge as not moved. A successor with no parent
-inherits that edge.
-The retired handle redirects there on `get`;
-`view='retired'` still reads the tombstone.
-
-With no successor, live claims refuse retirement and name the mentioning
-nodes. A line starting with a date, or under an `Earlier` / `Retired here`
-marker, is listed as history and does not block retirement. To retire
-despite live claims:
-
-```python
-destroy {"path": "memory/delete", "id": "me42", "force": true, "reason": "claim withdrawn"}
-```
-
-Forced mentions remain for review as successor-less dangling mentions.
-Each retirement is also queued: the `memory_retirement` pass files one todo
-tagged `origin:memory-retirement` listing the mentioning memories and the
-successor, for a gardener to rewrite. Page through the todo's lexical
-handle replay, which includes speculative memories by default. For a prose
-query, add `"include_speculative": true` to include them. Earlier
-retirements are backfilled.
-The preview writes nothing, including when the real delete would refuse.
-The mention scan is an indexed whole-handle lookup, complete at any
-corpus size. A handle glued inside a dotted or slashed token —
-`docs/me<N>`, `me<N>.md`, a URL path — is one lexeme and is not found;
-cite such neighbours with an explicit link instead.
 
 ## Hide a stale comment on a gripe or todo
 
@@ -242,10 +191,10 @@ Cache entries expire on TTL; to re-fetch one now, pass
 ## Undo a delete
 ## I deleted the wrong thing — can I get it back?
 
-No MCP call restores a soft-deleted numeric ref — ask the owner to
-click Undelete on the ref's tombstone page in precis-web. Selector
-deletes on file kinds rewrite the file; recover from VCS or your
-editor's undo.
+For memory, pass `restore=true` to `memory/delete`. For other numeric
+refs, use their documented restoration door or ask the owner to restore
+the record in the browser. Selector deletes rewrite the file; recover
+from version control or your editor’s undo.
 
 ## See also
 

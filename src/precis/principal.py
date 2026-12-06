@@ -605,6 +605,11 @@ def check(runtime: Any, verb: str, args: dict[str, Any]) -> SliceVerdict | None:
         return None
     if verb in _READ_VERBS:
         return None
+    if getattr(getattr(runtime, "hub", None), "copied_database", False):
+        raise Denied(
+            "slice write grants: not on the new layout yet",
+            next="use a credential with current content write permissions",
+        )
     mode = slice_scope_mode(getattr(runtime, "store", None))
     if mode == "off":
         return None

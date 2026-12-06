@@ -16,8 +16,7 @@ status: active
 
 # Split a large memory without losing claims or links
 
-The fisheye body goal is 4000 characters. An oversize hint is advice after
-a successful write, not a refusal. Preserve every still-true claim,
+Aim for compact bodies that fit a focused read. Preserve every still-true claim,
 qualification and source while making each node readable on its own.
 Follow [[precis-memory-help]] for reconciliation and authority; splitting
 does not grant permission to change a human-origin memory.
@@ -25,11 +24,11 @@ does not grant permission to change a human-origin memory.
 ## Read the full memory before choosing a split
 
 Read the body and metadata, then inspect all links. Replace the example
-handle with the memory being split. Follow any continuation until complete;
-a clipped body or bounded eye is insufficient evidence for a rewrite.
+handle with the memory being split. Use a full read;
+a bounded eye is insufficient evidence for a rewrite.
 
 ```python
-get {"path": "memory/get", "id": "me12", "view": "body"}
+get {"path": "memory/get", "id": "me12", "view": "full"}
 get {"path": "memory/get", "id": "me12", "view": "meta"}
 get {"path": "memory/get", "id": "me12", "view": "links"}
 ```
@@ -67,7 +66,7 @@ was found in. Find the home before any write.
 
 ```python
 search {"t": "memory", "q": "<the claim: subject and property>", "tags": ["SPACE:repo-dev"]}
-get {"path": "memory/get", "id": "<candidate handle>", "extent": "fisheye+1hop"}
+get {"path": "memory/get", "id": "<candidate handle>", "view": "fisheye", "depth": 1}
 ```
 
 - **The home claim exists.** No-op, or extend it with the missing
@@ -110,12 +109,12 @@ trim the original with a unique anchored edit; keep unrelated content.
 
 ```python
 create {"path": "memory/edit", "id": "me12", "mode": "find-replace", "find": "<exact passage now preserved in a child>", "text": "<remaining claim or concise overview>"}
-get {"path": "memory/get", "id": "me12", "view": "body"}
+get {"path": "memory/get", "id": "me12", "view": "full"}
 ```
 
-Add `dry_run=True` to preview the trim before writing — it works on a
-whole-body `mode='replace'` rewrite too. For terseness alone, use the
-same anchored edit and full readback without creating a child. Keep the
+Read `view='meta'` for the current hash and pass it as `expect` to guard
+the trim. For terseness alone, use the same anchored edit and full
+readback without creating a child. Keep the
 title and hook accurate after either change.
 
 ## Repair links and verify the resulting graph
@@ -128,14 +127,13 @@ Do not copy every edge indiscriminately or remove a link still needed by
 the parent. Inspect dependants before changing references others rely on.
 
 ```python
-get {"path": "memory/get", "id": "me12", "view": "dependants", "depth": 2}
+get {"path": "memory/get", "id": "me12", "view": "links"}
 create {"path": "memory/link", "id": "<returned child handle>", "target": "<source handle>", "rel": "cites"}
-get {"path": "memory/get", "id": "me12", "extent": "fisheye+1hop"}
+get {"path": "memory/get", "id": "me12", "view": "fisheye", "depth": 1}
 ```
 
 Check every child's body and links too. Confirm one parent per detail,
 the parent chain reaches its hub, and no claims or evidence were lost.
-Follow the write acknowledgements' remaining placement/type hints. Check
-processing readiness before testing recall as [[precis-memory-help]]
-describes. Retirement of an unneeded original requires preservation and
+Search for each retained claim and verify the resulting handles as
+[[precis-memory-help]] describes. Retirement of an unneeded original requires preservation and
 authority review; it is not a routine step of splitting.

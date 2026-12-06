@@ -104,7 +104,7 @@ red, since do-not-repropose outranks the epistemic mark. Nothing needs
 rewriting when a hypothesis is later refuted or promoted.
 
 ```
-create {"path": "finding/put", "title": "<claim sentence — same grammar as any claim, see below>", "hypothesis": true, "motivation": "<what each source established; which transfer is unproven>", "testable_by": "<the measurement that would settle it either way>", "motivated_by": ["pc293", "fi1234"], "llm_models": ["claude-fable-5"], "from_memory": "me4567"}  # >=2 independent sources (papers/structures/pathways); required: the model id(s) authoring this              # optional: the note it came from
+create {"path": "finding/put", "title": "<claim sentence — same grammar as any claim, see below>", "hypothesis": true, "motivation": "<what each source established; which transfer is unproven>", "testable_by": "<the measurement that would settle it either way>", "motivated_by": ["pc293", "fi1234"], "llm_models": ["claude-fable-5"]}  # >=2 independent sources (papers/structures/pathways); required: the model id(s) authoring this
 ```
 
 ## Hypothesis — the mint door's rules

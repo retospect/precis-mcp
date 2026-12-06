@@ -161,8 +161,8 @@ Every minted hub is an approve click for a human later. The rule:
 - **Not hub-worthy means not artefact-worthy.** There is no digest to
   write; the paper's claims view already lists what it grounds. The one
   exception is a non-claim note worth keeping ("supplementary has the
-  raw table; the main text rounds it"), which is a `memory` linked to
-  the paper ([[precis-memory-help]]).
+  raw table; the main text rounds it"), which is a `memory` naming the
+  paper and source passage in its body ([[precis-memory-help]]).
 - **Support before mint.** A side-fact that an existing hub already
   asserts is a corroborating passage, not a new hub, and corroboration
   costs no approval.

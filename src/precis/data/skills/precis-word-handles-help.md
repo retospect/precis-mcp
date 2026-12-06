@@ -39,7 +39,7 @@ To recover a reference from a spoken phrase or transcript snippet, start with
 `search {"t": "paper", "q": "Miller ammonia"}` (substitute the reference kind).
 For a compact candidate list, use
 `get {"path": "handle/get", "q": "the Miller paper", "candidate_kind": "paper"}`.
-Supported scopes are paper, gripe, todo and memory. The resolver returns up to
+Supported scopes are paper, gripe and todo. The resolver returns up to
 five `handle | spoken name | summary` lines. Compare candidates using the
 conversation's topic, year and author; when ambiguous, ask which one rather than
 guessing. No hits means retry search with more context. Descriptions are search
@@ -86,7 +86,7 @@ get {"path": "handle/get", "q": "gentle beacon"}
 - `id=` returns `674030 = gentle beacon`; a list returns one `id = words`
   line per id (a clash note rides on that id's own line).
 - `q=` on two words lists the live refs sharing the pair, newest first:
-  handle, three-word form, kind, size, summary. `"of_kind": "memory"`
+  handle, three-word form, kind, size, summary. `"of_kind": "gripe"`
   narrows by kind, `"page": "<N>"` pages, and the header reports the true
   total. Only refs you may read are listed.
 - `q=` on three words returns the exact id. The words are never accepted

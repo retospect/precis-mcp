@@ -33,6 +33,7 @@ class LearningHandler(Handler):
     }
     spec: ClassVar[KindSpec] = KindSpec(
         kind="learning",
+        uses_legacy_content=False,
         title="Personal learning",
         description="Private study activity, self-reports and personal pacing settings.",
         supports_get=True,

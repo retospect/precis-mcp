@@ -83,8 +83,7 @@ already exist.
 search {"t": "memory", "tags": ["paper-setup"], "q": "<method, code, model, key parameters>"}
 ```
 
-Same conditions in substance → reuse that node: link it to this paper's
-blocks, do not copy it. Different parameters (another U value, another
+Same conditions in substance → reuse that node and add this paper's source handles to its evidence prose. Different parameters (another U value, another
 cutoff) are a different setup.
 
 **Write it.** One memory per distinct setup; a paper with a DFT part and
@@ -92,29 +91,16 @@ an experimental part has two. The title names the controlled method
 term; the body lists the parameters, each with the chunk that states it:
 
 ```python
-create {"path": "memory/put", "tags": ["SPACE:research", "paper-setup"], "title": "Setup: DFT PBE+U (VASP) — pa<id>", "text": "method: DFT, PBE+U, U(Fe)=3.5 eV [pc<a>]\ncode: VASP 6.3, PAW potentials, 520 eV cutoff [pc<a>]\nsampling: 4x4x1 Γ-centred k-mesh; forces < 0.02 eV/Å [pc<b>]\nmodel: 4-layer slab, bottom two fixed, 15 Å vacuum [pc<b>]", "link": "pc<a>", "rel": "derived-from", "meta": {"model": "<your model id>", "prompt_version": "<prompt version>", "run_id": "<run id>", "why": "<one sentence a reader can't get from the pin>", "evidence": ["pc<a>"]}, "writer": {"model": "<your model id>"}}
-create {"path": "memory/link", "id": "me<setup>", "target": "pc<b>", "rel": "derived-from", "meta": {"model": "<your model id>", "prompt_version": "<prompt version>", "run_id": "<run id>", "why": "<one sentence a reader can't get from the pin>", "evidence": ["pc<b>"]}}
+create {"path": "memory/put", "tags": ["SPACE:research", "paper-setup"], "title": "Setup: DFT PBE+U — pa<id>", "text": "<parameters at source precision, source chunk handles, explanation and uncertainty>"}
 ```
 
 Write only what the paper states, at its precision; a parameter it does
 not give is absent, not guessed. Supplementary-only parameters are
 worth the read: the main text often omits the one that matters.
 
-**Point the results at it.** For each results block, table or figure
-legend whose numbers depend on this setup:
-
-```python
-create {"path": "memory/link", "id": "me<setup>", "target": "pc<result>", "rel": "qualifies", "reason": "<method, code, functional or parameters that scope this result>"}
-```
-
-Keep `qualifies`; the reason names the setup conditions that scope this
-result, not a generic caveat.
-
-A reader who lands on "ΔG = −0.42 eV" sees `qualified-by me<setup>` in
-the block's `fisheye+1hop`, so the conditions travel with the number.
-Link only blocks that state a result — methods, introduction and others'
-discussion do not. Results chunks fold into one ring row, so a dozen
-edges stay readable.
+**Connect the result and setup in prose.** Cite the setup memory's handle
+beside each result whose interpretation depends on it. The setup body
+names the precise methods and source passages that constrain the result.
 
 **Explain the general terms through the taxonomy, not the note.** What
 "PBE+U" or a named model *is* belongs to a `taxon`, shared by every
@@ -122,14 +108,9 @@ paper that uses it; the setup note says how *this* paper used it.
 
 ```python
 search {"t": "taxon", "q": "<the method or model, described by meaning>"}
-create {"path": "memory/link", "id": "me<setup>", "target": "taxon:<id>", "rel": "instance-of", "meta": {"model": "<your model id>", "prompt_version": "<prompt version>", "run_id": "<run id>", "why": "<one sentence a reader can't get from the pin>", "evidence": ["pc<a>"]}}
 ```
 
-With a worker model identity, this files a garden proposal and returns
-the review id. Cite a live paper passage that supports the classification.
-The judge sees the pinned passage and approval writes the edge. Record
-the review id in step 6. Unchanged submissions share a review. Missing
-or unavailable evidence → `machine-edge-structural`.
+Record the verified taxonomy handle in the setup prose alongside the source passage that supports the classification.
 
 Absent and likely to recur → mint the term (`precis-taxon-help`,
 `precis-classify-help`). A one-off in-house model is described in the
@@ -203,7 +184,7 @@ table, a material's running dossier. For each key result, find those
 nodes by subject, not by the new value, so contradictions surface:
 
 ```python
-search {"calls": [{"t": "memory", "tags": ["SPACE:research"], "page_size": 5, "q": "<subject of result 1: the material, reaction, property>"}, {"t": "memory", "tags": ["SPACE:research"], "page_size": 5, "q": "<subject of result 2>"}]}
+search {"t": "memory", "tags": ["SPACE:research"], "limit": 5, "q": "<subject of result>"}
 ```
 
 Read each plausible hit's body before deciding. Then apply the
@@ -213,27 +194,17 @@ for papers it comes out as:
 - **About the subject and missing the fact** → one anchored edit adding
   the specific input: the number, the setup, the hub.
   `"PBE+U puts the O* binding at −0.42 eV on Fe(110) [fi<id>, me<setup>]"`
-  — not "a new paper discusses binding". Then
-  `create {"path": "memory/link", "id": "me<n>", "target": "pc<result>", "rel": "cites", "reason": "<what this paper adds for me<n>>"}`.
-- **Already holds the fact** → no edit; add the `cites` link if this
-  paper is new evidence for it.
+  — not "a new paper discusses binding".
+  Record the source chunk and what it establishes in the memory body.
+- **Already holds the fact** → add the new source handle and its contribution to the evidence prose if needed.
 - **Holds a conflicting value** → do not overwrite. Edit in the
-  discrepancy with both setups named, and a `memory/link` with `rel="disputes"` to the
-  chunk. Different setups often explain the gap; say which.
+  discrepancy with both setups named, and cite the source chunk in the body. Different setups often explain the gap; say which.
 - **Mentions the topic in passing** → leave it; not every keyword hit is
   interested. Cheap triage of hits you did not read never writes a verdict.
 
-Every `cites`/`disputes` link written here carries `reason=`: what THIS
-paper adds for THAT memory, a short phrase, never the paper's title;
-`'.'` when the row already says it ([[precis-link-reason-help]]).
-
-When you read a candidate memory's body (or a paper chunk against it) and
-judged the paper does not serve that node, record the negative half so
-the next reader and `novel_for` searches skip it:
-
-```python
-create {"path": "memory/link", "id": "me<n>", "target": "pa<id>", "rel": "considered", "meta": {"verdict": "not-useful", "reason": "<why not, for this node>", "depth": "fulltext"}}  # or abstract, partial, …
-```
+For every source, record what this paper adds for this memory. If the
+paper does not serve the question, record that judgment and its reason
+in the question's prose after reading the relevant passage.
 
 A **new memory** is earned when a result matters to ongoing work and no
 node can hold it: a new design consequence, a new open question the
@@ -278,16 +249,9 @@ to the caller, with each hub labelled new or existing.
 
 - **Ground on the full chunk.** Fisheye previews pick neighbours; judge
   on `get {"path": "paper/get", "id": "<slug>~A..B"}` reads.
-- **Machine-writer edges.** Run as a worker with a model identity,
-  `related-to` and `see-also` are refused outright; `instance-of` and the
-  other structural rels file a judge-reviewed proposal when the call
-  carries `meta.evidence` plus `meta.{model,prompt_version,run_id,why}`
-  (step 2), and are refused `machine-edge-structural` without it; the
-  typed edges above write directly with the same contract
-  (`get {"path": "skill/get", "id": "precis-relations"}`, machine-written
-  edges). On an inline
-  `link` argument of `memory/put` (with `rel="derived-from"` and `meta`) those five keys land on the
-  edge, not the node; `memory/link` with `meta` takes them the same way.
+- **Memory provenance.** Keep source passages, model identity when relevant,
+  reasoning and uncertainty in the memory body. Memory links take an
+  optional text note describing what the source contributes.
 - **Write nothing to the body.** Body chunks are the paper; notes,
   memories, hubs and links are the reading.
 - **Caps keep approvals cheap.** Every hub and every new memory is a

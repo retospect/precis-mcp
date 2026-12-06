@@ -61,15 +61,11 @@ matches when a question spans both.
 ## Cite a turn from memory or a citation
 ## How do I reference a past discussion?
 
+Record the discussion's address and the decision's scope in a memory's prose:
+
 ```python
-create {"path": "memory/put", "text": "Dropped mode= in favour of typed kwargs.", "tags": ["topic:api-design"], "link": "conv:2026-04-26-spec~14", "rel": "derived-from"}
-
-create {"path": "conv/link", "id": "2026-04-26-spec~14", "target": "memory:88", "rel": "derived-into"}
+create {"path": "memory/put", "text": "Use typed arguments for this API. Source: conv:<discussion>~<section>; reviewed <UTC date>.", "tags": ["topic:api-design"]}
 ```
-
-Use a turn handle (`cc<chunk_id>`, or the legacy `slug~pos`) as the
-link target to point at a specific message; use the bare slug or `co<id>`
-to point at the conversation.
 
 ## Tag a conversation
 ## Mark a conversation as pivotal or topic:X
@@ -99,7 +95,7 @@ The first call mints the conv ref; later calls append a turn
 bridge replay after a disconnect is safe — no duplicates.
 
 To annotate a conversation in flight from an agent, create a
-`memory` and `link=` it to the turn; do not call
+`memory` naming the turn's address in its prose; do not call
 `create {"path": "conv/put"}` from agent code (the bridge will already be
 capturing the same turn).
 

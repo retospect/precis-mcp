@@ -57,7 +57,7 @@ derivation (`/queue`, `/batch` still render pre-phase-1 gripes).
 | 5b fix round | `todo/put` comment `brief: round <n>: …` | `attempt:<n>` bump |
 | 6 landed on main | squash subject ends `(gr<N>, td<T>)`; land-notify moves both | todo `done` + `landed:`; gripe `auto_verify` + `resolved:` |
 | 7 deployed | nothing by hand — gripe-validate closes a check-less gripe; a `meta.fix.check` line on the todo makes the `gripe_autoclose` pass run it in prod and own the close | gripe `done` |
-| 8 close: harvest | `todo/get` with `"view": "scratch"` → `todo/put` comment `harvest: <none, or me<N>> — …` | — |
+| 8 close: harvest | search memory with the task's scratch tags → `todo/put` comment `harvest: <none, or me<N>> — …` | — |
 
 A red attempt is no queue either: the todo goes back to `open` (claim
 drops, `attempt:<n>` bumps, the `handoff:` says why) plus one `work:`
@@ -314,58 +314,32 @@ close the todo `STATUS:won't-do` and say why.
 
 ## Step 8 — harvest the scratch at close
 
-A task's working notes live in `SPACE:scratch` owned by its todo (see
-"Builder scratch" below). On close that residue is promoted into one
-clean memory or left to dissolve on the owner-close expiry. The closer — the agent finishing
-the task, never a worker (the worker cannot judge what is durable) —
-makes that call in one read:
+Read this task's working notes. Preserve each durable claim in its owning
+memory hub before retiring scratch records. Search first to reuse an existing
+claim; record the result on the task as `harvest: me<N>` or `harvest: none`.
 
 ```python
-get {"path": "todo/get", "id": "<T>", "view": "scratch"}  # every scratch-for:td<T> node, first line each
-```
-
-- Nothing durable → post `harvest: none` on the todo and close; the
-  nodes dissolve on the owner-close expiry (gr605668).
-- A durable residue → write ONE clean node where it belongs — a
-  `SPACE:repo-dev` gotcha/ruling child of its hub, or the thread
-  node's next `Left:` — link `supersedes` from the clean node to every
-  scratch node it condenses, then post `harvest: me<N>` naming it:
-
-```python
-create {"path": "memory/put", "text": "<the one clean claim, shape-card form>", "tags": ["SPACE:repo-dev", "section:gotchas"], "link": "memory:<hub>", "rel": "part-of"}
-create {"path": "memory/link", "id": "<new>", "target": "memory:<scratch-id>", "rel": "supersedes"}  # per condensed node
-```
-
-The `supersedes` edge keeps the tangle readable after the scratch
-dissolves. Do NOT hand-delete scratch: the owner-close expiry retires it.
-
-Required on every gripe-fix todo, advisory elsewhere.
-
-## Builder scratch — `scratch-for:td<T>`, not the shared bucket
-
-A builder's working notes — probes, dead ends, draft text — go to
-`SPACE:scratch` **owned by its todo** (gr605669). A bare `SPACE:scratch`
-node sits in one shared bucket: every concurrent build recalls every
-other build's probes. Own the scratch with the owner tag and read only
-your own task's by default:
-
-```python
-# write — one call stamps SPACE:scratch + the owner tag
-create {"path": "memory/put", "text": "probe: <what you tried and saw>", "scratch_for": "td<T>"}
-
-# read — this task's scratch only (the builder default)
 search {"t": "memory", "tags": ["SPACE:scratch", "scratch-for:td<T>"]}
-get {"path": "memory/get", "id": "me<N>", "extent": "fisheye+1hop+recall", "ring": {"space": "scratch", "tags": ["scratch-for:td<T>"]}}
+create {"path": "memory/put", "text": "<one verified claim with evidence and UTC date>", "tags": ["SPACE:repo-dev", "section:gotchas"], "link": "me<hub>", "rel": "part-of"}
+destroy {"path": "memory/delete", "id": "me<scratch>", "replaced_by": "me<survivor>"}
 ```
 
-The owner tag is the key the task-close expiry (gr605668) reads — one
-tag serves the recall partition and the close-out: while the owner is
-open the only limit is the 30-day floor from the last touch; once it
-closes, the node dissolves at the close + 3-day grace. Durable
-findings still land where they always did: a `part-of` child on the
-repo-dev hub, `work:`/`handoff:` lines on the refs — scratch is for
-what nobody must remember to delete; the close step above decides what
-survives the dissolve.
+Review incoming and outgoing links before retirement. Preserve still-needed
+evidence and record the survivor's handle on the task.
+
+## Builder scratch — scope notes to the task
+
+Write and search with explicit task tags so concurrent tasks keep separate
+working notes:
+
+```python
+create {"path": "memory/put", "text": "probe: <what you tried and saw>", "tags": ["SPACE:scratch", "scratch-for:td<T>"]}
+search {"t": "memory", "tags": ["SPACE:scratch", "scratch-for:td<T>"]}
+get {"path": "memory/get", "id": "me<N>", "view": "fisheye", "depth": 1}
+```
+
+Durable findings belong in their subject's hub. Review scratch when closing
+the task and retire it explicitly after preserving those findings.
 
 ## Ask Reto mid-build, or hold the item
 

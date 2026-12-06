@@ -193,7 +193,7 @@ Taste-level changes — voice, structure, framing — you steer instead:
 ```python
 create {"path": "draft/edit", "id": "nanotrans", "meta": {"workspace": {"brief": "…updated brief…"}}}
 create {"path": "todo/put", "parent_id": "<project>", "text": "tighten this paragraph", "meta": {"anchor": "dc12"}}        # a change request, anchored
-create {"path": "draft/link", "id": "dc12", "rel": "derived-from", "target": "memory:me7x2"}  # provenance
+create {"path": "draft/link", "id": "dc12", "rel": "derived-from", "target": "dc13"}  # provenance
 ```
 
 To propose a rewrite for someone else, put it in `meta.proposed_text` on

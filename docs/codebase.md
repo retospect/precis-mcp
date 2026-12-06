@@ -87,7 +87,9 @@ bypass.
 `precis.port` copies a stopped 9.0 installation into dispatch `core` tables.
 `precis port check|run|status` drives numbered, checksummed SQL transactions;
 the `port` schema records progress and maps old piece, link and tag ids.
-The source tables stay untouched. This command does not switch existing readers or writers.
+The source tables stay untouched. Subsequent service boots read the copy ledger
+and serve content only through selected core handlers; other content kinds
+are unavailable until their handler uses core.
 Later steps attach logs and blobs, then copy derived results and module
 state without scheduling work; vector index calls are reported for later use.
 Column dispositions and copy checks are in [port copy](reference/port-copy.md).
@@ -105,7 +107,9 @@ edit doors through `Content`, with shared rendering at full, summary, keyword
 and fisheye levels. Kind subclasses declare their type and writable data keys;
 the caller supplies a connection pool and trusted request identity resolvers.
 `PRECIS_CORE_KINDS=memory` selects `precis.content.memory.MemoryHandler` at boot
-and lazy sibling construction. The default empty setting keeps the old handler.
+and lazy sibling construction. On an uncopied database the default empty
+setting keeps the old handler. After a completed copy it leaves memory
+unavailable, and `KindSpec.uses_legacy_content` closes other old-table handlers.
 Typed MCP registration uses the same predicate to select generated Content
 wrappers beside the legacy wrappers; each exposes only its handler's arguments.
 Opted-in calls keep Content's handles and argument vocabulary and skip legacy
@@ -115,7 +119,9 @@ actor slug, with no runtime group-membership scope. Session default tags still
 merge on creation. Cross-kind search merges Content hits with legacy hits using
 producer-owned tag and link projections. Bare numeric IDs first probe Content
 without attention; mixed-handle gets retain caller order through the existing
-splitter. Cross-layout links refuse. Runtime counts use Content for opted-in
+splitter. On a copied database untyped reads and searches use only selected
+core handlers, before any legacy normalization or fallback. Cross-layout
+links refuse. Runtime counts use Content for opted-in
 kinds; unavailable aggregate inventories name their omission. The memory
 index/hook and cross-kind helpers use the handler's structured records, edges
 and search pages with the same request identity; record readers display the

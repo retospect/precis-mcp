@@ -39,14 +39,3 @@ def test_no_top_level_meta_on_tag_or_edit() -> None:
             f"{slug}: meta= on tag( is refused (todo-only door) and on "
             f"edit( is deprecated — spell it args={{'meta': …}}: {bad}"
         )
-
-
-def test_ruling_docs_show_the_args_meta_spelling() -> None:
-    spec = _body("precis-spec-help")
-    assert '"meta": {"ruled_by"' in spec, (
-        'precis-spec-help ruling node lost the "meta": {…} spelling'
-    )
-    mem = _body("precis-memory-help")
-    assert '"meta": {"status": "absorbed"}' in mem, (
-        'precis-memory-help rulings example lost the "meta": {…} spelling'
-    )

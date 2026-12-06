@@ -250,13 +250,14 @@ def test_recurring_help_every_minutes_clamp() -> None:
 def test_cite_paper_help_router_table_handles_and_kinds_are_live() -> None:
     """Pins ``precis-cite-paper-help.md`` ## inline handle vs finding vs
     citation vs bibtex — which do I use?: the table's handle prefixes
-    (``pc``/``pk``/``fi``/``me``/``dc``/``pa``) and kind names
+    (``pc``/``pk``/``fi``/``dc``/``pa``) and kind names
     (``finding``/``citation``/``paper``) must still resolve in the handle
     registry — a silent prefix/kind rename would make the router's advice
     wrong without tripping any other test."""
     text = _skill_text("precis-cite-paper-help")
     assert "[pc<id>]" in text and "[pk<id>]" in text
-    assert "[fi<id>]" in text and "[me<id>]" in text and "[dc<id>]" in text
+    assert "[fi<id>]" in text and "[dc<id>]" in text
+    assert "as `source_handle` on a hub" in text
     assert "`citation/put`" in text
 
     assert handle_registry.CHUNK_CODES["paper"] == "pc"

@@ -62,13 +62,13 @@ Live state at invocation:
 
 1. **Specs.** Specifications live in graph memory, not files
    ([[precis-spec-help]]). Read the inventory —
-   `search {"t": "memory", "tags": ["spec:*"], "view": "toc"}` for every spec
+   `search {"t": "memory", "tags": ["spec:*"], "view": "index"}` for every spec
    root, then `search {"t": "todo", "view": "doable", "under": "<programme todo root>"}` for the next doable slice per programme: the
    plan todos, not the memory nodes, say what is actually open. Skip a
    slice whose todo carries a future `due:YYYY-MM-DD` — a deliberate park,
    not open work. **Prune built design as you go** (same as closing a
    fixed gripe in step 2): a section whose behaviour is verifiably in code
-   retires, superseded by its code handle — the verdicts are
+   retires after its code evidence has been recorded on the surviving hub — the verdicts are
    [[docs-triage]]'s. Don't leave it marked "DONE": the graph is the
    *active* design, not an archive. `scripts/backlog-lint` still covers
    the residual files in the backlog dir (thread files plus one legacy

@@ -42,8 +42,7 @@ chunk), never a bare id.
 
 ## Merged / superseded refs redirect (you don't need to chase them)
 
-When two refs are found to be duplicates (paper dedup) or a memory is
-consolidated, the loser is soft-deleted and stamped `meta.superseded_by =
+When two paper refs are found to be duplicates, the loser is soft-deleted and stamped `meta.superseded_by =
 <survivor>`. Its handle still works: `get {"path": "paper/get", "id": "pa36264"}` or `link=` on a merged
 handle **transparently resolves to the survivor**. Write calls (`link`, `edit`,
 `put`, `tag`) return a hint-footer receipt once per request:
@@ -54,8 +53,9 @@ The payload stays first, including machine views. `delete` on a superseded
 handle refuses and names the survivor's explicit delete call; it never retires
 the survivor by following the stale address.
 Nothing breaks, but take the hint: update your stored reference to the survivor
-handle so you stop carrying the stale one. This is one universal behavior across
-every kind — there is no per-kind variant to learn.
+handle so you stop carrying the stale one. For memory, retire the old record with `replaced_by` naming a live
+memory successor. Reads follow that successor; retirement preserves tags
+and edges for restoration.
 
 - **The type code tells you what it is** — `pa…` → a paper. So
   `get {"path": "paper/get", "id": "pa5"}` takes its kind from the prefix. (A call
@@ -65,13 +65,13 @@ every kind — there is no per-kind variant to learn.
 - **Flat & stable identity.** The handle names the row, not a position; unlike
   the retired `miller23~4` it does not rot when a doc is re-chunked (the
   chunk keeps its `chunk_id`).
-- **Write it inline to reference.** Inside a memory or draft body, a
+- **Write it inline to reference.** Inside a draft body, a
   `[handle]` — or the same handle as a bare whole word — in the prose is a
   reference: it auto-links the writing ref to the target (`related-to`).
-  See `precis-memory-help` / `precis-draft-help`.
+  See `precis-draft-help`. For a memory, write an explicit typed link.
 
 - **Read once, write by handle.** After a successful exact-handle `get` in the
-  same MCP session, `put`/`edit` accepts `"text": {"$ref": "dc123"}`. The server
+  same MCP session, supported kinds' `put`/`edit` accepts `"text": {"$ref": "dc123"}`. The server
   writes the handle's current stored text and acknowledges length + SHA-256,
   without echoing it. Chunk handles expand to one chunk; record handles join
   live body chunks with a blank line. Missing/cross-session reads are `Denied`.

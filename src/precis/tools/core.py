@@ -429,7 +429,12 @@ def _dispatch_as_user(
     is_error = False
     response_bytes: int | None = None
     try:
-        run_ctx = _ctx_run_context(ctx, store=getattr(runtime, "store", None))
+        legacy_store = (
+            None
+            if getattr(getattr(runtime, "hub", None), "copied_database", False)
+            else getattr(runtime, "store", None)
+        )
+        run_ctx = _ctx_run_context(ctx, store=legacy_store)
         ctxmgr: contextlib.AbstractContextManager[None]
         if run_ctx is not None:
             import dataclasses
@@ -464,7 +469,7 @@ def _dispatch_as_user(
         with (
             ctxmgr,
             user_actor_scope(store),
-            principal.bind(_ctx_principal(ctx, store, verb)),
+            principal.bind(_ctx_principal(ctx, legacy_store, verb)),
             principal.bind_grant_refs(_ctx_grant_refs(ctx)),
         ):
             # Revalidation above must win over scope refusal for revoked tokens.
@@ -778,6 +783,7 @@ def _require_slice_grant_scope(
     the boundary's raw view and the slim-verb normalization judged
     differently refuses here, inside the dispatch, same Denied."""
     from precis import slice_reader_scope, slice_tokens
+    from precis.errors import Denied
 
     scope = _asgi_scope(ctx)
     grant_scope = scope.get(slice_tokens.SCOPE_GRANT_SCOPE)
@@ -786,6 +792,11 @@ def _require_slice_grant_scope(
     refs = scope.get(slice_tokens.SCOPE_GRANT_REFS) or ()
     fixes = None
     if grant_scope == "triage" and verb in slice_reader_scope._WRITE_VERBS:
+        if getattr(getattr(_get_runtime(), "hub", None), "copied_database", False):
+            raise Denied(
+                "slice write grants: not on the new layout yet",
+                next="use a credential with current content write permissions",
+            )
         fixes = slice_reader_scope.fixes_targets(
             getattr(_get_runtime(), "store", None), refs
         )
@@ -1562,7 +1573,9 @@ def search(
 
     Full docs: get {"path": "skill/get", "id": "precis-search-help"}.
     """
-    if core_kind_for(kind) is not None:
+    if core_kind_for(kind) is not None or getattr(
+        getattr(_runtime, "hub", None), "copied_database", False
+    ):
         # All public search parameters default to None. Forward only supplied
         # values, keeping their names; Content owns modes, paging and filters.
         content_payload = {

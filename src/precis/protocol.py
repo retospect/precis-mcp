@@ -246,6 +246,11 @@ class KindSpec:
     #: ``PLUGIN_API_MIN..PLUGIN_API``.
     plugin_api: int | None = None
 
+    #: Reads or writes the old content tables, including optional caches and
+    #: anchors. Default closed for undeclared handlers and plugins after copy.
+    #: Private stores and file-only handlers may explicitly opt out.
+    uses_legacy_content: bool = True
+
     def is_available(self) -> bool:
         """True iff every required env var is set, every required secret
         resolves (env / vault / file), and every required setting resolves

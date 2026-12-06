@@ -173,6 +173,49 @@ def test_equal_registry_rows_are_unchanged_when_the_module_runs_again(
 
 
 @pytest.mark.db
+def test_an_unreachable_embedding_service_is_asked_once_and_then_left_alone(
+    content_db: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from precis.embedder import EmbedderUnavailable
+
+    asked: list[str] = []
+
+    class Down:
+        def __init__(self, url: str, **_: Any) -> None:
+            asked.append(url)
+
+        @property
+        def model(self) -> str:
+            raise EmbedderUnavailable("all embedder endpoints failed")
+
+    monkeypatch.setattr(api, "RemoteEmbedder", Down)
+    monkeypatch.setattr(api, "_embedder_asked_again_at", 0.0)
+    monkeypatch.setattr(
+        api,
+        "load_config",
+        lambda: SimpleNamespace(
+            embedder="remote",
+            embedder_url="http://embedder.invalid",
+            embedder_interactive_timeout=1.0,
+            embedder_interactive_max_retries=0,
+        ),
+    )
+    content_db.execute(
+        "INSERT INTO core.embedder (name, dim) VALUES ('probe-model', 4) "
+        "ON CONFLICT DO NOTHING"
+    )
+    first = api.bind(content_db, actor="agent")
+    second = api.bind(content_db, actor="agent")
+    assert first._embed is None and second._embed is None
+    assert asked == ["http://embedder.invalid"]
+
+    monkeypatch.setattr(api, "_embedder_asked_again_at", 0.0)
+    api.bind(content_db, actor="agent")
+    assert len(asked) == 2
+
+
+@pytest.mark.db
 def test_bind_without_a_configured_embedder_refuses_meaning_search(
     content_db: psycopg.Connection[Any],
     monkeypatch: pytest.MonkeyPatch,

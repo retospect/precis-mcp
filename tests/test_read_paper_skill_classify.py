@@ -163,14 +163,14 @@ def test_machine_reader_classification_without_meta_is_refused(
     assert not _proposals(store, setup)
 
 
-def test_skill_names_the_door_where_it_shows_the_call() -> None:
+def test_skill_records_setup_classification_with_source_precision() -> None:
     step = _step(_skill_text(), 2)
-    assert '"rel": "instance-of"' in step
-    assert "proposal" in step
-    assert _REFUSAL in step
+    assert '"path": "memory/put"' in step
+    assert "source chunk handles" in step
+    assert "Record the verified taxonomy handle in the setup prose" in step
 
 
-def test_skill_describes_the_receipt_not_a_skip() -> None:
+def test_skill_connects_results_and_setup_in_prose() -> None:
     flat = " ".join(_step(_skill_text(), 2).split())
-    assert "skip that `link`" not in flat
-    assert "judge" in flat
+    assert "Cite the setup memory's handle beside each result" in flat
+    assert "source passages that constrain the result" in flat

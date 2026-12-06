@@ -40,13 +40,14 @@ where each of its claims is homed: [[how-to-split-memory]].
    Keep unresolved identity or conflict local; continue independent resolved
    work. If missing information changes a write, ask that specific question.
 5. In normal remember mode, execute supported edits/puts, then links, following
-   existing authority and the acknowledgments' `Next:` calls. Read back changed
+   existing authority and the supported door arguments. Read back changed
    records and verify retrieval. In preview mode show the exact commands and
    before/after text instead. Report changes, existing matches and unresolved
    items concisely; retrying the same input should add nothing. An existing
    claim can still receive a missing link to genuinely new supplied evidence.
 
-Link each held source by handle in the claim or with `memory/link`. Mark external
+Name each held source by handle in the claim; use `memory/link` for
+existing readable records. Mark external
 sources as not held or queue a paper stub.
 
 Notation: follow [[precis-notation-canon]] (UTF-8 units/exponents, no TeX outside quotes or derivations); if the canon does not fit what you are writing, file a gripe linked to skill:precis-notation-canon instead of improvising.
@@ -54,7 +55,7 @@ Notation: follow [[precis-notation-canon]] (UTF-8 units/exponents, no TeX outsid
 One call can ask several independent questions, preserving labelled results:
 
 ```python
-search {"calls": [{"t": "memory", "q": "Jane", "page_size": 5}, {"t": "memory", "q": "Bill", "page_size": 5}]}
+search {"calls": [{"t": "memory", "q": "Jane", "limit": 5}, {"t": "memory", "q": "Bill", "limit": 5}]}
 ```
 
 Apply the intended `SPACE:` tags to the outer search when known; a child's

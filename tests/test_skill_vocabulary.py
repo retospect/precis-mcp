@@ -87,6 +87,14 @@ _NAME_BOUNDARY = r"[a-z0-9]"
 #: Names that are coined in a swept registry but never shown to agents —
 #: each with the reason they stay undocumented. Keep this short.
 _ALLOWLIST: dict[str, str] = {
+    "history-density": "legacy memory audit value; no Content audit door",
+    "missing-route": "legacy memory audit value; no Content audit door",
+    "old-sha": "legacy memory audit value; no Content audit door",
+    "retracted-premise": "legacy memory audit value; no Content audit door",
+    "title-shape": "legacy memory audit value; no Content audit door",
+    "unanchored-plan": "legacy memory audit value; no Content audit door",
+    "memory_retirement": "operator-only legacy worker; no Content processing door",
+    "summarize:rake-lemma": "operator-only worker pass; no agent processing door",
     "elsevier-truncation": "operator-only pass/alert id; skills carry no worker internals",
     "elsevier_truncation": "operator-only pass/alert id; skills carry no worker internals",
     "marker-fallback": "operator-only pass/alert id; skills carry no worker internals",

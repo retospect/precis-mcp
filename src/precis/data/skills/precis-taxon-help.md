@@ -233,8 +233,7 @@ list direct children with their metadata.
 On every other kind `under=` selects instances: `search {"t": "paper", "under": "technique/afm", "q": "tip radius"}` returns only papers with an
 `instance-of` link into the AFM subtree (the node itself included), ranked by
 `q=`, or newest first without it (finding takes no `q=` here: list it). A list intersects:
-`under=["technique/afm", "method/dft"]`. A non-taxon handle (`me5`) walks the
-`part-of` tree instead. See `precis-search-help`.
+`under=["technique/afm", "method/dft"]`. Use a taxon handle for taxonomy scope. See `precis-search-help`.
 
 ## Sharpen an existing node
 

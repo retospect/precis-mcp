@@ -9,7 +9,11 @@ handler should be constructed at all. Outcomes feed
 
 Predicate:
 
-    loaded(kind) = NOT prohibited(kind) AND resources_present(kind)
+    loaded(kind) = layout_available(kind) AND NOT prohibited(kind) AND resources_present(kind)
+
+- ``layout_available(kind)`` — after a completed copy, a handler using old
+  content tables must have a selected core implementation. The hub caches
+  copy completion at boot and supplies it to every gate call.
 
 - ``prohibited(kind)`` — ``kind`` appears in ``PRECIS_KINDS_DISABLED``
   (parsed via :func:`parse_disabled`).
@@ -120,10 +124,14 @@ def gate(
     *,
     disabled: frozenset[str],
     reasons: dict[str, str] | None = None,
+    copied_database: bool = False,
 ) -> Loadability:
     """Compute the pre-construction loadability verdict.
 
     Checks, in order:
+
+    A copied database first refuses ``uses_legacy_content`` handlers without
+    a selected core implementation: ``not on the new layout yet``.
 
     1. ``spec.kind`` in ``disabled`` → ``Loadability(loaded=False,
        reason=…)``. Honours operator intent over resource
@@ -155,6 +163,10 @@ def gate(
     :class:`ImportError` / :class:`ValueError`; the caller
     translates those via :func:`loadability_from_exception`.
     """
+    from precis.content import core_kind_for
+
+    if copied_database and spec.uses_legacy_content and not core_kind_for(spec.kind):
+        return Loadability(spec.kind, False, "not on the new layout yet")
     if spec.kind in disabled:
         reason = (reasons or {}).get(spec.kind) or "prohibited"
         return Loadability(kind=spec.kind, loaded=False, reason=reason)

@@ -47,7 +47,7 @@ to asa_bot). The delivery layer uploads them inline.
 ## Annotate why you're pinging (audit trail)
 
 ```python
-create {"path": "message/put", "text": "cluster postmortem deadline tomorrow", "target": "discord/<g>/<c>/<t>", "reason": "recurring:42 fired", "link": "memory:217", "rel": "derived-from"}
+create {"path": "message/put", "text": "cluster postmortem deadline tomorrow", "target": "discord/<g>/<c>/<t>", "reason": "recurring:42 fired"}
 ```
 
 `reason=` is a free-form short trace string. The link to the

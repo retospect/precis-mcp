@@ -9,8 +9,6 @@ The list view reuses the CLI's ``_live_thread_lines`` and takes
 
 from __future__ import annotations
 
-from importlib import resources
-
 import pytest
 
 from precis.dispatch import Hub
@@ -92,12 +90,3 @@ def test_days_is_refused_off_the_threads_view(store: Store, hub: Hub) -> None:
         h.get(id="/threads", days="soon")
     with pytest.raises(BadInput, match='takes only "days"'):
         h.get(id="/threads", days=7, page=2)
-
-
-def test_memory_skill_names_the_threads_view() -> None:
-    text = (
-        resources.files("precis.data")
-        .joinpath("skills/precis-memory-help.md")
-        .read_text(encoding="utf-8")
-    )
-    assert '"id": "/threads"' in text

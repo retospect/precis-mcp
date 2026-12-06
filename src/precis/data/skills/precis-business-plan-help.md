@@ -12,7 +12,7 @@ answers:
   - how do I build the scenario model as a spreadsheet with formulas?
   - how do I reach a go, pivot or no-go verdict and record it?
   - how do I turn the open tests into work?
-applies-to: memory/get, memory/put, memory/edit, memory/link, memory/tag, search {"t": "memory", "view": "toc", "under": "<under>"}, draft/put and draft/get (chunk_kind="table"), calc/eval, websearch/get, perplexity-reasoning/get, perplexity-research/get, edgar/get, search {"t": "patent,news,paper"}, todo/put, todo/link
+applies-to: memory/get, memory/put, memory/edit, memory/link, memory/tag, search {"t": "memory", "view": "index", "under": "<under>"}, draft/put and draft/get (chunk_kind="table"), calc/eval, websearch/get, perplexity-reasoning/get, perplexity-research/get, edgar/get, search {"t": "patent,news,paper"}, todo/put, todo/link
 tags: [workflow]
 kinds: [memory, todo, draft, calc, websearch, perplexity-reasoning, perplexity-research, edgar, patent]
 status: active
@@ -46,32 +46,31 @@ specifications: [[precis-spec-help]].
 ## Where do business plans live?
 ## See all business plans at once
 
-Plan roots are defined by their tag, not their address. The forest view
-lists every plan root with keywords and member counts; the hub's own
-outline shows the whole tree.
+Find plan roots by their tags. The index lists matching records;
+a fisheye read shows the hub and a bounded graph neighbourhood.
 
 ```python
-search {"t": "memory", "tags": ["bizplan:*"], "view": "toc"}           # every plan root
+search {"t": "memory", "tags": ["bizplan:*"], "view": "index"}           # every plan root
 search {"t": "memory", "tags": ["section:index"], "q": "business plans"}  # the hub itself
-get {"path": "memory/get", "id": "me<hub>", "view": "toc", "depth": 2}    # hub → plans → sections
-get {"path": "memory/get", "id": "me<root>", "view": "toc"}                      # one plan's outline
+get {"path": "memory/get", "id": "me<hub>", "view": "fisheye", "depth": 2}    # hub → plans → sections
+search {"t": "memory", "under": "me<root>", "view": "index"}                      # one plan's outline
 search {"t": "memory", "q": "payment fees", "under": "me<root>"}  # inside one plan
 ```
 
 Read a plan root first: its body carries the idea, the objective, the
 constraints, the current `Verdict:` line and the plan todo. Then read
-sections in the outline's order; `extent='fisheye+1hop'` on an
-assumption node shows its evidence ring.
+sections in the outline's order; `view='fisheye', depth=1` on an
+assumption node shows its linked neighbours.
 
 ## Start a new business plan
 ## Frame an idea before researching it
 
-Search first — `search {"t": "memory", "tags": ["bizplan:*"], "view": "toc"}`
+Search first — `search {"t": "memory", "tags": ["bizplan:*"], "view": "index"}`
 — so a second plan for the same idea edits the first. Then mint the
 root as `part-of` the hub:
 
 ```python
-create {"path": "memory/put", "title": "Business plan: <slug>: <purpose in at most eight words>", "text": "<the idea in one paragraph: who, what problem, what offer, who pays whom>\n\nObjective: <lifestyle | microbusiness | venture-scale>, <founder's required outcome>.\nConstraints: learning budget <money> and <weeks>; no-gos <legal, ethical, personal>.\nVerdict: untested.\nPlan todo: td<N> (tests run there, results land here).", "link": "memory:me<hub>", "rel": "part-of", "tags": ["section:index", "bizplan:<slug>"], "meta": {"hook": "<slug> plan root"}}
+create {"path": "memory/put", "title": "Business plan: <slug>: <purpose in at most eight words>", "text": "<the idea in one paragraph: who, what problem, what offer, who pays whom>\n\nObjective: <lifestyle | microbusiness | venture-scale>, <founder's required outcome>.\nConstraints: learning budget <money> and <weeks>; no-gos <legal, ethical, personal>.\nVerdict: untested.\nPlan todo: td<N> (tests run there, results land here).", "link": "me<hub>", "rel": "part-of", "tags": ["section:index", "bizplan:<slug>"], "meta": {"hook": "<slug> plan root"}}
 ```
 
 The objective decides every later gate: a microbusiness passes on
@@ -93,7 +92,7 @@ Every material canvas claim becomes one assumption node, `part-of` the
 root, hook `<slug> assumption <n>`:
 
 ```python
-create {"path": "memory/put", "title": "<the assumption as a claim, at most twelve words>", "text": "Type: desirability | viability | feasibility | legal | team.\nFalsifiable: at least <X> of <population Y> do <behaviour Z> by <date T> under <conditions C>.\nRisk: importance <1-5> × evidence weakness <1-5> × irreversibility <1-3> = <score>.\nCheapest credible test: <what, with whom, costing what>.\nPass: <line>. Pivot: <line>. Kill: <line>.\nBudget: <money>, deadline <date>. Owner: <who>.\nEvidence: <handles, or 'none yet'>.", "link": "memory:me<root>", "rel": "part-of", "tags": ["section:reference"], "meta": {"hook": "<slug> assumption <n>", "order": "<n>"}}
+create {"path": "memory/put", "title": "<the assumption as a claim, at most twelve words>", "text": "Type: desirability | viability | feasibility | legal | team.\nFalsifiable: at least <X> of <population Y> do <behaviour Z> by <date T> under <conditions C>.\nRisk: importance <1-5> × evidence weakness <1-5> × irreversibility <1-3> = <score>.\nCheapest credible test: <what, with whom, costing what>.\nPass: <line>. Pivot: <line>. Kill: <line>.\nBudget: <money>, deadline <date>. Owner: <who>.\nEvidence: <handles, or 'none yet'>.", "link": "me<root>", "rel": "part-of", "tags": ["section:reference"], "meta": {"hook": "<slug> assumption <n>", "order": "<n>"}}
 ```
 
 Test the highest risk score first; at equal risk, the cheaper and faster
@@ -284,13 +283,11 @@ keeps the history; a new verdict node per revision splits the owner.
 ## Turn tests into work
 
 Tests and tripwires are todos, never memory nodes; results land back on
-the assumption node by `memory/edit`. One plan todo per plan, linked `plan-of`
-the root; one child per test, sequenced with `blocked-by`
+the assumption node by `memory/edit`. Name one plan todo in the root memory; use one child per test, sequenced with `blocked-by`
 ([[precis-todo-tree-help]]):
 
 ```python
 create {"path": "todo/put", "text": "<slug> — business plan", "tags": ["bizplan:<slug>"], "meta": {"llm_tier": null}}
-create {"path": "todo/link", "id": "<plan todo>", "rel": "plan-of", "target": "memory:me<root>"}
 create {"path": "todo/put", "text": "Test: <assumption n> — <the cheapest credible test>", "parent_id": "<plan todo>", "tags": ["bizplan:<slug>"], "meta": {"llm_tier": null}}
 create {"path": "todo/link", "id": "<test B>", "rel": "blocked-by", "target": "todo:<test A>"}
 ```

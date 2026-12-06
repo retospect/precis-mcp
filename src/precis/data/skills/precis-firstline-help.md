@@ -46,14 +46,12 @@ Three fields decide whether a `memory` is found again — defined once
 here, every other doc points here:
 
 - **`title=`** — the header shown in listings, search hits and the
-  grid; matched (with the hook) by `search {"t": "memory", "q": "<q>", "scope": "title"}`. Carry the terms you will search for — entity,
+  grid; shown in `search {"t": "memory", "q": "<q>", "view": "index"}`. Carry the terms you will search for — entity,
   number, scope — in at most 12 words.
-- **`meta.hook`** — the one-line index text `view='index'` and recall
-  print after the title (repo-dev convention: status + resume point);
-  also matched by `scope='title'`.
-- **first body line** — the fallback for both: `title=` is derived
-  from it when omitted (capped at 80 chars), and the index line falls
-  back to it when there is no hook.
+- **`meta.hook`** — the index prints this after the title when supplied
+  (repo-dev convention: status + resume point).
+- **first body line** — `title=` is derived from the first nonempty
+  line when omitted, capped at 80 characters.
 
 The 80-character cap is the automatic fallback's truncation rule; the
 12-word limit is authoring guidance. Set `title=` to a complete claim
