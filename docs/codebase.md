@@ -92,6 +92,12 @@ Later steps attach logs and blobs, then copy derived results and module
 state without scheduling work; vector index calls are reported for later use.
 Column dispositions and copy checks are in [port copy](reference/port-copy.md).
 
+`precis.content` registers memory and its graph vocabulary with dispatch's
+migration runner, and binds request identities and the installation embedder to
+`Content`. Existing handlers still use the store. Tests opt into both layouts
+on the existing disposable clone with `content_db` or `content`; helpers live
+in `precis.testing.content`.
+
 `get {"path": "schema/get"}` browses the deployed public catalog. Relation definitions
 link both directions of foreign keys. Separate views report aggregate
 statistics and count top-level keys for a selected JSONB column.

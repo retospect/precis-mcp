@@ -42,7 +42,7 @@ import uuid
 import warnings
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import psycopg
 import pytest
@@ -53,6 +53,9 @@ from precis.dispatch import Hub, boot
 from precis.runtime import PrecisRuntime
 from precis.store import Migrator, Store
 from precis.store.schema_dump import USER_SCHEMA_PREDICATE
+
+if TYPE_CHECKING:
+    from mcp_dispatch_pg import Content
 
 log = logging.getLogger(__name__)
 
@@ -626,9 +629,13 @@ def _cheap_migration_sources() -> list[Any] | None:
     return sources
 
 
-def _migration_fingerprint() -> str:
+def _migration_fingerprint(*, content: bool = False) -> str:
     """sha256 over ``(plugin, version, checksum)`` of every discovered
-    migration file — the same set ``apply_all`` would consider."""
+    migration file — the same set ``apply_all`` would consider.
+
+    Opt-in content selections also hash dispatch and precis.content SQL bytes.
+    Ordinary selections neither import Content nor read dispatch migrations.
+    """
     import hashlib
 
     from precis.store.migrate import _load_migrations
@@ -646,6 +653,13 @@ def _migration_fingerprint() -> str:
             h.update(f.version.encode("utf-8"))
             h.update(b"\0")
             h.update(f.checksum.encode("utf-8"))
+    if content:
+        from precis.testing.content import migration_bytes
+
+        for name, data in migration_bytes():
+            h.update(name.encode("utf-8"))
+            h.update(b"\0")
+            h.update(data)
     return h.hexdigest()
 
 
@@ -780,8 +794,15 @@ def _initialise_test_db(request: pytest.FixtureRequest) -> Iterator[None]:
     No-op when no postgres is reachable (the per-test fixtures skip instead).
     """
     global _ACTIVE_DSN
+    content_requested = any(
+        {"content_db", "content"}.intersection(getattr(item, "fixturenames", ()))
+        for item in request.session.items
+    )
     if (
-        not any(item.get_closest_marker("db") for item in request.session.items)
+        not (
+            content_requested
+            or any(item.get_closest_marker("db") for item in request.session.items)
+        )
         or not _pg_available()
     ):
         yield
@@ -806,7 +827,7 @@ def _initialise_test_db(request: pytest.FixtureRequest) -> Iterator[None]:
         # Do it once per run (first worker claims it), not once per worker —
         # see _claim_template_maintenance.
         if _claim_template_maintenance(admin_dsn):
-            fp = _migration_fingerprint()
+            fp = _migration_fingerprint(content=content_requested)
             with psycopg.connect(admin_dsn, autocommit=True) as adm:
                 stamped = _read_template_fp(adm)
                 if stamped == fp:
@@ -814,6 +835,10 @@ def _initialise_test_db(request: pytest.FixtureRequest) -> Iterator[None]:
                 elif _load_schema_dump(adm, fp):
                     pass  # cold template rebuilt from the cached dump
                 else:
+                    if content_requested:
+                        from precis.testing.content import prepare_template
+
+                        prepare_template(PG_TEST_DSN)
                     # rebuild_on_checksum_mismatch: the persistent template's
                     # ledger seals every applied migration's checksum, so a run
                     # after a draft was edited or renumbered would refuse once and
@@ -823,6 +848,10 @@ def _initialise_test_db(request: pytest.FixtureRequest) -> Iterator[None]:
                     Migrator(
                         PG_TEST_DSN, Migrator.discover_sources(MIGRATIONS_DIR)
                     ).apply_all(rebuild_on_checksum_mismatch=True)
+                    if content_requested:
+                        from precis.testing.content import migrate
+
+                        migrate(PG_TEST_DSN)
                     _truncate_data_tables(PG_TEST_DSN)
                     _stamp_template_fp(adm, fp)
                     try:
@@ -991,6 +1020,23 @@ def store() -> Iterator[Store]:
                 if logpath:
                     with open(logpath, "a", encoding="utf-8") as fh:
                         fh.write(f"{len(leaked)}\t{nodeid}\n")
+
+
+@pytest.fixture
+def content_db(store: Store) -> Iterator[psycopg.Connection[Any]]:
+    """Opt into dispatch core beside the legacy schema on the existing clone."""
+    from precis.testing.content import content_connection
+
+    with content_connection() as connection:
+        yield connection
+
+
+@pytest.fixture
+def content(content_db: psycopg.Connection[Any]) -> Content:
+    """Content bound to a test actor and a deterministic eight-dimensional model."""
+    from precis.testing.content import bound_content
+
+    return bound_content(content_db)
 
 
 @pytest.fixture
@@ -1198,6 +1244,13 @@ _PRESERVE_TABLES: frozenset[str] = frozenset(
         "task_recipes",
         # Migrations ledger — never data.
         "_migrations",
+        # Dispatch registry rows survive the same reset as legacy vocabulary.
+        "core.migration",
+        "core.type",
+        "core.link_type",
+        "core.actor",
+        "core.provider",
+        "core.embedder",
         # Seeded vocabulary (populated by migrations; tests depend on it).
         "kinds",
         "chunk_kinds",

@@ -18,6 +18,10 @@ creates an independent scratch core database; it never migrates today's
 store. ``design_documents(documents, namespace)`` adds MemoryThings to an
 in-process test; core record tests use RecordThings on their connection.
 
+``content_db`` opts into core beside the legacy schema in the existing clone;
+``content`` adds a deterministic eight-dimensional embedder. These fixtures
+are imported only when requested, so ordinary tests need no Content facade.
+
 Every name of :mod:`precis.testing.db` is mirrored into this module's
 namespace, private ones included, because pytest registers fixtures and hooks
 by scanning the namespace of the module named in ``pytest_plugins`` and the
