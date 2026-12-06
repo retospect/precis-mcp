@@ -695,6 +695,8 @@ def yield_claim(
     status. The fresh ``STATUS:yielded`` tag stamp IS the re-queue:
     the row lands behind jobs already waiting, at unchanged
     prio/origin — no attempts bump, no failure write."""
+    from precis.workers import run_state
+
     with store.tx() as conn:
         # The state is read again after the lock: the lock may have waited
         # for a transaction that changed it.
@@ -711,7 +713,7 @@ def yield_claim(
             fields=Jsonb(mask_secrets_deep(_finite_json(meta_updates or {}))),
             job_id=ref_id,
         )
-        set_status(store, ref_id, YIELDED, conn=conn)
+        run_state.give_back(store, ref_id, conn=conn)
         return None
 
 
@@ -3910,6 +3912,8 @@ def park_job_until(
     the wake_runner's re-queued/cancelled audit line names the pause the
     job was waiting on (gr592789).
     """
+    from precis.workers import run_state
+
     run = jobapi.hold(conn, ref_id)
     if run is None:
         return False
@@ -3921,18 +3925,7 @@ def park_job_until(
         return False
     at = wake_at if wake_at is not None else datetime.now(UTC) + PAUSE_BACKOFF
     append_chunk(store, ref_id, JOB_EVENT_KIND, note, conn=conn)
-    set_meta(
-        conn,
-        ref_id,
-        wake_when={
-            "kind": "at_time",
-            # ``why`` echoes on the wake_runner's re-queued/cancelled
-            # audit line — the parked job's health trail names the pause
-            # it waited on, not just "(at_time)" (gr592789).
-            "payload": {"ts": int(at.timestamp()), "why": note[:200]},
-        },
-        pause_parks=parks + 1,
-    )
+    set_meta(conn, ref_id, pause_parks=parks + 1)
     if submit_attempt is not None:
         # The wake can start another submit immediately after this commit.
         # Remove this attempt's launch intent and pin before exposing the park.
@@ -3943,7 +3936,19 @@ def park_job_until(
             job_id=ref_id,
         )
     release_job_reservation(conn, ref_id)
-    set_status(store, ref_id, WAITING_TIME, conn=conn)
+    run_state.park(
+        store,
+        ref_id,
+        WAITING_TIME,
+        wake={
+            "kind": "at_time",
+            # ``why`` echoes on the wake_runner's re-queued/cancelled
+            # audit line — the parked job's health trail names the pause
+            # it waited on, not just "(at_time)" (gr592789).
+            "payload": {"ts": int(at.timestamp()), "why": note[:200]},
+        },
+        conn=conn,
+    )
     return True
 
 
@@ -4004,6 +4009,8 @@ def record_failure(
     ``meta.retry_after`` on the job — the sweeper's unpark phase re-arms
     the parked parent at that time instead of the 12h·2ᴺ cool-down.
     """
+    from precis.workers import run_state
+
     if conn is None:
         with store.pool.connection() as owned:
             record_failure(
@@ -4039,14 +4046,12 @@ def record_failure(
             meta={"no_index": "true"},
         )
     append_chunk(store, ref_id, JOB_EVENT_KIND, reason, conn=conn)
-    set_status(store, ref_id, FAILED, conn=conn)
-    # gr635381: ``meta.error`` is stamped for EVERY failure, not only
+    # gr635381: the error is stamped for EVERY failure, not only
     # classified ones — a bare ``STATUS:failed`` with no breadcrumb
     # forced the reader into the full job_event chunk for the cause.
-    meta_fields: dict[str, Any] = {"error": _error_meta(reason)}
+    run_state.finish(store, ref_id, FAILED, error=reason, conn=conn)
     if failure_class is not None:
-        meta_fields["failure_class"] = failure_class
-    set_meta(conn, ref_id, **meta_fields)
+        set_meta(conn, ref_id, failure_class=failure_class)
     # Transient classification (docs/backlog/
     # todo-parked-transient-failures.md): a retryable cause stamps
     # ``meta.retry_after`` (ISO) on the job — the tag shape the bubble
@@ -4131,6 +4136,8 @@ def poison_guard(
     tag a crash-loop latched ``child-failed:`` on the parent at once
     instead of taking the bounded infra retry.
     """
+    from precis.workers import run_state
+
     cap = MAX_ATTEMPTS if max_attempts is None else max_attempts
     attempts = int(meta.get("attempts") or 0)
     reclaims = meta.get("reclaims") or []
@@ -4161,8 +4168,8 @@ def poison_guard(
         )
     store.add_tag(ref_id, Tag.open("infra:child-killed"), set_by="system", conn=conn)
     append_chunk(store, ref_id, JOB_EVENT_KIND, reason, conn=conn)
-    set_meta(conn, ref_id, failure_class="infra", error=_error_meta(reason))
-    set_status(store, ref_id, FAILED, conn=conn)
+    set_meta(conn, ref_id, failure_class="infra")
+    run_state.finish(store, ref_id, FAILED, error=reason, conn=conn)
     from precis.utils.job_bubble import bubble_job_failure
 
     bubble_job_failure(store, ref_id, conn=conn)
@@ -4213,6 +4220,7 @@ def handle_memory_kill(
     never touches ``meta.attempts`` — a poison-guard crash-loop count it
     is explicitly not.
     """
+    from precis.workers import run_state
 
     def _act(c: Connection) -> bool:
         from precis.store._jobs_ops import predicted_rss_mb
@@ -4305,7 +4313,7 @@ def handle_memory_kill(
             "the disposition",
             conn=c,
         )
-        set_status(store, ref_id, PARKED, conn=c)
+        run_state.park(store, ref_id, PARKED, conn=c)
         from precis.workers._mint import mint_job_once
 
         mint_job_once(
