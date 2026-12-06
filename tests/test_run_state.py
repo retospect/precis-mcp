@@ -363,3 +363,66 @@ def test_an_owned_transaction_rolls_back_metadata_when_the_status_write_fails(
 
     after = _run(store, run)
     assert (after.state, _meta_of(store, run)) == before
+
+
+@pytest.mark.parametrize("with_connection", [False, True])
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        ("queued", "cancelled"),
+        ("yielded", "cancelled"),
+        (RUNNING, "cancel_requested"),
+        ("submitted", "cancel_requested"),
+        *((state, "cancel_requested") for state in WAITING),
+    ],
+)
+def test_cancel_returns_the_resulting_state_and_preserves_metadata(
+    store: Store, state: str, expected: str, with_connection: bool
+) -> None:
+    run = _job(
+        store,
+        state=state,
+        marker="kept",
+        wake_when={"kind": "at_time", "payload": {"ts": 123}},
+    )
+    before = _meta_of(store, run)
+
+    with store.tx() if with_connection else nullcontext() as conn:
+        assert run_state.cancel(store, run, conn=conn) == expected
+
+    assert _run(store, run).state == expected
+    after = _meta_of(store, run)
+    if expected in TERMINAL:
+        stamped = {"finished_at", "wall_s", "node", "footprint"}
+        assert stamped <= after.keys()
+        after = {key: value for key, value in after.items() if key not in stamped}
+    assert after == before
+
+
+@pytest.mark.parametrize("with_connection", [False, True])
+@pytest.mark.parametrize("state", [None, "cancel_requested", *TERMINAL])
+def test_cancel_without_a_state_or_already_stopping_writes_nothing(
+    store: Store,
+    monkeypatch: pytest.MonkeyPatch,
+    state: str | None,
+    with_connection: bool,
+) -> None:
+    run = (
+        store.insert_ref(
+            kind="job", slug=None, title="no state", meta={"marker": "kept"}
+        ).id
+        if state is None
+        else _job(store, state=state, marker="kept")
+    )
+    before = (set(store.tags_for(run)), _meta_of(store, run))
+    add_tag = Mock(wraps=store.add_tag)
+    set_status = Mock(wraps=run_state.set_status)
+    monkeypatch.setattr(store, "add_tag", add_tag)
+    monkeypatch.setattr(run_state, "set_status", set_status)
+
+    with store.tx() if with_connection else nullcontext() as conn:
+        assert run_state.cancel(store, run, conn=conn) == state
+
+    add_tag.assert_not_called()
+    set_status.assert_not_called()
+    assert (set(store.tags_for(run)), _meta_of(store, run)) == before

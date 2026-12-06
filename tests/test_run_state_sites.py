@@ -33,7 +33,7 @@ _COUNTS = {
     "src/precis/workers/executors/devin_api.py": 2,
     "src/precis/workers/executors/job_inproc.py": 1,
     "src/precis/workers/executors/ssh_node.py": 1,
-    "src/precis/workers/run_state.py": 4,
+    "src/precis/workers/run_state.py": 6,
 }
 
 

@@ -87,6 +87,7 @@ from precis.utils.next_block import render_next_section
 from precis.utils.secret_scan import mask_secrets
 from precis.utils.time_span import SPAN_FORMS, span_ago
 from precis.utils.timeutil import as_utc
+from precis.workers import run_state
 from precis.workers._mint import active_job_id
 from precis.workers._mint import idem_lock_key as _idem_lock_key
 from precis.workers.executors import (
@@ -113,8 +114,11 @@ from precis.workers.executors._common import (
     _RESERVE_KEY_PREFIX,
     _SLICE_S_KEY_PREFIX,
     _SLICING_KEY_PREFIX,
+    CANCEL_REQUESTED,
+    CANCELLED,
     CLAIMABLE,
     DEFAULT_SLICE_S,
+    FAILED,
     FOOTPRINT_CPU_MAX_MILLI,
     PARENT_GATED_EXECUTORS,
     QUEUED,
@@ -123,6 +127,7 @@ from precis.workers.executors._common import (
     SLICING_ENV,
     STATUS_NAMESPACE,
     WAITING,
+    YIELDED,
     _claim_age_bucket_sql,
     _claim_order_sql,
     _factory_pref_sql,
@@ -5850,6 +5855,37 @@ class JobHandler(NumericRefHandler):
                 t = Tag.closed("STATUS", "cancelled")
             out.append(t)
         return out
+
+    def _write_tag_add(
+        self, ref_id: int, tag: Tag, pre_tags: set[Tag], *, conn: Any
+    ) -> None:
+        """Write job status changes through the named run transitions."""
+        current = next(
+            (
+                t.value
+                for t in pre_tags
+                if t.namespace == "closed" and t.prefix == "STATUS"
+            ),
+            None,
+        )
+        if (
+            tag.namespace == "closed"
+            and tag.prefix == "STATUS"
+            and current is not None
+            and tag.value != current
+        ):
+            if tag.value == CANCEL_REQUESTED or (
+                current in (QUEUED, YIELDED) and tag.value == CANCELLED
+            ):
+                run_state.cancel(self.store, ref_id, conn=conn)
+                return
+            if current == CANCEL_REQUESTED and tag.value == CANCELLED:
+                run_state.close(self.store, ref_id, CANCELLED, conn=conn)
+                return
+            if tag.value == FAILED:
+                run_state.close(self.store, ref_id, FAILED, conn=conn)
+                return
+        super()._write_tag_add(ref_id, tag, pre_tags, conn=conn)
 
     def tag(  # type: ignore[override]
         self,

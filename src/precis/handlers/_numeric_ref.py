@@ -4856,13 +4856,7 @@ class NumericRefHandler(Handler):
                 if old.namespace == "closed" and old.prefix == t.prefix and old != t
             ]
             for t in parsed_add:
-                self.store.add_tag(
-                    ref_id,
-                    t,
-                    set_by="agent",
-                    replace_prefix=(t.namespace == "closed"),
-                    conn=conn,
-                )
+                self._write_tag_add(ref_id, t, pre_tags, conn=conn)
             for forms in remove_forms:
                 hit = [t for t in forms if self.store.remove_tag(ref_id, t, conn=conn)]
                 if hit:
@@ -4885,6 +4879,18 @@ class NumericRefHandler(Handler):
                 removed_subsumed=removed_subsumed,
                 displaced=displaced,
             )
+        )
+
+    def _write_tag_add(
+        self, ref_id: int, tag: Tag, pre_tags: set[Tag], *, conn: Any
+    ) -> None:
+        """Write one added tag inside the tag verb's transaction."""
+        self.store.add_tag(
+            ref_id,
+            tag,
+            set_by="agent",
+            replace_prefix=(tag.namespace == "closed"),
+            conn=conn,
         )
 
     def _guard_tag_add(

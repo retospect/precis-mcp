@@ -14,6 +14,7 @@ from precis.handlers.job import JobHandler
 from precis.handlers.todo import TodoHandler
 from precis.runtime import PrecisRuntime
 from precis.store import Store, Tag
+from precis.store._resource_slots_ops import reserve_resource_slots
 from tests.test_random import _seed_oracle_with_embeddings
 
 
@@ -81,6 +82,91 @@ def test_cancel_requested_to_cancelled_allowed(jobs: JobHandler, store: Store) -
     jid = _job(store, "cancel_requested")
     jobs.tag(id=jid, add=["STATUS:cancelled"])
     assert _status(store, jid) == {"STATUS:cancelled"}
+
+
+def test_failed_tag_returns_the_reservation_and_tags_the_parent(
+    jobs: JobHandler, todos: TodoHandler, store: Store
+) -> None:
+    parent = todos.put(text="job parent").ref_id
+    assert parent is not None
+    store.sync_host_resource_slots("maple", {"gpu": 1})
+    with store.tx() as conn:
+        assert reserve_resource_slots(conn, "maple", {"gpu": 1})
+    job = store.insert_ref(
+        kind="job",
+        slug=None,
+        title="reserved job",
+        parent_id=parent,
+        meta={
+            "job_type": "sweep",
+            "reserved": {"host": "maple", "slots": {"gpu": 1}},
+        },
+    )
+    store.add_tag(job.id, Tag.closed("STATUS", "running"), set_by="system")
+
+    response = jobs.tag(id=job.id, add=["STATUS:failed"])
+
+    assert response.body == (
+        f"tagged job id={job.id} (replaced STATUS:running -> STATUS:failed)"
+    )
+    assert _status(store, job.id) == {"STATUS:failed"}
+    row = store.get_ref(kind="job", id=job.id)
+    assert row is not None
+    assert row.meta.get("reserved") is None
+    assert (
+        next(
+            slot.free
+            for slot in store.resource_slots_for_host("maple")
+            if slot.resource == "gpu"
+        )
+        == 1
+    )
+    assert f"child-failed:{job.id}" in {str(t) for t in store.tags_for(parent)}
+
+
+@pytest.mark.parametrize(
+    ("current", "added", "expected"),
+    [
+        ("queued", "cancel_requested", "cancelled"),
+        ("yielded", "cancel_requested", "cancelled"),
+        ("queued", "cancelled", "cancelled"),
+        ("yielded", "cancelled", "cancelled"),
+        ("running", "cancel_requested", "cancel_requested"),
+        ("waiting_time", "cancel_requested", "cancel_requested"),
+        ("cancel_requested", "cancelled", "cancelled"),
+    ],
+)
+def test_cancellation_tag_keeps_the_reply_event_and_reservation_effects(
+    jobs: JobHandler, store: Store, current: str, added: str, expected: str
+) -> None:
+    store.sync_host_resource_slots("maple", {"gpu": 1})
+    with store.tx() as conn:
+        assert reserve_resource_slots(conn, "maple", {"gpu": 1})
+    reservation = {"host": "maple", "slots": {"gpu": 1}}
+    job = store.insert_ref(
+        kind="job",
+        slug=None,
+        title="reserved cancellation",
+        meta={"job_type": "sweep", "reserved": reservation},
+    )
+    store.add_tag(job.id, Tag.closed("STATUS", current), set_by="system")
+
+    response = jobs.tag(id=job.id, add=[f"STATUS:{added}"])
+
+    assert response.body == (
+        f"tagged job id={job.id} (replaced STATUS:{current} -> STATUS:{expected})"
+    )
+    assert _status(store, job.id) == {f"STATUS:{expected}"}
+    cancelled = expected == "cancelled"
+    assert bool(store.events_for(job.id, event="cancelled")) == cancelled
+    row = store.get_ref(kind="job", id=job.id)
+    assert row is not None
+    assert row.meta.get("reserved") == (None if cancelled else reservation)
+    assert next(
+        slot.free
+        for slot in store.resource_slots_for_host("maple")
+        if slot.resource == "gpu"
+    ) == (1 if cancelled else 0)
 
 
 # ── (b) finding ─────────────────────────────────────────────────────

@@ -7,12 +7,15 @@ from typing import TYPE_CHECKING
 from psycopg import Connection
 
 from precis.workers.executors._common import (
+    CANCEL_REQUESTED,
+    CANCELLED,
     PARKED,
     QUEUED,
     TERMINAL,
     WAITING,
     YIELDED,
     _error_meta,
+    current_status,
     set_meta,
     set_status,
 )
@@ -79,6 +82,21 @@ def wake(store: Store, run: int, *, conn: Connection | None = None) -> bool:
     """
     set_status(store, run, QUEUED, conn=conn)
     return True
+
+
+def cancel(store: Store, run: int, *, conn: Connection | None = None) -> str | None:
+    """Ask a run to stop, returning the state it is in afterwards."""
+    if conn is None:
+        with store.tx() as owned:
+            return cancel(store, run, conn=owned)
+    state = current_status(conn, run)
+    if state is None or state in TERMINAL or state == CANCEL_REQUESTED:
+        return state
+    if state in (QUEUED, YIELDED):
+        set_status(store, run, CANCELLED, conn=conn)
+        return CANCELLED
+    set_status(store, run, CANCEL_REQUESTED, conn=conn)
+    return CANCEL_REQUESTED
 
 
 def give_back(store: Store, run: int, *, conn: Connection | None = None) -> bool:
