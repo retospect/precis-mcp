@@ -14,11 +14,14 @@ in ``port.registry_kept``. Namespace records and their migration-created work
 and events remain intact; copy checks compare against that initial baseline.
 
 ``port.piece`` distinguishes records, bodies folded into things, cards
-awaiting summaries, redirects without surviving content, and exclusions.
+awaiting summaries, aliases to surviving content, and exclusions.
 This avoids inventing lost text or treating a card as a second content row.
-``port.version`` identifies historical snapshots independently of old ids.
-Unknown authors stay explicitly unknown. Historical snapshots retain only
-fields the source actually saved, rather than borrowing a later editor.
+Only current state is copied: edit snapshots and logs remain in the untouched
+source tables. Superseded pieces have no record; their old ids map directly
+to the terminal piece's new id, or are skipped if no terminal is copied.
+Old body pieces alias their thing, whose current body is already folded in.
+Current creation attribution and edit clocks still use the source audit rows.
+Unknown authors stay explicitly unknown. New writes retain type history policy.
 
 Links normalize inverse and symmetrical directions before deduplication;
 the smallest old link id supplies the complete note and attribution. A
@@ -26,9 +29,12 @@ single-slot conflict or cycle refuses the step instead of discarding an
 edge. ``port.link`` retains the identity route for later provenance work.
 Names preserve identifier schemes, with ``handle`` for old stored and
 computed addresses and ``code`` for symbolic codes. A contested name
-refuses atomically and reports source witnesses. Piece versions resolve
-to their one-hop successors because link, alias and tagging writers refuse
-historical targets. Retired non-version records remain addressable.
+refuses atomically and reports source witnesses. Piece aliases resolve before
+links, names and taggings are deduplicated and their merged counts reported.
+Retired records without piece successors remain addressable.
+Thing redirects belong only to retired things and stop at the first live
+thing. Live things retain ``data.superseded_by``: a scientific successor
+(for example, a pathway) does not imply retirement.
 
 Tag values and namespaces are ordinary things with canonical ``tag``
 aliases. Source OPEN/FLAG sentinels disappear; open prefixes become open
@@ -47,18 +53,21 @@ the old sequences' high water marks. PostgreSQL sequence increments survive
 rollback; a failed step can leave harmless gaps, but no copied rows or
 completed ledger entry. Installed numbers may have gaps; ordering and resume
 use installed file identities rather than list positions.
+Failed SQL steps expose server diagnostics, with row-bearing DETAIL limited
+to 300 characters, so operators can repair the cause without server-log access.
 
-Logs retain legacy namespaces and point to saved versions rather than copy
-snapshot text into events. Blobs are content-addressed, with image dimensions
-on their owner and external PDF paths retained without filesystem access.
+Blobs are content-addressed, with image dimensions on their owner and external
+PDF paths retained without filesystem access.
+Aliased pieces' historical attachments do not replace survivor attachments.
 Attachments change the owner's content hash before derived rows are copied.
 
 A matching legacy text stamp certifies a derived row only when the mapped
 record still holds that text. Otherwise a 32-byte zero ``of_hash`` explicitly
 marks unknown provenance as stale; cards and unstamped title/claim vectors
-cannot certify their original input. Retired/version records receive no
-derived rows. Vector routing stages only narrow metadata, builds partitions
-per type, and reports index calls for the operator after loading. Types whose
+cannot certify their original input. Retired records and aliased source pieces
+receive no derived rows; alias omissions are counted as retired sources.
+Vector routing stages only narrow metadata, builds partitions per type, and
+reports index calls for the operator after loading. Types whose
 slugs the partition writer refuses keep the shared partition.
 
 State uses module-prefixed keys. Folded attention counters add and clocks take

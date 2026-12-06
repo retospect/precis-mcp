@@ -130,7 +130,7 @@ def test_a_link_whose_source_is_a_piece_uses_the_piece_map(
     ) == [{"src": target, "dst": 1101}]
 
 
-def test_a_link_to_a_superseded_piece_uses_its_non_version_successor(
+def test_a_link_to_a_superseded_piece_uses_its_terminal_alias_without_a_version(
     linked_database: str,
 ) -> None:
     with _connect(linked_database) as connection:
@@ -146,6 +146,14 @@ def test_a_link_to_a_superseded_piece_uses_its_non_version_successor(
         "JOIN core.record r ON r.id = l.dst "
         "WHERE l.type = 'copy-piece' AND l.dst = 200",
     ) == [{"src": 1101, "dst": 200, "version": False}]
+    assert _rows(
+        linked_database,
+        "SELECT new_id, destination FROM port.piece WHERE old_id = 211",
+    ) == [{"new_id": 200, "destination": "alias"}]
+    assert not _rows(
+        linked_database,
+        "SELECT id FROM core.record WHERE id IN (211, 212) OR version",
+    )
 
 
 def test_a_link_to_a_job_is_omitted_and_counted_per_old_type(

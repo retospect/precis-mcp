@@ -137,6 +137,14 @@ def test_a_superseded_piece_name_resolves_to_its_terminal_successor(
         named_database,
         "SELECT record FROM core.alias WHERE scheme = 'handle' AND value = 'pc211'",
     ) == [{"record": 200}]
+    assert _rows(
+        named_database,
+        "SELECT new_id, destination FROM port.piece WHERE old_id = 211",
+    ) == [{"new_id": 200, "destination": "alias"}]
+    assert not _rows(
+        named_database,
+        "SELECT id FROM core.record WHERE id IN (211, 212) OR version",
+    )
 
 
 def test_an_owner_specific_piece_name_is_retained_alongside_its_pc_name(

@@ -24,15 +24,46 @@ namespace aliases and their cardinality policy. Migration-created namespace
 records, work and events remain intact; copy counts and no-new-work/event
 checks exclude this initial baseline.
 
+The copy steps are 01 registries, 02 things, 03 pieces, 04 links, 05 names,
+06 tags, 07 blobs, 08 derived rows and 09 state. The old log step 07 is
+removed; former steps 08, 09 and 10 become 07, 08 and 09 respectively.
+
+Not copied:
+
+- Edit history and old logs. `public.revisions`, `public.ref_events`,
+  `public.chunk_events` and `public.chunk_corrections` remain unchanged as
+  the archive. No `legacy.*` event or version record is created. Current
+  authorship and edit clocks still use the audit evidence in these tables.
+- Superseded piece content and previous body pieces of memory, todo, gripe
+  and finding things. `public.chunks` and `public.chunk_supersede` retain
+  that history. Each predecessor aliases the terminal piece's new id through
+  `port.piece`; an uncopied terminal makes the predecessor `skipped`. Old
+  body pieces alias their thing. Retired pieces without successors remain
+  copied and retired. Thing redirects retain `record.replaced_by`.
+
+Only retired things get `replaced_by`; their redirect chains stop at the
+first live thing, even if it names its own successor. Live things keep
+`superseded_by` in `data` unchanged: for pathways it describes the science
+without retiring the thing. Step 02 reports live things naming a successor
+per copied kind.
+
+Links, tags, names and handles on an old piece follow its alias. Deduplication
+happens after mapping: the link step keeps the smallest old link id's full
+note and attribution, names use distinct `(scheme, value, record)` rows, and
+taggings keep the existing deterministic winner. Their reports count merged
+rows as duplicate links, names and taggings. Derived rows on aliases are
+omitted and reported as retired sources; historical piece attachments also
+stay in the source rather than replace survivor attachments.
+
 The table accounts for every column of the old tables used by
 `src/precis/port/sql/04_links.sql`, `05_names.sql` and `06_tags.sql`.
 “Earlier” means the thing/piece copy; “later” means the owning attachment,
-event, derived-row, state or module copy. Source rows remain unchanged.
+derived-row, state or module copy. Source rows remain unchanged.
 
 | Source | Columns | Destination or disposition |
 |---|---|---|
 | `links` | `link_id` | Winning `core.link.id`; every id maps through `port.link`, including duplicates and NULL exclusions. |
-| `links` | `src_ref_id`, `src_chunk_id`, `dst_ref_id`, `dst_chunk_id` | `core.link.src/dst`, preferring piece ends through `port.piece`; versions follow their successor. Missing ends omit the edge. |
+| `links` | `src_ref_id`, `src_chunk_id`, `dst_ref_id`, `dst_chunk_id` | `core.link.src/dst`, preferring piece ends through `port.piece`; predecessors alias their survivor. Missing ends omit the edge. |
 | `links` | `relation`, `set_by`, `meta`, `created_at` | Canonical `type` via `port.link_type_map`, trimmed `created_by` (blank → `unknown`), complete `note`, `created_at`. |
 | `links` | `trust_origin`, `trust_confidence`, `trust_write_version` | Later provenance module; not content notes. |
 | `ref_identifiers` | `id_kind`, `id_value`, `ref_id` | `core.alias.scheme/value/record`; uncopied targets omitted. |
@@ -51,7 +82,7 @@ event, derived-row, state or module copy. Source rows remain unchanged.
 | `chunks` | `tsv`, `content_sha` | Generated search/content fingerprints; core regenerates `tsv` and `hash` from copied content. |
 | `chunks` | `numerics`, `keywords`, `keywords_meta` | Later keyword/derived-row copy. |
 | `chunks` | `last_seen`, `last_dreamt`, `accesses`, `last_watched` | Later attention copy. |
-| `chunk_supersede` | `old_chunk_id`, `new_chunk_id`, `src_ref_id`, `dst_ref_id`, `created_at` | Earlier successor map/record retirement; source owner supplies deleted pieces' legacy prefixes here. No duplicate core link. |
+| `chunk_supersede` | `old_chunk_id`, `new_chunk_id`, `src_ref_id`, `dst_ref_id`, `created_at` | Earlier terminal alias map; source owner supplies deleted pieces' legacy prefixes here. No predecessor record or duplicate core link; time and destination owner stay in the source. |
 | `tags` | `tag_id` | New sequence-allocated record via `port.tag`; old `tg<id>` retained in alias scheme `handle`. |
 | `tags` | `namespace`, `value`, `created_at` | Canonical `tag` alias, tag title/namespace parent and creation time; shared names use earliest creation time. No saved author: `unknown`. |
 | `ref_tags` | `ref_id`, `tag_id`, `set_by`, `created_at`, `expires_at`, `principal` | `core.tagging.record/tag/set_by/created_at/expires_at`; nonblank principal takes precedence as registered actor, then trimmed setter, then `unknown`. The old setter remains in source when principal wins. |
@@ -75,8 +106,8 @@ printed authors and module-specific graph tables remain module data.
 Names keep their source schemes. Added schemes are `handle` and `code`;
 `tag` stores canonical tag/namespace names. Pieces retain `pc<old_id>`
 and the applicable owner code from `port.legacy_piece_code`; converted
-owners also retain the prior kind's code. Deleted pieces use their saved
-owner/redirect evidence. CAD's `ca` names address `cad_nodes.node_id`, not
+owners also retain the prior kind's code. Deleted predecessors use their
+redirect's source owner. CAD's `ca` names address `cad_nodes.node_id`, not
 pieces, and remain module-owned. Two targets for one `(scheme, value)` refuse the
 transaction; repeated names of one target collapse. Names of uncopied
 records are counted by scheme, including computed names.
@@ -103,10 +134,13 @@ not recreate it.
 
 Checks mirror `core._link_check`, `core.link_put`, `core.alias_put`,
 `core.tag_namespace`, `core.tag_id` and `core.tag`: stored direction,
-symmetrical ordering, allowed endpoint types, non-version endpoints,
+symmetrical ordering, allowed endpoint types, absence of version records,
 cardinality, cycles, valid names, tag/namespace placement, matching alias
 identities and copied namespace policy. Additional checks verify coverage,
 counts, values, foreign-key targets, hashes, the sequence floor and absence
 of copy-generated events/work. Retired non-version endpoints are possible after a normal
 writer-created link is followed by retirement; no live-only historical
 restriction is invented. Failed checks include at most ten witness rows.
+SQL failures report SQLSTATE, the primary message, available constraint,
+table and column names, DETAIL limited to 300 characters, and the statement
+position when supplied. The failed step's rows and ledger still roll back together.

@@ -158,7 +158,7 @@ def test_every_state_check_passes_without_changing_old_rows_or_counting_accesses
     before = _snapshot(state_database)
     _run(state_database)
     assert _snapshot(state_database) == before
-    for name, query in next(s for s in Runner().steps if s.step == 10).checks:
+    for name, query in next(s for s in Runner().steps if s.step == 9).checks:
         assert _rows(state_database, query) == [], name
     copied = _snapshot(state_database, ("core", "port"))
     assert Runner().run(state_database) == []

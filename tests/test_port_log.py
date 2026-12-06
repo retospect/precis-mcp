@@ -1,4 +1,4 @@
-"""Historical log routing on the disposable old-layout fixture."""
+"""Old logs and edit history remain in the untouched source archive."""
 
 from __future__ import annotations
 
@@ -46,47 +46,30 @@ def logged_database(old_database: str) -> Iterator[str]:  # noqa: F811
     yield old_database
 
 
-def test_a_things_log_keeps_its_actor_time_payload_and_cost(
+def test_old_logs_create_no_legacy_events(
     logged_database: str,
 ) -> None:
     _run(logged_database)
-    row = _rows(
+    assert not _rows(
         logged_database,
-        "SELECT record, actor, at, payload FROM core.event WHERE event = 'legacy.ref.opened'",
-    )[0]
-    assert row["record"] == 1100
-    assert row["actor"] == "log-reader"
-    assert row["at"].isoformat().startswith("2026-03-01")
-    assert row["payload"]["payload"] == {"view": "full"}
-    assert row["payload"]["duration_ms"] == 12
-    assert row["payload"]["cost_usd"] == 0.25
+        "SELECT id FROM core.event WHERE event LIKE 'legacy.%'",
+    )
+    assert not _rows(logged_database, "SELECT id FROM port.new_event")
 
 
-def test_a_piece_log_points_at_the_piece_and_names_its_saved_version(
+def test_saved_content_creates_no_version_records(
     logged_database: str,
 ) -> None:
     _run(logged_database)
-    row = _rows(
+    assert not _rows(logged_database, "SELECT id FROM core.record WHERE version")
+    assert not _rows(
         logged_database,
-        "SELECT e.record, e.actor, e.payload, v.text FROM core.event e "
-        "JOIN core.record v ON v.id = (e.payload->>'previous_record')::bigint "
-        "WHERE e.event = 'legacy.chunk.edited'",
-    )[0]
-    assert row["record"] == 208
-    assert row["actor"] == "log-editor"
-    assert row["text"] == "Saved earlier paragraph"
-    assert "prev_text" not in row["payload"]
+        "SELECT id FROM core.record WHERE title = 'Earlier title' "
+        "OR text IN ('Saved earlier paragraph', 'Earlier memory body')",
+    )
 
 
-def test_a_folded_bodys_log_points_at_its_thing(logged_database: str) -> None:
-    _run(logged_database)
-    assert _rows(
-        logged_database,
-        "SELECT record, payload->>'prev_text' AS previous FROM core.event WHERE payload->>'old_chunk_id' = '202'",
-    ) == [{"record": 1101, "previous": "Earlier memory body"}]
-
-
-def test_a_colliding_piece_number_uses_the_map_instead_of_the_things_number(
+def test_a_colliding_piece_number_keeps_its_current_record_without_a_legacy_event(
     logged_database: str,
 ) -> None:
     _run(logged_database)
@@ -96,34 +79,32 @@ def test_a_colliding_piece_number_uses_the_map_instead_of_the_things_number(
     assert piece > 6000
     assert _rows(
         logged_database,
-        "SELECT record FROM core.event WHERE payload->>'old_chunk_id' = '1100'",
-    ) == [{"record": piece}]
-
-
-def test_a_ref_revision_names_the_saved_record_without_repeating_its_text(
-    logged_database: str,
-) -> None:
-    _run(logged_database)
-    row = _rows(
+        "SELECT text, version FROM core.record WHERE id = %s",
+        (piece,),
+    ) == [{"text": "Collision paragraph", "version": False}]
+    assert not _rows(
         logged_database,
-        "SELECT e.record, e.payload, v.title FROM core.event e "
-        "JOIN core.record v ON v.id = (e.payload->>'previous_record')::bigint "
-        "WHERE e.event = 'legacy.revision.edited'",
-    )[0]
-    assert row["record"] == 1101
-    assert row["title"] == "Earlier title"
-    assert "prev_state" not in row["payload"]
+        "SELECT id FROM core.event WHERE event LIKE 'legacy.%%' AND record = %s",
+        (piece,),
+    )
 
 
-def test_an_extraction_correction_becomes_an_attributed_content_log(
-    logged_database: str,
+@pytest.mark.parametrize(
+    "table",
+    [
+        "public.ref_events",
+        "public.chunk_events",
+        "public.revisions",
+        "public.chunk_corrections",
+    ],
+)
+def test_the_log_archive_keeps_every_row_and_value(
+    logged_database: str, table: str
 ) -> None:
+    before = _snapshot(logged_database)
+    assert before[table]
     _run(logged_database)
-    assert _rows(
-        logged_database,
-        "SELECT record, actor, payload->>'corrected_span' AS corrected FROM core.event "
-        "WHERE event = 'legacy.correction'",
-    ) == [{"record": 200, "actor": "correction-reader", "corrected": "correct span"}]
+    assert _snapshot(logged_database)[table] == before[table]
 
 
 def test_a_string_writer_identity_is_registered_before_piece_edit_attribution(
@@ -140,23 +121,14 @@ def test_a_string_writer_identity_is_registered_before_piece_edit_attribution(
     ) == [{"edited_by": "string-editor"}]
     assert _rows(
         logged_database,
-        "SELECT actor FROM core.event WHERE payload->'source'->>'writer' = 'string-editor'",
-    ) == [{"actor": "string-editor"}]
-
-
-def test_job_log_lines_are_omitted_and_counted_by_source_and_kind(
-    logged_database: str, capsys: pytest.CaptureFixture[str]
-) -> None:
-    _run(logged_database)
+        "SELECT slug FROM core.actor WHERE slug = 'string-editor'",
+    ) == [{"slug": "string-editor"}]
     assert not _rows(
-        logged_database, "SELECT id FROM core.event WHERE record IN (900, 901)"
+        logged_database, "SELECT id FROM core.event WHERE event LIKE 'legacy.%'"
     )
-    output = capsys.readouterr().out
-    assert "omitted events ref_events job: 1" in output
-    assert "omitted events chunk_events job: 1" in output
 
 
-def test_every_log_check_passes_without_changing_old_rows_or_replaying_events(
+def test_copying_twice_leaves_old_rows_unchanged_and_replays_no_events(
     logged_database: str,
 ) -> None:
     from precis.port.runner import Runner
@@ -164,8 +136,10 @@ def test_every_log_check_passes_without_changing_old_rows_or_replaying_events(
     before = _snapshot(logged_database)
     _run(logged_database)
     assert _snapshot(logged_database) == before
-    for name, query in next(s for s in Runner().steps if s.step == 7).checks:
-        assert _rows(logged_database, query) == [], name
+    assert not _rows(logged_database, "SELECT id FROM core.record WHERE version")
+    assert not _rows(
+        logged_database, "SELECT id FROM core.event WHERE event LIKE 'legacy.%'"
+    )
     copied = _snapshot(logged_database, ("core", "port"))
     assert Runner().run(logged_database) == []
     assert _snapshot(logged_database, ("core", "port")) == copied

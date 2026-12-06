@@ -1,6 +1,6 @@
 -- Stored edges use the registry's direction; symmetrical ends sort by id.
 -- Module-owned citation, bibliography and provenance graphs keep their tables.
--- Piece replacements already live in record.replaced_by, and todo parents in
+-- Piece replacements resolve through port.piece, and todo parents through
 -- record.parent. Neither is manufactured into a second edge here.
 LOCK TABLE public.links, public.refs, public.chunks IN SHARE MODE;
 
@@ -17,16 +17,9 @@ WITH endpoints AS (
     LEFT JOIN core.record target ON target.id = l.dst_ref_id
     LEFT JOIN port.piece sp ON sp.old_id = l.src_chunk_id
     LEFT JOIN port.piece dp ON dp.old_id = l.dst_chunk_id
-), successors AS (
-    -- A saved piece can now be a version. Writers attach edges to its
-    -- surviving non-version successor, never to a historical snapshot.
-    SELECT e.*, CASE WHEN s.version THEN s.replaced_by ELSE s.id END AS a,
-        CASE WHEN d.version THEN d.replaced_by ELSE d.id END AS b
-    FROM endpoints e LEFT JOIN core.record s ON s.id = e.source
-    LEFT JOIN core.record d ON d.id = e.target
 ), directed AS (
-    SELECT s.*, CASE WHEN reverse THEN b ELSE a END AS first,
-        CASE WHEN reverse THEN a ELSE b END AS second FROM successors s
+    SELECT e.*, CASE WHEN reverse THEN target ELSE source END AS first,
+        CASE WHEN reverse THEN source ELSE target END AS second FROM endpoints e
 )
 SELECT d.old_id, d.old_type, d.type,
     CASE WHEN t.symmetrical THEN least(first, second) ELSE first END AS src,
@@ -70,7 +63,7 @@ IS DISTINCT FROM (e.src, e.dst, e.type, e.note, e.created_at, e.created_by);
 -- port:check pointers
 SELECT l.id FROM core.link l LEFT JOIN core.record s ON s.id = l.src
 LEFT JOIN core.record d ON d.id = l.dst LEFT JOIN core.actor a ON a.slug = l.created_by
-WHERE s.id IS NULL OR d.id IS NULL OR a.slug IS NULL OR s.version OR d.version;
+WHERE s.id IS NULL OR d.id IS NULL OR a.slug IS NULL;
 -- port:check stored_direction
 SELECT l.id FROM core.link l JOIN core.link_type t ON t.slug = l.type
 WHERE t.inverse IS NOT NULL OR (t.symmetrical AND l.src > l.dst)

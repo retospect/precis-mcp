@@ -128,8 +128,10 @@ SELECT 1 WHERE (SELECT coalesce(sum(reads), 0) FROM core.attention) <>
     (SELECT coalesce(sum(c.accesses::bigint), 0) FROM public.chunks c
         JOIN port.piece p ON p.old_id = c.chunk_id WHERE p.new_id IS NOT NULL)
     + (SELECT coalesce(sum(b.n_agent + b.n_human), 0) FROM public.ref_reads b JOIN port.thing_source t USING(ref_id));
--- port:check no_work
-SELECT record FROM port.new_work;
+-- port:check no_work_or_events
+SELECT record FROM port.new_work UNION ALL SELECT record FROM port.new_event;
+-- port:check no_legacy_events
+SELECT id FROM core.event WHERE event LIKE 'legacy.%';
 -- port:report
 SELECT 'state ' || key, count(*) FROM core.state GROUP BY key
 UNION ALL SELECT 'attention records', count(*) FROM core.attention

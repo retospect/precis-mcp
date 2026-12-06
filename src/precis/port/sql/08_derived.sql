@@ -8,12 +8,12 @@ LOCK TABLE public.chunks, public.chunk_summaries, public.chunk_embeddings,
 -- Keep the hot join narrow: neither text nor vectors are materialized twice.
 CREATE TABLE port.derived_piece AS
 SELECT c.chunk_id, c.ref_id, c.chunk_kind, c.created_at, c.content_sha,
-    p.new_id AS record, p.destination,
-    r.hash, coalesce(r.retired_at, root.retired_at) AS retired_at, r.version,
+    p.new_id AS record, p.destination, c.destination AS source_destination,
+    r.hash, coalesce(r.retired_at, root.retired_at) AS retired_at,
     (p.destination = 'record' OR (p.destination = 'folded' AND c.text = r.text))
         AND (c.ord >= 0 OR c.content_sha IS NOT NULL)
         AND (c.content_sha IS NULL OR c.content_sha = encode(sha256(convert_to(c.text, 'UTF8')), 'hex')) AS same_text
-FROM public.chunks c JOIN port.piece p ON p.old_id = c.chunk_id
+FROM port.chunk_source c JOIN port.piece p ON p.old_id = c.chunk_id
 LEFT JOIN core.record r ON r.id = p.new_id
 LEFT JOIN core.record root ON root.id = r.root;
 ALTER TABLE port.derived_piece ADD PRIMARY KEY(chunk_id);
@@ -26,7 +26,7 @@ SELECT chunk_id FROM (
         ORDER BY d.created_at DESC, d.chunk_id DESC) AS rank
     FROM port.derived_piece d JOIN public.chunks c USING(chunk_id)
     WHERE d.destination = 'summary' AND d.record IS NOT NULL
-        AND d.retired_at IS NULL AND NOT d.version AND c.retired_at IS NULL
+        AND d.retired_at IS NULL AND c.retired_at IS NULL
 ) ranked WHERE rank = 1;
 ALTER TABLE port.card_choice ADD PRIMARY KEY(chunk_id);
 ANALYZE port.card_choice;
@@ -37,9 +37,9 @@ WITH candidates AS (
         decode(repeat('00', 32), 'hex') AS of_hash,
         port.author(c.meta, c.set_by) AS made_by, c.created_at,
         CASE WHEN d.record IS NULL THEN 'missing_record'
-             WHEN d.retired_at IS NOT NULL OR d.version THEN 'retired'
+             WHEN d.retired_at IS NOT NULL OR d.destination = 'alias' THEN 'retired'
              WHEN c.retired_at IS NOT NULL THEN 'retired_card' END AS omitted
-    FROM public.chunks c JOIN port.derived_piece d USING(chunk_id) WHERE d.destination = 'summary'
+    FROM public.chunks c JOIN port.derived_piece d USING(chunk_id) WHERE d.source_destination = 'summary'
     UNION ALL
     SELECT 'chunk_summaries', s.chunk_id, d.record,
         CASE WHEN d.destination = 'summary' THEN d.chunk_kind || ':' || s.summarizer ELSE s.summarizer END,
@@ -47,7 +47,7 @@ WITH candidates AS (
             ELSE decode(repeat('00', 32), 'hex') END,
         'legacy.summarizer:' || s.summarizer, s.created_at,
         CASE WHEN d.record IS NULL THEN 'missing_record'
-             WHEN d.retired_at IS NOT NULL OR d.version THEN 'retired'
+             WHEN d.retired_at IS NOT NULL OR d.destination = 'alias' THEN 'retired'
              WHEN s.status <> 'ok' OR s.text IS NULL THEN 'failed' END
     FROM public.chunk_summaries s JOIN port.derived_piece d USING(chunk_id)
 ), ranked AS (
@@ -72,7 +72,7 @@ WITH candidates AS (
         CASE WHEN d.same_text AND c.keywords_meta->>'content_sha' IS NOT DISTINCT FROM d.content_sha THEN d.hash
             ELSE decode(repeat('00', 32), 'hex') END AS of_hash,
         CASE WHEN d.record IS NULL THEN 'missing_record'
-             WHEN d.retired_at IS NOT NULL OR d.version THEN 'retired'
+             WHEN d.retired_at IS NOT NULL OR d.destination = 'alias' THEN 'retired'
              WHEN d.destination = 'summary' THEN 'summary_has_no_keyword_slot'
              WHEN d.destination = 'folded' AND NOT d.same_text THEN 'changed_folded_text' END AS omitted
     FROM public.chunks c JOIN port.derived_piece d USING(chunk_id)
@@ -92,7 +92,8 @@ WITH candidates AS (
         public.vector_dims(e.vector) AS dim,
         CASE WHEN d.same_text AND e.content_sha IS NOT DISTINCT FROM d.content_sha THEN d.hash
             ELSE decode(repeat('00', 32), 'hex') END AS of_hash,
-        CASE WHEN e.status <> 'ok' OR e.vector IS NULL THEN 'failed'
+        CASE WHEN d.destination = 'alias' THEN 'retired'
+             WHEN e.status <> 'ok' OR e.vector IS NULL THEN 'failed'
              WHEN d.destination = 'summary' AND NOT EXISTS (
                  SELECT 1 FROM port.card_choice s WHERE s.chunk_id = d.chunk_id) THEN 'omitted_card' END AS omitted
     FROM public.chunk_embeddings e JOIN port.derived_piece d USING(chunk_id)
@@ -115,7 +116,7 @@ WITH candidates AS (
 ), routed AS (
 SELECT c.*, root.type, root.id AS root,
     coalesce(c.omitted, CASE WHEN r.id IS NULL THEN 'missing_record'
-        WHEN r.version OR r.retired_at IS NOT NULL OR root.retired_at IS NOT NULL THEN 'retired' END) AS reason
+        WHEN r.retired_at IS NOT NULL OR root.retired_at IS NOT NULL THEN 'retired' END) AS reason
 FROM candidates c LEFT JOIN core.record r ON r.id = c.record
 LEFT JOIN core.record root ON root.id = coalesce(r.root, r.id)
 ), ranked AS (
@@ -168,24 +169,24 @@ SELECT coalesce(e.type, a.type) FROM expected e FULL JOIN actual a USING(type, e
 WHERE e.n IS DISTINCT FROM a.n;
 -- port:check derived_source_counts
 SELECT 1 WHERE (SELECT count(*) FROM port.summary_source) <>
-    (SELECT count(*) FROM port.derived_piece WHERE destination = 'summary') + (SELECT count(*) FROM public.chunk_summaries)
+    (SELECT count(*) FROM port.derived_piece WHERE source_destination = 'summary') + (SELECT count(*) FROM public.chunk_summaries)
     OR (SELECT count(*) FROM port.embedding_source) <> (SELECT count(*) FROM public.chunk_embeddings)
         + (SELECT count(*) FROM public.ref_embeddings) + (SELECT count(*) FROM public.claim_embeddings)
         + (SELECT count(*) FROM public.tag_embeddings);
 -- port:check summary_writer_rules
 SELECT s.record FROM core.summary s LEFT JOIN core.record r ON r.id = s.record
 LEFT JOIN core.actor a ON a.slug = s.made_by
-WHERE r.id IS NULL OR a.slug IS NULL OR r.version OR r.retired_at IS NOT NULL OR s.kind = ''
+WHERE r.id IS NULL OR a.slug IS NULL OR r.retired_at IS NOT NULL OR s.kind = ''
     OR s.text IS NULL OR octet_length(s.of_hash) <> 32;
 -- port:check keyword_writer_rules
 SELECT k.record FROM core.keyword k LEFT JOIN core.record r ON r.id = k.record
-WHERE r.id IS NULL OR r.version OR r.retired_at IS NOT NULL OR k.terms IS NULL
+WHERE r.id IS NULL OR r.retired_at IS NOT NULL OR k.terms IS NULL
     OR k.numbers IS NULL OR octet_length(k.of_hash) <> 32;
 -- port:check embedding_writer_rules
 SELECT e.record FROM core.embedding e LEFT JOIN core.record r ON r.id = e.record
 LEFT JOIN core.record root ON root.id = coalesce(r.root, r.id)
 LEFT JOIN core.embedder m ON m.name = e.embedder
-WHERE r.id IS NULL OR root.id IS NULL OR r.version OR r.retired_at IS NOT NULL
+WHERE r.id IS NULL OR root.id IS NULL OR r.retired_at IS NOT NULL
     OR root.retired_at IS NOT NULL OR e.root <> root.id OR e.type <> root.type
     OR public.vector_dims(e.vector) IS DISTINCT FROM m.dim OR e.part = '' OR octet_length(e.of_hash) <> 32
     OR e.tableoid <> coalesce(CASE WHEN e.type ~ '^[a-z][a-z0-9_]{0,40}$' AND e.type <> 'shared'
@@ -197,8 +198,8 @@ UNION ALL SELECT record FROM core.keyword k JOIN core.record r ON r.id = k.recor
 WHERE k.of_hash <> r.hash AND k.of_hash <> decode(repeat('00', 32), 'hex')
 UNION ALL SELECT record FROM core.embedding e JOIN core.record r ON r.id = e.record
 WHERE e.of_hash <> r.hash AND e.of_hash <> decode(repeat('00', 32), 'hex');
--- port:check no_work
-SELECT record FROM port.new_work;
+-- port:check no_work_or_events
+SELECT record FROM port.new_work UNION ALL SELECT record FROM port.new_event;
 -- port:report
 SELECT 'summaries', count(*) FROM core.summary
 UNION ALL SELECT 'keywords', count(*) FROM core.keyword

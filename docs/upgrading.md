@@ -171,3 +171,4 @@ serves still reads and writes the database, as 0.1.0 does.
 The plan carries over todos, gripes, quests and all other content except
 job history. This section is replaced by the real steps in the release
 that ships the migration.
+History from before the port is read from the old tables; `get(view=history)` starts at the port.

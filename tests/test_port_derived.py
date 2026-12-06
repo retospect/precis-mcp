@@ -218,6 +218,69 @@ def test_retired_failed_and_job_results_are_omitted_and_reported_without_work_or
     assert "SELECT core.index('paper', 'bge-m3');" in output
 
 
+@pytest.mark.parametrize("include_survivor_results", [False, True])
+def test_aliased_piece_results_are_omitted_and_counted_as_retired(
+    derived_database: str,
+    capsys: pytest.CaptureFixture[str],
+    include_survivor_results: bool,
+) -> None:
+    with _connect(derived_database) as connection:
+        connection.execute(
+            "UPDATE chunks SET keywords = ARRAY['aliased'] WHERE chunk_id = 211"
+        )
+        connection.execute(
+            "UPDATE chunk_summaries SET text = 'Aliased summary' WHERE chunk_id = 211"
+        )
+        if not include_survivor_results:
+            connection.execute("DELETE FROM chunk_embeddings WHERE chunk_id = 200")
+            connection.execute("DELETE FROM chunk_summaries WHERE chunk_id = 200")
+            connection.execute(
+                "UPDATE chunks SET keywords = NULL, numerics = '{}'::text[], "
+                "keywords_meta = NULL WHERE chunk_id = 200"
+            )
+    before = _snapshot(derived_database)
+    _run(derived_database)
+    assert _snapshot(derived_database) == before
+    assert _rows(
+        derived_database,
+        "SELECT new_id, destination FROM port.piece WHERE old_id = 211",
+    ) == [{"new_id": 200, "destination": "alias"}]
+    assert not _rows(
+        derived_database, "SELECT id FROM core.record WHERE id = 211 OR version"
+    )
+    assert _rows(
+        derived_database,
+        "SELECT reason FROM port.summary_source WHERE source = 'chunk_summaries' AND chunk_id = 211",
+    ) == [{"reason": "retired"}]
+    assert _rows(
+        derived_database, "SELECT reason FROM port.keyword_source WHERE chunk_id = 211"
+    ) == [{"reason": "retired"}]
+    assert _rows(
+        derived_database,
+        "SELECT reason FROM port.embedding_source WHERE source = 'chunk_embeddings' AND old_id = 211",
+    ) == [{"reason": "retired"}]
+    assert _rows(
+        derived_database,
+        "SELECT text FROM core.summary WHERE record = 200 AND kind = 'rake-lemma'",
+    ) == ([{"text": "Derived summary"}] if include_survivor_results else [])
+    assert _rows(
+        derived_database,
+        "SELECT terms, numbers FROM core.keyword WHERE record = 200",
+    ) == (
+        [{"terms": ["1.523 eV", "3.5", "mof"], "numbers": [Decimal("3.5")]}]
+        if include_survivor_results
+        else []
+    )
+    assert _rows(
+        derived_database,
+        "SELECT record FROM core.embedding WHERE record = 200 AND embedder = 'bge-m3' AND part = 'body'",
+    ) == ([{"record": 200}] if include_survivor_results else [])
+    output = capsys.readouterr().out
+    assert "08 omitted summaries chunk_summaries retired: 1" in output
+    assert "08 omitted keywords retired: 1" in output
+    assert "08 omitted vectors chunk_embeddings retired: 1" in output
+
+
 def test_every_derived_check_passes_without_changing_old_rows_or_repeating_results(
     derived_database: str,
 ) -> None:
@@ -226,7 +289,7 @@ def test_every_derived_check_passes_without_changing_old_rows_or_repeating_resul
     before = _snapshot(derived_database)
     _run(derived_database)
     assert _snapshot(derived_database) == before
-    for name, query in next(s for s in Runner().steps if s.step == 9).checks:
+    for name, query in next(s for s in Runner().steps if s.step == 8).checks:
         assert _rows(derived_database, query) == [], name
     copied = _snapshot(derived_database, ("core", "port"))
     assert Runner().run(derived_database) == []

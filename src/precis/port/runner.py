@@ -34,6 +34,25 @@ class PortError(RuntimeError):
     """An operator refusal with an actionable next step."""
 
 
+def _server_diagnostics(error: psycopg.Error) -> str:
+    """Expose the server's cause without dumping a whole failing row."""
+    diag = error.diag
+    fields = [
+        f"SQLSTATE: {error.sqlstate or 'unavailable'}",
+        f"message: {diag.message_primary or 'unavailable'}",
+    ]
+    for label, value in (
+        ("constraint", diag.constraint_name),
+        ("table", diag.table_name),
+        ("column", diag.column_name),
+        ("DETAIL", diag.message_detail[:300] if diag.message_detail else None),
+        ("statement position", diag.statement_position),
+    ):
+        if value:
+            fields.append(f"{label}: {value}")
+    return "; ".join(fields)
+
+
 @dataclass(frozen=True)
 class Step:
     """One immutable SQL file with named checks and a count report."""
@@ -320,14 +339,7 @@ class Runner:
                         "(SELECT last_value FROM public.refs_ref_id_seq), "
                         "(SELECT last_value FROM public.chunks_chunk_id_seq), "
                         "coalesce((SELECT max(ref_id) FROM public.refs), 0), "
-                        "coalesce((SELECT max(chunk_id) FROM public.chunks), 0), "
-                        "coalesce((SELECT greatest(max(old_chunk_id), max(new_chunk_id)) "
-                        "FROM public.chunk_supersede), 0), "
-                        "coalesce((SELECT max(target_id) FROM public.revisions "
-                        "WHERE target_kind = 'ref'), 0), "
-                        "coalesce((SELECT max((p->>'chunk_id')::bigint) FROM public.revisions r "
-                        "CROSS JOIN LATERAL jsonb_array_elements(coalesce("
-                        "nullif(r.prev_state->'chunks', 'null'::jsonb), '[]'::jsonb)) p), 0), 1), true)"
+                        "coalesce((SELECT max(chunk_id) FROM public.chunks), 0), 1), true)"
                     )
                 CoreRunner(host_modules()).migrate(target)
             except MigrationError as error:
@@ -379,7 +391,9 @@ class Runner:
                         )
                 except psycopg.Error as error:
                     raise PortError(
-                        f"Step {source.step:02d} failed and was rolled back. Inspect the server error log, repair the pending SQL or source data, then retry this step."
+                        f"Step {source.step:02d} failed and was rolled back.\n"
+                        f"{_server_diagnostics(error)}\n"
+                        "Repair the pending SQL or source data, then retry this step."
                     ) from error
                 for label, amount in reports:
                     print(f"{source.step:02d} {label}: {amount}")

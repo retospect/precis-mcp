@@ -81,7 +81,7 @@ FROM public.ref_tags rt LEFT JOIN core.record r ON r.id = rt.ref_id
 LEFT JOIN port.tag p ON p.old_id = rt.tag_id
 UNION ALL
 SELECT 'piece', ct.chunk_id, ct.tag_id,
-    CASE WHEN r.version THEN r.replaced_by ELSE r.id END, t.new_id,
+    r.id, t.new_id,
     coalesce(nullif(btrim(ct.set_by), ''), 'unknown'), ct.created_at, NULL::timestamptz, false
 FROM public.chunk_tags ct LEFT JOIN port.piece p ON p.old_id = ct.chunk_id
 LEFT JOIN core.record r ON r.id = p.new_id LEFT JOIN port.tag t ON t.old_id = ct.tag_id
@@ -126,7 +126,7 @@ actual AS (SELECT namespace, count(*) AS n FROM core.tagging GROUP BY namespace)
 SELECT coalesce(e.namespace, a.namespace) FROM expected e FULL JOIN actual a USING(namespace)
 WHERE e.n IS DISTINCT FROM a.n;
 -- port:check tag_record_counts
-SELECT 1 WHERE (SELECT count(*) FROM core.record r WHERE r.type = 'tag' AND NOT r.version) <>
+SELECT 1 WHERE (SELECT count(*) FROM core.record r WHERE r.type = 'tag') <>
     (SELECT count(*) FROM port.thing_source WHERE kind = 'tag') +
     (SELECT count(*) FROM port.tag_name) + (SELECT count(*) FROM port.tag_namespace) +
     (SELECT count(*) FROM port.initial_record i WHERE NOT EXISTS (
@@ -136,7 +136,7 @@ SELECT * FROM port.tagging_expected EXCEPT SELECT record, tag, namespace, single
 -- port:check pointers
 SELECT t.record, t.tag FROM core.tagging t LEFT JOIN core.record r ON r.id = t.record
 LEFT JOIN core.record tag ON tag.id = t.tag LEFT JOIN core.actor a ON a.slug = t.set_by
-WHERE r.id IS NULL OR r.version OR tag.id IS NULL OR tag.version OR tag.retired_at IS NOT NULL
+WHERE r.id IS NULL OR tag.id IS NULL OR tag.retired_at IS NOT NULL
 OR tag.type <> 'tag' OR tag.root IS NOT NULL OR a.slug IS NULL;
 -- port:check namespaces
 SELECT t.record, t.tag FROM core.tagging t JOIN core.record tag ON tag.id = t.tag
@@ -144,15 +144,15 @@ LEFT JOIN core.record n ON n.id = tag.parent
 WHERE t.namespace IS DISTINCT FROM coalesce(n.title, '')
 OR t.single IS DISTINCT FROM coalesce(n.data->'single' = 'true'::jsonb, false)
 OR (tag.parent IS NOT NULL AND (n.id IS NULL OR n.type <> 'tag' OR n.root IS NOT NULL
-    OR n.parent IS NOT NULL OR n.version OR n.retired_at IS NOT NULL OR coalesce(n.title, '') = ''));
+    OR n.parent IS NOT NULL OR n.retired_at IS NOT NULL OR coalesce(n.title, '') = ''));
 -- port:check tag_shape
 SELECT n.name FROM port.tag_name n JOIN core.record r ON r.id = n.new_id
 LEFT JOIN port.tag_namespace ns USING(namespace)
-WHERE r.type <> 'tag' OR r.root IS NOT NULL OR r.version OR r.retired_at IS NOT NULL
+WHERE r.type <> 'tag' OR r.root IS NOT NULL OR r.retired_at IS NOT NULL
 OR r.title IS DISTINCT FROM n.title OR r.parent IS DISTINCT FROM ns.new_id;
 -- port:check namespace_shape
 SELECT n.namespace FROM port.tag_namespace n JOIN core.record r ON r.id = n.new_id
-WHERE r.type <> 'tag' OR r.root IS NOT NULL OR r.parent IS NOT NULL OR r.version
+WHERE r.type <> 'tag' OR r.root IS NOT NULL OR r.parent IS NOT NULL
 OR r.retired_at IS NOT NULL OR r.title IS DISTINCT FROM n.namespace
 OR coalesce(r.data->'single' = 'true'::jsonb, false) IS DISTINCT FROM n.single;
 -- port:check aliases
@@ -164,6 +164,8 @@ ON a.scheme = 'handle' AND a.value = e.value AND a.record = e.record WHERE a.rec
 SELECT source, old_id, old_tag FROM port.tagging_source WHERE tag IS NULL;
 -- port:check single
 SELECT record, namespace FROM core.tagging WHERE single GROUP BY record, namespace HAVING count(*) > 1;
+-- port:check no_versions
+SELECT id FROM core.record WHERE version;
 -- port:check hashes
 SELECT id FROM core.record WHERE type = 'tag' AND hash IS DISTINCT FROM core._record_hash(type, title, text, data, blob);
 -- port:check sequence_floor

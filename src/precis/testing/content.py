@@ -303,7 +303,7 @@ def copied_registry_rows(
         helper = (
             "CREATE FUNCTION port.code"
             + source.split("CREATE FUNCTION port.code", 1)[1].split(
-                "CREATE FUNCTION port.saved_chunks", 1
+                "-- Known transient keys", 1
             )[0]
         )
         connection.execute(helper.replace("port.code", "pg_temp.content_code"))

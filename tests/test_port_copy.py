@@ -19,6 +19,7 @@ import pytest
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
 pytestmark = pytest.mark.db
 
@@ -411,20 +412,23 @@ def test_retired_content_stays_retired(old_database: str) -> None:
     assert row["retired_at"].isoformat().startswith("2026-02-01")
 
 
-def test_superseded_pieces_become_versions_with_a_one_hop_successor(
+def test_superseded_pieces_alias_the_terminal_without_copying_old_text(
     old_database: str,
 ) -> None:
     _run(old_database)
     assert _rows(
         old_database,
-        "SELECT id, version, replaced_by FROM core.record WHERE id IN (211, 212) ORDER BY id",
+        "SELECT old_id, new_id, destination FROM port.piece WHERE old_id IN (211, 212) ORDER BY old_id",
     ) == [
-        {"id": 211, "version": True, "replaced_by": 200},
-        {"id": 212, "version": True, "replaced_by": 200},
+        {"old_id": 211, "new_id": 200, "destination": "alias"},
+        {"old_id": 212, "new_id": 200, "destination": "alias"},
     ]
+    assert not _rows(
+        old_database, "SELECT id FROM core.record WHERE id IN (211, 212) OR version"
+    )
 
 
-def test_saved_ref_content_becomes_a_version_pointing_directly_at_the_current_thing(
+def test_saved_ref_content_stays_in_the_source_and_supplies_the_current_edit_clock(
     old_database: str,
 ) -> None:
     with _connect(old_database) as connection:
@@ -437,22 +441,28 @@ def test_saved_ref_content_becomes_a_version_pointing_directly_at_the_current_th
             "'chunk_kind', 'memory_body', 'text', 'Earlier body'))) "
             "FROM refs r WHERE ref_id = 1101"
         )
+    before = _snapshot(old_database)
     _run(old_database)
+    assert not _rows(
+        old_database,
+        "SELECT id FROM core.record WHERE version OR title = 'Earlier memory' OR text = 'Earlier body'",
+    )
+    assert _snapshot(old_database) == before
     assert _rows(
         old_database,
-        "SELECT title, text, version, replaced_by FROM core.record "
-        "WHERE title = 'Earlier memory'",
+        "SELECT title, text, edited_by, edited_at = '2026-02-03T00:00:00Z' AS same_time "
+        "FROM core.record WHERE id = 1101",
     ) == [
         {
-            "title": "Earlier memory",
-            "text": "Earlier body",
-            "version": True,
-            "replaced_by": 1101,
+            "title": "Memory",
+            "text": "Memory body",
+            "edited_by": "memory-editor",
+            "same_time": True,
         }
     ]
 
 
-def test_saved_draft_text_becomes_a_version_without_inventing_earlier_text(
+def test_saved_draft_text_stays_in_the_source_and_supplies_the_current_edit_clock(
     old_database: str,
 ) -> None:
     with _connect(old_database) as connection:
@@ -461,15 +471,18 @@ def test_saved_draft_text_becomes_a_version_without_inventing_earlier_text(
             "VALUES (208, '2026-02-03T00:00:00Z', 'edited', 'Earlier draft text', "
             '\'{"writer":{"actor":"draft-editor"}}\')'
         )
+    before = _snapshot(old_database)
     _run(old_database)
-    assert _rows(
-        old_database,
-        "SELECT text, version, replaced_by FROM core.record WHERE text = 'Earlier draft text'",
-    ) == [{"text": "Earlier draft text", "version": True, "replaced_by": 208}]
     assert not _rows(
         old_database,
-        "SELECT id FROM core.record WHERE version AND replaced_by = 210",
+        "SELECT id FROM core.record WHERE version OR text = 'Earlier draft text'",
     )
+    assert _snapshot(old_database) == before
+    assert _rows(
+        old_database,
+        "SELECT text, edited_by, edited_at = '2026-02-03T00:00:00Z' AS same_time "
+        "FROM core.record WHERE id = 208",
+    ) == [{"text": "Draft paragraph", "edited_by": "draft-editor", "same_time": True}]
 
 
 def test_a_draft_event_registers_its_writer_actor_and_preserves_the_editor(
@@ -488,6 +501,273 @@ def test_a_draft_event_registers_its_writer_actor_and_preserves_the_editor(
     assert _rows(
         old_database, "SELECT slug FROM core.actor WHERE slug = 'draft-editor'"
     ) == [{"slug": "draft-editor"}]
+
+
+def test_old_logs_and_saved_bodies_remain_only_in_the_source(old_database: str) -> None:
+    with _connect(old_database) as connection:
+        connection.execute(
+            "INSERT INTO ref_events(ref_id, source, event, ts) VALUES "
+            "(1100, 'clock-editor', 'title_changed', '2026-03-01T00:00:00Z'), "
+            "(1102, 'title-editor', 'title_changed', '2026-03-01T00:00:00Z')"
+        )
+        connection.execute(
+            "INSERT INTO chunk_events(chunk_id, event_kind, prev_text, source, ts) VALUES "
+            "(208, 'edited', 'Saved draft', '{\"actor\":\"clock-editor\"}', '2026-03-02T00:00:00Z'), "
+            "(200, 'created', NULL, '{\"actor\":\"piece-creator\"}', '2026-01-01T00:00:00Z'), "
+            "(202, 'edited', 'Saved memory', '{\"actor\":\"body-editor\"}', '2026-03-04T00:00:00Z')"
+        )
+        connection.execute(
+            "INSERT INTO revisions(target_kind, target_id, event, actor, reason, prev_state, at) "
+            "SELECT 'ref', ref_id, 'edited', 'revision-editor', 'Saved body', "
+            "to_jsonb(r) || jsonb_build_object('title', 'Saved title', 'pdf_sha256', repeat('f', 64), 'chunks', "
+            "jsonb_build_array(jsonb_build_object('chunk_id', 300, 'ord', 0, "
+            "'chunk_kind', 'paragraph', 'text', 'Saved paper body'))), '2026-03-03T00:00:00Z' "
+            "FROM refs r WHERE ref_id = 1100"
+        )
+        connection.execute(
+            "INSERT INTO chunk_corrections(ref_id, chunk_id, extracted_span, corrected_span, tier, created_by) "
+            "VALUES (1100, 200, 'bad span', 'correct span', 'human-read', 'correction-reader')"
+        )
+    before = _snapshot(old_database)
+    for table in (
+        "ref_events",
+        "chunk_events",
+        "revisions",
+        "chunk_corrections",
+        "chunk_supersede",
+    ):
+        assert before[f"public.{table}"]
+    _run(old_database)
+    assert _snapshot(old_database) == before
+    assert not _rows(old_database, "SELECT id FROM core.record WHERE version")
+    assert not _rows(
+        old_database, "SELECT id FROM core.event WHERE event LIKE 'legacy.%'"
+    )
+    assert not _rows(old_database, "SELECT id FROM port.new_event")
+    assert not _rows(
+        old_database,
+        "SELECT id FROM core.record WHERE text IN ('Saved draft', 'Saved memory', 'Saved paper body') "
+        "OR title = 'Saved title'",
+    )
+    assert not _rows(old_database, "SELECT old_id FROM port.piece WHERE old_id = 300")
+    assert _rows(
+        old_database,
+        "SELECT id, edited_by, edited_at = expected.at AS same_time FROM core.record "
+        "JOIN (VALUES (1100, '2026-03-03T00:00:00Z'::timestamptz), "
+        "(1101, '2026-03-04T00:00:00Z'::timestamptz), "
+        "(1102, '2026-03-01T00:00:00Z'::timestamptz), "
+        "(208, '2026-03-02T00:00:00Z'::timestamptz)) expected(id, at) USING(id) ORDER BY id",
+    ) == [
+        {"id": 208, "edited_by": "clock-editor", "same_time": True},
+        {"id": 1100, "edited_by": "revision-editor", "same_time": True},
+        {"id": 1101, "edited_by": "body-editor", "same_time": True},
+        {"id": 1102, "edited_by": "title-editor", "same_time": True},
+    ]
+    assert _rows(old_database, "SELECT created_by FROM core.record WHERE id = 200") == [
+        {"created_by": "piece-creator"}
+    ]
+    assert _rows(old_database, "SELECT blob FROM core.record WHERE id = 1100") == [
+        {"blob": None}
+    ]
+
+
+def test_orphan_ref_history_is_archived_without_needing_a_destination_record(
+    old_database: str,
+) -> None:
+    with _connect(old_database) as connection:
+        connection.execute(
+            "INSERT INTO revisions(target_kind, target_id, event, actor, reason, prev_state) "
+            "VALUES ('ref', 4999, 'edited', 'fixture-author', 'Deleted thing', "
+            '\'{"kind":"memory","title":"Deleted memory"}\')'
+        )
+    before = _snapshot(old_database)
+    _run(old_database)
+    assert _snapshot(old_database) == before
+    assert not _rows(
+        old_database, "SELECT id FROM core.record WHERE id = 4999 OR version"
+    )
+
+
+@pytest.mark.parametrize("source_piece", [False, True])
+def test_superseded_links_tags_and_names_merge_on_the_survivor(
+    old_database: str, capsys: pytest.CaptureFixture[str], source_piece: bool
+) -> None:
+    with _connect(old_database) as connection:
+        connection.execute("INSERT INTO relations(slug) VALUES ('port-edge')")
+        for link_id, piece in enumerate((211, 212, 200), start=1600):
+            connection.execute(
+                "INSERT INTO links(link_id, src_ref_id, src_chunk_id, dst_ref_id, dst_chunk_id, relation, set_by, meta) "
+                "VALUES (%s, %s, %s, %s, %s, 'port-edge', 'fixture-author', jsonb_build_object('old_piece', %s::bigint))",
+                (
+                    link_id,
+                    1100 if source_piece else 1101,
+                    piece if source_piece else None,
+                    1101 if source_piece else 1100,
+                    None if source_piece else piece,
+                    piece,
+                ),
+            )
+        connection.execute(
+            "INSERT INTO tags(namespace, value) VALUES ('OPEN', 'survivor-proof')"
+        )
+        connection.execute(
+            "INSERT INTO chunk_tags(chunk_id, tag_id, set_by) SELECT c.chunk_id, t.tag_id, 'fixture-author' "
+            "FROM chunks c CROSS JOIN tags t WHERE c.chunk_id IN (211, 212, 200) "
+            "AND t.namespace = 'OPEN' AND t.value = 'survivor-proof'"
+        )
+        connection.execute("UPDATE chunks SET handle = 'pc200' WHERE chunk_id = 211")
+    _run(old_database)
+    assert _rows(
+        old_database, "SELECT src, dst, note FROM core.link WHERE type = 'port-edge'"
+    ) == [
+        {
+            "src": 200 if source_piece else 1101,
+            "dst": 1101 if source_piece else 200,
+            "note": {"old_piece": 211},
+        }
+    ]
+    assert (
+        _rows(
+            old_database,
+            "SELECT new_id FROM port.link WHERE old_id IN (1600, 1601, 1602) ORDER BY old_id",
+        )
+        == [{"new_id": 1600}] * 3
+    )
+    assert _rows(
+        old_database,
+        "SELECT t.record FROM core.tagging t JOIN core.alias a ON a.record = t.tag "
+        "WHERE a.scheme = 'tag' AND a.value = 'survivor-proof'",
+    ) == [{"record": 200}]
+    assert _rows(
+        old_database,
+        "SELECT value, record FROM core.alias WHERE scheme = 'handle' "
+        "AND value IN ('pc200', 'pc211', 'pc212') ORDER BY value",
+    ) == [{"value": f"pc{piece}", "record": 200} for piece in (200, 211, 212)]
+    output = capsys.readouterr().out
+    assert "duplicate links port-edge: 2" in output
+    assert "duplicate taggings: 2" in output
+    assert "duplicate names handle:" in output
+
+
+@pytest.mark.parametrize("terminal", [1100, 901, 300])
+def test_piece_chains_use_the_terminal_map_or_skip_an_uncopied_terminal(
+    old_database: str, terminal: int
+) -> None:
+    with _connect(old_database) as connection:
+        connection.execute(
+            "UPDATE chunk_supersede SET new_chunk_id = %s WHERE old_chunk_id = 212",
+            (terminal,),
+        )
+    _run(old_database)
+    target = _rows(old_database, "SELECT new_id FROM port.piece WHERE old_id = 1100")[
+        0
+    ]["new_id"]
+    assert target > 6000
+    expected = target if terminal == 1100 else None
+    assert _rows(
+        old_database,
+        "SELECT old_id, new_id, destination FROM port.piece WHERE old_id IN (211, 212) ORDER BY old_id",
+    ) == [
+        {
+            "old_id": piece,
+            "new_id": expected,
+            "destination": "alias" if expected else "skipped",
+        }
+        for piece in (211, 212)
+    ]
+    assert not _rows(
+        old_database, "SELECT id FROM core.record WHERE id IN (211, 212) OR version"
+    )
+
+
+def test_a_piece_successor_cycle_still_refuses_the_copy(old_database: str) -> None:
+    from precis.port.runner import PortError
+
+    with _connect(old_database) as connection:
+        connection.execute(
+            "UPDATE chunk_supersede SET new_chunk_id = 211 WHERE old_chunk_id = 212"
+        )
+    with pytest.raises(PortError, match="(old_piece_once|redirects)"):
+        _run(old_database)
+
+
+@pytest.mark.parametrize(
+    "root, kind",
+    [
+        (1101, "memory_body"),
+        (1103, "todo_body"),
+        (1104, "gripe_body"),
+        (1107, "finding_body"),
+    ],
+)
+def test_old_body_pieces_alias_the_thing_without_replacing_its_current_body(
+    old_database: str, root: int, kind: str
+) -> None:
+    with _connect(old_database) as connection:
+        connection.execute(
+            "INSERT INTO chunks(chunk_id, ref_id, ord, chunk_kind, text, retired_at, created_at) "
+            "VALUES (250, %s, 10, %s, 'Old body', '2026-02-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            (root, kind),
+        )
+    _run(old_database)
+    assert _rows(
+        old_database, "SELECT new_id, destination FROM port.piece WHERE old_id = 250"
+    ) == [{"new_id": root, "destination": "alias"}]
+    assert not _rows(
+        old_database, "SELECT id FROM core.record WHERE version OR text = 'Old body'"
+    )
+
+
+@pytest.mark.parametrize("include_survivor", [False, True])
+def test_aliased_piece_derivations_are_counted_as_retired_and_never_win_a_slot(
+    old_database: str, capsys: pytest.CaptureFixture[str], include_survivor: bool
+) -> None:
+    pieces = [211, 212, 200] if include_survivor else [211, 212]
+    with _connect(old_database) as connection:
+        connection.execute(
+            "UPDATE chunks SET keywords = ARRAY[text] WHERE chunk_id = ANY(%s)",
+            (pieces,),
+        )
+        connection.execute(
+            "INSERT INTO chunk_summaries(chunk_id, summarizer, text) "
+            "SELECT chunk_id, 'rake-lemma', text FROM chunks WHERE chunk_id = ANY(%s)",
+            (pieces,),
+        )
+        connection.execute(
+            "INSERT INTO chunk_embeddings(chunk_id, embedder, vector, status, ref_id, kind) "
+            "SELECT chunk_id, 'bge-m3', array_fill(0.1::real, ARRAY[1024])::public.vector, 'ok', ref_id, 'paper' "
+            "FROM chunks WHERE chunk_id = ANY(%s)",
+            (pieces,),
+        )
+    _run(old_database)
+    assert _rows(old_database, "SELECT text FROM core.summary WHERE record = 200") == (
+        [{"text": "Paper body"}] if include_survivor else []
+    )
+    assert _rows(old_database, "SELECT terms FROM core.keyword WHERE record = 200") == (
+        [{"terms": ["Paper body"]}] if include_survivor else []
+    )
+    assert _rows(
+        old_database, "SELECT record FROM core.embedding WHERE record = 200"
+    ) == ([{"record": 200}] if include_survivor else [])
+    output = capsys.readouterr().out
+    assert "omitted summaries chunk_summaries retired: 2" in output
+    assert "omitted keywords retired: 2" in output
+    assert "omitted vectors chunk_embeddings retired: 2" in output
+
+
+def test_an_aliased_card_is_counted_as_a_retired_summary_source(
+    old_database: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with _connect(old_database) as connection:
+        connection.execute(
+            "UPDATE chunks SET chunk_kind = 'card_combined', ord = -2 WHERE chunk_id = 211"
+        )
+    _run(old_database)
+    assert not _rows(
+        old_database,
+        "SELECT record FROM core.summary WHERE record = 200 AND kind = 'card_combined'",
+    )
+    assert "omitted summaries card retired: 1" in capsys.readouterr().out
 
 
 def test_jobs_are_omitted_and_reported(
@@ -777,14 +1057,37 @@ def test_a_failed_step_rolls_back_its_rows_and_ledger_and_can_be_retried(
     original = second.read_text(encoding="utf-8")
     assert "-- port:check" in original
     second.write_text(
-        original.replace("-- port:check", "SELECT 1 / 0;\n-- port:check", 1),
+        original.replace(
+            "-- port:check",
+            "CREATE TABLE port.constraint_probe (value integer CONSTRAINT positive_value CHECK (value > 0), "
+            "a text, b text, c text, d text, e text, f text);\n"
+            # The server cuts each quoted value at 64 characters, so the row needs
+            # several long values for a DETAIL beyond the 300 the runner keeps.
+            "INSERT INTO port.constraint_probe SELECT -1, x, x, x, x, x, x "
+            "FROM repeat('x', 400) AS x;\n-- port:check",
+            1,
+        ),
         encoding="utf-8",
     )
-    with pytest.raises(PortError, match=r"(?i)(rollback|rolled back|retry)"):
+    with pytest.raises(
+        PortError, match="Step 02 failed and was rolled back"
+    ) as refused:
         Runner(sql_dir=tmp_path).run(old_database, step=2)
+    error = refused.value.__cause__
+    assert isinstance(error, psycopg.errors.CheckViolation)
+    message = str(refused.value)
+    assert "SQLSTATE: 23514" in message
+    assert f"message: {error.diag.message_primary}" in message
+    assert "constraint: positive_value; table: constraint_probe" in message
+    detail = error.diag.message_detail
+    assert detail is not None and len(detail) > 300
+    assert message.split("DETAIL: ", 1)[1].split("\nRepair", 1)[0] == detail[:300]
     # The module namespaces survive the failed copy transaction.
     assert not _rows(old_database, "SELECT id FROM port.copied_record")
     assert not _rows(old_database, "SELECT step FROM port.step WHERE step = 2")
+    assert _rows(
+        old_database, "SELECT to_regclass('port.constraint_probe') AS name"
+    ) == [{"name": None}]
     second.write_text(original, encoding="utf-8")
     Runner(sql_dir=tmp_path).run(old_database)
     assert _rows(old_database, "SELECT id FROM core.record WHERE id = 1100") == [
@@ -841,6 +1144,64 @@ def test_status_is_read_only_before_and_after_a_run(old_database: str) -> None:
     assert all(row.rows_written is not None and row.rows_written >= 0 for row in done)
     assert all(len(row.checksum) == 64 for row in done)
     assert _snapshot(old_database, ("public", "core", "port")) == before
+
+
+@pytest.mark.parametrize("successor", [1100, "pw4999"])
+def test_a_live_pathway_keeps_its_successor_in_data_without_a_redirect(
+    old_database: str, capsys: pytest.CaptureFixture[str], successor: int | str
+) -> None:
+    data = {"superseded_by": successor, "science": "kept"}
+    with _connect(old_database) as connection:
+        connection.execute(
+            "INSERT INTO kinds(slug, title) VALUES ('pathway', 'Pathway') ON CONFLICT DO NOTHING"
+        )
+        connection.execute(
+            "INSERT INTO refs(ref_id, kind, title, meta) VALUES (1108, 'pathway', 'Live pathway', %s)",
+            (Jsonb(data),),
+        )
+    _run(old_database)
+    assert _rows(
+        old_database,
+        "SELECT retired_at, replaced_by, data FROM core.record WHERE id = 1108",
+    ) == [{"retired_at": None, "replaced_by": None, "data": data}]
+    assert not _rows(
+        old_database, "SELECT old_id FROM port.ref_successor WHERE old_id = 1108"
+    )
+    output = capsys.readouterr().out
+    assert "02 live things naming a successor pathway: 1" in output
+    assert "02 live things naming a successor memory: 0" in output
+
+
+def test_a_retired_chain_stops_at_a_live_thing_that_names_its_own_successor(
+    old_database: str,
+) -> None:
+    with _connect(old_database) as connection:
+        connection.execute(
+            "INSERT INTO kinds(slug, title) VALUES ('pathway', 'Pathway') ON CONFLICT DO NOTHING"
+        )
+        connection.execute(
+            'UPDATE refs SET meta = \'{"superseded_by":"me1108"}\' WHERE ref_id = 1106'
+        )
+        connection.execute(
+            "INSERT INTO refs(ref_id, kind, title, meta, retired_at) VALUES "
+            "(1108, 'memory', 'Retired middle', '{\"superseded_by\":\"pw1109\"}', '2026-02-01T00:00:00Z'), "
+            "(1109, 'pathway', 'First live thing', '{\"superseded_by\":\"me1101\"}', NULL)"
+        )
+    _run(old_database)
+    assert _rows(
+        old_database,
+        "SELECT old_id, new_id FROM port.ref_successor "
+        "WHERE old_id IN (1106, 1108, 1109) ORDER BY old_id",
+    ) == [{"old_id": old, "new_id": 1109} for old in (1106, 1108)]
+    assert _rows(
+        old_database,
+        "SELECT id, replaced_by, data->>'superseded_by' AS successor FROM core.record "
+        "WHERE id IN (1106, 1108, 1109) ORDER BY id",
+    ) == [
+        {"id": 1106, "replaced_by": 1109, "successor": None},
+        {"id": 1108, "replaced_by": 1109, "successor": None},
+        {"id": 1109, "replaced_by": None, "successor": "me1101"},
+    ]
 
 
 def test_a_successor_written_as_a_handle_is_followed_and_a_remark_stays_in_data(

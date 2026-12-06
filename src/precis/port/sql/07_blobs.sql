@@ -1,6 +1,6 @@
 -- Paths are copied verbatim; no file is opened, moved or assumed local.
 LOCK TABLE public.chunk_blobs, public.pdfs, public.pdf_locations,
-    public.refs, public.revisions IN SHARE MODE;
+    public.refs IN SHARE MODE;
 
 CREATE VIEW port.pdf_source AS
 SELECT p.pdf_sha256, decode(p.pdf_sha256, 'hex') AS hash,
@@ -14,7 +14,7 @@ FROM public.pdfs p LEFT JOIN (
 CREATE VIEW port.blob_source AS
 SELECT sha256(b.bytes) AS hash, b.bytes, NULL::text AS path,
     octet_length(b.bytes)::bigint AS size, b.mime AS media, b.created_at, 0 AS priority
-FROM public.chunk_blobs b JOIN port.piece p ON p.old_id = b.chunk_id WHERE p.new_id IS NOT NULL
+FROM public.chunk_blobs b JOIN port.piece p ON p.old_id = b.chunk_id WHERE p.destination IN ('record','folded','summary')
 UNION ALL
 SELECT hash, NULL::bytea, path, size_bytes, 'application/pdf', ingested_at, 1 FROM port.pdf_source;
 
@@ -25,15 +25,11 @@ FROM port.blob_source ORDER BY hash, priority, created_at, media COLLATE "C", pa
 CREATE TABLE port.blob_owner AS
 SELECT p.new_id AS record, sha256(b.bytes) AS hash,
     jsonb_strip_nulls(jsonb_build_object('width', b.width, 'height', b.height)) AS fields
-FROM public.chunk_blobs b JOIN port.piece p ON p.old_id = b.chunk_id WHERE p.new_id IS NOT NULL
+FROM public.chunk_blobs b JOIN port.piece p ON p.old_id = b.chunk_id WHERE p.destination IN ('record','folded','summary')
 UNION ALL
 SELECT r.id, pdf.hash, '{}'::jsonb FROM public.refs t
 JOIN core.record r ON r.id = t.ref_id AND t.kind <> 'job'
-JOIN port.pdf_source pdf ON pdf.pdf_sha256 = t.pdf_sha256
-UNION ALL
-SELECT v.new_id, pdf.hash, '{}'::jsonb FROM public.revisions h
-JOIN port.version v ON v.source = 'ref_revision' AND v.old_id = h.revision_id
-JOIN port.pdf_source pdf ON pdf.pdf_sha256 = h.prev_state->>'pdf_sha256';
+JOIN port.pdf_source pdf ON pdf.pdf_sha256 = t.pdf_sha256;
 CREATE INDEX blob_owner_record_idx ON port.blob_owner(record);
 
 -- Conflicting attachments fail the postcondition and roll back the step.
@@ -52,7 +48,7 @@ FROM content c WHERE r.id = c.id;
 
 -- port:check source_blob_hashes_and_sizes
 SELECT b.chunk_id FROM public.chunk_blobs b JOIN port.piece p ON p.old_id = b.chunk_id
-WHERE p.new_id IS NOT NULL AND (b.sha256::text IS DISTINCT FROM encode(sha256(b.bytes), 'hex')
+WHERE p.destination IN ('record','folded','summary') AND (b.sha256::text IS DISTINCT FROM encode(sha256(b.bytes), 'hex')
     OR b.size_bytes <> octet_length(b.bytes));
 -- port:check blob_writer_rules
 SELECT hash FROM core.blob WHERE octet_length(hash) <> 32 OR media = '' OR size < 0
@@ -60,12 +56,7 @@ SELECT hash FROM core.blob WHERE octet_length(hash) <> 32 OR media = '' OR size 
     OR (bytes IS NOT NULL AND (hash <> sha256(bytes) OR size <> octet_length(bytes)));
 -- port:check pdf_pointers_have_metadata
 SELECT t.ref_id FROM public.refs t LEFT JOIN port.pdf_source p ON p.pdf_sha256 = t.pdf_sha256
-WHERE t.kind <> 'job' AND t.pdf_sha256 IS NOT NULL AND p.hash IS NULL
-UNION ALL
-SELECT v.new_id FROM public.revisions h
-JOIN port.version v ON v.source = 'ref_revision' AND v.old_id = h.revision_id
-LEFT JOIN port.pdf_source p ON p.pdf_sha256 = h.prev_state->>'pdf_sha256'
-WHERE nullif(h.prev_state->>'pdf_sha256', '') IS NOT NULL AND p.hash IS NULL;
+WHERE t.kind <> 'job' AND t.pdf_sha256 IS NOT NULL AND p.hash IS NULL;
 -- port:check blob_counts
 SELECT 1 WHERE (SELECT count(*) FROM core.blob) <> (SELECT count(DISTINCT hash) FROM port.blob_source);
 -- port:check attachment_conflicts
@@ -75,22 +66,22 @@ SELECT o.record FROM port.blob_owner o LEFT JOIN core.record r ON r.id = o.recor
 LEFT JOIN core.blob b ON b.hash = o.hash WHERE r.blob IS DISTINCT FROM o.hash OR b.hash IS NULL
 UNION ALL
 SELECT 0 WHERE (SELECT count(*) FROM port.blob_owner) <>
-    (SELECT count(*) FROM public.chunk_blobs b JOIN port.piece p ON p.old_id = b.chunk_id WHERE p.new_id IS NOT NULL)
-    + (SELECT count(*) FROM public.refs r WHERE kind <> 'job' AND pdf_sha256 IS NOT NULL)
-    + (SELECT count(*) FROM public.revisions h JOIN port.version v ON v.source = 'ref_revision' AND v.old_id = h.revision_id
-       WHERE nullif(h.prev_state->>'pdf_sha256', '') IS NOT NULL);
+    (SELECT count(*) FROM public.chunk_blobs b JOIN port.piece p ON p.old_id = b.chunk_id WHERE p.destination IN ('record','folded','summary'))
+    + (SELECT count(*) FROM public.refs r WHERE kind <> 'job' AND pdf_sha256 IS NOT NULL);
 -- port:check dimension_conflicts
 SELECT o.record FROM port.blob_owner o CROSS JOIN LATERAL jsonb_each(o.fields) k
 GROUP BY o.record, k.key HAVING count(DISTINCT k.value) > 1;
 -- port:check record_hashes
 SELECT id FROM core.record WHERE hash IS DISTINCT FROM core._record_hash(type, title, text, data, blob);
--- port:check no_work
-SELECT record FROM port.new_work;
+-- port:check no_versions
+SELECT id FROM core.record WHERE version;
+-- port:check no_work_or_events
+SELECT record FROM port.new_work UNION ALL SELECT record FROM port.new_event;
 -- port:report
 SELECT 'blobs', count(*) FROM core.blob
 UNION ALL SELECT 'blob owners', count(DISTINCT record) FROM port.blob_owner
 UNION ALL SELECT 'omitted blobs ' || coalesce(r.kind, 'missing'), count(*)
     FROM public.chunk_blobs b LEFT JOIN public.chunks c USING(chunk_id)
     LEFT JOIN public.refs r USING(ref_id) LEFT JOIN port.piece p ON p.old_id = b.chunk_id
-    WHERE p.new_id IS NULL GROUP BY r.kind
+    WHERE p.new_id IS NULL OR p.destination = 'alias' GROUP BY r.kind
 UNION ALL SELECT 'external PDF paths (not read)', count(*) FROM port.pdf_source;

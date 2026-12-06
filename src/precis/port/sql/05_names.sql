@@ -11,8 +11,7 @@ CREATE VIEW port.legacy_piece_code(kind, code) AS VALUES
     ('make', 'mk'), ('quest', 'ql'), ('llm', 'lr');
 CREATE VIEW port.piece_owner AS
 SELECT c.chunk_id AS old_id, c.ref_id FROM public.chunks c
-UNION SELECT old_chunk_id, src_ref_id FROM public.chunk_supersede
-UNION SELECT old_id, target_id FROM port.saved_body;
+UNION SELECT old_chunk_id, src_ref_id FROM public.chunk_supersede;
 CREATE VIEW port.name_source AS
 SELECT 'identifier'::text AS source, i.ref_id AS old_id, i.id_kind AS scheme,
     i.id_value COLLATE "C" AS value, r.id AS record
@@ -28,17 +27,17 @@ SELECT 'thing_code', old.ref_id, 'code', old.code, r.id
 FROM public.refs old LEFT JOIN core.record r ON r.id = old.ref_id WHERE old.code IS NOT NULL
 UNION ALL
 SELECT 'piece_handle', c.chunk_id, 'handle', c.handle,
-    CASE WHEN r.version THEN r.replaced_by ELSE r.id END
+    r.id
 FROM public.chunks c LEFT JOIN port.piece p ON p.old_id = c.chunk_id
 LEFT JOIN core.record r ON r.id = p.new_id WHERE c.handle IS NOT NULL
 UNION ALL
 -- Include redirect-only piece ids, which no longer have a chunks row.
 SELECT 'piece_id', p.old_id, 'handle', 'pc' || p.old_id,
-    CASE WHEN r.version THEN r.replaced_by ELSE r.id END
+    r.id
 FROM port.piece p LEFT JOIN core.record r ON r.id = p.new_id
 UNION ALL
 SELECT 'piece_code', p.old_id, 'handle', code.code || p.old_id,
-    CASE WHEN r.version THEN r.replaced_by ELSE r.id END
+    r.id
 FROM port.piece_owner owner JOIN public.refs old ON old.ref_id = owner.ref_id
 JOIN port.legacy_piece_code code ON code.kind = old.kind OR code.kind = old.meta->>'converted_from_kind'
 JOIN port.piece p ON p.old_id = owner.old_id LEFT JOIN core.record r ON r.id = p.new_id
@@ -76,7 +75,7 @@ ON a.scheme = n.scheme AND a.value = n.value AND a.record = n.record
 WHERE n.record IS NOT NULL AND a.record IS NULL;
 -- port:check pointers
 SELECT a.scheme, a.value FROM core.alias a LEFT JOIN core.record r ON r.id = a.record
-WHERE r.id IS NULL OR r.version;
+WHERE r.id IS NULL;
 -- port:check no_work_or_events
 SELECT record FROM port.new_work UNION ALL SELECT record FROM port.new_event;
 -- port:report

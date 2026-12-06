@@ -114,7 +114,9 @@ def test_an_se_field_piece_keeps_its_binary_payload(blob_database: str) -> None:
     )
 
 
-def test_a_saved_ref_version_keeps_its_own_pdf_attachment(blob_database: str) -> None:
+def test_a_saved_ref_pdf_is_not_attached_and_the_current_pdf_stays(
+    blob_database: str,
+) -> None:
     with _connect(blob_database) as connection:
         connection.execute(
             "INSERT INTO pdfs(pdf_sha256, content_hash, page_count, size_bytes, storage_path) "
@@ -126,11 +128,70 @@ def test_a_saved_ref_version_keeps_its_own_pdf_attachment(blob_database: str) ->
             "to_jsonb(r) || jsonb_build_object('pdf_sha256', repeat('c',64), 'title', 'Earlier paper') "
             "FROM refs r WHERE ref_id = 1100"
         )
+    before = _snapshot(blob_database)
     _run(blob_database)
+    assert _snapshot(blob_database) == before
+    assert not _rows(
+        blob_database,
+        "SELECT id FROM core.record WHERE version OR title = 'Earlier paper'",
+    )
+    assert not _rows(
+        blob_database,
+        "SELECT r.id FROM core.record r JOIN core.blob b ON b.hash = r.blob "
+        "WHERE b.path = 'corpus/earlier.pdf'",
+    )
     assert _rows(
         blob_database,
-        "SELECT b.path FROM core.record r JOIN core.blob b ON b.hash = r.blob WHERE r.version AND r.title = 'Earlier paper'",
-    ) == [{"path": "corpus/earlier.pdf"}]
+        "SELECT b.path, r.version FROM core.record r JOIN core.blob b ON b.hash = r.blob WHERE r.id = 1100",
+    ) == [{"path": "corpus/paper.pdf", "version": False}]
+
+
+@pytest.mark.parametrize("include_survivor_blob", [False, True])
+def test_aliased_piece_blobs_never_attach_to_the_survivor(
+    blob_database: str,
+    capsys: pytest.CaptureFixture[str],
+    include_survivor_blob: bool,
+) -> None:
+    with _connect(blob_database) as connection:
+        if not include_survivor_blob:
+            connection.execute("DELETE FROM chunk_blobs WHERE chunk_id = 200")
+        connection.execute(
+            "INSERT INTO chunk_blobs(chunk_id, bytes, mime, sha256, size_bytes, width, height) "
+            "SELECT chunk_id, convert_to(text, 'UTF8'), 'image/png', "
+            "encode(sha256(convert_to(text, 'UTF8')), 'hex'), "
+            "octet_length(convert_to(text, 'UTF8')), 99, 88 "
+            "FROM chunks WHERE chunk_id IN (211, 212)"
+        )
+    before = _snapshot(blob_database)
+    _run(blob_database)
+    assert _snapshot(blob_database) == before
+    assert _rows(
+        blob_database,
+        "SELECT old_id, new_id, destination FROM port.piece WHERE old_id IN (211, 212) ORDER BY old_id",
+    ) == [
+        {"old_id": old_id, "new_id": 200, "destination": "alias"}
+        for old_id in (211, 212)
+    ]
+    assert _rows(
+        blob_database,
+        "SELECT b.bytes, r.version FROM core.record r LEFT JOIN core.blob b ON b.hash = r.blob WHERE r.id = 200",
+    ) == [
+        {
+            "bytes": b"shared image bytes" if include_survivor_blob else None,
+            "version": False,
+        }
+    ]
+    assert not _rows(
+        blob_database,
+        "SELECT id FROM core.record WHERE version OR id IN (211, 212) "
+        "OR data->>'width' = '99' OR data->>'height' = '88'",
+    )
+    assert not _rows(
+        blob_database,
+        "SELECT hash FROM core.blob WHERE bytes IN (convert_to('Old paragraph', 'UTF8'), "
+        "convert_to('Middle paragraph', 'UTF8'))",
+    )
+    assert "07 omitted blobs paper: 2" in capsys.readouterr().out
 
 
 def test_two_different_blobs_cannot_be_silently_discarded_when_bodies_fold(
@@ -152,7 +213,7 @@ def test_two_different_blobs_cannot_be_silently_discarded_when_bodies_fold(
     with pytest.raises(PortError, match="attachment_conflicts"):
         _run(blob_database)
     assert not _rows(blob_database, "SELECT hash FROM core.blob")
-    assert not _rows(blob_database, "SELECT step FROM port.step WHERE step = 8")
+    assert not _rows(blob_database, "SELECT step FROM port.step WHERE step = 7")
 
 
 def test_attaching_a_blob_changes_the_record_hash_and_every_hash_still_verifies(
@@ -162,13 +223,13 @@ def test_attaching_a_blob_changes_the_record_hash_and_every_hash_still_verifies(
 
     runner = Runner()
     for step in runner.steps:
-        if step.step >= 8:
+        if step.step >= 7:
             break
         runner.run(blob_database, step=step.step)
     previous = _rows(blob_database, "SELECT hash FROM core.record WHERE id = 200")[0][
         "hash"
     ]
-    runner.run(blob_database, step=8)
+    runner.run(blob_database, step=7)
     assert (
         _rows(blob_database, "SELECT hash FROM core.record WHERE id = 200")[0]["hash"]
         != previous
@@ -189,9 +250,9 @@ def test_a_wrong_declared_blob_hash_rolls_back_the_step(blob_database: str) -> N
     with pytest.raises(PortError, match="source_blob_hashes_and_sizes"):
         _run(blob_database)
     assert not _rows(blob_database, "SELECT hash FROM core.blob")
-    assert not _rows(blob_database, "SELECT step FROM port.step WHERE step = 8")
+    assert not _rows(blob_database, "SELECT step FROM port.step WHERE step = 7")
     assert all(
-        s.finished is not None for s in Runner().status(blob_database) if s.step < 8
+        s.finished is not None for s in Runner().status(blob_database) if s.step < 7
     )
 
 
@@ -203,7 +264,7 @@ def test_every_blob_check_passes_and_a_second_run_changes_nothing_including_old_
     before = _snapshot(blob_database)
     _run(blob_database)
     assert _snapshot(blob_database) == before
-    for name, query in next(s for s in Runner().steps if s.step == 8).checks:
+    for name, query in next(s for s in Runner().steps if s.step == 7).checks:
         assert _rows(blob_database, query) == [], name
     copied = _snapshot(blob_database, ("core", "port"))
     assert Runner().run(blob_database) == []

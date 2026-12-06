@@ -76,12 +76,6 @@ CREATE TABLE port.piece (
     destination text NOT NULL CHECK (destination IN ('record', 'folded', 'summary', 'skipped', 'alias'))
 );
 CREATE INDEX piece_new_id_idx ON port.piece(new_id);
-CREATE TABLE port.version (
-    source text NOT NULL,
-    old_id bigint NOT NULL,
-    new_id bigint NOT NULL UNIQUE,
-    PRIMARY KEY (source, old_id)
-);
 
 CREATE FUNCTION port.identity(stamp jsonb)
 RETURNS text LANGUAGE sql IMMUTABLE AS $$
@@ -109,11 +103,6 @@ RETURNS text LANGUAGE sql IMMUTABLE AS $$
     SELECT prefix || lpad(code, greatest(2, length(code)), 'a') FROM digits WHERE n = 0
 $$;
 
-CREATE FUNCTION port.saved_chunks(snapshot jsonb)
-RETURNS SETOF jsonb LANGUAGE sql IMMUTABLE AS $$
-    SELECT value FROM jsonb_array_elements(coalesce(nullif(snapshot->'chunks', 'null'::jsonb), '[]'::jsonb))
-$$;
-
 -- Known transient keys are left in the source for the state step. Unknown
 -- fields stay in data; classifying an unknown field as transient loses content.
 CREATE FUNCTION port.state_keys() RETURNS text[] LANGUAGE sql IMMUTABLE AS $$
@@ -131,8 +120,9 @@ $$;
 CREATE FUNCTION port.successor_id(meta jsonb) RETURNS bigint LANGUAGE sql IMMUTABLE AS $$
     SELECT substring(meta->>'superseded_by' FROM '^[a-z]{0,4}([0-9]{1,18})$')::bigint
 $$;
-CREATE FUNCTION port.ref_data(meta jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $$
-    SELECT nullif(meta - port.state_keys() - CASE WHEN port.successor_id(meta) IS NULL
+-- Live things can name scientific successors without being retirement redirects.
+CREATE FUNCTION port.ref_data(meta jsonb, retired_at timestamptz) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $$
+    SELECT nullif(meta - port.state_keys() - CASE WHEN retired_at IS NULL OR port.successor_id(meta) IS NULL
         THEN '{}'::text[] ELSE ARRAY['superseded_by'] END, '{}'::jsonb)
 $$;
 CREATE FUNCTION port.chunk_data(meta jsonb, blocks bigint[], sections text[], first_page integer, last_page integer)
@@ -327,7 +317,10 @@ SELECT c.*, r.kind AS root_type, m.new_type,
            OR (r.kind = 'gripe' AND c.chunk_kind = 'gripe_body')
            OR (r.kind = 'finding' AND c.chunk_kind IN ('finding_body','fc_claim','fc_evidence'))
          THEN CASE WHEN c.retired_at IS NULL OR c.retired_at IS NOT DISTINCT FROM r.retired_at
-                   THEN 'folded' ELSE 'record' END
+                   THEN 'folded' ELSE 'alias' END
+         WHEN r.kind IN ('memory','todo','gripe','finding')
+           AND c.chunk_kind IN ('memory_body','todo_body','gripe_body','finding_body','fc_claim','fc_evidence')
+         THEN 'alias'
          ELSE 'record' END AS destination
 FROM public.chunks c JOIN public.refs r USING(ref_id)
 JOIN public.chunk_kinds k ON k.slug = c.chunk_kind
@@ -338,7 +331,9 @@ SELECT ref_id, string_agg(text, E'\n\n' ORDER BY ord, chunk_id) AS text,
     CASE WHEN count(*) = count(token_count) THEN sum(token_count)::integer END AS tokens,
     jsonb_object_agg(chunk_id::text, port.chunk_data(meta, block_ids, section_path, page_first, page_last))
         FILTER (WHERE port.chunk_data(meta, block_ids, section_path, page_first, page_last) IS NOT NULL) AS fields
-FROM port.chunk_source WHERE destination = 'folded' GROUP BY ref_id;
+FROM port.chunk_source c WHERE destination = 'folded'
+    AND NOT EXISTS (SELECT 1 FROM public.chunk_supersede s WHERE s.old_chunk_id = c.chunk_id)
+GROUP BY ref_id;
 
 -- port:check thing_registry
 SELECT k.slug FROM public.kinds k LEFT JOIN port.type_map m

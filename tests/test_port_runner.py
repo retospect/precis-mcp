@@ -12,10 +12,12 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
+import psycopg
 import pytest
+from psycopg.pq import DiagnosticField
 
 from precis.cli import port
-from precis.port.runner import PortError, Runner, StepStatus
+from precis.port.runner import PortError, Runner, StepStatus, _server_diagnostics
 
 
 def _arguments(*words: str) -> argparse.Namespace:
@@ -98,6 +100,49 @@ def test_an_unknown_step_is_refused_before_connecting_to_a_database(
     monkeypatch.setattr("precis.port.runner.psycopg.connect", forbidden)
     with pytest.raises(PortError, match="step"):
         Runner().run("test-database", step=99)
+
+
+def test_server_diagnostics_include_available_fields_and_bound_detail() -> None:
+    detail = "Failing row contains (" + "é" * 400 + ")."
+    error = psycopg.errors.CheckViolation(
+        "server error with a full row that must not be printed",
+        info={
+            DiagnosticField.MESSAGE_PRIMARY: b'new row violates check constraint "positive_value"',
+            DiagnosticField.CONSTRAINT_NAME: b"positive_value",
+            DiagnosticField.TABLE_NAME: b"constraint_probe",
+            DiagnosticField.COLUMN_NAME: b"value",
+            DiagnosticField.MESSAGE_DETAIL: detail.encode("utf-8"),
+            DiagnosticField.STATEMENT_POSITION: b"42",
+        },
+    )
+    assert _server_diagnostics(error) == (
+        'SQLSTATE: 23514; message: new row violates check constraint "positive_value"; '
+        "constraint: positive_value; table: constraint_probe; column: value; "
+        f"DETAIL: {detail[:300]}; statement position: 42"
+    )
+
+
+def test_server_diagnostics_omit_unavailable_optional_fields() -> None:
+    error = psycopg.errors.SyntaxError(
+        info={DiagnosticField.MESSAGE_PRIMARY: b'syntax error at or near "FROM"'}
+    )
+    assert _server_diagnostics(error) == (
+        'SQLSTATE: 42601; message: syntax error at or near "FROM"'
+    )
+
+
+def test_installed_steps_are_contiguous_and_have_no_log_copy() -> None:
+    assert [(step.step, step.name) for step in Runner().steps] == [
+        (1, "registries"),
+        (2, "things"),
+        (3, "pieces"),
+        (4, "links"),
+        (5, "names"),
+        (6, "tags"),
+        (7, "blobs"),
+        (8, "derived"),
+        (9, "state"),
+    ]
 
 
 def test_step_checksums_distinguish_the_exact_lf_and_crlf_file_bytes(

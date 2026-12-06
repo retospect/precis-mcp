@@ -170,6 +170,14 @@ def test_a_superseded_piece_tag_lands_on_its_terminal_successor(
         "SELECT record FROM core.tagging t JOIN port.tag p ON p.new_id = t.tag "
         "WHERE p.old_id = 1201 AND record = 200",
     ) == [{"record": 200}]
+    assert _rows(
+        tagged_database,
+        "SELECT new_id, destination FROM port.piece WHERE old_id = 211",
+    ) == [{"new_id": 200, "destination": "alias"}]
+    assert not _rows(
+        tagged_database,
+        "SELECT id FROM core.record WHERE id IN (211, 212) OR version",
+    )
 
 
 def test_a_tagging_keeps_its_expiry(tagged_database: str) -> None:
