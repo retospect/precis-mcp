@@ -36,10 +36,11 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from mcp_dispatch_pg import Content
 from psycopg import Connection
 from psycopg.errors import UniqueViolation
 
-from precis import jobapi
+from precis import jobapi, jobrun
 from precis.jobrows import held as jobrow_held
 from precis.jobrows import lease as jobrow_lease
 from precis.liveness import drain_requested
@@ -110,8 +111,6 @@ from precis.workers.job_types import get_job_type, known_job_types
 from precis.workers.runner import rescue_due
 
 if TYPE_CHECKING:
-    from mcp_dispatch_pg import Content
-
     from precis.store.store import Store
     from precis.workers.executors._context import DispatchContext
 
@@ -727,6 +726,49 @@ def _run_plan_tick(store: Store, ref_id: int, spec: Any) -> None:
     if block_reclaimed_recovery(store, parent_id, ref_id):
         return
 
+    raw_stream = ""
+
+    def finish_tick(
+        store: Store,
+        run_id: int,
+        state: str,
+        *,
+        conn: Connection,
+        error: str | None = None,
+    ) -> bool:
+        changed = run_state.finish(store, run_id, state, error=error, conn=conn)
+        if jobapi.on_run():
+            if not changed:
+                raise RuntimeError(
+                    "The tick is no longer held; discard its recovery outcome"
+                )
+            from precis.workers.halt_retry import assess_halt_retry
+
+            run = jobapi.get(conn, run_id)
+            assert run is not None
+            data = run.data or {}
+            safe, reason = assess_halt_retry(raw_stream)
+            probe = {
+                "run": run_id,
+                "created_at": run.created_at.isoformat(),
+                "outcome": state,
+                "halt": data.get("halt"),
+                "resumed_reason": data.get("resumed_reason"),
+                "recovery_retry_blocked": data.get("recovery_retry_blocked"),
+            }
+            Content(conn, actor=jobapi.WORKER_ACTOR).state(
+                parent_id, "job.halt_probe", probe
+            )
+            jobrun.event(
+                conn,
+                run_id,
+                "job.attempt",
+                jobapi.WORKER_ACTOR,
+                {**probe, "retry_safe": safe, "audit_reason": reason},
+                record=parent_id,
+            )
+        return changed
+
     # Review-ledger writeback (rung 3b) snapshot — captured BEFORE the
     # LLM runs so a clean completion can tell "reviewer approved" from
     # "reviewer edited the chunk itself" (a future authoring reviewer
@@ -766,7 +808,7 @@ def _run_plan_tick(store: Store, ref_id: int, spec: Any) -> None:
                 f"runner: plan_tick raised after {wall:.1f}s: {exc!r}",
                 conn=conn,
             )
-            run_state.finish(store, ref_id, _FAILED, error=repr(exc), conn=conn)
+            finish_tick(store, ref_id, _FAILED, error=repr(exc), conn=conn)
             _set_meta(
                 conn,
                 ref_id,
@@ -821,8 +863,15 @@ def _run_plan_tick(store: Store, ref_id: int, spec: Any) -> None:
         and not (conclusion is not None and conclusion.verdict == "halt")
         and "envelope" not in params
     ):
-        parent = store.get_ref(kind="todo", id=parent_id)
-        previous_halt = (parent.meta or {}).get("halt") if parent else None
+        if jobapi.on_run():
+            with store.pool.connection() as conn:
+                parents = Content(conn, actor=jobapi.WORKER_ACTOR).get(parent_id)
+                previous_halt = (
+                    parents[0].state.get("factory.halt") if parents else None
+                )
+        else:
+            parent = store.get_ref(kind="todo", id=parent_id)
+            previous_halt = (parent.meta or {}).get("halt") if parent else None
         if (
             isinstance(previous_halt, dict)
             and previous_halt.get("retry_released") is True
@@ -910,12 +959,17 @@ def _run_plan_tick(store: Store, ref_id: int, spec: Any) -> None:
             # repair with no breaker. Neither exhaustion nor pause may
             # reuse its original receipt after an uncertain operation.
             resume_reason = None
-            store.add_tag(
-                parent_id,
-                Tag.open("ask-user:uncertain-halt-outcome"),
-                set_by="system",
-                conn=conn,
-            )
+            if jobapi.on_run():
+                Content(conn, actor=jobapi.WORKER_ACTOR).tag(
+                    parent_id, add=["ask-user:uncertain-halt-outcome"]
+                )
+            else:
+                store.add_tag(
+                    parent_id,
+                    Tag.open("ask-user:uncertain-halt-outcome"),
+                    set_by="system",
+                    conn=conn,
+                )
             _set_meta(conn, ref_id, recovery_retry_blocked=recovery_retry_reason)
             _append_chunk(
                 store,
@@ -978,14 +1032,14 @@ def _run_plan_tick(store: Store, ref_id: int, spec: Any) -> None:
             )
         _set_meta(conn, ref_id, wall_seconds=outcome.duration_s)
         if recovery_retry_blocked:
-            run_state.finish(store, ref_id, _SUCCEEDED, conn=conn)
+            finish_tick(store, ref_id, _SUCCEEDED, conn=conn)
             conn.commit()
             return
         if halt_tag is not None:
             # A declared halt is handled parent state, including when the
             # subprocess also exited nonzero. Bubbling child-failed or
             # auto-decomposing here would add a second permanent blocker.
-            run_state.finish(store, ref_id, _SUCCEEDED, conn=conn)
+            finish_tick(store, ref_id, _SUCCEEDED, conn=conn)
             conn.commit()
             if halt_tag == "halt:misconceived":
                 from precis.workers.halt_policy import alert_misconceived_halt
@@ -1020,7 +1074,7 @@ def _run_plan_tick(store: Store, ref_id: int, spec: Any) -> None:
                     f"continue next dispatch sweep.",
                     conn=conn,
                 )
-            run_state.finish(store, ref_id, _SUCCEEDED, conn=conn)
+            finish_tick(store, ref_id, _SUCCEEDED, conn=conn)
             if not resume:
                 from precis.workers.halt_policy import clear_repair_pending
 
@@ -1072,7 +1126,7 @@ def _run_plan_tick(store: Store, ref_id: int, spec: Any) -> None:
                     f"escalates to a real park.",
                     conn=conn,
                 )
-                run_state.finish(store, ref_id, _FAILED, conn=conn)
+                finish_tick(store, ref_id, _FAILED, conn=conn)
                 conn.commit()
                 return
             if resume_reason in _ENV_OUTAGE_REASONS:
@@ -1130,7 +1184,7 @@ def _run_plan_tick(store: Store, ref_id: int, spec: Any) -> None:
                     ).isoformat(),
                     error=_error_meta(outcome.stderr or ""),
                 )
-            run_state.finish(store, ref_id, _FAILED, conn=conn)
+            finish_tick(store, ref_id, _FAILED, conn=conn)
             conn.commit()
             from precis.utils.job_bubble import bubble_job_failure
 

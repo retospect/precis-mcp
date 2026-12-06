@@ -288,6 +288,41 @@ def _supersede_stale_doctor_ticks(store: Store, conn: Any, current_key: str) -> 
     )
     from precis.workers.run_state import close
 
+    if jobapi.on_run():
+        from precis.workers import sweep_runs
+
+        reason = f"scheduler: superseded by {current_key} — still non-terminal past {_DOCTOR_TICK_STALE_S // 3600}h"
+        cutoff = datetime.now(UTC) - timedelta(seconds=_DOCTOR_TICK_STALE_S)
+
+        def keep(run: jobapi.Run) -> bool:
+            stamp = (
+                run.claimed_at
+                if run.state == "running"
+                else run.served_until
+                if run.state.startswith("waiting_")
+                else run.queued_at
+            )
+            return run.idem_key == current_key or stamp is None or stamp >= cutoff
+
+        changed = sweep_runs.close_runs(
+            conn,
+            jobapi.Where(
+                job_type="doctor_tick",
+                idem_prefix="doctor:",
+                states=_DOCTOR_NON_TERMINAL,
+                time="queued_at",
+                until=cutoff,
+            ),
+            CANCELLED,
+            force=True,
+            error=reason,
+            limit=1000,
+            keep=keep,
+        )
+        for run in changed:
+            append_chunk(store, run.id, JOB_EVENT_KIND, reason, conn=conn)
+            log.warning("scheduler: cancelled stale doctor_tick job #%d", run.id)
+        return len(changed)
     rows = jobrow_transition.supersede_stale_doctor_ticks(
         conn,
         idem_key=current_key,

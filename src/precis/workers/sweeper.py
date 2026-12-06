@@ -99,6 +99,10 @@ stay human-only.
 Pass shape: SQL-only, idempotent, ``system`` profile; per-row
 ``FOR UPDATE OF r SKIP LOCKED`` dedups racing sweepers; cheap enough to
 run every cycle.
+
+Run-backed queues use locked sweep helpers and refund reservations on close.
+Retention removes ended runs and attachments, with a one-day floor so the
+infrastructure breaker can still count every halt in its 30-minute window.
 """
 
 from __future__ import annotations
@@ -111,7 +115,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
-from precis import jobapi
+from mcp_dispatch_pg import read
+
+from precis import jobapi, jobrun
 from precis.alert_ids import RULES_BY_ID
 from precis.alerts import (
     raise_alert,
@@ -127,6 +133,7 @@ from precis.store import Store
 from precis.store.types import Tag
 from precis.todo import TERMINAL_TODO_STATUSES
 from precis.utils.job_bubble import bubble_job_failure, remove_child_failed_tags
+from precis.workers import sweep_runs
 from precis.workers.capability_probe import LOGIN_GATED_TOKENS
 from precis.workers.executors._common import (
     CLAIMABLE,
@@ -145,6 +152,7 @@ from precis.workers.executors._common import (
     release_job_reservation,
     set_meta,
 )
+from precis.workers.host_liveness import silent_hosts
 from precis.workers.nursery import (
     DEAD_WORKER_SILENCE_MIN,
     WORKER_CONTINUOUS_PROCESSES,
@@ -467,6 +475,63 @@ class _Orphan:
     meta: dict
 
 
+def _run_reaped(
+    store: Store,
+    conn: Connection,
+    run: jobapi.Run,
+    reason: str,
+    cause: str,
+    **payload: object,
+) -> None:
+    """Keep the sweep's marks and event lines with its state transition."""
+    mark = "swept:claim-orphaned" if cause == "claim-orphaned" else f"reaped:{cause}"
+    set_meta(
+        conn,
+        run.id,
+        open_tag=mark,
+        **(
+            {"failure_class": "infra"}
+            if cause in ("dead-node-orphan", "dead-node-queued", "off-lane-pin")
+            else {}
+        ),
+    )
+    append_chunk(store, run.id, JOB_EVENT_KIND, reason, conn=conn)
+    jobrun.event(
+        conn,
+        run.id,
+        "job-swept"
+        if cause == "claim-orphaned"
+        else "compute-reaped"
+        if cause == "dead-node-orphan"
+        else "job-reaped",
+        jobapi.WORKER_ACTOR,
+        {"source": "sweeper", "cause": cause, **payload},
+    )
+
+
+def _parking_run_ids(conn: Connection, parent: int) -> list[int | None]:
+    ids: list[int | None] = []
+    for tag in read.tags_of(conn, ids=[parent]):
+        if tag.value.startswith("child-failed:"):
+            value = tag.value.removeprefix("child-failed:")
+            ids.append(
+                int(value)
+                if value.isascii() and value.isdigit() and int(value) < 2**63
+                else None
+            )
+    return ids
+
+
+def _retry_time(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.astimezone(UTC) if parsed.tzinfo else None
+
+
 def _transcript_retention_days() -> int:
     """Days to keep a job's full LLM ``meta.transcript`` before GC.
 
@@ -500,6 +565,14 @@ def _gc_transcripts(store: Store) -> int:
     reaped."""
     days = _transcript_retention_days()
     with store.pool.connection() as conn:
+        if jobapi.on_run():
+            reaped = jobrun.sweep(
+                conn,
+                before=datetime.now(UTC) - max(timedelta(days=days), timedelta(days=1)),
+                actor=jobapi.WORKER_ACTOR,
+            )
+            conn.commit()
+            return reaped
         cur = jobrow_keys.drop_old_transcripts(conn, age=f"{days} days")
         reaped = cur or 0
         cur2 = jobrow_keys.drop_old_assembled_context(conn, age=f"{days} days")
@@ -1050,6 +1123,10 @@ def run_sweeper_pass(store: Store, *, limit: int = 50) -> BatchResult:
     n_failed = 0
     for orphan in candidates:
         if _transition_to_failed(store, orphan, threshold_hours):
+            if jobapi.on_run():
+                if orphan.meta.get("job_type") not in _SWEEP_CANCEL_JOB_TYPES:
+                    bubble_job_failure(store, orphan.ref_id)
+                _kill_job_container(orphan.ref_id, orphan.meta)
             n_ok += 1
             log.warning(
                 "sweeper: job #%d swept (running since %s, > %.1fh)",
@@ -1180,6 +1257,24 @@ def _enumerate_dead_node_orphans(
        there is no live executor left on that node to race via
        ``reclaim_stale_running``.
     """
+    if jobapi.on_run():
+        now = datetime.now(UTC)
+        with store.pool.connection() as conn:
+            runs = jobapi.runs(
+                conn,
+                jobapi.Where(states=["running"], executor="ssh_node", lease="dead"),
+                order="oldest",
+            )
+        hosts = silent_hosts(
+            store, [run.target_host for run in runs if run.target_host is not None]
+        )
+        return [
+            _DeadNodeOrphan(run.id, str(run.target_host), jobapi.run_meta(run))
+            for run in runs
+            if run.target_host in hosts
+            and run.lease_until is not None
+            and run.lease_until < now - timedelta(seconds=grace_s)
+        ][:limit]
     with store.pool.connection() as conn:
         rows = jobrow_live.dead_node_orphans(
             conn,
@@ -1215,6 +1310,39 @@ def _transition_dead_node_orphan_to_failed(
     no longer holds by the time this locks it — e.g. the node came back).
     """
     with store.tx() as conn:
+        if jobapi.on_run():
+            if orphan.target_node not in silent_hosts(store, [orphan.target_node]):
+                return False
+            now = datetime.now(UTC)
+            reason = f"sweeper: failed dead-node orphan — target_node={orphan.target_node} provably dead (lease expired past the {grace_s}s grace and the node has no live worker or heartbeat)"
+            changed = sweep_runs.close_runs(
+                conn,
+                jobapi.Where(
+                    ids=[orphan.ref_id],
+                    states=["running"],
+                    executor="ssh_node",
+                    target_host=orphan.target_node,
+                    lease="dead",
+                ),
+                "failed",
+                error=reason,
+                limit=1,
+                keep=lambda run: (
+                    run.lease_until is None
+                    or run.lease_until >= now - timedelta(seconds=grace_s)
+                ),
+            )
+            if not changed:
+                return False
+            _run_reaped(
+                store,
+                conn,
+                changed[0],
+                reason,
+                "dead-node-orphan",
+                target_node=orphan.target_node,
+            )
+            return True
         row = jobrow_transition.fail_orphan_on_dead_node(
             conn,
             job_id=orphan.ref_id,
@@ -1282,6 +1410,9 @@ def _reap_dead_node_orphans(store: Store, *, limit: int) -> int:
     for orphan in candidates:
         try:
             if _transition_dead_node_orphan_to_failed(store, orphan, grace_s):
+                if jobapi.on_run():
+                    bubble_job_failure(store, orphan.ref_id)
+                    _kill_job_container(orphan.ref_id, orphan.meta)
                 n += 1
                 log.warning(
                     "sweeper: job #%d reaped (dead-node orphan, target_node=%s "
@@ -1349,6 +1480,27 @@ def _enumerate_dead_node_queued(
        no-fresh-``host_heartbeat`` predicate as
        :func:`_enumerate_dead_node_orphans`.
     """
+    if jobapi.on_run():
+        with store.pool.connection() as conn:
+            runs = jobapi.runs(
+                conn,
+                jobapi.Where(
+                    states=CLAIMABLE,
+                    time="created_at",
+                    until=datetime.now(UTC) - timedelta(seconds=grace_s),
+                ),
+                order="oldest",
+            )
+        hosts = silent_hosts(
+            store, [run.target_host for run in runs if run.target_host is not None]
+        )
+        return [
+            _DeadNodeOrphan(run.id, str(run.target_host), jobapi.run_meta(run))
+            for run in runs
+            if run.target_host in hosts
+            and run.lease_until is None
+            and not (run.idem_key or "").startswith("quest_tick:")
+        ][:limit]
     with store.pool.connection() as conn:
         rows = jobrow_live.dead_node_queued(
             conn,
@@ -1387,6 +1539,38 @@ def _transition_dead_node_queued_to_failed(
     (claimed, transitioned, or the node came back by the time this locks).
     """
     with store.tx() as conn:
+        if jobapi.on_run():
+            if orphan.target_node not in silent_hosts(store, [orphan.target_node]):
+                return False
+            reason = f"sweeper: failed dead-node queued job — pinned target_node={orphan.target_node} provably dead before any claim (queued {grace_s}s+ past grace with no live worker or heartbeat); the compute never ran"
+            changed = sweep_runs.close_runs(
+                conn,
+                jobapi.Where(
+                    ids=[orphan.ref_id],
+                    states=CLAIMABLE,
+                    target_host=orphan.target_node,
+                    time="created_at",
+                    until=datetime.now(UTC) - timedelta(seconds=grace_s),
+                ),
+                "failed",
+                error=reason,
+                limit=1,
+                keep=lambda run: (
+                    run.lease_until is not None
+                    or (run.idem_key or "").startswith("quest_tick:")
+                ),
+            )
+            if not changed:
+                return False
+            _run_reaped(
+                store,
+                conn,
+                changed[0],
+                reason,
+                "dead-node-queued",
+                target_node=orphan.target_node,
+            )
+            return True
         row = jobrow_transition.fail_queued_on_dead_node(
             conn,
             job_id=orphan.ref_id,
@@ -1449,6 +1633,8 @@ def _reap_dead_node_queued(store: Store, *, limit: int) -> int:
     for orphan in candidates:
         try:
             if _transition_dead_node_queued_to_failed(store, orphan, grace_s):
+                if jobapi.on_run():
+                    bubble_job_failure(store, orphan.ref_id)
                 n += 1
                 log.warning(
                     "sweeper: job #%d reaped (queued, never claimed, pinned to "
@@ -1576,6 +1762,33 @@ def _reap_overqueued(store: Store, *, limit: int) -> int:
     ttls = _queue_ttl_job_types()
     if not ttls:
         return 0
+    if jobapi.on_run():
+        n = 0
+        now = datetime.now(UTC)
+        with store.tx() as conn:
+            for job_type, ttl in sorted(ttls.items()):
+                reason = (
+                    f"sweeper: failed queued run — past job_type queue_ttl_s {ttl}s"
+                )
+                changed = sweep_runs.close_runs(
+                    conn,
+                    jobapi.Where(
+                        states=["queued"],
+                        job_type=job_type,
+                        time="queued_at",
+                        until=now - timedelta(seconds=ttl),
+                    ),
+                    "failed",
+                    error=reason,
+                    limit=max(0, limit - n),
+                )
+                for run in changed:
+                    _run_reaped(store, conn, run, reason, "overqueued", queue_ttl_s=ttl)
+                    log.info(
+                        "sweeper: job #%d failed (overqueued, jt=%s)", run.id, job_type
+                    )
+                n += len(changed)
+        return n
     oldest = min(ttls.values())
     with store.pool.connection() as conn:
         rows = jobrow_transition.reap_overqueued(
@@ -1736,6 +1949,54 @@ def _transition_off_lane_to_failed(
     (claimed, transitioned, or the node rejoined the lane).
     """
     with store.tx() as conn:
+        if jobapi.on_run():
+            since = _off_lane_since(conn, job.target_node, job.executor, silence_s)
+            if since is None:
+                return None
+            now = datetime.now(UTC)
+            reason = _off_lane_reason(job, since, silence_s)
+
+            def keep(run: jobapi.Run) -> bool:
+                return (run.idem_key or "").startswith("quest_tick:") or not (
+                    (
+                        run.state in CLAIMABLE
+                        and run.created_at
+                        < now - timedelta(seconds=_dead_node_queued_grace_s())
+                    )
+                    or (
+                        run.state == "running"
+                        and run.executor in _LEASE_OWNING_EXECUTORS
+                        and run.lease_until is not None
+                        and run.lease_until < now - timedelta(seconds=running_grace_s)
+                    )
+                )
+
+            changed = sweep_runs.close_runs(
+                conn,
+                jobapi.Where(
+                    ids=[job.ref_id],
+                    states=[job.status],
+                    target_host=job.target_node,
+                    executor=job.executor,
+                ),
+                "failed",
+                error=reason,
+                limit=1,
+                keep=keep,
+            )
+            if not changed:
+                return None
+            _run_reaped(
+                store,
+                conn,
+                changed[0],
+                reason,
+                "off-lane-pin",
+                target_node=job.target_node,
+                executor=job.executor,
+                pass_last_seen=since.isoformat(),
+            )
+            return since
         row = jobrow_transition.fail_off_lane(
             conn,
             job_id=job.ref_id,
@@ -1931,6 +2192,10 @@ def _reap_off_lane_pinned(store: Store, *, limit: int) -> int:
             continue
         if since is None:
             continue
+        if jobapi.on_run():
+            bubble_job_failure(store, job.ref_id)
+            if job.status == "running":
+                _kill_job_container(job.ref_id, job.meta)
         log.warning(
             "sweeper: job #%d reaped (%s, pinned to %s which left the %s lane — "
             "pass last ran %s)",
@@ -2147,6 +2412,21 @@ def _transient_retry_after(conn: Connection, ref_id: int) -> datetime | None:
     park transient; one non-transient failure in the set means a
     human/planner decision is still owed and the normal cool-down
     applies. Returns the latest ``retry_after`` of the set."""
+    if jobapi.on_run():
+        ids = _parking_run_ids(conn, ref_id)
+        if not ids or any(number is None for number in ids):
+            return None
+        runs = jobapi.runs(
+            conn, jobapi.Where(ids=[number for number in ids if number is not None])
+        )
+        if len(runs) != len(ids):
+            return None
+        times = [_retry_time((run.data or {}).get("retry_after")) for run in runs]
+        return (
+            max(at for at in times if at is not None)
+            if all(at is not None for at in times)
+            else None
+        )
     row = jobrow_history.transient_retry_history(conn, parent_id=ref_id)
     if row is None:
         return None
@@ -2191,6 +2471,28 @@ def _deterministic_park_error(
     parking jobs — the autocatpath pin/rev stamped at mint
     (``quest.compute.dispatch_autocatpath``) that *produced* the failure
     (gr498683). ``None`` for jobs minted before the stamp existed."""
+    if jobapi.on_run():
+        ids = _parking_run_ids(conn, ref_id)
+        if not ids or any(number is None for number in ids):
+            return None, None
+        runs = jobapi.runs(
+            conn,
+            jobapi.Where(
+                ids=[number for number in ids if number is not None],
+                data={"failure_class": INVALID_GEOMETRY_CLASS},
+            ),
+        )
+        if len(runs) != len(ids):
+            return None, None
+        errors = [run.error for run in runs if run.error]
+        engines = [
+            str(run.params["engine_token"])
+            for run in runs
+            if (run.params or {}).get("engine_token")
+        ]
+        return max(errors) if errors else INVALID_GEOMETRY_CLASS, max(
+            engines
+        ) if engines else None
     row = jobrow_history.deterministic_failure_history(
         conn, failure_class=INVALID_GEOMETRY_CLASS, parent_id=ref_id
     )
@@ -2527,6 +2829,38 @@ def _transition_to_failed(
     cancel = (orphan.meta or {}).get("job_type") in _SWEEP_CANCEL_JOB_TYPES
     status = "cancelled" if cancel else "failed"
     with store.tx() as conn:
+        if jobapi.on_run():
+            now = datetime.now(UTC)
+            reason = f"sweeper: {status} claim-orphaned job — running since {orphan.running_since.isoformat()} past the {threshold_hours:g}h threshold with a dead lease"
+            changed = sweep_runs.fail_dead_leases(
+                conn,
+                now=now,
+                limit=1,
+                error=reason,
+                state=status,
+                where=jobapi.Where(
+                    ids=[orphan.ref_id],
+                    states=["running"],
+                    lease="dead",
+                    time="claimed_at",
+                    until=now - timedelta(hours=threshold_hours),
+                ),
+                keep=lambda run: run.executor in _LEASE_OWNING_EXECUTORS,
+            )
+            if not changed:
+                return False
+            _run_reaped(
+                store,
+                conn,
+                changed[0],
+                reason,
+                "claim-orphaned",
+                running_since=orphan.running_since.isoformat(),
+                swept_at=now.isoformat(),
+                threshold_hours=threshold_hours,
+                status=status,
+            )
+            return True
         row = jobrow_transition.fail_expired_running(
             conn, job_id=orphan.ref_id, grace=f"{threshold_hours} hours"
         )

@@ -25,6 +25,8 @@ Deadline writes with a holder require that exact claim; without a holder they
 accept any live run so a caller can extend work across claim transitions.
 Sweep leaves a thing and its runs until all its runs fit the selected batch.
 It locks the thing before checking membership so a new retry cannot race purge.
+Events may target a run's thing or its parent. Parent audit history survives
+run retention, allowing recovery decisions after the queue attempt is swept.
 
 Counts must be nonnegative and flags nonnull. RSS minimum counts are positive;
 they apply to retained samples, while n counts all observations. Malformed size
@@ -460,13 +462,15 @@ def event(
     event: str,
     actor: str,
     payload: Any = None,
+    *,
+    record: int | None = None,
 ) -> int:
-    """Append an event tied to the run and its optional record."""
+    """Append an event on the run's thing or, explicitly, its parent."""
     return int(
         _scalar(
             connection,
-            "SELECT job.event(%s, %s, %s, %s)",
-            (run, event, actor, _json(payload)),
+            "SELECT job.event(%s, %s, %s, %s, %s)",
+            (run, event, actor, _json(payload), record),
         )
     )
 
@@ -496,7 +500,7 @@ def pin(
 
 
 def prio(connection: Connection[Any], runs: Sequence[int], prio: int) -> int:
-    """Set queued and yielded runs' priority, counting each matching run once."""
+    """Set live runs' priority, counting each matching run once."""
     return int(
         _scalar(
             connection,
@@ -564,6 +568,7 @@ class Where:
     time: Time = "created_at"
     since: datetime | None = None
     until: datetime | None = None
+    after: int | None = None
 
 
 @dataclass(frozen=True)
@@ -697,6 +702,9 @@ def _where(where: Where) -> tuple[str, tuple[Any, ...], bool]:
     if where.until is not None:
         clauses.append(f"{_TIMES[where.time]} < %s")
         values.append(where.until)
+    if where.after is not None:
+        clauses.append("r.id > %s")
+        values.append(where.after)
     return " AND ".join(clauses) or "TRUE", tuple(values), bool(clauses)
 
 

@@ -6,6 +6,9 @@ pass releases only parks whose full tick transcript proves retry safety;
 unknown outcomes require human review. Permanent task-design failures get
 one repair opportunity, retained across later ticks rather than reset by a
 successful intermediate tick.
+
+Run-backed queues retain the current receipt on the parent and append attempt
+audits to its history, so queue retention cannot erase recovery evidence.
 """
 
 from __future__ import annotations
@@ -14,6 +17,9 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from mcp_dispatch_pg import Content, read
+
+from precis import jobapi, jobrun
 from precis.alert_ids import RULES_BY_ID
 from precis.store.types import Tag
 from precis.workers.executors._common import (
@@ -50,6 +56,49 @@ def block_reclaimed_recovery(store: Store, parent_id: int, job_ref_id: int) -> b
     prevent an uncertain write from being repeated after a worker crash.
     """
     with store.tx() as conn:
+        if jobapi.on_run():
+            from precis.workers.halt_recovery import _lock_parent
+
+            _lock_parent(conn, parent_id)
+            content = Content(conn, actor=jobapi.WORKER_ACTOR)
+            parents = content.get(parent_id)
+            halt = parents[0].state.get("factory.halt") if parents else None
+            run = jobapi.hold(conn, job_ref_id)
+            if (
+                not isinstance(halt, dict)
+                or halt.get("retry_released") is not True
+                or run is None
+                or not run.reclaims
+            ):
+                return False
+            reason = "reclaimed recovery attempt has no complete prior-attempt audit"
+            content.tag(parent_id, add=[UNCERTAIN_HALT_TAG])
+            set_meta(conn, job_ref_id, recovery_retry_blocked=reason)
+            append_chunk(
+                store,
+                job_ref_id,
+                "job_event",
+                f"runner: {reason}; review before retrying",
+                conn=conn,
+            )
+            if not finish(store, job_ref_id, SUCCEEDED, conn=conn):
+                raise RuntimeError("The recovery attempt is no longer held")
+            probe: dict[str, Any] = {
+                "run": job_ref_id,
+                "created_at": run.created_at.isoformat(),
+                "outcome": SUCCEEDED,
+                "recovery_retry_blocked": reason,
+            }
+            content.state(parent_id, "job.halt_probe", probe)
+            jobrun.event(
+                conn,
+                job_ref_id,
+                "job.attempt",
+                jobapi.WORKER_ACTOR,
+                {**probe, "retry_safe": False, "audit_reason": reason},
+                record=parent_id,
+            )
+            return True
         row = conn.execute(
             "SELECT p.meta->'halt', j.meta FROM refs p JOIN refs j ON j.parent_id = p.ref_id "
             "WHERE p.ref_id = %s AND j.ref_id = %s FOR UPDATE OF p, j",
@@ -87,6 +136,14 @@ def block_reclaimed_recovery(store: Store, parent_id: int, job_ref_id: int) -> b
 def snapshot_halt_tags(store: Store, parent_id: int) -> frozenset[str]:
     """Remember pre-existing holds so a tick cannot clear an owner's halt."""
     with store.pool.connection() as conn:
+        if jobapi.on_run():
+            parents = Content(conn, actor=jobapi.WORKER_ACTOR).get(parent_id)
+            return frozenset(
+                tag
+                for row in parents
+                for tag in row.tags
+                if tag == "halt" or tag.startswith("halt:")
+            )
         rows = conn.execute(
             "SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id) "
             "WHERE rt.ref_id = %s AND t.namespace = 'OPEN' "
@@ -110,6 +167,29 @@ def _remove_tick_halts(
     install principals and NULL legacy attribution cannot identify an owner,
     so their holds stay visible for manual review.
     """
+    if jobapi.on_run():
+        # A new tag alone does not establish who owns it. Retain holds
+        # unless their history attributes them to this tick's actor.
+        content = Content(conn, actor=jobapi.WORKER_ACTOR)
+        run = jobapi.get(conn, job_ref_id)
+        if run is None:
+            return
+        owned = set()
+        tags = {tag.tag: tag.value for tag in read.tags_of(conn, ids=[parent_id])}
+        for change in content.history(parent_id, limit=100):
+            if change.at < run.created_at:
+                break
+            if (
+                change.actor == "worker:plan_tick"
+                and change.event == "tag"
+                and isinstance(change.payload, dict)
+            ):
+                tag_id = change.payload.get("tag")
+                value = tags.get(tag_id) if isinstance(tag_id, int) else None
+                if value is not None and (value == "halt" or value.startswith("halt:")):
+                    owned.add(value)
+        content.tag(parent_id, remove=sorted(owned - previous_halt_tags))
+        return
     rows = conn.execute(
         "SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id) "
         "WHERE rt.ref_id = %s AND t.namespace = 'OPEN' "
@@ -142,10 +222,18 @@ def handle_halt(
     The caller finalizes the job without failure bubbling, and raises the
     terminal-design alert after committing to avoid nested subject locks.
     """
-    row = conn.execute(
-        "SELECT meta FROM refs WHERE ref_id = %s FOR UPDATE", (parent_id,)
-    ).fetchone()
-    previous = (row[0] or {}).get("halt", {}) if row else {}
+    if jobapi.on_run():
+        from precis.workers.halt_recovery import _lock_parent
+
+        _lock_parent(conn, parent_id)
+        content = Content(conn, actor=jobapi.WORKER_ACTOR)
+        rows = content.get(parent_id)
+        previous = rows[0].state.get("factory.halt", {}) if rows else {}
+    else:
+        row = conn.execute(
+            "SELECT meta FROM refs WHERE ref_id = %s FOR UPDATE", (parent_id,)
+        ).fetchone()
+        previous = (row[0] or {}).get("halt", {}) if row else {}
     if not isinstance(previous, dict):
         previous = {}
     repair_attempts = previous.get("repair_attempts", 0)
@@ -194,9 +282,14 @@ def handle_halt(
         tag = UNCERTAIN_HALT_TAG
     halt["tag"] = tag
     _remove_tick_halts(store, conn, parent_id, job_ref_id, previous_halt_tags)
-    store.add_tag(parent_id, Tag.open(tag), set_by="system", conn=conn)
-    set_meta(conn, parent_id, halt=halt)
-    set_meta(conn, job_ref_id, halt=halt)
+    if jobapi.on_run():
+        content.tag(parent_id, add=[tag])
+        content.state(parent_id, "factory.halt", halt)
+        set_meta(conn, job_ref_id, halt=halt, halt_class=halt_class)
+    else:
+        store.add_tag(parent_id, Tag.open(tag), set_by="system", conn=conn)
+        set_meta(conn, parent_id, halt=halt)
+        set_meta(conn, job_ref_id, halt=halt)
     return tag
 
 
@@ -217,6 +310,13 @@ def alert_misconceived_halt(store: Store, parent_id: int, job_ref_id: int) -> No
 
 def clear_repair_pending(conn: Connection, parent_id: int) -> None:
     """Consume the repair prompt after a clean tick, retaining its allowance."""
+    if jobapi.on_run():
+        content = Content(conn, actor=jobapi.WORKER_ACTOR)
+        rows = content.get(parent_id)
+        halt = rows[0].state.get("factory.halt") if rows else None
+        if isinstance(halt, dict) and halt.get("repair_pending") is True:
+            content.state(parent_id, "factory.halt", {**halt, "repair_pending": False})
+        return
     conn.execute(
         "UPDATE refs SET meta = jsonb_set(meta, '{halt,repair_pending}', 'false'::jsonb) "
         "WHERE ref_id = %s AND meta->'halt'->>'repair_pending' = 'true'",

@@ -17,12 +17,15 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from mcp_dispatch_pg import Content, read
 from psycopg.types.json import Jsonb
 
+from precis import jobapi
 from precis.alert_ids import RULES_BY_ID
 from precis.alerts import _flip_resolved, raise_alert
 from precis.jobrows import results as jobrow_results
 from precis.store.types import Tag
+from precis.workers.claim_gates import serialize
 from precis.workers.executors._common import TERMINAL
 from precis.workers.halt_retry import assess_halt_retry
 
@@ -43,11 +46,67 @@ _UNCERTAIN = "ask-user:uncertain-halt-outcome"
 _CLEAN_EXHAUSTION = frozenset({"max_turns", "budget", "timeout"})
 
 
+def _is_hold(tag: str) -> bool:
+    return tag in ("halt", "ask-user") or tag.startswith(
+        ("halt:", "ask-user:", "waiting-for:", "child-failed:")
+    )
+
+
+def _tags(
+    store: Store,
+    conn: Connection,
+    parent: int,
+    *,
+    add: tuple[str, ...] | list[str] = (),
+    remove: tuple[str, ...] | list[str] = (),
+) -> None:
+    if jobapi.on_run():
+        Content(conn, actor=jobapi.WORKER_ACTOR).tag(parent, add=add, remove=remove)
+    else:
+        for tag in remove:
+            store.remove_tag(parent, Tag.open(tag), conn=conn)
+        for tag in add:
+            store.add_tag(parent, Tag.open(tag), set_by="system", conn=conn)
+
+
+def _run_probe(
+    conn: Connection, parent: int, after: int, *, since: datetime | None = None
+) -> tuple[dict[str, Any], str] | None:
+    runs = jobapi.runs(
+        conn,
+        jobapi.Where(parent=parent, job_type="plan_tick", since=since),
+        order="oldest",
+    )
+    run = next((run for run in runs if run.id > after), None)
+    rows = Content(conn, actor=jobapi.WORKER_ACTOR).get(parent)
+    probe = rows[0].state.get("job.halt_probe") if rows else None
+    number = probe.get("run") if isinstance(probe, dict) else None
+    if (
+        isinstance(probe, dict)
+        and isinstance(number, int)
+        and number > after
+        and (
+            since is None
+            or (
+                (created := _time(probe.get("created_at"))) is not None
+                and created >= since
+            )
+        )
+        and (run is None or number < run.id)
+    ):
+        return dict(probe), str(probe.get("outcome", "queued"))
+    if run is not None:
+        return jobapi.run_meta(run), run.state
+    return None
+
+
 def _lock(conn: Connection) -> bool:
-    row = conn.execute(
-        "SELECT pg_try_advisory_xact_lock(hashtext(%s))", (_LOCK_NAME,)
-    ).fetchone()
-    return bool(row and row[0])
+    return serialize(conn, _LOCK_NAME)
+
+
+def _lock_parent(conn: Connection, parent: int, *, skip: bool = False) -> bool:
+    """Serialize recovery decisions without locking content's storage rows."""
+    return serialize(conn, f"halt-recovery:{parent}", wait=not skip)
 
 
 def _time(value: Any) -> datetime | None:
@@ -61,6 +120,9 @@ def _time(value: Any) -> datetime | None:
 
 
 def _save_halt(conn: Connection, ref_id: int, halt: dict[str, Any]) -> None:
+    if jobapi.on_run():
+        Content(conn, actor=jobapi.WORKER_ACTOR).state(ref_id, "factory.halt", halt)
+        return
     conn.execute(
         "UPDATE refs SET meta = jsonb_set(meta, '{halt}', %s), updated_at = now() "
         "WHERE ref_id = %s",
@@ -69,6 +131,15 @@ def _save_halt(conn: Connection, ref_id: int, halt: dict[str, Any]) -> None:
 
 
 def _save_breaker(conn: Connection, ref_id: int, state: dict[str, Any]) -> None:
+    if jobapi.on_run() and state.get("breaker_state") == "closed":
+        Content(conn, actor=jobapi.WORKER_ACTOR).state(
+            None,
+            "job.halt_watermark",
+            {
+                "run": state.get("halt_watermark", 0),
+                "at": datetime.now(UTC).isoformat(),
+            },
+        )
     conn.execute(
         "UPDATE refs SET meta = meta || %s, updated_at = now() WHERE ref_id = %s",
         (Jsonb(state), ref_id),
@@ -79,6 +150,14 @@ def _receipt_safe(conn: Connection, parent_id: int, halt: dict[str, Any]) -> boo
     job_ref = halt.get("job_ref")
     if halt.get("retry_safe") is not True or not isinstance(job_ref, int):
         return False
+    if jobapi.on_run():
+        rows = Content(conn, actor=jobapi.WORKER_ACTOR).get(parent_id)
+        receipt = rows[0].state.get("factory.halt") if rows else None
+        return (
+            isinstance(receipt, dict)
+            and receipt.get("retry_safe") is True
+            and receipt.get("job_ref") == job_ref
+        )
     row = jobrow_results.halt_receipt(conn, job_id=job_ref, parent_id=parent_id)
     return bool(
         row
@@ -90,6 +169,81 @@ def _receipt_safe(conn: Connection, parent_id: int, halt: dict[str, Any]) -> boo
 
 def _park_rows(conn: Connection, *, probe: bool = False) -> list[Any]:
     """Lock only recovery parks; skip an in-flight tick's locked parent."""
+    if jobapi.on_run():
+        content = Content(conn, actor=jobapi.WORKER_ACTOR)
+        rows = []
+        offset = 0
+        while True:
+            parents = content.find(types="todo", limit=1000, offset=offset)
+            assert isinstance(parents, list)
+            for parent in parents:
+                halt = parent.state.get("factory.halt")
+                if not isinstance(halt, dict) or any(
+                    t.startswith("STATUS:") and t not in ("STATUS:open", "STATUS:doing")
+                    for t in parent.tags
+                ):
+                    continue
+                for tag in parent.tags:
+                    if not (
+                        (
+                            (
+                                tag == "waiting-for:infra"
+                                or tag.startswith("waiting-for:outage-")
+                            )
+                            and halt.get("class") == "infra"
+                        )
+                        or (
+                            tag == "waiting-for:plan-repair"
+                            and halt.get("class") == "misconceived"
+                        )
+                    ):
+                        continue
+                    if probe and any(
+                        _is_hold(other) and other != tag for other in parent.tags
+                    ):
+                        continue
+                    rows.append((parent.id, halt, tag))
+            if len(parents) < 1000:
+                break
+            offset += len(parents)
+        rows.sort(
+            key=lambda row: (
+                0
+                if row[2] == "waiting-for:infra"
+                else 1
+                if row[2] == "waiting-for:plan-repair"
+                else 2,
+                row[1].get("retry_at") or "~",
+                row[0],
+            )
+        )
+        locked: list[tuple[Any, Any, Any]] = []
+        for parent_id, _, tag in rows:
+            if len(locked) >= 200:
+                break
+            if not _lock_parent(conn, parent_id, skip=True):
+                continue
+            # Re-read after the advisory lock: a tick may have replaced
+            # the receipt or park while this pass was enumerating.
+            fresh = content.get(parent_id)
+            if not fresh or fresh[0].type != "todo" or fresh[0].retired_at is not None:
+                continue
+            parent = fresh[0]
+            halt = parent.state.get("factory.halt")
+            if (
+                tag not in parent.tags
+                or not isinstance(halt, dict)
+                or halt.get("class")
+                != ("misconceived" if tag == "waiting-for:plan-repair" else "infra")
+                or any(
+                    t.startswith("STATUS:") and t not in ("STATUS:open", "STATUS:doing")
+                    for t in parent.tags
+                )
+                or (probe and any(_is_hold(t) and t != tag for t in parent.tags))
+            ):
+                continue
+            locked.append((parent_id, halt, tag))
+        return locked
     probe_filter = ""
     if probe:
         probe_filter = """
@@ -135,10 +289,9 @@ def _release(
     store: Store, conn: Connection, parent_id: int, halt: dict[str, Any], tag: str
 ) -> bool:
     if not _receipt_safe(conn, parent_id, halt):
-        store.add_tag(parent_id, Tag.open(_UNCERTAIN), set_by="system", conn=conn)
-        store.remove_tag(parent_id, Tag.open(tag), conn=conn)
+        _tags(store, conn, parent_id, add=[_UNCERTAIN], remove=[tag])
         return False
-    store.remove_tag(parent_id, Tag.open(tag), conn=conn)
+    _tags(store, conn, parent_id, remove=[tag])
     halt = {**halt, "retry_released": True}
     halt.pop("retry_at", None)
     _save_halt(conn, parent_id, halt)
@@ -166,7 +319,35 @@ def _trip(
         "ORDER BY ref_id DESC LIMIT 1",
         (SOURCE, FINGERPRINT),
     ).fetchone()
-    rows = jobrow_results.infra_halts_since(conn, since=now - timedelta(minutes=30))
+    if jobapi.on_run():
+        watermark = (
+            Content(conn, actor=jobapi.WORKER_ACTOR)
+            .states("job.halt_watermark")
+            .get("job.halt_watermark")
+        )
+        closed_at = _time(watermark.get("at")) if isinstance(watermark, dict) else None
+        previous = (None, closed_at) if closed_at else previous
+        rows = []
+        for run in jobapi.runs(
+            conn,
+            jobapi.Where(
+                job_type="plan_tick",
+                states=jobapi.TERMINAL,
+                time="finished_at",
+                since=now - timedelta(minutes=30),
+                data={"halt_class": "infra"},
+            ),
+        ):
+            receipt = (run.data or {}).get("halt")
+            rows.append(
+                (
+                    run.id,
+                    run.parent,
+                    receipt.get("at") if isinstance(receipt, dict) else None,
+                )
+            )
+    else:
+        rows = jobrow_results.infra_halts_since(conn, since=now - timedelta(minutes=30))
     # Metadata edits must not turn historical receipts into fresh events.
     events = [
         row
@@ -198,6 +379,23 @@ def _trip(
 
 
 def _watermark(conn: Connection) -> int:
+    if jobapi.on_run():
+        rows = jobapi.runs(
+            conn,
+            jobapi.Where(
+                job_type="plan_tick",
+                states=jobapi.TERMINAL,
+                data={"halt_class": "infra"},
+            ),
+            limit=1,
+        )
+        previous = (
+            Content(conn, actor=jobapi.WORKER_ACTOR)
+            .states("job.halt_watermark")
+            .get("job.halt_watermark")
+        )
+        number = previous.get("run") if isinstance(previous, dict) else None
+        return max(rows[0].id if rows else 0, number if isinstance(number, int) else 0)
     row = jobrow_results.infra_halt_watermark(conn)
     return int(row[0]) if row else 0
 
@@ -209,7 +407,15 @@ def _probe_result(
     after = state.get("probe_after_job", 0)
     if not isinstance(parent, int) or not isinstance(after, int):
         return False
-    row = jobrow_results.halt_probe_result(conn, parent_id=parent, after_job_id=after)
+    row: Any
+    if jobapi.on_run():
+        row = _run_probe(
+            conn, parent, after, since=_time(state.get("probe_started_at"))
+        )
+    else:
+        row = jobrow_results.halt_probe_result(
+            conn, parent_id=parent, after_job_id=after
+        )
     if row is not None:
         meta, status = row
         if status not in TERMINAL:
@@ -232,6 +438,31 @@ def _probe_result(
 
 def _probe_available(conn: Connection, parent_id: int, cohort_tag: str) -> bool:
     """A separate hold or live child must not monopolize cohort sampling."""
+    if jobapi.on_run():
+        tags = read.tags_of(conn, ids=[parent_id])
+        if any(_is_hold(tag.value) and tag.value != cohort_tag for tag in tags):
+            return False
+        content = Content(conn, actor=jobapi.WORKER_ACTOR)
+        offset = 0
+        while True:
+            children = content.find(
+                types="todo", parent=parent_id, limit=1000, offset=offset
+            )
+            assert isinstance(children, list)
+            if any(
+                tag.startswith("STATUS:")
+                and tag not in {"STATUS:done", "STATUS:won't-do", "STATUS:auto-timeout"}
+                for child in children
+                for tag in child.tags
+            ):
+                return False
+            if len(children) < 1000:
+                break
+            offset += len(children)
+        return (
+            jobapi.count(conn, jobapi.Where(parent=parent_id, states=jobapi.LIVE))[0].n
+            == 0
+        )
     return (
         jobrow_results.halt_probe_available(
             conn,
@@ -276,10 +507,7 @@ def advance_halt_recovery(store: Store) -> None:
         for parent_id, raw_halt, tag in rows:
             halt = dict(raw_halt) if isinstance(raw_halt, dict) else {}
             if tag == "waiting-for:infra" and halt.get("class") == "infra":
-                store.remove_tag(int(parent_id), Tag.open(tag), conn=conn)
-                store.add_tag(
-                    int(parent_id), Tag.open(cohort_tag), set_by="system", conn=conn
-                )
+                _tags(store, conn, int(parent_id), add=[cohort_tag], remove=[tag])
                 halt["outage_alert"] = alert_id
                 halt["tag"] = cohort_tag
                 _save_halt(conn, int(parent_id), halt)
@@ -308,16 +536,34 @@ def advance_halt_recovery(store: Store) -> None:
             # The failed probe may have changed class or acquired an
             # uncertain-outcome hold; never replace that decision.
             if isinstance(probe, int):
-                row = conn.execute(
-                    "SELECT meta->'halt' FROM refs WHERE ref_id = %s "
-                    "FOR UPDATE SKIP LOCKED",
-                    (probe,),
-                ).fetchone()
+                row: Any
+                if jobapi.on_run():
+                    parents = (
+                        Content(conn, actor=jobapi.WORKER_ACTOR).get(probe)
+                        if _lock_parent(conn, probe, skip=True)
+                        else []
+                    )
+                    row = (parents[0].state.get("factory.halt"),) if parents else None
+                else:
+                    row = conn.execute(
+                        "SELECT meta->'halt' FROM refs WHERE ref_id = %s "
+                        "FOR UPDATE SKIP LOCKED",
+                        (probe,),
+                    ).fetchone()
                 if row and isinstance(row[0], dict) and row[0].get("class") == "infra":
                     halt = dict(row[0])
                     after = state.get("probe_after_job", 0)
-                    probe_job = jobrow_results.halt_probe_meta(
-                        conn, parent_id=probe, after_job_id=after
+                    probe_job = (
+                        _run_probe(
+                            conn,
+                            probe,
+                            after,
+                            since=_time(state.get("probe_started_at")),
+                        )
+                        if jobapi.on_run()
+                        else jobrow_results.halt_probe_meta(
+                            conn, parent_id=probe, after_job_id=after
+                        )
                     )
                     fresh_receipt = (
                         isinstance(halt.get("job_ref"), int) and halt["job_ref"] > after
@@ -335,19 +581,18 @@ def advance_halt_recovery(store: Store) -> None:
                     if uncertain:
                         # A probe whose own stream audit failed, or a receipt
                         # that can no longer be verified, still needs review.
-                        store.add_tag(
-                            probe, Tag.open(_UNCERTAIN), set_by="system", conn=conn
-                        )
+                        _tags(store, conn, probe, add=[_UNCERTAIN])
                     elif receipt_ok:
                         # An inconclusive probe (env-broken resume, window
                         # pause, or a job that never minted) rejoins the
                         # cohort on its still-valid receipt instead of
                         # parking clean work for review.
-                        store.remove_tag(
-                            probe, Tag.open("waiting-for:infra"), conn=conn
-                        )
-                        store.add_tag(
-                            probe, Tag.open(cohort_tag), set_by="system", conn=conn
+                        _tags(
+                            store,
+                            conn,
+                            probe,
+                            add=[cohort_tag],
+                            remove=["waiting-for:infra"],
                         )
             state.update(
                 breaker_state="open",
@@ -369,7 +614,14 @@ def advance_halt_recovery(store: Store) -> None:
             halt = dict(raw_halt or {})
             if not _release(store, conn, int(parent_id), halt, tag):
                 continue
-            latest = jobrow_results.latest_child_job_id(conn, parent_id=parent_id)
+            latest: tuple[Any, ...] | None
+            if jobapi.on_run():
+                children = jobapi.runs(
+                    conn, jobapi.Where(parent=parent_id), order="newest", limit=1
+                )
+                latest = (children[0].id,) if children else None
+            else:
+                latest = jobrow_results.latest_child_job_id(conn, parent_id=parent_id)
             state.update(
                 breaker_state="half-open",
                 probe_parent=int(parent_id),
@@ -399,6 +651,35 @@ def _prior_attempt_audit(
     job_ref = halt.get("job_ref")
     if not isinstance(job_ref, int):
         return False, "halt receipt names no prior attempt to audit"
+    if jobapi.on_run():
+        content = Content(conn, actor=jobapi.WORKER_ACTOR)
+        before = None
+        audited: set[int] = set()
+        for _ in range(10):
+            page = content.history(parent_id, limit=100, before=before)
+            for change in page:
+                if change.event != "job.attempt" or not isinstance(
+                    change.payload, dict
+                ):
+                    continue
+                attempt = change.payload
+                run = attempt.get("run")
+                if not isinstance(run, int) or run < job_ref:
+                    continue
+                if attempt.get("retry_safe") is not True or attempt.get(
+                    "recovery_retry_blocked"
+                ):
+                    return (
+                        False,
+                        f"job {run} audit: {attempt.get('audit_reason', 'unverified attempt')}",
+                    )
+                audited.add(run)
+            if job_ref in audited:
+                return True, f"{len(audited)} prior attempt(s) audit read-only"
+            if len(page) < 100:
+                return False, f"receipt's job {job_ref} is gone — nothing to audit"
+            before = page[-1].cursor
+        return False, "prior attempt audit exceeds ten history pages; review the park"
     rows = jobrow_results.prior_attempt_audit(
         conn, parent_id=parent_id, first_job_id=job_ref
     )
@@ -444,6 +725,28 @@ def release_uncertain_park(
     ``(False, note)`` when the audit refuses — the tag stays and
     ``note`` is the failure the caller routes onward.
     """
+    if jobapi.on_run():
+        _lock_parent(conn, parent_id)
+        content = Content(conn, actor=jobapi.WORKER_ACTOR)
+        rows = content.get(parent_id)
+        if (
+            not rows
+            or rows[0].type != "todo"
+            or rows[0].retired_at is not None
+            or _UNCERTAIN not in rows[0].tags
+        ):
+            return None
+        receipt = rows[0].state.get("factory.halt")
+        halt = dict(receipt) if isinstance(receipt, dict) else {}
+        safe, note = _prior_attempt_audit(conn, parent_id, halt)
+        if not safe:
+            return False, note
+        content.tag(parent_id, remove=[_UNCERTAIN])
+        if isinstance(receipt, dict):
+            halt["retry_released"] = True
+            halt.pop("retry_at", None)
+            _save_halt(conn, parent_id, halt)
+        return True, note
     row = conn.execute(
         "SELECT meta->'halt' FROM refs WHERE ref_id = %s AND kind = 'todo' "
         "AND retired_at IS NULL FOR UPDATE",
@@ -487,6 +790,24 @@ def infra_dispatch_allowed(conn: Connection, parent_id: int) -> bool:
     after = state.get("probe_after_job")
     if not isinstance(after, int):
         return False
+    if jobapi.on_run():
+        runs = jobapi.runs(
+            conn,
+            jobapi.Where(
+                parent=parent_id,
+                job_type="plan_tick",
+                since=_time(state.get("probe_started_at")),
+            ),
+            limit=1,
+        )
+        if any(run.id > after for run in runs):
+            return False
+        return (
+            _run_probe(
+                conn, parent_id, after, since=_time(state.get("probe_started_at"))
+            )
+            is None
+        )
     # Even if the first probe finishes between maintenance and claim,
     # never mint a second tick before that probe's result closes/reopens
     # the breaker. Admission and mint hold the same advisory lock.

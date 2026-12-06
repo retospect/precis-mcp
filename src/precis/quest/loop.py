@@ -121,6 +121,7 @@ import os
 import re
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from precis import jobapi
 from precis.alert_ids import RULES_BY_ID
 from precis.jobrows import results as jobrow_results
 from precis.jobrows import transition as jobrow_transition
@@ -463,6 +464,113 @@ def ensure_quest_loop(
         return None, False
 
 
+def _reap_loop_run(
+    store: Store, quest_id: int, *, grace_s: int, dead_pin: bool
+) -> int | None:
+    """Cancel an eligible loop under its run lock, refunding its reservation."""
+    from datetime import UTC, datetime, timedelta
+
+    from precis import jobrun
+    from precis.workers import run_state
+    from precis.workers.host_liveness import silent_hosts
+
+    now = datetime.now(UTC)
+    cutoff = now - timedelta(seconds=grace_s)
+    states = (
+        jobapi.LIVE
+        if dead_pin
+        else tuple(
+            state for state in jobapi.LIVE if state not in _COORD_WAITING_STATUSES
+        )
+    )
+    with store.tx() as conn:
+        candidates = jobapi.runs(
+            conn,
+            jobapi.Where(
+                idem_key=f"quest_tick:{quest_id}", executor="coordinator", states=states
+            ),
+        )
+        hosts = (
+            silent_hosts(
+                store,
+                [run.target_host for run in candidates if run.target_host is not None],
+            )
+            if dead_pin
+            else set()
+        )
+        for candidate in candidates:
+            run = jobapi.try_hold(conn, candidate.id)
+            if run is None or run.state not in states:
+                continue
+            if dead_pin:
+                if (
+                    run.lease_until is not None
+                    or run.target_host not in hosts
+                    or run.created_at >= cutoff
+                ):
+                    continue
+                cause = "dead-node-pin"
+                note = f"reaped: pinned to dead node {run.target_host!r}, never claimed (lease_until null), minted more than {grace_s}s ago"
+                payload: dict[str, str | None] = {"target_node": run.target_host}
+            else:
+                if run.lease_until is None or run.lease_until >= cutoff:
+                    continue
+                events = jobapi.history(
+                    conn,
+                    [run.id],
+                    names=[
+                        "job.event",
+                        "job.summary",
+                        "job.result",
+                        "job.failure_detail",
+                    ],
+                )
+                latest = max((event.at for event in events), default=None)
+                if latest is not None and latest > cutoff:
+                    continue
+                cause = "reboot-orphan"
+                lease = run.lease_until.isoformat()
+                last = latest.isoformat() if latest else None
+                note = f"reaped: lease_until={lease} expired beyond the {grace_s}s grace window; last chunk {'at ' + last if last else 'never written'}"
+                payload = {"lease_until": lease, "last_chunk_at": last}
+            if not run_state.close(
+                store, run.id, "cancelled", expect=[run.state], conn=conn
+            ):
+                continue
+            jobrun.data_put(
+                conn, run.id, {"open_tag": f"reaped:{cause}", "reap_note": note}
+            )
+            jobrun.event(
+                conn,
+                run.id,
+                "loop-reaped",
+                jobapi.WORKER_ACTOR,
+                {
+                    "source": "quest-loop-reconcile",
+                    "quest_id": quest_id,
+                    "cause": cause,
+                    **payload,
+                },
+            )
+            if dead_pin:
+                log.info(
+                    "reconcile_quest_loops: reaped dead-node-pinned loop %d for quest %s "
+                    "(target_node=%s never claimed, host provably dead)",
+                    run.id,
+                    quest_id,
+                    run.target_host,
+                )
+            else:
+                log.info(
+                    "reconcile_quest_loops: reaped orphaned loop %d for quest %s "
+                    "(expired lease beyond grace, no recent chunk)",
+                    run.id,
+                    quest_id,
+                )
+            return run.id
+    return None
+
+
 def _reap_orphaned_loop(store: Store, quest_id: int, *, grace_s: int) -> int | None:
     """Cancel ``quest_id``'s coordinator loop iff it is a provable reboot orphan.
 
@@ -507,6 +615,8 @@ def _reap_orphaned_loop(store: Store, quest_id: int, *, grace_s: int) -> int | N
     quest's reap failure must not crash the reconcile cycle.
     """
     try:
+        if jobapi.on_run():
+            return _reap_loop_run(store, quest_id, grace_s=grace_s, dead_pin=False)
         from precis.store.types import Tag
 
         idem = f"quest_tick:{quest_id}"
@@ -629,6 +739,8 @@ def _reap_dead_node_pinned_loop(
     reap failure must not crash the reconcile cycle.
     """
     try:
+        if jobapi.on_run():
+            return _reap_loop_run(store, quest_id, grace_s=grace_s, dead_pin=True)
         from precis.store.types import Tag
 
         idem = f"quest_tick:{quest_id}"

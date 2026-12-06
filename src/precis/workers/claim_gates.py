@@ -37,6 +37,19 @@ from precis.workers.executors._common import (
 log = logging.getLogger(__name__)
 
 
+def serialize(connection: Any, name: str, *, wait: bool = False) -> bool:
+    """Take a named transaction lock, trying without waiting by default."""
+    if wait:
+        connection.execute(
+            "SELECT pg_advisory_xact_lock(hashtext(%s)::bigint)", (name,)
+        )
+        return True
+    row = connection.execute(
+        "SELECT pg_try_advisory_xact_lock(hashtext(%s)::bigint)", (name,)
+    ).fetchone()
+    return bool(row and row[0])
+
+
 def _meta(run: Run) -> dict[str, Any]:
     """Project only helper inputs, with typed run fields taking precedence."""
     data = run.data or {}
@@ -258,10 +271,7 @@ class Gates:
 
     def serialize(self, name: str) -> bool:
         """Try the named transaction-scoped lock without waiting."""
-        row = self.connection.execute(
-            "SELECT pg_try_advisory_xact_lock(hashtext(%s)::bigint)", (name,)
-        ).fetchone()
-        return bool(row and row[0])
+        return serialize(self.connection, name)
 
     def claimed(self, runs: Sequence[Run]) -> None:
         """Note model locality and open footprint segments for successful takes."""

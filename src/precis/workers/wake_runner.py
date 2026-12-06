@@ -6,6 +6,11 @@ condition in ``meta.wake_when``. This ref pass scans for paused
 jobs whose wake condition is satisfied and re-tags them
 ``STATUS:queued`` so the coordinator picks them up next slice.
 
+Run-backed queues pick and wake in one transaction. Their own open mark
+lives in run data, while wake targets and degraded-child bubbles use Content.
+Ordinary due timers have their own batch before the early lane recheck so
+future parks cannot hide ready timers.
+
 Five wake conditions, each a separate SELECT bounded by the pass
 ``limit``:
 
@@ -69,12 +74,14 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
+from mcp_dispatch_pg import Content, read
 from psycopg import Connection
 
 from precis import jobapi
@@ -83,7 +90,7 @@ from precis.jobrows import transition as jobrow_transition
 from precis.jobrows.live import queue as jobrow_live
 from precis.plans.lanes import BREAKER_HOLD, LANE_PARK_WHY, RUN_SLICE
 from precis.utils.env import env_float
-from precis.workers import run_state
+from precis.workers import run_state, sweep_runs
 from precis.workers.executors._common import (
     CANCEL_REQUESTED as _CANCEL_REQUESTED,
 )
@@ -530,6 +537,157 @@ _WAKE_STATUS: dict[str, str] = {
 }
 
 
+def _run_wake_runs(store: Store, *, limit: int) -> dict[str, int]:
+    """Wake and record each bounded batch in the same transaction."""
+    now = datetime.now(UTC)
+    ok = failed = 0
+
+    def early_lane(run: jobapi.Run) -> bool:
+        payload = (run.wake or {}).get("payload") or {}
+        if not isinstance(payload, dict):
+            return False
+        due = payload.get("ts")
+        parked = (run.data or {}).get("lane_park_at")
+        why = payload.get("why")
+        pattern = f"{LANE_PARK_WHY}run_slice: lane % pinned by params.lane is backed off until % after a host refusal"
+        return (
+            run.job_type == RUN_SLICE
+            and isinstance(due, (int, float))
+            and isinstance(parked, (int, float))
+            and due >= parked + (BREAKER_HOLD - timedelta(days=1)).total_seconds()
+            and isinstance(why, str)
+            and re.fullmatch(re.escape(pattern).replace("%", ".*"), why) is not None
+        )
+
+    def tag_ready(conn: Connection, run: jobapi.Run, *, added: bool) -> bool:
+        payload = (run.wake or {}).get("payload") or {}
+        if not isinstance(payload, dict):
+            return not added
+        pattern = payload.get("tag")
+        if not isinstance(pattern, str):
+            if not added:
+                log.warning(
+                    "wake_runner: job %d has waiting_ask_user but no "
+                    "wake_when.payload.tag; treating as ready",
+                    run.id,
+                )
+            return not added
+        record = payload.get("record")
+        if type(record) is int:
+            tags = [t.value for t in read.tags_of(conn, ids=[record])]
+        else:
+            mark = (run.data or {}).get("open_tag")
+            tags = [mark] if isinstance(mark, str) else []
+        present = any(
+            tag.startswith(pattern[:-1]) if pattern.endswith("*") else tag == pattern
+            for tag in tags
+        )
+        return present if added else not present
+
+    for label in (
+        "children_done",
+        "at_time",
+        "tag_cleared",
+        "tag_added",
+        "children_deadline",
+    ):
+        try:
+            with store.tx() as conn:
+                degraded: dict[int, tuple[int | None, list[int]]] = {}
+                reasons: dict[int, str] = {}
+
+                def remember(
+                    run: jobapi.Run, reasons: dict[int, str] = reasons
+                ) -> None:
+                    reasons[run.id] = _park_why(run)
+
+                def overdue(
+                    run: jobapi.Run,
+                    degraded: dict[int, tuple[int | None, list[int]]] = degraded,
+                ) -> bool:
+                    children = (
+                        (run.wake or {}).get("payload", {}).get("child_job_ids", [])
+                    )
+                    live = _non_terminal_children(conn, children)
+                    degraded[run.id] = (run.parent, live)
+                    return bool(live)
+
+                if label == "children_done":
+                    changed = sweep_runs.wake_children_done(
+                        conn,
+                        now=now,
+                        limit=limit,
+                        before_wake=remember,
+                        missing_terminal=True,
+                    )
+                elif label == "at_time":
+                    changed = sweep_runs.wake_due(
+                        conn,
+                        now=now,
+                        limit=limit,
+                        before_wake=remember,
+                    )
+                    # The breaker sentinel permits an early lane recheck.
+                    # Keep ordinary due timers eligible across future parks.
+                    changed.extend(
+                        sweep_runs.wake_runs(
+                            conn,
+                            jobapi.Where(
+                                states=[_WAITING_TIME],
+                                wake_kind="at_time",
+                                job_type=RUN_SLICE,
+                            ),
+                            limit=limit - len(changed),
+                            ready=early_lane,
+                            before_wake=remember,
+                        )
+                    )
+                elif label == "children_deadline":
+                    changed = sweep_runs.wake_children_overdue(
+                        conn, now=now, limit=limit, check=overdue, before_wake=remember
+                    )
+                else:
+                    added = label == "tag_added"
+
+                    def ready(run: jobapi.Run, added: bool = added) -> bool:
+                        return bool(tag_ready(conn, run, added=added))
+
+                    changed = sweep_runs.wake_runs(
+                        conn,
+                        jobapi.Where(states=[_WAKE_STATUS[label]], wake_kind=label),
+                        limit=limit,
+                        ready=ready,
+                        before_wake=remember,
+                    )
+                for run in changed:
+                    if label == "children_deadline":
+                        parent, children = degraded.get(run.id, (None, []))
+                        if parent is not None:
+                            Content(conn, actor=jobapi.WORKER_ACTOR).tag(
+                                parent,
+                                add=[f"child-failed:{child}" for child in children],
+                            )
+                        _set_meta(
+                            conn,
+                            run.id,
+                            degraded_children=children,
+                            wake_degraded_at=now.timestamp(),
+                        )
+                        note = (
+                            "wake_runner: re-queued degraded (children_deadline) — still "
+                            + f"non-terminal children: {children}"
+                        )
+                    else:
+                        why = reasons.get(run.id, "")
+                        note = f"wake_runner: re-queued ({label}{' — ' + why if why else ''})"
+                    _append_chunk(store, run.id, "job_event", note, conn=conn)
+                ok += len(changed)
+        except Exception:
+            failed += 1
+            log.warning("wake_runner: %s raised; continuing", label, exc_info=True)
+    return {"claimed": ok + failed, "ok": ok, "failed": failed}
+
+
 def run_wake_pass(store: Store, *, limit: int = 16) -> dict[str, int]:
     """Re-queue paused jobs whose wake conditions have fired.
 
@@ -550,6 +708,8 @@ def run_wake_pass(store: Store, *, limit: int = 16) -> dict[str, int]:
     Returns ``{claimed, ok, failed}`` matching the ref-pass
     aggregator contract.
     """
+    if jobapi.on_run():
+        return _run_wake_runs(store, limit=limit)
     ok = 0
     failed = 0
     ready: list[tuple[int, str]] = []

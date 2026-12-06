@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -66,13 +67,14 @@ def test_wake_due_filters_state_kind_and_strict_due_time(
     due = _run(connection, "waiting_time", wake={"kind": "at_time"})
     untouched = [
         _run(connection, "waiting_time", wake={"kind": "at_time"}, due_at=FUTURE),
-        _run(connection, "waiting_time", wake={"kind": "at_time"}, due_at=NOW),
         _run(connection, "waiting_time", wake=CHILDREN),
         _run(connection, wake={"kind": "at_time"}),
         _run(connection, "waiting_time"),
     ]
+    # A run due exactly now wakes, as the old timed wake did.
+    due_now = _run(connection, "waiting_time", wake={"kind": "at_time"}, due_at=NOW)
     changed = sweep_runs.wake_due(connection, now=NOW, limit=20)
-    _assert_woken(connection, changed, [due.id])
+    _assert_woken(connection, changed, [due.id, due_now.id])
     assert [_get(connection, run.id) for run in untouched] == untouched
 
 
@@ -202,11 +204,11 @@ def test_fail_dead_leases_leaves_live_and_other_states_untouched(
 
 
 @pytest.mark.parametrize("action", ["close", "wake"])
-def test_predicate_keeps_runs_and_limit_bounds_candidates(
+def test_predicate_keeps_runs_and_limit_bounds_changes_across_pages(
     job_connection: psycopg.Connection[Any], action: str
 ) -> None:
     connection = job_connection
-    runs = [_run(connection, wake=CHILDREN) for _ in range(4)]
+    runs = [_run(connection, wake=CHILDREN) for _ in range(5)]
     where = jobrun.Where(states=["waiting_children"])
     if action == "close":
         changed = sweep_runs.close_runs(
@@ -222,11 +224,104 @@ def test_predicate_keeps_runs_and_limit_bounds_candidates(
         changed = sweep_runs.wake_runs(
             connection, where, limit=3, ready=lambda run: run.id != runs[0].id
         )
-        _assert_woken(connection, changed, [runs[1].id, runs[2].id])
-    assert [run.id for run in changed] == [runs[1].id, runs[2].id]
+        _assert_woken(connection, changed, [run.id for run in runs[1:4]])
+    assert [run.id for run in changed] == [run.id for run in runs[1:4]]
     assert changed == [_get(connection, run.id) for run in changed]
     assert _get(connection, runs[0].id) == runs[0]
-    assert _get(connection, runs[3].id) == runs[3]
+    assert _get(connection, runs[4].id) == runs[4]
+
+
+@pytest.mark.parametrize("action", ["close", "wake"])
+@pytest.mark.parametrize("refusal", ["predicate", "transition"])
+def test_sweep_pages_past_a_full_page_of_refused_runs(
+    job_connection: psycopg.Connection[Any], action: str, refusal: str
+) -> None:
+    connection = job_connection
+    limit = 3
+    refused = [
+        _run(
+            connection,
+            "running" if refusal == "transition" else "waiting_children",
+            wake=CHILDREN,
+        )
+        for _ in range(limit)
+    ]
+    eligible = _run(connection, wake=CHILDREN)
+    where = jobrun.Where(ids=[run.id for run in [*refused, eligible]])
+    if action == "close":
+        changed = sweep_runs.close_runs(
+            connection,
+            where,
+            "failed",
+            error=None,
+            limit=limit,
+            keep=(lambda run: run.id != eligible.id)
+            if refusal == "predicate"
+            else None,
+        )
+        assert [run.id for run in changed] == [eligible.id]
+        assert changed[0] == _get(connection, eligible.id)
+        assert changed[0].state == "failed"
+    else:
+        changed = sweep_runs.wake_runs(
+            connection,
+            where,
+            limit=limit,
+            ready=(lambda run: run.id == eligible.id)
+            if refusal == "predicate"
+            else None,
+        )
+        _assert_woken(connection, changed, [eligible.id])
+    assert [_get(connection, run.id) for run in refused] == refused
+
+
+@pytest.mark.parametrize("action", ["close", "wake"])
+def test_sweep_stops_after_twenty_picks_and_warns(
+    job_connection: psycopg.Connection[Any],
+    action: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    connection = job_connection
+    refused = [_run(connection, wake=CHILDREN) for _ in range(20)]
+    eligible = _run(connection, wake=CHILDREN)
+    where = jobrun.Where(states=["waiting_children"])
+    pick = jobrun.pick
+    picked: list[int] = []
+
+    def track_pick(
+        conn: psycopg.Connection[Any], predicate: jobrun.Where, *, limit: int
+    ) -> list[jobrun.Run]:
+        page = pick(conn, predicate, limit=limit)
+        picked.extend(run.id for run in page)
+        return page
+
+    monkeypatch.setattr(jobrun, "pick", track_pick)
+    with caplog.at_level(logging.WARNING, logger=sweep_runs.__name__):
+        if action == "close":
+            changed = sweep_runs.close_runs(
+                connection,
+                where,
+                "failed",
+                error=None,
+                limit=1,
+                keep=lambda run: run.id != eligible.id,
+            )
+        else:
+            changed = sweep_runs.wake_runs(
+                connection, where, limit=1, ready=lambda run: run.id == eligible.id
+            )
+    assert changed == []
+    assert picked == [run.id for run in refused]
+    assert [_get(connection, run.id) for run in [*refused, eligible]] == [
+        *refused,
+        eligible,
+    ]
+    assert [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == sweep_runs.__name__ and record.levelno == logging.WARNING
+    ] == [f"{action}_runs stopped after 20 picks"]
 
 
 @pytest.mark.parametrize("action", ["due", "children", "overdue", "leases"])

@@ -97,17 +97,16 @@ def test_for_host_includes_matching_pins_and_unpinned_runs(
     ]
 
 
-def test_priority_changes_queued_and_yielded_runs_and_leaves_every_other_state_alone(
+def test_priority_changes_all_live_runs_and_leaves_ended_runs_alone(
     job_connection: psycopg.Connection[Any],
 ) -> None:
     numbers = {state: _put(job_connection) for state in api.LIVE + api.TERMINAL}
     for state, number in numbers.items():
         _set(job_connection, number, state=state)
-    assert api.prio(job_connection, tuple(numbers.values()), 2) == 2
+    assert api.prio(job_connection, tuple(numbers.values()), 2) == len(api.LIVE)
     rows = job_connection.execute("SELECT id, prio FROM job.run").fetchall()
     assert dict(rows) == {
-        number: 2 if state in ("queued", "yielded") else 5
-        for state, number in numbers.items()
+        number: 2 if state in api.LIVE else 5 for state, number in numbers.items()
     }
 
 
@@ -260,6 +259,14 @@ def test_holding_reads_return_none_for_an_unknown_number(
 def test_runs_filters_by_ids(job_connection: psycopg.Connection[Any]) -> None:
     match, _ = _put(job_connection), _put(job_connection)
     assert _ids(api.runs(job_connection, api.Where(ids=(match,)))) == [match]
+
+
+def test_runs_filters_after_an_id_exclusively(
+    job_connection: psycopg.Connection[Any],
+) -> None:
+    numbers = [_put(job_connection) for _ in range(3)]
+    assert _ids(api.runs(job_connection, api.Where(after=numbers[1]))) == numbers[2:]
+    assert _ids(api.runs(job_connection, api.Where(after=0), order="oldest")) == numbers
 
 
 @pytest.mark.parametrize("sequence", [False, True], ids=["scalar", "sequence"])
