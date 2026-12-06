@@ -36,6 +36,11 @@ Row locks belong to the caller's transaction, including locks acquired by hold
 and pick. History filters event names before taking the newest events per run.
 Finished ordering puts missing finish times last; grouped counts sort keys with
 nulls first. Read limits are nonnegative, with zero returning no rows.
+
+Lane seconds aggregate every matching run without a listing limit. The last
+served host and stop time survive holder release on yield and wait. A new take
+retains the first start time, so resumed service includes the intervening gap
+and attributes the whole span to the latest host.
 """
 
 from __future__ import annotations
@@ -93,6 +98,8 @@ class Run:
     data: Any
     created_at: datetime
     created_by: str
+    served_host: str | None = None
+    served_until: datetime | None = None
 
 
 _RUN_SELECT = """r.id, r.record, r.attempt, r.retry_of, r.parent, r.job_type,
@@ -101,7 +108,8 @@ _RUN_SELECT = """r.id, r.record, r.attempt, r.retry_of, r.parent, r.job_type,
     (r.claimed_by).host, (r.claimed_by).process, (r.claimed_by).boot,
     r.claimed_at, r.lease_until, r.code, r.reclaims, r.reserved, r.handle,
     r.handle_open, r.deadline, r.started_at, r.finished_at, r.error,
-    r.footprint, r.summary, r.data, r.created_at, r.created_by"""
+    r.footprint, r.summary, r.data, r.created_at, r.created_by,
+    r.served_host, r.served_until"""
 _HOLDER = "ROW(%s, %s, %s)::core.holder"
 
 
@@ -161,6 +169,8 @@ def _runs(connection: Connection[Any], call: str, values: tuple[Any, ...]) -> li
             data=row[35],
             created_at=row[36],
             created_by=row[37],
+            served_host=row[38],
+            served_until=row[39],
         )
         for row in rows
     ]
@@ -797,6 +807,18 @@ def history(
         ),
     ).fetchall()
     return [Event(*row) for row in rows]
+
+
+def lane_seconds(
+    connection: Connection[Any], executor: str, host: str, window: timedelta
+) -> dict[str, float]:
+    """Sum each lane's service on this host within a database-timed window."""
+    rows = connection.execute(
+        "SELECT lane, seconds FROM job.lane_seconds("
+        "%s, %s, pg_catalog.statement_timestamp() - %s::interval)",
+        (executor, host, window),
+    ).fetchall()
+    return {lane: float(seconds) for lane, seconds in rows}
 
 
 def footprints(

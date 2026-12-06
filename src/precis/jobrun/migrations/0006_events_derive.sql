@@ -35,6 +35,7 @@ BEGIN
         PERFORM core.holder_beat($2);
     END IF;
     UPDATE job.run AS r SET state = 'running', claimed_by = $2,
+        served_host = ($2).host, served_until = NULL,
         claimed_at = pg_catalog.statement_timestamp(),
         lease_until = pg_catalog.statement_timestamp() + $3, code = $5, reserved = $4,
         started_at = COALESCE(r.started_at, pg_catalog.statement_timestamp()),

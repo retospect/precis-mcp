@@ -39,6 +39,8 @@ CREATE TABLE job.run (
     deadline timestamptz,
     started_at timestamptz,
     finished_at timestamptz,
+    served_host text,
+    served_until timestamptz,
     error text,
     footprint jsonb,
     summary text,
@@ -70,6 +72,7 @@ CREATE INDEX run_live ON job.run (executor, state, due_at)
 CREATE UNIQUE INDEX run_record ON job.run (record, attempt) WHERE record IS NOT NULL;
 CREATE INDEX run_parent ON job.run (parent, job_type, id DESC) WHERE parent IS NOT NULL;
 CREATE INDEX run_type ON job.run (job_type, id DESC);
+CREATE INDEX run_served ON job.run (executor, served_host, served_until);
 CREATE UNIQUE INDEX run_idem ON job.run (idem_key)
     WHERE idem_key IS NOT NULL AND state NOT IN ('succeeded', 'failed', 'cancelled', 'timed-out');
 CREATE INDEX run_handle ON job.run (id) WHERE handle_open;

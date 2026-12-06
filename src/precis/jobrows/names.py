@@ -90,6 +90,7 @@ _FROM = f"""FROM public.refs AS j LEFT JOIN LATERAL (
          j.meta->>'compute_handle_released' IS DISTINCT FROM 'true') AS handle_open,
         to_timestamp((j.meta->>'deadline')::double precision) AS deadline,
         (j.meta->>'started_at')::timestamptz AS started_at,
+        NULL::text AS served_host, NULL::timestamptz AS served_until,
         COALESCE((j.meta->>'finished_at')::timestamptz,
                  CASE WHEN status.value IN ('succeeded', 'failed', 'cancelled', 'timed-out')
                       THEN COALESCE(j.updated_at, j.created_at) END) AS finished_at,

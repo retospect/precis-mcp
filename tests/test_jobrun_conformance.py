@@ -289,6 +289,11 @@ class _Pair:
 
     def normalized(self, side: int, run: jobrun.Run) -> dict[str, Any]:
         result = asdict(run)
+        # Legacy projections have no service accounting fields.
+        if side == 0:
+            assert run.served_host is None and run.served_until is None
+        result.pop("served_host")
+        result.pop("served_until")
         for key in ("attempt", "record", "summary", "created_by"):
             result.pop(key)
         result["id"] = self.numbers[side].index(run.id)

@@ -9,6 +9,7 @@ BEGIN
         RAISE EXCEPTION 'Finish with succeeded, failed, cancelled or timed-out';
     END IF;
     UPDATE job.run AS r SET state = $3, finished_at = pg_catalog.statement_timestamp(),
+        served_until = pg_catalog.statement_timestamp(),
         error = $4, summary = $5, footprint = $6, lease_until = NULL
     WHERE r.id = $1 AND job._held(r.state, r.claimed_by, $2) RETURNING r.* INTO fresh;
     IF NOT FOUND THEN RETURN false; END IF;
@@ -52,6 +53,7 @@ RETURNS boolean
 LANGUAGE sql SECURITY INVOKER SET search_path = pg_catalog AS $$
     WITH changed AS (
         UPDATE job.run AS r SET state = 'yielded', claimed_by = NULL, claimed_at = NULL,
+            served_until = pg_catalog.statement_timestamp(),
             lease_until = NULL, queued_at = pg_catalog.statement_timestamp(),
             due_at = COALESCE($3, pg_catalog.statement_timestamp())
         WHERE r.id = $1 AND r.state = 'running' AND job._held(r.state, r.claimed_by, $2)
@@ -68,6 +70,7 @@ BEGIN
         RAISE EXCEPTION 'Wait with waiting_children, waiting_time, waiting_ask_user, waiting_manual_kick or parked';
     END IF;
     UPDATE job.run AS r SET state = $3, wake = $4, claimed_by = NULL, claimed_at = NULL,
+        served_until = pg_catalog.statement_timestamp(),
         lease_until = NULL, due_at = COALESCE($5, r.due_at)
     WHERE r.id = $1 AND r.state = 'running' AND job._held(r.state, r.claimed_by, $2);
     RETURN FOUND;
@@ -112,6 +115,8 @@ BEGIN
     END IF;
     IF $5 IS NULL THEN RAISE EXCEPTION 'Pass a nonnull force flag to close a run'; END IF;
     UPDATE job.run AS r SET state = $2, finished_at = pg_catalog.statement_timestamp(),
+        served_until = CASE WHEN r.state IN ('running', 'cancel_requested')
+            THEN pg_catalog.statement_timestamp() ELSE r.served_until END,
         error = $3, lease_until = NULL
     WHERE r.id = $1 AND NOT job._terminal(r.state)
       AND ($4 IS NULL OR r.state = ANY($4))

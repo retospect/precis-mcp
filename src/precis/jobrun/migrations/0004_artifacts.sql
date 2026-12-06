@@ -73,6 +73,20 @@ BEGIN
 END;
 $$;
 
+CREATE FUNCTION job.lane_seconds(executor text, host text, since timestamptz)
+RETURNS TABLE (lane text, seconds double precision)
+LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
+    SELECT COALESCE(NULLIF(r.share_key, ''),
+               r.job_type || COALESCE(':' || (r.params ->> 'pass'), '')) AS lane,
+        pg_catalog.sum(GREATEST(0, EXTRACT(EPOCH FROM (
+            LEAST(COALESCE(r.served_until, pg_catalog.now()), pg_catalog.now())
+            - GREATEST(r.started_at, $3)))))::double precision AS seconds
+    FROM job.run AS r
+    WHERE r.executor = $1 AND r.served_host = $2
+      AND (r.state IN ('running', 'cancel_requested') OR r.served_until > $3)
+    GROUP BY 1;
+$$;
+
 CREATE FUNCTION job.rss_p95(job_type text, size text DEFAULT '', min_samples integer DEFAULT 1)
 RETURNS real
 LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
