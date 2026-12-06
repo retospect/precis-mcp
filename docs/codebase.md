@@ -196,12 +196,14 @@ artifact: derived, idempotent, content-addressed). This is "the factory."
 Job-row writes, claim/transition locking SQL and queue, agent-side and ops
 reads live in `precis.jobrows`, below workers, domains and store. Callers
 retain transaction ownership and pass named values; jobrows builds SQL
-parameters. Reads from the other layers remain with their current callers.
+parameters. Job reads use `precis.jobapi`, whose old-row implementation is
+`precis.jobrows.names`; it exposes the eight reads and shared jobrun types.
+Changing its implementation import switches those reads to `job.run`.
 `precis.jobrun` is an independent schema module for `job.run`, attachments
 and footprint samples. Its `MODULE` registers migrations with
 `mcp_dispatch_pg.Runner`; typed connection-first wrappers expose the SQL
 writers without owning transactions. It registers `job`, `job_summary` and
-`job_result` record types. Existing callers continue to use `precis.jobrows`.
+`job_result` record types. Existing statement-level callers still use `precis.jobrows`.
 Its reads are `get`, `hold`, `try_hold`, `runs`, `pick`, `count`, `history`
 and `footprints`; a `Where` of fixed fields selects runs, and no caller passes
 SQL text. SQL that names `job.*` lives in this package and `precis.jobrows`.

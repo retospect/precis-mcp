@@ -285,9 +285,11 @@ class TestJobrowsBoundary(unittest.TestCase):
                     self.assertTrue(ast.get_docstring(node))
                     args = node.args
                     self.assertFalse(args.posonlyargs)
-                    self.assertLessEqual(len(args.args), 1)
-                    if args.args:
-                        self.assertEqual(args.args[0].arg, "conn")
+                    # names implements jobrun's positional connection/run API.
+                    if path.name != "names.py":
+                        self.assertLessEqual(len(args.args), 1)
+                        if args.args:
+                            self.assertEqual(args.args[0].arg, "conn")
                     self.assertIsNone(args.vararg)
                     self.assertIsNone(args.kwarg)
                     for arg in [*args.args, *args.kwonlyargs]:

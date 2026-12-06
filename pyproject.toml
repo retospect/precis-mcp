@@ -969,9 +969,9 @@ forbidden_modules = [
 ]
 
 [[tool.importlinter.contracts]]
-name = "jobrows is below its worker, domain and store callers"
+name = "jobrows and jobapi are below their worker, domain and store callers"
 type = "forbidden"
-source_modules = ["precis.jobrows"]
+source_modules = ["precis.jobrows", "precis.jobapi"]
 allow_indirect_imports = true
 forbidden_modules = [
     "precis.workers",
@@ -988,6 +988,22 @@ forbidden_modules = [
     "precis.ingest",
     "precis.cli",
     "precis.server",
+]
+
+[[tool.importlinter.contracts]]
+name = "jobapi imports only jobrows and jobrun"
+type = "forbidden"
+source_modules = ["precis.jobapi"]
+forbidden_modules = [
+    "precis.*",
+    "*",
+]
+allow_indirect_imports = true
+# Both implementations stay allowed when the jobapi import switches.
+unmatched_ignore_imports_alerting = "none"
+ignore_imports = [
+    "precis.jobapi -> precis.jobrows.names",
+    "precis.jobapi -> precis.jobrun",
 ]
 
 [tool.ruff]

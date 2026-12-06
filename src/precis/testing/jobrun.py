@@ -19,6 +19,79 @@ from precis import jobrun as api
 from precis.testing.db import PG_TEST_DSN
 
 
+def seed_run_fields(
+    connection: psycopg.Connection[Any], number: int, **values: Any
+) -> None:
+    """Set deterministic read-test fields unavailable through the SQL writers.
+
+    Writers deliberately choose their own timestamps. Read conformance tests
+    align these with the legacy writer's timestamps, and exercise retained
+    state combinations that normal transitions would immediately clear.
+    """
+    from dataclasses import fields
+
+    from psycopg.types.json import Jsonb
+
+    allowed = {field.name for field in fields(api.Run)} - {"id", "claimed_by"}
+    if not values or set(values) - allowed:
+        raise ValueError("Pass named Run fields other than id and claimed_by")
+    assignments = sql.SQL(", ").join(
+        sql.SQL("{} = %s").format(sql.Identifier(column)) for column in values
+    )
+    json_fields = {
+        "params",
+        "requires",
+        "wake",
+        "reserved",
+        "handle",
+        "footprint",
+        "data",
+    }
+    parameters = [
+        Jsonb(value) if column in json_fields and value is not None else value
+        for column, value in values.items()
+    ]
+    connection.execute(
+        sql.SQL("UPDATE job.run SET {} WHERE id = %s").format(assignments),
+        (*parameters, number),
+    )
+
+
+def seed_event_time(connection: psycopg.Connection[Any], number: int, at: Any) -> None:
+    """Align a writer-created core event with its legacy chunk's timestamp."""
+    connection.execute("UPDATE core.event SET at = %s WHERE id = %s", (at, number))
+
+
+def seed_actor(connection: psycopg.Connection[Any], actor: str) -> None:
+    """Register an actor used by the legacy-to-core event comparison."""
+    connection.execute(
+        "INSERT INTO core.actor (slug) VALUES (%s) ON CONFLICT DO NOTHING", (actor,)
+    )
+
+
+def seed_holder_beat(connection: psycopg.Connection[Any], holder: Any) -> None:
+    """Advertise a holder restart without acquiring a job's lease."""
+    connection.execute(
+        "SELECT core.holder_beat(ROW(%s, %s, %s)::core.holder)",
+        (holder.host, holder.process, holder.boot),
+    )
+
+
+def seed_legacy_state(
+    store: Any, connection: psycopg.Connection[Any], number: int, state: str
+) -> None:
+    """Give legacy read tests a state without embedding tag SQL in a test."""
+    from precis.store.types import Tag
+
+    store.add_tag(
+        number,
+        Tag.closed("STATUS", state),
+        set_by="system",
+        replace_prefix=True,
+        conn=connection,
+    )
+
+
 @dataclass(frozen=True)
 class _Database:
     address: str
