@@ -9,10 +9,7 @@ CREATE VIEW port.legacy_piece_code(kind, code) AS VALUES
     ('message', 'mb'), ('finding', 'fb'), ('job', 'jc'),
     ('datasheet', 'dk'), ('plan', 'pe'), ('figure', 'fn'), ('mermaid', 'mn'),
     ('make', 'mk'), ('quest', 'ql'), ('llm', 'lr');
-CREATE VIEW port.piece_owner AS
-SELECT c.chunk_id AS old_id, c.ref_id FROM public.chunks c
-UNION SELECT old_chunk_id, src_ref_id FROM public.chunk_supersede;
-CREATE VIEW port.name_source AS
+CREATE VIEW port.name_candidate AS
 SELECT 'identifier'::text AS source, i.ref_id AS old_id, i.id_kind AS scheme,
     i.id_value COLLATE "C" AS value, r.id AS record
 FROM public.ref_identifiers i LEFT JOIN core.record r ON r.id = i.ref_id
@@ -20,8 +17,14 @@ UNION ALL
 SELECT 'alias', a.ref_id, a.scheme, a.value, r.id
 FROM public.ref_aliases a LEFT JOIN core.record r ON r.id = a.ref_id
 UNION ALL
-SELECT 'thing_handle', old.ref_id, 'handle', old.handle, r.id
-FROM public.refs old LEFT JOIN core.record r ON r.id = old.ref_id WHERE old.handle IS NOT NULL
+SELECT 'thing_handle', old.ref_id, 'handle', old.handle, coalesce(r.id, s.new_id)
+FROM public.refs old LEFT JOIN core.record r ON r.id = old.ref_id
+LEFT JOIN port.ref_successor s ON s.old_id = old.ref_id WHERE old.handle IS NOT NULL
+UNION ALL
+-- The native numeric handle is computed by the old reader, not necessarily stored.
+SELECT 'thing_id', old.ref_id, 'handle', t.code || old.ref_id, s.new_id
+FROM port.ref_successor s JOIN public.refs old ON old.ref_id = s.old_id
+JOIN core.type t ON t.slug = old.kind
 UNION ALL
 SELECT 'thing_code', old.ref_id, 'code', old.code, r.id
 FROM public.refs old LEFT JOIN core.record r ON r.id = old.ref_id WHERE old.code IS NOT NULL
@@ -45,6 +48,12 @@ UNION ALL
 SELECT 'converted_handle', old.ref_id, 'handle', t.code || old.ref_id, r.id
 FROM public.refs old JOIN core.type t ON t.slug = old.meta->>'converted_from_kind'
 LEFT JOIN core.record r ON r.id = old.ref_id;
+
+CREATE VIEW port.name_source AS
+SELECT n.*, CASE WHEN n.record IS NULL THEN coalesce(x.reason, px.reason, 'missing_record') END AS reason
+FROM port.name_candidate n
+LEFT JOIN port.left_out x ON n.source NOT LIKE 'piece_%' AND x.ref_id = n.old_id
+LEFT JOIN port.piece_left_out px ON n.source LIKE 'piece_%' AND px.old_id = n.old_id;
 
 CREATE VIEW port.name_collisions AS
 SELECT scheme, value, array_agg(DISTINCT record ORDER BY record) AS records,
@@ -82,5 +91,7 @@ SELECT record FROM port.new_work UNION ALL SELECT record FROM port.new_event;
 SELECT 'names ' || scheme, count(*) FROM core.alias WHERE record NOT IN (SELECT id FROM port.initial_record) GROUP BY scheme
 UNION ALL SELECT 'omitted names ' || scheme, count(*) FROM port.name_source
 WHERE record IS NULL GROUP BY scheme
+UNION ALL SELECT 'left out names ' || reason || ' ' || source, count(*)
+FROM port.name_source WHERE reason IS NOT NULL GROUP BY reason, source
 UNION ALL SELECT 'duplicate names ' || scheme, count(*) - count(DISTINCT value)
 FROM port.name_source WHERE record IS NOT NULL GROUP BY scheme;

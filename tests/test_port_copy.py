@@ -244,6 +244,22 @@ def test_check_refuses_a_schema_newer_than_the_supported_old_release(
         Runner().check(old_database)
 
 
+def test_check_refuses_a_role_that_does_not_own_the_old_tables(
+    old_database: str,
+) -> None:
+    from precis.port.runner import PortError, Runner
+
+    with _connect(old_database) as connection:
+        connection.execute(
+            "DO $$ BEGIN IF to_regrole('port_other_owner') IS NULL THEN "
+            "CREATE ROLE port_other_owner; END IF; END $$"
+        )
+        connection.execute("ALTER TABLE _migrations OWNER TO port_other_owner")
+    with pytest.raises(PortError, match=r"Connect as port_other_owner") as refused:
+        Runner().check(old_database)
+    assert "owns the old tables" in str(refused.value)
+
+
 def test_check_refuses_another_connected_session_even_when_it_is_idle(
     old_database: str,
 ) -> None:
@@ -258,6 +274,21 @@ def test_check_refuses_another_connected_session_even_when_it_is_idle(
             word in str(refused.value).lower()
             for word in ("stop", "close", "disconnect")
         )
+
+
+def test_check_names_the_connected_role_and_accepts_it_only_when_it_is_ignored(
+    old_database: str,
+) -> None:
+    from precis.port.runner import PortError, Runner
+
+    with _connect(old_database) as other:
+        row = other.execute("SELECT current_user").fetchone()
+        assert row is not None
+        role = str(row[0])
+        with pytest.raises(PortError, match=r"--ignore-role") as refused:
+            Runner(ignore_roles=["some-other-role"]).check(old_database)
+        assert f"connected roles: {role}" in str(refused.value)
+        Runner(ignore_roles=[role]).check(old_database)
 
 
 def test_check_refuses_records_in_an_unstarted_destination(old_database: str) -> None:
@@ -349,6 +380,36 @@ def test_a_memory_body_becomes_the_text_of_its_thing(old_database: str) -> None:
     assert not _rows(old_database, "SELECT id FROM core.record WHERE root = 1101")
 
 
+def test_non_object_metadata_is_left_out_and_reported(
+    old_database: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from precis.port.runner import Runner
+
+    values = [(1102, 'broken {"json"'), (1103, ["old", {"pipeline": "content"}])]
+    with _connect(old_database) as connection:
+        for ref_id, meta in values:
+            connection.execute(
+                "UPDATE refs SET meta = %s WHERE ref_id = %s", (Jsonb(meta), ref_id)
+            )
+    before = _snapshot(old_database)
+    runner = Runner()
+    for step in (1, 2):
+        runner.run(old_database, step=step)
+    assert (
+        _rows(
+            old_database,
+            "SELECT id FROM core.record WHERE id IN (1102, 1103) ORDER BY id",
+        )
+        == []
+    )
+    assert _rows(
+        old_database,
+        "SELECT ref_id, reason FROM port.left_out WHERE reason = 'metadata' ORDER BY ref_id",
+    ) == [{"ref_id": ref_id, "reason": "metadata"} for ref_id, _ in values]
+    assert "02 left out things metadata todo: 2" in capsys.readouterr().out
+    assert _snapshot(old_database) == before
+
+
 def test_a_finding_keeps_its_claim_fields_on_one_thing(old_database: str) -> None:
     _run(old_database)
     assert _rows(
@@ -386,7 +447,7 @@ def test_a_gripe_keeps_its_body_and_comment(old_database: str) -> None:
     ]
 
 
-def test_draft_positions_keep_byte_order_and_include_retired_siblings(
+def test_draft_positions_keep_byte_order_without_retired_siblings(
     old_database: str,
 ) -> None:
     _run(old_database)
@@ -395,21 +456,28 @@ def test_draft_positions_keep_byte_order_and_include_retired_siblings(
         "SELECT id, pos FROM core.record WHERE root = 1105 AND parent IS NULL ORDER BY pos",
     ) == [
         {"id": 207, "pos": 1.0},
-        {"id": 209, "pos": 2.0},
-        {"id": 210, "pos": 3.0},
+        {"id": 210, "pos": 2.0},
     ]
     assert _rows(
         old_database, "SELECT parent, pos FROM core.record WHERE id = 208"
     ) == [{"parent": 207, "pos": 1.0}]
 
 
-def test_retired_content_stays_retired(old_database: str) -> None:
+def test_retired_content_stays_only_in_the_old_tables(old_database: str) -> None:
     _run(old_database)
-    row = _rows(
-        old_database, "SELECT text, retired_at FROM core.record WHERE id = 1106"
-    )[0]
-    assert row["text"] == "Retired body"
-    assert row["retired_at"].isoformat().startswith("2026-02-01")
+    assert not _rows(
+        old_database, "SELECT id FROM core.record WHERE id IN (1106, 213, 209)"
+    )
+    assert not _rows(
+        old_database, "SELECT id FROM core.record WHERE retired_at IS NOT NULL"
+    )
+    assert _rows(
+        old_database,
+        "SELECT ref_id FROM refs WHERE ref_id = 1106 AND retired_at IS NOT NULL",
+    )
+    assert _rows(
+        old_database, "SELECT reason FROM port.piece_left_out WHERE old_id = 209"
+    ) == [{"reason": "retired"}]
 
 
 def test_superseded_pieces_alias_the_terminal_without_copying_old_text(
@@ -589,7 +657,7 @@ def test_orphan_ref_history_is_archived_without_needing_a_destination_record(
 
 
 @pytest.mark.parametrize("source_piece", [False, True])
-def test_superseded_links_tags_and_names_merge_on_the_survivor(
+def test_superseded_piece_names_alias_but_links_and_tags_stay_only_in_source(
     old_database: str, capsys: pytest.CaptureFixture[str], source_piece: bool
 ) -> None:
     with _connect(old_database) as connection:
@@ -623,16 +691,13 @@ def test_superseded_links_tags_and_names_merge_on_the_survivor(
         {
             "src": 200 if source_piece else 1101,
             "dst": 1101 if source_piece else 200,
-            "note": {"old_piece": 211},
+            "note": {"old_piece": 200},
         }
     ]
-    assert (
-        _rows(
-            old_database,
-            "SELECT new_id FROM port.link WHERE old_id IN (1600, 1601, 1602) ORDER BY old_id",
-        )
-        == [{"new_id": 1600}] * 3
-    )
+    assert _rows(
+        old_database,
+        "SELECT new_id FROM port.link WHERE old_id IN (1600, 1601, 1602) ORDER BY old_id",
+    ) == [{"new_id": None}, {"new_id": None}, {"new_id": 1602}]
     assert _rows(
         old_database,
         "SELECT t.record FROM core.tagging t JOIN core.alias a ON a.record = t.tag "
@@ -644,8 +709,8 @@ def test_superseded_links_tags_and_names_merge_on_the_survivor(
         "AND value IN ('pc200', 'pc211', 'pc212') ORDER BY value",
     ) == [{"value": f"pc{piece}", "record": 200} for piece in (200, 211, 212)]
     output = capsys.readouterr().out
-    assert "duplicate links port-edge: 2" in output
-    assert "duplicate taggings: 2" in output
+    assert "left out links retired links: 2" in output
+    assert "left out taggings retired piece: 2" in output
     assert "duplicate names handle:" in output
 
 
@@ -779,8 +844,159 @@ def test_jobs_are_omitted_and_reported(
         old_database, "SELECT old_id, new_id FROM port.piece WHERE old_id = 901"
     ) == [{"old_id": 901, "new_id": None}]
     output = capsys.readouterr().out.lower()
-    assert "omitted things job: 1" in output
-    assert "omitted pieces job: 1" in output
+    assert "left out things job job: 1" in output
+    assert "left out pieces job job: 1" in output
+
+
+@pytest.mark.parametrize(
+    "reason, kind",
+    [
+        ("job", "job"),
+        ("agentlog", "agentlog"),
+        ("retired", "paper"),
+        ("metadata", "todo"),
+    ],
+)
+def test_each_thing_cut_excludes_all_dependents_with_its_reason(
+    old_database: str, capsys: pytest.CaptureFixture[str], reason: str, kind: str
+) -> None:
+    from precis.port.runner import Runner
+
+    with _connect(old_database) as connection, connection.transaction():
+        connection.execute(
+            "INSERT INTO kinds(slug, title) VALUES (%s, 'Cut fixture') ON CONFLICT DO NOTHING",
+            (kind,),
+        )
+        connection.execute(
+            "INSERT INTO refs(ref_id, kind, title, handle, code, meta, retired_at) "
+            "VALUES (1500, %s, 'Left behind', 'left-behind', 'left-code', %s, "
+            "CASE WHEN %s = 'retired' THEN '2026-02-01T00:00:00Z'::timestamptz END)",
+            (
+                kind,
+                Jsonb(
+                    "broken"
+                    if reason == "metadata"
+                    else {"pipeline": {"pending": True}}
+                ),
+                reason,
+            ),
+        )
+        connection.execute(
+            "INSERT INTO chunks(chunk_id, ref_id, ord, chunk_kind, text, handle, keywords, meta, accesses) "
+            "VALUES (1501, 1500, 0, 'paragraph', 'Left piece', 'left-piece', ARRAY['left'], '{\"no_index\":true}', 7)"
+        )
+        # A successor on another live thing must not rescue an excluded owner's piece.
+        connection.execute(
+            "INSERT INTO chunk_supersede(old_chunk_id, new_chunk_id, src_ref_id, dst_ref_id) VALUES (1501, 200, 1500, 1100)"
+        )
+        connection.execute(
+            "INSERT INTO ref_identifiers(id_kind, id_value, ref_id) VALUES ('cut-id', 'left-id', 1500)"
+        )
+        connection.execute(
+            "INSERT INTO identifier_schemes(scheme) VALUES ('cut-alias')"
+        )
+        connection.execute(
+            "INSERT INTO ref_aliases(scheme, value, ref_id) VALUES ('cut-alias', 'left-alias', 1500)"
+        )
+        connection.execute(
+            "INSERT INTO tags(tag_id, namespace, value) VALUES (1502, 'OPEN', 'cut:owner')"
+        )
+        connection.execute(
+            "INSERT INTO ref_tags(ref_id, tag_id, set_by) VALUES (1500, 1502, 'fixture-author')"
+        )
+        connection.execute(
+            "INSERT INTO chunk_tags(chunk_id, tag_id, set_by) VALUES (1501, 1502, 'fixture-author')"
+        )
+        connection.execute("INSERT INTO relations(slug) VALUES ('cut-edge')")
+        connection.execute(
+            "INSERT INTO links(link_id, src_ref_id, src_chunk_id, dst_ref_id, dst_chunk_id, relation, set_by) VALUES "
+            "(1503, 1100, NULL, 1500, NULL, 'cut-edge', 'fixture-author'), (1504, 1100, NULL, 1500, 1501, 'cut-edge', 'fixture-author'), "
+            "(1505, 1500, NULL, 1100, NULL, 'cut-edge', 'fixture-author'), (1506, 1500, 1501, 1100, NULL, 'cut-edge', 'fixture-author')"
+        )
+        connection.execute(
+            "INSERT INTO chunk_embeddings(chunk_id, embedder, vector, ref_id, kind) "
+            "VALUES (1501, 'bge-m3', array_fill(0.125::real, ARRAY[1024])::public.vector, 1500, %s)",
+            (kind,),
+        )
+        connection.execute(
+            "INSERT INTO ref_embeddings(ref_id, embedder, embedding) VALUES (1500, 'bge-m3', array_fill(0.125::real, ARRAY[1024])::public.vector)"
+        )
+        connection.execute(
+            "INSERT INTO chunk_summaries(chunk_id, summarizer, text) VALUES (1501, 'rake-lemma', 'Left summary')"
+        )
+        connection.execute(
+            "INSERT INTO chunk_blobs(chunk_id, bytes, mime, sha256, size_bytes) "
+            "VALUES (1501, convert_to('left bytes', 'UTF8'), 'image/png', encode(sha256(convert_to('left bytes', 'UTF8')), 'hex'), 10)"
+        )
+        connection.execute(
+            "INSERT INTO ref_reads(ref_id, n_agent, n_human) VALUES (1500, 2, 3)"
+        )
+        connection.execute(
+            "INSERT INTO ref_body_bytes(ref_id, body_bytes, computed_at) VALUES (1500, 10, '2026-02-01T00:00:00Z') ON CONFLICT (ref_id) DO UPDATE SET body_bytes = EXCLUDED.body_bytes"
+        )
+    before = _snapshot(old_database)
+    Runner().check(old_database)
+    count = 2 if reason == "job" else 1
+    assert (
+        f"planned left out things {reason} {kind}: {count}" in capsys.readouterr().out
+    )
+    _run(old_database)
+    assert _snapshot(old_database) == before
+    assert not _rows(
+        old_database,
+        "SELECT id FROM core.record WHERE id IN (1500,1501) OR retired_at IS NOT NULL",
+    )
+    assert _rows(old_database, "SELECT new_id FROM port.piece WHERE old_id = 1501") == [
+        {"new_id": None}
+    ]
+    assert not _rows(
+        old_database,
+        "SELECT value FROM core.alias WHERE value IN ('left-behind','left-code','left-piece','left-id','left-alias','pc1501')",
+    )
+    assert not _rows(old_database, "SELECT id FROM core.link WHERE type = 'cut-edge'")
+    assert not _rows(
+        old_database, "SELECT record FROM core.tagging WHERE record IN (1500,1501)"
+    )
+    assert not _rows(
+        old_database, "SELECT record FROM core.summary WHERE text = 'Left summary'"
+    )
+    assert not _rows(
+        old_database, "SELECT record FROM core.keyword WHERE terms @> ARRAY['left']"
+    )
+    assert not _rows(
+        old_database,
+        "SELECT hash FROM core.blob WHERE bytes = convert_to('left bytes','UTF8')",
+    )
+    assert not _rows(
+        old_database, "SELECT record FROM core.state WHERE record IN (1500,1501)"
+    )
+    assert not _rows(
+        old_database, "SELECT record FROM core.attention WHERE record IN (1500,1501)"
+    )
+    assert (
+        _rows(
+            old_database,
+            "SELECT reason FROM port.embedding_source WHERE old_id IN (1500,1501) ORDER BY source",
+        )
+        == [{"reason": reason}] * 2
+    )
+    output = capsys.readouterr().out
+    piece_count = 3 if reason == "retired" else count
+    for label in (
+        f"02 left out things {reason} {kind}: {count}",
+        f"03 left out pieces {reason} {kind}: {piece_count}",
+        f"04 left out links {reason} links: 4",
+        f"05 left out names {reason} thing_handle: 1",
+        f"06 left out taggings {reason} thing: 1",
+        f"06 left out taggings {reason} piece: 1",
+        f"07 left out blobs {reason} chunk_blobs: 1",
+        f"08 omitted summaries chunk_summaries {reason}: 1",
+        f"08 omitted keywords {reason}: 1",
+        f"09 left out read ledgers {reason} ref_reads: 1",
+    ):
+        assert label in output
+    Runner().status(old_database)
+    assert f"04 left out links {reason} links: 4" in capsys.readouterr().out
 
 
 def test_an_exported_design_keeps_its_record_and_of_its_pieces_only_fields(
@@ -804,8 +1020,8 @@ def test_an_exported_design_keeps_its_record_and_of_its_pieces_only_fields(
         {"old_id": 916, "new_id": 916},
     ]
     output = capsys.readouterr().out.lower()
-    assert "omitted pieces pcb: 1" in output
-    assert "omitted pieces se: 1" in output
+    assert "left out pieces exported_design pcb: 1" in output
+    assert "left out pieces exported_design se: 1" in output
 
 
 def test_a_design_kind_that_stays_keeps_its_record_and_every_piece(
@@ -1197,11 +1413,11 @@ def test_a_retired_chain_stops_at_a_live_thing_that_names_its_own_successor(
         old_database,
         "SELECT id, replaced_by, data->>'superseded_by' AS successor FROM core.record "
         "WHERE id IN (1106, 1108, 1109) ORDER BY id",
-    ) == [
-        {"id": 1106, "replaced_by": 1109, "successor": None},
-        {"id": 1108, "replaced_by": 1109, "successor": None},
-        {"id": 1109, "replaced_by": None, "successor": "me1101"},
-    ]
+    ) == [{"id": 1109, "replaced_by": None, "successor": "me1101"}]
+    assert _rows(
+        old_database,
+        "SELECT value, record FROM core.alias WHERE scheme = 'handle' AND value IN ('me1106','me1108') ORDER BY value",
+    ) == [{"value": f"me{old}", "record": 1109} for old in (1106, 1108)]
 
 
 def test_a_successor_written_as_a_handle_is_followed_and_a_remark_stays_in_data(
@@ -1226,11 +1442,11 @@ def test_a_successor_written_as_a_handle_is_followed_and_a_remark_stays_in_data(
             "SELECT id, replaced_by, data->>'superseded_by' FROM core.record "
             "WHERE id IN (1106, 1108, 1109) ORDER BY id"
         ).fetchall()
-    assert [tuple(row) for row in rows] == [
-        (1106, 1101, None),
-        (1108, 1101, None),
-        (1109, None, "empty cohort"),
-    ]
+    assert rows == []
+    assert _rows(
+        old_database,
+        "SELECT value, record FROM core.alias WHERE scheme = 'handle' AND value IN ('me1106','me1108','me1109') ORDER BY value",
+    ) == [{"value": f"me{old}", "record": 1101} for old in (1106, 1108)]
 
 
 def test_the_copy_keeps_whole_job_and_content_rows_when_modules_were_applied_first(

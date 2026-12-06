@@ -269,3 +269,35 @@ def test_every_blob_check_passes_and_a_second_run_changes_nothing_including_old_
     copied = _snapshot(blob_database, ("core", "port"))
     assert Runner().run(blob_database) == []
     assert _snapshot(blob_database, ("core", "port")) == copied
+
+
+def test_pdfs_owned_only_by_excluded_things_are_cut_but_live_shared_and_unowned_pdfs_stay(
+    blob_database: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with _connect(blob_database) as connection:
+        connection.execute(
+            "INSERT INTO pdfs(pdf_sha256,content_hash,page_count,size_bytes,storage_path) VALUES "
+            "(repeat('c',64),repeat('d',64),1,10,'archive/retired.pdf'), "
+            "(repeat('e',64),repeat('f',64),1,10,'archive/unowned.pdf')"
+        )
+        connection.execute(
+            "UPDATE refs SET pdf_sha256 = repeat('c',64) WHERE ref_id = 1106"
+        )
+        connection.execute(
+            "INSERT INTO refs(ref_id,kind,title,pdf_sha256,retired_at) "
+            "VALUES (1500,'paper','Shared retired owner',repeat('a',64),'2026-02-01T00:00:00Z')"
+        )
+    _run(blob_database)
+    assert _rows(
+        blob_database,
+        "SELECT reason FROM port.pdf_left_out WHERE pdf_sha256 = repeat('c',64)",
+    ) == [{"reason": "retired"}]
+    assert not _rows(
+        blob_database, "SELECT hash FROM core.blob WHERE path = 'archive/retired.pdf'"
+    )
+    assert _rows(
+        blob_database,
+        "SELECT path FROM core.blob WHERE media = 'application/pdf' ORDER BY path",
+    ) == [{"path": "archive/unowned.pdf"}, {"path": "corpus/paper.pdf"}]
+    assert "07 left out blobs retired pdfs: 1" in capsys.readouterr().out

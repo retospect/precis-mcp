@@ -17,6 +17,15 @@ def add_parser(sub: argparse._SubParsersAction) -> argparse.ArgumentParser:
         command.add_argument(
             "--database-url", default=None, help="Override PRECIS_DATABASE_URL."
         )
+        if name in ("check", "run"):
+            command.add_argument(
+                "--ignore-role",
+                action="append",
+                default=[],
+                metavar="ROLE",
+                help="Do not count sessions of this database role as another "
+                "session (a read-only monitor). Repeatable.",
+            )
         if name == "run":
             command.add_argument(
                 "--step",
@@ -30,7 +39,7 @@ def run(args: argparse.Namespace) -> None:
     """Print copy progress or refuse with an operator next step."""
     address = resolve_dsn(args.database_url)
     try:
-        runner = Runner()
+        runner = Runner(ignore_roles=getattr(args, "ignore_role", ()))
         if args.port_command == "check":
             runner.check(address)
             print("port: preconditions passed; nothing changed")

@@ -17,7 +17,13 @@ import pytest
 from psycopg.pq import DiagnosticField
 
 from precis.cli import port
-from precis.port.runner import PortError, Runner, StepStatus, _server_diagnostics
+from precis.port.runner import (
+    PortError,
+    Runner,
+    StepStatus,
+    _conninfo,
+    _server_diagnostics,
+)
 
 
 def _arguments(*words: str) -> argparse.Namespace:
@@ -50,6 +56,9 @@ def test_the_command_calls_the_runner_once_and_prints_its_result(
     status = StepStatus(3, "pieces", "a" * 64, finished, finished, 7)
 
     class Recorder:
+        def __init__(self, **options: Any) -> None:
+            pass
+
         def check(self, address: str) -> None:
             called.append(("check", address, None))
 
@@ -80,6 +89,9 @@ def test_an_operator_refusal_exits_unsuccessfully_with_the_next_step(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class RefusingRunner:
+        def __init__(self, **options: Any) -> None:
+            pass
+
         def check(self, address: str) -> None:
             raise PortError("Stop the service and retry precis port check.")
 
@@ -335,3 +347,96 @@ def test_status_names_pending_module_files_and_counts_kept_registry_rows(
     assert "migration job/0001_tables: pending" in output
     assert "registry rows kept with differences: 7" in output
     connection.execute.assert_any_call("SET TRANSACTION READ ONLY")
+
+
+def test_check_prints_the_step_one_decisions_without_writing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runner = Runner()
+    connection = MagicMock()
+    connection.transaction.side_effect = nullcontext
+    connection.execute.return_value.fetchall.return_value = [
+        ("job", "job", 4),
+        ("agentlog", "agentlog", 3),
+        ("retired", "memory", 2),
+        ("metadata", "todo", 1),
+    ]
+    monkeypatch.setattr(runner, "_connection", lambda _: nullcontext(connection))
+    monkeypatch.setattr(runner, "_check", lambda _: [])
+    runner.check("dbname=unused")
+    queries = [call.args[0] for call in connection.execute.call_args_list]
+    assert queries[0] == "SET TRANSACTION READ ONLY"
+    assert len(queries) == 2
+    assert queries[1].startswith("WITH left_out AS (SELECT ref_id, kind, reason")
+    assert "CREATE" not in queries[1]
+    assert capsys.readouterr().out.splitlines() == [
+        "planned left out things job job: 4",
+        "planned left out things agentlog agentlog: 3",
+        "planned left out things retired memory: 2",
+        "planned left out things metadata todo: 1",
+    ]
+
+
+def test_status_reprints_completed_step_reports(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from mcp_dispatch_pg import Runner as CoreRunner
+
+    runner = Runner()
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    step = runner.steps[0]
+    connection = MagicMock()
+    connection.transaction.side_effect = nullcontext
+    connection.execute.return_value.fetchall.return_value = [
+        (1, "left out things retired memory", 2)
+    ]
+    statuses = [StepStatus(step.step, step.name, step.checksum, now, now, 0)]
+    monkeypatch.setattr(runner, "_connection", lambda _: nullcontext(connection))
+    monkeypatch.setattr(runner, "_status", lambda _: statuses)
+    monkeypatch.setattr(runner, "_exists", lambda _, name: name == "port.report")
+    monkeypatch.setattr(CoreRunner, "status", lambda *args: [])
+    assert runner.status("dbname=unused") == statuses
+    connection.execute.assert_any_call(
+        "SELECT step, label, amount FROM port.report ORDER BY step, ordinal"
+    )
+    assert "01 left out things retired memory: 2" in capsys.readouterr().out
+
+
+def test_the_copy_adds_its_time_limits_and_keeps_the_options_the_operator_gave() -> (
+    None
+):
+    from psycopg.conninfo import conninfo_to_dict
+
+    plain = str(conninfo_to_dict(_conninfo("dbname=old"))["options"])
+    assert "statement_timeout" in plain and "lock_timeout" in plain
+    given = str(
+        conninfo_to_dict(_conninfo("dbname=old options='-c role=owner_role'"))[
+            "options"
+        ]
+    )
+    assert given.startswith(plain)
+    assert given.endswith("-c role=owner_role")
+
+
+def test_the_command_passes_each_named_role_to_the_runner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, Any] = {}
+
+    class Recorder:
+        def __init__(self, ignore_roles: Any = ()) -> None:
+            seen["roles"] = list(ignore_roles)
+
+        def check(self, address: str) -> None:
+            seen["address"] = address
+
+    monkeypatch.setattr(port, "Runner", Recorder)
+    monkeypatch.setattr(port, "resolve_dsn", lambda given: "dbname=old")
+    parser = argparse.ArgumentParser()
+    port.add_parser(parser.add_subparsers(dest="command"))
+    port.run(
+        parser.parse_args(
+            ["port", "check", "--ignore-role", "monitor", "--ignore-role", "probe"]
+        )
+    )
+    assert seen == {"roles": ["monitor", "probe"], "address": "dbname=old"}

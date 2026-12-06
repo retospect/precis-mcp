@@ -36,33 +36,65 @@ CREATE VIEW port.copied_record AS SELECT * FROM core.record r
 WHERE NOT EXISTS (SELECT 1 FROM port.initial_record i WHERE i.id = r.id);
 CREATE VIEW port.new_work AS TABLE core.work EXCEPT TABLE port.initial_work;
 CREATE VIEW port.new_event AS TABLE core.event EXCEPT TABLE port.initial_event;
-CREATE VIEW port.tag_source AS
+
+-- One ordered decision per thing, shared by every dependent copy and by
+-- the read-only preflight. The source remains the archive for every cut.
+CREATE TABLE port.left_out AS
+-- port:planned-things
+SELECT ref_id, kind, reason FROM (
+    SELECT ref_id, kind, CASE
+        WHEN kind = 'job' THEN 'job'
+        WHEN kind = 'agentlog' THEN 'agentlog'
+        WHEN retired_at IS NOT NULL THEN 'retired'
+        WHEN meta IS NOT NULL AND jsonb_typeof(meta) <> 'object' THEN 'metadata'
+    END AS reason FROM public.refs
+) classified WHERE reason IS NOT NULL;
+-- port:end-planned-things
+ALTER TABLE port.left_out ADD PRIMARY KEY(ref_id);
+CREATE VIEW port.thing_source AS
+SELECT r.* FROM public.refs r LEFT JOIN port.left_out x USING(ref_id) WHERE x.ref_id IS NULL;
+CREATE VIEW port.priority_source AS
+SELECT * FROM port.thing_source WHERE kind IN ('todo', 'gripe', 'quest') AND prio IS NOT NULL;
+
+-- Patterns match the full stored name, including OPEN/FLAG. Keeping that
+-- sentinel makes the OPEN-only rules exact even for a FLAG spelling alike.
+CREATE TABLE port.tag_cut(pattern text PRIMARY KEY, reason text NOT NULL);
+INSERT INTO port.tag_cut(pattern, reason) VALUES
+    ('^(?!OPEN:|FLAG:)[^:]*ATTEMPT:', 'attempt'),
+    ('^OPEN:attempt:', 'attempt'),
+    ('^OPEN:child-failed:', 'child-failed'),
+    -- "A worker has looked at this record" marks: the value tag beside a
+    -- CASCADE mark already says so, and a sweep position is state, not a tag.
+    ('^(?!OPEN:|FLAG:)[^:]*CASCADE:', 'marker'),
+    ('^(BIBMARK|CHASETRIG):', 'marker'),
+    -- One-off names: a tag that names one plan, topic, interest or cluster.
+    ('^OPEN:(plan|topic|interest|cluster):', 'one-off'),
+    -- A tag does not carry the id of a record, a job or a commit: a relation
+    -- to a record is a link.
+    ('^OPEN:(quest|release-main|rescue-sig|release-review-wait):', 'id'),
+    ('^OPEN:discovered-via:cite:', 'id');
+-- A name splits at its first colon into namespace and tag. Real data holds a
+-- namespace with an empty tag part ("thread:" on live memories): it becomes
+-- "<namespace>:unnamed". A name with nothing before its first colon (":") has
+-- no place in the new layout: NULL here, left out, and the tag step checks
+-- that nothing carried it.
+CREATE FUNCTION port.tag_full_name(namespace text, value text) RETURNS text
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE WHEN n = '' OR strpos(n, ':') = 1 THEN NULL
+                WHEN strpos(n, ':') = length(n) THEN n || 'unnamed' ELSE n END
+    FROM (SELECT CASE WHEN namespace IN ('OPEN', 'FLAG') THEN value
+                      ELSE namespace || ':' || value END) AS s(n)
+$$;
+CREATE VIEW port.tag_candidate AS
 SELECT 'tag'::text AS source, t.tag_id AS old_id,
-    CASE WHEN namespace IN ('OPEN', 'FLAG') THEN value ELSE namespace || ':' || value END COLLATE "C" AS name,
-    created_at FROM public.tags t
+    port.tag_full_name(namespace, value) COLLATE "C" AS name,
+    namespace || ':' || value AS stored_name, created_at FROM public.tags t
 UNION ALL
--- An embedding can outlive its tags row. Its tag identity is still kept;
--- vector, embedder, version and freshness belong to the derived-row copy.
-SELECT 'embedding', NULL::bigint,
-    CASE WHEN namespace IN ('OPEN', 'FLAG') THEN value ELSE namespace || ':' || value END,
+SELECT 'embedding', NULL::bigint, port.tag_full_name(namespace, value), namespace || ':' || value,
     embedded_at FROM public.tag_embeddings
 UNION ALL
-SELECT 'priority', NULL::bigint, 'PRIO:' || prio, min(created_at)
-FROM public.refs WHERE kind IN ('todo', 'gripe', 'quest') AND prio IS NOT NULL GROUP BY prio;
-
-INSERT INTO port.registry_kept(registry, slug, columns)
-SELECT registry, slug, columns FROM (
-SELECT 'tag namespace', n.namespace, ARRAY(
-    SELECT f.key FROM jsonb_each(jsonb_build_object('type', 'tag', 'title', n.namespace,
-        'data', jsonb_build_object('single', n.namespace IN ('STATUS', 'PRIO', 'alert-state')),
-        'created_at', n.created_at, 'created_by', 'unknown')) f
-    WHERE f.value IS DISTINCT FROM to_jsonb(r)->f.key ORDER BY f.key)
-FROM (SELECT split_part(name, ':', 1) AS namespace, min(created_at) AS created_at
-    FROM port.tag_source WHERE strpos(name, ':') > 0
-    GROUP BY split_part(name, ':', 1)) n
-JOIN core.alias a ON a.scheme = 'tag' AND a.value = n.namespace || ':'
-JOIN core.record r ON r.id = a.record
-) kept(registry, slug, columns) WHERE cardinality(columns) > 0;
+SELECT 'priority', NULL::bigint, 'PRIO:' || prio, 'PRIO:' || prio, min(created_at)
+FROM port.priority_source GROUP BY prio;
 
 CREATE TABLE port.type_map (
     source text NOT NULL,
@@ -121,9 +153,8 @@ CREATE FUNCTION port.successor_id(meta jsonb) RETURNS bigint LANGUAGE sql IMMUTA
     SELECT substring(meta->>'superseded_by' FROM '^[a-z]{0,4}([0-9]{1,18})$')::bigint
 $$;
 -- Live things can name scientific successors without being retirement redirects.
-CREATE FUNCTION port.ref_data(meta jsonb, retired_at timestamptz) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $$
-    SELECT nullif(meta - port.state_keys() - CASE WHEN retired_at IS NULL OR port.successor_id(meta) IS NULL
-        THEN '{}'::text[] ELSE ARRAY['superseded_by'] END, '{}'::jsonb)
+CREATE FUNCTION port.ref_data(meta jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $$
+    SELECT nullif(meta - port.state_keys(), '{}'::jsonb)
 $$;
 CREATE FUNCTION port.chunk_data(meta jsonb, blocks bigint[], sections text[], first_page integer, last_page integer)
 RETURNS jsonb LANGUAGE sql IMMUTABLE AS $$
@@ -300,31 +331,71 @@ INSERT INTO pg_temp.port_embedder(name, dim)
 SELECT name, dim FROM public.embedders;
 SELECT port.keep_registry('core.embedder', 'name', 'pg_temp.port_embedder');
 
--- Every thing but a job keeps its number, so links and names from other
--- kinds still resolve. A pcb or se design's content is carried by its own
--- package's export: only its record is copied, and of the rows under it
--- only fields, which other kinds read by content address.
-CREATE VIEW port.thing_source AS
-SELECT * FROM public.refs WHERE kind <> 'job';
-
+-- Piece decisions live beside the thing cuts. Aliases retain addresses,
+-- while reason prevents their historical dependents entering the live copy.
 CREATE VIEW port.chunk_source AS
-SELECT c.*, r.kind AS root_type, m.new_type,
-    CASE WHEN r.kind = 'job' THEN 'skipped'
+SELECT c.*, r.kind AS root_type, m.new_type, k.is_card,
+    coalesce(x.reason, CASE WHEN c.retired_at IS NOT NULL THEN 'retired'
+        WHEN r.kind IN ('pcb','se') AND c.chunk_kind <> 'field' THEN 'exported_design' END) AS reason,
+    CASE WHEN x.ref_id IS NOT NULL THEN 'skipped'
          WHEN r.kind IN ('pcb','se') AND c.chunk_kind <> 'field' THEN 'skipped'
+         WHEN c.retired_at IS NOT NULL THEN CASE
+             WHEN r.kind IN ('memory','todo','gripe','finding')
+               AND c.chunk_kind IN ('memory_body','todo_body','gripe_body','finding_body','fc_claim','fc_evidence')
+             THEN 'alias' ELSE 'skipped' END
          WHEN k.is_card THEN 'summary'
          WHEN (r.kind = 'memory' AND c.chunk_kind = 'memory_body')
            OR (r.kind = 'todo' AND c.chunk_kind = 'todo_body')
            OR (r.kind = 'gripe' AND c.chunk_kind = 'gripe_body')
            OR (r.kind = 'finding' AND c.chunk_kind IN ('finding_body','fc_claim','fc_evidence'))
-         THEN CASE WHEN c.retired_at IS NULL OR c.retired_at IS NOT DISTINCT FROM r.retired_at
-                   THEN 'folded' ELSE 'alias' END
+         THEN 'folded'
          WHEN r.kind IN ('memory','todo','gripe','finding')
            AND c.chunk_kind IN ('memory_body','todo_body','gripe_body','finding_body','fc_claim','fc_evidence')
          THEN 'alias'
          ELSE 'record' END AS destination
 FROM public.chunks c JOIN public.refs r USING(ref_id)
+LEFT JOIN port.left_out x USING(ref_id)
 JOIN public.chunk_kinds k ON k.slug = c.chunk_kind
 JOIN port.type_map m ON m.source = 'piece' AND m.old_type = c.chunk_kind;
+
+-- A used name has at least one carrier that will be copied, before tag
+-- cardinality/deduplication. Retired/superseded piece carriers do not count.
+CREATE TABLE port.tag_used AS
+SELECT DISTINCT name FROM (
+    SELECT port.tag_full_name(t.namespace, t.value) AS name
+    FROM public.ref_tags rt JOIN port.thing_source r USING(ref_id) JOIN public.tags t USING(tag_id)
+    UNION
+    SELECT port.tag_full_name(t.namespace, t.value)
+    FROM public.chunk_tags ct JOIN port.chunk_source c USING(chunk_id) JOIN public.tags t USING(tag_id)
+    WHERE c.reason IS NULL AND NOT EXISTS (
+        SELECT 1 FROM public.chunk_supersede s WHERE s.old_chunk_id = c.chunk_id)
+    UNION
+    SELECT name FROM port.tag_candidate WHERE source = 'priority'
+) used WHERE name IS NOT NULL;
+ALTER TABLE port.tag_used ADD PRIMARY KEY(name);
+CREATE TABLE port.tag_decision AS
+SELECT c.*, coalesce(cut.reason, CASE WHEN u.name IS NULL THEN 'unused' END) AS reason
+FROM port.tag_candidate c LEFT JOIN port.tag_used u USING(name)
+LEFT JOIN LATERAL (SELECT reason FROM port.tag_cut WHERE c.stored_name ~ pattern
+    ORDER BY pattern COLLATE "C" LIMIT 1) cut ON true;
+CREATE INDEX tag_decision_old_id_idx ON port.tag_decision(old_id) WHERE source = 'tag';
+CREATE INDEX tag_decision_stored_name_idx ON port.tag_decision(stored_name);
+CREATE VIEW port.tag_source AS
+SELECT source, old_id, name, created_at FROM port.tag_decision WHERE reason IS NULL;
+
+INSERT INTO port.registry_kept(registry, slug, columns)
+SELECT registry, slug, columns FROM (
+SELECT 'tag namespace', n.namespace, ARRAY(
+    SELECT f.key FROM jsonb_each(jsonb_build_object('type', 'tag', 'title', n.namespace,
+        'data', jsonb_build_object('single', n.namespace IN ('STATUS', 'PRIO', 'alert-state')),
+        'created_at', n.created_at, 'created_by', 'unknown')) f
+    WHERE f.value IS DISTINCT FROM to_jsonb(r)->f.key ORDER BY f.key)
+FROM (SELECT split_part(name, ':', 1) AS namespace, min(created_at) AS created_at
+    FROM port.tag_source WHERE strpos(name, ':') > 0
+    GROUP BY split_part(name, ':', 1)) n
+JOIN core.alias a ON a.scheme = 'tag' AND a.value = n.namespace || ':'
+JOIN core.record r ON r.id = a.record
+) kept(registry, slug, columns) WHERE cardinality(columns) > 0;
 
 CREATE VIEW port.body AS
 SELECT ref_id, string_agg(text, E'\n\n' ORDER BY ord, chunk_id) AS text,
@@ -363,4 +434,8 @@ SELECT id FROM port.copied_record;
 SELECT 'actors'::text, count(*) FROM core.actor
 UNION ALL SELECT 'types', count(*) FROM core.type
 UNION ALL SELECT 'link types', count(*) FROM core.link_type
-UNION ALL SELECT 'embedders', count(*) FROM core.embedder;
+UNION ALL SELECT 'embedders', count(*) FROM core.embedder
+UNION ALL SELECT 'left out things ' || reason || ' ' || kind, count(*)
+    FROM port.left_out GROUP BY reason, kind
+UNION ALL SELECT 'left out tags ' || reason, count(*) FROM port.tag_decision
+    WHERE source = 'tag' AND reason IS NOT NULL GROUP BY reason;

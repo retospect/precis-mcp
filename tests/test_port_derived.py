@@ -7,6 +7,7 @@ from decimal import Decimal
 
 import pytest
 
+from precis.port.runner import Runner
 from tests.test_port_copy import (
     _connect,
     _rows,
@@ -198,6 +199,140 @@ def test_ref_and_claim_vectors_keep_distinct_parts_without_inventing_freshness(
     ) == [{"part": "claim", "stale": True}, {"part": "title", "stale": True}]
 
 
+def _assert_tag_vector(address: str, name: str, value: float) -> None:
+    assert _rows(
+        address,
+        "SELECT e.part, e.embedder, e.vector::real[] AS vector "
+        "FROM core.alias a JOIN core.record r ON r.id = a.record AND r.type = 'tag' "
+        "JOIN core.embedding e ON e.record = r.id "
+        "WHERE a.scheme = 'tag' AND a.value = %s",
+        (name,),
+    ) == [{"part": "tag", "embedder": "bge-m3", "vector": [value] * 1024}]
+    assert _rows(
+        address,
+        "SELECT s.reason FROM port.embedding_source s "
+        "JOIN core.alias a ON a.record = s.record "
+        "WHERE s.source = 'tag_embeddings' AND a.scheme = 'tag' AND a.value = %s",
+        (name,),
+    ) == [{"reason": None}]
+
+
+def test_an_open_tag_vector_uses_the_value_as_its_full_name(
+    derived_database: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with _connect(derived_database) as connection, connection.transaction():
+        connection.execute(
+            "INSERT INTO tags(namespace, value) VALUES ('OPEN', 'source:bbc')"
+        )
+        connection.execute(
+            "INSERT INTO ref_tags(ref_id,tag_id,set_by) SELECT 1100,tag_id,'fixture-author' FROM tags WHERE namespace = 'OPEN' AND value = 'source:bbc'"
+        )
+        connection.execute(
+            "INSERT INTO tag_embeddings(namespace, value, embedder, vector) "
+            "VALUES ('OPEN', 'source:bbc', 'bge-m3', array_fill(0.125::real, ARRAY[1024])::public.vector)"
+        )
+    _run(derived_database)
+    _assert_tag_vector(derived_database, "source:bbc", 0.125)
+    assert "08 omitted vectors tag_embeddings" not in capsys.readouterr().out
+
+
+def test_a_fixed_namespace_tag_vector_uses_the_namespace_and_value(
+    derived_database: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # old_database already includes the STATUS/open tag.
+    with _connect(derived_database) as connection:
+        connection.execute(
+            "INSERT INTO tag_embeddings(namespace, value, embedder, vector) "
+            "VALUES ('STATUS', 'open', 'bge-m3', array_fill(0.25::real, ARRAY[1024])::public.vector)"
+        )
+    _run(derived_database)
+    _assert_tag_vector(derived_database, "STATUS:open", 0.25)
+    assert "08 omitted vectors tag_embeddings" not in capsys.readouterr().out
+
+
+def test_an_empty_tag_part_vector_arrives_on_the_unnamed_tag(
+    derived_database: str,
+) -> None:
+    with _connect(derived_database) as connection, connection.transaction():
+        connection.execute(
+            "INSERT INTO tags(namespace, value) VALUES ('OPEN', 'thread:')"
+        )
+        connection.execute(
+            "INSERT INTO ref_tags(ref_id,tag_id,set_by) SELECT 1100,tag_id,'fixture-author' FROM tags WHERE namespace = 'OPEN' AND value = 'thread:'"
+        )
+        connection.execute(
+            "INSERT INTO tag_embeddings(namespace, value, embedder, vector) "
+            "VALUES ('OPEN', 'thread:', 'bge-m3', array_fill(0.375::real, ARRAY[1024])::public.vector)"
+        )
+    _run(derived_database)
+    _assert_tag_vector(derived_database, "thread:unnamed", 0.375)
+
+
+def test_a_tag_vector_without_a_usable_name_is_omitted_and_count_checks_pass(
+    derived_database: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with _connect(derived_database) as connection, connection.transaction():
+        connection.execute("INSERT INTO tags(namespace, value) VALUES ('OPEN', ':')")
+        connection.execute(
+            "INSERT INTO tag_embeddings(namespace, value, embedder, vector) "
+            "VALUES ('OPEN', ':', 'bge-m3', array_fill(0.5::real, ARRAY[1024])::public.vector)"
+        )
+    _run(derived_database)
+    assert _rows(
+        derived_database,
+        "SELECT s.record, s.reason FROM port.embedding_source s "
+        "JOIN public.tags t ON t.tag_id = s.old_id "
+        "WHERE s.source = 'tag_embeddings' AND t.namespace = 'OPEN' AND t.value = ':'",
+    ) == [{"record": None, "reason": "unused"}]
+    assert not _rows(
+        derived_database, "SELECT record FROM core.embedding WHERE part = 'tag'"
+    )
+    assert "08 omitted vectors tag_embeddings unused: 1" in capsys.readouterr().out
+    for name, query in next(s for s in Runner().steps if s.step == 8).checks:
+        assert _rows(derived_database, query) == [], name
+
+
+def test_a_vector_without_a_tag_row_or_carrier_is_left_out_as_unused(
+    derived_database: str,
+) -> None:
+    with _connect(derived_database) as connection:
+        connection.execute(
+            "INSERT INTO tag_embeddings(namespace, value, embedder, vector) "
+            "VALUES ('OPEN', 'source:orphan', 'bge-m3', array_fill(0.625::real, ARRAY[1024])::public.vector)"
+        )
+    assert not _rows(
+        derived_database,
+        "SELECT tag_id FROM tags WHERE namespace = 'OPEN' AND value = 'source:orphan'",
+    )
+    runner = Runner()
+    for number in range(1, 8):
+        runner.run(derived_database, step=number)
+    # A vector alone is not a carrier of its tag.
+    assert (
+        _rows(
+            derived_database,
+            "SELECT r.type, r.title FROM core.alias a JOIN core.record r ON r.id = a.record "
+            "JOIN port.tag_source s ON s.name = a.value AND s.source = 'embedding' "
+            "WHERE a.scheme = 'tag' AND a.value = 'source:orphan' AND s.old_id IS NULL",
+        )
+        == []
+    )
+    # The vector is keyed by its old (namespace, value), not by a tag number.
+    runner.run(derived_database, step=8)
+    assert (
+        _rows(
+            derived_database,
+            "SELECT e.part, e.embedder FROM core.embedding e JOIN core.alias a "
+            "ON a.record = e.record WHERE a.scheme = 'tag' AND a.value = 'source:orphan'",
+        )
+        == []
+    )
+    assert _rows(
+        derived_database,
+        "SELECT reason FROM port.embedding_source WHERE source = 'tag_embeddings' AND old_key = 'OPEN' || chr(31) || 'source:orphan'",
+    ) == [{"reason": "unused"}]
+
+
 def test_retired_failed_and_job_results_are_omitted_and_reported_without_work_or_vector_indexes(
     derived_database: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -284,8 +419,6 @@ def test_aliased_piece_results_are_omitted_and_counted_as_retired(
 def test_every_derived_check_passes_without_changing_old_rows_or_repeating_results(
     derived_database: str,
 ) -> None:
-    from precis.port.runner import Runner
-
     before = _snapshot(derived_database)
     _run(derived_database)
     assert _snapshot(derived_database) == before

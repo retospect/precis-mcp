@@ -157,6 +157,11 @@ as SQL and shipped in the package as a command, run with the service
 stopped. Take a backup first. The old tables are kept aside until the
 operator chooses to drop them.
 
+Run the copy as the database role that owns the old tables; `precis port
+check` refuses any other role and any other connected session. A read-only
+monitoring session may stay connected when its role is named with
+`--ignore-role`.
+
 The `pcb` and `se` tables are not copied into the new layout. Export every
 design to files first, including retired designs. The export commands are
 `precis pcb export-files --root DIR` and
@@ -168,10 +173,29 @@ their reports for incomplete exports before proceeding.
 `precis-pcb` 0.2.0 adds the exporter and the files; the kind `pcb` it
 serves still reads and writes the database, as 0.1.0 does.
 
-The plan carries over todos, gripes, quests and all other content except
-job history. This section is replaced by the real steps in the release
+The copy starts with live content: jobs, agentlogs, retired things and
+things whose non-NULL metadata is not a JSON object are left out, with all
+their dependent data. Retired pieces are left out too. A retired handle
+survives only as an alias when its successor walk reaches live copied content;
+its links and taggings do not move. The old tables keep everything omitted
+for inspection or re-filing. This section is replaced by the real steps in the release
 that ships the migration.
 History from before the port is read from the old tables; `get(view=history)` starts at the port.
+
+**What the copy changes in your data.** Retry marks (old namespaces ending
+in `ATTEMPT` and OPEN `attempt:` prefixes), OPEN `child-failed:` tags and
+tags with no copied carrier are omitted with their taggings and vectors:
+derived work is regenerated and jobs are not copied. Also omitted: "a worker has
+looked at this" marks (namespaces ending in `CASCADE`, `BIBMARK`, `CHASETRIG`), one-off
+names (OPEN `plan:`, `topic:`, `interest:`, `cluster:`) and tags that carry an id (OPEN
+`quest:`, `release-main:`, `rescue-sig:`, `release-review-wait:`, `discovered-via:cite:`);
+a relation to a record is a link, not a tag. `precis port check`
+previews the thing cuts by reason and kind before writing; each step and
+`precis port status` report the omitted rows. Counts remain exact.
+Tags with an empty tag part, such as `thread:`, become
+`thread:unnamed` and keep their taggings. Names with nothing before their
+first colon, such as `:`, are left out only when unused; if anything carries
+one, the copy stops for repair. The old tables keep their original values.
 
 A cancel of a job that waits (for a time, for its children, for a tag, or
 parked) ends the job at once after the port. Before it, the job stays

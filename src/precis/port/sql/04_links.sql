@@ -9,6 +9,7 @@ WITH endpoints AS (
     SELECT l.link_id AS old_id, l.relation AS old_type, m.new_type AS type,
         CASE WHEN l.src_chunk_id IS NULL THEN source.id ELSE sp.new_id END AS source,
         CASE WHEN l.dst_chunk_id IS NULL THEN target.id ELSE dp.new_id END AS target,
+        coalesce(sx.reason, dx.reason, px.reason, qx.reason) AS cut_reason,
         m.reverse, l.meta AS note, l.created_at,
         coalesce(nullif(btrim(l.set_by), ''), 'unknown') AS created_by
     FROM public.links l
@@ -17,6 +18,10 @@ WITH endpoints AS (
     LEFT JOIN core.record target ON target.id = l.dst_ref_id
     LEFT JOIN port.piece sp ON sp.old_id = l.src_chunk_id
     LEFT JOIN port.piece dp ON dp.old_id = l.dst_chunk_id
+    LEFT JOIN port.left_out sx ON sx.ref_id = l.src_ref_id
+    LEFT JOIN port.left_out dx ON dx.ref_id = l.dst_ref_id
+    LEFT JOIN port.piece_left_out px ON px.old_id = l.src_chunk_id
+    LEFT JOIN port.piece_left_out qx ON qx.old_id = l.dst_chunk_id
 ), directed AS (
     SELECT e.*, CASE WHEN reverse THEN target ELSE source END AS first,
         CASE WHEN reverse THEN source ELSE target END AS second FROM endpoints e
@@ -26,7 +31,8 @@ SELECT d.old_id, d.old_type, d.type,
     CASE WHEN t.symmetrical THEN greatest(first, second) ELSE second END AS dst,
     d.note, d.created_at, d.created_by,
     -- least/greatest ignore NULL, so exclusions must be explicit.
-    first IS NULL OR second IS NULL AS omitted
+    cut_reason IS NOT NULL OR first IS NULL OR second IS NULL AS omitted,
+    coalesce(cut_reason, CASE WHEN first IS NULL OR second IS NULL THEN 'missing_endpoint' END) AS reason
 FROM directed d JOIN core.link_type t ON t.slug = d.type;
 
 CREATE VIEW port.link_expected AS
@@ -69,10 +75,16 @@ SELECT l.id FROM core.link l JOIN core.link_type t ON t.slug = l.type
 WHERE t.inverse IS NOT NULL OR (t.symmetrical AND l.src > l.dst)
 OR l.dst IS NULL OR l.dst_name IS NOT NULL;
 -- port:check endpoint_types
+-- The old registry limited an end by the kind of the thing that owned it, so
+-- a piece meets a limit through its root (real data: a paragraph of a paper
+-- corroborates a finding).
 SELECT l.id FROM core.link l JOIN core.link_type t ON t.slug = l.type
 JOIN core.record s ON s.id = l.src JOIN core.record d ON d.id = l.dst
-WHERE (t.src_types IS NOT NULL AND (s.type = ANY(t.src_types)) IS NOT TRUE)
-OR (t.dst_types IS NOT NULL AND (d.type = ANY(t.dst_types)) IS NOT TRUE);
+LEFT JOIN core.record sroot ON sroot.id = s.root LEFT JOIN core.record droot ON droot.id = d.root
+WHERE (t.src_types IS NOT NULL AND (s.type = ANY(t.src_types)) IS NOT TRUE
+        AND (sroot.type = ANY(t.src_types)) IS NOT TRUE)
+OR (t.dst_types IS NOT NULL AND (d.type = ANY(t.dst_types)) IS NOT TRUE
+        AND (droot.type = ANY(t.dst_types)) IS NOT TRUE);
 -- port:check single
 SELECT l.src, l.type, array_agg(l.id ORDER BY l.id) FROM core.link l
 JOIN core.link_type t ON t.slug = l.type WHERE t.single
@@ -93,5 +105,7 @@ SELECT record FROM port.new_work UNION ALL SELECT record FROM port.new_event;
 -- port:report
 SELECT 'links ' || type, count(*) FROM core.link GROUP BY type
 UNION ALL SELECT 'omitted links ' || old_type, count(*) FROM port.link_source WHERE omitted GROUP BY old_type
+UNION ALL SELECT 'left out links ' || reason || ' links', count(*)
+    FROM port.link_source WHERE reason IS NOT NULL GROUP BY reason
 UNION ALL SELECT 'duplicate links ' || type, count(*) - count(DISTINCT (src, dst))
 FROM port.link_source WHERE NOT omitted GROUP BY type;

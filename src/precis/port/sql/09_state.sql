@@ -5,7 +5,7 @@ LOCK TABLE public.refs, public.chunks, public.ref_reads, public.ref_body_bytes I
 
 CREATE TABLE port.state_source AS
 SELECT r.id AS record, v.key, v.value, t.updated_at
-FROM public.refs t JOIN core.record r ON r.id = t.ref_id AND t.kind <> 'job'
+FROM port.thing_source t JOIN core.record r ON r.id = t.ref_id
 CROSS JOIN LATERAL (VALUES
     ('core.updated_at', to_jsonb(t.updated_at)),
     ('core.auto_refresh_days', to_jsonb(t.auto_refresh_days)),
@@ -27,23 +27,26 @@ SELECT r.id, CASE
     WHEN k.key IN ('pipeline','dispatch','halt','breaker','llm_tier','llm_band_claimed_at',
         'llm_band_failures','last_parked_at','unpark_attempts') THEN 'factory.'
     ELSE 'core.' END || k.key, k.value, t.updated_at
-FROM public.refs t JOIN core.record r ON r.id = t.ref_id AND t.kind <> 'job'
+FROM port.thing_source t JOIN core.record r ON r.id = t.ref_id
 CROSS JOIN LATERAL jsonb_each(t.meta) k WHERE k.key = ANY(port.state_keys())
 UNION ALL
 SELECT p.new_id, 'derive.keywords_meta.' || c.chunk_id, c.keywords_meta,
     coalesce(r.edited_at, c.created_at)
 FROM public.chunks c JOIN port.piece p ON p.old_id = c.chunk_id
-JOIN core.record r ON r.id = p.new_id WHERE c.keywords_meta IS NOT NULL
+JOIN core.record r ON r.id = p.new_id LEFT JOIN port.piece_left_out x ON x.old_id = c.chunk_id
+WHERE c.keywords_meta IS NOT NULL AND x.old_id IS NULL
 UNION ALL
 SELECT p.new_id, 'derive.numerics.' || c.chunk_id, to_jsonb(c.numerics),
     coalesce(r.edited_at, c.created_at)
 FROM public.chunks c JOIN port.piece p ON p.old_id = c.chunk_id
-JOIN core.record r ON r.id = p.new_id WHERE cardinality(c.numerics) > 0
+JOIN core.record r ON r.id = p.new_id LEFT JOIN port.piece_left_out x ON x.old_id = c.chunk_id
+WHERE cardinality(c.numerics) > 0 AND x.old_id IS NULL
 UNION ALL
 SELECT p.new_id, 'search.legacy_no_index.' || c.chunk_id, c.meta->'no_index',
     coalesce(r.edited_at, c.created_at)
 FROM public.chunks c JOIN port.piece p ON p.old_id = c.chunk_id
-JOIN core.record r ON r.id = p.new_id WHERE c.meta ? 'no_index'
+JOIN core.record r ON r.id = p.new_id LEFT JOIN port.piece_left_out x ON x.old_id = c.chunk_id
+WHERE c.meta ? 'no_index' AND x.old_id IS NULL
 UNION ALL
 SELECT p.new_id, 'search.no_index', to_jsonb(bool_or(c.meta->'no_index' = 'true'::jsonb)),
     max(coalesce(r.edited_at, c.created_at))
@@ -79,12 +82,13 @@ FROM (
         CASE WHEN c.accesses > 0 THEN c.last_seen END AS read_at,
         c.last_seen AS seen_at, c.last_dreamt AS dreamt_at, c.last_watched AS watched_at,
         NULL::timestamptz AS recalled_at
-    FROM public.chunks c JOIN port.piece p ON p.old_id = c.chunk_id WHERE p.new_id IS NOT NULL
+    FROM public.chunks c JOIN port.piece p ON p.old_id = c.chunk_id
+    LEFT JOIN port.piece_left_out x ON x.old_id = c.chunk_id WHERE p.new_id IS NOT NULL AND x.old_id IS NULL
     UNION ALL
     SELECT r.id, coalesce(b.n_agent, 0) + coalesce(b.n_human, 0),
         greatest(t.last_viewed_at, b.last_agent_at, b.last_human_at),
         NULL, NULL, NULL, t.last_recalled_at
-    FROM public.refs t JOIN core.record r ON r.id = t.ref_id AND t.kind <> 'job'
+    FROM port.thing_source t JOIN core.record r ON r.id = t.ref_id
     LEFT JOIN public.ref_reads b ON b.ref_id = t.ref_id
     WHERE b.ref_id IS NOT NULL OR t.last_viewed_at IS NOT NULL OR t.last_recalled_at IS NOT NULL
 ) sources GROUP BY record;
@@ -101,12 +105,13 @@ WHERE s.record IS NULL OR e.record IS NULL OR s.value IS DISTINCT FROM e.value
 SELECT 1 WHERE (SELECT count(*) FROM port.state_source) <>
     (SELECT coalesce(sum(4 + (auto_refresh_days IS NOT NULL)::integer + (refreshed_at IS NOT NULL)::integer
         + (human_verified_at IS NOT NULL)::integer + (human_verified_by IS NOT NULL)::integer
-        + (human_verified_note IS NOT NULL)::integer), 0) FROM public.refs WHERE kind <> 'job')
-    + (SELECT count(*) FROM public.refs r CROSS JOIN LATERAL jsonb_each(r.meta) k
-       WHERE r.kind <> 'job' AND k.key = ANY(port.state_keys()))
+        + (human_verified_note IS NOT NULL)::integer), 0) FROM port.thing_source)
+    + (SELECT count(*) FROM port.thing_source r CROSS JOIN LATERAL jsonb_each(r.meta) k
+       WHERE k.key = ANY(port.state_keys()))
     + (SELECT coalesce(sum((c.keywords_meta IS NOT NULL)::integer + (cardinality(c.numerics) > 0)::integer
         + (c.meta ? 'no_index')::integer), 0) FROM public.chunks c
-        JOIN port.piece p ON p.old_id = c.chunk_id WHERE p.new_id IS NOT NULL)
+        JOIN port.piece p ON p.old_id = c.chunk_id LEFT JOIN port.piece_left_out x ON x.old_id = c.chunk_id
+        WHERE p.new_id IS NOT NULL AND x.old_id IS NULL)
     + (SELECT count(DISTINCT p.new_id) FROM public.chunks c JOIN port.piece p ON p.old_id = c.chunk_id
        WHERE c.meta ? 'no_index' AND p.destination IN ('record','folded'))
     + (SELECT count(*) FROM public.ref_body_bytes b JOIN port.thing_source t USING(ref_id))
@@ -126,7 +131,8 @@ WHERE r.id IS NULL OR a.reads < 0;
 -- port:check attention_totals
 SELECT 1 WHERE (SELECT coalesce(sum(reads), 0) FROM core.attention) <>
     (SELECT coalesce(sum(c.accesses::bigint), 0) FROM public.chunks c
-        JOIN port.piece p ON p.old_id = c.chunk_id WHERE p.new_id IS NOT NULL)
+        JOIN port.piece p ON p.old_id = c.chunk_id LEFT JOIN port.piece_left_out x ON x.old_id = c.chunk_id
+        WHERE p.new_id IS NOT NULL AND x.old_id IS NULL)
     + (SELECT coalesce(sum(b.n_agent + b.n_human), 0) FROM public.ref_reads b JOIN port.thing_source t USING(ref_id));
 -- port:check no_work_or_events
 SELECT record FROM port.new_work UNION ALL SELECT record FROM port.new_event;
@@ -135,14 +141,14 @@ SELECT id FROM core.event WHERE event LIKE 'legacy.%';
 -- port:report
 SELECT 'state ' || key, count(*) FROM core.state GROUP BY key
 UNION ALL SELECT 'attention records', count(*) FROM core.attention
-UNION ALL SELECT 'omitted state things ' || kind, count(*) FROM public.refs WHERE kind = 'job' GROUP BY kind
-UNION ALL SELECT 'omitted attention pieces ' || t.kind, count(*) FROM public.chunks c
-    JOIN public.refs t USING(ref_id) JOIN port.piece p ON p.old_id = c.chunk_id
-    WHERE p.new_id IS NULL GROUP BY t.kind
-UNION ALL SELECT 'omitted state pieces ' || t.kind, count(*) FROM public.chunks c
-    JOIN public.refs t USING(ref_id) JOIN port.piece p ON p.old_id = c.chunk_id
-    WHERE p.new_id IS NULL AND (c.keywords_meta IS NOT NULL OR cardinality(c.numerics) > 0 OR c.meta ? 'no_index') GROUP BY t.kind
-UNION ALL SELECT 'omitted read ledgers ' || t.kind, count(*) FROM public.ref_reads b
-    JOIN public.refs t USING(ref_id) WHERE t.kind = 'job' GROUP BY t.kind
-UNION ALL SELECT 'omitted body-size ledgers ' || t.kind, count(*) FROM public.ref_body_bytes b
-    JOIN public.refs t USING(ref_id) WHERE t.kind = 'job' GROUP BY t.kind;
+UNION ALL SELECT 'left out state things ' || reason || ' ' || kind, count(*) FROM port.left_out GROUP BY reason, kind
+UNION ALL SELECT 'left out attention pieces ' || x.reason || ' chunks', count(*) FROM public.chunks c
+    JOIN port.piece_left_out x ON x.old_id = c.chunk_id GROUP BY x.reason
+UNION ALL SELECT 'left out piece state keys ' || x.reason || ' chunks',
+    sum((c.keywords_meta IS NOT NULL)::integer + (cardinality(c.numerics) > 0)::integer
+        + (c.meta ? 'no_index')::integer)
+    FROM public.chunks c JOIN port.piece_left_out x ON x.old_id = c.chunk_id GROUP BY x.reason
+UNION ALL SELECT 'left out read ledgers ' || x.reason || ' ref_reads', count(*) FROM public.ref_reads b
+    JOIN port.left_out x USING(ref_id) GROUP BY x.reason
+UNION ALL SELECT 'left out body-size ledgers ' || x.reason || ' ref_body_bytes', count(*) FROM public.ref_body_bytes b
+    JOIN port.left_out x USING(ref_id) GROUP BY x.reason;

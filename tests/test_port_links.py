@@ -130,7 +130,7 @@ def test_a_link_whose_source_is_a_piece_uses_the_piece_map(
     ) == [{"src": target, "dst": 1101}]
 
 
-def test_a_link_to_a_superseded_piece_uses_its_terminal_alias_without_a_version(
+def test_a_link_to_a_retired_piece_stays_in_source_while_its_handle_alias_survives(
     linked_database: str,
 ) -> None:
     with _connect(linked_database) as connection:
@@ -140,12 +140,18 @@ def test_a_link_to_a_superseded_piece_uses_its_terminal_alias_without_a_version(
             "VALUES (1300, 1101, 1100, 211, 'copy-piece', 'fixture-author')"
         )
     _run(linked_database)
+    assert (
+        _rows(
+            linked_database,
+            "SELECT l.src, l.dst, r.version FROM core.link l "
+            "JOIN core.record r ON r.id = l.dst "
+            "WHERE l.type = 'copy-piece' AND l.dst = 200",
+        )
+        == []
+    )
     assert _rows(
-        linked_database,
-        "SELECT l.src, l.dst, r.version FROM core.link l "
-        "JOIN core.record r ON r.id = l.dst "
-        "WHERE l.type = 'copy-piece' AND l.dst = 200",
-    ) == [{"src": 1101, "dst": 200, "version": False}]
+        linked_database, "SELECT reason FROM port.link_source WHERE old_id = 1300"
+    ) == [{"reason": "retired"}]
     assert _rows(
         linked_database,
         "SELECT new_id, destination FROM port.piece WHERE old_id = 211",
@@ -224,6 +230,54 @@ def test_a_cycle_in_an_acyclic_link_type_stops_the_copy(
     with pytest.raises(PortError, match="cycle"):
         _run(linked_database)
     assert not _rows(linked_database, "SELECT id FROM core.link")
+
+
+@pytest.mark.parametrize(
+    "piece_kind, copied_type",
+    [("paragraph", "paragraph"), ("table", "table"), ("figure", "figure_piece")],
+)
+def test_a_piece_meets_a_link_endpoint_limit_through_its_root(
+    old_database: str, piece_kind: str, copied_type: str
+) -> None:
+    with _connect(old_database) as connection, connection.transaction():
+        connection.execute(
+            "INSERT INTO relations(slug, domain_kinds, range_kinds) "
+            "VALUES ('copy-limited', ARRAY['paper'], ARRAY['finding'])"
+        )
+        connection.execute(
+            "INSERT INTO chunks(chunk_id, ref_id, ord, chunk_kind, text) "
+            "VALUES (1300, 1100, 10, %s, 'Paper evidence')",
+            (piece_kind,),
+        )
+        connection.execute(
+            "INSERT INTO links(link_id, src_ref_id, src_chunk_id, dst_ref_id, relation, set_by) "
+            "VALUES (1300, 1100, 1300, 1107, 'copy-limited', 'fixture-author')"
+        )
+    _run(old_database)
+    # Inspect the copy directly: older dispatch releases reject piece ends.
+    assert _rows(
+        old_database,
+        "SELECT l.src, l.dst, s.type, s.root FROM core.link l "
+        "JOIN core.record s ON s.id = l.src WHERE l.type = 'copy-limited'",
+    ) == [{"src": 1300, "dst": 1107, "type": copied_type, "root": 1100}]
+
+
+def test_a_piece_with_a_disallowed_root_fails_the_endpoint_types_check(
+    old_database: str,
+) -> None:
+    with _connect(old_database) as connection, connection.transaction():
+        connection.execute(
+            "INSERT INTO relations(slug, domain_kinds, range_kinds) "
+            "VALUES ('copy-limited', ARRAY['paper'], ARRAY['finding'])"
+        )
+        connection.execute(
+            "INSERT INTO links(link_id, src_ref_id, src_chunk_id, dst_ref_id, relation, set_by) "
+            "VALUES (1300, 1105, 208, 1107, 'copy-limited', 'fixture-author')"
+        )
+    with pytest.raises(PortError, match="endpoint_types"):
+        _run(old_database)
+    assert not _rows(old_database, "SELECT id FROM core.link")
+    assert not _rows(old_database, "SELECT step FROM port.step WHERE step = 4")
 
 
 def test_an_endpoint_type_the_core_writer_would_refuse_stops_the_copy(

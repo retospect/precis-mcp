@@ -5,6 +5,16 @@ The runner commits a step and its checksum together; it never invokes a
 content writer, generates audit events or schedules derived work. Source tables stay
 untouched so a stopped installation can inspect or restart the copy.
 
+Step 01 stages one ordered ``port.left_out`` decision for jobs, agentlogs,
+retired things and non-object metadata. Every dependent copy inherits that
+reason; ``thing_source`` contains only copied things. No retired record is
+carried. Retired things and pieces retain only applicable handle aliases to
+live content, because the archive keeps historical links, taggings and state.
+Tag cuts live in ``port.tag_cut``; retry/job marks and tags with no copied
+carrier are left for regeneration. Read-only preflight reuses the step's
+decision query. ``port.report`` commits counts with each step, so status
+can repeat omission reports without rescanning millions of source rows.
+
 Host modules own their registry definitions. Core is bootstrapped before
 reserving the legacy id range, then job and content migrations run before
 copying. The extra bootstrap prevents module-created namespaces from taking
@@ -30,18 +40,20 @@ edge. ``port.link`` retains the identity route for later provenance work.
 Names preserve identifier schemes, with ``handle`` for old stored and
 computed addresses and ``code`` for symbolic codes. A contested name
 refuses atomically and reports source witnesses. Piece aliases resolve before
-links, names and taggings are deduplicated and their merged counts reported.
-Retired records without piece successors remain addressable.
-Thing redirects belong only to retired things and stop at the first live
+names are deduplicated. Copied links and taggings report merged counts.
+Retired records without successors have no address in core.
+Thing handle redirects belong only to retired things and stop at the first live
 thing. Live things retain ``data.superseded_by``: a scientific successor
 (for example, a pathway) does not imply retirement.
 
 Tag values and namespaces are ordinary things with canonical ``tag``
 aliases. Source OPEN/FLAG sentinels disappear; open prefixes become open
 namespaces, as do uppercase axes; only ``STATUS``, ``PRIO`` and
-``alert-state`` are single-valued, so no other tagging is dropped. Latest
+``alert-state`` are single-valued. Uncut taggings on other axes coexist. Latest
 taggings win deterministic conflicts after body folding; numeric workflow
-priority wins over old PRIO taggings. This reproduces replacement by the
+priority wins over old PRIO taggings. Tags whose last carrier is displaced
+are finally classified unused and removed before vectors are routed.
+This reproduces replacement by the
 tag writer while counting displaced rows and preserving winning expiries.
 Tag principals become registered actors, falling back to set_by/unknown.
 Overflow tags retain their ordinal names and copied content; old tag
@@ -65,7 +77,7 @@ A matching legacy text stamp certifies a derived row only when the mapped
 record still holds that text. Otherwise a 32-byte zero ``of_hash`` explicitly
 marks unknown provenance as stale; cards and unstamped title/claim vectors
 cannot certify their original input. Retired records and aliased source pieces
-receive no derived rows; alias omissions are counted as retired sources.
+receive no derived rows; omissions keep their staged source reasons.
 Vector routing stages only narrow metadata, builds partitions per type, and
 reports index calls for the operator after loading. Types whose
 slugs the partition writer refuses keep the shared partition.

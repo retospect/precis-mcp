@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 import pytest
+from psycopg.types.json import Jsonb
 
 from tests.test_port_copy import (
     _connect,
@@ -148,6 +149,34 @@ def test_no_index_leaves_content_data_and_preserves_its_source_value(
         state_database,
         "SELECT id FROM core.record WHERE id = 200 AND data ? 'no_index'",
     )
+
+
+@pytest.mark.parametrize("meta", ['broken {"json"', ["old", {"pipeline": "content"}]])
+def test_state_source_counts_pass_with_non_object_metadata(
+    state_database: str, meta: str | list[object]
+) -> None:
+    from precis.port.runner import Runner
+
+    with _connect(state_database) as connection:
+        connection.execute(
+            "UPDATE refs SET meta = %s WHERE ref_id = 1102", (Jsonb(meta),)
+        )
+    _run(state_database)
+    check = dict(next(step for step in Runner().steps if step.step == 9).checks)[
+        "state_source_counts"
+    ]
+    assert _rows(state_database, check) == []
+    assert not _rows(state_database, "SELECT id FROM core.record WHERE id = 1102")
+    assert (
+        _rows(
+            state_database,
+            "SELECT key FROM core.state WHERE record = 1102 ORDER BY key",
+        )
+        == []
+    )
+    assert _rows(
+        state_database, "SELECT reason FROM port.left_out WHERE ref_id = 1102"
+    ) == [{"reason": "metadata"}]
 
 
 def test_every_state_check_passes_without_changing_old_rows_or_counting_accesses_twice(

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import psycopg
-from psycopg.conninfo import make_conninfo
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from precis.modules import host_modules
 from precis.utils.db import with_tcp_keepalive
@@ -28,6 +28,16 @@ _OPTIONS = "-c statement_timeout=3600000 -c lock_timeout=5000 -c idle_in_transac
 
 
 _SESSION_SETTLE = 5.0
+
+
+def _conninfo(address: str) -> str:
+    """Add the copy's time limits; options the operator gave follow and win.
+
+    An operator who connects as a superuser names the owner role there
+    (``options=-c role=...``), so the new schemas get the old tables' owner.
+    """
+    given = str(conninfo_to_dict(address).get("options") or "")
+    return make_conninfo(address, options=f"{_OPTIONS} {given}".strip())
 
 
 class PortError(RuntimeError):
@@ -129,17 +139,23 @@ class Runner:
     changing the installed resources. It is never a CLI alternative.
     """
 
-    def __init__(self, sql_dir: Path | None = None) -> None:
+    def __init__(
+        self, sql_dir: Path | None = None, ignore_roles: Sequence[str] = ()
+    ) -> None:
         directory = (
             sql_dir if sql_dir is not None else files("precis.port").joinpath("sql")
         )
         self.steps = _read_steps(directory)
+        # Sessions of these roles do not count as "another session": a
+        # read-only monitor may stay connected through the copy. The operator
+        # names each role; nothing is ignored by default.
+        self.ignore_roles = tuple(ignore_roles)
 
     @contextmanager
     def _connection(self, address: str) -> Iterator[psycopg.Connection[Any]]:
         try:
             with psycopg.connect(
-                with_tcp_keepalive(make_conninfo(address, options=_OPTIONS)),
+                with_tcp_keepalive(_conninfo(address)),
                 autocommit=True,
                 connect_timeout=10,
             ) as connection:
@@ -204,7 +220,7 @@ class Runner:
             try:
                 migrations = CoreRunner(host_modules()).status(
                     with_tcp_keepalive(
-                        make_conninfo(address, options=_OPTIONS, connect_timeout=10)
+                        make_conninfo(_conninfo(address), connect_timeout=10)
                     )
                 )
             except MigrationError as error:
@@ -223,23 +239,34 @@ class Runner:
                 assert row is not None
                 count = row[0]
             print(f"port: registry rows kept with differences: {count}")
+            if self._exists(connection, "port.report"):
+                for step, label, amount in connection.execute(
+                    "SELECT step, label, amount FROM port.report ORDER BY step, ordinal"
+                ).fetchall():
+                    print(f"{step:02d} {label}: {amount}")
             return statuses
 
-    @staticmethod
-    def _exclusive(connection: psycopg.Connection[Any]) -> None:
+    def _exclusive(self, connection: psycopg.Connection[Any]) -> None:
         # A session that has just disconnected stays listed until its backend
         # has exited, so a service stopped a moment ago gets a few seconds.
         # Server processes such as autovacuum are not sessions.
         deadline = time.monotonic() + _SESSION_SETTLE
-        while connection.execute(
-            "SELECT 1 FROM pg_catalog.pg_stat_activity "
+        while others := connection.execute(
+            "SELECT DISTINCT COALESCE(usename::text, '') "
+            "FROM pg_catalog.pg_stat_activity "
             "WHERE datname = pg_catalog.current_database() "
             "AND backend_type = 'client backend' "
-            "AND pid <> pg_catalog.pg_backend_pid() LIMIT 1"
-        ).fetchone():
+            "AND pid <> pg_catalog.pg_backend_pid() "
+            "AND NOT COALESCE(usename::text, '') = ANY(%s) ORDER BY 1",
+            (list(self.ignore_roles),),
+        ).fetchall():
             if time.monotonic() >= deadline:
+                roles = ", ".join(str(row[0]) for row in others)
                 raise PortError(
-                    "Stop all services and disconnect every other database session, then retry precis port check."
+                    "Stop all services and disconnect every other database session "
+                    f"(connected roles: {roles}), then retry precis port check. "
+                    "A read-only monitor may stay connected when its role is named "
+                    "with --ignore-role."
                 )
             time.sleep(0.2)
 
@@ -248,6 +275,20 @@ class Runner:
         if not self._exists(connection, "public._migrations"):
             raise PortError(
                 "Upgrade the old database to precis-mcp 9.0.1 before copying it."
+            )
+        # The copy creates the new schemas. Under another role they would get
+        # another owner than the old tables, and the role that migrates the
+        # database afterwards could not change them.
+        owner = connection.execute(
+            "SELECT pg_catalog.pg_get_userbyid(c.relowner), CURRENT_USER "
+            "FROM pg_catalog.pg_class c "
+            "WHERE c.oid = pg_catalog.to_regclass('public._migrations')"
+        ).fetchone()
+        if owner is not None and owner[0] != owner[1]:
+            raise PortError(
+                f"Connect as {owner[0]}, the role that owns the old tables "
+                f"(connected as {owner[1]}), then retry precis port check. The new "
+                "schemas must get the same owner."
             )
         row = connection.execute(
             "SELECT max(version) FROM public._migrations WHERE plugin = 'precis'"
@@ -298,6 +339,24 @@ class Runner:
         with self._connection(address) as connection, connection.transaction():
             connection.execute("SET TRANSACTION READ ONLY")
             self._check(connection)
+            # Use step 01's decision verbatim: preflight must not grow a
+            # second copy policy, or create even a temporary database table.
+            source = self.steps[0].sql
+            match = re.search(
+                r"^-- port:planned-things\s*\n(.*?)^-- port:end-planned-things",
+                source,
+                re.MULTILINE | re.DOTALL,
+            )
+            if match is None:
+                raise PortError(
+                    "Restore step 01's planned-things query before checking the copy."
+                )
+            decision = match[1].strip().removesuffix(";")
+            for reason, kind, amount in connection.execute(
+                f"WITH left_out AS ({decision}) "
+                "SELECT reason, kind, count(*) FROM left_out GROUP BY reason, kind ORDER BY reason, kind"
+            ).fetchall():
+                print(f"planned left out things {reason} {kind}: {amount}")
 
     def run(self, address: str, step: int | None = None) -> list[StepStatus]:
         """Apply all pending steps, or one whose predecessors have finished."""
@@ -326,7 +385,7 @@ class Runner:
 
             try:
                 target = with_tcp_keepalive(
-                    make_conninfo(address, options=_OPTIONS, connect_timeout=10)
+                    make_conninfo(_conninfo(address), connect_timeout=10)
                 )
                 # Namespace migrations allocate records; their ids must not take
                 # any legacy address that the copy promises to preserve.
@@ -351,6 +410,11 @@ class Runner:
                     "CREATE TABLE IF NOT EXISTS port.step (step integer PRIMARY KEY, "
                     "started timestamptz NOT NULL, finished timestamptz, rows_written bigint, "
                     "checksum text NOT NULL CHECK (checksum ~ '^[0-9a-f]{64}$'))"
+                )
+                connection.execute(
+                    "CREATE TABLE IF NOT EXISTS port.report (step integer NOT NULL REFERENCES port.step(step), "
+                    "ordinal bigint NOT NULL, label text NOT NULL, amount bigint NOT NULL, "
+                    "PRIMARY KEY (step, ordinal))"
                 )
             applied = []
             for status in selected:
@@ -384,6 +448,18 @@ class Runner:
                         reports = connection.execute(
                             source.report, prepare=False
                         ).fetchall()
+                        # Commit counts with the step. Status must not scan
+                        # millions of source/derived rows to repeat a report.
+                        connection.execute(
+                            "INSERT INTO port.report(step, ordinal, label, amount) "
+                            "SELECT %s, ordinal, label, amount FROM "
+                            "unnest(%s::text[], %s::bigint[]) WITH ORDINALITY AS r(label, amount, ordinal)",
+                            (
+                                source.step,
+                                [label for label, _ in reports],
+                                [int(amount) for _, amount in reports],
+                            ),
+                        )
                         self._exclusive(connection)
                         connection.execute(
                             "UPDATE port.step SET finished=clock_timestamp(), rows_written=%s WHERE step=%s",

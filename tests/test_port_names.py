@@ -241,3 +241,68 @@ def test_copying_names_twice_does_nothing_the_second_time(
     before = _snapshot(named_database, ("public", "core", "port"))
     assert Runner().run(named_database) == []
     assert _snapshot(named_database, ("public", "core", "port")) == before
+
+
+def test_a_retired_handle_resolves_on_the_live_successor_without_moving_other_rows(
+    named_database: str,
+) -> None:
+    with _connect(named_database) as connection, connection.transaction():
+        connection.execute(
+            "UPDATE refs SET handle = 'retired-name', code = 'retired-code', "
+            'meta = \'{"superseded_by":"me1101"}\' WHERE ref_id = 1106'
+        )
+        connection.execute(
+            "INSERT INTO ref_identifiers(id_kind,id_value,ref_id) VALUES ('cut-id','retired-id',1106)"
+        )
+        connection.execute("INSERT INTO relations(slug) VALUES ('retired-edge')")
+        connection.execute(
+            "INSERT INTO links(src_ref_id,dst_ref_id,relation,set_by) VALUES (1100,1106,'retired-edge','fixture-author')"
+        )
+        connection.execute(
+            "INSERT INTO tags(tag_id,namespace,value) VALUES (1500,'OPEN','retired:only')"
+        )
+        connection.execute(
+            "INSERT INTO ref_tags(ref_id,tag_id,set_by) VALUES (1106,1500,'fixture-author')"
+        )
+    _run(named_database)
+    assert _rows(
+        named_database,
+        "SELECT value,record FROM core.alias WHERE scheme = 'handle' AND value IN ('retired-name','me1106') ORDER BY value",
+    ) == [
+        {"value": "me1106", "record": 1101},
+        {"value": "retired-name", "record": 1101},
+    ]
+    assert not _rows(
+        named_database,
+        "SELECT value FROM core.alias WHERE value IN ('retired-code','retired-id','retired:only')",
+    )
+    assert not _rows(
+        named_database, "SELECT id FROM core.link WHERE type = 'retired-edge'"
+    )
+    assert _rows(
+        named_database,
+        "SELECT reason FROM port.link_source WHERE old_type = 'retired-edge'",
+    ) == [{"reason": "retired"}]
+    assert _rows(
+        named_database,
+        "SELECT reason FROM port.tagging_source WHERE source = 'thing' AND old_id = 1106",
+    ) == [{"reason": "retired"}]
+
+
+@pytest.mark.parametrize("successor", [None, "me4999", "me1106", "jo900"])
+def test_a_retired_thing_without_a_copied_live_end_keeps_no_handle(
+    named_database: str,
+    successor: str | None,
+) -> None:
+    from psycopg.types.json import Jsonb
+
+    with _connect(named_database) as connection:
+        connection.execute(
+            "UPDATE refs SET handle = 'retired-name', meta = %s WHERE ref_id = 1106",
+            (Jsonb({"superseded_by": successor}),),
+        )
+    _run(named_database)
+    assert not _rows(
+        named_database,
+        "SELECT record FROM core.alias WHERE scheme = 'handle' AND value IN ('retired-name','me1106')",
+    )

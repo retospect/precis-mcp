@@ -19,10 +19,21 @@ refuse source data incompatible with the retained definitions.
 Piece slugs get `_piece` only when colliding with the copy's computed thing
 types. Module presence alone never causes a suffix. `port.piece_type.code`
 comes from the retained `core.type` row, so job summary/result use `js`/`jr`.
-Old job records and their pieces remain excluded. Step 06 reuses existing
+Old job and agentlog records and their pieces remain excluded. Step 06 reuses existing
 namespace aliases and their cardinality policy. Migration-created namespace
 records, work and events remain intact; copy counts and no-new-work/event
 checks exclude this initial baseline.
+
+`precis port check` and `run` refuse while any other session is connected to
+the database, and name the roles that are. A read-only monitor may stay
+connected: name its role with `--ignore-role ROLE` (repeatable). Nothing is
+ignored unless named.
+
+The copy must connect as the role that owns the old tables, so the new schemas
+get the same owner and later migrations can change them; another role is
+refused by name. An operator who can only connect as a superuser adds
+`options=-c role=OWNER` to the connection string. The copy appends its own
+time limits to the options given and keeps the rest.
 
 The copy steps are 01 registries, 02 things, 03 pieces, 04 links, 05 names,
 06 tags, 07 blobs, 08 derived rows and 09 state. The old log step 07 is
@@ -30,6 +41,13 @@ removed; former steps 08, 09 and 10 become 07, 08 and 09 respectively.
 
 Not copied:
 
+- Things selected by step 01's `port.left_out(ref_id, kind, reason)`:
+  `job`, `agentlog`, any `retired_at`, then non-NULL metadata that is not
+  a JSON object (`metadata`). That order chooses one reason on overlaps.
+  `port.thing_source` is the old refs minus this table. Their pieces,
+  names, taggings, links at either end, blobs, derived rows, state and read
+  counters stay in the old tables with the same reason. A live child's
+  parent pointer to an excluded thing is omitted and counted.
 - Edit history and old logs. `public.revisions`, `public.ref_events`,
   `public.chunk_events` and `public.chunk_corrections` remain unchanged as
   the archive. No `legacy.*` event or version record is created. Current
@@ -38,22 +56,41 @@ Not copied:
   and finding things. `public.chunks` and `public.chunk_supersede` retain
   that history. Each predecessor aliases the terminal piece's new id through
   `port.piece`; an uncopied terminal makes the predecessor `skipped`. Old
-  body pieces alias their thing. Retired pieces without successors remain
-  copied and retired. Thing redirects retain `record.replaced_by`.
+  body pieces alias their live thing. Retired pieces without a live
+  alias target leave nothing behind. No record enters core retired.
 
-Only retired things get `replaced_by`; their redirect chains stop at the
-first live thing, even if it names its own successor. Live things keep
+Retired things retain only stored and computed handle aliases when their
+successor chain reaches a copied live thing. The walk stops there even if
+that thing names its own successor. Missing/excluded ends and cycles leave
+no alias; retired things without successors answer not found. Live things keep
 `superseded_by` in `data` unchanged: for pathways it describes the science
 without retiring the thing. Step 02 reports live things naming a successor
 per copied kind.
 
-Links, tags, names and handles on an old piece follow its alias. Deduplication
-happens after mapping: the link step keeps the smallest old link id's full
+Metadata objects and SQL NULL remain unchanged. Non-object metadata causes
+the whole thing to be left out; no envelope is created. The old tables
+retain the original values for repair or re-filing.
+
+Retired and aliased pieces retain handle aliases but none of their links,
+taggings, attachments, derived results, state or counters moves to the
+successor. Deduplication of copied rows happens after mapping: the link step keeps the smallest old link id's full
 note and attribution, names use distinct `(scheme, value, record)` rows, and
 taggings keep the existing deterministic winner. Their reports count merged
-rows as duplicate links, names and taggings. Derived rows on aliases are
-omitted and reported as retired sources; historical piece attachments also
-stay in the source rather than replace survivor attachments.
+rows as duplicate links, names and taggings. Every exclusion has a named
+reason. Step reports count cuts per reason and kind or old table, and
+`precis port status` repeats the reports for completed steps. Read-only
+`precis port check` prints planned thing totals per reason and kind using
+step 01's decision query before anything is written.
+
+Step 01 also defines `port.tag_cut(pattern, reason)`, one regex row per
+pattern on the full stored `namespace:value`, including OPEN/FLAG.
+Namespaces ending in `ATTEMPT` and OPEN values starting `attempt:` are
+`attempt`; OPEN values starting `child-failed:` are `child-failed`. Namespaces ending in `CASCADE`, `BIBMARK` and `CHASETRIG` are `marker` (a worker's "looked at this" mark; the value tag or a sweep position in state says the same). OPEN `plan:`, `topic:`, `interest:` and `cluster:` prefixes are `one-off`. OPEN `quest:`, `release-main:`, `rescue-sig:`, `release-review-wait:` and `discovered-via:cite:` prefixes are `id`: a tag does not carry the id of a record, a job or a commit; a relation to a record is a link. These
+are retry/job marks whose work is regenerated. A tag with no copied
+carrier is `unused`; a vector alone does not keep a tag alive. Step 06
+also removes tags whose last carrier loses a cardinality conflict. Tag
+vectors follow the tag's cut reason. Add or remove a patterned cut with
+one table row. Preinstalled module namespace records are retained.
 
 The table accounts for every column of the old tables used by
 `src/precis/port/sql/04_links.sql`, `05_names.sql` and `06_tags.sql`.
@@ -63,7 +100,7 @@ derived-row, state or module copy. Source rows remain unchanged.
 | Source | Columns | Destination or disposition |
 |---|---|---|
 | `links` | `link_id` | Winning `core.link.id`; every id maps through `port.link`, including duplicates and NULL exclusions. |
-| `links` | `src_ref_id`, `src_chunk_id`, `dst_ref_id`, `dst_chunk_id` | `core.link.src/dst`, preferring piece ends through `port.piece`; predecessors alias their survivor. Missing ends omit the edge. |
+| `links` | `src_ref_id`, `src_chunk_id`, `dst_ref_id`, `dst_chunk_id` | `core.link.src/dst`, preferring copied piece ends through `port.piece`; excluded or aliased piece ends omit the edge with their reason. Endpoint type limits accept the endpoint's type or its root thing's type. |
 | `links` | `relation`, `set_by`, `meta`, `created_at` | Canonical `type` via `port.link_type_map`, trimmed `created_by` (blank → `unknown`), complete `note`, `created_at`. |
 | `links` | `trust_origin`, `trust_confidence`, `trust_write_version` | Later provenance module; not content notes. |
 | `ref_identifiers` | `id_kind`, `id_value`, `ref_id` | `core.alias.scheme/value/record`; uncopied targets omitted. |
@@ -71,7 +108,7 @@ derived-row, state or module copy. Source rows remain unchanged.
 | `ref_aliases` | `scheme`, `value`, `ref_id` | `core.alias.scheme/value/record`; uncopied targets omitted. |
 | `refs` | `ref_id`, `kind`, `handle`, `code` | Record lookup; handle/code aliases. Kind selects legacy piece prefixes and workflow priority. Things retain native numeric ids/type codes. |
 | `refs` | `prio` | Todo/gripe/quest → numeric `PRIO` tagging; other kinds remain for their module (jobs excluded). |
-| `refs` | `meta`, `set_by`, `created_at` | Priority attribution/time; `meta.converted_from_kind` supplies former addresses. Earlier content copy already preserves other durable metadata/authorship. |
+| `refs` | `meta`, `set_by`, `created_at` | Priority attribution/time; `meta.converted_from_kind` supplies former addresses. Earlier content copy preserves durable object metadata/authorship; non-object metadata excludes the whole thing. |
 | `refs` | `title`, `parent_id`, `owner_login`, `retired_at`, `updated_at` | Earlier record content, placement, ownership, retirement and audited edit clock. No extra edit on tagging. |
 | `refs` | `authors`, `year`, `provider`, `human_verified_at`, `human_verified_by`, `human_verified_note`, `retraction_status`, `retracted_at`, `retraction_reason`, `retraction_url`, `retraction_checked_at`, `doi_status`, `doi_validated_at` | Later paper/provenance module columns. |
 | `refs` | `pdf_sha256`, `pdf_pages`, `pdf_role` | Later attachment/paper copy. |
@@ -84,11 +121,11 @@ derived-row, state or module copy. Source rows remain unchanged.
 | `chunks` | `last_seen`, `last_dreamt`, `accesses`, `last_watched` | Later attention copy. |
 | `chunk_supersede` | `old_chunk_id`, `new_chunk_id`, `src_ref_id`, `dst_ref_id`, `created_at` | Earlier terminal alias map; source owner supplies deleted pieces' legacy prefixes here. No predecessor record or duplicate core link; time and destination owner stay in the source. |
 | `tags` | `tag_id` | New sequence-allocated record via `port.tag`; old `tg<id>` retained in alias scheme `handle`. |
-| `tags` | `namespace`, `value`, `created_at` | Canonical `tag` alias, tag title/namespace parent and creation time; shared names use earliest creation time. No saved author: `unknown`. |
+| `tags` | `namespace`, `value`, `created_at` | Canonical `tag` alias via `port.tag_full_name`, first-colon title/namespace split and creation time; empty tag parts become `unnamed`, unusable names are omitted subject to `tag_map`. Shared names use earliest creation time. No saved author: `unknown`. |
 | `ref_tags` | `ref_id`, `tag_id`, `set_by`, `created_at`, `expires_at`, `principal` | `core.tagging.record/tag/set_by/created_at/expires_at`; nonblank principal takes precedence as registered actor, then trimmed setter, then `unknown`. The old setter remains in source when principal wins. |
 | `chunk_tags` | `chunk_id`, `tag_id`, `set_by`, `created_at` | Same tagging through piece/tag maps; no old expiry column, so NULL. |
-| `tag_embeddings` | `namespace`, `value`, `embedded_at` | Ensure a named tag exists even without a `tags` row; timestamp supplies creation only when earliest. |
-| `tag_embeddings` | `vector`, `version`, `embedder` | Later derived-row copy, using `port.tag_name` to resolve names, including embedding-only identities. |
+| `tag_embeddings` | `namespace`, `value`, `embedded_at` | Resolve a kept tag; a vector alone supplies no carrier, so an embedding-only name is unused. Timestamp supplies creation only when earliest. |
+| `tag_embeddings` | `vector`, `version`, `embedder` | Later derived-row copy through the staged tag decision; cut vectors are counted under the tag's reason. |
 
 `identifier_schemes` has only `scheme`: names carry their scheme directly;
 an empty registration has no core alias counterpart. `tag_axes` has
@@ -103,6 +140,11 @@ edges have no unresolved outside-name destination, so none invents
 `dst_name` or a content pin. Bibliography, outside citation graphs,
 printed authors and module-specific graph tables remain module data.
 
+The `endpoint_types` check accepts a piece through its root thing's kind.
+A paragraph, table or figure of a paper can therefore meet a paper-only
+limit when linked to a finding. A piece whose own type and root kind are
+both disallowed fails the check. The rule applies at either end of a link.
+
 Names keep their source schemes. Added schemes are `handle` and `code`;
 `tag` stores canonical tag/namespace names. Pieces retain `pc<old_id>`
 and the applicable owner code from `port.legacy_piece_code`; converted
@@ -114,11 +156,20 @@ records are counted by scheme, including computed names.
 
 For tags, `OPEN` and `FLAG` values become the canonical name directly;
 other namespaces prepend `namespace:`. A bare name has no parent. The
-prefix before one colon is its namespace. Newly copied `STATUS`, `PRIO` and
-`alert-state` are single-valued; all other namespaces are open, so a record
-keeps every value it carries on an axis such as `MATERIAL`. Malformed
-names (empty parts or additional colons) refuse with source names, because
-`core.tag_id` cannot produce them. New namespace data is exactly
+prefix before the first colon is its namespace; the rest is the title,
+including further colons. `alert-source:budget:quota` is one tag titled
+`budget:quota` under `alert-source`, found by that full `tag` alias.
+Newly copied `STATUS`, `PRIO` and `alert-state` are single-valued; all
+other namespaces are open, so a record
+keeps every value it carries on an axis such as `MATERIAL`.
+An empty tag part becomes `unnamed`: `thread:` arrives as `thread:unnamed`
+with its taggings. An empty name or a name with nothing before the first
+colon (`:`) is left out. The `tag_map` check fails if either
+old tagging table carried an unusable tag on copied content; an unused unusable name is safe
+to omit. `tag_names` checks nonempty names, titles and namespace prefixes.
+Reports include `tags left out for an unusable name` and
+`tags given the tag part unnamed`; the latter currently counts every changed
+canonical name, including omissions. New namespace data is exactly
 `{"single": boolean}`, and each namespace has a `tag:<namespace>:` alias.
 
 Tagging conflicts use priority-column rows first, then latest creation
@@ -136,11 +187,13 @@ Checks mirror `core._link_check`, `core.link_put`, `core.alias_put`,
 `core.tag_namespace`, `core.tag_id` and `core.tag`: stored direction,
 symmetrical ordering, allowed endpoint types, absence of version records,
 cardinality, cycles, valid names, tag/namespace placement, matching alias
-identities and copied namespace policy. Additional checks verify coverage,
+identities and copied namespace policy. Root-based endpoint limits and
+first-colon tag names are scheduled for `mcp-dispatch-pg` 0.1.0; earlier
+package checks may still refuse these shapes. The copy inserts and checks
+its rows directly. Additional checks verify coverage,
 counts, values, foreign-key targets, hashes, the sequence floor and absence
-of copy-generated events/work. Retired non-version endpoints are possible after a normal
-writer-created link is followed by retirement; no live-only historical
-restriction is invented. Failed checks include at most ten witness rows.
+of copy-generated events/work. Every count remains exact, with source
+coverage checks and a no-retired-records invariant. Failed checks include at most ten witness rows.
 SQL failures report SQLSTATE, the primary message, available constraint,
 table and column names, DETAIL limited to 300 characters, and the statement
 position when supplied. The failed step's rows and ledger still roll back together.

@@ -2,6 +2,12 @@
 LOCK TABLE public.chunk_blobs, public.pdfs, public.pdf_locations,
     public.refs IN SHARE MODE;
 
+CREATE TABLE port.pdf_left_out AS
+SELECT p.pdf_sha256, min(x.reason COLLATE "C") AS reason FROM public.pdfs p
+JOIN public.refs r USING(pdf_sha256) JOIN port.left_out x USING(ref_id)
+WHERE NOT EXISTS (SELECT 1 FROM port.thing_source t WHERE t.pdf_sha256 = p.pdf_sha256)
+GROUP BY p.pdf_sha256;
+ALTER TABLE port.pdf_left_out ADD PRIMARY KEY(pdf_sha256);
 CREATE VIEW port.pdf_source AS
 SELECT p.pdf_sha256, decode(p.pdf_sha256, 'hex') AS hash,
     coalesce(nullif(p.storage_path, ''), l.path) AS path,
@@ -9,7 +15,8 @@ SELECT p.pdf_sha256, decode(p.pdf_sha256, 'hex') AS hash,
 FROM public.pdfs p LEFT JOIN (
     SELECT DISTINCT ON (pdf_sha256) pdf_sha256, path FROM public.pdf_locations
     WHERE path <> '' ORDER BY pdf_sha256, seen_at DESC, host COLLATE "C", path COLLATE "C"
-) l USING(pdf_sha256);
+) l USING(pdf_sha256)
+WHERE NOT EXISTS (SELECT 1 FROM port.pdf_left_out x WHERE x.pdf_sha256 = p.pdf_sha256);
 
 CREATE VIEW port.blob_source AS
 SELECT sha256(b.bytes) AS hash, b.bytes, NULL::text AS path,
@@ -27,8 +34,8 @@ SELECT p.new_id AS record, sha256(b.bytes) AS hash,
     jsonb_strip_nulls(jsonb_build_object('width', b.width, 'height', b.height)) AS fields
 FROM public.chunk_blobs b JOIN port.piece p ON p.old_id = b.chunk_id WHERE p.destination IN ('record','folded','summary')
 UNION ALL
-SELECT r.id, pdf.hash, '{}'::jsonb FROM public.refs t
-JOIN core.record r ON r.id = t.ref_id AND t.kind <> 'job'
+SELECT r.id, pdf.hash, '{}'::jsonb FROM port.thing_source t
+JOIN core.record r ON r.id = t.ref_id
 JOIN port.pdf_source pdf ON pdf.pdf_sha256 = t.pdf_sha256;
 CREATE INDEX blob_owner_record_idx ON port.blob_owner(record);
 
@@ -55,8 +62,8 @@ SELECT hash FROM core.blob WHERE octet_length(hash) <> 32 OR media = '' OR size 
     OR (bytes IS NOT NULL) = (path IS NOT NULL) OR path = ''
     OR (bytes IS NOT NULL AND (hash <> sha256(bytes) OR size <> octet_length(bytes)));
 -- port:check pdf_pointers_have_metadata
-SELECT t.ref_id FROM public.refs t LEFT JOIN port.pdf_source p ON p.pdf_sha256 = t.pdf_sha256
-WHERE t.kind <> 'job' AND t.pdf_sha256 IS NOT NULL AND p.hash IS NULL;
+SELECT t.ref_id FROM port.thing_source t LEFT JOIN port.pdf_source p ON p.pdf_sha256 = t.pdf_sha256
+WHERE t.pdf_sha256 IS NOT NULL AND p.hash IS NULL;
 -- port:check blob_counts
 SELECT 1 WHERE (SELECT count(*) FROM core.blob) <> (SELECT count(DISTINCT hash) FROM port.blob_source);
 -- port:check attachment_conflicts
@@ -67,7 +74,10 @@ LEFT JOIN core.blob b ON b.hash = o.hash WHERE r.blob IS DISTINCT FROM o.hash OR
 UNION ALL
 SELECT 0 WHERE (SELECT count(*) FROM port.blob_owner) <>
     (SELECT count(*) FROM public.chunk_blobs b JOIN port.piece p ON p.old_id = b.chunk_id WHERE p.destination IN ('record','folded','summary'))
-    + (SELECT count(*) FROM public.refs r WHERE kind <> 'job' AND pdf_sha256 IS NOT NULL);
+    + (SELECT count(*) FROM port.thing_source r WHERE pdf_sha256 IS NOT NULL);
+-- port:check pdf_source_coverage
+SELECT 1 WHERE (SELECT count(*) FROM public.pdfs) <>
+    (SELECT count(*) FROM port.pdf_source) + (SELECT count(*) FROM port.pdf_left_out);
 -- port:check dimension_conflicts
 SELECT o.record FROM port.blob_owner o CROSS JOIN LATERAL jsonb_each(o.fields) k
 GROUP BY o.record, k.key HAVING count(DISTINCT k.value) > 1;
@@ -84,4 +94,9 @@ UNION ALL SELECT 'omitted blobs ' || coalesce(r.kind, 'missing'), count(*)
     FROM public.chunk_blobs b LEFT JOIN public.chunks c USING(chunk_id)
     LEFT JOIN public.refs r USING(ref_id) LEFT JOIN port.piece p ON p.old_id = b.chunk_id
     WHERE p.new_id IS NULL OR p.destination = 'alias' GROUP BY r.kind
+UNION ALL SELECT 'left out blobs ' || coalesce(x.reason, 'missing_piece') || ' chunk_blobs', count(*)
+    FROM public.chunk_blobs b LEFT JOIN port.piece_left_out x ON x.old_id = b.chunk_id
+    LEFT JOIN port.piece p ON p.old_id = b.chunk_id
+    WHERE p.new_id IS NULL OR p.destination = 'alias' GROUP BY coalesce(x.reason, 'missing_piece')
+UNION ALL SELECT 'left out blobs ' || reason || ' pdfs', count(*) FROM port.pdf_left_out GROUP BY reason
 UNION ALL SELECT 'external PDF paths (not read)', count(*) FROM port.pdf_source;
