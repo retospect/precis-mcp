@@ -29,14 +29,11 @@ _COUNTS = {
     "src/precis/workers/executors/_common.py": 2,
     "src/precis/workers/executors/claude_docker.py": 2,
     "src/precis/workers/executors/claude_inproc.py": 5,
-    "src/precis/workers/executors/coordinator.py": 5,
-    "src/precis/workers/executors/devin_api.py": 4,
+    "src/precis/workers/executors/coordinator.py": 1,
+    "src/precis/workers/executors/devin_api.py": 2,
     "src/precis/workers/executors/job_inproc.py": 1,
     "src/precis/workers/executors/ssh_node.py": 1,
-    "src/precis/workers/halt_policy.py": 1,
-    "src/precis/workers/run_state.py": 3,
-    "src/precis/workers/scheduler.py": 1,
-    "src/precis/workers/wake_runner.py": 3,
+    "src/precis/workers/run_state.py": 4,
 }
 
 

@@ -1,4 +1,4 @@
-"""Worker-held run transitions through the shared status and metadata helpers."""
+"""Run transitions through the shared status and metadata helpers."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from psycopg import Connection
 
 from precis.workers.executors._common import (
     PARKED,
+    QUEUED,
     TERMINAL,
     WAITING,
     YIELDED,
@@ -34,12 +35,49 @@ def finish(
     """
     if state not in TERMINAL:
         raise ValueError(f"finish requires a terminal state, got {state!r}")
+    return _end(store, run, state, error=error, conn=conn)
+
+
+def close(
+    store: Store,
+    run: int,
+    state: str,
+    *,
+    error: str | None = None,
+    conn: Connection | None = None,
+) -> bool:
+    """End a run the caller does not hold, optionally recording its error.
+
+    Callers must expect False when the run is not in a state that allows it.
+    """
+    if state not in TERMINAL:
+        raise ValueError(f"close requires a terminal state, got {state!r}")
+    return _end(store, run, state, error=error, conn=conn)
+
+
+def _end(
+    store: Store,
+    run: int,
+    state: str,
+    *,
+    error: str | None,
+    conn: Connection | None,
+) -> bool:
     if error is not None:
         if conn is None:
             with store.tx() as owned:
-                return finish(store, run, state, error=error, conn=owned)
+                return _end(store, run, state, error=error, conn=owned)
         set_meta(conn, run, error=_error_meta(error))
     set_status(store, run, state, conn=conn)
+    return True
+
+
+def wake(store: Store, run: int, *, conn: Connection | None = None) -> bool:
+    """Requeue a waiting run.
+
+    Callers must expect False when the run is not in a state that allows it.
+    """
+    set_status(store, run, QUEUED, conn=conn)
     return True
 
 

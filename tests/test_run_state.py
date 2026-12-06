@@ -194,6 +194,93 @@ def test_finish_rejects_a_nonterminal_state_before_writing_anything(
     assert (after.state, _meta_of(store, run)) == before
 
 
+@pytest.mark.parametrize("state", WAITING)
+@pytest.mark.parametrize("with_connection", [False, True])
+def test_wake_leaves_a_waiting_run_queued_with_metadata_unchanged(
+    store: Store, state: str, with_connection: bool
+) -> None:
+    run = _job(
+        store,
+        state=state,
+        marker="kept",
+        wake_when={"kind": "at_time", "payload": {"ts": 123}},
+    )
+    before = _meta_of(store, run)
+
+    with store.tx() if with_connection else nullcontext() as conn:
+        assert run_state.wake(store, run, conn=conn) is True
+
+    assert _run(store, run).state == "queued"
+    assert _meta_of(store, run) == before
+
+
+@pytest.mark.parametrize("state", TERMINAL)
+@pytest.mark.parametrize(
+    "reason",
+    [None, "run closed", "context\n" * _ERROR_META_CAP + "end"],
+    ids=["absent", "short", "long"],
+)
+@pytest.mark.parametrize("with_connection", [False, True])
+def test_close_returns_the_reservation_and_records_the_terminal_state_and_error(
+    store: Store, state: str, reason: str | None, with_connection: bool
+) -> None:
+    store.sync_host_resource_slots("maple", {"gpu": 1})
+    with store.tx() as conn:
+        assert reserve_resource_slots(conn, "maple", {"gpu": 1})
+    run = _job(
+        store,
+        state="waiting_children",
+        marker="kept",
+        reserved={"host": "maple", "slots": {"gpu": 1}},
+    )
+    assert (
+        next(
+            slot.free
+            for slot in store.resource_slots_for_host("maple")
+            if slot.resource == "gpu"
+        )
+        == 0
+    )
+
+    with store.tx() if with_connection else nullcontext() as conn:
+        assert run_state.close(store, run, state, error=reason, conn=conn) is True
+
+    row = _run(store, run)
+    assert row.state == state
+    assert row.reserved is None
+    assert row.data["marker"] == "kept"
+    meta = _meta_of(store, run)
+    if reason is None:
+        assert "error" not in meta
+    else:
+        assert meta["error"] == _error_meta(reason)
+    assert (
+        next(
+            slot.free
+            for slot in store.resource_slots_for_host("maple")
+            if slot.resource == "gpu"
+        )
+        == 1
+    )
+
+
+@pytest.mark.parametrize("with_connection", [False, True])
+@pytest.mark.parametrize(
+    "state", [RUNNING, "queued", "yielded", *WAITING, "cancel_requested", "unknown"]
+)
+def test_close_rejects_a_nonterminal_state_before_writing_anything(
+    store: Store, state: str, with_connection: bool
+) -> None:
+    run = _job(store, state="waiting_children", marker="kept")
+    before = (_run(store, run).state, _meta_of(store, run))
+
+    with store.tx() if with_connection else nullcontext() as conn:
+        with pytest.raises(ValueError, match="terminal state"):
+            run_state.close(store, run, state, error="must not land", conn=conn)
+
+    assert (_run(store, run).state, _meta_of(store, run)) == before
+
+
 @pytest.mark.parametrize("with_connection", [False, True])
 @pytest.mark.parametrize("state", [RUNNING, "queued", "yielded", *TERMINAL, "unknown"])
 def test_park_rejects_a_nonwaiting_state_before_writing_anything(

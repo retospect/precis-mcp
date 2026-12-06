@@ -20,9 +20,9 @@ from precis.workers.executors._common import (
     SUCCEEDED,
     append_chunk,
     set_meta,
-    set_status,
 )
 from precis.workers.halt_retry import assess_halt_retry
+from precis.workers.run_state import finish
 
 if TYPE_CHECKING:
     from psycopg import Connection
@@ -80,7 +80,7 @@ def block_reclaimed_recovery(store: Store, parent_id: int, job_ref_id: int) -> b
             f"runner: {reason}; review before retrying",
             conn=conn,
         )
-        set_status(store, job_ref_id, SUCCEEDED, conn=conn)
+        finish(store, job_ref_id, SUCCEEDED, conn=conn)
         return True
 
 

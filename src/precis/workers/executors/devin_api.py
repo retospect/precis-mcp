@@ -85,6 +85,7 @@ from precis.jobrows import lease as jobrow_lease
 from precis.jobrows.live import agent_side as jobrow_live
 from precis.utils.http import VendorError, VendorUnavailable, with_backoff
 from precis.utils.rate_limit import RateLimited
+from precis.workers import run_state
 from precis.workers.executors._common import (
     FAILED as _FAILED,
 )
@@ -104,11 +105,10 @@ from precis.workers.executors._common import (
     SUCCEEDED as _SUCCEEDED,
 )
 from precis.workers.executors._common import (
-    _error_meta,
-    claim_executor_jobs,
+    append_chunk as _append_chunk,
 )
 from precis.workers.executors._common import (
-    append_chunk as _append_chunk,
+    claim_executor_jobs,
 )
 from precis.workers.executors._common import (
     park_job_until as _park_job_until,
@@ -470,11 +470,11 @@ def _fail(
     meta) + failure bubble. Mirrors ``claude_docker._fail``."""
     with store.pool.connection() as conn:
         _append_chunk(store, ref_id, _JOB_EVENT_KIND, reason, conn=conn)
-        marks: dict[str, Any] = {"error": _error_meta(reason)}
+        marks: dict[str, Any] = {}
         if failure_class is not None:
             marks["failure_class"] = failure_class
         _set_meta(conn, ref_id, **marks)
-        _set_status(store, ref_id, _FAILED, conn=conn)
+        run_state.finish(store, ref_id, _FAILED, error=reason, conn=conn)
         conn.commit()
     from precis.utils.job_bubble import bubble_job_failure
 
@@ -512,7 +512,7 @@ def _succeed(
             "by sha before trusting it.",
             conn=conn,
         )
-        _set_status(store, ref_id, _SUCCEEDED, conn=conn)
+        run_state.finish(store, ref_id, _SUCCEEDED, conn=conn)
         conn.commit()
 
 

@@ -83,14 +83,12 @@ from precis.jobrows import transition as jobrow_transition
 from precis.jobrows.live import queue as jobrow_live
 from precis.plans.lanes import BREAKER_HOLD, LANE_PARK_WHY, RUN_SLICE
 from precis.utils.env import env_float
+from precis.workers import run_state
 from precis.workers.executors._common import (
     CANCEL_REQUESTED as _CANCEL_REQUESTED,
 )
 from precis.workers.executors._common import (
     CANCELLED as _CANCELLED,
-)
-from precis.workers.executors._common import (
-    QUEUED as _QUEUED,
 )
 from precis.workers.executors._common import (
     STATUS_NAMESPACE as _STATUS_NAMESPACE,
@@ -115,9 +113,6 @@ from precis.workers.executors._common import (
 )
 from precis.workers.executors._common import (
     set_meta as _set_meta,
-)
-from precis.workers.executors._common import (
-    set_status as _set_status,
 )
 from precis.workers.runner import BatchResult
 
@@ -396,7 +391,7 @@ def _requeue(
             conn.rollback()
             return False
         why = _park_why(run)
-        _set_status(store, ref_id, _QUEUED, conn=conn)
+        run_state.wake(store, ref_id, conn=conn)
         _clear_lease(conn, ref_id)
         # Audit chunk so the lifecycle reads cleanly:
         # waiting_children → wake_runner: re-queued (children_done) → running → ...
@@ -443,7 +438,7 @@ def _cancel_parked(store: Store, ref_id: int) -> bool:
             f"wake_runner: cancelled while parked{' — ' + why if why else ''}",
             conn=conn,
         )
-        _set_status(store, ref_id, _CANCELLED, conn=conn)
+        run_state.close(store, ref_id, _CANCELLED, conn=conn)
         conn.commit()
     return True
 
@@ -509,7 +504,7 @@ def _requeue_degraded(
             degraded_children=still_running_child_ids,
             wake_degraded_at=time.time(),
         )
-        _set_status(store, ref_id, _QUEUED, conn=conn)
+        run_state.wake(store, ref_id, conn=conn)
         _clear_lease(conn, ref_id)
         _append_chunk(
             store,

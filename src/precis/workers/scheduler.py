@@ -282,10 +282,11 @@ def _supersede_stale_doctor_ticks(store: Store, conn: Any, current_key: str) -> 
     it: a doctor pass is a point-in-time judgment, so re-running a day-old
     one has no value. Caller commits. Returns the number cancelled."""
     from precis.workers.executors._common import (
+        CANCELLED,
         JOB_EVENT_KIND,
         append_chunk,
-        set_status,
     )
+    from precis.workers.run_state import close
 
     rows = jobrow_transition.supersede_stale_doctor_ticks(
         conn,
@@ -302,7 +303,7 @@ def _supersede_stale_doctor_ticks(store: Store, conn: Any, current_key: str) -> 
             f"past {_DOCTOR_TICK_STALE_S // 3600}h (gr646115)",
             conn=conn,
         )
-        set_status(store, int(ref_id), "cancelled", conn=conn)
+        close(store, int(ref_id), CANCELLED, conn=conn)
         log.warning("scheduler: cancelled stale doctor_tick job #%d", ref_id)
     return len(rows)
 

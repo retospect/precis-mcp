@@ -75,6 +75,7 @@ from precis import jobapi
 from precis.jobrows import lease as jobrow_lease
 from precis.utils import job_footprint
 from precis.utils.env import env_float
+from precis.workers import run_state
 from precis.workers.executors._common import (
     CANCELLED as _CANCELLED,
 )
@@ -483,7 +484,7 @@ def run_coordinator_pass(
                         f"runner: uncaught exception: {exc!r}",
                         conn=conn,
                     )
-                    _set_status(store, ref_id, _FAILED, conn=conn)
+                    run_state.finish(store, ref_id, _FAILED, conn=conn)
                     conn.commit()
             except Exception:  # pragma: no cover
                 log.warning("coordinator: failed to record failure", exc_info=True)
@@ -549,7 +550,7 @@ def _run_one(ctx: DispatchContext) -> None:
                 "runner: cancel requested before run",
                 conn=conn,
             )
-            _set_status(store, ref_id, _CANCELLED, conn=conn)
+            run_state.finish(store, ref_id, _CANCELLED, conn=conn)
             conn.commit()
             return
 
@@ -578,7 +579,7 @@ def _persist_dispatch_result(store: Store, ref_id: int, result: Any) -> None:
             _append_chunk(store, ref_id, _JOB_SUMMARY_KIND, result.summary, conn=conn)
             if result.summary_meta:
                 _set_meta(conn, ref_id, **result.summary_meta)
-            _set_status(
+            run_state.finish(
                 store, ref_id, _SUCCEEDED if result.success else _FAILED, conn=conn
             )
             conn.commit()
@@ -613,7 +614,6 @@ def _persist_dispatch_result(store: Store, ref_id: int, result: Any) -> None:
                 conn,
                 ref_id,
                 coordinator_state=result.state,
-                wake_when={"kind": wake.kind, "payload": wake.payload},
                 **extra_meta,
             )
             # A park releases the claim: the lease stamped at claim (and
@@ -625,7 +625,13 @@ def _persist_dispatch_result(store: Store, ref_id: int, result: Any) -> None:
             # that stale lease (wake_runner's _clear_lease only covers
             # the re-queue side of the same window).
             jobrow_lease.clear_lease(conn, job_id=ref_id)
-            _set_status(store, ref_id, status, conn=conn)
+            run_state.park(
+                store,
+                ref_id,
+                status,
+                wake={"kind": wake.kind, "payload": wake.payload},
+                conn=conn,
+            )
             conn.commit()
         return
 

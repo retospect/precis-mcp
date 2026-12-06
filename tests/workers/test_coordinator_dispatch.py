@@ -188,8 +188,8 @@ class TestCoordinatorDispatch:
 
         statuses: list[tuple[int, str]] = []
         monkeypatch.setattr(
-            coordinator,
-            "_set_status",
+            coordinator.run_state,
+            "finish",
             lambda store, ref_id, value, **_kw: statuses.append((ref_id, value)),
         )
 
@@ -271,6 +271,19 @@ class TestCoordinatorPersistsReturn:
             "_set_status",
             lambda store, ref_id, status, conn=None: calls["status"].append(status),
         )
+        monkeypatch.setattr(
+            coordinator.run_state,
+            "finish",
+            lambda store, ref_id, status, conn=None: calls["status"].append(status),
+        )
+
+        def park(
+            store: Any, ref_id: int, status: str, *, wake: Any, conn: Any = None
+        ) -> None:
+            calls["meta"].append({"wake_when": wake})
+            calls["status"].append(status)
+
+        monkeypatch.setattr(coordinator.run_state, "park", park)
         monkeypatch.setattr(
             coordinator,
             "_append_chunk",
