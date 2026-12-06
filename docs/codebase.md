@@ -199,6 +199,7 @@ retain transaction ownership and pass named values; jobrows builds SQL
 parameters. Job reads use `precis.jobapi`, whose old-row implementation is
 `precis.jobrows.names`; it exposes the eight reads and shared jobrun types.
 Changing its implementation import switches those reads to `job.run`.
+`precis.workers.claim_order` ranks `precis.jobapi.Run` candidates using explicit policy and per-pass lane accounting without database access.
 `precis.jobrun` is an independent schema module for `job.run`, attachments
 and footprint samples. Its `MODULE` registers migrations with
 `mcp_dispatch_pg.Runner`; typed connection-first wrappers expose the SQL
