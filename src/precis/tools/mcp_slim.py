@@ -34,6 +34,7 @@ from typing import Any, cast
 from mcp.types import CallToolResult, TextContent
 from pydantic import ConfigDict
 
+from precis.content import core_kind_for
 from precis.mcpd.verbcall import render_verb
 from precis.runtime.dispatch import CORE_PARAMS, coerce_json_container
 
@@ -145,7 +146,7 @@ def _removed_search_arg_error(
     args: dict[str, Any],
     render: bool = True,
 ) -> Any:
-    if verb != "search":
+    if verb != "search" or core_kind_for(kind) is not None:
         return None
     supplied = set(kwargs) | set(args)
     # Refusal ``next=`` calls echo the caller's kind; 'paper' is the
@@ -367,8 +368,9 @@ def fold_call(
 
         full = cast(Callable[..., Any], getattr(core, verb))
     full_sig = _full_signature(full)
+    core_kind = core_kind_for(kind)
     kwargs: dict[str, Any] = dict(flat)
-    if drop_none:
+    if drop_none and core_kind is None:
         kwargs = {k: v for k, v in kwargs.items() if v is not None}
     stray_kind = kwargs.pop("kind", None)
     stray_kind_given = stray_kind is not None or (not drop_none and "kind" in flat)
@@ -382,7 +384,7 @@ def fold_call(
             call["kind"] = kind
         return Folded(call, None, deprecated)
     args: dict[str, Any] = dict(kwargs.pop("args", None) or {})
-    if drop_none:
+    if drop_none and core_kind is None:
         args = {k: v for k, v in args.items() if v is not None}
     refused = _removed_search_arg_error(verb, kind, kwargs, args, render=refuse)
     if refused is not None and refuse:
@@ -391,7 +393,7 @@ def fold_call(
     for key, value in kwargs.items():
         if key in core_names:
             call[key] = value
-        elif key in _VERB_CONSUMED_PARAMS.get(verb, ()):
+        elif core_kind is None and key in _VERB_CONSUMED_PARAMS.get(verb, ()):
             # Verb-level alias (search's k=/limit=/offset=): the full
             # function consumes it — never a kind's args= key.
             call[key] = coerce_json_container(

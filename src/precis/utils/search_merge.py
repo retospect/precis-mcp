@@ -332,6 +332,9 @@ class SearchHit:
     # merge renders it verbatim — ``_render_hit`` on the ``##`` line,
     # ``_render_toon_table`` as a column only when any hit carries one.
     tags: str = ""
+    # Complete producer-owned projections for hits outside the legacy ref store.
+    record_tags: tuple[str, ...] | None = None
+    link_counts: dict[tuple[str, str], int] | None = None
     # Stored byte size of the fetchable thing the row names — the
     # chunk's ``octet_length(text)`` for block hits, the ref's summed
     # body bytes for ref-level hits. Rendered via
@@ -775,12 +778,13 @@ def _render_toon_table(
         if words_on and hit.ref_id is not None:
             word_cell = to_words2(hit.ref_id)
         links_cell = ""
-        if link_summary is not None and hit.ref_id is not None:
+        rel_counts = hit.link_counts
+        if rel_counts is None and link_summary is not None and hit.ref_id is not None:
             rel_counts = link_summary.get(hit.ref_id)
-            if rel_counts is not None:
-                total, label = salient_link_label(rel_counts)
-                if total:
-                    links_cell = f"{total} · {label}" if label else str(total)
+        if rel_counts is not None:
+            total, label = salient_link_label(rel_counts)
+            if total:
+                links_cell = f"{total} · {label}" if label else str(total)
         rows.append(
             {
                 "id": ident,

@@ -11,12 +11,15 @@ import sys
 import types
 import typing
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from functools import cache
 from importlib.metadata import entry_points
 from typing import Any, Literal, get_args, get_origin, get_type_hints
 
 import precis.handlers
+from precis.content import CORE_HANDLERS
+from precis.content._search import _Query
+from precis.content.handler import ContentHandler
 from precis.dispatch import PLUGIN_GROUP
 from precis.protocol import Handler, KindSpec
 from precis.runtime import canon, trust_verb
@@ -138,6 +141,8 @@ RUNTIME_KEYS: Mapping[str, Mapping[str, RuntimeKey]] = {
 
 def runtime_keys(cls: type[Handler], verb: str) -> dict[str, RuntimeKey]:
     """The runtime keys of ``verb`` that reach this kind."""
+    if issubclass(cls, ContentHandler):
+        return {}
     return {
         name: key
         for name, key in RUNTIME_KEYS.get(verb, {}).items()
@@ -201,6 +206,21 @@ def wrapper_handlers() -> dict[str, type[Handler]]:
     }
 
 
+def content_handlers() -> dict[str, type[ContentHandler]]:
+    """Discover every registered Content class, regardless of the live switch.
+
+    Both layouts need wrappers in the tree before an installation opts in.
+    Keep the legacy inventory separate so its parity remains unchanged.
+    """
+    found = {}
+    for kind, (module, name) in sorted(CORE_HANDLERS.items()):
+        cls = getattr(importlib.import_module(module), name)
+        if not issubclass(cls, ContentHandler) or cls.spec.kind != kind:
+            raise ValueError(f"{kind}: CORE_HANDLERS must name its ContentHandler")
+        found[kind] = cls
+    return found
+
+
 def supported_verbs(cls: type[Handler]) -> tuple[str, ...]:
     return tuple(verb for verb in VERBS if getattr(cls.spec, f"supports_{verb}"))
 
@@ -224,6 +244,33 @@ def argument_set(cls: type[Handler], verb: str) -> dict[str, Arg]:
 
     A handler parameter named ``kind`` is one: the fold files a flat ``kind``
     under ``args`` and the runtime hands it to the parameter (agentlog get)."""
+    if issubclass(cls, ContentHandler):
+        func = getattr(cls, verb)
+        if verb == "search":
+            # _select checks exactly this table, including arguments received
+            # through search's catch-all. Do not maintain a parallel key list.
+            hints = get_type_hints(_Query)
+            return {
+                field.name: Arg(
+                    field.name,
+                    hints[field.name],
+                    field.default,
+                    "param",
+                    _location(func),
+                )
+                for field in fields(_Query)
+            }
+        content_args = {
+            name: Arg(name, param.annotation, param.default, "param", _location(func))
+            for name, param in _parameters(func).items()
+            if param.kind is inspect.Parameter.KEYWORD_ONLY
+        }
+        if verb in ("put", "edit"):
+            for name in sorted(cls.data_keys):
+                if name in content_args:
+                    raise ValueError(f"{cls.spec.kind}/{verb}: data key shadows {name}")
+                content_args[name] = Arg(name, Any, None, "args", _location(func))
+        return content_args
     accepted = {
         name
         for name in _handler_accepted_kwargs(cls, verb)
@@ -306,6 +353,15 @@ class KindFacts:
 
 def kind_spec_facts(cls: type[Handler]) -> KindFacts:
     spec = cls.spec
+    if issubclass(cls, ContentHandler):
+        return KindFacts(
+            spec.title,
+            spec.description,
+            (),
+            cls.edit_modes,
+            cls.get_views,
+            cls.get_views,
+        )
     try:
         views = cls.__new__(cls).accepted_views()
     except AttributeError:

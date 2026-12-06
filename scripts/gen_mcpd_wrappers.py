@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import inspect
 import json
 import keyword
 import re
@@ -17,6 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, Union, get_args, get_origin
 
+from precis.content.handler import ContentHandler
 from precis.mcpd import calls
 from precis.mcpd._inventory import (
     RUNTIME_EDIT_MODES,
@@ -25,6 +27,7 @@ from precis.mcpd._inventory import (
     KindFacts,
     argument_differences,
     argument_set,
+    content_handlers,
     kind_spec_facts,
     supported_verbs,
     wrapper_handlers,
@@ -311,13 +314,140 @@ def render_module(
     return "\n".join(lines)
 
 
-def render_index(kinds: Sequence[str]) -> str:
+def render_content_module(kind: str, cls: type[ContentHandler]) -> str:
+    """Generate a complete Content wrapper from its public declarations.
+
+    No legacy renames, runtime keys or skill-view inventory apply to Content.
+    The glossary describes the shared doors; kind data keys stay unrestricted
+    because the handler checks their names, not their value types.
+    """
+    glossary = tomllib.loads(
+        (DATA / "mcpd_content_glossary.toml").read_text(encoding="utf-8")
+    )
+    verbs = supported_verbs(cls)
+    methods = []
+    for verb in verbs:
+        args = argument_set(cls, verb)
+        choices = cls.door_choices(verb)
+        decorator = (
+            "searches(kinds=[KIND])"
+            if verb == "search"
+            else f"action({TOOLS[verb].upper()}, kinds=[KIND])"
+        )
+        lines = [
+            f"    @{decorator}",
+            f"    def {verb}(",
+            "        self,",
+            "        call: Any,",
+            "        *,",
+        ]
+        docs = []
+        for name, arg in args.items():
+            if not name.isidentifier() or keyword.iskeyword(name):
+                raise ValueError(
+                    f"{kind}/{verb}: Content argument {name!r} cannot be typed"
+                )
+            hint = type_text(arg.annotation)
+            if name in choices and not (verb == "search" and name == "mode"):
+                hint = f"Literal[{', '.join(repr(v) for v in choices[name])}]"
+                if type(None) in get_args(arg.annotation):
+                    hint += " | None"
+            default = (
+                "" if arg.default is inspect.Parameter.empty else f" = {arg.default!r}"
+            )
+            lines.append(f"        {name}: {hint}{default},")
+            help_text = glossary.get(verb, {}).get(name, glossary["common"].get(name))
+            if help_text is None:
+                if name not in cls.data_keys:
+                    raise ValueError(
+                        f"{kind}/{verb}: document Content argument {name!r}"
+                    )
+                help_text = f"Writable {name} data value; any JSON value, e.g. null."
+            if name in choices:
+                help_text += " Accepted: " + ", ".join(choices[name]) + "."
+            docs.append(f"            {name}: {help_text}")
+        summary = inspect.getdoc(getattr(cls, verb))
+        example = {"t": kind} if verb == "search" else {"path": f"{kind}/{verb}"}
+        example.update(glossary["examples"][verb])
+        lines.extend(
+            [
+                "    ) -> str:",
+                f'        """{summary}',
+                "",
+                "        Args:",
+                *docs,
+                "",
+                "        Returns:",
+                f"            {glossary['returns'][verb]}",
+                "",
+                "        Example:",
+                f"            {TOOLS[verb]} {json.dumps(example)}",
+                '        """',
+                f'        return forward_content(call, "{verb}", KIND, locals())',
+            ]
+        )
+        methods.append("\n".join(lines))
+    imports = {TOOLS[v].upper() for v in verbs if v != "search"}
+    imports.add("Plugin")
+    if any(v != "search" for v in verbs):
+        imports.add("action")
+    if "search" in verbs:
+        imports.add("searches")
+    dependencies = []
+    if any("datetime" in method for method in methods):
+        dependencies.append("from datetime import datetime")
+    dependencies.append(
+        "from typing import Any"
+        + (", Literal" if any("Literal[" in method for method in methods) else "")
+    )
+    return "\n".join(
+        [
+            f'"""Generated Content wrapper for {cls.__module__}.{cls.__qualname__}.',
+            "",
+            "Regenerate with scripts/gen_mcpd_wrappers.py --core --kind " + kind + ".",
+            '"""',
+            "",
+            "from __future__ import annotations",
+            "",
+            *dependencies,
+            "",
+            "from mcp_dispatch import " + ", ".join(sorted(imports)),
+            "",
+            "from precis.mcpd.kinds._forward import forward_content",
+            "",
+            f'KIND = "{kind}"',
+            "RENAMES: dict[str, dict[str, str]] = {}",
+            "EXCLUDED: dict[str, dict[str, str]] = {}",
+            "",
+            "",
+            f"class {class_name(kind)}(Plugin):",
+            f'    """{cls.spec.description}"""',
+            "",
+            "\n\n".join(methods),
+            "",
+            "",
+            f"WRAPPER = {class_name(kind)}",
+            "",
+        ]
+    )
+
+
+def render_index(kinds: Sequence[str], existing: str = "") -> str:
     lines = ['"""Precis wrapper plugins by public package name."""', ""]
     for kind in sorted(kinds):
         lines.append(f"from .{kind.replace('-', '_')} import {class_name(kind)}")
     lines.extend(["", "KINDS = {"])
     lines.extend(f'    "{kind}": {class_name(kind)},' for kind in sorted(kinds))
-    return "\n".join([*lines, "}", ""])
+    generated = "\n".join([*lines, "}", ""])
+    if existing:
+        # Only imports and KINDS are generated. Preserve the package docs and
+        # entry-point/Content selection helpers in the maintained index.
+        start = existing.index("from .")
+        end = existing.index("\n}", start) + 2
+        generated = (
+            existing[:start] + generated.split("\n", 2)[2].rstrip() + existing[end:]
+        )
+    return generated
 
 
 def read_tables(tree: ast.Module, cls: type[Handler]) -> dict[str, Any]:
@@ -405,6 +535,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--kind", action="append", help="generate or check one package, repeatable"
     )
     parser.add_argument("--out", type=Path, default=OUT)
+    parser.add_argument("--core", action="store_true", help="generate Content wrappers")
     operation = parser.add_mutually_exclusive_group()
     operation.add_argument(
         "--check",
@@ -427,30 +558,78 @@ def main(argv: Sequence[str] | None = None) -> int:
             json.dumps(scan_skill_views(), sort_keys=True, indent=2) + "\n",
         )
         return 0
-    handlers = wrapper_handlers()
+    handlers: dict[str, Any] = content_handlers() if opts.core else wrapper_handlers()
     selected = opts.kind or list(handlers)
     if opts.print_stub:
         selected = [opts.print_stub[0]]
     if unknown := set(selected) - handlers.keys():
         parser.error(f"unknown wrapper package(s): {', '.join(sorted(unknown))}")
     out: Path = opts.out
-    paths = {k: out / (k.replace("-", "_") + ".py") for k in handlers}
+    suffix = "_core.py" if opts.core else ".py"
+    paths = {k: out / (k.replace("-", "_") + suffix) for k in handlers}
     included = sorted(k for k in handlers if k in selected or paths[k].exists())
     index = out / "__init__.py"
+    existing_index = index.read_text(encoding="utf-8") if index.exists() else ""
+    if opts.core:
+        # Ruff is part of generation, so --check compares the entire completed
+        # artifact (including types and documentation), not only its names.
+        import subprocess
+
+        output = {}
+        for kind in selected:
+            formatted = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "ruff",
+                    "format",
+                    "--stdin-filename",
+                    str(paths[kind]),
+                    "-",
+                ],
+                input=render_content_module(kind, handlers[kind]),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=True,
+                timeout=60,
+            ).stdout
+            output[paths[kind]] = formatted
+        if opts.check:
+            stale = [
+                p
+                for p, text in output.items()
+                if not p.exists() or p.read_text(encoding="utf-8") != text
+            ]
+            for path in stale:
+                print(f"{path.name}: generated Content wrapper is stale")
+            return int(bool(stale))
+        out.mkdir(parents=True, exist_ok=True)
+        for path, text in output.items():
+            write_changed(path, text)
+        return 0
     if opts.check:
         differences = []
         for kind in selected:
             differences.extend(check_module(paths[kind], kind, handlers[kind]))
         if not opts.kind:
             for path in sorted(out.glob("*.py")):
-                if not path.name.startswith("_") and path not in paths.values():
+                if (
+                    not path.name.startswith("_")
+                    and path not in paths.values()
+                    and path.stem.removesuffix("_core") not in content_handlers()
+                ):
                     differences.append(f"unexpected wrapper {path.name}")
-        if not index.exists() or index.read_text(encoding="utf-8") != render_index(
-            included
+        if not index.exists() or existing_index != render_index(
+            included, existing_index
         ):
             differences.append("KINDS registration differs from inventory")
         for diff in differences:
             print(diff)
+        if not opts.kind:
+            return int(
+                bool(differences) or main(["--core", "--check", "--out", str(out)])
+            )
         return int(bool(differences))
     glossary, views = load_inputs()
     if opts.print_stub:
@@ -483,7 +662,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     for path, content in output.items():
         write_changed(path, content)
-    write_changed(index, render_index(included))
+    write_changed(index, render_index(included, existing_index))
+    if not opts.kind:
+        return main(["--core", "--out", str(out)])
     return 0
 
 

@@ -46,6 +46,7 @@ import psycopg
 
 from precis import search_feedback
 from precis.agentlog import current_from_env, write_search_trace
+from precis.content import core_kind_for, core_kinds
 from precis.corrected_call import (
     IN_FLIGHT_CALL,
     drop_wrapper_defaults,
@@ -134,6 +135,7 @@ from precis.utils.match_all import fold_match_all_q
 from precis.utils.secret_scan import mask_secrets
 
 if TYPE_CHECKING:
+    from precis.content.handler import ContentHandler
     from precis.store import Store
     from precis.store.types import ResolvedHandle
 
@@ -526,6 +528,14 @@ _RETIRED_KINDS: dict[str, str] = {
 _WRITE_VERBS = frozenset({"put", "edit", "delete", "tag", "link"})
 
 
+def request_actor() -> str:
+    """Resolve the same request attribution for legacy and Content writes."""
+    outer = current_revision_context()
+    if outer is not None and outer.actor is not None:
+        return outer.actor
+    return current_background_actor() or process_actor() or "agent"
+
+
 def _write_context(
     verb: str,
     kind: str,
@@ -554,7 +564,7 @@ def _write_context(
         reason = render_verb(verb, kind)
     actor = None
     if outer is None or outer.actor is None:
-        actor = current_background_actor() or process_actor() or "agent"
+        actor = request_actor()
     writer = None
     if store is not None and (outer is None or not outer.writer):
         who = actor or (outer.actor if outer is not None else None)
@@ -2326,8 +2336,37 @@ class DispatchMixin(RuntimeShape):
         dispatch_args["text"] = expanded.text
         return dispatch_args, expanded.ack
 
+    def _resolve_content_address(
+        self, verb: str, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Probe a bare number once before any legacy address or side-effect path.
+
+        The tool boundary also calls this inside its authenticated request scope,
+        before removing wrapper defaults. A resolved kind prevents a second read.
+        """
+        raw_id = args.get("id")
+        if (
+            args.get("kind") is None
+            and verb in {"get", "edit", "tag", "link", "delete"}
+            and (
+                type(raw_id) is int or (isinstance(raw_id, str) and raw_id.isdecimal())
+            )
+            and (enabled := core_kinds())
+        ):
+            handler = self.hub.handler_for(sorted(enabled)[0])
+            assert handler is not None
+            found = cast("ContentHandler", handler).record_type(raw_id)
+            if (kind := core_kind_for(found)) is not None:
+                return {**args, "kind": kind}
+        return args
+
     def dispatch_with_status(
-        self, verb: str, args: dict[str, Any], *, fold: bool = False
+        self,
+        verb: str,
+        args: dict[str, Any],
+        *,
+        fold: bool = False,
+        content_address_resolved: bool = False,
     ) -> tuple[str, bool]:
         # The memory-ablation switches (``PRECIS_BENCH_SWITCHES``) are read
         # here, once per call, and held in a context var for the render and
@@ -2338,9 +2377,22 @@ class DispatchMixin(RuntimeShape):
         with contextlib.ExitStack() as stack:
             try:
                 stack.enter_context(bench_switches.seeded())
-                if verb == "get":
+                if verb == "search" and isinstance(args.get("kind"), list):
+                    kinds = args["kind"]
+                    if not all(isinstance(kind, str) for kind in kinds):
+                        raise BadInput(
+                            "kind requires names",
+                            next='search {"t": ["<kind>", "<kind>"]}',
+                        )
+                    args = {**args, "kind": ",".join(kinds)}
+                if not content_address_resolved:
+                    args = self._resolve_content_address(verb, args)
+                if (
+                    verb == "get"
+                    and core_kind_for(args.get("kind"), args.get("id")) is None
+                ):
                     args = _check_get_max_bytes(args)
-            except BadInput as exc:
+            except PrecisError as exc:
                 return self._render_failure(exc), True
             except ValueError as e:
                 err = BadInput(
@@ -2355,6 +2407,12 @@ class DispatchMixin(RuntimeShape):
     ) -> tuple[str, bool]:
         from precis.private_kinds import private_kind_of
 
+        if core_kind_for(args.get("kind"), args.get("id")) is not None:
+            result = self._dispatch_status(verb, args, fold=fold)
+            # Feedback uses the cached hit handles, never a ref lookup.
+            if not result[1] and self.store is not None:
+                search_feedback.record(self.store, current_from_env(), verb, args)
+            return result
         private = private_kind_of(args)
         if private is not None:
             from precis.runtime.private import dispatch_private
@@ -2438,7 +2496,8 @@ class DispatchMixin(RuntimeShape):
         # Trim pasted list-row tails off the address kwargs before
         # anything parses them — a ``~`` selector under the junk still
         # counts as an explicit read for the shape classifier below.
-        id_junk_rewrites = self._strip_id_junk(args)
+        core_kind = core_kind_for(args.get("kind"), args.get("id"))
+        id_junk_rewrites = self._strip_id_junk(args) if core_kind is None else []
         # Classified before dispatch — _invoke_handler pops extent=/ring=
         # from args, and the shape is a property of the caller's spelling.
         shape = read_shape(verb, args)
@@ -2446,9 +2505,13 @@ class DispatchMixin(RuntimeShape):
         # ``batch`` is a verb-level search param (gr568808): top-level or
         # nested in ``args=`` (``_dispatch_inner`` hoists it either way —
         # this flag runs before that hoist, so check both spellings).
-        memory_batch = verb == "search" and (
-            args.get("batch") is not None
-            or (isinstance(extras, dict) and "batch" in extras)
+        memory_batch = (
+            core_kind is None
+            and verb == "search"
+            and (
+                args.get("batch") is not None
+                or (isinstance(extras, dict) and "batch" in extras)
+            )
         )
         with self.hub.request_scope(verb=verb):
             try:
@@ -2481,7 +2544,11 @@ class DispatchMixin(RuntimeShape):
                                 read_text=note,
                             )
                         )
-                dispatch_args, deref_ack = self._dereference_write_args(verb, args)
+                dispatch_args, deref_ack = (
+                    self._dereference_write_args(verb, args)
+                    if core_kind is None
+                    else (args, None)
+                )
                 _refuse_envelope_denied_verb(verb, dispatch_args, self.hub)
                 _refuse_agent_secrets(verb, dispatch_args, self.hub)
                 if batch_child:
@@ -2497,7 +2564,7 @@ class DispatchMixin(RuntimeShape):
                 # corpus (the filter is AND/exclusive) — append the
                 # coverage note while the axis sits below the
                 # filter-ready bar. Best-effort: never fails a search.
-                if verb == "search" and not memory_batch:
+                if verb == "search" and not memory_batch and core_kind is None:
                     response = _with_categorizer_filter_notes(self, args, response)
                 # Batch children have already rendered their own hints and
                 # filter notes. Appending prose would corrupt the envelope.
@@ -2524,6 +2591,7 @@ class DispatchMixin(RuntimeShape):
                 budget_fitted = body != rendered
                 if (
                     verb == "get"
+                    and core_kind is None
                     and self.store is not None
                     and args.get("kind") in (None, "memory")
                     and shape == "single"
@@ -2553,6 +2621,7 @@ class DispatchMixin(RuntimeShape):
                         log.debug("memory complaint hint skipped", exc_info=True)
                 if (
                     verb == "search"
+                    and core_kind is None
                     and self.store is not None
                     and args.get("kind") == "memory"
                     and args.get("view") in (None, "index")
@@ -2580,7 +2649,7 @@ class DispatchMixin(RuntimeShape):
                                 body = candidate
                     except Exception:
                         log.debug("memory search gripe hint skipped", exc_info=True)
-                if verb == "get" and self.store is not None:
+                if verb == "get" and self.store is not None and core_kind is None:
                     from precis.runtime.handle_deref import record_exact_read
 
                     record_exact_read(
@@ -3088,6 +3157,9 @@ class DispatchMixin(RuntimeShape):
         The note is **prepended** so it leads the complete bounded result
         rather than appearing after all hits.
         """
+        core_kind = core_kind_for(args.get("kind"), args.get("id"))
+        if core_kind is not None:
+            return self._dispatch_content(verb, args, kind=core_kind)
         note: str | None = None
         listing_kinds: tuple[list[str] | None] | None = None
         canon_state = None
@@ -3171,6 +3243,45 @@ class DispatchMixin(RuntimeShape):
                 budget_fit=fit_with_note if fit else None,
             )
         return response
+
+    def _dispatch_content(
+        self, verb: str, args: dict[str, Any], *, kind: str
+    ) -> Response:
+        """Use Content's vocabulary, resolution and transactional side effects.
+
+        Only the transport's extras envelope is unpacked. In particular no
+        legacy facet, view, paging, trust, mention or recall route runs here.
+        Content's catch-alls refuse unsupported arguments, including nulls.
+        """
+        gate = _KIND_GATE.get()
+        if gate is not None:
+            gate(verb, {**args, "kind": kind})
+        handler = self._resolve_handler(kind, verb, raw_id=args.get("id"))
+        clean = {key: value for key, value in args.items() if key != "kind"}
+        extras = clean.pop(_EXTRAS_KEY, None)
+        if extras is not None:
+            if not isinstance(extras, dict):
+                raise BadInput(
+                    "args must be an object", next="pass args as a JSON object"
+                )
+            duplicates = clean.keys() & extras.keys()
+            if duplicates:
+                names = ", ".join(sorted(duplicates))
+                raise BadInput(f"{names} supplied twice", next=f"supply {names} once")
+            clean.update(extras)
+        self._apply_default_tags_policy(handler, verb, clean)
+        method = (
+            handler.eye
+            if verb == "get" and clean.get("view") == "fisheye"
+            else getattr(handler, verb)
+        )
+        if verb == "get" and clean.get("view") == "fisheye":
+            clean.pop("view")
+        token = IN_FLIGHT_CALL.set((verb, kind, dict(clean)))
+        try:
+            return method(**clean)
+        finally:
+            IN_FLIGHT_CALL.reset(token)
 
     def _promote_paper_queries(self, args: dict[str, Any]) -> None:
         """A bare ``queries=`` on ``kind='paper'`` promotes its first
@@ -7090,7 +7201,11 @@ class DispatchMixin(RuntimeShape):
             if not isinstance(ident, str):
                 return None
             probe = {"id": ident}
-            self._maybe_split_prefixed_id(probe, verb="get")
+            core_kind = core_kind_for(None, ident)
+            if core_kind is not None:
+                probe["kind"] = core_kind
+            else:
+                self._maybe_split_prefixed_id(probe, verb="get")
             if probe.get("kind") is None:
                 return None
             kinds.append(probe["kind"])
@@ -7118,7 +7233,7 @@ class DispatchMixin(RuntimeShape):
         if gate is not None:
             for child in children:
                 gate("get", child)
-        responses = [self._dispatch_inner_core("get", child) for child in children]
+        responses = [self._dispatch_inner("get", child) for child in children]
         return Response(
             body="\n\n".join(
                 f"{ident}\n{self._render(response)}"

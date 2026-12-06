@@ -19,6 +19,7 @@ class MemoryHandler(ContentHandler):
     type = "memory"
     code = "me"
     default_listing_view = "index"
+    owns_under = True
     default_tags = ("SPACE:research",)
     data_keys: ClassVar[frozenset[str]] = frozenset(
         {"hook", "type", "expires", "order", "rule", "warrant"}
@@ -30,6 +31,15 @@ class MemoryHandler(ContentHandler):
         supports_get=True,
         supports_put=True,
         supports_edit=True,
+        supports_search=True,
+        supports_search_hits=True,
+        supports_tag=True,
+        supports_link=True,
+        supports_delete=True,
+        # get's views; search also declares its index via default_listing_view.
+        views=ContentHandler.get_views,
+        edit_modes=ContentHandler.edit_modes,
+        note_like=True,
         is_numeric=True,
         supports_chunk_selectors=False,
     )

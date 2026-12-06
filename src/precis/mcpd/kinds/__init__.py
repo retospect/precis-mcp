@@ -10,6 +10,10 @@ wrapper class in the ``precis.mcpd_kinds`` entry-point group, name to class::
 and :func:`all_kinds` merges both for the host. A built-in entry always wins
 a clash, so a plugin cannot replace a core kind's wrapper; a plugin that
 fails to load is logged and skipped.
+
+Content wrappers live beside legacy wrappers as ``<kind>_core``. Selection
+happens at host construction through core_kind_for, the runtime's predicate;
+KINDS stays the legacy inventory for its existing parity and plugin checks.
 """
 
 from .agentlog import Agentlog
@@ -207,5 +211,14 @@ def plugin_kinds() -> dict[str, type]:
 
 
 def all_kinds() -> dict[str, type]:
-    """:data:`KINDS` plus the plugin wrappers; the built-in table wins."""
-    return {**plugin_kinds(), **KINDS}
+    """Select each built-in's storage surface, then merge plugin wrappers."""
+    from importlib import import_module
+
+    from precis.content import core_kind_for
+
+    selected = {**plugin_kinds(), **KINDS}
+    for kind in selected:
+        if core_kind_for(kind) is not None:
+            module = import_module(f"precis.mcpd.kinds.{kind.replace('-', '_')}_core")
+            selected[kind] = module.WRAPPER
+    return selected

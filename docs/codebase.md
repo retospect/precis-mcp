@@ -102,7 +102,20 @@ in `precis.testing.content`.
 edit doors through `Content`, with shared rendering at full, summary, keyword
 and fisheye levels. Kind subclasses declare their type and writable data keys;
 the caller supplies a connection pool and trusted request identity resolvers.
-`precis.content.memory.MemoryHandler` remains unregistered in runtime dispatch.
+`PRECIS_CORE_KINDS=memory` selects `precis.content.memory.MemoryHandler` at boot
+and lazy sibling construction. The default empty setting keeps the old handler.
+Typed MCP registration uses the same predicate to select generated Content
+wrappers beside the legacy wrappers; each exposes only its handler's arguments.
+Opted-in calls keep Content's handles and argument vocabulary and skip legacy
+ref resolution, read stamps, mentions and trust footers. Actor attribution
+shares the runtime's request resolver; the reading login maps to its account's
+actor slug, with no runtime group-membership scope. Session default tags still
+merge on creation. Cross-kind search merges Content hits with legacy hits using
+producer-owned tag and link projections. Bare numeric IDs first probe Content
+without attention; mixed-handle gets retain caller order through the existing
+splitter. Cross-layout links refuse. Runtime counts use Content for opted-in
+kinds; unavailable aggregate inventories name their omission. CLI, web and
+workers still use the old layout.
 
 `get {"path": "schema/get"}` browses the deployed public catalog. Relation definitions
 link both directions of foreign keys. Separate views report aggregate

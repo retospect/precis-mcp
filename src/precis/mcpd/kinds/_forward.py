@@ -13,6 +13,21 @@ _FRAME = frozenset({"self", "call"})
 ARGS_PREFIX = "args."
 
 
+def forward_content(call: Any, verb: str, kind: str, values: Mapping[str, Any]) -> str:
+    """Forward Content names exactly, preserving explicit null (mark=null).
+
+    The host records the bound names before Python fills defaults. Legacy
+    wrappers keep their existing None omission and renames through forward.
+    """
+    supplied = call.supplied
+    params = {
+        name: value
+        for name, value in values.items()
+        if name not in _FRAME and (supplied is None or name in supplied)
+    }
+    return str(call.verb(verb, kind, **params))
+
+
 def forward(
     call: Any,
     verb: str,

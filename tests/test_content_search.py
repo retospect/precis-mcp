@@ -16,6 +16,7 @@ import pytest
 from mcp_dispatch_pg import Content, Record
 
 import precis.content as api
+from precis.content._search import FAN_OUT_ONLY
 from precis.content.handler import ConnectionSource
 from precis.content.memory import MemoryHandler
 from precis.errors import BadInput, Unsupported
@@ -78,6 +79,7 @@ def stub(
     content = Mock(spec=Content)
     content._embed = object()
     content.find.return_value = []
+    content.links.return_value = []
     monkeypatch.setattr(api, "bind", lambda connection, **kw: content)
     return MemoryHandler(cast(ConnectionSource, pool), actor=ACTOR), content
 
@@ -154,6 +156,10 @@ def test_an_unbuilt_argument_refuses_by_name_even_when_null(
     stub: tuple[MemoryHandler, Mock], argument: str, door: str
 ) -> None:
     handler, content = stub
+    if door == "search_hits" and argument in FAN_OUT_ONLY:
+        # The fan-out's own names are mapped or dropped, never refused.
+        assert handler.search_hits(**{argument: None}) == []
+        return
     with pytest.raises(BadInput, match=argument):
         getattr(handler, door)(**{argument: None})
     content.find.assert_not_called()

@@ -16,8 +16,14 @@ is a transport). No request caller adopts this package implicitly.
 ContentHandler composes the shared read, put, edit and search doors in one borrowed
 connection transaction. Kinds declare data keys and rendering only; scoped
 identity resolvers come from the caller so this layer does not depend on the
-legacy store's attribution machinery. MemoryHandler is opt-in and is not
-registered with runtime dispatch. Search delegates selection and scores to
+legacy store's attribution machinery. PRECIS_CORE_KINDS opts individual kinds
+into runtime dispatch; an empty setting preserves the legacy handlers. Boot
+and lazy sibling construction share the registry below. Core calls bypass
+legacy address resolution, argument aliases and ref side effects because
+Content owns their handles, attention and history. Account identity resolves
+before borrowing the content connection, avoiding nested pool checkouts.
+Session default tags still
+merge at the runtime boundary on creation. Search delegates selection and scores to
 Content.find, while kind hooks render its projections. Query counts refuse
 because Content counts ignore q; missing meaning search is disclosed rather
 than silently accepted. Shared tag, link and retirement doors retain
@@ -26,10 +32,22 @@ it does not scan prose or migrate edges to a successor. Link rendering reads
 the installation registry here because Content has no registry-list method.
 Successors stay within the owning kind because its get door follows and
 renders them through that kind's hooks.
+
+Cross-kind search adapts the runtime's private fan-out arguments only at
+search_hits; public search stays strict. Include IDs use Content.find's among
+filter; exclusions overfetch before filtering. Hits carry complete tags and
+link counts so merging never resolves them in the legacy store. Content cannot
+reuse the fan-out's ready query vector, costing one extra embedding call for
+each core kind's semantic leg. Bare numeric dispatch first probes Content's
+record type without attention or replacement following. Mixed reads reuse the
+runtime's existing ordered splitter. Cross-layout link targets refuse before
+an edge can be written. Counts use Content; metadata, tag and event inventories
+without an equivalent Content aggregate explicitly omit core kinds.
 """
 
 from __future__ import annotations
 
+import os
 from collections.abc import Sequence
 from importlib.resources import files
 from typing import Any
@@ -41,6 +59,56 @@ from precis.config import load_config
 from precis.embedder import Embedder, RemoteEmbedder, make_embedder_from_config
 
 MODULE = Module("precis_content", files(__package__).joinpath("migrations"))
+
+CORE_HANDLERS = {"memory": ("precis.content.memory", "MemoryHandler")}
+
+
+def core_kinds() -> frozenset[str]:
+    """Read and validate the explicit per-kind storage switch."""
+    kinds = frozenset(
+        value.strip()
+        for value in os.environ.get("PRECIS_CORE_KINDS", "").split(",")
+        if value.strip()
+    )
+    unknown = kinds - CORE_HANDLERS.keys()
+    if unknown:
+        raise ValueError(
+            f"No content handler for core kind(s): {', '.join(sorted(unknown))}"
+        )
+    return kinds
+
+
+def core_kind_for(kind: object, id: object = None) -> str | None:
+    """Select an opted-in kind by name, code or homogeneous coded handles.
+
+    This is the runtime's sole core-kind predicate. Inference is syntactic:
+    slugs require an explicit kind. The runtime probes bare numeric IDs once
+    through Content and submits the returned type to this same predicate.
+    """
+    enabled = core_kinds()
+    if not enabled:
+        return None
+    from precis.utils import handle_registry
+
+    if isinstance(kind, str):
+        if kind in enabled:
+            return kind
+        try:
+            resolved, chunk = handle_registry.kind_for_code(kind)
+        except KeyError:
+            return None
+        return resolved if not chunk and resolved in enabled else None
+    if kind is not None:
+        return None
+    handles = id if isinstance(id, list) else [id]
+    parsed = [handle_registry.parse(h) if isinstance(h, str) else None for h in handles]
+    if parsed and all(p is not None and not p[1] for p in parsed):
+        kinds = {p[0] for p in parsed if p is not None}
+        if len(kinds) == 1:
+            inferred = kinds.pop()
+            if inferred in enabled:
+                return inferred
+    return None
 
 
 def link_types(content: Content) -> dict[str, tuple[str | None, bool]]:

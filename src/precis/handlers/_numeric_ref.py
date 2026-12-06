@@ -5121,7 +5121,10 @@ class NumericRefHandler(Handler):
             elif mode == "remove":
                 check_python_alias(target, hub=self.hub)
             link_target = parse_link_target(
-                target, store=self.store, include_retired=mode == "remove"
+                target,
+                store=self.store,
+                include_retired=mode == "remove",
+                source_kind=self.kind,
             )
         except (NotFound, BadInput) as exc:
             target_err = exc

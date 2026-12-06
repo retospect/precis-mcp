@@ -94,13 +94,9 @@ def _wrapper_kinds() -> Mapping[str, type[Plugin]]:
             raise
         log.warning("precis.mcpd.kinds is not there: serving no kind wrappers")
         return {}
-    kinds: dict[str, type[Plugin]] = dict(module.KINDS)
-    # plugin packages' wrappers (``precis.mcpd_kinds``); a built-in wins a clash
-    plugin_kinds = getattr(module, "plugin_kinds", None)
-    if plugin_kinds is not None:
-        for name, cls in plugin_kinds().items():
-            kinds.setdefault(name, cls)
-    return kinds
+    # A staged wrapper module can predate the selection helper.
+    discover = getattr(module, "all_kinds", lambda: module.KINDS)
+    return dict(discover())
 
 
 def build_dispatch(kinds: Mapping[str, type[Plugin]] | None = None) -> Dispatch:
@@ -384,6 +380,7 @@ class _Plan:
     error: DispatchError | None = None
     run: Callable[[PrecisCall], str] | None = None
     repairs: tuple[str, ...] = ()
+    supplied: frozenset[str] | None = None
 
 
 @dataclass
@@ -517,7 +514,7 @@ class Host:
             return _Done(plan.label, render_error(plan.error), True)
         if plan.run is None:
             return _Done(plan.label, plan.text or "", False)
-        call = PrecisCall(ctx, tool)
+        call = PrecisCall(ctx, tool, supplied=plan.supplied)
         try:
             text = plan.run(call)
         except DispatchError as exc:
@@ -558,7 +555,9 @@ class Host:
         found = self.registry.resolve(tool, item)
         if isinstance(found, Help):
             return _Plan(name, text=_cap(found.text))
-        return _Plan(name, run=found.run, repairs=found.repairs)
+        return _Plan(
+            name, run=found.run, repairs=found.repairs, supplied=frozenset(found.params)
+        )
 
     def _search(self, item: Mapping[str, Any], name: str) -> _Plan:
         flat = {k: v for k, v in item.items() if k not in ("path", "t")}
@@ -578,7 +577,9 @@ class Host:
         found = self.registry.resolve(SEARCH, item)
         if isinstance(found, Help):
             return _Plan(name, text=_cap(found.text))
-        return _Plan(name, run=found.run, repairs=found.repairs)
+        return _Plan(
+            name, run=found.run, repairs=found.repairs, supplied=frozenset(found.params)
+        )
 
     def _no_search(self, kind: str) -> DispatchError | None:
         """The refusal for a search of an installed kind that has no search

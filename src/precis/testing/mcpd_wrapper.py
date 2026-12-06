@@ -141,6 +141,7 @@ def wrapper_parity_problems(
     from mcp_dispatch import Plugin
     from mcp_dispatch.registry import Registry
 
+    from precis.content.handler import ContentHandler
     from precis.mcpd import _inventory as inventory
 
     problems: list[str] = []
@@ -228,6 +229,21 @@ def wrapper_parity_problems(
         names = {p.name for p in action.params}
         facts = inventory.kind_spec_facts(handler)
         hints = typing.get_type_hints(action.fn, include_extras=True)
+        if issubclass(handler, ContentHandler):
+            for name, choices in handler.door_choices(verb).items():
+                # Search normalizes whitespace and case, so a Literal would
+                # incorrectly reject accepted spellings such as " WORDS ".
+                literal = _literal_values(hints[name])
+                if verb == "search" and name == "mode":
+                    if literal is not None:
+                        problems.append(
+                            f"{kind}/search: mode must allow normalized spellings"
+                        )
+                elif literal != set(choices):
+                    problems.append(
+                        f"{kind}/{verb}: {name} must cover exactly {choices}"
+                    )
+            continue
         if "mode" in names and verb in ("put", "edit"):
             spec_modes = set(facts.modes if verb == "put" else facts.edit_modes)
             literal = _literal_values(hints["mode"])

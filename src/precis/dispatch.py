@@ -306,7 +306,7 @@ class Hub:
                     f"{PLUGIN_GROUP!r} entry point of that name is installed"
                 )
             cls = eps[0].load()
-        inst = cls(hub=self)
+        inst = _construct_handler(cls, hub=self)
         # what _register_with stashes at boot: a handler whose __init__
         # does not keep the hub itself (pathway) still reaches it
         inst.hub = self
@@ -557,6 +557,33 @@ def _registry_write_permitted(store: Store, *, process: str) -> bool:
     return not _fleet_db(store)
 
 
+def _construct_handler(cls: Callable[..., Any], *, hub: Hub, **kw: Any) -> Any:
+    """Compose either storage implementation for eager and lazy construction."""
+    from precis.content import CORE_HANDLERS, core_kind_for
+
+    spec = getattr(cls, "spec", None)
+    kind = core_kind_for(spec.kind if spec is not None else None)
+    if kind is None:
+        return cls(hub=hub, **kw)
+    from precis.acting_user import actor_for
+    from precis.profiles import ACTING, resolve_viewer
+    from precis.runtime.dispatch import request_actor
+
+    store = hub.live_store
+
+    def viewer() -> str | None:
+        # Web requests can bind a reading login separately from the actor.
+        login = resolve_viewer(store, ACTING)
+        user = store.get_web_user(login) if login is not None else None
+        return actor_for(user.abbrev) if user is not None else None
+
+    module, name = CORE_HANDLERS[kind]
+    content_cls = getattr(importlib.import_module(module), name)
+    inst = content_cls(store.pool, actor=request_actor, viewer=viewer, groups=None)
+    inst.hub = hub
+    return inst
+
+
 def _try(
     cls: Callable[..., Any],
     *,
@@ -632,7 +659,7 @@ def _try(
             return None
 
     try:
-        inst = cls(hub=hub, **kw)
+        inst = _construct_handler(cls, hub=hub, **kw)
     except (
         InitError,
         ImportError,
@@ -1097,6 +1124,11 @@ def boot(
     own copy of the dependency wiring.
 
     """
+    from precis.content import core_kinds
+
+    # Configuration errors must fail even a stateless or disabled-kind boot.
+    core_kinds()
+
     # If a store is wired but no embedder was provided, fall back to
     # the deterministic mock at the right dim. Doing this here —
     # rather than per-handler — means every handler that asks the

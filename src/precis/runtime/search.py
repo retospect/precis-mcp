@@ -53,6 +53,7 @@ from weakref import WeakKeyDictionary
 from psycopg.errors import QueryCanceled
 from psycopg_pool import ConnectionPool, PoolTimeout
 
+from precis.content import core_kind_for
 from precis.errors import (
     BadInput,
     Internal,
@@ -1542,6 +1543,25 @@ class SearchMixin(RuntimeShape):
         if not isinstance(q, str) or store is None:
             return None
         text = q.strip()
+        core_kind = core_kind_for(None, text)
+        if core_kind is not None:
+            if kinds is not None and core_kind not in kinds:
+                return None
+            handler = self.hub.handler_for(core_kind)
+            assert handler is not None
+            parsed = handle_registry.parse(text)
+            assert parsed is not None
+            hits = handler.search_hits(
+                include_ref_ids={parsed[2]}, page_size=1, mode="lexical"
+            )
+            if not hits:
+                return None
+            hit = hits[0]
+            if exclude_ref_ids and hit.ref_id in exclude_ref_ids:
+                return None
+            if include_ref_ids is not None and hit.ref_id not in include_ref_ids:
+                return None
+            return replace(hit, pinned=True)
         if not handle_registry.is_well_formed(text):
             # A DOI (bare or pasted doi.org URL) or a cite_key names one
             # ref too — resolve it through the same identifier probe the
@@ -3235,7 +3255,9 @@ class SearchMixin(RuntimeShape):
             # ``tags=['workspace']`` never sees cross-kind hits
             # from kinds that can't carry that tag.
             if normalized_tags:
-                hits = self._filter_hits_by_tags(list(hits), normalized_tags)
+                hits = self._filter_hits_by_tags(
+                    list(hits), normalized_tags, core_tag_strings=tags
+                )
             # ``folder=`` subtree filter: a hit without a ref_id can't
             # prove membership, so it drops when a scope is set.
             if folder_scope is not None:
@@ -3327,7 +3349,14 @@ class SearchMixin(RuntimeShape):
         # per-hit query — one round-trip covers the whole rendered page.
         # ``hub.store`` can be None in a store-less deployment (in-memory
         # fixture); degrade to no link data rather than crash.
-        ref_ids = sorted({h.ref_id for s in streams for h in s if h.ref_id is not None})
+        ref_ids = sorted(
+            {
+                h.ref_id
+                for s in streams
+                for h in s
+                if h.ref_id is not None and core_kind_for(h.kind) is None
+            }
+        )
         link_summary = (
             self.hub.store.link_rel_summary_for_refs(ref_ids)
             if ref_ids and self.hub.store is not None
@@ -3625,12 +3654,22 @@ class SearchMixin(RuntimeShape):
         # Pull enough to cover the requested page after the kind filter.
         # 5x oversample is generous — the store's tag filter is fast and
         # the typical "find my throwaways" call returns < 20 rows.
-        raw = store.list_refs(
-            kind=None,
-            tags=normalized,
-            limit=page_size * 5,
-        )
-        refs = [r for r in raw if r.kind in allowed_kinds]
+        if any(core_kind_for(k) is not None for k in allowed_list):
+            raw = [
+                row
+                for k in allowed_list
+                if core_kind_for(k) is None
+                for row in store.list_refs(kind=k, tags=normalized, limit=page_size * 5)
+            ]
+        else:
+            raw = store.list_refs(
+                kind=None,
+                tags=normalized,
+                limit=page_size * 5,
+            )
+        refs = [
+            r for r in raw if r.kind in allowed_kinds and core_kind_for(r.kind) is None
+        ]
         if any(r.kind == "profile" for r in refs):
             # owner-private rows (gr490266): drop other owners' profiles
             from precis import profiles
@@ -3639,6 +3678,34 @@ class SearchMixin(RuntimeShape):
             refs = [r for r in refs if profiles.visible_to(r, login)]
         if folder_scope is not None:
             refs = [r for r in refs if r.id in folder_scope]
+        if any(core_kind_for(k) is not None for k in allowed_list):
+            # Use the same handler projections and merge as ranked fan-out.
+            streams = [
+                [
+                    hit
+                    for r in refs
+                    for hit in ref_hits_to_search_hits([(r, 1.0)], kind=r.kind)
+                ]
+            ]
+            for k in allowed_list:
+                if core_kind_for(k) is not None:
+                    handler = self.hub.handler_for(k)
+                    assert handler is not None
+                    streams.append(
+                        handler.search_hits(
+                            tags=tags,
+                            page_size=page_size,
+                            include_ref_ids=folder_scope,
+                        )
+                    )
+            response = merge_and_render(
+                streams, page_size=page_size, query="", output_shape="toon", mode="rrf"
+            )
+            if domain_footer is not None:
+                response = replace(
+                    response, body=f"{response.body}\n_({domain_footer})_"
+                )
+            return response
         refs = refs[:page_size]
 
         if not refs:
@@ -3757,6 +3824,9 @@ class SearchMixin(RuntimeShape):
         """
         from precis.store._chunks_ops import _ANN_GLOBAL_KINDS, ann_route_plan
 
+        kinds = [k for k in kinds if core_kind_for(k) is None]
+        if not kinds:
+            return []
         store = self.hub.store
         if store is None:
             return []
@@ -4186,6 +4256,8 @@ class SearchMixin(RuntimeShape):
         self,
         hits: list[SearchHit],
         required_tag_strings: list[str],
+        *,
+        core_tag_strings: list[str] | None = None,
     ) -> list[SearchHit]:
         """Drop hits whose refs don't carry every required tag.
 
@@ -4221,6 +4293,22 @@ class SearchMixin(RuntimeShape):
         excluded = {t[1:] for t in required_tag_strings if t.startswith("!")}
         kept: list[SearchHit] = []
         for hit in hits:
+            if core_kind_for(hit.kind) is not None:
+                have_names = set(hit.record_tags or ())
+                # Legacy normalization can expand a flag into a different
+                # namespace spelling. Content receives and returns exact names.
+                asked = (
+                    core_tag_strings
+                    if core_tag_strings is not None
+                    else required_tag_strings
+                )
+                core_required = {tag for tag in asked if not tag.startswith("!")}
+                core_excluded = {tag[1:] for tag in asked if tag.startswith("!")}
+                if core_required <= have_names and not core_excluded.intersection(
+                    have_names
+                ):
+                    kept.append(hit)
+                continue
             ref_id = hit.ref_id
             if ref_id is None and hit.slug:
                 ref = self.hub.store.get_ref(kind=hit.kind, id=hit.slug)

@@ -1,0 +1,91 @@
+# Shared Content door semantics; signatures and finite choices live in the handler.
+[common]
+id = 'Existing record handle or numeric id; get/tag also accept ordered lists, e.g. "me12".'
+view = 'Projection to render; omit for the door default, e.g. "summary".'
+text = 'Exact stored prose, e.g. "One claim with its evidence.".'
+title = 'Explicit title; put otherwise derives it from the first nonempty text line, e.g. "Evidence scope".'
+tags = 'Tag names; creation merges kind and session defaults by namespace, e.g. ["SPACE:repo-dev"].'
+meta = 'Writable kind data object; use meta or data, with no duplicate flat keys, e.g. {"hook": "Start here"}.'
+data = 'Alias for meta; copied historical keys survive edits, e.g. {"hook": "Start here"}.'
+rel = 'Alias for relation on link; initial relation on put defaults to related-to, e.g. "cites".'
+mode = 'Operation spelling, e.g. "replace".'
+hook = 'Stored index hook; any JSON value, with no one-line validation, e.g. "Start here".'
+type = 'Stored data type; any JSON value, with no legacy enum validation, e.g. "reference".'
+expires = 'Stored expiry value; no duration normalization or expiry policy, e.g. "2027-01-01T00:00:00Z".'
+order = 'Stored ordering data; any JSON value, e.g. 1.'
+rule = 'Stored argument rule; any JSON value, e.g. "The cited source supports the claim".'
+warrant = 'Stored argument warrant; any JSON value, e.g. "The conditions match".'
+remove = 'Whether to remove this edge; omitted means add, e.g. false.'
+
+[get]
+depth = 'Fisheye hop depth only, an integer from 1 to 3; default 2, e.g. 2.'
+limit = 'Positive fisheye neighbourhood cap only; default 60, e.g. 60.'
+mark = 'Read attention marker; null skips attention, e.g. "read".'
+view = 'full is title plus exact text; meta is Record JSON, links lists edges, history is change JSON; fisheye composes depth/limit, e.g. "full".'
+
+[search]
+q = 'Query text; absent, blank or * lists records, e.g. "migration".'
+mode = 'Words/meaning combination; spelling ignores case and surrounding whitespace. Meaning needs an embedder; both discloses lexical fallback, e.g. "both".'
+without = 'Exclude records carrying these tag names, e.g. ["STATUS:closed"].'
+since = 'Inclusive ISO timestamp bound (naive timestamps mean UTC), e.g. "2026-01-01T00:00:00Z".'
+until = 'ISO timestamp upper bound (naive timestamps mean UTC), e.g. "2027-01-01T00:00:00Z".'
+under = 'Existing ancestor handle or positive id; no depth fence, e.g. "me12".'
+parent = 'Existing direct parent handle or positive id, e.g. "me12".'
+owner = 'Owner filter forwarded to Content, e.g. "user:reader".'
+where = 'Content data filters, e.g. {"type": "reference"}.'
+limit = 'Page size, an integer from 1 to 100; default 10, e.g. 10.'
+offset = 'Nonnegative integer page offset; default 0, e.g. 10.'
+view = 'Search projection; lists use the kind default, queries use summary. Where supported, index includes selected tags and stored hook, e.g. "summary".'
+count = 'true counts records; a nonempty string counts a tag namespace. Counts with q refuse, e.g. "SPACE".'
+
+[put]
+link = 'One existing readable record to link on creation; never lazily creates targets, e.g. "me12".'
+
+[edit]
+mode = 'replace updates text/title/data; find-replace splices find with text. Both modes also support one exact old/new anchor where applicable, e.g. "replace".'
+old = 'Nonempty exact passage occurring once; pass with new and without text, e.g. "old claim".'
+new = 'Replacement for old; empty text deletes the anchor, e.g. "revised claim".'
+find = 'Exact unique anchor for mode=find-replace, replaced by text; cannot combine with old/new, e.g. "old claim".'
+expect = 'Current SHA-256 hex hash from meta; stale edits refuse atomically, e.g. "<64 hex digits>".'
+
+[tag]
+add = 'Nonempty tag names to add atomically; namespace values replace existing values. System-owned names refuse, e.g. ["project:tools"].'
+remove = 'Tag names to remove atomically; absent tags report unchanged, e.g. ["project:old"].'
+
+[link]
+relation = 'Registered edge relation; pass relation or rel, e.g. "cites".'
+target = 'One existing readable core record handle or positive id; selectors and lazy targets refuse, e.g. "me13".'
+note = 'Optional edge note text; no legacy verdict ledger or reason validation, e.g. "Supports the claim".'
+
+[delete]
+replaced_by = 'Optional live successor of the same kind; tags/edges stay on the retired record, e.g. "me13".'
+restore = 'Restore the named record instead of retiring it; cannot combine with replaced_by, e.g. true.'
+
+[returns]
+get = 'Rendered blocks in caller order, with per-handle errors in a batch.'
+search = 'Ranked blocks, count JSON, or namespace count JSON; a full page includes the next offset call.'
+put = 'Created record handle and title.'
+edit = 'Edited record handle and title; optimistic conflicts refuse.'
+tag = 'Per-record tag changes and resulting tags.'
+link = 'Both endpoint orientations of the stored or removed edge.'
+delete = 'Retirement or restoration receipt, with a restore call after retirement.'
+
+[examples.get]
+id = "me12"
+[examples.search]
+q = "migration"
+mode = "words"
+[examples.put]
+text = "One claim with its evidence."
+[examples.edit]
+id = "me12"
+title = "Revised claim"
+[examples.tag]
+id = "me12"
+add = ["project:tools"]
+[examples.link]
+id = "me12"
+relation = "cites"
+target = "me13"
+[examples.delete]
+id = "me12"

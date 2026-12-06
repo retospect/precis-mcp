@@ -46,6 +46,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from precis.content import core_kind_for
 from precis.errors import BadInput, Unsupported
 from precis.mcpd.verbcall import render_verb
 from precis.response import Response
@@ -103,6 +104,16 @@ def _flow_duration(seconds: Any) -> str:
 
 class IntrospectionMixin(RuntimeShape):
     """Render the per-kind metadata, tag and flow views."""
+
+    def _core_inventory_omission(self, kind: str, view: str) -> Response:
+        """Never infer core metadata or event aggregates from legacy tables."""
+        return Response(
+            body=(
+                f"{kind} omitted from view={view!r}: Content does not offer this "
+                "inventory. For the live total use "
+                f'search {{"t": "{kind}", "count": true}}.'
+            )
+        )
 
     # ── dispatch entry point ────────────────────────────────────
 
@@ -168,6 +179,8 @@ class IntrospectionMixin(RuntimeShape):
     # ── view='meta' ─────────────────────────────────────────────
 
     def _meta_view(self, kind: str, extras: dict[str, Any]) -> Response:
+        if core_kind_for(kind) is not None:
+            return self._core_inventory_omission(kind, "meta")
         key = extras.get("key")
         limit = extras.get("limit", _META_VIEW_LIMIT)
         try:
@@ -261,6 +274,8 @@ class IntrospectionMixin(RuntimeShape):
     def _tags_view(
         self, kind: str, args: dict[str, Any], extras: dict[str, Any]
     ) -> Response:
+        if core_kind_for(kind) is not None:
+            return self._core_inventory_omission(kind, "tags")
         status = args.get("status") or extras.get("status")
         tags_arg = args.get("tags") or extras.get("tags")
         filter_tags: list[str] = []
@@ -411,6 +426,8 @@ class IntrospectionMixin(RuntimeShape):
         still closed. Reopened-and-reclosed refs count their latest
         close only; a close followed by a reopen counts nothing.
         """
+        if core_kind_for(kind) is not None:
+            return self._core_inventory_omission(kind, "flow")
         from precis.handlers.job import _job_window_bound
 
         assert self.store is not None  # gate in _dispatch_introspect_view
@@ -784,6 +801,12 @@ class IntrospectionMixin(RuntimeShape):
         path so a total read beside a numeric kind's filtered count
         isn't mistaken for one.
         """
+        if (core_kind := core_kind_for(kind)) is not None:
+            return self._dispatch_content(
+                "search",
+                {**{k: v for k, v in args.items() if k != "view"}, "count": True},
+                kind=core_kind,
+            )
         from precis.handlers._numeric_ref import (
             _COUNT_GROUP_LIMIT,
             _count_agg_cells,

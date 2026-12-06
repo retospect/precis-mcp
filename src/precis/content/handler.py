@@ -5,6 +5,10 @@ then _read() at the required level and processes the returned Records.
 The request owns one connection and transaction; nested operations share it.
 Kinds declare their type, code, permitted data keys and default tags.
 Rendering hooks consume one Record; the base composes batches and fisheyes.
+Door signatures are the accepted argument declarations; data_keys extends
+put/edit, and search's _Query table owns its accepted names and types. The
+typed tool inventory reads these same declarations, without legacy runtime
+arguments. Finite choices below also drive validation.
 """
 
 from __future__ import annotations
@@ -79,7 +83,38 @@ class ContentHandler(Handler):
     code: ClassVar[str]
     data_keys: ClassVar[frozenset[str]] = frozenset()
     default_tags: ClassVar[tuple[str, ...]] = ()
+    get_views: ClassVar[tuple[str, ...]] = (
+        "full",
+        "summary",
+        "keywords",
+        "fisheye",
+        "meta",
+        "links",
+        "history",
+    )
+    edit_modes: ClassVar[tuple[str, ...]] = ("replace", "find-replace")
     edit_id_list = "refuse"
+
+    @classmethod
+    def door_choices(cls, verb: str) -> dict[str, tuple[str, ...]]:
+        """Finite public values, shared by validation and typed wrappers.
+
+        Search mode spelling is case/whitespace insensitive; its canonical
+        spellings are listed here. Data values remain unrestricted JSON.
+        """
+        if verb == "get":
+            return {"view": cls.get_views, "mark": ("read",)}
+        if verb == "search":
+            return {"view": cls.search_views(), "mode": tuple(_search.MODES)}
+        if verb == "edit":
+            return {"mode": cls.edit_modes}
+        return {}
+
+    @classmethod
+    def search_views(cls) -> tuple[str, ...]:
+        """Views supported by the search renderer, including a kind's index."""
+        views = ("summary", "keywords", "full")
+        return (*views, "index") if cls.default_listing_view == "index" else views
 
     def __init__(
         self,
@@ -111,12 +146,17 @@ class ContentHandler(Handler):
             yield active
             return
         try:
+            # A reader resolver can borrow from this same pool to map an
+            # account. Resolve first so a one-connection pool cannot deadlock.
+            actor = self._actor() if callable(self._actor) else self._actor
+            viewer = self._viewer() if callable(self._viewer) else self._viewer
+            groups = self._groups() if callable(self._groups) else self._groups
             with self._pool.connection() as connection, connection.transaction():
                 content = api.bind(
                     connection,
-                    actor=self._actor() if callable(self._actor) else self._actor,
-                    viewer=self._viewer() if callable(self._viewer) else self._viewer,
-                    groups=self._groups() if callable(self._groups) else self._groups,
+                    actor=actor,
+                    viewer=viewer,
+                    groups=groups,
                 )
                 token = self._bound.set(content)
                 try:
@@ -163,6 +203,12 @@ class ContentHandler(Handler):
         if content is None:
             raise RuntimeError("Open _request() before reading content")
         return content
+
+    def record_type(self, id: int | str) -> str | None:
+        """Probe a bare id without following replacements or marking attention."""
+        with self._request() as content:
+            rows = content.get(id, view="keywords", follow=False, mark=None)
+            return rows[0].type if rows else None
 
     def _find(self, **filters: Any) -> list[Record]:
         """Find this type's records; callers then read their handles as needed."""
@@ -286,14 +332,14 @@ class ContentHandler(Handler):
         """Read a handle or ordered batch, preserving per-handle failures."""
         self._refuse(unsupported)
         view = "full" if view is None else view
-        views = ("full", "summary", "keywords", "fisheye", "meta", "links", "history")
+        views = self.door_choices("get")["view"]
         if view not in views:
             raise BadInput(
                 f"view={view!r} not available for this kind yet",
                 options=views,
                 next="choose a listed view",
             )
-        if mark not in ("read", None):
+        if mark is not None and mark not in self.door_choices("get")["mark"]:
             raise BadInput(
                 "mark must be read or null", next="use mark=null to skip attention"
             )
@@ -472,7 +518,7 @@ class ContentHandler(Handler):
     ) -> Response:
         """Replace prose, retitle, merge permitted data or splice one exact anchor."""
         values = self._data(meta, data, fields)
-        if mode not in ("replace", "find-replace"):
+        if mode not in self.door_choices("edit")["mode"]:
             self._refuse({"mode": mode})
         if mode == "find-replace":
             if old is not None or new is not None:

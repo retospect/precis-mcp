@@ -290,6 +290,11 @@ class RuntimeShape:
     def _dispatch_angle(self, kind: Any, args: dict[str, Any]) -> Response:
         raise NotImplementedError
 
+    def _dispatch_content(
+        self, verb: str, args: dict[str, Any], *, kind: str
+    ) -> Response:
+        raise NotImplementedError
+
     # ── search.py (SearchMixin) ──────────────────────────────────────────
     def _dispatch_stubs(self, kind: Any, args: dict[str, Any]) -> Response:
         raise NotImplementedError

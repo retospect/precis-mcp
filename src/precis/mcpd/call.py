@@ -8,6 +8,7 @@ from typing import Any
 from mcp.server.fastmcp import Context
 from mcp.types import CallToolResult, ImageContent, TextContent
 
+from precis.content import core_kind_for
 from precis.errors import BadInput
 from precis.mcpd.calls import render
 from precis.mcpd.wire import TOOL_VERBS
@@ -30,10 +31,13 @@ class PrecisCall:
 
     ctx: Context | None
     tool: str
+    # Bound keys distinguish an omitted optional argument from explicit null.
+    supplied: frozenset[str] | None = None
     result: ToolResult | None = field(default=None, init=False)
 
     def verb(self, verb: str, kind: str | None, /, **flat: Any) -> str:
         """Fold the action's arguments and invoke the registered core verb."""
+        native = dict(flat)
         if verb not in TOOL_VERBS.get(self.tool, ()):
             return self._refuse(
                 f"{verb!r} does not go through the `{self.tool}` tool",
@@ -67,6 +71,15 @@ class PrecisCall:
             signature.bind(**kwargs)
         except TypeError as exc:
             return self._refuse(f"{verb}(...): {exc}", hint=self._help(verb, kind))
+        if self.supplied is not None and core_kind_for(kind) is not None:
+            if "args" in native:
+                native["__extras__"] = native.pop("args")
+            assert kind is not None
+            token = core._TYPED_CONTENT_CALL.set((verb, kind, native))
+            try:
+                return self._stash(entry["func"](**kwargs))
+            finally:
+                core._TYPED_CONTENT_CALL.reset(token)
         return self._stash(entry["func"](**kwargs))
 
     def _help(self, verb: str, kind: str | None) -> str:

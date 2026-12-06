@@ -33,6 +33,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from precis.content import core_kind_for
 from precis.errors import BadInput, NotFound
 from precis.hints import merged_redirect_hint
 from precis.mcpd.verbcall import render_verb
@@ -70,7 +71,11 @@ class LinkTarget:
 
 
 def parse_link_target(
-    target: str, *, store: Store, include_retired: bool = False
+    target: str,
+    *,
+    store: Store,
+    include_retired: bool = False,
+    source_kind: str | None = None,
 ) -> LinkTarget:
     """:func:`_parse_link_target` plus two visibility gates:
     the profile owner check (gr490266 — a target naming another owner's
@@ -81,6 +86,18 @@ def parse_link_target(
     can surface another conversation in this surface's rings)."""
     from precis import profiles
 
+    # This resolver belongs to the legacy layout. Refuse before lazy target
+    # resolution or an edge write can mistake a core handle for an old ref.
+    prefix, sep, rest = (
+        target.partition(":") if isinstance(target, str) else ("", "", "")
+    )
+    core_kind = core_kind_for(prefix if sep else None, rest if sep else target)
+    if core_kind is not None:
+        raise BadInput(
+            f"target kind {core_kind!r} is on core; {source_kind or 'the source kind'} "
+            "has not moved yet; no link written",
+            next=f'get {{"kind": "{core_kind}", "id": "{rest if sep else target}"}}',
+        )
     resolved = _parse_link_target(target, store=store, include_retired=include_retired)
     ref = store.get_ref(kind=profiles.KIND, id=resolved.ref_id, include_deleted=True)
     if ref is not None and not profiles.visible_to(ref, profiles.acting_login(store)):

@@ -15,6 +15,7 @@ import precis.content as api
 from precis.errors import BadInput, Gone, NotFound
 from precis.mcpd.verbcall import render_verb
 from precis.protocol import Response
+from precis.utils import handle_registry
 
 if TYPE_CHECKING:
     from precis.content.handler import ContentHandler
@@ -44,6 +45,18 @@ def _record(
 ) -> Record:
     rows = content.get(handle, follow=False)
     if not rows or (kind is not None and rows[0].type != kind):
+        parsed = handle_registry.parse(handle) if isinstance(handle, str) else None
+        if (
+            argument == "target"
+            and not rows
+            and parsed is not None
+            and api.core_kinds()
+            and api.core_kind_for(parsed[0]) is None
+        ):
+            raise BadInput(
+                f"target kind {parsed[0]!r} has not moved to core yet; no link written",
+                next='link {"id": "<core handle>", "target": "<core handle>", "relation": "cites"}',
+            )
         raise NotFound(
             f"{argument} {handle} is absent",
             next=f"choose an existing readable {argument}; nothing is created",

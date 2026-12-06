@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from precis.content.handler import ContentHandler
 
 
-_MODES = {
+MODES = {
     "words": "words",
     "lexical": "words",
     "meaning": "meaning",
@@ -82,12 +82,17 @@ class _Query:
     view: str | None = None
     count: bool | str = False
 
-    def validate(self, handler: ContentHandler) -> tuple[str, str]:
+    def validate(
+        self, handler: ContentHandler, *, max_limit: int = 100
+    ) -> tuple[str, str]:
         spelling = self.mode.strip().lower() if isinstance(self.mode, str) else None
-        if self.mode is not None and spelling not in _MODES:
+        if (
+            self.mode is not None
+            and spelling not in handler.door_choices("search")["mode"]
+        ):
             raise BadInput(
                 f"mode={self.mode!r} is not available",
-                options=tuple(_MODES),
+                options=handler.door_choices("search")["mode"],
                 next="choose mode=words, meaning or both",
             )
         if self.q is not None and not isinstance(self.q, str):
@@ -96,8 +101,8 @@ class _Query:
             self.q = self.q.strip()
             if self.q in ("", "*"):
                 self.q = None
-        if type(self.limit) is not int or not 1 <= self.limit <= 100:
-            raise BadInput("limit must be 1–100", next="pass limit=10")
+        if type(self.limit) is not int or not 1 <= self.limit <= max_limit:
+            raise BadInput(f"limit must be 1–{max_limit}", next="pass limit=10")
         if type(self.offset) is not int or self.offset < 0:
             raise BadInput("offset must be nonnegative", next="pass offset=0")
         for name in ("tags", "without"):
@@ -122,16 +127,14 @@ class _Query:
         view = self.view or (
             handler.default_listing_view if self.q is None else "summary"
         )
-        views: tuple[str, ...] = ("summary", "keywords", "full")
-        if handler.default_listing_view == "index":
-            views += ("index",)
+        views = handler.door_choices("search")["view"]
         if self.view == "" or view not in views:
             raise BadInput(
                 f"view={self.view!r} is not available",
                 options=views,
                 next="choose a listed view",
             )
-        return _MODES[spelling or "both"], view
+        return MODES[spelling or "both"], view
 
     def next_call(self, kind: str) -> str:
         arguments = {
@@ -156,13 +159,20 @@ class _Page:
     notice: str = ""
 
 
-def _select(handler: ContentHandler, arguments: dict[str, Any]) -> _Page:
+def _select(
+    handler: ContentHandler,
+    arguments: dict[str, Any],
+    *,
+    among: list[int] | None = None,
+    extra: int = 0,
+    internal: bool = False,
+) -> _Page:
     known = {field.name for field in fields(_Query)}
     handler._refuse(
         {key: value for key, value in arguments.items() if key not in known}
     )
     query = _Query(**arguments)
-    mode, view = query.validate(handler)
+    mode, view = query.validate(handler, max_limit=1000 if internal else 100)
     since, until = _bound(query.since, "since"), _bound(query.until, "until")
     notice = ""
     with handler._request() as content:
@@ -187,7 +197,8 @@ def _select(handler: ContentHandler, arguments: dict[str, Any]) -> _Page:
             parent=_handle(content, query.parent, "parent"),
             owner=query.owner,
             where=query.where,
-            limit=query.limit,
+            among=among,
+            limit=min(1000, query.limit + extra),
             offset=query.offset,
             count=query.count,
         )
@@ -226,14 +237,64 @@ def search(handler: ContentHandler, **arguments: Any) -> Response:
     )
 
 
+# What the runtime's fan-out passes beyond the public search arguments:
+# page_size becomes limit, the two id sets are applied here, a ready query
+# vector and the legacy slug exclusion have no meaning on core.
+FAN_OUT_ONLY = frozenset(
+    {"page_size", "include_ref_ids", "exclude_ref_ids", "query_vec", "exclude"}
+)
+
+
 def search_hits(handler: ContentHandler, **arguments: Any) -> list[SearchHit]:
-    """Keep package rank values and order for the existing merge primitive."""
+    """Adapt the runtime's fan-out vocabulary, never the public search door.
+
+    Content embeds its query itself: query_vec cannot save that extra call.
+    The fan-out's own names (FAN_OUT_ONLY) are mapped or dropped here; any
+    other unknown name is refused, so a filter never degrades to no filter.
+    Selection and link/tag projections stay on the same borrowed connection.
+    """
     if arguments.get("count"):
         raise BadInput(
             "count cannot return search_hits", next='use search {"count": true}'
         )
-    page = _select(handler, arguments)
-    assert isinstance(page.result, list)
+    clean = {key: value for key, value in arguments.items() if key not in FAN_OUT_ONLY}
+    if (size := arguments.get("page_size")) is not None:
+        clean["limit"] = size
+    elif clean.get("limit") is None:
+        clean["limit"] = 10
+    include = arguments.get("include_ref_ids")
+    exclude = set(arguments.get("exclude_ref_ids") or ())
+    with handler._request() as content:
+        page = _select(
+            handler,
+            clean,
+            among=sorted(include) if include is not None else None,
+            extra=len(exclude),
+            internal=True,
+        )
+        assert isinstance(page.result, list)
+        rows = [row for row in page.result if row.id not in exclude][: page.query.limit]
+        # A package page is capped at 1000 even when the exclusion set is larger.
+        offset = page.query.offset + len(page.result)
+        while len(rows) < page.query.limit and len(page.result) == 1000:
+            page = _select(
+                handler,
+                {**clean, "offset": offset},
+                among=sorted(include) if include is not None else None,
+                extra=len(exclude),
+                internal=True,
+            )
+            assert isinstance(page.result, list)
+            rows.extend(row for row in page.result if row.id not in exclude)
+            rows = rows[: page.query.limit]
+            offset += len(page.result)
+        links: dict[int, dict[tuple[str, str], int]] = {row.id: {} for row in rows}
+        if rows:
+            for incoming, direction in ((False, "out"), (True, "in")):
+                for edge in content.links(list(links), incoming=incoming):
+                    counts = links[edge.src]
+                    key = (direction, edge.type)
+                    counts[key] = counts.get(key, 0) + 1
     return [
         SearchHit(
             score=row.rank if row.rank is not None else 0.0,
@@ -248,6 +309,8 @@ def search_hits(handler: ContentHandler, **arguments: Any) -> list[SearchHit]:
             summary=row.summary,
             keywords=tuple(row.keywords),
             tags=" ".join(row.tags),
+            record_tags=tuple(row.tags),
+            link_counts=links[row.id],
         )
-        for row in page.result
+        for row in rows
     ]

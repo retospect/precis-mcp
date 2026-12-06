@@ -25,15 +25,24 @@ import json
 import logging
 import threading
 from collections.abc import Callable
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 from precis import principal, serve_ledger
+from precis.content import core_kind_for, core_kinds
 from precis.handlers._interpret import PREFIX as _INTERPRETED_PREFIX
 from precis.mcpd.verbcall import render_verb
 from precis.private_kinds import private_kind_of
 from precis.runtime.handle_deref import TEXT_PAYLOAD_MAX_BYTES
 from precis.store.types import _CATEGORIZER_AXES, _KIND_ALLOWED_AXES
 from precis.user_context import current_principal, user_actor_scope
+
+# The typed Content tool already knows exactly which keys were supplied.
+# Carry them through the full verbs' legacy default-filled payloads while
+# retaining their identity, permission, ledger and result handling.
+_TYPED_CONTENT_CALL: ContextVar[tuple[str, str, dict[str, Any]] | None] = ContextVar(
+    "typed_content_call", default=None
+)
 
 if TYPE_CHECKING:
     from precis.errors import Denied
@@ -333,7 +342,11 @@ def _build_runtime_locked() -> None:
 
 
 def _dispatch(
-    verb: str, payload: dict[str, Any], ctx: Context | None = None
+    verb: str,
+    payload: dict[str, Any],
+    ctx: Context | None = None,
+    *,
+    wrapper_defaults: frozenset[str] = frozenset(),
 ) -> _ToolReturn:
     """Bind this request's personal identity and connector metadata."""
     scope = _asgi_scope(ctx)
@@ -351,6 +364,10 @@ def _dispatch(
             Headers(scope=scope).get("user-agent", "")[:200],
         )
     with _ctx_user_scope(ctx), connector:
+        if wrapper_defaults:
+            return _dispatch_as_user(
+                verb, payload, ctx, wrapper_defaults=wrapper_defaults
+            )
         return _dispatch_as_user(verb, payload, ctx)
 
 
@@ -386,7 +403,11 @@ def _ctx_user_scope(ctx: Context | None) -> contextlib.AbstractContextManager[No
 
 
 def _dispatch_as_user(
-    verb: str, payload: dict[str, Any], ctx: Context | None = None
+    verb: str,
+    payload: dict[str, Any],
+    ctx: Context | None = None,
+    *,
+    wrapper_defaults: frozenset[str] = frozenset(),
 ) -> _ToolReturn:
     """Dispatch one verb call and shape the result.
 
@@ -455,6 +476,25 @@ def _dispatch_as_user(
             _require_personal_scope(verb, filtered, store)
             _require_capability_scope(verb, filtered, ctx)
             _require_slice_grant_scope(verb, filtered, ctx)
+            content_address_resolved = bool(
+                core_kinds() and payload.get("kind") is None
+            )
+            if content_address_resolved:
+                payload = runtime._resolve_content_address(verb, payload)
+            if core_kind_for(payload.get("kind"), payload.get("id")) is not None:
+                payload = {
+                    key: value
+                    for key, value in payload.items()
+                    if key not in wrapper_defaults
+                }
+                filtered = {
+                    key: value for key, value in payload.items() if value is not None
+                }
+                typed = _TYPED_CONTENT_CALL.get()
+                if typed is not None and typed[:2] == (verb, payload.get("kind")):
+                    # Preserve explicit nulls too; defaults were never supplied
+                    # by this caller. The handler owns every argument check.
+                    filtered = {"kind": typed[1], **typed[2]}
             # Bind the per-call image sink so a handler's Response.images
             # (the figure render check's PNG, gr592765) reach the wire
             # as ImageContent blocks — ``dispatch_with_status`` itself
@@ -467,9 +507,16 @@ def _dispatch_as_user(
             try:
                 body, is_error = runtime.dispatch_with_status(
                     verb,
-                    payload,
+                    filtered
+                    if core_kind_for(payload.get("kind"), payload.get("id")) is not None
+                    else payload,
                     fold=_ctx_session(ctx) is not None
                     and private_kind_of(payload) is None,
+                    **(
+                        {"content_address_resolved": True}
+                        if content_address_resolved
+                        else {}
+                    ),
                 )
             finally:
                 _KIND_GATE.reset(_gate_token)
@@ -1515,6 +1562,25 @@ def search(
 
     Full docs: get {"path": "skill/get", "id": "precis-search-help"}.
     """
+    if core_kind_for(kind) is not None:
+        # All public search parameters default to None. Forward only supplied
+        # values, keeping their names; Content owns modes, paging and filters.
+        content_payload = {
+            name: value
+            for name, value in locals().items()
+            if name not in {"ctx", "args"} and value is not None
+        }
+        if args is not None:
+            err = _check_reserved_args(args, reserved=("kind", "q", "view"))
+            if err is not None:
+                return err
+            content_payload["__extras__"] = dict(args)
+        token = serve_ledger.bind(_ctx_session(ctx), _ctx_raw_args(ctx))
+        try:
+            return _dispatch("search", content_payload, ctx=ctx)
+        finally:
+            serve_ledger.unbind(token)
+
     # A bridge-coerced dict/list q restores to the JSON string the
     # caller authored before anything downstream reads it (gr650516).
     q = _coerce_str_arg(q)
@@ -2586,7 +2652,7 @@ def edit(
     # rollback (file-backed plaintext/markdown/tex/python) refuse the
     # list with a per-id next=.
     id: str | int | list[str | int] | None = None,
-    mode: str = "find-replace",
+    mode: str | None = None,
     # str is the documented contract every handler parses against; dict/
     # list is ALSO accepted because some MCP client bridges auto-parse a
     # JSON-shaped string value before this schema ever sees it — see
@@ -2747,7 +2813,7 @@ def edit(
     # checker's approval of this chunk at its current content_sha;
     # verdict= is free text (default 'approved').
     review: str | None = None,
-    verdict: str = "approved",
+    verdict: str | None = None,
     # dedup=False skips the near-duplicate and nearest-sibling checks a
     # taxon edit re-runs on a changed definition/aliases, as on put.
     dedup: bool | None = None,
@@ -2862,10 +2928,11 @@ def edit(
     err = _check_text_payload_size("edit", text if isinstance(text, str) else None)
     if err is not None:
         return err
+    core_edit = core_kind_for(kind, id) is not None
     payload: dict[str, Any] = {
         "kind": kind,
         "id": id,
-        "mode": mode,
+        "mode": mode if core_edit or mode is not None else "find-replace",
         "text": text,
         "title": title,
         "body": body,
@@ -2915,7 +2982,7 @@ def edit(
         "cell": cell,
         "footer": footer,
         "review": review,
-        "verdict": verdict,
+        "verdict": verdict if core_edit or verdict is not None else "approved",
         "dedup": dedup,
         "scaffold": scaffold,
         "vocab": vocab,
@@ -2966,6 +3033,17 @@ def edit(
     session = _ctx_session(ctx)
     token = serve_ledger.bind(session, _ctx_raw_args(ctx))
     try:
+        if kind is None and core_kinds():
+            return _dispatch(
+                "edit",
+                payload,
+                ctx=ctx,
+                wrapper_defaults=frozenset(
+                    key
+                    for key, value in (("mode", mode), ("verdict", verdict))
+                    if value is None
+                ),
+            )
         return _dispatch("edit", payload, ctx=ctx)
     finally:
         serve_ledger.unbind(token)
@@ -3141,7 +3219,7 @@ def link(
     # in a single transaction.
     id: str | int | list | None = None,
     target: str | None = None,
-    mode: str = "add",
+    mode: str | None = None,
     rel: str | None = None,
     # diagram kinds (mermaid/figure, see precis-mermaid-help):
     # element=<node/element id> binds it to the chunk it depicts (target=
@@ -3161,6 +3239,9 @@ def link(
     # strict-schema clients keep it; kinds without a note-taking
     # link() refuse it like meta=.
     note: str | None = None,
+    # Content kinds use these native names; legacy kinds validate them normally.
+    relation: str | None = None,
+    remove: bool | None = None,
     # FastMCP-injected Context — binds the MCP session for the dispatch
     # (ledger attribution on the write path, gr504485).
     ctx: Context | None = None,
@@ -3193,14 +3274,23 @@ def link(
                 "kind": kind,
                 "id": id,
                 "target": target,
-                "mode": mode,
+                "mode": mode
+                if core_kind_for(kind, id) is not None or mode is not None
+                else "add",
                 "rel": rel,
                 "element": element,
                 "meta": meta,
                 "reason": reason,
                 "note": note,
+                "relation": relation,
+                "remove": remove,
             },
             ctx=ctx,
+            **(
+                {"wrapper_defaults": frozenset({"mode"})}
+                if kind is None and mode is None and core_kinds()
+                else {}
+            ),
         )
     finally:
         serve_ledger.unbind(token)
