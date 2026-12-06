@@ -150,6 +150,21 @@ to raise or add an entry). `while True` polls and `tests/` are report-only.
 Ruff `S113` (requests without `timeout=`) is on for `src/`+`scripts/`;
 `tests/`/`deploy/`/`docker/` sit under per-file-ignores as report-only.
 
+### Content SQL only shrinks
+
+`tests/test_content_sql_ratchet.py` pins content SQL expressions per Python
+file in `tests/content_sql_baseline.json`. Source SQL naming a content table
+in a relation position or calling a `core` function must move through the
+content interface; new tests seed through helpers. Counts cannot rise or
+appear in new files. Fallen counts and vanished files require regeneration:
+`uv run python -m tests.test_content_sql_ratchet --write`, which refuses
+increases. Source exemptions are `src/precis/migrations/`, `src/precis/port/`,
+`src/precis/docstore/`, `src/precis/jobrun/`, `src/precis/testing/` and
+`src/precis/jobrows/names.py`.
+The separate test-write baseline exempts `tests/test_port_` and
+`tests/test_jobrun_` files. Adjacent literals, f-strings and outermost `+`
+concatenations count once; dynamic table names are not resolved.
+
 **`uv` for everything.** Dependencies resolve from `uv.lock`; bare `pip`,
 `pytest`, `mypy` or a host `python` use an unpinned environment and report
 phantom failures (the torch-free host lacks `marker`, `sympy`, ...). Tests

@@ -88,6 +88,11 @@ _JOB_SCHEMA = re.compile(r"\bjob\.")
 # not be EXPLAINed against the PG schema. Keyed by (file suffix, exact SQL).
 # Keep this tiny and specific — it is an escape hatch for the rare sqlite
 # reader, not a way to silence real PG drift.
+# Packages whose SQL names schemas that their own migrations create (``core``,
+# ``port``, ``job``), not the public schema this guard EXPLAINs against. Their
+# own database tests exercise every statement.
+_OTHER_SCHEMA_PACKAGES = ("precis/docstore/", "precis/port/", "precis/jobrun/")
+
 _NON_PG_QUERIES: frozenset[tuple[str, str]] = frozenset(
     {
         # jlcparts catalog import reads a downloaded sqlite `cache.sqlite3`.
@@ -327,6 +332,7 @@ def test_static_sql_resolves_against_schema(
         and not any(
             q.file.endswith(f) and q.sql.strip() == s for f, s in _NON_PG_QUERIES
         )
+        and not q.file.startswith(_OTHER_SCHEMA_PACKAGES)
     ]
     staging = [q for q in explainable if _STAGING_SCHEMA.search(q.sql)]
     explainable = [q for q in explainable if not _STAGING_SCHEMA.search(q.sql)]

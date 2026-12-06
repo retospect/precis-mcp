@@ -358,7 +358,7 @@ def test_delete_retires_and_find_no_longer_returns_the_record(
 ) -> None:
     row = content.put("memory", text="Retire me")
     result = handler.delete(id=row.handle)
-    assert "Retired" in result.body and "restore=True" in result.body
+    assert "Retired" in result.body and '"restore": true' in result.body
     assert content.get(row.id, follow=False)[0].retired_at is not None
     with handler._request():
         assert row.id not in [hit.id for hit in handler._find()]

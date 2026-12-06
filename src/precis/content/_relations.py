@@ -13,6 +13,7 @@ from mcp_dispatch_pg import Content, Record
 
 import precis.content as api
 from precis.errors import BadInput, Gone, NotFound
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import Response
 
 if TYPE_CHECKING:
@@ -297,5 +298,9 @@ def delete(
             body = f"Retired {row.handle}"
             if successor:
                 body += f"; replaced by {successor.handle}"
-            body += f". Restore with delete(id={row.handle!r}, restore=True)."
+            body += (
+                ". Restore (restore=True): "
+                + render_verb("delete", handler.type, id=row.handle, restore=True)
+                + "."
+            )
     return Response(body=body, ref_id=row.id)

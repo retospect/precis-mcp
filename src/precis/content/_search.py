@@ -229,7 +229,9 @@ def search(handler: ContentHandler, **arguments: Any) -> Response:
 def search_hits(handler: ContentHandler, **arguments: Any) -> list[SearchHit]:
     """Keep package rank values and order for the existing merge primitive."""
     if arguments.get("count"):
-        raise BadInput("count cannot return search_hits", next="use search(count=…)")
+        raise BadInput(
+            "count cannot return search_hits", next='use search {"count": true}'
+        )
     page = _select(handler, arguments)
     assert isinstance(page.result, list)
     return [

@@ -3763,6 +3763,7 @@ _SHIP_LINT_STEPS: tuple[str, ...] = (
     " tests/test_bash32_gotchas.py tests/test_doc_pointers.py"
     " tests/test_env_config_policy.py::test_no_new_raw_reads_of_tier1_config_vars"
     " tests/test_outbound_timeout_ratchet.py::test_no_new_unbounded_waits"
+    " tests/test_content_sql_ratchet.py::test_content_sql_matches_baseline"
     " tests/test_dispatch_args_keys.py::test_verb_body_reads_only_declared_keys"
     " tests/test_dispatch_args_keys.py::test_every_args_passthrough_verb_declares_its_keys"
     " tests/test_baseline_seed_tables.py::test_every_seeded_table_is_classified"
