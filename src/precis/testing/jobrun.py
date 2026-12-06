@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import psycopg
 import pytest
@@ -20,6 +20,43 @@ from precis import jobrun as api
 from precis.modules import host_modules
 from precis.testing.db import PG_TEST_DSN
 from precis.utils.db import with_tcp_keepalive
+
+if TYPE_CHECKING:
+    from precis.store import Store
+
+
+@pytest.fixture
+def job_store_connection(store: Store) -> Iterator[psycopg.Connection[Any]]:
+    """Install job and content beside the store on its disposable test clone."""
+    from precis.testing import db
+    from precis.testing.content import content_connection
+
+    # Content first: it installs core and resets the data its own migration
+    # seeds when an earlier test dropped core. The job module goes on after.
+    with content_connection() as connection:
+        Runner(host_modules(only=("job", "precis_content"))).migrate(
+            with_tcp_keepalive(make_conninfo(db._active_dsn(), connect_timeout=5))
+        )
+        yield connection
+
+
+@pytest.fixture
+def job_run_enabled(
+    job_store_connection: psycopg.Connection[Any], monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """Select runs and reject legacy job writes on this test database only."""
+    from precis.testing import job_guard as guard
+
+    connection = job_store_connection
+    guard.refuse_job_row_writes(connection)
+    connection.commit()
+    monkeypatch.setenv("PRECIS_JOB_RUN", "1")
+    try:
+        yield
+    finally:
+        connection.rollback()
+        guard.allow_job_row_writes(connection)
+        connection.commit()
 
 
 def seed_run_fields(

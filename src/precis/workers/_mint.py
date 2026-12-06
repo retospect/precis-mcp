@@ -42,7 +42,8 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from precis import jobapi
+from precis import jobapi, jobrun
+from precis.jobapi import WORKER_ACTOR
 from precis.store.types import Tag
 from precis.utils.idem import idem_lock_key
 
@@ -193,6 +194,13 @@ def _task_class_of(conn: Any, ref_id: int | None) -> str:
     A non-todo ref (coordinator job, build artifact) or a missing one
     carries no task_class and reads as the default, same as
     ``run_slice``'s own submit path."""
+    if jobapi.on_run():
+        from precis.content import bind
+
+        records = [] if ref_id is None else bind(conn, actor=WORKER_ACTOR).get(ref_id)
+        if records and isinstance(records[0].data, dict):
+            return str(records[0].data.get("task_class") or _DEFAULT_TASK_CLASS)
+        return _DEFAULT_TASK_CLASS
     if ref_id is None:
         return _DEFAULT_TASK_CLASS
     row = conn.execute(
@@ -236,6 +244,10 @@ def job_mint_marks(
     Reads run on the caller's ``conn`` so the stamps join the mint's
     transaction.
     """
+    if jobapi.on_run():
+        return _run_mint_marks(
+            conn, job_type=job_type, params=params, parent_id=parent_id
+        )
     marks: dict[str, Any] = {}
     p = params if isinstance(params, dict) else {}
     if job_type == "run_slice":
@@ -282,6 +294,107 @@ def job_mint_marks(
     return marks
 
 
+def _run_mint_marks(
+    conn: Any,
+    *,
+    job_type: str,
+    params: dict[str, Any] | None,
+    parent_id: int | None,
+) -> dict[str, Any]:
+    """Derive core-backed marks; task_kind and consequence have no core recipe source."""
+    p = params if isinstance(params, dict) else {}
+    if job_type == "run_slice":
+        todo_id = p.get("todo_id")
+        ref_id = (
+            todo_id
+            if isinstance(todo_id, int)
+            and not isinstance(todo_id, bool)
+            and todo_id > 0
+            else parent_id
+        )
+        share_key = _task_class_of(conn, ref_id)
+    else:
+        params_pass = p.get("pass")
+        share_key = f"{job_type}:{params_pass}" if params_pass is not None else job_type
+    marks: dict[str, Any] = {"share_key": share_key}
+    size_key = _SIZE_PARAMS.get(job_type)
+    if size_key is not None and p.get(size_key) is not None:
+        raw = p[size_key]
+        marks["size"] = {
+            "name": size_key,
+            "value": len(raw) if isinstance(raw, (list, tuple, dict)) else raw,
+        }
+    submitter = _submitter_mark()
+    if submitter is not None:
+        marks["submitter"] = submitter
+    return marks
+
+
+def _put_run(
+    *,
+    conn: Any,
+    job_type: str,
+    executor: str,
+    title: str,
+    params: dict[str, Any] | None,
+    idem_key: str | None,
+    prio: int | None,
+    parent_id: int | None,
+    status: str,
+    origin: str | None,
+    meta_extra: dict[str, Any] | None,
+) -> tuple[int, bool]:
+    """Mint a queued run with scheduling columns separated from scratch data."""
+    if status != "queued":
+        raise NotImplementedError("mint in a waiting state")
+    meta = dict(meta_extra or {})
+    if origin is None:
+        origin = (
+            "recurring"
+            if meta.get("dispatched_from_todo") is not None
+            else "background"
+        )
+    elif origin not in JOB_ORIGINS:
+        raise ValueError(f"origin must be one of {JOB_ORIGINS}, got {origin!r}")
+    marks = job_mint_marks(conn, job_type=job_type, params=params, parent_id=parent_id)
+    meta.update(marks)
+    # Keep the put-owned fields out of scratch data.
+    data = {
+        key: value
+        for key, value in meta.items()
+        if key
+        not in (
+            "job_type",
+            "executor",
+            "params",
+            "origin",
+            "idem_key",
+            "requires",
+            "share_key",
+            "deadline",
+            "score",
+        )
+    }
+    data["title"] = title
+    return jobrun.put(
+        conn,
+        job_type,
+        executor,
+        WORKER_ACTOR,
+        params=params or {},
+        origin=origin,
+        prio=prio or 5,
+        idem_key=idem_key,
+        parent=parent_id,
+        requires=meta.get("requires"),
+        share_key=marks["share_key"],
+        target_host=(params or {}).get("target_node"),
+        deadline=meta.get("deadline"),
+        score=meta.get("score"),
+        data=data,
+    )
+
+
 def mint_job_once(
     store: Store,
     *,
@@ -306,6 +419,21 @@ def mint_job_once(
     with the same key can never both insert. Callers wrap this in
     ``store.tx()``.
     """
+    if jobapi.on_run():
+        number, created = _put_run(
+            conn=conn,
+            job_type=job_type,
+            executor=executor,
+            title=title,
+            params=params,
+            parent_id=parent_id,
+            idem_key=idem_key,
+            prio=prio,
+            status=status,
+            origin=origin,
+            meta_extra=meta_extra,
+        )
+        return number, not created
     conn.execute("SELECT pg_advisory_xact_lock(%s)", (idem_lock_key(idem_key),))
     existing = active_job_id(conn, idem_key)
     if existing is not None:
@@ -341,7 +469,7 @@ def mint_background_job(
     status: str = "queued",
     origin: str | None = None,
     meta_extra: dict[str, Any] | None = None,
-) -> Ref:
+) -> Ref | jobrun.Run:
     """Insert one ``kind='job'`` row with ``meta.origin`` and a STATUS tag.
 
     Wraps ``store.insert_ref`` + ``store.add_tag(STATUS:<status>)`` on
@@ -353,6 +481,23 @@ def mint_background_job(
     ``wake_when``, ``retry_of``) into ``meta`` — an ``origin`` smuggled
     in there is overwritten by the derived one.
     """
+    if jobapi.on_run():
+        number, _created = _put_run(
+            conn=conn,
+            job_type=job_type,
+            executor=executor,
+            title=title,
+            params=params,
+            parent_id=parent_id,
+            idem_key=idem_key,
+            prio=prio,
+            status=status,
+            origin=origin,
+            meta_extra=meta_extra,
+        )
+        run = jobrun.get(conn, number)
+        assert run is not None
+        return run
     meta: dict[str, Any] = {
         "job_type": job_type,
         "executor": executor,

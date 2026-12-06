@@ -18,6 +18,10 @@ from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 JOBROWS = SRC / "precis" / "jobrows"
+# Test helpers may hold SQL, as the content SQL rule also allows
+# (tests/test_content_sql_ratchet.py, SOURCE_EXEMPT): the job-run fixture
+# installs a guard against old job-row writes on a disposable database.
+TESTING = SRC / "precis" / "testing"
 JOB_KIND = re.compile(r"\bkind\s*=\s*(['\"])job\1", re.IGNORECASE)
 MIXED_JOB_KIND = re.compile(r"\bkind\s+IN\s*\([^)]*(['\"])job\1", re.IGNORECASE)
 WRITE_OR_LOCK = re.compile(
@@ -256,7 +260,7 @@ class TestJobrowsBoundary(unittest.TestCase):
     def test_all_job_reads_live_in_jobrows(self) -> None:
         found: dict[str, list[int]] = {}
         for path in sorted(SRC.rglob("*.py")):
-            if path.is_relative_to(JOBROWS):
+            if path.is_relative_to(JOBROWS) or path.is_relative_to(TESTING):
                 continue
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             lines = [
@@ -301,7 +305,9 @@ class TestJobrowsBoundary(unittest.TestCase):
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for line, sql in _strings(tree):
                 if JOB_KIND.search(sql) and WRITE_OR_LOCK.search(sql):
-                    if not path.is_relative_to(JOBROWS):
+                    if not (
+                        path.is_relative_to(JOBROWS) or path.is_relative_to(TESTING)
+                    ):
                         found.setdefault(str(path.relative_to(SRC)), []).append(line)
         violations = [
             f"{name}: lines {lines}, {LOCKS_ANOTHER_ROW.get(name, 0)} allowed"

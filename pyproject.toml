@@ -1004,6 +1004,11 @@ unmatched_ignore_imports_alerting = "none"
 ignore_imports = [
     "precis.jobapi -> precis.jobrows.names",
     "precis.jobapi -> precis.jobrun",
+    # The job switch reads the environment; the rest are type names.
+    "precis.jobapi -> os",
+    "precis.jobapi -> collections",
+    "precis.jobapi -> typing",
+    "precis.jobapi -> psycopg",
 ]
 
 [tool.ruff]

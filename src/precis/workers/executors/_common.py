@@ -695,6 +695,8 @@ def yield_claim(
     status. The fresh ``STATUS:yielded`` tag stamp IS the re-queue:
     the row lands behind jobs already waiting, at unchanged
     prio/origin — no attempts bump, no failure write."""
+    if jobapi.on_run():
+        return _yield_run_claim(store, ref_id, meta_updates=meta_updates)
     from precis.workers import run_state
 
     with store.tx() as conn:
@@ -714,6 +716,24 @@ def yield_claim(
             job_id=ref_id,
         )
         run_state.give_back(store, ref_id, conn=conn)
+        return None
+
+
+def _yield_run_claim(
+    store: Store, ref_id: int, *, meta_updates: dict[str, Any] | None
+) -> str | None:
+    from precis.workers import run_state
+
+    with store.tx() as conn:
+        run = jobapi.hold(conn, ref_id)
+        if run is None:
+            return None
+        if run.state != RUNNING:
+            return run.state
+        if not run_state.give_back(store, ref_id, conn=conn):
+            return current_status(conn, ref_id)
+        if meta_updates:
+            set_meta(conn, ref_id, **meta_updates)
         return None
 
 
@@ -1539,6 +1559,8 @@ def release_job_reservation(conn: Connection, ref_id: int) -> None:
     The read does not ask whether the job is retired: a job retired while
     it held a reservation still gives its slots back.
     """
+    if jobapi.on_run():
+        return
     row = jobrow_held.reservation_meta(conn, job_id=ref_id)
     reserved = row[0] if row and row[0] else None
     if not reserved:
@@ -3724,6 +3746,9 @@ def current_status(conn: Connection, ref_id: int) -> str | None:
     to tell whether a job has already reached a terminal state before
     the executor applies its own transition.
     """
+    if jobapi.on_run():
+        run = jobapi.get(conn, ref_id)
+        return run.state if run is not None else None
     row = conn.execute(
         """
         SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
@@ -3758,6 +3783,28 @@ def append_chunk(
     ``stage`` mark, gr595551) — the caller's keys may never retag the
     row's kind.
     """
+    if jobapi.on_run():
+        if chunk_kind in (
+            "job_event",
+            "job_summary",
+            "job_result",
+            "job_failure_detail",
+        ):
+            from precis import jobrun
+
+            if conn is None:
+                with store.tx() as owned:
+                    return append_chunk(
+                        store, ref_id, chunk_kind, text, conn=owned, meta=meta
+                    )
+            jobrun.event(
+                conn,
+                ref_id,
+                chunk_kind.replace("_", ".", 1),
+                jobapi.WORKER_ACTOR,
+                {"text": mask_secrets(text)},
+            )
+            return
     if conn is not None:
         row = conn.execute(
             "SELECT COALESCE(MAX(ord) + 1, 0) FROM chunks "
@@ -3807,6 +3854,16 @@ def set_meta(conn: Connection, ref_id: int, **fields: Any) -> None:
 
     Job transcripts, results and errors are captured output that cannot be
     rephrased, so credential-shaped spans are masked on the way in."""
+    if jobapi.on_run():
+        from precis import jobrun
+
+        for key in fields:
+            if key in jobapi.RUN_COLUMN_KEYS:
+                raise ValueError(
+                    f"{key} is owned by jobrun.{jobapi.RUN_COLUMN_KEYS[key]}"
+                )
+        jobrun.data_put(conn, ref_id, mask_secrets_deep(_finite_json(fields)))
+        return
     jobrow_keys.merge_meta(
         conn, fields=Jsonb(mask_secrets_deep(_finite_json(fields))), job_id=ref_id
     )
@@ -3912,6 +3969,16 @@ def park_job_until(
     the wake_runner's re-queued/cancelled audit line names the pause the
     job was waiting on (gr592789).
     """
+    if jobapi.on_run():
+        return _park_run_until(
+            store,
+            conn,
+            ref_id,
+            wake_at,
+            note,
+            submit_attempt=submit_attempt,
+            temporary_submit_pin=temporary_submit_pin,
+        )
     from precis.workers import run_state
 
     run = jobapi.hold(conn, ref_id)
@@ -3950,6 +4017,49 @@ def park_job_until(
         conn=conn,
     )
     return True
+
+
+def _park_run_until(
+    store: Store,
+    conn: Connection,
+    ref_id: int,
+    wake_at: datetime | None,
+    note: str,
+    *,
+    submit_attempt: str | None,
+    temporary_submit_pin: bool,
+) -> bool:
+    from precis import jobrun
+    from precis.workers import run_state
+
+    run = jobapi.hold(conn, ref_id)
+    if run is None:
+        return False
+    meta = run.data or {}
+    if submit_attempt is not None and meta.get("submit_attempt") != submit_attempt:
+        return False
+    parks = int(meta.get("pause_parks") or 0)
+    if parks >= MAX_PAUSE_PARKS:
+        return False
+    at = wake_at if wake_at is not None else datetime.now(UTC) + PAUSE_BACKOFF
+    append_chunk(store, ref_id, JOB_EVENT_KIND, note, conn=conn)
+    set_meta(conn, ref_id, pause_parks=parks + 1)
+    if submit_attempt is not None:
+        set_meta(
+            conn, ref_id, submit_started_at=None, submit_attempt=None, submit_host=None
+        )
+        if temporary_submit_pin:
+            jobrun.pin(conn, ref_id, None, was=os.environ.get("PRECIS_NODE"))
+    return run_state.park(
+        store,
+        ref_id,
+        WAITING_TIME,
+        wake={
+            "kind": "at_time",
+            "payload": {"ts": int(at.timestamp()), "why": note[:200]},
+        },
+        conn=conn,
+    )
 
 
 def record_failure(
@@ -4026,7 +4136,11 @@ def record_failure(
         return
 
     if open_tag is not None:
-        store.add_tag(ref_id, Tag.open(open_tag), set_by="system", conn=conn)
+        if jobapi.on_run():
+            # A run carries no tags: the mark is a data key the bubble reads.
+            set_meta(conn, ref_id, open_tag=open_tag)
+        else:
+            store.add_tag(ref_id, Tag.open(open_tag), set_by="system", conn=conn)
     # Decoded session output can carry a literal NUL, which PostgreSQL
     # rejects in text; that would roll back the whole failure record.
     # Lone surrogates (JSON-escaped output) cannot be UTF-8 encoded either.
@@ -4220,6 +4334,11 @@ def handle_memory_kill(
     never touches ``meta.attempts`` — a poison-guard crash-loop count it
     is explicitly not.
     """
+    if jobapi.on_run():
+        if conn is None:
+            with store.tx() as owned:
+                return _handle_run_memory_kill(store, ref_id, cap_mb=cap_mb, conn=owned)
+        return _handle_run_memory_kill(store, ref_id, cap_mb=cap_mb, conn=conn)
     from precis.workers import run_state
 
     def _act(c: Connection) -> bool:
@@ -4334,6 +4453,107 @@ def handle_memory_kill(
     with store.pool.connection() as c:
         with c.transaction():
             return _act(c)
+
+
+def _handle_run_memory_kill(
+    store: Store, ref_id: int, *, cap_mb: float | None, conn: Connection
+) -> bool:
+    from precis import jobrun
+    from precis.utils.container_limits import KILLED_FOR_MEMORY, job_estimate_mb
+    from precis.workers import run_state
+    from precis.workers._mint import mint_job_once
+
+    run = jobapi.hold(conn, ref_id)
+    if run is None or run.state in TERMINAL:
+        return False
+    meta = dict(run.data or {})
+    if meta.get("outcome") != KILLED_FOR_MEMORY:
+        return False
+    raw_hist = meta.get("killed_memory")
+    history = (
+        [dict(h) for h in raw_hist if isinstance(h, dict)]
+        if isinstance(raw_hist, list)
+        else []
+    )
+    requeue = len(history) < MEMORY_KILL_MAX_REQUEUES
+    peak = job_footprint.take(ref_id).get("ru_maxrss_mb")
+    previous = job_estimate_mb(meta)
+    entry: dict[str, Any] = {
+        "at": datetime.now(UTC).isoformat(),
+        "peak_mb": peak,
+        "prev_req_mb": previous,
+        "cap_mb": cap_mb,
+    }
+    history.append(entry)
+    fields: dict[str, Any] = {
+        "killed_memory": history,
+        "outcome": None,
+        "container": None,
+        "container_id": None,
+        "read_mcp_pid": None,
+        "memory_cap": None,
+        "submit_started_at": None,
+    }
+    if requeue:
+        raw_size = meta.get("size")
+        size = raw_size if isinstance(raw_size, dict) else {}
+        size_key = (
+            f"{size['name']}={size['value']}"
+            if isinstance(size.get("name"), str) and isinstance(size.get("value"), str)
+            else ""
+        )
+        sources = (
+            cap_mb,
+            previous,
+            jobrun.rss_p95(
+                conn, run.job_type, size_key, _footprint_admission.min_samples()
+            ),
+            float(peak) if peak is not None else None,
+        )
+        best = max(
+            (s for s in sources if s is not None and math.isfinite(s) and s > 0),
+            default=8192,
+        )
+        bumped = math.ceil(best * MEMORY_KILL_BUMP)
+        entry["bumped_req_mb"] = bumped
+        fields.update(footprint_req=bumped, killed_memory_flag=True)
+    else:
+        fields["park_reason"] = "memory"
+    set_meta(conn, ref_id, **fields)
+    jobrun.handle_close(conn, ref_id)
+    if requeue:
+        append_chunk(
+            store,
+            ref_id,
+            JOB_EVENT_KIND,
+            f"runner: killed for memory (peak {peak} MiB) — requeueing "
+            f"with the footprint estimate bumped to {bumped} MiB "
+            f"(×{MEMORY_KILL_BUMP} over the recorded sizing baseline)",
+            conn=conn,
+        )
+        return run_state.give_back(store, ref_id, conn=conn)
+    append_chunk(
+        store,
+        ref_id,
+        JOB_EVENT_KIND,
+        "runner: killed for memory a second time — parking "
+        "(STATUS:parked, reason memory); a memory_triage job decides the disposition",
+        conn=conn,
+    )
+    if not run_state.park(store, ref_id, PARKED, conn=conn):
+        return False
+    mint_job_once(
+        store,
+        conn=conn,
+        job_type="memory_triage",
+        executor="claude_inproc",
+        title=f"memory triage: job {ref_id} killed for memory twice",
+        params={"job_id": ref_id},
+        parent_id=None,
+        prio=run.prio,
+        idem_key=f"memory_triage:{ref_id}",
+    )
+    return True
 
 
 __all__ = [

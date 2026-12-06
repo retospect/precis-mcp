@@ -135,7 +135,13 @@ def test_reset_removes_every_core_data_row_and_keeps_registry_definitions(
 def test_memory_and_tag_types_equal_the_rows_the_copy_writes(
     content_db: psycopg.Connection[Any],
 ) -> None:
-    actual = registry_rows(content_db)
+    # The job-run fixture installs the module job on the same disposable
+    # database; its types are that module's, not content's.
+    actual = {
+        slug: row
+        for slug, row in registry_rows(content_db).items()
+        if row.get("module") != "job"
+    }
     copied = copied_registry_rows(content_db)
     assert actual == {slug: copied[slug] for slug in ("memory", "tag")}
 

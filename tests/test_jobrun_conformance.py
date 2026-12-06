@@ -22,7 +22,7 @@ from psycopg.types.json import Jsonb
 from precis import jobrun
 from precis.jobrows import claim, lease, names, transition
 from precis.store.store import Store
-from precis.store.types import ChunkInsert
+from precis.store.types import ChunkInsert, Ref
 from precis.testing import jobrun as fixtures
 from precis.workers._mint import mint_background_job
 
@@ -111,6 +111,8 @@ class _Pair:
             parent_id=None if parent is None else self.numbers[0][parent],
             meta_extra=meta,
         )
+        # The switch is off here, so the mint wrote an old row.
+        assert isinstance(ref, Ref)
         scratch = {
             key: value for key, value in ref.meta.items() if key not in _STORAGE_KEYS
         }
@@ -1070,7 +1072,15 @@ def test_the_read_signatures_and_types_have_one_definition(name: str) -> None:
     assert inspect.signature(getattr(names, name)) == inspect.signature(
         getattr(jobrun, name)
     )
-    assert getattr(jobapi, name) is getattr(names, name)
+    # The facade selects one of the two by the job switch; its parameters
+    # are the shared signature's.
+    assert [
+        (p.name, p.kind, p.default)
+        for p in inspect.signature(getattr(jobapi, name)).parameters.values()
+    ] == [
+        (p.name, p.kind, p.default)
+        for p in inspect.signature(getattr(names, name)).parameters.values()
+    ]
     for type_name in (
         "Run",
         "Where",
@@ -1088,16 +1098,28 @@ def test_the_read_signatures_and_types_have_one_definition(name: str) -> None:
 def test_the_read_facade_imports_only_its_two_implementations() -> None:
     source = Path(__file__).parents[1] / "src/precis/jobapi.py"
     tree = ast.parse(source.read_text(encoding="utf-8"))
-    imports = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.Import, ast.ImportFrom))
-    ]
-    assert all(
-        isinstance(node, ast.ImportFrom)
-        and node.module in ("precis.jobrows.names", "precis.jobrun")
-        for node in imports
-    )
+    modules = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if module == "precis.jobrows":
+                module += "." + ",".join(a.name for a in node.names)
+            modules.add(module)
+        elif isinstance(node, ast.Import):
+            modules.update(a.name for a in node.names)
+    # Of precis, only the two implementations; the rest is the switch's
+    # environment read and type names.
+    assert {m for m in modules if m.startswith("precis")} <= {
+        "precis",
+        "precis.jobrows.names",
+        "precis.jobrun",
+    }
+    assert {m for m in modules if not m.startswith("precis")} <= {
+        "os",
+        "collections.abc",
+        "typing",
+        "psycopg",
+    }
 
 
 @pytest.mark.parametrize("read", READS, ids=["legacy", "jobrun"])

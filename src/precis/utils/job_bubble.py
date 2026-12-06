@@ -47,8 +47,10 @@ terminal past ``UNPARK_CAP``).
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
+from precis import jobapi
 from precis.jobrows.history import queue as jobrow_history_queue
 from precis.store.types import Tag
 
@@ -135,6 +137,11 @@ def bubble_job_failure(
     parent-tag write commits with the job-status write. When ``None``
     the helper opens its own short-lived tx via ``store.tx()``.
     """
+    if jobapi.on_run():
+        if conn is None:
+            with store.tx() as owned:
+                return _bubble_run_failure(job_id, conn=owned)
+        return _bubble_run_failure(job_id, conn=conn)
     parent_id, parent_kind = _lookup_parent(store, job_id, conn=conn)
     if parent_id is None:
         log.info(
@@ -204,6 +211,52 @@ def bubble_job_failure(
         targets,
         tag,
     )
+
+
+def _bubble_run_failure(job_id: int, *, conn: Connection) -> None:
+    """Apply failure tags and the bounded infra retry counter through Content."""
+    from precis.content import bind
+
+    run = jobapi.get(conn, job_id)
+    if run is None or run.parent is None:
+        return
+    content = bind(conn, actor=jobapi.WORKER_ACTOR)
+    parents = content.get(run.parent, follow=False)
+    if not parents:
+        return
+    parent = parents[0]
+    tags = [f"child-failed:{job_id}"]
+    run_data = run.data if isinstance(run.data, dict) else {}
+    if (
+        run_data.get("failure_class") == "infra"
+        or run_data.get("open_tag") in INFRA_FAILURE_TAGS
+    ):
+        data = parent.data if isinstance(parent.data, dict) else {}
+        now = datetime.now(UTC)
+        start = data.get("orphan_retry_window_start")
+        started = datetime.fromisoformat(start) if isinstance(start, str) else None
+        reset = started is None or started < now - timedelta(
+            hours=ORPHAN_RETRY_WINDOW_HOURS
+        )
+        previous = data.get("orphan_retry_count")
+        count = (
+            1
+            if reset
+            else (int(previous) if isinstance(previous, (int, str)) else 0) + 1
+        )
+        # Refuse a concurrent parent edit so the caller can retry the transaction.
+        content.edit(
+            parent.id,
+            expect=parent.hash,
+            data={
+                "orphan_retry_count": count,
+                "orphan_retry_window_start": now.isoformat() if reset else start,
+            },
+        )
+        if count < ORPHAN_RETRY_CAP:
+            return
+        tags.append("halt:orphan-retry-cap")
+    content.tag(parent.id, add=tags)
 
 
 def remove_child_failed_tags(
