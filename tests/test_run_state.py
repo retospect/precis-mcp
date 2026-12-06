@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import ANY, Mock
 
 import pytest
 from psycopg import Connection
@@ -15,6 +16,7 @@ from precis.store import Store
 from precis.store._resource_slots_ops import reserve_resource_slots
 from precis.store.types import Tag
 from precis.workers import run_state
+from precis.workers.executors import claude_inproc
 from precis.workers.executors._common import (
     _ERROR_META_CAP,
     RUNNING,
@@ -142,6 +144,38 @@ def test_finish_records_the_capped_error_and_terminal_status_together(
     assert row.state == "failed"
     assert _meta_of(store, run)["error"] == _error_meta(reason)
     assert row.data["marker"] == "kept"
+
+
+@pytest.mark.parametrize("state", [*TERMINAL, RUNNING, "queued", *WAITING])
+def test_dispatch_context_finishes_terminal_states_and_keeps_nonterminal_writes(
+    store: Store, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    store.sync_host_resource_slots("maple", {"gpu": 1})
+    with store.tx() as conn:
+        assert reserve_resource_slots(conn, "maple", {"gpu": 1})
+    reservation = {"host": "maple", "slots": {"gpu": 1}}
+    run = _job(store, reserved=reservation, marker="kept")
+    ctx = claude_inproc._build_dispatch_context(store, run, "run transition", {})
+    finish = Mock(wraps=run_state.finish)
+    monkeypatch.setattr(run_state, "finish", finish)
+
+    ctx.set_status(state)
+
+    row = _run(store, run)
+    terminal = state in TERMINAL
+    assert row.state == state
+    assert row.reserved == (None if terminal else reservation)
+    assert row.data["marker"] == "kept"
+    assert next(
+        slot.free
+        for slot in store.resource_slots_for_host("maple")
+        if slot.resource == "gpu"
+    ) == (1 if terminal else 0)
+    if terminal:
+        finish.assert_called_once_with(store, run, state, conn=ANY)
+        assert finish.call_args.kwargs["conn"] is not None
+    else:
+        finish.assert_not_called()
 
 
 @pytest.mark.parametrize("with_connection", [False, True])

@@ -53,6 +53,7 @@ from typing import TYPE_CHECKING, Any
 
 from precis.jobrows import lease as jobrow_lease
 from precis.utils import job_footprint
+from precis.workers import run_state
 from precis.workers.executors._common import (
     FAILED as _FAILED,
 )
@@ -61,7 +62,6 @@ from precis.workers.executors._common import (
 )
 from precis.workers.executors._common import (
     RELEASE_LEG_JOB_TYPES,
-    _error_meta,
     claim_executor_jobs,
 )
 from precis.workers.executors._common import (
@@ -294,9 +294,8 @@ def run_job_inproc_pass(store: Store, *, limit: int = 1) -> dict[str, int]:
                         conn,
                         ref_id,
                         failure_class="infra",
-                        error=_error_meta(repr(exc)),
                     )
-                    _set_status(store, ref_id, _FAILED, conn=conn)
+                    run_state.finish(store, ref_id, _FAILED, error=repr(exc), conn=conn)
                     conn.commit()
             except Exception:  # pragma: no cover
                 log.warning("job_inproc: failed to record failure", exc_info=True)

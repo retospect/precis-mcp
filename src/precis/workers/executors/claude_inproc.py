@@ -44,6 +44,7 @@ from precis.liveness import drain_requested
 from precis.quest import review_guard
 from precis.utils import job_footprint
 from precis.utils.env import env_float
+from precis.workers import run_state
 from precis.workers.executors import EXECUTOR_PROVIDES
 from precis.workers.executors._common import (
     CANCELLED as _CANCELLED,
@@ -265,7 +266,7 @@ def _run_job_safe(ctx: DispatchContext) -> bool:
                     f"runner: uncaught exception: {exc!r}",
                     conn=conn,
                 )
-                _set_status(store, ref_id, _FAILED, conn=conn)
+                run_state.finish(store, ref_id, _FAILED, conn=conn)
                 conn.commit()
         except Exception:  # pragma: no cover
             log.warning("claude_inproc: failed to record failure", exc_info=True)
@@ -449,7 +450,7 @@ def _run_one(ctx: DispatchContext) -> None:
                 "runner: cancel requested before run",
                 conn=conn,
             )
-            _set_status(store, ref_id, _CANCELLED, conn=conn)
+            run_state.finish(store, ref_id, _CANCELLED, conn=conn)
             conn.commit()
             return
 
@@ -540,7 +541,10 @@ def _build_dispatch_context(
 
     def _ctx_set_status(value: str) -> None:
         with store.pool.connection() as conn:
-            _set_status(store, ref_id, value, conn=conn)
+            if value in _TERMINAL:
+                run_state.finish(store, ref_id, value, conn=conn)
+            else:
+                _set_status(store, ref_id, value, conn=conn)
             conn.commit()
 
     def _ctx_append_chunk(kind: str, text: str) -> None:
@@ -643,7 +647,7 @@ def _finalize_plugin_dispatch(store: Store, ref_id: int) -> None:
     """
     with store.pool.connection() as conn:
         if _current_status(conn, ref_id) not in (*_TERMINAL, *_WAITING):
-            _set_status(store, ref_id, _SUCCEEDED, conn=conn)
+            run_state.finish(store, ref_id, _SUCCEEDED, conn=conn)
             conn.commit()
 
 
@@ -710,12 +714,11 @@ def _run_plan_tick(store: Store, ref_id: int, spec: Any) -> None:
                 f"runner: plan_tick raised after {wall:.1f}s: {exc!r}",
                 conn=conn,
             )
-            _set_status(store, ref_id, _FAILED, conn=conn)
+            run_state.finish(store, ref_id, _FAILED, error=repr(exc), conn=conn)
             _set_meta(
                 conn,
                 ref_id,
                 wall_seconds=wall,
-                error=_error_meta(repr(exc)),
             )
             conn.commit()
             from precis.utils.job_bubble import bubble_job_failure
@@ -923,14 +926,14 @@ def _run_plan_tick(store: Store, ref_id: int, spec: Any) -> None:
             )
         _set_meta(conn, ref_id, wall_seconds=outcome.duration_s)
         if recovery_retry_blocked:
-            _set_status(store, ref_id, _SUCCEEDED, conn=conn)
+            run_state.finish(store, ref_id, _SUCCEEDED, conn=conn)
             conn.commit()
             return
         if halt_tag is not None:
             # A declared halt is handled parent state, including when the
             # subprocess also exited nonzero. Bubbling child-failed or
             # auto-decomposing here would add a second permanent blocker.
-            _set_status(store, ref_id, _SUCCEEDED, conn=conn)
+            run_state.finish(store, ref_id, _SUCCEEDED, conn=conn)
             conn.commit()
             if halt_tag == "halt:misconceived":
                 from precis.workers.halt_policy import alert_misconceived_halt
@@ -965,7 +968,7 @@ def _run_plan_tick(store: Store, ref_id: int, spec: Any) -> None:
                     f"continue next dispatch sweep.",
                     conn=conn,
                 )
-            _set_status(store, ref_id, _SUCCEEDED, conn=conn)
+            run_state.finish(store, ref_id, _SUCCEEDED, conn=conn)
             if not resume:
                 from precis.workers.halt_policy import clear_repair_pending
 
@@ -1017,7 +1020,7 @@ def _run_plan_tick(store: Store, ref_id: int, spec: Any) -> None:
                     f"escalates to a real park.",
                     conn=conn,
                 )
-                _set_status(store, ref_id, _FAILED, conn=conn)
+                run_state.finish(store, ref_id, _FAILED, conn=conn)
                 conn.commit()
                 return
             if resume_reason in _ENV_OUTAGE_REASONS:
@@ -1075,7 +1078,7 @@ def _run_plan_tick(store: Store, ref_id: int, spec: Any) -> None:
                     ).isoformat(),
                     error=_error_meta(outcome.stderr or ""),
                 )
-            _set_status(store, ref_id, _FAILED, conn=conn)
+            run_state.finish(store, ref_id, _FAILED, conn=conn)
             conn.commit()
             from precis.utils.job_bubble import bubble_job_failure
 
@@ -1330,7 +1333,7 @@ def _maybe_record_review_pass(
     (the chunk's ``content_sha`` for every persona but ``toc``; the draft's
     TOC digest for ``toc``, item 10) is unchanged since the tick started.
     Called from ``_run_plan_tick``'s success path (gated on a non-resumed
-    ``verdict: done`` tick), after ``_set_status(..., _SUCCEEDED, ...)``
+    ``verdict: done`` tick), after ``run_state.finish(..., _SUCCEEDED, ...)``
     and before ``conn.commit()``.
 
     "Filed nothing" spans BOTH representations a reviewer uses: a
@@ -1712,7 +1715,7 @@ def _run_fix_gripe(store: Store, ref_id: int, spec: Any) -> None:
                 f"runner: job_type raised after {wall:.1f}s: {exc!r}",
                 conn=conn,
             )
-            _set_status(store, ref_id, _FAILED, conn=conn)
+            run_state.finish(store, ref_id, _FAILED, conn=conn)
             _set_meta(conn, ref_id, wall_seconds=wall)
             # Roll gripe back to open per failure-rollback policy — unless
             # it's already terminal (gr451170).
@@ -1744,7 +1747,7 @@ def _run_fix_gripe(store: Store, ref_id: int, spec: Any) -> None:
                 _NO_DOWNGRADE_GRIPE_STATUSES,
             )
 
-            _set_status(store, ref_id, _SUCCEEDED, conn=conn)
+            run_state.finish(store, ref_id, _SUCCEEDED, conn=conn)
             # Never move a ``verify`` (or already-terminal) gripe back to
             # in_review: verify exits only via its probe's verdict.
             if _current_status(conn, gripe_id) not in _NO_DOWNGRADE_GRIPE_STATUSES:
@@ -1761,7 +1764,7 @@ def _run_fix_gripe(store: Store, ref_id: int, spec: Any) -> None:
                 _NO_DOWNGRADE_GRIPE_STATUSES,
             )
 
-            _set_status(store, ref_id, _SUCCEEDED, conn=conn)
+            run_state.finish(store, ref_id, _SUCCEEDED, conn=conn)
             if _current_status(conn, gripe_id) not in _NO_DOWNGRADE_GRIPE_STATUSES:
                 _set_status(store, gripe_id, "in_review", conn=conn)
         elif outcome.status == "skipped":
@@ -1772,10 +1775,10 @@ def _run_fix_gripe(store: Store, ref_id: int, spec: Any) -> None:
             # re-attempt (mirrors the cooperative-cancel treatment above,
             # STATUS:cancelled, no failure bubble); an already-terminal
             # gripe is left exactly as it was.
-            _set_status(store, ref_id, _CANCELLED, conn=conn)
+            run_state.finish(store, ref_id, _CANCELLED, conn=conn)
             _reopen_gripe_unless_terminal(store, gripe_id, conn)
         else:
-            _set_status(store, ref_id, _FAILED, conn=conn)
+            run_state.finish(store, ref_id, _FAILED, conn=conn)
             # Roll gripe back to open per failure-rollback policy — unless
             # it's already terminal (gr451170).
             _reopen_gripe_unless_terminal(store, gripe_id, conn)
@@ -1840,12 +1843,11 @@ def _run_doctor_tick(store: Store, ref_id: int, spec: Any) -> None:
                 f"runner: doctor_tick raised after {wall:.1f}s: {exc!r}",
                 conn=conn,
             )
-            _set_status(store, ref_id, _FAILED, conn=conn)
+            run_state.finish(store, ref_id, _FAILED, error=repr(exc), conn=conn)
             _set_meta(
                 conn,
                 ref_id,
                 wall_seconds=wall,
-                error=_error_meta(repr(exc)),
             )
             from precis.utils.job_bubble import bubble_job_failure
 
@@ -1901,11 +1903,10 @@ def _run_doctor_tick(store: Store, ref_id: int, spec: Any) -> None:
                 conn.commit()
                 return
         if outcome.exit_code == 0:
-            _set_status(store, ref_id, _SUCCEEDED, conn=conn)
+            run_state.finish(store, ref_id, _SUCCEEDED, conn=conn)
         else:
-            _set_status(store, ref_id, _FAILED, conn=conn)
             error_text = outcome.error or f"exit={outcome.exit_code}"
-            _set_meta(conn, ref_id, error=_error_meta(error_text))
+            run_state.finish(store, ref_id, _FAILED, error=error_text, conn=conn)
             # Same transient mirror as plan_tick's failure arm (gr657599):
             # a retryable cause stamps ``meta.retry_after`` so any parked
             # parent re-arms on the real backoff, not the 12h·2ᴺ cool-down.

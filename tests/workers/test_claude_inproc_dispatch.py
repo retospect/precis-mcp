@@ -180,8 +180,8 @@ class TestPluginDispatchRouting:
         )
         calls: list[tuple[int, str]] = []
         monkeypatch.setattr(
-            claude_inproc,
-            "_set_status",
+            claude_inproc.run_state,
+            "finish",
             lambda store, ref_id, value, *, conn: calls.append((ref_id, value)),
         )
 
@@ -213,11 +213,15 @@ class TestPluginDispatchRouting:
             claude_inproc, "_current_status", lambda conn, ref_id: claude_inproc._FAILED
         )
         calls: list[tuple[int, str]] = []
-        monkeypatch.setattr(
-            claude_inproc,
-            "_set_status",
-            lambda store, ref_id, value, *, conn: calls.append((ref_id, value)),
-        )
+        for owner, name in (
+            (claude_inproc, "_set_status"),
+            (claude_inproc.run_state, "finish"),
+        ):
+            monkeypatch.setattr(
+                owner,
+                name,
+                lambda store, ref_id, value, *, conn: calls.append((ref_id, value)),
+            )
 
         ctx = claude_inproc._build_dispatch_context(
             _FakeStore(), ref_id=51, title="t", meta={"job_type": "plugin_demo"}
