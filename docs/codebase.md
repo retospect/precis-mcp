@@ -194,6 +194,11 @@ Job-row writes, claim/transition locking SQL and queue, agent-side and ops
 reads live in `precis.jobrows`, below workers, domains and store. Callers
 retain transaction ownership and pass named values; jobrows builds SQL
 parameters. Reads from the other layers remain with their current callers.
+`precis.jobrun` is an independent schema module for `job.run`, attachments
+and footprint samples. Its `MODULE` registers migrations with
+`mcp_dispatch_pg.Runner`; typed connection-first wrappers expose the SQL
+writers without owning transactions. It registers `job`, `job_summary` and
+`job_result` record types. Existing callers continue to use `precis.jobrows`.
 Headless slice jobs delegate vendor launch/output protocols to
 `workers/job_types/_slice_adapters.py`; `run_slice` owns leases, credentials
 and the branch check before handing work to the lander.
