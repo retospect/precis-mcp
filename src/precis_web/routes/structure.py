@@ -65,6 +65,9 @@ from precis.design import history as design_history
 from precis.errors import BadInput, NotFound, Unsupported
 from precis.handlers._slug_ref_shared import resolve_live_slug_ref
 from precis.handlers.structure import paper_provenance_rows
+from precis.jobrows import results as job_results
+from precis.jobrows.history import outside as job_history_outside
+from precis.jobrows.live import outside as job_live_outside
 from precis.structure import evaluate_measure
 from precis.structure import export as structure_export
 from precis.structure.cache import apply_geometry
@@ -379,20 +382,8 @@ def _pending_jobs(store: Store, ref_id: int) -> list[dict[str, Any]]:
     ``succeeded`` (a succeeded relax has sunk a ``struct_runs`` row, so it shows
     in :func:`_run_rows` instead). This is what makes a just-dispatched relax
     *visible* before the GPU node finishes — the run-cube has no row yet."""
-    sql = """
-        SELECT r.ref_id, r.meta, t.value, r.created_at
-          FROM refs r
-          JOIN ref_tags rt ON rt.ref_id = r.ref_id
-          JOIN tags t ON t.tag_id = rt.tag_id AND t.namespace = 'STATUS'
-         WHERE r.parent_id = %s
-           AND r.kind = 'job'
-           AND r.retired_at IS NULL
-           AND r.meta->>'job_type' = 'struct_relax'
-           AND t.value IN ('queued', 'running', 'failed')
-         ORDER BY r.ref_id DESC
-    """
     with store.pool.connection() as conn:
-        rows = conn.execute(sql, (ref_id,)).fetchall()
+        rows = job_live_outside.pending_structure_jobs(conn, structure_id=ref_id)
     out: list[dict[str, Any]] = []
     for r in rows:
         params = (r[1] or {}).get("params", {})
@@ -496,18 +487,9 @@ def _run_detail(store: Store, ref_id: int, run_id: int) -> dict[str, Any] | None
         # The dispatched-to-the-GPU-node case: the worker stamps the run it
         # sank onto the job's meta, and the job parents on this structure — so
         # the reverse link is an indexed parent_id lookup, not a meta scan.
-        job = conn.execute(
-            "SELECT r.ref_id, "
-            "       (SELECT t.value FROM ref_tags rt JOIN tags t "
-            "          ON t.tag_id = rt.tag_id AND t.namespace = 'STATUS' "
-            "         WHERE rt.ref_id = r.ref_id LIMIT 1) "
-            "  FROM refs r "
-            " WHERE r.parent_id = %s AND r.kind = 'job' "
-            "   AND r.retired_at IS NULL "
-            "   AND r.meta->>'struct_run_id' = %s "
-            " ORDER BY r.ref_id DESC LIMIT 1",
-            (ref_id, str(run_id)),
-        ).fetchone()
+        job = job_history_outside.structure_run_job(
+            conn, structure_id=ref_id, run_id=str(run_id)
+        )
 
     info = rung_info(row[1])
     params = dict(row[14] or {})
@@ -986,23 +968,8 @@ def _latest_proposal(store: Store, ref_id: int) -> dict[str, Any] | None:
     """The newest ``structure_propose`` job for this design — its STATUS + the
     ``job_result`` proposal chunk. Keyed on ``params.structure_ref_id`` so the
     route never has to capture the job id at mint time."""
-    sql = """
-        SELECT r.ref_id,
-               (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                 WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1) AS status,
-               (SELECT c.text FROM chunks c
-                 WHERE c.ref_id = r.ref_id AND c.chunk_kind = 'job_result'
-                 ORDER BY c.ord DESC LIMIT 1)                                  AS result,
-               r.created_at
-          FROM refs r
-         WHERE r.kind = 'job'
-           AND r.meta->>'job_type' = 'structure_propose'
-           AND (r.meta->'params'->>'structure_ref_id')::int = %s
-           AND r.retired_at IS NULL
-         ORDER BY r.ref_id DESC LIMIT 1
-    """
     with store.pool.connection() as conn:
-        row = conn.execute(sql, (ref_id,)).fetchone()
+        row = job_results.latest_structure_proposal(conn, structure_id=ref_id)
     if row is None:
         return None
     job_id, status, result_text, created = row

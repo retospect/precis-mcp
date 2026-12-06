@@ -61,6 +61,7 @@ from psycopg_pool import ConnectionPool
 from precis.draft import mdlist
 from precis.draft.separators import SEPARATOR_STYLES
 from precis.errors import BadInput, Gone, NotFound
+from precis.jobrows.history import outside as job_history_outside
 from precis.store._draft_review_ops import (
     ChunkReviewEntry,
     DraftReviewRow,
@@ -1854,34 +1855,15 @@ class DraftStore(_AbbrevMixin):
                 handles, conn=conn
             )
         anchors = list(anchor_to_group)
-        sql = (
-            "SELECT r.ref_id, r.title, r.meta->>'anchor' AS anchor, "
-            "  r.meta->>'request_sha' AS request_sha, "
-            "  (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
-            "    WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1) AS status, "
-            "  EXISTS (SELECT 1 FROM refs j WHERE j.parent_id = r.ref_id "
-            "          AND j.kind = 'job') AS started, "
-            "  (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
-            "    WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN' "
-            "      AND t.value LIKE 'ask-user:%%' LIMIT 1) AS asking, "
-            "  (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
-            "    WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN' "
-            "      AND t.value LIKE 'child-failed:%%' LIMIT 1) AS failed_tag, "
-            # AUDIT:<category> — a content-QA audit stamps this on the anchored
-            # change-request todo so the reader badges the chunk by category.
-            "  (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
-            "    WHERE rt.ref_id = r.ref_id AND t.namespace = 'AUDIT' LIMIT 1) AS audit, "
-            "  r.created_at, a.decimal_anchor "
-            "FROM refs r "
-            + _TODO_ANCHOR_JOIN
-            + "WHERE r.kind = 'todo' AND r.retired_at IS NULL AND "
-            + _TODO_ANCHOR_MATCH
-        )
         out: dict[str, list[dict[str, Any]]] = {}
         with self.pool.connection() as conn:
-            rows = conn.execute(
-                sql, (anchors, list(decimal_anchor_to_group))
-            ).fetchall()
+            rows = job_history_outside.anchored_todos(
+                conn,
+                anchors=anchors,
+                decimal_anchors=list(decimal_anchor_to_group),
+                anchor_join_sql=_TODO_ANCHOR_JOIN,
+                anchor_match_sql=_TODO_ANCHOR_MATCH,
+            )
         for (
             ref_id,
             title,
@@ -2707,79 +2689,9 @@ class DraftStore(_AbbrevMixin):
         enrichment job registers on the draft instead of silently parking
         out of rotation. Clean, fully-done work is omitted."""
         with self.pool.connection() as conn:
-            rows = conn.execute(
-                """
-                WITH RECURSIVE proj AS (
-                    SELECT l.dst_ref_id AS pid FROM links l
-                      JOIN refs o ON o.ref_id = l.dst_ref_id
-                                 AND o.retired_at IS NULL
-                     WHERE l.src_ref_id = %(draft)s AND l.relation = 'draft-of'
-                     ORDER BY l.dst_ref_id LIMIT 1
-                ),
-                subtree AS (
-                    SELECT r.ref_id FROM refs r JOIN proj ON r.ref_id = proj.pid
-                    UNION ALL
-                    SELECT c.ref_id FROM refs c
-                      JOIN subtree s ON c.parent_id = s.ref_id
-                     WHERE c.kind = 'todo' AND c.retired_at IS NULL
-                ),
-                open_todos AS (
-                    SELECT r.ref_id, r.title
-                      FROM refs r
-                      JOIN subtree s ON s.ref_id = r.ref_id
-                      JOIN ref_tags rt ON rt.ref_id = r.ref_id
-                      JOIN tags t ON t.tag_id = rt.tag_id
-                     WHERE r.kind = 'todo' AND r.retired_at IS NULL
-                       AND t.namespace = 'STATUS' AND t.value = 'open'
-                ),
-                bubbles AS (
-                    SELECT rt.ref_id, count(*) AS n
-                      FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                     WHERE t.namespace = 'OPEN' AND t.value LIKE 'child-failed:%%'
-                     GROUP BY rt.ref_id
-                ),
-                jobs AS (
-                    SELECT j.parent_id AS todo_id, j.ref_id AS job_id,
-                           COALESCE(t.value, 'queued') AS status
-                      FROM refs j
-                      LEFT JOIN ref_tags rt ON rt.ref_id = j.ref_id
-                      LEFT JOIN tags t
-                        ON t.tag_id = rt.tag_id AND t.namespace = 'STATUS'
-                     WHERE j.kind = 'job' AND j.retired_at IS NULL
-                ),
-                asks AS (
-                    -- ``ask-user[:question]`` tags: work waiting on a human.
-                    SELECT rt.ref_id,
-                           array_agg(t.value ORDER BY t.value) AS ask_tags
-                      FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                     WHERE t.namespace = 'OPEN'
-                       AND (t.value = 'ask-user' OR t.value LIKE 'ask-user:%%')
-                     GROUP BY rt.ref_id
-                )
-                SELECT o.ref_id, o.title,
-                       (b.n IS NOT NULL) AS blocked,
-                       COALESCE(
-                           jsonb_agg(
-                               jsonb_build_array(jb.job_id, jb.status)
-                               ORDER BY jb.job_id
-                           ) FILTER (WHERE jb.job_id IS NOT NULL),
-                           '[]'::jsonb
-                       ) AS jobs,
-                       a.ask_tags
-                  FROM open_todos o
-                  LEFT JOIN bubbles b ON b.ref_id = o.ref_id
-                  LEFT JOIN jobs jb ON jb.todo_id = o.ref_id
-                  LEFT JOIN asks a ON a.ref_id = o.ref_id
-                 GROUP BY o.ref_id, o.title, b.n, a.ask_tags
-                HAVING b.n IS NOT NULL
-                    OR a.ask_tags IS NOT NULL
-                    OR bool_or(jb.status IN ('running', 'queued', 'failed'))
-                 ORDER BY (b.n IS NOT NULL OR a.ask_tags IS NOT NULL) DESC,
-                          o.ref_id
-                 LIMIT %(limit)s
-                """,
-                {"draft": draft_ref_id, "limit": int(limit)},
-            ).fetchall()
+            rows = job_history_outside.draft_attached_work(
+                conn, draft_id=draft_ref_id, limit=int(limit)
+            )
         items: list[DraftWorkItem] = []
         for ref_id, title, blocked, jobs, ask_tags in rows:
             first = (title or "").strip().splitlines()[0] if title else ""

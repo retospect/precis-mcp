@@ -173,6 +173,7 @@ from functools import partial
 from typing import Any, Literal
 
 from precis.errors import BadInput, NotFound
+from precis.jobrows.live import other_kinds as job_live_other_kinds
 from precis.store import Store
 from precis.store.types import ActorSlug
 from precis.taproot.canon import (
@@ -1773,17 +1774,11 @@ def _live_sweep_jobs(c: Any) -> int:
     a parked job is still owed a sweep, so it holds a cap slot. This is
     the backlog the mint fan-out bound (:data:`_DEFAULT_MINT_JOB_CAP`)
     measures itself against."""
-    row = c.execute(
-        "SELECT count(*) FROM refs r "
-        "WHERE r.kind = 'job' AND r.retired_at IS NULL "
-        "AND r.meta->>'job_type' = %s "
-        "AND NOT EXISTS ("
-        "  SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
-        "  WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' "
-        "  AND t.value = ANY(%s)"
-        ")",
-        (CONFLICT_SWEEP_JOB_TYPE, list(JOB_TERMINAL_STATUSES)),
-    ).fetchone()
+    row = job_live_other_kinds.live_conflict_sweep_count(
+        c,
+        job_type=CONFLICT_SWEEP_JOB_TYPE,
+        terminal_statuses=list(JOB_TERMINAL_STATUSES),
+    )
     return int(row[0]) if row is not None else 0
 
 
@@ -1896,18 +1891,9 @@ def pending_sweep_job_id(
     """
 
     def _q(c: Any) -> int | None:
-        row = c.execute(
-            "SELECT r.ref_id FROM refs r "
-            "WHERE r.kind = 'job' AND r.retired_at IS NULL "
-            "AND r.meta->>'job_type' = %s "
-            "AND (r.meta->'params'->>'hub_id')::int = %s "
-            "AND EXISTS ("
-            "  SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
-            "  WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' "
-            "  AND t.value IN ('queued', 'running')"
-            ") ORDER BY r.ref_id DESC LIMIT 1",
-            (CONFLICT_SWEEP_JOB_TYPE, hub_ref_id),
-        ).fetchone()
+        row = job_live_other_kinds.pending_conflict_sweep(
+            c, job_type=CONFLICT_SWEEP_JOB_TYPE, hub_id=hub_ref_id
+        )
         return int(row[0]) if row is not None else None
 
     try:

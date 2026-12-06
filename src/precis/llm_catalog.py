@@ -41,6 +41,7 @@ from typing import Any, NamedTuple
 
 from precis import settings
 from precis.errors import BadInput
+from precis.jobrows.history import outside as job_history_outside
 from precis.store import Store
 from precis.store.types import ChunkInsert, ChunkRow
 
@@ -584,17 +585,8 @@ def slice_decision_rollup(
     ``run_slice`` job refs created inside the window. A stamp from before
     ``task_class`` was recorded groups under ``unknown``.
     """
-    query = (
-        "SELECT COALESCE(meta->'decision'->>'task_class', 'unknown'), count(*), "
-        "count(*) FILTER (WHERE meta->'decision'->>'agree' = 'true'), "
-        "count(*) FILTER (WHERE meta->'decision'->>'lane_match' = 'true') "
-        "FROM refs WHERE kind = 'job' AND retired_at IS NULL "
-        "AND meta->>'job_type' = 'run_slice' AND meta ? 'decision' "
-        "AND created_at > now() - (%s * interval '1 day') "
-        "GROUP BY 1 ORDER BY count(*) DESC, 1"
-    )
     with store.pool.connection() as conn:
-        rows = conn.execute(query, (window_days,)).fetchall()
+        rows = job_history_outside.slice_decision_rollup(conn, window_days=window_days)
     return [SliceDecisionRow(str(r[0]), int(r[1]), int(r[2]), int(r[3])) for r in rows]
 
 

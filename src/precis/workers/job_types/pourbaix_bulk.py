@@ -61,6 +61,7 @@ from dataclasses import dataclass, field
 from importlib.util import find_spec
 from typing import Any
 
+from precis.jobrows import results as job_results
 from precis.workers.job_types import JobTypeSpec
 
 log = logging.getLogger(__name__)
@@ -341,14 +342,9 @@ def find_cached_entries(store: Any, key: str) -> tuple[int, list[Any]] | None:
     job that did not reach ``STATUS:succeeded`` is skipped.
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            "SELECT ref_id, meta->%(meta)s->%(key)s FROM refs "
-            "WHERE kind = 'job' AND retired_at IS NULL "
-            "AND meta->>'job_type' = 'pourbaix_bulk' "
-            "AND meta->%(meta)s ? %(key)s "
-            "ORDER BY ref_id DESC LIMIT 20",
-            {"meta": CACHE_META_KEY, "key": key},
-        ).fetchall()
+        rows = job_results.pourbaix_cached_entries(
+            conn, cache_meta_key=CACHE_META_KEY, cache_key=key
+        )
     for ref_id, entries in rows:
         if not isinstance(entries, list):
             continue

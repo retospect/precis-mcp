@@ -41,6 +41,10 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from precis.errors import BadInput, NotFound
+from precis.jobrows import held as job_held
+from precis.jobrows import results as job_results
+from precis.jobrows.history import quest_domain as job_history_quest_domain
+from precis.jobrows.live import quest_domain as job_live_quest_domain
 from precis.mcpd.verbcall import render_verb
 from precis.quest.atomcost import atom_cost, dearest
 from precis.quest.correction_policy import correction_policy, policy_era
@@ -1290,11 +1294,9 @@ def _find_job_by_idem_key(store: Store, idem_key: str) -> tuple[int, str | None]
     caller mint a second search job for the identical config.
     """
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT ref_id FROM refs WHERE kind = 'job' AND retired_at IS NULL "
-            "AND meta->>'idem_key' = %s ORDER BY ref_id DESC LIMIT 1",
-            (idem_key,),
-        ).fetchone()
+        row = job_history_quest_domain.latest_computation_by_key(
+            conn, idem_key=idem_key
+        )
     if row is None:
         return None
     job_id = int(row[0])
@@ -1818,27 +1820,7 @@ def _seed_todo_handled(store: Store, seed_todo_id: int) -> bool:
     decides *whether* to call ``jobs.put``, idem backstops the call itself.
     """
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            SELECT
-              COALESCE(
-                (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                  WHERE rt.ref_id = st.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                'open'
-              ) IN ('done', 'won''t-do')
-              OR EXISTS (
-                    SELECT 1 FROM refs j
-                      JOIN ref_tags rt2 ON rt2.ref_id = j.ref_id
-                      JOIN tags t2 ON t2.tag_id = rt2.tag_id
-                     WHERE j.parent_id = st.ref_id AND j.kind = 'job'
-                       AND j.retired_at IS NULL
-                       AND t2.namespace = 'STATUS'
-                       AND t2.value NOT IN ('failed', 'cancelled')
-                  )
-            FROM refs st WHERE st.ref_id = %(sid)s
-            """,
-            {"sid": seed_todo_id},
-        ).fetchone()
+        row = job_held.seed_todo_handled(conn, seed_todo_id=seed_todo_id)
     # A missing todo (shouldn't happen — the caller only calls this with an
     # id it just found via _find_child_todo_by_content_key) reads as handled
     # rather than stuck: fail toward "leave it alone", not toward re-minting.
@@ -1949,22 +1931,7 @@ def _gpu_node_load(store: Store, nodes: Sequence[str]) -> dict[str, int]:
     host holding its lease, so unpinned running work still loads its node.
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT COALESCE(r.meta->'params'->>'target_node',
-                            r.meta->>'lease_host') AS node, count(*)
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'job'
-               AND r.retired_at IS NULL
-               AND t.namespace = 'STATUS'
-               AND t.value IN ('queued', 'running')
-               AND r.meta->>'executor' = 'ssh_node'
-               AND (r.meta->'requires'->>'gpu') IS NOT NULL
-             GROUP BY 1
-            """
-        ).fetchall()
+        rows = job_live_quest_domain.gpu_node_load(conn)
     counts = {str(n): int(c) for n, c in rows if n is not None}
     return {n: counts.get(n, 0) for n in nodes}
 
@@ -3526,24 +3493,9 @@ def _fresh_autocatpath_jobs(
     the idempotency bookmark advances monotonically.
     """
     with nullcontext(conn) if conn is not None else store.pool.connection() as c:
-        rows = c.execute(
-            """
-            SELECT j.ref_id, j.meta FROM refs j
-             WHERE j.kind = 'job' AND j.retired_at IS NULL AND j.ref_id > %(upto)s
-               AND (
-                     (j.parent_id = %(sid)s
-                      AND j.meta->>'job_type' = 'autocatpath_explore')
-                  OR (j.meta->>'job_type' = 'autocatpath_aggregate'
-                      AND j.parent_id IN (
-                            SELECT ref_id FROM refs
-                             WHERE parent_id = %(sid)s AND kind = 'todo'
-                               AND retired_at IS NULL
-                          ))
-               )
-             ORDER BY j.ref_id ASC
-            """,
-            {"sid": structure_ref_id, "upto": upto},
-        ).fetchall()
+        rows = job_results.fresh_autocatpath_jobs(
+            c, structure_id=structure_ref_id, after_job_id=upto
+        )
     return [(int(r[0]), dict(r[1] or {})) for r in rows]
 
 
@@ -4564,15 +4516,7 @@ def _latest_relax_job(
     candidate or just the executor dying.
     """
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT t.value, j.meta FROM refs j "
-            "JOIN ref_tags rt ON rt.ref_id = j.ref_id "
-            "JOIN tags t ON t.tag_id = rt.tag_id "
-            "WHERE j.parent_id = %s AND j.kind = 'job' AND j.retired_at IS NULL "
-            "AND j.meta->>'job_type' = 'struct_relax' AND t.namespace = 'STATUS' "
-            "ORDER BY j.ref_id DESC LIMIT 1",
-            (structure_ref_id,),
-        ).fetchone()
+        row = job_results.latest_relax_job(conn, structure_id=structure_ref_id)
     if row is None:
         return None
     return str(row[0]), dict(row[1] or {})
@@ -4603,23 +4547,7 @@ def _latest_autocatpath_job(
     — see the amnesty branch in :func:`harvest_measures`), never current-path noise.
     """
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT t.value, j.meta FROM refs j "
-            "JOIN ref_tags rt ON rt.ref_id = j.ref_id "
-            "JOIN tags t ON t.tag_id = rt.tag_id "
-            "WHERE j.kind = 'job' AND j.retired_at IS NULL "
-            "AND t.namespace = 'STATUS' "
-            "AND ((j.parent_id = %(sid)s "
-            "      AND j.meta->>'job_type' = 'autocatpath_explore') "
-            "  OR (j.meta->>'job_type' = 'autocatpath_aggregate' "
-            "      AND j.parent_id IN ( "
-            "            SELECT ref_id FROM refs "
-            "             WHERE parent_id = %(sid)s AND kind = 'todo' "
-            "               AND retired_at IS NULL "
-            "          ))) "
-            "ORDER BY j.ref_id DESC LIMIT 1",
-            {"sid": structure_ref_id},
-        ).fetchone()
+        row = job_results.latest_autocatpath_job(conn, structure_id=structure_ref_id)
     if row is None:
         return None
     return str(row[0]), dict(row[1] or {})
@@ -4667,54 +4595,9 @@ def _stuck_seed_failure(
     function BEFORE :func:`_latest_autocatpath_job`.
     """
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            SELECT j.meta, j.ref_id
-              FROM refs t_agg
-              JOIN refs seed_todo ON seed_todo.parent_id = t_agg.ref_id
-                                  AND seed_todo.kind = 'todo'
-                                  AND seed_todo.retired_at IS NULL
-              JOIN refs j ON j.parent_id = seed_todo.ref_id
-                          AND j.kind = 'job' AND j.retired_at IS NULL
-                          AND j.meta->>'job_type' = 'autocatpath_seed'
-              JOIN ref_tags rt ON rt.ref_id = j.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-                          AND t.namespace = 'STATUS'
-                          AND t.value IN ('failed', 'cancelled')
-             WHERE t_agg.parent_id = %(sid)s
-               AND t_agg.kind = 'todo' AND t_agg.retired_at IS NULL
-               AND COALESCE(
-                     (SELECT t2.value FROM ref_tags rt2
-                        JOIN tags t2 ON t2.tag_id = rt2.tag_id
-                       WHERE rt2.ref_id = seed_todo.ref_id
-                         AND t2.namespace = 'STATUS' LIMIT 1),
-                     'open'
-                   ) NOT IN ('done', 'won''t-do')
-               AND NOT EXISTS (
-                     SELECT 1 FROM refs j2
-                       JOIN ref_tags rt3 ON rt3.ref_id = j2.ref_id
-                       JOIN tags t3 ON t3.tag_id = rt3.tag_id
-                      WHERE j2.parent_id = seed_todo.ref_id AND j2.kind = 'job'
-                        AND j2.retired_at IS NULL
-                        AND t3.namespace = 'STATUS'
-                        AND t3.value NOT IN ('failed', 'cancelled')
-                   )
-               AND t_agg.ref_id = (
-                     SELECT max(ta.ref_id) FROM refs ta
-                      WHERE ta.parent_id = %(sid)s
-                        AND ta.kind = 'todo' AND ta.retired_at IS NULL
-                        AND ta.meta->>'job_type' = 'autocatpath_aggregate'
-                   )
-               AND NOT EXISTS (
-                     SELECT 1 FROM refs agg_job
-                      WHERE agg_job.kind = 'job' AND agg_job.retired_at IS NULL
-                        AND agg_job.meta->>'job_type' = 'autocatpath_aggregate'
-                        AND agg_job.parent_id = t_agg.ref_id
-                   )
-             ORDER BY j.ref_id DESC LIMIT 1
-            """,
-            {"sid": structure_ref_id},
-        ).fetchone()
+        row = job_history_quest_domain.stuck_seed_failure(
+            conn, structure_id=structure_ref_id
+        )
     if row is None:
         return None
     # `_job_ref_id`: lets the harvest dedup per-seed-job notes (timeout hold).

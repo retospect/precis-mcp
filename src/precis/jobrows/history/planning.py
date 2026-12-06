@@ -829,3 +829,28 @@ def tree_ring_children(
         + " ORDER BY COALESCE(prio, 5), ref_id",
         (parent_id,),
     ).fetchall()
+
+
+def planner_children_status(
+    conn: Connection | Cursor, *, parent_id: int
+) -> list[tuple[Any, ...]]:
+    """Return ref_id, kind, title, status and last_result. Reads chunk meta chunk_kind; no ref meta keys. Also reads todo refs, chunks, ref_tags and tags."""
+    return conn.execute(
+        """
+            SELECT c.ref_id, c.kind, c.title,
+                   (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                     WHERE rt.ref_id = c.ref_id AND t.namespace = 'STATUS' LIMIT 1
+                   ) AS status,
+                   (SELECT ch.text FROM chunks ch
+                     WHERE ch.ref_id = c.ref_id
+                       AND ch.meta->>'chunk_kind' = 'job_result'
+                     ORDER BY ch.ord DESC LIMIT 1
+                   ) AS last_result
+              FROM refs c
+             WHERE c.parent_id = %s
+               AND c.retired_at IS NULL
+               AND c.kind IN ('todo', 'job')
+             ORDER BY c.ref_id
+            """,
+        (parent_id,),
+    ).fetchall()

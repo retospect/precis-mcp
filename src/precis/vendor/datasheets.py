@@ -26,6 +26,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from precis.jobrows.history import outside as job_history_outside
+from precis.jobrows.live import outside as job_live_outside
+
 if TYPE_CHECKING:
     from precis.store import Store
 
@@ -69,18 +72,12 @@ def pull_in_flight(store: Store, lcsc: str) -> bool:
     (queued, running, or parked) — the facts job parks on it rather than
     recording ``no_datasheet`` halfway through the pull."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT 1 FROM refs r "
-            "WHERE r.kind = 'job' AND r.retired_at IS NULL "
-            "  AND r.meta->>'job_type' = %s "
-            "  AND r.meta->'params'->>'lcsc' = %s "
-            "  AND NOT EXISTS ("
-            "    SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id) "
-            "    WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' "
-            "      AND t.value = ANY(%s)) "
-            "LIMIT 1",
-            (JOB_TYPE, lcsc.strip().upper(), list(_JOB_TERMINAL)),
-        ).fetchone()
+        row = job_live_outside.datasheet_pull_in_flight(
+            conn,
+            job_type=JOB_TYPE,
+            lcsc=lcsc.strip().upper(),
+            terminal_statuses=list(_JOB_TERMINAL),
+        )
     return row is not None
 
 
@@ -100,12 +97,7 @@ def facts_jobs_last_24h(store: Store) -> int:
     """``datasheet_facts`` job refs minted in the last 24 h (UTC) — the
     spend-cap counter checked before a new facts job is queued."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT count(*) FROM refs WHERE kind = 'job' "
-            "AND meta->>'job_type' = %s "
-            "AND created_at >= now() - interval '24 hours'",
-            (FACTS_JOB_TYPE,),
-        ).fetchone()
+        row = job_history_outside.datasheet_facts_count(conn, job_type=FACTS_JOB_TYPE)
     return int(row[0]) if row else 0
 
 

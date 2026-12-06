@@ -54,6 +54,8 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from precis import settings as psettings
+from precis.jobrows import results as job_results
+from precis.jobrows.history import outside as job_history_outside
 from precis.workers.job_types import JobTypeSpec
 
 from . import step_retry
@@ -122,22 +124,7 @@ def _collect_seed_results(store: PoolStore, agg_todo_id: int) -> list[dict[str, 
     own eventual job.
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT j.meta FROM refs t
-              JOIN refs j ON j.parent_id = t.ref_id AND j.kind = 'job'
-                          AND j.retired_at IS NULL
-             WHERE t.parent_id = %s AND t.kind = 'todo' AND t.retired_at IS NULL
-               AND j.meta->>'job_type' = 'autocatpath_seed'
-               AND EXISTS (
-                     SELECT 1 FROM ref_tags rt JOIN tags tg ON tg.tag_id = rt.tag_id
-                      WHERE rt.ref_id = j.ref_id AND tg.namespace = 'STATUS'
-                        AND tg.value = 'succeeded'
-                   )
-             ORDER BY j.ref_id ASC
-            """,
-            (agg_todo_id,),
-        ).fetchall()
+        rows = job_results.aggregate_seed_results(conn, aggregate_todo_id=agg_todo_id)
     return [dict(r[0] or {}) for r in rows]
 
 
@@ -417,21 +404,7 @@ def _succeeded_job_id(store: Any, idem_key: str) -> int | None:
     done" half. ``None`` on any store fault (the mint then proceeds)."""
     try:
         with store.pool.connection() as conn:
-            row = conn.execute(
-                """
-                SELECT r.ref_id
-                  FROM refs r
-                 WHERE r.kind = 'job' AND r.retired_at IS NULL
-                   AND r.meta->>'idem_key' = %s
-                   AND EXISTS (
-                         SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                          WHERE rt.ref_id = r.ref_id
-                            AND t.namespace = 'STATUS' AND t.value = 'succeeded')
-                 ORDER BY r.ref_id DESC
-                 LIMIT 1
-                """,
-                (idem_key,),
-            ).fetchone()
+            row = job_history_outside.succeeded_aggregate_job(conn, idem_key=idem_key)
     except Exception:
         return None
     return int(row[0]) if row else None

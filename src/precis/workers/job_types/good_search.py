@@ -60,6 +60,7 @@ import time
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
+from precis.jobrows import held as job_held
 from precis.utils.env import env_int
 from precis.workers.executors._yield import Done, WakeWhen, Yield
 from precis.workers.job_types import JobTypeSpec, defer_on_pause
@@ -168,24 +169,7 @@ def _child_states(store: Store, child_ids: list[int]) -> dict[int, str]:
     if not child_ids:
         return {}
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id,
-                   COALESCE(
-                     (SELECT t.value FROM ref_tags rt
-                        JOIN tags t ON t.tag_id = rt.tag_id
-                       WHERE rt.ref_id = r.ref_id
-                         AND t.namespace = 'STATUS'
-                       LIMIT 1),
-                     'queued'
-                   )
-              FROM refs r
-             WHERE r.ref_id = ANY(%s)
-               AND r.kind = 'job'
-               AND r.retired_at IS NULL
-            """,
-            (list(child_ids),),
-        ).fetchall()
+        rows = job_held.search_child_states(conn, job_ids=list(child_ids))
     return {int(r[0]): str(r[1]) for r in rows}
 
 
@@ -340,15 +324,11 @@ def _spawn_batch(
 def _recover_batch(store: Store, parent_id: int, index: int) -> int | None:
     """Recover a mint that committed before its coordinator checkpoint."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            SELECT ref_id FROM refs
-             WHERE parent_id = %s AND kind = 'job'
-               AND meta->>'idem_key' = %s
-             ORDER BY ref_id LIMIT 1
-            """,
-            (parent_id, f"good_search:{parent_id}:triage:{index}"),
-        ).fetchone()
+        row = job_held.recover_search_batch(
+            conn,
+            parent_id=parent_id,
+            idem_key=f"good_search:{parent_id}:triage:{index}",
+        )
     return int(row[0]) if row else None
 
 

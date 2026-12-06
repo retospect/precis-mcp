@@ -27,6 +27,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from precis.jobrows.history import outside as job_history_outside
 from precis.plans import release as _release
 from precis.plans.gates import _prefix_match, read_ci_verdicts, read_prod_head
 from precis.todo import BLOCKER_TERMINAL_STATUSES, TERMINAL_TODO_STATUSES
@@ -89,25 +90,6 @@ SELECT r.ref_id, r.parent_id, r.meta,
    AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
                 WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
                   AND t.value = ANY(%s))
- ORDER BY r.ref_id
-"""
-
-#: The recorded job stamps: every ``release_cut`` job that reached its
-#: stamp (``meta.release_cut``), oldest first — the r<N> history one
-#: pass's re-cuts write — plus every ``ci_verdict_poll`` stamp, which is
-#: the only record of the in-flight run's id while its verdict is still
-#: out (a parked poll restamps it each wake). Scoped by ``parent_id``
-#: (the dispatcher's ``_mint_job`` parents a job to the plan node it
-#: serves — an indexed column, so the read stays off the whole jobs
-#: table).
-_JOBS_SQL = """
-SELECT r.ref_id, r.parent_id AS node_id, r.updated_at,
-       r.meta -> 'release_cut' AS cut,
-       r.meta -> 'ci_verdict_poll' AS poll
-  FROM refs r
- WHERE r.kind = 'job' AND r.retired_at IS NULL
-   AND r.parent_id = ANY(%s)
-   AND (r.meta ? 'release_cut' OR r.meta ? 'ci_verdict_poll')
  ORDER BY r.ref_id
 """
 
@@ -311,7 +293,7 @@ def _query(conn: Any) -> tuple[list[Any], list[Any], list[Any], list[Any]]:
         _NODES_SQL, ([f"{_PLAN_PREFIX}{i}" for i in root_ids],)
     ).fetchall()
     node_ids = [int(r[0]) for r in node_rows]
-    job_rows = conn.execute(_JOBS_SQL, (node_ids,)).fetchall()
+    job_rows = job_history_outside.release_pass_jobs(conn, node_ids=node_ids)
     link_rows = conn.execute(_LINKS_SQL, (node_ids,)).fetchall()
     return roots, node_rows, job_rows, link_rows
 

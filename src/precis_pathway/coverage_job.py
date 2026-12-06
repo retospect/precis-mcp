@@ -74,6 +74,7 @@ from typing import Any
 
 import numpy as np
 
+from precis.jobrows import results as job_results
 from precis.quest.pourbaix_map import U_RHE_WINDOW
 from precis.workers.job_types import JobTypeSpec
 
@@ -384,15 +385,9 @@ def sibling_scan_rows(
     ``{model: {ref_id, coverage, engine_version, corrections}}`` — what the
     dispatch needs to pool only scans on its own footing (gr489162)."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            "SELECT ref_id, meta->>'model', meta->'coverage', "
-            "meta->>'engine_version', meta->'corrections' FROM refs "
-            "WHERE kind = 'job' AND retired_at IS NULL "
-            "AND meta->>'job_type' = %(jt)s "
-            "AND meta->>'anchor_key' = %(key)s "
-            "ORDER BY ref_id DESC LIMIT 50",
-            {"jt": NAME, "key": anchor_key},
-        ).fetchall()
+        rows = job_results.sibling_coverage_scans(
+            conn, job_type=NAME, anchor_key=anchor_key
+        )
     out: dict[str, dict[str, Any]] = {}
     for ref_id, model, coverage, engine_version, corrections in rows:
         if exclude is not None and int(ref_id) == exclude:

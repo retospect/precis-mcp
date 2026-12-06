@@ -15,6 +15,8 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
+from precis.jobrows.history import outside as job_history_outside
+
 Rows = dict[str, list[dict[str, Any]]]
 
 
@@ -112,17 +114,14 @@ def collect(store: Any, since: str | datetime, until: str | datetime) -> Rows:
         for s in SERVICES
         if s.kind == ServiceKind.COMPUTE or "autocatpath" in s.placement
     ] + ["pourbaix_bulk"]
-    query(
-        "Jobs",
-        "class job_type state count",
-        """
-        SELECT CASE WHEN meta->>'job_type' = ANY(%s) THEN 'simulation'
-               ELSE 'infrastructure' END, meta->>'job_type', coalesce(state, 'unknown'), count(*)
-        FROM live WHERE kind = 'job' AND created_at >= %s AND created_at < %s
-        GROUP BY 1,2,3 ORDER BY 1,2,3
-    """,
-        (sims, lo, hi),
-    )
+    with store.pool.connection() as conn:
+        rows = job_history_outside.weekly_job_counts(
+            conn, common_sql=common, simulation_types=sims, since=lo, until=hi
+        )
+    data["Jobs"] = [
+        dict(zip(["class", "job_type", "state", "count"], row, strict=True))
+        for row in rows
+    ]
     from precis.reports.activity import flow_buckets
 
     with store.pool.connection() as conn:
@@ -162,55 +161,35 @@ def collect(store: Any, since: str | datetime, until: str | datetime) -> Rows:
     )
     if not data["Gripes by origin and goal"]:
         data["Gripes by origin and goal"] = [{"note": "origin/goal not stamped yet"}]
-    query(
-        "Releases",
-        "job event release sha date_UTC",
-        """
-        SELECT ref_id, meta->>'job_type',
-          coalesce(meta#>>'{release_cut,rN}', meta#>>'{release_confirm,rN}'),
-          coalesce(meta#>>'{release_cut,sha}', meta#>>'{release_confirm,sha}'), state_at
-        FROM live WHERE kind = 'job' AND meta->>'job_type' IN ('release_cut','release_confirm')
-          AND state = 'succeeded' AND state_at >= %s AND state_at < %s
-        ORDER BY state_at, ref_id
-    """,
-        (lo, hi),
-    )
-    query(
-        "Land slice success",
-        "succeeded terminal success_percent",
-        """
-        SELECT count(*) FILTER (WHERE state = 'succeeded'), count(*),
-          coalesce(round(100.0 * count(*) FILTER (WHERE state = 'succeeded')
-            / nullif(count(*),0), 2), 0)
-        FROM live WHERE kind = 'job' AND meta->>'job_type' = 'land_slice'
-          AND state IN ('succeeded','failed','cancelled','timed-out')
-          AND state_at >= %s AND state_at < %s
-    """,
-        (lo, hi),
-    )
-    query(
-        "Active quests",
-        "quest ticks simulations",
-        """
-        SELECT q.ref_id,
-          (SELECT count(DISTINCT (j.ref_id, substring(c.text FROM '^tick #([0-9]+):')))
-            FROM live j JOIN chunks c ON c.ref_id = j.ref_id
-            WHERE j.kind = 'job'
-            AND j.meta->>'job_type' = 'quest_tick'
-            AND j.meta#>>'{params,quest_id}' = q.ref_id::text
-            AND c.chunk_kind = 'job_event' AND c.retired_at IS NULL
-            AND c.text ~ '^tick #[0-9]+:'
-            AND c.created_at >= %s AND c.created_at < %s),
-          (SELECT count(*) FROM live j WHERE j.kind = 'job'
-            AND j.meta->>'job_type' = ANY(%s)
-            AND j.created_at >= %s AND j.created_at < %s
-            AND (j.meta#>>'{params,quest_id}' = q.ref_id::text OR EXISTS (
-              SELECT 1 FROM links l WHERE l.src_ref_id = j.parent_id
-                AND l.dst_ref_id = q.ref_id AND l.relation = 'serves')))
-        FROM live q WHERE q.kind = 'quest' AND q.state = 'active' ORDER BY q.ref_id
-    """,
-        (lo, hi, sims, lo, hi),
-    )
+    with store.pool.connection() as conn:
+        rows = job_history_outside.weekly_releases(
+            conn, common_sql=common, since=lo, until=hi
+        )
+    data["Releases"] = [
+        dict(zip(["job", "event", "release", "sha", "date_UTC"], row, strict=True))
+        for row in rows
+    ]
+    with store.pool.connection() as conn:
+        rows = job_history_outside.weekly_land_success(
+            conn, common_sql=common, since=lo, until=hi
+        )
+    data["Land slice success"] = [
+        dict(zip(["succeeded", "terminal", "success_percent"], row, strict=True))
+        for row in rows
+    ]
+    with store.pool.connection() as conn:
+        rows = job_history_outside.weekly_active_quests(
+            conn,
+            common_sql=common,
+            tick_since=lo,
+            tick_until=hi,
+            simulation_types=sims,
+            simulation_since=lo,
+            simulation_until=hi,
+        )
+    data["Active quests"] = [
+        dict(zip(["quest", "ticks", "simulations"], row, strict=True)) for row in rows
+    ]
     query(
         "Open gripes",
         "gripe created_UTC age_days",

@@ -33,6 +33,7 @@ import os
 from typing import TYPE_CHECKING
 
 from precis.errors import BadInput
+from precis.jobrows.live import outside as job_live_outside
 from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 
@@ -68,22 +69,9 @@ def _idem_key(q: str, queries: list[str], answers: list[str], want: str) -> str:
 
 def _count_nonterminal_campaigns(store: PoolStore) -> int:
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            SELECT count(*)
-              FROM refs r
-             WHERE r.kind = 'job'
-               AND r.retired_at IS NULL
-               AND r.meta->>'job_type' = 'good_search'
-               AND NOT EXISTS (
-                     SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                      WHERE rt.ref_id = r.ref_id
-                        AND t.namespace = 'STATUS'
-                        AND t.value = ANY(%s)
-                   )
-            """,
-            (list(_TERMINAL),),
-        ).fetchone()
+        row = job_live_outside.nonterminal_search_count(
+            conn, terminal_statuses=list(_TERMINAL)
+        )
     return int(row[0]) if row else 0
 
 

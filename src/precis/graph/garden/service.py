@@ -32,6 +32,9 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from precis.jobrows import results as job_results
+from precis.jobrows.history import outside as job_history_outside
+
 if TYPE_CHECKING:
     from precis.store.store import Store
 
@@ -70,15 +73,9 @@ def detector_skip_streaks(
     from precis.alerts import raise_alert, resolve_alert_by_fingerprint
 
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT meta->'garden'->'detector_skip_streaks' FROM refs "
-            "WHERE kind = 'job' AND retired_at IS NULL "
-            "AND meta->>'job_type' = %s "
-            "AND ref_id <> %s "
-            "AND jsonb_typeof(meta->'garden'->'detector_skip_streaks') = 'object' "
-            "ORDER BY ref_id DESC LIMIT 1",
-            (JOB_TYPE, job_id),
-        ).fetchone()
+        row = job_results.garden_skip_streaks(
+            conn, job_type=JOB_TYPE, exclude_job_id=job_id
+        )
     streaks = dict(row[0]) if row else {}
     for detector in detectors:
         if detector in not_checked and detector not in skipped:
@@ -137,19 +134,7 @@ def _recent_runs(
     (:data:`precis.workers.job_types.graph_garden` stamps
     ``meta.garden.skipped`` on a dark/cooled run); ``None`` on a real
     run."""
-    rows = conn.execute(
-        "SELECT r.created_at, "
-        "  (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id) "
-        "    WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1) "
-        "    AS status, "
-        "  COALESCE((r.meta->'garden'->>'proposals')::int, 0) AS proposals, "
-        "  r.meta->'garden'->>'skipped' AS skipped "
-        "FROM refs r "
-        "WHERE r.kind = 'job' AND r.retired_at IS NULL "
-        "  AND r.meta->>'job_type' = %s "
-        "ORDER BY r.ref_id DESC LIMIT %s",
-        (JOB_TYPE, limit),
-    ).fetchall()
+    rows = job_history_outside.recent_garden_runs(conn, job_type=JOB_TYPE, limit=limit)
     return [(r[0], r[1], int(r[2]), None if r[3] is None else str(r[3])) for r in rows]
 
 
@@ -199,14 +184,7 @@ def saved_cursors(store: Store) -> dict[str, int]:
     beginning) when no run saved any, or on a read failure."""
     try:
         with store.pool.connection() as conn:
-            row = conn.execute(
-                "SELECT r.meta->'garden'->'cursors' FROM refs r "
-                "WHERE r.kind = 'job' AND r.retired_at IS NULL "
-                "  AND r.meta->>'job_type' = %s "
-                "  AND jsonb_typeof(r.meta->'garden'->'cursors') = 'object' "
-                "ORDER BY r.ref_id DESC LIMIT 1",
-                (JOB_TYPE,),
-            ).fetchone()
+            row = job_results.garden_saved_cursors(conn, job_type=JOB_TYPE)
     except Exception:
         log.warning("garden: cursor read failed", exc_info=True)
         return {}

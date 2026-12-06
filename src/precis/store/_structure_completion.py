@@ -17,6 +17,7 @@ from typing import Any, cast
 from psycopg import Connection
 from psycopg.rows import dict_row
 
+from precis.jobrows.history import outside as job_history_outside
 from precis.structure.completion import validate_selector
 from precis.structure.completion_codec import CodecError
 from precis.structure.completion_identity import (
@@ -49,33 +50,6 @@ RUN_COLUMNS = """
  s.converged, s.n_steps, encode(float8send(s.max_force), 'hex') AS max_force_hex,
  s.created_at, s.provenance, s.params->'completion' AS raw_completion
 """
-# Fixed SQL field projection: intentionally excludes POSCAR, order, forces,
-# charges, frames and final_geometry. No per-run cache lookup loop.
-COMPLETION_COLUMNS = (
-    GEOMETRY_COLUMNS
-    + """,
- COALESCE((SELECT jsonb_agg(to_jsonb(run) ORDER BY run.created_at DESC, run.id DESC)::text
- FROM (SELECT """
-    + RUN_COLUMNS
-    + """ FROM struct_runs s WHERE s.ref_id=r.ref_id
- ORDER BY s.created_at DESC, s.id DESC LIMIT %(run_fetch)s) run), '[]') AS runs_json,
- (SELECT s.ref_id FROM struct_runs s WHERE s.id=%(selected_run_id)s) AS selected_owner,
- (SELECT to_jsonb(run)::text FROM (SELECT """
-    + RUN_COLUMNS
-    + """ FROM struct_runs s
- WHERE s.id=%(selected_run_id)s AND s.ref_id=r.ref_id) run) AS selected_json,
- COALESCE((SELECT jsonb_agg(to_jsonb(job) ORDER BY job.created_at DESC, job.ref_id DESC)::text
- FROM (SELECT j.ref_id, j.parent_id, j.created_at,
- j.meta->'struct_run_id' AS result_run_id,
- j.meta->>'failure_reason' AS failure_reason,
- (SELECT jsonb_agg(t.value ORDER BY t.value) FROM ref_tags rt JOIN tags t USING(tag_id)
- WHERE rt.ref_id=j.ref_id AND t.namespace='STATUS') AS statuses
- FROM refs j WHERE j.kind='job' AND j.retired_at IS NULL
- AND j.parent_id=r.ref_id AND j.meta->>'job_type'='struct_relax'
- AND j.meta->'params'->'structure_ref_id'=to_jsonb(r.ref_id)
- ORDER BY j.created_at DESC, j.ref_id DESC LIMIT %(request_fetch)s) job), '[]') AS requests_json
-"""
-)
 
 
 def decode_json(value: str | None) -> Any:
@@ -305,21 +279,17 @@ def read_completion_snapshot(
     )
     if effective_run is not None:
         integer(effective_run, minimum=1)
-    params = {
-        "ref_id": ref_id,
-        "run_fetch": history_limit + 1,
-        "request_fetch": request_limit + 1,
-        "selected_run_id": effective_run,
-    }
     with nullcontext(conn) if conn is not None else store.pool.connection() as c:
         with c.cursor(row_factory=dict_row) as cur:
-            cur.execute(
-                "SELECT "
-                + COMPLETION_COLUMNS
-                + " FROM refs r WHERE r.ref_id=%(ref_id)s AND r.kind='structure' AND r.retired_at IS NULL",
-                params,
+            row = job_history_outside.structure_completion(
+                cur,
+                structure_id=ref_id,
+                run_fetch=history_limit + 1,
+                request_fetch=request_limit + 1,
+                selected_run_id=cast(int | None, effective_run),
+                geometry_columns=GEOMETRY_COLUMNS,
+                run_columns=RUN_COLUMNS,
             )
-            row = cur.fetchone()
     return (
         None
         if row is None

@@ -65,6 +65,8 @@ from typing import TYPE_CHECKING, Any
 
 from precis import settings
 from precis.jobrows import keys as jobrow_keys
+from precis.jobrows.history import other_kinds as job_history_other_kinds
+from precis.jobrows.live import other_kinds as job_live_other_kinds
 from precis.utils.env import env_int
 from precis.workers._embed_jobs import targeted_embed_job_sql
 from precis.workers.runner import BatchResult
@@ -403,23 +405,13 @@ def _live_jobs(
         args.append(lease_host)
     args.append(list(statuses))
     with store.pool.connection() as conn:
-        row = conn.execute(
-            f"""
-            SELECT count(*) FROM refs r
-             WHERE r.kind = 'job' AND r.retired_at IS NULL
-               AND r.meta->>'job_type' = %s
-               AND NOT {targeted_embed_job_sql()}
-               {pass_clause}
-               {host_clause}
-               AND EXISTS (
-                     SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                      WHERE rt.ref_id = r.ref_id
-                        AND t.namespace = 'STATUS'
-                        AND t.value = ANY(%s)
-                   )
-            """,
-            tuple(args),
-        ).fetchone()
+        row = job_live_other_kinds.materializer_live_count(
+            conn,
+            params=tuple(args),
+            targeted_embed_sql=targeted_embed_job_sql(),
+            pass_clause=pass_clause,
+            host_clause=host_clause,
+        )
     return int(row[0]) if row else 0
 
 
@@ -490,23 +482,12 @@ def _in_failed_cooldown(
         args.append(params_pass)
     args.append(["succeeded", "failed", "cancelled"])
     with store.pool.connection() as conn:
-        row = conn.execute(
-            f"""
-            SELECT t.value, rt.created_at
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'job' AND r.retired_at IS NULL
-               AND r.meta->>'job_type' = %s
-               {pass_clause}
-               AND NOT {targeted_embed_job_sql()}
-               AND t.namespace = 'STATUS'
-               AND t.value = ANY(%s)
-             ORDER BY rt.created_at DESC
-             LIMIT 1
-            """,
-            tuple(args),
-        ).fetchone()
+        row = job_history_other_kinds.materializer_latest_ended(
+            conn,
+            params=tuple(args),
+            targeted_embed_sql=targeted_embed_job_sql(),
+            pass_clause=pass_clause,
+        )
     if row is None:
         return False
     status, tagged_at = row
@@ -553,11 +534,9 @@ def _mint_jobs(store: Store, src: _BacklogSource, n: int) -> int:
         # dedupes within the 300s window.)
         idem_key = f"materialize:{src.name}:{tick}:{i}"
         with store.pool.connection() as conn:
-            existing = conn.execute(
-                "SELECT 1 FROM refs WHERE kind = 'job' AND retired_at IS NULL "
-                "AND meta->>'idem_key' = %s LIMIT 1",
-                (idem_key,),
-            ).fetchone()
+            existing = job_history_other_kinds.materializer_key_exists(
+                conn, idem_key=idem_key
+            )
             if existing is not None:
                 conn.commit()
                 continue

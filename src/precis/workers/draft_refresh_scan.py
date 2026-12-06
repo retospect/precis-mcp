@@ -47,6 +47,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from precis.jobrows.history import other_kinds as job_history_other_kinds
 from precis.workers.runner import BatchResult
 
 if TYPE_CHECKING:
@@ -227,11 +228,9 @@ def _mint(store: Store, *, slug: str, section: _StaleSection) -> bool:
     scope = section.heading_dc
     idem_key = f"draft_refresh:{slug}:{scope}:{section.min_created_at:%Y-%m-%d}"
     with store.pool.connection() as conn:
-        existing = conn.execute(
-            "SELECT 1 FROM refs WHERE kind = 'job' AND retired_at IS NULL "
-            "AND meta->>'idem_key' = %s LIMIT 1",
-            (idem_key,),
-        ).fetchone()
+        existing = job_history_other_kinds.draft_refresh_key_exists(
+            conn, idem_key=idem_key
+        )
         if existing is not None:
             conn.commit()
             return False

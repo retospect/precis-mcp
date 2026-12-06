@@ -32,6 +32,7 @@ from __future__ import annotations
 import logging
 from typing import Any, cast
 
+from precis.jobrows import results as job_results
 from precis.workers.job_types import JobTypeSpec
 
 log = logging.getLogger(__name__)
@@ -70,22 +71,7 @@ def seed_jobs(store: Any, pathway_ref_id: int) -> list[tuple[int, dict[str, Any]
     """Every succeeded seed job of the pathway that kept geometry, as
     ``(job id, meta)``, oldest first."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT j.ref_id, j.meta FROM refs j
-             WHERE j.kind = 'job' AND j.retired_at IS NULL
-               AND j.meta->>'job_type' = 'autocatpath_seed'
-               AND (j.meta->'params'->>'pathway_ref_id')::bigint = %s
-               AND j.meta->'structures' <> '{}'::jsonb
-               AND EXISTS (
-                     SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                      WHERE rt.ref_id = j.ref_id AND t.namespace = 'STATUS'
-                        AND t.value = 'succeeded'
-                   )
-             ORDER BY j.ref_id ASC
-            """,
-            (pathway_ref_id,),
-        ).fetchall()
+        rows = job_results.seed_jobs_with_geometry(conn, pathway_id=pathway_ref_id)
     return [(int(r[0]), dict(r[1] or {})) for r in rows]
 
 

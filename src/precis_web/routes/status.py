@@ -26,6 +26,7 @@ from fastapi.responses import HTMLResponse
 
 from precis import health_checks
 from precis.alerts import STATE_OPEN, STATE_RESOLVED
+from precis.jobrows.live import outside as job_live_outside
 from precis.plans.nodes import DISPATCH_HOLD_KEY
 from precis.store._body_predicate import has_body_sql
 from precis.todo import TERMINAL_TODO_STATUSES
@@ -768,43 +769,18 @@ def _now_jobs(store: Store) -> dict[str, Any]:
     "platform upkeep" line per job type (td573331).
     """
     with _connect(store) as conn:
-        running_rows = conn.execute(
-            """
-            SELECT r.ref_id, r.title, r.meta, rt.created_at
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'job' AND r.retired_at IS NULL
-               AND t.namespace = %s AND t.value = %s
-             ORDER BY rt.created_at DESC
-            """,
-            (STATUS_NAMESPACE, RUNNING),
-        ).fetchall()
-        queued_rows = conn.execute(
-            """
-            SELECT r.ref_id, r.title, r.meta, r.created_at
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'job' AND r.retired_at IS NULL
-               AND t.namespace = %s AND t.value = ANY(%s)
-             ORDER BY r.created_at ASC
-            """,
-            (STATUS_NAMESPACE, list(CLAIMABLE)),
-        ).fetchall()
-        terminal_rows = conn.execute(
-            """
-            SELECT r.ref_id, r.title, t.value, rt.created_at
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'job' AND r.retired_at IS NULL
-               AND t.namespace = %s AND t.value = ANY(%s)
-             ORDER BY rt.created_at DESC
-             LIMIT %s
-            """,
-            (STATUS_NAMESPACE, list(TERMINAL), _NOW_RECENT_TERMINAL_LIMIT),
-        ).fetchall()
+        running_rows = job_live_outside.status_running_jobs(
+            conn, status_namespace=STATUS_NAMESPACE, running_status=RUNNING
+        )
+        queued_rows = job_live_outside.status_queued_jobs(
+            conn, status_namespace=STATUS_NAMESPACE, claimable_statuses=list(CLAIMABLE)
+        )
+        terminal_rows = job_live_outside.status_recent_terminal_jobs(
+            conn,
+            status_namespace=STATUS_NAMESPACE,
+            terminal_statuses=list(TERMINAL),
+            limit=_NOW_RECENT_TERMINAL_LIMIT,
+        )
 
         # Latest job_summary / job_event text per live job, for the
         # per-type describe sentence (td573331). Two bulk reads total:

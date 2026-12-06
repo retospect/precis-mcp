@@ -142,6 +142,7 @@ from psycopg.types.json import Jsonb
 from precis.errors import BadInput, NotFound
 from precis.extract.accept import DEFAULT_BAR, DEFAULT_Z
 from precis.extract.anchors import sentence_spans
+from precis.jobrows import results as job_results
 from precis.store._corrections_ops import correction_matches
 from precis.store._taxon_ops import _EDGES
 from precis.store.si_links import SI_PDF_ROLE, SI_RELATION
@@ -2052,17 +2053,7 @@ class MeasuresMixin:
         if not toks:
             return out
         with self.pool.connection() as conn:
-            rows = conn.execute(
-                "SELECT j.meta -> 'acceptance' ->> 'run_token' AS tok, "
-                "       j.meta -> 'acceptance' AS acc "
-                "  FROM refs j "
-                " WHERE j.kind = 'job' AND j.retired_at IS NULL "
-                "   AND j.meta ->> 'job_type' = 'measure_accept' "
-                "   AND j.meta ? 'finished_at' "
-                "   AND j.meta -> 'acceptance' ->> 'run_token' = ANY(%s) "
-                " ORDER BY j.meta ->> 'finished_at' DESC, j.ref_id DESC",
-                (toks,),
-            ).fetchall()
+            rows = job_results.accepted_measure_runs(conn, run_tokens=toks)
         for tok, acc in rows:
             if not isinstance(acc, dict):
                 continue

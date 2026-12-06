@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from psycopg import Connection
 
 from precis.embedder import Embedder, EmbedderUnavailable, make_embedder
+from precis.jobrows.live import other_kinds as job_live_other_kinds
 from precis.workers._claim import (
     bulk_reserve,
     claim_frontier,
@@ -785,22 +786,9 @@ def nudge_fresh_embed(store: Store, *, conn: Connection, reason: str) -> int | N
     idem_key = f"embed-nudge:{int(time.time()) // _NUDGE_BUCKET_S}"
     try:
         with conn.transaction():
-            queued = conn.execute(
-                f"""
-                SELECT 1 FROM refs r
-                 WHERE r.kind = 'job' AND r.retired_at IS NULL
-                   AND r.meta->>'job_type' = 'embed_batch'
-                   AND NOT {targeted_embed_job_sql()}
-                   AND (r.meta->>'idem_key' = %s
-                        OR EXISTS (
-                             SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                              WHERE rt.ref_id = r.ref_id
-                                AND t.namespace = 'STATUS'
-                                AND t.value = 'queued'))
-                 LIMIT 1
-                """,
-                (idem_key,),
-            ).fetchone()
+            queued = job_live_other_kinds.fresh_embed_pending(
+                conn, idem_key=idem_key, targeted_embed_sql=targeted_embed_job_sql()
+            )
             if queued is not None:
                 return None
             ref = mint_background_job(

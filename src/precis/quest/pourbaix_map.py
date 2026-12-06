@@ -45,6 +45,7 @@ import json
 import math
 from typing import Any
 
+from precis.jobrows import results as job_results
 from precis.utils import handle_registry
 
 #: The job_type name the map reads (orchestrate the plugin by name, never
@@ -107,27 +108,9 @@ def scan_jobs_many(
     if not out:
         return out
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            "SELECT sid, ref_id, meta FROM ("
-            "  SELECT sid, ref_id, meta,"
-            "    row_number() OVER (PARTITION BY sid ORDER BY ref_id DESC) AS rn"
-            "  FROM ("
-            # reach jobs through parent_id (indexed) rather than scanning
-            # every kind='job' ref and filtering on meta: that scan was
-            # ~235 ms warm on prod (gr488208)
-            "    SELECT j.parent_id AS sid, j.ref_id, j.meta FROM refs j"
-            "    WHERE j.parent_id = ANY(%(sids)s) AND j.kind = 'job'"
-            "      AND j.retired_at IS NULL AND j.meta->>'job_type' = %(jt)s"
-            "    UNION ALL"
-            "    SELECT t.parent_id, j.ref_id, j.meta FROM refs t"
-            "    JOIN refs j ON j.parent_id = t.ref_id"
-            "    WHERE t.parent_id = ANY(%(sids)s) AND t.kind = 'todo'"
-            "      AND t.retired_at IS NULL AND j.kind = 'job'"
-            "      AND j.retired_at IS NULL AND j.meta->>'job_type' = %(jt)s"
-            "  ) u"
-            ") q WHERE rn <= 100 ORDER BY sid, ref_id DESC",
-            {"jt": SCAN_JOB_TYPE, "sids": list(out)},
-        ).fetchall()
+        rows = job_results.pourbaix_scan_jobs(
+            conn, job_type=SCAN_JOB_TYPE, structure_ids=list(out)
+        )
         job_ids = [int(r[1]) for r in rows]
         tag_rows = (
             conn.execute(

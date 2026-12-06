@@ -69,6 +69,8 @@ from typing import Any
 
 from psycopg.types.json import Jsonb
 
+from precis.jobrows import held as job_held
+from precis.jobrows import results as job_results
 from precis.store import Store
 from precis.workers._mint import mint_job_once
 from precis.workers._throttle import due as _throttle_due
@@ -120,51 +122,13 @@ _STATE_KEY = "survey_requeue:last_run"
 _REFRESH_ENV_VAR = "PRECIS_SURVEY_REQUEUE_REFRESH_HOURS"
 _DEFAULT_REFRESH_HOURS = 1.0
 
-#: The ``survey_extract`` job rows whose ``params.paper`` resolves to
-#: ``%s`` — the paper's ref_id or a ref merged into it
-#: (``meta.superseded_by`` chains, walked backwards; ``UNION`` dedup
-#: ends cycles). ``paper`` resolves exactly the way
-#: ``survey_extract._paper_id`` resolves it: digits or a ``pa<digits>``
-#: handle (whitespace/zero-pad tolerant), nothing else — a plain slug
-#: never resolved there, so none is matched here.
-_PAPER_JOBS_SQL = """
-WITH RECURSIVE ids AS (
-    SELECT %s::bigint AS ref_id
-    UNION
-    SELECT r.ref_id
-      FROM refs r
-      JOIN ids ON (r.meta ->> 'superseded_by') ~ '^(pa)?[0-9]+$'
-              AND regexp_replace(r.meta ->> 'superseded_by', '^pa', '')::bigint
-                  = ids.ref_id
-)
-SELECT j.ref_id, j.meta -> 'params' AS params,
-       NOT EXISTS (
-             SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-              WHERE rt.ref_id = j.ref_id
-                AND t.namespace = 'STATUS'
-                AND t.value = ANY(%s)
-       ) AS live
-  FROM refs j
- WHERE j.kind = 'job' AND j.retired_at IS NULL
-   AND j.meta ->> 'job_type' = %s
-   AND (
-        (btrim(j.meta -> 'params' ->> 'paper') ~ '^[0-9]+$'
-         AND btrim(j.meta -> 'params' ->> 'paper')::bigint
-             IN (SELECT ref_id FROM ids))
-     OR (btrim(j.meta -> 'params' ->> 'paper') ~ '^pa[0-9]+$'
-         AND substr(btrim(j.meta -> 'params' ->> 'paper'), 3)::bigint
-             IN (SELECT ref_id FROM ids))
-       )
- ORDER BY j.ref_id DESC
-"""
-
 
 def _survey_jobs(conn: Any, ref_id: int) -> list[tuple[int, dict[str, Any], bool]]:
     """Every live ``survey_extract`` job whose ``params.paper`` resolves
     to ``ref_id`` — newest first, ``(job_ref_id, params, is_live)``."""
-    rows = conn.execute(
-        _PAPER_JOBS_SQL, (ref_id, list(_TERMINAL), _JOB_TYPE)
-    ).fetchall()
+    rows = job_held.survey_paper_jobs(
+        conn, paper_id=ref_id, terminal_statuses=list(_TERMINAL), job_type=_JOB_TYPE
+    )
     return [
         (int(r[0]), r[1] if isinstance(r[1], dict) else {}, bool(r[2])) for r in rows
     ]
@@ -307,24 +271,6 @@ def drain_pending_requeues(store: Store, *, limit: int | None = None) -> int:
     return drained + _sweep_revision_requests(store, limit=limit)
 
 
-#: Revision-intent sweep — every ``survey_extract`` job row carrying
-#: either marker: an unconsumed ``meta.survey_revision_request`` (the
-#: ``Done`` race) or a consumed-but-never-returned
-#: ``coordinator_state.restart`` (a coordinator exception or a crash —
-#: see :func:`_sweep_revision_requests`). STATUS is deliberately not
-#: selected here: the loop re-reads it under each row's lock, which is
-#: the only read that can't race that job's own transition.
-_REVISION_JOBS_SQL = """
-SELECT j.ref_id, j.meta -> %s AS req,
-       j.meta -> 'coordinator_state' -> 'restart' AS restart
-  FROM refs j
- WHERE j.kind = 'job' AND j.retired_at IS NULL
-   AND j.meta ->> 'job_type' = %s
-   AND (j.meta ? %s OR j.meta -> 'coordinator_state' ? 'restart')
- ORDER BY j.ref_id
-"""
-
-
 def _job_status(conn: Any, ref_id: int) -> str:
     """The row's ``STATUS`` tag value, ``'queued'`` when untagged."""
     row = conn.execute(
@@ -431,9 +377,12 @@ def _sweep_revision_requests(store: Store, *, limit: int | None = None) -> int:
     lock is exactly the serialization point the inspection needs.
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            _REVISION_JOBS_SQL, (_REVISION_KEY, _JOB_TYPE, _REVISION_KEY)
-        ).fetchall()
+        rows = job_results.survey_revision_jobs(
+            conn,
+            revision_key=_REVISION_KEY,
+            job_type=_JOB_TYPE,
+            request_key=_REVISION_KEY,
+        )
     pending = [(int(r[0]), r[1], r[2]) for r in rows]
     if limit is not None:
         pending = pending[:limit]

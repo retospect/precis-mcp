@@ -53,6 +53,7 @@ from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from markupsafe import Markup, escape
 
 from precis.errors import NotFound
+from precis.jobrows.history import outside as job_history_outside
 from precis.todo import TERMINAL_TODO_STATUSES
 from precis.utils.llm.router import llm_select_from_payload
 from precis.utils.rake import keyword_summary
@@ -677,13 +678,7 @@ def _child_jobs(store: Store, todo_ids: list[int]) -> list[dict[str, Any]]:
     if not todo_ids:
         return []
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            "SELECT ref_id, parent_id, title, meta->>'lease_until', "
-            "created_at, meta->>'started_at' "
-            "FROM refs WHERE kind = 'job' AND retired_at IS NULL "
-            "AND parent_id = ANY(%s)",
-            (todo_ids,),
-        ).fetchall()
+        rows = job_history_outside.todo_child_jobs(conn, todo_ids=todo_ids)
     return [
         {
             "id": int(r[0]),
@@ -2240,12 +2235,7 @@ def _transcript_for(store: Store, ref_id: int) -> tuple[int, str] | None:
         ).fetchone()
         if row and row[0]:
             return ref_id, row[0]
-        job = conn.execute(
-            "SELECT ref_id, meta->>'transcript' FROM refs "
-            "WHERE parent_id = %s AND kind = 'job' AND meta ? 'transcript' "
-            "ORDER BY created_at DESC LIMIT 1",
-            (ref_id,),
-        ).fetchone()
+        job = job_history_outside.latest_child_transcript(conn, parent_id=ref_id)
     if job and job[1]:
         return int(job[0]), job[1]
     return None

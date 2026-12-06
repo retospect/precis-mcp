@@ -46,6 +46,7 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from precis.jobrows.history import planning as job_history_planning
 from precis.mcpd.verbcall import render_verb
 from precis.utils.prompt import (
     AssemblyContext,
@@ -1525,25 +1526,7 @@ def _render_children_status(store: Store, ref_id: int) -> str:
     line stating "no result chunk yet" for never-ticked children.
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT c.ref_id, c.kind, c.title,
-                   (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                     WHERE rt.ref_id = c.ref_id AND t.namespace = 'STATUS' LIMIT 1
-                   ) AS status,
-                   (SELECT ch.text FROM chunks ch
-                     WHERE ch.ref_id = c.ref_id
-                       AND ch.meta->>'chunk_kind' = 'job_result'
-                     ORDER BY ch.ord DESC LIMIT 1
-                   ) AS last_result
-              FROM refs c
-             WHERE c.parent_id = %s
-               AND c.retired_at IS NULL
-               AND c.kind IN ('todo', 'job')
-             ORDER BY c.ref_id
-            """,
-            (ref_id,),
-        ).fetchall()
+        rows = job_history_planning.planner_children_status(conn, parent_id=ref_id)
     if not rows:
         return ""
     lines: list[str] = ["## Children", ""]

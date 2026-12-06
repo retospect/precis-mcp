@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any
 
 from precis.cad.scene import build_design, spec_to_source
 from precis.cad_resolve import design_resolver
+from precis.jobrows import results as job_results
 from precis.utils.llm.router import LlmRequest, Tier, route
 from precis.utils.units import format_quantity
 from precis.workers.job_types import JobTypeSpec, defer_on_pause
@@ -168,22 +169,10 @@ def _prior_turns(
 ) -> list[dict[str, str]]:
     """The design's earlier discussion turns (oldest first): each a
     ``{instruction, answer}`` from a succeeded ``cad_discuss`` job."""
-    sql = """
-        SELECT r.ref_id,
-               (SELECT c.text FROM chunks c
-                 WHERE c.ref_id = r.ref_id AND c.chunk_kind = 'job_result'
-                 ORDER BY c.ord DESC LIMIT 1)                                  AS result,
-               r.meta->'params'->>'instruction'                               AS instruction
-          FROM refs r
-         WHERE r.kind = 'job'
-           AND r.meta->>'job_type' = 'cad_discuss'
-           AND (r.meta->'params'->>'cad_ref_id')::int = %s
-           AND r.ref_id <> %s
-           AND r.retired_at IS NULL
-         ORDER BY r.ref_id ASC
-    """
     with store.pool.connection() as conn:
-        rows = conn.execute(sql, (cad_ref_id, exclude_job_id)).fetchall()
+        rows = job_results.cad_prior_turns(
+            conn, cad_id=cad_ref_id, exclude_job_id=exclude_job_id
+        )
     turns: list[dict[str, str]] = []
     for _rid, result_text, instruction in rows:
         answer = ""

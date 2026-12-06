@@ -36,6 +36,7 @@ from fastapi.responses import RedirectResponse
 
 from precis import health_checks
 from precis.budget import settings as budget_settings
+from precis.jobrows.history import outside as job_history_outside
 from precis.utils.llm import live_config
 from precis.utils.llm.router import Tier
 from precis.workers.service_config import (
@@ -368,27 +369,12 @@ def _wait_by_class(store: Store, host: str = _ALL) -> list[dict[str, Any]]:
     host_params: tuple[str, ...] = () if host == _ALL else (host,)
     try:
         with store.pool.connection() as conn:
-            rows = conn.execute(
-                f"""
-                SELECT COALESCE(j.meta->>'origin', 'unknown') AS cls,
-                       count(*) AS n,
-                       percentile_cont(0.5) WITHIN GROUP (ORDER BY w.wait_s) AS p50,
-                       percentile_cont(0.95) WITHIN GROUP (ORDER BY w.wait_s) AS p95,
-                       max(w.wait_s) AS wmax
-                  FROM refs j
-                  CROSS JOIN LATERAL (
-                        SELECT EXTRACT(EPOCH FROM (
-                                 (j.meta->>'started_at')::timestamptz - j.created_at
-                               ))::float8 AS wait_s
-                      ) w
-                 WHERE j.kind = 'job' AND j.retired_at IS NULL
-                   AND (j.meta->>'started_at') IS NOT NULL
-                   AND j.created_at > now() - %s::interval
-                   AND w.wait_s >= 0{host_sql}
-                 GROUP BY 1
-                """,
-                (_FAIRNESS_WINDOW, *host_params),
-            ).fetchall()
+            rows = job_history_outside.queue_wait_by_class(
+                conn,
+                window=_FAIRNESS_WINDOW,
+                host_params=host_params,
+                host_sql=host_sql,
+            )
     except Exception:
         log.warning("factory: queue-wait-by-class read failed", exc_info=True)
         return []

@@ -40,6 +40,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from precis.jobrows.live import outside as job_live_outside
+
 log = logging.getLogger(__name__)
 
 
@@ -828,51 +830,15 @@ def idle_lanes(
     from precis.todo import TERMINAL_TODO_STATUSES
     from precis.workers.executors._common import CLAIMABLE
 
-    rows = conn.execute(
-        f"""
-        WITH q AS (
-          SELECT r.meta->>'executor' AS executor,
-                 count(*)::int        AS queued,
-                 count(*) FILTER (WHERE {parent_gate_exclusion_sql("r")})::int
-                                      AS paused,
-                 min(rt.created_at)   AS oldest
-            FROM refs r
-            JOIN ref_tags rt ON rt.ref_id = r.ref_id
-            JOIN tags t ON t.tag_id = rt.tag_id
-           WHERE r.kind = 'job' AND r.retired_at IS NULL
-             AND t.namespace = 'STATUS' AND t.value = ANY(%s)
-             AND r.meta->>'executor' IS NOT NULL
-             AND r.meta->>'executor' <> ALL(%s)
-           GROUP BY 1
-          HAVING min(rt.created_at) < now() - make_interval(mins => %s)
-        )
-        SELECT q.executor, q.queued,
-               floor(extract(epoch FROM now() - q.oldest) / 60)::int,
-               q.paused
-          FROM q
-         WHERE NOT EXISTS (
-                 SELECT 1 FROM refs r
-                   JOIN ref_tags rt ON rt.ref_id = r.ref_id
-                   JOIN tags t ON t.tag_id = rt.tag_id
-                  WHERE r.kind = 'job' AND r.retired_at IS NULL
-                    AND t.namespace = 'STATUS' AND t.value = 'running'
-                    AND r.meta->>'executor' = q.executor)
-           AND NOT EXISTS (
-                 SELECT 1 FROM refs r
-                  WHERE r.kind = 'job' AND r.retired_at IS NULL
-                    AND r.meta->>'executor' = q.executor
-                    AND (r.meta->>'started_at')::timestamptz
-                          >= now() - make_interval(secs => %s))
-         ORDER BY q.executor
-        """,
-        (
-            sorted(TERMINAL_TODO_STATUSES),
-            list(CLAIMABLE),
-            list(_IDLE_LANE_EXEMPT_EXECUTORS),
-            queued_min_minutes,
-            window_s,
-        ),
-    ).fetchall()
+    rows = job_live_outside.idle_lanes(
+        conn,
+        terminal_todo_statuses=sorted(TERMINAL_TODO_STATUSES),
+        claimable_statuses=list(CLAIMABLE),
+        exempt_executors=list(_IDLE_LANE_EXEMPT_EXECUTORS),
+        queued_min_minutes=queued_min_minutes,
+        window_seconds=window_s,
+        parent_gate_sql=parent_gate_exclusion_sql("r"),
+    )
     return [
         IdleLane(
             executor=e,

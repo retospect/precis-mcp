@@ -53,6 +53,7 @@ from psycopg import Connection, pq
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
+from precis.jobrows import held as job_held
 from precis.jobrows import transition as jobrow_transition
 from precis.store._chunks_ops import _vec_param
 from precis.store._mappers import _lookup_chunk_id, _upsert_tag
@@ -312,9 +313,7 @@ def _stamp_job_completion(conn: Connection, ref_id: int) -> None:
     detached lane); on a re-terminalisation a previously measured field
     is kept rather than overwritten with ``null``.
     """
-    row = conn.execute(
-        "SELECT meta FROM refs WHERE ref_id = %s AND kind = 'job'", (ref_id,)
-    ).fetchone()
+    row = job_held.completion_meta(conn, job_id=ref_id)
     if row is None:
         return
     meta = row[0] or {}

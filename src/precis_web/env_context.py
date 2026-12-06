@@ -28,6 +28,7 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from precis.jobrows.history import outside as job_history_outside
 from precis.workers.registry import ServiceSpec
 
 if TYPE_CHECKING:
@@ -111,19 +112,7 @@ def _blocks_from_assembler(blocks: Any) -> list[ContextBlock]:
 def _last_real_job(store: Store, *, job_type: str) -> LastReal | None:
     """Latest ``kind='job'`` ref of ``job_type`` carrying a capture."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            SELECT ref_id, meta
-              FROM refs
-             WHERE kind = 'job'
-               AND retired_at IS NULL
-               AND meta ? 'assembled_context'
-               AND meta->>'job_type' = %s
-             ORDER BY meta->>'assembled_context_at' DESC NULLS LAST
-             LIMIT 1
-            """,
-            (job_type,),
-        ).fetchone()
+        row = job_history_outside.last_context_capture(conn, job_type=job_type)
     if row is None:
         return None
     ref_id, meta = row

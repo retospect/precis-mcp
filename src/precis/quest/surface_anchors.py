@@ -82,6 +82,7 @@ import math
 from typing import Any
 
 from precis.errors import BadInput
+from precis.jobrows import results as job_results
 
 log = logging.getLogger(__name__)
 
@@ -592,14 +593,7 @@ def _seed_partials(store: Any, pathway_id: int) -> list[dict[str, Any]]:
     (``slab``/``gas``/``mu``/``bare`` prices) and ``states`` (raw per-node
     cell energies)."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            "SELECT ref_id, meta->'partial' FROM refs "
-            "WHERE kind = 'job' AND retired_at IS NULL "
-            "AND meta->>'job_type' = 'autocatpath_seed' "
-            "AND meta->>'pathway_ref' = %(pw)s AND meta ? 'partial' "
-            "ORDER BY ref_id",
-            {"pw": str(pathway_id)},
-        ).fetchall()
+        rows = job_results.pathway_seed_partials(conn, pathway_ref=str(pathway_id))
     return [
         partial
         for ref_id, partial in rows

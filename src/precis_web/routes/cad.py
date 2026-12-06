@@ -68,6 +68,7 @@ from precis.cad.vec import Vec3, euler_rad_from_matrix
 from precis.cad_resolve import design_resolver
 from precis.errors import BadInput, NotFound
 from precis.handlers._slug_ref_shared import resolve_live_slug_ref
+from precis.jobrows import results as job_results
 from precis_web.deps import (
     await_dispatch,
     get_runtime,
@@ -271,27 +272,6 @@ def _lineage(store: Store, ref_id: int) -> dict[str, list[dict[str, str]]]:
     return {"parents": parents, "children": children}
 
 
-# Every ``cad_propose`` job for a design — STATUS + its proposal chunk +
-# the originating instruction. Keyed on ``params.cad_ref_id`` (CAD is not on
-# the compute lane yet), so the query never needs a captured job id.
-# The trailing WHERE/ORDER clause is appended per call site.
-_PROPOSAL_SELECT = """
-    SELECT r.ref_id,
-           (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1) AS status,
-           (SELECT c.text FROM chunks c
-             WHERE c.ref_id = r.ref_id AND c.chunk_kind = 'job_result'
-             ORDER BY c.ord DESC LIMIT 1)                                  AS result,
-           r.created_at,
-           r.meta->'params'->>'instruction'                               AS instruction
-      FROM refs r
-     WHERE r.kind = 'job'
-       AND r.meta->>'job_type' = 'cad_propose'
-       AND (r.meta->'params'->>'cad_ref_id')::int = %s
-       AND r.retired_at IS NULL
-"""
-
-
 def _parse_proposal_row(row: Any) -> dict[str, Any]:
     job_id, status, result_text, created, instruction = row
     proposal: dict[str, Any] | None = None
@@ -315,9 +295,8 @@ def _recent_proposals(
     """All recent proposal jobs for this design, newest first. This is the
     reload-safe view: every outstanding request rehydrates from the DB, not
     just the single newest one."""
-    sql = _PROPOSAL_SELECT + " ORDER BY r.ref_id DESC LIMIT %s"
     with store.pool.connection() as conn:
-        rows = conn.execute(sql, (ref_id, limit)).fetchall()
+        rows = job_results.recent_cad_proposals(conn, cad_id=ref_id, limit=limit)
     return [_parse_proposal_row(r) for r in rows]
 
 
@@ -330,9 +309,8 @@ def _latest_proposal(store: Store, ref_id: int) -> dict[str, Any] | None:
 def _proposal_by_job(store: Store, ref_id: int, job_id: int) -> dict[str, Any] | None:
     """A specific proposal job for this design — so Apply resolves the card the
     user actually clicked, not merely the newest (matters once >1 outstanding)."""
-    sql = _PROPOSAL_SELECT + " AND r.ref_id = %s"
     with store.pool.connection() as conn:
-        row = conn.execute(sql, (ref_id, job_id)).fetchone()
+        row = job_results.cad_proposal_by_job(conn, cad_id=ref_id, job_id=job_id)
     return _parse_proposal_row(row) if row else None
 
 
@@ -342,25 +320,8 @@ def _discussion_thread(
     """The design's discussion turns (``cad_discuss`` jobs), oldest first — a
     conversational thread. Each turn is ``{job_id, status, instruction, answer,
     created}``; an in-flight turn has ``answer=''`` until it succeeds."""
-    sql = """
-        SELECT r.ref_id,
-               (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                 WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1) AS status,
-               (SELECT c.text FROM chunks c
-                 WHERE c.ref_id = r.ref_id AND c.chunk_kind = 'job_result'
-                 ORDER BY c.ord DESC LIMIT 1)                                  AS result,
-               r.meta->'params'->>'instruction'                               AS instruction,
-               r.created_at
-          FROM refs r
-         WHERE r.kind = 'job'
-           AND r.meta->>'job_type' = 'cad_discuss'
-           AND (r.meta->'params'->>'cad_ref_id')::int = %s
-           AND r.retired_at IS NULL
-         ORDER BY r.ref_id ASC
-         LIMIT %s
-    """
     with store.pool.connection() as conn:
-        rows = conn.execute(sql, (ref_id, limit)).fetchall()
+        rows = job_results.cad_discussion_thread(conn, cad_id=ref_id, limit=limit)
     turns: list[dict[str, Any]] = []
     for job_id, status, result_text, instruction, created in rows:
         answer = ""

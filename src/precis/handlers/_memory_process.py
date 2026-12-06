@@ -47,6 +47,7 @@ from precis.handlers._memory_processing import (
     _categorization,
     _keywords,
 )
+from precis.jobrows import held as job_held
 from precis.mcpd.verbcall import render_verb
 from precis.protocol import Response
 from precis.store import Store
@@ -272,12 +273,7 @@ def _observe(store: Store, ref_id: int, receipt: _Receipt) -> _Receipt:
                 receipt.target,
                 next_action="retry",
             )
-        job = conn.execute(
-            "SELECT t.value FROM refs r JOIN ref_tags rt ON rt.ref_id=r.ref_id "
-            "JOIN tags t USING(tag_id) WHERE r.ref_id=%s AND r.kind='job' "
-            "AND r.retired_at IS NULL AND t.namespace='STATUS'",
-            (receipt.job_id,),
-        ).fetchone()
+        job = job_held.memory_process_status(conn, job_id=receipt.job_id)
     status = str(job[0]) if job else "unknown"
     state = (
         status if status in {"queued", "running", "failed", "cancelled"} else "pending"

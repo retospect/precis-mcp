@@ -37,6 +37,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from precis.jobrows.history import outside as job_history_outside
+
 if TYPE_CHECKING:
     from precis.store import Store
 
@@ -231,30 +233,8 @@ class BuildRun(NamedTuple):
 #: executes, as the mint stamps do), guarded so a malformed id is no cast
 #: error.
 _BUILD_RUNS_FLOOR_SLACK = "1 day"
-_BUILD_RUNS_SQL = (
-    "SELECT j.meta->>'lane', "
-    "COALESCE(NULLIF(j.meta->>'model', ''), %s), "
-    "j.meta->>'adapter', "
-    "COALESCE(j.meta->>'task_kind', 'unknown'), "
-    "COALESCE(t.meta->>'task_class', 'code'), "
-    "(j.created_at AT TIME ZONE 'UTC')::date, "
-    "COALESCE(j.meta->>'explore', '') = 'true', "
-    "j.meta->(%s::text), "
-    "j.meta->'outcome'->'gate_pass', "
-    "j.meta->>'attempt_free' "
-    "FROM refs j LEFT JOIN refs t ON t.kind = 'todo' AND t.ref_id = "
-    "CASE WHEN j.meta->'params'->>'todo_id' ~ '^[0-9]{{1,18}}$' "
-    "THEN (j.meta->'params'->>'todo_id')::bigint END "
-    "WHERE j.ref_id > COALESCE((SELECT f.ref_id FROM refs f "
-    "WHERE f.created_at <= now() - (%s * interval '1 day') "
-    f"- interval '{_BUILD_RUNS_FLOOR_SLACK}' "
-    "ORDER BY f.ref_id DESC LIMIT 1), 0) "
-    "AND j.kind = 'job' AND j.retired_at IS NULL "
-    "AND j.meta->>'job_type' = 'run_slice' "
-    "AND j.created_at > now() - (%s * interval '1 day') "
-    "AND j.meta ? 'lane' AND j.meta->>'adapter' IS NOT NULL "
-    "AND COALESCE(t.meta->>'task_class', 'code') = 'code'"
-    "{filters}"
+_BUILD_RUNS_SQL = job_history_outside.build_runs_sql(
+    floor_slack=_BUILD_RUNS_FLOOR_SLACK
 )
 
 
@@ -283,7 +263,9 @@ def build_runs(
         filters += " AND j.meta->>'task_kind' = %s"
         params.append(task_kind)
     with store.pool.connection() as conn:
-        raw = conn.execute(_BUILD_RUNS_SQL.format(filters=filters), params).fetchall()
+        raw = job_history_outside.build_runs(
+            conn, filters=filters, params=params, floor_slack=_BUILD_RUNS_FLOOR_SLACK
+        )
     return [
         BuildRun(
             lane=str(r[0]),

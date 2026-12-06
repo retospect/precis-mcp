@@ -168,3 +168,144 @@ def wanted_repo(
         "SELECT meta -> %s ->> 'repo' FROM refs WHERE ref_id = %s",
         (want_key, job_id),
     ).fetchone()
+
+
+def search_child_states(
+    conn: Connection | Cursor, *, job_ids: Sequence[int]
+) -> list[tuple[Any, ...]]:
+    """Return ref_id and status. Reads no meta keys; also reads ref_tags and tags."""
+    return conn.execute(
+        """
+            SELECT r.ref_id,
+                   COALESCE(
+                     (SELECT t.value FROM ref_tags rt
+                        JOIN tags t ON t.tag_id = rt.tag_id
+                       WHERE rt.ref_id = r.ref_id
+                         AND t.namespace = 'STATUS'
+                       LIMIT 1),
+                     'queued'
+                   )
+              FROM refs r
+             WHERE r.ref_id = ANY(%s)
+               AND r.kind = 'job'
+               AND r.retired_at IS NULL
+            """,
+        (job_ids,),
+    ).fetchall()
+
+
+def recover_search_batch(
+    conn: Connection | Cursor, *, parent_id: int, idem_key: str
+) -> tuple[Any, ...] | None:
+    """Return ref_id. Reads meta idem_key."""
+    return conn.execute(
+        """
+            SELECT ref_id FROM refs
+             WHERE parent_id = %s AND kind = 'job'
+               AND meta->>'idem_key' = %s
+             ORDER BY ref_id LIMIT 1
+            """,
+        (parent_id, idem_key),
+    ).fetchone()
+
+
+def seed_todo_handled(
+    conn: Connection | Cursor, *, seed_todo_id: int
+) -> tuple[Any, ...] | None:
+    """Return whether the seed todo is settled or has a nonfailed job. Reads no meta keys; also reads seed todo refs, ref_tags and tags."""
+    return conn.execute(
+        """
+            SELECT
+              COALESCE(
+                (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                  WHERE rt.ref_id = st.ref_id AND t.namespace = 'STATUS' LIMIT 1),
+                'open'
+              ) IN ('done', 'won''t-do')
+              OR EXISTS (
+                    SELECT 1 FROM refs j
+                      JOIN ref_tags rt2 ON rt2.ref_id = j.ref_id
+                      JOIN tags t2 ON t2.tag_id = rt2.tag_id
+                     WHERE j.parent_id = st.ref_id AND j.kind = 'job'
+                       AND j.retired_at IS NULL
+                       AND t2.namespace = 'STATUS'
+                       AND t2.value NOT IN ('failed', 'cancelled')
+                  )
+            FROM refs st WHERE st.ref_id = %(sid)s
+            """,
+        {"sid": seed_todo_id},
+    ).fetchone()
+
+
+def memory_process_status(
+    conn: Connection | Cursor, *, job_id: int | None
+) -> tuple[Any, ...] | None:
+    """Return status. Reads no meta keys; also reads ref_tags and tags."""
+    return conn.execute(
+        "SELECT t.value FROM refs r JOIN ref_tags rt ON rt.ref_id=r.ref_id "
+        "JOIN tags t USING(tag_id) WHERE r.ref_id=%s AND r.kind='job' "
+        "AND r.retired_at IS NULL AND t.namespace='STATUS'",
+        (job_id,),
+    ).fetchone()
+
+
+def completion_meta(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return meta for completion stamping. Returns whole meta without selecting keys."""
+    return conn.execute(
+        "SELECT meta FROM refs WHERE ref_id = %s AND kind = 'job'",
+        (job_id,),
+    ).fetchone()
+
+
+#: The ``survey_extract`` job rows whose ``params.paper`` resolves to
+#: ``%s`` — the paper's ref_id or a ref merged into it
+#: (``meta.superseded_by`` chains, walked backwards; ``UNION`` dedup
+#: ends cycles). ``paper`` resolves exactly the way
+#: ``survey_extract._paper_id`` resolves it: digits or a ``pa<digits>``
+#: handle (whitespace/zero-pad tolerant), nothing else — a plain slug
+#: never resolved there, so none is matched here.
+def survey_paper_jobs(
+    conn: Connection | Cursor,
+    *,
+    paper_id: int,
+    terminal_statuses: Sequence[str],
+    job_type: str,
+) -> list[tuple[Any, ...]]:
+    """Return ref_id, params and live. Reads meta superseded_by on paper refs,
+    and job_type/params.paper on jobs; returned params supplies survey settings.
+    Also reads paper refs, ref_tags and tags.
+    """
+    return conn.execute(
+        """
+WITH RECURSIVE ids AS (
+    SELECT %s::bigint AS ref_id
+    UNION
+    SELECT r.ref_id
+      FROM refs r
+      JOIN ids ON (r.meta ->> 'superseded_by') ~ '^(pa)?[0-9]+$'
+              AND regexp_replace(r.meta ->> 'superseded_by', '^pa', '')::bigint
+                  = ids.ref_id
+)
+SELECT j.ref_id, j.meta -> 'params' AS params,
+       NOT EXISTS (
+             SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
+              WHERE rt.ref_id = j.ref_id
+                AND t.namespace = 'STATUS'
+                AND t.value = ANY(%s)
+       ) AS live
+  FROM refs j
+ WHERE j.kind = 'job' AND j.retired_at IS NULL
+   AND j.meta ->> 'job_type' = %s
+   AND (
+        (btrim(j.meta -> 'params' ->> 'paper') ~ '^[0-9]+$'
+         AND btrim(j.meta -> 'params' ->> 'paper')::bigint
+             IN (SELECT ref_id FROM ids))
+     OR (btrim(j.meta -> 'params' ->> 'paper') ~ '^pa[0-9]+$'
+         AND substr(btrim(j.meta -> 'params' ->> 'paper'), 3)::bigint
+             IN (SELECT ref_id FROM ids))
+       )
+ ORDER BY j.ref_id DESC
+""",
+        (paper_id, terminal_statuses, job_type),
+    ).fetchall()

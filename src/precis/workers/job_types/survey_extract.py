@@ -137,6 +137,7 @@ from precis.extract.tables import (
     table_runs,
     table_sig,
 )
+from precis.jobrows.live import other_kinds as job_live_other_kinds
 from precis.store.si_links import supplement_children
 from precis.utils import handle_registry
 from precis.utils.env import env_int
@@ -2280,21 +2281,13 @@ def _token_extract_live(store: Store, token: str) -> bool:
     ``coordinator_state.run_token``, or is the default
     ``survey-extract:<ref_id>`` the job derives on first dispatch."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT 1 FROM refs j "
-            " WHERE j.kind = 'job' AND j.retired_at IS NULL "
-            "   AND j.meta ->> 'job_type' = 'survey_extract' "
-            "   AND NOT EXISTS ("
-            "         SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)"
-            "          WHERE rt.ref_id = j.ref_id "
-            "            AND t.namespace = 'STATUS' "
-            "            AND t.value = ANY(%s)) "
-            "   AND (j.meta -> 'params' ->> 'run_token' = %s "
-            "        OR j.meta -> 'coordinator_state' ->> 'run_token' = %s "
-            "        OR 'survey-extract:' || j.ref_id::text = %s) "
-            " LIMIT 1",
-            (list(TERMINAL), token, token, token),
-        ).fetchone()
+        row = job_live_other_kinds.survey_token_live(
+            conn,
+            terminal_statuses=list(TERMINAL),
+            params_token=token,
+            checkpoint_token=token,
+            default_token=token,
+        )
     return row is not None
 
 

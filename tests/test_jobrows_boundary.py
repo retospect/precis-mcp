@@ -1,9 +1,9 @@
-"""Guard job writes and locking SQL without importing the app or using a DB.
+"""Guard all job-row SQL without importing the app or using a DB.
 
-Queue, agent-side, ops, planning and factory reads are checked as well as
-writes and locks. The kind-equality parser finds 66 remaining string
-expressions outside jobrows: 62 SQL expressions and four prose strings.
-Selected files also guard mixed todo/job kind lists.
+Every Python file under src is checked for job kind equality and mixed
+kind lists. Four string expressions remain outside jobrows: user-facing
+prose covered by READ_ALLOWANCES, with no remaining SQL expressions.
+By-number job writes are also checked in the functions emptied earlier.
 """
 
 from __future__ import annotations
@@ -29,67 +29,13 @@ UPDATE_REFS = re.compile(r"\bUPDATE\s+refs\b", re.IGNORECASE)
 # reads of its file move into jobrows.
 LOCKS_ANOTHER_ROW: dict[str, int] = {}
 
-# Files in the extracted layers that held job reads. Guard
-# whole files, including SQL fragments, so new reads cannot bypass jobrows.
-READ_FILES = (
-    "precis/handlers/job.py",
-    "precis/handlers/quest.py",
-    "precis/plans/lane_breaker.py",
-    "precis/plans/lanes.py",
-    "precis/plans/outcome.py",
-    "precis/plans/red_waiver.py",
-    "precis/plans/release.py",
-    "precis/plans/templates.py",
-    "precis/quest/loop.py",
-    "precis/quest/status.py",
-    "precis/quest/tick.py",
-    "precis/store/_jobs_ops.py",
-    "precis/store/_resource_slots_ops.py",
-    "precis/todo/guards.py",
-    "precis/todo/release_view.py",
-    "precis/todo/views.py",
-    "precis/todo/work_gripes.py",
-    "precis/todo/work_quest.py",
-    "precis/todo/work_view.py",
-    "precis/workers/_mint.py",
-    "precis/workers/auto_check_evaluators/child_job_succeeded.py",
-    "precis/workers/auto_check_evaluators/derived_job_succeeded.py",
-    "precis/workers/backlog_groom.py",
-    "precis/workers/conditions.py",
-    "precis/workers/deep_review.py",
-    "precis/workers/diagnose_scan.py",
-    "precis/workers/dispatch.py",
-    "precis/workers/executors/_common.py",
-    "precis/workers/executors/_sandbox_stage.py",
-    "precis/workers/executors/claude_docker.py",
-    "precis/workers/executors/devin_api.py",
-    "precis/workers/executors/ssh_node.py",
-    "precis/workers/footprint_admission.py",
-    "precis/workers/factory_rescue.py",
-    "precis/workers/gripe_dispatch.py",
-    "precis/workers/halt_recovery.py",
-    "precis/workers/health_digest.py",
-    "precis/workers/heartbeat.py",
-    "precis/workers/job_types/memory_triage.py",
-    "precis/workers/job_types/lane_health.py",
-    "precis/workers/job_types/pin_bump.py",
-    "precis/workers/job_types/plan_dispatch.py",
-    "precis/workers/job_types/quest_tick.py",
-    "precis/workers/job_types/release_poll.py",
-    "precis/workers/job_types/run_slice.py",
-    "precis/workers/nursery.py",
-    "precis/workers/repo_lease.py",
-    "precis/workers/run_quality.py",
-    "precis/workers/schedule/worker.py",
-    "precis/workers/scheduler.py",
-    "precis/workers/secret_check.py",
-    "precis/workers/sweeper.py",
-    "precis/workers/transcript_audit.py",
-    "precis/workers/wake_runner.py",
-)
-
-# file -> count; any future exception must explain why it stays here.
-READ_ALLOWANCES: dict[str, int] = {}
+# file -> count. These are prose shown to users, not SQL.
+READ_ALLOWANCES: dict[str, int] = {
+    "precis/cli/jobs_admin.py": 1,  # force-kill command help
+    "precis/cli/registry.py": 1,  # force-kill command registry description
+    "precis/cli/schema_doc.py": 1,  # generated schema documentation explanation
+    "precis/workers/registry.py": 1,  # planner service description
+}
 
 # UPDATE refs statements that stay in a function of EMPTIED_FUNCTIONS because
 # they write a row that is not a job: (module, function) -> how many.
@@ -199,21 +145,25 @@ def _functions(tree: ast.AST, prefix: str = "") -> dict[str, ast.AST]:
 
 
 class TestJobrowsBoundary(unittest.TestCase):
-    def test_selected_layer_reads_live_in_jobrows(self) -> None:
-        for name in READ_FILES:
-            path = SRC / name
+    def test_all_job_reads_live_in_jobrows(self) -> None:
+        found: dict[str, list[int]] = {}
+        for path in sorted(SRC.rglob("*.py")):
+            if path.is_relative_to(JOBROWS):
+                continue
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             lines = [
                 line
                 for line, sql in _strings(tree)
                 if JOB_KIND.search(sql) or MIXED_JOB_KIND.search(sql)
             ]
+            if lines:
+                found[str(path.relative_to(SRC))] = lines
+        for name in sorted(found.keys() | READ_ALLOWANCES.keys()):
             self.assertEqual(
-                len(lines),
+                len(found.get(name, [])),
                 READ_ALLOWANCES.get(name, 0),
-                f"Job SQL remains in {name}: {lines}",
+                f"Job SQL remains in {name}: {found.get(name, [])}",
             )
-        self.assertLessEqual(READ_ALLOWANCES.keys(), set(READ_FILES))
 
     def test_public_functions_have_named_typed_arguments_and_docs(self) -> None:
         for path in sorted(JOBROWS.rglob("*.py")):

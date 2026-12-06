@@ -41,6 +41,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from precis.errors import BadInput, NotFound
 from precis.handlers._paper_format import bibtex_title
 from precis.handlers.structure import format_calc_identity
+from precis.jobrows.history import outside as job_history_outside
 from precis.runtime.handle_deref import MEMORY_GRIPE_HINT
 from precis.store import scan_geometry
 from precis.structure import Measure, anchor_identity_verified, evaluate_measure
@@ -2064,20 +2065,7 @@ def _pathway_run_jobs(store: Store, ref_id: int) -> list[dict[str, Any]]:
     have run on a different host than seed 1."""
     try:
         with store.pool.connection() as conn:
-            rows = conn.execute(
-                "SELECT ref_id, meta->>'job_type', meta->'params'->>'seed', "
-                "meta->>'lease_host', meta->>'wall_s', "
-                "(SELECT t.value FROM ref_tags rt JOIN tags t "
-                "ON t.tag_id = rt.tag_id WHERE rt.ref_id = refs.ref_id "
-                "AND t.namespace = 'STATUS' ORDER BY t.value LIMIT 1), "
-                "(SELECT c.text FROM chunks c WHERE c.ref_id = refs.ref_id "
-                "AND c.chunk_kind = 'job_summary' ORDER BY c.ord DESC LIMIT 1) "
-                "FROM refs "
-                "WHERE kind = 'job' AND retired_at IS NULL "
-                "AND meta->>'pathway_ref' = %s "
-                "ORDER BY ref_id DESC LIMIT 10",
-                (str(ref_id),),
-            ).fetchall()
+            rows = job_history_outside.pathway_run_jobs(conn, pathway_ref=str(ref_id))
     except Exception:
         log.warning("pathway %s: run-jobs query failed", ref_id, exc_info=True)
         return []

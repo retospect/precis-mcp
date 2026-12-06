@@ -59,6 +59,7 @@ from typing import TYPE_CHECKING
 
 import httpx
 
+from precis.jobrows.history import outside as job_history_outside
 from precis.mcpd.verbcall import render_verb
 from precis.secrets import (
     ANTHROPIC_API_KEY,
@@ -1347,20 +1348,9 @@ def last_succeeded_job(
     if not job_types:
         return None
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            SELECT r.ref_id, r.updated_at
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'job' AND r.retired_at IS NULL
-               AND r.meta->>'job_type' = ANY(%s)
-               AND t.namespace = 'STATUS' AND t.value = 'succeeded'
-             ORDER BY r.updated_at DESC
-             LIMIT 1
-            """,
-            (list(job_types),),
-        ).fetchone()
+        row = job_history_outside.last_succeeded_secret_job(
+            conn, job_types=list(job_types)
+        )
     return (int(row[0]), row[1]) if row else None
 
 
