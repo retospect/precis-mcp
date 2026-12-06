@@ -226,7 +226,7 @@ class RecordStore(_Actions):
                 # All file writers run within one statement timestamp.
                 # WITH ORDINALITY and ORDER BY preserve the input order.
                 self.connection.execute(
-                    "SELECT core.file_set(s.name, %s, s.blob, s.expect, s.unchecked, s.root) "
+                    "SELECT core._file_set(s.name, %s, s.blob, s.expect, s.unchecked, s.root) "
                     "FROM unnest(%s::text[], %s::bytea[], %s::bytea[], "
                     "%s::boolean[], %s::bigint[]) WITH ORDINALITY "
                     "AS s(name, blob, expect, unchecked, root, ord) ORDER BY s.ord",

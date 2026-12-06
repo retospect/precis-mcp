@@ -67,7 +67,7 @@ WITH content AS (
 )
 INSERT INTO core.record(id, type, title, text, data, hash, tokens, parent, owner,
     created_at, created_by, edited_at, edited_by, retired_at, replaced_by)
-SELECT ref_id, kind, title, text, data, core.record_hash(kind, title, text, data, NULL),
+SELECT ref_id, kind, title, text, data, core._record_hash(kind, title, text, data, NULL),
     tokens, parent_id, owner_login, created_at, created_by, edited_at, edited_by,
     retired_at, replaced_by FROM content;
 
@@ -103,7 +103,7 @@ WITH content AS (
 )
 INSERT INTO core.record(id, type, title, text, data, hash, parent, owner,
     created_at, created_by, edited_at, edited_by, retired_at, replaced_by, version)
-SELECT new_id, type, title, text, data, core.record_hash(type, title, text, data, NULL),
+SELECT new_id, type, title, text, data, core._record_hash(type, title, text, data, NULL),
     parent, owner, created_at, created_by, edited_at, edited_by, retired_at, replaced_by, true FROM content;
 
 -- port:check counts_per_type
@@ -134,7 +134,7 @@ WHERE (r.root IS NOT NULL AND NOT EXISTS (SELECT 1 FROM core.record t WHERE t.id
 -- port:check replacement_one_hop
 SELECT r.id FROM core.record r JOIN core.record t ON t.id = r.replaced_by WHERE t.replaced_by IS NOT NULL;
 -- port:check hashes
-SELECT id FROM core.record WHERE hash IS DISTINCT FROM core.record_hash(type, title, text, data, blob);
+SELECT id FROM core.record WHERE hash IS DISTINCT FROM core._record_hash(type, title, text, data, blob);
 -- port:check no_work_or_events
 SELECT record FROM core.work UNION ALL SELECT record FROM core.event;
 -- port:report

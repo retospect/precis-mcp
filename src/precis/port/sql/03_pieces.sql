@@ -78,7 +78,7 @@ SELECT * FROM content;
 
 INSERT INTO core.record(id, type, root, parent, pos, text, data, hash, tokens, owner,
     created_at, created_by, edited_at, edited_by, retired_at, replaced_by, version)
-SELECT id, type, root, parent, pos, text, data, core.record_hash(type, NULL, text, data, NULL),
+SELECT id, type, root, parent, pos, text, data, core._record_hash(type, NULL, text, data, NULL),
     tokens, owner, created_at, created_by, edited_at, edited_by, retired_at, replaced_by, version
 FROM port.piece_content;
 
@@ -106,7 +106,7 @@ WITH content AS (
 )
 INSERT INTO core.record(id, type, root, text, hash, owner, created_at, created_by,
     edited_at, edited_by, retired_at, replaced_by, version)
-SELECT new_id, type, root, text, core.record_hash(type, NULL, text, NULL, NULL), owner,
+SELECT new_id, type, root, text, core._record_hash(type, NULL, text, NULL, NULL), owner,
     created_at, created_by, edited_at, edited_by, retired_at, replaced_by, true FROM content;
 
 -- Body replacements also saved deleted chunks inside the ref revision.
@@ -138,7 +138,7 @@ WITH content AS (
     LEFT JOIN core.record target ON target.id = p.new_id
 )
 INSERT INTO core.record(id, type, root, pos, text, hash, created_at, created_by, retired_at, replaced_by, version)
-SELECT new_id, type, root, pos, text, core.record_hash(type, NULL, text, NULL, NULL),
+SELECT new_id, type, root, pos, text, core._record_hash(type, NULL, text, NULL, NULL),
     at, 'unknown', at, replaced_by, true FROM content;
 
 -- Keep the newest saved occurrence addressable when the original row and
@@ -222,7 +222,7 @@ SELECT r.id FROM core.record r JOIN core.record t ON t.id = r.replaced_by WHERE 
 -- port:check versions_have_successors
 SELECT id FROM core.record WHERE version AND replaced_by IS NULL;
 -- port:check hashes
-SELECT id FROM core.record WHERE hash IS DISTINCT FROM core.record_hash(type, title, text, data, blob);
+SELECT id FROM core.record WHERE hash IS DISTINCT FROM core._record_hash(type, title, text, data, blob);
 -- port:check saved_versions
 SELECT 1 WHERE (SELECT count(*) FROM port.chunk_history) <>
     (SELECT count(*) FROM port.version WHERE source = 'chunk_event')

@@ -43,11 +43,11 @@ FROM port.tag_name WHERE namespace <> '' GROUP BY namespace ORDER BY namespace;
 
 INSERT INTO core.record(id, type, title, data, hash, created_at, created_by)
 SELECT new_id, 'tag', namespace, jsonb_build_object('single', single),
-    core.record_hash('tag', namespace, NULL, jsonb_build_object('single', single), NULL),
+    core._record_hash('tag', namespace, NULL, jsonb_build_object('single', single), NULL),
     created_at, 'unknown' FROM port.tag_namespace;
 INSERT INTO core.record(id, type, parent, title, hash, created_at, created_by)
 SELECT t.new_id, 'tag', n.new_id, t.title,
-    core.record_hash('tag', t.title, NULL, NULL, NULL), t.created_at, 'unknown'
+    core._record_hash('tag', t.title, NULL, NULL, NULL), t.created_at, 'unknown'
 FROM port.tag_name t LEFT JOIN port.tag_namespace n USING(namespace);
 
 CREATE VIEW port.tag_alias_expected AS
@@ -172,7 +172,7 @@ SELECT source, old_id, old_tag FROM port.tagging_source WHERE tag IS NULL;
 -- port:check single
 SELECT record, namespace FROM core.tagging WHERE single GROUP BY record, namespace HAVING count(*) > 1;
 -- port:check hashes
-SELECT id FROM core.record WHERE type = 'tag' AND hash IS DISTINCT FROM core.record_hash(type, title, text, data, blob);
+SELECT id FROM core.record WHERE type = 'tag' AND hash IS DISTINCT FROM core._record_hash(type, title, text, data, blob);
 -- port:check sequence_floor
 SELECT 1 FROM core.record_id_seq WHERE last_value < (SELECT max(id) FROM core.record);
 -- port:check no_work_or_events

@@ -70,7 +70,7 @@ class _Connection:
         self.statements.append((query, parameters))
         if query == "BEGIN" or not self.autocommit:
             self.info.transaction_status = TransactionStatus.INTRANS
-        if query.startswith("SELECT core.file_names("):
+        if query.startswith("SELECT core._file_names("):
             return _Cursor(
                 [
                     (name,)
@@ -78,7 +78,7 @@ class _Connection:
                     if blob is not None and name.startswith(parameters[0])
                 ]
             )
-        if query.startswith("SELECT core.file_id("):
+        if query.startswith("SELECT core._file_id("):
             entry = self.files.get(parameters[0])
             return _Cursor([(None if entry is None else entry[0],)])
         if query.startswith("SELECT blob FROM core.record"):
@@ -89,12 +89,12 @@ class _Connection:
                     if number == parameters[0]
                 ]
             )
-        if query.startswith("SELECT core.blob_put("):
+        if query.startswith("SELECT core._blob_put("):
             content, media = parameters
             key = hashlib.sha256(content).digest()
             self.blobs.setdefault(key, (content, media))
             return _Cursor([(key,)])
-        if "core.file_set(" in query:
+        if "core._file_set(" in query:
             _, names, blobs, *_ = parameters
             for name, blob in zip(names, blobs, strict=True):
                 number = (
@@ -158,7 +158,7 @@ def test_two_writes_put_canonical_blobs_then_set_files_once_in_input_order() -> 
     blob_calls = [
         parameters
         for statement, parameters in connection.statements
-        if "core.blob_put(" in statement
+        if "core._blob_put(" in statement
     ]
     assert blob_calls == [
         (json_bytes, "application/json"),
@@ -167,7 +167,7 @@ def test_two_writes_put_canonical_blobs_then_set_files_once_in_input_order() -> 
     batches = [
         (statement, parameters)
         for statement, parameters in connection.statements
-        if "core.file_set(" in statement
+        if "core._file_set(" in statement
     ]
     assert len(batches) == 1
     statement, parameters = batches[0]
@@ -186,10 +186,10 @@ def test_two_writes_put_canonical_blobs_then_set_files_once_in_input_order() -> 
     batch_index = next(
         i
         for i, (query, _) in enumerate(connection.statements)
-        if "core.file_set(" in query
+        if "core._file_set(" in query
     )
     assert all(
-        "core.blob_put(" not in query
+        "core._blob_put(" not in query
         for query, _ in connection.statements[batch_index + 1 :]
     )
 
@@ -206,7 +206,7 @@ def test_a_revision_expectation_is_passed_as_the_full_blob_key() -> None:
     batch = next(
         parameters
         for query, parameters in connection.statements
-        if "core.file_set(" in query
+        if "core._file_set(" in query
     )
     assert batch[3] == [old]
     assert batch[4] == [False]

@@ -47,7 +47,7 @@ WITH owners AS (
     FROM owners o JOIN core.record r ON r.id = o.record
 )
 UPDATE core.record r SET blob = c.blob, data = c.data,
-    hash = core.record_hash(r.type, r.title, r.text, c.data, c.blob)
+    hash = core._record_hash(r.type, r.title, r.text, c.data, c.blob)
 FROM content c WHERE r.id = c.id;
 
 -- port:check source_blob_hashes_and_sizes
@@ -83,7 +83,7 @@ SELECT 0 WHERE (SELECT count(*) FROM port.blob_owner) <>
 SELECT o.record FROM port.blob_owner o CROSS JOIN LATERAL jsonb_each(o.fields) k
 GROUP BY o.record, k.key HAVING count(DISTINCT k.value) > 1;
 -- port:check record_hashes
-SELECT id FROM core.record WHERE hash IS DISTINCT FROM core.record_hash(type, title, text, data, blob);
+SELECT id FROM core.record WHERE hash IS DISTINCT FROM core._record_hash(type, title, text, data, blob);
 -- port:check no_work
 SELECT record FROM core.work;
 -- port:report

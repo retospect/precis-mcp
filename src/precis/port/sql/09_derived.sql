@@ -129,7 +129,7 @@ CREATE INDEX embedding_source_lookup_idx ON port.embedding_source(source, old_id
 ANALYZE port.embedding_source;
 
 -- One DDL call per distinct type, never one call per vector.
-SELECT core.embedding_partition(type) FROM (
+SELECT core._embedding_partition(type) FROM (
     SELECT DISTINCT type FROM port.embedding_source WHERE reason IS NULL
         AND type ~ '^[a-z][a-z0-9_]{0,40}$' AND type <> 'shared'
 ) types ORDER BY type COLLATE "C";

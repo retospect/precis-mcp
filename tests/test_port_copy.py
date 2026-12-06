@@ -272,7 +272,7 @@ def test_check_refuses_records_in_an_unstarted_destination(old_database: str) ->
         )
         connection.execute(
             "INSERT INTO core.record (type, text, hash, created_by) "
-            "VALUES ('test', 'Existing', core.record_hash('test', NULL, 'Existing', NULL, NULL), 'test')"
+            "VALUES ('test', 'Existing', core._record_hash('test', NULL, 'Existing', NULL, NULL), 'test')"
         )
     with pytest.raises(
         PortError, match=r"(?i)(empty|record).*(restore|fresh|empty|remove|clear)"
@@ -660,7 +660,7 @@ def test_every_piece_is_mapped_once_and_every_record_has_valid_references_and_ha
         "(r.root IS NOT NULL AND NOT EXISTS (SELECT 1 FROM core.record x WHERE x.id = r.root)) OR "
         "(r.parent IS NOT NULL AND NOT EXISTS (SELECT 1 FROM core.record x WHERE x.id = r.parent)) OR "
         "(r.replaced_by IS NOT NULL AND NOT EXISTS (SELECT 1 FROM core.record x WHERE x.id = r.replaced_by)) OR "
-        "r.hash IS DISTINCT FROM core.record_hash(r.type, r.title, r.text, r.data, r.blob)",
+        "r.hash IS DISTINCT FROM core._record_hash(r.type, r.title, r.text, r.data, r.blob)",
     )
 
 

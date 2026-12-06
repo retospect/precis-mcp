@@ -3088,15 +3088,15 @@ wheels = [
 
 [[package]]
 name = "mcp-dispatch-pg"
-version = "0.1.0a1"
+version = "0.1.0a2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "psycopg", extra = ["binary"] },
     { name = "psycopg-pool" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e2/16/c8d5f170e8d0d4aa2bc99aeb61f76f7890d54d17b6546df0ffbc9d41ca74/mcp_dispatch_pg-0.1.0a1.tar.gz", hash = "sha256:f7b504d9f31b11c9311a9afaa9097ac4e17d50fc3584164ef3211c39fb01dab1", size = 114489, upload-time = "2026-12-06T10:05:13.663Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0a/2a/d0f23d9bc1e1c672126b8cb3f88f3d49360fecf74ab4d148b29771bb141e/mcp_dispatch_pg-0.1.0a2.tar.gz", hash = "sha256:c955da56e4662df1a2cb44b51903da00a88ee6296fb1c900c37395f34a428d99", size = 196589, upload-time = "2026-12-06T12:18:56.814Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/04/cd/ab02c70601122ff2033cfd3f7a207ec9d4e316154b3df9b84e22219ff340/mcp_dispatch_pg-0.1.0a1-py3-none-any.whl", hash = "sha256:cf221ac64e69f8ec126a0fec0c61015820f4fe7ab003b1db95e30f869ffcca86", size = 64439, upload-time = "2026-12-06T10:05:12.394Z" },
+    { url = "https://files.pythonhosted.org/packages/96/b2/5ddf287e877b971e86ecc091560f2e369ba8b94578727ee5c24f8ecbabd5/mcp_dispatch_pg-0.1.0a2-py3-none-any.whl", hash = "sha256:7e7af98fa81e8796ab15bb9fcbd3ef29e2e7ed1d16d9253bd1494988f49f8354", size = 112539, upload-time = "2026-12-06T12:18:55.218Z" },
 ]
 
 [[package]]
@@ -4402,7 +4402,7 @@ requires-dist = [
     { name = "matplotlib", specifier = ">=3.7" },
     { name = "mcp", extras = ["cli"], specifier = ">=1.30,<2" },
     { name = "mcp-dispatch", specifier = ">=0.3.2,<0.4" },
-    { name = "mcp-dispatch-pg", specifier = ">=0.1.0a1,<0.2" },
+    { name = "mcp-dispatch-pg", specifier = ">=0.1.0a2,<0.2" },
     { name = "mendeleev", marker = "extra == 'estimate'", specifier = ">=1.2.0" },
     { name = "mermaidx", specifier = ">=0.10.1" },
     { name = "mp-api", marker = "extra == 'pourbaix'", specifier = ">=0.47.0" },

@@ -175,7 +175,7 @@ def test_attaching_a_blob_changes_the_record_hash_and_every_hash_still_verifies(
     )
     assert not _rows(
         blob_database,
-        "SELECT id FROM core.record WHERE hash <> core.record_hash(type, title, text, data, blob)",
+        "SELECT id FROM core.record WHERE hash <> core._record_hash(type, title, text, data, blob)",
     )
 
 
