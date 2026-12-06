@@ -348,6 +348,10 @@ def _wall_seconds(meta: dict[str, Any]) -> int:
     params = meta.get("params") or {}
     resources = params.get("resources") if isinstance(params, dict) else None
     wall = resources.get("wall_seconds") if isinstance(resources, dict) else None
+    if jobapi.on_run():
+        from precis.workers.job_types.sandbox_run import effective_wall_seconds
+
+        wall = effective_wall_seconds(meta)
     if isinstance(wall, int) and not isinstance(wall, bool) and wall > 0:
         return wall
     return _DEFAULT_WALL_S

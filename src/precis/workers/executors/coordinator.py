@@ -224,6 +224,10 @@ def _children_wake_deadline_s(conn: Connection, child_job_ids: list[int]) -> flo
         for run in jobapi.runs(conn, jobapi.Where(ids=child_job_ids)):
             resources = (run.params or {}).get("resources")
             raw = resources.get("wall_seconds") if isinstance(resources, dict) else None
+            if jobapi.on_run():
+                from precis.workers.job_types.sandbox_run import effective_wall_seconds
+
+                raw = effective_wall_seconds(jobapi.run_meta(run))
             if raw is None:
                 continue
             try:

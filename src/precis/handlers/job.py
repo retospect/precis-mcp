@@ -6,6 +6,10 @@ MCP-side surface: validate the submit, dedupe by idempotency key,
 auto-tag the linked parent (the linked gripe for ``fix_gripe``),
 and render the job header + status + summary on ``get``.
 
+When job.run is selected, requested work has a thing for tags and links;
+lifecycle changes belong to the run. Extensions live in scratch data so
+the submitted params remain immutable across claims and host moves.
+
 Failed cards suppress short summaries and failure events already stated in
 their header; successful cards retain their timeline. Batch summaries use
 the shared per-id hook to expose failure reasons. Jobs alone opt into hiding
@@ -41,10 +45,12 @@ from pathlib import Path
 from typing import Any, ClassVar
 from urllib.parse import parse_qsl, urlencode
 
+from mcp_dispatch_pg import Record
 from psycopg import Connection
 
-from precis import jobapi
+from precis import jobapi, jobrun
 from precis._result_budget import size_cell
+from precis.content import bind
 from precis.errors import BadInput, Denied, NotFound, Upstream
 from precis.handlers._interpret import interpreted
 from precis.handlers._numeric_ref import (
@@ -54,6 +60,7 @@ from precis.handlers._numeric_ref import (
     _parse_id_range,
     _parse_window_bound,
     _require_count_agg_view,
+    _tag_response_body,
 )
 from precis.handlers._prio_tag import prio_display, validate_prio
 from precis.handlers._tag_redirect import redirect_long_tag_values
@@ -78,6 +85,7 @@ from precis.todo import guards as todo_guards
 from precis.utils import handle_registry
 from precis.utils.link_tag_ops import (
     guard_add_link,
+    require_tag_ops,
     resolve_add_link,
     validate_relation,
 )
@@ -4453,6 +4461,8 @@ class JobHandler(NumericRefHandler):
         # Idempotency: if the caller didn't supply a key, derive
         # one from the link target so re-submits for the same parent
         # collapse onto the in-flight job.
+        use_runs = jobapi.on_run()
+        target_id: int | None = None
         if link is not None:
             relation = validate_relation(rel)
             if rel is None and spec.name == "fix_gripe":
@@ -4463,9 +4473,15 @@ class JobHandler(NumericRefHandler):
             # Taxon hierarchy rules (me693578) and the relation's
             # constraint row: this create path writes its own link, so it
             # calls the shared resolver (gr753894).
-            target = resolve_add_link(
-                self.store, None, link, relation, src_kind=self.kind, hub=self.hub
-            )
+            if use_runs:
+                with self.store.pool.connection() as conn:
+                    target_id = self._content_record(conn, link).id
+                target = None
+            else:
+                target = resolve_add_link(
+                    self.store, None, link, relation, src_kind=self.kind, hub=self.hub
+                )
+                target_id = target.ref_id
         else:
             target = None
             relation = validate_relation(rel) if rel is not None else "related-to"
@@ -4496,7 +4512,7 @@ class JobHandler(NumericRefHandler):
         if spec.validate_submit is not None:
             err = spec.validate_submit(
                 self.store,
-                gripe_id=(target.ref_id if target is not None else None),
+                gripe_id=target_id,
                 params=params,
             )
             if err is not None:
@@ -4548,16 +4564,35 @@ class JobHandler(NumericRefHandler):
         # is what the failure bubble later branches on. Same
         # NotFound/BadInput shape as the todo-tree guard for missing /
         # soft-deleted parents.
-        _, parent_kind = todo_guards.check_job_parent_exists(
-            self.store,
-            parent_int,
-            allowed_kinds=_JOB_PARENT_KINDS_WITH_COORDINATOR
-            | self._plugin_owner_kinds(),
-        )
+        if use_runs:
+            with self.store.pool.connection() as conn:
+                parent_kind = self._content_record(conn, parent_int).type
+            allowed_kinds = (
+                _JOB_PARENT_KINDS_WITH_COORDINATOR | self._plugin_owner_kinds()
+            )
+            if parent_kind not in allowed_kinds:
+                raise BadInput(
+                    f"parent_id={parent_int} is a {parent_kind!r} ref; a job parents on a "
+                    "todo or a build subject",
+                    next="parent_id must address a todo or the artifact the job builds",
+                )
+        else:
+            _, parent_kind = todo_guards.check_job_parent_exists(
+                self.store,
+                parent_int,
+                allowed_kinds=_JOB_PARENT_KINDS_WITH_COORDINATOR
+                | self._plugin_owner_kinds(),
+            )
         parent_origin: str | None = None
         if parent_kind == "job":
             with self.store.pool.connection() as conn:
-                row = jobapi.get(conn, parent_int)
+                if use_runs:
+                    parents = jobapi.runs(
+                        conn, jobapi.Where(record=parent_int), limit=1
+                    )
+                    row = parents[0] if parents else None
+                else:
+                    row = jobapi.get(conn, parent_int)
             parent_executor = row.executor if row else None
             parent_origin = row.origin if row else None
             if parent_executor != "coordinator":
@@ -4661,6 +4696,83 @@ class JobHandler(NumericRefHandler):
         parsed_tags: list[Tag] = [Tag.parse_strict("STATUS:queued", kind=self.kind)]
         if tags is not None:
             parsed_tags.extend(Tag.parse_strict(t, kind=self.kind) for t in tags)
+
+        if use_runs:
+            from precis.runtime.dispatch import request_actor
+
+            if any(t.prefix == "STATUS" for t in parsed_tags[1:]):
+                raise BadInput(
+                    "STATUS: tags are owned by the job lifecycle",
+                    next="drop STATUS: tags; a new job starts queued",
+                )
+            actor = request_actor()
+            with self.store.tx() as conn:
+                number, created = jobrun.put(
+                    conn,
+                    spec.name,
+                    resolved_executor,
+                    actor=actor,
+                    thing=True,
+                    title=title,
+                    text=text,
+                    origin=meta["origin"],
+                    parent=parent_int,
+                    prio=prio if prio is not None else _DEFAULT_JOB_PRIO,
+                    idem_key=resolved_idem,
+                    params=params,
+                    requires=meta.get("requires"),
+                    target_host=params.get("target_node"),
+                    share_key=meta.get("share_key"),
+                    data={
+                        k: v
+                        for k, v in meta.items()
+                        if k
+                        not in {
+                            "job_type",
+                            "executor",
+                            "params",
+                            "origin",
+                            "idem_key",
+                            "requires",
+                            "share_key",
+                        }
+                    },
+                )
+                if not created:
+                    return Response(
+                        body=(
+                            f"existing job id={number} for idem_key={resolved_idem!r} "
+                            "is still active (returning that id instead of creating a duplicate)"
+                        ),
+                        ref_id=number,
+                        reused=True,
+                    )
+                run = self._run_for_write(conn, number)
+                assert run.record is not None
+                content = bind(conn, actor=actor)
+                content.tag(run.record, add=[str(t) for t in parsed_tags[1:]])
+                if target_id is not None:
+                    content.link(run.record, relation, target_id)
+                    if spec.name == "fix_gripe":
+                        from precis.workers.job_types.fix_gripe import (
+                            _NO_DOWNGRADE_GRIPE_STATUSES,
+                        )
+
+                        gripe = self._content_record(conn, target_id)
+                        status = _status_of([Tag.parse(t) for t in gripe.tags])
+                        if status not in _NO_DOWNGRADE_GRIPE_STATUSES:
+                            content.tag(target_id, add=["STATUS:ready_for_fix"])
+            return Response(
+                body=(
+                    f"created job id={number} (STATUS:queued, "
+                    f"job_type={spec.name!r}, executor={resolved_executor!r}, "
+                    f"origin={meta['origin']!r}"
+                    + (f", prio={prio_display(prio)}" if prio is not None else "")
+                    + f"). poll: {render_verb('get', 'job', id=number)}."
+                ),
+                ref_id=number,
+                reused=False,
+            )
 
         with self.store.tx() as conn:
             # Race-safe idempotency: serialize concurrent puts that
@@ -4854,6 +4966,37 @@ class JobHandler(NumericRefHandler):
                 "re-run op='place' with changed params instead",
             )
 
+    @staticmethod
+    def _content_record(conn: Connection, handle: int | str) -> Record:
+        """Resolve a live record for a handler write without marking a read."""
+        from precis.runtime.dispatch import request_actor
+
+        expected, separator, number = str(handle).partition(":")
+        lookup = int(number) if separator and number.isdigit() else handle
+        records = bind(conn, actor=request_actor()).get(lookup, follow=False)
+        record = records[0] if records else None
+        if (
+            record is None
+            or record.retired_at is not None
+            or (separator and number.isdigit() and record.type != expected)
+        ):
+            raise NotFound(
+                f"record {handle!r} not found",
+                next="choose a live parent or link target",
+            )
+        return record
+
+    @staticmethod
+    def _run_for_write(conn: Connection, number: int) -> jobapi.Run:
+        """Require the selected run while preserving its transaction lock."""
+        run = jobapi.hold(conn, number)
+        if run is None:
+            raise NotFound(
+                f"job id={number} not found",
+                next="check the job number and retry",
+            )
+        return run
+
     def _wake_job(
         self,
         *,
@@ -4879,8 +5022,17 @@ class JobHandler(NumericRefHandler):
                 next=next_wake,
             )
         job_id = self._coerce_id(id)
-        ref = self._resolve_live_ref(job_id)
-        status = _status_of(self.store.tags_for(job_id))
+        use_runs = jobapi.on_run()
+        status: str | None
+        if use_runs:
+            with self.store.tx() as conn:
+                run = self._run_for_write(conn, job_id)
+            status = run.state
+            meta = {**jobapi.run_meta(run), "wake_when": run.wake}
+        else:
+            ref = self._resolve_live_ref(job_id)
+            status = _status_of(self.store.tags_for(job_id))
+            meta = ref.meta or {}
         if status != "waiting_time":
             raise BadInput(
                 f"job id={job_id} is STATUS:{status or 'unset'}; "
@@ -4890,7 +5042,6 @@ class JobHandler(NumericRefHandler):
                     f"{render_verb('put', 'job', id=job_id, mode='retry')}"
                 ),
             )
-        meta = ref.meta or {}
         wake_when = meta.get("wake_when")
         payload = wake_when.get("payload") if isinstance(wake_when, dict) else None
         why = payload.get("why") if isinstance(payload, dict) else None
@@ -4915,7 +5066,23 @@ class JobHandler(NumericRefHandler):
             )
         source = todo_guards._caller_source()
         wake_reason = f"woken by {source}: {reason or 'no reason given'}"
-        _requeue(self.store, job_id, wake_reason)
+        if use_runs:
+            from precis.runtime.dispatch import request_actor
+
+            with self.store.tx() as conn:
+                run = self._run_for_write(conn, job_id)
+                if run.state != "waiting_time" or not run_state.wake(
+                    self.store, job_id, conn=conn
+                ):
+                    raise BadInput(
+                        f"job id={job_id} left STATUS:waiting_time while waking",
+                        next=render_verb("get", "job", id=job_id),
+                    )
+                jobrun.event(
+                    conn, job_id, "woken", request_actor(), {"reason": wake_reason}
+                )
+        else:
+            _requeue(self.store, job_id, wake_reason)
         return Response(
             body=(
                 f"woke jo{job_id}: STATUS:waiting_time → STATUS:queued ({wake_reason})"
@@ -5160,7 +5327,19 @@ class JobHandler(NumericRefHandler):
                 ),
             )
         job_id = self._coerce_id(id)
-        ref = self._resolve_live_ref(job_id)
+        use_runs = jobapi.on_run()
+        status: str | None
+        if use_runs:
+            with self.store.tx() as conn:
+                run = self._run_for_write(conn, job_id)
+            meta = jobapi.run_meta(run)
+            status = run.state
+            old = run.target_host
+        else:
+            ref = self._resolve_live_ref(job_id)
+            meta = ref.meta or {}
+            status = _status_of(self.store.tags_for(job_id))
+            old = (meta.get("params") or {}).get("target_node")
         extra = sorted(set(params or {}) - {"target_node"})
         node = (params or {}).get("target_node")
         if extra or not isinstance(node, str) or not node.strip():
@@ -5181,7 +5360,6 @@ class JobHandler(NumericRefHandler):
                     f"{render_verb('put', 'job', id=job_id, mode='retarget', params={'target_node': node}, text='<why>')}"
                 ),
             )
-        status = _status_of(self.store.tags_for(job_id))
         if status != QUEUED:
             raise BadInput(
                 f"job id={job_id} is STATUS:{status or 'unset'}; only a queued "
@@ -5191,9 +5369,7 @@ class JobHandler(NumericRefHandler):
                     f"use {render_verb('put', 'job', id=job_id, mode='retry')}"
                 ),
             )
-        meta = ref.meta or {}
         executor = str(meta.get("executor") or "")
-        old = (meta.get("params") or {}).get("target_node")
         if not old:
             raise BadInput(
                 f"job id={job_id} is not pinned (no params.target_node); any "
@@ -5230,6 +5406,10 @@ class JobHandler(NumericRefHandler):
 
         ctx = current_revision_context()
         actor = (ctx.actor if ctx else None) or current_background_actor() or "agent"
+        if use_runs:
+            from precis.runtime.dispatch import request_actor
+
+            actor = request_actor()
         with self.store.tx() as conn:
             row = jobapi.hold(conn, job_id)
             still_queued = jobapi.get(conn, job_id)
@@ -5238,15 +5418,29 @@ class JobHandler(NumericRefHandler):
                     f"job id={job_id} left STATUS:queued while retargeting",
                     next=f"{render_verb('get', 'job', id=job_id)}",
                 )
-            new_params = {**(row.params or {}), "target_node": node}
-            self.store.stamp_ref_meta(job_id, {"params": new_params}, conn=conn)
-            self.store.append_event(
-                job_id,
-                source="job-retarget",
-                event="retargeted",
-                payload={"from": old, "to": node, "by": actor, "reason": reason},
-                conn=conn,
-            )
+            if use_runs:
+                if not jobrun.pin(conn, job_id, node, was=old):
+                    raise BadInput(
+                        f"job id={job_id} changed its pin while retargeting",
+                        next=render_verb("get", "job", id=job_id),
+                    )
+                jobrun.event(
+                    conn,
+                    job_id,
+                    "retargeted",
+                    actor,
+                    {"from": old, "to": node, "by": actor, "reason": reason},
+                )
+            else:
+                new_params = {**(row.params or {}), "target_node": node}
+                self.store.stamp_ref_meta(job_id, {"params": new_params}, conn=conn)
+                self.store.append_event(
+                    job_id,
+                    source="job-retarget",
+                    event="retargeted",
+                    payload={"from": old, "to": node, "by": actor, "reason": reason},
+                    conn=conn,
+                )
         return Response(
             body=(
                 f"retargeted job #{job_id}: {old} -> {node} (queued; recorded "
@@ -5329,14 +5523,20 @@ class JobHandler(NumericRefHandler):
         # terminal rows are dropped from the candidates here and
         # re-checked under the row lock below.
         job_id: int | None = None
+        use_runs = jobapi.on_run()
         scope: str
         target_ids: list[int]
         terminal_n = 0
         if under is None:
             assert id is not None  # the id/under guards above ran
             job_id = self._coerce_id(id)
-            self._resolve_live_ref(job_id)
-            status = _status_of(self.store.tags_for(job_id))
+            status: str | None
+            if use_runs:
+                with self.store.tx() as conn:
+                    status = self._run_for_write(conn, job_id).state
+            else:
+                self._resolve_live_ref(job_id)
+                status = _status_of(self.store.tags_for(job_id))
             if status in _TERMINAL_STATUSES:
                 raise BadInput(
                     f"job id={job_id} is STATUS:{status} — a completed "
@@ -5348,6 +5548,9 @@ class JobHandler(NumericRefHandler):
                 )
             target_ids = [job_id]
             scope = f"job #{job_id}"
+        elif use_runs:
+            target_ids, terminal_n, root_label = self._run_extension_group(under, jt)
+            scope = f"job(s) under {root_label}"
         else:
             root = self._resolve_under_root(under)
             root_label = handle_registry.try_format(root.kind, root.id) or (
@@ -5401,6 +5604,10 @@ class JobHandler(NumericRefHandler):
 
         ctx = current_revision_context()
         actor = (ctx.actor if ctx else None) or current_background_actor() or "agent"
+        if use_runs:
+            from precis.runtime.dispatch import request_actor
+
+            actor = request_actor()
         applied: list[tuple[int, Any, Any, Any, Any]] = []
         skipped: list[tuple[int, str]] = []
         with self.store.tx() as conn:
@@ -5409,11 +5616,15 @@ class JobHandler(NumericRefHandler):
                 if row is None:
                     skipped.append((target, "retired"))
                     continue
-                terminal = jobrow_live.extension_terminal_tag(
-                    conn,
-                    job_id=target,
-                    status_namespace=STATUS_NAMESPACE,
-                    terminal_statuses=list(_TERMINAL_STATUSES),
+                terminal = (
+                    (row.state if row.state in _TERMINAL_STATUSES else None)
+                    if use_runs
+                    else jobrow_live.extension_terminal_tag(
+                        conn,
+                        job_id=target,
+                        status_namespace=STATUS_NAMESPACE,
+                        terminal_statuses=list(_TERMINAL_STATUSES),
+                    )
                 )
                 if terminal is not None:
                     skipped.append((target, "terminal"))
@@ -5421,6 +5632,12 @@ class JobHandler(NumericRefHandler):
                 params = dict(row.params or {})
                 resources = dict(params.get("resources") or {})
                 old_wall = resources.get("wall_seconds")
+                if use_runs:
+                    from precis.workers.job_types.sandbox_run import (
+                        effective_wall_seconds,
+                    )
+
+                    old_wall = effective_wall_seconds(jobapi.run_meta(row))
                 new_wall = (
                     old_wall + n_seconds
                     if isinstance(old_wall, (int, float))
@@ -5437,27 +5654,46 @@ class JobHandler(NumericRefHandler):
                 if new_wall is None and new_deadline is None:
                     skipped.append((target, "no stored wall/deadline"))
                     continue
-                patch: dict[str, Any] = {}
-                if new_wall is not None:
-                    resources["wall_seconds"] = new_wall
-                    params["resources"] = resources
-                    patch["params"] = params
-                if new_deadline is not None:
-                    patch["deadline"] = new_deadline
-                self.store.stamp_ref_meta(target, patch, conn=conn)
-                self.store.append_event(
-                    target,
-                    source="job-extend",
-                    event="extended",
-                    payload={
-                        "by": actor,
-                        "reason": reason_s,
-                        "seconds": n_seconds,
-                        "wall_seconds": {"old": old_wall, "new": new_wall},
-                        "deadline": {"old": old_deadline, "new": new_deadline},
-                    },
-                    conn=conn,
-                )
+                payload = {
+                    "by": actor,
+                    "reason": reason_s,
+                    "seconds": n_seconds,
+                    "wall_seconds": {"old": old_wall, "new": new_wall},
+                    "deadline": {"old": old_deadline, "new": new_deadline},
+                }
+                if use_runs:
+                    if new_deadline is not None and not jobrun.deadline(
+                        conn, target, datetime.fromtimestamp(new_deadline, UTC)
+                    ):
+                        raise BadInput(
+                            f"job id={target} could not be extended",
+                            next=_EXTEND_NEXT,
+                        )
+                    jobrun.data_put(
+                        conn,
+                        target,
+                        {
+                            "extended_s": (row.data or {}).get("extended_s", 0)
+                            + n_seconds
+                        },
+                    )
+                    jobrun.event(conn, target, "extended", actor, payload)
+                else:
+                    patch: dict[str, Any] = {}
+                    if new_wall is not None:
+                        resources["wall_seconds"] = new_wall
+                        params["resources"] = resources
+                        patch["params"] = params
+                    if new_deadline is not None:
+                        patch["deadline"] = new_deadline
+                    self.store.stamp_ref_meta(target, patch, conn=conn)
+                    self.store.append_event(
+                        target,
+                        source="job-extend",
+                        event="extended",
+                        payload=payload,
+                        conn=conn,
+                    )
                 applied.append((target, old_wall, new_wall, old_deadline, new_deadline))
 
         if under is None and not applied:
@@ -5505,6 +5741,73 @@ class JobHandler(NumericRefHandler):
             )
         ]
         return Response(body="\n".join(lines) + render_next_section(next_calls))
+
+    def _run_extension_group(
+        self, under: str | int, job_type: str | None
+    ) -> tuple[list[int], int, str]:
+        """Resolve a bounded record subtree and its parented or linked runs."""
+        from precis.runtime.dispatch import request_actor
+
+        with self.store.pool.connection() as conn:
+            content = bind(conn, actor=request_actor())
+            root = self._content_record(conn, under)
+            members = {root.id}
+            frontier = {root.id}
+            for _ in range(_UNDER_DEFAULT_DEPTH):
+                children: set[int] = set()
+                for parent in frontier:
+                    offset = 0
+                    while True:
+                        rows = content.find(parent=parent, limit=1000, offset=offset)
+                        assert isinstance(rows, list)
+                        children.update(r.id for r in rows)
+                        if (
+                            len(members | children) > _UNDER_MEMBER_CAP
+                            or len(rows) < 1000
+                        ):
+                            break
+                        offset += len(rows)
+                frontier = children - members
+                members.update(children)
+                if len(members) > _UNDER_MEMBER_CAP:
+                    raise BadInput(
+                        f"the under= subtree of {under!r} exceeds the {_UNDER_MEMBER_CAP}-member walk cap",
+                        next="narrow the root, or extend one job per call with id=",
+                    )
+                if not frontier:
+                    break
+            linked = {
+                edge.dst
+                for incoming in (False, True)
+                for edge in content.links(sorted(members), incoming=incoming)
+                if edge.dst is not None
+            }
+            by_id: dict[int, jobapi.Run] = {}
+            for where in (
+                jobapi.Where(parent=sorted(members), job_type=job_type),
+                jobapi.Where(record=sorted(linked), job_type=job_type),
+            ):
+                runs = jobapi.runs(conn, where, limit=_UNDER_JOB_CAP)
+                if len(runs) >= _UNDER_JOB_CAP:
+                    raise BadInput(
+                        f"the under= job resolution of {under!r} hit the {_UNDER_JOB_CAP}-row cap",
+                        next="narrow the root or job_type, or extend one job per call with id=",
+                    )
+                by_id.update((run.id, run) for run in runs)
+            if len(by_id) >= _UNDER_JOB_CAP:
+                raise BadInput(
+                    f"the under= job resolution of {under!r} hit the {_UNDER_JOB_CAP}-row cap",
+                    next="narrow the root or job_type, or extend one job per call with id=",
+                )
+        live = sorted(
+            run.id for run in by_id.values() if run.state not in _TERMINAL_STATUSES
+        )
+        if len(live) > _EXTEND_GROUP_CAP:
+            raise BadInput(
+                f"{len(live)} live jobs under {under!r} exceeds the per-call bound of {_EXTEND_GROUP_CAP}",
+                next="narrow with job_type=, or extend one job per call with id=",
+            )
+        return live, len(by_id) - len(live), root.handle
 
     def _retry_job(
         self,
@@ -5574,8 +5877,17 @@ class JobHandler(NumericRefHandler):
             )
         job_id = self._coerce_id(id)
         # Validates the job exists and is live (not soft-deleted).
-        job_ref = self._resolve_live_ref(job_id)
-        status = _status_of(self.store.tags_for(job_id))
+        use_runs = jobapi.on_run()
+        status: str | None
+        if use_runs:
+            with self.store.tx() as conn:
+                run = self._run_for_write(conn, job_id)
+            status = run.state
+            job_meta = jobapi.run_meta(run)
+        else:
+            job_ref = self._resolve_live_ref(job_id)
+            status = _status_of(self.store.tags_for(job_id))
+            job_meta = job_ref.meta or {}
         if status not in ("failed", "cancelled", "timed-out"):
             raise BadInput(
                 f"job id={job_id} is STATUS:{status or 'unset'}; only a failed, "
@@ -5585,7 +5897,17 @@ class JobHandler(NumericRefHandler):
 
         from precis.utils.job_bubble import _lookup_parent
 
-        parent_id, parent_kind = _lookup_parent(self.store, job_id, conn=None)
+        if use_runs:
+            parent_id = run.parent
+            with self.store.pool.connection() as conn:
+                parent_record = (
+                    self._content_record(conn, parent_id)
+                    if parent_id is not None
+                    else None
+                )
+            parent_kind = parent_record.type if parent_record else None
+        else:
+            parent_id, parent_kind = _lookup_parent(self.store, job_id, conn=None)
         if parent_id is None or parent_kind != "todo":
             raise BadInput(
                 f"job id={job_id} has no todo parent to re-dispatch from "
@@ -5602,9 +5924,16 @@ class JobHandler(NumericRefHandler):
         # meta.llm_tier set, or an OPEN executor:* tag. A directly
         # submitted job under a plain todo has none — clearing the bubble
         # is still right, but promising a re-mint is a lie.
-        parent_ref = self.store.fetch_refs_by_ids({parent_id}).get(parent_id)
-        parent_meta = dict(parent_ref.meta or {}) if parent_ref is not None else {}
-        parent_tags = list(self.store.tags_for(parent_id))
+        if use_runs:
+            assert parent_record is not None
+            parent_meta = (
+                dict(parent_record.data) if isinstance(parent_record.data, dict) else {}
+            )
+            parent_tags = [Tag.parse(t) for t in parent_record.tags]
+        else:
+            parent_ref = self.store.fetch_refs_by_ids({parent_id}).get(parent_id)
+            parent_meta = dict(parent_ref.meta or {}) if parent_ref is not None else {}
+            parent_tags = list(self.store.tags_for(parent_id))
         parent_dispatchable = (
             "executor" in parent_meta
             or "llm_tier" in parent_meta
@@ -5662,7 +5991,7 @@ class JobHandler(NumericRefHandler):
                 todo_guards.check_llm_select_meta({"llm_select": merged_select})
                 new_llm_select = merged_select
 
-        jt_name = str((job_ref.meta or {}).get("job_type") or "")
+        jt_name = str(job_meta.get("job_type") or "")
         cancel_floor_key = None
         if parent_plan_node and status == "cancelled":
             from precis.workers.job_types.plan_dispatch import (
@@ -5680,9 +6009,35 @@ class JobHandler(NumericRefHandler):
                 meta_updates["llm_tier"] = new_llm_tier
             if new_llm_select is not None:
                 meta_updates["llm_select"] = new_llm_select
-            if meta_updates:
+            if use_runs:
+                from precis.runtime.dispatch import request_actor
+
+                content = bind(conn, actor=request_actor())
+                # Tagging holds the parent's record lock through the data edit.
+                content.tag(parent_id, remove=[f"child-failed:{job_id}"])
+                parent_record = self._content_record(conn, parent_id)
+                if cancel_floor_key is not None:
+                    parent_data = (
+                        parent_record.data
+                        if isinstance(parent_record.data, dict)
+                        else {}
+                    )
+                    floor = parent_data.get(cancel_floor_key)
+                    if (
+                        isinstance(floor, bool)
+                        or not isinstance(floor, (int, float))
+                        or floor < job_id
+                    ):
+                        meta_updates[cancel_floor_key] = job_id
+                cleared_final = str(final) in parent_record.tags
+                if cleared_final:
+                    content.tag(parent_id, remove=[str(final)])
+                    meta_updates.update(unpark_attempts=None, last_parked_at=None)
+                if meta_updates:
+                    content.edit(parent_id, data=meta_updates)
+            elif meta_updates:
                 self.store.stamp_ref_meta(parent_id, meta_updates, conn=conn)
-            if cancel_floor_key is not None:
+            if not use_runs and cancel_floor_key is not None:
                 # Retrying an older job must never move a newer reset backwards.
                 jobrow_keys.advance_retry_cancel_floor(
                     conn,
@@ -5693,7 +6048,8 @@ class JobHandler(NumericRefHandler):
                     comparison_key=cancel_floor_key,
                     floor_job_id=job_id,
                 )
-            self.store.remove_tag(parent_id, bubble, conn=conn)
+            if not use_runs:
+                self.store.remove_tag(parent_id, bubble, conn=conn)
             # A leaf that exhausted the sweeper's ``unpark`` phase carries a
             # terminal ``child-failed-final`` latch ALONGSIDE its live
             # ``child-failed:<job_id>`` bubble (parked-leaf-recovery,
@@ -5706,8 +6062,9 @@ class JobHandler(NumericRefHandler):
             # autonomous-retry budget (drop ``unpark_attempts`` /
             # ``last_parked_at``) so the leaf gets a clean set of attempts
             # rather than being re-latched immediately.
-            cleared_final = self.store.remove_tag(parent_id, final, conn=conn)
-            if cleared_final:
+            if not use_runs:
+                cleared_final = self.store.remove_tag(parent_id, final, conn=conn)
+            if cleared_final and not use_runs:
                 jobrow_keys.reset_retry_parent_budget(conn, parent_id=parent_id)
                 self.store.append_event(
                     parent_id,
@@ -5771,7 +6128,7 @@ class JobHandler(NumericRefHandler):
             # gr515804: no executor/llm_tier on the parent means the
             # dispatcher has nothing to mint from — say so, and name the
             # manual path, instead of promising a sweep that never comes.
-            jt = (job_ref.meta or {}).get("job_type")
+            jt = job_meta.get("job_type")
             outcome = (
                 f". Todo #{parent_id} carries no executor "
                 "(meta.executor/meta.llm_tier/OPEN:executor:* tag), so "
@@ -5887,6 +6244,115 @@ class JobHandler(NumericRefHandler):
                 return
         super()._write_tag_add(ref_id, tag, pre_tags, conn=conn)
 
+    def _tag_run(
+        self,
+        ref_id: int,
+        *,
+        add: list[str] | None,
+        remove: list[str] | None,
+        prio: int | None,
+        reason: str | None,
+    ) -> Response:
+        """Keep lifecycle changes on the run and descriptive tags on its thing."""
+        from precis.runtime.dispatch import request_actor
+
+        if prio is None:
+            require_tag_ops(self.kind, add, remove)
+        added = [Tag.parse_strict(t, kind=self.kind) for t in add or []]
+        removed = [Tag.parse_strict(t, kind=self.kind) for t in remove or []]
+        if any(t.prefix == "STATUS" for t in removed):
+            raise BadInput(
+                f"job id={ref_id}: removing STATUS: tags is not supported",
+                next="use a permitted STATUS: transition with add=",
+            )
+        with self.store.tx() as conn:
+            run = self._run_for_write(conn, ref_id)
+            content = bind(conn, actor=request_actor())
+            pre_tags = {Tag.closed("STATUS", run.state)}
+            if run.record is not None:
+                pre_tags.update(
+                    t
+                    for name in self._content_record(conn, run.record).tags
+                    if (t := Tag.parse(name)).prefix != "STATUS"
+                )
+            added = self._guard_tag_add(ref_id, added, pre_tags)
+            plain = [t for t in added if t.prefix != "STATUS"]
+            if run.record is None and (plain or removed):
+                raise BadInput(
+                    f"job id={ref_id} has no thing to tag",
+                    next="tag its parent record instead",
+                )
+            if prio is not None:
+                if run.state in _TERMINAL_STATUSES:
+                    raise BadInput(
+                        f"job id={ref_id} is STATUS:{run.state}; prio orders the "
+                        "claim queue, and a terminal job never claims again",
+                        next="prio= applies to queued/running/waiting jobs",
+                    )
+                if jobrun.prio(conn, [ref_id], prio) != 1:
+                    raise BadInput(
+                        f"job id={ref_id} is STATUS:{run.state}; only queued or yielded jobs can change prio",
+                        next="set prio= when the job returns to the claim queue",
+                    )
+            for index, tag in enumerate(added):
+                if tag.prefix == "STATUS" and tag.value != run.state:
+                    self._write_tag_add(ref_id, tag, pre_tags, conn=conn)
+                    changed = self._run_for_write(conn, ref_id)
+                    if tag.value == CANCEL_REQUESTED and changed.state == CANCELLED:
+                        added[index] = Tag.closed("STATUS", CANCELLED)
+                    elif changed.state != tag.value:
+                        raise BadInput(
+                            f"job id={ref_id} could not change STATUS:{run.state} to STATUS:{tag.value}",
+                            next="request cancellation, or wait for the worker to finish",
+                        )
+            after_add = set(pre_tags)
+            if run.record is not None:
+                if plain:
+                    content.tag(run.record, add=[str(t) for t in plain])
+                    after_add = {
+                        Tag.parse(t)
+                        for t in self._content_record(conn, run.record).tags
+                    }
+                if removed:
+                    content.tag(run.record, remove=[str(t) for t in removed])
+            if any(t.prefix == "STATUS" and t.value == CANCELLED for t in added):
+                jobrun.event(
+                    conn, ref_id, "cancelled", request_actor(), {"by": "agent tag"}
+                )
+            if add and "STATUS:failed" in add:
+                from precis.utils.job_bubble import bubble_job_failure
+
+                bubble_job_failure(self.store, ref_id, conn=conn)
+            reason_s = (reason or "").strip()
+            if reason_s:
+                jobrun.event(
+                    conn, ref_id, "retagged", request_actor(), {"reason": reason_s}
+                )
+        if prio is not None and not add and not remove:
+            return Response(body=f"set prio={prio_display(prio)} on job id={ref_id}")
+        displaced = [
+            (old, tag)
+            for tag in added
+            if tag.namespace == "closed"
+            for old in sorted(pre_tags, key=str)
+            if old.namespace == "closed" and old.prefix == tag.prefix and old != tag
+        ]
+        return Response(
+            body=_tag_response_body(
+                sense=self._sense(),
+                ref_id=ref_id,
+                added=added,
+                removed_ok=[t for t in removed if t in after_add],
+                removed_subsumed=[
+                    t for t in removed if t in pre_tags and t not in after_add
+                ],
+                removed_noop=[
+                    t for t in removed if t not in pre_tags and t not in after_add
+                ],
+                displaced=displaced,
+            )
+        )
+
     def tag(  # type: ignore[override]
         self,
         *,
@@ -5906,6 +6372,14 @@ class JobHandler(NumericRefHandler):
         terminal row never claims again, so the write would be a silent
         no-op."""
         prio = validate_prio(prio)
+        if jobapi.on_run():
+            if isinstance(id, list):
+                return self._tag_batch(
+                    id, add=add, remove=remove, prio=prio, reason=reason, **_kw
+                )
+            return self._tag_run(
+                self._coerce_id(id), add=add, remove=remove, prio=prio, reason=reason
+            )
         # A list ``id=[...]`` falls through to the base tag's batch door,
         # which re-enters this method once per scalar id (with prio).
         if prio is not None and not isinstance(id, list):

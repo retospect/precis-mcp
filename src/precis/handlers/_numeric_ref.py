@@ -4845,7 +4845,12 @@ class NumericRefHandler(Handler):
             ):
                 # Check transitions under the same lock used by worker
                 # dispositions, including verdicts on memory-parked jobs.
-                jobrow_live_outside.lock_status_tag_job(conn, job_id=ref_id)
+                from precis import jobapi
+
+                if jobapi.on_run():
+                    jobapi.hold(conn, ref_id)
+                else:
+                    jobrow_live_outside.lock_status_tag_job(conn, job_id=ref_id)
             pre_tags = set(self.store.tags_for(ref_id, conn=conn))
             parsed_add = self._guard_tag_add(ref_id, parsed_add, pre_tags)
             displaced = [

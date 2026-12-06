@@ -246,6 +246,19 @@ def resolve_wall_seconds(params: dict[str, Any]) -> Any:
     return None
 
 
+def effective_wall_seconds(meta: dict[str, Any]) -> Any:
+    """Include run extensions while keeping the submitted params immutable.
+
+    Callers select this reader for job.run metadata, whose scratch data is
+    projected at the top level. An absent or invalid budget stays absent or
+    invalid; extending a deadline alone does not invent a wall budget.
+    """
+    wall = resolve_wall_seconds(meta.get("params") or {})
+    if isinstance(wall, (int, float)) and not isinstance(wall, bool):
+        return wall + (meta.get("extended_s") or 0)
+    return wall
+
+
 def resolve_sandbox_model() -> str:
     """Model for the container run.
 

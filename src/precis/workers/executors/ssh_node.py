@@ -241,6 +241,10 @@ def _wall_bound_seconds(meta: dict[str, Any], spec: JobTypeSpec | None = None) -
     before it reaches its own configured timeout."""
     resources = (meta.get("params") or {}).get("resources") or {}
     wall = int(resources.get("wall_seconds", 0) or 0)
+    if jobapi.on_run():
+        from precis.workers.job_types.sandbox_run import effective_wall_seconds
+
+        wall = int(effective_wall_seconds(meta) or 0)
     type_cap = (
         math.ceil(spec.wall_seconds())
         if spec is not None and spec.wall_seconds is not None
@@ -1851,9 +1855,7 @@ def _persist_detached_handle(
         if not jobrun.deadline(
             conn,
             ref_id,
-            datetime.fromtimestamp(
-                _deadline_epoch({"params": fresh.params}, spec), UTC
-            ),
+            datetime.fromtimestamp(_deadline_epoch(jobapi.run_meta(fresh), spec), UTC),
             run_state._holder(),
         ):
             return False

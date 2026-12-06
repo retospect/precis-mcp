@@ -868,6 +868,8 @@ def _lease_seconds(meta: dict[str, Any]) -> int:
         # Short and heartbeated: a dead worker's stage is retried quickly.
         return _sandbox_stage.STAGE_LEASE_S
     wall = int(_sandbox_run.resolve_wall_seconds(params) or 0)
+    if jobapi.on_run():
+        wall = int(_sandbox_run.effective_wall_seconds(meta) or 0)
     return max(_LEASE_MARGIN_S, wall + _LEASE_MARGIN_S)
 
 
@@ -950,6 +952,8 @@ def _launch_build(
     # daemon restarts. Re-resolved fresh on every launch instead.
 
     wall_seconds = int(_sandbox_run.resolve_wall_seconds(params) or 0)
+    if jobapi.on_run():
+        wall_seconds = int(_sandbox_run.effective_wall_seconds(meta) or 0)
     image = params.get("image") or _sandbox_run.default_image()
     name = container_name(ref_id)
 
@@ -1089,6 +1093,8 @@ def _launch_run(
         return
 
     wall_seconds = int(_sandbox_run.resolve_wall_seconds(params) or 0)
+    if jobapi.on_run():
+        wall_seconds = int(_sandbox_run.effective_wall_seconds(meta) or 0)
     image = (
         params.get("image") or folder_meta.get("image") or _sandbox_run.default_image()
     )
@@ -1225,6 +1231,8 @@ def _launch_script(
                     p.chmod(0o755 if p.is_dir() else 0o644)
 
     wall_seconds = int(_sandbox_run.resolve_wall_seconds(params) or 0)
+    if jobapi.on_run():
+        wall_seconds = int(_sandbox_run.effective_wall_seconds(meta or {}) or 0)
     image = params.get("image") or _sandbox_run.default_image()
 
     # A leftover container of the same name (crashed prior attempt) would

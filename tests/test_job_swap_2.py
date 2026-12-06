@@ -20,6 +20,7 @@ from precis.testing import jobrun as fixtures
 from precis.testing.content import (
     attention_reads,
     register_type,
+    registry_rows,
     seed_expired_tagging,
 )
 from precis.utils import job_footprint
@@ -525,7 +526,9 @@ class TestRunClaim:
         self, store: Store, job_store_connection: psycopg.Connection[Any]
     ) -> None:
         conn = job_store_connection
-        register_type(conn, type="todo", code="td")
+        # Another test of the session may have committed the toy kind.
+        if "todo" not in registry_rows(conn):
+            register_type(conn, type="todo", code="td")
         parent = bind(conn, actor="worker").put("todo", title="parent")
         run = _mint(
             store,
