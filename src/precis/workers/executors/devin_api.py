@@ -81,7 +81,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 
-from precis import jobapi
+from precis import jobapi, jobrun
 from precis.jobrows import lease as jobrow_lease
 from precis.jobrows.live import agent_side as jobrow_live
 from precis.utils.http import VendorError, VendorUnavailable, with_backoff
@@ -602,9 +602,6 @@ def _launch(
     bucket for the pass counters: ``ok`` / ``failed`` / ``queued``."""
     from precis.workers.job_types import devin_task
 
-    if jobapi.on_run():
-        raise NotImplementedError("devin_api._launch writes deadline")
-
     params = dict(meta.get("params") or {})
     reason = devin_task.params_rejection(params)
     if reason is not None:
@@ -659,12 +656,17 @@ def _launch(
 
     deadline = time.time() + _wall_seconds(meta)
     with store.pool.connection() as conn:
+        if jobapi.on_run() and not jobrun.deadline(
+            conn, ref_id, datetime.fromtimestamp(deadline, UTC), run_state._holder()
+        ):
+            log.info("devin_api: lease of job %d lost mid-launch", ref_id)
+            return _QUEUED
         _set_meta(
             conn,
             ref_id,
             devin_session_id=session_id,
             devin=_devin_meta(session),
-            deadline=deadline,
+            **({} if jobapi.on_run() else {"deadline": deadline}),
         )
         _append_chunk(
             store,

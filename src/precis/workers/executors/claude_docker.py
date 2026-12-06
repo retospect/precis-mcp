@@ -920,8 +920,6 @@ def _launch_build(
 ) -> None:
     """Stage ``/work`` with ``PROMPT.md``, launch a detached claude
     container, record its handle (``mode:build``)."""
-    if jobapi.on_run():
-        raise NotImplementedError("_launch_build cannot set a run deadline")
     model = params.get("model") or _sandbox_run.resolve_sandbox_model()
     if not is_claude_model(model):
         _skip(
@@ -1018,6 +1016,11 @@ def _launch_build(
     container_id = (res.stdout or "").strip()
     deadline = time.time() + wall_seconds
     with store.pool.connection() as conn:
+        if jobapi.on_run() and not jobrun.deadline(
+            conn, ref_id, datetime.fromtimestamp(deadline, UTC), run_state._holder()
+        ):
+            log.info("claude_docker: lease of job %d lost mid-launch", ref_id)
+            return
         _set_meta(
             conn,
             ref_id,
@@ -1025,7 +1028,7 @@ def _launch_build(
             memory_cap=memory,
             container_id=container_id,
             run_host=node or "",
-            deadline=deadline,
+            **({} if jobapi.on_run() else {"deadline": deadline}),
             image=image,
             model=model,
         )
@@ -1056,8 +1059,6 @@ def _launch_run(
     but ignored here regardless of value — design: "mode:run containers
     get no mcp.json ever".
     """
-    if jobapi.on_run():
-        raise NotImplementedError("_launch_run cannot set a run deadline")
     folder_id = int(params["artifact"])
     name = container_name(ref_id)
     work_dir = _work_root() / name
@@ -1125,6 +1126,11 @@ def _launch_run(
     container_id = (res.stdout or "").strip()
     deadline = time.time() + wall_seconds
     with store.pool.connection() as conn:
+        if jobapi.on_run() and not jobrun.deadline(
+            conn, ref_id, datetime.fromtimestamp(deadline, UTC), run_state._holder()
+        ):
+            log.info("claude_docker: lease of job %d lost mid-launch", ref_id)
+            return
         _set_meta(
             conn,
             ref_id,
@@ -1132,7 +1138,7 @@ def _launch_run(
             memory_cap=memory,
             container_id=container_id,
             run_host=node or "",
-            deadline=deadline,
+            **({} if jobapi.on_run() else {"deadline": deadline}),
             image=image,
             run_of_folder_id=folder_id,
         )
@@ -1190,8 +1196,6 @@ def _launch_script(
         staged = _staged_deps(store, ref_id, params, node, meta or {})
         if staged is None:
             return  # requeued behind its stage job, or failed
-        if jobapi.on_run():
-            raise NotImplementedError("_launch_script cannot set a run deadline")
         if work_dir.exists():
             shutil.rmtree(work_dir, ignore_errors=True)
         # ``wheels``/``mcp`` are only mountpoints for read-only binds; ``in``
@@ -1290,6 +1294,11 @@ def _launch_script(
     deadline = time.time() + wall_seconds
     n_deps = len(params.get("deps") or [])
     with store.pool.connection() as conn:
+        if jobapi.on_run() and not jobrun.deadline(
+            conn, ref_id, datetime.fromtimestamp(deadline, UTC), run_state._holder()
+        ):
+            log.info("claude_docker: lease of job %d lost mid-launch", ref_id)
+            return
         _set_meta(
             conn,
             ref_id,
@@ -1297,7 +1306,7 @@ def _launch_script(
             memory_cap=memory,
             container_id=container_id,
             run_host=node or "",
-            deadline=deadline,
+            **({} if jobapi.on_run() else {"deadline": deadline}),
             image=image,
             deps_lock_sha=staged.lock_sha,
             **({"read_mcp_pid": read_mcp_pid} if read_mcp_pid is not None else {}),

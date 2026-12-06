@@ -21,6 +21,8 @@ eligibility predicate also serves caller-ranked locking and take.
 Duplicate ids in lock are returned once, in first occurrence order. Reclaim
 events prefer lease-expired when both expiry and a changed boot apply. Holder
 identity is retained on terminal runs, and reservations require explicit release.
+Deadline writes with a holder require that exact claim; without a holder they
+accept any live run so a caller can extend work across claim transitions.
 Sweep leaves a thing and its runs until all its runs fit the selected batch.
 It locks the thing before checking membership so a new retry cannot race purge.
 
@@ -292,6 +294,21 @@ def renew(connection: Connection[Any], run: int, h: Holder, lease: timedelta) ->
             connection,
             f"SELECT job.renew(%s, {_HOLDER}, %s)",
             (run, *_holder(h), lease),
+        )
+    )
+
+
+def deadline(
+    connection: Connection[Any], run: int, at: datetime, h: Holder | None = None
+) -> bool:
+    """Set a live run's deadline, optionally requiring its exact holder."""
+    if h is None:
+        return bool(_scalar(connection, "SELECT job.deadline(%s, %s)", (run, at)))
+    return bool(
+        _scalar(
+            connection,
+            f"SELECT job.deadline(%s, %s, {_HOLDER})",
+            (run, at, *_holder(h)),
         )
     )
 

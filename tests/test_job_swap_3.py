@@ -561,53 +561,189 @@ def test_stage_reads_the_newest_run_and_pending_state(
 
 
 @pytest.mark.parametrize("mode", ["build", "run", "script"])
-def test_docker_deadline_writer_refuses_before_launch(
+@pytest.mark.parametrize("owns_run", [False, True])
+def test_docker_launch_stamps_deadline(
     store: Store,
+    job_store_connection: psycopg.Connection[Any],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     mode: str,
+    owns_run: bool,
 ) -> None:
+    conn = job_store_connection
+    _spec(monkeypatch)
+    params = {
+        "prompt": "test",
+        "code": "pass",
+        "artifact": 1,
+        "model": "claude-sonnet-4-5",
+        "resources": {"wall_seconds": 120},
+    }
+    run = _mint(store, conn, "claude_docker", params=params)
+    assert jobrun.take(conn, run.id, HOLDER, timedelta(minutes=5))
+    conn.commit()
+    if not owns_run:
+        monkeypatch.setattr(
+            run_state,
+            "_holder",
+            lambda: Holder(HOLDER.host, HOLDER.process, "stale-boot"),
+        )
+    monkeypatch.setattr(claude_docker.time, "time", lambda: PAST.timestamp())
     monkeypatch.setattr(claude_docker, "_podman", _forbid)
+    monkeypatch.setattr(claude_docker, "_podman_bin", lambda: "podman")
+    monkeypatch.setattr(claude_docker, "_reap", lambda _: None)
+    launch = Mock(return_value=SimpleNamespace(returncode=0, stdout="container-id"))
+    monkeypatch.setattr(claude_docker.subprocess, "run", launch)
     monkeypatch.setattr(
         claude_docker,
         "_staged_deps",
         lambda *a, **k: _sandbox_script.StagedDeps("", "test-lock", tmp_path, True),
     )
-    with pytest.raises(NotImplementedError, match="deadline"):
-        if mode == "build":
-            claude_docker._launch_build(store, 1, {}, HOLDER.host, {})
-        elif mode == "run":
-            claude_docker._launch_run(store, 1, {}, HOLDER.host, {})
-        else:
-            claude_docker._launch_script(
-                store, 1, {"code": "pass"}, HOLDER.host, meta={}
-            )
+    monkeypatch.setattr(
+        _sandbox_harvest,
+        "stage_run_artifact",
+        lambda *a, **k: {"run_recipe": {"cmd": "true"}},
+    )
+    meta = jobapi.run_meta(run)
+    if mode == "build":
+        claude_docker._launch_build(store, run.id, params, HOLDER.host, meta)
+    elif mode == "run":
+        claude_docker._launch_run(store, run.id, params, HOLDER.host, meta)
+    else:
+        claude_docker._launch_script(store, run.id, params, HOLDER.host, meta=meta)
+    launch.assert_called_once()
+    launched = _get(conn, run.id)
+    assert launched.deadline == (PAST + timedelta(seconds=120) if owns_run else None)
+    assert "deadline" not in (launched.data or {})
+    if owns_run:
+        assert launched.data["container_id"] == "container-id"
+    else:
+        assert launched.data == run.data
 
 
-def test_devin_deadline_writer_refuses_before_remote_create(store: Store) -> None:
-    with pytest.raises(NotImplementedError, match="deadline"):
-        devin_api._launch(
-            store, 1, {"params": {"prompt": "test"}}, _SessionAPI(), "test-org"
-        )
-
-
-def test_ssh_deadline_writer_refuses_before_submit(
+@pytest.mark.parametrize("owns_run", [False, True])
+def test_devin_launch_stamps_deadline(
     store: Store,
     job_store_connection: psycopg.Connection[Any],
     monkeypatch: pytest.MonkeyPatch,
+    owns_run: bool,
 ) -> None:
     conn = job_store_connection
-    spec = _spec(monkeypatch, submit=_forbid, poll=_forbid)
-    run = _mint(store, conn, "ssh_node")
+    _spec(monkeypatch)
+    run = _mint(
+        store,
+        conn,
+        "devin_api",
+        params={"prompt": "test", "resources": {"wall_seconds": 120}},
+    )
+    assert jobrun.take(conn, run.id, HOLDER, timedelta(minutes=5))
+    conn.commit()
+    if not owns_run:
+        monkeypatch.setattr(
+            run_state,
+            "_holder",
+            lambda: Holder(HOLDER.host, HOLDER.process, "stale-boot"),
+        )
+    monkeypatch.setattr(devin_api.time, "time", lambda: PAST.timestamp())
+    api = Mock(spec=_SessionAPI)
+    api.create_session.return_value = {"session_id": "stub-session"}
+    assert devin_api._launch(store, run.id, jobapi.run_meta(run), api, "test-org") == (
+        "ok" if owns_run else "queued"
+    )
+    api.create_session.assert_called_once()
+    launched = _get(conn, run.id)
+    assert launched.deadline == (PAST + timedelta(seconds=120) if owns_run else None)
+    assert "deadline" not in (launched.data or {})
+    if owns_run:
+        assert launched.data["devin_session_id"] == "stub-session"
+    else:
+        assert launched.data == run.data
+
+
+@pytest.mark.parametrize("owns_run", [False, True])
+def test_ssh_submit_stamps_deadline(
+    store: Store,
+    job_store_connection: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+    owns_run: bool,
+) -> None:
+    conn = job_store_connection
+    handle = {"not_before": "later"}
+    submit = Mock(return_value=handle)
+    _spec(monkeypatch, submit=submit, poll=_forbid)
+    run = _mint(
+        store,
+        conn,
+        "ssh_node",
+        params={"resources": {"wall_seconds": 120}},
+    )
     assert jobrun.take(conn, run.id, HOLDER, timedelta(minutes=5))
     conn.commit()
     ctx = claude_inproc._build_dispatch_context(
         store, run.id, "test", jobapi.run_meta(run)
     )
-    with pytest.raises(NotImplementedError, match="deadline"):
-        ssh_node._run_one(ctx)
-    with pytest.raises(NotImplementedError, match="deadline"):
-        ssh_node._cancel_unverifiable(ctx, spec, {}, "missing-identity")
+    dropped = Mock()
+    monkeypatch.setattr(ssh_node, "_drop_gone_job", dropped)
+    if not owns_run:
+        monkeypatch.setattr(
+            run_state,
+            "_holder",
+            lambda: Holder(HOLDER.host, HOLDER.process, "stale-boot"),
+        )
+    monkeypatch.setattr(ssh_node.time, "time", lambda: PAST.timestamp())
+    assert not ssh_node._run_one(ctx)
+    submit.assert_called_once()
+    launched = _get(conn, run.id)
+    expected = PAST + timedelta(seconds=120 + ssh_node._LEASE_MARGIN_S)
+    assert launched.deadline == (expected if owns_run else None)
+    if owns_run:
+        assert launched.handle == handle and launched.handle_open
+    else:
+        assert launched.handle is None and not launched.handle_open
+    assert dropped.call_count == int(not owns_run)
+    assert "deadline" not in launched.data
+
+
+@pytest.mark.parametrize("owns_run", [False, True])
+@pytest.mark.parametrize("following", [False, True])
+def test_ssh_cancel_follow_stamps_missing_deadline(
+    store: Store,
+    job_store_connection: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+    owns_run: bool,
+    following: bool,
+) -> None:
+    conn = job_store_connection
+    poll = Mock(return_value=False)
+    spec = _spec(monkeypatch, poll=poll)
+    run = _mint(
+        store,
+        conn,
+        "ssh_node",
+        params={"resources": {"wall_seconds": 120}},
+    )
+    assert jobrun.take(conn, run.id, HOLDER, timedelta(minutes=5))
+    assert jobrun.cancel(conn, run.id) == "cancel_requested"
+    if following:
+        assert jobrun.data_put(conn, run.id, {"cancel_follow": "missing-identity"})
+    conn.commit()
+    ctx = claude_inproc._build_dispatch_context(
+        store, run.id, "test", ssh_node._run_meta(_get(conn, run.id))
+    )
+    if not owns_run:
+        monkeypatch.setattr(
+            run_state,
+            "_holder",
+            lambda: Holder(HOLDER.host, HOLDER.process, "stale-boot"),
+        )
+    monkeypatch.setattr(ssh_node.time, "time", lambda: PAST.timestamp())
+    assert not ssh_node._cancel_unverifiable(ctx, spec, {}, "missing-identity")
+    followed = _get(conn, run.id)
+    assert followed.state == "cancel_requested"
+    expected = PAST + timedelta(seconds=120 + ssh_node._LEASE_MARGIN_S)
+    assert followed.deadline == (expected if owns_run else None)
+    assert "deadline" not in (followed.data or {})
+    assert poll.call_count == int(owns_run)
 
 
 def test_harvest_attaches_artifact_and_updates_run_and_core_parent(

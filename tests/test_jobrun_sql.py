@@ -95,6 +95,97 @@ def _ids(runs: list[api.Run]) -> list[int]:
     return [run.id for run in runs]
 
 
+@pytest.mark.parametrize("cancel_requested", [False, True])
+def test_deadline_holder_changes_only_the_deadline(
+    job_connection: psycopg.Connection[Any], cancel_requested: bool
+) -> None:
+    number, _ = _running(job_connection)
+    if cancel_requested:
+        assert api.cancel(job_connection, number) == "cancel_requested"
+    before = _row(job_connection, number)
+    assert api.deadline(job_connection, number, FUTURE, HOLDER)
+    run = api.get(job_connection, number)
+    assert run is not None and run.deadline == FUTURE
+    after = _row(job_connection, number)
+    before["deadline"] = after["deadline"]
+    assert after == before
+    assert api.deadline(job_connection, number, PAST, HOLDER)
+    run = api.get(job_connection, number)
+    assert run is not None and run.deadline == PAST
+
+
+@pytest.mark.parametrize("holder", [OTHER, RESTARTED])
+def test_deadline_refuses_another_holder(
+    job_connection: psycopg.Connection[Any], holder: Holder
+) -> None:
+    number, _ = _running(job_connection, deadline=FUTURE)
+    before = _row(job_connection, number)
+    assert not api.deadline(job_connection, number, PAST, holder)
+    assert _row(job_connection, number) == before
+
+
+def test_deadline_cannot_overwrite_the_next_holders_deadline(
+    job_connection: psycopg.Connection[Any],
+) -> None:
+    number, _ = _running(job_connection)
+    assert api.yield_run(job_connection, number, HOLDER)
+    assert api.take(job_connection, number, OTHER, LEASE) is not None
+    assert api.deadline(job_connection, number, FUTURE, OTHER)
+    before = _row(job_connection, number)
+    assert not api.deadline(job_connection, number, PAST, HOLDER)
+    assert _row(job_connection, number) == before
+
+
+@pytest.mark.parametrize("state", api.LIVE)
+def test_deadline_without_holder_accepts_every_live_state(
+    job_connection: psycopg.Connection[Any], state: str
+) -> None:
+    number = _put(job_connection)
+    if state != "queued":
+        assert api.take(job_connection, number, HOLDER, LEASE) is not None
+        if state == "yielded":
+            assert api.yield_run(job_connection, number, HOLDER)
+        elif state in WAITING:
+            assert api.wait(job_connection, number, HOLDER, state)
+        elif state == "cancel_requested":
+            assert api.cancel(job_connection, number) == state
+    assert api.deadline(job_connection, number, FUTURE)
+    run = api.get(job_connection, number)
+    assert run is not None and run.state == state and run.deadline == FUTURE
+    if state not in ("running", "cancel_requested"):
+        before = _row(job_connection, number)
+        assert not api.deadline(job_connection, number, PAST, HOLDER)
+        assert _row(job_connection, number) == before
+
+
+@pytest.mark.parametrize("state", TERMINAL)
+@pytest.mark.parametrize("holder", [None, HOLDER])
+def test_deadline_leaves_terminal_and_missing_runs_unchanged(
+    job_connection: psycopg.Connection[Any], state: str, holder: Holder | None
+) -> None:
+    number, _ = _running(job_connection, deadline=FUTURE)
+    assert api.finish(job_connection, number, HOLDER, state)
+    before = _row(job_connection, number)
+    assert not api.deadline(job_connection, number, PAST, holder)
+    assert _row(job_connection, number) == before
+    assert not api.deadline(job_connection, -1, PAST, holder)
+
+
+@pytest.mark.parametrize("holder", [None, HOLDER])
+def test_deadline_requires_a_nonnull_timestamp(
+    job_connection: psycopg.Connection[Any], holder: Holder | None
+) -> None:
+    number, _ = _running(job_connection, deadline=FUTURE)
+    before = _row(job_connection, number)
+    at: Any = None
+    with (
+        pytest.raises(psycopg.Error, match="Pass a nonnull timestamp with time zone"),
+        job_connection.transaction(),
+    ):
+        api.deadline(job_connection, number, at, holder)
+    assert _row(job_connection, number) == before
+
+
 def test_the_module_applies_after_core_on_an_empty_database(
     job_database: _Database,
 ) -> None:

@@ -1204,18 +1204,26 @@ def _cancel_unverifiable(
     deadline = meta.get("deadline")
     writes: dict[str, Any] = {}
     if deadline is None:
-        if jobapi.on_run():
-            raise NotImplementedError(
-                "ssh_node._cancel_unverifiable cannot write a run deadline"
-            )
         # Keep the bound the submit stamp leaves — the compute's nominal
         # wall, and the baseline the overdue note below reads.
         deadline = now + _wall_bound_seconds(meta, spec)
-        writes["deadline"] = deadline
+        if not jobapi.on_run():
+            writes["deadline"] = deadline
     if not meta.get("cancel_follow"):
         writes["cancel_follow"] = reason
-    if writes:
+    if writes or (jobapi.on_run() and meta.get("deadline") is None):
         with store.pool.connection() as conn:
+            if jobapi.on_run() and meta.get("deadline") is None:
+                if not jobrun.deadline(
+                    conn,
+                    ref_id,
+                    datetime.fromtimestamp(deadline, UTC),
+                    run_state._holder(),
+                ):
+                    log.info(
+                        "ssh_node: lease of job %d lost during cancel follow", ref_id
+                    )
+                    return False
             _set_meta(conn, ref_id, **writes)
             _append_chunk(
                 store,
@@ -1833,14 +1841,22 @@ def _persist_detached_handle(
     snapshot and this stamp is already priced in — and one landing after
     bumps the stamped deadline itself. Returns False when the run is gone;
     a superseded submit attempt still leaves the newer attempt alone.
-    On runs, handle persistence retains the deadline owned by the mint;
-    fresh detached submits are refused before launching their compute."""
+    On runs, the deadline and handle are stored under the same holder check."""
     fresh = jobapi.hold(conn, ref_id)
     if fresh is None:
         return False
     if (fresh.data or {}).get("submit_attempt") != meta.get("submit_attempt"):
         return True
     if jobapi.on_run():
+        if not jobrun.deadline(
+            conn,
+            ref_id,
+            datetime.fromtimestamp(
+                _deadline_epoch({"params": fresh.params}, spec), UTC
+            ),
+            run_state._holder(),
+        ):
+            return False
         if not jobrun.handle_set(conn, ref_id, run_state._holder(), handle):
             return False
         _set_meta(
@@ -2034,10 +2050,6 @@ def _run_one(ctx: DispatchContext) -> bool:
             return False
 
     if spec.submit is not None and spec.poll is not None:
-        if jobapi.on_run():
-            raise NotImplementedError(
-                "ssh_node._run_one cannot write a detached submit deadline"
-            )
         # gr191673: commit a submit-INTENT marker before launching the
         # detached compute. A worker crash between ``submit()`` and the
         # handle-persist tx below leaves STATUS:running with no
