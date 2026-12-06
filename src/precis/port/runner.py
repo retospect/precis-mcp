@@ -294,12 +294,14 @@ class Runner:
                             if not cursor.nextset():
                                 break
                         for name, query in source.checks:
-                            if (
-                                connection.execute(query, prepare=False).fetchone()
-                                is not None
-                            ):
+                            witnesses = connection.execute(
+                                query, prepare=False
+                            ).fetchmany(10)
+                            if witnesses:
                                 raise PortError(
-                                    f"Step {source.step:02d} failed check {name} and was rolled back. Repair the source data or pending SQL and retry this step."
+                                    f"Step {source.step:02d} failed check {name} and was rolled back. "
+                                    f"First affected rows (up to 10): {witnesses!r}. "
+                                    "Repair the source data or pending SQL and retry this step."
                                 )
                         reports = connection.execute(
                             source.report, prepare=False

@@ -86,8 +86,9 @@ bypass.
 
 `precis.port` copies a stopped 9.0 installation into dispatch `core` tables.
 `precis port check|run|status` drives numbered, checksummed SQL transactions;
-the `port` schema records progress and maps old piece ids. The source tables
-stay untouched. This command does not switch existing readers or writers.
+the `port` schema records progress and maps old piece, link and tag ids.
+The source tables stay untouched. This command does not switch existing readers or writers.
+Column dispositions and copy checks are in [port copy](reference/port-copy.md).
 
 `get {"path": "schema/get"}` browses the deployed public catalog. Relation definitions
 link both directions of foreign keys. Separate views report aggregate

@@ -1,0 +1,434 @@
+"""Tags become named things and taggings retain namespace rules and expiry."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+import pytest
+
+from precis.port.runner import PortError, Runner
+from tests.test_port_copy import (
+    _connect,
+    _rows,
+    _run,
+    _snapshot,
+)
+from tests.test_port_copy import copy_database as copy_database
+from tests.test_port_copy import old_database as old_database
+
+pytestmark = pytest.mark.db
+
+
+@pytest.fixture
+def tagged_database(old_database: str) -> str:
+    with _connect(old_database) as connection, connection.transaction():
+        connection.execute(
+            "INSERT INTO tags (tag_id, namespace, value, created_at) VALUES "
+            "(1200, 'OPEN', 'topic:copy', '2026-01-01T00:00:00Z'), "
+            "(1201, 'FLAG', 'copy-flag', '2026-01-01T00:00:00Z'), "
+            "(1202, 'STATUS', 'doing', '2026-01-01T00:00:00Z'), "
+            "(1203, 'STATUS', 'blocked', '2026-01-01T00:00:00Z'), "
+            "(1204, 'OPEN', 'ask-user:see-chunk-8', '2026-01-01T00:00:00Z'), "
+            "(1205, 'OPEN', 'topic:other', '2026-01-01T00:00:00Z'), "
+            "(1206, 'OPEN', 'alert-state:open', '2026-01-01T00:00:00Z'), "
+            "(1207, 'OPEN', 'alert-state:resolved', '2026-01-01T00:00:00Z'), "
+            "(1208, 'PRIO', 'high', '2026-01-01T00:00:00Z'), "
+            "(1209, 'OPEN', 'copy-merged', '2026-01-01T00:00:00Z'), "
+            "(1210, 'FLAG', 'copy-merged', '2026-01-02T00:00:00Z')"
+        )
+        connection.execute(
+            "INSERT INTO ref_tags "
+            "(ref_id, tag_id, set_by, created_at, expires_at) VALUES "
+            "(1100, 1200, 'fixture-author', '2026-02-01T00:00:00Z', NULL), "
+            "(1100, 1205, 'fixture-author', '2026-02-02T00:00:00Z', NULL), "
+            "(1101, 1200, 'fixture-author', '2026-02-01T00:00:00Z', '2035-01-01T00:00:00Z'), "
+            "(1101, 1202, 'fixture-author', '2026-03-01T00:00:00Z', NULL), "
+            "(1101, 1203, 'fixture-author', '2026-04-01T00:00:00Z', NULL), "
+            "(1102, 1204, 'fixture-author', '2026-03-01T00:00:00Z', NULL), "
+            "(1102, 1208, 'fixture-author', '2026-03-01T00:00:00Z', NULL), "
+            "(1105, 1206, 'fixture-author', '2026-03-01T00:00:00Z', NULL), "
+            "(1105, 1207, 'fixture-author', '2026-04-01T00:00:00Z', NULL), "
+            "(1100, 1209, 'fixture-author', '2026-03-01T00:00:00Z', NULL), "
+            "(1100, 1210, 'fixture-author', '2026-04-01T00:00:00Z', NULL), "
+            "(900, 1200, 'fixture-author', '2026-02-01T00:00:00Z', NULL)"
+        )
+        connection.execute(
+            "UPDATE ref_tags SET principal = 'copy-principal' "
+            "WHERE ref_id = 1101 AND tag_id = 1200"
+        )
+        connection.execute(
+            "INSERT INTO chunk_tags (chunk_id, tag_id, set_by, created_at) VALUES "
+            "(1100, 1200, 'fixture-author', '2026-02-01T00:00:00Z'), "
+            "(202, 1201, 'fixture-author', '2026-02-01T00:00:00Z'), "
+            "(211, 1201, 'fixture-author', '2026-02-01T00:00:00Z'), "
+            "(914, 1200, 'fixture-author', '2026-02-01T00:00:00Z')"
+        )
+        connection.execute(
+            "INSERT INTO chunks (chunk_id, ref_id, ord, chunk_kind, text, created_at) "
+            "VALUES (1250, 1102, 8, 'tag_overflow', "
+            "'ask-user: Which source should be used?', '2026-03-01T00:00:00Z')"
+        )
+        connection.execute(
+            "UPDATE refs SET prio = CASE ref_id WHEN 1102 THEN 3 ELSE 8 END "
+            "WHERE ref_id IN (1102, 1104)"
+        )
+        connection.execute(
+            "INSERT INTO refs (ref_id, kind, title, prio, created_at, updated_at) "
+            "VALUES (1251, 'quest', 'Prioritized quest', 5, "
+            "'2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
+        )
+        connection.execute(
+            "INSERT INTO tag_embeddings (namespace, value, embedder) "
+            "VALUES ('OPEN', 'topic:embedding-only', 'bge-m3')"
+        )
+    return old_database
+
+
+def test_a_tag_is_a_live_thing_under_its_namespace_thing(
+    tagged_database: str,
+) -> None:
+    _run(tagged_database)
+    assert _rows(
+        tagged_database,
+        "SELECT t.type, t.root, t.title, t.version, t.retired_at, "
+        "n.type AS namespace_type, n.title AS namespace_title, n.parent, n.data "
+        "FROM core.alias a JOIN core.record t ON t.id = a.record "
+        "JOIN core.record n ON n.id = t.parent "
+        "WHERE a.scheme = 'tag' AND a.value = 'topic:copy'",
+    ) == [
+        {
+            "type": "tag",
+            "root": None,
+            "title": "copy",
+            "version": False,
+            "retired_at": None,
+            "namespace_type": "tag",
+            "namespace_title": "topic",
+            "parent": None,
+            "data": {"single": False},
+        }
+    ]
+    assert _rows(
+        tagged_database,
+        "SELECT n.id FROM core.alias a JOIN core.record t ON t.id = a.record "
+        "JOIN core.record n ON n.id = t.parent "
+        "JOIN core.alias na ON na.record = n.id "
+        "WHERE a.scheme = 'tag' AND a.value = 'topic:copy' "
+        "AND na.scheme = 'tag' AND na.value = 'topic:'",
+    )
+
+
+def test_a_tag_on_a_thing_keeps_its_actor_and_creation_time(
+    tagged_database: str,
+) -> None:
+    _run(tagged_database)
+    assert _rows(
+        tagged_database,
+        "SELECT t.record, t.namespace, t.single, t.set_by, t.created_at "
+        "FROM core.tagging t JOIN core.alias a ON a.record = t.tag "
+        "WHERE a.scheme = 'tag' AND a.value = 'topic:copy' AND t.record = 1100",
+    ) == [
+        {
+            "record": 1100,
+            "namespace": "topic",
+            "single": False,
+            "set_by": "fixture-author",
+            "created_at": datetime(2026, 2, 1, tzinfo=UTC),
+        }
+    ]
+
+
+def test_a_tag_on_a_piece_uses_the_new_piece_id(tagged_database: str) -> None:
+    _run(tagged_database)
+    target = _rows(
+        tagged_database, "SELECT new_id FROM port.piece WHERE old_id = 1100"
+    )[0]["new_id"]
+    assert target != 1100
+    assert _rows(
+        tagged_database,
+        "SELECT record FROM core.tagging t JOIN port.tag p ON p.new_id = t.tag "
+        "WHERE p.old_id = 1200 AND record = %s",
+        (target,),
+    ) == [{"record": target}]
+
+
+def test_a_folded_body_tag_lands_on_the_owning_thing(tagged_database: str) -> None:
+    _run(tagged_database)
+    assert _rows(
+        tagged_database,
+        "SELECT record FROM core.tagging t JOIN port.tag p ON p.new_id = t.tag "
+        "WHERE p.old_id = 1201 AND record = 1101",
+    ) == [{"record": 1101}]
+
+
+def test_a_superseded_piece_tag_lands_on_its_terminal_successor(
+    tagged_database: str,
+) -> None:
+    _run(tagged_database)
+    assert _rows(
+        tagged_database,
+        "SELECT record FROM core.tagging t JOIN port.tag p ON p.new_id = t.tag "
+        "WHERE p.old_id = 1201 AND record = 200",
+    ) == [{"record": 200}]
+
+
+def test_a_tagging_keeps_its_expiry(tagged_database: str) -> None:
+    _run(tagged_database)
+    assert _rows(
+        tagged_database,
+        "SELECT expires_at FROM core.tagging t JOIN port.tag p ON p.new_id = t.tag "
+        "WHERE p.old_id = 1200 AND record = 1101",
+    ) == [{"expires_at": datetime(2035, 1, 1, tzinfo=UTC)}]
+
+
+def test_a_tagging_principal_becomes_its_registered_actor(
+    tagged_database: str,
+) -> None:
+    _run(tagged_database)
+    assert _rows(
+        tagged_database,
+        "SELECT t.set_by FROM core.tagging t JOIN port.tag p ON p.new_id = t.tag "
+        "JOIN core.actor a ON a.slug = t.set_by "
+        "WHERE p.old_id = 1200 AND record = 1101",
+    ) == [{"set_by": "copy-principal"}]
+
+
+def test_the_latest_tag_wins_in_a_single_valued_closed_namespace(
+    tagged_database: str,
+) -> None:
+    _run(tagged_database)
+    assert _rows(
+        tagged_database,
+        "SELECT a.value, t.single FROM core.tagging t "
+        "JOIN core.alias a ON a.record = t.tag AND a.scheme = 'tag' "
+        "WHERE t.record = 1101 AND t.namespace = 'STATUS'",
+    ) == [{"value": "STATUS:blocked", "single": True}]
+
+
+def test_an_uppercase_axis_keeps_every_value_a_record_carries(
+    tagged_database: str,
+) -> None:
+    with _connect(tagged_database) as connection, connection.transaction():
+        connection.execute(
+            "INSERT INTO tags (tag_id, namespace, value, created_at) VALUES "
+            "(1220, 'MATERIAL', 'mof', '2026-01-01T00:00:00Z'), "
+            "(1221, 'MATERIAL', 'metal', '2026-01-01T00:00:00Z')"
+        )
+        connection.execute(
+            "INSERT INTO ref_tags (ref_id, tag_id, set_by, created_at) VALUES "
+            "(1100, 1220, 'fixture-author', '2026-02-01T00:00:00Z'), "
+            "(1100, 1221, 'fixture-author', '2026-03-01T00:00:00Z')"
+        )
+    _run(tagged_database)
+    assert _rows(
+        tagged_database,
+        "SELECT a.value, t.single FROM core.tagging t "
+        "JOIN core.alias a ON a.record = t.tag AND a.scheme = 'tag' "
+        "WHERE t.record = 1100 AND t.namespace = 'MATERIAL' ORDER BY a.value",
+    ) == [
+        {"value": "MATERIAL:metal", "single": False},
+        {"value": "MATERIAL:mof", "single": False},
+    ]
+
+
+def test_distinct_values_coexist_in_an_open_namespace(tagged_database: str) -> None:
+    _run(tagged_database)
+    assert _rows(
+        tagged_database,
+        "SELECT a.value FROM core.tagging t "
+        "JOIN core.alias a ON a.record = t.tag AND a.scheme = 'tag' "
+        "WHERE t.record = 1100 AND t.namespace = 'topic' ORDER BY a.value",
+    ) == [{"value": "topic:copy"}, {"value": "topic:other"}]
+
+
+def test_the_alert_state_namespace_remains_single_valued(
+    tagged_database: str,
+) -> None:
+    _run(tagged_database)
+    assert _rows(
+        tagged_database,
+        "SELECT a.value, t.single FROM core.tagging t "
+        "JOIN core.alias a ON a.record = t.tag AND a.scheme = 'tag' "
+        "WHERE t.record = 1105 AND t.namespace = 'alert-state'",
+    ) == [{"value": "alert-state:resolved", "single": True}]
+
+
+def test_a_bare_flag_has_no_namespace_parent(tagged_database: str) -> None:
+    _run(tagged_database)
+    assert _rows(
+        tagged_database,
+        "SELECT r.title, r.parent FROM core.record r "
+        "JOIN core.alias a ON a.record = r.id "
+        "WHERE a.scheme = 'tag' AND a.value = 'copy-flag'",
+    ) == [{"title": "copy-flag", "parent": None}]
+
+
+def test_equivalent_open_and_flag_tags_share_one_target_and_one_tagging(
+    tagged_database: str,
+) -> None:
+    _run(tagged_database)
+    mapping = _rows(
+        tagged_database,
+        "SELECT old_id, new_id FROM port.tag WHERE old_id IN (1209, 1210) ORDER BY old_id",
+    )
+    assert len(mapping) == 2
+    assert mapping[0]["new_id"] == mapping[1]["new_id"]
+    assert _rows(
+        tagged_database,
+        "SELECT count(*) AS n FROM core.tagging WHERE record = 1100 AND tag = %s",
+        (mapping[0]["new_id"],),
+    ) == [{"n": 1}]
+
+
+def test_a_redirected_yield_tag_keeps_its_copied_overflow_target(
+    tagged_database: str,
+) -> None:
+    _run(tagged_database)
+    assert _rows(
+        tagged_database,
+        "SELECT a.value, c.text FROM core.tagging t "
+        "JOIN core.alias a ON a.record = t.tag AND a.scheme = 'tag' "
+        "JOIN port.piece p ON p.old_id = 1250 "
+        "JOIN core.record c ON c.id = p.new_id "
+        "WHERE t.record = 1102 AND a.value = 'ask-user:see-chunk-8' AND c.root = t.record",
+    ) == [
+        {
+            "value": "ask-user:see-chunk-8",
+            "text": "ask-user: Which source should be used?",
+        }
+    ]
+
+
+@pytest.mark.parametrize("record, priority", [(1102, "3"), (1104, "8"), (1251, "5")])
+def test_workflow_priority_is_a_single_numeric_tag_from_the_priority_column(
+    tagged_database: str, record: int, priority: str
+) -> None:
+    _run(tagged_database)
+    assert _rows(
+        tagged_database,
+        "SELECT a.value, t.single FROM core.tagging t "
+        "JOIN core.alias a ON a.record = t.tag AND a.scheme = 'tag' "
+        "WHERE t.record = %s AND t.namespace = 'PRIO'",
+        (record,),
+    ) == [{"value": f"PRIO:{priority}", "single": True}]
+
+
+def test_a_tag_embedding_without_a_tag_row_still_gets_a_named_tag_record(
+    tagged_database: str,
+) -> None:
+    _run(tagged_database)
+    assert _rows(
+        tagged_database,
+        "SELECT r.type, r.title FROM core.alias a JOIN core.record r ON r.id = a.record "
+        "WHERE a.scheme = 'tag' AND a.value = 'topic:embedding-only'",
+    ) == [{"type": "tag", "title": "embedding-only"}]
+
+
+def test_every_old_tag_maps_to_a_new_record_above_the_old_sequence_floor(
+    tagged_database: str,
+) -> None:
+    _run(tagged_database)
+    assert not _rows(
+        tagged_database,
+        "SELECT t.tag_id FROM tags t LEFT JOIN port.tag p ON p.old_id = t.tag_id "
+        "LEFT JOIN core.record r ON r.id = p.new_id "
+        "WHERE p.old_id IS NULL OR r.type <> 'tag' OR r.id <= 6000",
+    )
+    assert _rows(tagged_database, "SELECT count(*) AS n FROM port.tag") == _rows(
+        tagged_database, "SELECT count(*) AS n FROM tags"
+    )
+
+
+def test_an_old_tag_handle_resolves_to_its_new_tag_record(
+    tagged_database: str,
+) -> None:
+    _run(tagged_database)
+    assert _rows(
+        tagged_database,
+        "SELECT record FROM core.alias WHERE scheme = 'handle' AND value = 'tg1200'",
+    ) == _rows(
+        tagged_database,
+        "SELECT new_id AS record FROM port.tag WHERE old_id = 1200",
+    )
+
+
+def test_a_tag_name_with_multiple_colons_stops_and_rolls_back_the_tag_step(
+    tagged_database: str,
+) -> None:
+    with _connect(tagged_database) as connection:
+        connection.execute(
+            "INSERT INTO tags (tag_id, namespace, value) "
+            "VALUES (1300, 'OPEN', 'topic:copy:detail')"
+        )
+    with pytest.raises(PortError, match="tag_names"):
+        _run(tagged_database)
+    assert not _rows(tagged_database, "SELECT step FROM port.step WHERE step = 6")
+    assert not _rows(tagged_database, "SELECT record FROM core.tagging")
+
+
+def test_an_existing_name_in_the_tag_scheme_cannot_be_silently_repointed(
+    tagged_database: str,
+) -> None:
+    with _connect(tagged_database) as connection:
+        connection.execute(
+            "INSERT INTO ref_identifiers (id_kind, id_value, ref_id) "
+            "VALUES ('tag', 'topic:copy', 1100)"
+        )
+    with pytest.raises(PortError, match="collisions") as refused:
+        _run(tagged_database)
+    assert "topic:copy" in str(refused.value)
+    assert not _rows(tagged_database, "SELECT step FROM port.step WHERE step = 6")
+    assert _rows(
+        tagged_database,
+        "SELECT record FROM core.alias WHERE scheme = 'tag' AND value = 'topic:copy'",
+    ) == [{"record": 1100}]
+
+
+def test_an_old_tag_handle_cannot_take_a_name_owned_by_another_record(
+    tagged_database: str,
+) -> None:
+    with _connect(tagged_database) as connection:
+        connection.execute("UPDATE refs SET handle = 'tg1200' WHERE ref_id = 1100")
+    with pytest.raises(PortError, match="handle_collisions") as refused:
+        _run(tagged_database)
+    assert "tg1200" in str(refused.value)
+    assert not _rows(tagged_database, "SELECT step FROM port.step WHERE step = 6")
+    assert _rows(
+        tagged_database,
+        "SELECT record FROM core.alias WHERE scheme = 'handle' AND value = 'tg1200'",
+    ) == [{"record": 1100}]
+
+
+def test_taggings_of_jobs_and_skipped_pieces_are_left_out(
+    tagged_database: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _run(tagged_database)
+    assert not _rows(
+        tagged_database, "SELECT record FROM core.tagging WHERE record IN (900, 914)"
+    )
+    output = capsys.readouterr().out
+    assert "06 omitted taggings thing: 1" in output
+    assert "06 omitted taggings piece: 1" in output
+
+
+def test_every_tag_check_returns_no_rows_after_the_tag_step(
+    tagged_database: str,
+) -> None:
+    runner = Runner()
+    for number in range(1, 7):
+        runner.run(tagged_database, step=number)
+    for name, query in runner.steps[5].checks:
+        assert _rows(tagged_database, query) == [], name
+
+
+def test_copying_tags_leaves_all_old_tables_unchanged(tagged_database: str) -> None:
+    before = _snapshot(tagged_database)
+    _run(tagged_database)
+    assert _snapshot(tagged_database) == before
+
+
+def test_copying_tags_twice_does_nothing_the_second_time(tagged_database: str) -> None:
+    _run(tagged_database)
+    before = _snapshot(tagged_database, ("public", "core", "port"))
+    assert Runner().run(tagged_database) == []
+    assert _snapshot(tagged_database, ("public", "core", "port")) == before

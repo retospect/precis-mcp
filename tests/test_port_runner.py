@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -117,3 +119,56 @@ def test_step_checksums_distinguish_the_exact_lf_and_crlf_file_bytes(
         assert step.checksum == hashlib.sha256(content).hexdigest()
         checksums.append(step.checksum)
     assert checksums[0] != checksums[1]
+
+
+def test_a_failed_check_lists_at_most_ten_affected_rows_and_rolls_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "01_names.sql").write_text(
+        "SELECT 1;\n-- port:check collisions\nSELECT 'collision';\n"
+        "-- port:report\nSELECT 'names', 0;\n",
+        encoding="utf-8",
+    )
+    runner = Runner(sql_dir=tmp_path)
+    pending = [StepStatus(1, "names", runner.steps[0].checksum)]
+    rollbacks: list[BaseException] = []
+
+    class Cursor:
+        statusmessage = None
+
+        def fetchone(self) -> tuple[bool]:
+            return (True,)
+
+        def nextset(self) -> bool:
+            return False
+
+        def fetchmany(self, size: int) -> list[tuple[str]]:
+            assert size == 10
+            return [(f"affected-{i}",) for i in range(size)]
+
+    class Connection:
+        def execute(self, *args: Any, **kwargs: Any) -> Cursor:
+            return Cursor()
+
+        @contextmanager
+        def transaction(self) -> Iterator[None]:
+            try:
+                yield
+            except PortError as error:
+                rollbacks.append(error)
+                raise
+
+    @contextmanager
+    def connection(address: str) -> Iterator[Connection]:
+        yield Connection()
+
+    monkeypatch.setattr(runner, "_connection", connection)
+    monkeypatch.setattr(runner, "_check", lambda _: pending)
+    monkeypatch.setattr("mcp_dispatch_pg.migrate.Runner.migrate", lambda *a, **k: None)
+    with pytest.raises(PortError, match="check collisions") as refused:
+        runner.run("dbname=unused")
+    assert rollbacks == [refused.value]
+    assert "affected-0" in str(refused.value)
+    assert "affected-9" in str(refused.value)
+    assert "affected-10" not in str(refused.value)
+    assert "Repair" in str(refused.value)

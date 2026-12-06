@@ -814,7 +814,7 @@ def test_status_is_read_only_before_and_after_a_run(old_database: str) -> None:
     runner = Runner()
     before = _snapshot(old_database, ("public", "core", "port"))
     pending = runner.status(old_database)
-    assert [row.step for row in pending] == [1, 2, 3]
+    assert [row.step for row in pending] == [step.step for step in runner.steps]
     assert all(row.finished is None for row in pending)
     assert _snapshot(old_database, ("public", "core", "port")) == before
     runner.run(old_database)
