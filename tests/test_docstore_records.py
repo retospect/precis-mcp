@@ -9,6 +9,8 @@ from typing import Any
 import psycopg
 import pytest
 from mcp_dispatch_pg.file import file_id
+from mcp_dispatch_pg.link import link_put
+from mcp_dispatch_pg.tag import tag, tag_id
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
@@ -234,7 +236,7 @@ def test_a_described_record_is_created_and_edited_with_its_identity(
     ).fetchone() == (number,)
 
 
-@pytest.mark.parametrize("identity", [None, "one"])
+@pytest.mark.parametrize("identity", ["", "one"])
 def test_dropping_keeps_the_number_and_the_same_identity_revives_it(
     core_connection: psycopg.Connection[Any], identity: str | None
 ) -> None:
@@ -254,6 +256,122 @@ def test_dropping_keeps_the_number_and_the_same_identity_revives_it(
     things.drop("unknown")
     assert things.thing("unknown") is None
     assert things.slug_of(-1) is None
+
+
+@pytest.mark.parametrize(
+    "identities", [(None, None), ("old", "new"), (None, "new"), ("old", None)]
+)
+def test_a_retired_record_keeps_its_annotations_and_archive_when_its_slug_is_reused(
+    core_connection: psycopg.Connection[Any],
+    identities: tuple[str | None, str | None],
+) -> None:
+    things = api.RecordThings(core_connection, type="design", actor="writer")
+    old_identity, new_identity = identities
+    old = things.keep("board", api.Described("First", "First body", {}, old_identity))
+    things.keep(
+        "board", api.Described("Old", "Old body", {"old_only": True}, old_identity)
+    )
+    # The scratch database holds core only; tags need their type registered.
+    core_connection.execute(
+        "INSERT INTO core.type (slug, code, module, history) "
+        "VALUES ('tag', 'tg', 'docstore-test', false)"
+    )
+    annotation = tag_id(core_connection, name="project:old", actor="writer")
+    tag(core_connection, records=[old], tag=annotation, actor="writer")
+    target = things.keep("other", api.Described("Other", "", {}))
+    core_connection.execute(
+        "INSERT INTO core.link_type (slug) VALUES ('docstore-test')"
+    )
+    link_put(core_connection, src=old, type="docstore-test", dst=target, actor="writer")
+    things.drop("board")
+    before = _record(core_connection, old)
+    archive = core_connection.execute(
+        "SELECT to_jsonb(r) FROM core.record AS r WHERE version AND replaced_by = %s ORDER BY id",
+        (old,),
+    ).fetchall()
+    assert archive
+    annotations = [
+        core_connection.execute(query, (old,)).fetchall()
+        for query in (
+            "SELECT to_jsonb(t) FROM core.tagging AS t WHERE record = %s",
+            "SELECT to_jsonb(l) FROM core.link AS l WHERE src = %s",
+        )
+    ]
+    assert all(annotations)
+
+    new = things.keep("board", api.Described("New", "New body", {}, new_identity))
+
+    assert new != old
+    assert things.thing("board") == new
+    assert things.slug_of(new) == "board"
+    assert things.slug_of(old) is None
+    assert before["retired_at"] is not None
+    assert _record(core_connection, old) == before
+    assert (
+        core_connection.execute(
+            "SELECT to_jsonb(r) FROM core.record AS r WHERE version AND replaced_by = %s ORDER BY id",
+            (old,),
+        ).fetchall()
+        == archive
+    )
+    for query, expected in zip(
+        (
+            "SELECT to_jsonb(t) FROM core.tagging AS t WHERE record = %s",
+            "SELECT to_jsonb(l) FROM core.link AS l WHERE src = %s",
+        ),
+        annotations,
+        strict=True,
+    ):
+        assert core_connection.execute(query, (old,)).fetchall() == expected
+        assert core_connection.execute(query, (new,)).fetchall() == []
+    row = _record(core_connection, new)
+    assert row["retired_at"] is None
+    assert row["data"] == {"_docstore": {"identity": new_identity}}
+
+
+@pytest.mark.parametrize("identity", [None, "one"])
+def test_a_put_does_not_revive_a_retired_placeholder(
+    core_connection: psycopg.Connection[Any], identity: str | None
+) -> None:
+    things = api.RecordThings(core_connection, type="design", actor="writer")
+    old = things._reserve("board")
+    things.drop("board")
+    before = _record(core_connection, old)
+
+    new = things.keep("board", api.Described("Board", "", {}, identity))
+
+    assert new != old
+    assert things.thing("board") == new
+    assert things.slug_of(old) is None
+    assert _record(core_connection, old) == before
+    assert _record(core_connection, new)["retired_at"] is None
+
+
+@pytest.mark.parametrize("placeholder", [False, True])
+def test_reserving_a_retired_slug_without_identity_moves_its_name_to_a_new_placeholder(
+    core_connection: psycopg.Connection[Any], placeholder: bool
+) -> None:
+    things = api.RecordThings(core_connection, type="design", actor="writer")
+    old = (
+        things._reserve("board")
+        if placeholder
+        else things.keep("board", api.Described("Old", "", {}))
+    )
+    things.drop("board")
+    before = _record(core_connection, old)
+
+    new = things._reserve("board")
+
+    assert new != old
+    assert things.thing("board") == new
+    assert things.slug_of(old) is None
+    assert things.slug_of(new) == "board"
+    assert _record(core_connection, old) == before
+    row = _record(core_connection, new)
+    assert row["retired_at"] is None
+    assert row["data"] == {"_docstore": {"identity": None, "placeholder": True}}
+    assert things._reserve("board") == new
+    assert things.keep("board", api.Described("Board", "", {}, "one")) == new
 
 
 @pytest.mark.parametrize("retired", [False, True])
@@ -412,11 +530,24 @@ def test_a_failing_keeper_rolls_back_the_document_unit(
     assert things.thing("board") is None
 
 
-def test_a_removed_design_retires_and_a_matching_identity_revives_its_thing(
+@pytest.mark.parametrize(
+    "identities",
+    [
+        (None, None),
+        ("old", "new"),
+        (None, "new"),
+        ("old", None),
+        ("one", "one"),
+        ("", ""),
+    ],
+)
+def test_putting_a_removed_design_reuses_its_thing_only_for_a_matching_non_none_identity(
     core_connection: psycopg.Connection[Any],
+    identities: tuple[str | None, str | None],
 ) -> None:
     designs, _, things, _ = _designs(core_connection)
-    board = {"title": "Board", "identity": "one"}
+    old_identity, new_identity = identities
+    board = {"title": "Board", "identity": old_identity}
     designs.write_json("board/board.json", board, expect=None)
     number = things.thing("board")
     assert number is not None
@@ -424,9 +555,22 @@ def test_a_removed_design_retires_and_a_matching_identity_revives_its_thing(
     assert things.thing("board") == number
     assert things.slug_of(number) == "board"
     assert _record(core_connection, number)["retired_at"] is not None
-    designs.write_json("board/board.json", board, expect=None)
-    assert things.thing("board") == number
-    assert _record(core_connection, number)["retired_at"] is None
+    designs.write_json(
+        "board/board.json", {"title": "New", "identity": new_identity}, expect=None
+    )
+    new = things.thing("board")
+    assert new is not None
+    assert things.slug_of(new) == "board"
+    assert _record(core_connection, new)["retired_at"] is None
+    if old_identity is not None and old_identity == new_identity:
+        assert new == number
+    else:
+        assert new != number
+        assert things.slug_of(number) is None
+        assert _record(core_connection, number)["retired_at"] is not None
+    file = file_id(core_connection, name="design/board/board.json")
+    assert file is not None
+    assert _record(core_connection, file)["root"] == new
 
 
 def _second(connection: psycopg.Connection[Any]) -> psycopg.Connection[Any]:

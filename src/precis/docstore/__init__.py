@@ -10,6 +10,8 @@ and moves files before retiring an identity replaced at the same slug. This
 ordering avoids retirement cascading onto the new design's files. All core
 writes stay in the caller's transaction; directory rollback covers ordinary
 exceptions but cannot make a multi-file write survive process death atomically.
+Retired designs need matching non-None identities to reuse their numbers, so
+sharing a slug alone cannot attach an earlier design's annotations to a new one.
 
 Plugin facts in RecordThings.data reserve the key ``_docstore`` for identity
 metadata. Custom stores and keepers need a rollback-capable transaction()

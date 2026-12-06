@@ -108,7 +108,7 @@ def test_describing_the_same_design_again_keeps_its_number(
     assert things.kept[-1][1].title == "Second"
 
 
-@pytest.mark.parametrize("identity", [None, "one"])
+@pytest.mark.parametrize("identity", ["", "one"])
 def test_a_missing_description_retires_the_thing_and_a_matching_identity_revives_it(
     identity: str | None,
 ) -> None:
@@ -127,6 +127,47 @@ def test_a_missing_description_retires_the_thing_and_a_matching_identity_revives
     designs.write_json("board/board.json", board, expect=None)
     assert designs.thing("board") == number
     assert designs.slug_of(number) == "board"
+
+
+@pytest.mark.parametrize(
+    "identities", [(None, None), ("old", "new"), (None, "new"), ("old", None)]
+)
+def test_a_retired_memory_thing_without_a_matching_identity_keeps_only_its_old_state(
+    identities: tuple[str | None, str | None],
+) -> None:
+    things = api.MemoryThings()
+    old_identity, new_identity = identities
+    described = api.Described("Old", "Old body", {"old_only": True}, old_identity)
+    old = things.keep("board", described)
+    things.drop("board")
+    assert things.thing("board") == old
+    assert things.slug_of(old) == "board"
+
+    fresh = api.Described("New", "New body", {}, new_identity)
+    new = things.keep("board", fresh)
+
+    assert new != old
+    assert things.thing("board") == new
+    assert things.slug_of(new) == "board"
+    assert things.slug_of(old) is None
+    assert things._things[old] == (described, True)
+    assert things._things[new] == (fresh, False)
+
+
+def test_putting_a_removed_design_without_identity_makes_a_new_memory_thing() -> None:
+    designs, _, _, things = _designs()
+    designs.write_json("board/board.json", {"title": "Old"}, expect=None)
+    old = designs.thing("board")
+    assert old is not None
+    designs.delete("board/board.json", expect=api.ANY)
+
+    designs.write_json("board/board.json", {"title": "New"}, expect=None)
+
+    new = designs.thing("board")
+    assert new is not None and new != old
+    assert designs.slug_of(new) == "board"
+    assert designs.slug_of(old) is None
+    assert things._things[old][1] is True
 
 
 @pytest.mark.parametrize("retired", [False, True])

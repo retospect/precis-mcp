@@ -47,7 +47,11 @@ class Namespace(Protocol):
 
 @runtime_checkable
 class Things(Protocol):
-    """The number holding a slug, and the slug still held by a number."""
+    """The number holding a slug, and the slug still held by a number.
+
+    A retired thing is revived by a put only for the identity kept on it;
+    identity None is never revived by a put.
+    """
 
     def thing(self, slug: str) -> int | None:
         """Return a live or retired number, or None if the slug was never held."""
@@ -62,7 +66,11 @@ class _Keeper(Things, Protocol):
     """The host's write side, separate from the kind-facing Things protocol."""
 
     def keep(self, slug: str, described: Described) -> int:
-        """Keep the description, reviving the number only for the same identity."""
+        """Keep the description.
+
+        A retired thing is revived by a put only for the identity kept on it;
+        identity None is never revived by a put.
+        """
         ...
 
     def drop(self, slug: str) -> None:
@@ -71,7 +79,11 @@ class _Keeper(Things, Protocol):
 
 
 class MemoryThings:
-    """A counter and two dictionaries, with rollback for description failures."""
+    """A counter and two dictionaries, with rollback for description failures.
+
+    A retired thing is revived by a put only for the identity kept on it;
+    identity None is never revived by a put.
+    """
 
     def __init__(self) -> None:
         self._next = 1
@@ -90,7 +102,11 @@ class MemoryThings:
     def keep(self, slug: str, described: Described) -> int:
         with self._lock:
             number = self._slugs.get(slug)
-            if number is None or self._things[number][0].identity != described.identity:
+            if (
+                number is None
+                or self._things[number][0].identity != described.identity
+                or (self._things[number][1] and described.identity is None)
+            ):
                 if number is not None:
                     self._things[number] = (self._things[number][0], True)
                 number = self._next
@@ -133,6 +149,9 @@ class RecordThings:
     The alias lock is the core alias writer's own lock, so concurrent first
     descriptions cannot create an orphan thing. All changes remain in the
     caller's transaction.
+
+    A retired thing is revived by a put only for the identity kept on it;
+    identity None is never revived by a put.
     """
 
     def __init__(
@@ -178,9 +197,12 @@ class RecordThings:
         self._lock(slug)
         old = self._current(slug)
         if old is not None:
-            if old[2] is not None:
+            meta = (old[1] or {}).get(_META, {})
+            if old[2] is None:
+                return int(old[0])
+            if meta.get("identity") is not None and not meta.get("placeholder", False):
                 restore(self.connection, ids=[old[0]], actor=self.actor)
-            return int(old[0])
+                return int(old[0])
         number = put(
             self.connection,
             type=self.type,
@@ -194,6 +216,7 @@ class RecordThings:
             value=slug,
             record=number,
             actor=self.actor,
+            move=old is not None,
         )
         return number
 
@@ -226,6 +249,12 @@ class RecordThings:
         same = old is not None and (
             meta.get("placeholder", False) or meta.get("identity") == described.identity
         )
+        if old is not None and old[2] is not None:
+            same = (
+                not meta.get("placeholder", False)
+                and described.identity is not None
+                and meta.get("identity") == described.identity
+            )
         data = dict(described.data)
         data[_META] = {"identity": described.identity}
         if same:
