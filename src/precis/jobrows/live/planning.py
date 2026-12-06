@@ -594,3 +594,22 @@ def board_job_lanes(
         + " ORDER BY parent_id, created_at DESC, ref_id DESC",
         (job_ids,),
     ).fetchall()
+
+
+def board_job_chunk_heads(
+    conn: Connection | Cursor, *, job_ids: Sequence[int]
+) -> list[tuple[Any, ...]]:
+    """Return ref_id, chunk_kind and latest text per summary/event kind. Reads no meta
+    keys; also reads chunks.
+    """
+    return conn.execute(
+        """
+            SELECT DISTINCT ON (c.ref_id, c.chunk_kind)
+                   c.ref_id, c.chunk_kind, c.text
+              FROM chunks c
+             WHERE c.ref_id = ANY(%s)
+               AND c.chunk_kind IN ('job_summary', 'job_event')
+             ORDER BY c.ref_id, c.chunk_kind, c.ord DESC
+            """,
+        (job_ids,),
+    ).fetchall()

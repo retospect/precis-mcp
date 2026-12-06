@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from precis.jobrows.history import agent_side as jobrow_history
+from precis.jobrows.live import agent_side as jobrow_live_agent_side
 
 if TYPE_CHECKING:
     from precis.store.store import Store
@@ -100,13 +101,7 @@ def _latest(conn: Any, key: str) -> StageState | None:
 
 def get_stage(store: Store, ref_id: int) -> StageState | None:
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT r.meta, "
-            "  (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id) "
-            "   WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1) "
-            "FROM refs r WHERE r.ref_id = %s",
-            (ref_id,),
-        ).fetchone()
+        row = jobrow_live_agent_side.sandbox_stage_state(conn, job_id=ref_id)
     if row is None:
         return None
     return StageState(ref_id, row[1], dict(row[0] or {}))

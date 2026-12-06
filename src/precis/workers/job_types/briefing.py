@@ -18,6 +18,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
+from precis.jobrows import held as jobrow_held
 from precis.workers.job_types import JobTypeSpec
 
 log = logging.getLogger(__name__)
@@ -59,9 +60,7 @@ def _request_retry(ctx: Any, retry_at: datetime) -> bool:
     from precis.workers.schedule.worker import DELIVERABLE_RETRY_AT
 
     with ctx.store.tx() as conn:
-        row = conn.execute(
-            "SELECT parent_id FROM refs WHERE ref_id = %s", (ctx.ref_id,)
-        ).fetchone()
+        row = jobrow_held.briefing_parent(conn, job_id=ctx.ref_id)
         if row is None or row[0] is None:
             return False
         ctx.store.stamp_ref_meta(

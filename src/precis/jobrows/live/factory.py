@@ -415,3 +415,22 @@ def adoption_children(
         "AND retired_at IS NULL AND kind IN ('todo', 'job')",
         (parent_id,),
     ).fetchall()
+
+
+def breaker_wait_started(
+    conn: Connection | Cursor, *, job_id: int, event_prefix: str
+) -> tuple[Any, ...] | None:
+    """Return minimum created_at of a breaker-wait event for the tick job. Reads no meta
+    keys; also reads chunks.
+    """
+    return conn.execute(
+        """
+            SELECT min(created_at) FROM chunks
+             WHERE ref_id = %s AND chunk_kind = 'job_event' AND retired_at IS NULL
+               AND starts_with(text, %s)
+            """,
+        (
+            job_id,
+            event_prefix,
+        ),
+    ).fetchone()

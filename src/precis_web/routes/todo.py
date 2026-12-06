@@ -53,7 +53,9 @@ from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from markupsafe import Markup, escape
 
 from precis.errors import NotFound
+from precis.jobrows import results as jobrow_results
 from precis.jobrows.history import outside as job_history_outside
+from precis.jobrows.live import outside as jobrow_live_outside
 from precis.todo import TERMINAL_TODO_STATUSES
 from precis.utils.llm.router import llm_select_from_payload
 from precis.utils.rake import keyword_summary
@@ -768,10 +770,7 @@ def _parent_todo_id(store: Store, ref_id: int) -> int | None:
     """Return the ``parent_id`` of one ref (the owner todo of a job), or None."""
     try:
         with store.pool.connection() as conn:
-            row = conn.execute(
-                "SELECT parent_id FROM refs WHERE ref_id = %s AND retired_at IS NULL",
-                (ref_id,),
-            ).fetchone()
+            row = jobrow_live_outside.stopped_job_parent(conn, job_id=ref_id)
     except Exception:  # pragma: no cover - defensive (fake cursor)
         return None
     if not row or row[0] is None:
@@ -809,15 +808,7 @@ def _job_notes(store: Store, job_ids: list[int]) -> dict[int, dict[str, Any]]:
             # NULL, so the meta path silently returned nothing (empty hover
             # tooltips + a blank child-failure reason). Matches the
             # authoritative ``Store.job_fail_reason`` query.
-            rows = conn.execute(
-                "SELECT ref_id, chunk_kind AS kind, text "
-                "FROM chunks "
-                "WHERE ref_id = ANY(%s) "
-                "AND chunk_kind IN "
-                "  ('job_result', 'job_event', 'job_summary') "
-                "ORDER BY ref_id, ord",
-                (job_ids,),
-            ).fetchall()
+            rows = jobrow_results.child_job_notes(conn, job_ids=job_ids)
     except Exception:  # pragma: no cover - defensive (fake cursor)
         return out
     summaries: dict[int, list[str]] = {jid: [] for jid in job_ids}

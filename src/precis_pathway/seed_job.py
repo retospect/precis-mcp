@@ -65,6 +65,7 @@ import os
 import re
 from typing import TYPE_CHECKING, Any
 
+from precis.jobrows import held as jobrow_held
 from precis.workers.job_types import JobTypeSpec
 
 if TYPE_CHECKING:
@@ -452,9 +453,7 @@ def _job_stamped(ctx: Any) -> bool:
     if getattr(ctx, "completion_stamped", False):
         return True
     with ctx.store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT meta ? 'finished_at' FROM refs WHERE ref_id = %s", (ctx.ref_id,)
-        ).fetchone()
+        row = jobrow_held.seed_completion_stamped(conn, job_id=ctx.ref_id)
     return bool(row and row[0])
 
 
@@ -481,9 +480,7 @@ def _harvest_scratch(ctx: Any, handle: Any) -> tuple[int, list[str]]:
     if not os.path.isdir(ckpt):
         return 0, []
     with ctx.store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT meta->'artifacts' FROM refs WHERE ref_id = %s", (ctx.ref_id,)
-        ).fetchone()
+        row = jobrow_held.seed_artifact_meta(conn, job_id=ctx.ref_id)
     existing = {
         a.get("name")
         for a in ((row[0] if row and isinstance(row[0], list) else []) or [])

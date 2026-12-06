@@ -49,6 +49,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from precis.jobrows.history import queue as jobrow_history_queue
 from precis.store.types import Tag
 
 if TYPE_CHECKING:
@@ -267,20 +268,16 @@ def _is_infra_failure(store: Store, job_id: int, *, conn: Connection | None) -> 
     read (whether via a fresh connection or the caller's shared ``conn``)
     always sees it.
     """
-    sql = (
-        "SELECT 1 FROM ref_tags rt "
-        "  JOIN tags t ON t.tag_id = rt.tag_id "
-        " WHERE rt.ref_id = %s "
-        "   AND t.namespace = 'OPEN' "
-        "   AND t.value = ANY(%s) "
-        " LIMIT 1"
-    )
-    params = (job_id, sorted(INFRA_FAILURE_TAGS))
+    failure_tags = sorted(INFRA_FAILURE_TAGS)
     if conn is not None:
-        row = conn.execute(sql, params).fetchone()
+        row = jobrow_history_queue.infra_failure_tag(
+            conn, job_id=job_id, failure_tags=failure_tags
+        )
     else:
         with store.pool.connection() as c:
-            row = c.execute(sql, params).fetchone()
+            row = jobrow_history_queue.infra_failure_tag(
+                c, job_id=job_id, failure_tags=failure_tags
+            )
     return row is not None
 
 
@@ -352,17 +349,11 @@ def _lookup_parent(
 ) -> tuple[int | None, str | None]:
     """Read ``(parent_id, parent_kind)`` for ``job_id``. ``(None, None)``
     when the job has no parent."""
-    sql = (
-        "SELECT p.ref_id, p.kind "
-        "  FROM refs j "
-        "  LEFT JOIN refs p ON p.ref_id = j.parent_id "
-        " WHERE j.ref_id = %s"
-    )
     if conn is not None:
-        row = conn.execute(sql, (job_id,)).fetchone()
+        row = jobrow_history_queue.failed_job_parent(conn, job_id=job_id)
     else:
         with store.pool.connection() as c:
-            row = c.execute(sql, (job_id,)).fetchone()
+            row = jobrow_history_queue.failed_job_parent(c, job_id=job_id)
     if row is None or row[0] is None:
         return (None, None)
     return (int(row[0]), row[1])

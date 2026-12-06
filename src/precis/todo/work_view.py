@@ -690,17 +690,7 @@ def _job_sentences(
             )
         }
         latest: dict[tuple[int, str], str] = {}
-        for rid, ckind, text in conn.execute(
-            """
-            SELECT DISTINCT ON (c.ref_id, c.chunk_kind)
-                   c.ref_id, c.chunk_kind, c.text
-              FROM chunks c
-             WHERE c.ref_id = ANY(%s)
-               AND c.chunk_kind IN ('job_summary', 'job_event')
-             ORDER BY c.ref_id, c.chunk_kind, c.ord DESC
-            """,
-            (ids,),
-        ).fetchall():
+        for rid, ckind, text in jobrow_live.board_job_chunk_heads(conn, job_ids=ids):
             latest[(int(rid), ckind)] = text
         structure_quests = quest_ids_for_structures(
             conn,

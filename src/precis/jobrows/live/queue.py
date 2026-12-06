@@ -1183,3 +1183,200 @@ def attached_jobs(
         """,
         params,
     ).fetchall()
+
+
+def coordinator_parent_origin(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return executor and origin from meta for the coordinator parent."""
+    return conn.execute(
+        "SELECT meta->>'executor', meta->>'origin' FROM refs WHERE ref_id = %s",
+        (job_id,),
+    ).fetchone()
+
+
+def lock_retirement_job(conn: Connection | Cursor, *, job_id: int) -> None:
+    """Lock the retirement target by ref_id; returns nothing. Reads no meta keys."""
+    conn.execute(
+        "SELECT ref_id FROM refs WHERE ref_id = %s FOR UPDATE",
+        (job_id,),
+    )
+
+
+def job_has_run_record(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return whether meta contains run_record, protecting archived run records."""
+    return conn.execute(
+        "SELECT meta ? 'run_record' FROM refs WHERE ref_id = %s",
+        (job_id,),
+    ).fetchone()
+
+
+def lock_retarget_meta(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return locked meta for retargeting; caller reads params, executor, job_type and
+    requires. Returns the whole meta object.
+    """
+    return conn.execute(
+        "SELECT meta FROM refs WHERE ref_id = %s FOR UPDATE",
+        (job_id,),
+    ).fetchone()
+
+
+def retarget_queued_tag(
+    conn: Connection | Cursor, *, job_id: int, status_namespace: str, queued_status: str
+) -> tuple[Any, ...] | None:
+    """Return one when the queued status tag exists. Reads no meta keys; also reads
+    ref_tags and tags.
+    """
+    return conn.execute(
+        "SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id) "
+        "WHERE rt.ref_id = %s AND t.namespace = %s AND t.value = %s",
+        (
+            job_id,
+            status_namespace,
+            queued_status,
+        ),
+    ).fetchone()
+
+
+def lock_extension_meta(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return locked meta for extending the job; caller reads
+    params.resources.wall_seconds, deadline and compute_handle. Returns the whole
+    meta object.
+    """
+    return conn.execute(
+        "SELECT meta FROM refs WHERE ref_id = %s FOR UPDATE",
+        (job_id,),
+    ).fetchone()
+
+
+def extension_terminal_tag(
+    conn: Connection | Cursor,
+    *,
+    job_id: int,
+    status_namespace: str,
+    terminal_statuses: Sequence[str],
+) -> tuple[Any, ...] | None:
+    """Return one for an unexpired terminal status tag. Reads no meta keys; also reads
+    ref_tags and tags.
+    """
+    return conn.execute(
+        "SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id) "
+        "WHERE rt.ref_id = %s AND t.namespace = %s "
+        "AND t.value = ANY(%s) "
+        "AND (rt.expires_at IS NULL OR rt.expires_at > now()) "
+        "LIMIT 1",
+        (
+            job_id,
+            status_namespace,
+            terminal_statuses,
+        ),
+    ).fetchone()
+
+
+def live_job_snapshot(
+    conn: Connection | Cursor, *, status_namespace: str, job_id: int, columns_sql: str
+) -> tuple[Any, ...] | None:
+    """Return the supplied ref columns plus status value and stamped_at.
+    The caller's columns are id, slug, kind, title, provider, meta, created_at,
+    updated_at, retired_at, set_by, authors, year, human_verified_at,
+    human_verified_by, human_verified_note, retraction_status, retracted_at,
+    retraction_reason, retraction_url, retraction_checked_at, pdf_sha256,
+    pdf_pages, pdf_role, auto_refresh_days, refreshed_at, parent_id, prio,
+    alert_source, fingerprint, resolved_at, doi_status, doi_validated_at and
+    owner_login. Returns whole meta without selecting individual keys; also
+    reads ref_tags, tags and ref_identifiers through the supplied columns.
+    """
+    return conn.execute(
+        f"SELECT {columns_sql}, st.value, st.stamped_at "
+        "FROM refs r LEFT JOIN LATERAL ("
+        "  SELECT t.value, rt.created_at AS stamped_at "
+        "    FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
+        "   WHERE rt.ref_id = r.ref_id AND t.namespace = %s "
+        "   ORDER BY rt.created_at DESC LIMIT 1"
+        ") st ON true "
+        "WHERE r.ref_id = %s AND r.retired_at IS NULL",
+        (
+            status_namespace,
+            job_id,
+        ),
+    ).fetchone()
+
+
+def queued_job_age(
+    conn: Connection | Cursor, *, job_id: int, claimable_statuses: Sequence[str]
+) -> tuple[Any, ...] | None:
+    """Return elapsed seconds since the job's claimable status was stamped. Reads no meta
+    keys; also reads ref_tags and tags.
+    """
+    return conn.execute(
+        "SELECT extract(epoch from now() - rt.created_at) "
+        "FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
+        "WHERE rt.ref_id = %s AND t.namespace = 'STATUS' "
+        "AND t.value = ANY(%s)",
+        (
+            job_id,
+            claimable_statuses,
+        ),
+    ).fetchone()
+
+
+def wake_open_tag_prefix(
+    conn: Connection | Cursor, *, job_id: int, tag_pattern: str
+) -> tuple[Any, ...] | None:
+    """Return one when a parked job has an OPEN tag matching the prefix pattern. Reads no
+    meta keys; also reads ref_tags and tags.
+    """
+    return conn.execute(
+        """
+            SELECT 1
+              FROM ref_tags rt
+              JOIN tags t ON t.tag_id = rt.tag_id
+             WHERE rt.ref_id = %s
+               AND t.namespace = 'OPEN'
+               AND t.value LIKE %s
+             LIMIT 1
+            """,
+        (
+            job_id,
+            tag_pattern,
+        ),
+    ).fetchone()
+
+
+def wake_open_tag(
+    conn: Connection | Cursor, *, job_id: int, tag_value: str
+) -> tuple[Any, ...] | None:
+    """Return one when a parked job has the exact OPEN tag. Reads no meta keys; also reads
+    ref_tags and tags.
+    """
+    return conn.execute(
+        """
+            SELECT 1
+              FROM ref_tags rt
+              JOIN tags t ON t.tag_id = rt.tag_id
+             WHERE rt.ref_id = %s
+               AND t.namespace = 'OPEN'
+               AND t.value = %s
+             LIMIT 1
+            """,
+        (
+            job_id,
+            tag_value,
+        ),
+    ).fetchone()
+
+
+def lock_wake_job(conn: Connection | Cursor, *, job_id: int) -> None:
+    """Lock the parked job before rechecking its status; returns nothing. Reads no meta
+    keys.
+    """
+    conn.execute(
+        "SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE",
+        (job_id,),
+    )

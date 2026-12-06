@@ -34,6 +34,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from precis.jobrows import held as jobrow_held
+from precis.jobrows.live import ops as jobrow_live_ops
 from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
 from precis.todo.guards import check_ask_meta
 from precis.utils.llm.router import LlmRequest, LlmResult, Tier, route
@@ -171,20 +172,16 @@ def _evidence(store: Store, job_id: int) -> dict[str, Any] | None:
     row vanished. Never raises on a missing row — the dispatch treats
     that as a nothing-to-do success."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT title, meta FROM refs WHERE ref_id = %s", (job_id,)
-        ).fetchone()
+        row = jobrow_live_ops.triage_job_meta(conn, job_id=job_id)
         if row is None:
             return None
         title = str(row[0] or "")
         meta = dict(row[1] or {})
         events = [
             str(r[0] or "")
-            for r in conn.execute(
-                "SELECT text FROM chunks WHERE ref_id = %s AND ord >= 0 "
-                "AND retired_at IS NULL ORDER BY ord DESC LIMIT %s",
-                (job_id, MAX_EVENTS),
-            ).fetchall()
+            for r in jobrow_live_ops.triage_job_events(
+                conn, job_id=job_id, limit=MAX_EVENTS
+            )
         ]
     events.reverse()
     picked: list[str] = []

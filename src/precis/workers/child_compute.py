@@ -53,6 +53,7 @@ from datetime import UTC, datetime
 from multiprocessing.connection import Connection
 from typing import Any
 
+from precis.jobrows import held as jobrow_held
 from precis.utils.container_limits import mem_limit_preexec
 
 log = logging.getLogger(__name__)
@@ -333,10 +334,7 @@ def job_stop_reason(ctx: Any) -> str | None:
     if ctx.is_cancel_requested():
         return "cancel"
     with ctx.store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT meta ? 'kill_requested' FROM refs WHERE ref_id = %s",
-            (ctx.ref_id,),
-        ).fetchone()
+        row = jobrow_held.kill_requested(conn, job_id=ctx.ref_id)
     return "kill" if row is not None and row[0] else None
 
 

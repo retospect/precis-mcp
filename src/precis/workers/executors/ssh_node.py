@@ -1393,11 +1393,7 @@ def _kill_and_terminalize(
             # absent deadline proceeds unchanged — the kill path is only
             # reached with one stamped.
             try:
-                fresh = conn.execute(
-                    "SELECT meta->'deadline' FROM refs WHERE ref_id = %s "
-                    "FOR UPDATE NOWAIT",
-                    (ref_id,),
-                ).fetchone()
+                fresh = jobrow_held.lock_job_deadline(conn, job_id=ref_id)
             except LockNotAvailable:
                 conn.rollback()
                 return False
@@ -1672,10 +1668,7 @@ def _persist_detached_handle(
     same lock (td627156), so an extension committed between the claim
     snapshot and this stamp is already priced in — and one landing after
     bumps the stamped deadline itself."""
-    fresh = conn.execute(
-        "SELECT meta FROM refs WHERE ref_id = %s FOR UPDATE",
-        (ref_id,),
-    ).fetchone()
+    fresh = jobrow_held.lock_submit_meta(conn, job_id=ref_id)
     if fresh is None or fresh[0].get("submit_attempt") != meta.get("submit_attempt"):
         return
     _set_meta(
@@ -1721,9 +1714,7 @@ def _reconcile_mid_submit(
         # A completed launch can resume poll even at the attempt cap.
         with store.pool.connection() as conn:
             _persist_detached_handle(conn, ref_id, meta, spec, handle)
-            fresh = conn.execute(
-                "SELECT meta FROM refs WHERE ref_id = %s", (ref_id,)
-            ).fetchone()
+            fresh = jobrow_held.adopted_submit_meta(conn, job_id=ref_id)
             assert fresh is not None
             adopted = dict(fresh[0])
             node = os.environ.get("PRECIS_NODE")
@@ -2004,11 +1995,7 @@ def _dispatch_bounded(ctx: DispatchContext, spec: Any) -> bool:
     abandoned.set()
     if worker.is_alive():
         with ctx.store.pool.connection() as conn:
-            row = conn.execute(
-                "SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id) "
-                "WHERE rt.ref_id = %s AND t.namespace = 'STATUS'",
-                (ctx.ref_id,),
-            ).fetchone()
+            row = jobrow_held.bounded_dispatch_status(conn, job_id=ctx.ref_id)
         if row is not None and row[0] != _RUNNING:
             # Reached a terminal state itself just before the guard closed.
             return False

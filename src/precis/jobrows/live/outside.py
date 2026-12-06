@@ -189,3 +189,40 @@ def pending_structure_jobs(
     """,
         (structure_id,),
     ).fetchall()
+
+
+def lock_status_tag_job(conn: Connection | Cursor, *, job_id: int) -> None:
+    """Lock the job while status tags change; returns nothing. Reads no meta keys."""
+    conn.execute(
+        "SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE",
+        (job_id,),
+    )
+
+
+def status_job_chunk_heads(
+    conn: Connection | Cursor, *, job_ids: Sequence[int]
+) -> list[tuple[Any, ...]]:
+    """Return ref_id, chunk_kind and latest text per summary/event kind for live jobs.
+    Reads no meta keys; also reads chunks.
+    """
+    return conn.execute(
+        """
+                SELECT DISTINCT ON (c.ref_id, c.chunk_kind)
+                       c.ref_id, c.chunk_kind, c.text
+                  FROM chunks c
+                 WHERE c.ref_id = ANY(%s)
+                   AND c.chunk_kind IN ('job_summary', 'job_event')
+                 ORDER BY c.ref_id, c.chunk_kind, c.ord DESC
+                """,
+        (job_ids,),
+    ).fetchall()
+
+
+def stopped_job_parent(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return parent_id for a nonretired job selected for stopping. Reads no meta keys."""
+    return conn.execute(
+        "SELECT parent_id FROM refs WHERE ref_id = %s AND retired_at IS NULL",
+        (job_id,),
+    ).fetchone()

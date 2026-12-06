@@ -36,6 +36,7 @@ from psycopg import Connection
 from psycopg.types.json import Jsonb
 
 from precis.jobrows import claim as jobrow_claim
+from precis.jobrows import held as jobrow_held
 from precis.jobrows import keys as jobrow_keys
 from precis.jobrows import lease as jobrow_lease
 from precis.jobrows.history import queue as jobrow_history
@@ -697,12 +698,10 @@ def yield_claim(
     the row lands behind jobs already waiting, at unchanged
     prio/origin — no attempts bump, no failure write."""
     with store.tx() as conn:
-        conn.execute("SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE", (ref_id,))
-        row = conn.execute(
-            "SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id) "
-            "WHERE rt.ref_id = %s AND t.namespace = %s",
-            (ref_id, STATUS_NAMESPACE),
-        ).fetchone()
+        jobrow_held.lock_yielding_job(conn, job_id=ref_id)
+        row = jobrow_held.yielding_job_status(
+            conn, job_id=ref_id, status_namespace=STATUS_NAMESPACE
+        )
         live = row[0] if row else None
         if live != RUNNING:
             return live
@@ -1536,9 +1535,7 @@ def release_job_reservation(conn: Connection, ref_id: int) -> None:
     sweeper racing an executor — can't double-refund (the capped release
     also guards the counter). Called at every terminal transition.
     """
-    row = conn.execute(
-        "SELECT meta->'reserved' FROM refs WHERE ref_id = %s", (ref_id,)
-    ).fetchone()
+    row = jobrow_held.reservation_meta(conn, job_id=ref_id)
     reserved = row[0] if row and row[0] else None
     if not reserved:
         return
@@ -2797,9 +2794,7 @@ def claim_executor_jobs(
             ).fetchone()
             if not (locked and locked[0]):
                 return None
-            parent = conn.execute(
-                "SELECT parent_id FROM refs WHERE ref_id = %s", (ref_id,)
-            ).fetchone()
+            parent = jobrow_held.claimed_job_parent(conn, job_id=ref_id)
             shared = _shared_build_plan()
             if parent and parent[0] in (
                 build_overlap_holds(conn, shared=shared)
@@ -3696,16 +3691,12 @@ def _wake_lane_waiter(store: Store, lane: str, conn: Connection | None) -> None:
 
 
 def is_cancel_requested(conn: Connection, ref_id: int) -> bool:
-    row = conn.execute(
-        """
-        SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-         WHERE rt.ref_id = %s
-           AND t.namespace = %s
-           AND t.value = %s
-         LIMIT 1
-        """,
-        (ref_id, STATUS_NAMESPACE, CANCEL_REQUESTED),
-    ).fetchone()
+    row = jobrow_held.cancel_request_tag(
+        conn,
+        job_id=ref_id,
+        status_namespace=STATUS_NAMESPACE,
+        cancel_status=CANCEL_REQUESTED,
+    )
     return row is not None
 
 
@@ -3905,9 +3896,7 @@ def park_job_until(
     the wake_runner's re-queued/cancelled audit line names the pause the
     job was waiting on (gr592789).
     """
-    row = conn.execute(
-        "SELECT meta FROM refs WHERE ref_id = %s FOR UPDATE", (ref_id,)
-    ).fetchone()
+    row = jobrow_held.lock_parked_job_meta(conn, job_id=ref_id)
     meta = row[0] if row else {}
     if submit_attempt is not None and meta.get("submit_attempt") != submit_attempt:
         return False
@@ -4213,10 +4202,7 @@ def handle_memory_kill(
         from precis.store._jobs_ops import predicted_rss_mb
         from precis.utils.container_limits import KILLED_FOR_MEMORY, job_estimate_mb
 
-        row = c.execute(
-            "SELECT meta, prio FROM refs WHERE ref_id = %s FOR UPDATE",
-            (ref_id,),
-        ).fetchone()
+        row = jobrow_held.lock_memory_kill_meta(c, job_id=ref_id)
         if row is None:
             return False
         meta = dict(row[0] or {})

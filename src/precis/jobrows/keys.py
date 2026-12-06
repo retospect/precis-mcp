@@ -216,3 +216,139 @@ def record_verdict(
         "WHERE ref_id = %s",
         (payload_json, job_id),
     )
+
+
+def append_artifact(
+    conn: Connection | Cursor, *, name: str, sha256: str, entry: Jsonb, job_id: int
+) -> None:
+    """Append a distinct artifact by name and sha256 to meta.artifacts; returns nothing.
+    Reads and writes artifacts, including each entry's name and sha256.
+    """
+    conn.execute(
+        """
+        UPDATE refs
+           SET meta = jsonb_set(
+                   meta, '{artifacts}',
+                   (CASE WHEN jsonb_typeof(meta->'artifacts') = 'array'
+                         THEN meta->'artifacts'
+                         ELSE '[]'::jsonb END)
+                   || CASE WHEN EXISTS (
+                           SELECT 1 FROM jsonb_array_elements(
+                               CASE WHEN jsonb_typeof(meta->'artifacts') = 'array'
+                                    THEN meta->'artifacts'
+                                    ELSE '[]'::jsonb END) AS e
+                           WHERE e.value->>'name' = %s
+                             AND e.value->>'sha256' = %s)
+                       THEN '[]'::jsonb ELSE %s::jsonb END,
+                   true)
+         WHERE ref_id = %s
+        """,
+        (
+            name,
+            sha256,
+            entry,
+            job_id,
+        ),
+    )
+
+
+def consume_survey_revision(
+    conn: Connection | Cursor,
+    *,
+    request_key: str,
+    coordinator_fields: Jsonb,
+    job_id: int,
+    guard_key: str,
+) -> None:
+    """Consume the supplied survey_revision_request meta key and merge coordinator_state
+    with phase and restart; returns nothing. Reads the request key and existing
+    meta; writes coordinator_state and removes the request key.
+    """
+    conn.execute(
+        "UPDATE refs SET meta = (meta - %s) || %s::jsonb "
+        "WHERE ref_id = %s AND meta ? %s",
+        (
+            request_key,
+            coordinator_fields,
+            job_id,
+            guard_key,
+        ),
+    )
+
+
+def clear_survey_restart(conn: Connection | Cursor, *, job_id: int) -> None:
+    """Remove meta.coordinator_state.restart after a survey finishes; returns nothing.
+    Reads coordinator_state and preserves its other keys.
+    """
+    conn.execute(
+        "UPDATE refs SET meta = meta "
+        "#- '{coordinator_state,restart}'::text[] WHERE ref_id = %s",
+        (job_id,),
+    )
+
+
+def checkpoint_survey_run_token(
+    conn: Connection | Cursor, *, checkpoint_fields: Jsonb, job_id: int
+) -> None:
+    """Merge run_token into meta.coordinator_state; returns nothing. Reads
+    coordinator_state and writes coordinator_state.run_token, preserving other
+    checkpoint keys.
+    """
+    conn.execute(
+        "UPDATE refs SET meta = meta || jsonb_build_object("
+        "'coordinator_state', "
+        "COALESCE(meta -> 'coordinator_state', '{}'::jsonb) "
+        "|| %s::jsonb) WHERE ref_id = %s",
+        (
+            checkpoint_fields,
+            job_id,
+        ),
+    )
+
+
+def request_survey_revision(
+    conn: Connection | Cursor, *, request_fields: Jsonb, job_id: int
+) -> None:
+    """Merge survey_revision_request into meta; returns nothing. Reads existing meta and
+    writes survey_revision_request.paper, requested_at and chunks.
+    """
+    conn.execute(
+        "UPDATE refs SET meta = meta || %s::jsonb WHERE ref_id = %s",
+        (
+            request_fields,
+            job_id,
+        ),
+    )
+
+
+def transfer_survey_revision(
+    conn: Connection | Cursor, *, request_fields: Jsonb, job_id: int
+) -> None:
+    """Merge a transferred survey_revision_request into meta; returns nothing. Reads
+    existing meta and writes survey_revision_request, including paper, requested_at,
+    chunks and transferred_from.
+    """
+    conn.execute(
+        "UPDATE refs SET meta = meta || %s::jsonb WHERE ref_id = %s",
+        (
+            request_fields,
+            job_id,
+        ),
+    )
+
+
+def clear_survey_revision(
+    conn: Connection | Cursor, *, request_key: str, job_id: int
+) -> None:
+    """Remove the supplied survey_revision_request meta key and coordinator_state.restart;
+    returns nothing. Reads existing meta and coordinator_state, preserving other
+    keys.
+    """
+    conn.execute(
+        "UPDATE refs SET meta = (meta - %s) "
+        "#- '{coordinator_state,restart}'::text[] WHERE ref_id = %s",
+        (
+            request_key,
+            job_id,
+        ),
+    )

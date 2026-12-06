@@ -137,6 +137,8 @@ from precis.extract.tables import (
     table_runs,
     table_sig,
 )
+from precis.jobrows import held as jobrow_held
+from precis.jobrows import keys as jobrow_keys
 from precis.jobrows.live import other_kinds as job_live_other_kinds
 from precis.store.si_links import supplement_children
 from precis.utils import handle_registry
@@ -1103,15 +1105,12 @@ def _survey_dispatch(ctx: DispatchContext, spec: JobTypeSpec) -> Any:
         # pre-commit crash leaves the request (reconsumed on claim).
         state = {"phase": "extract", "restart": req}
         with ctx.store.pool.connection() as conn:
-            conn.execute(
-                "UPDATE refs SET meta = (meta - %s) || %s::jsonb "
-                "WHERE ref_id = %s AND meta ? %s",
-                (
-                    _REVISION_KEY,
-                    Jsonb({"coordinator_state": state}),
-                    ctx.ref_id,
-                    _REVISION_KEY,
-                ),
+            jobrow_keys.consume_survey_revision(
+                conn,
+                request_key=_REVISION_KEY,
+                coordinator_fields=Jsonb({"coordinator_state": state}),
+                job_id=ctx.ref_id,
+                guard_key=_REVISION_KEY,
             )
             conn.commit()
         ctx.append_chunk(
@@ -1137,11 +1136,7 @@ def _survey_dispatch(ctx: DispatchContext, spec: JobTypeSpec) -> Any:
         # later fails) — and a stale marker here would mint a
         # duplicate pass over a body this job already finished.
         with ctx.store.pool.connection() as conn:
-            conn.execute(
-                "UPDATE refs SET meta = meta "
-                "#- '{coordinator_state,restart}'::text[] WHERE ref_id = %s",
-                (ctx.ref_id,),
-            )
+            jobrow_keys.clear_survey_restart(conn, job_id=ctx.ref_id)
             conn.commit()
     return result
 
@@ -1192,12 +1187,10 @@ def _phase_extract(ctx: DispatchContext, state: dict[str, Any]) -> Any:
             # batch. Merge into the persisted checkpoint, preserving
             # ``restart`` (the never-returned sweep still reads it).
             with ctx.store.pool.connection() as conn:
-                conn.execute(
-                    "UPDATE refs SET meta = meta || jsonb_build_object("
-                    "'coordinator_state', "
-                    "COALESCE(meta -> 'coordinator_state', '{}'::jsonb) "
-                    "|| %s::jsonb) WHERE ref_id = %s",
-                    (Jsonb({"run_token": run_token}), ctx.ref_id),
+                jobrow_keys.checkpoint_survey_run_token(
+                    conn,
+                    checkpoint_fields=Jsonb({"run_token": run_token}),
+                    job_id=ctx.ref_id,
                 )
                 conn.commit()
     per_slice = _chunks_per_slice(params)
@@ -1462,14 +1455,7 @@ def _phase_await(ctx: DispatchContext, state: dict[str, Any]) -> Any:
             None,
         )
     with ctx.store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT r.meta, COALESCE("
-            "  (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id"
-            "   WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),"
-            "  'queued') "
-            "FROM refs r WHERE r.ref_id = %s",
-            (child,),
-        ).fetchone()
+        row = jobrow_held.survey_child_state(conn, job_id=child)
     status = "missing" if row is None else str(row[1])
     if status in {"queued", "running", "claimed"} or status.startswith("waiting"):
         if ctx.is_cancel_requested():

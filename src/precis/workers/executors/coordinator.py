@@ -71,6 +71,7 @@ from typing import TYPE_CHECKING, Any
 
 from psycopg import Connection
 
+from precis.jobrows import held as jobrow_held
 from precis.jobrows import lease as jobrow_lease
 from precis.utils import job_footprint
 from precis.utils.env import env_float
@@ -219,11 +220,7 @@ def _children_wake_deadline_s(conn: Connection, child_job_ids: list[int]) -> flo
     long-running child's own budget is respected, never clamped down)."""
     known: list[float] = []
     if child_job_ids:
-        rows = conn.execute(
-            "SELECT meta->'params'->'resources'->>'wall_seconds' "
-            "FROM refs WHERE ref_id = ANY(%s)",
-            (child_job_ids,),
-        ).fetchall()
+        rows = jobrow_held.child_wall_seconds(conn, job_ids=child_job_ids)
         for (raw,) in rows:
             if raw is None:
                 continue

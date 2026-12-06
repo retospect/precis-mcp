@@ -76,6 +76,7 @@ from typing import TYPE_CHECKING
 
 from psycopg import Connection
 
+from precis.jobrows import held as jobrow_held
 from precis.jobrows import lease as jobrow_lease
 from precis.jobrows import transition as jobrow_transition
 from precis.jobrows.live import queue as jobrow_live
@@ -303,31 +304,11 @@ def _tag_present(conn: Connection, ref_id: int, tag_pattern: str) -> bool:
     """
     if tag_pattern.endswith("*"):
         prefix = tag_pattern[:-1]
-        row = conn.execute(
-            """
-            SELECT 1
-              FROM ref_tags rt
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE rt.ref_id = %s
-               AND t.namespace = 'OPEN'
-               AND t.value LIKE %s
-             LIMIT 1
-            """,
-            (ref_id, prefix + "%"),
-        ).fetchone()
+        row = jobrow_live.wake_open_tag_prefix(
+            conn, job_id=ref_id, tag_pattern=prefix + "%"
+        )
     else:
-        row = conn.execute(
-            """
-            SELECT 1
-              FROM ref_tags rt
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE rt.ref_id = %s
-               AND t.namespace = 'OPEN'
-               AND t.value = %s
-             LIMIT 1
-            """,
-            (ref_id, tag_pattern),
-        ).fetchone()
+        row = jobrow_live.wake_open_tag(conn, job_id=ref_id, tag_value=tag_pattern)
     return row is not None
 
 
@@ -365,7 +346,7 @@ def _still_in(conn: Connection, ref_id: int, expect: tuple[str, ...]) -> bool:
     flipping a job the winner woke — or an executor has since claimed —
     back to ``queued``.
     """
-    conn.execute("SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE", (ref_id,))
+    jobrow_live.lock_wake_job(conn, job_id=ref_id)
     return _current_status(conn, ref_id) in expect
 
 
@@ -397,10 +378,7 @@ def _requeue(
         if expect is not None and not _still_in(conn, ref_id, expect):
             conn.rollback()
             return False
-        row = conn.execute(
-            "SELECT meta->'wake_when'->'payload'->>'why' FROM refs WHERE ref_id = %s",
-            (ref_id,),
-        ).fetchone()
+        row = jobrow_held.wake_payload_reason(conn, job_id=ref_id)
         why = str(row[0]).strip()[:200] if row and row[0] else ""
         _set_status(store, ref_id, _QUEUED, conn=conn)
         _clear_lease(conn, ref_id)
@@ -438,10 +416,7 @@ def _cancel_parked(store: Store, ref_id: int) -> bool:
         if not _still_in(conn, ref_id, (_CANCEL_REQUESTED,)):
             conn.rollback()
             return False
-        row = conn.execute(
-            "SELECT meta->'wake_when'->'payload'->>'why' FROM refs WHERE ref_id = %s",
-            (ref_id,),
-        ).fetchone()
+        row = jobrow_held.cancelled_wake_payload_reason(conn, job_id=ref_id)
         why = str(row[0]).strip()[:200] if row and row[0] else ""
         _append_chunk(
             store,
@@ -491,9 +466,7 @@ def _requeue_degraded(
         if not _still_in(conn, ref_id, (_WAITING_CHILDREN,)):
             conn.rollback()
             return False
-        row = conn.execute(
-            "SELECT parent_id FROM refs WHERE ref_id = %s", (ref_id,)
-        ).fetchone()
+        row = jobrow_held.degraded_wake_parent(conn, job_id=ref_id)
         parent_id = int(row[0]) if row and row[0] is not None else None
         if parent_id is not None:
             for child_id in still_running_child_ids:

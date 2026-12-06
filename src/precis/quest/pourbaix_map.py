@@ -113,13 +113,7 @@ def scan_jobs_many(
         )
         job_ids = [int(r[1]) for r in rows]
         tag_rows = (
-            conn.execute(
-                "SELECT rt.ref_id, t.namespace, t.value "
-                "FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
-                "WHERE rt.ref_id = ANY(%s) AND t.namespace = 'STATUS' "
-                "AND t.value = 'succeeded'",
-                (job_ids,),
-            ).fetchall()
+            job_results.pourbaix_scan_success_tags(conn, job_ids=job_ids)
             if job_ids
             else []
         )

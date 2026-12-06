@@ -806,3 +806,63 @@ def cad_proposal_by_job(
     """
     sql = _PROPOSAL_SELECT + " AND r.ref_id = %s"
     return conn.execute(sql, (cad_id, job_id)).fetchone()
+
+
+def pourbaix_scan_success_tags(
+    conn: Connection | Cursor, *, job_ids: Sequence[int]
+) -> list[tuple[Any, ...]]:
+    """Return ref_id, namespace and value for succeeded scan jobs.
+    Reads no meta keys; also reads ref_tags and tags.
+    """
+    return conn.execute(
+        "SELECT rt.ref_id, t.namespace, t.value "
+        "FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
+        "WHERE rt.ref_id = ANY(%s) AND t.namespace = 'STATUS' "
+        "AND t.value = 'succeeded'",
+        (job_ids,),
+    ).fetchall()
+
+
+def orphan_read_mcp_pid(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return meta.read_mcp_pid for cleaning up an orphaned job's read server."""
+    return conn.execute(
+        "SELECT meta->>'read_mcp_pid' FROM refs WHERE ref_id = %s",
+        (job_id,),
+    ).fetchone()
+
+
+def lock_survey_revision(
+    conn: Connection | Cursor, *, job_id: int, request_key: str
+) -> tuple[Any, ...] | None:
+    """Return one for a live row carrying survey_revision_request or
+    coordinator_state.restart, under a SKIP LOCKED row lock. Reads the supplied
+    request key and coordinator_state.restart.
+    """
+    return conn.execute(
+        "SELECT 1 FROM refs WHERE ref_id = %s AND retired_at IS NULL "
+        "AND (meta ? %s OR meta -> 'coordinator_state' ? 'restart') "
+        "FOR UPDATE SKIP LOCKED",
+        (
+            job_id,
+            request_key,
+        ),
+    ).fetchone()
+
+
+def child_job_notes(
+    conn: Connection | Cursor, *, job_ids: Sequence[int]
+) -> list[tuple[Any, ...]]:
+    """Return ref_id, chunk_kind as kind and text for child job results, events and
+    summaries, ordered by ref_id and ord. Reads no meta keys; also reads chunks.
+    """
+    return conn.execute(
+        "SELECT ref_id, chunk_kind AS kind, text "
+        "FROM chunks "
+        "WHERE ref_id = ANY(%s) "
+        "AND chunk_kind IN "
+        "  ('job_result', 'job_event', 'job_summary') "
+        "ORDER BY ref_id, ord",
+        (job_ids,),
+    ).fetchall()

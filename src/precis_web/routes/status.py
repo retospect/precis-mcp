@@ -789,17 +789,9 @@ def _now_jobs(store: Store) -> dict[str, Any]:
         live_ids = [int(r[0]) for r in running_rows] + [int(r[0]) for r in queued_rows]
         latest: dict[tuple[int, str], str] = {}
         if live_ids:
-            for rid, ckind, text in conn.execute(
-                """
-                SELECT DISTINCT ON (c.ref_id, c.chunk_kind)
-                       c.ref_id, c.chunk_kind, c.text
-                  FROM chunks c
-                 WHERE c.ref_id = ANY(%s)
-                   AND c.chunk_kind IN ('job_summary', 'job_event')
-                 ORDER BY c.ref_id, c.chunk_kind, c.ord DESC
-                """,
-                (live_ids,),
-            ).fetchall():
+            for rid, ckind, text in job_live_outside.status_job_chunk_heads(
+                conn, job_ids=live_ids
+            ):
                 latest[(int(rid), ckind)] = text
         live_meta = {int(r[0]): (r[2] or {}) for r in running_rows + queued_rows}
         # One bulk read of the open quest:<id> tags for every structure

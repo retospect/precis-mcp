@@ -53,3 +53,18 @@ def running_devin_jobs(
             """,
         (executor, host, running_status),
     ).fetchall()
+
+
+def sandbox_stage_state(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return meta and status for the staging job. Returns the whole meta object, including
+    staging state; also reads ref_tags and tags.
+    """
+    return conn.execute(
+        "SELECT r.meta, "
+        "  (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id) "
+        "   WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1) "
+        "FROM refs r WHERE r.ref_id = %s",
+        (job_id,),
+    ).fetchone()

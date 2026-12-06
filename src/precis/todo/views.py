@@ -2202,17 +2202,11 @@ def _latest_job_event_reasons(store: Store, job_ids: list[int]) -> dict[str, str
     if not job_ids:
         return {}
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT DISTINCT ON (c.ref_id) c.ref_id, c.text
-              FROM chunks c
-             WHERE c.ref_id = ANY(%s)
-               AND {secret_fence_for("c.ref_id", path="todo_views")}
-               AND c.chunk_kind = 'job_event'
-             ORDER BY c.ref_id, c.ord DESC
-            """,
-            (job_ids,),
-        ).fetchall()
+        rows = jobrow_history.latest_job_event_reasons(
+            conn,
+            job_ids=job_ids,
+            visibility_sql=secret_fence_for("c.ref_id", path="todo_views"),
+        )
     out: dict[str, str] = {}
     for ref_id, text in rows:
         s = (text or "").split("\n", 1)[0]

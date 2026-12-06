@@ -62,3 +62,13 @@ def materializer_key_exists(
         "AND meta->>'idem_key' = %s LIMIT 1",
         (idem_key,),
     ).fetchone()
+
+
+def failed_garden_parent(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return parent_id and prio for the failed garden job. Reads no meta keys."""
+    return conn.execute(
+        "SELECT parent_id, prio FROM refs WHERE ref_id = %s",
+        (job_id,),
+    ).fetchone()

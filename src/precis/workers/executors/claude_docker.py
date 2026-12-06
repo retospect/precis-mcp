@@ -97,6 +97,7 @@ from typing import TYPE_CHECKING, Any
 
 from precis.jobrows import held as jobrow_held
 from precis.jobrows import lease as jobrow_lease
+from precis.jobrows import results as jobrow_results
 from precis.jobrows.live import agent_side as jobrow_live
 from precis.utils.container_limits import (
     KILLED_FOR_MEMORY,
@@ -682,9 +683,7 @@ def reconcile_orphans(store: Store) -> int:
 
 def _reap_orphan_read_mcp(store: Store, job_id: int) -> None:
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT meta->>'read_mcp_pid' FROM refs WHERE ref_id = %s", (job_id,)
-        ).fetchone()
+        row = jobrow_results.orphan_read_mcp_pid(conn, job_id=job_id)
     if not row or not row[0]:
         return
     try:
@@ -1872,11 +1871,7 @@ def _duration_seconds(store: Store, ref_id: int) -> float | None:
     Cheap and approximate — the exact container runtime is a slice-2
     forensic; slice 1 only needs an order-of-magnitude figure."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT extract(epoch FROM (now() - created_at)) "
-            "FROM refs WHERE ref_id = %s",
-            (ref_id,),
-        ).fetchone()
+        row = jobrow_held.job_duration_seconds(conn, job_id=ref_id)
     if row is None or row[0] is None:
         return None
     try:

@@ -49,6 +49,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from precis.jobrows.history import other_kinds as jobrow_history_other_kinds
 from precis.workers.job_types import JobTypeSpec
 
 log = logging.getLogger(__name__)
@@ -387,9 +388,7 @@ def _on_failed(ctx: Any) -> None:
     with ctx.store.tx() as conn:
         if _pending_job_of_type_exists(conn, SPEC.name):
             return
-        row = conn.execute(
-            "SELECT parent_id, prio FROM refs WHERE ref_id = %s", (ctx.ref_id,)
-        ).fetchone()
+        row = jobrow_history_other_kinds.failed_garden_parent(conn, job_id=ctx.ref_id)
         parent_id = int(row[0]) if row and row[0] is not None else None
         prio = row[1] if row else None
         meta_extra: dict[str, Any] = {

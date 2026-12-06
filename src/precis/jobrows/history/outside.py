@@ -546,3 +546,21 @@ def weekly_active_quests(
         common_sql + sql,
         (tick_since, tick_until, simulation_types, simulation_since, simulation_until),
     ).fetchall()
+
+
+def draft_job_failure_head(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return chunk_kind and text: first summary or latest event. Reads no meta keys; also
+    reads chunks.
+    """
+    # Each kind keeps its own tie-break: first summary, latest event.
+    return conn.execute(
+        "SELECT chunk_kind, text FROM chunks "
+        "WHERE ref_id = %s AND chunk_kind IN ('job_summary', 'job_event') "
+        "ORDER BY (chunk_kind = 'job_summary') DESC, "
+        "         CASE WHEN chunk_kind = 'job_summary' "
+        "              THEN ord ELSE -ord END ASC "
+        "LIMIT 1",
+        (job_id,),
+    ).fetchone()

@@ -2752,19 +2752,9 @@ class DraftStore(_AbbrevMixin):
         a page-render hot path, and a failed job almost never has a
         summary, so a second query would double the *common* case."""
         with self.pool.connection() as conn:
-            row = conn.execute(
-                # The CASE keeps each kind's ORIGINAL tie-break when a job
-                # has several of one: FIRST job_summary (ord ASC), LATEST
-                # job_event (ord DESC, via the negation). Collapsing both to
-                # one direction would be a silent behaviour change.
-                "SELECT chunk_kind, text FROM chunks "
-                "WHERE ref_id = %s AND chunk_kind IN ('job_summary', 'job_event') "
-                "ORDER BY (chunk_kind = 'job_summary') DESC, "
-                "         CASE WHEN chunk_kind = 'job_summary' "
-                "              THEN ord ELSE -ord END ASC "
-                "LIMIT 1",
-                (int(job_ref_id),),
-            ).fetchone()
+            row = job_history_outside.draft_job_failure_head(
+                conn, job_id=int(job_ref_id)
+            )
         if not row or not row[1]:
             return None
         kind, raw = str(row[0]), str(row[1])

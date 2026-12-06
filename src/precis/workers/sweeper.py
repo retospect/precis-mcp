@@ -1567,13 +1567,9 @@ def _reap_overqueued(store: Store, *, limit: int) -> int:
             ttl = ttls[str(jt)]
             # Rows older than the *smallest* TTL were fetched; re-check
             # this row's own bound inside the lock.
-            age = conn.execute(
-                "SELECT extract(epoch from now() - rt.created_at) "
-                "FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
-                "WHERE rt.ref_id = %s AND t.namespace = 'STATUS' "
-                "AND t.value = ANY(%s)",
-                (ref_id, list(CLAIMABLE)),
-            ).fetchone()
+            age = jobrow_live.queued_job_age(
+                conn, job_id=ref_id, claimable_statuses=list(CLAIMABLE)
+            )
             if age is None or float(age[0]) < ttl:
                 continue
             reason = (

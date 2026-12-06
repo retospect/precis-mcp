@@ -50,6 +50,8 @@ from typing import Any
 
 from psycopg.types.json import Jsonb
 
+from precis.jobrows import keys as jobrow_keys
+
 log = logging.getLogger(__name__)
 
 #: The fixed relative prefix every artifact lands under, inside either
@@ -210,26 +212,8 @@ def write_artifact(
     # same payload under the same logical name — the EXISTS guard keeps a
     # retry from duplicating the row while a same-name-different-bytes
     # write (a re-run's band) still records its own entry and path.
-    conn.execute(
-        """
-        UPDATE refs
-           SET meta = jsonb_set(
-                   meta, '{artifacts}',
-                   (CASE WHEN jsonb_typeof(meta->'artifacts') = 'array'
-                         THEN meta->'artifacts'
-                         ELSE '[]'::jsonb END)
-                   || CASE WHEN EXISTS (
-                           SELECT 1 FROM jsonb_array_elements(
-                               CASE WHEN jsonb_typeof(meta->'artifacts') = 'array'
-                                    THEN meta->'artifacts'
-                                    ELSE '[]'::jsonb END) AS e
-                           WHERE e.value->>'name' = %s
-                             AND e.value->>'sha256' = %s)
-                       THEN '[]'::jsonb ELSE %s::jsonb END,
-                   true)
-         WHERE ref_id = %s
-        """,
-        (name, sha, Jsonb(entry), ref_id),
+    jobrow_keys.append_artifact(
+        conn, name=name, sha256=sha, entry=Jsonb(entry), job_id=ref_id
     )
     return entry
 

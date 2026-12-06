@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any
 from psycopg import Connection
 from psycopg.errors import UniqueViolation
 
+from precis.jobrows import held as jobrow_held
 from precis.jobrows import lease as jobrow_lease
 from precis.liveness import drain_requested
 from precis.quest import review_guard
@@ -1127,10 +1128,7 @@ def _build_job_result_text(
     """
     # Job timing
     with store.pool.connection() as conn:
-        cur = conn.execute(
-            "SELECT created_at, updated_at FROM refs WHERE ref_id = %s",
-            (job_ref_id,),
-        ).fetchone()
+        cur = jobrow_held.result_job_timestamps(conn, job_id=job_ref_id)
         if cur is None:
             ts_started, ts_finished = "?", "?"
         else:
@@ -1250,17 +1248,7 @@ def _build_job_result_text(
 def _parent_todo_id(store: Store, job_ref_id: int) -> int | None:
     """Return the parent todo id of a job ref, or None when orphaned."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            SELECT p.ref_id
-              FROM refs j
-              JOIN refs p ON p.ref_id = j.parent_id
-             WHERE j.ref_id = %s
-               AND p.kind = 'todo'
-               AND p.retired_at IS NULL
-            """,
-            (job_ref_id,),
-        ).fetchone()
+        row = jobrow_held.parent_todo(conn, job_id=job_ref_id)
     return int(row[0]) if row else None
 
 
@@ -1634,10 +1622,7 @@ def _mint_auto_decompose(
 def _job_params(store: Store, job_ref_id: int) -> dict[str, Any]:
     """Pull ``meta.params`` from a job ref as a plain dict."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT meta->'params' FROM refs WHERE ref_id = %s",
-            (job_ref_id,),
-        ).fetchone()
+        row = jobrow_held.job_params(conn, job_id=job_ref_id)
     if row is None or row[0] is None:
         return {}
     return dict(row[0])

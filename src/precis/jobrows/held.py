@@ -309,3 +309,321 @@ SELECT j.ref_id, j.meta -> 'params' AS params,
 """,
         (paper_id, terminal_statuses, job_type),
     ).fetchall()
+
+
+def kill_requested(conn: Connection | Cursor, *, job_id: int) -> tuple[Any, ...] | None:
+    """Return whether meta contains kill_requested for the held child job."""
+    return conn.execute(
+        "SELECT meta ? 'kill_requested' FROM refs WHERE ref_id = %s",
+        (job_id,),
+    ).fetchone()
+
+
+def lock_yielding_job(conn: Connection | Cursor, *, job_id: int) -> None:
+    """Lock the yielding job by ref_id; returns nothing. Reads no meta keys."""
+    conn.execute(
+        "SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE",
+        (job_id,),
+    )
+
+
+def yielding_job_status(
+    conn: Connection | Cursor, *, job_id: int, status_namespace: str
+) -> tuple[Any, ...] | None:
+    """Return status value for the yielding job. Reads no meta keys; also reads ref_tags
+    and tags.
+    """
+    return conn.execute(
+        "SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id) "
+        "WHERE rt.ref_id = %s AND t.namespace = %s",
+        (
+            job_id,
+            status_namespace,
+        ),
+    ).fetchone()
+
+
+def reservation_meta(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return meta.reserved for releasing the held job's resource reservation."""
+    return conn.execute(
+        "SELECT meta->'reserved' FROM refs WHERE ref_id = %s",
+        (job_id,),
+    ).fetchone()
+
+
+def claimed_job_parent(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return parent_id for the claimed job. Reads no meta keys."""
+    return conn.execute(
+        "SELECT parent_id FROM refs WHERE ref_id = %s",
+        (job_id,),
+    ).fetchone()
+
+
+def cancel_request_tag(
+    conn: Connection | Cursor, *, job_id: int, status_namespace: str, cancel_status: str
+) -> tuple[Any, ...] | None:
+    """Return one when the held job has a cancellation request. Reads no meta keys; also
+    reads ref_tags and tags.
+    """
+    return conn.execute(
+        """
+        SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
+         WHERE rt.ref_id = %s
+           AND t.namespace = %s
+           AND t.value = %s
+         LIMIT 1
+        """,
+        (
+            job_id,
+            status_namespace,
+            cancel_status,
+        ),
+    ).fetchone()
+
+
+def lock_parked_job_meta(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return locked meta before parking the held job; caller reads submit_attempt and
+    pause_parks. Returns the whole meta object.
+    """
+    return conn.execute(
+        "SELECT meta FROM refs WHERE ref_id = %s FOR UPDATE",
+        (job_id,),
+    ).fetchone()
+
+
+def lock_memory_kill_meta(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return locked meta and prio for the memory-killed job; caller reads killed_memory,
+    outcome, footprint, footprint_req, job_type, size, executor and params. Returns
+    the whole meta object.
+    """
+    return conn.execute(
+        "SELECT meta, prio FROM refs WHERE ref_id = %s FOR UPDATE",
+        (job_id,),
+    ).fetchone()
+
+
+def harvest_job_parent(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return parent_id for the job whose sandbox is being harvested. Reads no meta keys."""
+    return conn.execute(
+        "SELECT parent_id FROM refs WHERE ref_id = %s",
+        (job_id,),
+    ).fetchone()
+
+
+def job_params(conn: Connection | Cursor, *, job_id: int) -> tuple[Any, ...] | None:
+    """Return meta.params for the held job."""
+    return conn.execute(
+        "SELECT meta->'params' FROM refs WHERE ref_id = %s",
+        (job_id,),
+    ).fetchone()
+
+
+def child_wall_seconds(
+    conn: Connection | Cursor, *, job_ids: Sequence[int]
+) -> list[tuple[Any, ...]]:
+    """Return meta.params.resources.wall_seconds for the coordinator's child jobs."""
+    return conn.execute(
+        "SELECT meta->'params'->'resources'->>'wall_seconds' "
+        "FROM refs WHERE ref_id = ANY(%s)",
+        (job_ids,),
+    ).fetchall()
+
+
+def lock_job_deadline(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return meta.deadline under a NOWAIT row lock for the held job."""
+    return conn.execute(
+        "SELECT meta->'deadline' FROM refs WHERE ref_id = %s FOR UPDATE NOWAIT",
+        (job_id,),
+    ).fetchone()
+
+
+def lock_submit_meta(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return locked meta before stamping a detached handle; caller reads submit_attempt
+    and params.resources.wall_seconds. Returns the whole meta object.
+    """
+    return conn.execute(
+        "SELECT meta FROM refs WHERE ref_id = %s FOR UPDATE",
+        (job_id,),
+    ).fetchone()
+
+
+def adopted_submit_meta(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return meta after adopting a detached handle; caller reads job_type and
+    submit_started_at. Returns the whole meta object, including compute_handle
+    and submit_attempt.
+    """
+    return conn.execute(
+        "SELECT meta FROM refs WHERE ref_id = %s",
+        (job_id,),
+    ).fetchone()
+
+
+def bounded_dispatch_status(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return status value after the bounded dispatch stops waiting. Reads no meta keys;
+    also reads ref_tags and tags.
+    """
+    return conn.execute(
+        "SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id) "
+        "WHERE rt.ref_id = %s AND t.namespace = 'STATUS'",
+        (job_id,),
+    ).fetchone()
+
+
+def briefing_parent(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return parent_id for the briefing job requesting a retry. Reads no meta keys."""
+    return conn.execute(
+        "SELECT parent_id FROM refs WHERE ref_id = %s",
+        (job_id,),
+    ).fetchone()
+
+
+def survey_child_state(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return whole meta and status (default queued) for the awaited survey child. Caller
+    reads meta.acceptance; also reads ref_tags and tags.
+    """
+    return conn.execute(
+        "SELECT r.meta, COALESCE("
+        "  (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id"
+        "   WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),"
+        "  'queued') "
+        "FROM refs r WHERE r.ref_id = %s",
+        (job_id,),
+    ).fetchone()
+
+
+def survey_job_status(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return the survey job's status value. Reads no meta keys; also reads ref_tags and
+    tags.
+    """
+    return conn.execute(
+        "SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
+        "WHERE rt.ref_id = %s AND t.namespace = 'STATUS' LIMIT 1",
+        (job_id,),
+    ).fetchone()
+
+
+def lock_survey_sibling_meta(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return locked whole meta for the sibling survey; caller reads
+    survey_revision_request, coordinator_state.restart, phase, run_token and body_mark.
+    """
+    return conn.execute(
+        "SELECT meta FROM refs WHERE ref_id = %s FOR UPDATE",
+        (job_id,),
+    ).fetchone()
+
+
+def wake_payload_reason(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return meta.wake_when.payload.why for the job being requeued."""
+    return conn.execute(
+        "SELECT meta->'wake_when'->'payload'->>'why' FROM refs WHERE ref_id = %s",
+        (job_id,),
+    ).fetchone()
+
+
+def cancelled_wake_payload_reason(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return meta.wake_when.payload.why for the parked job being cancelled."""
+    return conn.execute(
+        "SELECT meta->'wake_when'->'payload'->>'why' FROM refs WHERE ref_id = %s",
+        (job_id,),
+    ).fetchone()
+
+
+def degraded_wake_parent(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return parent_id for the held job whose children exceeded their deadline. Reads no
+    meta keys.
+    """
+    return conn.execute(
+        "SELECT parent_id FROM refs WHERE ref_id = %s",
+        (job_id,),
+    ).fetchone()
+
+
+def seed_completion_stamped(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return whether meta contains finished_at for the held seed job."""
+    return conn.execute(
+        "SELECT meta ? 'finished_at' FROM refs WHERE ref_id = %s",
+        (job_id,),
+    ).fetchone()
+
+
+def seed_artifact_meta(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return meta.artifacts for deduplicating the held seed job's harvested files."""
+    return conn.execute(
+        "SELECT meta->'artifacts' FROM refs WHERE ref_id = %s",
+        (job_id,),
+    ).fetchone()
+
+
+def parent_todo(conn: Connection | Cursor, *, job_id: int) -> tuple[Any, ...] | None:
+    """Return parent todo ref_id for the held job. Reads no meta keys;
+    also reads parent todo refs.
+    """
+    return conn.execute(
+        """
+            SELECT p.ref_id
+              FROM refs j
+              JOIN refs p ON p.ref_id = j.parent_id
+             WHERE j.ref_id = %s
+               AND p.kind = 'todo'
+               AND p.retired_at IS NULL
+            """,
+        (job_id,),
+    ).fetchone()
+
+
+def job_duration_seconds(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return elapsed seconds from created_at to now for the job. Reads no meta keys."""
+    return conn.execute(
+        "SELECT extract(epoch FROM (now() - created_at)) FROM refs WHERE ref_id = %s",
+        (job_id,),
+    ).fetchone()
+
+
+def result_job_timestamps(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return created_at and updated_at while finalizing the held job's result.
+    Reads no meta keys.
+    """
+    return conn.execute(
+        "SELECT created_at, updated_at FROM refs WHERE ref_id = %s",
+        (job_id,),
+    ).fetchone()

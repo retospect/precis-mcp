@@ -76,6 +76,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from precis.errors import BadInput, NotFound
+from precis.jobrows import held as jobrow_held
 from precis.utils.md_parse import file_slug_from_path, is_valid_file_slug
 
 if TYPE_CHECKING:
@@ -575,9 +576,7 @@ def _link_supersedes_lineage(store: Store, job_ref_id: int, folder_id: int) -> N
     re-run" identity across builds.
     """
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT parent_id FROM refs WHERE ref_id = %s", (job_ref_id,)
-        ).fetchone()
+        row = jobrow_held.harvest_job_parent(conn, job_id=job_ref_id)
     todo_id = int(row[0]) if row and row[0] is not None else None
     if todo_id is None:
         return

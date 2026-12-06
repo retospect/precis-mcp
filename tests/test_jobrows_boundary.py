@@ -3,7 +3,10 @@
 Every Python file under src is checked for job kind equality and mixed
 kind lists. Four string expressions remain outside jobrows: user-facing
 prose covered by READ_ALLOWANCES, with no remaining SQL expressions.
-By-number job writes are also checked in the functions emptied earlier.
+By-number job writes and reads are also checked in the emptied functions:
+SQL touching refs, ref_tags or chunks with a bound ref_id or parent_id must
+live in jobrows, except counted reads of other rows. The 279 generic or
+mixed-kind by-number sites and 10 unknown sites are outside this guard.
 """
 
 from __future__ import annotations
@@ -78,6 +81,111 @@ EMPTIED_FUNCTIONS = (
     ("workers/sweeper.py", "_gc_transcripts"),
     ("plans/outcome.py", "record_verdict"),
 )
+
+
+# Functions whose job-only by-number SQL lives in jobrows.
+BY_NUMBER_EMPTIED = (
+    ("precis/handlers/_numeric_ref.py", "NumericRefHandler.tag"),
+    ("precis/handlers/job.py", "JobHandler._delete"),
+    ("precis/handlers/job.py", "JobHandler._extend_job"),
+    ("precis/handlers/job.py", "JobHandler._live_job_snapshot"),
+    ("precis/handlers/job.py", "JobHandler._refuse_job_delete"),
+    ("precis/handlers/job.py", "JobHandler._retarget_job"),
+    ("precis/handlers/job.py", "JobHandler.put"),
+    ("precis/quest/pourbaix_map.py", "scan_jobs_many"),
+    ("precis/store/_draft_ops.py", "DraftStore.job_fail_reason"),
+    ("precis/store/job_artifacts.py", "write_artifact"),
+    ("precis/todo/views.py", "_latest_job_event_reasons"),
+    ("precis/todo/work_view.py", "_job_sentences"),
+    ("precis/utils/job_bubble.py", "_is_infra_failure"),
+    ("precis/utils/job_bubble.py", "_lookup_parent"),
+    ("precis/workers/child_compute.py", "job_stop_reason"),
+    ("precis/workers/executors/_common.py", "claim_executor_jobs._finish_claim"),
+    ("precis/workers/executors/_common.py", "handle_memory_kill._act"),
+    ("precis/workers/executors/_common.py", "is_cancel_requested"),
+    ("precis/workers/executors/_common.py", "park_job_until"),
+    ("precis/workers/executors/_common.py", "release_job_reservation"),
+    ("precis/workers/executors/_common.py", "yield_claim"),
+    ("precis/workers/executors/_sandbox_harvest.py", "_link_supersedes_lineage"),
+    ("precis/workers/executors/_sandbox_stage.py", "get_stage"),
+    ("precis/workers/executors/claude_docker.py", "_duration_seconds"),
+    ("precis/workers/executors/claude_docker.py", "_reap_orphan_read_mcp"),
+    ("precis/workers/executors/claude_inproc.py", "_build_job_result_text"),
+    ("precis/workers/executors/claude_inproc.py", "_job_params"),
+    ("precis/workers/executors/claude_inproc.py", "_parent_todo_id"),
+    ("precis/workers/executors/coordinator.py", "_children_wake_deadline_s"),
+    ("precis/workers/executors/ssh_node.py", "_dispatch_bounded"),
+    ("precis/workers/executors/ssh_node.py", "_kill_and_terminalize"),
+    ("precis/workers/executors/ssh_node.py", "_persist_detached_handle"),
+    ("precis/workers/executors/ssh_node.py", "_reconcile_mid_submit"),
+    ("precis/workers/factory_rescue.py", "_breaker_wait_started"),
+    ("precis/workers/job_types/briefing.py", "_request_retry"),
+    ("precis/workers/job_types/graph_garden.py", "_on_failed"),
+    ("precis/workers/job_types/memory_triage.py", "_evidence"),
+    ("precis/workers/job_types/survey_extract.py", "_phase_await"),
+    ("precis/workers/job_types/survey_extract.py", "_phase_extract"),
+    ("precis/workers/job_types/survey_extract.py", "_survey_dispatch"),
+    ("precis/workers/survey_requeue.py", "_job_status"),
+    ("precis/workers/survey_requeue.py", "_sweep_revision_requests"),
+    ("precis/workers/survey_requeue.py", "requeue_after_body_replace"),
+    ("precis/workers/sweeper.py", "_reap_overqueued"),
+    ("precis/workers/wake_runner.py", "_cancel_parked"),
+    ("precis/workers/wake_runner.py", "_requeue"),
+    ("precis/workers/wake_runner.py", "_requeue_degraded"),
+    ("precis/workers/wake_runner.py", "_still_in"),
+    ("precis/workers/wake_runner.py", "_tag_present"),
+    ("precis_pathway/seed_job.py", "_harvest_scratch"),
+    ("precis_pathway/seed_job.py", "_job_stamped"),
+    ("precis_web/routes/status.py", "_now_jobs"),
+    ("precis_web/routes/todo.py", "_job_notes"),
+    ("precis_web/routes/todo.py", "_parent_todo_id"),
+)
+
+
+# (file, function) -> remaining expressions, counted separately from job SQL.
+BY_NUMBER_ALLOWANCES = {
+    # The lineage pointer is on the owning todo, whose number is todo_id.
+    ("precis/workers/executors/_sandbox_harvest.py", "_link_supersedes_lineage"): 1,
+    # Both queries take parent_ref_id, the owning todo's number: its meta
+    # and the count of child todos created during the tick.
+    ("precis/workers/executors/claude_inproc.py", "_build_job_result_text"): 2,
+    # The title cohort contains quest numbers resolved from the job metadata.
+    ("precis_web/routes/status.py", "_now_jobs"): 1,
+}
+
+ROW_TABLE = re.compile(
+    r"\b(?:FROM|JOIN|UPDATE|INTO)\s+(?:refs|ref_tags|chunks)\b", re.I
+)
+_PARAMETER = r"%(?:s|\([^)]+\)s)"
+_ROW_NUMBER = r"(?:[a-z_][a-z_0-9]*\.)?(?:ref_id|parent_id)"
+BOUND_ROW_NUMBER = re.compile(
+    rf"\b{_ROW_NUMBER}\s*(?:=|<>|!=|<=|>=|<|>|IN\b|IS\s+(?:NOT\s+)?DISTINCT\s+FROM)"
+    rf"\s*(?:(?:ANY|ALL)\s*\()?\s*\(?\s*{_PARAMETER}"
+    rf"|{_PARAMETER}\s*(?:::[a-z_][a-z_0-9]*)?\s*(?:=|<>|!=|<=|>=|<|>)\s*{_ROW_NUMBER}\b",
+    re.I,
+)
+ROW_INSERT = re.compile(
+    r"\bINSERT\s+INTO\s+(?:refs|ref_tags|chunks)\s*\(([^)]+)\)\s*VALUES\s*"
+    rf"\(((?:{_PARAMETER}|[^)])+)\)",
+    re.I,
+)
+
+
+def _by_number_sql(sql: str) -> bool:
+    """Recognize SQL binding a row number in a predicate or INSERT values."""
+    if not ROW_TABLE.search(sql):
+        return False
+    if BOUND_ROW_NUMBER.search(sql):
+        return True
+    for insert in ROW_INSERT.finditer(sql):
+        columns = insert[1].split(",")
+        values = insert[2].split(",")
+        for column, value in zip(columns, values):
+            if column.strip().lower() in {"ref_id", "parent_id"} and re.search(
+                _PARAMETER, value
+            ):
+                return True
+    return False
 
 
 def _text_of(node: ast.AST) -> str:
@@ -232,6 +340,52 @@ class TestJobrowsBoundary(unittest.TestCase):
         self.assertEqual(
             violations, [], "By-number UPDATE refs remains:\n" + "\n".join(violations)
         )
+
+    def test_by_number_sql_was_removed(self) -> None:
+        trees = {}
+        self.assertTrue(set(BY_NUMBER_ALLOWANCES).issubset(BY_NUMBER_EMPTIED))
+        self.assertEqual(len(BY_NUMBER_EMPTIED), len(set(BY_NUMBER_EMPTIED)))
+        for file, name in BY_NUMBER_EMPTIED:
+            path = SRC / file
+            if file not in trees:
+                trees[file] = _functions(
+                    ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+                )
+            self.assertIn(name, trees[file], f"Missing guarded function {file}:{name}")
+            lines = [
+                line for line, sql in _strings(trees[file][name]) if _by_number_sql(sql)
+            ]
+            with self.subTest(file=file, function=name):
+                self.assertEqual(
+                    len(lines),
+                    BY_NUMBER_ALLOWANCES.get((file, name), 0),
+                    f"By-number SQL remains in {file}:{name}: {lines}",
+                )
+
+    def test_by_number_parser(self) -> None:
+        examples = (
+            "SELECT meta FROM refs WHERE ref_id = %s FOR UPDATE",
+            "SELECT text FROM chunks WHERE chunks.ref_id = ANY(%(ids)s)",
+            "SELECT value FROM ref_tags WHERE ref_id IN (%s)",
+            "UPDATE refs SET parent_id = %s WHERE title = %s",
+            "SELECT 1 FROM refs r WHERE %(id)s = r.ref_id",
+            "DELETE FROM chunks WHERE ref_id = %s",
+            "INSERT INTO ref_tags (ref_id, tag_id) VALUES (%s, %s)",
+            "INSERT INTO ref_tags (ref_id, tag_id) VALUES (%(id)s, %(tag)s)",
+            "INSERT INTO refs (title, parent_id) VALUES (%s, %s)",
+        )
+        for sql in examples:
+            with self.subTest(sql=sql):
+                self.assertTrue(_by_number_sql(sql))
+        for sql in (
+            "SELECT * FROM other_table WHERE ref_id = %s",
+            "SELECT * FROM chunks WHERE chunk_id = %s",
+            "SELECT * FROM refs WHERE ref_id = other.ref_id",
+            "SELECT ref_id FROM refs WHERE title = %s",
+            "INSERT INTO ref_tags (ref_id, tag_id) VALUES (42, %s)",
+        ):
+            with self.subTest(sql=sql):
+                self.assertFalse(_by_number_sql(sql))
 
     def test_parser_handles_strings_fstrings_and_concatenation(self) -> None:
         tree = ast.parse(

@@ -854,3 +854,23 @@ def planner_children_status(
             """,
         (parent_id,),
     ).fetchall()
+
+
+def latest_job_event_reasons(
+    conn: Connection | Cursor, *, job_ids: Sequence[int], visibility_sql: str
+) -> list[tuple[Any, ...]]:
+    """Return ref_id and latest job_event text under the supplied visibility predicate.
+    Reads no meta keys; also reads chunks, ref_tags and tags through the supplied
+    visibility predicate.
+    """
+    return conn.execute(
+        f"""
+            SELECT DISTINCT ON (c.ref_id) c.ref_id, c.text
+              FROM chunks c
+             WHERE c.ref_id = ANY(%s)
+               AND {visibility_sql}
+               AND c.chunk_kind = 'job_event'
+             ORDER BY c.ref_id, c.ord DESC
+            """,
+        (job_ids,),
+    ).fetchall()

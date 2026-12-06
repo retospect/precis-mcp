@@ -2,8 +2,10 @@
 
 This package is the only home for job-row SQL, including the locking queries
 used by claims and transitions and reads from every caller layer. Python
-store reads by kind remain outside. Callers import the operation submodule
-and, for live and history reads, the caller layer directly.
+store reads by kind and generic SQL accepting jobs or other ref kinds remain
+outside. Job-specific statements include reads and writes by row number without
+a kind literal. Callers import the operation submodule and, for live and history
+reads, the caller layer directly.
 
 Statements retain the present refs/meta layout verbatim so a storage migration
 can replace them here. Helpers use the caller's connection or cursor, open no

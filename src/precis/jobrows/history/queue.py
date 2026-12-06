@@ -357,3 +357,38 @@ def job_footprint_summary(
         sql,
         params,
     ).fetchall()
+
+
+def infra_failure_tag(
+    conn: Connection | Cursor, *, job_id: int, failure_tags: Sequence[str]
+) -> tuple[Any, ...] | None:
+    """Return one when the failed job has an infrastructure failure tag. Reads no meta
+    keys; also reads ref_tags and tags.
+    """
+    return conn.execute(
+        "SELECT 1 FROM ref_tags rt "
+        "  JOIN tags t ON t.tag_id = rt.tag_id "
+        " WHERE rt.ref_id = %s "
+        "   AND t.namespace = 'OPEN' "
+        "   AND t.value = ANY(%s) "
+        " LIMIT 1",
+        (
+            job_id,
+            failure_tags,
+        ),
+    ).fetchone()
+
+
+def failed_job_parent(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return parent ref_id and kind for the failed job. Reads no meta keys; also reads
+    parent refs.
+    """
+    return conn.execute(
+        "SELECT p.ref_id, p.kind "
+        "  FROM refs j "
+        "  LEFT JOIN refs p ON p.ref_id = j.parent_id "
+        " WHERE j.ref_id = %s",
+        (job_id,),
+    ).fetchone()

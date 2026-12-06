@@ -91,6 +91,7 @@ from precis.handlers._raw_render import _RAW_META_ELIDE_CHARS as _RAW_META_ELIDE
 from precis.handlers._raw_render import render_raw
 from precis.handlers._request_state import RequestState
 from precis.handlers._tag_redirect import redirect_long_tag_values
+from precis.jobrows.live import outside as jobrow_live_outside
 from precis.mcpd.verbcall import render_verb
 from precis.protocol import Handler, KindSpec
 from precis.response import Response
@@ -4844,9 +4845,7 @@ class NumericRefHandler(Handler):
             ):
                 # Check transitions under the same lock used by worker
                 # dispositions, including verdicts on memory-parked jobs.
-                conn.execute(
-                    "SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE", (ref_id,)
-                )
+                jobrow_live_outside.lock_status_tag_job(conn, job_id=ref_id)
             pre_tags = set(self.store.tags_for(ref_id, conn=conn))
             parsed_add = self._guard_tag_add(ref_id, parsed_add, pre_tags)
             displaced = [

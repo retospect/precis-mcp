@@ -113,3 +113,32 @@ def stalled_quest_ticks(
         _QUEST_TICK_STALLED_SQL,
         {"budget_s": budget_seconds},
     ).fetchall()
+
+
+def triage_job_meta(
+    conn: Connection | Cursor, *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Return title and whole meta for the parked job; caller reads job_type, params,
+    executor, size, footprint_req, killed_memory, footprint, failure_class, error
+    and image.
+    """
+    return conn.execute(
+        "SELECT title, meta FROM refs WHERE ref_id = %s",
+        (job_id,),
+    ).fetchone()
+
+
+def triage_job_events(
+    conn: Connection | Cursor, *, job_id: int, limit: int
+) -> list[tuple[Any, ...]]:
+    """Return live text chunks with nonnegative ord, newest first, for the parked job.
+    Reads no meta keys; also reads chunks.
+    """
+    return conn.execute(
+        "SELECT text FROM chunks WHERE ref_id = %s AND ord >= 0 "
+        "AND retired_at IS NULL ORDER BY ord DESC LIMIT %s",
+        (
+            job_id,
+            limit,
+        ),
+    ).fetchall()

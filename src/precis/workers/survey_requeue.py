@@ -70,6 +70,7 @@ from typing import Any
 from psycopg.types.json import Jsonb
 
 from precis.jobrows import held as job_held
+from precis.jobrows import keys as jobrow_keys
 from precis.jobrows import results as job_results
 from precis.store import Store
 from precis.workers._mint import mint_job_once
@@ -168,20 +169,18 @@ def requeue_after_body_replace(
     live = next((j for j in jobs if j[2]), None)
     if live is not None:
         job_id = live[0]
-        conn.execute(
-            "UPDATE refs SET meta = meta || %s::jsonb WHERE ref_id = %s",
-            (
-                Jsonb(
-                    {
-                        _REVISION_KEY: {
-                            "paper": ref_id,
-                            "requested_at": datetime.now(UTC).isoformat(),
-                            "chunks": new_chunks,
-                        }
+        jobrow_keys.request_survey_revision(
+            conn,
+            request_fields=Jsonb(
+                {
+                    _REVISION_KEY: {
+                        "paper": ref_id,
+                        "requested_at": datetime.now(UTC).isoformat(),
+                        "chunks": new_chunks,
                     }
-                ),
-                job_id,
+                }
             ),
+            job_id=job_id,
         )
         log.info(
             "survey_requeue: ref_id=%s body replaced (%d chunk(s)); live "
@@ -273,11 +272,7 @@ def drain_pending_requeues(store: Store, *, limit: int | None = None) -> int:
 
 def _job_status(conn: Any, ref_id: int) -> str:
     """The row's ``STATUS`` tag value, ``'queued'`` when untagged."""
-    row = conn.execute(
-        "SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
-        "WHERE rt.ref_id = %s AND t.namespace = 'STATUS' LIMIT 1",
-        (ref_id,),
-    ).fetchone()
+    row = job_held.survey_job_status(conn, job_id=ref_id)
     return str(row[0]) if row else "queued"
 
 
@@ -393,12 +388,9 @@ def _sweep_revision_requests(store: Store, *, limit: int | None = None) -> int:
         if not isinstance(paper, int) or isinstance(paper, bool):
             continue  # foreign shape — leave it visible for an operator
         with store.tx() as conn:
-            row = conn.execute(
-                "SELECT 1 FROM refs WHERE ref_id = %s AND retired_at IS NULL "
-                "AND (meta ? %s OR meta -> 'coordinator_state' ? 'restart') "
-                "FOR UPDATE SKIP LOCKED",
-                (job_id, _REVISION_KEY),
-            ).fetchone()
+            row = job_results.lock_survey_revision(
+                conn, job_id=job_id, request_key=_REVISION_KEY
+            )
             if row is None:
                 continue  # consumed by dispatch, or locked elsewhere
             if _job_status(conn, job_id) not in _TERMINAL:
@@ -432,26 +424,21 @@ def _sweep_revision_requests(store: Store, *, limit: int | None = None) -> int:
                     # covered verdict. ``FOR UPDATE`` (blocking) is the
                     # point: a locked sibling is a transition in flight
                     # and the verdict must wait for it.
-                    lrow = conn.execute(
-                        "SELECT meta FROM refs WHERE ref_id = %s FOR UPDATE",
-                        (live_id,),
-                    ).fetchone()
+                    lrow = job_held.lock_survey_sibling_meta(conn, job_id=live_id)
                     status = _job_status(conn, live_id)
                     if _revision_covered(lrow[0] if lrow else None, status):
                         continue
-                    conn.execute(
-                        "UPDATE refs SET meta = meta || %s::jsonb WHERE ref_id = %s",
-                        (
-                            Jsonb(
-                                {
-                                    _REVISION_KEY: {
-                                        **intent,
-                                        "transferred_from": job_id,
-                                    }
+                    jobrow_keys.transfer_survey_revision(
+                        conn,
+                        request_fields=Jsonb(
+                            {
+                                _REVISION_KEY: {
+                                    **intent,
+                                    "transferred_from": job_id,
                                 }
-                            ),
-                            live_id,
+                            }
                         ),
+                        job_id=live_id,
                     )
                     transferred.append(live_id)
                 if transferred:
@@ -462,10 +449,8 @@ def _sweep_revision_requests(store: Store, *, limit: int | None = None) -> int:
                         job_id,
                         transferred,
                     )
-            conn.execute(
-                "UPDATE refs SET meta = (meta - %s) "
-                "#- '{coordinator_state,restart}'::text[] WHERE ref_id = %s",
-                (_REVISION_KEY, job_id),
+            jobrow_keys.clear_survey_revision(
+                conn, request_key=_REVISION_KEY, job_id=job_id
             )
             swept += 1
     if swept:

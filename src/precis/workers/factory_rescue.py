@@ -63,6 +63,7 @@ from psycopg import Connection
 from precis.errors import BadInput, NotFound
 from precis.jobrows import held as jobrow_held
 from precis.jobrows.history import factory as jobrow_history
+from precis.jobrows.live import factory as jobrow_live
 from precis.plans.logbook import log_plan_event
 from precis.plans.nodes import (
     DISPATCH_HOLD_KEY,
@@ -2036,14 +2037,7 @@ def _breaker_wait_started(store: Store, j: Any) -> datetime | None:
     if lane not in tripped_lanes(store):
         return None
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            SELECT min(created_at) FROM chunks
-             WHERE ref_id = %s AND chunk_kind = 'job_event' AND retired_at IS NULL
-               AND starts_with(text, %s)
-            """,
-            (j.id, prefix),
-        ).fetchone()
+        row = jobrow_live.breaker_wait_started(conn, job_id=j.id, event_prefix=prefix)
     return row[0] if row else None
 
 

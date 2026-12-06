@@ -4537,11 +4537,7 @@ class JobHandler(NumericRefHandler):
         parent_origin: str | None = None
         if parent_kind == "job":
             with self.store.pool.connection() as conn:
-                row = conn.execute(
-                    "SELECT meta->>'executor', meta->>'origin' FROM refs "
-                    "WHERE ref_id = %s",
-                    (parent_int,),
-                ).fetchone()
+                row = jobrow_live.coordinator_parent_origin(conn, job_id=parent_int)
             parent_executor = row[0] if row else None
             parent_origin = row[1] if row else None
             if parent_executor != "coordinator":
@@ -4792,10 +4788,7 @@ class JobHandler(NumericRefHandler):
                 )
             )
         with self.store.tx() as conn:
-            conn.execute(
-                "SELECT ref_id FROM refs WHERE ref_id = %s FOR UPDATE",
-                (job_id,),
-            )
+            jobrow_live.lock_retirement_job(conn, job_id=job_id)
             self._record_delete_reason(job_id, reason, conn=conn)
             self._refuse_job_delete(job_id, conn=conn)
             self.store.retire_ref(job_id, conn=conn)
@@ -4829,10 +4822,7 @@ class JobHandler(NumericRefHandler):
                     "delete once it is STATUS:cancelled"
                 ),
             )
-        meta_row = conn.execute(
-            "SELECT meta ? 'run_record' FROM refs WHERE ref_id = %s",
-            (job_id,),
-        ).fetchone()
+        meta_row = jobrow_live.job_has_run_record(conn, job_id=job_id)
         if meta_row and meta_row[0]:
             raise BadInput(
                 f"job id={job_id} carries a pcb run record "
@@ -5221,14 +5211,13 @@ class JobHandler(NumericRefHandler):
         ctx = current_revision_context()
         actor = (ctx.actor if ctx else None) or current_background_actor() or "agent"
         with self.store.tx() as conn:
-            row = conn.execute(
-                "SELECT meta FROM refs WHERE ref_id = %s FOR UPDATE", (job_id,)
-            ).fetchone()
-            still_queued = conn.execute(
-                "SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id) "
-                "WHERE rt.ref_id = %s AND t.namespace = %s AND t.value = %s",
-                (job_id, STATUS_NAMESPACE, QUEUED),
-            ).fetchone()
+            row = jobrow_live.lock_retarget_meta(conn, job_id=job_id)
+            still_queued = jobrow_live.retarget_queued_tag(
+                conn,
+                job_id=job_id,
+                status_namespace=STATUS_NAMESPACE,
+                queued_status=QUEUED,
+            )
             if row is None or still_queued is None:
                 raise BadInput(
                     f"job id={job_id} left STATUS:queued while retargeting",
@@ -5401,21 +5390,16 @@ class JobHandler(NumericRefHandler):
         skipped: list[tuple[int, str]] = []
         with self.store.tx() as conn:
             for target in target_ids:
-                row = conn.execute(
-                    "SELECT meta FROM refs WHERE ref_id = %s FOR UPDATE",
-                    (target,),
-                ).fetchone()
+                row = jobrow_live.lock_extension_meta(conn, job_id=target)
                 if row is None:
                     skipped.append((target, "retired"))
                     continue
-                terminal = conn.execute(
-                    "SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id) "
-                    "WHERE rt.ref_id = %s AND t.namespace = %s "
-                    "AND t.value = ANY(%s) "
-                    "AND (rt.expires_at IS NULL OR rt.expires_at > now()) "
-                    "LIMIT 1",
-                    (target, STATUS_NAMESPACE, list(_TERMINAL_STATUSES)),
-                ).fetchone()
+                terminal = jobrow_live.extension_terminal_tag(
+                    conn,
+                    job_id=target,
+                    status_namespace=STATUS_NAMESPACE,
+                    terminal_statuses=list(_TERMINAL_STATUSES),
+                )
                 if terminal is not None:
                     skipped.append((target, "terminal"))
                     continue
@@ -6166,17 +6150,12 @@ class JobHandler(NumericRefHandler):
         ``finished_at`` cannot be the current one.
         """
         with self.store.pool.connection() as conn:
-            row = conn.execute(
-                f"SELECT {_REFS_COLS_ALIASED}, st.value, st.stamped_at "
-                "FROM refs r LEFT JOIN LATERAL ("
-                "  SELECT t.value, rt.created_at AS stamped_at "
-                "    FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
-                "   WHERE rt.ref_id = r.ref_id AND t.namespace = %s "
-                "   ORDER BY rt.created_at DESC LIMIT 1"
-                ") st ON true "
-                "WHERE r.ref_id = %s AND r.retired_at IS NULL",
-                (STATUS_NAMESPACE, ref_id),
-            ).fetchone()
+            row = jobrow_live.live_job_snapshot(
+                conn,
+                status_namespace=STATUS_NAMESPACE,
+                job_id=ref_id,
+                columns_sql=_REFS_COLS_ALIASED,
+            )
         if row is None:
             return None, None, None
         return (
