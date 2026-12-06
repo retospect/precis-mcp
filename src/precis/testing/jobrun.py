@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import psycopg
 import pytest
@@ -16,28 +16,28 @@ from mcp_dispatch_pg import Runner
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
+from precis import jobapi
 from precis import jobrun as api
 from precis.modules import host_modules
 from precis.testing.db import PG_TEST_DSN
 from precis.utils.db import with_tcp_keepalive
 
-if TYPE_CHECKING:
-    from precis.store import Store
-
 
 @pytest.fixture
-def job_store_connection(store: Store) -> Iterator[psycopg.Connection[Any]]:
+def job_store_connection(
+    content_db: psycopg.Connection[Any],
+) -> Iterator[psycopg.Connection[Any]]:
     """Install job and content beside the store on its disposable test clone."""
     from precis.testing import db
-    from precis.testing.content import content_connection
 
-    # Content first: it installs core and resets the data its own migration
-    # seeds when an earlier test dropped core. The job module goes on after.
-    with content_connection() as connection:
-        Runner(host_modules(only=("job", "precis_content"))).migrate(
-            with_tcp_keepalive(make_conninfo(db._active_dsn(), connect_timeout=5))
-        )
-        yield connection
+    # Content first, through `content_db`: naming that fixture makes the
+    # session build its template with the current core, and the content
+    # connection resets what its own migration seeds when an earlier test
+    # dropped core. The job module goes on after.
+    Runner(host_modules(only=("job", "precis_content"))).migrate(
+        with_tcp_keepalive(make_conninfo(db._active_dsn(), connect_timeout=5))
+    )
+    yield content_db
 
 
 @pytest.fixture
@@ -51,6 +51,8 @@ def job_run_enabled(
     guard.refuse_job_row_writes(connection)
     connection.commit()
     monkeypatch.setenv("PRECIS_JOB_RUN", "1")
+    # Tests may run the switch while a stand-in is open; production may not.
+    monkeypatch.setattr(jobapi, "SWITCH_BLOCKERS", {})
     try:
         yield
     finally:

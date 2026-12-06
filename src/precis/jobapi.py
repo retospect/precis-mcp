@@ -44,12 +44,38 @@ RUN_COLUMN_KEYS: Mapping[str, str] = {
 }
 
 
+#: Parts of the switch-on path that still give a stand-in answer which changes
+#: who is claimed, each mapped to what replaces it. The switch refuses to
+#: turn on while one is open; an entry leaves when its replacement lands.
+SWITCH_BLOCKERS: dict[str, str] = {
+    "build_holds": "the factory's started slices read from job.run",
+}
+
+
 def on_run() -> bool:
     """Select the run implementation, refusing ambiguous configuration."""
     value = os.environ.get("PRECIS_JOB_RUN", "")
     if value not in ("", "1"):
         raise ValueError('PRECIS_JOB_RUN accepts only "1" or "" (or unset)')
+    if value == "1" and SWITCH_BLOCKERS:
+        raise RuntimeError(
+            "PRECIS_JOB_RUN=1 is refused while these parts give a stand-in "
+            f"answer: {', '.join(sorted(SWITCH_BLOCKERS))}"
+        )
     return value == "1"
+
+
+def run_meta(run: Run) -> dict[str, Any]:
+    """Rebuild executor metadata from the run's columns and scratch data."""
+    return {
+        "job_type": run.job_type,
+        "executor": run.executor,
+        "params": run.params,
+        "idem_key": run.idem_key,
+        "origin": run.origin,
+        "requires": run.requires,
+        **(run.data or {}),
+    }
 
 
 def get(connection: Connection[Any], run: int) -> Run | None:
@@ -143,6 +169,7 @@ __all__ = [
     "hold",
     "on_run",
     "pick",
+    "run_meta",
     "runs",
     "try_hold",
 ]

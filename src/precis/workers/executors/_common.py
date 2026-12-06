@@ -30,7 +30,7 @@ from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from psycopg import Connection
 from psycopg.types.json import Jsonb
@@ -1538,6 +1538,11 @@ def renew_lease_if_mine(
     will drive it to completion (or failure) itself; a stale write here
     would race it.
     """
+    if jobapi.on_run():
+        from precis import jobrun
+        from precis.workers.run_state import _holder
+
+        return jobrun.renew(conn, ref_id, _holder(), timedelta(seconds=lease_seconds))
     row = jobrow_lease.renew_lease_if_mine(
         conn,
         lease_seconds=lease_seconds,
@@ -2194,6 +2199,212 @@ def _note_uninstalled_job_types(conn: Connection, installed: list[str]) -> None:
         )
 
 
+def _claim_on_run(
+    conn: Connection,
+    *,
+    executor: str,
+    limit: int,
+    exclude_paused: bool = False,
+    node: str | None = None,
+    parent_not_paused: bool = False,
+    reserve_host_id: str | None = None,
+    reclaim_stale_running: bool = False,
+    respect_reserve: bool = False,
+    check_job_type_requires: bool = False,
+    reclaim_counts_toward_limit: bool = False,
+    exclude_job_types: frozenset[str] = frozenset(),
+    include_job_types: tuple[str, ...] | None = None,
+) -> list[tuple[int, str, dict[str, Any]]]:
+    """Supply application settings to the transactional run claim pass."""
+    from precis import jobrun
+    from precis.handlers.skill import code_stamp
+    from precis.utils.job_bubble import bubble_job_failure
+    from precis.workers import claim_pause, pass_runs
+    from precis.workers.claim_order import Policy, lane
+    from precis.workers.claim_runs import Limits
+    from precis.workers.run_state import _holder
+
+    if limit <= 0:
+        raise ValueError("limit must be positive")
+    host = reserve_host_id or reserve_host()
+    if respect_reserve and reserve_active(conn, host):
+        return []
+    if executor == "job_inproc":
+        from precis.workers.executors.job_inproc import _lease_seconds
+
+        lease = timedelta(seconds=_lease_seconds())
+    elif executor == "claude_inproc":
+        from precis.workers.executors.claude_inproc import _LEASE_S
+
+        lease = timedelta(seconds=_LEASE_S)
+    else:
+        raise NotImplementedError(f"job.run claim lease for executor {executor!r}")
+
+    installed = installed_job_types()
+    if installed is None:
+        types = {
+            str(group.key[0])
+            for group in jobrun.count(
+                conn, jobrun.Where(executor=executor), by=("job_type",)
+            )
+        }
+    else:
+        types = set(installed)
+        _note_uninstalled_job_types(conn, installed)
+    types -= suspended_job_types() | exclude_job_types
+    if include_job_types is not None:
+        types &= set(include_job_types)
+    caps = job_type_running_caps(conn)
+    executor_cap, reserve = executor_lane_limits(conn, executor, host=host)
+    limits = Limits(per_type=caps, executor=executor_cap, reserve=reserve)
+    now = datetime.now(UTC)
+    waiting = jobrun.runs(
+        conn,
+        jobrun.Where(
+            executor=executor,
+            states=CLAIMABLE,
+            job_type=sorted(types),
+            for_host=node,
+            time="due_at",
+            until=now,
+        ),
+        order="queue",
+    )
+    waiting = [r for r in waiting if node is not None or r.target_host is None]
+    dead = (
+        jobrun.runs(
+            conn,
+            jobrun.Where(
+                executor=executor,
+                states=(RUNNING,),
+                job_type=sorted(types),
+                for_host=node,
+                lease="dead",
+            ),
+        )
+        if reclaim_stale_running
+        else []
+    )
+    candidates = waiting + dead
+    class_rank = claim_class_rank_enabled()
+    usage = (
+        jobrun.lane_seconds(
+            conn, executor, host, timedelta(seconds=claim_share_window_s())
+        )
+        if class_rank
+        else {}
+    )
+    weights = lane_share_weights(conn) if class_rank else {}
+    advertised = _advertised_by_host(conn)
+    host_count: dict[str, int] = {}
+    for resources in advertised.values():
+        for resource in resources:
+            host_count[resource] = host_count.get(resource, 0) + 1
+    warm_hosts = {
+        run.target_host or host
+        for run in candidates
+        if _footprint_admission.effective_model(jobapi.run_meta(run))
+    }
+    warm_model = _footprint_admission.last_models(conn, warm_hosts)
+    pause: Literal["none", "record", "record_and_parent"] = (
+        "record_and_parent"
+        if parent_not_paused
+        else "record"
+        if exclude_paused
+        else "none"
+    )
+
+    def predicted_rss(
+        job_type: str, size_name: str | None, size_value: str | None, minimum: int
+    ) -> float | None:
+        size = (
+            f"{size_name}={size_value}"
+            if size_name is not None and size_value is not None
+            else ""
+        )
+        return jobrun.rss_p95(conn, job_type, size, minimum)
+
+    with (
+        claim_pause.run_snapshot(conn, candidates) if pause != "none" else nullcontext()
+    ):
+        held: set[int] = set()
+        if pause != "none":
+            held |= claim_pause.paused_records(conn, waiting)
+        if pause == "record_and_parent":
+            held |= claim_pause.paused_parents(conn, waiting)
+        running = _running_by_type(conn, executor, host)
+        total = sum(running.values())
+        reserve_total = sum(reserve.values())
+
+        def open_type(name: str) -> bool:
+            n = running.get(name, 0)
+            if name in caps and n >= caps[name]:
+                return False
+            if executor_cap is None:
+                return True
+            own = reserve.get(name, 0)
+            return total < executor_cap and (
+                total < executor_cap - (reserve_total - own) or n < own
+            )
+
+        policy = Policy(
+            class_rank=class_rank,
+            age_step_s=claim_age_step_s(),
+            class_age_s=claim_class_age_s(),
+            factory_types=frozenset(FACTORY_PIPELINE_JOB_TYPES),
+            release_types=frozenset(RELEASE_LEG_JOB_TYPES),
+            lane_weights=weights,
+            eligible_lanes=frozenset(
+                lane(run)
+                for run in waiting
+                if run.id not in held and open_type(run.job_type)
+            ),
+            host_count=host_count,
+            warm_model=warm_model,
+            default_host=host,
+            background_every=_BG_SHARE_EVERY,
+            charge_s=_BATCH_CLAIM_CHARGE_S,
+            requires=lambda run: effective_requires(jobapi.run_meta(run)),
+            model=lambda run: _footprint_admission.effective_model(
+                jobapi.run_meta(run)
+            ),
+        )
+        passed = pass_runs.claim_for_pass(
+            conn,
+            executor=executor,
+            host=host,
+            target=node,
+            holder=_holder(),
+            lease=lease,
+            code=code_stamp(),
+            limit=limit,
+            now=now,
+            types=types,
+            limits=limits,
+            policy=policy,
+            usage=usage,
+            ticks=_bg_share_ticks.get(executor, 0),
+            pause=pause,
+            check_requires=check_job_type_requires,
+            reclaim=reclaim_stale_running,
+            reclaim_counts=reclaim_counts_toward_limit,
+            build_holds=lambda: set(),
+            predicted_rss=predicted_rss,
+            actor=jobapi.WORKER_ACTOR,
+        )
+    _bg_share_ticks[executor] = passed.ticks
+    for run in passed.poisoned:
+        # The run bubble borrows conn and never uses a Store.
+        bubble_job_failure(cast("Store", None), run.id, conn=conn)
+        jobrun.event(
+            conn, run.id, "job.event", jobapi.WORKER_ACTOR, {"text": run.error}
+        )
+    return [
+        (run.id, (run.data or {}).get("title") or run.job_type, jobapi.run_meta(run))
+        for run in passed.runs
+    ]
+
+
 def claim_executor_jobs(
     conn: Connection,
     *,
@@ -2563,6 +2774,22 @@ def claim_executor_jobs(
     resolves (``meta.serves_parent_wait`` — the ``ci_rerun`` a parked
     release fix waits for, gr738684).
     """
+    if jobapi.on_run():
+        return _claim_on_run(
+            conn,
+            executor=executor,
+            limit=limit,
+            exclude_paused=exclude_paused,
+            node=node,
+            parent_not_paused=parent_not_paused,
+            reserve_host_id=reserve_host_id,
+            reclaim_stale_running=reclaim_stale_running,
+            respect_reserve=respect_reserve,
+            check_job_type_requires=check_job_type_requires,
+            reclaim_counts_toward_limit=reclaim_counts_toward_limit,
+            exclude_job_types=exclude_job_types,
+            include_job_types=include_job_types,
+        )
     if limit <= 0:
         raise ValueError("limit must be positive")
 

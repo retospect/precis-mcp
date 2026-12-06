@@ -136,11 +136,12 @@ def test_memory_and_tag_types_equal_the_rows_the_copy_writes(
     content_db: psycopg.Connection[Any],
 ) -> None:
     # The job-run fixture installs the module job on the same disposable
-    # database; its types are that module's, not content's.
+    # database, and a test that must commit can leave a toy kind of
+    # `register_type` (module content-test); neither is content's.
     actual = {
         slug: row
         for slug, row in registry_rows(content_db).items()
-        if row.get("module") != "job"
+        if row.get("module") not in ("job", "content-test")
     }
     copied = copied_registry_rows(content_db)
     assert actual == {slug: copied[slug] for slug in ("memory", "tag")}

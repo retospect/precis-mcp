@@ -51,6 +51,7 @@ import os
 import time
 from typing import TYPE_CHECKING, Any
 
+from precis import jobapi
 from precis.jobrows import lease as jobrow_lease
 from precis.utils import job_footprint
 from precis.workers import run_state
@@ -258,13 +259,14 @@ def run_job_inproc_pass(store: Store, *, limit: int = 1) -> dict[str, int]:
             # happened inside claim_executor_jobs (§H piece 3); this just
             # applies the cap's consequence, same as every other
             # reclaim_stale_running executor.
-            if _poison_guard(store, conn, ref_id, meta):
+            if not jobapi.on_run() and _poison_guard(store, conn, ref_id, meta):
                 poisoned += 1
                 continue
-            jobrow_lease.stamp_lease(
-                conn, lease_seconds=_lease_seconds(), job_id=ref_id
-            )
-            _set_status(store, ref_id, _RUNNING, conn=conn)
+            if not jobapi.on_run():
+                jobrow_lease.stamp_lease(
+                    conn, lease_seconds=_lease_seconds(), job_id=ref_id
+                )
+                _set_status(store, ref_id, _RUNNING, conn=conn)
             to_run.append((ref_id, title, meta))
         conn.commit()
 

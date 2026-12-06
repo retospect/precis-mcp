@@ -33,6 +33,7 @@ job_store_connection = fixtures.job_store_connection
 def test_switch(
     monkeypatch: pytest.MonkeyPatch, value: str | None, expected: bool
 ) -> None:
+    monkeypatch.setattr(jobapi, "SWITCH_BLOCKERS", {})
     if value is None:
         monkeypatch.delenv("PRECIS_JOB_RUN", raising=False)
     else:
@@ -44,6 +45,23 @@ def test_switch_refuses_other_values(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PRECIS_JOB_RUN", "0")
     with pytest.raises(ValueError, match='PRECIS_JOB_RUN.*"1".*""'):
         jobapi.on_run()
+
+
+def test_switch_refuses_to_turn_on_while_a_stand_in_is_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PRECIS_JOB_RUN", "1")
+    monkeypatch.setattr(jobapi, "SWITCH_BLOCKERS", {"stand_in": "its replacement"})
+    with pytest.raises(RuntimeError, match="stand_in"):
+        jobapi.on_run()
+    monkeypatch.setenv("PRECIS_JOB_RUN", "")
+    assert jobapi.on_run() is False
+
+
+def test_the_open_stand_ins_are_the_listed_ones() -> None:
+    # Each entry leaves in the run that replaces its stand-in; this list
+    # changes with it, so the switch cannot open by an entry going missing.
+    assert set(jobapi.SWITCH_BLOCKERS) == {"build_holds"}
 
 
 @pytest.mark.db

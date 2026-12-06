@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any
 from psycopg import Connection
 from psycopg.errors import UniqueViolation
 
+from precis import jobapi
 from precis.jobrows import held as jobrow_held
 from precis.jobrows import lease as jobrow_lease
 from precis.liveness import drain_requested
@@ -266,7 +267,10 @@ def _run_job_safe(ctx: DispatchContext) -> bool:
                     f"runner: uncaught exception: {exc!r}",
                     conn=conn,
                 )
-                run_state.finish(store, ref_id, _FAILED, conn=conn)
+                if jobapi.on_run():
+                    run_state.finish(store, ref_id, _FAILED, error=repr(exc), conn=conn)
+                else:
+                    run_state.finish(store, ref_id, _FAILED, conn=conn)
                 conn.commit()
         except Exception:  # pragma: no cover
             log.warning("claude_inproc: failed to record failure", exc_info=True)
@@ -345,7 +349,7 @@ def run_claude_inproc_pass(store: Store, *, limit: int = 4) -> dict[str, int]:
                 # ssh_node's original guard did. Was a known interim gap
                 # ("ZERO attempt cap of its own") since claude_inproc's
                 # reclaim_stale_running landed — now closed.
-                if _poison_guard(store, conn, ref_id, meta):
+                if not jobapi.on_run() and _poison_guard(store, conn, ref_id, meta):
                     n_poisoned += 1
                     continue
                 # Lease must outlive the longest possible job. A plan_tick
@@ -359,8 +363,9 @@ def run_claude_inproc_pass(store: Store, *, limit: int = 4) -> dict[str, int]:
                 # a genuinely crashed worker's job stays `running` a bit
                 # longer before another worker rescues it (latency, not
                 # correctness — crashes are rare).
-                jobrow_lease.stamp_inproc_lease(conn, job_id=ref_id)
-                _set_status(store, ref_id, _RUNNING, conn=conn)
+                if not jobapi.on_run():
+                    jobrow_lease.stamp_inproc_lease(conn, job_id=ref_id)
+                    _set_status(store, ref_id, _RUNNING, conn=conn)
                 ctxs.append(_build_dispatch_context(store, ref_id, title, meta))
             conn.commit()
         claimed += n_rows
@@ -1131,16 +1136,31 @@ def _build_job_result_text(
     """
     # Job timing
     with store.pool.connection() as conn:
-        cur = jobrow_held.result_job_timestamps(conn, job_id=job_ref_id)
+        meta_cur: Any
+        if jobapi.on_run():
+            from precis.content import bind
+
+            run = jobapi.get(conn, job_ref_id)
+            cur = (run.started_at, run.finished_at) if run is not None else None
+            parents = bind(conn, actor=jobapi.WORKER_ACTOR).get(
+                parent_ref_id, follow=False
+            )
+            meta_cur = (
+                (parents[0].data,)
+                if parents and isinstance(parents[0].data, dict)
+                else None
+            )
+        else:
+            cur = jobrow_held.result_job_timestamps(conn, job_id=job_ref_id)
+            # Workspace path & project tag from parent
+            meta_cur = conn.execute(
+                "SELECT meta FROM refs WHERE ref_id = %s",
+                (parent_ref_id,),
+            ).fetchone()
         if cur is None:
             ts_started, ts_finished = "?", "?"
         else:
             ts_started, ts_finished = str(cur[0]), str(cur[1])
-        # Workspace path & project tag from parent
-        meta_cur = conn.execute(
-            "SELECT meta FROM refs WHERE ref_id = %s",
-            (parent_ref_id,),
-        ).fetchone()
         ws_path = ""
         if meta_cur and meta_cur[0]:
             ws_block = meta_cur[0].get("workspace")
@@ -1150,6 +1170,10 @@ def _build_job_result_text(
         if ws_path:
             project_tag = "project:" + ws_path.rstrip("/").split("/")[-1]
         # Counts under the parent during this tick window
+        if jobapi.on_run():
+            raise NotImplementedError(
+                "job result counts of citations, findings and subtasks"
+            )
         cit_count = 0
         finding_count = 0
         child_count = 0
@@ -1251,6 +1275,22 @@ def _build_job_result_text(
 def _parent_todo_id(store: Store, job_ref_id: int) -> int | None:
     """Return the parent todo id of a job ref, or None when orphaned."""
     with store.pool.connection() as conn:
+        if jobapi.on_run():
+            from precis.content import bind
+
+            run = jobapi.get(conn, job_ref_id)
+            if run is None or run.parent is None:
+                return None
+            parents = bind(conn, actor=jobapi.WORKER_ACTOR).get(
+                run.parent, follow=False
+            )
+            return (
+                run.parent
+                if parents
+                and parents[0].type == "todo"
+                and parents[0].retired_at is None
+                else None
+            )
         row = jobrow_held.parent_todo(conn, job_id=job_ref_id)
     return int(row[0]) if row else None
 
@@ -1625,6 +1665,9 @@ def _mint_auto_decompose(
 def _job_params(store: Store, job_ref_id: int) -> dict[str, Any]:
     """Pull ``meta.params`` from a job ref as a plain dict."""
     with store.pool.connection() as conn:
+        if jobapi.on_run():
+            run = jobapi.get(conn, job_ref_id)
+            return dict(run.params or {}) if run is not None else {}
         row = jobrow_held.job_params(conn, job_id=job_ref_id)
     if row is None or row[0] is None:
         return {}
