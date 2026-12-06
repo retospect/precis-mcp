@@ -98,6 +98,12 @@ migration runner, and binds request identities and the installation embedder to
 on the existing disposable clone with `content_db` or `content`; helpers live
 in `precis.testing.content`.
 
+`precis.content.handler.ContentHandler` composes transactional read, put and
+edit doors through `Content`, with shared rendering at full, summary, keyword
+and fisheye levels. Kind subclasses declare their type and writable data keys;
+the caller supplies a connection pool and trusted request identity resolvers.
+`precis.content.memory.MemoryHandler` remains unregistered in runtime dispatch.
+
 `get {"path": "schema/get"}` browses the deployed public catalog. Relation definitions
 link both directions of foreign keys. Separate views report aggregate
 statistics and count top-level keys for a selected JSONB column.

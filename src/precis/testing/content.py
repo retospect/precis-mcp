@@ -18,7 +18,7 @@ from typing import Any
 
 import psycopg
 from mcp_dispatch_pg import Content, MigrationError, Record, Runner
-from mcp_dispatch_pg.derived import embedding_put
+from mcp_dispatch_pg.derived import embedding_put, keyword_put, summary_put
 from mcp_dispatch_pg.record import JSON
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
@@ -170,6 +170,47 @@ def seed_vector(connection: psycopg.Connection[Any], record: Record, text: str) 
         vector=MockEmbedder(dim=8).embed_one(text),
         of_hash=record.hash,
     )
+
+
+def seed_presentation(
+    connection: psycopg.Connection[Any],
+    record: Record,
+    *,
+    summary: str,
+    keywords: Sequence[str],
+) -> None:
+    """Select a summary kind and seed fresh presentation artifacts."""
+    connection.execute(
+        "UPDATE core.type SET summary = %s WHERE slug = %s",
+        ("content-test-summary", record.type),
+    )
+    summary_put(
+        connection,
+        record=record.id,
+        kind="content-test-summary",
+        text=summary,
+        of_hash=record.hash,
+        actor=ACTOR,
+    )
+    keyword_put(
+        connection, record=record.id, terms=keywords, numbers=[], of_hash=record.hash
+    )
+
+
+def register_type(connection: psycopg.Connection[Any], *, type: str, code: str) -> None:
+    """Register a disposable toy kind without putting catalog SQL in tests."""
+    connection.execute(
+        "INSERT INTO core.type (slug, code, module, history) VALUES (%s, %s, %s, true)",
+        (type, code, "content-test"),
+    )
+
+
+def attention_reads(connection: psycopg.Connection[Any], record: int) -> int:
+    """Read the counter independently of another attention-marking call."""
+    row = connection.execute(
+        "SELECT reads FROM core.attention WHERE record = %s", (record,)
+    ).fetchone()
+    return 0 if row is None else int(row[0])
 
 
 def data_counts(connection: psycopg.Connection[Any]) -> dict[str, int]:

@@ -12,6 +12,12 @@ the backend through PrecisConfig; core.embedder holds its model name and size.
 An empty registry or an unconfigured backend means lexical-only Content.
 The adapter preserves the registry's model name, not the backend name (remote
 is a transport). No request caller adopts this package implicitly.
+
+ContentHandler composes the shared read, put and edit doors in one borrowed
+connection transaction. Kinds declare data keys and rendering only; scoped
+identity resolvers come from the caller so this layer does not depend on the
+legacy store's attribution machinery. MemoryHandler is opt-in and is not
+registered with runtime dispatch. Other doors currently refuse explicitly.
 """
 
 from __future__ import annotations

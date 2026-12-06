@@ -1,0 +1,563 @@
+"""Shared doors for kinds stored through Content.
+
+A kind's own operation opens _request(), calls _find() to select handles,
+then _read() at the required level and processes the returned Records.
+The request owns one connection and transaction; nested operations share it.
+Kinds declare their type, code, permitted data keys and default tags.
+Rendering hooks consume one Record; the base composes batches and fisheyes.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import AbstractContextManager, contextmanager
+from contextvars import ContextVar
+from dataclasses import asdict
+from datetime import datetime
+from typing import Any, ClassVar, Protocol
+
+import psycopg
+from mcp_dispatch_pg import Content, Record
+from mcp_dispatch_pg.content import Conflict as ContentConflict
+from mcp_dispatch_pg.content import EmbedFailed
+from psycopg import Connection
+
+import precis.content as api
+from precis.errors import (
+    BadInput,
+    Conflict,
+    Denied,
+    Gone,
+    NotFound,
+    Unsupported,
+    Upstream,
+)
+from precis.protocol import Handler, Response
+
+
+class ConnectionSource(Protocol):
+    """A pool that lends connections without exposing its storage implementation."""
+
+    def connection(self) -> AbstractContextManager[Connection[Any]]: ...
+
+
+def derive_title(text: str, *, max_len: int = 80) -> str:
+    """Use the first nonempty stripped line, truncating with an ellipsis."""
+    first = next((line.strip() for line in text.splitlines() if line.strip()), "")
+    return first[: max_len - 1].rstrip() + "…" if len(first) > max_len else first
+
+
+def replace_passage(text: str, old: str, new: str) -> str:
+    """Replace a nonempty, exact anchor with one possible starting position."""
+    start = text.find(old)
+    if not old or start < 0 or text.find(old, start + 1) >= 0:
+        raise BadInput(
+            "old must match exactly once (a nonempty, exact passage)",
+            next="read the current text and choose a unique old passage",
+        )
+    return text[:start] + new + text[start + len(old) :]
+
+
+def _json(value: Any) -> str:
+    def encode(item: Any) -> str:
+        if isinstance(item, bytes):
+            return item.hex()
+        if isinstance(item, datetime):
+            return item.isoformat()
+        raise TypeError(f"Cannot render {type(item).__name__}")
+
+    return json.dumps(value, default=encode, ensure_ascii=False, indent=2)
+
+
+class ContentHandler(Handler):
+    """Request-scoped operations; subclasses supply declarations and render hooks."""
+
+    type: ClassVar[str]
+    code: ClassVar[str]
+    data_keys: ClassVar[frozenset[str]] = frozenset()
+    default_tags: ClassVar[tuple[str, ...]] = ()
+    edit_id_list = "refuse"
+
+    def __init__(
+        self,
+        pool: ConnectionSource,
+        *,
+        actor: str | Callable[[], str],
+        viewer: str | Callable[[], str | None] | None = None,
+        groups: Sequence[int] | Callable[[], Sequence[int] | None] | None = None,
+    ) -> None:
+        """Accept trusted identity resolvers, evaluated anew inside each request.
+
+        The caller supplies the pool and acting user from its authenticated
+        scope (including actor_for's stdio attribution). Identity is never a
+        door argument. Viewer/groups retain Content's permission semantics.
+        """
+        self._pool = pool
+        self._actor = actor
+        self._viewer = viewer
+        self._groups = groups
+        self._bound: ContextVar[Content | None] = ContextVar(
+            "content_request", default=None
+        )
+
+    @contextmanager
+    def _request(self) -> Iterator[Content]:
+        """Bind Content within one borrowed connection's transaction."""
+        active = self._bound.get()
+        if active is not None:
+            yield active
+            return
+        try:
+            with self._pool.connection() as connection, connection.transaction():
+                content = api.bind(
+                    connection,
+                    actor=self._actor() if callable(self._actor) else self._actor,
+                    viewer=self._viewer() if callable(self._viewer) else self._viewer,
+                    groups=self._groups() if callable(self._groups) else self._groups,
+                )
+                token = self._bound.set(content)
+                try:
+                    yield content
+                finally:
+                    self._bound.reset(token)
+        except ContentConflict as error:
+            raise Conflict(
+                "expect is stale; the record changed",
+                next=f"get {error.current.handle} view=meta, merge and retry with its hash",
+            ) from error
+        except EmbedFailed as error:
+            raise Upstream(
+                "Embedding failed; nothing was stored",
+                next="retry when the embedder answers",
+            ) from error
+        except PermissionError as error:
+            raise Denied(
+                str(error), next="choose a record readable by this viewer"
+            ) from error
+        except BadInput:
+            raise
+        except (
+            psycopg.IntegrityError,
+            psycopg.errors.InvalidParameterValue,
+            psycopg.errors.RaiseException,
+        ) as error:
+            raise BadInput(
+                error.diag.message_primary or "Invalid content arguments",
+                next="correct the arguments and retry",
+            ) from error
+        except ValueError as error:
+            raise BadInput(
+                str(error), next="correct the arguments and retry"
+            ) from error
+        except (psycopg.Error, RuntimeError, OSError) as error:
+            raise Upstream(
+                "Content operation failed",
+                next="retry after the content backend recovers",
+            ) from error
+
+    def _content(self) -> Content:
+        content = self._bound.get()
+        if content is None:
+            raise RuntimeError("Open _request() before reading content")
+        return content
+
+    def _find(self, **filters: Any) -> list[Record]:
+        """Find this type's records; callers then read their handles as needed."""
+        if "types" in filters or filters.get("count"):
+            raise BadInput(
+                "_find selects this type's records, without types or count overrides",
+                next="remove types and count",
+            )
+        rows = self._content().find(types=self.type, **filters)
+        assert isinstance(rows, list)
+        return rows
+
+    def _read(
+        self, handles: int | str | Sequence[int | str], *, view: str = "full", **kw: Any
+    ) -> list[Record]:
+        """Read package-resolved handles at the requested presentation level."""
+        return self._content().get(handles, view=view, **kw)
+
+    def render_full(self, record: Record) -> str:
+        """Render the title and exact stored text."""
+        return f"# {record.handle} — {record.title or ''}\n\n{record.text or ''}"
+
+    def render_summary(self, record: Record) -> str:
+        """Render the title and the package's stored summary or fallback excerpt."""
+        return f"## {record.handle} — {record.title or ''}\n\n{record.summary or ''}"
+
+    def render_keywords(self, record: Record) -> str:
+        """Render the title and stored keyword terms."""
+        return f"- {record.handle} — {record.title or ''}: {', '.join(record.keywords)}"
+
+    def _render(self, rows: list[Record], *, view: str) -> str:
+        if view == "meta":
+            return _json(
+                [
+                    {
+                        key: value
+                        for key, value in asdict(row).items()
+                        if key not in ("text", "bytes")
+                    }
+                    for row in rows
+                ]
+            )
+        hooks = {
+            "full": self.render_full,
+            "summary": self.render_summary,
+            "keywords": self.render_keywords,
+        }
+        if view != "fisheye":
+            return "\n\n".join(hooks[view](row) for row in rows)
+        focus = [row for row in rows if row.step == 0]
+        parts = [self.render_full(row) for row in focus]
+        groups: dict[tuple[int | None, str | None], list[str]] = {}
+        for row in rows:
+            if row.step != 0:
+                groups.setdefault((row.step, row.via), []).append(
+                    self.render_summary(row)
+                    if row.step == 1
+                    else self.render_keywords(row)
+                )
+        for (step, via), blocks in groups.items():
+            parts.append(f"### Step {step} via {via}\n\n" + "\n\n".join(blocks))
+        parts.extend(f"Omitted: {row.omitted} one-step records" for row in focus)
+        return "\n\n".join(parts)
+
+    def _refuse(self, arguments: dict[str, Any]) -> None:
+        if arguments:
+            names = ", ".join(sorted(arguments))
+            raise BadInput(
+                f"{names} not available for this kind yet",
+                next=f"retry without {names}",
+            )
+
+    def _handles(self, id: Any) -> list[int | str]:
+        handles = id if isinstance(id, list) else [id]
+        if any(
+            isinstance(handle, str) and (handle.startswith("/") or "~" in handle)
+            for handle in handles
+        ):
+            self._refuse({"id": id})
+        if not handles or any(
+            isinstance(handle, bool)
+            or not isinstance(handle, int | str)
+            or (isinstance(handle, int) and handle <= 0)
+            or (isinstance(handle, str) and not handle.strip())
+            for handle in handles
+        ):
+            raise BadInput(
+                "id requires a handle or a nonempty list", next="pass id=<handle>"
+            )
+        return handles
+
+    def _resolve(self, handle: int | str) -> tuple[Record, str]:
+        original = self._read(handle, follow=False)
+        if not original or original[0].type != self.type:
+            raise NotFound(f"{handle} is absent", next="check the handle and try again")
+        row = original[0]
+        notice = ""
+        if row.retired_at is not None and row.replaced_by is not None:
+            successors = self._read(handle)
+            if not successors or successors[0].type != self.type:
+                raise NotFound(
+                    f"{handle} has no readable successor of this kind",
+                    next="read the successor through its owning kind",
+                )
+            row = successors[0]
+            notice = f"{handle} was replaced by {row.handle}.\n\n"
+        if row.retired_at is not None:
+            raise Gone(f"{handle} is retired", next="choose a live handle")
+        return row, notice
+
+    def get(
+        self,
+        *,
+        id: str | int | list[str | int] | None = None,
+        view: str | None = None,
+        depth: int | None = None,
+        limit: int | None = None,
+        mark: str | None = "read",
+        **unsupported: Any,
+    ) -> Response:
+        """Read a handle or ordered batch, preserving per-handle failures."""
+        self._refuse(unsupported)
+        view = "full" if view is None else view
+        views = ("full", "summary", "keywords", "fisheye", "meta", "links", "history")
+        if view not in views:
+            raise BadInput(
+                f"view={view!r} not available for this kind yet",
+                options=views,
+                next="choose a listed view",
+            )
+        if mark not in ("read", None):
+            raise BadInput(
+                "mark must be read or null", next="use mark=null to skip attention"
+            )
+        if view != "fisheye":
+            self._refuse(
+                {k: v for k, v in (("depth", depth), ("limit", limit)) if v is not None}
+            )
+        elif (
+            depth is not None and (type(depth) is not int or not 1 <= depth <= 3)
+        ) or (limit is not None and (type(limit) is not int or limit < 1)):
+            raise BadInput(
+                "depth must be 1–3 and limit positive", next="use depth=2, limit=60"
+            )
+        handles = self._handles(id)
+        blocks, found = [], []
+        with self._request() as content:
+            for handle in handles:
+                try:
+                    row, notice = self._resolve(handle)
+                except (NotFound, Gone) as error:
+                    if not isinstance(id, list):
+                        raise
+                    blocks.append(f"[{type(error).__name__}] {error}")
+                    continue
+                level = (
+                    view
+                    if view in ("full", "summary", "keywords", "fisheye")
+                    else "full"
+                )
+                rows = self._read(
+                    handle, view=level, depth=depth or 2, limit=limit or 60, mark=mark
+                )
+                if view == "links":
+                    body = _json(
+                        {
+                            "outgoing": [
+                                asdict(edge) for edge in content.links(row.id)
+                            ],
+                            "incoming": [
+                                asdict(edge)
+                                for edge in content.links(row.id, incoming=True)
+                            ],
+                        }
+                    )
+                elif view == "history":
+                    body = _json([asdict(change) for change in content.history(row.id)])
+                else:
+                    body = self._render(rows, view=view)
+                blocks.append(notice + body)
+                found.append(row.id)
+        return Response(
+            body="\n\n".join(blocks),
+            ref_id=found[0] if len(handles) == 1 and found else None,
+            result_count=len(found),
+            result_ids=found,
+        )
+
+    def eye(
+        self,
+        *,
+        id: str | int | list[str | int] | None = None,
+        depth: int | None = None,
+        limit: int | None = None,
+        mark: str | None = "read",
+        **unsupported: Any,
+    ) -> Response:
+        """Use the same fisheye composition as get."""
+        self._refuse(unsupported)
+        return self.get(id=id, view="fisheye", depth=depth, limit=limit, mark=mark)
+
+    def _data(
+        self,
+        meta: dict[str, Any] | None,
+        data: dict[str, Any] | None,
+        fields: dict[str, Any],
+    ) -> dict[str, Any]:
+        if meta is not None and data is not None:
+            raise BadInput("pass meta or data, not both", next="combine keys in meta")
+        values = meta if meta is not None else data
+        if values is not None and not isinstance(values, dict):
+            raise BadInput("meta/data must be an object", next="pass meta={key: value}")
+        result = dict(values or {})
+        self._refuse(
+            {key: value for key, value in fields.items() if key not in self.data_keys}
+        )
+        for key, value in fields.items():
+            if key in result:
+                raise BadInput(
+                    f"{key} supplied twice", next=f"supply {key} only in meta"
+                )
+            result[key] = value
+        for key in result:
+            if key not in self.data_keys:
+                raise BadInput(
+                    f"data key {key!r} not available for this kind yet",
+                    next=f"remove {key} from meta/data",
+                )
+        return result
+
+    def _put_tags(self, tags: list[str] | None) -> list[str]:
+        if tags is not None and (
+            not isinstance(tags, list)
+            or any(not isinstance(tag, str) or not tag for tag in tags)
+        ):
+            raise BadInput(
+                "tags must be a list of nonempty strings",
+                next="pass tags=['axis:value']",
+            )
+        result = list(tags or [])
+        for tag in self.default_tags:
+            prefix = tag.partition(":")[0] + ":"
+            if not any(value.startswith(prefix) for value in result):
+                result.append(tag)
+        return list(dict.fromkeys(result))
+
+    def put(
+        self,
+        *,
+        text: str | None = None,
+        title: str | None = None,
+        tags: list[str] | None = None,
+        meta: dict[str, Any] | None = None,
+        data: dict[str, Any] | None = None,
+        link: str | int | None = None,
+        rel: str | None = None,
+        **fields: Any,
+    ) -> Response:
+        """Store exact prose and optional initial tags and an existing-record link."""
+        values = self._data(meta, data, fields)
+        if not isinstance(text, str) or (
+            title is not None and not isinstance(title, str)
+        ):
+            raise BadInput(
+                "text must be a string; title must be a string", next="pass text=<body>"
+            )
+        if rel is not None and link is None:
+            raise BadInput(
+                "rel requires link", next="pass link=<handle> with rel=<relation>"
+            )
+        if rel is not None and (not isinstance(rel, str) or not rel):
+            raise BadInput("rel must be nonempty text", next="pass rel=<relation>")
+        new_tags = self._put_tags(tags)
+        with self._request() as content:
+            target = None
+            if link is not None:
+                requested = self._handles(link)
+                if len(requested) != 1 or isinstance(link, list):
+                    raise BadInput(
+                        "link requires one handle", next="pass link=<handle>"
+                    )
+                targets = self._read(requested[0])
+                if not targets:
+                    raise NotFound(
+                        f"link {link} is absent", next="choose an existing link target"
+                    )
+                target = targets[0]
+                if target.retired_at is not None:
+                    raise Gone(
+                        f"link {link} is retired", next="choose a live link target"
+                    )
+            row = content.put(
+                self.type,
+                title=derive_title(text) if title is None else title,
+                text=text,
+                tags=new_tags,
+                data=values or None,
+            )
+            if target is not None:
+                content.link(row.id, rel or "related-to", target.id)
+        return Response(body=f"Created {row.handle} — {row.title}", ref_id=row.id)
+
+    def edit(
+        self,
+        *,
+        id: str | int | None = None,
+        mode: str = "replace",
+        text: str | None = None,
+        title: str | None = None,
+        meta: dict[str, Any] | None = None,
+        data: dict[str, Any] | None = None,
+        old: str | None = None,
+        new: str | None = None,
+        find: str | None = None,
+        expect: str | None = None,
+        **fields: Any,
+    ) -> Response:
+        """Replace prose, retitle, merge permitted data or splice one exact anchor."""
+        values = self._data(meta, data, fields)
+        if mode not in ("replace", "find-replace"):
+            self._refuse({"mode": mode})
+        if mode == "find-replace":
+            if old is not None or new is not None:
+                raise BadInput(
+                    "old/new cannot combine with find", next="pass find and text"
+                )
+            old, new, text = find, text, None
+        elif find is not None:
+            raise BadInput(
+                "find requires mode=find-replace", next="pass mode='find-replace'"
+            )
+        anchored = old is not None or new is not None or mode == "find-replace"
+        if anchored and (
+            not isinstance(old, str) or not isinstance(new, str) or text is not None
+        ):
+            raise BadInput(
+                "pass old and new without text",
+                next="pass old=<passage>, new=<replacement>",
+            )
+        for key, value in (("text", text), ("title", title)):
+            if value is not None and not isinstance(value, str):
+                raise BadInput(f"{key} must be a string", next=f"pass {key}=<text>")
+        expected = None
+        if expect is not None:
+            try:
+                expected = bytes.fromhex(expect)
+                if len(expected) != 32:
+                    raise ValueError
+            except (TypeError, ValueError):
+                raise BadInput(
+                    "expect must be a SHA-256 hex hash", next="read view=meta for hash"
+                ) from None
+        handles = self._handles(id)
+        if isinstance(id, list):
+            raise BadInput(
+                "id requires one edit handle", next="edit one handle per call"
+            )
+        if text is None and title is None and not values and not anchored:
+            raise BadInput("edit requires a change", next="pass text, title or meta")
+        with self._request() as content:
+            current, notice = self._resolve(handles[0])
+            if expected is not None and expected != current.hash:
+                raise Conflict(
+                    "expect is stale; the record changed",
+                    next=f"get {current.handle} view=meta, merge and retry with its hash",
+                )
+            changes: dict[str, Any] = {}
+            if anchored:
+                assert old is not None and new is not None
+                text = replace_passage(current.text or "", old, new)
+            if text is not None:
+                changes["text"] = text
+                if title is None and current.title == derive_title(current.text or ""):
+                    title = derive_title(text)
+            if title is not None:
+                changes["title"] = title
+            if values:
+                changes["data"] = values
+            row = content.edit(current.id, expect=expected or current.hash, **changes)
+        return Response(
+            body=f"{notice}Edited {row.handle} — {row.title}", ref_id=row.id
+        )
+
+    def _not_built(self, verb: str) -> Response:
+        raise Unsupported(
+            f"{self.type}/{verb} not built yet",
+            next="use the available get, put and edit doors",
+        )
+
+    def search(self, **kw: Any) -> Response:
+        return self._not_built("search")
+
+    def tag(self, **kw: Any) -> Response:
+        return self._not_built("tag")
+
+    def link(self, **kw: Any) -> Response:
+        return self._not_built("link")
+
+    def delete(self, **kw: Any) -> Response:
+        return self._not_built("delete")
