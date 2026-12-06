@@ -67,7 +67,7 @@ dependencies = [
     "mcp-dispatch>=0.3.2,<0.4",
     # The database layout of the port: schema `core`, its migrations and the
     # functions that write it. A pre-release until the port lands.
-    "mcp-dispatch-pg>=0.1.0a2,<0.2",
+    "mcp-dispatch-pg>=0.1.0a3,<0.2",
     "precis-static>=0.1.1,<0.2",
     "psycopg[binary,pool]>=3.3.6",
     # pgvector-python >=0.5 returns fetched vector columns as a non-iterable

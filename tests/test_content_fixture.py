@@ -182,7 +182,6 @@ def test_bind_without_a_configured_embedder_refuses_meaning_search(
 
 
 @pytest.mark.db
-@pytest.mark.xfail(strict=True, reason="package embeds at write time from 0.1.0a3")
 def test_a_put_memory_is_found_by_meaning_with_the_fake_embedder(
     content: Content,
 ) -> None:

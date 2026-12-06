@@ -1,16 +1,21 @@
 -- Registry rows use the same definitions as precis.port's registry copy.
 -- Inverse names refer to the lexically first canonical name, as in the copy.
 DO $$
-DECLARE wanted core.type; existing core.type;
+DECLARE wanted record; existing record;
 BEGIN
+    -- Columns are named: the registry may gain columns between releases.
     FOR wanted IN SELECT * FROM (VALUES
-        ('memory', 'me', 'memory', true, false, NULL::jsonb,
+        ('memory'::text, 'me'::text, 'memory'::text, true, false, NULL::jsonb,
             ARRAY['vector','keyword','summary'], NULL::text[]),
         ('tag', 'tg', 'core', false, false, NULL::jsonb,
             ARRAY['vector','keyword','summary'], NULL::text[])
-    ) AS definitions LOOP
-        INSERT INTO core.type SELECT (wanted).* ON CONFLICT (slug) DO NOTHING;
-        SELECT * INTO existing FROM core.type WHERE slug = wanted.slug;
+    ) AS definitions(slug, code, module, history, purge, fields, derive, parents) LOOP
+        INSERT INTO core.type (slug, code, module, history, purge, fields, derive, parents)
+        VALUES (wanted.slug, wanted.code, wanted.module, wanted.history, wanted.purge,
+            wanted.fields, wanted.derive, wanted.parents)
+        ON CONFLICT (slug) DO NOTHING;
+        SELECT t.slug, t.code, t.module, t.history, t.purge, t.fields, t.derive, t.parents
+            INTO existing FROM core.type AS t WHERE t.slug = wanted.slug;
         IF existing IS DISTINCT FROM wanted THEN
             RAISE EXCEPTION 'Unequal core.type %; reconcile the registry before retrying', wanted.slug;
         END IF;

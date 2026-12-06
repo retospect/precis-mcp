@@ -3088,15 +3088,15 @@ wheels = [
 
 [[package]]
 name = "mcp-dispatch-pg"
-version = "0.1.0a2"
+version = "0.1.0a3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "psycopg", extra = ["binary"] },
     { name = "psycopg-pool" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/0a/2a/d0f23d9bc1e1c672126b8cb3f88f3d49360fecf74ab4d148b29771bb141e/mcp_dispatch_pg-0.1.0a2.tar.gz", hash = "sha256:c955da56e4662df1a2cb44b51903da00a88ee6296fb1c900c37395f34a428d99", size = 196589, upload-time = "2026-12-06T12:18:56.814Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/26/26/c15bad05e2f61bdc01afc432d8c57df3881aa08b41b18bd1ff922f35118e/mcp_dispatch_pg-0.1.0a3.tar.gz", hash = "sha256:e55c1cb5d2a9280508808b4b5d30a04ef65578a94e3887f1f7c11c2f85d9c184", size = 231207, upload-time = "2026-12-06T13:50:20.169Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/96/b2/5ddf287e877b971e86ecc091560f2e369ba8b94578727ee5c24f8ecbabd5/mcp_dispatch_pg-0.1.0a2-py3-none-any.whl", hash = "sha256:7e7af98fa81e8796ab15bb9fcbd3ef29e2e7ed1d16d9253bd1494988f49f8354", size = 112539, upload-time = "2026-12-06T12:18:55.218Z" },
+    { url = "https://files.pythonhosted.org/packages/10/96/7c1e2dd4d749af29c17a3dfb04151af2279e9eaae61d18a4db82d4937d5c/mcp_dispatch_pg-0.1.0a3-py3-none-any.whl", hash = "sha256:64f21b16c88167c2a656e17554dbe6fd5ce6be788409749a5d0765185648c612", size = 126918, upload-time = "2026-12-06T13:50:18.776Z" },
 ]
 
 [[package]]
@@ -4402,7 +4402,7 @@ requires-dist = [
     { name = "matplotlib", specifier = ">=3.7" },
     { name = "mcp", extras = ["cli"], specifier = ">=1.30,<2" },
     { name = "mcp-dispatch", specifier = ">=0.3.2,<0.4" },
-    { name = "mcp-dispatch-pg", specifier = ">=0.1.0a2,<0.2" },
+    { name = "mcp-dispatch-pg", specifier = ">=0.1.0a3,<0.2" },
     { name = "mendeleev", marker = "extra == 'estimate'", specifier = ">=1.2.0" },
     { name = "mermaidx", specifier = ">=0.10.1" },
     { name = "mp-api", marker = "extra == 'pourbaix'", specifier = ">=0.47.0" },
