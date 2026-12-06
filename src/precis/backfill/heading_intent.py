@@ -114,6 +114,15 @@ def set_intent(
     embedding cascade re-runs — a heading-intent stays recallable). A hard↔soft
     flip is applied here; the *skill* decides whether flipping a **hard** intent is
     warranted (a structural event), not this function."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "set intent"):
+        from precis.errors import Unsupported
+
+        raise Unsupported(
+            message, next="retry after this feature moves to the new layout"
+        )
+
     strength = HARD if hard else SOFT
     existing = _intent_ref_for(store, heading_handle)
     if existing is not None:
@@ -164,6 +173,14 @@ def intents_for(store: Store, heading_handles: list[str]) -> dict[str, Intent]:
     The deterministic surfacing channel — the render (breadcrumb up + siblings
     across) reads exactly this; attached notes always show up, so a writer never
     gambles on rediscovering its own."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "intents for"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return {}
+
     handles = [h for h in dict.fromkeys(heading_handles) if h]
     if not handles:
         return {}
@@ -288,6 +305,15 @@ def section_intents(store: Store, anchor_handle: str) -> IntentContext:
 def retire_intent(store: Store, ref_id: int, *, conn: Any = None) -> None:
     """Retire (soft-delete) an intent note — the heading it belonged to is gone or
     the section was cut."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "retire intent"):
+        from precis.errors import Unsupported
+
+        raise Unsupported(
+            message, next="retry after this feature moves to the new layout"
+        )
+
     store.retire_ref(int(ref_id), conn=conn)
 
 
@@ -296,6 +322,14 @@ def prune_dangling(store: Store) -> list[int]:
     (deleted / merged / renamed). The deterministic hygiene heal (slice 8b.4) — the
     counterpart to ``paper_hygiene`` repointing links off soft-deleted refs. Returns
     the retired ref_ids. Kind-agnostic: the anchor's own handle selects the table."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "prune dangling"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return []
+
     with store.pool.connection() as conn:
         rows = conn.execute(
             "SELECT ref_id, meta->>'anchor' FROM refs "

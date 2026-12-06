@@ -176,6 +176,14 @@ def run_memory_recall_pass(
     hits at k, ``failed`` = misses — so a regression is visible in
     ``worker_logs`` without opening the app_settings row.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "run memory recall pass"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return BatchResult(handler="memory_recall", claimed=0, ok=0, failed=0)
+
     from precis.cli.memory import load_recall_set
     from precis.cli.memory_recall import measure_recall
 

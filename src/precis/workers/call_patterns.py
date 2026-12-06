@@ -308,6 +308,14 @@ def _append_comment(store: Store, conn: Connection, ref_id: int, body: str) -> N
 
 def run_call_patterns_pass(store: Store, *, now: datetime | None = None) -> BatchResult:
     """Publish findings, digest and completion stamp in one transaction."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "run call patterns pass"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return BatchResult(handler="call_patterns", claimed=0, ok=0, failed=0)
+
     end = now or datetime.now(UTC)
     period = end.strftime("%G-W%V")
     with store.tx() as conn:

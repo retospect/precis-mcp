@@ -753,9 +753,9 @@ def _check_get_max_bytes(args: dict[str, Any]) -> dict[str, Any]:
                 return args
         elif q is None:
             if kind == "memory" and isinstance(ident, str):
-                from precis.handlers.memory import _bracketed_id_list
+                from precis.utils.id_list import bracketed_id_list
 
-                ident = _bracketed_id_list(ident)
+                ident = bracketed_id_list(ident)
             if (
                 isinstance(ident, list)
                 and ident

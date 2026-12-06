@@ -514,8 +514,10 @@ def _write_digest(
     for key, mv, todos in moved[:MAX_DIGEST_LINES]:
         waits = ", ".join(f"td{i}" for i in todos)
         lines.append(f"- {key}: {'; '.join(mv.reasons)} — waits: {waits}")
-    handler = Hub(store=store).sibling("memory")
-    return handler.write_system(
+    from precis.content import put_system
+
+    return put_system(
+        Hub(store=store),
         text="\n".join(lines),
         title=f"upstream-watch {today}",
         tags=[_DIGEST_TAG, f"upstream-watch:{today}"],

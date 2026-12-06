@@ -143,6 +143,14 @@ def run_memory_recall_harvest_pass(
     embedder: Any = None,
 ) -> BatchResult:
     """No-op until explicitly lit; one parked todo per nonempty batch."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "run memory recall harvest pass"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return BatchResult(handler="memory_recall_harvest", claimed=0, ok=0, failed=0)
+
     if not (harvest_enabled(store) if enabled is None else enabled):
         return BatchResult(handler=SERVICE_NAME, claimed=0, ok=0, failed=0)
     if embedder is None:

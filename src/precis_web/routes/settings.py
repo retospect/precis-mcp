@@ -53,6 +53,14 @@ class _KeyMemory:
 
 
 def _key_memory(request: Request) -> _KeyMemory | None:
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "settings memory editor"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return None
+
     authenticated = current_user(request)
     if authenticated is None:
         return None
@@ -73,6 +81,9 @@ def _render(
     request: Request, *, error: str = "", memory_error: str = "", status: int = 200
 ) -> HTMLResponse:
     store = get_store(request)
+    from precis.content import stood_down
+
+    memory_error = memory_error or stood_down("memory", "settings memory editor") or ""
     key_memory = _key_memory(request)
     editor = None
     if key_memory is not None:
@@ -125,6 +136,12 @@ def save_key_memory(
     text: str = Form(""),
     restore: int | None = Form(None, ge=1, le=2**63 - 1),
 ) -> Response:
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "settings memory save"):
+        return Response(
+            message, status_code=503, media_type="text/plain", headers=_PRIVATE
+        )
     key_memory = _key_memory(request)
     if key_memory is None:
         raise HTTPException(403, "Your key memory is unavailable.", headers=_PRIVATE)

@@ -5070,6 +5070,10 @@ class NumericRefHandler(Handler):
         ``AUDIT:missing-route`` itself; this is the same re-audit for the
         cross-kind path (gr688899, review td771291). Fails open.
         """
+        from precis.content import stood_down
+
+        if stood_down("memory", "route audit"):
+            return
         if self.kind == "memory" or link_target.kind != "memory":
             return
         if stored_rel not in ("cites", "derived-from"):

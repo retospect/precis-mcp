@@ -279,6 +279,14 @@ async def _fetch_stickies(
     the pin ``precis-memory-help`` teaches; it carries no conv, so it
     shows in every thread.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "chat memory context"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return message
+
     blobs: list[str] = []
     for tag, cap in (
         (f"sticky:thread:{conv_slug}", cfg.sticky_max_thread),
@@ -309,6 +317,14 @@ async def _fetch_inner_state(precis: ToolCaller) -> str:
     Updated in place; surfaced verbatim. Empty when she hasn't written
     one yet — the renderer's prompt then nudges her to start one.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "chat memory context"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return message
+
     return await precis.call_tool(
         "search",
         {
@@ -326,6 +342,14 @@ async def _fetch_inner_thoughts(precis: ToolCaller, n: int = 8) -> str:
     surface. The ids accompany each entry so asa can act on one
     (edit, tag, link).
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "chat memory context"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return message
+
     return await precis.call_tool(
         "search",
         {
@@ -348,6 +372,14 @@ async def _fetch_recent_dreams(precis: ToolCaller, n: int = 5) -> str:
     the namespacing convergence is a downstream cleanup but doesn't
     have to block surfacing the work.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "chat memory context"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return message
+
     return await precis.call_tool(
         "search",
         {
@@ -385,6 +417,14 @@ async def _fetch_user_note(precis: ToolCaller, author_handle: str) -> str:
     nothing decays on it today, so it records intent rather than
     enforcing anything.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "chat memory context"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return message
+
     user_tag = _user_note_tag(author_handle)
     body = await precis.call_tool(
         "search",

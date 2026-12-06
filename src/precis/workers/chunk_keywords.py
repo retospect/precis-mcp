@@ -525,6 +525,14 @@ def claim_chunks_without_keywords(
     already filled ``limit``). :func:`run_chunk_keywords_pass` reads
     it to pace the seq-scan off the backlog it actually saw.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "claim chunks without keywords"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return []
+
     if limit <= 0:
         raise ValueError("limit must be positive")
     if shard_count < 1:
@@ -710,6 +718,14 @@ def claim_unembedded_chunks(
     :func:`claim_chunks_without_keywords`. Returns rows of
     ``(chunk_id, ref_id, text)``, newest first.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "claim unembedded chunks"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return []
+
     if limit <= 0:
         raise ValueError("limit must be positive")
     if shard_count < 1:
@@ -2003,6 +2019,14 @@ def run_chunk_keywords_pass(
     seq-scans ``chunk_embeddings``, so it only runs every pass while a
     live stale backlog is draining.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "run chunk keywords pass"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return {"claimed": 0, "ok": 0, "failed": 0}
+
     idle: dict[str, int] = {"claimed": 0, "ok": 0, "failed": 0}
     if success_counts is not None:
         success_counts.update(fresh_ok=0, rederive_ok=0)

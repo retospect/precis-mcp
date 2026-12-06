@@ -1347,6 +1347,14 @@ def _note_body(store: Store, ref: Any, kind: str, *, cap: int) -> tuple[str, int
     same stored ``memory_body`` chunk the ordinary and ``~body`` reads
     project, so the eye hides the same legacy title echo — the stamped
     decision survives partial edits and metadata-only retitles (gr715698)."""
+    from precis.content import core_kind_for
+
+    if core_kind_for(kind):
+        from precis.dispatch import Hub
+
+        rows = Hub(store=store).sibling(kind).records(ref.id)
+        shown = (rows[0].text or "") if rows else ""
+        return (shown if len(shown) <= cap else _cap(shown, cap)), len(shown)
     if kind == "quest":
         from precis.handlers.quest import quest_gist
 

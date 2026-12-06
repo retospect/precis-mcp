@@ -294,6 +294,11 @@ def import_memory_dir(
     would retire more than ``max(5, 10%)`` of the existing imported nodes
     and ``allow_retire`` is below the planned count (a dry run only reports).
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "import memory dir"):
+        raise SystemExit(message)
+
     from precis.dispatch import Hub
     from precis.handlers.memory import MemoryHandler
 
@@ -642,6 +647,46 @@ def render_memory_index(
     ``view='index'``, run through the handler so the hybrid search uses the
     ``embedder`` the caller wires (``None`` = lexical only).
     """
+    from precis.content import core_kind_for
+
+    if core_kind_for("memory"):
+        from precis.dispatch import Hub
+
+        handler = Hub(store=store, embedder=embedder).sibling("memory")
+        if q is not None:
+            from types import SimpleNamespace
+
+            from precis._result_budget import row_size_cell
+
+            rows, notice = handler.find_records(
+                q=q, tags=[SPACE_TAG], limit=k, view="full"
+            )
+            if not rows:
+                return (notice + "\n\n" if notice else "") + "No matches.\n"
+            lines = []
+            for row in rows:
+                body = row.text or ""
+                first = next(
+                    (line.strip() for line in body.splitlines() if line.strip()), ""
+                )
+                lines.append(
+                    bullet_line(
+                        SimpleNamespace(
+                            id=row.id, title=row.title, meta=row.data or {}
+                        ),
+                        cut_hooks=False,
+                        filename=True,
+                        fallback_hook=first,
+                        size=row_size_cell(len(body.encode("utf-8"))),
+                    )
+                )
+            if notice:
+                lines.insert(0, notice)
+            return "\n".join(lines) + "\n"
+        loaded = _load_nodes(store)
+        if full:
+            return _render([(None, [(r, "", 0) for r in loaded[0]])], cut_hooks=False)
+        return _render_live_threads(store, loaded, budget_tok, days=days, now=now)
     if q is not None:
         from precis.dispatch import Hub
         from precis.handlers.memory import MemoryHandler
@@ -695,6 +740,11 @@ def score_recall(
     store: Store, entries: list[dict[str, Any]], *, k: int = 5, embedder: Any = None
 ) -> list[int | None]:
     """Rank of each entry's first accepted handle in the query's index."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "score recall"):
+        raise SystemExit(message)
+
     targets = _recall_targets(store, entries)
     return [
         _recall_rank(
@@ -726,6 +776,11 @@ def render_recall_report(
     origin, native or mirror), a ``STALE <want>`` line per entry whose
     want (and ``accept`` alternates) is deleted or superseded, then a
     ``RECALL`` total split by origin over the live entries."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "render recall report"):
+        raise SystemExit(message)
+
     targets = _recall_targets(store, entries)
     mirrored = _mirrored_handles(store, [e["want"] for e in entries])
     out: list[str] = []
@@ -784,9 +839,10 @@ def _thread_lead(handler: Any, ref: Any) -> str:
     """A thread node's one-line state: the ``Left:`` first line, else
     ``meta.hook``, else the first non-empty body line; cut to
     :data:`THREAD_LEAD_CHARS`."""
-    first = next(
-        (ln.strip() for ln in handler._body_text(ref).splitlines() if ln.strip()), ""
-    )
+    from precis.content import core_kind_for
+
+    body = ref.text or "" if core_kind_for("memory") else handler._body_text(ref)
+    first = next((ln.strip() for ln in body.splitlines() if ln.strip()), "")
     lead = (
         first
         if first.startswith("Left:")
@@ -816,7 +872,14 @@ def _live_thread_lines(
     from precis.utils.memory_hubs import parents_of
 
     refs, tags = loaded
-    parent_of = parents_of(store, [r.id for r in refs])
+    from precis.content import core_kind_for
+
+    on_core = core_kind_for("memory")
+    parent_of = (
+        {r.id: r.parents for r in refs}
+        if on_core
+        else parents_of(store, [r.id for r in refs])
+    )
 
     def top_level(rid: int) -> bool:
         # A thread under another thread (not a hub) is a child, listed there.
@@ -834,7 +897,11 @@ def _live_thread_lines(
         and top_level(r.id)
     ]
     threads.sort(key=lambda r: (r.updated_at, r.id), reverse=True)
-    handler = MemoryHandler(hub=Hub(store=store))
+    handler = (
+        Hub(store=store).sibling("memory")
+        if on_core
+        else MemoryHandler(hub=Hub(store=store))
+    )
     lines = []
     for r in threads:
         if r.updated_at < cutoff:
@@ -909,6 +976,42 @@ def _render_live_threads(
 
 def _load_nodes(store: Store) -> tuple[list[Any], dict[int, Any]]:
     """Live ``SPACE:repo-dev`` memory refs and their tags (the renderer's query)."""
+    from precis.content import core_kind_for
+
+    if core_kind_for("memory"):
+        from types import SimpleNamespace
+
+        from precis.dispatch import Hub
+
+        handler = Hub(store=store).sibling("memory")
+        refs = []
+        offset = 0
+        while True:
+            rows, _notice = handler.find_records(
+                tags=[SPACE_TAG], limit=100, offset=offset, view="full"
+            )
+            parents: dict[int, list[int]] = {row.id: [] for row in rows}
+            for edge in handler.edges(list(parents), types="part-of"):
+                if edge.dst is not None:
+                    parents[edge.src].append(edge.dst)
+            for row in rows:
+                refs.append(
+                    SimpleNamespace(
+                        id=row.id,
+                        title=row.title,
+                        text=row.text,
+                        meta=row.data or {},
+                        parents=parents[row.id],
+                        tags=row.tags,
+                        updated_at=row.edited_at or row.created_at,
+                    )
+                )
+            if len(rows) < 100:
+                break
+            offset += len(rows)
+        return refs, {
+            r.id: [(tag.partition(":")[0], tag) for tag in r.tags] for r in refs
+        }
     refs = _live_repo_dev_nodes(store)
     return refs, store.ref_tags_bulk([r.id for r in refs])
 
@@ -1132,6 +1235,11 @@ def render_prune_links(store: Store, *, dry_run: bool) -> str:
     """The ``precis memory prune-links`` report — one line per dangling edge
     (src or dst ref retired/missing, ``supersedes`` tombstones kept), then
     the count. Without ``dry_run`` the edges are deleted in one transaction."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "render prune links"):
+        raise SystemExit(message)
+
     dangling = store.dangling_links(kinds=("memory",))
     lines = [
         f"  link {e['link_id']}: {e['src_ref_id']} -[{e['relation']}]-> "
@@ -1202,6 +1310,11 @@ def export_memory_nodes(
     paths against the checkout where it runs, not the exporter's filesystem.
     ``loaded`` reuses a :func:`_load_nodes` result.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "export memory nodes"):
+        raise SystemExit(message)
+
     from precis.dispatch import Hub
     from precis.handlers.memory import MemoryHandler
     from precis.utils import handle_registry
@@ -1587,6 +1700,11 @@ def backfill_space(
     Idempotent: a re-run finds no unspaced node left to tag and re-reports
     the stamped unknowns as ``unknown_kept``.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "backfill space"):
+        raise SystemExit(message)
+
     from precis.utils import handle_registry
 
     ids = _unspaced_memory_ids(store, limit)
@@ -1663,6 +1781,11 @@ def migrate_rulings(store: Store, *, apply: bool = False) -> str:
     the body, including its ``Meta:`` line, is left untouched. Nodes whose
     ``meta.status`` is already set are skipped, so a re-run plans nothing.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "migrate rulings"):
+        raise SystemExit(message)
+
     from precis.dispatch import Hub
     from precis.errors import BadInput
     from precis.handlers.memory import MemoryHandler
@@ -1708,6 +1831,11 @@ def migrate_rulings(store: Store, *, apply: bool = False) -> str:
 
 def audit_sections(store: Store) -> str:
     """Report each live memory with an unregistered section in a closed space."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "audit sections"):
+        raise SystemExit(message)
+
     from precis.utils import handle_registry
     from precis.utils.memory_hubs import registered_sections
 
@@ -2000,6 +2128,17 @@ def add_parser(sub: argparse._SubParsersAction) -> argparse.ArgumentParser:
 def run(args: argparse.Namespace) -> None:
     """Implements ``precis memory import`` / ``precis memory index``."""
     from precis.config import load_config
+    from precis.content import core_kind_for, stood_down
+
+    feature = None
+    if args.memory_cmd not in ("index", "recall-set"):
+        feature = args.memory_cmd
+    elif getattr(args, "recall_set", None) is not None:
+        feature = "recall scorer"
+    elif getattr(args, "export_dir", None):
+        feature = "index export"
+    if feature and (message := stood_down("memory", feature)):
+        raise SystemExit(message)
 
     if args.memory_cmd == "recall-set":
         memory_recall_set.run(args)
@@ -2179,6 +2318,10 @@ def run(args: argparse.Namespace) -> None:
             loaded = _load_nodes(store)
             if args.for_hook:
                 rendered = render_hook_summary(store, loaded, days=args.days, now=None)
+            elif core_kind_for("memory"):
+                rendered = render_memory_index(
+                    store, args.budget_tok, full=args.full, days=args.days
+                )
             elif args.full:
                 rendered = _render_loaded(loaded, args.budget_tok, store)
             else:

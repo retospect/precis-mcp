@@ -813,6 +813,14 @@ def claim_chunks_without_summary(
        double-claimed here; a fresh chunk with a claim row is excluded by the
        fresh ``NOT EXISTS``.)
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "claim chunks without summary"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return []
+
     if limit <= 0:
         raise ValueError("limit must be positive")
     _gc_orphaned_leases(conn, summarizer=summarizer)
@@ -2121,6 +2129,14 @@ def run_llm_summarize_pass(
     """
     # Clamp before anything else — mirrors classify.py's run_classify_pass
     # (see MAX_CONCURRENCY_ENV above).
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "run llm summarize pass"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return {"claimed": 0, "ok": 0, "failed": 0}
+
     concurrency = max(1, min(concurrency, _max_concurrency()))
     health = rung_health if rung_health is not None else _RUNG_HEALTH
 

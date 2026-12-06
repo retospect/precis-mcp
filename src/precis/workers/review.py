@@ -45,7 +45,7 @@ import logging
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -441,6 +441,20 @@ def _gate_enabled(env_var: str) -> bool:
 
 def _recent_digest_exists(store: Store, digest_tag: str, hours: float) -> bool:
     """True when a digest of the given tag was written within ``hours``."""
+    from precis.content import core_kind_for
+
+    if core_kind_for("memory"):
+        from precis.dispatch import Hub
+
+        return bool(
+            Hub(store=store)
+            .sibling("memory")
+            .find_records(
+                tags=[digest_tag],
+                since=datetime.now(UTC) - timedelta(hours=hours),
+                limit=1,
+            )[0]
+        )
     with store.pool.connection() as conn:
         row = conn.execute(
             """
@@ -474,6 +488,20 @@ def _recent_failure(store: Store, reviewer: Reviewer) -> bool:
     on a host) would otherwise re-run ~1×/s and flood the error surface
     (observed: the GPU node, 124k ERROR/24h, all ``review[structural]``).
     """
+    from precis.content import core_kind_for
+
+    if core_kind_for("memory"):
+        from precis.dispatch import Hub
+
+        return bool(
+            Hub(store=store)
+            .sibling("memory")
+            .find_records(
+                tags=[_failure_tag(reviewer)],
+                since=datetime.now(UTC) - timedelta(hours=reviewer.min_interval_hours),
+                limit=1,
+            )[0]
+        )
     with store.pool.connection() as conn:
         row = conn.execute(
             """
@@ -761,6 +789,14 @@ def _retire_prior_markers(
     does), so older live copies are pure recall noise — prod accumulated
     87 live ``review-fail:structural`` markers before this rule existed.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "review marker maintenance"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return None
+
     with store.pool.connection() as conn:
         rows = conn.execute(
             """
@@ -803,6 +839,14 @@ def _write_failure_marker(store: Store, reviewer: Reviewer, error: str | None) -
     of this reviewer are retired in the same pass — one live marker at
     a time is all the cooldown needs.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "review marker maintenance"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return None
+
     today = datetime.now(UTC).date().isoformat()
     msg = (error or "").strip()
     with store.tx() as conn:
@@ -936,8 +980,10 @@ def _write_digest(
     # Same create path as an agent ``put`` (short derived title, body in the
     # ``memory_body`` chunk) so mention autolink and the attribution audit
     # run on digests too; ``write_system`` tags ``set_by='system'``.
-    handler = Hub(store=store).sibling("memory")
-    written: int = handler.write_system(
+    from precis.content import put_system
+
+    written: int = put_system(
+        Hub(store=store),
         text=body.strip(),
         tags=[
             f"tree-review:{today}",
@@ -945,6 +991,11 @@ def _write_digest(
         ],
         meta=meta,
     )
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "review digest retirement"):
+        log.info(message)
+        return written
     with store.pool.connection() as conn:
         prior = [
             int(r[0])

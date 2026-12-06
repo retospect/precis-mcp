@@ -59,8 +59,10 @@ from precis.workers.job_types.deferred_llm_call import (
 from precis_web import ask
 from precis_web.deps import (
     await_dispatch,
+    get_runtime,
     get_store,
     get_web_config,
+    human_write_context,
     record_drive_open,
     redirect_or_error,
     templates,
@@ -3233,6 +3235,10 @@ async def detail(
     the file kinds (markdown/plaintext/tex) render their chunks as one
     joined body, so the card is what makes the selector land on the
     passage rather than the overview (gr593143)."""
+    from precis.content import core_kind_for
+
+    if core_kind_for(kind):
+        return await _content_detail(request, kind, ref_id)
     if kind == "profile":
         # owner-private (gr490266) — see _require_kind
         raise NotFound("profiles are managed under /account")
@@ -3520,6 +3526,28 @@ async def detail(
     )
 
 
+async def _content_detail(
+    request: Request, kind: str, ident: str | int
+) -> HTMLResponse:
+    """Render the public Content response without consulting legacy ref helpers."""
+
+    def read_title() -> str | None:
+        with human_write_context(request):
+            rows = get_runtime(request).hub.sibling(kind).records(ident)
+        if not rows:
+            raise NotFound(f"{ident} is absent")
+        return rows[0].title
+
+    title = await asyncio.to_thread(read_title)
+    body, failed = await await_dispatch(request, "get", {"kind": kind, "id": ident})
+    return templates.TemplateResponse(
+        request,
+        "refs/content_detail.html.j2",
+        {"active_tab": f"refs:{kind}", "title": title, "body": body},
+        status_code=400 if failed else 200,
+    )
+
+
 def _strip_memory_chrome(body: str, ref_id: int) -> str:
     """Lift the agent-facing frame off a memory ``get`` body for the page.
 
@@ -3545,7 +3573,7 @@ def _strip_memory_chrome(body: str, ref_id: int) -> str:
 @router.get("/{kind}/{ident}", response_class=HTMLResponse, response_model=None)
 async def detail_by_public_id(
     request: Request, kind: str, ident: str
-) -> RedirectResponse:
+) -> HTMLResponse | RedirectResponse:
     """``/refs/<kind>/<slug-or-handle>`` → 303 to the canonical reader.
 
     The ``{ref_id}: int`` route above owns the numeric form; this is the
@@ -3554,6 +3582,10 @@ async def detail_by_public_id(
     resolved). Slug first, then a universal record handle (``pw<id>``);
     anything else is a plain 404.
     """
+    from precis.content import core_kind_for
+
+    if core_kind_for(kind):
+        return await _content_detail(request, kind, ident)
     if kind == "profile":
         # owner-private (gr490266) — same refusal as ``detail``.
         raise NotFound("profiles are managed under /account")

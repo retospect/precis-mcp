@@ -378,6 +378,13 @@ def add_parser(sub: argparse._SubParsersAction) -> argparse.ArgumentParser:
 
 def run(args: argparse.Namespace) -> None:
     """Execute ``precis migrate-refs``."""
+    from precis.content import stood_down
+
+    if (message := stood_down("memory", "migrate-refs")) and (
+        args.scope in ("all", "thoughts")
+    ):
+        raise SystemExit(message)
+
     from precis.config import load_config
     from precis.runtime import build_runtime
 

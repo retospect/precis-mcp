@@ -938,6 +938,14 @@ def render_scratch(store: Store, ref_id: int) -> Response:
     owner tag is the partition: ownerless scratch and other tasks'
     scratch stay out.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "render scratch"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return Response(body=message)
+
     owner_tag = f"scratch-for:{_h(ref_id)}"
     with store.pool.connection() as conn:
         rows = conn.execute(

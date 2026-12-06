@@ -43,6 +43,18 @@ record type without attention or replacement following. Mixed reads reuse the
 runtime's existing ordered splitter. Cross-layout link targets refuse before
 an edge can be written. Counts use Content; metadata, tag and event inventories
 without an equivalent Content aggregate explicitly omit core kinds.
+
+Outside runtime dispatch, index/hook reads and cross-kind helpers use records,
+edges and find_records with the same request identity and kind checks as the
+doors. Structured reads preserve exact stored prose and expose search notices
+separately, so rendering can change without breaking callers. Record pages
+display the get door's answer. put_system creates a separate
+system-actor handler so trusted metadata cannot widen an agent request.
+Legacy maintenance calls stood_down before reading or writing either layout.
+Shared enrichment and garden queues pause as a whole: reclaim and cross-kind
+edges can still contain pre-cutover memories, so filtering new candidates
+alone would leave a stale write path. These queues return only after their
+maintenance wrappers move to Content. The empty switch preserves old paths.
 """
 
 from __future__ import annotations
@@ -109,6 +121,20 @@ def core_kind_for(kind: object, id: object = None) -> str | None:
             if inferred in enabled:
                 return inferred
     return None
+
+
+def stood_down(kind: str, feature: str) -> str | None:
+    """Explain why a legacy-layout feature cannot run for an opted-in kind."""
+    if core_kind_for(kind):
+        return f"{kind}: {feature} has not moved to the new layout; stood down."
+    return None
+
+
+def put_system(hub: Any, text: str, **kwargs: Any) -> int:
+    """Share system-writer selection between legacy and Content handlers."""
+    handler = hub.sibling("memory")
+    writer = getattr(handler, "put_system", None) or handler.write_system
+    return int(writer(text=text, **kwargs))
 
 
 def link_types(content: Content) -> dict[str, tuple[str | None, bool]]:

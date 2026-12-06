@@ -40,6 +40,11 @@ def measure_recall(
     embedder: Any = None,
 ) -> dict[str, Any]:
     """Per-query renders and k -> recall/median index-plus-fisheye tokens."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "measure recall"):
+        raise SystemExit(message)
+
     hub = Hub(store=store, embedder=embedder)
     MemoryHandler(hub=hub)._register_with(hub)
     runtime = PrecisRuntime(config=PrecisConfig(), hub=hub)

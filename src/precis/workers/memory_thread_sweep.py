@@ -284,11 +284,27 @@ def plan_thread_sweep(
     oldest id first — scratch-owned nodes are the scratch pass's (see
     :data:`_THREAD_CANDIDATES`). Pure read — the dry-run mode is this
     plan printed."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "plan thread sweep"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return []
+
     with store.pool.connection() as conn:
         return _thread_plan(conn, now or datetime.now(UTC))
 
 
 def thread_sweep_rule(store: Store, ref_id: int) -> str | None:
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "thread sweep rule"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return None
+
     with store.pool.connection() as conn:
         plan = _thread_plan(conn, datetime.now(UTC), ref_id)
     return plan[0].rule if plan else None
@@ -608,6 +624,14 @@ def plan_thread_decisions(
     store: Store, *, now: datetime | None = None
 ) -> list[tuple[int, int, str | None]]:
     """Pending asks and the choices currently ready to enact."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "plan thread decisions"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return []
+
     now = now or datetime.now(UTC)
     with store.pool.connection() as conn:
         return [
@@ -741,6 +765,14 @@ def thread_has_pending_ask(store: Store, ref_id: int) -> bool:
     """True when a live decision ask binds this thread — open in the daily
     review or closed awaiting enactment. The read footer uses it to say
     "ask pending" instead of a stale review date."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "thread has pending ask"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return False
+
     with store.pool.connection() as conn:
         return bool(_pending_decisions(conn, thread_id=ref_id))
 
@@ -762,6 +794,14 @@ def run_memory_thread_sweep_pass(
     raised or re-raised, answered asks enacted, obsolete asks closed;
     0 in dry-run); ``failed`` = candidates whose action raised (logged,
     the pass continues)."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "run memory thread sweep pass"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return BatchResult(handler="memory_thread_sweep", claimed=0, ok=0, failed=0)
+
     now = now or datetime.now(UTC)
     acted, enacted, failed, closeouts = _enact_answered_thread_asks(
         store, now, dry_run=dry_run
@@ -1017,6 +1057,15 @@ def scratch_retirement_date(
     tags: list[str],
 ) -> datetime:
     """Compute the same expiry instant for the footer and the scratch sweep."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "scratch retirement date"):
+        from precis.errors import Unsupported
+
+        raise Unsupported(
+            message, next="retry after this feature moves to the new layout"
+        )
+
     pairs = _scratch_owner_pairs(tags)
     if not pairs:
         return _scratch_expiry(meta, updated_at)[0]
@@ -1030,6 +1079,14 @@ def plan_scratch_sweep(
 ) -> list[ScratchCandidate]:
     """Every live ``SPACE:scratch`` node past its expiry, oldest id
     first. Pure read — the dry-run mode is this plan printed."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "plan scratch sweep"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return []
+
     now = now or datetime.now(UTC)
     with store.pool.connection() as conn:
         rows = conn.execute(_SCRATCH_CANDIDATES, (INDEX_TAG,)).fetchall()
@@ -1073,6 +1130,14 @@ def run_scratch_sweep_pass(
     step 8) links the clean node ``supersedes`` each scratch it
     condenses, and that edge is the promised provenance the survivor
     reads after the dissolve."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "run scratch sweep pass"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return BatchResult(handler="memory_thread_sweep", claimed=0, ok=0, failed=0)
+
     plan = plan_scratch_sweep(store, now=now)
     retired = 0
     failed = 0

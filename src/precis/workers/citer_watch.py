@@ -308,8 +308,10 @@ def _write_digest(
                 f"- {c.title or c.openalex_id} ({c.openalex_id}"
                 f"{', ' + c.doi if c.doi else ''}) — cites {n} held"
             )
-    handler = Hub(store=store).sibling("memory")
-    return handler.write_system(
+    from precis.content import put_system
+
+    return put_system(
+        Hub(store=store),
         text="\n".join(lines),
         title=f"citer-watch {today}",
         tags=[_DIGEST_TAG, f"citer-watch:{today}"],

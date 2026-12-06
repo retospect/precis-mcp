@@ -246,6 +246,15 @@ def _retirement_successor_pin(
     store: Store, target: int, *, conn: Any = None
 ) -> dict[str, Any]:
     """Read the delete door's inferred route without changing detector evidence."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "retirement successor pin"):
+        from precis.errors import Unsupported
+
+        raise Unsupported(
+            message, next="retry after this feature moves to the new layout"
+        )
+
     from precis.dispatch import Hub
 
     if conn is None:

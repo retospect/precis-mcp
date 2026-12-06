@@ -133,6 +133,8 @@
 #      one summary line, not counted as a problem; see the check's comment).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Refuse before reading or refreshing an old-layout export cache.
+uv run --offline --no-sync python -c 'from precis.content import stood_down; message = stood_down("memory", "memory-lint"); message and __import__("sys").exit(message)'
 
 CURRENCY=0
 BANDS=0

@@ -2,6 +2,8 @@
 
 A kind's own operation opens _request(), calls _find() to select handles,
 then _read() at the required level and processes the returned Records.
+In-process callers use records, edges and find_records, sharing the doors'
+request identity and selection without depending on their rendered answers.
 The request owns one connection and transaction; nested operations share it.
 Kinds declare their type, code, permitted data keys and default tags.
 Rendering hooks consume one Record; the base composes batches and fisheyes.
@@ -22,7 +24,7 @@ from datetime import datetime
 from typing import Any, ClassVar, Protocol
 
 import psycopg
-from mcp_dispatch_pg import Content, Record
+from mcp_dispatch_pg import Content, Link, Record
 from mcp_dispatch_pg.content import Conflict as ContentConflict
 from mcp_dispatch_pg.content import EmbedFailed
 from psycopg import Connection
@@ -134,6 +136,7 @@ class ContentHandler(Handler):
         self._actor = actor
         self._viewer = viewer
         self._groups = groups
+        self._system = False
         self._bound: ContextVar[Content | None] = ContextVar(
             "content_request", default=None
         )
@@ -209,6 +212,65 @@ class ContentHandler(Handler):
         with self._request() as content:
             rows = content.get(id, view="keywords", follow=False, mark=None)
             return rows[0].type if rows else None
+
+    def records(
+        self, ids: int | str | Sequence[int | str], *, mark: str | None = None
+    ) -> list[Record]:
+        """Read exact records in caller order, omitting absent or wrong-kind ids.
+
+        As with get, follow replacements only within this kind and omit retired
+        records without a live successor. Validate type before marking attention.
+        """
+        if mark not in ("read", None):
+            raise BadInput(
+                "mark must be read or null", next="use mark=null to skip attention"
+            )
+        handles = list(ids) if not isinstance(ids, int | str) else [ids]
+        if not handles:
+            return []
+        handles = self._handles(handles)
+        with self._request() as content:
+            originals = content.get(handles, follow=False, mark=None)
+            own_ids = [row.id for row in originals if row.type == self.type]
+            if not own_ids:
+                return []
+            rows = [
+                row
+                for row in content.get(own_ids, mark=None)
+                if row.type == self.type and row.retired_at is None
+            ]
+            if mark is not None and rows:
+                rows = content.get([row.id for row in rows], mark=mark)
+            return rows
+
+    def edges(
+        self,
+        ids: int | str | Sequence[int | str],
+        *,
+        incoming: bool = False,
+        types: str | Sequence[str] | None = None,
+    ) -> list[Link]:
+        """Read oriented links of this kind's readable records without attention."""
+        with self._request() as content:
+            rows = self.records(ids)
+            return (
+                content.links([row.id for row in rows], incoming=incoming, types=types)
+                if rows
+                else []
+            )
+
+    def find_records(self, **arguments: Any) -> tuple[list[Record], str]:
+        """Return search's page projections and notice through the same selection.
+
+        Pass view="full" when stored text is needed. Counts have no record page;
+        use search for those. The notice is separate from rendered record text.
+        """
+        page = _search._select(self, arguments)
+        if not isinstance(page.result, list):
+            raise BadInput(
+                "count cannot return records", next='use search {"count": true}'
+            )
+        return page.result, page.notice
 
     def _find(self, **filters: Any) -> list[Record]:
         """Find this type's records; callers then read their handles as needed."""
@@ -422,7 +484,7 @@ class ContentHandler(Handler):
                 )
             result[key] = value
         for key in result:
-            if key not in self.data_keys:
+            if not self._system and key not in self.data_keys:
                 raise BadInput(
                     f"data key {key!r} not available for this kind yet",
                     next=f"remove {key} from meta/data",
@@ -439,7 +501,7 @@ class ContentHandler(Handler):
                 next="pass tags=['axis:value']",
             )
         result = list(tags or [])
-        for tag in self.default_tags:
+        for tag in () if self._system else self.default_tags:
             prefix = tag.partition(":")[0] + ":"
             if not any(value.startswith(prefix) for value in result):
                 result.append(tag)
@@ -500,6 +562,25 @@ class ContentHandler(Handler):
             if target is not None:
                 content.link(row.id, rel or "related-to", target.id)
         return Response(body=f"Created {row.handle} — {row.title}", ref_id=row.id)
+
+    def put_system(
+        self,
+        text: str,
+        *,
+        title: str | None = None,
+        tags: Sequence[str] = (),
+        meta: dict[str, Any] | None = None,
+    ) -> int:
+        """Write trusted process metadata through put as the system actor.
+
+        A separate handler keeps the actor and wider data permission local to
+        this write, even if the caller already has an open request.
+        """
+        writer = type(self)(self._pool, actor="system")
+        writer._system = True
+        response = writer.put(text=text, title=title, tags=list(tags), meta=meta)
+        assert response.ref_id is not None
+        return response.ref_id
 
     def edit(
         self,

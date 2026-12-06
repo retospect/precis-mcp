@@ -1820,6 +1820,14 @@ def queue_affected_consumers(store: Store, ref_id: int) -> int:
     count: already-reviewed consumers cannot fill every subsequent page.
     A retry resumes safely by skipping the open reviews already minted.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "queue affected consumers"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return 0
+
     minted = 0
     after = 0
     while True:
@@ -2118,6 +2126,14 @@ def emit_grounding_repairs(
     audited revision (``payload.audit_sha``), so repairs for different
     spans of one memory never collide on a proposal key.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "emit grounding repairs"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return 0
+
     from precis.graph.garden.proposals import emit_proposal
 
     if lineage_report is None or rollups is None:
@@ -2211,6 +2227,14 @@ def write_audit(store: Store, ref_id: int, record: AuditRecord) -> int | None:
     The row pins the cited evidence/premise source shas alongside the
     target sha, so a later source change stales exactly the claims that
     cite it (gr634490)."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "write audit"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return None
+
     payload = asdict(record)
     payload.pop("current")
     payload.pop("review_id")
@@ -2284,6 +2308,14 @@ def _audit_rows(store: Store, ref_id: int) -> list[tuple[Any, AuditRecord]]:
 
 
 def latest_audit(store: Store, ref_id: int) -> AuditRecord | None:
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "latest audit"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return None
+
     rows = _audit_rows(store, ref_id)
     return rows[0][1] if rows else None
 
@@ -2292,6 +2324,14 @@ def audit_for_review(store: Store, ref_id: int, review_id: int) -> AuditRecord |
     """One past audit act by its reviews id — the kept history lets a
     reader inspect the prior judgment and the passage it read
     (gr634490)."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "audit for review"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return None
+
     for _rev, record in _audit_rows(store, ref_id):
         if record.review_id == int(review_id):
             return record
@@ -2439,6 +2479,14 @@ def grounding_audit_candidates(
     The window cursor advances exactly as before, so pause/retry semantics
     are unchanged (a paused window is re-scanned and audited rows drop out).
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "grounding audit candidates"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return []
+
     size = min(limit, scan_cap, MAX_MEMORIES_PER_RUN)
     if size <= 0:
         return []
@@ -2560,6 +2608,14 @@ def audit_candidate(
     state. Returns ``(review_id, repairs_emitted)``, or ``None`` when the
     target is held, already audited at this version, or moved mid-audit.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "audit candidate"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return None
+
     ref_id = candidate.target_id
     sha = str(candidate.payload["sha"])
     baseline = bool(candidate.payload.get("baseline"))
@@ -2926,6 +2982,15 @@ def grounding_summary(store: Store, ref_id: int) -> GroundingSummary:
     verdict is the claim's bucket; currency checks still cap a claim at
     ``unresolved``. Raises NotFound when the memory does not exist.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "grounding summary"):
+        from precis.errors import Unsupported
+
+        raise Unsupported(
+            message, next="retry after this feature moves to the new layout"
+        )
+
     with store.pool.connection() as conn:
         row = conn.execute(
             "SELECT 1 FROM refs WHERE ref_id = %s AND retired_at IS NULL", (ref_id,)
@@ -3198,6 +3263,14 @@ def grounding_stats_report(store: Store) -> str:
     """The ``precis garden stats`` grounding block: substantive-claim
     denominators and scan boundaries from the audit rows — never reviewed-
     memory or citation counts dressed up as coverage."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "grounding stats report"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return message
+
     with store.pool.connection() as conn:
         rows = conn.execute(
             "SELECT target_id, review_id, at, version, content_sha, note "

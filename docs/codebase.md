@@ -114,8 +114,12 @@ merge on creation. Cross-kind search merges Content hits with legacy hits using
 producer-owned tag and link projections. Bare numeric IDs first probe Content
 without attention; mixed-handle gets retain caller order through the existing
 splitter. Cross-layout links refuse. Runtime counts use Content for opted-in
-kinds; unavailable aggregate inventories name their omission. CLI, web and
-workers still use the old layout.
+kinds; unavailable aggregate inventories name their omission. The memory
+index/hook and cross-kind helpers use the handler's structured records, edges
+and search pages with the same request identity; record readers display the
+get door and system digests use put_system.
+`precis.content.stood_down` gates legacy maintenance before either layout is
+accessed; shared garden and enrichment queues pause while memory uses core.
 
 `get {"path": "schema/get"}` browses the deployed public catalog. Relation definitions
 link both directions of foreign keys. Separate views report aggregate

@@ -361,6 +361,14 @@ def open_handoff(
     ``ask-user`` todo and sends nothing outward. A closed match is the
     answer to the handoff: it is returned, never re-minted.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "open handoff"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return HandoffResult("skipped", None, "", 0, ())
+
     check = claim.missing_check
     skipped = HandoffResult("skipped", None, "", 0, ())
     if claim.status != "unresolved" or not check:
@@ -482,6 +490,14 @@ def _pending(store: Store, ref_id: int, audit: AuditRecord) -> list[ClaimRecord]
 
 
 def has_pending_handoffs(store: Store, ref_id: int, audit: AuditRecord) -> bool:
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "has pending handoffs"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return False
+
     return bool(_pending(store, ref_id, audit))
 
 
@@ -489,6 +505,14 @@ def commission_handoffs(
     store: Store, ref_id: int, audit: AuditRecord, *, cap: int = MAX_HANDOFFS_PER_TICK
 ) -> int:
     """Resume the uncommissioned gaps of a saved audit, within the tick cap."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "commission handoffs"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return 0
+
     if cap <= 0:
         return 0
     pending = _pending(store, ref_id, audit)[:cap]
@@ -517,6 +541,14 @@ class CandidateReturn(TypedDict):
 
 def candidate_returns(store: Store, ref_id: int, sha: str) -> list[CandidateReturn]:
     """Read a bounded batch of ordinary todo comments pinned to this SHA."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "candidate returns"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return []
+
     with store.pool.connection() as conn:
         rows = conn.execute(
             "SELECT c.chunk_id, left(c.text, 2000), t.ref_id, "

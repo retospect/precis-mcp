@@ -2493,6 +2493,15 @@ def apply_rewrite(
     (gr564554); the reversal record id then lands under ``rewrite_id``
     so the ledger still names the undo handle.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "apply rewrite"):
+        from precis.errors import Unsupported
+
+        raise Unsupported(
+            message, next="retry after this feature moves to the new layout"
+        )
+
     from precis.dispatch import Hub
     from precis.handlers.memory import _derive_title
     from precis.store._chunks_ops import header_card_text
@@ -2596,6 +2605,15 @@ def apply_rewrite(
 @trust_door("generated")
 def undo_rewrite(store: Store, rewrite_id: str, *, actor: str) -> dict[str, int]:
     """Restore the snapshot and reject its key so the next tick cannot replay it."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "undo rewrite"):
+        from precis.errors import Unsupported
+
+        raise Unsupported(
+            message, next="retry after this feature moves to the new layout"
+        )
+
     from precis.dispatch import Hub
     from precis.graph.garden.proposals import GARDEN_VERSION
 
@@ -2892,6 +2910,15 @@ def _retirement_snapshot(
     *,
     successor: int | None,
 ) -> dict[str, Any]:
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "retirement snapshot"):
+        from precis.errors import Unsupported
+
+        raise Unsupported(
+            message, next="retry after this feature moves to the new layout"
+        )
+
     from precis.dispatch import Hub
     from precis.graph.garden.proposals import memory_successor_refusal
 
@@ -3007,6 +3034,15 @@ def undo_retirement(store: Store, retirement_id: str, *, actor: str) -> dict[str
     ``links_restamped`` counts legacy edges strict trust required to move from
     version 0 to 1, preserving their original origin and confidence.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "undo retirement"):
+        from precis.errors import Unsupported
+
+        raise Unsupported(
+            message, next="retry after this feature moves to the new layout"
+        )
+
     from precis.graph.garden.proposals import GARDEN_VERSION
 
     with store.atomic() as conn:
@@ -3120,6 +3156,15 @@ def apply_supersede(
     node completes first — only an applied compaction counts as
     preservation.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "apply supersede"):
+        from precis.errors import Unsupported
+
+        raise Unsupported(
+            message, next="retry after this feature moves to the new layout"
+        )
+
     from precis.dispatch import Hub
 
     with store.atomic() as conn:
@@ -3176,6 +3221,15 @@ def apply_retire(
     The compact-first gate (gr561025): a pending or undecided compaction
     on the node runs before this retirement may apply.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "apply retire"):
+        from precis.errors import Unsupported
+
+        raise Unsupported(
+            message, next="retry after this feature moves to the new layout"
+        )
+
     from precis.dispatch import Hub
 
     with store.atomic() as conn:
@@ -3733,6 +3787,15 @@ def apply_compact(
     summary with re-armed expiry — one ``meta.garden_compact`` record
     reverses the whole plan via ``precis garden undo <compact_id>``.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "apply compact"):
+        from precis.errors import Unsupported
+
+        raise Unsupported(
+            message, next="retry after this feature moves to the new layout"
+        )
+
     from precis.dispatch import Hub
 
     with store.atomic() as conn:
@@ -4015,6 +4078,15 @@ def undo_compact(store: Store, compact_id: str, *, actor: str) -> dict[str, int]
     byte-for-byte; each minted child retires; the restored key rejects so
     the next tick cannot replay the plan.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "undo compact"):
+        from precis.errors import Unsupported
+
+        raise Unsupported(
+            message, next="retry after this feature moves to the new layout"
+        )
+
     from precis.dispatch import Hub
     from precis.graph.garden.proposals import GARDEN_VERSION
 
@@ -4493,6 +4565,15 @@ def apply_split(
     ``keep``: the parent body shrinks to the reviewed ≤3-line summary and the
     ``meta.garden_split`` record holds prior bytes and links for undo.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "apply split"):
+        from precis.errors import Unsupported
+
+        raise Unsupported(
+            message, next="retry after this feature moves to the new layout"
+        )
+
     from precis.dispatch import Hub
 
     with store.atomic() as conn:
@@ -4656,6 +4737,15 @@ def undo_split(store: Store, split_id: str, *, actor: str) -> dict[str, int]:
     when one changed, retired or relinked since — an intervening edit is
     never deleted.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "undo split"):
+        from precis.errors import Unsupported
+
+        raise Unsupported(
+            message, next="retry after this feature moves to the new layout"
+        )
+
     from precis.graph.garden.proposals import GARDEN_VERSION
 
     with store.atomic() as conn:

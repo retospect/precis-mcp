@@ -414,6 +414,21 @@ class AnkiHandler(NumericRefHandler):
             _strip_cloze(cloze_text)
         ) or has_work_source_tag(tags or [])
         if link is not None and not is_work_tracking:
+            from precis.content import core_kind_for
+
+            prefix, sep, ident = link.partition(":")
+            core_kind = core_kind_for(prefix if sep else None, ident if sep else link)
+            if core_kind:
+                rows = self.hub.sibling(core_kind).records(ident if sep else link)
+                is_work_tracking = bool(
+                    rows
+                    and (
+                        has_work_source_tag(rows[0].tags)
+                        or is_work_title(rows[0].title or "")
+                    )
+                )
+                link = None  # The source was checked through its owning handler.
+        if link is not None and not is_work_tracking:
             try:
                 target = parse_link_target(
                     canonical_python_target(link, hub=self.hub), store=self.store

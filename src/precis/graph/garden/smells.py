@@ -63,6 +63,14 @@ def memory_smells(
     exclude_ref_ids: list[int] | None = None,
 ) -> list[MemorySmell]:
     """Read live memories' open and recently decided proposals without a cap."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "memory smells"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return []
+
     clauses = [
         "v.target_kind = 'ref'",
         "r.kind = 'memory'",
@@ -118,6 +126,14 @@ def memory_smells(
 
 def pending_detector_counts(store: Store) -> dict[str, int]:
     """Count every pending key, without the CLI proposal listing's row cap."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "pending detector counts"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return {}
+
     with store.pool.connection() as conn:
         rows = conn.execute(
             "SELECT target_kind, target_id, verdict, note FROM reviews "

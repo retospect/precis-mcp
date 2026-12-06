@@ -127,6 +127,14 @@ class WorkerHandler(ABC):
         mid-batch — base-handler failures are terminal, so there are no
         retrying claims). Empty list means "no work right now".
         """
+        from precis.content import stood_down
+
+        if message := stood_down("memory", "shared embedding and RAKE enrichment"):
+            import logging
+
+            logging.getLogger(__name__).info(message)
+            return []
+
         if limit <= 0:
             raise ValueError("limit must be positive")
         claimed = self._claim_fresh(conn, limit=limit)

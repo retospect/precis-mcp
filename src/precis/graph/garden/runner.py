@@ -521,6 +521,14 @@ def run_garden_tick(
     bounded conflict probe retrieve candidates; without one the probe
     degrades to ``not_probed`` rather than spending nothing on silence.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "garden pass"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return GardenOutcome()
+
     if propose is None:
         propose = propose_llm
     run = run_detectors(

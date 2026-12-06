@@ -193,6 +193,14 @@ def _resolve_dry_run(store: Store, dry_run: bool | None) -> bool:
 
 def plan_dream_consolidate(store, *, now: datetime | None = None) -> list[DreamCluster]:
     """The clusters due for consolidation this fire. Pure read."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "plan dream consolidate"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return []
+
     emb = _default_embedder(store)
     if emb is None:
         log.warning("dream_consolidate: no embedder registered; no-op")
@@ -242,6 +250,15 @@ def plan_dream_consolidate(store, *, now: datetime | None = None) -> list[DreamC
 
 def _consolidate_cluster(store, cluster: DreamCluster) -> int:
     """Mint the cluster summary and retire its members. Returns summary id."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "consolidate cluster"):
+        from precis.errors import Unsupported
+
+        raise Unsupported(
+            message, next="retry after this feature moves to the new layout"
+        )
+
     members = cluster.members[:MAX_CLUSTER_MEMBERS]
     lines = [
         f"Dream consolidation — {len(members)} dream memories retired under "
@@ -310,6 +327,14 @@ def run_dream_consolidate_pass(
 
     ``claimed`` = clusters due this fire; ``ok`` = members actually retired
     (0 in dry-run); ``failed`` = clusters whose consolidation raised."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "run dream consolidate pass"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return BatchResult(handler="dream_consolidate", claimed=0, ok=0, failed=0)
+
     if not dream_consolidate_enabled(store):
         log.info(
             "dream_consolidate: dark — no live service_config row with prio > 0; no-op"

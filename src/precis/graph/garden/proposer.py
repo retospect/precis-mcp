@@ -689,6 +689,15 @@ def propose_llm(store: Store, candidate: GardenCandidate) -> Verdict:
     excerpts of the refs the candidate names, so the judge sees their
     text, not only titles (gr504843: with titles alone it accepted 35/35
     noise proposals)."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "garden proposer"):
+        from precis.errors import Unsupported
+
+        raise Unsupported(
+            message, next="retry after this feature moves to the new layout"
+        )
+
     from precis.utils.llm.router import LlmRequest, Tier, route
 
     result = route(

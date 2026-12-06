@@ -2180,6 +2180,14 @@ def consume_proposals(
     review_limit: int = DEFAULT_REVIEW_LIMIT,
 ) -> ConsumeReport:
     """All three parts, prune first. Returns the tallies."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "garden consumer"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return ConsumeReport()
+
     report = ConsumeReport()
     auto_prune(store, pending_proposals(store, action="prune", limit=500), report)
     props = pending_proposals(store, limit=500)

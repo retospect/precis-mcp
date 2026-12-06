@@ -172,6 +172,14 @@ def _file_todo(
 
 def run_memory_retirement_pass(store: Store, *, limit: int) -> BatchResult:
     """Search one batch and commit its todos and queue acknowledgements together."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "run memory retirement pass"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return BatchResult(handler="memory_retirement", claimed=0, ok=0, failed=0)
+
     with viewing_public_refs():
         with store.tx() as conn:
             _seed_backfill(conn)

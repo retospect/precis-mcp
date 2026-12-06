@@ -1283,6 +1283,12 @@ def check_memory_review_done(
     current = store.tags_for(todo_id)
     if done in current or Tag.open(REVIEW_TAG) not in (*current, *added):
         return
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "review closure guard"):
+        raise BadInput(
+            message, next="leave the memory review open until the feature moves"
+        )
     with store.tx() as conn:
         rows = conn.execute(
             "SELECT m.ref_id, m.trust_confidence = 'considered' AND EXISTS ("

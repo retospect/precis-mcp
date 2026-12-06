@@ -177,6 +177,14 @@ def run_dream_pass(store: Store) -> BatchResult:
       (quota window, host-capacity refusal) is a skipped tick, not a
       failure (gr746113)
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "run dream pass"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return BatchResult(handler="dream_agent", claimed=0, ok=0, failed=0)
+
     if not _gate_enabled():
         log.info("dream_agent: PRECIS_DREAM_AGENT not set; skipping")
         return BatchResult(handler="dream_agent", claimed=0, ok=0, failed=0)

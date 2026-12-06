@@ -755,7 +755,9 @@ def reaudit_route_edge(
     recoverable through ``edit(kind='memory', mode='audit')``, a failed
     link write is not.
     """
-    if hub is None:
+    from precis.content import stood_down
+
+    if stood_down("memory", "route audit") or hub is None:
         return
     from precis.handlers.memory import _ROUTE_RELATIONS
 

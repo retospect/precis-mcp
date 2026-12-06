@@ -424,6 +424,11 @@ def import_mirror(
     soft-deletes them once validation passes (``MEMORY.md``'s node, the index
     root, is never retired: its absence refuses).
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "import mirror"):
+        raise SystemExit(message)
+
     _namespace(namespace)
     if missing not in ("keep", "retire"):
         raise ImportRefused("missing must be keep or retire")
@@ -633,6 +638,11 @@ def export_mirror(
     they stay visible to a later ``legacy`` selector; ``exported_native`` still
     lists what was rendered.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "export mirror"):
+        raise SystemExit(message)
+
     _namespace(namespace)
     report = MirrorReport()
     output: dict[str, bytes] = {}

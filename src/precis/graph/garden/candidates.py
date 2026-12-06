@@ -856,6 +856,14 @@ def anchor_rot_candidates(
     a body with only unavailable anchors emits no rot proposal. A missing
     anchor is evidence only: the evaluator decides rename/removal/history.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "anchor rot candidates"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return []
+
     if limit <= 0 or scan_cap <= 0:
         return []
     key = "anchor_rot:memory"
@@ -1302,6 +1310,14 @@ def dangling_mention_candidates(
     No write/apply path is invoked here. The dispatcher
     supplies the same deadline as every other wide scan.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "dangling mention candidates"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return []
+
     if limit <= 0 or scan_cap <= 0:
         return []
     key = "dangling_mention:memory"
@@ -1534,6 +1550,14 @@ def thread_shape_candidates(
     evidence keeps ``sha_on_prod: not_checked``. Preservation is a review
     requirement in the payload, not an edit here.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "thread shape candidates"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return []
+
     if limit <= 0 or scan_cap <= 0:
         return []
     key = "thread_shape:memory"
@@ -1847,6 +1871,14 @@ def review_due_candidates(
     the other memory detectors, run_detectors supplies the deadline.
     Expiry is computed here only: no put acknowledgement or meta write.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "review due candidates"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return []
+
     if limit <= 0 or scan_cap <= 0:
         return []
     key, priority_key = "review_due:memory", "review_due:priority"
@@ -1896,6 +1928,14 @@ def title_shape_candidates(
     Four possible reasons bound each candidate; title-only evidence does
     not authorize inventing the body's conclusion. Dispatcher deadline.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "title shape candidates"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return []
+
     if limit <= 0 or scan_cap <= 0:
         return []
     key = "title_shape:memory"
@@ -1959,6 +1999,14 @@ def negative_undated_candidates(
     nouns, not a semantic parser or a claimed repo search. Dispatcher
     deadline and a per-body match cap bound the evidence.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "negative undated candidates"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return []
+
     if limit <= 0 or scan_cap <= 0:
         return []
     key = "negative_undated:memory"
@@ -2040,6 +2088,14 @@ def notation_candidates(
     flagged (the detector excludes it; see the notation module). Dispatcher
     deadline; proposal-only, like the other memory-review detectors.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "notation candidates"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return []
+
     if limit <= 0 or scan_cap <= 0:
         return []
     from precis.taproot.notation import lint_authored_notation_spans
@@ -2225,6 +2281,14 @@ def restated_claim_candidates(
     each window, not an exhaustive comparison of the corpus.
     The dispatcher bounds SQL too; the embed batch has its own shorter bound.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "restated claim candidates"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return []
+
     if limit <= 0 or scan_cap <= 0:
         return []
     saved = dict(cursors or {})
@@ -3083,6 +3147,14 @@ def compact_candidates(
     for the next pass. Recall uses a bounded approximate ANN probe per
     firing ref.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "compact candidates"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return []
+
     if limit <= 0 or scan_cap <= 0:
         return []
     limit = min(limit, COMPACT_CANDIDATE_CAP)
@@ -3454,6 +3526,14 @@ def grab_bag_candidates(
     is an approximate bounded scan, so a span with no listed home is not
     proven container-owned (gr800411).
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "grab bag candidates"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return []
+
     if limit <= 0 or scan_cap <= 0:
         return []
     key = "grab_bag:memory"
@@ -3889,6 +3969,14 @@ def source_drift_candidates(
     The dispatcher enforces the deadline. Only verified changes are findings;
     missing baselines accompany them as not_checked, never standalone drift.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "source drift candidates"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return []
+
     return _drift_candidates(
         store,
         "source_drift",
@@ -3913,6 +4001,14 @@ def entity_claim_stale_candidates(
     symbols and file-backed skills use committed snapshots; DB refs require
     recorded history. No model, writes or apply; the dispatcher owns deadlines.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "entity claim stale candidates"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return []
+
     return _drift_candidates(
         store,
         "entity_claim_stale",
@@ -4011,6 +4107,14 @@ def host_facts_candidates(
     the verified fact onto the ref. The reviewed rewrite door re-runs this
     predicate before applying.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "host facts candidates"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return []
+
     if limit <= 0 or scan_cap <= 0:
         return []
     machines = _machine_hosts(store)
@@ -4324,6 +4428,15 @@ def _replay_handler(store: Store) -> Any:
     """The memory search handler with no embedder wired — the replay is the
     lexical leg only, deterministic and read-only (the salience bump and
     trace row live in ``_search_inner``, not ``_best_body_hits``)."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "replay handler"):
+        from precis.errors import Unsupported
+
+        raise Unsupported(
+            message, next="retry after this feature moves to the new layout"
+        )
+
     from precis.dispatch import Hub
     from precis.handlers.memory import MemoryHandler
 
@@ -4343,6 +4456,14 @@ def _replay_hits(
     """One recorded query's ranked memory hits — the index view's own call
     (``hard_cut`` + fused rerank, which needs a vector and so stays lexical
     here) minus its render and bookkeeping."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "replay hits"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return []
+
     from precis.store import Tag
     from precis.utils.memory_rulings import hidden_ids
 
@@ -4381,6 +4502,14 @@ def route_replay(
     resolves to a live ref. A row the sample cannot drive (no ``q``, a
     rejected arg) reports ``not_replayed`` with the reason.
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "route replay"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return []
+
     out: list[dict[str, Any]] = []
     handler = None
     for row in route or []:
@@ -4607,6 +4736,14 @@ def griped_candidates(
     order, so a complaint filed mid-sweep heads the next pass instead of
     waiting for wraparound. A ``griped:memory`` cursor switches to the
     apply re-check's targeted mode (:func:`_griped_memory_target`)."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "griped candidates"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return []
+
     if limit <= 0 or scan_cap <= 0:
         return []
     saved = cursors or {}
@@ -5873,6 +6010,14 @@ def run_detectors(
     continues with the remaining detectors — one slow detector must not
     zero the tick (gr503580).
     """
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "garden detectors"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return DetectorRun()
+
     out = DetectorRun()
     saved = dict(cursors or {})
     for det in detectors_for(passes):

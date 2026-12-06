@@ -987,6 +987,20 @@ def _dup_coverage(handler: Any, query: str, ref_id: int) -> float | None:
     words = _content_words(query)
     if not words:
         return None
+    from precis.content import core_kind_for
+
+    if core_kind_for("memory"):
+        rows = handler.records(ref_id)
+        if not rows:
+            return None
+        row = rows[0]
+        text = (row.text or "")[:_QUERY_BODY_CHARS]
+        words_in_record = _content_words(text)
+        words_in_record |= _content_words(
+            f"{row.title or ''} {(row.data or {}).get('hook') or ''}"
+        )
+        cov = len(words & words_in_record) / len(words)
+        return cov if cov >= _HUBLESS_DUP_COVERAGE else None
     ref = handler.store.get_ref(kind="memory", id=ref_id)
     if ref is None:
         return None

@@ -158,6 +158,14 @@ class TargetedMemoryEmbedHandler(EmbedHandler):
         )
 
     def claim_batch(self, conn: Connection, *, limit: int) -> list[ClaimedChunk]:
+        from precis.content import stood_down
+
+        if message := stood_down("memory", "revision-pinned embedding"):
+            import logging
+
+            logging.getLogger(__name__).info(message)
+            return []
+
         if limit <= 0:
             raise ValueError("limit must be positive")
         rows = self._current_rows(conn)

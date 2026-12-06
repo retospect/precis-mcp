@@ -188,6 +188,15 @@ def _fact_tag(fact_id: str, role: str) -> list[str]:
 
 def existing_memory_refs(conn: Any) -> dict[str, int]:
     """``{fact_id: ref_id}`` of planted memory nodes already in the DB."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "existing memory refs"):
+        from precis.errors import Unsupported
+
+        raise Unsupported(
+            message, next="retry after this feature moves to the new layout"
+        )
+
     rows = conn.execute(
         "SELECT t.value, r.ref_id FROM ref_tags rt "
         "JOIN tags t ON t.tag_id = rt.tag_id "
@@ -204,6 +213,15 @@ def ingest_memory(
 ) -> dict[str, int]:
     """Write each memory node through ``put(kind='memory')``; ``{fact_id:
     ref_id}``. A node whose ``bench-fact:`` tag already exists is skipped."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "ingest memory"):
+        from precis.errors import Unsupported
+
+        raise Unsupported(
+            message, next="retry after this feature moves to the new layout"
+        )
+
     have = existing_memory_refs(conn)
     for node in nodes:
         fid = str(node["fact_id"])

@@ -126,6 +126,14 @@ def _last_real_job(store: Store, *, job_type: str) -> LastReal | None:
 
 def _last_real_digest(store: Store, *, digest_tag: str) -> LastReal | None:
     """Latest ``kind='memory'`` digest ref tagged ``digest_tag`` carrying a capture."""
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "last real digest"):
+        import logging
+
+        logging.getLogger(__name__).info(message)
+        return None
+
     with store.pool.connection() as conn:
         row = conn.execute(
             """
