@@ -7,18 +7,14 @@ from a no-grants role; this is the mirror: a fresh scratch DB with real
 verb while ``agent_rw`` — the SHARED-WITH-AGENTS role every legitimate
 caller connects as — kept them.
 
-Roles are cluster-global, not per-DB, so the whole create → assert → drop
-window sits under a cluster-wide advisory lock — two pytest *processes* on
-the same test cluster would otherwise race the CREATE ROLE / DROP ROLE
-pair. Cleanup is tolerant: a sibling worker's migration replay can grant
-``agent_rw`` on *its* scratch DB while ours exists (0257's guarded DO
-block), making the DROP fail with 2BP01 — the role then stays (harmless:
-NOLOGIN, no password) and the next run adopts it.
+Roles are cluster-global, not per-DB. Create missing app roles idempotently
+and leave them in place: other test files can use them on sibling workers
+throughout this test's scratch database lifecycle. Only the scratch database
+is dropped at teardown.
 """
 
 from __future__ import annotations
 
-import time
 import uuid
 from pathlib import Path
 
@@ -70,29 +66,17 @@ KEPT_FUNCS = (
 DEFINER_PUBLIC_EXEC_ALLOW = frozenset(KEPT_FUNCS)
 
 
-def _acquire_role_lock(admin: psycopg.Connection) -> None:
-    """Serialize the role window across pytest processes on this cluster."""
-    for _ in range(150):
-        got = admin.execute(
-            "SELECT pg_try_advisory_lock(hashtext('precis:vault-grants-test'))"
-        ).fetchone()
-        if got is not None and got[0]:
-            return
-        time.sleep(1)
-    pytest.skip("another vault-grants test holds the cluster role lock")
-
-
-def _ensure_roles(admin: psycopg.Connection) -> list[str]:
-    """CREATE ROLE for each app role the cluster lacks; return the ones made."""
-    made = []
+def _ensure_roles(admin: psycopg.Connection) -> None:
+    """Create missing shared app roles without taking ownership of teardown."""
     for role in ("agent_ro", "agent_rw"):
         exists = admin.execute(
             "SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)
         ).fetchone()
         if exists is None:
-            admin.execute(sql.SQL("CREATE ROLE {}").format(sql.Identifier(role)))
-            made.append(role)
-    return made
+            try:
+                admin.execute(sql.SQL("CREATE ROLE {}").format(sql.Identifier(role)))
+            except (psycopg.errors.DuplicateObject, psycopg.errors.UniqueViolation):
+                pass  # a sibling xdist worker created it first
 
 
 def test_vault_verbs_revoked_from_ro_granted_to_rw() -> None:
@@ -102,10 +86,8 @@ def test_vault_verbs_revoked_from_ro_granted_to_rw() -> None:
     admin_dsn = _dsn_with_db(_active_dsn(), "postgres")
     dsn = _dsn_with_db(_active_dsn(), name)
     with psycopg.connect(admin_dsn, autocommit=True) as admin:
-        _acquire_role_lock(admin)
-        made: list[str] = []
         try:
-            made = _ensure_roles(admin)
+            _ensure_roles(admin)
             admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
             runner = Migrator(
                 dsn, MIGRATIONS, baseline=MIGRATIONS / "baseline/schema.sql"
@@ -144,18 +126,6 @@ def test_vault_verbs_revoked_from_ro_granted_to_rw() -> None:
                 sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(
                     sql.Identifier(name)
                 )
-            )
-            for role in made:
-                try:
-                    admin.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role)))
-                except psycopg.Error as exc:
-                    # 2BP01: a sibling worker's own scratch-DB replay granted
-                    # the role mid-test; 42704: already gone. Either way the
-                    # leftover NOLOGIN role is adoptable next run.
-                    if exc.diag.sqlstate not in ("2BP01", "42704"):
-                        raise
-            admin.execute(
-                "SELECT pg_advisory_unlock(hashtext('precis:vault-grants-test'))"
             )
 
 
