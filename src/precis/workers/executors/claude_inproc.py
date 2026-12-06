@@ -615,7 +615,13 @@ def _build_dispatch_context(
 
     def _ctx_set_meta(**fields: Any) -> None:
         with store.pool.connection() as conn:
-            _set_meta(conn, ref_id, **fields)
+            released = jobapi.on_run() and "compute_handle_released" in fields
+            if released:
+                # A released compute handle is the run's handle column.
+                if fields.pop("compute_handle_released"):
+                    jobrun.handle_close(conn, ref_id)
+            if fields or not released:
+                _set_meta(conn, ref_id, **fields)
             conn.commit()
 
     def _ctx_record_failure(

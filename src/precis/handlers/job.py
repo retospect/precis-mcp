@@ -4954,6 +4954,8 @@ class JobHandler(NumericRefHandler):
                     "delete once it is STATUS:cancelled"
                 ),
             )
+        if jobapi.on_run():
+            return
         meta_row = jobrow_live.job_has_run_record(conn, job_id=job_id)
         if meta_row and meta_row[0]:
             raise BadInput(

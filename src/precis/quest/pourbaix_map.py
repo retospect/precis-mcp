@@ -45,7 +45,8 @@ import json
 import math
 from typing import Any
 
-from precis.jobrows import results as job_results
+from precis import job_results, jobapi
+from precis.jobrows import results as jobrow_results
 from precis.utils import handle_registry
 
 #: The job_type name the map reads (orchestrate the plugin by name, never
@@ -107,19 +108,25 @@ def scan_jobs_many(
     out: dict[int, list[dict[str, Any]]] = {int(i): [] for i in structure_ref_ids}
     if not out:
         return out
+    use_runs = jobapi.on_run()
     with store.pool.connection() as conn:
-        rows = job_results.pourbaix_scan_jobs(
-            conn, job_type=SCAN_JOB_TYPE, structure_ids=list(out)
-        )
+        if use_runs:
+            rows = job_results.pourbaix_scan_jobs(
+                conn, job_type=SCAN_JOB_TYPE, structure_ids=list(out)
+            )
+        else:
+            rows = jobrow_results.pourbaix_scan_jobs(
+                conn, job_type=SCAN_JOB_TYPE, structure_ids=list(out)
+            )
         job_ids = [int(r[1]) for r in rows]
         tag_rows = (
-            job_results.pourbaix_scan_success_tags(conn, job_ids=job_ids)
-            if job_ids
+            jobrow_results.pourbaix_scan_success_tags(conn, job_ids=job_ids)
+            if job_ids and not use_runs
             else []
         )
     succeeded = {int(r[0]) for r in tag_rows}
     for sid, ref_id, meta in rows:
-        if int(ref_id) not in succeeded:
+        if not use_runs and int(ref_id) not in succeeded:
             continue
         m = dict(meta or {})
         coverage = m.get("coverage")

@@ -50,8 +50,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from precis import job_results, jobapi
 from precis.errors import BadInput
-from precis.jobrows import results as job_results
+from precis.jobrows import results as jobrow_results
 from precis.utils.public_scan import scan_public_files
 
 from .bundle import ArtifactReader, EnvelopeRefused, build_envelope, canonical_bytes
@@ -1023,7 +1024,10 @@ def seed_jobs_for_pathway(
     the exportable evidence units (:func:`modes_job.seed_jobs` additionally
     requires stored geometry, which a valid bundle does not need)."""
     with store.pool.connection() as conn:
-        rows = job_results.archivable_seed_jobs(conn, pathway_id=pathway_ref_id)
+        if jobapi.on_run():
+            rows = job_results.archivable_seed_jobs(conn, pathway_id=pathway_ref_id)
+        else:
+            rows = jobrow_results.archivable_seed_jobs(conn, pathway_id=pathway_ref_id)
     return [(int(r[0]), dict(r[1] or {})) for r in rows]
 
 

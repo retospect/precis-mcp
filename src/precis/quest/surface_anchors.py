@@ -81,8 +81,9 @@ import logging
 import math
 from typing import Any
 
+from precis import job_results, jobapi
 from precis.errors import BadInput
-from precis.jobrows import results as job_results
+from precis.jobrows import results as jobrow_results
 
 log = logging.getLogger(__name__)
 
@@ -592,13 +593,22 @@ def _seed_partials(store: Any, pathway_id: int) -> list[dict[str, Any]]:
     """The pathway's succeeded seed-job partials — each carries ``refs``
     (``slab``/``gas``/``mu``/``bare`` prices) and ``states`` (raw per-node
     cell energies)."""
+    use_runs = jobapi.on_run()
     with store.pool.connection() as conn:
-        rows = job_results.pathway_seed_partials(conn, pathway_ref=str(pathway_id))
+        if use_runs:
+            rows = job_results.pathway_seed_partials(conn, pathway_ref=str(pathway_id))
+        else:
+            rows = jobrow_results.pathway_seed_partials(
+                conn, pathway_ref=str(pathway_id)
+            )
     return [
         partial
         for ref_id, partial in rows
         if isinstance(partial, dict)
-        and any(str(t) == "STATUS:succeeded" for t in store.tags_for(int(ref_id)))
+        and (
+            use_runs
+            or any(str(t) == "STATUS:succeeded" for t in store.tags_for(int(ref_id)))
+        )
     ]
 
 

@@ -32,7 +32,8 @@ from __future__ import annotations
 import logging
 from typing import Any, cast
 
-from precis.jobrows import results as job_results
+from precis import job_results, jobapi
+from precis.jobrows import results as jobrow_results
 from precis.workers.job_types import JobTypeSpec
 
 log = logging.getLogger(__name__)
@@ -71,7 +72,12 @@ def seed_jobs(store: Any, pathway_ref_id: int) -> list[tuple[int, dict[str, Any]
     """Every succeeded seed job of the pathway that kept geometry, as
     ``(job id, meta)``, oldest first."""
     with store.pool.connection() as conn:
-        rows = job_results.seed_jobs_with_geometry(conn, pathway_id=pathway_ref_id)
+        if jobapi.on_run():
+            rows = job_results.seed_jobs_with_geometry(conn, pathway_id=pathway_ref_id)
+        else:
+            rows = jobrow_results.seed_jobs_with_geometry(
+                conn, pathway_id=pathway_ref_id
+            )
     return [(int(r[0]), dict(r[1] or {})) for r in rows]
 
 

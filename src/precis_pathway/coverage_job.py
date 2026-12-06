@@ -74,7 +74,8 @@ from typing import Any
 
 import numpy as np
 
-from precis.jobrows import results as job_results
+from precis import job_results, jobapi
+from precis.jobrows import results as jobrow_results
 from precis.quest.pourbaix_map import U_RHE_WINDOW
 from precis.workers.job_types import JobTypeSpec
 
@@ -365,7 +366,11 @@ def scan_idem_key(
 
 
 def find_sibling_scans(
-    store: Any, anchor_key: str, *, exclude: int | None = None
+    store: Any,
+    anchor_key: str,
+    *,
+    exclude: int | None = None,
+    structure_id: int | None = None,
 ) -> dict[str, dict[str, Any]]:
     """``{model: coverage payload}`` from the newest succeeded
     ``surface_coverage_scan`` job per model on ``anchor_key`` (``exclude``
@@ -374,27 +379,41 @@ def find_sibling_scans(
     that did not reach ``STATUS:succeeded`` is skipped."""
     return {
         model: row["coverage"]
-        for model, row in sibling_scan_rows(store, anchor_key, exclude=exclude).items()
+        for model, row in sibling_scan_rows(
+            store, anchor_key, exclude=exclude, structure_id=structure_id
+        ).items()
     }
 
 
 def sibling_scan_rows(
-    store: Any, anchor_key: str, *, exclude: int | None = None
+    store: Any,
+    anchor_key: str,
+    *,
+    exclude: int | None = None,
+    structure_id: int | None = None,
 ) -> dict[str, dict[str, Any]]:
     """:func:`find_sibling_scans` with each scan's footing alongside:
     ``{model: {ref_id, coverage, engine_version, corrections}}`` — what the
     dispatch needs to pool only scans on its own footing (gr489162)."""
+    use_runs = jobapi.on_run()
     with store.pool.connection() as conn:
-        rows = job_results.sibling_coverage_scans(
-            conn, job_type=NAME, anchor_key=anchor_key
-        )
+        if use_runs:
+            rows = job_results.sibling_coverage_scans(
+                conn, job_type=NAME, anchor_key=anchor_key, structure_id=structure_id
+            )
+        else:
+            rows = jobrow_results.sibling_coverage_scans(
+                conn, job_type=NAME, anchor_key=anchor_key
+            )
     out: dict[str, dict[str, Any]] = {}
     for ref_id, model, coverage, engine_version, corrections in rows:
         if exclude is not None and int(ref_id) == exclude:
             continue
         if not model or not isinstance(coverage, dict) or model in out:
             continue
-        if any(str(t) == "STATUS:succeeded" for t in store.tags_for(int(ref_id))):
+        if use_runs or any(
+            str(t) == "STATUS:succeeded" for t in store.tags_for(int(ref_id))
+        ):
             out[str(model)] = {
                 "ref_id": int(ref_id),
                 "coverage": coverage,
@@ -424,6 +443,7 @@ def _sigma_e(params: dict[str, Any], config: dict[str, Any]) -> float:
 def _dispatch(ctx: Any, spec: Any) -> None:
     """Plugin dispatcher invoked by ``ssh_node`` for a claimed job: one scan
     in a killable child, then the pooled sweep onto this job's own meta."""
+    use_runs = jobapi.on_run()
     params = (ctx.meta or {}).get("params") or {}
     bad = check_params(params)
     if bad is not None:
@@ -439,6 +459,9 @@ def _dispatch(ctx: Any, spec: Any) -> None:
     model_index = int(params.get("model_index", 0) or 0)
     slab_extxyz = params.get("slab_extxyz")
     structure_ref = params.get("structure_ref")
+    if use_runs and structure_ref is None:
+        ctx.record_failure(f"{NAME}: pass structure_ref to store scan evidence")
+        return
     if slab_extxyz is None and structure_ref is not None:
         # The put path resolves via validate_submit; this fallback covers
         # jobs minted off that path (a todo-dispatched row skips
@@ -572,7 +595,10 @@ def _dispatch(ctx: Any, spec: Any) -> None:
     geometries = coverage.pop("geometries", None)
     own_id = getattr(ctx, "ref_id", None)
     siblings = sibling_scan_rows(
-        ctx.store, anchor_key, exclude=int(own_id) if isinstance(own_id, int) else None
+        ctx.store,
+        anchor_key,
+        exclude=int(own_id) if isinstance(own_id, int) else None,
+        structure_id=int(structure_ref) if structure_ref is not None else None,
     )
     # Pool only scans on this run's own correction footing (gr489162):
     # anchor_key pins slab + anchor set + engine, but not the correction
@@ -620,7 +646,7 @@ def _dispatch(ctx: Any, spec: Any) -> None:
         che["dropped_uncorrected"] = dropped_uncorrected
     if not_pooled:
         che["not_pooled"] = not_pooled
-    ctx.set_meta(
+    fields = dict(
         anchor_key=anchor_key,
         model=model,
         model_index=model_index,
@@ -632,6 +658,16 @@ def _dispatch(ctx: Any, spec: Any) -> None:
         coverage=coverage,
         che_sweep=che,
     )
+    if use_runs:
+        assert structure_ref is not None
+        for kind in ("pathway.coverage_scan", "structure.pourbaix_scan"):
+            ctx.result(
+                "job_result",
+                under=int(structure_ref),
+                data={"kind": kind, "run": ctx.ref_id, "job_type": NAME, **fields},
+            )
+    else:
+        ctx.set_meta(**fields)
     warnings = list(coverage.get("warnings") or [])
     if geometries and isinstance(own_id, int):
         try:

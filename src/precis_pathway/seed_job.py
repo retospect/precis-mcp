@@ -63,8 +63,10 @@ from __future__ import annotations
 import logging
 import os
 import re
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
+from precis import jobapi
 from precis.jobrows import held as jobrow_held
 from precis.workers.job_types import JobTypeSpec
 
@@ -174,6 +176,46 @@ def _retry_suffix(params: dict[str, Any]) -> str:
     if not isinstance(marker, dict):
         return ""
     return f" — step retry of {marker.get('step')} (replaces seed {marker.get('from_seed')})"
+
+
+def _store_result(
+    ctx: Any,
+    params: dict[str, Any],
+    seed: int,
+    model_index: int,
+    result: Mapping[str, Any],
+) -> None:
+    """Keep seed evidence under its pathway so run retention cannot remove it."""
+    fields = {
+        "content_key": params.get("content_key"),
+        "seed": seed,
+        "model_index": model_index,
+        "model": result["model"],
+        "partial": result["partial"],
+        "lattice": result.get("lattice") or {},
+        "structures": result.get("structures") or {},
+        "weights_sha256": result.get("weights_sha256"),
+        "bands": result.get("bands") or {},
+        "ts": result.get("ts") or {},
+        **_provenance_meta(params),
+    }
+    if jobapi.on_run():
+        pathway = params.get("pathway_ref_id")
+        if not isinstance(pathway, int) or isinstance(pathway, bool):
+            raise ValueError("Pass pathway_ref_id to store seed evidence")
+        ctx.result(
+            "job_result",
+            under=pathway,
+            data={
+                "kind": "pathway.seed",
+                "run": ctx.ref_id,
+                "job_type": NAME,
+                "params": params,
+                **fields,
+            },
+        )
+    else:
+        ctx.set_meta(**fields)
 
 
 def _record_requested_seed(ctx: Any, seed: int) -> None:
@@ -326,19 +368,7 @@ def _dispatch(ctx: Any, spec: Any) -> None:
     # ``structures_extxyz`` merge; dropping it here is exactly how pathway
     # geometry silently vanished from the whole fan-out era). Top-level job
     # meta (not params) — mirrors autocatpath_explore's own contract.
-    ctx.set_meta(
-        content_key=params.get("content_key"),
-        seed=seed,
-        model_index=model_index,
-        model=result["model"],
-        partial=partial,
-        lattice=result.get("lattice") or {},
-        structures=result.get("structures") or {},
-        weights_sha256=result.get("weights_sha256"),
-        bands=result.get("bands") or {},
-        ts=result.get("ts") or {},
-        **_provenance_meta(params),
-    )
+    _store_result(ctx, params, seed, model_index, result)
     n_states = len(partial.get("states") or {})
     n_warnings = len(partial.get("warnings") or [])
     ctx.append_chunk(
@@ -642,19 +672,7 @@ def _poll(ctx: Any, handle: Any) -> bool:
     result = status["result"]
     partial = result["partial"]
     _record_artifacts(ctx, result)
-    ctx.set_meta(
-        content_key=params.get("content_key"),
-        seed=seed,
-        model_index=model_index,
-        model=result["model"],
-        partial=partial,
-        lattice=result.get("lattice") or {},
-        structures=result.get("structures") or {},  # see _dispatch's note
-        weights_sha256=result.get("weights_sha256"),
-        bands=result.get("bands") or {},
-        ts=result.get("ts") or {},
-        **_provenance_meta(params),
-    )
+    _store_result(ctx, params, seed, model_index, result)
     tail = (status.get("tail") or "")[-4000:]
     if tail:
         ctx.append_chunk(
