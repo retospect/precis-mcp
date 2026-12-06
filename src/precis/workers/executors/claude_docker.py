@@ -92,9 +92,11 @@ import subprocess
 import tempfile
 import threading
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from precis import jobapi, jobrun
 from precis.jobrows import held as jobrow_held
 from precis.jobrows import lease as jobrow_lease
 from precis.jobrows import results as jobrow_results
@@ -683,7 +685,11 @@ def reconcile_orphans(store: Store) -> int:
 
 def _reap_orphan_read_mcp(store: Store, job_id: int) -> None:
     with store.pool.connection() as conn:
-        row = jobrow_results.orphan_read_mcp_pid(conn, job_id=job_id)
+        if jobapi.on_run():
+            run = jobapi.get(conn, job_id)
+            row = ((run.data or {}).get("read_mcp_pid"),) if run is not None else None
+        else:
+            row = jobrow_results.orphan_read_mcp_pid(conn, job_id=job_id)
     if not row or not row[0]:
         return
     try:
@@ -701,6 +707,9 @@ def _job_is_live(store: Store, job_id: int) -> bool:
     """A job is live when its ref exists, isn't deleted, and its STATUS is
     non-terminal (queued / running)."""
     with store.pool.connection() as conn:
+        if jobapi.on_run():
+            run = jobapi.get(conn, job_id)
+            return run is not None and run.state in (_RUNNING, "queued")
         row = jobrow_held.job_status(conn, job_id=job_id)
     if row is None:
         return False
@@ -831,13 +840,23 @@ def _claim(
             # Crash-loop guard (§H piece 3): a container-relaunch job that
             # keeps dying its worker every generation eventually stops
             # stealing itself forever, including epoch-only reclaims.
-            if _poison_guard(store, conn, ref_id, meta):
+            if not jobapi.on_run() and _poison_guard(store, conn, ref_id, meta):
                 poisoned += 1
                 continue
-            jobrow_lease.stamp_lease(
-                conn, lease_seconds=_lease_seconds(meta), job_id=ref_id
-            )
-            _set_status(store, ref_id, _RUNNING, conn=conn)
+            if not jobapi.on_run():
+                jobrow_lease.stamp_lease(
+                    conn, lease_seconds=_lease_seconds(meta), job_id=ref_id
+                )
+                _set_status(store, ref_id, _RUNNING, conn=conn)
+            elif not jobrun.renew(
+                # The claim took the run with the executor's margin; size the
+                # lease to this job's wall bound, as the old stamp does.
+                conn,
+                ref_id,
+                run_state._holder(),
+                timedelta(seconds=_lease_seconds(meta)),
+            ):
+                continue
             claimed.append((ref_id, title, meta))
         conn.commit()
     return claimed, poisoned
@@ -901,6 +920,8 @@ def _launch_build(
 ) -> None:
     """Stage ``/work`` with ``PROMPT.md``, launch a detached claude
     container, record its handle (``mode:build``)."""
+    if jobapi.on_run():
+        raise NotImplementedError("_launch_build cannot set a run deadline")
     model = params.get("model") or _sandbox_run.resolve_sandbox_model()
     if not is_claude_model(model):
         _skip(
@@ -1035,6 +1056,8 @@ def _launch_run(
     but ignored here regardless of value — design: "mode:run containers
     get no mcp.json ever".
     """
+    if jobapi.on_run():
+        raise NotImplementedError("_launch_run cannot set a run deadline")
     folder_id = int(params["artifact"])
     name = container_name(ref_id)
     work_dir = _work_root() / name
@@ -1167,6 +1190,8 @@ def _launch_script(
         staged = _staged_deps(store, ref_id, params, node, meta or {})
         if staged is None:
             return  # requeued behind its stage job, or failed
+        if jobapi.on_run():
+            raise NotImplementedError("_launch_script cannot set a run deadline")
         if work_dir.exists():
             shutil.rmtree(work_dir, ignore_errors=True)
         # ``wheels``/``mcp`` are only mountpoints for read-only binds; ``in``
@@ -1432,13 +1457,17 @@ def _requeue_for_stage(
     reservation is refunded; the launching claim re-reserves and sizes the
     run lease and ``wall_seconds`` deadline afresh."""
     with store.pool.connection() as conn:
-        jobrow_lease.requeue_for_stage(
-            conn,
-            stage_job_id=stage_id,
-            lease_seconds=_sandbox_stage.RECHECK_S,
-            job_id=ref_id,
-        )
-        _release_job_reservation(conn, ref_id)
+        if jobapi.on_run():
+            _set_meta(conn, ref_id, stage_job=stage_id)
+            run_state.give_back(store, ref_id, conn=conn)
+        else:
+            jobrow_lease.requeue_for_stage(
+                conn,
+                stage_job_id=stage_id,
+                lease_seconds=_sandbox_stage.RECHECK_S,
+                job_id=ref_id,
+            )
+            _release_job_reservation(conn, ref_id)
         if first:
             _append_chunk(
                 store,
@@ -1448,7 +1477,8 @@ def _requeue_for_stage(
                 "(staging time does not count against wall_seconds)",
                 conn=conn,
             )
-        _set_status(store, ref_id, _QUEUED, conn=conn)
+        if not jobapi.on_run():
+            _set_status(store, ref_id, _QUEUED, conn=conn)
         conn.commit()
 
 
@@ -1572,6 +1602,22 @@ def _running_jobs(store: Store, node: str | None) -> list[tuple[int, dict[str, A
     """In-flight claude_docker jobs (``STATUS:running`` + ``meta.container``)
     pinned to this node."""
     with store.pool.connection() as conn:
+        if jobapi.on_run():
+            return [
+                (run.id, jobapi.run_meta(run))
+                for run in sorted(
+                    jobapi.runs(
+                        conn,
+                        jobapi.Where(
+                            executor=_EXECUTOR_NAME,
+                            states=[_RUNNING],
+                            target_host=node,
+                        ),
+                    ),
+                    key=lambda run: run.id,
+                )
+                if run.target_host == node and "container" in (run.data or {})
+            ]
         rows = jobrow_live.running_sandboxes(
             conn, executor=_EXECUTOR_NAME, host=node, running_status=_RUNNING
         )
@@ -1591,7 +1637,12 @@ def _poll_job(store: Store, ref_id: int, meta: dict[str, Any]) -> str | None:
     (``succeeded`` / ``failed``), or ``None`` when it's still running
     (lease heartbeated)."""
     name = str(meta.get("container") or container_name(ref_id))
-    deadline = float(meta.get("deadline") or 0.0)
+    if jobapi.on_run():
+        with store.pool.connection() as conn:
+            run = jobapi.get(conn, ref_id)
+        deadline = run.deadline.timestamp() if run and run.deadline else 0.0
+    else:
+        deadline = float(meta.get("deadline") or 0.0)
     kill_requested = meta.get("kill_requested")
     state = _inspect(name)
 
@@ -1664,9 +1715,19 @@ def _poll_job(store: Store, ref_id: int, meta: dict[str, Any]) -> str | None:
 
     # Alive and within budget — heartbeat the lease.
     with store.pool.connection() as conn:
-        jobrow_lease.stamp_lease(
-            conn, lease_seconds=_lease_seconds(meta), job_id=ref_id
-        )
+        if jobapi.on_run():
+            mine = jobrun.renew(
+                conn,
+                ref_id,
+                run_state._holder(),
+                timedelta(seconds=_lease_seconds(meta)),
+            )
+            if not mine:
+                log.info("claude_docker: lease of job %d lost mid-poll", ref_id)
+        else:
+            jobrow_lease.stamp_lease(
+                conn, lease_seconds=_lease_seconds(meta), job_id=ref_id
+            )
         conn.commit()
     return None
 
@@ -1847,14 +1908,23 @@ def _terminate(
                 store, ref_id, cap_mb=container_size_mb(memory), conn=conn
             )
         if swept is not None and not handled:
-            from precis.store import Tag
+            if jobapi.on_run():
+                from precis.content import bind
 
-            store.add_tag(
-                ref_id,
-                Tag.parse_strict(f"swept:{swept}"),
-                set_by="system",
-                conn=conn,
-            )
+                run = jobapi.get(conn, ref_id)
+                if run is not None and run.record is not None:
+                    bind(conn, actor=jobapi.WORKER_ACTOR).tag(
+                        run.record, add=[f"swept:{swept}"]
+                    )
+            else:
+                from precis.store import Tag
+
+                store.add_tag(
+                    ref_id,
+                    Tag.parse_strict(f"swept:{swept}"),
+                    set_by="system",
+                    conn=conn,
+                )
         if not handled:
             run_state.finish(store, ref_id, status, conn=conn)
         conn.commit()
@@ -1871,6 +1941,12 @@ def _duration_seconds(store: Store, ref_id: int) -> float | None:
     Cheap and approximate — the exact container runtime is a slice-2
     forensic; slice 1 only needs an order-of-magnitude figure."""
     with store.pool.connection() as conn:
+        if jobapi.on_run():
+            run = jobapi.get(conn, ref_id)
+            if run is None or run.started_at is None:
+                return None
+            end = run.finished_at or datetime.now(UTC)
+            return (end - run.started_at).total_seconds()
         row = jobrow_held.job_duration_seconds(conn, job_id=ref_id)
     if row is None or row[0] is None:
         return None

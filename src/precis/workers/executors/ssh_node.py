@@ -94,14 +94,14 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import psycopg
 
-from precis import jobapi
+from precis import jobapi, jobrun
 from precis.jobrows import held as jobrow_held
 from precis.jobrows import keys as jobrow_keys
 from precis.jobrows import lease as jobrow_lease
@@ -475,6 +475,17 @@ def _stamp_handle_identity(handle: dict[str, Any]) -> None:
         handle["boot_id"], handle["start_time"] = identity
 
 
+def _run_meta(run: jobapi.Run) -> dict[str, Any]:
+    """Project retained compute columns for the detached protocol."""
+    return {
+        **jobapi.run_meta(run),
+        "params": {**(run.params or {}), "target_node": run.target_host},
+        "compute_handle": run.handle,
+        "compute_handle_released": not run.handle_open,
+        "deadline": run.deadline.timestamp() if run.deadline is not None else None,
+    }
+
+
 def _readoptable(meta: dict[str, Any], node: str | None) -> bool:
     """True when a reclaimed row's detached compute is provably still the
     process this node launched and still inside its wall-clock deadline.
@@ -541,6 +552,29 @@ def _orphaned_detached_jobs(
 ) -> list[tuple[int, str, dict[str, Any]]]:
     """Unreleased identity-bearing handles, terminal on this node for 120s."""
     with store.pool.connection() as conn:
+        if jobapi.on_run():
+            runs = jobapi.runs(
+                conn,
+                jobapi.Where(
+                    executor=_EXECUTOR_NAME,
+                    states=list(_TERMINAL),
+                    target_host=node,
+                    handle_open=True,
+                    time="finished_at",
+                    until=datetime.now(UTC) - timedelta(seconds=_ORPHAN_REAP_GRACE_S),
+                ),
+                order="oldest",
+            )
+            return [
+                (run.id, (run.data or {}).get("title") or run.job_type, _run_meta(run))
+                for run in sorted(runs, key=lambda run: run.id)
+                if node is not None
+                and run.target_host == node
+                and isinstance(run.handle, dict)
+                and "boot_id" in run.handle
+                and "detached_orphan_reaped" not in (run.data or {})
+                and "detached_orphan_skipped" not in (run.data or {})
+            ][:limit]
         rows = jobrow_live.orphaned_detached_jobs(
             conn,
             executor=_EXECUTOR_NAME,
@@ -577,17 +611,43 @@ def _reap_detached_job(
     if isinstance(handle, dict) and handle.get("not_before"):
         return False  # parked: no process, nothing to kill or skip-log
     stamp = {"at": datetime.now(UTC).isoformat(), "action": "claimed"}
-    claimed = jobrow_keys.mark_detached_orphan_reaped(
-        conn,
-        stamp=Jsonb(stamp),
-        job_id=ref_id,
-        executor=_EXECUTOR_NAME,
-        handle=Jsonb(handle),
-        host=node,
-        terminal_statuses=list(_TERMINAL),
-        require_grace=require_grace,
-        grace_seconds=_ORPHAN_REAP_GRACE_S,
-    )
+    claimed: tuple[Any, ...] | None
+    if jobapi.on_run():
+        run = jobapi.hold(conn, ref_id)
+        if (
+            run is None
+            or run.executor != _EXECUTOR_NAME
+            or run.state not in _TERMINAL
+            or not run.handle_open
+            or run.handle != handle
+            or node is None
+            or run.target_host != node
+            or "detached_orphan_reaped" in (run.data or {})
+            or "detached_orphan_skipped" in (run.data or {})
+            or (
+                require_grace
+                and (
+                    run.finished_at is None
+                    or run.finished_at
+                    >= datetime.now(UTC) - timedelta(seconds=_ORPHAN_REAP_GRACE_S)
+                )
+            )
+        ):
+            return False
+        _set_meta(conn, ref_id, detached_orphan_reaped=stamp)
+        claimed = (run.id, run.finished_at is not None)
+    else:
+        claimed = jobrow_keys.mark_detached_orphan_reaped(
+            conn,
+            stamp=Jsonb(stamp),
+            job_id=ref_id,
+            executor=_EXECUTOR_NAME,
+            handle=Jsonb(handle),
+            host=node,
+            terminal_statuses=list(_TERMINAL),
+            require_grace=require_grace,
+            grace_seconds=_ORPHAN_REAP_GRACE_S,
+        )
     if claimed is None:
         return False
 
@@ -621,13 +681,31 @@ def _reap_detached_job(
         except Exception:  # pragma: no cover — defensive
             log.warning("ssh_node: orphan reap of job %d raised", ref_id, exc_info=True)
     if reason is not None:
-        jobrow_keys.mark_detached_orphan_skipped(
-            conn,
-            stamp=Jsonb({"at": datetime.now(UTC).isoformat(), "reason": reason}),
-            job_id=ref_id,
-        )
+        if jobapi.on_run():
+            _set_meta(
+                conn,
+                ref_id,
+                detached_orphan_reaped=None,
+                detached_orphan_skipped={
+                    "at": datetime.now(UTC).isoformat(),
+                    "reason": reason,
+                },
+            )
+            jobrun.handle_close(conn, ref_id)
+        else:
+            jobrow_keys.mark_detached_orphan_skipped(
+                conn,
+                stamp=Jsonb({"at": datetime.now(UTC).isoformat(), "reason": reason}),
+                job_id=ref_id,
+            )
         summary = f"runner: skipped orphaned detached compute — {reason}"
     else:
+        marks: dict[str, Any] = {}
+        if jobapi.on_run():
+            jobrun.handle_close(conn, ref_id)
+            marks["open_tag"] = "reaped:detached-orphan"
+        else:
+            marks["compute_handle_released"] = True
         _set_meta(
             conn,
             ref_id,
@@ -635,11 +713,12 @@ def _reap_detached_job(
                 "at": datetime.now(UTC).isoformat(),
                 "action": "killed",
             },
-            compute_handle_released=True,
+            **marks,
         )
-        store.add_tag(
-            ref_id, Tag.open("reaped:detached-orphan"), set_by="system", conn=conn
-        )
+        if not jobapi.on_run():
+            store.add_tag(
+                ref_id, Tag.open("reaped:detached-orphan"), set_by="system", conn=conn
+            )
         summary = "runner: reaped orphaned detached compute of terminal job — killed"
     _append_chunk(store, ref_id, _JOB_EVENT_KIND, summary, conn=conn)
     return True
@@ -846,12 +925,16 @@ def run_ssh_node_pass(store: Store, *, limit: int = 1) -> dict[str, int]:
             # not treat it as a rule-out. A reclaim that finds its
             # detached compute provably alive is refunded first: restarts
             # are not crashes (gr541147).
-            if _readoptable(meta, node):
+            if not jobapi.on_run() and _readoptable(meta, node):
                 _refund_readopt_attempt(store, conn, ref_id, meta)
             pending_submit = meta.get("submit_started_at") and not meta.get(
                 "compute_handle"
             )
-            if not pending_submit and _poison_guard(store, conn, ref_id, meta):
+            if (
+                not jobapi.on_run()
+                and not pending_submit
+                and _poison_guard(store, conn, ref_id, meta)
+            ):
                 if (
                     node is not None
                     and (meta.get("params") or {}).get("target_node") == node
@@ -869,11 +952,27 @@ def run_ssh_node_pass(store: Store, *, limit: int = 1) -> dict[str, int]:
                     )
                 poisoned.append((ref_id, title, meta))
                 continue
-            spec = get_job_type(str(meta.get("job_type") or ""))
-            jobrow_lease.stamp_lease(
-                conn, lease_seconds=_lease_seconds(meta, spec), job_id=ref_id
-            )
-            _set_status(store, ref_id, _RUNNING, conn=conn)
+            if jobapi.on_run():
+                run = jobapi.get(conn, ref_id)
+                if run is None:
+                    continue
+                meta = _run_meta(run)
+                # The claim took the run with the executor's floor; size the
+                # lease to this job's wall bound, as the old stamp does.
+                spec = get_job_type(str(meta.get("job_type") or ""))
+                if not jobrun.renew(
+                    conn,
+                    ref_id,
+                    run_state._holder(),
+                    timedelta(seconds=_lease_seconds(meta, spec)),
+                ):
+                    continue
+            else:
+                spec = get_job_type(str(meta.get("job_type") or ""))
+                jobrow_lease.stamp_lease(
+                    conn, lease_seconds=_lease_seconds(meta, spec), job_id=ref_id
+                )
+                _set_status(store, ref_id, _RUNNING, conn=conn)
             to_run.append((ref_id, title, meta))
         conn.commit()
 
@@ -923,7 +1022,9 @@ def run_ssh_node_pass(store: Store, *, limit: int = 1) -> dict[str, int]:
                     failed += 1
                     continue
                 with store.pool.connection() as conn:
-                    poisoned_resubmit = _poison_guard(store, conn, ref_id, meta)
+                    poisoned_resubmit = not jobapi.on_run() and _poison_guard(
+                        store, conn, ref_id, meta
+                    )
                     conn.commit()
                 if poisoned_resubmit:
                     _release_job(_build_dispatch_context(store, ref_id, title, meta))
@@ -978,6 +1079,22 @@ def _polling_jobs(
     submit/poll never carries ``compute_handle``, so it's naturally
     invisible here (it's driven the old way, inline in ``_run_one``)."""
     with store.pool.connection() as conn:
+        if jobapi.on_run():
+            runs = jobapi.runs(
+                conn,
+                jobapi.Where(
+                    executor=_EXECUTOR_NAME,
+                    states=[_RUNNING],
+                    target_host=node,
+                    handle_open=True,
+                ),
+                order="oldest",
+            )
+            return [
+                (run.id, (run.data or {}).get("title") or run.job_type, _run_meta(run))
+                for run in sorted(runs, key=lambda run: run.id)
+                if run.target_host == node and run.handle is not None
+            ]
         rows = jobrow_live.polling_jobs(
             conn, executor=_EXECUTOR_NAME, host=node, running_status=_RUNNING
         )
@@ -998,6 +1115,22 @@ def _cancelling_jobs(
     blocking ``dispatch`` carries neither and stays out, exactly as it
     stays out of ``_polling_jobs``."""
     with store.pool.connection() as conn:
+        if jobapi.on_run():
+            runs = jobapi.runs(
+                conn,
+                jobapi.Where(
+                    executor=_EXECUTOR_NAME,
+                    states=[_CANCEL_REQUESTED],
+                    target_host=node,
+                ),
+                order="oldest",
+            )
+            return [
+                (run.id, (run.data or {}).get("title") or run.job_type, _run_meta(run))
+                for run in sorted(runs, key=lambda run: run.id)
+                if run.target_host == node
+                and (run.handle is not None or "submit_started_at" in (run.data or {}))
+            ]
         rows = jobrow_live.cancelling_jobs(
             conn, executor=_EXECUTOR_NAME, host=node, cancel_status=_CANCEL_REQUESTED
         )
@@ -1030,7 +1163,10 @@ def _cancel_terminalize(
                 },
             )
         if released:
-            _set_meta(conn, ref_id, compute_handle_released=True)
+            if jobapi.on_run():
+                jobrun.handle_close(conn, ref_id)
+            else:
+                _set_meta(conn, ref_id, compute_handle_released=True)
         run_state.finish(store, ref_id, _CANCELLED, conn=conn)
         conn.commit()
     _release_job(ctx)
@@ -1068,6 +1204,10 @@ def _cancel_unverifiable(
     deadline = meta.get("deadline")
     writes: dict[str, Any] = {}
     if deadline is None:
+        if jobapi.on_run():
+            raise NotImplementedError(
+                "ssh_node._cancel_unverifiable cannot write a run deadline"
+            )
         # Keep the bound the submit stamp leaves — the compute's nominal
         # wall, and the baseline the overdue note below reads.
         deadline = now + _wall_bound_seconds(meta, spec)
@@ -1418,12 +1558,15 @@ def _kill_and_terminalize(
                 )
         gpu_reset = _maybe_reset_gpu_after_kill(meta) if released else None
         _append_chunk(store, ref_id, _JOB_EVENT_KIND, summary, conn=conn)
-        store.add_tag(
-            ref_id,
-            Tag.parse_strict(f"swept:{swept_tag}"),
-            set_by="system",
-            conn=conn,
-        )
+        if jobapi.on_run():
+            _set_meta(conn, ref_id, swept_tag=swept_tag)
+        else:
+            store.add_tag(
+                ref_id,
+                Tag.parse_strict(f"swept:{swept_tag}"),
+                set_by="system",
+                conn=conn,
+            )
         if skip_reason is not None:
             _set_meta(
                 conn,
@@ -1434,7 +1577,10 @@ def _kill_and_terminalize(
                 },
             )
         if released:
-            _set_meta(conn, ref_id, compute_handle_released=True)
+            if jobapi.on_run():
+                jobrun.handle_close(conn, ref_id)
+            else:
+                _set_meta(conn, ref_id, compute_handle_released=True)
         if gpu_reset is not None:
             _set_meta(conn, ref_id, kill_gpu_reset=gpu_reset)
         # The job_type's distinct timed-out verdict (gr647914,
@@ -1457,8 +1603,9 @@ def _kill_and_terminalize(
         if failure_class is not None:
             marks: dict[str, Any] = {
                 "failure_class": failure_class,
-                "error": _error_meta(summary),
             }
+            if not jobapi.on_run():
+                marks["error"] = _error_meta(summary)
             if deadline_verdict:
                 marks.update(getattr(spec, "deadline_kill_meta", None) or {})
             _set_meta(conn, ref_id, **marks)
@@ -1466,6 +1613,7 @@ def _kill_and_terminalize(
             store,
             ref_id,
             _TIMED_OUT if deadline_verdict else _FAILED,
+            error=summary if jobapi.on_run() and failure_class is not None else None,
             conn=conn,
         )
         conn.commit()
@@ -1619,14 +1767,26 @@ def _poll_step(ctx: DispatchContext) -> bool:
         # ``factory_rescue_tick`` to judge on any host (td639132).
         stamp = _handle_log_mtime(handle)
         with store.pool.connection() as conn:
-            jobrow_lease.renew_lease_with_log_freshness(
-                conn,
-                lease_seconds=_lease_seconds(meta),
-                log_freshness=Jsonb(
-                    {"log_fresh_at": stamp.isoformat()} if stamp is not None else {}
-                ),
-                job_id=ref_id,
-            )
+            if jobapi.on_run():
+                mine = jobrun.renew(
+                    conn,
+                    ref_id,
+                    run_state._holder(),
+                    timedelta(seconds=_lease_seconds(meta)),
+                )
+                if mine and stamp is not None:
+                    _set_meta(conn, ref_id, log_fresh_at=stamp.isoformat())
+                if not mine:
+                    log.info("ssh_node: lease of job %d lost mid-poll", ref_id)
+            else:
+                jobrow_lease.renew_lease_with_log_freshness(
+                    conn,
+                    lease_seconds=_lease_seconds(meta),
+                    log_freshness=Jsonb(
+                        {"log_fresh_at": stamp.isoformat()} if stamp is not None else {}
+                    ),
+                    job_id=ref_id,
+                )
             conn.commit()
     return terminal
 
@@ -1647,6 +1807,8 @@ def _pin_to_submitting_node(conn: Any, ref_id: int, handle: Any) -> bool:
     node = os.environ.get("PRECIS_NODE")
     if node is None or handle is None:
         return False
+    if jobapi.on_run():
+        return jobrun.pin(conn, ref_id, node, was=None)
     cur = jobrow_lease.pin_to_submitting_node(conn, host=node, job_id=ref_id)
     return cur > 0
 
@@ -1670,11 +1832,25 @@ def _persist_detached_handle(
     same lock (td627156), so an extension committed between the claim
     snapshot and this stamp is already priced in — and one landing after
     bumps the stamped deadline itself. Returns False when the run is gone;
-    a superseded submit attempt still leaves the newer attempt alone."""
+    a superseded submit attempt still leaves the newer attempt alone.
+    On runs, handle persistence retains the deadline owned by the mint;
+    fresh detached submits are refused before launching their compute."""
     fresh = jobapi.hold(conn, ref_id)
     if fresh is None:
         return False
     if (fresh.data or {}).get("submit_attempt") != meta.get("submit_attempt"):
+        return True
+    if jobapi.on_run():
+        if not jobrun.handle_set(conn, ref_id, run_state._holder(), handle):
+            return False
+        _set_meta(
+            conn,
+            ref_id,
+            submit_started_at=None,
+            submit_attempt=None,
+            submit_host=None,
+        )
+        _pin_to_submitting_node(conn, ref_id, handle)
         return True
     _set_meta(
         conn,
@@ -1726,7 +1902,11 @@ def _reconcile_mid_submit(
                     "recovered submit",
                 )
                 return "failed"
-            fresh = jobrow_held.adopted_submit_meta(conn, job_id=ref_id)
+            if jobapi.on_run():
+                adopted_run = jobapi.get(conn, ref_id)
+                fresh = None if adopted_run is None else (_run_meta(adopted_run),)
+            else:
+                fresh = jobrow_held.adopted_submit_meta(conn, job_id=ref_id)
             if fresh is None:
                 conn.rollback()
                 _drop_gone_job(
@@ -1736,7 +1916,7 @@ def _reconcile_mid_submit(
                 return "failed"
             adopted = dict(fresh[0])
             node = os.environ.get("PRECIS_NODE")
-            if _readoptable(adopted, node):
+            if not jobapi.on_run() and _readoptable(adopted, node):
                 _refund_readopt_attempt(store, conn, ref_id, adopted)
                 if _poison_guard(store, conn, ref_id, adopted):
                     if node is not None:
@@ -1854,6 +2034,10 @@ def _run_one(ctx: DispatchContext) -> bool:
             return False
 
     if spec.submit is not None and spec.poll is not None:
+        if jobapi.on_run():
+            raise NotImplementedError(
+                "ssh_node._run_one cannot write a detached submit deadline"
+            )
         # gr191673: commit a submit-INTENT marker before launching the
         # detached compute. A worker crash between ``submit()`` and the
         # handle-persist tx below leaves STATUS:running with no
@@ -1881,9 +2065,28 @@ def _run_one(ctx: DispatchContext) -> bool:
             # failure handler (STATUS:failed) — clear the marker so a
             # deliberate requeue isn't mistaken for a mid-submit crash.
             with store.pool.connection() as conn:
-                jobrow_lease.clear_failed_submit_attempt(
-                    conn, job_id=ref_id, submit_attempt=intent["submit_attempt"]
-                )
+                if jobapi.on_run():
+                    run = jobapi.hold(conn, ref_id)
+                    if (
+                        run is not None
+                        and (run.data or {}).get("submit_attempt")
+                        == intent["submit_attempt"]
+                    ):
+                        _set_meta(
+                            conn,
+                            ref_id,
+                            submit_started_at=None,
+                            submit_attempt=None,
+                            submit_host=None,
+                        )
+                        if pinned_here:
+                            jobrun.pin(
+                                conn, ref_id, None, was=os.environ.get("PRECIS_NODE")
+                            )
+                else:
+                    jobrow_lease.clear_failed_submit_attempt(
+                        conn, job_id=ref_id, submit_attempt=intent["submit_attempt"]
+                    )
                 conn.commit()
             raise
         if isinstance(handle, dict):

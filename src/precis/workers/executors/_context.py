@@ -31,6 +31,8 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from datetime import datetime
 
+    from mcp_dispatch_pg import Content
+
     from precis.store.store import Store
 
 
@@ -124,6 +126,15 @@ class DispatchContext:
     #: the store. Set by the service that builds the context; ``None``
     #: where there is none. The executors never read it.
     host: Any = None
+
+    #: Write a result: ``result(type, *, title=None, text=None, data=None,
+    #: under=None)``. A record id exists only on ``job.run``; callers branch
+    #: on ``None`` for the legacy text-only ``job_result`` piece.
+    result: Callable[..., int | None] | None = None
+
+    #: Content bound to the dispatch connection and worker actor on ``job.run``.
+    #: Legacy dispatches receive ``None``.
+    content: Content | None = None
 
     def spawn_child(
         self,

@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from precis import jobapi
 from precis.jobrows.history import agent_side as jobrow_history
 from precis.jobrows.live import agent_side as jobrow_live_agent_side
 
@@ -93,6 +94,12 @@ class StageState:
 
 
 def _latest(conn: Any, key: str) -> StageState | None:
+    if jobapi.on_run():
+        runs = jobapi.runs(conn, jobapi.Where(idem_key=key), limit=1)
+        if not runs:
+            return None
+        run = runs[0]
+        return StageState(run.id, run.state, jobapi.run_meta(run))
     row = jobrow_history.latest_stage_job(conn, idem_key=key)
     if row is None:
         return None
@@ -101,6 +108,12 @@ def _latest(conn: Any, key: str) -> StageState | None:
 
 def get_stage(store: Store, ref_id: int) -> StageState | None:
     with store.pool.connection() as conn:
+        if jobapi.on_run():
+            runs = jobapi.runs(conn, jobapi.Where(ids=[ref_id]), limit=1)
+            if not runs:
+                return None
+            run = runs[0]
+            return StageState(run.id, run.state, jobapi.run_meta(run))
         row = jobrow_live_agent_side.sandbox_stage_state(conn, job_id=ref_id)
     if row is None:
         return None

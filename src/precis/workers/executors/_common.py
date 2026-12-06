@@ -2237,6 +2237,24 @@ def _claim_on_run(
         from precis.workers.executors.claude_inproc import _LEASE_S
 
         lease = timedelta(seconds=_LEASE_S)
+    elif executor == "coordinator":
+        from precis.workers.executors.coordinator import _LEASE_MINUTES
+
+        lease = timedelta(minutes=_LEASE_MINUTES)
+    elif executor == "devin_api":
+        from precis.workers.executors.devin_api import _LEASE_S as _DEVIN_LEASE_S
+
+        lease = timedelta(seconds=_DEVIN_LEASE_S)
+    elif executor == "ssh_node":
+        # The executor sizes each run's lease to its wall bound after the claim.
+        from precis.workers.executors.ssh_node import _LEASE_FLOOR_S
+
+        lease = timedelta(seconds=_LEASE_FLOOR_S)
+    elif executor == "claude_docker":
+        # The executor sizes each run's lease to its wall bound after the claim.
+        from precis.workers.executors.claude_docker import _LEASE_MARGIN_S
+
+        lease = timedelta(seconds=_LEASE_MARGIN_S)
     else:
         raise NotImplementedError(f"job.run claim lease for executor {executor!r}")
 

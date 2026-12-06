@@ -104,9 +104,9 @@ def wake_children_overdue(
     """Wake child waiters whose numeric wake deadline is at or before now."""
 
     def ready(run: Run) -> bool:
-        if not isinstance(run.data, Mapping):
+        if not isinstance(run.wake, Mapping):
             return False
-        deadline = run.data.get("wake_deadline")
+        deadline = run.wake.get("deadline")
         return (
             isinstance(deadline, (int, float))
             and not isinstance(deadline, bool)

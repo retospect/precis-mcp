@@ -60,6 +60,11 @@ adding a new one — a fresh migration is out of scope for this cycle
 on the run's own harvest folder disambiguates which ``derived-from``
     edge is "the run job" vs. "the build it re-ran" without a new relation
 slug.
+
+A ``job.run`` keeps its harvest manifest as an attachment, because its
+identity cannot be the target of a legacy folder link. Folder and plaintext
+projections keep their own layout; the run's Content parent owns the lineage
+pointer.
 """
 
 from __future__ import annotations
@@ -75,6 +80,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from precis import jobapi, jobrun
 from precis.errors import BadInput, NotFound
 from precis.jobrows import held as jobrow_held
 from precis.utils.md_parse import file_slug_from_path, is_valid_file_slug
@@ -575,6 +581,33 @@ def _link_supersedes_lineage(store: Store, job_ref_id: int, folder_id: int) -> N
     ref is minted per dispatch — the todo is the stable "same task,
     re-run" identity across builds.
     """
+    if jobapi.on_run():
+        from precis.content import bind
+
+        with store.tx() as conn:
+            runs = jobapi.runs(conn, jobapi.Where(ids=[job_ref_id]), limit=1)
+            if not runs or runs[0].parent is None:
+                return
+            content = bind(conn, actor=jobapi.WORKER_ACTOR)
+            parents = content.get(runs[0].parent, mark=None)
+            if not parents:
+                return
+            parent = parents[0]
+            data = parent.data if isinstance(parent.data, dict) else {}
+            prev = data.get("sandbox_harvest_folder_id")
+            if isinstance(prev, int) and prev != folder_id:
+                store.add_link(
+                    src_ref_id=folder_id,
+                    dst_ref_id=int(prev),
+                    relation="supersedes",
+                    conn=conn,
+                )
+            content.edit(
+                parent.id,
+                expect=parent.hash,
+                data={"sandbox_harvest_folder_id": folder_id},
+            )
+        return
     with store.pool.connection() as conn:
         row = jobrow_held.harvest_job_parent(conn, job_id=job_ref_id)
     todo_id = int(row[0]) if row and row[0] is not None else None
@@ -674,7 +707,19 @@ def harvest_out(
         title=f"sandbox_run {container_name} out",
         meta=folder_meta,
     )
-    store.add_link(src_ref_id=folder.id, dst_ref_id=job_ref_id, relation="derived-from")
+    if jobapi.on_run():
+        with store.tx() as conn:
+            jobrun.attach(
+                conn,
+                job_ref_id,
+                "harvest.json",
+                "application/json",
+                json.dumps({"folder_ref_id": folder.id, **folder_meta}).encode("utf-8"),
+            )
+    else:
+        store.add_link(
+            src_ref_id=folder.id, dst_ref_id=job_ref_id, relation="derived-from"
+        )
     if extra_derived_from is not None:
         store.add_link(
             src_ref_id=folder.id, dst_ref_id=extra_derived_from, relation="derived-from"
@@ -714,7 +759,13 @@ def harvest_out(
     }
     if run_recipe is not None:
         meta_updates["run_recipe"] = run_recipe
-    store.stamp_ref_meta(job_ref_id, meta_updates)
+    if jobapi.on_run():
+        from precis.workers.executors._common import set_meta
+
+        with store.tx() as conn:
+            set_meta(conn, job_ref_id, **meta_updates)
+    else:
+        store.stamp_ref_meta(job_ref_id, meta_updates)
 
     import_messages: list[str] = []
     manifest_path = out_dir / "manifest.json"

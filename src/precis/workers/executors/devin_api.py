@@ -81,6 +81,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 
+from precis import jobapi
 from precis.jobrows import lease as jobrow_lease
 from precis.jobrows.live import agent_side as jobrow_live
 from precis.utils.http import VendorError, VendorUnavailable, with_backoff
@@ -522,10 +523,14 @@ def _requeue(store: Store, ref_id: int, note: str, *, recheck_s: int = 900) -> N
     stage requeue). Reservation refunded; a queued row isn't claimable
     before its ``lease_until``."""
     with store.pool.connection() as conn:
-        jobrow_lease.stamp_lease(conn, lease_seconds=recheck_s, job_id=ref_id)
-        _release_job_reservation(conn, ref_id)
+        if not jobapi.on_run():
+            jobrow_lease.stamp_lease(conn, lease_seconds=recheck_s, job_id=ref_id)
+            _release_job_reservation(conn, ref_id)
         _append_chunk(store, ref_id, _JOB_EVENT_KIND, note, conn=conn)
-        _set_status(store, ref_id, _QUEUED, conn=conn)
+        if jobapi.on_run():
+            run_state.give_back(store, ref_id, conn=conn)
+        else:
+            _set_status(store, ref_id, _QUEUED, conn=conn)
         conn.commit()
 
 
@@ -596,6 +601,9 @@ def _launch(
     """Mint the session for a freshly-claimed job. Returns the outcome
     bucket for the pass counters: ``ok`` / ``failed`` / ``queued``."""
     from precis.workers.job_types import devin_task
+
+    if jobapi.on_run():
+        raise NotImplementedError("devin_api._launch writes deadline")
 
     params = dict(meta.get("params") or {})
     reason = devin_task.params_rejection(params)
@@ -781,7 +789,12 @@ def _poll_job(
         # path either way, plus a best-effort remote terminate so a
         # billed session isn't left running.
         kill_requested = meta.get("kill_requested")
-        deadline = float(meta.get("deadline") or 0.0)
+        if jobapi.on_run():
+            with store.pool.connection() as conn:
+                run = jobapi.get(conn, ref_id)
+            deadline = run.deadline.timestamp() if run and run.deadline else 0.0
+        else:
+            deadline = float(meta.get("deadline") or 0.0)
         if kill_requested or (deadline and time.time() > deadline):
             note = (
                 kill_requested.get("note") if isinstance(kill_requested, dict) else None
@@ -828,6 +841,23 @@ def _running_jobs(store: Store, host: str | None) -> list[tuple[int, dict[str, A
     IS NOT DISTINCT FROM the host this worker would stamp — matching
     what :func:`worker_identity` records at claim."""
     with store.pool.connection() as conn:
+        if jobapi.on_run():
+            return [
+                (run.id, jobapi.run_meta(run))
+                for run in sorted(
+                    jobapi.runs(
+                        conn,
+                        jobapi.Where(
+                            executor=_EXECUTOR_NAME,
+                            states=[_RUNNING],
+                            holder_host=host,
+                        ),
+                    ),
+                    key=lambda run: run.id,
+                )
+                if "devin_session_id" in (run.data or {})
+                and (run.claimed_by.host if run.claimed_by else None) == host
+            ]
         rows = jobrow_live.running_devin_jobs(
             conn, executor=_EXECUTOR_NAME, host=host, running_status=_RUNNING
         )
@@ -923,11 +953,12 @@ def run_devin_api_pass(
         claimed: list[tuple[int, str, dict[str, Any]]] = []
         poisoned = 0
         for ref_id, title, meta in rows:
-            if _poison_guard(store, conn, ref_id, meta):
+            if not jobapi.on_run() and _poison_guard(store, conn, ref_id, meta):
                 poisoned += 1
                 continue
-            jobrow_lease.stamp_lease(conn, lease_seconds=_LEASE_S, job_id=ref_id)
-            _set_status(store, ref_id, _RUNNING, conn=conn)
+            if not jobapi.on_run():
+                jobrow_lease.stamp_lease(conn, lease_seconds=_LEASE_S, job_id=ref_id)
+                _set_status(store, ref_id, _RUNNING, conn=conn)
             claimed.append((ref_id, title, meta))
         conn.commit()
     failed += poisoned

@@ -145,13 +145,14 @@ def test_children_overdue_filters_state_kind_and_numeric_deadline(
 ) -> None:
     connection = job_connection
     due = [
-        _run(connection, wake=CHILDREN, data={"wake_deadline": int(PAST.timestamp())}),
-        _run(connection, wake=CHILDREN, data={"wake_deadline": NOW.timestamp()}),
+        _run(connection, wake={**CHILDREN, "deadline": int(PAST.timestamp())}),
+        _run(connection, wake={**CHILDREN, "deadline": NOW.timestamp()}),
     ]
     untouched = [
-        _run(connection, wake=CHILDREN, data={"wake_deadline": FUTURE.timestamp()}),
-        _run(connection, wake={"kind": "at_time"}, data={"wake_deadline": 0}),
-        _run(connection, "waiting_time", wake=CHILDREN, data={"wake_deadline": 0}),
+        _run(connection, wake={**CHILDREN, "deadline": FUTURE.timestamp()}),
+        _run(connection, wake={"kind": "at_time", "deadline": 0}),
+        _run(connection, "waiting_time", wake={**CHILDREN, "deadline": 0}),
+        _run(connection, wake=CHILDREN, data={"wake_deadline": 0}),
     ]
     changed = sweep_runs.wake_children_overdue(connection, now=NOW, limit=20)
     _assert_woken(connection, changed, [run.id for run in due])
@@ -159,24 +160,20 @@ def test_children_overdue_filters_state_kind_and_numeric_deadline(
 
 
 @pytest.mark.parametrize(
-    "data",
+    "deadline",
     [
         None,
         [],
         "invalid",
         {},
-        {"wake_deadline": None},
-        {"wake_deadline": "0"},
-        {"wake_deadline": True},
-        {"wake_deadline": []},
-        {"wake_deadline": {}},
+        True,
     ],
 )
-def test_children_overdue_leaves_malformed_data_untouched(
-    job_connection: psycopg.Connection[Any], data: Any
+def test_children_overdue_leaves_malformed_deadline_untouched(
+    job_connection: psycopg.Connection[Any], deadline: Any
 ) -> None:
     connection = job_connection
-    run = _run(connection, wake=CHILDREN, data=data)
+    run = _run(connection, wake={**CHILDREN, "deadline": deadline})
     assert sweep_runs.wake_children_overdue(connection, now=NOW, limit=10) == []
     assert _get(connection, run.id) == run
 
@@ -251,7 +248,7 @@ def test_sweep_limit_returns_oldest_matching_runs(
                 },
             )
         elif action == "overdue":
-            run = _run(connection, wake=CHILDREN, data={"wake_deadline": 0})
+            run = _run(connection, wake={**CHILDREN, "deadline": 0})
         else:
             run = _run(connection, "running")
             fixtures.seed_run_fields(connection, run.id, lease_until=PAST)

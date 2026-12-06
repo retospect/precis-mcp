@@ -135,13 +135,12 @@ def test_reset_removes_every_core_data_row_and_keeps_registry_definitions(
 def test_memory_and_tag_types_equal_the_rows_the_copy_writes(
     content_db: psycopg.Connection[Any],
 ) -> None:
-    # The job-run fixture installs the module job on the same disposable
-    # database, and a test that must commit can leave a toy kind of
-    # `register_type` (module content-test); neither is content's.
+    # The content module registers memory under module memory and tag under
+    # core; rows other modules or test kinds register are not its own.
     actual = {
         slug: row
         for slug, row in registry_rows(content_db).items()
-        if row.get("module") not in ("job", "content-test")
+        if row.get("module") in ("memory", "core")
     }
     copied = copied_registry_rows(content_db)
     assert actual == {slug: copied[slug] for slug in ("memory", "tag")}

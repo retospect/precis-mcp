@@ -447,10 +447,11 @@ def run_coordinator_pass(
             # valid checkpoint in meta.coordinator_state. Requeue-
             # from-checkpoint (sweeper re-queues a stale coordinator
             # instead of failing it) is future work.
-            jobrow_lease.stamp_coordinator_lease(
-                conn, job_id=ref_id, lease_minutes=_LEASE_MINUTES
-            )
-            _set_status(store, ref_id, _RUNNING, conn=conn)
+            if not jobapi.on_run():
+                jobrow_lease.stamp_coordinator_lease(
+                    conn, job_id=ref_id, lease_minutes=_LEASE_MINUTES
+                )
+                _set_status(store, ref_id, _RUNNING, conn=conn)
             conn.commit()
         claimed += 1
         try:
@@ -604,11 +605,15 @@ def _persist_dispatch_result(store: Store, ref_id: int, result: Any) -> None:
         # never fire (an unschedulable / permanently-stuck child never
         # reaches a terminal STATUS on its own).
         extra_meta: dict[str, Any] = {}
+        wake_document: dict[str, Any] = {"kind": wake.kind, "payload": wake.payload}
         if wake.kind == "children_done":
             child_ids = [int(c) for c in (wake.payload.get("child_job_ids") or [])]
             with store.pool.connection() as budget_conn:
                 deadline_s = _children_wake_deadline_s(budget_conn, child_ids)
-            extra_meta["wake_deadline"] = time.time() + deadline_s
+            if jobapi.on_run():
+                wake_document["deadline"] = time.time() + deadline_s
+            else:
+                extra_meta["wake_deadline"] = time.time() + deadline_s
         with store.pool.connection() as conn:
             _set_meta(
                 conn,
@@ -624,12 +629,13 @@ def _persist_dispatch_result(store: Store, ref_id: int, result: Any) -> None:
             # waiting_time loops were cancelled mid-campaign on exactly
             # that stale lease (wake_runner's _clear_lease only covers
             # the re-queue side of the same window).
-            jobrow_lease.clear_lease(conn, job_id=ref_id)
+            if not jobapi.on_run():
+                jobrow_lease.clear_lease(conn, job_id=ref_id)
             run_state.park(
                 store,
                 ref_id,
                 status,
-                wake={"kind": wake.kind, "payload": wake.payload},
+                wake=wake_document,
                 conn=conn,
             )
             conn.commit()
