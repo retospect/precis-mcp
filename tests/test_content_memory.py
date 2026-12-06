@@ -207,17 +207,13 @@ def test_fisheye_uses_distance_hooks_groups_by_via_and_counts_omitted_neighbours
 
 @pytest.mark.db
 def test_links_reads_both_directions(handler: MemoryHandler, content: Content) -> None:
-    first = content.put("memory", text="First")
-    second = content.put("memory", text="Second")
+    first = content.put("memory", title="First", text="First")
+    second = content.put("memory", title="Second", text="Second")
     content.link(first.id, "cites", second.id)
-    # The link is stored once, in its canonical direction; the door that names
-    # it from each side is the link door, which is not built yet.
-    citing = json.loads(handler.get(id=first.id, view="links").body)
-    cited = json.loads(handler.get(id=second.id, view="links").body)
-    assert [edge["type"] for edge in citing["incoming"]] == ["cited-by"]
-    assert citing["outgoing"] == []
-    assert [edge["dst"] for edge in cited["outgoing"]] == [first.id]
-    assert cited["incoming"] == []
+    citing = handler.get(id=first.id, view="links").body
+    cited = handler.get(id=second.id, view="links").body
+    assert citing == f"{first.handle} cites {second.handle} — Second"
+    assert cited == f"{second.handle} cited-by {first.handle} — First"
 
 
 @pytest.mark.db

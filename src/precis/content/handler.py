@@ -24,6 +24,7 @@ from mcp_dispatch_pg.content import EmbedFailed
 from psycopg import Connection
 
 import precis.content as api
+from precis.content import _relations, _search
 from precis.errors import (
     BadInput,
     Conflict,
@@ -34,6 +35,7 @@ from precis.errors import (
     Upstream,
 )
 from precis.protocol import Handler, Response
+from precis.utils.search_merge import SearchHit
 
 
 class ConnectionSource(Protocol):
@@ -325,17 +327,7 @@ class ContentHandler(Handler):
                     handle, view=level, depth=depth or 2, limit=limit or 60, mark=mark
                 )
                 if view == "links":
-                    body = _json(
-                        {
-                            "outgoing": [
-                                asdict(edge) for edge in content.links(row.id)
-                            ],
-                            "incoming": [
-                                asdict(edge)
-                                for edge in content.links(row.id, incoming=True)
-                            ],
-                        }
-                    )
+                    body = _relations.render_links(content, row)
                 elif view == "history":
                     body = _json([asdict(change) for change in content.history(row.id)])
                 else:
@@ -550,14 +542,96 @@ class ContentHandler(Handler):
             next="use the available get, put and edit doors",
         )
 
-    def search(self, **kw: Any) -> Response:
-        return self._not_built("search")
+    default_listing_view: ClassVar[str] = "summary"
 
-    def tag(self, **kw: Any) -> Response:
-        return self._not_built("tag")
+    def render_listing(self, record: Record) -> str:
+        """Use summary rendering unless the kind declares a compact listing."""
+        return self.render_summary(record)
 
-    def link(self, **kw: Any) -> Response:
-        return self._not_built("link")
+    def search(
+        self,
+        *,
+        q: str | None = None,
+        mode: str | None = "both",
+        tags: list[str] | None = None,
+        without: list[str] | None = None,
+        since: str | datetime | None = None,
+        until: str | datetime | None = None,
+        under: str | int | None = None,
+        parent: str | int | None = None,
+        owner: str | None = None,
+        where: dict[str, Any] | None = None,
+        limit: int = 10,
+        offset: int = 0,
+        view: str | None = None,
+        count: bool | str = False,
+        **unsupported: Any,
+    ) -> Response:
+        """Find this type through Content, preserving its ranking and projections."""
+        return _search.search(
+            self,
+            q=q,
+            mode=mode,
+            tags=tags,
+            without=without,
+            since=since,
+            until=until,
+            under=under,
+            parent=parent,
+            owner=owner,
+            where=where,
+            limit=limit,
+            offset=offset,
+            view=view,
+            count=count,
+            **unsupported,
+        )
 
-    def delete(self, **kw: Any) -> Response:
-        return self._not_built("delete")
+    def search_hits(self, **kw: Any) -> list[SearchHit]:
+        """Return the same selection and package scores for cross-kind merging."""
+        return _search.search_hits(self, **kw)
+
+    def tag(
+        self,
+        *,
+        id: str | int | list[str | int] | None = None,
+        add: list[str] | None = None,
+        remove: list[str] | None = None,
+        **unsupported: Any,
+    ) -> Response:
+        """Apply named tags to one record or an atomic batch."""
+        self._refuse(unsupported)
+        return _relations.tag(self, id, add, remove)
+
+    def link(
+        self,
+        *,
+        id: str | int | None = None,
+        relation: str | None = None,
+        target: str | int | None = None,
+        note: str | None = None,
+        remove: bool = False,
+        rel: str | None = None,
+        **unsupported: Any,
+    ) -> Response:
+        """Link existing records, accepting the legacy rel spelling."""
+        self._refuse(unsupported)
+        if relation is not None and rel is not None:
+            raise BadInput(
+                "pass relation or rel, not both", next="pass relation=<name>"
+            )
+        return _relations.link(
+            self, id, relation if relation is not None else rel, target, note, remove
+        )
+
+    def delete(
+        self,
+        *,
+        id: str | int | None = None,
+        replaced_by: str | int | None = None,
+        restore: bool = False,
+        **unsupported: Any,
+    ) -> Response:
+        """Retire or restore a record, optionally naming a live successor."""
+        self._refuse(unsupported)
+        return _relations.delete(self, id, replaced_by, restore)

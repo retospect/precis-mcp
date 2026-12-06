@@ -1,0 +1,301 @@
+"""Tag, edge and retirement compositions on one borrowed Content transaction.
+
+Subjects are resolved without replacement following: a mutation must name the
+record it changes. Targets must already exist, including named cross-kind
+targets. The package owns namespace replacement and canonical edge storage.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from mcp_dispatch_pg import Content, Record
+
+import precis.content as api
+from precis.errors import BadInput, Gone, NotFound
+from precis.protocol import Response
+
+if TYPE_CHECKING:
+    from precis.content.handler import ContentHandler
+
+
+def _one(handler: ContentHandler, value: object, argument: str) -> int | str:
+    if isinstance(value, list):
+        raise BadInput(
+            f"{argument} requires one handle", next=f"pass {argument}=<handle>"
+        )
+    try:
+        return handler._handles(value)[0]
+    except BadInput as error:
+        raise BadInput(
+            f"{argument} requires one record handle",
+            next=f"pass {argument}=<number, coded handle or scheme:value>",
+        ) from error
+
+
+def _record(
+    content: Content,
+    handle: int | str,
+    *,
+    argument: str,
+    kind: str | None = None,
+    retired: bool = False,
+) -> Record:
+    rows = content.get(handle, follow=False)
+    if not rows or (kind is not None and rows[0].type != kind):
+        raise NotFound(
+            f"{argument} {handle} is absent",
+            next=f"choose an existing readable {argument}; nothing is created",
+        )
+    row = rows[0]
+    if not retired and row.retired_at is not None:
+        raise Gone(
+            f"{argument} {row.handle} is retired", next=f"choose a live {argument}"
+        )
+    return row
+
+
+def _tags(values: list[str] | None, argument: str) -> list[str]:
+    if values is None:
+        return []
+    if not isinstance(values, list):
+        raise BadInput(
+            f"{argument} requires a list of tag names",
+            next=f"pass {argument}=['topic:value']",
+        )
+    for name in values:
+        if (
+            not isinstance(name, str)
+            or not name
+            or len(name) > 200
+            or any(c.isspace() for c in name)
+            or name.count(":") > 1
+            or (":" in name and not all(name.split(":")))
+        ):
+            raise BadInput(
+                f"{argument} contains an invalid tag name: {name!r}",
+                next="use bare words or namespace:value, without whitespace, up to 200 characters",
+            )
+        prefix = name.partition(":")[0]
+        if (
+            ":" in name and prefix in {"STALE", "SRC", "CACHE", "DENSITY", "AUDIT"}
+        ) or name in {
+            "DREAM:consolidated",
+            "DREAM:acquire",
+            "consolidated",
+            "acquire",
+            "retracted-premise",
+        }:
+            raise BadInput(
+                f"{name} is system-owned and not available through tag yet",
+                next="let the owning detector or provenance writer maintain this tag",
+            )
+    return list(dict.fromkeys(values))
+
+
+def tag(
+    handler: ContentHandler,
+    id: str | int | list[str | int] | None,
+    add: list[str] | None,
+    remove: list[str] | None,
+) -> Response:
+    additions, removals = _tags(add, "add"), _tags(remove, "remove")
+    if not additions and not removals:
+        raise BadInput(
+            "tag requires add or remove",
+            next="pass add=['topic:value'] or remove=['topic:value']",
+        )
+    handles = handler._handles(id)
+    blocks = []
+    with handler._request() as content:
+        subjects = {
+            row.id: row
+            for handle in handles
+            for row in [_record(content, handle, argument="id", kind=handler.type)]
+        }
+        content.tag(list(subjects), add=additions, remove=removals)
+        after = {row.id: row for row in content.get(list(subjects), follow=False)}
+        for key, before in subjects.items():
+            current = after[key]
+            lines = [f"Tagged {current.handle}"]
+            for name in removals:
+                lines.append(
+                    f"Removed {name}"
+                    if name in before.tags
+                    else f"{name}: not present; unchanged"
+                )
+            displaced = set(before.tags) - set(current.tags) - set(removals)
+            if displaced:
+                lines.append("Replaced " + ", ".join(sorted(displaced)))
+            if additions:
+                lines.append("Added " + ", ".join(additions))
+            lines.append("Tags: " + (", ".join(sorted(current.tags)) or "(none)"))
+            blocks.append("\n".join(lines))
+    ids = list(subjects)
+    return Response(
+        body="\n\n".join(blocks),
+        ref_id=ids[0] if len(ids) == 1 else None,
+        result_ids=ids,
+        result_count=len(ids),
+    )
+
+
+def _reverse(relation: str, registry: dict[str, tuple[str | None, bool]]) -> str:
+    inverse, symmetrical = registry[relation]
+    if symmetrical:
+        return relation
+    if inverse is not None:
+        return inverse
+    return next(
+        (name for name, (stored, _) in registry.items() if stored == relation),
+        f"incoming {relation}",
+    )
+
+
+def _line(
+    source: Record, relation: str, target: str, title: str | None, note: object
+) -> str:
+    suffix = f"; note: {' '.join(str(note).splitlines())}" if note is not None else ""
+    label = " ".join((title or "").splitlines())
+    return f"{source.handle} {relation} {target} — {label}{suffix}"
+
+
+def render_links(content: Content, row: Record) -> str:
+    """Orient each stored edge once, naming the readable opposite endpoint."""
+    registry = api.link_types(content)
+    outgoing = content.links(row.id)
+    incoming = content.links(row.id, incoming=True)
+    others = {edge.dst for edge in [*outgoing, *incoming] if edge.dst is not None}
+    records = (
+        {other.id: other for other in content.get(sorted(others))} if others else {}
+    )
+    lines, seen = [], set()
+    for reverse, edges in ((False, outgoing), (True, incoming)):
+        for edge in edges:
+            if edge.id in seen:
+                continue
+            seen.add(edge.id)
+            other = records.get(edge.dst) if edge.dst is not None else None
+            if other is None and edge.dst_name is None:
+                continue
+            relation = _reverse(edge.type, registry) if reverse else edge.type
+            lines.append(
+                _line(
+                    row,
+                    relation,
+                    other.handle if other else edge.dst_name or "",
+                    other.title if other else edge.title,
+                    edge.note,
+                )
+            )
+    return "\n".join(lines) or f"{row.handle}: no links"
+
+
+def link(
+    handler: ContentHandler,
+    id: str | int | None,
+    relation: str | None,
+    target: str | int | None,
+    note: str | None,
+    remove: bool,
+) -> Response:
+    source_handle = _one(handler, id, "id")
+    target_handle = _one(handler, target, "target")
+    if type(remove) is not bool:
+        raise BadInput("remove must be boolean", next="pass remove=true or false")
+    if note is not None and not isinstance(note, str):
+        raise BadInput("note must be text", next="pass note=<text> or null")
+    with handler._request() as content:
+        registry = api.link_types(content)
+        if not isinstance(relation, str) or relation not in registry:
+            raise BadInput(
+                f"unknown relation {relation!r}",
+                options=sorted(registry),
+                next="choose a registered relation",
+            )
+        source = _record(content, source_handle, argument="id", kind=handler.type)
+        destination = _record(content, target_handle, argument="target")
+        existing = [
+            edge
+            for edge in content.links(source.id, types=relation)
+            if edge.dst == destination.id
+        ]
+        content.link(source.id, relation, destination.id, note=note, remove=remove)
+        status = (
+            "Removed"
+            if remove and existing
+            else "Not present; unchanged"
+            if remove
+            else "Linked"
+        )
+        stored = (
+            existing
+            if remove
+            else [
+                edge
+                for edge in content.links(source.id, types=relation)
+                if edge.dst == destination.id
+            ]
+        )
+        stored_note = stored[0].note if stored else note
+        body = (
+            status
+            + ":\n"
+            + _line(
+                source, relation, destination.handle, destination.title, stored_note
+            )
+        )
+        body += "\n" + _line(
+            destination,
+            _reverse(relation, registry),
+            source.handle,
+            source.title,
+            stored_note,
+        )
+    return Response(body=body, ref_id=source.id)
+
+
+def delete(
+    handler: ContentHandler,
+    id: str | int | None,
+    replaced_by: str | int | None,
+    restore: bool,
+) -> Response:
+    handle = _one(handler, id, "id")
+    if type(restore) is not bool:
+        raise BadInput("restore must be boolean", next="pass restore=true or false")
+    if restore and replaced_by is not None:
+        raise BadInput(
+            "replaced_by cannot combine with restore",
+            next="restore without replaced_by",
+        )
+    successor_handle = (
+        _one(handler, replaced_by, "replaced_by") if replaced_by is not None else None
+    )
+    with handler._request() as content:
+        row = _record(
+            content, handle, argument="id", kind=handler.type, retired=restore
+        )
+        successor = None
+        if successor_handle is not None:
+            successor = _record(content, successor_handle, argument="replaced_by")
+            if successor.type != handler.type:
+                raise BadInput(
+                    "replaced_by must name a successor of this kind",
+                    next="choose a live successor readable through this kind's get door",
+                )
+            if successor.id == row.id:
+                raise BadInput(
+                    "replaced_by cannot name id itself",
+                    next="choose a different live successor",
+                )
+        if restore:
+            content.restore(row.id)
+            body = f"Restored {row.handle}"
+        else:
+            content.retire(row.id, replaced_by=successor.id if successor else None)
+            body = f"Retired {row.handle}"
+            if successor:
+                body += f"; replaced by {successor.handle}"
+            body += f". Restore with delete(id={row.handle!r}, restore=True)."
+    return Response(body=body, ref_id=row.id)

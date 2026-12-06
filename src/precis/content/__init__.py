@@ -13,11 +13,19 @@ An empty registry or an unconfigured backend means lexical-only Content.
 The adapter preserves the registry's model name, not the backend name (remote
 is a transport). No request caller adopts this package implicitly.
 
-ContentHandler composes the shared read, put and edit doors in one borrowed
+ContentHandler composes the shared read, put, edit and search doors in one borrowed
 connection transaction. Kinds declare data keys and rendering only; scoped
 identity resolvers come from the caller so this layer does not depend on the
 legacy store's attribution machinery. MemoryHandler is opt-in and is not
-registered with runtime dispatch. Other doors currently refuse explicitly.
+registered with runtime dispatch. Search delegates selection and scores to
+Content.find, while kind hooks render its projections. Query counts refuse
+because Content counts ignore q; missing meaning search is disclosed rather
+than silently accepted. Shared tag, link and retirement doors retain
+the caller's transaction. Retirement keeps tags and edges for restoration;
+it does not scan prose or migrate edges to a successor. Link rendering reads
+the installation registry here because Content has no registry-list method.
+Successors stay within the owning kind because its get door follows and
+renders them through that kind's hooks.
 """
 
 from __future__ import annotations
@@ -33,6 +41,18 @@ from precis.config import load_config
 from precis.embedder import Embedder, RemoteEmbedder, make_embedder_from_config
 
 MODULE = Module("precis_content", files(__package__).joinpath("migrations"))
+
+
+def link_types(content: Content) -> dict[str, tuple[str | None, bool]]:
+    """Read inverse names and symmetry until Content offers registry discovery.
+
+    Keep the sole private connection access here, on the request's borrowed
+    connection, so handlers contain no SQL and see the installation's registry.
+    """
+    rows = content._connection.execute(
+        "SELECT slug, inverse, symmetrical FROM core.link_type ORDER BY slug"
+    ).fetchall()
+    return {slug: (inverse, symmetrical) for slug, inverse, symmetrical in rows}
 
 
 class EmbedderAdapter:

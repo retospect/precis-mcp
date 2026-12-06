@@ -24,7 +24,7 @@ from precis.content.handler import (
     derive_title,
     replace_passage,
 )
-from precis.errors import BadInput, Unsupported, Upstream
+from precis.errors import BadInput, Upstream
 from precis.protocol import KindSpec, Response
 from precis.testing.content import ACTOR, register_type, seed_presentation
 
@@ -201,13 +201,6 @@ def test_each_request_resolves_identity_once_and_rolls_back_before_mapping_failu
         connection, actor="user:account", viewer="viewer", groups=[]
     )
     assert handler._bound.get() is None
-
-
-@pytest.mark.parametrize("door", ["search", "tag", "link", "delete"])
-def test_unbuilt_doors_refuse_explicitly(door: str) -> None:
-    handler = NoteHandler(Mock(), actor=ACTOR)
-    with pytest.raises(Unsupported, match="not built yet"):
-        getattr(handler, door)()
 
 
 @pytest.mark.parametrize(
