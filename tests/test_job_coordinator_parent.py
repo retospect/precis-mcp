@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 
+from precis import jobapi
 from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers.job import JobHandler
@@ -105,6 +106,33 @@ def campaign(todos: TodoHandler, store: Store) -> tuple[int, int]:
 
 
 class TestCoordinatorJobParent:
+    def test_put_refuses_a_parent_retired_after_parent_validation(
+        self,
+        jobs: JobHandler,
+        store: Store,
+        campaign: tuple[int, int],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _todo_id, coord_id = campaign
+        get = jobapi.get
+
+        def retire_then_get(conn: Any, number: int) -> jobapi.Run | None:
+            store.retire_ref(number)
+            return get(conn, number)
+
+        monkeypatch.setattr(jobapi, "get", retire_then_get)
+        with pytest.raises(BadInput, match="may only parent on a coordinator job"):
+            jobs.put(
+                job_type="plan_tick",
+                parent_id=coord_id,
+                params={"model": "haiku"},
+            )
+
+        ref = store.get_ref(kind="job", id=coord_id, include_deleted=True)
+        assert ref is not None and ref.retired_at is not None
+        with store.pool.connection() as conn:
+            assert jobapi.runs(conn, jobapi.Where(parent=coord_id)) == []
+
     def test_put_accepts_coordinator_job_parent(
         self, jobs: JobHandler, store: Store, campaign: tuple[int, int]
     ) -> None:

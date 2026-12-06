@@ -2,10 +2,12 @@
 
 import importlib
 import pkgutil
+from typing import Any
 
 import pytest
 
 import precis.handlers
+from precis import jobapi
 from precis.dispatch import Hub
 from precis.errors import BadInput, NotFound
 from precis.handlers._audited_retirement import AuditedRetirementHandler
@@ -98,3 +100,34 @@ def test_job_delete_refuses_non_terminal(hub: Hub) -> None:
         replace_prefix=True,
     )
     assert "deleted" in h.delete(id=job.id).body
+
+
+@pytest.mark.parametrize("run_record", [False, True])
+def test_job_delete_handles_retirement_after_resolution_and_preserves_run_records(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch, run_record: bool
+) -> None:
+    store = hub.live_store
+    job = store.insert_ref(
+        kind="job",
+        slug=None,
+        title="completed job",
+        meta={"run_record": {"schema": "example"}} if run_record else {},
+    )
+    store.add_tag(job.id, Tag.closed("STATUS", "succeeded"), set_by="system")
+    hold = jobapi.hold
+
+    def retire_then_hold(conn: Any, number: int) -> jobapi.Run | None:
+        store.retire_ref(number)
+        return hold(conn, number)
+
+    monkeypatch.setattr(jobapi, "hold", retire_then_hold)
+    h = JobHandler(hub=hub)
+    if run_record:
+        with pytest.raises(BadInput, match="carries a pcb run record"):
+            h.delete(id=job.id)
+    else:
+        with pytest.raises(NotFound, match="already deleted"):
+            h.delete(id=job.id)
+
+    ref = store.get_ref(kind="job", id=job.id, include_deleted=True)
+    assert ref is not None and ref.retired_at is not None

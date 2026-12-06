@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from precis import jobapi
 from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers import job as job_mod
@@ -58,6 +59,26 @@ def _extend(jobs: JobHandler, job_id: int, **kw: Any) -> str:
     kw.setdefault("seconds", 3600)
     kw.setdefault("reason", "needs another hour")
     return jobs.put(id=job_id, mode="extend", **kw).body
+
+
+def test_extend_refuses_a_job_retired_after_resolution(
+    jobs: JobHandler, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job_id = _insert_job(store)
+    hold = jobapi.hold
+
+    def retire_then_hold(conn: Any, number: int) -> jobapi.Run | None:
+        store.retire_ref(number)
+        return hold(conn, number)
+
+    monkeypatch.setattr(jobapi, "hold", retire_then_hold)
+    with pytest.raises(BadInput, match=r"could not be extended \(retired\)"):
+        _extend(jobs, job_id)
+
+    ref = store.get_ref(kind="job", id=job_id, include_deleted=True)
+    assert ref is not None and ref.retired_at is not None
+    assert ref.meta["params"]["resources"]["wall_seconds"] == 5400
+    assert store.events_for(job_id, source="job-extend") == []
 
 
 # ── single job ────────────────────────────────────────────────────────

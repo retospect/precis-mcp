@@ -192,25 +192,6 @@ def throughput_by_process(
     ).fetchall()
 
 
-def queued_by_executor(
-    conn: Connection | Cursor, *, claimable_statuses: Sequence[str]
-) -> list[tuple[Any, ...]]:
-    """Return executor, count. Reads meta keys: executor."""
-    return conn.execute(
-        """
-                SELECT COALESCE(r.meta->>'executor', '?'), count(*)
-                  FROM refs r
-                  JOIN ref_tags rt ON rt.ref_id = r.ref_id
-                  JOIN tags t ON t.tag_id = rt.tag_id
-                 WHERE r.kind = 'job' AND r.retired_at IS NULL
-                   AND t.namespace = 'STATUS'
-                   AND t.value = ANY(%s)
-                 GROUP BY 1 ORDER BY 1
-                """,
-        (claimable_statuses,),
-    ).fetchall()
-
-
 def builds_by_process(
     conn: Connection | Cursor, *, cutoff: datetime
 ) -> list[tuple[Any, ...]]:

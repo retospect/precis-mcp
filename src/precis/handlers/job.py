@@ -34,6 +34,7 @@ import math
 import os
 import re
 import subprocess
+from collections import Counter
 from dataclasses import replace as _dc_replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -42,6 +43,7 @@ from urllib.parse import parse_qsl, urlencode
 
 from psycopg import Connection
 
+from precis import jobapi
 from precis._result_budget import size_cell
 from precis.errors import BadInput, Denied, NotFound, Upstream
 from precis.handlers._interpret import interpreted
@@ -2991,14 +2993,23 @@ class JobHandler(NumericRefHandler):
         # job_type across hosts, for the executors that carry a cap or a
         # reservation — the numbers the bands above gate.
         with self.store.pool.connection() as conn:
-            occ_rows = jobrow_live.running_occupancy(
-                conn, status_namespace=STATUS_NAMESPACE, running_status=RUNNING
+            occ_rows = jobapi.count(
+                conn, jobapi.Where(states=(RUNNING,)), by=("executor", "job_type")
             )
         capped = set(_EXECUTOR_CAP_DEFAULTS) | set(lane_caps) | set(reserves)
         occ = [
-            {"executor": str(ex), "job_type": str(jt), "running": int(n)}
-            for ex, jt, n in occ_rows
-            if str(ex) in capped
+            {"executor": str(row.key[0]), "job_type": str(row.key[1]), "running": row.n}
+            for row in sorted(
+                occ_rows,
+                key=lambda row: (
+                    row.key[0] is None,
+                    row.key[0] or "",
+                    -row.n,
+                    row.key[1] is None,
+                    row.key[1] or "",
+                ),
+            )
+            if str(row.key[0]) in capped
         ]
         if occ:
             lines += ["", "### live occupancy (running, all hosts)"]
@@ -3109,9 +3120,13 @@ class JobHandler(NumericRefHandler):
 
         with self.store.pool.connection() as conn:
             rows = jobrow_history.throughput_by_process(conn, cutoff=cutoff)
-            queued = jobrow_history.queued_by_executor(
-                conn, claimable_statuses=list(CLAIMABLE)
-            )
+            queued_counts: Counter[str] = Counter()
+            for group in jobapi.count(
+                conn, jobapi.Where(states=CLAIMABLE), by=("executor",)
+            ):
+                key = group.key[0]
+                queued_counts["?" if key is None else key] += group.n
+            queued = sorted(queued_counts.items())
             beating = conn.execute(
                 "SELECT host FROM host_heartbeat WHERE ts >= %s ORDER BY host",
                 (cutoff,),
@@ -4537,9 +4552,9 @@ class JobHandler(NumericRefHandler):
         parent_origin: str | None = None
         if parent_kind == "job":
             with self.store.pool.connection() as conn:
-                row = jobrow_live.coordinator_parent_origin(conn, job_id=parent_int)
-            parent_executor = row[0] if row else None
-            parent_origin = row[1] if row else None
+                row = jobapi.get(conn, parent_int)
+            parent_executor = row.executor if row else None
+            parent_origin = row.origin if row else None
             if parent_executor != "coordinator":
                 raise BadInput(
                     f"parent_id={parent_int} is a job with executor="
@@ -4788,7 +4803,7 @@ class JobHandler(NumericRefHandler):
                 )
             )
         with self.store.tx() as conn:
-            jobrow_live.lock_retirement_job(conn, job_id=job_id)
+            jobapi.hold(conn, job_id)
             self._record_delete_reason(job_id, reason, conn=conn)
             self._refuse_job_delete(job_id, conn=conn)
             self.store.retire_ref(job_id, conn=conn)
@@ -5211,19 +5226,14 @@ class JobHandler(NumericRefHandler):
         ctx = current_revision_context()
         actor = (ctx.actor if ctx else None) or current_background_actor() or "agent"
         with self.store.tx() as conn:
-            row = jobrow_live.lock_retarget_meta(conn, job_id=job_id)
-            still_queued = jobrow_live.retarget_queued_tag(
-                conn,
-                job_id=job_id,
-                status_namespace=STATUS_NAMESPACE,
-                queued_status=QUEUED,
-            )
-            if row is None or still_queued is None:
+            row = jobapi.hold(conn, job_id)
+            still_queued = jobapi.get(conn, job_id)
+            if row is None or still_queued is None or still_queued.state != QUEUED:
                 raise BadInput(
                     f"job id={job_id} left STATUS:queued while retargeting",
                     next=f"{render_verb('get', 'job', id=job_id)}",
                 )
-            new_params = {**((row[0] or {}).get("params") or {}), "target_node": node}
+            new_params = {**(row.params or {}), "target_node": node}
             self.store.stamp_ref_meta(job_id, {"params": new_params}, conn=conn)
             self.store.append_event(
                 job_id,
@@ -5390,7 +5400,7 @@ class JobHandler(NumericRefHandler):
         skipped: list[tuple[int, str]] = []
         with self.store.tx() as conn:
             for target in target_ids:
-                row = jobrow_live.lock_extension_meta(conn, job_id=target)
+                row = jobapi.hold(conn, target)
                 if row is None:
                     skipped.append((target, "retired"))
                     continue
@@ -5403,8 +5413,7 @@ class JobHandler(NumericRefHandler):
                 if terminal is not None:
                     skipped.append((target, "terminal"))
                     continue
-                meta = dict(row[0] or {})
-                params = dict(meta.get("params") or {})
+                params = dict(row.params or {})
                 resources = dict(params.get("resources") or {})
                 old_wall = resources.get("wall_seconds")
                 new_wall = (
@@ -5413,7 +5422,7 @@ class JobHandler(NumericRefHandler):
                     and not isinstance(old_wall, bool)
                     else None
                 )
-                old_deadline = meta.get("deadline")
+                old_deadline = row.deadline.timestamp() if row.deadline else None
                 new_deadline = (
                     float(old_deadline) + n_seconds
                     if isinstance(old_deadline, (int, float))
@@ -6305,11 +6314,16 @@ class JobHandler(NumericRefHandler):
                 hold_sql=hold_sql.format(alias="r"),
                 claim_order_prefix_sql=_CLAIM_ORDER_PREFIX_SQL,
             )
-            running = jobrow_live.running_types_for_executor(
+            running_counts: Counter[str] = Counter()
+            for group in jobapi.count(
                 conn,
-                executor=executor,
-                status_namespace=STATUS_NAMESPACE,
-                running_status=RUNNING,
+                jobapi.Where(executor=executor, states=(RUNNING,)),
+                by=("job_type",),
+            ):
+                key = group.key[0]
+                running_counts["?" if key is None else key] += group.n
+            running = sorted(
+                running_counts.items(), key=lambda item: (-item[1], item[0])
             )
             # gr592838 want (b): when the lane reads claimer-less the
             # card says so and names the open alert/gripe owning the

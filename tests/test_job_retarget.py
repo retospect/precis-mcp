@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from precis import jobapi
 from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers.job import JobHandler
@@ -156,3 +157,23 @@ def test_retarget_checks_the_nodes_capability(jobs: JobHandler, store: Store) ->
 def test_retarget_needs_an_id(jobs: JobHandler) -> None:
     with pytest.raises(BadInput, match="requires id="):
         jobs.put(mode="retarget", params={"target_node": "node-b"}, text="why")
+
+
+def test_retarget_refuses_a_job_retired_after_validation(
+    jobs: JobHandler, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job_id = _queued_pinned(store)
+    hold = jobapi.hold
+
+    def retire_then_hold(conn: Any, number: int) -> jobapi.Run | None:
+        store.retire_ref(number)
+        return hold(conn, number)
+
+    monkeypatch.setattr(jobapi, "hold", retire_then_hold)
+    with pytest.raises(BadInput, match="left STATUS:queued while retargeting"):
+        _retarget(jobs, job_id)
+
+    ref = store.get_ref(kind="job", id=job_id, include_deleted=True)
+    assert ref is not None and ref.retired_at is not None
+    assert ref.meta["params"]["target_node"] == "node-a"
+    assert store.events_for(job_id, source="job-retarget") == []

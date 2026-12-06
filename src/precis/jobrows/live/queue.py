@@ -319,22 +319,6 @@ def dead_node_queued(
     ).fetchall()
 
 
-def running_occupancy(
-    conn: Connection | Cursor, *, status_namespace: str, running_status: str
-) -> list[tuple[Any, ...]]:
-    """Return executor, job_type, count. Reads meta keys: executor, job_type."""
-    return conn.execute(
-        "SELECT r.meta->>'executor', r.meta->>'job_type', count(*) "
-        "FROM refs r "
-        "WHERE r.kind = 'job' AND r.retired_at IS NULL "
-        "AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t "
-        "USING (tag_id) WHERE rt.ref_id = r.ref_id "
-        "AND t.namespace = %s AND t.value = %s) "
-        "GROUP BY 1, 2 ORDER BY 1, 3 DESC, 2",
-        (status_namespace, running_status),
-    ).fetchall()
-
-
 def running_leases(
     conn: Connection | Cursor, *, host: str | None
 ) -> list[tuple[Any, ...]]:
@@ -501,29 +485,6 @@ def queue_position(
             target_status_namespace,
         ),
     ).fetchone()
-
-
-def running_types_for_executor(
-    conn: Connection | Cursor,
-    *,
-    executor: str,
-    status_namespace: str,
-    running_status: str,
-) -> list[tuple[Any, ...]]:
-    """Return job_type, count. Reads meta keys: job_type, executor."""
-    return conn.execute(
-        """
-                SELECT COALESCE(r.meta->>'job_type', '?'), count(*)
-                  FROM refs r
-                  JOIN ref_tags rt ON rt.ref_id = r.ref_id
-                  JOIN tags t ON t.tag_id = rt.tag_id
-                 WHERE r.kind = 'job' AND r.retired_at IS NULL
-                   AND r.meta->>'executor' = %s
-                   AND t.namespace = %s AND t.value = %s
-                 GROUP BY 1 ORDER BY 2 DESC, 1
-                """,
-        (executor, status_namespace, running_status),
-    ).fetchall()
 
 
 def simulation_queue(
@@ -878,72 +839,12 @@ def attached_jobs(
     ).fetchall()
 
 
-def coordinator_parent_origin(
-    conn: Connection | Cursor, *, job_id: int
-) -> tuple[Any, ...] | None:
-    """Return executor and origin from meta for the coordinator parent."""
-    return conn.execute(
-        "SELECT meta->>'executor', meta->>'origin' FROM refs WHERE ref_id = %s",
-        (job_id,),
-    ).fetchone()
-
-
-def lock_retirement_job(conn: Connection | Cursor, *, job_id: int) -> None:
-    """Lock the retirement target by ref_id; returns nothing. Reads no meta keys."""
-    conn.execute(
-        "SELECT ref_id FROM refs WHERE ref_id = %s FOR UPDATE",
-        (job_id,),
-    )
-
-
 def job_has_run_record(
     conn: Connection | Cursor, *, job_id: int
 ) -> tuple[Any, ...] | None:
     """Return whether meta contains run_record, protecting archived run records."""
     return conn.execute(
         "SELECT meta ? 'run_record' FROM refs WHERE ref_id = %s",
-        (job_id,),
-    ).fetchone()
-
-
-def lock_retarget_meta(
-    conn: Connection | Cursor, *, job_id: int
-) -> tuple[Any, ...] | None:
-    """Return locked meta for retargeting; caller reads params, executor, job_type and
-    requires. Returns the whole meta object.
-    """
-    return conn.execute(
-        "SELECT meta FROM refs WHERE ref_id = %s FOR UPDATE",
-        (job_id,),
-    ).fetchone()
-
-
-def retarget_queued_tag(
-    conn: Connection | Cursor, *, job_id: int, status_namespace: str, queued_status: str
-) -> tuple[Any, ...] | None:
-    """Return one when the queued status tag exists. Reads no meta keys; also reads
-    ref_tags and tags.
-    """
-    return conn.execute(
-        "SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id) "
-        "WHERE rt.ref_id = %s AND t.namespace = %s AND t.value = %s",
-        (
-            job_id,
-            status_namespace,
-            queued_status,
-        ),
-    ).fetchone()
-
-
-def lock_extension_meta(
-    conn: Connection | Cursor, *, job_id: int
-) -> tuple[Any, ...] | None:
-    """Return locked meta for extending the job; caller reads
-    params.resources.wall_seconds, deadline and compute_handle. Returns the whole
-    meta object.
-    """
-    return conn.execute(
-        "SELECT meta FROM refs WHERE ref_id = %s FOR UPDATE",
         (job_id,),
     ).fetchone()
 
