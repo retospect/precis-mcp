@@ -156,6 +156,12 @@ After the copy, a kind is served only once it is on the new layout.
 `PRECIS_CORE_KINDS` names the kinds served there.
 The startup banner shows the remaining kinds as unavailable.
 
+A search by meaning needs a vector index for every type with more than
+20,000 vectors. The owner of the tables builds it once, before the kind is
+served: `SELECT core.index('<type>', '<embedder>')` (memory: about a minute).
+In the registry a memory stands alone, with neither root nor parent;
+`precis migrate` stops and says so if one sits under another record.
+
 This is planned, not released. The plan calls for one migration, written
 as SQL and shipped in the package as a command, run with the service
 stopped. Take a backup first. The old tables are kept aside until the

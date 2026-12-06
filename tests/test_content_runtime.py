@@ -627,16 +627,13 @@ def test_delete_and_restore_use_content(
 def test_search_keeps_native_query_modes_filters_dates_paging_and_count(
     runtime: PrecisRuntime, content: Content
 ) -> None:
-    parent = content.put("memory", text="Parent")
+    # A memory stands alone, so the tag is the selector that groups these two.
     rows = [
-        content.put(
-            "memory", title=title, text="Saffron", under=parent.id, tags=["topic:spice"]
-        )
+        content.put("memory", title=title, text="Saffron", tags=["topic:spice"])
         for title in ("First", "Second")
     ]
     selectors = {
         "tags": ["topic:spice"],
-        "under": parent.handle,
         "since": "2020-01-01T00:00:00Z",
         "until": "2099-01-01T00:00:00Z",
     }
@@ -933,3 +930,10 @@ def test_boot_uses_content_and_advertises_exactly_the_implemented_verbs(
         "delete",
     }
     assert handler.spec.supports_search_hits
+
+
+@pytest.mark.db
+def test_a_memory_takes_neither_root_nor_parent(content: Content) -> None:
+    hub = content.put("memory", text="Hub")
+    with pytest.raises(Exception, match="stands alone"):
+        content.put("memory", text="Member", under=hub.id)

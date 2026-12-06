@@ -3088,15 +3088,15 @@ wheels = [
 
 [[package]]
 name = "mcp-dispatch-pg"
-version = "0.1.0"
+version = "0.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "psycopg", extra = ["binary"] },
     { name = "psycopg-pool" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/81/40/0f172c0621243c13ffbfc28221280d88d77692a24c26f869253331dcfde6/mcp_dispatch_pg-0.1.0.tar.gz", hash = "sha256:11b5f8cf97fd836eadc765bf44572c847cf153ed1142d209aa70db6558a62d78", size = 239122, upload-time = "2026-12-06T17:46:51.558Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/80/cd/7106110f5b6f45d6d4dbf98e39a8b7f68a49ac5fded9cadeac56416d53b7/mcp_dispatch_pg-0.1.1.tar.gz", hash = "sha256:26f743070998014e1b81c3f3233b07c098d0e33ce375622331123588503c4aef", size = 245352, upload-time = "2026-12-06T20:39:32.424Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ec/af/a09cac04e2c05352394aafcc6e6be3f72652683f85684370a64d43f2bbe4/mcp_dispatch_pg-0.1.0-py3-none-any.whl", hash = "sha256:a445464f56bfaab906674e0191fc640f35e5f67c1a486d7a954978ad0b702353", size = 131491, upload-time = "2026-12-06T17:46:50.095Z" },
+    { url = "https://files.pythonhosted.org/packages/f9/ba/5874e2c8517fd38c8150d63ed6b65394756c88c2fa639455d8bf613e704c/mcp_dispatch_pg-0.1.1-py3-none-any.whl", hash = "sha256:6cd436d5f068681e07c80fdfd54921eb037178f930eca07e19f72a23c7cf9e4e", size = 136472, upload-time = "2026-12-06T20:39:31.115Z" },
 ]
 
 [[package]]
@@ -4412,7 +4412,7 @@ requires-dist = [
     { name = "matplotlib", specifier = ">=3.7" },
     { name = "mcp", extras = ["cli"], specifier = ">=1.30,<2" },
     { name = "mcp-dispatch", specifier = ">=0.3.2,<0.4" },
-    { name = "mcp-dispatch-pg", specifier = ">=0.1.0,<0.2" },
+    { name = "mcp-dispatch-pg", specifier = ">=0.1.1,<0.2" },
     { name = "mcp-dispatch-store", specifier = ">=0.1.0,<0.2" },
     { name = "mendeleev", marker = "extra == 'estimate'", specifier = ">=1.2.0" },
     { name = "mermaidx", specifier = ">=0.10.1" },

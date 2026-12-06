@@ -51,6 +51,13 @@ def migrate(dsn: str) -> None:
 
 def reapply_module(connection: psycopg.Connection[Any]) -> None:
     """Exercise registry adoption independently of the runner's ledger skip."""
+    # The first file adopts the rows as the copy leaves them, with placement open;
+    # a later file then declares that a memory stands alone.
+    connection.execute(
+        "SELECT core.type_put(t.slug, t.code, t.module, t.history, t.purge, t.summary,"
+        " t.retired_after, t.fields, t.derive, NULL)"
+        " FROM core.type AS t WHERE t.slug = 'memory'"
+    )
     for path in sorted(MODULE.directory.iterdir(), key=lambda p: p.name):
         if path.name.endswith(".sql"):
             connection.execute(path.read_text(encoding="utf-8"), prepare=False)

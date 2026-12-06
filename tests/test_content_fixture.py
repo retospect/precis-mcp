@@ -143,7 +143,10 @@ def test_memory_and_tag_types_equal_the_rows_the_copy_writes(
         if row.get("module") in ("memory", "core")
     }
     copied = copied_registry_rows(content_db)
-    assert actual == {slug: copied[slug] for slug in ("memory", "tag")}
+    expected = {slug: dict(copied[slug]) for slug in ("memory", "tag")}
+    # The copy leaves placement open; the module declares that a memory stands alone.
+    expected["memory"]["parents"] = []
+    assert actual == expected
 
 
 @pytest.mark.db
