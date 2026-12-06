@@ -164,8 +164,8 @@ SELECT w.slug, coalesce(c.code, port.code('y', n)),
          ELSE w.slug END,
     w.history,
     CASE WHEN w.slug = 'correction' THEN '{}'::text[]
-         WHEN w.slug = 'job' THEN ARRAY['tsv']
-         ELSE ARRAY['tsv','embedding','keyword','summary'] END,
+         WHEN w.slug = 'job' THEN '{}'::text[]
+         ELSE ARRAY['vector','keyword','summary'] END,
     w.slug IN ('agentlog','web','websearch','wikipedia','youtube','perplexity-research','perplexity-reasoning')
 FROM numbered w LEFT JOIN codes c USING(slug);
 
@@ -199,9 +199,9 @@ SELECT new_type, code,
          ELSE 'core' END,
     w.old_type IN ('paragraph','heading','figure','table','aside','listing','term','ulist','olist','item','equation','caption','code'),
     CASE WHEN w.is_card OR w.old_type IN ('job_event','run_log','job_failure_detail','correction') THEN '{}'::text[]
-         WHEN w.old_type = 'job_summary' THEN ARRAY['tsv','embedding']
-         WHEN w.old_type IN ('job_result','paper_note') THEN ARRAY['tsv']
-         ELSE ARRAY['tsv','embedding','keyword','summary'] END
+         WHEN w.old_type = 'job_summary' THEN ARRAY['vector']
+         WHEN w.old_type IN ('job_result','paper_note') THEN '{}'::text[]
+         ELSE ARRAY['vector','keyword','summary'] END
 FROM port.piece_type w;
 
 INSERT INTO port.type_map(source, old_type, new_type)

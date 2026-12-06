@@ -731,6 +731,18 @@ def test_copying_records_emits_no_events_and_queues_no_derived_work(
     assert not _rows(old_database, "SELECT record FROM core.work")
 
 
+def test_every_type_derives_only_artifacts_the_package_completes(
+    old_database: str,
+) -> None:
+    """A write queues one work item per derive entry; a name nothing completes waits forever."""
+    _run(old_database)
+    names = _rows(
+        old_database,
+        "SELECT DISTINCT split_part(entry, '@', 1) AS name FROM core.type, unnest(derive) AS entry",
+    )
+    assert {row["name"] for row in names} == {"vector", "keyword", "summary"}
+
+
 def test_running_twice_does_nothing_the_second_time(old_database: str) -> None:
     from precis.port.runner import Runner
 
