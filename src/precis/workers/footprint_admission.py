@@ -115,7 +115,7 @@ import logging
 import math
 import os
 import time
-from collections.abc import Collection, MutableMapping
+from collections.abc import Callable, Collection, MutableMapping
 from typing import Any
 
 from psycopg import Connection
@@ -581,6 +581,8 @@ def admission_units(
     requires: dict[str, int],
     advertised_here: Collection[str],
     cache: MutableMapping[tuple[Any, ...], Any],
+    predicted_rss: Callable[[str, str | None, str | None, int], float | None]
+    | None = None,
 ) -> dict[str, int]:
     """Extra ``resource_slots`` units this claim must reserve, beyond
     its counted tokens — ``{}`` when admission is dark for the job.
@@ -603,6 +605,10 @@ def admission_units(
     ``cache`` dedupes the lookups across the candidates of one claim
     pass (keyed reads on tiny tables, but a deep queue shouldn't re-read
     per row); it lives for one :func:`claim_executor_jobs` call.
+
+    ``predicted_rss(job_type, size_name, size_value, min_samples)``
+    replaces the read of the measured p95 for a caller that keeps its
+    runs elsewhere; ``None`` reads it from the job rows as before.
     """
     # Detached slices reserve their fixed launch footprint in admission.spawn.
     # A learned claim reservation would charge their memory twice.
@@ -637,12 +643,12 @@ def admission_units(
         size_value = str(size.get("value")) if isinstance(size, dict) else None
         key = ("rss", str(meta.get("job_type") or ""), size_name, size_value)
         if key not in cache:
-            cache[key] = predicted_rss_mb(
-                conn,
-                key[1],
-                size_name,
-                size_value,
-                min_samples=min_samples(),
+            cache[key] = (
+                predicted_rss_mb(
+                    conn, key[1], size_name, size_value, min_samples=min_samples()
+                )
+                if predicted_rss is None
+                else predicted_rss(key[1], size_name, size_value, min_samples())
             )
         rss_p95 = cache[key]
         if rss_p95 is not None:
