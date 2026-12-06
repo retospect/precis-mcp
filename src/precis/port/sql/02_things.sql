@@ -24,16 +24,16 @@ SELECT pg_catalog.setval('core.record_id_seq', greatest(
 -- not an invitation to erase the old redirect or fabricate its destination.
 CREATE TABLE port.ref_successor(old_id bigint PRIMARY KEY, new_id bigint NOT NULL);
 WITH RECURSIVE walk(old_id, new_id, path) AS (
-    SELECT ref_id, (meta->>'superseded_by')::bigint, ARRAY[ref_id]
-    FROM port.thing_source WHERE nullif(meta->>'superseded_by', '') IS NOT NULL
+    SELECT ref_id, port.successor_id(meta), ARRAY[ref_id]
+    FROM port.thing_source WHERE port.successor_id(meta) IS NOT NULL
     UNION ALL
-    SELECT w.old_id, (r.meta->>'superseded_by')::bigint, w.path || w.new_id
+    SELECT w.old_id, port.successor_id(r.meta), w.path || w.new_id
     FROM walk w JOIN port.thing_source r ON r.ref_id = w.new_id
-    WHERE nullif(r.meta->>'superseded_by', '') IS NOT NULL AND NOT w.new_id = ANY(w.path)
+    WHERE port.successor_id(r.meta) IS NOT NULL AND NOT w.new_id = ANY(w.path)
 )
 INSERT INTO port.ref_successor(old_id, new_id)
 SELECT w.old_id, w.new_id FROM walk w JOIN port.thing_source r ON r.ref_id = w.new_id
-WHERE nullif(r.meta->>'superseded_by', '') IS NULL;
+WHERE port.successor_id(r.meta) IS NULL;
 
 -- Only content audit contributes an edit clock. updated_at alone can describe
 -- refresh/state maintenance; comments, tags and attention are not content edits.
@@ -122,7 +122,7 @@ WHERE h.target_kind = 'ref' AND h.prev_state ? 'title'
   AND NOT EXISTS (SELECT 1 FROM public.refs r WHERE r.ref_id = h.target_id);
 -- port:check redirects
 SELECT ref_id FROM port.thing_source r LEFT JOIN port.ref_successor s ON s.old_id = r.ref_id
-WHERE nullif(r.meta->>'superseded_by', '') IS NOT NULL AND s.new_id IS NULL;
+WHERE port.successor_id(r.meta) IS NOT NULL AND s.new_id IS NULL;
 -- port:check body_fields_collision
 SELECT r.ref_id FROM port.thing_source r JOIN port.body b USING(ref_id)
 WHERE b.fields IS NOT NULL AND r.meta ? 'body_fields';

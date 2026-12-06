@@ -65,8 +65,15 @@ CREATE FUNCTION port.state_keys() RETURNS text[] LANGUAGE sql IMMUTABLE AS $$
         'oa_requeued', 'conflict_search_claimed_at', 'tagline_claimed_at',
         'last_relax', 'last_electronic', 'last_tc', 'claim_review_required']::text[]
 $$;
+-- A successor is written as a record number or as a handle (a type code and
+-- the number). Any other value is a remark about the retirement, not an
+-- address: it names no successor and stays in data.
+CREATE FUNCTION port.successor_id(meta jsonb) RETURNS bigint LANGUAGE sql IMMUTABLE AS $$
+    SELECT substring(meta->>'superseded_by' FROM '^[a-z]{0,4}([0-9]{1,18})$')::bigint
+$$;
 CREATE FUNCTION port.ref_data(meta jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $$
-    SELECT nullif(meta - port.state_keys() - ARRAY['superseded_by'], '{}'::jsonb)
+    SELECT nullif(meta - port.state_keys() - CASE WHEN port.successor_id(meta) IS NULL
+        THEN '{}'::text[] ELSE ARRAY['superseded_by'] END, '{}'::jsonb)
 $$;
 CREATE FUNCTION port.chunk_data(meta jsonb, blocks bigint[], sections text[], first_page integer, last_page integer)
 RETURNS jsonb LANGUAGE sql IMMUTABLE AS $$

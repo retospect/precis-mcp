@@ -827,3 +827,32 @@ def test_status_is_read_only_before_and_after_a_run(old_database: str) -> None:
     assert all(row.rows_written is not None and row.rows_written >= 0 for row in done)
     assert all(len(row.checksum) == 64 for row in done)
     assert _snapshot(old_database, ("public", "core", "port")) == before
+
+
+def test_a_successor_written_as_a_handle_is_followed_and_a_remark_stays_in_data(
+    old_database: str,
+) -> None:
+    with _connect(old_database) as connection, connection.transaction():
+        connection.execute(
+            'UPDATE refs SET meta = \'{"superseded_by":"me1101"}\' WHERE ref_id = 1106'
+        )
+        connection.execute(
+            "INSERT INTO refs (ref_id, kind, title, meta, retired_at, created_at, updated_at) VALUES "
+            "(1108, 'memory', 'By number', '{\"superseded_by\":\"1101\"}', '2026-02-01T00:00:00Z', "
+            "'2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'), "
+            "(1109, 'memory', 'With a remark', '{\"superseded_by\":\"empty cohort\"}', "
+            "'2026-02-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
+        )
+
+    _run(old_database)
+
+    with _connect(old_database) as connection:
+        rows = connection.execute(
+            "SELECT id, replaced_by, data->>'superseded_by' FROM core.record "
+            "WHERE id IN (1106, 1108, 1109) ORDER BY id"
+        ).fetchall()
+    assert [tuple(row) for row in rows] == [
+        (1106, 1101, None),
+        (1108, 1101, None),
+        (1109, None, "empty cohort"),
+    ]
