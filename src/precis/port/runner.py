@@ -16,6 +16,8 @@ from typing import Any
 import psycopg
 from psycopg.conninfo import make_conninfo
 
+from precis.utils.db import with_tcp_keepalive
+
 MIN_VECTOR_VERSION = (0, 8, 0)
 OLD_MIGRATION = "0386_finding_derived_from_regrounding"
 _LOCK = 0x50524543504F5254
@@ -94,8 +96,9 @@ def _read_steps(directory: Any) -> list[Step]:
                 report,
             )
         )
-    if not steps or [s.step for s in steps] != list(range(1, len(steps) + 1)):
-        raise PortError("Install consecutively numbered copy SQL files starting at 01.")
+    numbers = [s.step for s in steps]
+    if not steps or numbers[0] != 1 or len(set(numbers)) != len(numbers):
+        raise PortError("Install uniquely numbered copy SQL files starting at 01.")
     return steps
 
 
@@ -116,7 +119,7 @@ class Runner:
     def _connection(self, address: str) -> Iterator[psycopg.Connection[Any]]:
         try:
             with psycopg.connect(
-                make_conninfo(address, options=_OPTIONS),
+                with_tcp_keepalive(make_conninfo(address, options=_OPTIONS)),
                 autocommit=True,
                 connect_timeout=10,
             ) as connection:
@@ -250,7 +253,7 @@ class Runner:
             statuses = self._check(connection)
             pending = [s for s in statuses if s.finished is None]
             if step is not None and pending and pending[0].step != step:
-                if statuses[step - 1].finished is None:
+                if next(s for s in statuses if s.step == step).finished is None:
                     raise PortError(
                         f"Run step {pending[0].step:02d} before step {step:02d}."
                     )
@@ -277,7 +280,7 @@ class Runner:
             applied = []
             for status in selected:
                 self._check(connection)
-                source = self.steps[status.step - 1]
+                source = next(s for s in self.steps if s.step == status.step)
                 try:
                     with connection.transaction():
                         connection.execute(
@@ -317,5 +320,7 @@ class Runner:
                     ) from error
                 for label, amount in reports:
                     print(f"{source.step:02d} {label}: {amount}")
-                applied.append(self._status(connection)[source.step - 1])
+                applied.append(
+                    next(s for s in self._status(connection) if s.step == source.step)
+                )
             return applied

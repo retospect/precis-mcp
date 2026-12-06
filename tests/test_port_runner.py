@@ -5,10 +5,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -119,6 +120,77 @@ def test_step_checksums_distinguish_the_exact_lf_and_crlf_file_bytes(
         assert step.checksum == hashlib.sha256(content).hexdigest()
         checksums.append(step.checksum)
     assert checksums[0] != checksums[1]
+
+
+def _step_file(directory: Path, number: int, name: str = "example") -> None:
+    (directory / f"{number:02d}_{name}.sql").write_text(
+        f"SELECT {number};\n-- port:check empty\nSELECT 1 WHERE false;\n"
+        "-- port:report\nSELECT 'rows', 0;\n",
+        encoding="utf-8",
+    )
+
+
+def test_missing_step_numbers_are_allowed_and_present_steps_keep_number_order(
+    tmp_path: Path,
+) -> None:
+    for number in (10, 7, 1, 3):
+        _step_file(tmp_path, number)
+    assert [s.step for s in Runner(sql_dir=tmp_path).steps] == [1, 3, 7, 10]
+
+
+def test_two_files_cannot_claim_the_same_step_number(tmp_path: Path) -> None:
+    _step_file(tmp_path, 1)
+    _step_file(tmp_path, 1, "duplicate")
+    with pytest.raises(PortError, match="uniquely numbered"):
+        Runner(sql_dir=tmp_path)
+
+
+def test_sparse_step_numbers_run_resume_and_enforce_the_pending_predecessor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mcp_dispatch_pg.migrate import Runner as CoreRunner
+
+    for number in (1, 7, 10):
+        _step_file(tmp_path, number)
+    runner = Runner(sql_dir=tmp_path)
+    finished_steps = {1}
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+
+    def statuses(connection: Any) -> list[StepStatus]:
+        return [
+            StepStatus(s.step, s.name, s.checksum, now, now, 0)
+            if s.step in finished_steps
+            else StepStatus(s.step, s.name, s.checksum)
+            for s in runner.steps
+        ]
+
+    connection = MagicMock()
+    connection.transaction.side_effect = nullcontext
+
+    def execute(query: str, params: Any = None, **kwargs: Any) -> MagicMock:
+        cursor = MagicMock()
+        cursor.statusmessage = "SELECT 1"
+        cursor.nextset.return_value = False
+        cursor.fetchone.return_value = (
+            (True,) if "pg_try_advisory_lock" in query else None
+        )
+        cursor.fetchall.return_value = [("rows", 0)]
+        cursor.fetchmany.return_value = []
+        if query.startswith("UPDATE port.step"):
+            finished_steps.add(params[1])
+        return cursor
+
+    connection.execute.side_effect = execute
+    monkeypatch.setattr(runner, "_connection", lambda address: nullcontext(connection))
+    monkeypatch.setattr(runner, "_check", statuses)
+    monkeypatch.setattr(runner, "_status", statuses)
+    monkeypatch.setattr(runner, "_exclusive", lambda connection: None)
+    monkeypatch.setattr(CoreRunner, "migrate", lambda *args, **kwargs: None)
+    with pytest.raises(PortError, match="Run step 07 before step 10"):
+        runner.run("dbname=test_database", step=10)
+    assert [s.step for s in runner.run("dbname=test_database", step=7)] == [7]
+    assert runner.run("dbname=test_database", step=7) == []
+    assert [s.step for s in runner.run("dbname=test_database")] == [10]
 
 
 def test_a_failed_check_lists_at_most_ten_affected_rows_and_rolls_back(

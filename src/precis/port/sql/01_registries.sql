@@ -2,7 +2,8 @@
 LOCK TABLE public.refs, public.chunks, public.actors, public.kinds,
     public.chunk_kinds, public.relations, public.embedders, public.providers,
     public.revisions, public.reviews, public.ref_events, public.chunk_events,
-    public.links, public.ref_tags, public.chunk_tags IN SHARE MODE;
+    public.links, public.ref_tags, public.chunk_tags, public.chunk_corrections,
+    public.summarizers, public.chunk_summaries IN SHARE MODE;
 CREATE TABLE port.type_map (
     source text NOT NULL,
     old_type text NOT NULL,
@@ -92,13 +93,18 @@ WITH names(slug) AS (
     UNION SELECT port.author(prev_state->'meta', prev_state->>'set_by') FROM public.revisions
     UNION SELECT prev_state->'meta'->>'edited_by' FROM public.revisions
     UNION SELECT writer->>'actor' FROM public.revisions
+    UNION SELECT port.identity(writer) FROM public.revisions
     UNION SELECT act->>'actor' FROM public.revisions r CROSS JOIN LATERAL jsonb_array_elements(r.trust_acts) act
     UNION SELECT actor FROM public.reviews
     UNION SELECT source FROM public.ref_events
+    UNION SELECT created_by FROM public.chunk_corrections
+    UNION SELECT 'legacy.summarizer:' || name FROM public.summarizers
+    UNION SELECT 'legacy.summarizer:' || summarizer FROM public.chunk_summaries
     UNION SELECT source->>'actor' FROM public.chunk_events
     UNION SELECT source->>'authored_by' FROM public.chunk_events
     UNION SELECT port.identity(source->'filed_by') FROM public.chunk_events
     UNION SELECT port.author(source, NULL) FROM public.chunk_events
+    UNION SELECT port.identity(source->'writer') FROM public.chunk_events
     UNION SELECT set_by FROM public.links
     UNION SELECT set_by FROM public.ref_tags
     UNION SELECT set_by FROM public.chunk_tags

@@ -2,7 +2,7 @@
 
 Each numbered SQL resource owns its inserts, validation and count report.
 The runner commits a step and its checksum together; it never invokes a
-content writer, emits events or schedules derived work. Source tables stay
+content writer, generates audit events or schedules derived work. Source tables stay
 untouched so a stopped installation can inspect or restart the copy.
 
 ``port.piece`` distinguishes records, bodies folded into things, cards
@@ -37,6 +37,25 @@ The source-column disposition is in ``docs/reference/port-copy.md``.
 Sequence allocation is intentionally monotonic, including excluded ids and
 the old sequences' high water marks. PostgreSQL sequence increments survive
 rollback; a failed step can leave harmless gaps, but no copied rows or
-completed ledger entry. Blobs and module columns remain in the source for
-the later attachment and module steps; their absence here is provisional.
+completed ledger entry. Installed numbers may have gaps; ordering and resume
+use installed file identities rather than list positions.
+
+Logs retain legacy namespaces and point to saved versions rather than copy
+snapshot text into events. Blobs are content-addressed, with image dimensions
+on their owner and external PDF paths retained without filesystem access.
+Attachments change the owner's content hash before derived rows are copied.
+
+A matching legacy text stamp certifies a derived row only when the mapped
+record still holds that text. Otherwise a 32-byte zero ``of_hash`` explicitly
+marks unknown provenance as stale; cards and unstamped title/claim vectors
+cannot certify their original input. Retired/version records receive no
+derived rows. Vector routing stages only narrow metadata, builds partitions
+per type, and reports index calls for the operator after loading. Types whose
+slugs the partition writer refuses keep the shared partition.
+
+State uses module-prefixed keys. Folded attention counters add and clocks take
+maxima; the old focused reader split and quantity spellings remain available
+as state. Numeric arrays accept unitless numbers, while terms retain full
+quantity strings. No step schedules work. Source-column dispositions and
+the exact keys and stale marker live in ``COLUMNS.md`` beside this module.
 """

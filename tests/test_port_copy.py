@@ -635,7 +635,10 @@ def test_cards_are_deferred_to_summaries_and_are_mapped_to_their_thing(
     assert not _rows(
         old_database, "SELECT id FROM core.record WHERE text = 'Paper card'"
     )
-    assert not _rows(old_database, "SELECT record FROM core.summary")
+    assert _rows(
+        old_database,
+        "SELECT record FROM core.summary WHERE record = 1100 AND kind = 'card_combined'",
+    ) == [{"record": 1100}]
 
 
 def test_every_piece_is_mapped_once_and_every_record_has_valid_references_and_hash(

@@ -88,6 +88,8 @@ bypass.
 `precis port check|run|status` drives numbered, checksummed SQL transactions;
 the `port` schema records progress and maps old piece, link and tag ids.
 The source tables stay untouched. This command does not switch existing readers or writers.
+Later steps attach logs and blobs, then copy derived results and module
+state without scheduling work; vector index calls are reported for later use.
 Column dispositions and copy checks are in [port copy](reference/port-copy.md).
 
 `get {"path": "schema/get"}` browses the deployed public catalog. Relation definitions
