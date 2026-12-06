@@ -22,6 +22,8 @@ legacy record ids. Existing namespace id collisions refuse rather than move
 either identity. Registries insert absent keys and record differing columns
 in ``port.registry_kept``. Namespace records and their migration-created work
 and events remain intact; copy checks compare against that initial baseline.
+After module migrations, the copy's connection applies the explicit service
+grants from ``precis.modules`` so separate service logins can use core and job.
 
 ``port.piece`` distinguishes records, bodies folded into things, cards
 awaiting summaries, aliases to surviving content, and exclusions.

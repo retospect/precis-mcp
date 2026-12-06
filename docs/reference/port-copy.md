@@ -8,6 +8,12 @@ target because content migrations allocate namespace records. Preinstalled
 namespace ids must not overlap legacy thing or piece ids; a collision refuses
 with a restore instruction rather than changing either identity.
 
+After the copy's module migrations and after every `precis migrate` on the
+new layout, `precis.modules.grant_service_roles` grants `agent_rw` schema usage,
+table reads and writes, and sequence usage, reads and updates on `core` and
+`job`; `agent_ro` receives schema usage and table and sequence reads.
+An installation whose service logs in as the owner needs nothing.
+
 Step 01 stages the old registry definitions and inserts only absent keys in
 `core.type`, `core.link_type`, `core.actor`, `core.provider` and `core.embedder`.
 Existing rows remain unchanged; `port.registry_kept` records each differing

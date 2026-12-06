@@ -21,8 +21,8 @@ from precis.port.runner import (
     PortError,
     Runner,
     StepStatus,
-    _conninfo,
     _server_diagnostics,
+    conninfo,
 )
 
 
@@ -407,12 +407,10 @@ def test_the_copy_adds_its_time_limits_and_keeps_the_options_the_operator_gave()
 ):
     from psycopg.conninfo import conninfo_to_dict
 
-    plain = str(conninfo_to_dict(_conninfo("dbname=old"))["options"])
+    plain = str(conninfo_to_dict(conninfo("dbname=old"))["options"])
     assert "statement_timeout" in plain and "lock_timeout" in plain
     given = str(
-        conninfo_to_dict(_conninfo("dbname=old options='-c role=owner_role'"))[
-            "options"
-        ]
+        conninfo_to_dict(conninfo("dbname=old options='-c role=owner_role'"))["options"]
     )
     assert given.startswith(plain)
     assert given.endswith("-c role=owner_role")

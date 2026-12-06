@@ -1,12 +1,28 @@
-"""Ordered host migrations, with lazy imports for fixture-specific subsets."""
+"""Ordered host migrations and explicit grants for their service roles.
+
+Grants run after each copy or migrate, covering newly installed tables without
+changing owner-specific defaults. Only schemas named in grants.sql participate.
+Lazy module imports preserve fixture-specific subsets.
+"""
 
 from __future__ import annotations
 
 from collections.abc import Collection
+from importlib.resources import files
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from typing import Any
+
     from mcp_dispatch_pg import Module
+    from psycopg import Connection
+
+
+def grant_service_roles(connection: Connection[Any]) -> None:
+    """Apply packaged service grants in the caller's connection and transaction."""
+    connection.execute(
+        files("precis").joinpath("grants.sql").read_text(encoding="utf-8")
+    )
 
 
 def host_modules(*, only: Collection[str] | None = None) -> list[Module]:

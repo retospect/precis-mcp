@@ -91,6 +91,8 @@ The source tables stay untouched. This command does not switch existing readers 
 Later steps attach logs and blobs, then copy derived results and module
 state without scheduling work; vector index calls are reported for later use.
 Column dispositions and copy checks are in [port copy](reference/port-copy.md).
+Once `core.record` exists, `precis migrate` advances dispatch and host modules
+after the old migrations. Both paths refresh the service grants on `core` and `job`.
 
 `precis.content` registers memory and its graph vocabulary with dispatch's
 migration runner, and binds request identities and the installation embedder to

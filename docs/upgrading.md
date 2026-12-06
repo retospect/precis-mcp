@@ -162,6 +162,10 @@ check` refuses any other role and any other connected session. A read-only
 monitoring session may stay connected when its role is named with
 `--ignore-role`.
 
+The service grants step grants only to `agent_rw` and `agent_ro`.
+If your service uses other role names, apply the same grants by hand using
+`src/precis/grants.sql` as the source.
+
 The `pcb` and `se` tables are not copied into the new layout. Export every
 design to files first, including retired designs. The export commands are
 `precis pcb export-files --root DIR` and
@@ -169,6 +173,21 @@ design to files first, including retired designs. The export commands are
 and `precis-se` 0.2.0, which install beside `precis-mcp` 9.0.1; released
 0.1.0 has neither. Both read the database and write only files. Review
 their reports for incomplete exports before proceeding.
+
+After a design moves from the database to documents, some of its checklist
+verdicts show as stale once: every verdict on the whole board (no anchor) and
+every verdict that used the mechanical environment (`pcb:mech-env`). Nothing
+about the board changed. The fingerprint those verdicts were stamped with
+included numbers the database gave its rows, and documents do not carry them.
+Run `pcb_review` on the design to refresh the machine verdicts; a verdict a
+person gave on the whole board or on the mechanical environment needs that
+person to look once. Verdicts anchored to a part or a net are not affected.
+From the move on, both fingerprints are computed from the design's documents
+alone, so a later change of store does not repeat this.
+
+Listing for an operator (from the verdict records alone): target is a pcb
+design and `anchors` is empty, or `pcb:mech-env` is among the keys of
+`inputs`.
 
 `precis-pcb` 0.2.0 adds the exporter and the files; the kind `pcb` it
 serves still reads and writes the database, as 0.1.0 does.

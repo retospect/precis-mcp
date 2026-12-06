@@ -4,6 +4,8 @@ Forward-only numbered SQL migrations live in
 ``precis/migrations/``. The :class:`precis.store.Migrator` computes
 the pending set, this module's ``run`` applies (or just reports)
 them.
+Once ``core.record`` exists, the same command advances dispatch and host
+modules, then refreshes their service grants. It never bootstraps that layout.
 """
 
 from __future__ import annotations
@@ -51,7 +53,14 @@ def run(args: argparse.Namespace) -> None:
     entry-point group. Plugin failures are logged, not raised —
     one broken plugin must not block ``precis migrate``.
     """
+    import psycopg
+    from psycopg.conninfo import make_conninfo
+
+    from precis.modules import grant_service_roles, host_modules
+    from precis.port.runner import Runner as PortRunner
+    from precis.port.runner import conninfo
     from precis.store.migrate import packaged_migrator
+    from precis.store.ownership import owner_refusal
 
     dsn = resolve_dsn(getattr(args, "database_url", None))
 
@@ -62,36 +71,57 @@ def run(args: argparse.Namespace) -> None:
     # "pending" means one thing everywhere.
     m = packaged_migrator(dsn, use_baseline=not getattr(args, "from_scratch", False))
     pending = m.pending()
-    if args.dry_run:
-        if not pending:
-            print("migrate: nothing to apply")
+
+    target = with_tcp_keepalive(make_conninfo(conninfo(dsn), connect_timeout=15))
+    with psycopg.connect(target, autocommit=True, connect_timeout=15) as connection:
+        has_core = PortRunner._exists(connection, "core.record")
+        # Check even when only module migrations or renewed grants are needed.
+        if not args.dry_run and (pending or has_core):
+            refusal = owner_refusal(
+                connection, "public._migrations", purpose="precis migrate"
+            )
+            if refusal is not None:
+                raise SystemExit(f"migrate: {refusal} Nothing was applied.")
+
+        if has_core:
+            from mcp_dispatch_pg.migrate import Runner as CoreRunner
+
+            modules = CoreRunner(host_modules())
+
+        if args.dry_run:
+            module_pending = (
+                [s.migration for s in modules.status(target) if not s.applied]
+                if has_core
+                else []
+            )
+            if not pending and not module_pending:
+                print("migrate: nothing to apply")
+                return
+            if pending:
+                print(f"migrate: would apply {len(pending)} migration(s):")
+                for plugin, version in pending:
+                    print(f"  - {plugin}/{version}")
+            for migration in module_pending:
+                print(
+                    f"migration {migration.module}/{migration.version:04d}_{migration.name}: pending"
+                )
             return
-        print(f"migrate: would apply {len(pending)} migration(s):")
-        for plugin, version in pending:
-            print(f"  - {plugin}/{version}")
-        return
 
-    if not pending:
-        print("migrate: nothing to apply")
-        return
+        if pending:
+            applied = m.apply_all()
+            print(f"migrate: applied {len(applied)} migration(s):")
+            for plugin, version in applied:
+                print(f"  - {plugin}/{version}")
+        else:
+            print("migrate: nothing to apply")
 
-    # Migrations are DDL: the owner DSN only (db-own). Refuse up front rather
-    # than half-way through the first CREATE/ALTER with "must be owner".
-    import psycopg
-
-    from precis.store.ownership import owner_refusal
-
-    with psycopg.connect(
-        with_tcp_keepalive(dsn), autocommit=True, connect_timeout=15
-    ) as probe:
-        refusal = owner_refusal(probe, "public._migrations", purpose="precis migrate")
-    if refusal is not None:
-        raise SystemExit(f"migrate: {refusal} Nothing was applied.")
-
-    applied = m.apply_all()
-    print(f"migrate: applied {len(applied)} migration(s):")
-    for plugin, version in applied:
-        print(f"  - {plugin}/{version}")
+        if has_core:
+            for migration in modules.migrate(target):
+                print(
+                    f"migration {migration.module}/{migration.version:04d}_{migration.name}: applied"
+                )
+            grant_service_roles(connection)
+            print("migrate: service roles granted on core, job")
 
 
 __all__ = ["add_parser", "run"]

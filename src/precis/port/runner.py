@@ -16,7 +16,7 @@ from typing import Any
 import psycopg
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
-from precis.modules import host_modules
+from precis.modules import grant_service_roles, host_modules
 from precis.utils.db import with_tcp_keepalive
 
 MIN_VECTOR_VERSION = (0, 8, 0)
@@ -30,7 +30,7 @@ _OPTIONS = "-c statement_timeout=3600000 -c lock_timeout=5000 -c idle_in_transac
 _SESSION_SETTLE = 5.0
 
 
-def _conninfo(address: str) -> str:
+def conninfo(address: str) -> str:
     """Add the copy's time limits; options the operator gave follow and win.
 
     An operator who connects as a superuser names the owner role there
@@ -155,7 +155,7 @@ class Runner:
     def _connection(self, address: str) -> Iterator[psycopg.Connection[Any]]:
         try:
             with psycopg.connect(
-                with_tcp_keepalive(_conninfo(address)),
+                with_tcp_keepalive(conninfo(address)),
                 autocommit=True,
                 connect_timeout=10,
             ) as connection:
@@ -220,7 +220,7 @@ class Runner:
             try:
                 migrations = CoreRunner(host_modules()).status(
                     with_tcp_keepalive(
-                        make_conninfo(_conninfo(address), connect_timeout=10)
+                        make_conninfo(conninfo(address), connect_timeout=10)
                     )
                 )
             except MigrationError as error:
@@ -385,7 +385,7 @@ class Runner:
 
             try:
                 target = with_tcp_keepalive(
-                    make_conninfo(_conninfo(address), connect_timeout=10)
+                    make_conninfo(conninfo(address), connect_timeout=10)
                 )
                 # Namespace migrations allocate records; their ids must not take
                 # any legacy address that the copy promises to preserve.
@@ -401,6 +401,7 @@ class Runner:
                         "coalesce((SELECT max(chunk_id) FROM public.chunks), 0), 1), true)"
                     )
                 CoreRunner(host_modules()).migrate(target)
+                grant_service_roles(connection)
             except MigrationError as error:
                 raise PortError(f"Core migrations refused the copy: {error}") from error
             self._check(connection)
