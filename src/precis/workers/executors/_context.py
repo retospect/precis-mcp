@@ -119,6 +119,12 @@ class DispatchContext:
     #: a poison-guard terminal write. Never inferred from claim-time meta.
     completion_stamped: bool = False
 
+    #: The host object of the job's kind (documents, catalogue, jobs or
+    #: models), when the kind has one: what a job type calls instead of
+    #: the store. Set by the service that builds the context; ``None``
+    #: where there is none. The executors never read it.
+    host: Any = None
+
     def spawn_child(
         self,
         job_type: str,
