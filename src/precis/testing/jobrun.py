@@ -17,7 +17,9 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 from precis import jobrun as api
+from precis.modules import host_modules
 from precis.testing.db import PG_TEST_DSN
+from precis.utils.db import with_tcp_keepalive
 
 
 def seed_run_fields(
@@ -142,11 +144,12 @@ class _Database:
     def connect(self, *, lock_timeout: int = 1000) -> Iterator[psycopg.Connection[Any]]:
         # Every writer is exercised with no application schema on search_path.
         with psycopg.connect(
-            self.address,
+            with_tcp_keepalive(self.address),
             options=(
                 "-csearch_path=pg_catalog -cstatement_timeout=10000 "
                 f"-clock_timeout={lock_timeout}"
             ),
+            connect_timeout=5,
         ) as connection:
             yield connection
 
@@ -158,8 +161,11 @@ def job_database() -> Iterator[_Database]:
     database = "precis_test_jobrun_" + uuid.uuid4().hex
     try:
         admin = psycopg.connect(
-            make_conninfo(address, dbname="postgres", connect_timeout=2),
+            with_tcp_keepalive(
+                make_conninfo(address, dbname="postgres", connect_timeout=2)
+            ),
             autocommit=True,
+            connect_timeout=2,
         )
     except psycopg.OperationalError:
         pytest.skip(
@@ -172,8 +178,10 @@ def job_database() -> Iterator[_Database]:
             )
         )
         try:
-            scratch = make_conninfo(address, dbname=database, connect_timeout=2)
-            applied = Runner([api.MODULE]).migrate(scratch)
+            scratch = with_tcp_keepalive(
+                make_conninfo(address, dbname=database, connect_timeout=2)
+            )
+            applied = Runner(host_modules(only=("job",))).migrate(scratch)
             result = _Database(scratch, tuple(m.module for m in applied))
             with result.connect() as connection:
                 connection.execute(

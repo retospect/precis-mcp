@@ -3,20 +3,6 @@
 LOCK TABLE public.tags, public.ref_tags, public.chunk_tags,
     public.tag_embeddings, public.refs, public.chunks IN SHARE MODE;
 
-CREATE VIEW port.tag_source AS
-SELECT 'tag'::text AS source, t.tag_id AS old_id,
-    CASE WHEN namespace IN ('OPEN', 'FLAG') THEN value ELSE namespace || ':' || value END COLLATE "C" AS name,
-    created_at FROM public.tags t
-UNION ALL
--- An embedding can outlive its tags row. Its tag identity is still kept;
--- vector, embedder, version and freshness belong to the derived-row copy.
-SELECT 'embedding', NULL::bigint,
-    CASE WHEN namespace IN ('OPEN', 'FLAG') THEN value ELSE namespace || ':' || value END,
-    embedded_at FROM public.tag_embeddings
-UNION ALL
-SELECT 'priority', NULL::bigint, 'PRIO:' || prio, min(created_at)
-FROM public.refs WHERE kind IN ('todo', 'gripe', 'quest') AND prio IS NOT NULL GROUP BY prio;
-
 CREATE TABLE port.tag_name (
     name text COLLATE "C" PRIMARY KEY,
     namespace text NOT NULL,
@@ -37,14 +23,19 @@ CREATE TABLE port.tag_namespace (
     created_at timestamptz NOT NULL
 );
 INSERT INTO port.tag_namespace(namespace, new_id, single, created_at)
-SELECT namespace, nextval('core.record_id_seq'),
-    namespace IN ('STATUS', 'PRIO', 'alert-state'), min(created_at)
-FROM port.tag_name WHERE namespace <> '' GROUP BY namespace ORDER BY namespace;
+SELECT n.namespace, coalesce(a.record, nextval('core.record_id_seq')),
+    CASE WHEN a.record IS NULL THEN n.namespace IN ('STATUS', 'PRIO', 'alert-state')
+         ELSE coalesce(r.data->'single' = 'true'::jsonb, false) END, n.created_at
+FROM (SELECT namespace, min(created_at) AS created_at
+    FROM port.tag_name WHERE namespace <> '' GROUP BY namespace) n
+LEFT JOIN core.alias a ON a.scheme = 'tag' AND a.value = n.namespace || ':'
+LEFT JOIN core.record r ON r.id = a.record ORDER BY n.namespace;
 
 INSERT INTO core.record(id, type, title, data, hash, created_at, created_by)
 SELECT new_id, 'tag', namespace, jsonb_build_object('single', single),
     core._record_hash('tag', namespace, NULL, jsonb_build_object('single', single), NULL),
-    created_at, 'unknown' FROM port.tag_namespace;
+    created_at, 'unknown' FROM port.tag_namespace n
+WHERE NOT EXISTS (SELECT 1 FROM core.record r WHERE r.id = n.new_id);
 INSERT INTO core.record(id, type, parent, title, hash, created_at, created_by)
 SELECT t.new_id, 'tag', n.new_id, t.title,
     core._record_hash('tag', t.title, NULL, NULL, NULL), t.created_at, 'unknown'
@@ -137,7 +128,9 @@ WHERE e.n IS DISTINCT FROM a.n;
 -- port:check tag_record_counts
 SELECT 1 WHERE (SELECT count(*) FROM core.record r WHERE r.type = 'tag' AND NOT r.version) <>
     (SELECT count(*) FROM port.thing_source WHERE kind = 'tag') +
-    (SELECT count(*) FROM port.tag_name) + (SELECT count(*) FROM port.tag_namespace);
+    (SELECT count(*) FROM port.tag_name) + (SELECT count(*) FROM port.tag_namespace) +
+    (SELECT count(*) FROM port.initial_record i WHERE NOT EXISTS (
+        SELECT 1 FROM port.tag_namespace n WHERE n.new_id = i.id));
 -- port:check copied_values
 SELECT * FROM port.tagging_expected EXCEPT SELECT record, tag, namespace, single, set_by, created_at, expires_at FROM core.tagging;
 -- port:check pointers
@@ -161,7 +154,7 @@ OR r.title IS DISTINCT FROM n.title OR r.parent IS DISTINCT FROM ns.new_id;
 SELECT n.namespace FROM port.tag_namespace n JOIN core.record r ON r.id = n.new_id
 WHERE r.type <> 'tag' OR r.root IS NOT NULL OR r.parent IS NOT NULL OR r.version
 OR r.retired_at IS NOT NULL OR r.title IS DISTINCT FROM n.namespace
-OR r.data IS DISTINCT FROM jsonb_build_object('single', n.single);
+OR coalesce(r.data->'single' = 'true'::jsonb, false) IS DISTINCT FROM n.single;
 -- port:check aliases
 SELECT e.value FROM port.tag_alias_expected e LEFT JOIN core.alias a
 ON a.scheme = 'tag' AND a.value = e.value AND a.record = e.record WHERE a.record IS NULL
@@ -176,7 +169,7 @@ SELECT id FROM core.record WHERE type = 'tag' AND hash IS DISTINCT FROM core._re
 -- port:check sequence_floor
 SELECT 1 FROM core.record_id_seq WHERE last_value < (SELECT max(id) FROM core.record);
 -- port:check no_work_or_events
-SELECT record FROM core.work UNION ALL SELECT record FROM core.event;
+SELECT record FROM port.new_work UNION ALL SELECT record FROM port.new_event;
 -- port:report
 SELECT 'tag records ' || namespace, count(*) FROM port.tag_name GROUP BY namespace
 UNION ALL SELECT 'tag namespaces', count(*) FROM port.tag_namespace

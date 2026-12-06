@@ -5,6 +5,14 @@ The runner commits a step and its checksum together; it never invokes a
 content writer, generates audit events or schedules derived work. Source tables stay
 untouched so a stopped installation can inspect or restart the copy.
 
+Host modules own their registry definitions. Core is bootstrapped before
+reserving the legacy id range, then job and content migrations run before
+copying. The extra bootstrap prevents module-created namespaces from taking
+legacy record ids. Existing namespace id collisions refuse rather than move
+either identity. Registries insert absent keys and record differing columns
+in ``port.registry_kept``. Namespace records and their migration-created work
+and events remain intact; copy checks compare against that initial baseline.
+
 ``port.piece`` distinguishes records, bodies folded into things, cards
 awaiting summaries, redirects without surviving content, and exclusions.
 This avoids inventing lost text or treating a card as a second content row.

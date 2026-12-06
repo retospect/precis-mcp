@@ -85,7 +85,7 @@ GROUP BY o.record, k.key HAVING count(DISTINCT k.value) > 1;
 -- port:check record_hashes
 SELECT id FROM core.record WHERE hash IS DISTINCT FROM core._record_hash(type, title, text, data, blob);
 -- port:check no_work
-SELECT record FROM core.work;
+SELECT record FROM port.new_work;
 -- port:report
 SELECT 'blobs', count(*) FROM core.blob
 UNION ALL SELECT 'blob owners', count(DISTINCT record) FROM port.blob_owner

@@ -25,7 +25,9 @@ from psycopg.conninfo import make_conninfo
 
 from precis.content import MODULE, EmbedderAdapter
 from precis.embedder import MockEmbedder
+from precis.modules import host_modules
 from precis.testing import db
+from precis.utils.db import with_tcp_keepalive
 
 ACTOR = "content-test"
 FAKE_EMBEDDER = "content-test-8"
@@ -34,7 +36,7 @@ NAMESPACES = ("STATUS", "PRIO", "alert-state")
 
 def migration_bytes() -> Iterator[tuple[str, bytes]]:
     """Fingerprint actual package SQL bytes, including newly added files."""
-    for module in Runner([MODULE]).modules:
+    for module in Runner(host_modules(only=("precis_content",))).modules:
         for path in sorted(module.directory.iterdir(), key=lambda p: p.name):
             if path.name.endswith(".sql"):
                 yield f"{module.name}/{path.name}", path.read_bytes()
@@ -42,7 +44,9 @@ def migration_bytes() -> Iterator[tuple[str, bytes]]:
 
 def migrate(dsn: str) -> None:
     """Use the package runner, with the fixture's bounded connection setup."""
-    Runner([MODULE]).migrate(make_conninfo(dsn, connect_timeout=5))
+    Runner(host_modules(only=("precis_content",))).migrate(
+        with_tcp_keepalive(make_conninfo(dsn, connect_timeout=5))
+    )
 
 
 def reapply_module(connection: psycopg.Connection[Any]) -> None:
@@ -60,7 +64,9 @@ def prepare_template(dsn: str) -> None:
     Pending migrations need no rebuild; they are applied after legacy migrations.
     """
     try:
-        Runner([MODULE]).status(make_conninfo(dsn, connect_timeout=5))
+        Runner(host_modules(only=("precis_content",))).status(
+            with_tcp_keepalive(make_conninfo(dsn, connect_timeout=5))
+        )
     except MigrationError:
         db._drop_all_public_objects(dsn)
 
@@ -85,12 +91,12 @@ def content_connection() -> Iterator[psycopg.Connection[Any]]:
     """The store fixture's clone and reset, with core installed alongside it."""
     dsn = db._active_dsn()
     # A fresh_db test may have dropped core since session template setup.
-    with psycopg.connect(dsn, connect_timeout=5) as probe:
+    with psycopg.connect(with_tcp_keepalive(dsn), connect_timeout=5) as probe:
         row = probe.execute("SELECT to_regclass('core.record')").fetchone()
     if row == (None,):
         migrate(dsn)
         db._truncate_data_tables(dsn)
-    with psycopg.connect(dsn, connect_timeout=5) as connection:
+    with psycopg.connect(with_tcp_keepalive(dsn), connect_timeout=5) as connection:
         seed_namespaces(connection)
         connection.commit()
         try:
@@ -237,16 +243,16 @@ def copied_registry_rows(
         mapping = (
             "INSERT INTO port.link_type_map"
             + source.split("INSERT INTO port.link_type_map", 1)[1].split(
-                "-- Forward references", 1
+                "INSERT INTO pg_temp.port_link_type", 1
             )[0]
         )
         connection.execute(
             mapping.replace("port.link_type_map", "pg_temp.content_link_map")
         )
         query = (
-            "INSERT INTO core.link_type"
-            + source.split("INSERT INTO core.link_type", 1)[1].split(
-                "INSERT INTO core.embedder", 1
+            "INSERT INTO pg_temp.port_link_type"
+            + source.split("INSERT INTO pg_temp.port_link_type", 1)[1].split(
+                "SELECT port.keep_registry", 1
             )[0]
         )
         query = query.replace("port.link_type_map", "pg_temp.content_link_map")
@@ -263,7 +269,7 @@ def copied_registry_rows(
         query = (
             "WITH codes(slug, code) AS"
             + source.split("WITH codes(slug, code) AS", 1)[1].split(
-                "INSERT INTO port.type_map", 1
+                "SELECT port.keep_registry", 1
             )[0]
         )
         query = query.replace("port.code", "pg_temp.content_code")
@@ -274,7 +280,9 @@ def copied_registry_rows(
         )
     )
     connection.execute(
-        query.replace(f"INSERT INTO core.{kind}", f"INSERT INTO pg_temp.{table}")
+        query.replace(
+            f"INSERT INTO pg_temp.port_{kind}", f"INSERT INTO pg_temp.{table}"
+        )
     )
     return dict(
         connection.execute(

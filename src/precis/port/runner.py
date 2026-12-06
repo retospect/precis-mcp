@@ -16,6 +16,7 @@ from typing import Any
 import psycopg
 from psycopg.conninfo import make_conninfo
 
+from precis.modules import host_modules
 from precis.utils.db import with_tcp_keepalive
 
 MIN_VECTOR_VERSION = (0, 8, 0)
@@ -174,10 +175,36 @@ class Runner:
         return row is not None and row[0] is not None
 
     def status(self, address: str) -> list[StepStatus]:
-        """Read committed progress without creating schemas or acquiring a lock."""
+        """Read copy progress and pending module migrations without creating schemas."""
+        from mcp_dispatch_pg.migrate import MigrationError
+        from mcp_dispatch_pg.migrate import Runner as CoreRunner
+
         with self._connection(address) as connection, connection.transaction():
             connection.execute("SET TRANSACTION READ ONLY")
-            return self._status(connection)
+            statuses = self._status(connection)
+            try:
+                migrations = CoreRunner(host_modules()).status(
+                    with_tcp_keepalive(
+                        make_conninfo(address, options=_OPTIONS, connect_timeout=10)
+                    )
+                )
+            except MigrationError as error:
+                raise PortError(f"Core migrations refused the copy: {error}") from error
+            for pending in migrations:
+                if not pending.applied:
+                    migration = pending.migration
+                    print(
+                        f"migration {migration.module}/{migration.version:04d}_{migration.name}: pending"
+                    )
+            count = 0
+            if self._exists(connection, "port.registry_kept"):
+                row = connection.execute(
+                    "SELECT count(*) FROM port.registry_kept"
+                ).fetchone()
+                assert row is not None
+                count = row[0]
+            print(f"port: registry rows kept with differences: {count}")
+            return statuses
 
     @staticmethod
     def _exclusive(connection: psycopg.Connection[Any]) -> None:
@@ -226,9 +253,24 @@ class Runner:
             )
         statuses = self._status(connection)
         if statuses[0].finished is None and self._exists(connection, "core.record"):
-            if connection.execute("SELECT 1 FROM core.record LIMIT 1").fetchone():
+            if connection.execute(
+                "SELECT 1 FROM core.record r WHERE r.type <> 'tag' "
+                "OR r.root IS NOT NULL OR r.parent IS NOT NULL OR r.version "
+                "OR r.retired_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM core.alias a "
+                "WHERE a.record = r.id AND a.scheme = 'tag' "
+                "AND a.value IN ('STATUS:', 'PRIO:', 'alert-state:')) LIMIT 1"
+            ).fetchone():
                 raise PortError(
                     "core.record must be empty before step 01. Use an empty target schema or restore the pre-copy database."
+                )
+            if connection.execute(
+                "SELECT r.id FROM core.record r WHERE EXISTS "
+                "(SELECT 1 FROM public.refs t WHERE t.ref_id = r.id) OR EXISTS "
+                "(SELECT 1 FROM public.chunks c WHERE c.chunk_id = r.id) LIMIT 1"
+            ).fetchone():
+                raise PortError(
+                    "Module namespace ids overlap legacy ids. Restore a target whose "
+                    "namespace ids are outside the legacy range before retrying the copy."
                 )
         return statuses
 
@@ -264,9 +306,30 @@ class Runner:
             from mcp_dispatch_pg.migrate import Runner as CoreRunner
 
             try:
-                CoreRunner().migrate(
+                target = with_tcp_keepalive(
                     make_conninfo(address, options=_OPTIONS, connect_timeout=10)
                 )
+                # Namespace migrations allocate records; their ids must not take
+                # any legacy address that the copy promises to preserve.
+                if statuses[0].finished is None:
+                    if not self._exists(connection, "core.record"):
+                        CoreRunner().migrate(target)
+                    connection.execute(
+                        "SELECT setval('core.record_id_seq', greatest("
+                        "(SELECT last_value FROM core.record_id_seq), "
+                        "(SELECT last_value FROM public.refs_ref_id_seq), "
+                        "(SELECT last_value FROM public.chunks_chunk_id_seq), "
+                        "coalesce((SELECT max(ref_id) FROM public.refs), 0), "
+                        "coalesce((SELECT max(chunk_id) FROM public.chunks), 0), "
+                        "coalesce((SELECT greatest(max(old_chunk_id), max(new_chunk_id)) "
+                        "FROM public.chunk_supersede), 0), "
+                        "coalesce((SELECT max(target_id) FROM public.revisions "
+                        "WHERE target_kind = 'ref'), 0), "
+                        "coalesce((SELECT max((p->>'chunk_id')::bigint) FROM public.revisions r "
+                        "CROSS JOIN LATERAL jsonb_array_elements(coalesce("
+                        "nullif(r.prev_state->'chunks', 'null'::jsonb), '[]'::jsonb)) p), 0), 1), true)"
+                    )
+                CoreRunner(host_modules()).migrate(target)
             except MigrationError as error:
                 raise PortError(f"Core migrations refused the copy: {error}") from error
             self._check(connection)

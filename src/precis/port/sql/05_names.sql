@@ -67,7 +67,7 @@ SELECT scheme, value FROM core.alias WHERE scheme = '' OR strpos(scheme, ':') > 
 -- port:check counts_per_scheme
 WITH expected AS (SELECT scheme, count(DISTINCT value) AS n FROM port.name_source
     WHERE record IS NOT NULL GROUP BY scheme),
-actual AS (SELECT scheme, count(*) AS n FROM core.alias GROUP BY scheme)
+actual AS (SELECT scheme, count(*) AS n FROM core.alias WHERE record NOT IN (SELECT id FROM port.initial_record) GROUP BY scheme)
 SELECT coalesce(e.scheme, a.scheme) FROM expected e FULL JOIN actual a USING(scheme)
 WHERE e.n IS DISTINCT FROM a.n;
 -- port:check copied_values
@@ -78,9 +78,9 @@ WHERE n.record IS NOT NULL AND a.record IS NULL;
 SELECT a.scheme, a.value FROM core.alias a LEFT JOIN core.record r ON r.id = a.record
 WHERE r.id IS NULL OR r.version;
 -- port:check no_work_or_events
-SELECT record FROM core.work UNION ALL SELECT record FROM core.event;
+SELECT record FROM port.new_work UNION ALL SELECT record FROM port.new_event;
 -- port:report
-SELECT 'names ' || scheme, count(*) FROM core.alias GROUP BY scheme
+SELECT 'names ' || scheme, count(*) FROM core.alias WHERE record NOT IN (SELECT id FROM port.initial_record) GROUP BY scheme
 UNION ALL SELECT 'omitted names ' || scheme, count(*) FROM port.name_source
 WHERE record IS NULL GROUP BY scheme
 UNION ALL SELECT 'duplicate names ' || scheme, count(*) - count(DISTINCT value)

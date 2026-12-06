@@ -22,6 +22,8 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 import precis.docstore as api
+from precis.modules import host_modules
+from precis.utils.db import with_tcp_keepalive
 
 from .db import PG_TEST_DSN
 
@@ -38,7 +40,9 @@ def docstore_connection() -> Iterator[psycopg.Connection[Any]]:
     database = "precis_test_docstore_" + uuid.uuid4().hex
     admin_address = make_conninfo(address, dbname="postgres", connect_timeout=2)
     try:
-        admin = psycopg.connect(admin_address, autocommit=True)
+        admin = psycopg.connect(
+            with_tcp_keepalive(admin_address), autocommit=True, connect_timeout=2
+        )
     except psycopg.OperationalError:
         pytest.skip(
             "postgres unreachable; set MCP_DISPATCH_PG_TEST_URL or PRECIS_TEST_PG_URL to run document-store tests"
@@ -50,9 +54,11 @@ def docstore_connection() -> Iterator[psycopg.Connection[Any]]:
             )
         )
         try:
-            scratch = make_conninfo(address, dbname=database, connect_timeout=2)
-            Runner().migrate(scratch)
-            with psycopg.connect(scratch) as connection:
+            scratch = with_tcp_keepalive(
+                make_conninfo(address, dbname=database, connect_timeout=2)
+            )
+            Runner(host_modules(only=())).migrate(scratch)
+            with psycopg.connect(scratch, connect_timeout=2) as connection:
                 connection.execute(
                     "INSERT INTO core.actor (slug) VALUES ('writer'), ('editor')"
                 )

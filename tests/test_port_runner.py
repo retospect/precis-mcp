@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -244,3 +245,48 @@ def test_a_failed_check_lists_at_most_ten_affected_rows_and_rolls_back(
     assert "affected-9" in str(refused.value)
     assert "affected-10" not in str(refused.value)
     assert "Repair" in str(refused.value)
+
+
+def test_host_modules_keep_their_order_and_fixture_subsets_keep_their_layouts() -> None:
+    from mcp_dispatch_pg import Runner as CoreRunner
+
+    from precis.modules import host_modules
+
+    for subset, expected in (
+        (None, ["core", "job", "precis_content"]),
+        (("job",), ["core", "job"]),
+        (("precis_content",), ["core", "precis_content"]),
+        ((), ["core"]),
+    ):
+        assert [
+            module.name for module in CoreRunner(host_modules(only=subset)).modules
+        ] == expected
+
+
+def test_status_names_pending_module_files_and_counts_kept_registry_rows(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from mcp_dispatch_pg import Runner as CoreRunner
+
+    runner = Runner()
+    connection = MagicMock()
+    connection.transaction.side_effect = nullcontext
+    connection.execute.return_value.fetchone.return_value = (7,)
+    monkeypatch.setattr(runner, "_connection", lambda _: nullcontext(connection))
+    monkeypatch.setattr(runner, "_status", lambda _: [])
+    monkeypatch.setattr(runner, "_exists", lambda *args: True)
+    monkeypatch.setattr(
+        CoreRunner,
+        "status",
+        lambda *args: [
+            SimpleNamespace(
+                applied=False,
+                migration=SimpleNamespace(module="job", version=1, name="tables"),
+            )
+        ],
+    )
+    assert runner.status("dbname=test") == []
+    output = capsys.readouterr().out
+    assert "migration job/0001_tables: pending" in output
+    assert "registry rows kept with differences: 7" in output
+    connection.execute.assert_any_call("SET TRANSACTION READ ONLY")

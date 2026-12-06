@@ -1,5 +1,29 @@
 # Copying links, names and tags
 
+`precis.port.runner.Runner.run` installs dispatch core if absent, reserves
+the legacy id range, then applies `precis.modules.host_modules`: job followed
+by content, with core checked first by the package runner. All migrations
+finish before step 01. The bootstrap needs a separate runner call on a fresh
+target because content migrations allocate namespace records. Preinstalled
+namespace ids must not overlap legacy thing or piece ids; a collision refuses
+with a restore instruction rather than changing either identity.
+
+Step 01 stages the old registry definitions and inserts only absent keys in
+`core.type`, `core.link_type`, `core.actor`, `core.provider` and `core.embedder`.
+Existing rows remain unchanged; `port.registry_kept` records each differing
+registry, slug (embedder name) and sorted column list, including namespace
+differences. `precis port status` names pending core/module migrations and
+prints the count of kept rows with differences. Later content checks still
+refuse source data incompatible with the retained definitions.
+
+Piece slugs get `_piece` only when colliding with the copy's computed thing
+types. Module presence alone never causes a suffix. `port.piece_type.code`
+comes from the retained `core.type` row, so job summary/result use `js`/`jr`.
+Old job records and their pieces remain excluded. Step 06 reuses existing
+namespace aliases and their cardinality policy. Migration-created namespace
+records, work and events remain intact; copy counts and no-new-work/event
+checks exclude this initial baseline.
+
 The table accounts for every column of the old tables used by
 `src/precis/port/sql/04_links.sql`, `05_names.sql` and `06_tags.sql`.
 “Earlier” means the thing/piece copy; “later” means the owning attachment,
@@ -59,11 +83,11 @@ records are counted by scheme, including computed names.
 
 For tags, `OPEN` and `FLAG` values become the canonical name directly;
 other namespaces prepend `namespace:`. A bare name has no parent. The
-prefix before one colon is its namespace. `STATUS`, `PRIO` and
+prefix before one colon is its namespace. Newly copied `STATUS`, `PRIO` and
 `alert-state` are single-valued; all other namespaces are open, so a record
 keeps every value it carries on an axis such as `MATERIAL`. Malformed
 names (empty parts or additional colons) refuse with source names, because
-`core.tag_id` cannot produce them. Namespace data is exactly
+`core.tag_id` cannot produce them. New namespace data is exactly
 `{"single": boolean}`, and each namespace has a `tag:<namespace>:` alias.
 
 Tagging conflicts use priority-column rows first, then latest creation
@@ -83,6 +107,6 @@ symmetrical ordering, allowed endpoint types, non-version endpoints,
 cardinality, cycles, valid names, tag/namespace placement, matching alias
 identities and copied namespace policy. Additional checks verify coverage,
 counts, values, foreign-key targets, hashes, the sequence floor and absence
-of events/work. Retired non-version endpoints are possible after a normal
+of copy-generated events/work. Retired non-version endpoints are possible after a normal
 writer-created link is followed by retirement; no live-only historical
 restriction is invented. Failed checks include at most ten witness rows.

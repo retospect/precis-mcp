@@ -205,7 +205,8 @@ def test_retired_failed_and_job_results_are_omitted_and_reported_without_work_or
     assert not _rows(
         derived_database, "SELECT record FROM core.embedding WHERE record IN (211, 901)"
     )
-    assert not _rows(derived_database, "SELECT record FROM core.work")
+    # Keep migration-owned namespace work while refusing copy-generated work.
+    assert not _rows(derived_database, "SELECT record FROM port.new_work")
     assert not _rows(
         derived_database,
         "SELECT i.indexrelid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "

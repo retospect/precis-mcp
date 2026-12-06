@@ -3,7 +3,67 @@ LOCK TABLE public.refs, public.chunks, public.actors, public.kinds,
     public.chunk_kinds, public.relations, public.embedders, public.providers,
     public.revisions, public.reviews, public.ref_events, public.chunk_events,
     public.links, public.ref_tags, public.chunk_tags, public.chunk_corrections,
-    public.summarizers, public.chunk_summaries IN SHARE MODE;
+    public.summarizers, public.chunk_summaries, public.tags, public.tag_embeddings IN SHARE MODE;
+CREATE TABLE port.registry_kept (
+    registry text NOT NULL, slug text NOT NULL, columns text[] NOT NULL,
+    PRIMARY KEY (registry, slug)
+);
+-- Compare complete defaulted definitions before inserting absent keys.
+CREATE FUNCTION port.keep_registry(registry regclass, key_column text, wanted regclass)
+RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    EXECUTE format('INSERT INTO port.registry_kept
+        SELECT %L, w.%I, ARRAY(SELECT f.key FROM jsonb_each(to_jsonb(w)) f
+            WHERE f.value IS DISTINCT FROM to_jsonb(k)->f.key ORDER BY f.key)
+        FROM %s w JOIN %s k USING (%I) WHERE to_jsonb(w) <> to_jsonb(k)',
+        registry::text, key_column, wanted, registry, key_column);
+    EXECUTE format('INSERT INTO %s SELECT * FROM %s ON CONFLICT (%I) DO NOTHING',
+        registry, wanted, key_column);
+END;
+$$;
+CREATE TEMP TABLE port_actor (LIKE core.actor INCLUDING DEFAULTS) ON COMMIT DROP;
+CREATE TEMP TABLE port_provider (LIKE core.provider INCLUDING DEFAULTS) ON COMMIT DROP;
+CREATE TEMP TABLE port_type (LIKE core.type INCLUDING DEFAULTS) ON COMMIT DROP;
+CREATE TEMP TABLE port_link_type (LIKE core.link_type INCLUDING DEFAULTS) ON COMMIT DROP;
+CREATE TEMP TABLE port_embedder (LIKE core.embedder INCLUDING DEFAULTS) ON COMMIT DROP;
+
+-- Module namespace records, work and events predate the copy and stay intact.
+CREATE TABLE port.initial_record AS SELECT id FROM core.record;
+ALTER TABLE port.initial_record ADD PRIMARY KEY(id);
+CREATE TABLE port.initial_work AS TABLE core.work;
+CREATE TABLE port.initial_event AS TABLE core.event;
+CREATE VIEW port.copied_record AS SELECT * FROM core.record r
+WHERE NOT EXISTS (SELECT 1 FROM port.initial_record i WHERE i.id = r.id);
+CREATE VIEW port.new_work AS TABLE core.work EXCEPT TABLE port.initial_work;
+CREATE VIEW port.new_event AS TABLE core.event EXCEPT TABLE port.initial_event;
+CREATE VIEW port.tag_source AS
+SELECT 'tag'::text AS source, t.tag_id AS old_id,
+    CASE WHEN namespace IN ('OPEN', 'FLAG') THEN value ELSE namespace || ':' || value END COLLATE "C" AS name,
+    created_at FROM public.tags t
+UNION ALL
+-- An embedding can outlive its tags row. Its tag identity is still kept;
+-- vector, embedder, version and freshness belong to the derived-row copy.
+SELECT 'embedding', NULL::bigint,
+    CASE WHEN namespace IN ('OPEN', 'FLAG') THEN value ELSE namespace || ':' || value END,
+    embedded_at FROM public.tag_embeddings
+UNION ALL
+SELECT 'priority', NULL::bigint, 'PRIO:' || prio, min(created_at)
+FROM public.refs WHERE kind IN ('todo', 'gripe', 'quest') AND prio IS NOT NULL GROUP BY prio;
+
+INSERT INTO port.registry_kept(registry, slug, columns)
+SELECT registry, slug, columns FROM (
+SELECT 'tag namespace', n.namespace, ARRAY(
+    SELECT f.key FROM jsonb_each(jsonb_build_object('type', 'tag', 'title', n.namespace,
+        'data', jsonb_build_object('single', n.namespace IN ('STATUS', 'PRIO', 'alert-state')),
+        'created_at', n.created_at, 'created_by', 'unknown')) f
+    WHERE f.value IS DISTINCT FROM to_jsonb(r)->f.key ORDER BY f.key)
+FROM (SELECT split_part(name, ':', 1) AS namespace, min(created_at) AS created_at
+    FROM port.tag_source WHERE strpos(name, ':') > 0
+    GROUP BY split_part(name, ':', 1)) n
+JOIN core.alias a ON a.scheme = 'tag' AND a.value = n.namespace || ':'
+JOIN core.record r ON r.id = a.record
+) kept(registry, slug, columns) WHERE cardinality(columns) > 0;
+
 CREATE TABLE port.type_map (
     source text NOT NULL,
     old_type text NOT NULL,
@@ -83,12 +143,13 @@ RETURNS jsonb LANGUAGE sql IMMUTABLE AS $$
         jsonb_strip_nulls(jsonb_build_object('page_first', first_page, 'page_last', last_page)), '{}'::jsonb)
 $$;
 
-INSERT INTO core.actor(slug, description, created_at)
-SELECT slug, description, created_at FROM public.actors
-ON CONFLICT (slug) DO NOTHING;
+INSERT INTO pg_temp.port_actor(slug, description, created_at)
+SELECT slug, description, created_at FROM public.actors;
+SELECT port.keep_registry('core.actor', 'slug', 'pg_temp.port_actor');
 
 -- Author and audit names are open vocabularies, unlike old actors.set_by.
 -- Bibliographic bylines describe subjects and are not database authors.
+TRUNCATE pg_temp.port_actor;
 WITH names(slug) AS (
     SELECT 'unknown'
     UNION SELECT port.author(meta, set_by) FROM public.refs
@@ -114,6 +175,7 @@ WITH names(slug) AS (
     UNION SELECT port.identity(source->'writer') FROM public.chunk_events
     UNION SELECT set_by FROM public.links
     UNION SELECT set_by FROM public.ref_tags
+    UNION SELECT principal FROM public.ref_tags
     UNION SELECT set_by FROM public.chunk_tags
     UNION SELECT stamp->>field FROM (
         SELECT meta->'filed_by' AS stamp FROM public.refs
@@ -124,13 +186,14 @@ WITH names(slug) AS (
     ) stamps CROSS JOIN unnest(ARRAY['actor','human','principal','source','model']) field
     WHERE jsonb_typeof(stamp->field) = 'string'
 )
-INSERT INTO core.actor(slug)
+INSERT INTO pg_temp.port_actor(slug)
 SELECT DISTINCT btrim(slug) FROM names WHERE nullif(btrim(slug), '') IS NOT NULL
-ON CONFLICT (slug) DO NOTHING;
+AND NOT EXISTS (SELECT 1 FROM public.actors a WHERE a.slug = btrim(names.slug));
+SELECT port.keep_registry('core.actor', 'slug', 'pg_temp.port_actor');
 
-INSERT INTO core.provider(slug, description, deprecated_at, created_at)
-SELECT slug, description, deprecated_at, created_at FROM public.providers
-ON CONFLICT (slug) DO NOTHING;
+INSERT INTO pg_temp.port_provider(slug, description, deprecated_at, created_at)
+SELECT slug, description, deprecated_at, created_at FROM public.providers;
+SELECT port.keep_registry('core.provider', 'slug', 'pg_temp.port_provider');
 
 -- Existing record codes survive. Uncoded registry entries get deterministic
 -- three-letter yAA codes; piece types get zAA codes. Old owner-based piece
@@ -156,7 +219,7 @@ WITH codes(slug, code) AS (VALUES
 ), numbered AS (
     SELECT w.*, row_number() OVER (ORDER BY w.slug COLLATE "C") - 1 AS n FROM wanted w
 )
-INSERT INTO core.type(slug, code, module, history, derive, purge)
+INSERT INTO pg_temp.port_type(slug, code, module, history, derive, purge)
 SELECT w.slug, coalesce(c.code, port.code('y', n)),
     CASE WHEN w.slug IN ('paper','book','datasheet','pres') THEN 'paper'
          WHEN w.slug IN ('web','websearch','wikipedia','youtube','perplexity-research','perplexity-reasoning') THEN 'cache'
@@ -168,6 +231,7 @@ SELECT w.slug, coalesce(c.code, port.code('y', n)),
          ELSE ARRAY['vector','keyword','summary'] END,
     w.slug IN ('agentlog','web','websearch','wikipedia','youtube','perplexity-research','perplexity-reasoning')
 FROM numbered w LEFT JOIN codes c USING(slug);
+SELECT port.keep_registry('core.type', 'slug', 'pg_temp.port_type');
 
 INSERT INTO port.type_map(source, old_type, new_type)
 SELECT 'thing', slug, slug FROM public.kinds;
@@ -184,11 +248,12 @@ WITH wanted AS (
     SELECT *, row_number() OVER (ORDER BY slug COLLATE "C") - 1 AS n FROM wanted
 )
 INSERT INTO port.piece_type(old_type, new_type, code, is_card)
-SELECT slug, CASE WHEN EXISTS (SELECT 1 FROM core.type t WHERE t.slug = w.slug) THEN w.slug || '_piece' ELSE w.slug END,
+SELECT slug, CASE WHEN EXISTS (SELECT 1 FROM pg_temp.port_type t WHERE t.slug = w.slug) THEN w.slug || '_piece' ELSE w.slug END,
     port.code('z', n), is_card
 FROM numbered w;
 
-INSERT INTO core.type(slug, code, module, history, derive)
+TRUNCATE pg_temp.port_type;
+INSERT INTO pg_temp.port_type(slug, code, module, history, derive)
 SELECT new_type, code,
     CASE WHEN w.old_type LIKE 'job_%' OR w.old_type = 'run_log' THEN 'job'
          WHEN w.old_type LIKE 'skill_%' THEN 'skill'
@@ -203,6 +268,8 @@ SELECT new_type, code,
          WHEN w.old_type IN ('job_result','paper_note') THEN '{}'::text[]
          ELSE ARRAY['vector','keyword','summary'] END
 FROM port.piece_type w;
+SELECT port.keep_registry('core.type', 'slug', 'pg_temp.port_type');
+UPDATE port.piece_type p SET code = t.code FROM core.type t WHERE t.slug = p.new_type;
 
 INSERT INTO port.type_map(source, old_type, new_type)
 SELECT 'piece', old_type, new_type FROM port.piece_type
@@ -225,8 +292,8 @@ SELECT slug, canonical, slug <> canonical FROM (
     FROM public.relations r LEFT JOIN public.relations inverse ON inverse.slug = r.inverse_slug
 ) names;
 
--- Forward references within this one INSERT are checked at statement end.
-INSERT INTO core.link_type(slug, inverse, symmetrical, acyclic, single, src_types, dst_types)
+-- Stage both directions for one FK-checked registry insert.
+INSERT INTO pg_temp.port_link_type(slug, inverse, symmetrical, acyclic, single, src_types, dst_types)
 SELECT r.slug, CASE WHEN m.reverse THEN m.new_type END,
     r.is_symmetric OR coalesce(inverse.is_symmetric, false),
     r.acyclic OR coalesce(inverse.acyclic, false),
@@ -238,8 +305,10 @@ UNION ALL
 SELECT m.new_type, NULL, r.is_symmetric, r.acyclic, true, r.range_kinds, r.domain_kinds
 FROM public.relations r JOIN port.link_type_map m ON m.old_type = r.slug
 WHERE r.inverse_slug IS NULL AND r.functional;
-INSERT INTO core.embedder(name, dim)
+SELECT port.keep_registry('core.link_type', 'slug', 'pg_temp.port_link_type');
+INSERT INTO pg_temp.port_embedder(name, dim)
 SELECT name, dim FROM public.embedders;
+SELECT port.keep_registry('core.embedder', 'name', 'pg_temp.port_embedder');
 
 -- Every thing but a job keeps its number, so links and names from other
 -- kinds still resolve. A pcb or se design's content is carried by its own
@@ -292,9 +361,9 @@ WHERE r.inverse_slug <> r.slug AND inverse.inverse_slug IS DISTINCT FROM r.slug;
 SELECT r.slug FROM public.relations r JOIN public.relations inverse ON inverse.slug = r.inverse_slug
 WHERE r.functional AND inverse.functional;
 -- port:check embedders
-SELECT name, dim FROM public.embedders EXCEPT SELECT name, dim FROM core.embedder;
+SELECT name FROM public.embedders EXCEPT SELECT name FROM core.embedder;
 -- port:check empty_content
-SELECT id FROM core.record;
+SELECT id FROM port.copied_record;
 -- port:report
 SELECT 'actors'::text, count(*) FROM core.actor
 UNION ALL SELECT 'types', count(*) FROM core.type

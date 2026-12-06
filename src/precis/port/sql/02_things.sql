@@ -108,7 +108,7 @@ SELECT new_id, type, title, text, data, core._record_hash(type, title, text, dat
 
 -- port:check counts_per_type
 WITH expected AS (SELECT kind, count(*) AS n FROM port.thing_source GROUP BY kind),
-actual AS (SELECT type, count(*) AS n FROM core.record WHERE root IS NULL AND NOT version GROUP BY type)
+actual AS (SELECT type, count(*) AS n FROM port.copied_record WHERE root IS NULL AND NOT version GROUP BY type)
 SELECT coalesce(e.kind, a.type) FROM expected e FULL JOIN actual a ON a.type = e.kind
 WHERE e.n IS DISTINCT FROM a.n;
 -- port:check ref_history_count
@@ -136,7 +136,7 @@ SELECT r.id FROM core.record r JOIN core.record t ON t.id = r.replaced_by WHERE 
 -- port:check hashes
 SELECT id FROM core.record WHERE hash IS DISTINCT FROM core._record_hash(type, title, text, data, blob);
 -- port:check no_work_or_events
-SELECT record FROM core.work UNION ALL SELECT record FROM core.event;
+SELECT record FROM port.new_work UNION ALL SELECT record FROM port.new_event;
 -- port:report
 SELECT 'things ' || type, count(*) FROM core.record WHERE NOT version GROUP BY type
 UNION ALL SELECT 'saved thing versions', count(*) FROM port.version WHERE source = 'ref_revision'

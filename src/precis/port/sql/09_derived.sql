@@ -198,7 +198,7 @@ WHERE k.of_hash <> r.hash AND k.of_hash <> decode(repeat('00', 32), 'hex')
 UNION ALL SELECT record FROM core.embedding e JOIN core.record r ON r.id = e.record
 WHERE e.of_hash <> r.hash AND e.of_hash <> decode(repeat('00', 32), 'hex');
 -- port:check no_work
-SELECT record FROM core.work;
+SELECT record FROM port.new_work;
 -- port:report
 SELECT 'summaries', count(*) FROM core.summary
 UNION ALL SELECT 'keywords', count(*) FROM core.keyword

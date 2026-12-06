@@ -181,7 +181,7 @@ actual AS (SELECT r.type, count(*) AS n FROM port.chunk_source c JOIN port.piece
 SELECT coalesce(e.type, a.type) FROM expected e FULL JOIN actual a USING(type) WHERE e.n IS DISTINCT FROM a.n;
 -- port:check thing_counts_per_type
 WITH expected AS (SELECT kind, count(*) AS n FROM port.thing_source GROUP BY kind),
-actual AS (SELECT type, count(*) AS n FROM core.record WHERE root IS NULL AND NOT version GROUP BY type)
+actual AS (SELECT type, count(*) AS n FROM port.copied_record WHERE root IS NULL AND NOT version GROUP BY type)
 SELECT coalesce(e.kind, a.type) FROM expected e FULL JOIN actual a ON a.type = e.kind
 WHERE e.n IS DISTINCT FROM a.n;
 -- port:check old_piece_once
@@ -232,7 +232,7 @@ OR (SELECT count(*) FROM port.saved_body) <>
 SELECT 1 FROM core.record_id_seq WHERE last_value < greatest(
     coalesce((SELECT max(id) FROM core.record), 0), (SELECT value FROM port.setting WHERE key = 'id_floor'));
 -- port:check no_work_or_events
-SELECT record FROM core.work UNION ALL SELECT record FROM core.event;
+SELECT record FROM port.new_work UNION ALL SELECT record FROM port.new_event;
 -- port:report
 SELECT 'pieces ' || type, count(*) FROM port.piece_content GROUP BY type
 UNION ALL SELECT 'piece map ' || destination, count(*) FROM port.piece GROUP BY destination

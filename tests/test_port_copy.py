@@ -727,8 +727,9 @@ def test_copying_records_emits_no_events_and_queues_no_derived_work(
     old_database: str,
 ) -> None:
     _run(old_database)
-    assert not _rows(old_database, "SELECT id FROM core.event")
-    assert not _rows(old_database, "SELECT record FROM core.work")
+    # Namespace migrations own their initial events/work; the copy adds none.
+    assert not _rows(old_database, "SELECT id FROM port.new_event")
+    assert not _rows(old_database, "SELECT record FROM port.new_work")
 
 
 def test_every_type_derives_only_artifacts_the_package_completes(
@@ -781,7 +782,8 @@ def test_a_failed_step_rolls_back_its_rows_and_ledger_and_can_be_retried(
     )
     with pytest.raises(PortError, match=r"(?i)(rollback|rolled back|retry)"):
         Runner(sql_dir=tmp_path).run(old_database, step=2)
-    assert not _rows(old_database, "SELECT id FROM core.record")
+    # The module namespaces survive the failed copy transaction.
+    assert not _rows(old_database, "SELECT id FROM port.copied_record")
     assert not _rows(old_database, "SELECT step FROM port.step WHERE step = 2")
     second.write_text(original, encoding="utf-8")
     Runner(sql_dir=tmp_path).run(old_database)
@@ -868,3 +870,209 @@ def test_a_successor_written_as_a_handle_is_followed_and_a_remark_stays_in_data(
         (1108, 1101, None),
         (1109, None, "empty cohort"),
     ]
+
+
+def test_the_copy_keeps_whole_job_and_content_rows_when_modules_were_applied_first(
+    old_database: str,
+) -> None:
+    from mcp_dispatch_pg import Runner as CoreRunner
+
+    from precis.modules import host_modules
+
+    CoreRunner().migrate(old_database)
+    with _connect(old_database) as connection:
+        connection.execute("SELECT setval('core.record_id_seq', 100000, true)")
+    CoreRunner(host_modules()).migrate(old_database)
+    types = _rows(old_database, "SELECT * FROM core.type ORDER BY slug")
+    links = _rows(old_database, "SELECT * FROM core.link_type ORDER BY slug")
+    namespaces = _rows(old_database, "SELECT * FROM core.record ORDER BY id")
+    work = _rows(old_database, "SELECT * FROM core.work ORDER BY record, artifact")
+    events = _rows(old_database, "SELECT * FROM core.event ORDER BY id")
+    _run(old_database)
+    assert (
+        _rows(
+            old_database,
+            "SELECT * FROM core.type WHERE slug IN "
+            "('job', 'job_summary', 'job_result', 'memory', 'tag') ORDER BY slug",
+        )
+        == types
+    )
+    assert (
+        _rows(
+            old_database,
+            "SELECT * FROM core.link_type WHERE slug = ANY(%s) ORDER BY slug",
+            ([row["slug"] for row in links],),
+        )
+        == links
+    )
+    assert (
+        _rows(
+            old_database,
+            "SELECT * FROM core.record WHERE id = ANY(%s) ORDER BY id",
+            ([row["id"] for row in namespaces],),
+        )
+        == namespaces
+    )
+    assert (
+        _rows(old_database, "SELECT * FROM core.work ORDER BY record, artifact") == work
+    )
+    assert (
+        _rows(
+            old_database,
+            "SELECT * FROM core.event WHERE id = ANY(%s) ORDER BY id",
+            ([row["id"] for row in events],),
+        )
+        == events
+    )
+
+
+def test_the_copy_installs_host_modules_and_reserves_legacy_ids_before_namespaces(
+    old_database: str,
+) -> None:
+    old = _rows(
+        old_database,
+        "SELECT ref_id, title FROM refs ORDER BY ref_id LIMIT 1",
+    )[0]
+    highest = _rows(
+        old_database,
+        "SELECT greatest((SELECT max(ref_id) FROM refs), "
+        "(SELECT max(chunk_id) FROM chunks)) AS id",
+    )[0]["id"]
+    _run(old_database)
+    assert _rows(
+        old_database, "SELECT title FROM core.record WHERE id = %s", (old["ref_id"],)
+    ) == [{"title": old["title"]}]
+    assert {
+        row["module"]
+        for row in _rows(old_database, "SELECT DISTINCT module FROM core.migration")
+    } == {"core", "job", "precis_content"}
+    assert all(
+        row["record"] > highest
+        for row in _rows(
+            old_database, "SELECT record FROM core.alias WHERE scheme = 'tag'"
+        )
+    )
+
+
+def test_job_pieces_use_module_codes_and_only_thing_slug_collisions_get_a_suffix(
+    old_database: str,
+) -> None:
+    with _connect(old_database) as connection:
+        connection.execute(
+            "INSERT INTO chunk_kinds (slug) VALUES ('memory'), ('job_summary'), ('job_result') "
+            "ON CONFLICT DO NOTHING"
+        )
+    _run(old_database)
+    assert _rows(
+        old_database,
+        "SELECT old_type, new_type, code FROM port.piece_type "
+        "WHERE old_type IN ('job_summary', 'job_result') ORDER BY old_type",
+    ) == [
+        {"old_type": "job_result", "new_type": "job_result", "code": "jr"},
+        {"old_type": "job_summary", "new_type": "job_summary", "code": "js"},
+    ]
+    assert not _rows(
+        old_database,
+        "SELECT slug FROM core.type WHERE slug IN ('job_summary_piece', 'job_result_piece')",
+    )
+    assert _rows(
+        old_database, "SELECT new_type FROM port.piece_type WHERE old_type = 'memory'"
+    ) == [{"new_type": "memory_piece"}]
+
+
+def test_differing_registry_rows_are_kept_and_their_columns_are_listed(
+    old_database: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from mcp_dispatch_pg import Runner as CoreRunner
+
+    from precis.modules import host_modules
+    from precis.port.runner import Runner
+
+    CoreRunner().migrate(old_database)
+    with _connect(old_database) as connection:
+        connection.execute("SELECT setval('core.record_id_seq', 100000, true)")
+    CoreRunner(host_modules()).migrate(old_database)
+    with _connect(old_database) as connection:
+        connection.execute("UPDATE core.type SET history = false WHERE slug = 'memory'")
+        connection.execute(
+            "UPDATE core.link_type SET acyclic = true WHERE slug = 'cites'"
+        )
+        connection.execute(
+            "INSERT INTO core.actor (slug, description) VALUES "
+            "('fixture-author', 'Keep me'), ('memory-author', 'Keep inferred authors too')"
+        )
+        connection.execute(
+            "INSERT INTO core.embedder (name, dim) SELECT name, dim + 1 FROM public.embedders"
+        )
+        connection.execute(
+            "UPDATE core.record SET data = '{\"single\":false}', "
+            "hash = core._record_hash(type, title, text, '{\"single\":false}', blob) "
+            "WHERE title = 'STATUS'"
+        )
+    Runner().run(old_database, step=1)
+    kept = {
+        (row["registry"], row["slug"]): row["columns"]
+        for row in _rows(old_database, "SELECT * FROM port.registry_kept")
+    }
+    assert "history" in kept["core.type", "memory"]
+    assert "acyclic" in kept["core.link_type", "cites"]
+    assert "description" in kept["core.actor", "fixture-author"]
+    assert "description" in kept["core.actor", "memory-author"]
+    assert "data" in kept["tag namespace", "STATUS"]
+    assert any(
+        registry == "core.embedder" and columns == ["dim"]
+        for (registry, _), columns in kept.items()
+    )
+    assert _rows(
+        old_database, "SELECT history FROM core.type WHERE slug = 'memory'"
+    ) == [{"history": False}]
+    assert _rows(
+        old_database, "SELECT acyclic FROM core.link_type WHERE slug = 'cites'"
+    ) == [{"acyclic": True}]
+    Runner().run(old_database)
+    assert _rows(
+        old_database,
+        "SELECT data FROM core.record WHERE title = 'STATUS' AND root IS NULL",
+    ) == [{"data": {"single": False}}]
+    Runner().status(old_database)
+    assert (
+        f"registry rows kept with differences: {len(kept)}" in capsys.readouterr().out
+    )
+
+
+def test_status_names_a_missing_host_module_migration_without_changing_rows(
+    old_database: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from mcp_dispatch_pg import Runner as CoreRunner
+
+    from precis.port.runner import Runner
+
+    CoreRunner().migrate(old_database)
+    before = _snapshot(old_database, ("public", "core"))
+    Runner().status(old_database)
+    output = capsys.readouterr().out
+    assert "migration job/0001_tables: pending" in output
+    assert "migration precis_content/0001_memory: pending" in output
+    assert _snapshot(old_database, ("public", "core")) == before
+
+
+def test_existing_namespace_id_collisions_refuse_without_moving_either_identity(
+    old_database: str,
+) -> None:
+    from mcp_dispatch_pg import Runner as CoreRunner
+
+    from precis.modules import host_modules
+    from precis.port.runner import PortError, Runner
+
+    CoreRunner(host_modules()).migrate(old_database)
+    namespace = _rows(old_database, "SELECT min(id) AS id FROM core.record")[0]["id"]
+    with _connect(old_database) as connection:
+        connection.execute(
+            "INSERT INTO refs (ref_id, kind, title) VALUES (%s, 'memory', 'Legacy identity') "
+            "ON CONFLICT DO NOTHING",
+            (namespace,),
+        )
+    before = _snapshot(old_database, ("public", "core", "port"))
+    with pytest.raises(PortError, match="namespace ids overlap legacy ids"):
+        Runner().run(old_database)
+    assert _snapshot(old_database, ("public", "core", "port")) == before

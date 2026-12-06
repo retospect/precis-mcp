@@ -96,7 +96,7 @@ SELECT l.link_id FROM public.links l LEFT JOIN port.link p ON p.old_id = l.link_
 JOIN port.link_source s ON s.old_id = l.link_id
 WHERE p.old_id IS NULL OR (p.new_id IS NULL) IS DISTINCT FROM s.omitted;
 -- port:check no_work_or_events
-SELECT record FROM core.work UNION ALL SELECT record FROM core.event;
+SELECT record FROM port.new_work UNION ALL SELECT record FROM port.new_event;
 -- port:report
 SELECT 'links ' || type, count(*) FROM core.link GROUP BY type
 UNION ALL SELECT 'omitted links ' || old_type, count(*) FROM port.link_source WHERE omitted GROUP BY old_type

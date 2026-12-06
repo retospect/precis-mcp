@@ -70,7 +70,7 @@ SELECT record, event, actor, at, payload FROM port.log_source
 WHERE record IS NOT NULL ORDER BY at, source COLLATE "C", old_id;
 
 -- port:check log_counts
-SELECT 1 WHERE (SELECT count(*) FROM core.event) <>
+SELECT 1 WHERE (SELECT count(*) FROM port.new_event) <>
     (SELECT count(*) FROM port.log_source WHERE record IS NOT NULL);
 -- port:check source_counts
 SELECT 1 WHERE (SELECT count(*) FROM port.log_source) <>
@@ -87,7 +87,7 @@ WHERE e.payload->>'previous_record' IS NOT NULL AND v.id IS NULL;
 SELECT e.id FROM core.event e WHERE e.event LIKE 'legacy.chunk.%'
     AND e.payload->>'previous_record' IS NOT NULL AND e.payload ? 'prev_text';
 -- port:check no_work
-SELECT record FROM core.work;
+SELECT record FROM port.new_work;
 -- port:report
 SELECT 'events ' || source, count(*) FROM port.log_source WHERE record IS NOT NULL GROUP BY source
 UNION ALL SELECT 'omitted events ' || source || ' ' || kind, count(*)

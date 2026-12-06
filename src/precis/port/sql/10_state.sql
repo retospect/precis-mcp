@@ -129,7 +129,7 @@ SELECT 1 WHERE (SELECT coalesce(sum(reads), 0) FROM core.attention) <>
         JOIN port.piece p ON p.old_id = c.chunk_id WHERE p.new_id IS NOT NULL)
     + (SELECT coalesce(sum(b.n_agent + b.n_human), 0) FROM public.ref_reads b JOIN port.thing_source t USING(ref_id));
 -- port:check no_work
-SELECT record FROM core.work;
+SELECT record FROM port.new_work;
 -- port:report
 SELECT 'state ' || key, count(*) FROM core.state GROUP BY key
 UNION ALL SELECT 'attention records', count(*) FROM core.attention
