@@ -50,6 +50,11 @@ RUN_COLUMNS = """
  s.converged, s.n_steps, encode(float8send(s.max_force), 'hex') AS max_force_hex,
  s.created_at, s.provenance, s.params->'completion' AS raw_completion
 """
+# The select list of the snapshot statement. precis-se 0.1.0 and 0.2.0
+# import it from here and run it over their own tables.
+COMPLETION_COLUMNS = job_history_outside.completion_columns(
+    geometry_columns=GEOMETRY_COLUMNS, run_columns=RUN_COLUMNS
+)
 
 
 def decode_json(value: str | None) -> Any:

@@ -407,26 +407,12 @@ def build_runs(
     ).fetchall()
 
 
-# Fixed SQL field projection: intentionally excludes POSCAR, order, forces,
-# charges, frames and final_geometry. No per-run cache lookup loop.
-def structure_completion(
-    conn: Cursor[dict[str, Any]],
-    *,
-    structure_id: int,
-    run_fetch: int,
-    request_fetch: int,
-    selected_run_id: int | None,
-    geometry_columns: str,
-    run_columns: str,
-) -> dict[str, Any] | None:
-    """Return ref_id, meta_json, atoms_json, bonds_json, runs_json,
-    selected_owner, selected_json and requests_json on a dict-row cursor.
-    Reads job meta struct_run_id, failure_reason, job_type and
-    params.structure_ref_id, structure meta, and run params.completion.
-    Also reads structure refs, struct_runs, struct_atoms, struct_bonds,
-    ref_tags and tags via the supplied geometry and run projections.
+def completion_columns(*, geometry_columns: str, run_columns: str) -> str:
+    """The select list of :func:`structure_completion`, for a statement
+    ``FROM refs r`` with the parameters run_fetch, request_fetch and
+    selected_run_id.
     """
-    COMPLETION_COLUMNS = (
+    return (
         geometry_columns
         + """,
  COALESCE((SELECT jsonb_agg(to_jsonb(run) ORDER BY run.created_at DESC, run.id DESC)::text
@@ -451,9 +437,33 @@ def structure_completion(
  ORDER BY j.created_at DESC, j.ref_id DESC LIMIT %(request_fetch)s) job), '[]') AS requests_json
 """
     )
+
+
+# Fixed SQL field projection: intentionally excludes POSCAR, order, forces,
+# charges, frames and final_geometry. No per-run cache lookup loop.
+def structure_completion(
+    conn: Cursor[dict[str, Any]],
+    *,
+    structure_id: int,
+    run_fetch: int,
+    request_fetch: int,
+    selected_run_id: int | None,
+    geometry_columns: str,
+    run_columns: str,
+) -> dict[str, Any] | None:
+    """Return ref_id, meta_json, atoms_json, bonds_json, runs_json,
+    selected_owner, selected_json and requests_json on a dict-row cursor.
+    Reads job meta struct_run_id, failure_reason, job_type and
+    params.structure_ref_id, structure meta, and run params.completion.
+    Also reads structure refs, struct_runs, struct_atoms, struct_bonds,
+    ref_tags and tags via the supplied geometry and run projections.
+    """
+    columns = completion_columns(
+        geometry_columns=geometry_columns, run_columns=run_columns
+    )
     conn.execute(
         "SELECT "
-        + COMPLETION_COLUMNS
+        + columns
         + " FROM refs r WHERE r.ref_id=%(ref_id)s AND r.kind='structure' AND r.retired_at IS NULL",
         {
             "ref_id": structure_id,
