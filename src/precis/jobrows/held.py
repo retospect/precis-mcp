@@ -4,7 +4,6 @@ from collections.abc import Sequence
 from typing import Any
 
 from psycopg import Connection, Cursor
-from psycopg.types.json import Jsonb
 
 
 def job_status(conn: Connection | Cursor, *, job_id: int) -> tuple[Any, ...] | None:
@@ -22,35 +21,6 @@ def job_status(conn: Connection | Cursor, *, job_id: int) -> tuple[Any, ...] | N
              LIMIT 1
             """,
         (job_id,),
-    ).fetchone()
-
-
-def lock_legacy_deadline_owner(
-    conn: Connection | Cursor,
-    *,
-    job_id: int,
-    executor: str,
-    host: str,
-    handle: Jsonb,
-    running_status: str,
-) -> tuple[Any, ...] | None:
-    """Return ref_id. Reads meta keys: executor, params, target_node, compute_handle, compute_handle_released."""
-    return conn.execute(
-        """
-        SELECT r.ref_id FROM refs r
-         WHERE r.ref_id = %s AND r.kind = 'job' AND r.retired_at IS NULL
-           AND r.meta->>'executor' = %s
-           AND r.meta->'params'->>'target_node' = %s
-           AND r.meta->'compute_handle' = %s::jsonb
-           AND r.meta->>'compute_handle_released' IS DISTINCT FROM 'true'
-           AND EXISTS (
-                 SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                  WHERE rt.ref_id = r.ref_id
-                    AND t.namespace = 'STATUS' AND t.value = %s
-               )
-         FOR UPDATE OF r NOWAIT
-        """,
-        (job_id, executor, host, handle, running_status),
     ).fetchone()
 
 

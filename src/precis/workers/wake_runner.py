@@ -76,6 +76,7 @@ from typing import TYPE_CHECKING
 
 from psycopg import Connection
 
+from precis import jobapi
 from precis.jobrows import held as jobrow_held
 from precis.jobrows import lease as jobrow_lease
 from precis.jobrows import transition as jobrow_transition
@@ -160,8 +161,8 @@ def _non_terminal_children(conn: Connection, child_job_ids: list[int]) -> list[i
     """
     if not child_job_ids:
         return []
-    rows = jobrow_live.nonterminal_children(conn, job_ids=child_job_ids)
-    return [int(r[0]) for r in rows]
+    rows = jobapi.runs(conn, jobapi.Where(ids=child_job_ids), order="oldest")
+    return [r.id for r in rows if r.state not in jobapi.TERMINAL]
 
 
 def _wake_children_deadline_exceeded(

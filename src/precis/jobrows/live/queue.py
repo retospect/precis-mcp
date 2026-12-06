@@ -700,31 +700,6 @@ def cancelling_jobs(
     ).fetchall()
 
 
-def nonterminal_children(
-    conn: Connection | Cursor, *, job_ids: Sequence[int]
-) -> list[tuple[Any, ...]]:
-    """Return ref_id. Reads meta keys: none."""
-    return conn.execute(
-        """
-        SELECT c.ref_id
-          FROM refs c
-         WHERE c.ref_id = ANY(%s)
-           AND c.kind = 'job'
-           AND c.retired_at IS NULL
-           AND COALESCE(
-                 (SELECT t.value FROM ref_tags rt
-                    JOIN tags t ON t.tag_id = rt.tag_id
-                   WHERE rt.ref_id = c.ref_id
-                     AND t.namespace = 'STATUS'
-                   LIMIT 1),
-                 'open'
-               ) NOT IN ('succeeded', 'failed', 'cancelled', 'timed-out')
-         ORDER BY c.ref_id
-        """,
-        (job_ids,),
-    ).fetchall()
-
-
 _ORPHANED_DETACHED_SQL = """
 SELECT r.ref_id, r.title, r.meta
   FROM refs r

@@ -101,6 +101,7 @@ from uuid import uuid4
 
 import psycopg
 
+from precis import jobapi
 from precis.jobrows import held as jobrow_held
 from precis.jobrows import keys as jobrow_keys
 from precis.jobrows import lease as jobrow_lease
@@ -1305,20 +1306,18 @@ def _cancel_one(ctx: DispatchContext) -> bool:
 
 def _legacy_deadline_owned(conn: Any, ctx: DispatchContext, handle: Any) -> bool:
     """Recheck ownership without waiting; contention retries next pass."""
-    from psycopg.types.json import Jsonb
-
     node = os.environ.get("PRECIS_NODE")
     if node is None:
         return False
-    row = jobrow_held.lock_legacy_deadline_owner(
-        conn,
-        job_id=ctx.ref_id,
-        executor=_EXECUTOR_NAME,
-        host=node,
-        handle=Jsonb(handle),
-        running_status=_RUNNING,
+    row = jobapi.try_hold(conn, ctx.ref_id)
+    return (
+        row is not None
+        and row.executor == _EXECUTOR_NAME
+        and row.target_host == node
+        and row.handle == handle
+        and row.handle_open
+        and row.state == _RUNNING
     )
-    return row is not None
 
 
 def _release_job(ctx: DispatchContext) -> None:
