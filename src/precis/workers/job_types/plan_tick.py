@@ -44,6 +44,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from precis import jobapi
 from precis.runtime.scope import DOMAIN_ENV, DOMAINS
 from precis.utils.llm.router import (
     PLANNER_MODEL_ALIASES,
@@ -62,6 +63,31 @@ if TYPE_CHECKING:
     from precis.store.store import Store
 
 log = logging.getLogger(__name__)
+
+
+def _capture_context(store: Store, job: int, blocks: Any) -> None:
+    """Keep the tick's assembled prompt input on its job, never fatally."""
+    if jobapi.on_run():
+        _persist_run_context(store, job, blocks)
+    else:
+        from precis.utils.prompt import persist_assembled_context
+
+        persist_assembled_context(store, job, blocks)
+
+
+def _persist_run_context(store: Store, run: int, blocks: Any) -> None:
+    """Keep the assembled prompt input in the run's data, never fatally."""
+    try:
+        if not blocks:
+            return
+        from precis import jobrun
+        from precis.utils.prompt.capture import assembled_context_meta
+
+        with store.pool.connection() as conn:
+            jobrun.data_put(conn, run, assembled_context_meta(blocks))
+            conn.commit()
+    except Exception:
+        log.exception("plan_tick: failed to capture assembled context for run %s", run)
 
 
 #: Forcing instruction prepended to the user prompt for an auto-decompose
@@ -430,9 +456,7 @@ def run(
     # monkeypatch ``build_planner_prompts`` with one that carries no
     # ``blocks``); never-fatal internally, so a capture bug can't sink the
     # tick.
-    from precis.utils.prompt import persist_assembled_context
-
-    persist_assembled_context(store, job_ref_id, getattr(prompts, "blocks", ()))
+    _capture_context(store, job_ref_id, getattr(prompts, "blocks", ()))
 
     # A fenced (no-MCP) tick's world is its prompt alone — the parent's
     # workspace machinery is planner context it never sees.

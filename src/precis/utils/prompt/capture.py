@@ -83,6 +83,14 @@ def _capped_entries(blocks: Sequence[Block]) -> list[dict[str, str]]:
     return entries
 
 
+def assembled_context_meta(blocks: Sequence[Block]) -> dict[str, Any]:
+    """The capture keys for ``blocks``: the capped entries and their time."""
+    return {
+        "assembled_context": _capped_entries(blocks),
+        "assembled_context_at": datetime.now(UTC).isoformat(),
+    }
+
+
 def _write(conn: Connection, ref_id: int, meta: dict[str, Any]) -> None:
     conn.execute(
         "UPDATE refs SET meta = meta || %s::jsonb WHERE ref_id = %s",
@@ -109,10 +117,7 @@ def persist_assembled_context(
     try:
         if not blocks:
             return
-        meta = {
-            "assembled_context": _capped_entries(blocks),
-            "assembled_context_at": datetime.now(UTC).isoformat(),
-        }
+        meta = assembled_context_meta(blocks)
         if isinstance(conn_or_store, Connection):
             _write(conn_or_store, ref_id, meta)
         else:
@@ -127,4 +132,4 @@ def persist_assembled_context(
         )
 
 
-__all__ = ["persist_assembled_context"]
+__all__ = ["assembled_context_meta", "persist_assembled_context"]

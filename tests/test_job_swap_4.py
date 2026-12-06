@@ -445,6 +445,9 @@ def test_loop_reaps_refund_and_keep_recent_activity(
     from precis.workers.executors._common import reserve_resource_slots
 
     numbers = []
+    # The grace check compares with the wall clock, so "recent" is taken now,
+    # not when the module was imported.
+    now = datetime.now(UTC)
     for quest in (parent, other.id):
         number = _put(
             conn,
@@ -466,7 +469,7 @@ def test_loop_reaps_refund_and_keep_recent_activity(
             fixtures.seed_run_fields(
                 conn,
                 number,
-                created_at=NOW - timedelta(hours=1) if quest == parent else NOW,
+                created_at=now - timedelta(hours=1) if quest == parent else now,
             )
         elif quest != parent:
             jobrun.event(
