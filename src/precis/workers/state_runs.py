@@ -11,10 +11,14 @@ from typing import Any
 
 from psycopg import Connection
 
-from precis import jobrun
+from precis import jobapi, jobrun
 from precis.jobrun import Holder, Run
 from precis.utils import job_footprint
 from precis.workers.executors._common import release_resource_slots
+
+
+class _FinishLost(Exception):
+    """Roll back pending results when the holder cannot finish the run."""
 
 
 def _refund(connection: Connection[Any], run: int) -> None:
@@ -36,17 +40,31 @@ def finish(
     *,
     error: str | None = None,
     summary: str | None = None,
+    results: Sequence[Mapping[str, Any]] = (),
 ) -> Run | None:
-    """Drain local measurements, finish held work and return its refunded run."""
+    """Write successful results and finish atomically, then refund the run.
+
+    Results must precede finish while the run is held. A rejected finish
+    rolls back the savepoint so no result survives without its success.
+    """
     measured = job_footprint.take(run)
     footprint = {
         key: measured[key]
         for key in ("ru_maxrss_mb", "cpu_s")
         if measured.get(key) is not None
     }
-    if not jobrun.finish(
-        connection, run, holder, state, error, summary, footprint or None
-    ):
+    try:
+        with connection.transaction():
+            if state == "succeeded":
+                for result in results:
+                    jobrun.result(
+                        connection, run, holder, actor=jobapi.WORKER_ACTOR, **result
+                    )
+            if not jobrun.finish(
+                connection, run, holder, state, error, summary, footprint or None
+            ):
+                raise _FinishLost
+    except _FinishLost:
         return None
     _refund(connection, run)
     return jobrun.get(connection, run)

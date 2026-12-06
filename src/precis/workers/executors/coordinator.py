@@ -561,10 +561,16 @@ def _run_one(ctx: DispatchContext) -> None:
     # the bug this method guards against — left the job stuck at
     # STATUS:running, never terminal, never re-queued.
     result = spec.dispatch(ctx, spec)
-    _persist_dispatch_result(store, ref_id, result)
+    _persist_dispatch_result(store, ref_id, result, ctx=ctx)
 
 
-def _persist_dispatch_result(store: Store, ref_id: int, result: Any) -> None:
+def _persist_dispatch_result(
+    store: Store,
+    ref_id: int,
+    result: Any,
+    *,
+    ctx: DispatchContext | None = None,
+) -> None:
     """Advance a coordinator job from its dispatcher's return.
 
     ``Done`` → write the ``job_summary`` chunk, merge final scalars into
@@ -580,9 +586,14 @@ def _persist_dispatch_result(store: Store, ref_id: int, result: Any) -> None:
             _append_chunk(store, ref_id, _JOB_SUMMARY_KIND, result.summary, conn=conn)
             if result.summary_meta:
                 _set_meta(conn, ref_id, **result.summary_meta)
-            run_state.finish(
-                store, ref_id, _SUCCEEDED if result.success else _FAILED, conn=conn
-            )
+            if jobapi.on_run() and result.success and ctx is not None:
+                run_state.finish(
+                    store, ref_id, _SUCCEEDED, results=ctx.pending_results, conn=conn
+                )
+            else:
+                run_state.finish(
+                    store, ref_id, _SUCCEEDED if result.success else _FAILED, conn=conn
+                )
             conn.commit()
         return
 

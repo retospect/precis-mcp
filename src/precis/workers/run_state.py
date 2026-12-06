@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from psycopg import Connection
 
@@ -44,6 +44,7 @@ def finish(
     *,
     error: str | None = None,
     summary: str | None = None,
+    results: Sequence[Mapping[str, Any]] = (),
     conn: Connection | None = None,
 ) -> bool:
     """End a held run in a terminal state, optionally recording its error.
@@ -58,11 +59,17 @@ def finish(
         if conn is None:
             with store.tx() as owned:
                 return finish(
-                    store, run, state, error=error, summary=summary, conn=owned
+                    store,
+                    run,
+                    state,
+                    error=error,
+                    summary=summary,
+                    results=results,
+                    conn=owned,
                 )
         # The factory's run owns the lane wake.
         ended = state_runs.finish(
-            conn, run, _holder(), state, error=error, summary=summary
+            conn, run, _holder(), state, error=error, summary=summary, results=results
         )
         return ended is not None
     return _end(store, run, state, error=error, conn=conn)

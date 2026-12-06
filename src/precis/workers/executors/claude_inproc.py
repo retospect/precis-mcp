@@ -25,13 +25,14 @@ from __future__ import annotations
 import logging
 import os
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from concurrent.futures import (
     FIRST_COMPLETED,
     Future,
     ThreadPoolExecutor,
     wait,
 )
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -109,6 +110,8 @@ from precis.workers.job_types import get_job_type, known_job_types
 from precis.workers.runner import rescue_due
 
 if TYPE_CHECKING:
+    from mcp_dispatch_pg import Content
+
     from precis.store.store import Store
     from precis.workers.executors._context import DispatchContext
 
@@ -507,7 +510,7 @@ def _run_one(ctx: DispatchContext) -> None:
             # ``claim-orphaned`` → ``failed`` — which, for a recurring
             # ``news_poll`` / ``briefing``, bubbles onto the spawned child and
             # wedges the schedule spawner ("previous still open").
-            _finalize_plugin_dispatch(store, ref_id)
+            _finalize_plugin_dispatch(store, ref_id, ctx=ctx)
             return
 
         if spec.name == "fix_gripe":
@@ -544,10 +547,17 @@ def _build_dispatch_context(
     """
     from precis.workers.executors._context import DispatchContext
 
+    pending_results: list[dict[str, Any]] = []
+
     def _ctx_set_status(value: str) -> None:
         with store.pool.connection() as conn:
             if value in _TERMINAL:
-                run_state.finish(store, ref_id, value, conn=conn)
+                if jobapi.on_run() and value == _SUCCEEDED:
+                    run_state.finish(
+                        store, ref_id, value, results=pending_results, conn=conn
+                    )
+                else:
+                    run_state.finish(store, ref_id, value, conn=conn)
             else:
                 _set_status(store, ref_id, value, conn=conn)
             conn.commit()
@@ -576,6 +586,33 @@ def _build_dispatch_context(
         if not renewed:
             meta[_LEASE_LOST_META_KEY] = True
         return renewed
+
+    def _ctx_result(
+        type: str,
+        *,
+        title: str | None = None,
+        text: str | None = None,
+        data: Any = None,
+        under: int | None = None,
+    ) -> None:
+        if not jobapi.on_run():
+            _ctx_append_chunk("job_result", text or "")
+            return
+        if under is None:
+            with store.tx() as conn:
+                run = jobapi.get(conn, ref_id)
+            if run is None or run.record is None:
+                raise ValueError("Pass under when the run has no thing")
+        pending_results.append(
+            {"type": type, "title": title, "text": text, "data": data, "under": under}
+        )
+
+    @contextmanager
+    def _ctx_content() -> Iterator[Content]:
+        from precis.content import bind
+
+        with store.tx() as conn:
+            yield bind(conn, actor=jobapi.WORKER_ACTOR)
 
     def _ctx_set_meta(**fields: Any) -> None:
         with store.pool.connection() as conn:
@@ -636,10 +673,15 @@ def _build_dispatch_context(
         renew_lease=_ctx_renew_lease,
         defer=_ctx_defer,
         pass_deadline=pass_deadline,
+        result=_ctx_result,
+        content=_ctx_content if jobapi.on_run() else None,
+        pending_results=pending_results,
     )
 
 
-def _finalize_plugin_dispatch(store: Store, ref_id: int) -> None:
+def _finalize_plugin_dispatch(
+    store: Store, ref_id: int, *, ctx: DispatchContext | None = None
+) -> None:
     """Drive a plugin-dispatched job to ``SUCCEEDED`` after a clean run.
 
     Only transitions a job still in a non-terminal state — a dispatcher
@@ -652,7 +694,12 @@ def _finalize_plugin_dispatch(store: Store, ref_id: int) -> None:
     """
     with store.pool.connection() as conn:
         if _current_status(conn, ref_id) not in (*_TERMINAL, *_WAITING):
-            run_state.finish(store, ref_id, _SUCCEEDED, conn=conn)
+            if jobapi.on_run() and ctx is not None:
+                run_state.finish(
+                    store, ref_id, _SUCCEEDED, results=ctx.pending_results, conn=conn
+                )
+            else:
+                run_state.finish(store, ref_id, _SUCCEEDED, conn=conn)
             conn.commit()
 
 

@@ -14,6 +14,13 @@ plugins use to:
 - Merge fields into ``refs.meta`` (``ctx.set_meta``).
 - Re-check cooperative cancel mid-flight
   (``ctx.is_cancel_requested``).
+- Queue results for a successful finish (``ctx.result``), or append
+  their text immediately on the legacy layout.
+- Borrow Content in a short transaction (``ctx.content()``) on ``job.run``.
+
+Results wait for finish so the holder check and terminal transition share
+their transaction. Content blocks own separate transactions, leaving no
+connection checked out during the rest of the dispatch.
 
 These wrap the corresponding ``claude_inproc`` module-private
 helpers via closures so the executor remains the only place that
@@ -25,7 +32,8 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from contextlib import AbstractContextManager
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -127,14 +135,18 @@ class DispatchContext:
     #: where there is none. The executors never read it.
     host: Any = None
 
-    #: Write a result: ``result(type, *, title=None, text=None, data=None,
-    #: under=None)``. A record id exists only on ``job.run``; callers branch
-    #: on ``None`` for the legacy text-only ``job_result`` piece.
-    result: Callable[..., int | None] | None = None
+    #: Queue a result for successful completion: ``result(type, *, title=None,
+    #: text=None, data=None, under=None)``. Returns None in both layouts;
+    #: legacy dispatches append the text-only ``job_result`` piece immediately.
+    result: Callable[..., None] | None = None
 
-    #: Content bound to the dispatch connection and worker actor on ``job.run``.
-    #: Legacy dispatches receive ``None``.
-    content: Content | None = None
+    #: Open a short transaction with Content bound to the worker actor.
+    #: No connection is held between blocks. Legacy dispatches receive None.
+    content: Callable[[], AbstractContextManager[Content]] | None = None
+
+    #: Arguments retained until a successful finish writes them atomically
+    #: with the terminal transition. Failed and yielded dispatches discard them.
+    pending_results: list[dict[str, Any]] = field(default_factory=list, repr=False)
 
     def spawn_child(
         self,

@@ -440,7 +440,7 @@ def _dispatch_one(ctx: DispatchContext) -> tuple[str, Any]:
     # its work and appends a summary but leaves the happy-path terminal
     # transition to the executor; a dispatcher that already recorded a
     # failure/cancellation is left untouched.
-    _finalize_plugin_dispatch(store, ref_id)
+    _finalize_plugin_dispatch(store, ref_id, ctx=ctx)
     with store.pool.connection() as conn:
         status = _current_status(conn, ref_id)
     return ("failed" if status == _FAILED else "ok"), result
