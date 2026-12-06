@@ -172,3 +172,7 @@ The plan carries over todos, gripes, quests and all other content except
 job history. This section is replaced by the real steps in the release
 that ships the migration.
 History from before the port is read from the old tables; `get(view=history)` starts at the port.
+
+A cancel of a job that waits (for a time, for its children, for a tag, or
+parked) ends the job at once after the port. Before it, the job stays
+`cancel_requested` until the wake pass ends it.
