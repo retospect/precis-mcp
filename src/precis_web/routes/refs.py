@@ -2078,8 +2078,8 @@ def _pathway_run_job_rows(conn: Any, ref_id: int) -> list[tuple[Any, ...]]:
                 if (run.params or {}).get("seed") is not None
                 else None,
                 run.claimed_by.host if run.claimed_by else None,
-                str(run.data["wall_s"])
-                if (run.data or {}).get("wall_s") is not None
+                str(wall)
+                if (wall := jobapi.run_meta(run).get("wall_s")) is not None
                 else None,
                 run.state,
                 summaries.get(run.id, run.summary),

@@ -66,8 +66,13 @@ def on_run() -> bool:
 
 
 def run_meta(run: Run) -> dict[str, Any]:
-    """Rebuild executor metadata from the run's columns and scratch data."""
-    return {
+    """Rebuild executor metadata from the run's columns and scratch data.
+
+    A finished run also gets ``wall_s``, derived as the old completion stamp
+    wrote it: seconds from first start to finish, rounded to 0.1, and 0.0
+    for a run that never started.
+    """
+    meta = {
         "job_type": run.job_type,
         "executor": run.executor,
         "params": run.params,
@@ -76,6 +81,14 @@ def run_meta(run: Run) -> dict[str, Any]:
         "requires": run.requires,
         **(run.data or {}),
     }
+    if run.finished_at is not None:
+        wall = (
+            0.0
+            if run.started_at is None
+            else max(0.0, (run.finished_at - run.started_at).total_seconds())
+        )
+        meta["wall_s"] = round(wall, 1)
+    return meta
 
 
 def get(connection: Connection[Any], run: int) -> Run | None:

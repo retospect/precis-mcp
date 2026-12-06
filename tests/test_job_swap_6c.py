@@ -500,7 +500,7 @@ def test_pathway_runs_are_the_seed_runs_minted_for_the_pathway(
             "autocatpath_seed",
             str(i),
             HOLDER.host,
-            None,
+            str(jobapi.run_meta(runs[i])["wall_s"]),
             "succeeded",
             "latest summary" if i == 11 else f"Final {i}",
         )
