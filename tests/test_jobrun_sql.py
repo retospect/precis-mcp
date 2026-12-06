@@ -110,7 +110,7 @@ def test_a_second_migration_applies_nothing(job_database: _Database) -> None:
     assert Runner([api.MODULE]).migrate(job_database.address) == []
 
 
-def test_the_migration_registers_the_record_types_without_derived_work(
+def test_the_migrations_register_the_record_types_and_only_a_summary_derives(
     job_connection: psycopg.Connection[Any],
 ) -> None:
     rows = job_connection.execute(
@@ -122,7 +122,11 @@ def test_the_migration_registers_the_record_types_without_derived_work(
     assert types["job"][0] is True
     assert types["job_summary"][1] == ["job"]
     assert types["job_result"][1] is None
-    assert all(value[2] == [] for value in types.values())
+    assert {slug: value[2] for slug, value in types.items()} == {
+        "job": [],
+        "job_result": [],
+        "job_summary": ["vector"],
+    }
 
 
 def test_every_job_function_has_an_invoker_catalog_only_search_path(
@@ -1522,3 +1526,14 @@ def test_wrappers_leave_rollback_to_the_caller(
     assert job_connection.execute(
         "SELECT count(*) FROM core.record WHERE type = 'job'"
     ).fetchone() == (0,)
+
+
+def test_no_function_of_the_module_names_the_event_table(
+    job_connection: psycopg.Connection[Any],
+) -> None:
+    rows = job_connection.execute(
+        "SELECT p.proname FROM pg_catalog.pg_proc AS p"
+        " WHERE p.pronamespace = 'job'::regnamespace"
+        r" AND p.prosrc ~ 'core\.event\M(?!_)' ORDER BY 1"
+    ).fetchall()
+    assert rows == []
