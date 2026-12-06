@@ -39,6 +39,7 @@ stamp destroyed the fairness mark (td652988 review, td653075).
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from precis import jobapi
@@ -159,10 +160,16 @@ def meta_marked_mints_24h(
     gr551840 review; the ``struct_neb_quest_mints_24h`` shape). ``conn``
     runs the count inside the caller's mint-lock transaction so the check
     and the insert serialize."""
-    row = jobrow_history.marked_mints_24h(
-        conn, job_type=job_type, meta_key=meta_key, meta_value=meta_value
+    rows = jobapi.count(
+        conn,
+        jobapi.Where(
+            job_type=job_type,
+            data={meta_key: meta_value},
+            time="created_at",
+            since=datetime.now(UTC) - timedelta(hours=24),
+        ),
     )
-    return int(row[0]) if row else 0
+    return rows[0].n
 
 
 def _submitter_mark() -> dict[str, Any] | None:

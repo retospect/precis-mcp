@@ -265,27 +265,6 @@ def starved_control_jobs(
     ).fetchall()
 
 
-def unschedulable_candidates(
-    conn: Connection | Cursor, *, claimable_statuses: Sequence[str], limit: int
-) -> list[tuple[Any, ...]]:
-    """Return ref_id, meta. Reads meta keys: none."""
-    return conn.execute(
-        """
-            SELECT r.ref_id, r.meta
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'job'
-               AND r.retired_at IS NULL
-               AND t.namespace = 'STATUS'
-               AND t.value = ANY(%s)
-             ORDER BY r.ref_id
-             LIMIT %s
-            """,
-        (claimable_statuses, limit),
-    ).fetchall()
-
-
 def expired_running_jobs(
     conn: Connection | Cursor,
     *,
@@ -404,29 +383,6 @@ def dead_node_queued(
             "claimable": claimable_statuses,
         },
     ).fetchall()
-
-
-def running_on_process(
-    conn: Connection | Cursor, *, host: str, process: str | None
-) -> tuple[Any, ...] | None:
-    """Return one when an unexpired running lease exists. Reads meta keys: lease_host, lease_process, lease_until."""
-    return conn.execute(
-        """
-        SELECT 1
-          FROM refs r
-          JOIN ref_tags rt ON rt.ref_id = r.ref_id
-          JOIN tags t ON t.tag_id = rt.tag_id
-         WHERE r.kind = 'job'
-           AND r.retired_at IS NULL
-           AND t.namespace = 'STATUS'
-           AND t.value = 'running'
-           AND r.meta->>'lease_host' = %s
-           AND r.meta->>'lease_process' IS NOT DISTINCT FROM %s
-           AND (r.meta->>'lease_until')::timestamptz > now()
-         LIMIT 1
-        """,
-        (host, process),
-    ).fetchone()
 
 
 def running_occupancy(
@@ -810,56 +766,6 @@ def cancelling_jobs(
     ).fetchall()
 
 
-def gpu_reservations(
-    conn: Connection | Cursor, *, resource: str, host: str, matching_resource: str
-) -> list[tuple[Any, ...]]:
-    """Return reserved.gpu_card, reserved slots in MB. Reads meta keys: reserved, gpu_card, slots, host."""
-    return conn.execute(
-        "SELECT meta->'reserved'->>'gpu_card', "
-        "COALESCE((meta->'reserved'->'slots'->>%s)::bigint, 0) "
-        "FROM refs WHERE kind = 'job' "
-        "AND meta->'reserved'->>'host' = %s "
-        "AND (meta->'reserved'->'slots' ? 'gpu' "
-        "     OR meta->'reserved'->'slots' ? %s)",
-        (resource, host, matching_resource),
-    ).fetchall()
-
-
-def pending_reservation_mb(
-    conn: Connection | Cursor, *, resource: str, host: str, matching_resource: str
-) -> tuple[Any, ...] | None:
-    """Return sum of reserved slots in MB. Reads meta keys: reserved, slots, host."""
-    return conn.execute(
-        "SELECT COALESCE(SUM((meta->'reserved'->'slots'->>%s)::bigint), 0) "
-        "FROM refs WHERE kind = 'job' "
-        "AND meta->'reserved'->>'host' = %s "
-        "AND meta->'reserved'->'slots' ? %s",
-        (resource, host, matching_resource),
-    ).fetchone()
-
-
-def live_admissions(
-    conn: Connection | Cursor, *, hosts: Sequence[str]
-) -> list[tuple[Any, ...]]:
-    """Return ref_id, handle, container, params, lease_host. Reads meta keys: compute_handle, container, params, lease_host, target_node, compute_handle_released."""
-    return conn.execute(
-        "SELECT r.ref_id, "
-        "       r.meta->'compute_handle' AS handle, "
-        "       r.meta->>'container' AS container, "
-        "       r.meta->'params' AS params, "
-        "       r.meta->>'lease_host' AS lease_host "
-        "  FROM refs r "
-        "  JOIN ref_tags rt ON rt.ref_id = r.ref_id "
-        "  JOIN tags t ON t.tag_id = rt.tag_id "
-        " WHERE r.kind = 'job' AND r.retired_at IS NULL "
-        "   AND t.namespace = 'STATUS' AND t.value = 'running' "
-        "   AND (r.meta->>'lease_host' LIKE ANY(%(hosts)s) "
-        "        OR r.meta->'params'->>'target_node' LIKE ANY(%(hosts)s)) "
-        "   AND r.meta->>'compute_handle_released' IS DISTINCT FROM 'true'",
-        {"hosts": hosts},
-    ).fetchall()
-
-
 def nonterminal_children(
     conn: Connection | Cursor, *, job_ids: Sequence[int]
 ) -> list[tuple[Any, ...]]:
@@ -964,83 +870,6 @@ def reclaim_settled_job_holds(
         "SELECT (SELECT COUNT(*) FROM doomed), (SELECT COUNT(*) FROM refunded)",
         (terminal_statuses, grace_seconds),
     ).fetchone()
-
-
-_PINNED_CANDIDATE_SQL = """
-      FROM refs r
-      JOIN ref_tags rt ON rt.ref_id = r.ref_id
-      JOIN tags t ON t.tag_id = rt.tag_id
-     WHERE r.kind = 'job'
-       AND r.retired_at IS NULL
-       AND t.namespace = 'STATUS'
-       AND (r.meta->'params'->>'target_node') IS NOT NULL
-       AND (r.meta->>'executor') IS NOT NULL
-       AND COALESCE(r.meta->>'idem_key', '') NOT LIKE 'quest_tick:%%'
-       AND (
-            (t.value = ANY(%(claimable)s)
-             AND r.created_at < now() - make_interval(secs => %(qgrace)s))
-         OR (t.value = 'running'
-             AND r.meta->>'executor' = ANY(%(lease_owning)s)
-             AND (r.meta->>'lease_until') IS NOT NULL
-             AND (r.meta->>'lease_until')::timestamptz
-                   < now() - make_interval(secs => %(rgrace)s))
-       )
-"""
-
-
-def pinned_candidate_lanes(
-    conn: Connection | Cursor,
-    *,
-    queued_grace_seconds: float,
-    running_grace_seconds: float,
-    claimable_statuses: Sequence[str],
-    lease_owning_executors: Sequence[str],
-) -> list[tuple[Any, ...]]:
-    """Return target_node, executor. Reads meta keys: params.target_node, executor, idem_key, lease_until."""
-    return conn.execute(
-        "SELECT DISTINCT r.meta->'params'->>'target_node', r.meta->>'executor'"
-        + _PINNED_CANDIDATE_SQL,
-        {
-            "qgrace": queued_grace_seconds,
-            "rgrace": running_grace_seconds,
-            "claimable": claimable_statuses,
-            "lease_owning": lease_owning_executors,
-        },
-    ).fetchall()
-
-
-def pinned_candidates_on_lanes(
-    conn: Connection | Cursor,
-    *,
-    queued_grace_seconds: float,
-    running_grace_seconds: float,
-    claimable_statuses: Sequence[str],
-    lease_owning_executors: Sequence[str],
-    hosts: Sequence[str],
-    executors: Sequence[str],
-    limit: int,
-) -> list[tuple[Any, ...]]:
-    """Return ref_id, status, target_node, executor, meta. Reads meta keys: params.target_node, executor, idem_key, lease_until."""
-    return conn.execute(
-        "SELECT r.ref_id, t.value, r.meta->'params'->>'target_node', "
-        "r.meta->>'executor', r.meta"
-        + _PINNED_CANDIDATE_SQL
-        + """ AND (r.meta->'params'->>'target_node', r.meta->>'executor')
-                      IN (SELECT * FROM unnest(%(nodes)s::text[], %(execs)s::text[]))
-                 ORDER BY r.ref_id
-                 LIMIT %(limit)s""",
-        {
-            **{
-                "qgrace": queued_grace_seconds,
-                "rgrace": running_grace_seconds,
-                "claimable": claimable_statuses,
-                "lease_owning": lease_owning_executors,
-            },
-            "nodes": hosts,
-            "execs": executors,
-            "limit": limit,
-        },
-    ).fetchall()
 
 
 def parked_lanes(

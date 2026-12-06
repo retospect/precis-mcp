@@ -120,7 +120,7 @@ from typing import Any
 
 from psycopg import Connection
 
-from precis.jobrows.live import queue as jobrow_live
+from precis import jobapi
 from precis.store._jobs_ops import model_footprint_vram_mb, predicted_rss_mb
 from precis.utils.container_limits import job_estimate_mb
 from precis.workers.admission import MEM_MB, VRAM_CARD_MB, VRAM_MB
@@ -381,11 +381,11 @@ def _hold_rows(conn: Connection, host: str) -> list[tuple[int | None, int]]:
     drop to this job over an untracked consumer, so a measured drop
     never releases a hold (td655171 review).
     """
-    rows = jobrow_live.gpu_reservations(
-        conn, resource=VRAM_MB, host=host, matching_resource=VRAM_MB
-    )
+    rows = jobapi.runs(conn, jobapi.Where(reserved_host=host))
     return [
-        (_card_index(card_raw), int(units_raw or 0)) for card_raw, units_raw in rows
+        (_card_index(run.reserved.get("gpu_card")), int(slots.get(VRAM_MB) or 0))
+        for run in rows
+        if "gpu" in (slots := run.reserved.get("slots") or {}) or VRAM_MB in slots
     ]
 
 
@@ -399,10 +399,12 @@ def _pending_mb(conn: Connection, host: str, resource: str) -> int:
     job never allocated (td655171 review). Never cached: it must see the
     batch's own earlier claims and, once the caller holds the
     ``resource_slots`` row lock, every committed claim."""
-    row = jobrow_live.pending_reservation_mb(
-        conn, resource=resource, host=host, matching_resource=resource
+    rows = jobapi.runs(conn, jobapi.Where(reserved_host=host))
+    return sum(
+        int(slots.get(resource) or 0)
+        for run in rows
+        if resource in (slots := run.reserved.get("slots") or {})
     )
-    return int(row[0]) if row is not None and row[0] is not None else 0
 
 
 def _card_holds(

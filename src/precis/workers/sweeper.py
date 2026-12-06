@@ -111,6 +111,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
+from precis import jobapi
 from precis.alert_ids import RULES_BY_ID
 from precis.alerts import (
     raise_alert,
@@ -793,15 +794,24 @@ def _alert_unschedulable_jobs(store: Store) -> int:
         dark_by_host = dark_advertised_by_host(conn)
         lane_map = lane_adapter_map(conn)
         advertised = set().union(*by_host.values()) if by_host else set()
-        rows = jobrow_live.unschedulable_candidates(
-            conn, claimable_statuses=list(CLAIMABLE), limit=_UNSCHEDULABLE_SCAN_CAP
+        rows = jobapi.runs(
+            conn,
+            jobapi.Where(states=CLAIMABLE),
+            order="oldest",
+            limit=_UNSCHEDULABLE_SCAN_CAP,
         )
         paused_parents = parent_pause_gaps(conn)
     n = 0
     live: set[str] = set()
-    for raw_id, raw_meta in rows:
-        ref_id = int(raw_id)
-        meta = dict(raw_meta or {})
+    for run in rows:
+        ref_id = run.id
+        meta = {
+            **(run.data or {}),
+            "job_type": run.job_type,
+            "executor": run.executor,
+            "requires": run.requires,
+            "params": {**(run.params or {}), "target_node": run.target_host},
+        }
         blocking = paused_parents.get(ref_id)
         if blocking:
             fingerprint = f"parent-paused:{ref_id}"
@@ -824,7 +834,7 @@ def _alert_unschedulable_jobs(store: Store) -> int:
             live.add(fingerprint)
             n += 1
         requires = effective_requires(meta)
-        if meta.get("executor") in ("coordinator", "job_inproc"):
+        if run.executor in ("coordinator", "job_inproc"):
             # gr335087/gr537770: a job_type's declared capability on a lane
             # that opts into the check-only claim gate
             # (``claim_executor_jobs(check_job_type_requires=True)`` —
@@ -841,15 +851,14 @@ def _alert_unschedulable_jobs(store: Store) -> int:
         gap = placement_gap(meta, by_host, lane_map)
         if not requires and not gap:
             continue
-        params = meta.get("params") or {}
         unmet_set = set(gap)
-        if not params.get("target_node"):
+        if not run.target_host:
             # Pinned → the node gate still runs the reserve-or-drop
             # ``requires``; only an unpinned row is stuck on them.
             unmet_set |= {res for res in requires if res not in advertised}
         if not unmet_set:
             continue
-        pin = params.get("target_node")
+        pin = run.target_host
         dark_hosts = (
             [dark_by_host.get(str(pin), set())] if pin else dark_by_host.values()
         )
@@ -1613,8 +1622,21 @@ def _off_lane_since(
     seen = _lane_sighting(conn, node, executor, silence_s)
     if seen is None or not seen.silent:
         return None
-    busy = jobrow_live.running_on_process(conn, host=node, process=seen.process)
-    return None if busy is not None else seen.last_seen
+    rows = jobapi.runs(
+        conn,
+        jobapi.Where(
+            states=("running",), holder_host=node, holder_process=seen.process
+        ),
+    )
+    now = datetime.now(UTC)
+    busy = any(
+        run.claimed_by is not None
+        and run.claimed_by.process == seen.process
+        and run.lease_until is not None
+        and run.lease_until > now
+        for run in rows
+    )
+    return None if busy else seen.last_seen
 
 
 def retired_lane_nodes(
@@ -1811,41 +1833,77 @@ def _reap_off_lane_pinned(store: Store, *, limit: int) -> int:
     silence_s = _off_lane_silence_s()
     running_grace_s = _dead_node_reap_grace_s()
     queued_grace_s = _dead_node_queued_grace_s()
-    claimable_statuses = list(CLAIMABLE)
-    lease_owning_executors = sorted(_LEASE_OWNING_EXECUTORS)
     with store.pool.connection() as conn:
-        pairs = jobrow_live.pinned_candidate_lanes(
+        now = datetime.now(UTC)
+        by: tuple[jobapi.By, ...] = ("target_host", "executor")
+        # Every lane that can hold a candidate; the grace of a running job's
+        # lease is applied per job below.
+        waiting = jobapi.count(
             conn,
-            queued_grace_seconds=queued_grace_s,
-            running_grace_seconds=running_grace_s,
-            claimable_statuses=claimable_statuses,
-            lease_owning_executors=lease_owning_executors,
+            jobapi.Where(
+                states=CLAIMABLE,
+                time="created_at",
+                until=now - timedelta(seconds=queued_grace_s),
+            ),
+            by=by,
+        )
+        running = jobapi.count(conn, jobapi.Where(states=("running",)), by=by)
+        pairs = sorted(
+            {
+                (str(group.key[0]), str(group.key[1]))
+                for group in (
+                    *waiting,
+                    *(g for g in running if g.key[1] in _LEASE_OWNING_EXECUTORS),
+                )
+                if group.n and group.key[0] is not None and group.key[1] is not None
+            }
         )
         off = [
-            (str(node), str(ex))
+            (node, ex)
             for node, ex in pairs
-            if _off_lane_since(conn, str(node), str(ex), silence_s) is not None
+            if _off_lane_since(conn, node, ex, silence_s) is not None
         ]
-        rows = []
-        if off:
-            rows = jobrow_live.pinned_candidates_on_lanes(
+        rows: list[jobapi.Run] = []
+        for node, executor in off:
+            candidates = jobapi.runs(
                 conn,
-                queued_grace_seconds=queued_grace_s,
-                running_grace_seconds=running_grace_s,
-                claimable_statuses=claimable_statuses,
-                lease_owning_executors=lease_owning_executors,
-                hosts=[n for n, _ in off],
-                executors=[e for _, e in off],
-                limit=limit,
+                jobapi.Where(
+                    target_host=node,
+                    executor=executor,
+                    states=(*CLAIMABLE, "running"),
+                ),
+                order="oldest",
+            )
+            rows.extend(
+                run
+                for run in candidates
+                if not (run.idem_key or "").startswith("quest_tick:")
+                and (
+                    (
+                        run.state in CLAIMABLE
+                        and run.created_at < now - timedelta(seconds=queued_grace_s)
+                    )
+                    or (
+                        run.state == "running"
+                        and run.executor in _LEASE_OWNING_EXECUTORS
+                        and run.lease_until is not None
+                        and run.lease_until < now - timedelta(seconds=running_grace_s)
+                    )
+                )
             )
     reaped: dict[tuple[str, str], tuple[datetime, list[int]]] = {}
-    for raw_id, status, node, executor, meta in rows:
+    for run in sorted(rows, key=lambda run: run.id)[:limit]:
         job = _PinnedJob(
-            ref_id=int(raw_id),
-            status=str(status),
-            target_node=str(node),
-            executor=str(executor),
-            meta=dict(meta or {}),
+            ref_id=run.id,
+            status=run.state,
+            target_node=str(run.target_host),
+            executor=run.executor,
+            meta={
+                **(run.data or {}),
+                "job_type": run.job_type,
+                "params": {**(run.params or {}), "target_node": run.target_host},
+                "compute_handle": run.handle,
+            },
         )
         try:
             since = _transition_off_lane_to_failed(

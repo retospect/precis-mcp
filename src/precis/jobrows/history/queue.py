@@ -61,22 +61,6 @@ def latest_job_for_idem(
     ).fetchone()
 
 
-def marked_mints_24h(
-    conn: Connection | Cursor, *, job_type: str, meta_key: str, meta_value: str
-) -> tuple[Any, ...] | None:
-    """Return count. Reads meta keys: job_type.
-
-    Decides: mints of a mark in 24 h (a cap), from finished jobs; on an empty table: counts from zero
-    """
-    return conn.execute(
-        "SELECT count(*) FROM refs "
-        "WHERE kind = 'job' AND retired_at IS NULL "
-        "AND meta->>'job_type' = %s AND meta ->> %s = %s "
-        "AND created_at > now() - interval '24 hours'",
-        (job_type, meta_key, meta_value),
-    ).fetchone()
-
-
 def lane_seconds_in_window(
     conn: Connection | Cursor,
     *,

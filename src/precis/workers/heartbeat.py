@@ -95,7 +95,6 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 import psycopg
 
 from precis import jobapi
-from precis.jobrows.live import queue as jobrow_live
 
 if TYPE_CHECKING:
     from precis.store import Store
@@ -1486,7 +1485,7 @@ def _live_admissions(store: Any, names: frozenset[str]) -> dict[str, Any]:
             "       OR holder_host LIKE ANY(%(hosts)s))",
             {"hosts": host_like, "holders": holder_like},
         ).fetchall()
-        job_rows = jobrow_live.live_admissions(conn, hosts=host_like)
+        job_rows = jobapi.runs(conn, jobapi.Where(states=("running",)))
     for holder, resource, units, row_host, holder_host in hold_rows:
         holder = str(holder)
         units = int(units)
@@ -1530,18 +1529,30 @@ def _live_admissions(store: Any, names: frozenset[str]) -> dict[str, Any]:
                 holder_mem[holder] = holder_mem.get(holder, 0) + units
         if str(resource) == "mem_mb" and _identity_in_cohort(str(row_host), names):
             admitted_mem_mb += units
-    for ref_id, handle, container, params, lease_host in job_rows:
+    for run in job_rows:
+        lease_host = run.claimed_by.host if run.claimed_by is not None else None
+        if not (
+            _identity_in_cohort(str(lease_host or ""), names)
+            or _identity_in_cohort(str(run.target_host or ""), names)
+        ):
+            continue
+        # A running job without a detached handle still counts as admitted.
+        if run.handle is not None and not run.handle_open:
+            continue
+        handle = run.handle
+        container = (run.data or {}).get("container")
+        params = run.params
         # The claimant (``lease_host``) minted any pid/pgid in the handle;
         # the container runs where ``params.target_node`` launched it
         # (struct_relax ssh's there), else on the claimant itself.
-        target = params.get("target_node") if isinstance(params, dict) else None
+        target = run.target_host
         exec_host = str(target) if target else str(lease_host or "")
         local_pids = _identity_in_cohort(str(lease_host or ""), names)
         if not _identity_in_cohort(exec_host, names):
             container = None
             params = None
         else:
-            job_ref_ids.add(int(ref_id))
+            job_ref_ids.add(run.id)
         if isinstance(handle, dict) and local_pids:
             for key in ("pid", "pgid"):
                 try:

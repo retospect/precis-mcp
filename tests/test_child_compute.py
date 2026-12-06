@@ -8,13 +8,17 @@ from __future__ import annotations
 import os
 import sys
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from precis.store import Store
+from precis.store.types import Tag
 from precis.workers.child_compute import (
     ChildDied,
     ChildStopped,
+    job_stop_reason,
     run_in_child,
 )
 from tests import _child_compute_targets as targets
@@ -22,6 +26,28 @@ from tests import _child_compute_targets as targets
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="POSIX-only process groups and signals"
 )
+
+
+@pytest.mark.db
+@pytest.mark.parametrize(
+    ("meta", "cancelled", "expected"),
+    [
+        ({}, False, None),
+        ({"kill_requested": None}, False, "kill"),
+        ({"kill_requested": False}, False, "kill"),
+        ({"kill_requested": {"actor": "operator"}}, False, "kill"),
+        ({"kill_requested": {"actor": "operator"}}, True, "cancel"),
+    ],
+)
+def test_job_stop_reason_checks_kill_key_presence_after_cancellation(
+    store: Store, meta: dict[str, Any], cancelled: bool, expected: str | None
+) -> None:
+    ref = store.insert_ref(kind="job", slug=None, title="child", meta=meta)
+    store.add_tag(ref.id, Tag.closed("STATUS", "running"), set_by="system")
+    ctx = SimpleNamespace(
+        store=store, ref_id=ref.id, is_cancel_requested=lambda: cancelled
+    )
+    assert job_stop_reason(ctx) == expected
 
 
 def _gone(pid: int, timeout_s: float = 5.0) -> bool:

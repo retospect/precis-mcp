@@ -11,6 +11,7 @@ from __future__ import annotations
 import time
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import MagicMock
 
@@ -416,6 +417,20 @@ class TestChildrenWakeDeadline:
     scarcity) can legitimately take far longer than any single child's own
     wall_seconds, so a tight MAX alone must never trip the deadline early.
     The floor also covers the "no child declares a budget at all" case."""
+
+    @pytest.fixture(autouse=True)
+    def _runs_from_rows(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Each one-column row of the fake connection stands for a child run."""
+
+        def runs(conn: Any, _where: Any) -> list[SimpleNamespace]:
+            return [
+                SimpleNamespace(
+                    params={} if raw is None else {"resources": {"wall_seconds": raw}}
+                )
+                for (raw,) in conn.execute().fetchall()
+            ]
+
+        monkeypatch.setattr(coordinator.jobapi, "runs", runs)
 
     def test_large_known_wall_seconds_beats_the_floor(
         self, monkeypatch: pytest.MonkeyPatch

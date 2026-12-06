@@ -311,14 +311,6 @@ SELECT j.ref_id, j.meta -> 'params' AS params,
     ).fetchall()
 
 
-def kill_requested(conn: Connection | Cursor, *, job_id: int) -> tuple[Any, ...] | None:
-    """Return whether meta contains kill_requested for the held child job."""
-    return conn.execute(
-        "SELECT meta ? 'kill_requested' FROM refs WHERE ref_id = %s",
-        (job_id,),
-    ).fetchone()
-
-
 def lock_yielding_job(conn: Connection | Cursor, *, job_id: int) -> None:
     """Lock the yielding job by ref_id; returns nothing. Reads no meta keys."""
     conn.execute(
@@ -426,17 +418,6 @@ def job_params(conn: Connection | Cursor, *, job_id: int) -> tuple[Any, ...] | N
         "SELECT meta->'params' FROM refs WHERE ref_id = %s",
         (job_id,),
     ).fetchone()
-
-
-def child_wall_seconds(
-    conn: Connection | Cursor, *, job_ids: Sequence[int]
-) -> list[tuple[Any, ...]]:
-    """Return meta.params.resources.wall_seconds for the coordinator's child jobs."""
-    return conn.execute(
-        "SELECT meta->'params'->'resources'->>'wall_seconds' "
-        "FROM refs WHERE ref_id = ANY(%s)",
-        (job_ids,),
-    ).fetchall()
 
 
 def lock_job_deadline(
