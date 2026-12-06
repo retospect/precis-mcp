@@ -27,6 +27,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from precis import jobapi
 from precis.jobrows.history import outside as job_history_outside
 from precis.plans import release as _release
 from precis.plans.gates import _prefix_match, read_ci_verdicts, read_prod_head
@@ -282,6 +283,28 @@ def _cut_list(
     return cuts
 
 
+def _release_pass_jobs(conn: Any, node_ids: list[int]) -> list[tuple[Any, ...]]:
+    if jobapi.on_run():
+        return [
+            (
+                run.id,
+                run.parent,
+                max(
+                    at
+                    for at in (run.finished_at, run.claimed_at, run.queued_at)
+                    if at is not None
+                ),
+                (run.data or {}).get("release_cut"),
+                (run.data or {}).get("ci_verdict_poll"),
+            )
+            for run in jobapi.runs(conn, jobapi.Where(parent=node_ids), order="oldest")
+            if "release_cut" in (run.data or {})
+            or "ci_verdict_poll" in (run.data or {})
+        ]
+    else:
+        return job_history_outside.release_pass_jobs(conn, node_ids=node_ids)
+
+
 def _query(conn: Any) -> tuple[list[Any], list[Any], list[Any], list[Any]]:
     """The panel's four reads: pass roots, their plan nodes, the recorded
     cuts and the blocked-by edges — all on the caller's connection."""
@@ -293,7 +316,7 @@ def _query(conn: Any) -> tuple[list[Any], list[Any], list[Any], list[Any]]:
         _NODES_SQL, ([f"{_PLAN_PREFIX}{i}" for i in root_ids],)
     ).fetchall()
     node_ids = [int(r[0]) for r in node_rows]
-    job_rows = job_history_outside.release_pass_jobs(conn, node_ids=node_ids)
+    job_rows = _release_pass_jobs(conn, node_ids)
     link_rows = conn.execute(_LINKS_SQL, (node_ids,)).fetchall()
     return roots, node_rows, job_rows, link_rows
 

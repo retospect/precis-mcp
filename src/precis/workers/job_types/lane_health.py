@@ -75,6 +75,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from precis import jobapi
 from precis.alert_ids import RULES_BY_ID
 from precis.alerts import raise_alert, resolve_alert_by_fingerprint
 from precis.jobrows.live import factory as jobrow_live
@@ -487,9 +488,20 @@ def run_lane_health_pass(
 def _pending_fresh_health_job(conn: Any) -> bool:
     """A live ``lane_health`` job pending for less than the fresh bound —
     wedged pending rows stop counting so a dead job can't block mints."""
-    row = jobrow_live.fresh_health_job(
-        conn, job_type=NAME, fresh_seconds=_PENDING_FRESH_S
-    )
+    if jobapi.on_run():
+        since = datetime.now(UTC) - timedelta(seconds=_PENDING_FRESH_S)
+        runs = jobapi.runs(
+            conn,
+            jobapi.Where(
+                job_type=NAME, states=jobapi.LIVE, since=since + datetime.resolution
+            ),
+            limit=1,
+        )
+        row = (1,) if runs else None
+    else:
+        row = jobrow_live.fresh_health_job(
+            conn, job_type=NAME, fresh_seconds=_PENDING_FRESH_S
+        )
     return row is not None
 
 

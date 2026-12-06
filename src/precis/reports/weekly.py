@@ -12,9 +12,10 @@ import re
 import subprocess
 from collections import Counter
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
+from precis import jobapi
 from precis.jobrows.history import outside as job_history_outside
 
 Rows = dict[str, list[dict[str, Any]]]
@@ -79,6 +80,100 @@ def git_rows(since: datetime, until: datetime) -> list[dict[str, Any]]:
     ]
 
 
+def _job_counts(
+    conn: Any, common: str, sims: list[str], lo: datetime, hi: datetime
+) -> list[tuple[Any, ...]]:
+    if jobapi.on_run():
+        counts = jobapi.count(
+            conn, jobapi.Where(since=lo, until=hi), by=["job_type", "state"]
+        )
+        return sorted(
+            (
+                "simulation" if group.key[0] in sims else "infrastructure",
+                *group.key,
+                group.n,
+            )
+            for group in counts
+        )
+    else:
+        return job_history_outside.weekly_job_counts(
+            conn, common_sql=common, simulation_types=sims, since=lo, until=hi
+        )
+
+
+def _releases(
+    conn: Any, common: str, lo: datetime, hi: datetime
+) -> list[tuple[Any, ...]]:
+    if jobapi.on_run():
+        runs = jobapi.runs(
+            conn,
+            jobapi.Where(
+                job_type=["release_cut", "release_confirm"],
+                states=["succeeded"],
+                time="finished_at",
+                since=lo,
+                until=hi,
+            ),
+        )
+        runs.sort(key=lambda run: (run.finished_at or run.created_at, run.id))
+        rows = []
+        for run in runs:
+            data = run.data or {}
+            cut = data.get("release_cut") or {}
+            confirm = data.get("release_confirm") or {}
+            rn = cut.get("rN")
+            sha = cut.get("sha")
+            if rn is None:
+                rn = confirm.get("rN")
+            if sha is None:
+                sha = confirm.get("sha")
+            rows.append(
+                (
+                    run.id,
+                    run.job_type,
+                    str(rn) if rn is not None else None,
+                    str(sha) if sha is not None else None,
+                    run.finished_at,
+                )
+            )
+        return rows
+    else:
+        return job_history_outside.weekly_releases(
+            conn, common_sql=common, since=lo, until=hi
+        )
+
+
+def _land_success(
+    conn: Any, common: str, lo: datetime, hi: datetime
+) -> list[tuple[Any, ...]]:
+    if jobapi.on_run():
+        counts = jobapi.count(
+            conn,
+            jobapi.Where(
+                job_type="land_slice",
+                states=jobapi.TERMINAL,
+                time="finished_at",
+                since=lo,
+                until=hi,
+            ),
+            by=["state"],
+        )
+        succeeded = sum(group.n for group in counts if group.key == ("succeeded",))
+        total = sum(group.n for group in counts)
+        percent = (
+            (Decimal(100) * succeeded / total).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+            if total
+            else Decimal(0)
+        )
+        return [(succeeded, total, percent)]
+    else:
+        return job_history_outside.weekly_land_success(
+            conn, common_sql=common, since=lo, until=hi
+        )
+
+
 def collect(store: Any, since: str | datetime, until: str | datetime) -> Rows:
     """Collect named row lists without generating prose or mutating records."""
     lo, hi = bound(since), bound(until)
@@ -115,9 +210,7 @@ def collect(store: Any, since: str | datetime, until: str | datetime) -> Rows:
         if s.kind == ServiceKind.COMPUTE or "autocatpath" in s.placement
     ] + ["pourbaix_bulk"]
     with store.pool.connection() as conn:
-        rows = job_history_outside.weekly_job_counts(
-            conn, common_sql=common, simulation_types=sims, since=lo, until=hi
-        )
+        rows = _job_counts(conn, common, sims, lo, hi)
     data["Jobs"] = [
         dict(zip(["class", "job_type", "state", "count"], row, strict=True))
         for row in rows
@@ -162,17 +255,13 @@ def collect(store: Any, since: str | datetime, until: str | datetime) -> Rows:
     if not data["Gripes by origin and goal"]:
         data["Gripes by origin and goal"] = [{"note": "origin/goal not stamped yet"}]
     with store.pool.connection() as conn:
-        rows = job_history_outside.weekly_releases(
-            conn, common_sql=common, since=lo, until=hi
-        )
+        rows = _releases(conn, common, lo, hi)
     data["Releases"] = [
         dict(zip(["job", "event", "release", "sha", "date_UTC"], row, strict=True))
         for row in rows
     ]
     with store.pool.connection() as conn:
-        rows = job_history_outside.weekly_land_success(
-            conn, common_sql=common, since=lo, until=hi
-        )
+        rows = _land_success(conn, common, lo, hi)
     data["Land slice success"] = [
         dict(zip(["succeeded", "terminal", "success_percent"], row, strict=True))
         for row in rows

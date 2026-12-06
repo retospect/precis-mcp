@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse
 
-from precis import health_checks
+from precis import health_checks, jobapi
 from precis.alerts import STATE_OPEN, STATE_RESOLVED
 from precis.jobrows.live import outside as job_live_outside
 from precis.plans.nodes import DISPATCH_HOLD_KEY
@@ -752,6 +752,81 @@ def _now_hosts(store: Store) -> list[dict[str, Any]]:
     return out
 
 
+def _run_title(run: jobapi.Run) -> str:
+    """The title the worker mint keeps in the run's data, else the job type."""
+    title = (run.data or {}).get("title")
+    return title if isinstance(title, str) and title else run.job_type
+
+
+def _run_status_meta(run: jobapi.Run) -> dict[str, Any]:
+    """Include lease columns consumed by the live status panel."""
+    return {
+        **jobapi.run_meta(run),
+        "lease_host": run.claimed_by.host if run.claimed_by else None,
+        "lease_until": run.lease_until.isoformat() if run.lease_until else None,
+    }
+
+
+def _running_job_rows(conn: Any) -> list[tuple[Any, ...]]:
+    if jobapi.on_run():
+        runs = jobapi.runs(conn, jobapi.Where(states=[RUNNING]))
+        runs.sort(
+            key=lambda run: (run.claimed_at or run.created_at, run.id), reverse=True
+        )
+        return [
+            (run.id, _run_title(run), _run_status_meta(run), run.claimed_at)
+            for run in runs
+        ]
+    else:
+        return job_live_outside.status_running_jobs(
+            conn, status_namespace=STATUS_NAMESPACE, running_status=RUNNING
+        )
+
+
+def _queued_job_rows(conn: Any) -> list[tuple[Any, ...]]:
+    if jobapi.on_run():
+        runs = jobapi.runs(conn, jobapi.Where(states=list(CLAIMABLE)), order="oldest")
+        runs.sort(key=lambda run: (run.created_at, run.id))
+        return [
+            (run.id, _run_title(run), _run_status_meta(run), run.created_at)
+            for run in runs
+        ]
+    else:
+        return job_live_outside.status_queued_jobs(
+            conn, status_namespace=STATUS_NAMESPACE, claimable_statuses=list(CLAIMABLE)
+        )
+
+
+def _terminal_job_rows(conn: Any) -> list[tuple[Any, ...]]:
+    if jobapi.on_run():
+        runs = jobapi.runs(
+            conn,
+            jobapi.Where(states=jobapi.TERMINAL),
+            order="finished",
+            limit=_NOW_RECENT_TERMINAL_LIMIT,
+        )
+        return [(run.id, _run_title(run), run.state, run.finished_at) for run in runs]
+    else:
+        return job_live_outside.status_recent_terminal_jobs(
+            conn,
+            status_namespace=STATUS_NAMESPACE,
+            terminal_statuses=list(TERMINAL),
+            limit=_NOW_RECENT_TERMINAL_LIMIT,
+        )
+
+
+def _job_chunk_heads(conn: Any, live_ids: list[int]) -> list[tuple[Any, ...]]:
+    if jobapi.on_run():
+        # newest applies per run, so each kind needs its own read.
+        return sorted(
+            (event.run, name.replace(".", "_", 1), event.payload.get("text"))
+            for name in ("job.summary", "job.event")
+            for event in jobapi.history(conn, live_ids, names=[name], newest=1)
+        )
+    else:
+        return job_live_outside.status_job_chunk_heads(conn, job_ids=live_ids)
+
+
 def _now_jobs(store: Store) -> dict[str, Any]:
     """Job STATUS-lane snapshot: running (with lease countdown), queued
     (flagging stalled), and the last N terminal transitions.
@@ -769,18 +844,9 @@ def _now_jobs(store: Store) -> dict[str, Any]:
     "platform upkeep" line per job type (td573331).
     """
     with _connect(store) as conn:
-        running_rows = job_live_outside.status_running_jobs(
-            conn, status_namespace=STATUS_NAMESPACE, running_status=RUNNING
-        )
-        queued_rows = job_live_outside.status_queued_jobs(
-            conn, status_namespace=STATUS_NAMESPACE, claimable_statuses=list(CLAIMABLE)
-        )
-        terminal_rows = job_live_outside.status_recent_terminal_jobs(
-            conn,
-            status_namespace=STATUS_NAMESPACE,
-            terminal_statuses=list(TERMINAL),
-            limit=_NOW_RECENT_TERMINAL_LIMIT,
-        )
+        running_rows = _running_job_rows(conn)
+        queued_rows = _queued_job_rows(conn)
+        terminal_rows = _terminal_job_rows(conn)
 
         # Latest job_summary / job_event text per live job, for the
         # per-type describe sentence (td573331). Two bulk reads total:
@@ -789,9 +855,7 @@ def _now_jobs(store: Store) -> dict[str, Any]:
         live_ids = [int(r[0]) for r in running_rows] + [int(r[0]) for r in queued_rows]
         latest: dict[tuple[int, str], str] = {}
         if live_ids:
-            for rid, ckind, text in job_live_outside.status_job_chunk_heads(
-                conn, job_ids=live_ids
-            ):
+            for rid, ckind, text in _job_chunk_heads(conn, live_ids):
                 latest[(int(rid), ckind)] = text
         live_meta = {int(r[0]): (r[2] or {}) for r in running_rows + queued_rows}
         # One bulk read of the open quest:<id> tags for every structure

@@ -59,6 +59,7 @@ from typing import TYPE_CHECKING
 
 import httpx
 
+from precis import jobapi
 from precis.jobrows.history import outside as job_history_outside
 from precis.mcpd.verbcall import render_verb
 from precis.secrets import (
@@ -1348,9 +1349,22 @@ def last_succeeded_job(
     if not job_types:
         return None
     with store.pool.connection() as conn:
-        row = job_history_outside.last_succeeded_secret_job(
-            conn, job_types=list(job_types)
-        )
+        if jobapi.on_run():
+            runs = jobapi.runs(
+                conn,
+                jobapi.Where(job_type=job_types, states=["succeeded"]),
+                order="finished",
+                limit=1,
+            )
+            row = (
+                (runs[0].id, runs[0].finished_at)
+                if runs and runs[0].finished_at is not None
+                else None
+            )
+        else:
+            row = job_history_outside.last_succeeded_secret_job(
+                conn, job_types=list(job_types)
+            )
     return (int(row[0]), row[1]) if row else None
 
 

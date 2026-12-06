@@ -38,6 +38,7 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Form, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 
+from precis import jobapi
 from precis.errors import BadInput, NotFound
 from precis.handlers._paper_format import bibtex_title
 from precis.handlers.structure import format_calc_identity
@@ -2052,6 +2053,43 @@ def _pathway_job_chip(row: Any) -> dict[str, Any]:
     }
 
 
+def _pathway_run_job_rows(conn: Any, ref_id: int) -> list[tuple[Any, ...]]:
+    if jobapi.on_run():
+        # The seed run stamps its pathway into its result, not the run, so
+        # the run is found by the pathway it was minted for.
+        runs = jobapi.runs(
+            conn,
+            jobapi.Where(
+                job_type="autocatpath_seed", params={"pathway_ref_id": int(ref_id)}
+            ),
+            limit=10,
+        )
+        summaries = {
+            event.run: event.payload.get("text")
+            for event in jobapi.history(
+                conn, [run.id for run in runs], names=["job.summary"], newest=1
+            )
+        }
+        return [
+            (
+                run.id,
+                run.job_type,
+                str(run.params["seed"])
+                if (run.params or {}).get("seed") is not None
+                else None,
+                run.claimed_by.host if run.claimed_by else None,
+                str(run.data["wall_s"])
+                if (run.data or {}).get("wall_s") is not None
+                else None,
+                run.state,
+                summaries.get(run.id, run.summary),
+            )
+            for run in runs
+        ]
+    else:
+        return job_history_outside.pathway_run_jobs(conn, pathway_ref=str(ref_id))
+
+
 def _pathway_run_jobs(store: Store, ref_id: int) -> list[dict[str, Any]]:
     """The (up to 10, most-recent-first) ``kind='job'`` refs that produced
     this pathway — the explore/aggregate tail (``precis_pathway.
@@ -2067,7 +2105,7 @@ def _pathway_run_jobs(store: Store, ref_id: int) -> list[dict[str, Any]]:
     have run on a different host than seed 1."""
     try:
         with store.pool.connection() as conn:
-            rows = job_history_outside.pathway_run_jobs(conn, pathway_ref=str(ref_id))
+            rows = _pathway_run_job_rows(conn, ref_id)
     except Exception:
         log.warning("pathway %s: run-jobs query failed", ref_id, exc_info=True)
         return []

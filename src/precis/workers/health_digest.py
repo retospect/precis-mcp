@@ -140,7 +140,7 @@ from precis.jobrows.history import ops as jobrow_history
 if TYPE_CHECKING:
     from precis.workers.doctor_report import DoctorReport
 
-from precis import alert_ids, health_checks, migration_postchecks
+from precis import alert_ids, health_checks, jobapi, migration_postchecks
 from precis.alerts import (
     ACKED_SQL,
     STATE_OPEN,
@@ -833,16 +833,118 @@ def _diagnose_embed_pipeline(conn: Any) -> str:
         return "embed-pipeline diagnosis unavailable (probe failed)"
 
 
+def _bulk_embed_runs(conn: Any, where: jobapi.Where) -> list[jobapi.Run]:
+    """Exclude targeted memory work from corpus-backlog observations."""
+    return [
+        run
+        for run in jobapi.runs(conn, where)
+        if "memory_target" not in (run.params or {})
+    ]
+
+
+def _embed_mints_in_window(conn: Any) -> tuple[Any, ...] | None:
+    if jobapi.on_run():
+        since = datetime.now(UTC) - timedelta(hours=_DIAGNOSE_WINDOW_HOURS)
+        runs = _bulk_embed_runs(
+            conn, jobapi.Where(job_type=_DIAGNOSE_JOB_TYPE, since=since)
+        )
+        return (sum(run.created_at > since for run in runs),)
+    else:
+        return jobrow_history.embed_mints_in_window(
+            conn,
+            job_type=_DIAGNOSE_JOB_TYPE,
+            window_hours=_DIAGNOSE_WINDOW_HOURS,
+            targeted_embed_sql=targeted_embed_job_sql("meta"),
+        )
+
+
+def _queued_embed_jobs(conn: Any) -> tuple[Any, ...] | None:
+    if jobapi.on_run():
+        runs = _bulk_embed_runs(
+            conn, jobapi.Where(job_type=_DIAGNOSE_JOB_TYPE, states=["queued"])
+        )
+        return (len(runs), min((run.created_at for run in runs), default=None))
+    else:
+        return jobrow_history.queued_embed_jobs(
+            conn,
+            job_type=_DIAGNOSE_JOB_TYPE,
+            targeted_embed_sql=targeted_embed_job_sql(),
+        )
+
+
+def _embed_job_status_counts(conn: Any) -> tuple[Any, ...] | None:
+    if jobapi.on_run():
+        since = datetime.now(UTC) - timedelta(hours=_DIAGNOSE_WINDOW_HOURS)
+        running = _bulk_embed_runs(
+            conn, jobapi.Where(job_type=_DIAGNOSE_JOB_TYPE, states=["running"])
+        )
+        finished = _bulk_embed_runs(
+            conn,
+            jobapi.Where(
+                job_type=_DIAGNOSE_JOB_TYPE,
+                states=["succeeded", "failed"],
+                time="finished_at",
+                since=since,
+            ),
+        )
+        return (
+            len(running),
+            sum(
+                run.state == "succeeded"
+                and run.finished_at is not None
+                and run.finished_at > since
+                for run in finished
+            ),
+            sum(
+                run.state == "failed"
+                and run.finished_at is not None
+                and run.finished_at > since
+                for run in finished
+            ),
+        )
+    else:
+        return jobrow_history.embed_job_status_counts(
+            conn,
+            job_type=_DIAGNOSE_JOB_TYPE,
+            window_hours=_DIAGNOSE_WINDOW_HOURS,
+            targeted_embed_sql=targeted_embed_job_sql(),
+        )
+
+
+def _latest_embed_error(conn: Any) -> tuple[Any, ...] | None:
+    if jobapi.on_run():
+        since = datetime.now(UTC) - timedelta(hours=_DIAGNOSE_WINDOW_HOURS)
+        runs = _bulk_embed_runs(
+            conn,
+            jobapi.Where(
+                job_type=_DIAGNOSE_JOB_TYPE,
+                states=["failed"],
+                time="finished_at",
+                since=since,
+            ),
+        )
+        runs = [run for run in runs if run.finished_at and run.finished_at > since]
+        runs.sort(
+            key=lambda run: (run.finished_at or run.created_at, run.id), reverse=True
+        )
+        if not runs:
+            return None
+        events = jobapi.history(conn, [runs[0].id], names=["job.event"], newest=1)
+        return (events[0].payload.get("text") if events else None,)
+    else:
+        return jobrow_history.latest_embed_error(
+            conn,
+            job_type=_DIAGNOSE_JOB_TYPE,
+            window_hours=_DIAGNOSE_WINDOW_HOURS,
+            targeted_embed_sql=targeted_embed_job_sql(),
+        )
+
+
 def _diagnose_embed_pipeline_inner(conn: Any) -> str:
     # This diagnoses corpus backlog, so targeted memory work cannot establish
     # materializer activity or bulk progress (including its terminal outcomes).
     # Stage 1 — materializer minting?
-    minted_row = jobrow_history.embed_mints_in_window(
-        conn,
-        job_type=_DIAGNOSE_JOB_TYPE,
-        window_hours=_DIAGNOSE_WINDOW_HOURS,
-        targeted_embed_sql=targeted_embed_job_sql("meta"),
-    )
+    minted_row = _embed_mints_in_window(conn)
     minted_n = int(minted_row[0]) if minted_row else 0
 
     if minted_n == 0:
@@ -869,9 +971,7 @@ def _diagnose_embed_pipeline_inner(conn: Any) -> str:
         )
 
     # Stage 2 — jobs claimable? (jobs ARE minting — is a slot advertised?)
-    queued_row = jobrow_history.queued_embed_jobs(
-        conn, job_type=_DIAGNOSE_JOB_TYPE, targeted_embed_sql=targeted_embed_job_sql()
-    )
+    queued_row = _queued_embed_jobs(conn)
     queued_n = int(queued_row[0]) if queued_row and queued_row[0] else 0
     oldest_queued = queued_row[1] if queued_row else None
 
@@ -900,12 +1000,7 @@ def _diagnose_embed_pipeline_inner(conn: Any) -> str:
         )
 
     # Stage 3 — jobs succeeding?
-    status_row = jobrow_history.embed_job_status_counts(
-        conn,
-        job_type=_DIAGNOSE_JOB_TYPE,
-        window_hours=_DIAGNOSE_WINDOW_HOURS,
-        targeted_embed_sql=targeted_embed_job_sql(),
-    )
+    status_row = _embed_job_status_counts(conn)
     running_n, succeeded_n, failed_n = (
         (int(status_row[0]), int(status_row[1]), int(status_row[2]))
         if status_row
@@ -913,12 +1008,7 @@ def _diagnose_embed_pipeline_inner(conn: Any) -> str:
     )
 
     if failed_n > 0 and succeeded_n == 0:
-        err_row = jobrow_history.latest_embed_error(
-            conn,
-            job_type=_DIAGNOSE_JOB_TYPE,
-            window_hours=_DIAGNOSE_WINDOW_HOURS,
-            targeted_embed_sql=targeted_embed_job_sql(),
-        )
+        err_row = _latest_embed_error(conn)
         err = err_row[0][:300] if err_row and err_row[0] else "no error detail recorded"
         return f"jobs claimed but failing: {err}"
 
@@ -1155,13 +1245,52 @@ def _check_taproot_edges(conn: Any) -> CheckResult:
     )
 
 
+def _last_card_forge_success(conn: Any) -> tuple[Any, ...] | None:
+    if jobapi.on_run():
+        groups = jobapi.count(
+            conn, jobapi.Where(job_type="card_forge", states=["succeeded"])
+        )
+        return (groups[0].newest_finished,)
+    else:
+        return jobrow_history.last_card_forge_success(conn)
+
+
+def _agent_completion_counts(conn: Any) -> tuple[Any, ...]:
+    if jobapi.on_run():
+        since = datetime.now(UTC) - timedelta(hours=6)
+        counts = {
+            group.key[0]: group.n
+            for group in jobapi.count(
+                conn,
+                jobapi.Where(
+                    executor="claude_inproc",
+                    states=["succeeded", "failed"],
+                    time="finished_at",
+                    since=since + datetime.resolution,
+                ),
+                by=["state"],
+            )
+        }
+        return (counts.get("succeeded", 0), counts.get("failed", 0))
+    else:
+        return jobrow_history.agent_completion_counts(conn)
+
+
+def _latest_garden_run(conn: Any) -> tuple[Any, ...] | None:
+    if jobapi.on_run():
+        runs = jobapi.runs(conn, jobapi.Where(job_type="graph_garden"), limit=1)
+        return (runs[0].id, runs[0].created_at, runs[0].state) if runs else None
+    else:
+        return jobrow_history.latest_garden_run(conn)
+
+
 def _check_card_forge(conn: Any) -> CheckResult:
     """Last successful ``card_forge`` job (a ``job_type``, not a worker
     pass — no ``worker_logs`` pass name to key off, so read the job
     lifecycle directly)."""
 
     try:
-        row = jobrow_history.last_card_forge_success(conn)
+        row = _last_card_forge_success(conn)
         ts = row[0] if row else None
     except Exception:
         log.exception("health_digest: card_forge probe failed")
@@ -1462,7 +1591,7 @@ def _check_agent_jobs_completing(conn: Any) -> CheckResult:
     but every single completion failed" is stale."""
 
     try:
-        row = jobrow_history.agent_completion_counts(conn)
+        row = _agent_completion_counts(conn)
         ok_n, failed_n = int(row[0] or 0), int(row[1] or 0)
     except Exception:
         log.exception("health_digest: agent_jobs_completing probe failed")
@@ -2306,7 +2435,7 @@ def _garden_check(store: Store) -> CheckResult:
                 "  AND r.meta->>'job_type' = 'graph_garden' "
                 "ORDER BY r.ref_id",
             ).fetchall()
-            job = jobrow_history.latest_garden_run(conn)
+            job = _latest_garden_run(conn)
     except Exception:
         log.warning("health_digest: graph_garden check failed", exc_info=True)
         return CheckResult(

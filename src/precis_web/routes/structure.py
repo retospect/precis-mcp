@@ -61,6 +61,7 @@ import numpy as np
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
+from precis import jobapi
 from precis.design import history as design_history
 from precis.errors import BadInput, NotFound, Unsupported
 from precis.handlers._slug_ref_shared import resolve_live_slug_ref
@@ -376,6 +377,40 @@ PAGE_HELP: tuple[tuple[str, str], ...] = (
 )
 
 
+def _pending_job_rows(conn: Any, ref_id: int) -> list[tuple[Any, ...]]:
+    if jobapi.on_run():
+        return [
+            (run.id, jobapi.run_meta(run), run.state, run.created_at)
+            for run in jobapi.runs(
+                conn,
+                jobapi.Where(
+                    parent=ref_id,
+                    job_type="struct_relax",
+                    states=["queued", "running", "failed"],
+                ),
+            )
+        ]
+    else:
+        return job_live_outside.pending_structure_jobs(conn, structure_id=ref_id)
+
+
+def _structure_run_job(conn: Any, ref_id: int, run_id: int) -> tuple[Any, ...] | None:
+    if jobapi.on_run():
+        return next(
+            (
+                (run.id, run.state)
+                for run in jobapi.runs(conn, jobapi.Where(parent=ref_id))
+                if (run.data or {}).get("struct_run_id") is not None
+                and str(run.data["struct_run_id"]) == str(run_id)
+            ),
+            None,
+        )
+    else:
+        return job_history_outside.structure_run_job(
+            conn, structure_id=ref_id, run_id=str(run_id)
+        )
+
+
 def _pending_jobs(store: Store, ref_id: int) -> list[dict[str, Any]]:
     """In-flight ``struct_relax`` jobs for this design — the compute-lane jobs
      parented on the structure whose ``STATUS`` is not yet
@@ -383,7 +418,7 @@ def _pending_jobs(store: Store, ref_id: int) -> list[dict[str, Any]]:
     in :func:`_run_rows` instead). This is what makes a just-dispatched relax
     *visible* before the GPU node finishes — the run-cube has no row yet."""
     with store.pool.connection() as conn:
-        rows = job_live_outside.pending_structure_jobs(conn, structure_id=ref_id)
+        rows = _pending_job_rows(conn, ref_id)
     out: list[dict[str, Any]] = []
     for r in rows:
         params = (r[1] or {}).get("params", {})
@@ -487,9 +522,7 @@ def _run_detail(store: Store, ref_id: int, run_id: int) -> dict[str, Any] | None
         # The dispatched-to-the-GPU-node case: the worker stamps the run it
         # sank onto the job's meta, and the job parents on this structure — so
         # the reverse link is an indexed parent_id lookup, not a meta scan.
-        job = job_history_outside.structure_run_job(
-            conn, structure_id=ref_id, run_id=str(run_id)
-        )
+        job = _structure_run_job(conn, ref_id, run_id)
 
     info = rung_info(row[1])
     params = dict(row[14] or {})

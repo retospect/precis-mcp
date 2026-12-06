@@ -28,6 +28,7 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from precis import jobapi
 from precis.jobrows.history import outside as job_history_outside
 from precis.workers.registry import ServiceSpec
 
@@ -109,10 +110,29 @@ def _blocks_from_assembler(blocks: Any) -> list[ContextBlock]:
 # ── "last real" lookups ──────────────────────────────────────────────
 
 
+def _last_context_capture(conn: Any, job_type: str) -> tuple[Any, ...] | None:
+    if jobapi.on_run():
+        runs = [
+            run
+            for run in jobapi.runs(conn, jobapi.Where(job_type=job_type), limit=200)
+            if "assembled_context" in (run.data or {})
+        ]
+        runs.sort(
+            key=lambda run: (
+                (run.data or {}).get("assembled_context_at") is not None,
+                str((run.data or {}).get("assembled_context_at") or ""),
+            ),
+            reverse=True,
+        )
+        return (runs[0].id, jobapi.run_meta(runs[0])) if runs else None
+    else:
+        return job_history_outside.last_context_capture(conn, job_type=job_type)
+
+
 def _last_real_job(store: Store, *, job_type: str) -> LastReal | None:
     """Latest ``kind='job'`` ref of ``job_type`` carrying a capture."""
     with store.pool.connection() as conn:
-        row = job_history_outside.last_context_capture(conn, job_type=job_type)
+        row = _last_context_capture(conn, job_type)
     if row is None:
         return None
     ref_id, meta = row

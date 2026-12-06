@@ -32,9 +32,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from precis import secret_status
+from precis import jobapi, secret_status
 from precis.alert_ids import RULES_BY_ID
 from precis.alerts import raise_alert, resolve_stale_alerts
 from precis.jobrows.live import ops as jobrow_live
@@ -67,9 +68,22 @@ def _pending_fresh_status_job(conn: Any) -> bool:
     """A live ``secret_status`` job pending for less than the fresh bound —
     same non-terminal semantics as ``dispatch._pending_job_of_type_exists``,
     plus the age cutoff (wedged pending rows stop counting)."""
-    row = jobrow_live.fresh_status_job(
-        conn, job_type=STATUS_JOB_TYPE, fresh_seconds=_PENDING_FRESH_S
-    )
+    if jobapi.on_run():
+        since = datetime.now(UTC) - timedelta(seconds=_PENDING_FRESH_S)
+        runs = jobapi.runs(
+            conn,
+            jobapi.Where(
+                job_type=STATUS_JOB_TYPE,
+                states=jobapi.LIVE,
+                since=since + datetime.resolution,
+            ),
+            limit=1,
+        )
+        row = (1,) if runs else None
+    else:
+        row = jobrow_live.fresh_status_job(
+            conn, job_type=STATUS_JOB_TYPE, fresh_seconds=_PENDING_FRESH_S
+        )
     return row is not None
 
 

@@ -29,12 +29,13 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import RedirectResponse
 
-from precis import health_checks
+from precis import health_checks, jobapi
 from precis.budget import settings as budget_settings
 from precis.jobrows.history import outside as job_history_outside
 from precis.utils.llm import live_config
@@ -352,6 +353,50 @@ _FAIRNESS_WINDOW = "24 hours"
 _CLASS_SORT = {"human": 0, "agent": 1, "recurring": 2, "background": 3, "unknown": 9}
 
 
+def _queue_wait_rows(
+    conn: Any, host: str, host_params: tuple[str, ...], host_sql: str
+) -> list[tuple[Any, ...]]:
+    if jobapi.on_run():
+        waits: dict[str, list[float]] = {}
+        since = datetime.now(UTC) - timedelta(hours=float(_FAIRNESS_WINDOW.split()[0]))
+        for run in jobapi.runs(
+            conn,
+            jobapi.Where(since=since, holder_host=host if host != _ALL else None),
+        ):
+            if run.started_at is None or run.created_at <= since:
+                continue
+            wait = (run.started_at - run.created_at).total_seconds()
+            if wait >= 0:
+                waits.setdefault(run.origin, []).append(wait)
+
+        def percentile(values: list[float], fraction: float) -> float:
+            position = (len(values) - 1) * fraction
+            lower = int(position)
+            upper = min(lower + 1, len(values) - 1)
+            return values[lower] + (values[upper] - values[lower]) * (position - lower)
+
+        rows = []
+        for origin, values in waits.items():
+            values.sort()
+            rows.append(
+                (
+                    origin,
+                    len(values),
+                    percentile(values, 0.5),
+                    percentile(values, 0.95),
+                    values[-1],
+                )
+            )
+        return rows
+    else:
+        return job_history_outside.queue_wait_by_class(
+            conn,
+            window=_FAIRNESS_WINDOW,
+            host_params=host_params,
+            host_sql=host_sql,
+        )
+
+
 def _wait_by_class(store: Store, host: str = _ALL) -> list[dict[str, Any]]:
     """Per origin-class queue-wait p50/p95/max over the last
     :data:`_FAIRNESS_WINDOW` (slice 6, D6: is the fair-share ordering
@@ -369,12 +414,7 @@ def _wait_by_class(store: Store, host: str = _ALL) -> list[dict[str, Any]]:
     host_params: tuple[str, ...] = () if host == _ALL else (host,)
     try:
         with store.pool.connection() as conn:
-            rows = job_history_outside.queue_wait_by_class(
-                conn,
-                window=_FAIRNESS_WINDOW,
-                host_params=host_params,
-                host_sql=host_sql,
-            )
+            rows = _queue_wait_rows(conn, host, host_params, host_sql)
     except Exception:
         log.warning("factory: queue-wait-by-class read failed", exc_info=True)
         return []
