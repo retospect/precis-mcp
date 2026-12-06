@@ -43,7 +43,6 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from precis import jobapi
-from precis.jobrows.history import queue as jobrow_history
 from precis.store.types import Tag
 from precis.utils.idem import idem_lock_key
 
@@ -135,19 +134,19 @@ def latest_job_for_idem(
     attempt's failure is still fresh (``paper_ingest``'s DOI window,
     gr551840). ``status``/``finished_at``/``error`` are ``None``-safe
     mirrors of the row's tags and meta. ``finished_at`` falls back to the
-    row's ``updated_at``/``created_at`` stamp (naive UTC text — the
-    caller's parser treats naive as UTC): every terminal write through
-    ``add_tag`` stamps ``meta.finished_at``, but a STATUS written by
+    terminal row's ``updated_at``/``created_at`` stamp: every terminal write
+    through ``add_tag`` stamps ``meta.finished_at``, but a STATUS written by
     another path or a hand-edit can leave it absent, and a terminal job
     with no readable stamp still ends the window on its row timestamp."""
-    row = jobrow_history.latest_job_for_idem(conn, idem_key=idem_key)
-    if row is None:
+    rows = jobapi.runs(conn, jobapi.Where(idem_key=idem_key), order="newest", limit=1)
+    if not rows:
         return None
+    row = rows[0]
     return (
-        int(row[0]),
-        str(row[1]) if row[1] is not None else None,
-        str(row[2]) if row[2] is not None else None,
-        str(row[3]) if row[3] is not None else None,
+        row.id,
+        row.state,
+        row.finished_at.isoformat() if row.finished_at is not None else None,
+        row.error,
     )
 
 

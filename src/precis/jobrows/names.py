@@ -11,6 +11,9 @@ structured event names: history uses job_event and preserves text as payload.
 Reclaims counts the retained forensic entries in meta.reclaims, a capped array.
 RSS observations remain on refs, including retired jobs, as in the existing
 footprint rollups; every observation is retained, so kept equals n.
+A row carrying several STATUS tags reads as its terminal one, else its newest.
+Waiting and legacy running timestamps come from that STATUS tag;
+terminal rows lacking a finish stamp fall back to their last row update.
 """
 
 from __future__ import annotations
@@ -46,7 +49,14 @@ _DATA_KEYS = """ARRAY[
     'lease_host', 'lease_process', 'lease_boot_id', 'last_claimed_at',
     'lease_until', 'lease_code', 'compute_handle', 'compute_handle_released'
 ]::text[]"""
-_FROM = f"""FROM public.refs AS j CROSS JOIN LATERAL (
+_FROM = f"""FROM public.refs AS j LEFT JOIN LATERAL (
+    SELECT t.value, rt.created_at
+    FROM public.ref_tags AS rt JOIN public.tags AS t USING (tag_id)
+    WHERE rt.ref_id = j.ref_id AND t.namespace = 'STATUS'
+    ORDER BY t.value IN ('succeeded', 'failed', 'cancelled', 'timed-out') DESC,
+             rt.created_at DESC, t.value
+    LIMIT 1
+) AS status ON true CROSS JOIN LATERAL (
     SELECT j.ref_id AS id, j.ref_id AS record, 1 AS attempt,
         (j.meta->>'retry_of')::bigint AS retry_of, j.parent_id AS parent,
         j.meta->>'job_type' AS job_type, j.meta->>'executor' AS executor,
@@ -55,9 +65,9 @@ _FROM = f"""FROM public.refs AS j CROSS JOIN LATERAL (
         j.meta->>'origin' AS origin, j.meta->>'lane' AS share_key,
         COALESCE(j.prio, 5) AS prio, NULL::double precision AS score,
         j.meta->>'idem_key' AS idem_key,
-        (SELECT t.value FROM public.ref_tags AS rt JOIN public.tags AS t USING (tag_id)
-         WHERE rt.ref_id = j.ref_id AND t.namespace = 'STATUS' LIMIT 1) AS state,
-        j.created_at AS queued_at,
+        status.value AS state,
+        CASE WHEN status.value IN ('queued', 'yielded') THEN status.created_at
+             ELSE j.created_at END AS queued_at,
         COALESCE((j.meta->>'lease_until')::timestamptz, j.created_at) AS due_at,
         CASE WHEN j.meta->>'wake_when' IS NULL
                   AND j.meta->>'wake_deadline' IS NULL THEN NULL
@@ -68,7 +78,9 @@ _FROM = f"""FROM public.refs AS j CROSS JOIN LATERAL (
         j.meta->>'lease_host' AS holder_host,
         j.meta->>'lease_process' AS holder_process,
         j.meta->>'lease_boot_id' AS holder_boot,
-        (j.meta->>'last_claimed_at')::timestamptz AS claimed_at,
+        COALESCE((j.meta->>'last_claimed_at')::timestamptz,
+                 CASE WHEN status.value = 'running' THEN status.created_at END)
+            AS claimed_at,
         (j.meta->>'lease_until')::timestamptz AS lease_until,
         j.meta->>'lease_code' AS code,
         COALESCE(jsonb_array_length(NULLIF(j.meta->'reclaims', 'null'::jsonb)), 0)
@@ -78,7 +90,9 @@ _FROM = f"""FROM public.refs AS j CROSS JOIN LATERAL (
          j.meta->>'compute_handle_released' IS DISTINCT FROM 'true') AS handle_open,
         to_timestamp((j.meta->>'deadline')::double precision) AS deadline,
         (j.meta->>'started_at')::timestamptz AS started_at,
-        (j.meta->>'finished_at')::timestamptz AS finished_at,
+        COALESCE((j.meta->>'finished_at')::timestamptz,
+                 CASE WHEN status.value IN ('succeeded', 'failed', 'cancelled', 'timed-out')
+                      THEN COALESCE(j.updated_at, j.created_at) END) AS finished_at,
         j.meta->>'error' AS error, j.meta->'footprint' AS footprint,
         NULL::text AS summary, j.meta - {_DATA_KEYS} AS data,
         j.meta AS raw_meta, j.created_at AS created_at,

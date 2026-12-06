@@ -230,72 +230,6 @@ def uninstalled_job_types(
     ).fetchall()
 
 
-def starved_control_jobs(
-    conn: Connection | Cursor,
-    *,
-    executor: str,
-    claimable_statuses: Sequence[str],
-    origins: Sequence[str],
-    job_types: Sequence[str],
-    default_priority: float,
-    limit: int,
-) -> list[tuple[Any, ...]]:
-    """Return ref_id, meta, queued_since. Reads meta keys: executor, origin, job_type."""
-    return conn.execute(
-        """
-            SELECT r.ref_id, r.meta,
-                   max(rt.created_at) AS queued_since
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'job' AND r.retired_at IS NULL
-               AND r.meta->>'executor' = %s
-               AND t.namespace = 'STATUS' AND t.value = ANY(%s)
-               AND (
-                    r.meta->>'origin' = ANY(%s)
-                 OR r.meta->>'job_type' = ANY(%s)
-                 OR (r.meta->>'origin' IS NULL
-                     AND COALESCE(r.prio, %s)::float8 <= 2)
-               )
-             GROUP BY r.ref_id, r.meta
-             ORDER BY queued_since ASC
-             LIMIT %s
-            """,
-        (executor, claimable_statuses, origins, job_types, default_priority, limit),
-    ).fetchall()
-
-
-def expired_running_jobs(
-    conn: Connection | Cursor,
-    *,
-    lease_owning_executors: Sequence[str],
-    grace: str,
-    limit: int,
-) -> list[tuple[Any, ...]]:
-    """Return ref_id, title, status created_at, meta. Reads meta keys: executor, lease_until."""
-    return conn.execute(
-        """
-            SELECT r.ref_id, r.title, rt.created_at, r.meta
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'job'
-               AND r.retired_at IS NULL
-               AND t.namespace = 'STATUS'
-               AND t.value = 'running'
-               AND COALESCE(r.meta->>'executor', '') <> ALL(%s)
-               AND rt.created_at < now() - %s::interval
-               AND (
-                    (r.meta->>'lease_until') IS NULL
-                 OR (r.meta->>'lease_until')::timestamptz < now()
-               )
-             ORDER BY r.ref_id
-             LIMIT %s
-            """,
-        (lease_owning_executors, grace, limit),
-    ).fetchall()
-
-
 def dead_node_orphans(
     conn: Connection | Cursor,
     *,
@@ -1088,24 +1022,6 @@ def live_job_snapshot(
         (
             status_namespace,
             job_id,
-        ),
-    ).fetchone()
-
-
-def queued_job_age(
-    conn: Connection | Cursor, *, job_id: int, claimable_statuses: Sequence[str]
-) -> tuple[Any, ...] | None:
-    """Return elapsed seconds since the job's claimable status was stamped. Reads no meta
-    keys; also reads ref_tags and tags.
-    """
-    return conn.execute(
-        "SELECT extract(epoch from now() - rt.created_at) "
-        "FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
-        "WHERE rt.ref_id = %s AND t.namespace = 'STATUS' "
-        "AND t.value = ANY(%s)",
-        (
-            job_id,
-            claimable_statuses,
         ),
     ).fetchone()
 

@@ -129,7 +129,6 @@ from precis.todo import TERMINAL_TODO_STATUSES
 from precis.utils.job_bubble import bubble_job_failure, remove_child_failed_tags
 from precis.workers.capability_probe import LOGIN_GATED_TOKENS
 from precis.workers.executors._common import (
-    _DEFAULT_JOB_PRIO,
     CLAIMABLE,
     JOB_EVENT_KIND,
     PARENT_GATED_EXECUTORS,
@@ -225,37 +224,38 @@ def _alert_starved_control_jobs(store: Store) -> int:
     ``resolve_stale_alerts`` on the dedicated source; returns the number
     of offenders.
 
-    The control predicate lives in the WHERE clause (mirroring the
-    ≤2.5 classes of ``executors/_common.py``'s ``_CLASS_RANK_CASE``) so
-    :data:`_UNSCHEDULABLE_SCAN_CAP` bounds the scan AFTER filtering —
-    applied to unfiltered rows it let a bulk backlog deeper than the
-    cap push every overdue control job out of the scanned window
-    (td593845 review)."""
+    Read only claimable work on this executor, then filter the control
+    classes before applying :data:`_UNSCHEDULABLE_SCAN_CAP`. Bulk work
+    must not push overdue control jobs out of the scanned window.
+    Queue order includes priority, so sort by waiting time alone here.
+    """
     threshold_min = _starved_control_minutes()
     with store.pool.connection() as conn:
-        rows = jobrow_live.starved_control_jobs(
+        rows = jobapi.runs(
             conn,
-            executor="job_inproc",
-            claimable_statuses=list(CLAIMABLE),
-            origins=list(_CONTROL_ORIGINS),
-            job_types=list(RELEASE_LEG_JOB_TYPES),
-            default_priority=_DEFAULT_JOB_PRIO,
-            limit=_UNSCHEDULABLE_SCAN_CAP,
+            jobapi.Where(executor="job_inproc", states=CLAIMABLE),
+            order="queue",
         )
+    rows = sorted(
+        (
+            row
+            for row in rows
+            if row.origin in _CONTROL_ORIGINS
+            or row.job_type in RELEASE_LEG_JOB_TYPES
+            or (row.origin is None and row.prio <= 2)
+        ),
+        key=lambda row: row.queued_at,
+    )[:_UNSCHEDULABLE_SCAN_CAP]
     now = datetime.now(UTC)
     offenders: list[tuple[int, str, float]] = []
-    for raw_id, raw_meta, queued_since in rows:
-        if queued_since is None:
-            continue
+    for row in rows:
+        queued_since = row.queued_at
         if queued_since.tzinfo is None:
             queued_since = queued_since.replace(tzinfo=UTC)
         age_min = (now - queued_since).total_seconds() / 60.0
         if age_min < threshold_min:
             break  # oldest-first scan: everything after this is younger
-        meta = dict(raw_meta or {})
-        offenders.append(
-            (int(raw_id), str(meta.get("job_type") or "?"), round(age_min, 1))
-        )
+        offenders.append((row.id, row.job_type or "?", round(age_min, 1)))
     fingerprint = "control:job_inproc"
     live: set[str] = set()
     if offenders:
@@ -463,7 +463,6 @@ class _Orphan:
     """One stuck-job candidate identified before the locked transition."""
 
     ref_id: int
-    title: str | None
     running_since: datetime
     meta: dict
 
@@ -1101,20 +1100,35 @@ def _enumerate_orphans(
     executor" would silently strand a crashed coordinator slice forever.
     """
     with store.pool.connection() as conn:
-        rows = jobrow_live.expired_running_jobs(
+        now = datetime.now(UTC)
+        rows = jobapi.runs(
             conn,
-            lease_owning_executors=list(_LEASE_OWNING_EXECUTORS),
-            grace=f"{threshold_hours} hours",
-            limit=limit,
+            jobapi.Where(
+                states=("running",),
+                time="claimed_at",
+                until=now - timedelta(hours=threshold_hours),
+            ),
+            order="oldest",
         )
+    rows = [
+        row
+        for row in rows
+        if row.executor not in _LEASE_OWNING_EXECUTORS
+        and (row.lease_until is None or row.lease_until < now)
+    ][:limit]
     return [
         _Orphan(
-            ref_id=int(r[0]),
-            title=r[1],
-            running_since=r[2],
-            meta=dict(r[3] or {}),
+            ref_id=r.id,
+            running_since=r.claimed_at,
+            meta={
+                **(r.data or {}),
+                "job_type": r.job_type,
+                "executor": r.executor,
+                "params": {**(r.params or {}), "target_node": r.target_host},
+            },
         )
         for r in rows
+        if r.claimed_at is not None
     ]
 
 
@@ -1576,14 +1590,15 @@ def _reap_overqueued(store: Store, *, limit: int) -> int:
             ttl = ttls[str(jt)]
             # Rows older than the *smallest* TTL were fetched; re-check
             # this row's own bound inside the lock.
-            age = jobrow_live.queued_job_age(
-                conn, job_id=ref_id, claimable_statuses=list(CLAIMABLE)
-            )
-            if age is None or float(age[0]) < ttl:
+            row = jobapi.get(conn, int(ref_id))
+            if row is None or row.state not in CLAIMABLE:
+                continue
+            age = (datetime.now(UTC) - row.queued_at).total_seconds()
+            if age < ttl:
                 continue
             reason = (
                 f"sweeper: cancelled queued run — STATUS:queued for "
-                f"{float(age[0]) / 3600:.1f}h, past job_type queue_ttl_s "
+                f"{age / 3600:.1f}h, past job_type queue_ttl_s "
                 f"{ttl}s (gr506771)"
             )
             store.add_tag(

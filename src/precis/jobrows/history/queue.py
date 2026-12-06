@@ -32,35 +32,6 @@ def predicted_rss_samples(
     ).fetchone()
 
 
-def latest_job_for_idem(
-    conn: Connection | Cursor, *, idem_key: str
-) -> tuple[Any, ...] | None:
-    """Return ref_id, status, finished_at or timestamp fallback, error. Reads meta keys: finished_at, error, idem_key.
-
-    Decides: newest job of a key, any state, in a window, from finished jobs; on an empty table: none, the guard lets one mint through
-    """
-    return conn.execute(
-        """
-        SELECT r.ref_id,
-               (SELECT t.value
-                  FROM ref_tags rt JOIN tags t USING (tag_id)
-                 WHERE rt.ref_id = r.ref_id
-                   AND t.namespace = 'STATUS'
-                 LIMIT 1),
-               COALESCE(r.meta->>'finished_at',
-                        (r.updated_at AT TIME ZONE 'UTC')::text,
-                        (r.created_at AT TIME ZONE 'UTC')::text),
-               r.meta->>'error'
-          FROM refs r
-         WHERE r.kind = 'job' AND r.retired_at IS NULL
-           AND r.meta->>'idem_key' = %s
-         ORDER BY r.ref_id DESC
-         LIMIT 1
-        """,
-        (idem_key,),
-    ).fetchone()
-
-
 def lane_seconds_in_window(
     conn: Connection | Cursor,
     *,

@@ -141,6 +141,7 @@ class _Pair:
         self.records[1].append(fresh_run.record)
         self.created.append(ref.created_at)
         self.scratch.append(scratch)
+        fixtures.seed_legacy_times(self.old, ref.id, status_at=ref.created_at)
         fixtures.seed_run_fields(
             self.new, number, created_at=ref.created_at, queued_at=ref.created_at
         )
@@ -186,8 +187,10 @@ class _Pair:
                 prior = jobrun.get(self.new, new)
                 assert prior is not None
                 new_values["data"] = {**prior.data, **value}
-            elif key in ("queued_at", "created_at"):
-                raise ValueError("Legacy creation and queue times come from mint")
+            elif key == "queued_at":
+                pass  # Align the STATUS time after any state replacement below.
+            elif key == "created_at":
+                raise ValueError("Legacy creation times come from mint")
             elif key == "deadline":
                 meta[key] = None if value is None else value.timestamp()
             elif key == "reclaims":
@@ -223,6 +226,12 @@ class _Pair:
             new_values["due_at"] = self.created[logical]
         elif meta:
             self.store.update_ref(old, meta_patch=meta, conn=self.old)
+        if "queued_at" in values or values.get("state") in ("queued", "yielded"):
+            prior = jobrun.get(self.new, new)
+            assert prior is not None
+            fixtures.seed_legacy_times(
+                self.old, old, status_at=values.get("queued_at", prior.queued_at)
+            )
         fixtures.seed_run_fields(self.new, new, **new_values)
         self.commit()
 
@@ -506,6 +515,83 @@ def test_each_order_and_limit_has_the_same_tie_breaks(pair: _Pair, order: Any) -
     pair.runs([], executor="lane", order=order, limit=0)
 
 
+@pytest.mark.parametrize("state", ["queued", "yielded"])
+def test_waiting_runs_read_and_sort_by_when_they_last_became_waiting(
+    pair: _Pair, state: str
+) -> None:
+    one, two = pair.put(), pair.put()
+    for logical, created, queued in ((one, T0, T2), (two, T1, T1)):
+        pair.patch(logical, state=state, queued_at=queued)
+        fixtures.seed_legacy_times(
+            pair.old, pair.numbers[0][logical], created_at=created
+        )
+        fixtures.seed_run_fields(
+            pair.new, pair.numbers[1][logical], created_at=created, due_at=created
+        )
+    pair.commit()
+    pair.runs([two, one], states=(state,), order="queue")
+    pair.runs([one], states=(state,), time="queued_at", since=T2)
+    pair.runs([two], states=(state,), time="queued_at", until=T2)
+    for side, (read, connection) in enumerate(
+        zip(READS, pair.connections, strict=True)
+    ):
+        run = read.get(connection, pair.numbers[side][one])
+        assert run is not None and run.created_at == T0 and run.queued_at == T2
+    assert _counts(pair, ("state",)) == [jobrun.Count((state,), 2, T1, None, None)]
+
+
+@pytest.mark.parametrize("state", jobrun.TERMINAL)
+def test_terminal_runs_without_a_finish_stamp_read_and_sort_by_the_row_update(
+    pair: _Pair, state: str
+) -> None:
+    one, two = pair.put(), pair.put()
+    for logical, finished in ((one, T2), (two, T1)):
+        pair.patch(logical, state=state)
+        fixtures.seed_legacy_times(
+            pair.old, pair.numbers[0][logical], finished_at=finished
+        )
+        fixtures.seed_run_fields(
+            pair.new, pair.numbers[1][logical], finished_at=finished
+        )
+    pair.commit()
+
+    # The old terminal stamp also writes a footprint and scratch keys, so the
+    # two sides are compared by which runs they return, not field by field.
+    def found(side: int, order: Any = "newest", **where: Any) -> list[int]:
+        rows = READS[side].runs(
+            pair.connections[side],
+            pair.where(side, states=(state,), **where),
+            order=order,
+        )
+        return [pair.numbers[side].index(row.id) for row in rows]
+
+    for side, (read, connection) in enumerate(
+        zip(READS, pair.connections, strict=True)
+    ):
+        assert found(side, "finished") == [one, two]
+        assert found(side, time="finished_at", since=T2) == [one]
+        assert found(side, time="finished_at", until=T2) == [two]
+        run = read.get(connection, pair.numbers[side][one])
+        assert run is not None and run.finished_at == T2
+    assert _counts(pair)[0].newest_finished == T2
+
+
+def test_running_rows_without_a_claim_stamp_use_the_running_status_time(
+    pair: _Pair,
+) -> None:
+    one, two = pair.put(), pair.put()
+    for logical, claimed in ((one, T1), (two, T2)):
+        pair.patch(logical, state="running")
+        fixtures.seed_legacy_times(
+            pair.old, pair.numbers[0][logical], status_at=claimed
+        )
+        fixtures.seed_run_fields(pair.new, pair.numbers[1][logical], claimed_at=claimed)
+    pair.commit()
+    pair.runs([one], states=("running",), time="claimed_at", until=T2)
+    pair.runs([two], states=("running",), time="claimed_at", since=T2)
+    assert _counts(pair)[0].newest_claimed == T2
+
+
 def test_an_unfiltered_listing_requires_a_limit(pair: _Pair) -> None:
     a, b, c = [pair.put() for _ in range(3)]
     pair.runs([c, b], limit=2)
@@ -604,6 +690,26 @@ def test_unknown_legacy_state_is_returned_without_enumeration_validation(
     )
     run = names.get(pair.old, pair.numbers[0][logical])
     assert run is not None and run.state == "historic-state"
+
+
+@pytest.mark.parametrize("terminal", jobrun.TERMINAL)
+@pytest.mark.parametrize("terminal_first", [False, True])
+def test_a_legacy_row_with_two_states_reads_as_its_terminal_one(
+    pair: _Pair, terminal: str, terminal_first: bool
+) -> None:
+    logical = pair.put()
+    number = pair.numbers[0][logical]
+    first, second = (terminal, "queued") if terminal_first else ("queued", terminal)
+    fixtures.seed_legacy_state(pair.store, pair.old, number, first)
+    fixtures.seed_legacy_times(pair.old, number, status_at=T1)
+    fixtures.seed_legacy_extra_state(pair.store, pair.old, number, second)
+    run = names.get(pair.old, number)
+    assert run is not None and run.state == terminal
+    where = jobrun.Where(ids=[number])
+    assert [
+        (group.key, group.n) for group in names.count(pair.old, where, by=("state",))
+    ] == [((terminal,), 1)]
+    assert names.runs(pair.old, jobrun.Where(ids=[number], states=("queued",))) == []
 
 
 def test_hold_blocks_until_release_and_try_hold_returns_at_once(pair: _Pair) -> None:
