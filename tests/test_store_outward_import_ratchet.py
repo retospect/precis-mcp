@@ -16,7 +16,11 @@ forms resolved), reduced to its package directly under ``precis`` (another
 root package under ``src/`` counts by its root name). ``BASE`` names what
 the store may import freely: itself, ``precis.errors`` and the mixed
 ``precis.utils``; a papers-owned helper in ``precis.utils`` is therefore
-not seen. The baseline is ``tests/data/store_outward_import_baseline.txt``,
+not seen. ``precis.jobrows`` is in ``BASE`` too: it holds the statements on
+job rows that the store's own functions run, the import-linter contract
+"jobrows is below its worker, domain and store callers" forbids it to import
+the store or any layer above, and it imports no domain package, so a store
+file that imports it reaches down, not sideways. The baseline is ``tests/data/store_outward_import_baseline.txt``,
 one ``file -> package`` pair per line:
 
 * a new pair fails: pass the value or a callable in from the caller, or
@@ -40,12 +44,12 @@ BASELINE = (
 )
 STORE_DIR = "src/precis/store"
 #: Packages the store may import without a baseline entry.
-BASE = frozenset({"precis.store", "precis.errors", "precis.utils"})
+BASE = frozenset({"precis.store", "precis.errors", "precis.utils", "precis.jobrows"})
 
 HEADER = """\
 First-party packages each file under src/precis/store/ imports, other than
-precis.store, precis.errors and precis.utils (the store reaching into a
-domain package).
+precis.store, precis.errors, precis.utils and precis.jobrows (the store
+reaching into a domain package).
 Shrink-only ratchet: tests/test_store_outward_import_ratchet.py. A new pair
 fails; a pair that is gone fails until it is removed here.
 Format: <path> -> <package>. Regenerate (lowers only):

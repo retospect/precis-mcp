@@ -1,6 +1,6 @@
 # First-party packages each file under src/precis/store/ imports, other than
-# precis.store, precis.errors and precis.utils (the store reaching into a
-# domain package).
+# precis.store, precis.errors, precis.utils and precis.jobrows (the store
+# reaching into a domain package).
 # Shrink-only ratchet: tests/test_store_outward_import_ratchet.py. A new pair
 # fails; a pair that is gone fails until it is removed here.
 # Format: <path> -> <package>. Regenerate (lowers only):
