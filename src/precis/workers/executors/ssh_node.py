@@ -108,7 +108,7 @@ from precis.jobrows import lease as jobrow_lease
 from precis.jobrows.live import queue as jobrow_live
 from precis.store.advisory import try_xact_advisory_lock
 from precis.utils import job_footprint
-from precis.workers import admission
+from precis.workers import admission, run_state
 from precis.workers.executors._common import (
     CANCEL_REQUESTED as _CANCEL_REQUESTED,
 )
@@ -961,9 +961,8 @@ def run_ssh_node_pass(store: Store, *, limit: int = 1) -> dict[str, int]:
                         conn,
                         ref_id,
                         failure_class="infra",
-                        error=_error_meta(repr(exc)),
                     )
-                    _set_status(store, ref_id, _FAILED, conn=conn)
+                    run_state.finish(store, ref_id, _FAILED, error=repr(exc), conn=conn)
                     conn.commit()
             except Exception:  # pragma: no cover
                 log.warning("ssh_node: failed to record failure", exc_info=True)
@@ -1032,7 +1031,7 @@ def _cancel_terminalize(
             )
         if released:
             _set_meta(conn, ref_id, compute_handle_released=True)
-        _set_status(store, ref_id, _CANCELLED, conn=conn)
+        run_state.finish(store, ref_id, _CANCELLED, conn=conn)
         conn.commit()
     _release_job(ctx)
     return True
@@ -1463,7 +1462,7 @@ def _kill_and_terminalize(
             if deadline_verdict:
                 marks.update(getattr(spec, "deadline_kill_meta", None) or {})
             _set_meta(conn, ref_id, **marks)
-        _set_status(
+        run_state.finish(
             store,
             ref_id,
             _TIMED_OUT if deadline_verdict else _FAILED,
@@ -1850,7 +1849,7 @@ def _run_one(ctx: DispatchContext) -> bool:
                 "runner: cancel requested before run",
                 conn=conn,
             )
-            _set_status(store, ref_id, _CANCELLED, conn=conn)
+            run_state.finish(store, ref_id, _CANCELLED, conn=conn)
             conn.commit()
             return False
 

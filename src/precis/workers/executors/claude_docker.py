@@ -106,6 +106,7 @@ from precis.utils.container_limits import (
     memory_cap_killed,
 )
 from precis.utils.llm.router import is_claude_model
+from precis.workers import run_state
 from precis.workers.executors import (
     _sandbox_harvest,
     _sandbox_inputs,
@@ -135,11 +136,10 @@ from precis.workers.executors._common import (
     SUCCEEDED as _SUCCEEDED,
 )
 from precis.workers.executors._common import (
-    _error_meta,
-    claim_executor_jobs,
+    append_chunk as _append_chunk,
 )
 from precis.workers.executors._common import (
-    append_chunk as _append_chunk,
+    claim_executor_jobs,
 )
 from precis.workers.executors._common import (
     handle_memory_kill as _handle_memory_kill,
@@ -1524,7 +1524,7 @@ def _run_stage(
                     f"{' (reused)' if staged.reused else ''}",
                     conn=conn,
                 )
-                _set_status(store, ref_id, _SUCCEEDED, conn=conn)
+                run_state.finish(store, ref_id, _SUCCEEDED, conn=conn)
                 conn.commit()
             return
         if lost.is_set():
@@ -1856,7 +1856,7 @@ def _terminate(
                 conn=conn,
             )
         if not handled:
-            _set_status(store, ref_id, status, conn=conn)
+            run_state.finish(store, ref_id, status, conn=conn)
         conn.commit()
 
     if status == _FAILED and not handled:
@@ -1890,8 +1890,7 @@ def _fail(store: Store, ref_id: int, reason: str) -> None:
     consistent with the terminal path."""
     with store.pool.connection() as conn:
         _append_chunk(store, ref_id, _JOB_EVENT_KIND, reason, conn=conn)
-        _set_meta(conn, ref_id, error=_error_meta(reason))
-        _set_status(store, ref_id, _FAILED, conn=conn)
+        run_state.finish(store, ref_id, _FAILED, error=reason, conn=conn)
         conn.commit()
     from precis.utils.job_bubble import bubble_job_failure
 
@@ -1907,7 +1906,7 @@ def _skip(store: Store, ref_id: int, reason: str) -> None:
     a job that never actually attempted (and failed) its task."""
     with store.pool.connection() as conn:
         _append_chunk(store, ref_id, _JOB_EVENT_KIND, reason, conn=conn)
-        _set_status(store, ref_id, _CANCELLED, conn=conn)
+        run_state.finish(store, ref_id, _CANCELLED, conn=conn)
         conn.commit()
 
 
