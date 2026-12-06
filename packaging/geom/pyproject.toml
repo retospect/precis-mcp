@@ -2,6 +2,8 @@
 # spec §Packaging). Built from this repo at the release sha:
 #   `scripts/ws-promote geom` (or `uv build --wheel packaging/geom`) —
 #   the wheel lands in `packaging/geom/dist/` (gitignored).
+# hexfold is installed as a dependency; precis_diag below supplies its
+# explicit diag/probe host API in both this wheel and the server wheel.
 
 [build-system]
 requires = ["hatchling"]
@@ -10,14 +12,15 @@ build-backend = "hatchling.build"
 [project]
 name = "precis-geom"
 version = "0.1.0"
-description = "The structure-workspace geometry core: hexfold, precis.cad/structsolve/structure, trace capture, precis_ws"
+description = "The structure-workspace geometry core: precis.cad/structsolve/structure, trace capture, precis_ws"
 requires-python = ">=3.12"
 license = "GPL-3.0-or-later"
 # Core-side deps only: RDKit and ASE ride along (spec §Packaging); tblite
-# stays a compute-node package. numba backs hexfold/structure kernels;
+# stays a compute-node package. numba backs the structure kernels;
 # pint backs precis.utils.units; manifold3d is the cad CSG kernel.
 dependencies = [
     "numpy>=1.24",
+    "hexfold>=0.3.6",
     "numba>=0.67.0",
     "ase>=3.22",
     "rdkit>=2023.9",
@@ -42,7 +45,6 @@ dependencies = [
 "../../src/precis_geom" = "precis_geom"
 "../../src/precis_diag" = "precis_diag"
 "../../src/precis_ws" = "precis_ws"
-"../../src/hexfold" = "hexfold"
 "../../src/precis_chain" = "precis_chain"
 "../../src/precis_flow" = "precis_flow"
 "../../src/precis_surface" = "precis_surface"

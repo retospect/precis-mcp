@@ -9,9 +9,10 @@ Run from the repo root: ``uv run python examples/hexfold/prism/main.py``
 
 from __future__ import annotations
 
-import precis_geom.assembly as pga
 from hexfold.prism import prism_tube
 from hexfold.stick import stick
+
+import precis_geom.assembly as pga
 from precis_geom import out
 
 

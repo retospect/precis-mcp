@@ -18,9 +18,8 @@ import json
 import tomllib
 from pathlib import Path
 
-import pytest
-
 import hexfold
+import pytest
 
 _REPO = Path(__file__).resolve().parent.parent
 _SRC = (_REPO / "src").resolve()
@@ -77,26 +76,19 @@ def _assert_no_shadow(name: str, origin: Path | None) -> None:
     )
 
 
-def test_hexfold_resolves_under_repo_src() -> None:
-    """``import hexfold`` must land on ``src/hexfold`` — the shape that
-    broke cad's wrap import when a stale wheel shadowed it."""
+def test_hexfold_resolves_from_installed_distribution() -> None:
+    """``hexfold`` comes from its installed distribution, outside ``src/``."""
+    distribution = importlib.metadata.distribution("hexfold")
     assert hexfold.__file__ is not None
-    _assert_no_shadow("hexfold", Path(hexfold.__file__).resolve())
+    origin = Path(hexfold.__file__).resolve()
+    located = Path(str(distribution.locate_file("hexfold/__init__.py")))
+    assert origin == located.resolve()
+    assert not _under(origin, _SRC)
 
 
-def test_hexfold_shadow_fails_loud(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The guard fires on the observed failure shape, not only passes on
-    the healthy one."""
-    if not _editable_install() or _declared_in_lock("hexfold"):
-        pytest.skip("site-packages is a legitimate home for hexfold here")
-    monkeypatch.setattr(
-        hexfold,
-        "__file__",
-        "/x/.venv/lib/python3.13/site-packages/hexfold/__init__.py",
-    )
-    assert hexfold.__file__ is not None
-    with pytest.raises(AssertionError, match="shadows the tree"):
-        _assert_no_shadow("hexfold", Path(hexfold.__file__).resolve())
+def test_hexfold_is_not_first_party_source() -> None:
+    """The first-party shadow guard no longer owns ``hexfold``."""
+    assert not (_SRC / "hexfold").exists()
 
 
 def test_no_first_party_package_is_shadowed() -> None:

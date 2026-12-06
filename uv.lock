@@ -1991,6 +1991,19 @@ wheels = [
 ]
 
 [[package]]
+name = "hexfold"
+version = "0.3.6"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numba" },
+    { name = "numpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/4f/51/14abbb387205a298917201e8f6a78a515696df9f4cd1056166b5627ed119/hexfold-0.3.6.tar.gz", hash = "sha256:92cc655e404f0b3ffed438a90cc2a94fe45b484987ce893ce7bc70a42cc7bc5b", size = 591044, upload-time = "2026-12-06T07:58:19.507Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/7a/6d/6fd6c5b471af2d9342cb0b11b1f439bf272a471bae25a93639a7f359f24f/hexfold-0.3.6-py3-none-any.whl", hash = "sha256:38c0948e43b32fb64a7c1c8f31244300035a83088ef026dd32814abd0098240d", size = 336201, upload-time = "2026-12-06T07:58:17.849Z" },
+]
+
+[[package]]
 name = "hf-xet"
 version = "1.5.2"
 source = { registry = "https://pypi.org/simple" }
@@ -4195,6 +4208,7 @@ dependencies = [
     { name = "feedparser" },
     { name = "ftfy" },
     { name = "habanero" },
+    { name = "hexfold" },
     { name = "httpx" },
     { name = "latex2mathml" },
     { name = "lxml" },
@@ -4361,6 +4375,7 @@ requires-dist = [
     { name = "fonttools", marker = "extra == 'paper'", specifier = ">=4.67.0" },
     { name = "ftfy", specifier = ">=6.3" },
     { name = "habanero", specifier = ">=2.9.2" },
+    { name = "hexfold", specifier = ">=0.3.6" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "jinja2", marker = "extra == 'web'", specifier = ">=3.1.6" },
     { name = "kokoro-onnx", marker = "extra == 'tts'", specifier = ">=0.4" },

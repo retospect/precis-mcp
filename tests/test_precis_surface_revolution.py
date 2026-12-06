@@ -8,9 +8,9 @@ from typing import Any
 
 import numpy as np
 import pytest
-
 from hexfold import radii
 from hexfold.lattice import tube_radius
+
 from precis_surface import revolution as rv
 from precis_surface.curvature import gaussian_curvature, mean_curvature
 

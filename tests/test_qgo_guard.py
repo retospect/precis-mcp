@@ -106,7 +106,7 @@ def test_refusal_renders_the_paths_and_points_at_go(guard: ModuleType) -> None:
         "src/precis/workers/hub_refine.py",
         "src/precis_se/handler.py",
         "src/precis_web/routes/refs.py",
-        "src/hexfold/join.py",
+        "src/precis_chain/chain.py",
         "docs/backlog/anything.md",
         "tests/test_se_chain_ops.py",
         "scripts/ship",

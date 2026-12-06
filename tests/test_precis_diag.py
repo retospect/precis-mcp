@@ -8,9 +8,9 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
+from hexfold.diag import finding_from_diag
 
 import precis_diag
-from hexfold.diag import finding_from_diag
 from precis_diag import Anchor, Diag, FrameSite, RunResult, Status, render
 
 

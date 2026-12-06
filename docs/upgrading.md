@@ -130,6 +130,26 @@ There are no new database migrations in 9.0.1. This is the last release
 line on the present database layout; corrections for this line come from
 the `release/9.0` branch.
 
+## Next release: hexfold is a package of its own
+
+The release after 9.0.1 no longer carries the source of `hexfold`. It
+requires the distribution `hexfold` (0.3.6 or later) from PyPI, which holds
+the same files and brings the `hexfold` command.
+
+Releases up to 9.0.1 install those files themselves, under `hexfold/`. An
+upgrade in place across this release therefore empties the package: the
+installer puts the new dependency in first, then removes the old
+`precis-mcp` together with every file it had installed, the `hexfold/`
+modules among them. `hexfold` still counts as installed, so nothing puts
+them back, and `import hexfold` finds a package without modules.
+
+After upgrading an existing environment across this release, run
+
+    pip install --force-reinstall --no-deps hexfold
+
+or build the environment new. An editable install and an image built from
+scratch are not affected.
+
 ## Next: the database moves to a new layout
 
 This is planned, not released. The plan calls for one migration, written

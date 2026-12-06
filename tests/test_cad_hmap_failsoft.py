@@ -97,6 +97,7 @@ def test_healthy_env_binds_the_real_names() -> None:
     its objects — ``precis.cad.hmap.seam_error`` stays the re-export
     ``tests/test_wrap.py`` pins."""
     from hexfold.wrap import WrapSpec, seam_error
+
     from precis.cad import hmap, mold, primitives
 
     assert hmap.seam_error is seam_error

@@ -1,8 +1,8 @@
 """``precis_geom`` — the script-side geometry core of a structure workspace.
 
 The ``precis-geom`` wheel (``packaging/geom``) is what a workspace script
-imports inside the ``--network none`` sandbox: ``hexfold`` (the atomic
-builder, ``sheetnet`` after multicell slice 1), ``precis.cad`` /
+imports inside the ``--network none`` sandbox: the external ``hexfold``
+dependency (the atomic builder), ``precis.cad`` /
 ``precis.structsolve`` / ``precis.structure`` (the macro side), and this
 package — the pieces that are *the script's own surface*:
 
@@ -83,6 +83,12 @@ package — the pieces that are *the script's own surface*:
   ``bindings`` to a recipe through ``recipe.modify`` (se-flow-kernel slice 4b
   §Design representation item 3). ``Params`` is keyed as a step argument by
   :func:`precis_geom.steps._pcanon`.
+
+hexfold's source belongs to its own distribution. This wheel supplies
+``precis_diag`` for its explicit ``diag``/``probe`` host imports and
+``precis_geom.trace`` for optional construction traces. An offline sandbox
+needs the dependency wheels staged before installation; see the install
+requirements in ``packaging/geom/README.md``.
 
 The runnable dev-loop recipe — the PCB path and the ``hexfold
 prism_tube`` → ``pga.geom`` → ``out.block`` atomic path — is

@@ -35,9 +35,10 @@ import pytest
 
 pytest.importorskip("rdkit")
 
+from hexfold.stick import stick
+
 import precis_geom.assembly as pga
 import precis_geom.mol as mol
-from hexfold.stick import stick
 from precis.errors import BadInput
 from precis.structure.cell import Cell
 from precis.structure.relax import RelaxUnsupported, relax

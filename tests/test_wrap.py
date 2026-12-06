@@ -14,7 +14,6 @@ import math
 
 import numpy as np
 import pytest
-
 from hexfold import lattice
 from hexfold.wrap import WrapSpec, canonical_u, seam_error
 

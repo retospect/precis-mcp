@@ -34,9 +34,9 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-
 from hexfold.catalogue import CatalogueError, EdgeMotif, measure_environment
 from hexfold.join import Relaxer, RelaxResult
+
 from precis.structure.georelax import relax_graph
 
 pytestmark = pytest.mark.slow

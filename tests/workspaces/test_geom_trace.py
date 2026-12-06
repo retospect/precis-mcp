@@ -598,6 +598,7 @@ def test_out_run_diffs_against_the_previous_trace(tmp_path: Path) -> None:
     the root, occ), not the line-based ``key``, so a ``rows=8 -> 10``
     edit reads as one changed frame, not add/remove churn."""
     from hexfold.sheetnet import strip
+
     from precis_geom import out as geom_out
 
     def build(rows: int) -> None:
@@ -673,6 +674,7 @@ def test_out_run_diff_groups_same_path_frames(tmp_path: Path) -> None:
     (``periods 12 -> 14``, the actual edit) renders next to the ``made``
     counts, including on frames whose counts did not move."""
     from hexfold.sheetnet import strip
+
     from precis_geom import out as geom_out
 
     def build(periods: int) -> None:
@@ -703,6 +705,7 @@ def test_out_run_rotates_previous_trace(tmp_path: Path) -> None:
     ``trace.prev.json`` — the run just diffed against stays inspectable
     instead of being lost in place."""
     from hexfold.sheetnet import strip
+
     from precis_geom import out as geom_out
 
     out_dir = tmp_path / "out" / "re"

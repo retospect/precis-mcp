@@ -89,10 +89,14 @@ dependencies = [
     # copper path until that left for precis-pcb (2026-12-05), which declares
     # its own dependency now.
     "shapely>=2.0",
+    # The atomic builder is an external dependency, shared by server,
+    # dev and container installs. Its diag/probe adapters use precis_diag,
+    # which this wheel supplies.
+    "hexfold>=0.3.6",
     # JIT kernels of structure/_pair_kernel.py (pair-MIC + geo relax, inline
-    # in serve) and hexfold/_stick_kernel.py — both import numba lazily so the
-    # cli.main path (slim embedder venv) never pays the llvmlite load. The pcb
-    # maze router that first justified it left with the pcb kind.
+    # in serve) import numba lazily so the cli.main path (slim embedder venv)
+    # never pays the llvmlite load. The pcb maze router that first
+    # justified it left with the pcb kind.
     "numba>=0.67.0",
     "pydantic-settings>=2.0",
     "platformdirs>=4.0",
@@ -506,7 +510,6 @@ all =["precis-mcp[embed,paper,web]"]
 precis = "precis.cli:main"
 asa-bot = "asa_bot.__main__:main"
 asa-slack = "asa_slack.__main__:main"
-hexfold = "hexfold.cli:main"
 
 # Core kinds use an in-tree `BUILTINS` registry (V2 dropped entry-point
 # discovery for them). The three groups below are the THIRD-PARTY / plugin
@@ -703,7 +706,7 @@ override-dependencies = ["pillow>=12.3.0", "filelock>=4.2.1"]
 autocatpath = { git = "https://github.com/retospect/catpath", rev = "d5e39088e7727fb7e92d7cab727220ab54f8952c" }  # v0.51.1
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/precis", "src/precis_web", "src/asa_bot", "src/asa_slack", "src/precis_chem", "src/precis_bio", "src/precis_pathway", "src/precis_dft", "src/precis_estimate", "src/hexfold", "src/precis_surface", "src/precis_chain", "src/precis_flow", "src/precis_geom", "src/precis_ws", "src/precis_diag"]
+packages = ["src/precis", "src/precis_web", "src/asa_bot", "src/asa_slack", "src/precis_chem", "src/precis_bio", "src/precis_pathway", "src/precis_dft", "src/precis_estimate", "src/precis_surface", "src/precis_chain", "src/precis_flow", "src/precis_geom", "src/precis_ws", "src/precis_diag"]
 
 # Note: hatchling ≥ 1.20 already includes non-Python files inside a
 # packaged directory (Jinja .j2 templates under
@@ -759,7 +762,7 @@ include = [
 # precis_pathway) are roots too so their edges are visible to contracts.
 [tool.importlinter]
 # External packages are in the graph so a contract can name a package that is
-# not part of this repository (`precis_pcb`, `precis_se` below); a forbidden
+# not part of this repository (`hexfold`, `precis_pcb`, `precis_se`); a forbidden
 # module that nothing imports is simply absent from the graph and passes.
 include_external_packages = true
 root_packages = [
@@ -782,10 +785,9 @@ root_packages = [
     # precis-geom wheel AND the server wheel (precis_se's adapters import
     # it).
     "precis_diag",
-    # `precis_ws` and `hexfold` are roots so the plugin contract below covers
-    # them too (the sandbox-side `out` writer and the hexfold builder).
+    # `precis_ws` is a root so the plugin contract covers the sandbox-side
+    # `out` writer. hexfold is external; its own repo checks its imports.
     "precis_ws",
-    "hexfold",
 ]
 
 [[tool.importlinter.contracts]]
@@ -811,7 +813,6 @@ source_modules = [
     "precis_diag",
     "precis_flow",
     "precis_chain",
-    "hexfold",
     "asa_bot",
     "asa_slack",
 ]
@@ -892,9 +893,9 @@ ignore_imports = [
 # test (`tests/test_geom_wheel_imports.py` lands with the packaging slice
 # and derives from the same list; the wheel excludes
 # `precis/structure/importers`, that one stays its concern). Sibling wheel
-# packages (`precis_flow`, `precis_chain`, `hexfold`, `precis_ws`) are
-# separate roots below and need no entry. The stdlib-only AST belt
-# narrows to `precis_geom.pcb` (`tests/workspaces/test_pcb_board.py`).
+# packages (`precis_flow`, `precis_chain`, `precis_ws`) are separate roots;
+# `hexfold` is an external dependency. They need no entry. The stdlib-only
+# AST belt narrows to `precis_geom.pcb` (`tests/workspaces/test_pcb_board.py`).
 
 [[tool.importlinter.contracts]]
 name = "precis_diag is stdlib-only"
@@ -1186,9 +1187,6 @@ external = ["BLE001"]
 "deploy/**" = ["S113"]
 "docker/**" = ["S113"]
 "src/**" = ["E402", "RUF059"]
-# The U+00D7 repeat marker is required by the hexfold notation format.
-"src/hexfold/text.py" = ["RUF001", "RUF002"]
-"tests/test_hexfold/*" = ["RUF001", "RUF002"]
 # D417 (missing docstring Args entry) is a ratchet for precis_geom/pcb.py
 # ONLY: _bad_kwarg quotes a param's Google-style doc line, so every
 # public Board/Part/Pin/Net param must have one. The `!` negation

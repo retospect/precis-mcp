@@ -5,9 +5,9 @@ package — only what the shipped modules use. Anything beyond the
 allow-list below (``precis.store``, ``precis.utils.http``,
 ``precis.handlers`` …) would drag the DB stack into a ``--network none``
 container. The pcb Board and the se structure generators are not in this
-wheel: they ship with the precis-pcb and precis-se packages. Walks the
-shipped sources with ``ast`` — no wheel build, no imports — like
-``test_hexfold_import_boundary`` but relative-import-aware.
+wheel: they ship with the precis-pcb and precis-se packages. The atomic
+builder comes from the hexfold dependency. Walks the shipped sources with
+``ast`` — no wheel build, no imports — resolving relative imports too.
 """
 
 from __future__ import annotations
@@ -51,7 +51,6 @@ _SHIPPED_DIRS = [
     _SRC / "precis_diag",
     _SRC / "precis_geom",
     _SRC / "precis_ws",
-    _SRC / "hexfold",
     _SRC / "precis_chain",
     _SRC / "precis_flow",
     _SRC / "precis_surface",
@@ -102,7 +101,6 @@ _ALLOW = (
     "precis_diag",
     "precis_geom",
     "precis_ws",
-    "hexfold",
     "precis_surface",
 )
 
@@ -267,7 +265,7 @@ def test_site_enumeration_ships_and_stays_db_free() -> None:
 def test_wheel_is_dependency_light() -> None:
     """Module-level third-party imports stay inside the declared deps —
     everything heavier (torch/OCP/tblite/httpx) must stay lazy."""
-    deps = {"numpy", "numba", "ase", "rdkit", "pint", "manifold3d", "scipy"}
+    deps = {"hexfold", "numpy", "numba", "ase", "rdkit", "pint", "manifold3d", "scipy"}
     import sys
 
     stdlib = sys.stdlib_module_names

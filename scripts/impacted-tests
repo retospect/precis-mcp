@@ -295,15 +295,6 @@ PATH_MAP: list[tuple[str, list[str]]] = [
             "tests/test_skill_gates.py",
         ],
     ),
-    # hexfold examples: the snapshot tables enumerate hexfold/examples/*.hx.
-    # A .hx added anywhere is corpus, not just under examples/.
-    (
-        "**/*.hx",
-        [
-            "tests/test_hexfold/test_seam.py",
-            "tests/test_hexfold/test_rebuild_idempotent.py",
-        ],
-    ),
     # Web colour ratchet: it walks the template, static CSS/JS and web Python
     # trees by directory, so no file names it literally.
     ("src/precis_web/templates/**", ["tests/precis_web/test_colour_ratchet.py"]),
@@ -316,10 +307,6 @@ PATH_MAP: list[tuple[str, list[str]]] = [
     # sheetnet / tiler / generator / mol / step-cache change that alters one
     # fails this test naming the example — the examples reach those modules
     # through runpy and lazy imports, an edge a stale map can miss.
-    (
-        "src/hexfold/**",
-        ["tests/workspaces/test_mol_examples.py"],
-    ),
     (
         "src/precis_geom/mol/**",
         ["tests/workspaces/test_mol_examples.py"],

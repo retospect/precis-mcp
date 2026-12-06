@@ -2,7 +2,9 @@
 
 The construction core the structure workspaces run: `precis_geom.trace`
 (the construction trace), `precis_geom.out` (a run's `out/` in the importer's
-layout), `precis_geom.assembly` / `precis_geom.mol` and the hexfold builder.
+layout), `precis_geom.assembly` / `precis_geom.mol`, with the hexfold builder
+installed as a dependency (`hexfold>=0.3.6`). This wheel supplies `precis_diag`
+for hexfold's explicit `diag` and `probe` adapters.
 This is the recipe for the dev loop: build with hexfold, trace, write the run's `out/`.
 
 **What this wheel does not carry.** The pcb and se kinds ship as the
@@ -27,6 +29,12 @@ $ uv build --wheel packaging/geom
 Building wheel...
 Successfully built packaging/geom/dist/precis_geom-0.1.0-py3-none-any.whl
 ```
+
+An index-backed install resolves hexfold with the other dependencies.
+`scripts/ws-promote` copies only the built wheel to the local workspace
+index. Before an offline sandbox install, that index or the staged wheel
+directory also needs hexfold and its dependency wheels. Provisioning that
+offline set is an operator decision; this build does not populate it.
 
 ## Atomic scene generators
 
@@ -66,7 +74,8 @@ stderr.
 
 ## Build an atomic structure (hexfold)
 
-The atomic builder is `hexfold`.
+The atomic builder is the installed `hexfold` package. Its examples are
+package resources at `importlib.resources.files("hexfold") / "examples"`.
 `hexfold.prism.prism_tube(periods, rows, strip_rows, seams)` closes a
 polygonal tube of flat wall strips joined at equal-120 seam lines, each
 seam's third sheet an outward fin (`+`) or an inward rib (`-`). `seams`

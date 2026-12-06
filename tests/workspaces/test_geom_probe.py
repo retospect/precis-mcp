@@ -131,8 +131,9 @@ def test_probe_unresolvable_selector_fails_the_run_with_the_diag(
 def test_cad_resolver_registers_for_global_dispatch() -> None:
     """Importing precis_geom.probe registers the cad resolver — the
     conformance suite's dispatch path."""
-    import precis_geom.probe  # noqa: F401 — registration is the point
     from hexfold.build import build
+
+    import precis_geom.probe  # noqa: F401 — registration is the point
 
     net = build("hexfold 0.2\norigin s\ns: sheet(40,40) - hex(2)@(20,20,A):0\n")
     result = precis_diag.probe(net)

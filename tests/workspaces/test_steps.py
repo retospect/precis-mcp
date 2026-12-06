@@ -36,10 +36,10 @@ from typing import Any
 
 import numpy as np
 import pytest
-
-import precis_geom.assembly as pga
 from hexfold.prism import prism_tube
 from hexfold.stick import stick
+
+import precis_geom.assembly as pga
 from precis.cad.scene import NodeSpec, SceneSpec
 from precis.errors import BadInput
 from precis.structure.scene import Atom

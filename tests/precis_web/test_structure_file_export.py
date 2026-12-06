@@ -15,8 +15,8 @@ pytest.importorskip("fastapi")
 ase_io = pytest.importorskip("ase.io")
 
 from fastapi.testclient import TestClient
-
 from hexfold.fullerene import C60Data
+
 from precis.handlers.structure import StructureHandler
 from precis_web.app import create_app
 from precis_web.config import WebConfig

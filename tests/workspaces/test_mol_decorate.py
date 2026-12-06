@@ -16,12 +16,12 @@ import numpy as np
 import pytest
 
 pytest.importorskip("rdkit")
+from hexfold.prism import prism_tube
+from hexfold.stick import stick
 from rdkit import Chem
 
 import precis_geom.assembly as pga
 import precis_geom.mol as mol
-from hexfold.prism import prism_tube
-from hexfold.stick import stick
 from precis.errors import BadInput
 from precis.structure.scene import Scene
 from precis_geom import trace

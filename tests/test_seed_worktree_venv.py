@@ -108,26 +108,30 @@ def test_seed_copies_and_repoints(tmp_path: Path) -> None:
 
 
 def test_seed_drops_src_shadowing_copies(tmp_path: Path) -> None:
-    """gr524633: a copied ``site-packages/hexfold`` in the source venv
-    would shadow ``src/hexfold`` in every seeded tree — site-packages
+    """A copied first-party package in the source venv
+    would shadow the tree's source in every seeded tree — site-packages
     precedes the editable .pth's src entry, and a copy with no locked
     record survives ``uv sync``. The seed strips it."""
     src, tree, stale = (tmp_path / n for n in ("main", "wt", "third"))
     venv = _fake_venv(src, stale)
     sp = venv / "lib" / "python3.13" / "site-packages"
-    (sp / "hexfold").mkdir()
-    (sp / "hexfold" / "__init__.py").write_text("# stale wheel\n", encoding="utf-8")
-    (sp / "hexfold-0.2.0.dist-info").mkdir()
+    (sp / "precis_diag").mkdir()
+    (sp / "precis_diag" / "__init__.py").write_text("# stale wheel\n", encoding="utf-8")
+    (sp / "precis_diag-0.1.0.dist-info").mkdir()
+    (sp / "hexfold").mkdir()  # an external dependency: stays
+    (sp / "hexfold-0.3.6.dist-info").mkdir()
     (sp / "requests").mkdir()  # a real third-party dep: stays
-    (tree / "src" / "hexfold").mkdir(parents=True)
-    (tree / "src" / "hexfold" / "__init__.py").write_text("", encoding="utf-8")
+    (tree / "src" / "precis_diag").mkdir(parents=True)
+    (tree / "src" / "precis_diag" / "__init__.py").write_text("", encoding="utf-8")
 
     outcome = mod.seed_tree(tree, src)
 
     assert "dropped" in outcome
     out = tree / ".venv" / "lib" / "python3.13" / "site-packages"
-    assert not (out / "hexfold").exists()
-    assert not list(out.glob("hexfold-*.dist-info"))
+    assert not (out / "precis_diag").exists()
+    assert not list(out.glob("precis_diag-*.dist-info"))
+    assert (out / "hexfold").is_dir()
+    assert (out / "hexfold-0.3.6.dist-info").is_dir()
     assert (out / "requests").is_dir()
 
 

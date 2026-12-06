@@ -8,10 +8,10 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from scipy import stats as scipy_stats
-
 from hexfold.build import build as hexfold_build
 from hexfold.lattice import tube_radius
+from scipy import stats as scipy_stats
+
 from precis_flow import AtomWall, CylinderLumen, RegimeCard, propagate
 from precis_flow.nano import _cosine_dirs
 

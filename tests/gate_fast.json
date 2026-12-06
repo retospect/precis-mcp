@@ -1629,24 +1629,6 @@
   "tests/test_dispatch_args_keys.py": {
    "test_declared_args_key_not_rejected": 133.4
   },
-  "tests/test_hexfold/test_defects_compose.py": {
-   "test_no_pair_is_silently_wrong": 35.8
-  },
-  "tests/test_hexfold/test_domains.py": {
-   "test_domain_fit_composes_with_len_fit": 45.6
-  },
-  "tests/test_hexfold/test_nearest_not_bonded.py": {
-   "test_shipped_examples_pass": 33.2
-  },
-  "tests/test_hexfold/test_phase3.py": {
-   "test_collared_pillar_is_over_curved": 215.8
-  },
-  "tests/test_hexfold/test_rebuild_idempotent.py": {
-   "test_canonical_json_of_net_equals_canonical_json_of_text": 180.8
-  },
-  "tests/test_hexfold/test_sectioned_json.py": {
-   "test_round_trip_text_json_text_stable": 49.0
-  },
   "tests/test_python_reverse.py": {
    "test_callers_on_own_repo_finds_resolved_edges": 52.0
   },
@@ -1680,12 +1662,6 @@
   "tests/test_cad_inspect.py": 54.9,
   "tests/test_design_tree_import.py": 37.5,
   "tests/test_dispatch_args_keys.py": 133.4,
-  "tests/test_hexfold/test_defects_compose.py": 35.8,
-  "tests/test_hexfold/test_domains.py": 45.6,
-  "tests/test_hexfold/test_nearest_not_bonded.py": 33.2,
-  "tests/test_hexfold/test_phase3.py": 215.8,
-  "tests/test_hexfold/test_rebuild_idempotent.py": 180.8,
-  "tests/test_hexfold/test_sectioned_json.py": 49.0,
   "tests/test_python_reverse.py": 52.0,
   "tests/test_select_tests.py": 848.3,
   "tests/test_skill_example_drift.py": 95.2,

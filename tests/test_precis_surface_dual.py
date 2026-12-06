@@ -15,8 +15,8 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-
 from hexfold.defects import counting_residual
+
 from precis_surface.dual import dualise, unroll
 from precis_surface.level_set import gyroid, gyroid_grad, schwarz_p, schwarz_p_grad
 from precis_surface.periodic_mesh import periodic_mesh, welded_euler

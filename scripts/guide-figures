@@ -30,6 +30,7 @@ import base64
 import io
 import sys
 from dataclasses import dataclass
+from importlib.resources import files
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -39,15 +40,15 @@ OUT = ROOT / "guide" / "assets" / "molecular-machines"
 @dataclass(frozen=True)
 class Figure:
     slug: str
-    hx: str  # repo-relative .hx source
+    hx: str  # .hx filename in the installed hexfold package's examples
     turntable: bool = False
 
 
 FIGURES = [
-    Figure("valve", "hexfold/examples/valve_shell_lidded.hx", turntable=True),
-    Figure("nanobud", "hexfold/examples/nanobud_22.hx"),
-    Figure("capped-tube", "hexfold/examples/capped_tube.hx"),
-    Figure("lid", "hexfold/examples/lid_pillbox.hx"),
+    Figure("valve", "valve_shell_lidded.hx", turntable=True),
+    Figure("nanobud", "nanobud_22.hx"),
+    Figure("capped-tube", "capped_tube.hx"),
+    Figure("lid", "lid_pillbox.hx"),
 ]
 
 FRAMES = 16  # turntable frames per revolution
@@ -116,7 +117,7 @@ def render_figure(fig: Figure) -> list[Path]:
     from hexfold.report import Profile
     from hexfold.stick import stick
 
-    text = (ROOT / fig.hx).read_text(encoding="utf-8")
+    text = (files("hexfold") / "examples" / fig.hx).read_text(encoding="utf-8")
     net = build(text, profile=Profile.DEFAULT, strict=False)
     coords = stick(net)
     written = []
