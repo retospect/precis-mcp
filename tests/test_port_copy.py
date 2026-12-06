@@ -1,0 +1,826 @@
+"""Copy contract on a disposable old-layout database.
+
+The ordinary ``fresh_db`` fixture supplies the test endpoint and skips when
+PostgreSQL is unavailable. Use ``-m 'not db'`` for an offline selection that
+does not even probe PostgreSQL. A separate disposable clone avoids the
+session fixture's keepalive connection during the exclusive copy.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Iterator
+from importlib.resources import files
+from pathlib import Path
+from typing import Any
+
+import psycopg
+import pytest
+from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
+from psycopg.rows import dict_row
+
+pytestmark = pytest.mark.db
+
+
+def _connect(address: str) -> psycopg.Connection[Any]:
+    return psycopg.connect(
+        make_conninfo(address, options="-c statement_timeout=120s -c lock_timeout=5s"),
+        autocommit=True,
+        connect_timeout=5,
+    )
+
+
+def _rows(
+    address: str, query: str, params: tuple[Any, ...] = ()
+) -> list[dict[str, Any]]:
+    with _connect(address) as connection:
+        with connection.cursor(row_factory=dict_row) as cursor:
+            return cursor.execute(query, params or None).fetchall()
+
+
+def _snapshot(
+    address: str, schemas: tuple[str, ...] = ("public",)
+) -> dict[str, list[str]]:
+    """Keep every old value, including derived/generated columns and ledger rows."""
+    result: dict[str, list[str]] = {}
+    with _connect(address) as connection:
+        tables = connection.execute(
+            "SELECT n.nspname, c.relname FROM pg_catalog.pg_class c "
+            "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = ANY(%s) AND c.relkind IN ('r', 'p') "
+            "ORDER BY n.nspname, c.relname",
+            (list(schemas),),
+        ).fetchall()
+        for schema, table in tables:
+            values = connection.execute(
+                sql.SQL(
+                    'SELECT to_jsonb(t)::text FROM {} AS t ORDER BY to_jsonb(t)::text COLLATE "C"'
+                ).format(sql.Identifier(schema, table))
+            ).fetchall()
+            result[f"{schema}.{table}"] = [row[0] for row in values]
+    return result
+
+
+@pytest.fixture
+def copy_database(request: pytest.FixtureRequest) -> Iterator[str]:
+    # Resolve the fixture through the repository's guarded test endpoint.
+    endpoint = str(request.getfixturevalue("fresh_db"))
+    from precis.testing.db import PG_TEST_DSN, _drop_all_public_objects
+
+    # The suite's session clone has a keepalive connection. Copying needs a
+    # separate database with no such client, while retaining the template's
+    # installed extensions so the test role need not install them itself.
+    template = str(conninfo_to_dict(PG_TEST_DSN)["dbname"])
+    database = f"precis_test_port_{uuid.uuid4().hex[:12]}"
+    maintenance = make_conninfo(endpoint, dbname="postgres")
+    address = make_conninfo(
+        endpoint,
+        dbname=database,
+        connect_timeout=5,
+        options="-c statement_timeout=120s -c lock_timeout=5s",
+    )
+    try:
+        with _connect(maintenance) as connection:
+            connection.execute(
+                sql.SQL("CREATE DATABASE {} TEMPLATE {}").format(
+                    sql.Identifier(database), sql.Identifier(template)
+                )
+            )
+    except psycopg.errors.InsufficientPrivilege:
+        pytest.skip("copy tests need permission to clone the disposable test template")
+    try:
+        _drop_all_public_objects(address)
+        yield address
+    finally:
+        with _connect(maintenance) as connection:
+            connection.execute(
+                sql.SQL("DROP DATABASE {} WITH (FORCE)").format(
+                    sql.Identifier(database)
+                )
+            )
+
+
+@pytest.fixture
+def old_database(copy_database: str) -> Iterator[str]:
+    address = copy_database
+    from precis.store import Migrator
+
+    migration_directory = Path(str(files("precis").joinpath("migrations")))
+    Migrator(address, migration_directory).apply_all()
+    with _connect(address) as connection, connection.transaction():
+        connection.execute(
+            "INSERT INTO kinds (slug, title) VALUES "
+            "('pcb', 'PCB'), ('se', 'SE'), ('cad', 'CAD'), ('design', 'Design') "
+            "ON CONFLICT (slug) DO NOTHING"
+        )
+        connection.execute(
+            "INSERT INTO actors (slug) VALUES ('fixture-author') ON CONFLICT DO NOTHING"
+        )
+        connection.execute(
+            "INSERT INTO refs "
+            "(ref_id, kind, title, set_by, meta, parent_id, retired_at, created_at, updated_at) VALUES "
+            "(1100, 'paper', 'Paper', 'fixture-author', '{}'::jsonb, NULL, NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'), "
+            "(1101, 'memory', 'Memory', NULL, '{\"filed_by\":\"memory-author\"}', NULL, NULL, '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z'), "
+            "(1102, 'todo', 'Parent task', NULL, '{}'::jsonb, NULL, NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'), "
+            "(1103, 'todo', 'Child task', NULL, '{\"filed_by\":\"task-author\"}', 1102, NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'), "
+            "(1104, 'gripe', 'Gripe', NULL, '{}'::jsonb, NULL, NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'), "
+            "(1105, 'draft', 'Draft', NULL, '{}'::jsonb, NULL, NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'), "
+            "(1106, 'memory', 'Retired memory', NULL, '{}'::jsonb, NULL, '2026-02-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'), "
+            "(1107, 'finding', 'Finding', NULL, '{\"claim\":\"A claim\"}', NULL, NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'), "
+            "(900, 'job', 'Retired job', NULL, '{}'::jsonb, NULL, NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'), "
+            "(910, 'pcb', 'Board', NULL, '{}'::jsonb, NULL, NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'), "
+            "(911, 'se', 'Assembly', NULL, '{}'::jsonb, NULL, NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'), "
+            "(912, 'cad', 'Part design', NULL, '{}'::jsonb, NULL, NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'), "
+            "(913, 'design', 'Design', NULL, '{}'::jsonb, NULL, NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
+        )
+        connection.execute(
+            "INSERT INTO tags (namespace, value) VALUES ('STATUS', 'open') "
+            "ON CONFLICT (namespace, value) DO NOTHING"
+        )
+        connection.execute(
+            "INSERT INTO ref_tags (ref_id, tag_id, set_by) "
+            "SELECT 1104, tag_id, 'fixture-author' FROM tags "
+            "WHERE namespace = 'STATUS' AND value = 'open'"
+        )
+        connection.execute(
+            "INSERT INTO chunks "
+            "(chunk_id, ref_id, ord, chunk_kind, text, pos, parent_chunk_id, retired_at, set_by, meta, created_at) VALUES "
+            "(1100, 1100, 0, 'paragraph', 'Collision paragraph', NULL, NULL, NULL, 'fixture-author', '{}'::jsonb, '2026-01-01T00:00:00Z'), "
+            "(200, 1100, 1, 'paragraph', 'Paper body', NULL, NULL, NULL, NULL, '{}'::jsonb, '2026-01-01T00:00:00Z'), "
+            "(201, 1100, -1, 'card_combined', 'Paper card', NULL, NULL, NULL, NULL, '{}'::jsonb, '2026-01-01T00:00:00Z'), "
+            "(202, 1101, 0, 'memory_body', 'Memory body', NULL, NULL, NULL, NULL, '{}'::jsonb, '2026-01-01T00:00:00Z'), "
+            "(203, 1103, 0, 'todo_body', 'Task details', NULL, NULL, NULL, NULL, '{}'::jsonb, '2026-01-01T00:00:00Z'), "
+            "(204, 1103, 1, 'todo_comment', 'Task comment', NULL, NULL, NULL, NULL, '{\"filed_by\":\"comment-author\"}', '2026-03-01T00:00:00Z'), "
+            "(205, 1104, 0, 'gripe_body', 'Gripe details', NULL, NULL, NULL, NULL, '{}'::jsonb, '2026-01-01T00:00:00Z'), "
+            "(206, 1104, 1, 'gripe_comment', 'Gripe comment', NULL, NULL, NULL, NULL, '{}'::jsonb, '2026-03-01T00:00:00Z'), "
+            "(207, 1105, 0, 'heading', 'Section', 'Z', NULL, NULL, NULL, '{}'::jsonb, '2026-01-01T00:00:00Z'), "
+            "(208, 1105, 1, 'paragraph', 'Draft paragraph', 'a', 207, NULL, NULL, '{}'::jsonb, '2026-01-01T00:00:00Z'), "
+            "(209, 1105, 2, 'paragraph', 'Retired paragraph', 'a', NULL, '2026-02-01T00:00:00Z', NULL, '{}'::jsonb, '2026-01-01T00:00:00Z'), "
+            "(210, 1105, 3, 'paragraph', 'Final paragraph', 'b', NULL, NULL, NULL, '{}'::jsonb, '2026-01-01T00:00:00Z'), "
+            "(211, 1100, 2, 'paragraph', 'Old paragraph', NULL, NULL, '2026-02-01T00:00:00Z', NULL, '{}'::jsonb, '2026-01-01T00:00:00Z'), "
+            "(212, 1100, 3, 'paragraph', 'Middle paragraph', NULL, NULL, '2026-02-02T00:00:00Z', NULL, '{}'::jsonb, '2026-01-01T00:00:00Z'), "
+            "(213, 1106, 0, 'memory_body', 'Retired body', NULL, NULL, '2026-02-01T00:00:00Z', NULL, '{}'::jsonb, '2026-01-01T00:00:00Z'), "
+            "(901, 900, 0, 'job_result', 'Old result', NULL, NULL, NULL, NULL, '{}'::jsonb, '2026-01-01T00:00:00Z'), "
+            "(914, 910, 0, 'paragraph', 'Board piece', NULL, NULL, NULL, NULL, '{}'::jsonb, '2026-01-01T00:00:00Z'), "
+            "(915, 911, 0, 'paragraph', 'Assembly trace', NULL, NULL, NULL, NULL, '{}'::jsonb, '2026-01-01T00:00:00Z'), "
+            "(916, 911, 1, 'field', 'Assembly field', NULL, NULL, NULL, NULL, '{}'::jsonb, '2026-01-01T00:00:00Z'), "
+            "(917, 912, 0, 'paragraph', 'Part design piece', NULL, NULL, NULL, NULL, '{}'::jsonb, '2026-01-01T00:00:00Z')"
+        )
+        connection.execute(
+            "UPDATE chunks SET block_ids = ARRAY[11, 12]::bigint[], "
+            "section_path = ARRAY['Introduction'], page_first = 2, page_last = 3, "
+            'token_count = 7, meta = \'{"custom":"kept"}\' WHERE chunk_id = 200'
+        )
+        connection.execute(
+            "INSERT INTO chunk_supersede "
+            "(old_chunk_id, new_chunk_id, src_ref_id, dst_ref_id, created_at) VALUES "
+            "(211, 212, 1100, 1100, '2026-02-01T00:00:00Z'), (212, 200, 1100, 1100, '2026-02-02T00:00:00Z')"
+        )
+        connection.execute("SELECT setval('refs_ref_id_seq', 5000, true)")
+        connection.execute("SELECT setval('chunks_chunk_id_seq', 6000, true)")
+        # Backdated inserts activate the old body-revision trigger. Those
+        # describe fixture construction, rather than a saved earlier edit.
+        connection.execute("DELETE FROM revisions")
+        connection.execute("DELETE FROM chunk_events")
+        connection.execute("DELETE FROM ref_events")
+    # The runner is the only connected client during all normal checks/runs.
+    yield address
+
+
+def _run(address: str) -> None:
+    from precis.port.runner import Runner
+
+    Runner().run(address)
+
+
+def test_check_accepts_the_old_layout_without_changing_any_rows_or_creating_schemas(
+    old_database: str,
+) -> None:
+    from precis.port.runner import Runner
+
+    before = _snapshot(old_database, ("public", "core", "port"))
+    Runner().check(old_database)
+    assert _snapshot(old_database, ("public", "core", "port")) == before
+    assert (
+        _rows(old_database, "SELECT to_regnamespace('port') AS value")[0]["value"]
+        is None
+    )
+    assert (
+        _rows(old_database, "SELECT to_regnamespace('core') AS value")[0]["value"]
+        is None
+    )
+
+
+def test_check_refuses_an_old_schema_that_is_missing_the_last_migration(
+    old_database: str,
+) -> None:
+    from precis.port.runner import PortError, Runner
+
+    with _connect(old_database) as connection:
+        connection.execute(
+            "DELETE FROM _migrations WHERE plugin = 'precis' "
+            "AND version = (SELECT max(version) FROM _migrations WHERE plugin = 'precis')"
+        )
+    with pytest.raises(PortError, match=r"(?i)(migration|9\.0\.1)") as refused:
+        Runner().check(old_database)
+    assert any(
+        word in str(refused.value).lower()
+        for word in ("migrate", "upgrade", "restore", "install")
+    )
+
+
+def test_check_refuses_a_schema_newer_than_the_supported_old_release(
+    old_database: str,
+) -> None:
+    from precis.port.runner import PortError, Runner
+
+    with _connect(old_database) as connection:
+        connection.execute(
+            "INSERT INTO _migrations (plugin, version, checksum) VALUES ('precis', '9999_future', 'test')"
+        )
+    with pytest.raises(PortError, match=r"(?i)(migration|9\.0\.1|schema)"):
+        Runner().check(old_database)
+
+
+def test_check_refuses_another_connected_session_even_when_it_is_idle(
+    old_database: str,
+) -> None:
+    from precis.port.runner import PortError, Runner
+
+    with _connect(old_database):
+        with pytest.raises(
+            PortError, match=r"(?i)(session|connection|client)"
+        ) as refused:
+            Runner().check(old_database)
+        assert any(
+            word in str(refused.value).lower()
+            for word in ("stop", "close", "disconnect")
+        )
+
+
+def test_check_refuses_records_in_an_unstarted_destination(old_database: str) -> None:
+    from mcp_dispatch_pg.migrate import Runner as CoreRunner
+
+    from precis.port.runner import PortError, Runner
+
+    CoreRunner().migrate(old_database)
+    with _connect(old_database) as connection:
+        connection.execute("INSERT INTO core.actor (slug) VALUES ('test')")
+        connection.execute(
+            "INSERT INTO core.type (slug, code, module) VALUES ('test', 'zz', 'test')"
+        )
+        connection.execute(
+            "INSERT INTO core.record (type, text, hash, created_by) "
+            "VALUES ('test', 'Existing', core.record_hash('test', NULL, 'Existing', NULL, NULL), 'test')"
+        )
+    with pytest.raises(
+        PortError, match=r"(?i)(empty|record).*(restore|fresh|empty|remove|clear)"
+    ):
+        Runner().check(old_database)
+
+
+def test_check_refuses_an_insufficient_pgvector_version(
+    old_database: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import precis.port.runner as runner
+
+    minimum = runner.MIN_VECTOR_VERSION
+    monkeypatch.setattr(
+        runner,
+        "MIN_VECTOR_VERSION",
+        (999, 0, 0) if isinstance(minimum, tuple) else "999.0.0",
+    )
+    with pytest.raises(runner.PortError, match=r"(?i)vector") as refused:
+        runner.Runner().check(old_database)
+    assert any(
+        word in str(refused.value).lower() for word in ("upgrade", "install", "update")
+    )
+
+
+def test_check_refuses_a_missing_vector_extension(old_database: str) -> None:
+    from precis.port.runner import PortError, Runner
+
+    # This database is the private disposable clone, never the maintained
+    # template. Dropping the extension can also drop its dependent tables.
+    try:
+        with _connect(old_database) as connection:
+            connection.execute("DROP EXTENSION vector CASCADE")
+    except psycopg.errors.InsufficientPrivilege:
+        pytest.skip("testing a missing extension requires its owning role")
+    with pytest.raises(PortError, match=r"(?i)vector") as refused:
+        Runner().check(old_database)
+    assert "install" in str(refused.value).lower()
+
+
+def test_check_refuses_vector_installed_outside_public(old_database: str) -> None:
+    from precis.port.runner import PortError, Runner
+
+    try:
+        with _connect(old_database) as connection:
+            connection.execute("CREATE SCHEMA misplaced_vector")
+            connection.execute("ALTER EXTENSION vector SET SCHEMA misplaced_vector")
+    except psycopg.errors.InsufficientPrivilege:
+        pytest.skip("testing the extension schema requires its owning role")
+    with pytest.raises(PortError, match=r"(?i)vector") as refused:
+        Runner().check(old_database)
+    assert "public" in str(refused.value)
+
+
+def test_a_paper_keeps_its_id_and_its_body_pieces(old_database: str) -> None:
+    _run(old_database)
+    assert _rows(
+        old_database, "SELECT id, type, title, root FROM core.record WHERE id = 1100"
+    ) == [{"id": 1100, "type": "paper", "title": "Paper", "root": None}]
+    assert _rows(
+        old_database, "SELECT id, root, text, pos FROM core.record WHERE id = 200"
+    ) == [{"id": 200, "root": 1100, "text": "Paper body", "pos": 1.0}]
+
+
+def test_a_memory_body_becomes_the_text_of_its_thing(old_database: str) -> None:
+    _run(old_database)
+    assert _rows(
+        old_database, "SELECT title, text, root FROM core.record WHERE id = 1101"
+    ) == [{"title": "Memory", "text": "Memory body", "root": None}]
+    assert _rows(old_database, "SELECT new_id FROM port.piece WHERE old_id = 202") == [
+        {"new_id": 1101}
+    ]
+    assert not _rows(old_database, "SELECT id FROM core.record WHERE root = 1101")
+
+
+def test_a_finding_keeps_its_claim_fields_on_one_thing(old_database: str) -> None:
+    _run(old_database)
+    assert _rows(
+        old_database, "SELECT title, data FROM core.record WHERE id = 1107"
+    ) == [{"title": "Finding", "data": {"claim": "A claim"}}]
+    assert not _rows(old_database, "SELECT id FROM core.record WHERE root = 1107")
+
+
+def test_a_todo_keeps_its_parent_and_comment_without_moving_the_edit_clock_to_the_comment(
+    old_database: str,
+) -> None:
+    _run(old_database)
+    task = _rows(
+        old_database,
+        "SELECT root, parent, text, edited_at FROM core.record WHERE id = 1103",
+    )[0]
+    assert task["root"] is None
+    assert task["parent"] == 1102
+    assert task["text"] == "Task details"
+    assert task["edited_at"] is None or task["edited_at"].isoformat().startswith(
+        "2026-01-01"
+    )
+    assert _rows(old_database, "SELECT root, text FROM core.record WHERE id = 204") == [
+        {"root": 1103, "text": "Task comment"}
+    ]
+
+
+def test_a_gripe_keeps_its_body_and_comment(old_database: str) -> None:
+    _run(old_database)
+    assert _rows(old_database, "SELECT text FROM core.record WHERE id = 1104") == [
+        {"text": "Gripe details"}
+    ]
+    assert _rows(old_database, "SELECT root, text FROM core.record WHERE id = 206") == [
+        {"root": 1104, "text": "Gripe comment"}
+    ]
+
+
+def test_draft_positions_keep_byte_order_and_include_retired_siblings(
+    old_database: str,
+) -> None:
+    _run(old_database)
+    assert _rows(
+        old_database,
+        "SELECT id, pos FROM core.record WHERE root = 1105 AND parent IS NULL ORDER BY pos",
+    ) == [
+        {"id": 207, "pos": 1.0},
+        {"id": 209, "pos": 2.0},
+        {"id": 210, "pos": 3.0},
+    ]
+    assert _rows(
+        old_database, "SELECT parent, pos FROM core.record WHERE id = 208"
+    ) == [{"parent": 207, "pos": 1.0}]
+
+
+def test_retired_content_stays_retired(old_database: str) -> None:
+    _run(old_database)
+    row = _rows(
+        old_database, "SELECT text, retired_at FROM core.record WHERE id = 1106"
+    )[0]
+    assert row["text"] == "Retired body"
+    assert row["retired_at"].isoformat().startswith("2026-02-01")
+
+
+def test_superseded_pieces_become_versions_with_a_one_hop_successor(
+    old_database: str,
+) -> None:
+    _run(old_database)
+    assert _rows(
+        old_database,
+        "SELECT id, version, replaced_by FROM core.record WHERE id IN (211, 212) ORDER BY id",
+    ) == [
+        {"id": 211, "version": True, "replaced_by": 200},
+        {"id": 212, "version": True, "replaced_by": 200},
+    ]
+
+
+def test_saved_ref_content_becomes_a_version_pointing_directly_at_the_current_thing(
+    old_database: str,
+) -> None:
+    with _connect(old_database) as connection:
+        connection.execute(
+            "INSERT INTO revisions (target_kind, target_id, at, event, actor, reason, prev_state) "
+            "SELECT 'ref', ref_id, '2026-02-03T00:00:00Z', 'edited', 'memory-editor', 'Rewrite', "
+            "to_jsonb(r) || jsonb_build_object('title', 'Earlier memory', "
+            "'updated_at', '2026-01-01T00:00:00Z', 'chunks', "
+            "jsonb_build_array(jsonb_build_object('chunk_id', 202, 'ord', 0, "
+            "'chunk_kind', 'memory_body', 'text', 'Earlier body'))) "
+            "FROM refs r WHERE ref_id = 1101"
+        )
+    _run(old_database)
+    assert _rows(
+        old_database,
+        "SELECT title, text, version, replaced_by FROM core.record "
+        "WHERE title = 'Earlier memory'",
+    ) == [
+        {
+            "title": "Earlier memory",
+            "text": "Earlier body",
+            "version": True,
+            "replaced_by": 1101,
+        }
+    ]
+
+
+def test_saved_draft_text_becomes_a_version_without_inventing_earlier_text(
+    old_database: str,
+) -> None:
+    with _connect(old_database) as connection:
+        connection.execute(
+            "INSERT INTO chunk_events (chunk_id, ts, event_kind, prev_text, source) "
+            "VALUES (208, '2026-02-03T00:00:00Z', 'edited', 'Earlier draft text', "
+            '\'{"writer":{"actor":"draft-editor"}}\')'
+        )
+    _run(old_database)
+    assert _rows(
+        old_database,
+        "SELECT text, version, replaced_by FROM core.record WHERE text = 'Earlier draft text'",
+    ) == [{"text": "Earlier draft text", "version": True, "replaced_by": 208}]
+    assert not _rows(
+        old_database,
+        "SELECT id FROM core.record WHERE version AND replaced_by = 210",
+    )
+
+
+def test_a_draft_event_registers_its_writer_actor_and_preserves_the_editor(
+    old_database: str,
+) -> None:
+    with _connect(old_database) as connection:
+        connection.execute(
+            "INSERT INTO chunk_events (chunk_id, ts, event_kind, prev_text, source) "
+            "VALUES (208, '2026-02-03T00:00:00Z', 'edited', 'Before the edit', "
+            '\'{"writer":{"actor":"draft-editor"}}\')'
+        )
+    _run(old_database)
+    assert _rows(old_database, "SELECT edited_by FROM core.record WHERE id = 208") == [
+        {"edited_by": "draft-editor"}
+    ]
+    assert _rows(
+        old_database, "SELECT slug FROM core.actor WHERE slug = 'draft-editor'"
+    ) == [{"slug": "draft-editor"}]
+
+
+def test_jobs_are_omitted_and_reported(
+    old_database: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _run(old_database)
+    assert not _rows(old_database, "SELECT id FROM core.record WHERE id IN (900, 901)")
+    assert _rows(
+        old_database, "SELECT old_id, new_id FROM port.piece WHERE old_id = 901"
+    ) == [{"old_id": 901, "new_id": None}]
+    output = capsys.readouterr().out.lower()
+    assert "omitted things job: 1" in output
+    assert "omitted pieces job: 1" in output
+
+
+def test_an_exported_design_keeps_its_record_and_of_its_pieces_only_fields(
+    old_database: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _run(old_database)
+    assert _rows(
+        old_database,
+        "SELECT id, type, root FROM core.record WHERE id IN (910, 911, 914, 915, 916) ORDER BY id",
+    ) == [
+        {"id": 910, "type": "pcb", "root": None},
+        {"id": 911, "type": "se", "root": None},
+        {"id": 916, "type": "field", "root": 911},
+    ]
+    assert _rows(
+        old_database,
+        "SELECT old_id, new_id FROM port.piece WHERE old_id IN (914, 915, 916) ORDER BY old_id",
+    ) == [
+        {"old_id": 914, "new_id": None},
+        {"old_id": 915, "new_id": None},
+        {"old_id": 916, "new_id": 916},
+    ]
+    output = capsys.readouterr().out.lower()
+    assert "omitted pieces pcb: 1" in output
+    assert "omitted pieces se: 1" in output
+
+
+def test_a_design_kind_that_stays_keeps_its_record_and_every_piece(
+    old_database: str,
+) -> None:
+    _run(old_database)
+    assert _rows(
+        old_database,
+        "SELECT id, root FROM core.record WHERE id IN (912, 913, 917) ORDER BY id",
+    ) == [
+        {"id": 912, "root": None},
+        {"id": 913, "root": None},
+        {"id": 917, "root": 912},
+    ]
+
+
+def test_only_colliding_piece_ids_are_reminted_above_both_old_sequences(
+    old_database: str,
+) -> None:
+    _run(old_database)
+    remapped = _rows(old_database, "SELECT new_id FROM port.piece WHERE old_id = 1100")[
+        0
+    ]["new_id"]
+    assert remapped > 6000
+    assert _rows(
+        old_database, "SELECT root, text FROM core.record WHERE id = %s", (remapped,)
+    ) == [{"root": 1100, "text": "Collision paragraph"}]
+    assert _rows(old_database, "SELECT new_id FROM port.piece WHERE old_id = 200") == [
+        {"new_id": 200}
+    ]
+    assert (
+        _rows(old_database, "SELECT nextval('core.record_id_seq') AS value")[0]["value"]
+        > remapped
+    )
+
+
+def test_authors_come_from_set_by_and_recorded_filed_by(old_database: str) -> None:
+    _run(old_database)
+    assert _rows(
+        old_database,
+        "SELECT id, created_by FROM core.record WHERE id IN (1100, 1101, 204) ORDER BY id",
+    ) == [
+        {"id": 204, "created_by": "comment-author"},
+        {"id": 1100, "created_by": "fixture-author"},
+        {"id": 1101, "created_by": "memory-author"},
+    ]
+    actors = {row["slug"] for row in _rows(old_database, "SELECT slug FROM core.actor")}
+    assert {
+        "fixture-author",
+        "memory-author",
+        "task-author",
+        "comment-author",
+    } <= actors
+    assert (
+        _rows(old_database, "SELECT created_by FROM core.record WHERE id = 1102")[0][
+            "created_by"
+        ]
+        in actors
+    )
+
+
+def test_a_structured_filing_origin_supplies_the_author_of_a_thing_and_comment(
+    old_database: str,
+) -> None:
+    origin = '{"filed_by":{"actor":"nested-author","principal":"user:fixture","model":"model-x"}}'
+    with _connect(old_database) as connection:
+        connection.execute(
+            "UPDATE refs SET meta = %s::jsonb WHERE ref_id = 1101", (origin,)
+        )
+        connection.execute(
+            "UPDATE chunks SET meta = %s::jsonb WHERE chunk_id = 204", (origin,)
+        )
+    _run(old_database)
+    assert _rows(
+        old_database,
+        "SELECT id, created_by FROM core.record WHERE id IN (1101, 204) ORDER BY id",
+    ) == [
+        {"id": 204, "created_by": "nested-author"},
+        {"id": 1101, "created_by": "nested-author"},
+    ]
+    assert _rows(
+        old_database, "SELECT slug FROM core.actor WHERE slug = 'nested-author'"
+    ) == [{"slug": "nested-author"}]
+    assert not _rows(old_database, "SELECT slug FROM core.actor WHERE slug LIKE '{%'")
+
+
+def test_piece_locators_and_fields_stay_in_data_and_tokens_are_preserved(
+    old_database: str,
+) -> None:
+    _run(old_database)
+    row = _rows(old_database, "SELECT data, tokens FROM core.record WHERE id = 200")[0]
+    assert row["tokens"] == 7
+    assert row["data"]["custom"] == "kept"
+    assert row["data"]["block_ids"] == [11, 12]
+    assert row["data"]["section_path"] == ["Introduction"]
+    assert row["data"]["page_first"] == 2
+    assert row["data"]["page_last"] == 3
+
+
+def test_cards_are_deferred_to_summaries_and_are_mapped_to_their_thing(
+    old_database: str,
+) -> None:
+    _run(old_database)
+    assert _rows(old_database, "SELECT new_id FROM port.piece WHERE old_id = 201") == [
+        {"new_id": 1100}
+    ]
+    assert not _rows(
+        old_database, "SELECT id FROM core.record WHERE text = 'Paper card'"
+    )
+    assert not _rows(old_database, "SELECT record FROM core.summary")
+
+
+def test_every_piece_is_mapped_once_and_every_record_has_valid_references_and_hash(
+    old_database: str,
+) -> None:
+    _run(old_database)
+    assert not _rows(
+        old_database,
+        "SELECT c.chunk_id FROM chunks c FULL JOIN port.piece p ON p.old_id = c.chunk_id "
+        "WHERE c.chunk_id IS NULL OR p.old_id IS NULL",
+    )
+    assert not _rows(
+        old_database,
+        "SELECT old_id FROM port.piece GROUP BY old_id HAVING count(*) <> 1",
+    )
+    assert not _rows(
+        old_database,
+        "SELECT r.id FROM core.record r WHERE "
+        "(r.root IS NOT NULL AND NOT EXISTS (SELECT 1 FROM core.record x WHERE x.id = r.root)) OR "
+        "(r.parent IS NOT NULL AND NOT EXISTS (SELECT 1 FROM core.record x WHERE x.id = r.parent)) OR "
+        "(r.replaced_by IS NOT NULL AND NOT EXISTS (SELECT 1 FROM core.record x WHERE x.id = r.replaced_by)) OR "
+        "r.hash IS DISTINCT FROM core.record_hash(r.type, r.title, r.text, r.data, r.blob)",
+    )
+
+
+def test_every_sql_postcondition_returns_no_rows_after_its_own_step(
+    old_database: str,
+) -> None:
+    from precis.port.runner import Runner
+
+    runner = Runner()
+    for step in runner.steps:
+        runner.run(old_database, step=step.step)
+        for name, query in step.checks:
+            assert _rows(old_database, query) == [], f"step {step.step:02d}: {name}"
+
+
+def test_relation_pairs_have_one_stored_direction_and_keep_their_cycle_and_slot_rules(
+    old_database: str,
+) -> None:
+    from precis.port.runner import Runner
+
+    with _connect(old_database) as connection:
+        connection.execute(
+            "UPDATE relations SET functional = true, acyclic = true WHERE slug = 'draft-of'"
+        )
+        connection.execute(
+            "UPDATE relations SET functional = false, acyclic = false WHERE slug = 'has-draft'"
+        )
+    pairs = _rows(
+        old_database,
+        "SELECT a.slug AS first, b.slug AS second, a.acyclic OR b.acyclic AS acyclic "
+        "FROM relations a JOIN relations b ON b.slug = a.inverse_slug "
+        'WHERE b.inverse_slug = a.slug AND a.slug COLLATE "C" < b.slug COLLATE "C"',
+    )
+    assert pairs
+    Runner().run(old_database, step=1)
+    for pair in pairs:
+        names = _rows(
+            old_database,
+            "SELECT slug, inverse, acyclic FROM core.link_type WHERE slug = ANY(%s)",
+            ([pair["first"], pair["second"]],),
+        )
+        assert len(names) == 2
+        stored = [name for name in names if name["inverse"] is None]
+        reverse = [name for name in names if name["inverse"] is not None]
+        assert len(stored) == len(reverse) == 1, pair
+        assert reverse[0]["inverse"] == stored[0]["slug"]
+        assert all(name["acyclic"] == pair["acyclic"] for name in names)
+    assert not _rows(
+        old_database,
+        "SELECT a.slug FROM core.link_type a JOIN core.link_type b ON b.slug = a.inverse "
+        "WHERE b.inverse IS NOT NULL",
+    )
+    assert _rows(
+        old_database,
+        "SELECT slug, inverse, single FROM core.link_type "
+        "WHERE slug IN ('draft-of', 'has-draft') ORDER BY slug",
+    ) == [
+        {"slug": "draft-of", "inverse": "has-draft", "single": False},
+        {"slug": "has-draft", "inverse": None, "single": True},
+    ]
+
+
+def test_copying_records_emits_no_events_and_queues_no_derived_work(
+    old_database: str,
+) -> None:
+    _run(old_database)
+    assert not _rows(old_database, "SELECT id FROM core.event")
+    assert not _rows(old_database, "SELECT record FROM core.work")
+
+
+def test_running_twice_does_nothing_the_second_time(old_database: str) -> None:
+    from precis.port.runner import Runner
+
+    runner = Runner()
+    runner.run(old_database)
+    before = _snapshot(old_database, ("public", "core", "port"))
+    assert runner.run(old_database) == []
+    assert _snapshot(old_database, ("public", "core", "port")) == before
+
+
+def test_old_tables_keep_every_value_after_the_copy(old_database: str) -> None:
+    before = _snapshot(old_database)
+    _run(old_database)
+    assert _snapshot(old_database) == before
+
+
+def test_a_failed_step_rolls_back_its_rows_and_ledger_and_can_be_retried(
+    old_database: str, tmp_path: Path
+) -> None:
+    from precis.port.runner import PortError, Runner
+
+    directory = files("precis.port").joinpath("sql")
+    for source in directory.iterdir():
+        if source.name.endswith(".sql"):
+            (tmp_path / source.name).write_text(
+                source.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+    runner = Runner(sql_dir=tmp_path)
+    runner.run(old_database, step=1)
+    second = next(tmp_path.glob("02_*.sql"))
+    original = second.read_text(encoding="utf-8")
+    assert "-- port:check" in original
+    second.write_text(
+        original.replace("-- port:check", "SELECT 1 / 0;\n-- port:check", 1),
+        encoding="utf-8",
+    )
+    with pytest.raises(PortError, match=r"(?i)(rollback|rolled back|retry)"):
+        Runner(sql_dir=tmp_path).run(old_database, step=2)
+    assert not _rows(old_database, "SELECT id FROM core.record")
+    assert not _rows(old_database, "SELECT step FROM port.step WHERE step = 2")
+    second.write_text(original, encoding="utf-8")
+    Runner(sql_dir=tmp_path).run(old_database)
+    assert _rows(old_database, "SELECT id FROM core.record WHERE id = 1100") == [
+        {"id": 1100}
+    ]
+
+
+def test_a_finished_steps_checksum_drift_refuses_without_changing_the_database(
+    old_database: str,
+    tmp_path: Path,
+) -> None:
+    from precis.port.runner import PortError, Runner
+
+    Runner().run(old_database)
+    before = _snapshot(old_database, ("public", "core", "port"))
+    directory = files("precis.port").joinpath("sql")
+    for source in directory.iterdir():
+        if source.name.endswith(".sql"):
+            (tmp_path / source.name).write_text(
+                source.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+    first = next(tmp_path.glob("01_*.sql"))
+    first.write_text(
+        first.read_text(encoding="utf-8") + "\n-- changed bytes\n", encoding="utf-8"
+    )
+    with pytest.raises(PortError, match=r"(?i)checksum") as refused:
+        Runner(sql_dir=tmp_path).run(old_database)
+    assert "restore" in str(refused.value).lower()
+    assert _snapshot(old_database, ("public", "core", "port")) == before
+
+
+def test_a_step_refuses_to_run_before_its_prerequisites(old_database: str) -> None:
+    from precis.port.runner import PortError, Runner
+
+    before = _snapshot(old_database, ("public", "core", "port"))
+    with pytest.raises(PortError, match=r"(?i)step 01.*before.*02"):
+        Runner().run(old_database, step=2)
+    assert _snapshot(old_database, ("public", "core", "port")) == before
+
+
+def test_status_is_read_only_before_and_after_a_run(old_database: str) -> None:
+    from precis.port.runner import Runner
+
+    runner = Runner()
+    before = _snapshot(old_database, ("public", "core", "port"))
+    pending = runner.status(old_database)
+    assert [row.step for row in pending] == [1, 2, 3]
+    assert all(row.finished is None for row in pending)
+    assert _snapshot(old_database, ("public", "core", "port")) == before
+    runner.run(old_database)
+    before = _snapshot(old_database, ("public", "core", "port"))
+    done = runner.status(old_database)
+    assert all(row.started is not None and row.finished is not None for row in done)
+    assert all(row.rows_written is not None and row.rows_written >= 0 for row in done)
+    assert all(len(row.checksum) == 64 for row in done)
+    assert _snapshot(old_database, ("public", "core", "port")) == before

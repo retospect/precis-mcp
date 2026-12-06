@@ -88,6 +88,7 @@ COMMANDS: tuple[Command, ...] = (
         "Generate or preview LLM card_description chunks for non-text refs.",
     ),
     _c("migrate", "migrate", "Apply pending DB migrations."),
+    _c("port", "port", "Copy the stopped 9.0 database into core."),
     _c(
         "post-migration-check",
         "post_migration_check",

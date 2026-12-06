@@ -1,0 +1,319 @@
+"""Bounded connections and atomic, checksummed SQL copy steps."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime
+from importlib.resources import files
+from pathlib import Path
+from typing import Any
+
+import psycopg
+from psycopg.conninfo import make_conninfo
+
+MIN_VECTOR_VERSION = (0, 8, 0)
+OLD_MIGRATION = "0386_finding_derived_from_regrounding"
+_LOCK = 0x50524543504F5254
+_FILE = re.compile(r"([0-9]{2})_([a-z][a-z0-9_]*)\.sql\Z")
+_MARKER = re.compile(r"^-- port:(check [a-z0-9_]+|report)\s*$", re.MULTILINE)
+_OPTIONS = "-c statement_timeout=3600000 -c lock_timeout=5000 -c idle_in_transaction_session_timeout=60000"
+
+
+_SESSION_SETTLE = 5.0
+
+
+class PortError(RuntimeError):
+    """An operator refusal with an actionable next step."""
+
+
+@dataclass(frozen=True)
+class Step:
+    """One immutable SQL file with named checks and a count report."""
+
+    step: int
+    name: str
+    checksum: str
+    sql: str
+    checks: tuple[tuple[str, str], ...]
+    report: str
+
+
+@dataclass(frozen=True)
+class StepStatus:
+    """Installed file identity and its committed progress, if any."""
+
+    step: int
+    name: str
+    checksum: str
+    started: datetime | None = None
+    finished: datetime | None = None
+    rows_written: int | None = None
+
+
+def _read_steps(directory: Any) -> list[Step]:
+    steps = []
+    for path in sorted(directory.iterdir(), key=lambda p: p.name):
+        match = _FILE.fullmatch(path.name)
+        if match is None:
+            if path.name.endswith(".sql"):
+                raise PortError(
+                    "Rename copy SQL files to NN_name.sql before continuing."
+                )
+            continue
+        raw = path.read_bytes()
+        try:
+            source = raw.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise PortError(
+                f"Restore {path.name} as a UTF-8 SQL file before continuing."
+            ) from error
+        parts = _MARKER.split(source)
+        checks = []
+        report = ""
+        for marker, sql in zip(parts[1::2], parts[2::2], strict=True):
+            if marker == "report":
+                report = sql
+            else:
+                checks.append((marker.removeprefix("check "), sql))
+        if not checks or not report:
+            raise PortError(
+                f"Restore checks and report in {path.name} before running the copy."
+            )
+        steps.append(
+            Step(
+                int(match[1]),
+                match[2],
+                hashlib.sha256(raw).hexdigest(),
+                parts[0],
+                tuple(checks),
+                report,
+            )
+        )
+    if not steps or [s.step for s in steps] != list(range(1, len(steps) + 1)):
+        raise PortError("Install consecutively numbered copy SQL files starting at 01.")
+    return steps
+
+
+class Runner:
+    """Apply SQL in order, preserving source tables and completed steps.
+
+    ``sql_dir`` permits testing a pending file's failure and retry without
+    changing the installed resources. It is never a CLI alternative.
+    """
+
+    def __init__(self, sql_dir: Path | None = None) -> None:
+        directory = (
+            sql_dir if sql_dir is not None else files("precis.port").joinpath("sql")
+        )
+        self.steps = _read_steps(directory)
+
+    @contextmanager
+    def _connection(self, address: str) -> Iterator[psycopg.Connection[Any]]:
+        try:
+            with psycopg.connect(
+                make_conninfo(address, options=_OPTIONS),
+                autocommit=True,
+                connect_timeout=10,
+            ) as connection:
+                yield connection
+        except psycopg.Error as error:
+            raise PortError(
+                "Database operation failed or exceeded its time limit. Check database access, "
+                "permissions and the server error log, then retry precis port."
+            ) from error
+
+    def _status(self, connection: psycopg.Connection[Any]) -> list[StepStatus]:
+        rows: dict[int, tuple[Any, ...]] = {}
+        if self._exists(connection, "port.step"):
+            rows = {
+                r[0]: r[1:]
+                for r in connection.execute(
+                    "SELECT step, checksum, started, finished, rows_written FROM port.step ORDER BY step"
+                )
+            }
+        installed = {s.step for s in self.steps}
+        if rows.keys() - installed:
+            raise PortError(
+                "Install the copy files for every recorded step before continuing."
+            )
+        result = []
+        pending = False
+        for step in self.steps:
+            row = rows.get(step.step)
+            if row is not None:
+                checksum, started, finished, count = row
+                if checksum != step.checksum:
+                    raise PortError(
+                        f"Restore the original SQL file for finished step {step.step:02d}; its checksum changed."
+                    )
+                if pending or finished is None:
+                    raise PortError(
+                        "Restore a consistent port.step ledger: finished steps must be a contiguous prefix."
+                    )
+                result.append(
+                    StepStatus(step.step, step.name, checksum, started, finished, count)
+                )
+            else:
+                pending = True
+                result.append(StepStatus(step.step, step.name, step.checksum))
+        return result
+
+    @staticmethod
+    def _exists(connection: psycopg.Connection[Any], name: str) -> bool:
+        row = connection.execute(
+            "SELECT pg_catalog.to_regclass(%s)", (name,)
+        ).fetchone()
+        return row is not None and row[0] is not None
+
+    def status(self, address: str) -> list[StepStatus]:
+        """Read committed progress without creating schemas or acquiring a lock."""
+        with self._connection(address) as connection, connection.transaction():
+            connection.execute("SET TRANSACTION READ ONLY")
+            return self._status(connection)
+
+    @staticmethod
+    def _exclusive(connection: psycopg.Connection[Any]) -> None:
+        # A session that has just disconnected stays listed until its backend
+        # has exited, so a service stopped a moment ago gets a few seconds.
+        # Server processes such as autovacuum are not sessions.
+        deadline = time.monotonic() + _SESSION_SETTLE
+        while connection.execute(
+            "SELECT 1 FROM pg_catalog.pg_stat_activity "
+            "WHERE datname = pg_catalog.current_database() "
+            "AND backend_type = 'client backend' "
+            "AND pid <> pg_catalog.pg_backend_pid() LIMIT 1"
+        ).fetchone():
+            if time.monotonic() >= deadline:
+                raise PortError(
+                    "Stop all services and disconnect every other database session, then retry precis port check."
+                )
+            time.sleep(0.2)
+
+    def _check(self, connection: psycopg.Connection[Any]) -> list[StepStatus]:
+        self._exclusive(connection)
+        if not self._exists(connection, "public._migrations"):
+            raise PortError(
+                "Upgrade the old database to precis-mcp 9.0.1 before copying it."
+            )
+        row = connection.execute(
+            "SELECT max(version) FROM public._migrations WHERE plugin = 'precis'"
+        ).fetchone()
+        if row is None or row[0] != OLD_MIGRATION:
+            raise PortError(
+                f"Upgrade the old schema to precis-mcp 9.0.1 ({OLD_MIGRATION}) before copying; use that release's migrations."
+            )
+        vector = connection.execute(
+            "SELECT e.extversion, n.nspname FROM pg_catalog.pg_extension e "
+            "JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'vector'"
+        ).fetchone()
+        version = (
+            tuple(int(v) for v in vector[0].split("."))
+            if vector and re.fullmatch(r"\d+\.\d+\.\d+", vector[0])
+            else ()
+        )
+        if not vector or version < MIN_VECTOR_VERSION or vector[1] != "public":
+            required = ".".join(map(str, MIN_VECTOR_VERSION))
+            raise PortError(
+                f"Install or update pgvector to {required} or newer in public, then retry precis port check."
+            )
+        statuses = self._status(connection)
+        if statuses[0].finished is None and self._exists(connection, "core.record"):
+            if connection.execute("SELECT 1 FROM core.record LIMIT 1").fetchone():
+                raise PortError(
+                    "core.record must be empty before step 01. Use an empty target schema or restore the pre-copy database."
+                )
+        return statuses
+
+    def check(self, address: str) -> None:
+        """Verify preconditions in a read-only transaction; change nothing."""
+        with self._connection(address) as connection, connection.transaction():
+            connection.execute("SET TRANSACTION READ ONLY")
+            self._check(connection)
+
+    def run(self, address: str, step: int | None = None) -> list[StepStatus]:
+        """Apply all pending steps, or one whose predecessors have finished."""
+        if step is not None and step not in {s.step for s in self.steps}:
+            raise PortError("Choose an installed step number from precis port status.")
+        with self._connection(address) as connection:
+            locked = connection.execute(
+                "SELECT pg_catalog.pg_try_advisory_lock(%s)", (_LOCK,)
+            ).fetchone()
+            if not locked or not locked[0]:
+                raise PortError(
+                    "Wait for the other copy runner to finish, then retry precis port status."
+                )
+            statuses = self._check(connection)
+            pending = [s for s in statuses if s.finished is None]
+            if step is not None and pending and pending[0].step != step:
+                if statuses[step - 1].finished is None:
+                    raise PortError(
+                        f"Run step {pending[0].step:02d} before step {step:02d}."
+                    )
+            selected = [s for s in pending if step is None or s.step == step]
+            if not selected:
+                return []
+            from mcp_dispatch_pg.migrate import MigrationError
+            from mcp_dispatch_pg.migrate import Runner as CoreRunner
+
+            try:
+                CoreRunner().migrate(
+                    make_conninfo(address, options=_OPTIONS, connect_timeout=10)
+                )
+            except MigrationError as error:
+                raise PortError(f"Core migrations refused the copy: {error}") from error
+            self._check(connection)
+            with connection.transaction():
+                connection.execute("CREATE SCHEMA IF NOT EXISTS port")
+                connection.execute(
+                    "CREATE TABLE IF NOT EXISTS port.step (step integer PRIMARY KEY, "
+                    "started timestamptz NOT NULL, finished timestamptz, rows_written bigint, "
+                    "checksum text NOT NULL CHECK (checksum ~ '^[0-9a-f]{64}$'))"
+                )
+            applied = []
+            for status in selected:
+                self._check(connection)
+                source = self.steps[status.step - 1]
+                try:
+                    with connection.transaction():
+                        connection.execute(
+                            "INSERT INTO port.step(step, started, checksum) VALUES (%s, clock_timestamp(), %s)",
+                            (source.step, source.checksum),
+                        )
+                        cursor = connection.execute(source.sql, prepare=False)
+                        count = 0
+                        while True:
+                            if cursor.statusmessage and cursor.statusmessage.startswith(
+                                ("INSERT", "UPDATE")
+                            ):
+                                count += cursor.rowcount
+                            if not cursor.nextset():
+                                break
+                        for name, query in source.checks:
+                            if (
+                                connection.execute(query, prepare=False).fetchone()
+                                is not None
+                            ):
+                                raise PortError(
+                                    f"Step {source.step:02d} failed check {name} and was rolled back. Repair the source data or pending SQL and retry this step."
+                                )
+                        reports = connection.execute(
+                            source.report, prepare=False
+                        ).fetchall()
+                        self._exclusive(connection)
+                        connection.execute(
+                            "UPDATE port.step SET finished=clock_timestamp(), rows_written=%s WHERE step=%s",
+                            (count, source.step),
+                        )
+                except psycopg.Error as error:
+                    raise PortError(
+                        f"Step {source.step:02d} failed and was rolled back. Inspect the server error log, repair the pending SQL or source data, then retry this step."
+                    ) from error
+                for label, amount in reports:
+                    print(f"{source.step:02d} {label}: {amount}")
+                applied.append(self._status(connection)[source.step - 1])
+            return applied
