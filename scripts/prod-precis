@@ -118,6 +118,10 @@ if [[ -z "${PRECIS_LLM_BASE_URL+x}" && -r "$HOME/.secrets/pw/PRECIS_LLM_BASE_URL
     export PRECIS_LLM_BASE_URL="$(cat "$HOME/.secrets/pw/PRECIS_LLM_BASE_URL")"
 fi
 export PRECIS_EMBEDDER=remote PRECIS_EMBEDDER_URL=http://127.0.0.1:8181
+# Production is copied onto the new layout, where memory is served. Without
+# this the command line would read the frozen old tables. A caller may name
+# more kinds, or none with an empty value.
+export PRECIS_CORE_KINDS="${PRECIS_CORE_KINDS-memory}"
 # Names the process on tool_calls.source and revisions.writer: CLI writes have
 # no MCP session, so they were untraceable. A caller may set its own label.
 export PRECIS_CURRENT_SOURCE="${PRECIS_CURRENT_SOURCE:-prod-precis:${1:-}}"
