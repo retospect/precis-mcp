@@ -32,6 +32,9 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from precis import jobapi
+from precis.content import bind
+from precis.graph.garden import state
 from precis.jobrows import results as job_results
 from precis.jobrows.history import outside as job_history_outside
 
@@ -66,17 +69,21 @@ def detector_skip_streaks(
 ) -> dict[str, int]:
     """Carry per-detector streaks through unrelated passes and gate skips.
 
-    Job metadata is durable across worker restarts. Only an attempted scan
+    Saved counters survive worker restarts. Only an attempted scan
     changes its detector's counter; unavailable evidence is not recovery.
     Alerts deduplicate per detector and close only on a completed scan.
     """
     from precis.alerts import raise_alert, resolve_alert_by_fingerprint
 
     with store.pool.connection() as conn:
-        row = job_results.garden_skip_streaks(
-            conn, job_type=JOB_TYPE, exclude_job_id=job_id
-        )
-    streaks = dict(row[0]) if row else {}
+        if jobapi.on_run():
+            with conn.transaction():
+                _, streaks = state.load(bind(conn, actor=jobapi.WORKER_ACTOR))
+        else:
+            row = job_results.garden_skip_streaks(
+                conn, job_type=JOB_TYPE, exclude_job_id=job_id
+            )
+            streaks = dict(row[0]) if row else {}
     for detector in detectors:
         if detector in not_checked and detector not in skipped:
             continue
@@ -178,12 +185,17 @@ def cooling_active(
 
 
 def saved_cursors(store: Store) -> dict[str, int]:
-    """The scan cursors the newest ``graph_garden`` run saved on
-    ``meta.garden.cursors`` — the same job-history-as-state pattern as the
-    cooling streak, no extra state row. ``{}`` (start every window at the
-    beginning) when no run saved any, or on a read failure."""
+    """Saved scan positions from installation state or the newest legacy job.
+
+    ``{}`` starts every window at the beginning when none were saved or
+    the read fails.
+    """
     try:
         with store.pool.connection() as conn:
+            if jobapi.on_run():
+                with conn.transaction():
+                    cursors, _ = state.load(bind(conn, actor=jobapi.WORKER_ACTOR))
+                return cursors
             row = job_results.garden_saved_cursors(conn, job_type=JOB_TYPE)
     except Exception:
         log.warning("garden: cursor read failed", exc_info=True)

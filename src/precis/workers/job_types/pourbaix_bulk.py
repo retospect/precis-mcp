@@ -30,6 +30,11 @@ ion, energy, id, concentration — what a ``PourbaixDiagram`` reads) under
 them; only fresh fetches are written. Not a chunk: a new chunk kind needs a
 migration. Not the ``material`` kind: that is a CRC property store.
 
+With runs enabled, installation state points to an unparented ``job_result``
+record instead. Entry lists are too large for state, and their lifetime
+must be independent of run retention. A refresh retires the earlier record,
+replaced by the new one, so each key keeps one live record.
+
 **Capability.** ``REQUIRES = {"has_pourbaix"}`` is satisfied statically by
 ``EXECUTOR_PROVIDES['claude_inproc']``, like ``ssh_node``'s ``has_gpaw``:
 claude_inproc's claim does not check a job type's requirements per host.
@@ -61,6 +66,8 @@ from dataclasses import dataclass, field
 from importlib.util import find_spec
 from typing import Any
 
+from precis import jobapi
+from precis.content import bind
 from precis.jobrows import results as job_results
 from precis.workers.job_types import JobTypeSpec
 
@@ -335,13 +342,23 @@ def cache_key(chemsys: str, mp_version: str) -> str:
 
 
 def find_cached_entries(store: Any, key: str) -> tuple[int, list[Any]] | None:
-    """``(job_id, entries_json)`` from the newest succeeded ``pourbaix_bulk``
-    job whose ``meta.pourbaix_cache`` holds ``key``, or ``None``.
-
-    A ``_find_job_by_idem_key``-style lookup: newest ``ref_id`` first, any
-    job that did not reach ``STATUS:succeeded`` is skipped.
-    """
+    """Return ``(run, entries)`` from state or the newest succeeded legacy job."""
     with store.pool.connection() as conn:
+        if jobapi.on_run():
+            with conn.transaction():
+                content = bind(conn, actor=jobapi.WORKER_ACTOR)
+                state_key = f"pathway.pourbaix.{key}"
+                cached = content.states(state_key, id=None).get(state_key)
+                if not isinstance(cached, dict):
+                    return None
+                run, record = cached.get("run"), cached.get("record")
+                if not isinstance(run, int) or not isinstance(record, int):
+                    return None
+                records = content.get(record)
+                if not records or not isinstance(records[0].data, dict):
+                    return None
+                entries = records[0].data.get("entries")
+                return (run, entries) if isinstance(entries, list) else None
         rows = job_results.pourbaix_cached_entries(
             conn, cache_meta_key=CACHE_META_KEY, cache_key=key
         )
@@ -571,7 +588,31 @@ def _dispatch(ctx: Any, spec: Any) -> None:
     result["basis"]["entries_source"] = sources
     meta: dict[str, Any] = {"verdict": result}
     if fresh:
-        meta[CACHE_META_KEY] = fresh
+        if jobapi.on_run():
+            with ctx.content() as content:
+                for key, entries in fresh.items():
+                    state_key = f"pathway.pourbaix.{key}"
+                    prior = content.states(state_key, id=None).get(state_key)
+                    old = prior.get("record") if isinstance(prior, dict) else None
+                    record = content.put(
+                        "job_result",
+                        data={
+                            "kind": "pathway.pourbaix_entries",
+                            "anchor_key": key,
+                            "run": ctx.ref_id,
+                            "entries": entries,
+                        },
+                    )
+                    content.state(
+                        None, state_key, {"run": ctx.ref_id, "record": record.id}
+                    )
+                    # One live record per key: the one the state left retires.
+                    if isinstance(old, int) and old != record.id:
+                        live = content.get(old, follow=False)
+                        if live and live[0].retired_at is None:
+                            content.retire(old, replaced_by=record.id)
+        else:
+            meta[CACHE_META_KEY] = fresh
     ctx.set_meta(**meta)
     ctx.append_chunk("job_summary", result["text"])
 

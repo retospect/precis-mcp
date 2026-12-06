@@ -49,6 +49,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from precis import jobapi
 from precis.jobrows.history import other_kinds as jobrow_history_other_kinds
 from precis.workers.job_types import JobTypeSpec
 
@@ -284,6 +285,15 @@ def _dispatch(ctx: Any, spec: JobTypeSpec) -> None:
         # the other windows where the last run left them.
         "cursors": merged_cursors,
     }
+    if jobapi.on_run():
+        from precis.graph.garden import state
+
+        with ctx.content() as content:
+            state.save(
+                content,
+                cursors=merged_cursors,
+                streaks=garden["detector_skip_streaks"],
+            )
     ctx.set_meta(garden=garden)
     consumed = None
     audit_only = set(passes) == {"memory-grounding"}
