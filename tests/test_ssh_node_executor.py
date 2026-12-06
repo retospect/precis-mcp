@@ -115,9 +115,7 @@ def _spec(
 
 
 def _retire_job(store: Store, ref_id: int) -> None:
-    with store.pool.connection() as conn:
-        conn.execute("UPDATE refs SET retired_at = now() WHERE ref_id = %s", (ref_id,))
-        conn.commit()
+    store.retire_ref(ref_id)
 
 
 # ── tests ────────────────────────────────────────────────────────

@@ -86,15 +86,11 @@ def test_tags_outside_the_shared_list_and_other_namespaces_do_not_pause(
 def test_only_a_live_claimed_by_lease_on_the_parent_pauses_a_run(
     store: Store, hours: int | None
 ) -> None:
-    parent = _parent(store, "claimed-by:example")
+    parent = _parent(store)
     expires = datetime.now(UTC) + timedelta(hours=hours) if hours is not None else None
-    with store.pool.connection() as conn:
-        conn.execute(
-            "UPDATE ref_tags rt SET expires_at = %s FROM tags t "
-            "WHERE rt.tag_id = t.tag_id AND rt.ref_id = %s "
-            "AND t.namespace = 'OPEN' AND t.value = %s",
-            (expires, parent, "claimed-by:example"),
-        )
+    store.add_tag(
+        parent, Tag.open("claimed-by:example"), set_by="agent", expires_at=expires
+    )
     run = _run(store, parent)
     with store.pool.connection() as conn:
         assert paused_parents(conn, [run]) == ({run.id} if hours == 1 else set())
@@ -125,7 +121,7 @@ def test_a_retired_parent_gates_nothing(store: Store) -> None:
     parent = _parent(store, "halt")
     run = _run(store, parent)
     with store.pool.connection() as conn:
-        conn.execute("UPDATE refs SET retired_at = now() WHERE ref_id = %s", (parent,))
+        store.retire_ref(parent, conn=conn)
         assert paused_parents(conn, [run]) == set()
 
 
@@ -186,7 +182,7 @@ def test_a_retired_record_has_no_pause_rows(store: Store) -> None:
     run = _run(store)
     _tag(store, run.id, "halt")
     with store.pool.connection() as conn:
-        conn.execute("UPDATE refs SET retired_at = now() WHERE ref_id = %s", (run.id,))
+        store.retire_ref(run.id, conn=conn)
         assert paused_records(conn, [run]) == set()
 
 
@@ -271,7 +267,7 @@ def test_the_read_returns_each_pause_tag_with_the_terminal_flag(store: Store) ->
     live = _parent(store, "ask-user")
     retired = _parent(store, "halt")
     with store.pool.connection() as conn:
-        conn.execute("UPDATE refs SET retired_at = now() WHERE ref_id = %s", (retired,))
+        store.retire_ref(retired, conn=conn)
         rows = pause_tags(
             conn,
             ids=[parent, live, retired],
