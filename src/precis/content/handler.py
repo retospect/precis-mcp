@@ -31,6 +31,7 @@ from psycopg import Connection
 
 import precis.content as api
 from precis.content import _relations, _search
+from precis.derive.policy import GENERIC, DerivePolicy
 from precis.errors import (
     BadInput,
     Conflict,
@@ -82,6 +83,7 @@ class ContentHandler(Handler):
     """Request-scoped operations; subclasses supply declarations and render hooks."""
 
     type: ClassVar[str]
+    derive_policy: ClassVar[DerivePolicy] = GENERIC
     code: ClassVar[str]
     data_keys: ClassVar[frozenset[str]] = frozenset()
     default_tags: ClassVar[tuple[str, ...]] = ()

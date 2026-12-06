@@ -146,6 +146,7 @@ def test_memory_and_tag_types_equal_the_rows_the_copy_writes(
     expected = {slug: dict(copied[slug]) for slug in ("memory", "tag")}
     # The copy leaves placement open; the module declares that a memory stands alone.
     expected["memory"]["parents"] = []
+    expected["tag"]["derive"] = ["vector"]
     assert actual == expected
 
 

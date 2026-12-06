@@ -10,6 +10,7 @@ All timestamp and expired-tag SQL for ported tests belongs in this module.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime
@@ -57,6 +58,11 @@ def reapply_module(connection: psycopg.Connection[Any]) -> None:
         "SELECT core.type_put(t.slug, t.code, t.module, t.history, t.purge, t.summary,"
         " t.retired_after, t.fields, t.derive, NULL)"
         " FROM core.type AS t WHERE t.slug = 'memory'"
+    )
+    connection.execute(
+        "SELECT core.type_put(t.slug, t.code, t.module, t.history, t.purge, t.summary,"
+        " t.retired_after, t.fields, ARRAY['vector','keyword','summary'], t.parents)"
+        " FROM core.type AS t WHERE t.slug = 'tag'"
     )
     for path in sorted(MODULE.directory.iterdir(), key=lambda p: p.name):
         if path.name.endswith(".sql"):
@@ -244,6 +250,42 @@ def data_counts(connection: psycopg.Connection[Any]) -> dict[str, int]:
         assert row is not None
         counts[table] = row[0]
     return counts
+
+
+def derive_work_rows(
+    connection: psycopg.Connection[Any], record: int
+) -> list[tuple[str, str, datetime | None, str | None]]:
+    """Inspect queue outcomes without decoding PostgreSQL's infinity timestamp."""
+    return connection.execute(
+        "SELECT artifact, state, CASE WHEN state <> 'failed' THEN due_at END, error"
+        " FROM core.work WHERE record = %s ORDER BY artifact",
+        (record,),
+    ).fetchall()
+
+
+def derive_result_rows(
+    connection: psycopg.Connection[Any], record: int
+) -> dict[str, Any]:
+    """Read exact stored artifact groups independently of presentation selection."""
+    vectors = connection.execute(
+        "SELECT embedder, part, vector::text, of_hash FROM core.embedding"
+        " WHERE record = %s ORDER BY embedder, part",
+        (record,),
+    ).fetchall()
+    return {
+        "vectors": [
+            (model, part, json.loads(vector), hash)
+            for model, part, vector, hash in vectors
+        ],
+        "keywords": connection.execute(
+            "SELECT terms, numbers, of_hash FROM core.keyword WHERE record = %s",
+            (record,),
+        ).fetchall(),
+        "summaries": connection.execute(
+            "SELECT kind, text, of_hash FROM core.summary WHERE record = %s ORDER BY kind",
+            (record,),
+        ).fetchall(),
+    }
 
 
 def registry_rows(

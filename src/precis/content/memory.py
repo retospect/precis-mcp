@@ -10,6 +10,7 @@ from typing import ClassVar
 from mcp_dispatch_pg import Record
 
 from precis.content.handler import ContentHandler
+from precis.derive.policy import DerivePolicy
 from precis.protocol import KindSpec
 
 
@@ -17,6 +18,7 @@ class MemoryHandler(ContentHandler):
     """A memory is prose in one default SPACE, with a small editable data surface."""
 
     type = "memory"
+    derive_policy = DerivePolicy()
     code = "me"
     default_listing_view = "index"
     owns_under = True

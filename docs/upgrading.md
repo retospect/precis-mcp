@@ -156,6 +156,10 @@ After the copy, a kind is served only once it is on the new layout.
 `PRECIS_CORE_KINDS` names the kinds served there.
 The startup banner shows the remaining kinds as unavailable.
 
+After the copy, run `precis derive run` as a long-running process so new
+records receive keywords and summaries. Copied records keep their copied
+derived data; this command drains work enqueued by new writes and edits.
+
 A search by meaning needs a vector index for every type with more than
 20,000 vectors. The owner of the tables builds it once, before the kind is
 served: `SELECT core.index('<type>', '<embedder>')` (memory: about a minute).

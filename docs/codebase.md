@@ -225,6 +225,10 @@ because the connector registration identifies the app across requests.
    review tiers watch the whole thing (nursery SQL · structural · deep_review)
 ```
 
+On the new layout, `precis derive run` computes derived data from `core.work`.
+It stores body vectors, keyword terms and quantities, and `llm-v1` summaries;
+the legacy workers stand down after the copy.
+
 Autonomous work rides the **todo tree**: `kind='todo'` is a hierarchical
 todo graph (strategic/tactical gradient, `auto_check` leaves, `recurring`
 watches, planner coroutines) with **jobs** hanging off owner refs in two

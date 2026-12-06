@@ -89,6 +89,7 @@ COMMANDS: tuple[Command, ...] = (
     ),
     _c("migrate", "migrate", "Apply pending DB migrations."),
     _c("port", "port", "Copy the stopped 9.0 database into core."),
+    _c("derive", "derive", "Compute queued Content vectors, keywords and summaries."),
     _c(
         "post-migration-check",
         "post_migration_check",
