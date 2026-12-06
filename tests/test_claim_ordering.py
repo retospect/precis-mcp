@@ -525,6 +525,35 @@ def test_claim_loads_the_build_plan_once_for_both_holds(
     assert calls["n"] == 1
 
 
+def test_claim_drops_a_build_retired_before_its_parent_read(
+    store: Store, monkeypatch: Any
+) -> None:
+    from precis.workers.executors import _common as common
+
+    job = _slice_job(store, _slice_task(store, "Edit src/precis/a.py"))
+    _advertise(store, "maple", {"builder": 1, "repo_checkout": 1, "git": 1})
+    real_get = common.jobapi.get
+    reads: list[int] = []
+
+    def retire_before_read(conn: Any, run_id: int) -> Any:
+        assert run_id == job
+        reads.append(run_id)
+        store.retire_ref(job, conn=conn)
+        return real_get(conn, run_id)
+
+    monkeypatch.setattr(common.jobapi, "get", retire_before_read)
+    with store.pool.connection() as conn:
+        assert not claim_executor_jobs(
+            conn, executor="ssh_node", limit=1, reserve_host_id="maple"
+        )
+        row = conn.execute("SELECT meta FROM refs WHERE ref_id = %s", (job,)).fetchone()
+        assert row is not None
+        assert "reserved" not in row[0]
+        assert "lease_until" not in row[0]
+        conn.commit()
+    assert reads == [job]
+
+
 def test_lower_prio_claimed_first(store: Store) -> None:
     ex = "test_order_prio_first"
     low_number_urgent = _queue_job(store, executor=ex, prio=1)

@@ -20,6 +20,7 @@ from precis.store._resource_slots_ops import (
     reserve_resource_slots,
 )
 from precis.store.types import Tag
+from precis.workers.executors import _common
 from precis.workers.executors._common import (
     claim_executor_jobs,
     release_job_reservation,
@@ -1039,3 +1040,90 @@ def test_release_poll_claimed_on_checkout_host(store: Store) -> None:
     # Check-only: a presence capability, no reservation.
     assert "reserved" not in rows[0][2]
     assert _free(store, "gateway", "repo_checkout") == 1
+
+
+def test_yield_releases_the_reservation_and_preserves_the_checkpoint(
+    store: Store,
+) -> None:
+    _advertise(store, "maple", {"gpu": 1})
+    jid = _queue_job(store, executor="yield_test", requires={"gpu": 1})
+    assert [r[0] for r in _claim(store, "yield_test", "maple")] == [jid]
+    set_status(store, jid, _common.RUNNING)
+
+    assert _common.yield_claim(store, jid, meta_updates={"checkpoint": 2}) is None
+
+    with store.pool.connection() as conn:
+        run = _common.jobapi.get(conn, jid)
+    assert run is not None
+    assert run.state == _common.YIELDED
+    assert run.data["checkpoint"] == 2
+    assert run.reserved is None
+    assert run.lease_until is None
+    assert _free(store, "maple", "gpu") == 1
+
+
+@pytest.mark.parametrize("read", ["hold", "get"])
+def test_yield_drops_a_job_retired_before_its_next_read(
+    store: Store, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    jid = _queue_job(store, executor="yield_retired")
+    set_status(store, jid, _common.RUNNING)
+    real_read = getattr(_common.jobapi, read)
+
+    def retire_before_read(conn: Any, run_id: int) -> Any:
+        store.retire_ref(jid, conn=conn)
+        return real_read(conn, run_id)
+
+    monkeypatch.setattr(_common.jobapi, read, retire_before_read)
+    assert _common.yield_claim(store, jid, meta_updates={"checkpoint": 2}) is None
+    with store.pool.connection() as conn:
+        assert _common.current_status(conn, jid) == _common.RUNNING
+        row = conn.execute("SELECT meta FROM refs WHERE ref_id = %s", (jid,)).fetchone()
+    assert row is not None
+    assert "checkpoint" not in row[0]
+
+
+def test_a_job_retired_while_it_held_a_reservation_gives_its_slots_back(
+    store: Store,
+) -> None:
+    _advertise(store, "maple", {"gpu": 1})
+    jid = _queue_job(store, executor="yield_reserved", requires={"gpu": 1})
+    assert [r[0] for r in _claim(store, "yield_reserved", "maple")] == [jid]
+    set_status(store, jid, _common.RUNNING)
+    assert _free(store, "maple", "gpu") == 0
+    store.retire_ref(jid)
+
+    assert _common.yield_claim(store, jid, meta_updates={"checkpoint": 2}) is None
+
+    assert _free(store, "maple", "gpu") == 1
+    with store.pool.connection() as conn:
+        assert _common.current_status(conn, jid) == _common.RUNNING
+        row = conn.execute("SELECT meta FROM refs WHERE ref_id = %s", (jid,)).fetchone()
+    assert row is not None
+    assert "checkpoint" not in row[0]
+
+
+def test_release_after_retirement_leaves_the_next_jobs_reservation_alone(
+    store: Store,
+) -> None:
+    _advertise(store, "maple", {"gpu": 1})
+    jid = _queue_job(store, executor="release_retired", requires={"gpu": 1})
+    assert [r[0] for r in _claim(store, "release_retired", "maple")] == [jid]
+    set_status(store, jid, _common.SUCCEEDED)
+    store.retire_ref(jid)
+    next_id = _queue_job(store, executor="release_retired", requires={"gpu": 1})
+    assert [r[0] for r in _claim(store, "release_retired", "maple")] == [next_id]
+
+    with store.pool.connection() as conn:
+        release_job_reservation(conn, jid)
+        conn.commit()
+    assert _free(store, "maple", "gpu") == 0
+
+
+def test_cancellation_check_stops_work_retired_after_dispatch(store: Store) -> None:
+    jid = _queue_job(store, executor="cancel_retired")
+    with store.pool.connection() as conn:
+        assert _common.is_cancel_requested(conn, jid) is False
+    store.retire_ref(jid)
+    with store.pool.connection() as conn:
+        assert _common.is_cancel_requested(conn, jid) is True

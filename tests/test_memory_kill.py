@@ -76,6 +76,17 @@ def test_no_outcome_stamp_is_a_no_op(store: Store) -> None:
     assert _status(store, ref_id) == "running"
 
 
+def test_memory_kill_drops_a_job_retired_after_the_outcome_stamp(store: Store) -> None:
+    ref_id = _mk_job(store, outcome=KILLED_FOR_MEMORY, footprint_req=2048)
+    before = _meta(store, ref_id)
+    store.retire_ref(ref_id)
+
+    assert _common.handle_memory_kill(store, ref_id) is False
+    assert _meta(store, ref_id) == before
+    assert _status(store, ref_id) == "running"
+    assert _triage_job(store, ref_id) is None
+
+
 def test_stale_outcome_after_success_is_a_no_op(store: Store) -> None:
     # The outcome stamp persists in meta across a requeue; a job that
     # later failed for an unrelated reason must not retrigger the policy.

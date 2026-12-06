@@ -7,50 +7,6 @@ from typing import Any
 from psycopg import Connection, Cursor
 
 
-def claimable_capped_types(
-    conn: Connection | Cursor,
-    *,
-    executor: str,
-    job_types: Sequence[str],
-    status_namespace: str,
-    claimable_statuses: Sequence[str],
-) -> list[tuple[Any, ...]]:
-    """Return distinct job_type. Reads meta keys: job_type, executor."""
-    return conn.execute(
-        "SELECT DISTINCT r.meta->>'job_type' FROM refs r "
-        "WHERE r.kind = 'job' AND r.retired_at IS NULL "
-        "AND r.meta->>'executor' = %s "
-        "AND r.meta->>'job_type' = ANY(%s) "
-        "AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t "
-        "USING (tag_id) WHERE rt.ref_id = r.ref_id "
-        "AND t.namespace = %s AND t.value = ANY(%s))",
-        (executor, job_types, status_namespace, claimable_statuses),
-    ).fetchall()
-
-
-def running_by_type(
-    conn: Connection | Cursor,
-    *,
-    executor: str,
-    host: str,
-    status_namespace: str,
-    running_status: str,
-) -> list[tuple[Any, ...]]:
-    """Return job_type, params.pass, count. Reads meta keys: job_type, params, pass, executor, lease_host."""
-    return conn.execute(
-        "SELECT r2.meta->>'job_type', r2.meta->'params'->>'pass', "
-        "count(*) FROM refs r2 "
-        "WHERE r2.kind = 'job' AND r2.retired_at IS NULL "
-        "AND r2.meta->>'executor' = %s "
-        "AND r2.meta->>'lease_host' = %s "
-        "AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t "
-        "USING (tag_id) WHERE rt.ref_id = r2.ref_id "
-        "AND t.namespace = %s AND t.value = %s) "
-        "GROUP BY 1, 2",
-        (executor, host, status_namespace, running_status),
-    ).fetchall()
-
-
 def lane_waiter(
     conn: Connection | Cursor,
     *,
@@ -197,36 +153,6 @@ def parent_pause_gaps(
                )
         """,
         (executors, terminal_todo_statuses, status_namespace, claimable_statuses),
-    ).fetchall()
-
-
-def queued_build_parents(conn: Connection | Cursor) -> list[tuple[Any, ...]]:
-    """Return distinct parent_id. Reads meta keys: job_type."""
-    return conn.execute(
-        "SELECT DISTINCT parent_id FROM refs j"
-        " WHERE j.kind = 'job' AND j.retired_at IS NULL"
-        " AND j.parent_id IS NOT NULL"
-        " AND j.meta->>'job_type' = 'run_slice'"
-        " AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)"
-        "  WHERE rt.ref_id = j.ref_id AND t.namespace = 'STATUS'"
-        "  AND t.value = 'queued')"
-    ).fetchall()
-
-
-def uninstalled_job_types(
-    conn: Connection | Cursor, *, installed_job_types: Sequence[str]
-) -> list[tuple[Any, ...]]:
-    """Return job_type, count. Reads meta keys: job_type."""
-    return conn.execute(
-        "SELECT r.meta->>'job_type', count(*) FROM refs r "
-        " WHERE r.kind = 'job' AND r.retired_at IS NULL "
-        "   AND r.meta->>'job_type' IS NOT NULL "
-        "   AND r.meta->>'job_type' <> ALL(%s) "
-        "   AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
-        "                WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' "
-        "                  AND t.value IN ('queued', 'yielded')) "
-        " GROUP BY 1 ORDER BY 1",
-        (installed_job_types,),
     ).fetchall()
 
 

@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
+from precis import jobapi
 from precis.jobrows import claim as jobrow_claim
 from precis.jobrows import held as jobrow_held
 from precis.jobrows import keys as jobrow_keys
@@ -365,13 +366,11 @@ def _cap_lock_scope(
     if not wanted:
         return set()
     return {
-        str(jt)
-        for (jt,) in jobrow_live.claimable_capped_types(
+        str(group.key[0])
+        for group in jobapi.count(
             conn,
-            executor=executor,
-            job_types=wanted,
-            status_namespace=STATUS_NAMESPACE,
-            claimable_statuses=list(CLAIMABLE),
+            jobapi.Where(executor=executor, job_type=wanted, states=CLAIMABLE),
+            by=("job_type",),
         )
     }
 
@@ -381,15 +380,13 @@ def _running_by_type(conn: Connection, executor: str, host: str) -> dict[str, in
     ``meta.lease_host = host`` — the per-host count both the per-type
     caps and the executor lane cap bound."""
     out: dict[str, int] = {}
-    for jt, _ps, cnt in jobrow_live.running_by_type(
+    for group in jobapi.count(
         conn,
-        executor=executor,
-        host=host,
-        status_namespace=STATUS_NAMESPACE,
-        running_status=RUNNING,
+        jobapi.Where(executor=executor, holder_host=host, states=(RUNNING,)),
+        by=("job_type",),
     ):
-        jt_s = str(jt)
-        out[jt_s] = out.get(jt_s, 0) + int(cnt)
+        jt_s = str(group.key[0])
+        out[jt_s] = group.n
     return out
 
 
@@ -686,7 +683,8 @@ def yield_claim(
     when the row left ``running`` between the executor's stop decision
     and this transaction (e.g. an operator ``cancel_requested`` landed
     in between — the yield must not silently overwrite it; the caller
-    drives the raced transition instead).
+    drives the raced transition instead). A job that is gone gives its
+    reservation back, is not written otherwise, and also returns ``None``.
 
     On a yield it refunds ``meta.reserved`` (the slot frees for the
     next claim, as at a terminal transition), clears
@@ -698,11 +696,13 @@ def yield_claim(
     the row lands behind jobs already waiting, at unchanged
     prio/origin — no attempts bump, no failure write."""
     with store.tx() as conn:
-        jobrow_held.lock_yielding_job(conn, job_id=ref_id)
-        row = jobrow_held.yielding_job_status(
-            conn, job_id=ref_id, status_namespace=STATUS_NAMESPACE
-        )
-        live = row[0] if row else None
+        # The state is read again after the lock: the lock may have waited
+        # for a transaction that changed it.
+        run = jobapi.get(conn, ref_id) if jobapi.hold(conn, ref_id) else None
+        if run is None:
+            release_job_reservation(conn, ref_id)
+            return None
+        live = run.state
         if live != RUNNING:
             return live
         release_job_reservation(conn, ref_id)
@@ -1534,6 +1534,8 @@ def release_job_reservation(conn: Connection, ref_id: int) -> None:
     the key after refunding so a second terminal transition — e.g. the
     sweeper racing an executor — can't double-refund (the capped release
     also guards the counter). Called at every terminal transition.
+    The read does not ask whether the job is retired: a job retired while
+    it held a reservation still gives its slots back.
     """
     row = jobrow_held.reservation_meta(conn, job_id=ref_id)
     reserved = row[0] if row and row[0] else None
@@ -1613,7 +1615,15 @@ def _queued_build_plan(
     from precis.workers.job_types import plan_dispatch as pd
 
     if parent_ids is None:
-        parent_ids = [int(r[0]) for r in jobrow_live.queued_build_parents(conn)]
+        parent_ids = [
+            int(group.key[0])
+            for group in jobapi.count(
+                conn,
+                jobapi.Where(job_type="run_slice", states=(QUEUED,)),
+                by=("parent",),
+            )
+            if group.key[0] is not None
+        ]
     if not parent_ids:
         return None, set()
     ancestors = {
@@ -2142,7 +2152,13 @@ def _note_uninstalled_job_types(conn: Connection, installed: list[str]) -> None:
         return
     _UNINSTALLED_NOTED_AT = now
     try:
-        rows = jobrow_live.uninstalled_job_types(conn, installed_job_types=installed)
+        rows = [
+            (group.key[0], group.n)
+            for group in jobapi.count(
+                conn, jobapi.Where(states=CLAIMABLE), by=("job_type",)
+            )
+            if group.key[0] is not None and group.key[0] not in installed
+        ]
     except Exception:
         log.debug("claim: uninstalled-job-type report failed", exc_info=True)
         return
@@ -2794,9 +2810,11 @@ def claim_executor_jobs(
             ).fetchone()
             if not (locked and locked[0]):
                 return None
-            parent = jobrow_held.claimed_job_parent(conn, job_id=ref_id)
+            claimed = jobapi.get(conn, ref_id)
+            if claimed is None:
+                return None
             shared = _shared_build_plan()
-            if parent and parent[0] in (
+            if claimed.parent in (
                 build_overlap_holds(conn, shared=shared)
                 # gr656970: a blocked-by edge minted after the job queued
                 # holds it here too — dispatch's check saw it once, the
@@ -3691,13 +3709,9 @@ def _wake_lane_waiter(store: Store, lane: str, conn: Connection | None) -> None:
 
 
 def is_cancel_requested(conn: Connection, ref_id: int) -> bool:
-    row = jobrow_held.cancel_request_tag(
-        conn,
-        job_id=ref_id,
-        status_namespace=STATUS_NAMESPACE,
-        cancel_status=CANCEL_REQUESTED,
-    )
-    return row is not None
+    """Stop cooperatively when cancellation is requested or the run is gone."""
+    run = jobapi.get(conn, ref_id)
+    return run is None or run.state == CANCEL_REQUESTED
 
 
 def current_status(conn: Connection, ref_id: int) -> str | None:
@@ -3887,17 +3901,19 @@ def park_job_until(
     re-queue clears the stale lease (``wake_runner._requeue``), so the
     next claim is a clean fresh-work claim with no attempt bump.
 
-    ``True`` when the job parked; ``False`` once it has already parked
-    :data:`MAX_PAUSE_PARKS` times (``meta.pause_parks``) — the caller then
-    records the pause as a normal failure instead of letting a
-    never-lifting window hide the job forever. Caller commits.
+    ``True`` when the job parked; ``False`` when the run is gone or it
+    has already parked :data:`MAX_PAUSE_PARKS` times (``meta.pause_parks``).
+    At the cap the caller records the pause as a normal failure instead
+    of letting a never-lifting window hide the job forever. Caller commits.
 
     ``note`` also lands on ``wake_when.payload.why`` (first 200 chars) so
     the wake_runner's re-queued/cancelled audit line names the pause the
     job was waiting on (gr592789).
     """
-    row = jobrow_held.lock_parked_job_meta(conn, job_id=ref_id)
-    meta = row[0] if row else {}
+    run = jobapi.hold(conn, ref_id)
+    if run is None:
+        return False
+    meta = run.data or {}
     if submit_attempt is not None and meta.get("submit_attempt") != submit_attempt:
         return False
     parks = int(meta.get("pause_parks") or 0)
@@ -4202,10 +4218,10 @@ def handle_memory_kill(
         from precis.store._jobs_ops import predicted_rss_mb
         from precis.utils.container_limits import KILLED_FOR_MEMORY, job_estimate_mb
 
-        row = jobrow_held.lock_memory_kill_meta(c, job_id=ref_id)
-        if row is None:
+        run = jobapi.hold(c, ref_id)
+        if run is None:
             return False
-        meta = dict(row[0] or {})
+        meta = dict(run.data or {})
         if meta.get("outcome") != KILLED_FOR_MEMORY:
             return False
         status_now = current_status(c, ref_id)
@@ -4213,7 +4229,7 @@ def handle_memory_kill(
             # A stale stamp on a terminal row (the kill-site call raced a
             # terminal write) must not resurrect it — forensics stay.
             return False
-        prio = row[1]
+        prio = run.prio
         raw_hist = meta.get("killed_memory")
         history = (
             [dict(h) for h in raw_hist if isinstance(h, dict)]
@@ -4239,7 +4255,7 @@ def handle_memory_kill(
                 previous,
                 predicted_rss_mb(
                     c,
-                    str(meta.get("job_type") or ""),
+                    run.job_type or "",
                     size.get("name"),
                     size.get("value"),
                     min_samples=_footprint_admission.min_samples(),

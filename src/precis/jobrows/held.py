@@ -281,93 +281,12 @@ SELECT j.ref_id, j.meta -> 'params' AS params,
     ).fetchall()
 
 
-def lock_yielding_job(conn: Connection | Cursor, *, job_id: int) -> None:
-    """Lock the yielding job by ref_id; returns nothing. Reads no meta keys."""
-    conn.execute(
-        "SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE",
-        (job_id,),
-    )
-
-
-def yielding_job_status(
-    conn: Connection | Cursor, *, job_id: int, status_namespace: str
-) -> tuple[Any, ...] | None:
-    """Return status value for the yielding job. Reads no meta keys; also reads ref_tags
-    and tags.
-    """
-    return conn.execute(
-        "SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id) "
-        "WHERE rt.ref_id = %s AND t.namespace = %s",
-        (
-            job_id,
-            status_namespace,
-        ),
-    ).fetchone()
-
-
 def reservation_meta(
     conn: Connection | Cursor, *, job_id: int
 ) -> tuple[Any, ...] | None:
     """Return meta.reserved for releasing the held job's resource reservation."""
     return conn.execute(
         "SELECT meta->'reserved' FROM refs WHERE ref_id = %s",
-        (job_id,),
-    ).fetchone()
-
-
-def claimed_job_parent(
-    conn: Connection | Cursor, *, job_id: int
-) -> tuple[Any, ...] | None:
-    """Return parent_id for the claimed job. Reads no meta keys."""
-    return conn.execute(
-        "SELECT parent_id FROM refs WHERE ref_id = %s",
-        (job_id,),
-    ).fetchone()
-
-
-def cancel_request_tag(
-    conn: Connection | Cursor, *, job_id: int, status_namespace: str, cancel_status: str
-) -> tuple[Any, ...] | None:
-    """Return one when the held job has a cancellation request. Reads no meta keys; also
-    reads ref_tags and tags.
-    """
-    return conn.execute(
-        """
-        SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-         WHERE rt.ref_id = %s
-           AND t.namespace = %s
-           AND t.value = %s
-         LIMIT 1
-        """,
-        (
-            job_id,
-            status_namespace,
-            cancel_status,
-        ),
-    ).fetchone()
-
-
-def lock_parked_job_meta(
-    conn: Connection | Cursor, *, job_id: int
-) -> tuple[Any, ...] | None:
-    """Return locked meta before parking the held job; caller reads submit_attempt and
-    pause_parks. Returns the whole meta object.
-    """
-    return conn.execute(
-        "SELECT meta FROM refs WHERE ref_id = %s FOR UPDATE",
-        (job_id,),
-    ).fetchone()
-
-
-def lock_memory_kill_meta(
-    conn: Connection | Cursor, *, job_id: int
-) -> tuple[Any, ...] | None:
-    """Return locked meta and prio for the memory-killed job; caller reads killed_memory,
-    outcome, footprint, footprint_req, job_type, size, executor and params. Returns
-    the whole meta object.
-    """
-    return conn.execute(
-        "SELECT meta, prio FROM refs WHERE ref_id = %s FOR UPDATE",
         (job_id,),
     ).fetchone()
 

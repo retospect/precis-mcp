@@ -146,6 +146,18 @@ def test_park_cap_fails_open(store: Store) -> None:
     assert _meta(store, job_id)["pause_parks"] == MAX_PAUSE_PARKS
 
 
+def test_park_drops_a_job_retired_after_dispatch(store: Store) -> None:
+    job_id = _mk_job(store)
+    before = _meta(store, job_id)
+    store.retire_ref(job_id)
+
+    with store.pool.connection() as conn:
+        assert park_job_until(store, conn, job_id, None, "pause") is False
+        conn.commit()
+    assert _meta(store, job_id) == before
+    assert _status(store, job_id) == "running"
+
+
 def test_defer_none_wake_at_uses_default_backoff(store: Store) -> None:
     """``wake_at=None`` parks for PAUSE_BACKOFF (~2h), the quota
     wording's own fallback horizon."""
