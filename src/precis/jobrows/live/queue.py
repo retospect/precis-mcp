@@ -7,29 +7,6 @@ from typing import Any
 from psycopg import Connection, Cursor
 
 
-def active_job_for_idem(
-    conn: Connection | Cursor, *, idem_key: str, terminal_statuses: Sequence[str]
-) -> tuple[Any, ...] | None:
-    """Return ref_id. Reads meta keys: idem_key."""
-    return conn.execute(
-        """
-        SELECT r.ref_id
-          FROM refs r
-         WHERE r.kind = 'job' AND r.retired_at IS NULL
-           AND r.meta->>'idem_key' = %s
-           AND NOT EXISTS (
-                 SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                  WHERE rt.ref_id = r.ref_id
-                    AND t.namespace = 'STATUS'
-                    AND t.value = ANY(%s)
-               )
-         ORDER BY r.ref_id DESC
-         LIMIT 1
-        """,
-        (idem_key, terminal_statuses),
-    ).fetchone()
-
-
 def claimable_capped_types(
     conn: Connection | Cursor,
     *,
@@ -881,28 +858,6 @@ def live_admissions(
         "   AND r.meta->>'compute_handle_released' IS DISTINCT FROM 'true'",
         {"hosts": hosts},
     ).fetchall()
-
-
-def running_slices_on_host(
-    conn: Connection | Cursor, *, job_type: str, host: str, host_prefix: str
-) -> tuple[Any, ...] | None:
-    """Return count. Reads meta keys: job_type, lease_host."""
-    return conn.execute(
-        """
-                SELECT count(*) FROM refs r
-                 WHERE r.kind = 'job' AND r.retired_at IS NULL
-                   AND r.meta->>'job_type' = %s
-                   AND (r.meta->>'lease_host' = %s
-                        OR starts_with(r.meta->>'lease_host', %s))
-                   AND EXISTS (
-                         SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                          WHERE rt.ref_id = r.ref_id
-                            AND t.namespace = 'STATUS'
-                            AND t.value = 'running'
-                       )
-                """,
-        (job_type, host, host_prefix),
-    ).fetchone()
 
 
 def nonterminal_children(

@@ -94,6 +94,7 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import psycopg
 
+from precis import jobapi
 from precis.jobrows.live import queue as jobrow_live
 
 if TYPE_CHECKING:
@@ -2707,13 +2708,20 @@ def collect_slices_running(store: object, host: str) -> int | None:
         return None
     try:
         with pool.connection() as conn:
-            row = jobrow_live.running_slices_on_host(
-                conn, job_type=_SLICE_JOB_TYPE, host=host, host_prefix=f"{host}-"
+            rows = jobapi.count(
+                conn,
+                jobapi.Where(job_type=_SLICE_JOB_TYPE, states=("running",)),
+                by=("holder_host",),
             )
     except Exception:
         log.warning("heartbeat: slice-count probe failed", exc_info=True)
         return None
-    return int(row[0]) if row else 0
+    return sum(
+        row.n
+        for row in rows
+        if row.key[0] == host
+        or (row.key[0] is not None and row.key[0].startswith(f"{host}-"))
+    )
 
 
 def collect_compressor_mb() -> int | None:

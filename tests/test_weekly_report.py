@@ -280,3 +280,39 @@ def test_weekly_cadence_on_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not cadence.eligible()
     assert get_job_type("weekly_report") is SPEC
     assert "weekly_report" in SERVICES_BY_NAME
+
+
+@pytest.mark.parametrize("state", [None, "queued", "succeeded", "failed"])
+def test_weekly_scheduler_mints_only_when_the_week_has_no_job(
+    store: Store, monkeypatch: pytest.MonkeyPatch, state: str | None
+) -> None:
+    from precis import jobapi
+    from precis.workers import scheduler
+
+    when = datetime(2026, 11, 9, tzinfo=UTC)
+    clock = MagicMock(wraps=datetime)
+    clock.now.return_value = when
+    monkeypatch.setattr(scheduler, "datetime", clock)
+    monkeypatch.delenv("PRECIS_WEEKLY_REPORT_DRAFT", raising=False)
+    monkeypatch.delenv("PRECIS_WEEKLY_REPORT_SECTION", raising=False)
+    key = "weekly_report:2026-11-09"
+    existing = (
+        None
+        if state is None
+        else _job(store, "weekly_report", when, state, idem_key=key)
+    )
+
+    scheduler._run_weekly_report(store, 32)
+    scheduler._run_weekly_report(store, 32)
+
+    with store.pool.connection() as conn:
+        rows = jobapi.runs(conn, jobapi.Where(idem_key=key))
+    assert len(rows) == 1
+    if existing is not None:
+        assert rows[0].id == existing
+    else:
+        assert rows[0].state == "queued"
+        assert rows[0].params == {
+            "since": (when - timedelta(days=7)).isoformat(),
+            "until": when.isoformat(),
+        }

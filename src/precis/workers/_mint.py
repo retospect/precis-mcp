@@ -41,8 +41,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from precis import jobapi
 from precis.jobrows.history import queue as jobrow_history
-from precis.jobrows.live import queue as jobrow_live
 from precis.store.types import Tag
 from precis.utils.idem import idem_lock_key
 
@@ -95,11 +95,32 @@ _DEFAULT_TASK_CLASS = "code"
 def active_job_id(conn: Any, idem_key: str) -> int | None:
     """The newest live job carrying ``meta.idem_key`` in a non-terminal
     STATUS, else ``None``. Runs on the caller's ``conn`` — inside the
-    ``pg_advisory_xact_lock`` window when serialized minting matters."""
-    row = jobrow_live.active_job_for_idem(
-        conn, idem_key=idem_key, terminal_statuses=list(JOB_TERMINAL_STATUSES)
-    )
-    return int(row[0]) if row else None
+    ``pg_advisory_xact_lock`` window when serialized minting matters.
+
+    A missing STATUS blocks a mint, as does any status outside the
+    terminal vocabulary. A key can carry thousands of finished attempts,
+    so the states are counted first and only the unfinished rows are read.
+    """
+    where = jobapi.Where(idem_key=idem_key)
+    states = [
+        group.key[0]
+        for group in jobapi.count(conn, where, by=("state",))
+        if group.n and group.key and group.key[0] not in JOB_TERMINAL_STATUSES
+    ]
+    if not states:
+        return None
+    if None in states:
+        # No state to select on: read the key's attempts and filter here.
+        rows = jobapi.runs(conn, where, order="newest")
+        rows = [row for row in rows if row.state not in JOB_TERMINAL_STATUSES]
+    else:
+        rows = jobapi.runs(
+            conn,
+            jobapi.Where(idem_key=idem_key, states=states),
+            order="newest",
+            limit=1,
+        )
+    return rows[0].id if rows else None
 
 
 def latest_job_for_idem(

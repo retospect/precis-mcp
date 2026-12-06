@@ -129,33 +129,6 @@ def lane_seconds_in_window(
     ).fetchall()
 
 
-def doctor_tick_minted(
-    conn: Connection | Cursor, *, idem_key: str
-) -> tuple[Any, ...] | None:
-    """Return one when the key was minted. Reads meta keys: idem_key.
-
-    Decides: doctor tick of this period minted, from finished jobs; on an empty table: minted once
-    """
-    return conn.execute(
-        "SELECT 1 FROM refs WHERE kind = 'job' AND retired_at IS NULL "
-        "AND meta->>'idem_key' = %s LIMIT 1",
-        (idem_key,),
-    ).fetchone()
-
-
-def weekly_report_minted(
-    conn: Connection | Cursor, *, idem_key: str
-) -> tuple[Any, ...] | None:
-    """Return one when the key was minted. Reads meta keys: idem_key.
-
-    Decides: weekly report of this week minted, from finished jobs; on an empty table: minted again for the current week
-    """
-    return conn.execute(
-        "SELECT 1 FROM refs WHERE kind='job' AND meta->>'idem_key' = %s AND retired_at IS NULL",
-        (idem_key,),
-    ).fetchone()
-
-
 def transient_retry_history(
     conn: Connection | Cursor, *, parent_id: int
 ) -> tuple[Any, ...] | None:

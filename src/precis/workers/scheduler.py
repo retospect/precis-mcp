@@ -68,9 +68,8 @@ from typing import TYPE_CHECKING, Any
 
 import psycopg
 
-from precis import settings
+from precis import jobapi, settings
 from precis.jobrows import transition as jobrow_transition
-from precis.jobrows.history import queue as jobrow_history
 from precis.utils.deadline import DeadlineExceeded, call_with_deadline
 from precis.utils.env import env_flag, env_float
 from precis.workers.runner import BatchResult, _emit_handler, inner_result_payload
@@ -335,8 +334,8 @@ def _run_doctor_tick_mint(store: Store, batch_size: int) -> None:
     idem_key = f"doctor:{_doctor_tick_window(now)}"
     with store.pool.connection() as conn:
         _supersede_stale_doctor_ticks(store, conn, idem_key)
-        existing = jobrow_history.doctor_tick_minted(conn, idem_key=idem_key)
-        if existing is not None:
+        existing = jobapi.runs(conn, jobapi.Where(idem_key=idem_key), limit=1)
+        if existing:
             conn.commit()
             return
         mint_background_job(
@@ -1504,7 +1503,7 @@ def _run_weekly_report(store: Store, batch_size: int) -> None:
     if draft and section:
         params.update(draft=draft, section=section)
     with store.pool.connection() as conn:
-        if jobrow_history.weekly_report_minted(conn, idem_key=key):
+        if jobapi.runs(conn, jobapi.Where(idem_key=key), limit=1):
             return
         mint_background_job(
             store,
