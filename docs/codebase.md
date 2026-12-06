@@ -214,6 +214,7 @@ Changing its implementation import switches those reads to `job.run`.
 `precis.workers.claim_order` ranks `precis.jobapi.Run` candidates using explicit policy and per-pass lane accounting without database access.
 `precis.workers.claim_runs` claims `job.run` work through jobrun with caller-supplied admission, pause, refund and serialization callbacks in the caller's transaction.
 `precis.workers.claim_gates.Gates` supplies per-pass admission, reservation refunds, serialization and successful-claim bookkeeping for locked runs.
+`precis.workers.claim_pause` returns run ids paused by their records or parents through the shared exclusion clause and one `precis.jobrows.pause` read per decision.
 `precis.workers.reclaim_guard` counts run reclaims less re-adoptions, records each re-adoption once per reclaim, and returns crash-loop failure reasons without failing runs.
 `precis.jobrun` is an independent schema module for `job.run`, attachments
 and footprint samples. Its `MODULE` registers migrations with
