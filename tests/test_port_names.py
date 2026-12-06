@@ -188,7 +188,11 @@ def test_colliding_names_list_the_competing_records_and_stop_the_name_step(
     with pytest.raises(PortError, match="collisions") as refused:
         _run(named_database)
     assert all(value in str(refused.value) for value in ("copy-paper", "1100", "1101"))
-    assert not _rows(named_database, "SELECT scheme FROM core.alias")
+    # The modules name their own tags before the copy starts; the name step
+    # itself must have left nothing.
+    assert not _rows(
+        named_database, "SELECT scheme FROM core.alias WHERE scheme <> 'tag'"
+    )
     assert not _rows(named_database, "SELECT step FROM port.step WHERE step = 5")
 
 

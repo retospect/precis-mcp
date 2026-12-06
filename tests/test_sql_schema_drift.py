@@ -47,11 +47,15 @@ import ast
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import psycopg
 import pytest
 
 from precis.store import Store
+from precis.testing import jobrun as _job_fixtures
+
+job_database = _job_fixtures.job_database
 
 SRC_ROOT = Path(__file__).resolve().parent.parent / "src"
 #: Packages scanned for static SQL. ``precis_web`` is here for a reason: its
@@ -70,6 +74,15 @@ _DRIFT_CODES = {
 }
 
 _EXPLAINABLE = ("SELECT", "INSERT", "UPDATE", "DELETE", "WITH", "VALUES", "TABLE")
+
+#: The copy's staging schema exists only inside a running copy, so a statement
+#: that names it cannot be planned here; ``tests/test_port_*.py`` run those
+#: statements for real. Counted and printed, never silently dropped.
+_STAGING_SCHEMA = re.compile(r"\bport\.")
+#: A statement on the job module's schema is planned in the job tests'
+#: database (core and the job module, no old schema): the shared clone holds
+#: core and the content module only, and tests there assert exactly that.
+_JOB_SCHEMA = re.compile(r"\bjob\.")
 
 # Static SQL that legitimately targets a *non-Postgres* backend and so must
 # not be EXPLAINed against the PG schema. Keyed by (file suffix, exact SQL).
@@ -300,7 +313,10 @@ def _extraction() -> Extraction:
 
 
 def test_static_sql_resolves_against_schema(
-    store: Store, _extraction: Extraction
+    store: Store,
+    content_db: psycopg.Connection[Any],
+    job_database: Any,
+    _extraction: Extraction,
 ) -> None:
     """Every reconstructable SQL string must name only live tables/columns."""
     ext = _extraction
@@ -312,6 +328,8 @@ def test_static_sql_resolves_against_schema(
             q.file.endswith(f) and q.sql.strip() == s for f, s in _NON_PG_QUERIES
         )
     ]
+    staging = [q for q in explainable if _STAGING_SCHEMA.search(q.sql)]
+    explainable = [q for q in explainable if not _STAGING_SCHEMA.search(q.sql)]
 
     # Sanity: the extractor must actually find a meaningful corpus, otherwise
     # a refactor could make the guard silently pass by extracting nothing.
@@ -339,11 +357,18 @@ def test_static_sql_resolves_against_schema(
     # the shared pool): a failed EXPLAIN auto-aborts its own implicit
     # transaction, so we never leave an aborted tx or mutate a pooled
     # connection's autocommit flag — both of which deadlock later DB tests.
-    with psycopg.connect(dsn, autocommit=True) as conn:
+    # ``content_db`` has put core and the content module beside the old schema
+    # in the clone, so code for the new layout plans there as well.
+    with (
+        psycopg.connect(dsn, autocommit=True) as conn,
+        job_database.connect() as job_conn,
+    ):
+        job_conn.autocommit = True
         for q in explainable:
             params = _bind_params(q.sql)
+            target = job_conn if _JOB_SCHEMA.search(q.sql) else conn
             try:
-                conn.execute("EXPLAIN " + q.sql, params)
+                target.execute("EXPLAIN " + q.sql, params)
                 checked += 1
             except psycopg.Error as exc:
                 code = getattr(getattr(exc, "diag", None), "sqlstate", None)
@@ -356,7 +381,8 @@ def test_static_sql_resolves_against_schema(
 
     print(
         f"\nschema-drift: {checked} queries validated, {inconclusive} inconclusive "
-        f"(type/other), {ext.skipped_dynamic} dynamic-skipped"
+        f"(type/other), {ext.skipped_dynamic} dynamic-skipped, "
+        f"{len(staging)} copy-staging statements left to the port tests"
     )
     assert not failures, (
         "stale SQL references non-existent schema objects:\n" + "\n".join(failures)
