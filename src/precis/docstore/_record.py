@@ -87,10 +87,10 @@ class _Actions:
 class RecordStore(_Actions):
     """A document is a named core file whose blob key is its revision.
 
-    The prefix is a private namespace of this store. Writers of names that
-    share their first segment wait for each other, so the directory rule
-    holds between concurrent writes; writers of different first segments
-    do not wait. The connection belongs to the caller;
+    The prefix is a private namespace of this store. A writer of a name
+    waits for a writer of the same name and of any path above or below it,
+    so the directory rule holds between concurrent writes; writers of
+    other names do not wait. The connection belongs to the caller;
     apply leaves its outer transaction open, including on autocommit connections.
     """
 
@@ -149,17 +149,23 @@ class RecordStore(_Actions):
         return DirectoryStore._document(name, bytes(row[0]))
 
     def _lock(self, names: Iterable[str]) -> None:
-        """Hold, to the end of the transaction, the first segment of every name.
+        """Hold, to the end of the transaction, what the directory rule needs.
 
-        A name and everything above or below it share their first segment,
-        so the directory rule is checked under the lock, while writers of
-        different first segments (two designs) do not wait for each other.
+        Every written name is held alone and every path above it is held
+        shared: a writer of ``a/b.json`` and a writer of a document ``a``
+        or ``a/b.json/c`` wait for each other, so the rule is checked
+        under the lock, while writers of different names under one path
+        (two designs, two files of one design) do not wait. Keys are
+        taken in one order, so two units cannot deadlock on them.
         """
-        for first in sorted({name.split("/", 1)[0] for name in names}):
+        alone = set(names)
+        shared = {above for name in alone for above in _above(name)} - alone
+        for key in sorted(alone | shared):
             self.connection.execute(
-                "SELECT pg_catalog.pg_advisory_xact_lock("
-                "pg_catalog.hashtextextended('precis.docstore:' || %s, 0))",
-                (self.prefix + "/" + first,),
+                "SELECT pg_catalog.pg_advisory_xact_lock"
+                + ("" if key in alone else "_shared")
+                + "(pg_catalog.hashtextextended('precis.docstore:' || %s, 0))",
+                (self.prefix + "/" + key,),
             )
 
     def _near(self, names: Iterable[str]) -> dict[str, str]:

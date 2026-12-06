@@ -19,9 +19,10 @@ prefix and a registered actor. The `file` type must have history enabled.
 Record writes open savepoints and leave the outer transaction to the caller,
 including when the connection was initially idle. The caller must commit or
 roll back that transaction. Existing handlers do not use this package yet.
-Two record writers wait for each other only when their names share the first
-path segment (one design); the name-versus-directory rule is checked under
-that lock.
+A record writer waits for a writer of the same name and of any path above or
+below it, so the name-versus-directory rule is checked under the lock; writers
+of other names do not wait. `DesignDocuments` makes two writers of one design
+wait for each other.
 
 A kind supplies a `Namespace`: `design_of(name)` identifies the design,
 and `describe(slug, read)` describes the completed unit or returns None to

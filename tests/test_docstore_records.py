@@ -449,16 +449,41 @@ def test_writers_of_two_designs_do_not_wait_for_each_other(
     assert first.names() == ["one/board.json", "two/board.json"]
 
 
-def test_writers_of_one_design_wait_for_each_other(
+def test_writers_of_two_files_under_one_path_do_not_wait_for_each_other(
     core_connection: psycopg.Connection[Any],
 ) -> None:
     first = api.RecordStore(core_connection, prefix="design", actor="writer")
-    first.write_json("one/board.json", {"n": 1}, expect=None)
+    first.write_json("designs/one/board.json", {"n": 1}, expect=None)
+    with _second(core_connection) as other:
+        other.execute("SET lock_timeout = '2s'")
+        second = api.RecordStore(other, prefix="design", actor="writer")
+        second.write_json("designs/two/board.json", {"n": 2}, expect=None)
+        second.write_json("designs/one/notes.json", {"n": 3}, expect=None)
+
+
+@pytest.mark.parametrize("name", ["designs/one", "designs", "designs/one/board.json/x"])
+def test_a_writer_waits_for_a_writer_above_or_below_its_name(
+    core_connection: psycopg.Connection[Any], name: str
+) -> None:
+    first = api.RecordStore(core_connection, prefix="design", actor="writer")
+    first.write_json("designs/one/board.json", {"n": 1}, expect=None)
     with _second(core_connection) as other:
         other.execute("SET lock_timeout = '200ms'")
         second = api.RecordStore(other, prefix="design", actor="writer")
         with pytest.raises(psycopg.errors.LockNotAvailable):
-            second.write_json("one/notes.json", {"n": 2}, expect=None)
+            second.write_bytes(name, b"x", expect=api.ANY)
+
+
+def test_two_writers_of_one_design_wait_for_each_other(
+    core_connection: psycopg.Connection[Any],
+) -> None:
+    designs, _, _, _ = _designs(core_connection)
+    designs.apply([api.Write("one/board.json", {"title": "One"}, expect=None)])
+    with _second(core_connection) as other:
+        other.execute("SET lock_timeout = '200ms'")
+        second, _, _, _ = _designs(other)
+        with pytest.raises(psycopg.errors.LockNotAvailable):
+            second.apply([api.Write("one/notes.json", {"n": 2}, expect=None)])
 
 
 def test_the_directory_rule_is_checked_without_listing_the_prefix(
