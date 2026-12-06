@@ -124,7 +124,7 @@ import outcomes, including refusals; the PCB batch upload door refused
 the `planes` section and told users to drop it. Summaries now retain the
 import outcome, and the core door accepts `planes` like the other sections.
 The latter also needs a `precis-pcb` whose put accepts planes: released
-0.1.0 does not; the release after it does.
+0.1.0 does not; 0.2.0 does.
 
 There are no new database migrations in 9.0.1. This is the last release
 line on the present database layout; corrections for this line come from
@@ -160,9 +160,13 @@ operator chooses to drop them.
 The `pcb` and `se` tables are not copied into the new layout. Export every
 design to files first, including retired designs. The export commands are
 `precis pcb export-files --root DIR` and
-`precis se export-documents --root DIR`. Neither is in released 0.1.0;
-each comes with the release after it. Review their reports for incomplete
-exports before proceeding.
+`precis se export-documents --root DIR`. They come with `precis-pcb` 0.2.0
+and `precis-se` 0.2.0, which install beside `precis-mcp` 9.0.1; released
+0.1.0 has neither. Both read the database and write only files. Review
+their reports for incomplete exports before proceeding.
+
+`precis-pcb` 0.2.0 adds the exporter and the files; the kind `pcb` it
+serves still reads and writes the database, as 0.1.0 does.
 
 The plan carries over todos, gripes, quests and all other content except
 job history. This section is replaced by the real steps in the release
