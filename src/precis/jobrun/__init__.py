@@ -5,7 +5,7 @@ database. This package has no application configuration or executor policy;
 existing queue callers continue to use jobrows until they explicitly adopt it.
 The first migration registers job, job_summary and job_result record types.
 
-SQL functions own transitions and row locks. Wrappers borrow the connection,
+SQL functions own writes and transition locks. Wrappers borrow the connection,
 open no transaction, commit nothing and retry nothing. Claim selection and take
 belong in one caller-owned transaction; result and finish can likewise be atomic.
 The unique live idempotency index arbitrates concurrent puts, rolling back a
@@ -29,14 +29,22 @@ they apply to retained samples, while n counts all observations. Malformed size
 metadata uses the empty size key. data_put requires existing data to be an
 object or SQL NULL, and removes only keys explicitly patched to JSON null.
 All timestamps use statement time; no wrapper changes the session search path.
+
+Reads compose only fixed predicates and enumerated columns, binding every
+value. An unfiltered listing needs a limit; unfiltered counts are intentional.
+Row locks belong to the caller's transaction, including locks acquired by hold
+and pick. History filters event names before taking the newest events per run.
+Finished ordering puts missing finish times last; grouped counts sort keys with
+nulls first. Read limits are nonnegative, with zero returning no rows.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from importlib.resources import files
-from typing import Any
+from typing import Any, Literal, get_args
 
 from mcp_dispatch_pg import Holder, Module
 from psycopg import Connection
@@ -458,3 +466,346 @@ def pin(
 ) -> bool:
     """Compare and set a nonterminal run's host pin; None clears the pin."""
     return bool(_scalar(connection, "SELECT job.pin(%s, %s, %s)", (run, host, was)))
+
+
+def prio(connection: Connection[Any], runs: Sequence[int], prio: int) -> int:
+    """Set queued and yielded runs' priority, counting each matching run once."""
+    return int(
+        _scalar(
+            connection,
+            "SELECT job.prio(%s::bigint[], %s::smallint)",
+            (None if runs is None else list(runs), prio),
+        )
+    )
+
+
+LIVE: tuple[str, ...] = (
+    "queued",
+    "yielded",
+    "running",
+    "cancel_requested",
+    "waiting_children",
+    "waiting_time",
+    "waiting_ask_user",
+    "waiting_manual_kick",
+    "parked",
+)
+TERMINAL: tuple[str, ...] = ("succeeded", "failed", "cancelled", "timed-out")
+Order = Literal["newest", "oldest", "queue", "finished"]
+By = Literal[
+    "executor",
+    "job_type",
+    "state",
+    "origin",
+    "target_host",
+    "share_key",
+    "parent",
+    "record",
+    "holder_host",
+    "holder_process",
+    "code",
+]
+Time = Literal[
+    "created_at", "queued_at", "due_at", "claimed_at", "started_at", "finished_at"
+]
+
+
+@dataclass(frozen=True)
+class Where:
+    """AND-combined run predicates; None omits a field, empty sequences match none."""
+
+    ids: Sequence[int] | None = None
+    record: int | Sequence[int] | None = None
+    parent: int | Sequence[int] | None = None
+    job_type: str | Sequence[str] | None = None
+    executor: str | None = None
+    target_host: str | None = None
+    states: Sequence[str] | None = None
+    idem_key: str | None = None
+    idem_prefix: str | None = None
+    origin: str | None = None
+    share_key: str | None = None
+    holder_host: str | Sequence[str] | None = None
+    holder_process: str | None = None
+    lease: Literal["live", "dead"] | None = None
+    handle_open: bool | None = None
+    reserved_host: str | None = None
+    wake_kind: str | None = None
+    params: Mapping[str, Any] | None = None
+    data: Mapping[str, Any] | None = None
+    time: Time = "created_at"
+    since: datetime | None = None
+    until: datetime | None = None
+
+
+@dataclass(frozen=True)
+class Count:
+    """One group, including the ungrouped empty result with key () and n zero."""
+
+    key: tuple[Any, ...]
+    n: int
+    oldest_queued: datetime | None
+    newest_claimed: datetime | None
+    newest_finished: datetime | None
+
+
+@dataclass(frozen=True)
+class Event:
+    """One core event attributed to a run and optionally its thing."""
+
+    id: int
+    run: int
+    record: int | None
+    event: str
+    actor: str
+    at: datetime
+    payload: Any
+
+
+@dataclass(frozen=True)
+class Footprint:
+    """Observation count and percentiles of the retained RSS samples."""
+
+    job_type: str
+    size: str
+    n: int
+    kept: int
+    p50: float | None
+    p95: float | None
+
+
+_ORDERS = {
+    "newest": "r.id DESC",
+    "oldest": "r.id ASC",
+    "queue": "r.prio, r.queued_at, r.id",
+    "finished": "r.finished_at DESC NULLS LAST, r.id DESC",
+}
+_GROUPS = {
+    "executor": "r.executor",
+    "job_type": "r.job_type",
+    "state": "r.state",
+    "origin": "r.origin",
+    "target_host": "r.target_host",
+    "share_key": "r.share_key",
+    "parent": "r.parent",
+    "record": "r.record",
+    "holder_host": "(r.claimed_by).host",
+    "holder_process": "(r.claimed_by).process",
+    "code": "r.code",
+}
+_TIMES = {name: "r." + name for name in get_args(Time)}
+
+
+def _choice(name: str, value: str, allowed: Sequence[str]) -> None:
+    if value not in allowed:
+        raise ValueError(f"{name} must be one of: {', '.join(allowed)}; got {value!r}")
+
+
+def _nonnegative(name: str, value: int | None) -> None:
+    if value is not None and (not isinstance(value, int) or value < 0):
+        raise ValueError(f"Pass a nonnegative integer for {name}")
+
+
+def _where(where: Where) -> tuple[str, tuple[Any, ...], bool]:
+    _choice("time", where.time, tuple(_TIMES))
+    if where.states is not None:
+        for state in where.states:
+            _choice("state", state, LIVE + TERMINAL)
+    if where.lease is not None:
+        _choice("lease", where.lease, ("live", "dead"))
+    clauses: list[str] = []
+    values: list[Any] = []
+    for column, value, cast in (
+        ("r.id", where.ids, "bigint"),
+        ("r.record", where.record, "bigint"),
+        ("r.parent", where.parent, "bigint"),
+        ("r.job_type", where.job_type, "text"),
+        ("r.state", where.states, "text"),
+        ("(r.claimed_by).host", where.holder_host, "text"),
+    ):
+        if value is not None:
+            items = [value] if isinstance(value, (int, str)) else list(value)
+            clauses.append(f"{column} = ANY(%s::{cast}[])")
+            values.append(items)
+    for column, value in (
+        ("r.executor", where.executor),
+        ("r.target_host", where.target_host),
+        ("r.idem_key", where.idem_key),
+        ("r.origin", where.origin),
+        ("r.share_key", where.share_key),
+        ("(r.claimed_by).process", where.holder_process),
+        ("r.handle_open", where.handle_open),
+        ("r.reserved ->> 'host'", where.reserved_host),
+        ("r.wake ->> 'kind'", where.wake_kind),
+    ):
+        if value is not None:
+            clauses.append(f"{column} = %s")
+            values.append(value)
+    if where.idem_prefix is not None:
+        # A fixed escape character avoids dependence on string literal settings.
+        prefix = where.idem_prefix.replace("!", "!!").replace("%", "!%")
+        prefix = prefix.replace("_", "!_")
+        clauses.append("r.idem_key LIKE %s ESCAPE '!'")
+        values.append(prefix + "%")
+    if where.lease is not None:
+        clauses.extend(
+            (
+                "r.state IN ('running', 'cancel_requested')",
+                "r.claimed_by IS NOT NULL",
+            )
+        )
+        dead = "core.lease_dead(r.claimed_by, r.lease_until)"
+        clauses.append(dead if where.lease == "dead" else f"NOT {dead}")
+    for column, document in (("r.params", where.params), ("r.data", where.data)):
+        if document is not None:
+            clauses.append(f"{column} @> %s::jsonb")
+            values.append(Jsonb(dict(document)))
+    if where.since is not None:
+        clauses.append(f"{_TIMES[where.time]} >= %s")
+        values.append(where.since)
+    if where.until is not None:
+        clauses.append(f"{_TIMES[where.time]} < %s")
+        values.append(where.until)
+    return " AND ".join(clauses) or "TRUE", tuple(values), bool(clauses)
+
+
+def _read_runs(
+    connection: Connection[Any], clause: str, values: tuple[Any, ...]
+) -> list[Run]:
+    rows = connection.execute(
+        f"SELECT {_RUN_SELECT} FROM job.run AS r {clause}", values
+    ).fetchall()
+    return [
+        Run(
+            *(
+                *row[:19],
+                None if row[19] is None else Holder(row[19], row[20], row[21]),
+                *row[22:],
+            )
+        )
+        for row in rows
+    ]
+
+
+def get(connection: Connection[Any], run: int) -> Run | None:
+    """Read a run without acquiring a row lock."""
+    rows = _read_runs(connection, "WHERE r.id = %s", (run,))
+    return rows[0] if rows else None
+
+
+def hold(connection: Connection[Any], run: int) -> Run | None:
+    """Read and lock a run until transaction end, waiting for another holder."""
+    rows = _read_runs(connection, "WHERE r.id = %s FOR UPDATE OF r", (run,))
+    return rows[0] if rows else None
+
+
+def try_hold(connection: Connection[Any], run: int) -> Run | None:
+    """Read and lock a run, returning None immediately if unknown or locked."""
+    rows = _read_runs(connection, "WHERE r.id = %s FOR UPDATE OF r SKIP LOCKED", (run,))
+    return rows[0] if rows else None
+
+
+def runs(
+    connection: Connection[Any],
+    where: Where,
+    *,
+    order: Order = "newest",
+    limit: int | None = None,
+) -> list[Run]:
+    """List matching runs; an unfiltered listing requires an explicit limit."""
+    _choice("order", order, tuple(_ORDERS))
+    _nonnegative("limit", limit)
+    predicate, values, filtered = _where(where)
+    if not filtered and limit is None:
+        raise ValueError("Pass a Where filter or an explicit limit to list runs")
+    return _read_runs(
+        connection,
+        f"WHERE {predicate} ORDER BY {_ORDERS[order]} LIMIT %s",
+        (*values, limit),
+    )
+
+
+def pick(connection: Connection[Any], where: Where, *, limit: int) -> list[Run]:
+    """Lock the oldest matching runs, skipping locks until the limit is filled."""
+    _nonnegative("limit", limit)
+    if limit is None:
+        raise ValueError("Pass a nonnegative integer for limit")
+    predicate, values, filtered = _where(where)
+    if not filtered:
+        raise ValueError("Pass a Where filter to pick runs")
+    return _read_runs(
+        connection,
+        f"WHERE {predicate} ORDER BY r.id LIMIT %s FOR UPDATE OF r SKIP LOCKED",
+        (*values, limit),
+    )
+
+
+def count(
+    connection: Connection[Any], where: Where, *, by: Sequence[By] = ()
+) -> list[Count]:
+    """Count matches by ordered keys, or return exactly one total with no keys."""
+    for name in by:
+        _choice("by", name, tuple(_GROUPS))
+    predicate, values, _ = _where(where)
+    groups = [_GROUPS[name] for name in by]
+    columns = ", ".join(groups)
+    grouping = (
+        " GROUP BY "
+        + columns
+        + " ORDER BY "
+        + ", ".join(column + " NULLS FIRST" for column in groups)
+        if groups
+        else ""
+    )
+    rows = connection.execute(
+        f"SELECT {columns + ', ' if columns else ''}pg_catalog.count(*), "
+        "pg_catalog.min(r.queued_at), pg_catalog.max(r.claimed_at), "
+        f"pg_catalog.max(r.finished_at) FROM job.run AS r WHERE {predicate}{grouping}",
+        values,
+    ).fetchall()
+    return [Count(tuple(row[: len(by)]), *row[len(by) :]) for row in rows]
+
+
+def history(
+    connection: Connection[Any],
+    runs: Sequence[int],
+    *,
+    names: Sequence[str] | None = None,
+    newest: int | None = None,
+) -> list[Event]:
+    """Read events oldest first, optionally taking the newest named events per run."""
+    _nonnegative("newest", newest)
+    rows = connection.execute(
+        # Ranking inside each run keeps the plan on the run index: ORDER BY id
+        # with LIMIT would let the planner walk the whole table by its key.
+        "SELECT e.id, e.run, e.record, e.event, e.actor, e.at, e.payload FROM ("
+        "SELECT v.id, v.run, v.record, v.event, v.actor, v.at, v.payload, "
+        "pg_catalog.row_number() OVER (PARTITION BY v.run ORDER BY v.id DESC) AS age "
+        "FROM core.event AS v WHERE v.run = ANY(%s::bigint[]) "
+        "AND (%s::text[] IS NULL OR v.event = ANY(%s::text[]))) AS e "
+        "WHERE %s::bigint IS NULL OR e.age <= %s::bigint ORDER BY e.id",
+        (
+            list(runs),
+            None if names is None else list(names),
+            None if names is None else list(names),
+            newest,
+            newest,
+        ),
+    ).fetchall()
+    return [Event(*row) for row in rows]
+
+
+def footprints(
+    connection: Connection[Any], job_type: str | None = None
+) -> list[Footprint]:
+    """Read each type and size's total count and retained sample percentiles."""
+    rows = connection.execute(
+        "SELECT f.job_type, f.size, f.n, pg_catalog.cardinality(f.samples), p.p50, p.p95 "
+        "FROM job.footprint AS f CROSS JOIN LATERAL ("
+        "SELECT pg_catalog.percentile_cont(0.5) WITHIN GROUP (ORDER BY s.sample) AS p50, "
+        "pg_catalog.percentile_cont(0.95) WITHIN GROUP (ORDER BY s.sample) AS p95 "
+        "FROM pg_catalog.unnest(f.samples) AS s(sample)) AS p "
+        "WHERE (%s::text IS NULL OR f.job_type = %s) ORDER BY f.job_type, f.size",
+        (job_type, job_type),
+    ).fetchall()
+    return [Footprint(*row) for row in rows]

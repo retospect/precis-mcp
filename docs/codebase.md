@@ -199,6 +199,9 @@ and footprint samples. Its `MODULE` registers migrations with
 `mcp_dispatch_pg.Runner`; typed connection-first wrappers expose the SQL
 writers without owning transactions. It registers `job`, `job_summary` and
 `job_result` record types. Existing callers continue to use `precis.jobrows`.
+Its reads are `get`, `hold`, `try_hold`, `runs`, `pick`, `count`, `history`
+and `footprints`; a `Where` of fixed fields selects runs, and no caller passes
+SQL text. SQL that names `job.*` lives in this package and `precis.jobrows`.
 Headless slice jobs delegate vendor launch/output protocols to
 `workers/job_types/_slice_adapters.py`; `run_slice` owns leases, credentials
 and the branch check before handing work to the lander.
