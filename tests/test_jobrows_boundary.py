@@ -99,6 +99,9 @@ BY_NUMBER_EMPTIED = (
     ("precis/quest/pourbaix_map.py", "scan_jobs_many"),
     ("precis/store/_draft_ops.py", "DraftStore.job_fail_reason"),
     ("precis/store/job_artifacts.py", "write_artifact"),
+    ("precis/todorows/activity.py", "todo_children_created_since"),
+    ("precis/todorows/data.py", "metadata"),
+    ("precis/todorows/data.py", "sandbox_harvest_folder_id"),
     ("precis/todo/views.py", "_latest_job_event_reasons"),
     ("precis/todo/work_view.py", "_job_sentences"),
     ("precis/utils/job_bubble.py", "_is_infra_failure"),
@@ -149,10 +152,10 @@ BY_NUMBER_EMPTIED = (
 # (file, function) -> remaining expressions, counted separately from job SQL.
 BY_NUMBER_ALLOWANCES = {
     # The lineage pointer is on the owning todo, whose number is todo_id.
-    ("precis/workers/executors/_sandbox_harvest.py", "_link_supersedes_lineage"): 1,
-    # Both queries take parent_ref_id, the owning todo's number: its meta
-    # and the count of child todos created during the tick.
-    ("precis/workers/executors/claude_inproc.py", "_build_job_result_text"): 2,
+    ("precis/todorows/data.py", "sandbox_harvest_folder_id"): 1,
+    # The owning todo's metadata and newly created child count are content reads.
+    ("precis/todorows/data.py", "metadata"): 1,
+    ("precis/todorows/activity.py", "todo_children_created_since"): 1,
     # The title cohort contains quest numbers resolved from the job metadata.
     ("precis_web/routes/status.py", "_now_jobs"): 1,
 }

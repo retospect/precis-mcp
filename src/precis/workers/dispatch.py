@@ -61,6 +61,9 @@ from precis.todo.views import (
     _hard_block_clause,
     _replan_bypass_clause,
 )
+from precis.todorows import data as todorow_data
+from precis.todorows import status as todorow_status
+from precis.todorows import tree as todorow_tree
 from precis.utils.ref_tree import deleted_in_ancestry
 from precis.workers import planner_guardrails
 from precis.workers._mint import mint_background_job
@@ -193,12 +196,7 @@ def _job_blocks_dispatch_sql(parent_alias: str, child_alias: str) -> str:
     # rendered ``NOT IN (...)`` is always valid SQL. If it's ever made dynamic and
     # could empty, guard this to avoid an ``NOT IN ()`` syntax error.
     self_resolving = ", ".join(f"'{t}'" for t in sorted(_SELF_RESOLVING_JOB_TYPES))
-    status = (
-        "COALESCE("
-        "(SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
-        f"WHERE rt.ref_id = {child_alias}.ref_id AND t.namespace = 'STATUS' LIMIT 1),"
-        " 'open')"
-    )
+    status = todorow_status.status_with_default_sql(alias=child_alias)
     return f"""(
            {status} NOT IN ('done', 'failed', 'succeeded', 'cancelled', 'won''t-do')
            OR (
@@ -395,14 +393,7 @@ def _cadence_parent_ids(store: Store, parent_ids: list[int]) -> set[int]:
     if not parent_ids:
         return set()
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            "SELECT r.ref_id FROM refs r "
-            "JOIN refs w ON w.ref_id = r.parent_id "
-            "WHERE r.ref_id = ANY(%s) "
-            "AND w.retired_at IS NULL "
-            "AND w.meta ? 'schedule'",
-            (parent_ids,),
-        ).fetchall()
+        rows = todorow_data.children_of_scheduled_records(conn, ref_ids=parent_ids)
     return {int(r[0]) for r in rows}
 
 
@@ -419,13 +410,9 @@ def _zero_llm_parent_ids(store: Store, parent_ids: list[int]) -> set[int]:
     if not parent_ids:
         return set()
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            "SELECT r.ref_id FROM refs r "
-            "WHERE r.ref_id = ANY(%s) "
-            "AND r.meta->>'executor' = ANY(%s) "
-            "AND NOT (r.meta ? 'llm_tier')",
-            (parent_ids, list(ZERO_LLM_EXECUTORS)),
-        ).fetchall()
+        rows = todorow_data.executor_records_without_llm_tier(
+            conn, ref_ids=parent_ids, executors=list(ZERO_LLM_EXECUTORS)
+        )
     return {int(r[0]) for r in rows}
 
 
@@ -581,11 +568,7 @@ def _carry_fixes_link(
     """
     if job_type != "fix_gripe":
         return
-    row = conn.execute(
-        "SELECT dst_ref_id FROM links "
-        " WHERE src_ref_id = %s AND relation = 'fixes' LIMIT 1",
-        (parent_id,),
-    ).fetchone()
+    row = todorow_tree.first_fixes_target(conn, ref_id=parent_id)
     gripe_id = row[0] if row is not None else params.get("gripe_id")
     if gripe_id is None:
         log.warning(
@@ -624,11 +607,7 @@ def _settle_parent_of_unfixable_gripe(
     """
     from precis.workers.job_types.fix_gripe import fix_blocking_gripe_status
 
-    row = conn.execute(
-        "SELECT dst_ref_id FROM links "
-        " WHERE src_ref_id = %s AND relation = 'fixes' LIMIT 1",
-        (parent_id,),
-    ).fetchone()
+    row = todorow_tree.first_fixes_target(conn, ref_id=parent_id)
     raw = row[0] if row is not None else params.get("gripe_id")
     if raw is None:
         return False
@@ -643,11 +622,7 @@ def _settle_parent_of_unfixable_gripe(
     closed_as = _FIX_GRIPE_CLOSED_PARENT_STATUS.get(gripe_status)
     reason = f"gripe:{gripe_id} is STATUS:{gripe_status}"
     if closed_as is not None:
-        conn.execute(
-            "UPDATE refs SET meta = meta || jsonb_build_object('skipped', %s::text) "
-            "WHERE ref_id = %s",
-            (reason, parent_id),
-        )
+        todorow_data.set_skipped_reason(conn, reason=reason, ref_id=parent_id)
         store.add_tag(
             parent_id,
             Tag.closed("STATUS", closed_as),
@@ -875,12 +850,7 @@ def _claim_and_dispatch(store: Store, parent_id: int) -> tuple[int, bool, bool]:
         # spawned todo instead of minting — the pending job is the run
         # this tick wanted. Checked under the parent row's lock.
         if spec.dedupe_pending and _pending_job_of_type_exists(conn, job_type):
-            conn.execute(
-                "UPDATE refs SET meta = meta || "
-                "jsonb_build_object('skipped', 'previous pending') "
-                "WHERE ref_id = %s",
-                (ref_id,),
-            )
+            todorow_data.mark_skipped_pending(conn, ref_id=ref_id)
             store.add_tag(
                 ref_id,
                 Tag.closed("STATUS", "done"),
@@ -917,27 +887,9 @@ def _claim_and_dispatch(store: Store, parent_id: int) -> tuple[int, bool, bool]:
             # planning tick). Strip it so the auto_check worker can't fire
             # it. Only the footgun type is removed; a deliberate
             # ``time_past`` / ``ask-user`` spec on a planner is left alone.
-            conn.execute(
-                """
-                UPDATE refs
-                   SET meta = meta - 'auto_check'
-                 WHERE ref_id = %s
-                   AND meta->'auto_check'->>'type' = 'child_job_succeeded'
-                """,
-                (ref_id,),
-            )
+            todorow_data.remove_child_job_auto_check(conn, ref_id=ref_id)
         elif not has_auto_check:
-            conn.execute(
-                """
-                UPDATE refs
-                   SET meta = meta || jsonb_build_object(
-                                'auto_check',
-                                jsonb_build_object('type', 'child_job_succeeded')
-                              )
-                 WHERE ref_id = %s
-                """,
-                (ref_id,),
-            )
+            todorow_data.set_child_job_auto_check(conn, ref_id=ref_id)
 
         params = _drop_retired_lane_pin(store, executor, params)
 

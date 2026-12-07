@@ -378,3 +378,14 @@ SELECT COALESCE(max(substring(t.value from 'attempt:(\\d+)')::int), 0) + 1
 """,
         (todo_id,),
     ).fetchone()
+
+
+def open_tag_exclusion_sql(*, exclusion_clause_sql: str) -> str:
+    """Build the open-tag exclusion predicate for alias r."""
+    return f"""
+           AND NOT EXISTS (
+                 SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                  WHERE rt.ref_id = r.ref_id
+                    AND t.namespace = 'OPEN'
+                    AND {exclusion_clause_sql}
+               )"""

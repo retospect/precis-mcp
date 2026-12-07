@@ -529,3 +529,48 @@ def nightly_test_gripe_report_times(
             """,
         (root, root),
     ).fetchall()
+
+
+def citations_created_since(
+    conn: Connection[Any] | Cursor[Any], *, tag: str, since: str
+) -> tuple[Any, ...] | None:
+    """Count live citations with an open tag created since the supplied time."""
+    return conn.execute(
+        """
+                SELECT count(*) FROM refs r
+                  JOIN ref_tags rt ON rt.ref_id = r.ref_id
+                  JOIN tags t ON t.tag_id = rt.tag_id
+                 WHERE r.kind = 'citation' AND r.retired_at IS NULL
+                   AND t.namespace = 'OPEN' AND t.value = %s
+                   AND r.created_at >= %s
+                """,
+        (tag, since),
+    ).fetchone()
+
+
+def findings_created_since(
+    conn: Connection[Any] | Cursor[Any], *, tag: str, since: str
+) -> tuple[Any, ...] | None:
+    """Count live findings with an open tag created since the supplied time."""
+    return conn.execute(
+        """
+                SELECT count(*) FROM refs r
+                  JOIN ref_tags rt ON rt.ref_id = r.ref_id
+                  JOIN tags t ON t.tag_id = rt.tag_id
+                 WHERE r.kind = 'finding' AND r.retired_at IS NULL
+                   AND t.namespace = 'OPEN' AND t.value = %s
+                   AND r.created_at >= %s
+                """,
+        (tag, since),
+    ).fetchone()
+
+
+def todo_children_created_since(
+    conn: Connection[Any] | Cursor[Any], *, parent_id: int, since: str
+) -> tuple[Any, ...] | None:
+    """Count live todo children created since the supplied time."""
+    return conn.execute(
+        "SELECT count(*) FROM refs WHERE parent_id = %s AND kind = 'todo' "
+        "AND retired_at IS NULL AND created_at >= %s",
+        (parent_id, since),
+    ).fetchone()

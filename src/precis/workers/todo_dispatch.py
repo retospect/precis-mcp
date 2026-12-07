@@ -74,6 +74,10 @@ from precis.store import Store
 from precis.store.types import TODO_BODY_KIND, ChunkInsert
 from precis.todo import TERMINAL_TODO_STATUSES
 from precis.todo.blocked import dispatch_blocked_by, undone_blocked_by
+from precis.todorows import body as todorow_body
+from precis.todorows import locks as todorow_locks
+from precis.todorows import queues as todorow_queues
+from precis.todorows import tree as todorow_tree
 from precis.workers.gripe_dispatch import (
     _ELSEWHERE_PROJECTS,
     _MIN_AGE_MINUTES,
@@ -175,27 +179,7 @@ def _closing_sql(root: str, src: str) -> str:
     carries a ``landed:`` comment naming it and not yet this root's
     ``done:`` comment (:func:`~precis.plans.todo_chain.close_source` can
     still succeed). Parameters: :data:`_CLOSING_PARAMS`."""
-    return f"""EXISTS (SELECT 1 FROM refs g
-        WHERE g.kind = 'todo' AND g.retired_at IS NULL
-          AND g.meta->'gate'->>'kind' = 'sha-in-prod'
-          AND g.meta->'gate'->'args'->>'sha' <> %(pending)s
-          AND EXISTS (SELECT 1 FROM ref_tags gp JOIN tags t USING (tag_id)
-                       WHERE gp.ref_id = g.ref_id AND t.namespace = 'OPEN'
-                         AND t.value = 'plan:' || {root}.ref_id)
-          AND EXISTS (SELECT 1 FROM ref_tags gs JOIN tags t USING (tag_id)
-                       WHERE gs.ref_id = g.ref_id AND t.namespace = 'STATUS'
-                         AND t.value = 'done')
-          AND EXISTS (SELECT 1 FROM chunks c
-                       WHERE c.ref_id = {src}.ref_id
-                         AND c.chunk_kind = 'todo_comment' AND c.retired_at IS NULL
-                         AND lower(c.text) LIKE 'landed: '
-                             || lower(left(g.meta->'gate'->'args'->>'sha', 9)) || '%%')
-          AND NOT EXISTS (SELECT 1 FROM chunks d
-                           WHERE d.ref_id = {src}.ref_id
-                             AND d.chunk_kind = 'todo_comment' AND d.retired_at IS NULL
-                             AND d.text = %(done_head)s
-                                 || lower(left(g.meta->'gate'->'args'->>'sha', 9))
-                                 || %(done_mid)s || {root}.ref_id || %(done_tail)s))"""
+    return todorow_tree.landed_source_pending_close_sql(root=root, src=src)
 
 
 _CLOSING_PARAMS = {
@@ -204,49 +188,6 @@ _CLOSING_PARAMS = {
     "done_mid": _DONE_MID,
     "done_tail": _DONE_TAIL,
 }
-
-_SURVEY_SQL = f"""
-    SELECT r.ref_id, r.title, r.prio, r.meta,
-           (SELECT t.value FROM ref_tags st JOIN tags t USING (tag_id)
-             WHERE st.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-           COALESCE((SELECT array_agg(t.value) FROM ref_tags ot JOIN tags t USING (tag_id)
-                      WHERE ot.ref_id = r.ref_id AND t.namespace IN ('OPEN', 'FLAG')),
-                    '{{}}'),
-           EXISTS (SELECT 1 FROM refs c
-                    WHERE c.parent_id = r.ref_id AND c.kind = 'todo'
-                      AND c.retired_at IS NULL
-                      AND NOT EXISTS (SELECT 1 FROM ref_tags ct JOIN tags t USING (tag_id)
-                                       WHERE ct.ref_id = c.ref_id
-                                         AND t.namespace = 'STATUS'
-                                         AND t.value = ANY(%(terminal)s))),
-           EXISTS (SELECT 1 FROM refs root
-                    WHERE root.kind = 'todo' AND root.retired_at IS NULL
-                      AND root.meta->>%(key)s = r.ref_id::text
-                      AND EXISTS (SELECT 1 FROM ref_tags pt JOIN tags t USING (tag_id)
-                                   WHERE pt.ref_id = root.ref_id
-                                     AND t.namespace = 'OPEN'
-                                     AND t.value = 'plan:' || root.ref_id)
-                      AND NOT EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                                       WHERE rt.ref_id = root.ref_id
-                                         AND t.namespace = 'STATUS'
-                                         AND t.value = ANY(%(terminal)s))),
-           EXISTS (SELECT 1 FROM refs root
-                    WHERE root.kind = 'todo' AND root.retired_at IS NULL
-                      AND root.meta->>%(key)s = r.ref_id::text
-                      AND {_closing_sql("root", "r")}),
-           COALESCE(greatest(
-               r.updated_at,
-               (SELECT max(tg.created_at) FROM ref_tags tg WHERE tg.ref_id = r.ref_id),
-               (SELECT max(c.created_at) FROM chunks c
-                 WHERE c.ref_id = r.ref_id AND c.retired_at IS NULL)
-           ), r.created_at) < now() - %(minutes)s * interval '1 minute'
-      FROM refs r
-     WHERE r.kind = 'todo' AND r.retired_at IS NULL
-       AND EXISTS (SELECT 1 FROM ref_tags ft JOIN tags t USING (tag_id)
-                    WHERE ft.ref_id = r.ref_id AND t.namespace IN ('OPEN', 'FLAG')
-                      AND t.value = %(tag)s)
-     ORDER BY COALESCE(r.prio, 5), r.created_at, r.ref_id
-"""
 
 
 def _other_repo(tags: list[str]) -> str | None:
@@ -275,16 +216,15 @@ def survey(store: Store) -> tuple[list[TodoPick], list[dict[str, Any]]]:
     landed and the source is not yet closed), ``other-repo``,
     ``settling``. A todo that does not carry the tag is never read."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            _SURVEY_SQL,
-            {
-                "terminal": sorted(TERMINAL_TODO_STATUSES),
-                "key": SOURCE_TODO_KEY,
-                "minutes": _MIN_AGE_MINUTES,
-                "tag": FACTORY_BUILD_TAG,
-                **_CLOSING_PARAMS,
-            },
-        ).fetchall()
+        rows = todorow_queues.build_todos_with_dispatch_state(
+            conn,
+            closing_sql=_closing_sql("root", "r"),
+            terminal_statuses=sorted(TERMINAL_TODO_STATUSES),
+            source_todo_key=SOURCE_TODO_KEY,
+            minutes=_MIN_AGE_MINUTES,
+            tag=FACTORY_BUILD_TAG,
+            **_CLOSING_PARAMS,
+        )
     blocked = dispatch_blocked_by(store, [int(r[0]) for r in rows])
     # A split part sequences on its predecessor: only a live, done one
     # releases it — a dropped (``won't-do``, ``auto-timeout``) or retired
@@ -358,19 +298,15 @@ def _comment(
             return _comment(store, todo_id, text, once_prefix=once_prefix, conn=own)
     # The check and the append are one critical section: overlapping
     # passes converge on one comment.
-    conn.execute("SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE", (todo_id,))
-    if (
-        once_prefix is not None
-        and conn.execute(
-            "SELECT 1 FROM chunks WHERE ref_id = %s AND chunk_kind = %s "
-            "AND retired_at IS NULL AND text LIKE %s LIMIT 1",
-            (todo_id, _COMMENT_KIND, once_prefix.replace("%", r"\%") + "%"),
-        ).fetchone()
+    todorow_locks.lock_record_marker(conn, ref_id=todo_id)
+    if once_prefix is not None and todorow_body.matching_live_piece(
+        conn,
+        ref_id=todo_id,
+        chunk_kind=_COMMENT_KIND,
+        pattern=once_prefix.replace("%", r"\%") + "%",
     ):
         return False
-    ord_ = conn.execute(
-        "SELECT coalesce(max(ord), 0) + 1 FROM chunks WHERE ref_id = %s", (todo_id,)
-    ).fetchone()
+    ord_ = todorow_body.next_positive_ord(conn, ref_id=todo_id)
     store.chunks.insert_chunks(
         todo_id,
         [
@@ -506,54 +442,23 @@ def _answered_refusals(
     """``(source, ask)`` for each open todo tagged ``needs-spec`` whose
     newest refusal ask has been terminal for :data:`_ANSWER_GRACE_MINUTES`
     and is not yet applied."""
-    rows = conn.execute(
-        """
-        SELECT s.ref_id, a.ref_id
-          FROM refs s
-          JOIN LATERAL (
-              SELECT x.ref_id, x.meta, x.created_at FROM refs x
-               WHERE x.kind = 'todo' AND x.retired_at IS NULL
-                 AND x.parent_id = s.ref_id AND x.meta ? %(rk)s
-               ORDER BY x.ref_id DESC LIMIT 1) a ON TRUE
-         WHERE s.kind = 'todo' AND s.retired_at IS NULL
-           AND (%(source)s::bigint IS NULL OR s.ref_id = %(source)s)
-           AND NOT (a.meta ? %(applied)s)
-           AND a.meta->%(rk)s::text->>'source' = s.ref_id::text
-           AND EXISTS (SELECT 1 FROM ref_tags nt JOIN tags t USING (tag_id)
-                        WHERE nt.ref_id = s.ref_id
-                          AND t.namespace IN ('OPEN', 'FLAG')
-                          AND t.value = %(needs)s AND nt.created_at <= a.created_at)
-           AND EXISTS (SELECT 1 FROM ref_tags st JOIN tags t USING (tag_id)
-                        WHERE st.ref_id = s.ref_id AND t.namespace = 'STATUS'
-                          AND t.value = 'open' AND st.created_at <= a.created_at)
-           AND EXISTS (SELECT 1 FROM ref_tags ft JOIN tags t USING (tag_id)
-                        WHERE ft.ref_id = s.ref_id
-                          AND t.namespace IN ('OPEN', 'FLAG')
-                          AND t.value = %(build)s AND ft.created_at <= a.created_at)
-           AND EXISTS (SELECT 1 FROM ref_tags ast JOIN tags t USING (tag_id)
-                        WHERE ast.ref_id = a.ref_id AND t.namespace = 'STATUS'
-                          AND t.value = ANY(%(terminal)s)
-                          AND ast.created_at
-                              < now() - %(grace)s * interval '1 minute')
-         ORDER BY s.ref_id
-        """,
-        {
-            "rk": REFUSAL_KEY,
-            "source": source,
-            "applied": _APPLIED_KEY,
-            "needs": NEEDS_SPEC_TAG,
-            "build": FACTORY_BUILD_TAG,
-            "terminal": sorted(TERMINAL_TODO_STATUSES),
-            "grace": _ANSWER_GRACE_MINUTES,
-        },
-    ).fetchall()
+    rows = todorow_queues.answered_refusal_sources(
+        conn,
+        refusal_key=REFUSAL_KEY,
+        source=source,
+        applied_key=_APPLIED_KEY,
+        needs_tag=NEEDS_SPEC_TAG,
+        build_tag=FACTORY_BUILD_TAG,
+        terminal_statuses=sorted(TERMINAL_TODO_STATUSES),
+        grace_minutes=_ANSWER_GRACE_MINUTES,
+    )
     return [(int(s), int(a)) for s, a in rows]
 
 
 def _apply_refusal(store: Store, source: int, ask: int) -> str | None:
     with store.tx() as conn:
-        conn.execute("SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE", (source,))
-        conn.execute("SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE", (ask,))
+        todorow_locks.lock_record_marker(conn, ref_id=source)
+        todorow_locks.lock_record_marker(conn, ref_id=ask)
         if (source, ask) not in _answered_refusals(conn, source=source):
             return None
         outcome = _outcome(_answer_text(store, ask, conn=conn))
@@ -622,64 +527,18 @@ def _ended_roots(
     refusal), a root whose land is being closed out
     (:func:`_closing_sql`) and a source that carries this root's ``done:``
     comment (a person reopened it)."""
-    rows = conn.execute(
-        f"""
-        SELECT root.ref_id, s.ref_id, rs.value
-          FROM refs root
-          JOIN refs s ON s.kind = 'todo' AND s.retired_at IS NULL
-           AND s.ref_id::text = root.meta->>%(key)s
-          JOIN LATERAL (
-              SELECT t.value, rt.created_at
-                FROM ref_tags rt JOIN tags t USING (tag_id)
-               WHERE rt.ref_id = root.ref_id AND t.namespace = 'STATUS'
-                 AND t.value = ANY(%(terminal)s)
-               ORDER BY rt.created_at DESC LIMIT 1) rs ON TRUE
-         WHERE root.kind = 'todo' AND root.retired_at IS NULL
-           AND (%(root)s::bigint IS NULL OR root.ref_id = %(root)s)
-           AND root.meta ? %(key)s AND NOT (root.meta ? %(released)s)
-           AND EXISTS (SELECT 1 FROM ref_tags st JOIN tags t USING (tag_id)
-                        WHERE st.ref_id = s.ref_id AND t.namespace = 'STATUS'
-                          AND t.value = 'open' AND st.created_at < rs.created_at)
-           AND EXISTS (SELECT 1 FROM ref_tags ft JOIN tags t USING (tag_id)
-                        WHERE ft.ref_id = s.ref_id
-                          AND t.namespace IN ('OPEN', 'FLAG')
-                          AND t.value = %(build)s
-                          AND ft.created_at < rs.created_at)
-           AND NOT EXISTS (SELECT 1 FROM ref_tags nt JOIN tags t USING (tag_id)
-                            WHERE nt.ref_id = s.ref_id
-                              AND t.namespace IN ('OPEN', 'FLAG')
-                              AND t.value = %(needs)s)
-           AND NOT EXISTS (SELECT 1 FROM refs a
-                            WHERE a.kind = 'todo' AND a.meta ? %(rk)s
-                              AND a.meta->%(rk)s::text->>'root' = root.ref_id::text)
-           AND NOT EXISTS (SELECT 1 FROM refs live
-                            WHERE live.kind = 'todo' AND live.retired_at IS NULL
-                              AND live.meta->>%(key)s = s.ref_id::text
-                              AND NOT EXISTS (SELECT 1 FROM ref_tags lt
-                                                JOIN tags t USING (tag_id)
-                                               WHERE lt.ref_id = live.ref_id
-                                                 AND t.namespace = 'STATUS'
-                                                 AND t.value = ANY(%(terminal)s)))
-           AND NOT EXISTS (SELECT 1 FROM chunks d
-                            WHERE d.ref_id = s.ref_id
-                              AND d.chunk_kind = 'todo_comment'
-                              AND d.retired_at IS NULL
-                              AND d.text LIKE %(done_head)s || '%%'
-                                  || %(done_mid)s || root.ref_id || %(done_tail)s)
-           AND NOT {_closing_sql("root", "s")}
-         ORDER BY root.ref_id
-        """,
-        {
-            "key": SOURCE_TODO_KEY,
-            "released": _RELEASED_KEY,
-            "root": root,
-            "build": FACTORY_BUILD_TAG,
-            "needs": NEEDS_SPEC_TAG,
-            "rk": REFUSAL_KEY,
-            "terminal": sorted(TERMINAL_TODO_STATUSES),
-            **_CLOSING_PARAMS,
-        },
-    ).fetchall()
+    rows = todorow_queues.ended_todo_chain_roots(
+        conn,
+        source_todo_key=SOURCE_TODO_KEY,
+        released_key=_RELEASED_KEY,
+        root=root,
+        build_tag=FACTORY_BUILD_TAG,
+        needs_tag=NEEDS_SPEC_TAG,
+        refusal_key=REFUSAL_KEY,
+        terminal_statuses=sorted(TERMINAL_TODO_STATUSES),
+        closing_sql=_closing_sql("root", "s"),
+        **_CLOSING_PARAMS,
+    )
     return [(int(r[0]), int(r[1]), str(r[2])) for r in rows]
 
 
@@ -698,10 +557,8 @@ def sweep_ended(store: Store) -> list[int]:
     for root, source, _status in candidates:
         try:
             with store.tx() as conn:
-                conn.execute(
-                    "SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE", (source,)
-                )
-                conn.execute("SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE", (root,))
+                todorow_locks.lock_record_marker(conn, ref_id=source)
+                todorow_locks.lock_record_marker(conn, ref_id=root)
                 current = _ended_roots(conn, root=root)
                 if not current or current[0][1] != source:
                     continue

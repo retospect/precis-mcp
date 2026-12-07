@@ -315,7 +315,6 @@
       "src/precis/vendor/datasheet_facts.py": 1,
       "src/precis/vendor/datasheets.py": 5,
       "src/precis/workers/_claim.py": 12,
-      "src/precis/workers/_mint.py": 1,
       "src/precis/workers/anki_sync.py": 1,
       "src/precis/workers/auto_check.py": 4,
       "src/precis/workers/auto_check_evaluators/all_child_findings_resolved.py": 1,
@@ -349,16 +348,12 @@
       "src/precis/workers/conflict_search.py": 13,
       "src/precis/workers/deep_review.py": 1,
       "src/precis/workers/diagnose_scan.py": 1,
-      "src/precis/workers/dispatch.py": 9,
       "src/precis/workers/doctor_report.py": 8,
       "src/precis/workers/draft_refresh_scan.py": 2,
       "src/precis/workers/dream_agent.py": 2,
       "src/precis/workers/dream_consolidate.py": 2,
       "src/precis/workers/embed.py": 10,
-      "src/precis/workers/executors/_common.py": 8,
-      "src/precis/workers/executors/_sandbox_harvest.py": 3,
-      "src/precis/workers/executors/_sandbox_inputs.py": 1,
-      "src/precis/workers/executors/claude_inproc.py": 14,
+      "src/precis/workers/executors/_common.py": 1,
       "src/precis/workers/factory_rescue.py": 2,
       "src/precis/workers/fetch_google_patents.py": 2,
       "src/precis/workers/fetch_oa.py": 2,
@@ -430,7 +425,6 @@
       "src/precis/workers/summarize.py": 1,
       "src/precis/workers/survey_requeue.py": 4,
       "src/precis/workers/sweeper.py": 10,
-      "src/precis/workers/todo_dispatch.py": 11,
       "src/precis/workers/transcript_audit.py": 2,
       "src/precis/workers/upstream_watch.py": 1,
       "src/precis/workers/walk_cards.py": 5,
@@ -469,7 +463,7 @@
       "src/precis_web/routes/todo.py": 8,
       "src/precis_web/smartdraft.py": 3
     },
-    "total": 3045
+    "total": 2999
   },
   "tests": {
     "files": {

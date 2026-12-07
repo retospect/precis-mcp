@@ -261,3 +261,28 @@ def status_write_identities(
         "WHERE rt.ref_id = %s AND t.namespace = 'STATUS'",
         (ref_id,),
     ).fetchall()
+
+
+def namespace_value(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, namespace: str
+) -> tuple[Any, ...] | None:
+    """Read a record's first value in the supplied tag namespace."""
+    return conn.execute(
+        """
+        SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
+         WHERE rt.ref_id = %s
+           AND t.namespace = %s
+         LIMIT 1
+        """,
+        (ref_id, namespace),
+    ).fetchone()
+
+
+def status_with_default_sql(*, alias: str) -> str:
+    """Build the first STATUS value expression, defaulting to open."""
+    return (
+        "COALESCE("
+        "(SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
+        f"WHERE rt.ref_id = {alias}.ref_id AND t.namespace = 'STATUS' LIMIT 1),"
+        " 'open')"
+    )

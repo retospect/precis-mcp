@@ -45,6 +45,11 @@ from precis.jobrows import held as jobrow_held
 from precis.jobrows import lease as jobrow_lease
 from precis.liveness import drain_requested
 from precis.quest import review_guard
+from precis.todorows import activity as todorow_activity
+from precis.todorows import body as todorow_body
+from precis.todorows import data as todorow_data
+from precis.todorows import identity as todorow_identity
+from precis.todorows import tree as todorow_tree
 from precis.utils import job_footprint
 from precis.utils.env import env_float
 from precis.workers import run_state
@@ -1260,10 +1265,7 @@ def _build_job_result_text(
         else:
             cur = jobrow_held.result_job_timestamps(conn, job_id=job_ref_id)
             # Workspace path & project tag from parent
-            meta_cur = conn.execute(
-                "SELECT meta FROM refs WHERE ref_id = %s",
-                (parent_ref_id,),
-            ).fetchone()
+            meta_cur = todorow_data.metadata(conn, ref_id=parent_ref_id)
         if cur is None:
             ts_started, ts_finished = "?", "?"
         else:
@@ -1285,35 +1287,17 @@ def _build_job_result_text(
         finding_count = 0
         child_count = 0
         if project_tag:
-            cit_row = conn.execute(
-                """
-                SELECT count(*) FROM refs r
-                  JOIN ref_tags rt ON rt.ref_id = r.ref_id
-                  JOIN tags t ON t.tag_id = rt.tag_id
-                 WHERE r.kind = 'citation' AND r.retired_at IS NULL
-                   AND t.namespace = 'OPEN' AND t.value = %s
-                   AND r.created_at >= %s
-                """,
-                (project_tag, ts_started),
-            ).fetchone()
+            cit_row = todorow_activity.citations_created_since(
+                conn, tag=project_tag, since=ts_started
+            )
             cit_count = int(cit_row[0]) if cit_row else 0
-            finding_row = conn.execute(
-                """
-                SELECT count(*) FROM refs r
-                  JOIN ref_tags rt ON rt.ref_id = r.ref_id
-                  JOIN tags t ON t.tag_id = rt.tag_id
-                 WHERE r.kind = 'finding' AND r.retired_at IS NULL
-                   AND t.namespace = 'OPEN' AND t.value = %s
-                   AND r.created_at >= %s
-                """,
-                (project_tag, ts_started),
-            ).fetchone()
+            finding_row = todorow_activity.findings_created_since(
+                conn, tag=project_tag, since=ts_started
+            )
             finding_count = int(finding_row[0]) if finding_row else 0
-        child_row = conn.execute(
-            "SELECT count(*) FROM refs WHERE parent_id = %s AND kind = 'todo' "
-            "AND retired_at IS NULL AND created_at >= %s",
-            (parent_ref_id, ts_started),
-        ).fetchone()
+        child_row = todorow_activity.todo_children_created_since(
+            conn, parent_id=parent_ref_id, since=ts_started
+        )
         child_count = int(child_row[0]) if child_row else 0
     # gr333433: a tick that declares `verdict: done` while minting zero
     # child todos/jobs this tick is the exact shape of the prod incident
@@ -1430,10 +1414,7 @@ def _review_meta(store: Store, parent_id: int) -> tuple[str, str] | None:
     One cheap read, run for *every* plan_tick — this is the entire
     "is this tick reviewer mode?" cost a non-review tick pays."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT meta->>'review', meta->>'anchor' FROM refs WHERE ref_id = %s",
-            (parent_id,),
-        ).fetchone()
+        row = todorow_data.review_and_anchor(conn, ref_id=parent_id)
     if row is None or not row[0] or not row[1]:
         return None
     return (row[0], row[1])
@@ -1460,9 +1441,7 @@ def _anchor_chunk_snapshot(
     if persona == "toc":
         return (chunk.chunk_id, store.drafts.toc_digest(chunk.ref_id))
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT content_sha FROM chunks WHERE chunk_id = %s", (chunk.chunk_id,)
-        ).fetchone()
+        row = todorow_body.content_sha(conn, chunk_id=chunk.chunk_id)
     return (chunk.chunk_id, row[0] if row is not None else None)
 
 
@@ -1495,11 +1474,9 @@ def _maybe_record_review_pass(
     plan_tick that is in review mode. Any failure here must never fail
     the job or abort the commit — swallow and log."""
     try:
-        finding_row = conn.execute(
-            "SELECT count(*) FROM refs WHERE parent_id = %s AND kind = 'finding' "
-            "AND retired_at IS NULL",
-            (review_todo_id,),
-        ).fetchone()
+        finding_row = todorow_tree.live_finding_child_count(
+            conn, parent_id=review_todo_id
+        )
         if finding_row is not None and int(finding_row[0]) > 0:
             return  # findings filed as kind='finding' children — requires review
         # The draft-reviewer persona files each finding as an anchored
@@ -1521,9 +1498,7 @@ def _maybe_record_review_pass(
             # reorder/add/remove moves the digest (no self-approval); a
             # paragraph body edit does not (approval still records — the
             # deliberate item-10 semantic difference from chunk personas).
-            ref_row = conn.execute(
-                "SELECT ref_id FROM chunks WHERE chunk_id = %s", (chunk_id,)
-            ).fetchone()
+            ref_row = todorow_body.ref_id(conn, chunk_id=chunk_id)
             if ref_row is None:
                 return
             digest_now = store.drafts.toc_digest(int(ref_row[0]))
@@ -1539,9 +1514,7 @@ def _maybe_record_review_pass(
                 (chunk_id, persona, digest_now, "approved"),
             )
             return
-        sha_row = conn.execute(
-            "SELECT content_sha FROM chunks WHERE chunk_id = %s", (chunk_id,)
-        ).fetchone()
+        sha_row = todorow_body.content_sha(conn, chunk_id=chunk_id)
         sha_now = sha_row[0] if sha_row is not None else None
         if sha_now != sha_before:
             return  # the reviewer edited the chunk itself — no self-approval
@@ -1630,30 +1603,16 @@ def _bump_resume_streak(conn: Connection, parent_ref_id: int) -> int:
     (``meta.plan_tick_resume_streak``). One job runs per parent at a
     time (dispatch guarantees no live sibling job), so the read-modify-
     write needs no extra locking."""
-    row = conn.execute(
-        "SELECT COALESCE((meta->>'plan_tick_resume_streak')::int, 0) "
-        "FROM refs WHERE ref_id = %s",
-        (parent_ref_id,),
-    ).fetchone()
+    row = todorow_data.plan_tick_resume_streak(conn, ref_id=parent_ref_id)
     streak = (int(row[0]) if row and row[0] is not None else 0) + 1
-    conn.execute(
-        "UPDATE refs SET meta = jsonb_set("
-        "COALESCE(meta, '{}'::jsonb), '{plan_tick_resume_streak}', "
-        "to_jsonb(%s::int)) WHERE ref_id = %s",
-        (streak, parent_ref_id),
-    )
+    todorow_data.set_plan_tick_resume_streak(conn, streak=streak, ref_id=parent_ref_id)
     return streak
 
 
 def _reset_resume_streak(conn: Connection, parent_ref_id: int) -> None:
     """Drop the parent's resume streak — any non-exhaustion tick (clean
     exit or a real error) ends the run."""
-    conn.execute(
-        "UPDATE refs SET meta = COALESCE(meta, '{}'::jsonb) - "
-        "'plan_tick_resume_streak' WHERE ref_id = %s "
-        "AND meta ? 'plan_tick_resume_streak'",
-        (parent_ref_id,),
-    )
+    todorow_data.remove_plan_tick_resume_streak(conn, ref_id=parent_ref_id)
 
 
 #: ``refs.meta`` key on a plan_tick parent marking that one auto-decompose
@@ -1675,10 +1634,9 @@ def _decompose_already_attempted(conn: Connection, parent_ref_id: int) -> bool:
     workers claim ticks for the same parent concurrently would need to add
     locking here too.
     """
-    row = conn.execute(
-        "SELECT COALESCE((meta->>%s)::boolean, false) FROM refs WHERE ref_id = %s",
-        (_DECOMPOSE_ATTEMPTED_KEY, parent_ref_id),
-    ).fetchone()
+    row = todorow_data.boolean_meta_value(
+        conn, key=_DECOMPOSE_ATTEMPTED_KEY, ref_id=parent_ref_id
+    )
     return bool(row[0]) if row else False
 
 
@@ -1729,9 +1687,7 @@ def _mint_auto_decompose(
     # (COALESCE(prio, 5), _common.py::claim_executor_jobs, ASC = lower-first)
     # and queues behind every more-urgent prio<5 job, defeating the point of
     # an urgent auto-recovery.
-    parent_prio_row = conn.execute(
-        "SELECT prio FROM refs WHERE ref_id = %s", (parent_ref_id,)
-    ).fetchone()
+    parent_prio_row = todorow_identity.priority(conn, ref_id=parent_ref_id)
     parent_prio = (
         int(parent_prio_row[0])
         if parent_prio_row and parent_prio_row[0] is not None

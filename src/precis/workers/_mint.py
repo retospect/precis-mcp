@@ -45,6 +45,7 @@ from typing import TYPE_CHECKING, Any
 from precis import jobapi, jobrun
 from precis.jobapi import WORKER_ACTOR
 from precis.store.types import Tag
+from precis.todorows import data as todorow_data
 from precis.utils.idem import idem_lock_key
 
 if TYPE_CHECKING:
@@ -203,10 +204,7 @@ def _task_class_of(conn: Any, ref_id: int | None) -> str:
         return _DEFAULT_TASK_CLASS
     if ref_id is None:
         return _DEFAULT_TASK_CLASS
-    row = conn.execute(
-        "SELECT meta->>'task_class' FROM refs WHERE ref_id = %s",
-        (ref_id,),
-    ).fetchone()
+    row = todorow_data.task_class(conn, ref_id=ref_id)
     if row and row[0]:
         return str(row[0])
     return _DEFAULT_TASK_CLASS

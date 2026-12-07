@@ -124,3 +124,13 @@ def parent_id(
     return conn.execute(
         "SELECT parent_id FROM refs WHERE ref_id = %s", (ref_id,)
     ).fetchone()
+
+
+def priority(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Read a record's priority."""
+    return conn.execute(
+        "SELECT prio FROM refs WHERE ref_id = %s",
+        (ref_id,),
+    ).fetchone()

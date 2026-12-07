@@ -62,6 +62,10 @@ from precis.store._todo_sql import (
 )
 from precis.store.types import ChunkInsert, Tag
 from precis.todo import TERMINAL_TODO_STATUSES, blocker_terminal_sql
+from precis.todorows import body as todorow_body
+from precis.todorows import status as todorow_status
+from precis.todorows import tags as todorow_tags
+from precis.todorows import tree as todorow_tree
 from precis.utils import dispatch_score as _dscore
 from precis.utils import handle_registry, job_footprint
 from precis.utils.llm.failure import backoff_hours as _failure_backoff_hours
@@ -1713,15 +1717,7 @@ def _queued_build_plan(
     if not parent_ids:
         return None, set()
     ancestors = {
-        int(r[0])
-        for r in conn.execute(
-            "WITH RECURSIVE up(ref_id, parent_id) AS ("
-            " SELECT ref_id, parent_id FROM refs WHERE ref_id = ANY(%s)"
-            " UNION SELECT r.ref_id, r.parent_id FROM refs r"
-            "  JOIN up ON r.ref_id = up.parent_id)"
-            " SELECT ref_id FROM up",
-            (parent_ids,),
-        ).fetchall()
+        int(r[0]) for r in todorow_tree.ancestor_ids_of(conn, ref_ids=parent_ids)
     }
     roots = [r for r in pd._candidate_roots(conn) if r in ancestors]
     if not roots:
@@ -1779,30 +1775,9 @@ def _blocked_parents_sql(conn: Connection, parent_ids: list[int]) -> set[int]:
     land-held nuance needs the plan model, so it is the fallback only)."""
     if not parent_ids:
         return set()
-    rows = conn.execute(
-        f"""
-        WITH RECURSIVE up(origin, ref_id, parent_id) AS (
-            SELECT ref_id, ref_id, parent_id FROM refs
-             WHERE ref_id = ANY(%s)
-            UNION
-            SELECT up.origin, r.ref_id, r.parent_id FROM refs r
-              JOIN up ON r.ref_id = up.parent_id
-        )
-        SELECT DISTINCT origin FROM up
-         WHERE EXISTS (
-            SELECT 1 FROM links l JOIN refs b ON b.ref_id = l.dst_ref_id
-             WHERE l.src_ref_id = up.ref_id AND l.relation = 'blocked-by'
-               AND b.retired_at IS NULL
-               AND COALESCE(
-                     (SELECT t.value FROM ref_tags rt
-                        JOIN tags t ON t.tag_id = rt.tag_id
-                       WHERE rt.ref_id = b.ref_id AND t.namespace = 'STATUS'
-                       LIMIT 1),
-                     'open'
-                   ) NOT IN {blocker_terminal_sql()})
-        """,
-        (parent_ids,),
-    ).fetchall()
+    rows = todorow_tree.origins_with_nonterminal_ancestor_blockers(
+        conn, ref_ids=parent_ids, blocker_terminal_sql=blocker_terminal_sql()
+    )
     return {int(r[0]) for r in rows}
 
 
@@ -1816,35 +1791,9 @@ def source_gripe_holds(conn: Connection, parent_ids: list[int]) -> dict[int, str
     every ancestor (gr656970 review)."""
     if not parent_ids:
         return {}
-    rows = conn.execute(
-        f"""
-        WITH RECURSIVE up(origin, ref_id, parent_id) AS (
-            SELECT ref_id, ref_id, parent_id FROM refs
-             WHERE ref_id = ANY(%s)
-            UNION
-            SELECT up.origin, r.ref_id, r.parent_id FROM refs r
-              JOIN up ON r.ref_id = up.parent_id
-        )
-        SELECT DISTINCT ON (up.origin)
-               up.origin, g.ref_id, b.ref_id, b.kind, bs.status
-          FROM up
-          JOIN links rel ON rel.src_ref_id = up.ref_id
-                        AND rel.relation = 'related-to'
-          JOIN refs g ON g.ref_id = rel.dst_ref_id
-          JOIN links l ON l.src_ref_id = g.ref_id AND l.relation = 'blocked-by'
-          JOIN refs b ON b.ref_id = l.dst_ref_id
-          CROSS JOIN LATERAL (
-              SELECT COALESCE(
-                  (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
-                    WHERE rt.ref_id = b.ref_id AND t.namespace = 'STATUS'
-                    LIMIT 1), 'open') AS status
-          ) bs
-         WHERE g.kind = 'gripe' AND g.retired_at IS NULL
-           AND b.retired_at IS NULL AND bs.status NOT IN {blocker_terminal_sql()}
-         ORDER BY up.origin, g.ref_id, b.ref_id
-        """,
-        (parent_ids,),
-    ).fetchall()
+    rows = todorow_tree.ancestor_source_gripe_blockers(
+        conn, ref_ids=parent_ids, blocker_terminal_sql=blocker_terminal_sql()
+    )
     return {
         int(parent): (
             f"source gripe gr{source} is blocked-by "
@@ -1884,80 +1833,16 @@ def source_todo_holds(
     )
     from precis.workers.gripe_dispatch import _TERMINAL_STATUSES, HOLD_TAGS
 
-    rows = conn.execute(
-        f"""
-        WITH RECURSIVE up(origin, ref_id, parent_id) AS (
-            SELECT ref_id, ref_id, parent_id FROM refs
-             WHERE ref_id = ANY(%s)
-            UNION
-            SELECT up.origin, r.ref_id, r.parent_id FROM refs r
-              JOIN up ON r.ref_id = up.parent_id
-        )
-        SELECT DISTINCT ON (up.origin)
-               up.origin, g.ref_id, g.retired_at IS NOT NULL,
-               (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
-                 WHERE rt.ref_id = g.ref_id AND t.namespace = 'STATUS'
-                 LIMIT 1),
-               EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                        WHERE rt.ref_id = g.ref_id
-                          AND t.namespace IN ('OPEN', 'FLAG')
-                          AND t.value = %s),
-               (SELECT min(t.value) FROM ref_tags rt JOIN tags t USING (tag_id)
-                 WHERE rt.ref_id = g.ref_id AND t.namespace IN ('OPEN', 'FLAG')
-                   AND t.value = ANY(%s)),
-               bl.ref_id, bl.kind, bl.status
-          FROM up
-          JOIN refs u ON u.ref_id = up.ref_id
-                     AND u.kind = 'todo' AND u.retired_at IS NULL
-                     AND EXISTS (SELECT 1 FROM ref_tags put JOIN tags pn
-                                           ON pn.tag_id = put.tag_id
-                                  WHERE put.ref_id = u.ref_id
-                                    AND pn.namespace = 'OPEN'
-                                    AND pn.value = 'plan:' || u.ref_id)
-                     AND NOT EXISTS (SELECT 1 FROM ref_tags ust JOIN tags usn
-                                             ON usn.tag_id = ust.tag_id
-                                      WHERE ust.ref_id = u.ref_id
-                                        AND usn.namespace = 'STATUS'
-                                        AND usn.value = ANY(%s))
-          JOIN refs g ON g.kind = 'todo'
-                     AND g.ref_id = CASE
-                         WHEN u.meta->>%s ~ '^[0-9]{{1,15}}$'
-                         THEN (u.meta->>%s)::bigint END
-                     AND EXISTS (SELECT 1 FROM links sl
-                                  WHERE sl.src_ref_id = u.ref_id
-                                    AND sl.relation = 'related-to'
-                                    AND sl.dst_ref_id = g.ref_id)
-          LEFT JOIN LATERAL (
-              SELECT b.ref_id, b.kind, bs.status
-                FROM links l
-                JOIN refs b ON b.ref_id = l.dst_ref_id
-                CROSS JOIN LATERAL (
-                    SELECT COALESCE(
-                        (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
-                          WHERE rt.ref_id = b.ref_id AND t.namespace = 'STATUS'
-                          LIMIT 1), 'open') AS status
-                ) bs
-               WHERE l.src_ref_id = g.ref_id AND l.relation = 'blocked-by'
-                 AND ((g.meta ? %s
-                         AND (b.retired_at IS NOT NULL OR bs.status <> 'done'))
-                      OR (NOT (g.meta ? %s)
-                          AND b.retired_at IS NULL
-                          AND bs.status NOT IN {blocker_terminal_sql()}))
-               ORDER BY b.ref_id LIMIT 1
-          ) bl ON TRUE
-         ORDER BY up.origin, g.ref_id
-        """,
-        (
-            parent_ids,
-            FACTORY_BUILD_TAG,
-            [*HOLD_TAGS, NEEDS_SPEC_TAG, SKIP_TAG],
-            list(_TERMINAL_STATUSES),
-            SOURCE_TODO_KEY,
-            SOURCE_TODO_KEY,
-            SPLIT_PART_KEY,
-            SPLIT_PART_KEY,
-        ),
-    ).fetchall()
+    rows = todorow_tree.ancestor_source_todo_holds(
+        conn,
+        ref_ids=parent_ids,
+        build_tag=FACTORY_BUILD_TAG,
+        hold_tags=[*HOLD_TAGS, NEEDS_SPEC_TAG, SKIP_TAG],
+        terminal_statuses=list(_TERMINAL_STATUSES),
+        source_todo_key=SOURCE_TODO_KEY,
+        split_part_key=SPLIT_PART_KEY,
+        blocker_terminal_sql=blocker_terminal_sql(),
+    )
     held: dict[int, str] = {}
     for parent, source, retired, status, tagged, hold, blocker, kind, bstatus in rows:
         reason = None
@@ -2893,13 +2778,9 @@ def claim_executor_jobs(
 
     exclusion_sql = ""
     if exclude_paused:
-        exclusion_sql = f"""
-           AND NOT EXISTS (
-                 SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                  WHERE rt.ref_id = r.ref_id
-                    AND t.namespace = 'OPEN'
-                    AND {_doable_exclusion_clause()}
-               )"""
+        exclusion_sql = todorow_tags.open_tag_exclusion_sql(
+            exclusion_clause_sql=_doable_exclusion_clause()
+        )
 
     parent_sql = ""
     parent_params: tuple[Any, ...] = ()
@@ -4069,15 +3950,9 @@ def current_status(conn: Connection, ref_id: int) -> str | None:
     if jobapi.on_run():
         run = jobapi.get(conn, ref_id)
         return run.state if run is not None else None
-    row = conn.execute(
-        """
-        SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
-         WHERE rt.ref_id = %s
-           AND t.namespace = %s
-         LIMIT 1
-        """,
-        (ref_id, STATUS_NAMESPACE),
-    ).fetchone()
+    row = todorow_status.namespace_value(
+        conn, ref_id=ref_id, namespace=STATUS_NAMESPACE
+    )
     return str(row[0]) if row and row[0] is not None else None
 
 
@@ -4126,11 +4001,7 @@ def append_chunk(
             )
             return
     if conn is not None:
-        row = conn.execute(
-            "SELECT COALESCE(MAX(ord) + 1, 0) FROM chunks "
-            "WHERE ref_id = %s AND ord >= 0",
-            (ref_id,),
-        ).fetchone()
+        row = todorow_body.next_nonnegative_ord(conn, ref_id=ref_id)
         next_pos = int(row[0]) if row and row[0] is not None else 0
     else:
         blocks = store.chunks.list_chunks_for_ref(ref_id)

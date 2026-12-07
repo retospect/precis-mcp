@@ -1640,3 +1640,208 @@ def terminal_todo_ids(
         """,
         (ref_ids, terminal_statuses),
     ).fetchall()
+
+
+def build_todos_with_dispatch_state(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    closing_sql: str,
+    terminal_statuses: list[str],
+    source_todo_key: str,
+    minutes: int,
+    tag: str,
+    pending: str,
+    done_head: str,
+    done_mid: str,
+    done_tail: str,
+) -> list[tuple[Any, ...]]:
+    """Read tagged live build todos with status, holds, chain and activity flags."""
+    return conn.execute(
+        f"""
+    SELECT r.ref_id, r.title, r.prio, r.meta,
+           (SELECT t.value FROM ref_tags st JOIN tags t USING (tag_id)
+             WHERE st.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
+           COALESCE((SELECT array_agg(t.value) FROM ref_tags ot JOIN tags t USING (tag_id)
+                      WHERE ot.ref_id = r.ref_id AND t.namespace IN ('OPEN', 'FLAG')),
+                    '{{}}'),
+           EXISTS (SELECT 1 FROM refs c
+                    WHERE c.parent_id = r.ref_id AND c.kind = 'todo'
+                      AND c.retired_at IS NULL
+                      AND NOT EXISTS (SELECT 1 FROM ref_tags ct JOIN tags t USING (tag_id)
+                                       WHERE ct.ref_id = c.ref_id
+                                         AND t.namespace = 'STATUS'
+                                         AND t.value = ANY(%(terminal)s))),
+           EXISTS (SELECT 1 FROM refs root
+                    WHERE root.kind = 'todo' AND root.retired_at IS NULL
+                      AND root.meta->>%(key)s = r.ref_id::text
+                      AND EXISTS (SELECT 1 FROM ref_tags pt JOIN tags t USING (tag_id)
+                                   WHERE pt.ref_id = root.ref_id
+                                     AND t.namespace = 'OPEN'
+                                     AND t.value = 'plan:' || root.ref_id)
+                      AND NOT EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
+                                       WHERE rt.ref_id = root.ref_id
+                                         AND t.namespace = 'STATUS'
+                                         AND t.value = ANY(%(terminal)s))),
+           EXISTS (SELECT 1 FROM refs root
+                    WHERE root.kind = 'todo' AND root.retired_at IS NULL
+                      AND root.meta->>%(key)s = r.ref_id::text
+                      AND {closing_sql}),
+           COALESCE(greatest(
+               r.updated_at,
+               (SELECT max(tg.created_at) FROM ref_tags tg WHERE tg.ref_id = r.ref_id),
+               (SELECT max(c.created_at) FROM chunks c
+                 WHERE c.ref_id = r.ref_id AND c.retired_at IS NULL)
+           ), r.created_at) < now() - %(minutes)s * interval '1 minute'
+      FROM refs r
+     WHERE r.kind = 'todo' AND r.retired_at IS NULL
+       AND EXISTS (SELECT 1 FROM ref_tags ft JOIN tags t USING (tag_id)
+                    WHERE ft.ref_id = r.ref_id AND t.namespace IN ('OPEN', 'FLAG')
+                      AND t.value = %(tag)s)
+     ORDER BY COALESCE(r.prio, 5), r.created_at, r.ref_id
+""",
+        {
+            "terminal": terminal_statuses,
+            "key": source_todo_key,
+            "minutes": minutes,
+            "tag": tag,
+            "pending": pending,
+            "done_head": done_head,
+            "done_mid": done_mid,
+            "done_tail": done_tail,
+        },
+    ).fetchall()
+
+
+def answered_refusal_sources(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    refusal_key: str,
+    source: int | None,
+    applied_key: str,
+    needs_tag: str,
+    build_tag: str,
+    terminal_statuses: list[str],
+    grace_minutes: int,
+) -> list[tuple[Any, ...]]:
+    """Read open sources with a terminal, unapplied newest refusal ask past grace."""
+    return conn.execute(
+        """
+        SELECT s.ref_id, a.ref_id
+          FROM refs s
+          JOIN LATERAL (
+              SELECT x.ref_id, x.meta, x.created_at FROM refs x
+               WHERE x.kind = 'todo' AND x.retired_at IS NULL
+                 AND x.parent_id = s.ref_id AND x.meta ? %(rk)s
+               ORDER BY x.ref_id DESC LIMIT 1) a ON TRUE
+         WHERE s.kind = 'todo' AND s.retired_at IS NULL
+           AND (%(source)s::bigint IS NULL OR s.ref_id = %(source)s)
+           AND NOT (a.meta ? %(applied)s)
+           AND a.meta->%(rk)s::text->>'source' = s.ref_id::text
+           AND EXISTS (SELECT 1 FROM ref_tags nt JOIN tags t USING (tag_id)
+                        WHERE nt.ref_id = s.ref_id
+                          AND t.namespace IN ('OPEN', 'FLAG')
+                          AND t.value = %(needs)s AND nt.created_at <= a.created_at)
+           AND EXISTS (SELECT 1 FROM ref_tags st JOIN tags t USING (tag_id)
+                        WHERE st.ref_id = s.ref_id AND t.namespace = 'STATUS'
+                          AND t.value = 'open' AND st.created_at <= a.created_at)
+           AND EXISTS (SELECT 1 FROM ref_tags ft JOIN tags t USING (tag_id)
+                        WHERE ft.ref_id = s.ref_id
+                          AND t.namespace IN ('OPEN', 'FLAG')
+                          AND t.value = %(build)s AND ft.created_at <= a.created_at)
+           AND EXISTS (SELECT 1 FROM ref_tags ast JOIN tags t USING (tag_id)
+                        WHERE ast.ref_id = a.ref_id AND t.namespace = 'STATUS'
+                          AND t.value = ANY(%(terminal)s)
+                          AND ast.created_at
+                              < now() - %(grace)s * interval '1 minute')
+         ORDER BY s.ref_id
+        """,
+        {
+            "rk": refusal_key,
+            "source": source,
+            "applied": applied_key,
+            "needs": needs_tag,
+            "build": build_tag,
+            "terminal": terminal_statuses,
+            "grace": grace_minutes,
+        },
+    ).fetchall()
+
+
+def ended_todo_chain_roots(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    source_todo_key: str,
+    released_key: str,
+    root: int | None,
+    build_tag: str,
+    needs_tag: str,
+    refusal_key: str,
+    terminal_statuses: list[str],
+    closing_sql: str,
+    pending: str,
+    done_head: str,
+    done_mid: str,
+    done_tail: str,
+) -> list[tuple[Any, ...]]:
+    """Read terminal chain roots whose still-open sources can be released."""
+    return conn.execute(
+        f"""
+        SELECT root.ref_id, s.ref_id, rs.value
+          FROM refs root
+          JOIN refs s ON s.kind = 'todo' AND s.retired_at IS NULL
+           AND s.ref_id::text = root.meta->>%(key)s
+          JOIN LATERAL (
+              SELECT t.value, rt.created_at
+                FROM ref_tags rt JOIN tags t USING (tag_id)
+               WHERE rt.ref_id = root.ref_id AND t.namespace = 'STATUS'
+                 AND t.value = ANY(%(terminal)s)
+               ORDER BY rt.created_at DESC LIMIT 1) rs ON TRUE
+         WHERE root.kind = 'todo' AND root.retired_at IS NULL
+           AND (%(root)s::bigint IS NULL OR root.ref_id = %(root)s)
+           AND root.meta ? %(key)s AND NOT (root.meta ? %(released)s)
+           AND EXISTS (SELECT 1 FROM ref_tags st JOIN tags t USING (tag_id)
+                        WHERE st.ref_id = s.ref_id AND t.namespace = 'STATUS'
+                          AND t.value = 'open' AND st.created_at < rs.created_at)
+           AND EXISTS (SELECT 1 FROM ref_tags ft JOIN tags t USING (tag_id)
+                        WHERE ft.ref_id = s.ref_id
+                          AND t.namespace IN ('OPEN', 'FLAG')
+                          AND t.value = %(build)s
+                          AND ft.created_at < rs.created_at)
+           AND NOT EXISTS (SELECT 1 FROM ref_tags nt JOIN tags t USING (tag_id)
+                            WHERE nt.ref_id = s.ref_id
+                              AND t.namespace IN ('OPEN', 'FLAG')
+                              AND t.value = %(needs)s)
+           AND NOT EXISTS (SELECT 1 FROM refs a
+                            WHERE a.kind = 'todo' AND a.meta ? %(rk)s
+                              AND a.meta->%(rk)s::text->>'root' = root.ref_id::text)
+           AND NOT EXISTS (SELECT 1 FROM refs live
+                            WHERE live.kind = 'todo' AND live.retired_at IS NULL
+                              AND live.meta->>%(key)s = s.ref_id::text
+                              AND NOT EXISTS (SELECT 1 FROM ref_tags lt
+                                                JOIN tags t USING (tag_id)
+                                               WHERE lt.ref_id = live.ref_id
+                                                 AND t.namespace = 'STATUS'
+                                                 AND t.value = ANY(%(terminal)s)))
+           AND NOT EXISTS (SELECT 1 FROM chunks d
+                            WHERE d.ref_id = s.ref_id
+                              AND d.chunk_kind = 'todo_comment'
+                              AND d.retired_at IS NULL
+                              AND d.text LIKE %(done_head)s || '%%'
+                                  || %(done_mid)s || root.ref_id || %(done_tail)s)
+           AND NOT {closing_sql}
+         ORDER BY root.ref_id
+        """,
+        {
+            "key": source_todo_key,
+            "released": released_key,
+            "root": root,
+            "build": build_tag,
+            "needs": needs_tag,
+            "rk": refusal_key,
+            "terminal": terminal_statuses,
+            "pending": pending,
+            "done_head": done_head,
+            "done_mid": done_mid,
+            "done_tail": done_tail,
+        },
+    ).fetchall()

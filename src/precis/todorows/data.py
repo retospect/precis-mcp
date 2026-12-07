@@ -713,3 +713,196 @@ def release_test_ownership(
             """,
         (tests_key, carried_key),
     ).fetchall()
+
+
+def review_and_anchor(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Read a record's review persona and anchor metadata."""
+    return conn.execute(
+        "SELECT meta->>'review', meta->>'anchor' FROM refs WHERE ref_id = %s",
+        (ref_id,),
+    ).fetchone()
+
+
+def plan_tick_resume_streak(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Read a record's consecutive plan tick resume count, defaulting to zero."""
+    return conn.execute(
+        "SELECT COALESCE((meta->>'plan_tick_resume_streak')::int, 0) "
+        "FROM refs WHERE ref_id = %s",
+        (ref_id,),
+    ).fetchone()
+
+
+def set_plan_tick_resume_streak(
+    conn: Connection[Any] | Cursor[Any], *, streak: int, ref_id: int
+) -> None:
+    """Set a record's consecutive plan tick resume count."""
+    conn.execute(
+        "UPDATE refs SET meta = jsonb_set("
+        "COALESCE(meta, '{}'::jsonb), '{plan_tick_resume_streak}', "
+        "to_jsonb(%s::int)) WHERE ref_id = %s",
+        (streak, ref_id),
+    )
+
+
+def remove_plan_tick_resume_streak(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> None:
+    """Remove an existing plan tick resume count."""
+    conn.execute(
+        "UPDATE refs SET meta = COALESCE(meta, '{}'::jsonb) - "
+        "'plan_tick_resume_streak' WHERE ref_id = %s "
+        "AND meta ? 'plan_tick_resume_streak'",
+        (ref_id,),
+    )
+
+
+def boolean_meta_value(
+    conn: Connection[Any] | Cursor[Any], *, key: str, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Read a boolean metadata value, defaulting to false."""
+    return conn.execute(
+        "SELECT COALESCE((meta->>%s)::boolean, false) FROM refs WHERE ref_id = %s",
+        (key, ref_id),
+    ).fetchone()
+
+
+def live_folder_metadata(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Read a live folder's metadata."""
+    return conn.execute(
+        "SELECT meta FROM refs WHERE ref_id = %s AND kind = 'folder' "
+        "AND retired_at IS NULL",
+        (ref_id,),
+    ).fetchone()
+
+
+def plaintext_child_slugs_and_metadata(
+    conn: Connection[Any] | Cursor[Any], *, parent_id: int
+) -> list[tuple[Any, ...]]:
+    """Read live plaintext children's first cite keys and metadata."""
+    return conn.execute(
+        "SELECT (SELECT id_value FROM ref_identifiers "
+        "         WHERE ref_id = refs.ref_id AND id_kind = 'cite_key' "
+        "         ORDER BY created_at, id_value LIMIT 1) AS slug, "
+        "       meta "
+        "  FROM refs WHERE parent_id = %s "
+        "   AND kind = 'plaintext' AND retired_at IS NULL",
+        (parent_id,),
+    ).fetchall()
+
+
+def sandbox_harvest_folder_id(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Read a record's sandbox harvest folder pointer."""
+    return conn.execute(
+        "SELECT meta->>'sandbox_harvest_folder_id' FROM refs WHERE ref_id = %s",
+        (ref_id,),
+    ).fetchone()
+
+
+def harvest_orig_paths(
+    conn: Connection[Any] | Cursor[Any], *, parent_id: int
+) -> list[tuple[Any, ...]]:
+    """Read original harvest paths from live plaintext children carrying the key."""
+    return conn.execute(
+        "SELECT meta->>'harvest_orig_path' FROM refs "
+        " WHERE parent_id = %s AND kind = 'plaintext' AND retired_at IS NULL "
+        "   AND meta ? 'harvest_orig_path'",
+        (parent_id,),
+    ).fetchall()
+
+
+def children_of_scheduled_records(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int]
+) -> list[tuple[Any, ...]]:
+    """Read supplied records whose live parent carries schedule metadata."""
+    return conn.execute(
+        "SELECT r.ref_id FROM refs r "
+        "JOIN refs w ON w.ref_id = r.parent_id "
+        "WHERE r.ref_id = ANY(%s) "
+        "AND w.retired_at IS NULL "
+        "AND w.meta ? 'schedule'",
+        (ref_ids,),
+    ).fetchall()
+
+
+def executor_records_without_llm_tier(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int], executors: list[str]
+) -> list[tuple[Any, ...]]:
+    """Read supplied records with a matching executor and no llm_tier key."""
+    return conn.execute(
+        "SELECT r.ref_id FROM refs r "
+        "WHERE r.ref_id = ANY(%s) "
+        "AND r.meta->>'executor' = ANY(%s) "
+        "AND NOT (r.meta ? 'llm_tier')",
+        (ref_ids, executors),
+    ).fetchall()
+
+
+def set_skipped_reason(
+    conn: Connection[Any] | Cursor[Any], *, reason: str, ref_id: int
+) -> None:
+    """Set the skipped metadata reason."""
+    conn.execute(
+        "UPDATE refs SET meta = meta || jsonb_build_object('skipped', %s::text) "
+        "WHERE ref_id = %s",
+        (reason, ref_id),
+    )
+
+
+def mark_skipped_pending(conn: Connection[Any] | Cursor[Any], *, ref_id: int) -> None:
+    """Mark a record skipped because previous work is pending."""
+    conn.execute(
+        "UPDATE refs SET meta = meta || "
+        "jsonb_build_object('skipped', 'previous pending') "
+        "WHERE ref_id = %s",
+        (ref_id,),
+    )
+
+
+def remove_child_job_auto_check(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> None:
+    """Remove an auto_check only when its type is child_job_succeeded."""
+    conn.execute(
+        """
+                UPDATE refs
+                   SET meta = meta - 'auto_check'
+                 WHERE ref_id = %s
+                   AND meta->'auto_check'->>'type' = 'child_job_succeeded'
+                """,
+        (ref_id,),
+    )
+
+
+def set_child_job_auto_check(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> None:
+    """Set auto_check metadata to child_job_succeeded."""
+    conn.execute(
+        """
+                UPDATE refs
+                   SET meta = meta || jsonb_build_object(
+                                'auto_check',
+                                jsonb_build_object('type', 'child_job_succeeded')
+                              )
+                 WHERE ref_id = %s
+                """,
+        (ref_id,),
+    )
+
+
+def task_class(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Read a record's task class metadata."""
+    return conn.execute(
+        "SELECT meta->>'task_class' FROM refs WHERE ref_id = %s",
+        (ref_id,),
+    ).fetchone()

@@ -37,6 +37,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from precis.mcpd.verbcall import render_verb
+from precis.todorows import data as todorow_data
 
 if TYPE_CHECKING:
     from precis.store import Store
@@ -301,12 +302,7 @@ def _folder_paths(store: Store, folder_id: int) -> list[str]:
     """Relative paths a harvested folder restores (its children's
     ``meta.harvest_orig_path``)."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            "SELECT meta->>'harvest_orig_path' FROM refs "
-            " WHERE parent_id = %s AND kind = 'plaintext' AND retired_at IS NULL "
-            "   AND meta ? 'harvest_orig_path'",
-            (folder_id,),
-        ).fetchall()
+        rows = todorow_data.harvest_orig_paths(conn, parent_id=folder_id)
     return sorted(str(r[0]) for r in rows if r[0])
 
 

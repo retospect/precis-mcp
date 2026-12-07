@@ -83,6 +83,7 @@ from typing import TYPE_CHECKING, Any
 from precis import jobapi, jobrun
 from precis.errors import BadInput, NotFound
 from precis.jobrows import held as jobrow_held
+from precis.todorows import data as todorow_data
 from precis.utils.md_parse import file_slug_from_path, is_valid_file_slug
 
 if TYPE_CHECKING:
@@ -457,11 +458,7 @@ def stage_run_artifact(
     nor the plaintext fallback yields anything to stage.
     """
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT meta FROM refs WHERE ref_id = %s AND kind = 'folder' "
-            "AND retired_at IS NULL",
-            (folder_id,),
-        ).fetchone()
+        row = todorow_data.live_folder_metadata(conn, ref_id=folder_id)
     if row is None:
         raise ValueError(f"sandbox_run: folder:{folder_id} not found")
     folder_meta: dict[str, Any] = dict(row[0] or {})
@@ -527,15 +524,9 @@ def _reconstruct_from_plaintext_refs(
         return 0
 
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            "SELECT (SELECT id_value FROM ref_identifiers "
-            "         WHERE ref_id = refs.ref_id AND id_kind = 'cite_key' "
-            "         ORDER BY created_at, id_value LIMIT 1) AS slug, "
-            "       meta "
-            "  FROM refs WHERE parent_id = %s "
-            "   AND kind = 'plaintext' AND retired_at IS NULL",
-            (folder_id,),
-        ).fetchall()
+        rows = todorow_data.plaintext_child_slugs_and_metadata(
+            conn, parent_id=folder_id
+        )
     if not rows:
         return 0
 
@@ -614,10 +605,7 @@ def _link_supersedes_lineage(store: Store, job_ref_id: int, folder_id: int) -> N
     if todo_id is None:
         return
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT meta->>'sandbox_harvest_folder_id' FROM refs WHERE ref_id = %s",
-            (todo_id,),
-        ).fetchone()
+        row = todorow_data.sandbox_harvest_folder_id(conn, ref_id=todo_id)
     prev_folder_id = int(row[0]) if row and row[0] else None
     if prev_folder_id is not None and prev_folder_id != folder_id:
         store.add_link(

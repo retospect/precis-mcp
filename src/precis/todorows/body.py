@@ -510,3 +510,44 @@ def first_live_gripe_comment_matching(
         "ORDER BY ord LIMIT 1",
         (ref_id, text_pattern),
     ).fetchone()
+
+
+def content_sha(
+    conn: Connection[Any] | Cursor[Any], *, chunk_id: int
+) -> tuple[Any, ...] | None:
+    """Read a piece's content hash."""
+    return conn.execute(
+        "SELECT content_sha FROM chunks WHERE chunk_id = %s",
+        (chunk_id,),
+    ).fetchone()
+
+
+def ref_id(
+    conn: Connection[Any] | Cursor[Any], *, chunk_id: int
+) -> tuple[Any, ...] | None:
+    """Read the record owning a piece."""
+    return conn.execute(
+        "SELECT ref_id FROM chunks WHERE chunk_id = %s",
+        (chunk_id,),
+    ).fetchone()
+
+
+def next_nonnegative_ord(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Read the next nonnegative piece ordinal, defaulting to zero."""
+    return conn.execute(
+        "SELECT COALESCE(MAX(ord) + 1, 0) FROM chunks WHERE ref_id = %s AND ord >= 0",
+        (ref_id,),
+    ).fetchone()
+
+
+def matching_live_piece(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, chunk_kind: str, pattern: str
+) -> tuple[Any, ...] | None:
+    """Read a marker for a live piece matching the supplied kind and text pattern."""
+    return conn.execute(
+        "SELECT 1 FROM chunks WHERE ref_id = %s AND chunk_kind = %s "
+        "AND retired_at IS NULL AND text LIKE %s LIMIT 1",
+        (ref_id, chunk_kind, pattern),
+    ).fetchone()
