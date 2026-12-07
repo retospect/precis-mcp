@@ -56,6 +56,7 @@ from pathlib import Path
 from typing import Any
 
 from precis.errors import BadInput
+from precis.todorows import body as todorows_body
 from precis.utils import claude_oauth as _oauth
 from precis.utils.claude_agent import ClaudeAgentError, ContainerRequiredError
 from precis.utils.llm.router import Tier, is_claude_model, resolve_model
@@ -918,13 +919,9 @@ def _find_diagnosis_comment(
     """
     prefix = _DIAGNOSIS_COMMENT_PREFIX.format(job_id=diagnosis_job_id)
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT text FROM chunks "
-            "WHERE ref_id = %s AND chunk_kind = 'gripe_comment' "
-            "AND retired_at IS NULL AND text LIKE %s "
-            "ORDER BY ord LIMIT 1",
-            (gripe_id, f"{prefix}%"),
-        ).fetchone()
+        row = todorows_body.first_live_gripe_comment_matching(
+            conn, ref_id=gripe_id, text_pattern=f"{prefix}%"
+        )
     return str(row[0]) if row is not None else None
 
 

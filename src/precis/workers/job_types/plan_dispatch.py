@@ -721,6 +721,12 @@ from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
 from precis.todo import BLOCKER_TERMINAL_STATUSES, TERMINAL_TODO_STATUSES
 from precis.todo.guards import check_ask_meta, release_claims
 from precis.todo.views import _fetch_subtree
+from precis.todorows import body as todorows_body
+from precis.todorows import data as todorows_data
+from precis.todorows import locks as todorows_locks
+from precis.todorows import queues as todorows_queues
+from precis.todorows import status as todorows_status
+from precis.todorows import tree as todorows_tree
 from precis.utils import dispatch_score as _dscore
 from precis.workers.job_types import (
     JobTypeSpec,
@@ -1526,28 +1532,7 @@ def _dead_root_orphans(store: Any, live_ids: set[int]) -> list[tuple[int, int, s
     plan root — dies with the outer plan, it is only self-rooted, not
     live-owned. ``None``-ish statuses read as ``open``."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id, r.meta,
-                   COALESCE(
-                     (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
-                       WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
-                       LIMIT 1),
-                     'open'),
-                   EXISTS (
-                     SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                      WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
-                        AND t.value = 'plan:' || r.ref_id
-                   )
-              FROM refs r
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND (EXISTS (
-                     SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                      WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
-                        AND t.value = 'plan:' || r.ref_id)
-                    OR r.meta ?| array['gate','loop','generate','auto_close'])
-            """,
-        ).fetchall()
+        rows = todorows_queues.plan_root_candidates(conn)
     dead = sorted(
         int(rid)
         for rid, meta, status, self_tag in rows
@@ -1558,28 +1543,7 @@ def _dead_root_orphans(store: Any, live_ids: set[int]) -> list[tuple[int, int, s
     if not dead:
         return []
     with store.pool.connection() as conn:
-        orphans = conn.execute(
-            """
-            WITH RECURSIVE down(ref_id, root, lvl) AS (
-                SELECT r.ref_id, r.ref_id, 0 FROM refs r
-                 WHERE r.ref_id = ANY(%s)
-                UNION ALL
-                SELECT c.ref_id, d.root, d.lvl + 1
-                  FROM refs c JOIN down d ON c.parent_id = d.ref_id
-                 WHERE c.retired_at IS NULL AND c.kind = 'todo' AND d.lvl < 25
-            )
-            SELECT d.ref_id, d.root,
-                   COALESCE(
-                     (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
-                       WHERE rt.ref_id = d.ref_id AND t.namespace = 'STATUS'
-                       LIMIT 1),
-                     'open')
-              FROM down d
-             WHERE d.ref_id <> d.root
-             ORDER BY d.ref_id
-            """,
-            (dead,),
-        ).fetchall()
+        orphans = todorows_tree.todo_descendants_with_root_status(conn, root_ids=dead)
     return [
         (int(rid), int(root), str(status or "open"))
         for rid, root, status in orphans
@@ -1668,42 +1632,18 @@ def _step_dead_roots(store: Any, plan: _Plan, w: _Writer, res: PassResult) -> No
 def _candidate_roots(conn: Any) -> list[int]:
     """Live, non-closed todos that root a plan (see the module docstring)."""
     ids: set[int] = set()
-    for (value,) in conn.execute(
-        """
-        SELECT DISTINCT t.value
-          FROM ref_tags rt JOIN tags t USING (tag_id)
-          JOIN refs r ON r.ref_id = rt.ref_id
-         WHERE t.namespace = 'OPEN' AND t.value LIKE 'plan:%%'
-           AND r.kind = 'todo' AND r.retired_at IS NULL
-        """
-    ).fetchall():
+    for (value,) in todorows_queues.live_plan_tag_values(conn):
         tail = str(value)[5:]
         if tail.isdigit():
             ids.add(int(tail))
-    for ref_id, meta in conn.execute(
-        """
-        SELECT ref_id, meta FROM refs
-         WHERE kind = 'todo' AND retired_at IS NULL
-           AND meta ?| array['gate', 'loop', 'generate', 'auto_close']
-        """
-    ).fetchall():
+    for ref_id, meta in todorows_queues.plan_metadata_candidates(conn):
         if node_kind(meta) not in (None, "task"):
             ids.add(int(ref_id))
     if not ids:
         return []
-    rows = conn.execute(
-        """
-        SELECT r.ref_id FROM refs r
-         WHERE r.ref_id = ANY(%s) AND r.kind = 'todo' AND r.retired_at IS NULL
-           AND COALESCE(
-                 (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
-                   WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                 'open'
-               ) <> ALL(%s)
-         ORDER BY r.ref_id
-        """,
-        (sorted(ids), sorted(TERMINAL_TODO_STATUSES)),
-    ).fetchall()
+    rows = todorows_queues.nonterminal_todo_ids(
+        conn, ref_ids=sorted(ids), terminal_statuses=sorted(TERMINAL_TODO_STATUSES)
+    )
     return [int(r[0]) for r in rows]
 
 
@@ -1744,62 +1684,9 @@ def _load(store: Any, roots: list[int] | None = None) -> _Plan:
             """,
             (ids,),
         ).fetchall()
-        link_rows = conn.execute(
-            """
-            SELECT l.src_ref_id, b.ref_id, b.created_at, b.meta ? 'ask',
-                   EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                            WHERE rt.ref_id = b.ref_id AND t.namespace = 'OPEN'
-                              AND (t.value = 'ask-user' OR t.value LIKE 'ask-user:%%')),
-                   (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
-                     WHERE rt.ref_id = b.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                   (
-                     jsonb_typeof(b.meta->'pending_land') = 'object'
-                     -- gr663738: a failed pre-land defer holds the
-                     -- blocker's dependants like pending_land does —
-                     -- while it stays 'done'; a won't-do ruling drops
-                     -- the hold (review td676510).
-                     OR (b.meta->>'preland_defer_failed' IS NOT NULL
-                         AND EXISTS (
-                           SELECT 1 FROM ref_tags rt2 JOIN tags t2 USING (tag_id)
-                            WHERE rt2.ref_id = b.ref_id
-                              AND t2.namespace = 'STATUS' AND t2.value = 'done'))
-                     OR (
-                       b.meta->'generate'->>'role' = 'reviewer'
-                       AND EXISTS (
-                         SELECT 1
-                           FROM refs t
-                          WHERE t.retired_at IS NULL
-                            AND t.kind = 'todo'
-                            AND jsonb_typeof(t.meta->'pending_land') = 'object'
-                            AND (
-                              (
-                                t.ref_id::text = substring(
-                                  b.meta->'generate'->>'from'
-                                  from '^[[:space:]]*td([0-9]+)[[:space:]]*$')
-                                AND NOT EXISTS (
-                                  SELECT 1 FROM refs c
-                                   WHERE c.parent_id = t.ref_id
-                                     AND c.retired_at IS NULL
-                                     AND c.kind = 'todo'
-                                     AND NOT COALESCE(c.meta ? 'ask', FALSE)
-                                )
-                              )
-                              OR (
-                                t.parent_id::text = substring(
-                                  b.meta->'generate'->>'from'
-                                  from '^[[:space:]]*td([0-9]+)[[:space:]]*$')
-                                AND NOT COALESCE(t.meta ? 'ask', FALSE)
-                              )
-                            )
-                       )
-                     )
-                   ) AS pending_land
-              FROM links l JOIN refs b ON b.ref_id = l.dst_ref_id
-             WHERE l.relation = 'blocked-by' AND l.src_ref_id = ANY(%s)
-               AND b.retired_at IS NULL
-            """,
-            (ids,),
-        ).fetchall()
+        link_rows = todorows_tree.blockers_with_ask_status_and_pending_land(
+            conn, ref_ids=ids
+        )
     nodes: dict[int, _Node] = {}
     for ref_id, kind, parent_id, title, meta, created_at, prio, status in ref_rows:
         root, depth = placement[int(ref_id)]
@@ -2100,11 +1987,7 @@ def _gate_write_recheck(
     pause) or ``"terminal"`` (``live_status`` then carries the STATUS for
     the caller to mirror); a STATUS in ``terminal_ok`` does not skip (the
     REVERT reset reopens a ``done`` gate)."""
-    row = conn.execute(
-        "SELECT meta->'gate' FROM refs "
-        "WHERE ref_id = %s AND retired_at IS NULL FOR UPDATE",
-        (gate_id,),
-    ).fetchone()
+    row = todorows_locks.live_gate(conn, ref_id=gate_id)
     if row is None:
         return "retired", None
     if row[0] != expect_spec:
@@ -2232,10 +2115,7 @@ def _close_gate(
 def _comment_on(store: Any, conn: Any, ref_id: int, text: str) -> None:
     """``_Writer.comment_id`` on the caller's transaction: the audit
     comment rides the same commit as the guarded write it records."""
-    row = conn.execute(
-        "SELECT coalesce(max(ord), -1) + 1 FROM chunks WHERE ref_id = %s",
-        (ref_id,),
-    ).fetchone()
+    row = todorows_body.next_zero_based_ord(conn, ref_id=ref_id)
     store.chunks.insert_chunks(
         ref_id,
         [
@@ -3961,12 +3841,7 @@ def _status_row(
     conn: Any, todo_id: int
 ) -> tuple[str, str | None, datetime, str | None] | None:
     """Read the sole standing STATUS row and its write identity."""
-    rows = conn.execute(
-        "SELECT t.value, rt.set_by, rt.created_at, rt.principal FROM ref_tags rt "
-        "JOIN tags t ON t.tag_id = rt.tag_id "
-        "WHERE rt.ref_id = %s AND t.namespace = 'STATUS'",
-        (todo_id,),
-    ).fetchall()
+    rows = todorows_status.status_write_identities(conn, ref_id=todo_id)
     if len(rows) != 1:
         return None
     value, actor, created_at, principal = rows[0]
@@ -4090,11 +3965,7 @@ def _reopen_dead_closed(
         return True
     store = w.store
     with store.atomic() as conn:
-        locked = conn.execute(
-            "SELECT 1 FROM refs WHERE ref_id = %s AND retired_at IS NULL "
-            "FOR NO KEY UPDATE",
-            (n.id,),
-        ).fetchone()
+        locked = todorows_locks.live_record_no_key_update_marker(conn, ref_id=n.id)
         if locked is None:
             return False
         row = _status_row(conn, n.id)
@@ -4250,38 +4121,9 @@ def _restore_dead_chain(
 def _restore_settled_dead_chains(plan: _Plan, w: _Writer, res: PassResult) -> None:
     """Find settled plans through closed chain members before the orphan sweep."""
     with w.store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT DISTINCT root.ref_id, status.created_at
-              FROM ref_tags status JOIN tags done USING (tag_id)
-              JOIN refs root ON root.ref_id = status.ref_id
-              JOIN tags p ON p.namespace = 'OPEN' AND p.value = 'plan:' || root.ref_id
-              JOIN ref_tags member ON member.tag_id = p.tag_id
-             WHERE done.namespace = 'STATUS' AND done.value = 'done'
-               AND status.set_by = 'system' AND root.kind = 'todo'
-               AND root.retired_at IS NULL
-               AND EXISTS (
-                   SELECT 1 FROM ref_events e WHERE e.ref_id = root.ref_id
-                     AND e.source = %s AND e.event = 'status:done'
-                     AND (
-                         (e.payload->>'subtree_settled' = 'true' AND e.ts = status.created_at)
-                         OR (e.payload IS NULL AND e.ts > status.created_at
-                             AND e.ts < status.created_at + interval '1 second')
-                     )
-               )
-               AND EXISTS (
-                   SELECT 1 FROM ref_tags closed JOIN tags t USING (tag_id)
-                   JOIN chunks c ON c.ref_id = closed.ref_id
-                    WHERE closed.ref_id = member.ref_id AND closed.set_by = 'system'
-                      AND t.namespace = 'STATUS' AND t.value = 'won''t-do'
-                      AND c.chunk_kind = 'todo_comment'
-                      AND c.text LIKE 'plan_dispatch: review target %%'
-                      AND closed.created_at <= status.created_at
-               )
-             ORDER BY root.ref_id, status.created_at
-            """,
-            (NAME,),
-        ).fetchall()
+        rows = todorows_queues.settled_plans_with_closed_review_targets(
+            conn, source=NAME
+        )
     for root_id, settled_at in rows:
         if root_id in plan.nodes:
             continue
@@ -7551,32 +7393,7 @@ def _plan_root_of(store: Any, ref_id: int) -> int | None:
     two root shapes — so a root inside another root's subtree folds into
     the outer."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            WITH RECURSIVE walk(ref_id, parent_id, meta, lvl) AS (
-                SELECT ref_id, parent_id, meta, 0
-                  FROM refs WHERE ref_id = %s
-                            AND kind = 'todo' AND retired_at IS NULL
-                UNION ALL
-                SELECT r.ref_id, r.parent_id, r.meta, w.lvl + 1
-                  FROM refs r
-                  JOIN walk w ON r.ref_id = w.parent_id
-                 WHERE r.kind = 'todo' AND r.retired_at IS NULL
-                   AND w.lvl < 25
-            )
-            SELECT w.ref_id, w.meta,
-                   (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
-                     WHERE rt.ref_id = w.ref_id AND t.namespace = 'STATUS'
-                     LIMIT 1),
-                   EXISTS (
-                     SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                      WHERE rt.ref_id = w.ref_id AND t.namespace = 'OPEN'
-                        AND t.value = 'plan:' || w.ref_id
-                   )
-              FROM walk w ORDER BY w.lvl DESC
-            """,
-            (ref_id,),
-        ).fetchall()
+        rows = todorows_tree.todo_ancestors_with_plan_markers(conn, ref_id=ref_id)
     for rid, meta, status, self_root in rows:
         if str(status or "open") in TERMINAL_TODO_STATUSES:
             continue
@@ -10113,37 +9930,18 @@ def _host_gap_asks(
     closed after it (the terminal STATUS tag's stamp)."""
     with store.pool.connection() as conn:
         if closed_since is None:
-            rows = conn.execute(
-                """
-                SELECT r.ref_id, r.meta->%s, NULL FROM refs r
-                 WHERE r.kind = 'todo' AND r.retired_at IS NULL
-                   AND jsonb_typeof(r.meta->%s) = 'object'
-                   AND NOT EXISTS (SELECT 1 FROM ref_tags st
-                                     JOIN tags s ON s.tag_id = st.tag_id
-                                    WHERE st.ref_id = r.ref_id
-                                      AND s.namespace = 'STATUS'
-                                      AND s.value = ANY(%s))
-                """,
-                (HOST_GAP_ASK_KEY, HOST_GAP_ASK_KEY, sorted(TERMINAL_TODO_STATUSES)),
-            ).fetchall()
+            rows = todorows_data.nonterminal_todo_objects(
+                conn,
+                meta_key=HOST_GAP_ASK_KEY,
+                terminal_statuses=sorted(TERMINAL_TODO_STATUSES),
+            )
         else:
-            rows = conn.execute(
-                """
-                SELECT r.ref_id, r.meta->%s, st.created_at FROM refs r
-                  JOIN ref_tags st ON st.ref_id = r.ref_id
-                  JOIN tags s ON s.tag_id = st.tag_id
-                   AND s.namespace = 'STATUS' AND s.value = ANY(%s)
-                 WHERE r.kind = 'todo' AND r.retired_at IS NULL
-                   AND jsonb_typeof(r.meta->%s) = 'object'
-                   AND st.created_at > %s
-                """,
-                (
-                    HOST_GAP_ASK_KEY,
-                    sorted(TERMINAL_TODO_STATUSES),
-                    HOST_GAP_ASK_KEY,
-                    closed_since,
-                ),
-            ).fetchall()
+            rows = todorows_data.terminal_todo_objects_since(
+                conn,
+                meta_key=HOST_GAP_ASK_KEY,
+                terminal_statuses=sorted(TERMINAL_TODO_STATUSES),
+                since=closed_since,
+            )
     return [(int(r[0]), dict(r[1]), r[2]) for r in rows]
 
 
@@ -11359,30 +11157,7 @@ def _started_slices(
     # ``repo:`` tags, else the nearest tagged ancestor's) resolved in the
     # store, since the loaded plan cannot see an out-of-subtree todo.
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            WITH RECURSIVE up(origin, anc, depth) AS (
-                SELECT ref_id, ref_id, 0
-                  FROM refs WHERE ref_id = ANY(%s)
-                UNION ALL
-                SELECT u.origin, r.parent_id, u.depth + 1
-                  FROM up u JOIN refs r ON r.ref_id = u.anc
-                 WHERE u.anc IS NOT NULL AND u.depth < 25
-            ),
-            tagged AS (
-                SELECT u.origin, t.value, u.depth,
-                       MIN(u.depth) OVER (PARTITION BY u.origin) AS nearest
-                  FROM up u
-                  JOIN refs r ON r.ref_id = u.anc
-                  JOIN ref_tags rt ON rt.ref_id = r.ref_id
-                  JOIN tags t USING (tag_id)
-                 WHERE r.kind = 'todo' AND r.retired_at IS NULL
-                   AND t.namespace = 'OPEN' AND starts_with(t.value, 'repo:')
-            )
-            SELECT origin, value FROM tagged WHERE depth = nearest
-            """,
-            (sorted(out),),
-        ).fetchall()
+        rows = todorows_tree.nearest_ancestor_repo_tags(conn, ref_ids=sorted(out))
     repos: dict[int, list[str]] = {}
     for origin, value in rows:
         repos.setdefault(int(origin), []).append(str(value)[len("repo:") :].strip())
@@ -11415,43 +11190,9 @@ def _rescued_ids(store: Any, ids: list[int]) -> set[int]:
     if not ids:
         return set()
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            WITH RECURSIVE up(origin, anc, depth) AS (
-                SELECT ref_id, ref_id, 0
-                  FROM refs WHERE ref_id = ANY(%s)
-                UNION ALL
-                SELECT u.origin, r.parent_id, u.depth + 1
-                  FROM up u JOIN refs r ON r.ref_id = u.anc
-                 WHERE u.anc IS NOT NULL AND u.depth < 25
-            )
-            SELECT u.origin
-              FROM up u
-              JOIN refs r ON r.ref_id = u.anc
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t USING (tag_id)
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND t.namespace = 'OPEN'
-               AND (starts_with(t.value, 'rescue:')
-                    OR starts_with(t.value, 'child-failed:'))
-            UNION
-            SELECT b.ref_id
-              FROM refs b
-              JOIN refs rv
-                ON rv.kind = 'todo' AND rv.retired_at IS NULL
-               AND rv.meta->'generate'->>'role' = 'reviewer'
-               AND rv.meta->%s = 'true'::jsonb
-               AND rv.meta->'generate'->>'from'
-                   IN ('td' || b.ref_id::text, 'td' || b.parent_id::text)
-              JOIN ref_tags rt2 ON rt2.ref_id = rv.ref_id
-              JOIN tags t2 ON t2.tag_id = rt2.tag_id
-             WHERE b.ref_id = ANY(%s)
-               AND t2.namespace = 'OPEN'
-               AND (starts_with(t2.value, 'rescue:')
-                    OR starts_with(t2.value, 'child-failed:'))
-            """,
-            (sorted(ids), _templates.PRELAND_REVIEW_KEY, sorted(ids)),
-        ).fetchall()
+        rows = todorows_tree.todos_under_rescue(
+            conn, ref_ids=sorted(ids), preland_review_key=_templates.PRELAND_REVIEW_KEY
+        )
     return {int(r[0]) for r in rows}
 
 
@@ -11498,33 +11239,14 @@ def _overlap_inputs(
     from precis.workers.job_types import run_slice
 
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            WITH inputs AS (
-                SELECT r.ref_id, r.meta->%s AS target,
-                       r.meta->%s AS branch_files, ARRAY(
-                    SELECT t.value
-                      FROM ref_tags rt JOIN tags t USING (tag_id)
-                     WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
-                       AND starts_with(t.value, 'attempt:')
-                ) AS retry_tags
-                  FROM refs r WHERE r.ref_id = ANY(%s)
-            )
-            SELECT i.ref_id, i.target, i.retry_tags, i.branch_files,
-                   c.ord, c.chunk_kind, c.text
-              FROM inputs i
-              LEFT JOIN chunks c ON c.ref_id = i.ref_id AND c.ord >= 0
-                   AND c.chunk_kind IN (%s, %s)
-             ORDER BY i.ref_id, c.ord
-            """,
-            (
-                _release.LAND_TARGET_KEY,
-                _templates.BRANCH_FILES_KEY,
-                ids,
-                TODO_BODY_KIND,
-                _COMMENT_KIND,
-            ),
-        ).fetchall()
+        rows = todorows_body.records_with_target_files_and_pieces(
+            conn,
+            target_key=_release.LAND_TARGET_KEY,
+            branch_files_key=_templates.BRANCH_FILES_KEY,
+            ref_ids=ids,
+            body_kind=TODO_BODY_KIND,
+            comment_kind=_COMMENT_KIND,
+        )
 
     result: dict[int, tuple[frozenset[str], str]] = {}
     for rid, group in groupby(rows, key=itemgetter(0)):
@@ -13329,15 +13051,13 @@ def _release_gripe(store: Any, gripe_id: int, now: datetime) -> list[str] | None
     Re-checked under the row lock; ``None`` when the lease was refreshed or
     the gripe moved on since the scan."""
     with store.tx() as conn:
-        conn.execute("SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE", (gripe_id,))
+        todorows_locks.lock_record_marker(conn, ref_id=gripe_id)
         held = _stale_gripe_claims(conn, now, gripe_id=gripe_id).get(gripe_id)
         if not held:
             return None
-        row = conn.execute(
-            "SELECT c.text FROM chunks c WHERE c.ref_id = %s "
-            "AND c.chunk_kind = %s ORDER BY c.ord DESC LIMIT 1",
-            (gripe_id, _GRIPE_COMMENT_KIND),
-        ).fetchone()
+        row = todorows_body.latest_comment_text(
+            conn, ref_id=gripe_id, chunk_kind=_GRIPE_COMMENT_KIND
+        )
         resolved = bool(row) and str(row[0]).lstrip().startswith("resolved:")
         release_claims(conn, gripe_id)
         if resolved:
@@ -13349,10 +13069,7 @@ def _release_gripe(store: Any, gripe_id: int, now: datetime) -> list[str] | None
             replace_prefix=True,
             conn=conn,
         )
-        (ord_,) = conn.execute(
-            "SELECT coalesce(max(ord), 0) + 1 FROM chunks WHERE ref_id = %s",
-            (gripe_id,),
-        ).fetchone()
+        (ord_,) = todorows_body.next_positive_ord(conn, ref_id=gripe_id)
         holder = ", ".join(v.removeprefix("claimed-by:") for v in held)
         store.chunks.insert_chunks(
             gripe_id,
@@ -13685,21 +13402,12 @@ def _mint_linked(store: Any, ref_id: int) -> bool:
     (td601973)."""
     with store.pool.connection() as conn:
         return (
-            conn.execute(
-                "SELECT 1 FROM links l WHERE l.relation IN ('blocked-by', 'part-of') "
-                "AND (l.src_ref_id = %s OR l.dst_ref_id = %s) "
-                "AND NOT (l.relation = 'blocked-by' AND l.src_ref_id = %s "
-                "AND EXISTS (SELECT 1 FROM refs b WHERE b.ref_id = l.dst_ref_id "
-                "AND b.retired_at IS NULL AND b.meta->'ask'->>'blocks' = %s "
-                "AND b.meta->'ask'->'options' = %s::jsonb)) LIMIT 1",
-                (
-                    ref_id,
-                    ref_id,
-                    ref_id,
-                    f"td{ref_id}",
-                    json.dumps(list(_ORPHAN_MINT_ASK_OPTIONS)),
-                ),
-            ).fetchone()
+            todorows_tree.linked_outside_own_orphan_ask(
+                conn,
+                ref_id=ref_id,
+                ask_blocks=f"td{ref_id}",
+                ask_options_json=json.dumps(list(_ORPHAN_MINT_ASK_OPTIONS)),
+            )
             is not None
         )
 
@@ -13748,26 +13456,9 @@ def release_session_mints(store: Any, todo_id: int, since: datetime) -> list[int
     if root is None:
         return []
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            WITH RECURSIVE walk(ref_id, lvl) AS (
-                SELECT %s::bigint, 0
-                UNION ALL
-                SELECT r.ref_id, w.lvl + 1
-                  FROM refs r
-                  JOIN walk w ON r.parent_id = w.ref_id
-                 WHERE r.kind = 'todo' AND r.retired_at IS NULL
-                   AND w.lvl < 25
-            )
-            SELECT r.ref_id FROM refs r JOIN walk w USING (ref_id)
-             WHERE r.retired_at IS NULL AND r.created_at >= %s
-               AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                            WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
-                              AND t.value = %s)
-             ORDER BY r.ref_id
-            """,
-            (root, since, MINT_HOLD_TAG),
-        ).fetchall()
+        rows = todorows_tree.tagged_todo_descendants_created_since(
+            conn, root_id=root, since=since, tag_value=MINT_HOLD_TAG
+        )
     released: list[int] = []
     for (rid,) in rows:
         rid = int(rid)
@@ -13881,11 +13572,7 @@ def _judge_pending(store: Any, job_id: int) -> bool:
     """A live judge todo already covers ``job_id`` (``meta.judges.job`` —
     the run_quality pass's idempotency backlink)."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT 1 FROM refs WHERE kind = 'todo' AND retired_at IS NULL "
-            "AND (meta->'judges'->>'job')::bigint = %s LIMIT 1",
-            (int(job_id),),
-        ).fetchone()
+        row = todorows_data.live_todo_judging_job(conn, job_id=int(job_id))
     return row is not None
 
 

@@ -214,3 +214,50 @@ def title_and_status(
         "FROM refs WHERE ref_id = %s",
         (ref_id, ref_id),
     ).fetchone()
+
+
+def paused_record_marker(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int]
+) -> tuple[Any, ...] | None:
+    """Read a marker for any live paused record among the supplied ids."""
+    return conn.execute(
+        """
+            SELECT 1 FROM refs r
+              JOIN ref_tags rt ON rt.ref_id = r.ref_id
+              JOIN tags t USING (tag_id)
+             WHERE r.ref_id = ANY(%s) AND r.retired_at IS NULL
+               AND t.namespace = 'STATUS' AND t.value = 'paused' LIMIT 1
+            """,
+        (ref_ids,),
+    ).fetchone()
+
+
+def live_record_statuses(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int]
+) -> list[tuple[Any, ...]]:
+    """Read live record ids and their status, defaulting to open."""
+    return conn.execute(
+        """
+            SELECT r.ref_id,
+                   COALESCE(
+                     (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
+                       WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
+                       LIMIT 1),
+                     'open')
+              FROM refs r
+             WHERE r.ref_id = ANY(%s) AND r.retired_at IS NULL
+            """,
+        (ref_ids,),
+    ).fetchall()
+
+
+def status_write_identities(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> list[tuple[Any, ...]]:
+    """Read STATUS values with writer identity and creation time."""
+    return conn.execute(
+        "SELECT t.value, rt.set_by, rt.created_at, rt.principal FROM ref_tags rt "
+        "JOIN tags t ON t.tag_id = rt.tag_id "
+        "WHERE rt.ref_id = %s AND t.namespace = 'STATUS'",
+        (ref_id,),
+    ).fetchall()

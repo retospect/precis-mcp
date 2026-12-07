@@ -115,3 +115,12 @@ def title(
         "SELECT title FROM refs WHERE ref_id = %s",
         (ref_id,),
     ).fetchone()
+
+
+def parent_id(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Read a record's parent id."""
+    return conn.execute(
+        "SELECT parent_id FROM refs WHERE ref_id = %s", (ref_id,)
+    ).fetchone()

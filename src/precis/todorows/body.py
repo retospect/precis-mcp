@@ -453,3 +453,60 @@ def latest_pieces_matching_kind(
         "AND chunk_kind LIKE %s ORDER BY ord DESC LIMIT %s",
         (ref_id, kind_pattern, limit),
     ).fetchall()
+
+
+def records_with_target_files_and_pieces(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    target_key: str,
+    branch_files_key: str,
+    ref_ids: list[int],
+    body_kind: str,
+    comment_kind: str,
+) -> list[tuple[Any, ...]]:
+    """Read land targets, stamped files, attempt tags and task pieces."""
+    return conn.execute(
+        """
+            WITH inputs AS (
+                SELECT r.ref_id, r.meta->%s AS target,
+                       r.meta->%s AS branch_files, ARRAY(
+                    SELECT t.value
+                      FROM ref_tags rt JOIN tags t USING (tag_id)
+                     WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
+                       AND starts_with(t.value, 'attempt:')
+                ) AS retry_tags
+                  FROM refs r WHERE r.ref_id = ANY(%s)
+            )
+            SELECT i.ref_id, i.target, i.retry_tags, i.branch_files,
+                   c.ord, c.chunk_kind, c.text
+              FROM inputs i
+              LEFT JOIN chunks c ON c.ref_id = i.ref_id AND c.ord >= 0
+                   AND c.chunk_kind IN (%s, %s)
+             ORDER BY i.ref_id, c.ord
+            """,
+        (target_key, branch_files_key, ref_ids, body_kind, comment_kind),
+    ).fetchall()
+
+
+def latest_comment_text(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, chunk_kind: str
+) -> Any:
+    """Read the latest piece text of the supplied kind by ordinal."""
+    return conn.execute(
+        "SELECT c.text FROM chunks c WHERE c.ref_id = %s "
+        "AND c.chunk_kind = %s ORDER BY c.ord DESC LIMIT 1",
+        (ref_id, chunk_kind),
+    ).fetchone()
+
+
+def first_live_gripe_comment_matching(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, text_pattern: str
+) -> tuple[Any, ...] | None:
+    """Read the first live gripe comment matching the supplied text pattern."""
+    return conn.execute(
+        "SELECT text FROM chunks "
+        "WHERE ref_id = %s AND chunk_kind = 'gripe_comment' "
+        "AND retired_at IS NULL AND text LIKE %s "
+        "ORDER BY ord LIMIT 1",
+        (ref_id, text_pattern),
+    ).fetchone()

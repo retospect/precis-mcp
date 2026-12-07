@@ -467,6 +467,10 @@ from precis.plans.templates import (
 )
 from precis.plans.todo_chain import has_landed_comment, source_of_root
 from precis.store.types import ChunkInsert, Tag
+from precis.todorows import data as todorows_data
+from precis.todorows import locks as todorows_locks
+from precis.todorows import queues as todorows_queues
+from precis.todorows import tree as todorows_tree
 from precis.utils.secret_scan import mask_secrets
 from precis.workers import admission, release_test_fixes
 from precis.workers import capability_probe as _capability_probe
@@ -1291,23 +1295,9 @@ def _pending_gates(store: Any, plan_tag: str, todo_id: int) -> list[tuple[int, b
     """``(gate id, blocked-by todo_id)`` of every live ``sha-in-prod`` gate
     tagged ``plan_tag`` whose ``args.sha`` is still :data:`PENDING_SHA`."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id,
-                   EXISTS (SELECT 1 FROM links l
-                            WHERE l.src_ref_id = r.ref_id AND l.dst_ref_id = %s
-                              AND l.relation = 'blocked-by')
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t USING (tag_id)
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND t.namespace = 'OPEN' AND t.value = %s
-               AND r.meta->'gate'->>'kind' = 'sha-in-prod'
-               AND r.meta->'gate'->'args'->>'sha' = %s
-             ORDER BY r.ref_id
-            """,
-            (todo_id, plan_tag, PENDING_SHA),
-        ).fetchall()
+        rows = todorows_queues.pending_sha_gates(
+            conn, todo_id=todo_id, plan_tag=plan_tag, pending_sha=PENDING_SHA
+        )
     return [(int(r[0]), bool(r[1])) for r in rows]
 
 
@@ -2062,17 +2052,7 @@ def _plan_gripe(store: Any, plan_tag: str) -> int | None:
     ``None`` for any other plan."""
     root_id = int(plan_tag[5:])
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            SELECT l.dst_ref_id
-              FROM links l JOIN refs g ON g.ref_id = l.dst_ref_id
-             WHERE l.src_ref_id = %s AND l.relation = 'related-to'
-               AND g.kind = 'gripe' AND g.retired_at IS NULL
-             ORDER BY l.dst_ref_id
-             LIMIT 1
-            """,
-            (root_id,),
-        ).fetchone()
+        row = todorows_tree.first_related_live_gripe(conn, root_id=root_id)
     return int(row[0]) if row else None
 
 
@@ -2086,16 +2066,10 @@ def _file_review_followups(
     filed = 0
     with store.atomic() as conn:
         # Serialize retries of the same land. Creation and provenance are atomic.
-        conn.execute("SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE", (todo_id,))
-        rows = conn.execute(
-            """
-            SELECT meta->>'review_finding'
-              FROM refs
-             WHERE kind = 'gripe' AND meta->>'review_build' = %s
-               AND meta->>'landed_sha' = %s
-            """,
-            (str(todo_id), sha),
-        ).fetchall()
+        todorows_locks.lock_record_marker(conn, ref_id=todo_id)
+        rows = todorows_data.review_findings_for_build(
+            conn, review_build=str(todo_id), landed_sha=sha
+        )
         existing = {row[0] for row in rows}
         for finding, reason in findings.items():
             if finding in existing:
@@ -8158,9 +8132,7 @@ def _mint_skill_edit(store: Any, todo_id: int, sha: str) -> str:
         return "skills: none"
     plan_tag = _plan_tag(store, todo_id)
     with store.tx() as conn:
-        row = conn.execute(
-            "SELECT meta FROM refs WHERE ref_id = %s FOR UPDATE", (todo_id,)
-        ).fetchone()
+        row = todorows_locks.metadata(conn, ref_id=todo_id)
         if row is None:
             raise RuntimeError(f"skill-edit source td{todo_id} disappeared")
         receipts = dict((row[0] or {}).get("skill_edit_jobs") or {})

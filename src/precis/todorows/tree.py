@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from psycopg import Connection, Cursor
@@ -1135,3 +1136,501 @@ def linked_gripe_paper_memory_context(
             """,
         (ref_id, ref_id, ref_id, limit),
     ).fetchall()
+
+
+def nonterminal_blocker_marker(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    ref_ids: list[int],
+    terminal_statuses: list[str],
+) -> tuple[Any, ...] | None:
+    """Read a marker for a live nonterminal blocker of the supplied records."""
+    return conn.execute(
+        """
+            SELECT 1 FROM links l JOIN refs b ON b.ref_id = l.dst_ref_id
+             WHERE l.src_ref_id = ANY(%s) AND l.relation = 'blocked-by'
+               AND b.retired_at IS NULL
+               AND COALESCE(
+                     (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
+                       WHERE rt.ref_id = b.ref_id AND t.namespace = 'STATUS'
+                       LIMIT 1),
+                     'open') <> ALL(%s)
+             LIMIT 1
+            """,
+        (ref_ids, terminal_statuses),
+    ).fetchone()
+
+
+def nonterminal_ask_blocker_marker(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, terminal_statuses: list[str]
+) -> tuple[Any, ...] | None:
+    """Read a marker for a live nonterminal ask blocking the record."""
+    return conn.execute(
+        """
+            SELECT 1 FROM links l JOIN refs b ON b.ref_id = l.dst_ref_id
+             WHERE l.src_ref_id = %s AND l.relation = 'blocked-by'
+               AND b.retired_at IS NULL
+               AND (b.meta ? 'ask' OR EXISTS (
+                     SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
+                      WHERE rt.ref_id = b.ref_id AND t.namespace = 'OPEN'
+                        AND (t.value = 'ask-user' OR t.value LIKE 'ask-user:%%')))
+               AND COALESCE(
+                     (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
+                       WHERE rt.ref_id = b.ref_id AND t.namespace = 'STATUS'
+                       LIMIT 1),
+                     'open') <> ALL(%s)
+             LIMIT 1
+            """,
+        (ref_id, terminal_statuses),
+    ).fetchone()
+
+
+def blockers_with_ask_and_status(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int]
+) -> list[tuple[Any, ...]]:
+    """Read live blockers with their creation time, ask flags and status."""
+    return conn.execute(
+        """
+            SELECT l.src_ref_id, b.ref_id, b.created_at, b.meta ? 'ask',
+                   EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
+                            WHERE rt.ref_id = b.ref_id AND t.namespace = 'OPEN'
+                              AND (t.value = 'ask-user' OR t.value LIKE 'ask-user:%%')),
+                   (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
+                     WHERE rt.ref_id = b.ref_id AND t.namespace = 'STATUS' LIMIT 1)
+              FROM links l JOIN refs b ON b.ref_id = l.dst_ref_id
+             WHERE l.relation = 'blocked-by' AND l.src_ref_id = ANY(%s)
+               AND b.retired_at IS NULL
+            """,
+        (ref_ids,),
+    ).fetchall()
+
+
+def first_ask_blocker_created_since(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, since: datetime
+) -> tuple[Any, ...] | None:
+    """Read the first live ask blocker created at or after the supplied time."""
+    return conn.execute(
+        """
+        SELECT b.ref_id FROM links l JOIN refs b ON b.ref_id = l.dst_ref_id
+         WHERE l.src_ref_id = %s AND l.relation = 'blocked-by'
+           AND b.retired_at IS NULL AND b.created_at >= %s
+           AND (b.meta ? 'ask' OR EXISTS (
+                 SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
+                  WHERE rt.ref_id = b.ref_id AND t.namespace = 'OPEN'
+                    AND (t.value = 'ask-user' OR t.value LIKE 'ask-user:%%')))
+         ORDER BY b.ref_id LIMIT 1
+        """,
+        (ref_id, since),
+    ).fetchone()
+
+
+def nonterminal_ask_blockers_with_class(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, terminal_statuses: list[str]
+) -> list[tuple[Any, ...]]:
+    """Read live nonterminal ask blockers with their title and rescue class."""
+    return conn.execute(
+        """
+        SELECT b.ref_id, b.title, b.meta->>'rescue_cls'
+          FROM links l JOIN refs b ON b.ref_id = l.dst_ref_id
+         WHERE l.src_ref_id = %s AND l.relation = 'blocked-by'
+           AND b.retired_at IS NULL
+           AND (b.meta ? 'ask' OR EXISTS (
+                 SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
+                  WHERE rt.ref_id = b.ref_id AND t.namespace = 'OPEN'
+                    AND (t.value = 'ask-user' OR t.value LIKE 'ask-user:%%')))
+           AND COALESCE(
+                 (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
+                   WHERE rt.ref_id = b.ref_id AND t.namespace = 'STATUS'
+                   LIMIT 1),
+                 'open') <> ALL(%s)
+         ORDER BY b.ref_id
+        """,
+        (ref_id, terminal_statuses),
+    ).fetchall()
+
+
+def nonterminal_ask_blocker_ids(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, terminal_statuses: list[str]
+) -> list[tuple[Any, ...]]:
+    """Read live nonterminal ask blocker ids in id order."""
+    return conn.execute(
+        """
+        SELECT b.ref_id FROM links l JOIN refs b ON b.ref_id = l.dst_ref_id
+         WHERE l.src_ref_id = %s AND l.relation = 'blocked-by'
+           AND b.retired_at IS NULL
+           AND (b.meta ? 'ask' OR EXISTS (
+                 SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
+                  WHERE rt.ref_id = b.ref_id AND t.namespace = 'OPEN'
+                    AND (t.value = 'ask-user' OR t.value LIKE 'ask-user:%%')))
+           AND COALESCE(
+                 (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
+                   WHERE rt.ref_id = b.ref_id AND t.namespace = 'STATUS'
+                   LIMIT 1),
+                 'open') <> ALL(%s)
+         ORDER BY b.ref_id
+        """,
+        (ref_id, terminal_statuses),
+    ).fetchall()
+
+
+def first_related_signature_gripe(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Read the first related live signature gripe's id and title."""
+    return conn.execute(
+        """
+            SELECT b.ref_id, b.title FROM links l
+              JOIN refs b ON b.ref_id = l.dst_ref_id
+              JOIN ref_tags rt ON rt.ref_id = b.ref_id
+              JOIN tags t ON t.tag_id = rt.tag_id
+             WHERE l.src_ref_id = %s AND l.relation = 'related-to'
+               AND b.retired_at IS NULL AND b.kind = 'gripe'
+               AND t.namespace = 'OPEN' AND t.value LIKE 'rescue-sig:%%'
+             ORDER BY b.ref_id LIMIT 1
+            """,
+        (ref_id,),
+    ).fetchone()
+
+
+def todo_descendants_with_root_status(
+    conn: Connection[Any] | Cursor[Any], *, root_ids: list[int]
+) -> list[tuple[Any, ...]]:
+    """Read live todo descendants with their root and current status."""
+    return conn.execute(
+        """
+            WITH RECURSIVE down(ref_id, root, lvl) AS (
+                SELECT r.ref_id, r.ref_id, 0 FROM refs r
+                 WHERE r.ref_id = ANY(%s)
+                UNION ALL
+                SELECT c.ref_id, d.root, d.lvl + 1
+                  FROM refs c JOIN down d ON c.parent_id = d.ref_id
+                 WHERE c.retired_at IS NULL AND c.kind = 'todo' AND d.lvl < 25
+            )
+            SELECT d.ref_id, d.root,
+                   COALESCE(
+                     (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
+                       WHERE rt.ref_id = d.ref_id AND t.namespace = 'STATUS'
+                       LIMIT 1),
+                     'open')
+              FROM down d
+             WHERE d.ref_id <> d.root
+             ORDER BY d.ref_id
+            """,
+        (root_ids,),
+    ).fetchall()
+
+
+def blockers_with_ask_status_and_pending_land(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int]
+) -> list[tuple[Any, ...]]:
+    """Read live blockers with ask flags, status and pending-land holds."""
+    return conn.execute(
+        """
+            SELECT l.src_ref_id, b.ref_id, b.created_at, b.meta ? 'ask',
+                   EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
+                            WHERE rt.ref_id = b.ref_id AND t.namespace = 'OPEN'
+                              AND (t.value = 'ask-user' OR t.value LIKE 'ask-user:%%')),
+                   (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
+                     WHERE rt.ref_id = b.ref_id AND t.namespace = 'STATUS' LIMIT 1),
+                   (
+                     jsonb_typeof(b.meta->'pending_land') = 'object'
+                     -- gr663738: a failed pre-land defer holds the
+                     -- blocker's dependants like pending_land does —
+                     -- while it stays 'done'; a won't-do ruling drops
+                     -- the hold (review td676510).
+                     OR (b.meta->>'preland_defer_failed' IS NOT NULL
+                         AND EXISTS (
+                           SELECT 1 FROM ref_tags rt2 JOIN tags t2 USING (tag_id)
+                            WHERE rt2.ref_id = b.ref_id
+                              AND t2.namespace = 'STATUS' AND t2.value = 'done'))
+                     OR (
+                       b.meta->'generate'->>'role' = 'reviewer'
+                       AND EXISTS (
+                         SELECT 1
+                           FROM refs t
+                          WHERE t.retired_at IS NULL
+                            AND t.kind = 'todo'
+                            AND jsonb_typeof(t.meta->'pending_land') = 'object'
+                            AND (
+                              (
+                                t.ref_id::text = substring(
+                                  b.meta->'generate'->>'from'
+                                  from '^[[:space:]]*td([0-9]+)[[:space:]]*$')
+                                AND NOT EXISTS (
+                                  SELECT 1 FROM refs c
+                                   WHERE c.parent_id = t.ref_id
+                                     AND c.retired_at IS NULL
+                                     AND c.kind = 'todo'
+                                     AND NOT COALESCE(c.meta ? 'ask', FALSE)
+                                )
+                              )
+                              OR (
+                                t.parent_id::text = substring(
+                                  b.meta->'generate'->>'from'
+                                  from '^[[:space:]]*td([0-9]+)[[:space:]]*$')
+                                AND NOT COALESCE(t.meta ? 'ask', FALSE)
+                              )
+                            )
+                       )
+                     )
+                   ) AS pending_land
+              FROM links l JOIN refs b ON b.ref_id = l.dst_ref_id
+             WHERE l.relation = 'blocked-by' AND l.src_ref_id = ANY(%s)
+               AND b.retired_at IS NULL
+            """,
+        (ref_ids,),
+    ).fetchall()
+
+
+def todo_ancestors_with_plan_markers(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> list[tuple[Any, ...]]:
+    """Read live todo ancestors with metadata, status and plan-root flags."""
+    return conn.execute(
+        """
+            WITH RECURSIVE walk(ref_id, parent_id, meta, lvl) AS (
+                SELECT ref_id, parent_id, meta, 0
+                  FROM refs WHERE ref_id = %s
+                            AND kind = 'todo' AND retired_at IS NULL
+                UNION ALL
+                SELECT r.ref_id, r.parent_id, r.meta, w.lvl + 1
+                  FROM refs r
+                  JOIN walk w ON r.ref_id = w.parent_id
+                 WHERE r.kind = 'todo' AND r.retired_at IS NULL
+                   AND w.lvl < 25
+            )
+            SELECT w.ref_id, w.meta,
+                   (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
+                     WHERE rt.ref_id = w.ref_id AND t.namespace = 'STATUS'
+                     LIMIT 1),
+                   EXISTS (
+                     SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
+                      WHERE rt.ref_id = w.ref_id AND t.namespace = 'OPEN'
+                        AND t.value = 'plan:' || w.ref_id
+                   )
+              FROM walk w ORDER BY w.lvl DESC
+            """,
+        (ref_id,),
+    ).fetchall()
+
+
+def nearest_ancestor_repo_tags(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int]
+) -> list[tuple[Any, ...]]:
+    """Read the nearest live todo ancestor repository tags for each record."""
+    return conn.execute(
+        """
+            WITH RECURSIVE up(origin, anc, depth) AS (
+                SELECT ref_id, ref_id, 0
+                  FROM refs WHERE ref_id = ANY(%s)
+                UNION ALL
+                SELECT u.origin, r.parent_id, u.depth + 1
+                  FROM up u JOIN refs r ON r.ref_id = u.anc
+                 WHERE u.anc IS NOT NULL AND u.depth < 25
+            ),
+            tagged AS (
+                SELECT u.origin, t.value, u.depth,
+                       MIN(u.depth) OVER (PARTITION BY u.origin) AS nearest
+                  FROM up u
+                  JOIN refs r ON r.ref_id = u.anc
+                  JOIN ref_tags rt ON rt.ref_id = r.ref_id
+                  JOIN tags t USING (tag_id)
+                 WHERE r.kind = 'todo' AND r.retired_at IS NULL
+                   AND t.namespace = 'OPEN' AND starts_with(t.value, 'repo:')
+            )
+            SELECT origin, value FROM tagged WHERE depth = nearest
+            """,
+        (ref_ids,),
+    ).fetchall()
+
+
+def todos_under_rescue(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int], preland_review_key: str
+) -> list[tuple[Any, ...]]:
+    """Read todos held by their own, an ancestor's or a pre-land reviewer's rescue."""
+    return conn.execute(
+        """
+            WITH RECURSIVE up(origin, anc, depth) AS (
+                SELECT ref_id, ref_id, 0
+                  FROM refs WHERE ref_id = ANY(%s)
+                UNION ALL
+                SELECT u.origin, r.parent_id, u.depth + 1
+                  FROM up u JOIN refs r ON r.ref_id = u.anc
+                 WHERE u.anc IS NOT NULL AND u.depth < 25
+            )
+            SELECT u.origin
+              FROM up u
+              JOIN refs r ON r.ref_id = u.anc
+              JOIN ref_tags rt ON rt.ref_id = r.ref_id
+              JOIN tags t USING (tag_id)
+             WHERE r.kind = 'todo' AND r.retired_at IS NULL
+               AND t.namespace = 'OPEN'
+               AND (starts_with(t.value, 'rescue:')
+                    OR starts_with(t.value, 'child-failed:'))
+            UNION
+            SELECT b.ref_id
+              FROM refs b
+              JOIN refs rv
+                ON rv.kind = 'todo' AND rv.retired_at IS NULL
+               AND rv.meta->'generate'->>'role' = 'reviewer'
+               AND rv.meta->%s = 'true'::jsonb
+               AND rv.meta->'generate'->>'from'
+                   IN ('td' || b.ref_id::text, 'td' || b.parent_id::text)
+              JOIN ref_tags rt2 ON rt2.ref_id = rv.ref_id
+              JOIN tags t2 ON t2.tag_id = rt2.tag_id
+             WHERE b.ref_id = ANY(%s)
+               AND t2.namespace = 'OPEN'
+               AND (starts_with(t2.value, 'rescue:')
+                    OR starts_with(t2.value, 'child-failed:'))
+            """,
+        (ref_ids, preland_review_key, ref_ids),
+    ).fetchall()
+
+
+def linked_outside_own_orphan_ask(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    ref_id: int,
+    ask_blocks: str,
+    ask_options_json: str,
+) -> tuple[Any, ...] | None:
+    """Read a marker for containment or blocking links outside the own orphan ask."""
+    return conn.execute(
+        "SELECT 1 FROM links l WHERE l.relation IN ('blocked-by', 'part-of') "
+        "AND (l.src_ref_id = %s OR l.dst_ref_id = %s) "
+        "AND NOT (l.relation = 'blocked-by' AND l.src_ref_id = %s "
+        "AND EXISTS (SELECT 1 FROM refs b WHERE b.ref_id = l.dst_ref_id "
+        "AND b.retired_at IS NULL AND b.meta->'ask'->>'blocks' = %s "
+        "AND b.meta->'ask'->'options' = %s::jsonb)) LIMIT 1",
+        (ref_id, ref_id, ref_id, ask_blocks, ask_options_json),
+    ).fetchone()
+
+
+def tagged_todo_descendants_created_since(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    root_id: int,
+    since: datetime,
+    tag_value: str,
+) -> list[tuple[Any, ...]]:
+    """Read tagged live todo descendants created since the supplied time."""
+    return conn.execute(
+        """
+            WITH RECURSIVE walk(ref_id, lvl) AS (
+                SELECT %s::bigint, 0
+                UNION ALL
+                SELECT r.ref_id, w.lvl + 1
+                  FROM refs r
+                  JOIN walk w ON r.parent_id = w.ref_id
+                 WHERE r.kind = 'todo' AND r.retired_at IS NULL
+                   AND w.lvl < 25
+            )
+            SELECT r.ref_id FROM refs r JOIN walk w USING (ref_id)
+             WHERE r.retired_at IS NULL AND r.created_at >= %s
+               AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
+                            WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
+                              AND t.value = %s)
+             ORDER BY r.ref_id
+            """,
+        (root_id, since, tag_value),
+    ).fetchall()
+
+
+def first_related_live_gripe(
+    conn: Connection[Any] | Cursor[Any], *, root_id: int
+) -> tuple[Any, ...] | None:
+    """Read the first related live gripe id."""
+    return conn.execute(
+        """
+            SELECT l.dst_ref_id
+              FROM links l JOIN refs g ON g.ref_id = l.dst_ref_id
+             WHERE l.src_ref_id = %s AND l.relation = 'related-to'
+               AND g.kind = 'gripe' AND g.retired_at IS NULL
+             ORDER BY l.dst_ref_id
+             LIMIT 1
+            """,
+        (root_id,),
+    ).fetchone()
+
+
+def live_ci_digest_blockers(
+    conn: Connection[Any] | Cursor[Any], *, todo_id: int
+) -> list[tuple[Any, ...]]:
+    """Read live CI digest blockers of a todo."""
+    return conn.execute(
+        """
+            SELECT r.ref_id FROM links l JOIN refs r ON r.ref_id = l.dst_ref_id
+             WHERE l.relation = 'blocked-by' AND l.src_ref_id = %s
+               AND r.kind = 'todo' AND r.retired_at IS NULL
+               AND (r.meta ->> 'op' = 'ci_red_digest'
+                    OR r.meta -> 'op' ->> 'type' = 'ci_red_digest')
+             ORDER BY r.ref_id
+            """,
+        (todo_id,),
+    ).fetchall()
+
+
+#: The fisheye's two-hop node count: distinct live refs reachable from
+#: the todo over ``links`` in at most two hops, the focus excluded.
+#: ``UNION`` (not ``UNION ALL``) dedups each ring, so a cyclic
+#: neighbourhood still terminates at the depth bound.
+def two_hop_live_count(
+    conn: Connection[Any] | Cursor[Any], *, todo_id: int
+) -> tuple[Any, ...] | None:
+    """Count distinct live records within two link hops, excluding the focus."""
+    return conn.execute(
+        """
+WITH RECURSIVE walk(id, depth) AS (
+    SELECT %s::bigint, 0
+    UNION
+    SELECT CASE WHEN l.src_ref_id = w.id THEN l.dst_ref_id
+                ELSE l.src_ref_id END,
+           w.depth + 1
+      FROM links l JOIN walk w
+        ON (l.src_ref_id = w.id OR l.dst_ref_id = w.id) AND w.depth < 2
+)
+SELECT count(*) FROM (
+    SELECT DISTINCT w.id FROM walk w
+     JOIN refs r ON r.ref_id = w.id AND r.retired_at IS NULL
+    WHERE w.id <> %s
+) n
+""",
+        (todo_id, todo_id),
+    ).fetchone()
+
+
+#: The task's dependency depth through the todo: the longest
+#: ``blocked-by`` chain — ``src`` waits on ``dst`` — up to what it waits
+#: on or down to what waits on it, whichever is longer. ``parent_id``
+#: is containment (the plan's outline), not dependency, so it measures
+#: the wrong axis here. Dependents are counted live only, like the
+#: doable view's blocker policy; the depth bound stops a cycle, and
+#: ``UNION`` keeps a revisited pair from recursing forever.
+def dependency_depth(
+    conn: Connection[Any] | Cursor[Any], *, todo_id: int
+) -> tuple[Any, ...] | None:
+    """Read the greater blocked-by depth above or below the todo."""
+    return conn.execute(
+        """
+WITH RECURSIVE up(id, lvl) AS (
+    SELECT l.dst_ref_id, 1 FROM links l
+     WHERE l.src_ref_id = %s AND l.relation = 'blocked-by'
+    UNION
+    SELECT l.dst_ref_id, u.lvl + 1 FROM links l
+     JOIN up u ON l.src_ref_id = u.id
+     WHERE l.relation = 'blocked-by' AND u.lvl < 25
+), down(id, lvl) AS (
+    SELECT l.src_ref_id, 1 FROM links l
+     JOIN refs r ON r.ref_id = l.src_ref_id AND r.retired_at IS NULL
+     WHERE l.dst_ref_id = %s AND l.relation = 'blocked-by'
+    UNION
+    SELECT l.src_ref_id, d.lvl + 1 FROM links l
+     JOIN refs r ON r.ref_id = l.src_ref_id AND r.retired_at IS NULL
+     JOIN down d ON l.dst_ref_id = d.id
+     WHERE l.relation = 'blocked-by' AND d.lvl < 25
+)
+SELECT GREATEST(COALESCE((SELECT max(lvl) FROM up), 0),
+                COALESCE((SELECT max(lvl) FROM down), 0))
+""",
+        (todo_id, todo_id),
+    ).fetchone()

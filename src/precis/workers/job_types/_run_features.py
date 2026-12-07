@@ -63,6 +63,8 @@ from typing import Any
 from pgvector import Vector
 
 from precis.plans.nodes import node_kind
+from precis.todorows import tags as todorows_tags
+from precis.todorows import tree as todorows_tree
 from precis.utils import handle_registry
 
 log = logging.getLogger(__name__)
@@ -113,64 +115,6 @@ _MODIFY_CUE = re.compile(
     r"|edit|patch|adjust|repair|close|land|retire|tweak|correct)\b",
     re.IGNORECASE,
 )
-
-#: The fisheye's two-hop node count: distinct live refs reachable from
-#: the todo over ``links`` in at most two hops, the focus excluded.
-#: ``UNION`` (not ``UNION ALL``) dedups each ring, so a cyclic
-#: neighbourhood still terminates at the depth bound.
-_TWO_HOP_SQL = """
-WITH RECURSIVE walk(id, depth) AS (
-    SELECT %s::bigint, 0
-    UNION
-    SELECT CASE WHEN l.src_ref_id = w.id THEN l.dst_ref_id
-                ELSE l.src_ref_id END,
-           w.depth + 1
-      FROM links l JOIN walk w
-        ON (l.src_ref_id = w.id OR l.dst_ref_id = w.id) AND w.depth < 2
-)
-SELECT count(*) FROM (
-    SELECT DISTINCT w.id FROM walk w
-     JOIN refs r ON r.ref_id = w.id AND r.retired_at IS NULL
-    WHERE w.id <> %s
-) n
-"""
-
-#: The task's dependency depth through the todo: the longest
-#: ``blocked-by`` chain — ``src`` waits on ``dst`` — up to what it waits
-#: on or down to what waits on it, whichever is longer. ``parent_id``
-#: is containment (the plan's outline), not dependency, so it measures
-#: the wrong axis here. Dependents are counted live only, like the
-#: doable view's blocker policy; the depth bound stops a cycle, and
-#: ``UNION`` keeps a revisited pair from recursing forever.
-_DEP_DEPTH_SQL = """
-WITH RECURSIVE up(id, lvl) AS (
-    SELECT l.dst_ref_id, 1 FROM links l
-     WHERE l.src_ref_id = %s AND l.relation = 'blocked-by'
-    UNION
-    SELECT l.dst_ref_id, u.lvl + 1 FROM links l
-     JOIN up u ON l.src_ref_id = u.id
-     WHERE l.relation = 'blocked-by' AND u.lvl < 25
-), down(id, lvl) AS (
-    SELECT l.src_ref_id, 1 FROM links l
-     JOIN refs r ON r.ref_id = l.src_ref_id AND r.retired_at IS NULL
-     WHERE l.dst_ref_id = %s AND l.relation = 'blocked-by'
-    UNION
-    SELECT l.src_ref_id, d.lvl + 1 FROM links l
-     JOIN refs r ON r.ref_id = l.src_ref_id AND r.retired_at IS NULL
-     JOIN down d ON l.dst_ref_id = d.id
-     WHERE l.relation = 'blocked-by' AND d.lvl < 25
-)
-SELECT GREATEST(COALESCE((SELECT max(lvl) FROM up), 0),
-                COALESCE((SELECT max(lvl) FROM down), 0))
-"""
-
-#: This run's 1-based attempt ordinal: one open ``attempt:<n>`` tag
-#: stands per prior burned attempt, so the current run is max(n) + 1.
-_ATTEMPT_SQL = """
-SELECT COALESCE(max(substring(t.value from 'attempt:(\\d+)')::int), 0) + 1
-  FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
- WHERE rt.ref_id = %s AND t.namespace = 'OPEN' AND t.value ~ '^attempt:\\d+$'
-"""
 
 #: This launch's 1-based ordinal on the job: a relaunched job ref gets
 #: a fresh row under ``(job_ref_id, launch)``, never a key collision.
@@ -318,9 +262,9 @@ def record(
             (embedded[0], embedded[1], None) if embedded else (None, None, None)
         )
         with store.tx() as conn:
-            hop2 = conn.execute(_TWO_HOP_SQL, (todo_id, todo_id)).fetchone()
-            dep = conn.execute(_DEP_DEPTH_SQL, (todo_id, todo_id)).fetchone()
-            att = conn.execute(_ATTEMPT_SQL, (todo_id,)).fetchone()
+            hop2 = todorows_tree.two_hop_live_count(conn, todo_id=todo_id)
+            dep = todorows_tree.dependency_depth(conn, todo_id=todo_id)
+            att = todorows_tags.next_attempt(conn, todo_id=todo_id)
             lau = conn.execute(_LAUNCH_SQL, (job_ref_id,)).fetchone()
             if vec is not None:
                 row = conn.execute(

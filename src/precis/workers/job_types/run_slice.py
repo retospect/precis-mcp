@@ -453,6 +453,8 @@ from precis.plans.todo_chain import (
 )
 from precis.principal import worker_comment_meta
 from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
+from precis.todorows import data as todorows_data
+from precis.todorows import tree as todorows_tree
 from precis.utils import run_as as _run_as
 from precis.utils.container_limits import mem_limit_preexec
 from precis.utils.dispatch_score import (
@@ -2271,16 +2273,9 @@ def _preland_reviewer(store: Any, todo_id: int) -> int | None:
     from precis.todo import TERMINAL_TODO_STATUSES
 
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT ref_id FROM refs
-             WHERE kind = 'todo' AND retired_at IS NULL
-               AND meta->'generate'->>'role' = 'reviewer'
-               AND meta->'generate'->>'from' = %s
-               AND meta->%s = 'true'::jsonb
-            """,
-            (f"td{todo_id}", PRELAND_REVIEW_KEY),
-        ).fetchall()
+        rows = todorows_data.generated_preland_reviewers(
+            conn, source_handle=f"td{todo_id}", preland_review_key=PRELAND_REVIEW_KEY
+        )
     for (rid,) in rows:
         if _todo_status(store, int(rid)) not in TERMINAL_TODO_STATUSES:
             return int(rid)
@@ -2309,16 +2304,9 @@ def rearm_preland_review(store: Any, todo_id: int) -> list[int]:
         return []
     store.stamp_ref_meta(todo_id, {PENDING_LAND_KEY: None})
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT ref_id FROM refs
-             WHERE kind = 'todo' AND retired_at IS NULL
-               AND meta->'generate'->>'role' = 'reviewer'
-               AND meta->'generate'->>'from' = %s
-               AND meta->%s = 'true'::jsonb
-            """,
-            (f"td{todo_id}", PRELAND_REVIEW_KEY),
-        ).fetchall()
+        rows = todorows_data.generated_preland_reviewers(
+            conn, source_handle=f"td{todo_id}", preland_review_key=PRELAND_REVIEW_KEY
+        )
     reopened: list[int] = []
     for (rid,) in rows:
         rid = int(rid)
@@ -10501,17 +10489,7 @@ def _blocked_by_ci_digest(store: Any, todo_id: int) -> list[int]:
     if pool is None:
         return []  # a store without the SQL surface expresses no links
     with pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id FROM links l JOIN refs r ON r.ref_id = l.dst_ref_id
-             WHERE l.relation = 'blocked-by' AND l.src_ref_id = %s
-               AND r.kind = 'todo' AND r.retired_at IS NULL
-               AND (r.meta ->> 'op' = 'ci_red_digest'
-                    OR r.meta -> 'op' ->> 'type' = 'ci_red_digest')
-             ORDER BY r.ref_id
-            """,
-            (todo_id,),
-        ).fetchall()
+        rows = todorows_tree.live_ci_digest_blockers(conn, todo_id=todo_id)
     return [int(r[0]) for r in rows]
 
 

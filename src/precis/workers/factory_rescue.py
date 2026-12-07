@@ -78,6 +78,15 @@ from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
 from precis.todo import BLOCKER_TERMINAL_STATUSES, TERMINAL_TODO_STATUSES
 from precis.todo.guards import check_ask_meta
 from precis.todo.views import _fetch_subtree
+from precis.todorows import activity as todorows_activity
+from precis.todorows import body as todorows_body
+from precis.todorows import data as todorows_data
+from precis.todorows import identity as todorows_identity
+from precis.todorows import locks as todorows_locks
+from precis.todorows import queues as todorows_queues
+from precis.todorows import status as todorows_status
+from precis.todorows import tags as todorows_tags
+from precis.todorows import tree as todorows_tree
 from precis.utils import handle_registry
 
 if TYPE_CHECKING:
@@ -214,10 +223,7 @@ def _comment(
 ) -> None:
     """Append ``text`` as the ref's next comment chunk (the
     ``gripe_dispatch._comment`` shape: ord = max ord + 1, append-only)."""
-    row = conn.execute(
-        "SELECT coalesce(max(ord), -1) + 1 FROM chunks WHERE ref_id = %s",
-        (ref_id,),
-    ).fetchone()
+    row = todorows_body.next_zero_based_ord(conn, ref_id=ref_id)
     store.chunks.insert_chunks(
         ref_id,
         [
@@ -311,23 +317,11 @@ def _evidence_comment(cls: str, ev: RescueEvidence) -> str:
 
 def _live_sig_gripe(conn: Connection, sig: str) -> int | None:
     """The live gripe carrying ``rescue-sig:<sig>``, or ``None``."""
-    row = conn.execute(
-        """
-        SELECT g.ref_id FROM refs g
-         WHERE g.kind = 'gripe' AND g.retired_at IS NULL
-           AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                        WHERE rt.ref_id = g.ref_id AND t.namespace = 'OPEN'
-                          AND t.value = %s)
-           AND COALESCE(
-                 (SELECT s.value FROM ref_tags rs
-                    JOIN tags s ON s.tag_id = rs.tag_id
-                   WHERE rs.ref_id = g.ref_id AND s.namespace = 'STATUS'
-                   LIMIT 1),
-                 'open') <> ALL(%s)
-         ORDER BY g.ref_id LIMIT 1
-        """,
-        (f"rescue-sig:{sig}", list(_TERMINAL_GRIPES)),
-    ).fetchone()
+    row = todorows_tags.live_gripe_with_signature(
+        conn,
+        signature_tag=f"rescue-sig:{sig}",
+        terminal_statuses=list(_TERMINAL_GRIPES),
+    )
     return int(row[0]) if row else None
 
 
@@ -695,9 +689,7 @@ def _ancestor_ids(conn: Any, ref_id: int) -> list[int]:
     seen = {ref_id}
     cur = ref_id
     for _ in range(12):
-        row = conn.execute(
-            "SELECT parent_id FROM refs WHERE ref_id = %s", (cur,)
-        ).fetchone()
+        row = todorows_identity.parent_id(conn, ref_id=cur)
         if row is None or row[0] is None or int(row[0]) in seen:
             break
         cur = int(row[0])
@@ -714,52 +706,17 @@ def _held_db(store: Store, ref_id: int) -> str | None:
         return held
     with store.pool.connection() as conn:
         ids = [ref_id, *_ancestor_ids(conn, ref_id)]
-        paused = conn.execute(
-            """
-            SELECT 1 FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t USING (tag_id)
-             WHERE r.ref_id = ANY(%s) AND r.retired_at IS NULL
-               AND t.namespace = 'STATUS' AND t.value = 'paused' LIMIT 1
-            """,
-            (ids,),
-        ).fetchone()
+        paused = todorows_status.paused_record_marker(conn, ref_ids=ids)
         if paused:
             return "paused"
-        live_blocker = conn.execute(
-            """
-            SELECT 1 FROM links l JOIN refs b ON b.ref_id = l.dst_ref_id
-             WHERE l.src_ref_id = ANY(%s) AND l.relation = 'blocked-by'
-               AND b.retired_at IS NULL
-               AND COALESCE(
-                     (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
-                       WHERE rt.ref_id = b.ref_id AND t.namespace = 'STATUS'
-                       LIMIT 1),
-                     'open') <> ALL(%s)
-             LIMIT 1
-            """,
-            (ids, sorted(BLOCKER_TERMINAL_STATUSES)),
-        ).fetchone()
+        live_blocker = todorows_tree.nonterminal_blocker_marker(
+            conn, ref_ids=ids, terminal_statuses=sorted(BLOCKER_TERMINAL_STATUSES)
+        )
         if live_blocker:
             return "blocked-by a live node"
-        ask = conn.execute(
-            """
-            SELECT 1 FROM links l JOIN refs b ON b.ref_id = l.dst_ref_id
-             WHERE l.src_ref_id = %s AND l.relation = 'blocked-by'
-               AND b.retired_at IS NULL
-               AND (b.meta ? 'ask' OR EXISTS (
-                     SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                      WHERE rt.ref_id = b.ref_id AND t.namespace = 'OPEN'
-                        AND (t.value = 'ask-user' OR t.value LIKE 'ask-user:%%')))
-               AND COALESCE(
-                     (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
-                       WHERE rt.ref_id = b.ref_id AND t.namespace = 'STATUS'
-                       LIMIT 1),
-                     'open') <> ALL(%s)
-             LIMIT 1
-            """,
-            (ref_id, sorted(BLOCKER_TERMINAL_STATUSES)),
-        ).fetchone()
+        ask = todorows_tree.nonterminal_ask_blocker_marker(
+            conn, ref_id=ref_id, terminal_statuses=sorted(BLOCKER_TERMINAL_STATUSES)
+        )
     if ask:
         return "an open ask blocks it"
     return None
@@ -801,14 +758,7 @@ def _unblocked_at(store: Store, plan: Any, n: Any) -> datetime | None:
     if not done_ids:
         return None
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            SELECT max(rt.created_at) FROM ref_tags rt
-              JOIN tags t USING (tag_id)
-             WHERE rt.ref_id = ANY(%s) AND t.namespace = 'STATUS'
-            """,
-            (done_ids,),
-        ).fetchone()
+        row = todorows_activity.latest_status_stamp(conn, ref_ids=done_ids)
     return row[0] if row is not None else None
 
 
@@ -1333,16 +1283,7 @@ def _parent_gate_tag(store: Store, now: datetime, n: Any) -> str | None:
     if not any(v.startswith("claimed-by:") for v in n.open_tags):
         return None
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
-             WHERE rt.ref_id = %s AND t.namespace = 'OPEN'
-               AND t.value LIKE 'claimed-by:%%'
-               AND rt.expires_at IS NOT NULL AND rt.expires_at > %s
-             ORDER BY rt.expires_at DESC LIMIT 1
-            """,
-            (n.id, now),
-        ).fetchone()
+        row = todorows_tags.latest_unexpired_claim(conn, ref_id=n.id, now=now)
     return str(row[0]) if row else None
 
 
@@ -1724,11 +1665,7 @@ def _fill_gate(store: Store, gate_id: int, sha: str, build_id: int) -> bool:
     shape). ``False`` when the row is gone or no longer pending — the
     gate is filled either way, so there is nothing left to rescue."""
     with store.atomic() as conn:
-        row = conn.execute(
-            "SELECT meta->'gate' FROM refs "
-            "WHERE ref_id = %s AND retired_at IS NULL FOR UPDATE",
-            (gate_id,),
-        ).fetchone()
+        row = todorows_locks.live_gate(conn, ref_id=gate_id)
         if row is None or not isinstance(row[0], dict):
             return False
         gate = row[0]
@@ -2330,20 +2267,7 @@ def _subtree_plan(store: Store, root: int) -> Any:
             """,
             (ids,),
         ).fetchall()
-        link_rows = conn.execute(
-            """
-            SELECT l.src_ref_id, b.ref_id, b.created_at, b.meta ? 'ask',
-                   EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                            WHERE rt.ref_id = b.ref_id AND t.namespace = 'OPEN'
-                              AND (t.value = 'ask-user' OR t.value LIKE 'ask-user:%%')),
-                   (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
-                     WHERE rt.ref_id = b.ref_id AND t.namespace = 'STATUS' LIMIT 1)
-              FROM links l JOIN refs b ON b.ref_id = l.dst_ref_id
-             WHERE l.relation = 'blocked-by' AND l.src_ref_id = ANY(%s)
-               AND b.retired_at IS NULL
-            """,
-            (ids,),
-        ).fetchall()
+        link_rows = todorows_tree.blockers_with_ask_and_status(conn, ref_ids=ids)
     nodes: dict[int, Any] = {}
     for ref_id, kind, parent_id, title, meta, created_at, prio, status in ref_rows:
         r, depth = placement[int(ref_id)]
@@ -2383,30 +2307,13 @@ def _terminal_root_ids(conn: Any) -> list[int]:
     """``plan:<n>`` roots (from open tags on live todos) whose own STATUS
     is terminal — ``_candidate_roots`` drops them, so the watchdog finds
     the non-terminal nodes they closed over here."""
-    values = conn.execute(
-        """
-        SELECT DISTINCT t.value
-          FROM ref_tags rt JOIN tags t USING (tag_id)
-          JOIN refs r ON r.ref_id = rt.ref_id
-         WHERE t.namespace = 'OPEN' AND t.value LIKE 'plan:%%'
-           AND r.kind = 'todo' AND r.retired_at IS NULL
-        """
-    ).fetchall()
+    values = todorows_queues.live_plan_tag_values(conn)
     ids = {int(v[5:]) for (v,) in values if str(v)[5:].isdigit()}
     if not ids:
         return []
-    rows = conn.execute(
-        """
-        SELECT r.ref_id FROM refs r
-         WHERE r.ref_id = ANY(%s) AND r.kind = 'todo' AND r.retired_at IS NULL
-           AND COALESCE(
-                 (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
-                   WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                 'open') = ANY(%s)
-         ORDER BY r.ref_id
-        """,
-        (sorted(ids), sorted(TERMINAL_TODO_STATUSES)),
-    ).fetchall()
+    rows = todorows_queues.terminal_todo_ids(
+        conn, ref_ids=sorted(ids), terminal_statuses=sorted(TERMINAL_TODO_STATUSES)
+    )
     return [int(r[0]) for r in rows]
 
 
@@ -2441,21 +2348,9 @@ def _heartbeat(store: Store, now: datetime, res: StallResult) -> None:
         last_pass = max((t for t in (job_at, pass_at) if t is not None), default=None)
         if last_pass is not None and now - last_pass <= TICK_SILENT_AFTER:
             return
-        rows = conn.execute(
-            """
-            SELECT r.ref_id FROM refs r
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND r.meta->>'job_type' = 'plan_dispatch'
-               AND r.meta ? 'schedule'
-               AND COALESCE(
-                     (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
-                       WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
-                       LIMIT 1),
-                     'open') <> ALL(%s)
-             ORDER BY r.ref_id LIMIT 1
-            """,
-            (sorted(TERMINAL_TODO_STATUSES),),
-        ).fetchall()
+        rows = todorows_queues.scheduled_dispatch_todo(
+            conn, terminal_statuses=sorted(TERMINAL_TODO_STATUSES)
+        )
     if not rows:
         note = "tick-silent: no live recurring plan_dispatch todo"
         note += (
@@ -2518,15 +2413,7 @@ def _terminal_root_stamps(conn: Any, roots: list[int]) -> dict[int, datetime]:
     long dead."""
     if not roots:
         return {}
-    rows = conn.execute(
-        """
-        SELECT rt.ref_id, max(rt.created_at)
-          FROM ref_tags rt JOIN tags t USING (tag_id)
-         WHERE rt.ref_id = ANY(%s) AND t.namespace = 'STATUS'
-         GROUP BY rt.ref_id
-        """,
-        (roots,),
-    ).fetchall()
+    rows = todorows_activity.latest_status_stamps(conn, ref_ids=roots)
     return {int(r): ts for r, ts in rows}
 
 
@@ -2925,24 +2812,7 @@ def _rescued_nodes(store: Store) -> list[tuple[int, str, Any]]:
     (``meta.rescue_for``) is judged through its node, never selected.
     The tag's ``ref_tags.created_at`` dates this rescue episode."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT DISTINCT ON (r.ref_id) r.ref_id, t.value, rt.created_at
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND t.namespace = 'OPEN' AND t.value LIKE 'rescue:%%'
-               AND NOT (r.meta ? 'rescue_for')
-               AND COALESCE(
-                     (SELECT s.value FROM ref_tags rs
-                        JOIN tags s ON s.tag_id = rs.tag_id
-                       WHERE rs.ref_id = r.ref_id AND s.namespace = 'STATUS'
-                       LIMIT 1),
-                     'open') IN ('open', 'doing')
-             ORDER BY r.ref_id, rt.created_at
-            """,
-        ).fetchall()
+        rows = todorows_queues.open_rescued_todos(conn)
     return [
         (int(ref_id), str(value)[len("rescue:") :], tag_at)
         for ref_id, value, tag_at in rows
@@ -2954,16 +2824,7 @@ def _rescued_gripes(store: Store) -> list[int]:
     diagnose nor ask them (``meta.ask.blocks`` takes a todo handle
     only); each is a note, left for the intake lane's own path."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'gripe' AND r.retired_at IS NULL
-               AND t.namespace = 'OPEN' AND t.value LIKE 'rescue:%%'
-             ORDER BY r.ref_id
-            """,
-        ).fetchall()
+        rows = todorows_queues.rescued_gripe_ids(conn)
     return [int(r[0]) for r in rows]
 
 
@@ -2977,39 +2838,12 @@ def _closed_rescued(
     can block the same node. The pass scan and locked recheck use the
     same provenance check.
     """
-    rows = conn.execute(
-        """
-            SELECT DISTINCT ON (r.ref_id) r.ref_id, t.value,
-                   array_agg(DISTINCT b.ref_id ORDER BY b.ref_id)
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-              JOIN links l ON l.src_ref_id = r.ref_id AND l.relation = 'blocked-by'
-              JOIN refs b ON b.ref_id = l.dst_ref_id
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND r.ref_id = COALESCE(%s, r.ref_id)
-               AND t.namespace = 'OPEN' AND t.value LIKE 'rescue:%%'
-               AND NOT (r.meta ? 'rescue_for')
-               AND COALESCE(
-                     (SELECT s.value FROM ref_tags rs
-                        JOIN tags s ON s.tag_id = rs.tag_id
-                       WHERE rs.ref_id = r.ref_id AND s.namespace = 'STATUS'
-                       LIMIT 1),
-                     'open') = ANY(%s)
-               AND b.kind = 'todo' AND b.retired_at IS NULL
-               AND l.src_chunk_id IS NULL AND l.dst_chunk_id IS NULL
-               AND b.meta->'ask'->>'blocks' = 'td' || r.ref_id
-               AND (b.meta ? 'rescue_cls'
-                    OR starts_with(b.title, 'td' || r.ref_id || ': in rescue ('))
-               AND COALESCE(
-                     (SELECT s.value FROM ref_tags rs JOIN tags s USING (tag_id)
-                       WHERE rs.ref_id = b.ref_id AND s.namespace = 'STATUS' LIMIT 1),
-                     'open') <> ALL(%s)
-             GROUP BY r.ref_id, t.value
-             ORDER BY r.ref_id, t.value
-            """,
-        (ref_id, sorted(TERMINAL_TODO_STATUSES), sorted(BLOCKER_TERMINAL_STATUSES)),
-    ).fetchall()
+    rows = todorows_queues.terminal_rescued_todos_with_open_asks(
+        conn,
+        ref_id=ref_id,
+        terminal_statuses=sorted(TERMINAL_TODO_STATUSES),
+        blocker_terminal_statuses=sorted(BLOCKER_TERMINAL_STATUSES),
+    )
     return [(int(rid), value[len("rescue:") :], asks) for rid, value, asks in rows]
 
 
@@ -3031,16 +2865,7 @@ def _rescued_hold(store: Store, n: Any) -> str | None:
         return f"refused dispatch — {refused}"
     with store.pool.connection() as conn:
         ids = [n.id, *_ancestor_ids(conn, n.id)]
-        paused = conn.execute(
-            """
-            SELECT 1 FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t USING (tag_id)
-             WHERE r.ref_id = ANY(%s) AND r.retired_at IS NULL
-               AND t.namespace = 'STATUS' AND t.value = 'paused' LIMIT 1
-            """,
-            (ids,),
-        ).fetchone()
+        paused = todorows_status.paused_record_marker(conn, ref_ids=ids)
     return "paused" if paused else None
 
 
@@ -3051,19 +2876,9 @@ def _episode_ask(conn: Any, ref_id: int, tag_at: Any) -> int | None:
     still tagged after its ask was answered is not asked again; the
     plan tick's ``_step_rearm`` clears the tag when the answer re-arms
     the node (td584381 S1a F1)."""
-    row = conn.execute(
-        """
-        SELECT b.ref_id FROM links l JOIN refs b ON b.ref_id = l.dst_ref_id
-         WHERE l.src_ref_id = %s AND l.relation = 'blocked-by'
-           AND b.retired_at IS NULL AND b.created_at >= %s
-           AND (b.meta ? 'ask' OR EXISTS (
-                 SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                  WHERE rt.ref_id = b.ref_id AND t.namespace = 'OPEN'
-                    AND (t.value = 'ask-user' OR t.value LIKE 'ask-user:%%')))
-         ORDER BY b.ref_id LIMIT 1
-        """,
-        (ref_id, tag_at),
-    ).fetchone()
+    row = todorows_tree.first_ask_blocker_created_since(
+        conn, ref_id=ref_id, since=tag_at
+    )
     return int(row[0]) if row else None
 
 
@@ -3074,25 +2889,9 @@ def _open_class_ask(conn: Any, ref_id: int, cls: str) -> int | None:
     per node and class (gr598110): a tick that finds it comments, never
     mints a second — the ``_episode_ask`` bound misses it only because
     a re-tag moved ``tag_at``."""
-    rows = conn.execute(
-        """
-        SELECT b.ref_id, b.title, b.meta->>'rescue_cls'
-          FROM links l JOIN refs b ON b.ref_id = l.dst_ref_id
-         WHERE l.src_ref_id = %s AND l.relation = 'blocked-by'
-           AND b.retired_at IS NULL
-           AND (b.meta ? 'ask' OR EXISTS (
-                 SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                  WHERE rt.ref_id = b.ref_id AND t.namespace = 'OPEN'
-                    AND (t.value = 'ask-user' OR t.value LIKE 'ask-user:%%')))
-           AND COALESCE(
-                 (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
-                   WHERE rt.ref_id = b.ref_id AND t.namespace = 'STATUS'
-                   LIMIT 1),
-                 'open') <> ALL(%s)
-         ORDER BY b.ref_id
-        """,
-        (ref_id, sorted(BLOCKER_TERMINAL_STATUSES)),
-    ).fetchall()
+    rows = todorows_tree.nonterminal_ask_blockers_with_class(
+        conn, ref_id=ref_id, terminal_statuses=sorted(BLOCKER_TERMINAL_STATUSES)
+    )
     for bid, title, rcls in rows:
         if rcls == cls or f"in rescue ({cls})" in str(title or ""):
             return int(bid)
@@ -3102,16 +2901,9 @@ def _open_class_ask(conn: Any, ref_id: int, cls: str) -> int | None:
 def _diagnose_task_id(conn: Any, ref_id: int, tag_at: Any) -> int | None:
     """The live todo minted to diagnose this node in this episode
     (``meta.rescue_for`` and minted at or after the tag), or ``None``."""
-    row = conn.execute(
-        """
-        SELECT r.ref_id FROM refs r
-         WHERE r.kind = 'todo' AND r.retired_at IS NULL
-           AND r.meta->>'rescue_for' = %s
-           AND r.created_at >= %s
-         ORDER BY r.ref_id DESC LIMIT 1
-        """,
-        (str(ref_id), tag_at),
-    ).fetchone()
+    row = todorows_data.latest_rescue_diagnosis_todo(
+        conn, rescue_for=str(ref_id), since=tag_at
+    )
     return int(row[0]) if row else None
 
 
@@ -3126,19 +2918,7 @@ def _terminal_ancestor(store: Store, ref_id: int) -> tuple[int, str] | None:
         ids = _ancestor_ids(conn, ref_id)
         if not ids:
             return None
-        rows = conn.execute(
-            """
-            SELECT r.ref_id,
-                   COALESCE(
-                     (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
-                       WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
-                       LIMIT 1),
-                     'open')
-              FROM refs r
-             WHERE r.ref_id = ANY(%s) AND r.retired_at IS NULL
-            """,
-            (ids,),
-        ).fetchall()
+        rows = todorows_status.live_record_statuses(conn, ref_ids=ids)
     status = {int(rid): str(v) for rid, v in rows}
     term: tuple[int, str] | None = None
     for aid in ids:
@@ -3154,24 +2934,9 @@ def _live_ask_blockers(conn: Any, ref_id: int) -> list[int]:
     """Live ask-shaped ``blocked-by`` targets on the node — the
     ``_episode_ask`` shape minus the episode bound: a watchdog close
     supersedes every pending ruling, not just this rescue's."""
-    rows = conn.execute(
-        """
-        SELECT b.ref_id FROM links l JOIN refs b ON b.ref_id = l.dst_ref_id
-         WHERE l.src_ref_id = %s AND l.relation = 'blocked-by'
-           AND b.retired_at IS NULL
-           AND (b.meta ? 'ask' OR EXISTS (
-                 SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                  WHERE rt.ref_id = b.ref_id AND t.namespace = 'OPEN'
-                    AND (t.value = 'ask-user' OR t.value LIKE 'ask-user:%%')))
-           AND COALESCE(
-                 (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
-                   WHERE rt.ref_id = b.ref_id AND t.namespace = 'STATUS'
-                   LIMIT 1),
-                 'open') <> ALL(%s)
-         ORDER BY b.ref_id
-        """,
-        (ref_id, sorted(BLOCKER_TERMINAL_STATUSES)),
-    ).fetchall()
+    rows = todorows_tree.nonterminal_ask_blocker_ids(
+        conn, ref_id=ref_id, terminal_statuses=sorted(BLOCKER_TERMINAL_STATUSES)
+    )
     return [int(r[0]) for r in rows]
 
 
@@ -3217,19 +2982,7 @@ def _sig_gripe_of(store: Store, ref_id: int) -> tuple[int, str, str] | None:
     ``related-to`` target carrying an open ``rescue-sig:`` tag — or
     ``None``."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            SELECT b.ref_id, b.title FROM links l
-              JOIN refs b ON b.ref_id = l.dst_ref_id
-              JOIN ref_tags rt ON rt.ref_id = b.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE l.src_ref_id = %s AND l.relation = 'related-to'
-               AND b.retired_at IS NULL AND b.kind = 'gripe'
-               AND t.namespace = 'OPEN' AND t.value LIKE 'rescue-sig:%%'
-             ORDER BY b.ref_id LIMIT 1
-            """,
-            (ref_id,),
-        ).fetchone()
+        row = todorows_tree.first_related_signature_gripe(conn, ref_id=ref_id)
     if row is None:
         return None
     gid, title = int(row[0]), str(row[1] or "")
@@ -3473,14 +3226,7 @@ def _review_episode_ended(conn: Connection, ref_id: int, cls: str, tag_at: Any) 
     """Lane failover can supersede a review episode while rescue judges it."""
     return (
         cls == "review"
-        and conn.execute(
-            """
-        SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-         WHERE rt.ref_id = %s AND rt.created_at = %s
-           AND t.namespace = 'OPEN' AND t.value = 'rescue:review'
-        """,
-            (ref_id, tag_at),
-        ).fetchone()
+        and todorows_tags.review_rescue_tag_at(conn, ref_id=ref_id, tag_at=tag_at)
         is None
     )
 
@@ -3542,10 +3288,7 @@ def _mint_diagnose(
             conn=conn,
         )
         # A parented put carries a default llm_tier; the pinned lane owns it.
-        conn.execute(
-            "UPDATE refs SET meta = meta - 'llm_tier' WHERE ref_id = %s",
-            (ref.id,),
-        )
+        todorows_data.drop_llm_tier(conn, ref_id=ref.id)
         store.add_tag(
             ref.id,
             Tag.closed("STATUS", "open"),

@@ -177,3 +177,22 @@ def live_todo_resolution(
         "AND kind = 'todo' AND retired_at IS NULL FOR UPDATE",
         (ref_id,),
     ).fetchone()
+
+
+def live_record_no_key_update_marker(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Lock and recheck a live record without blocking foreign-key checks."""
+    return conn.execute(
+        "SELECT 1 FROM refs WHERE ref_id = %s AND retired_at IS NULL FOR NO KEY UPDATE",
+        (ref_id,),
+    ).fetchone()
+
+
+def metadata(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Lock a record and read its metadata."""
+    return conn.execute(
+        "SELECT meta FROM refs WHERE ref_id = %s FOR UPDATE", (ref_id,)
+    ).fetchone()

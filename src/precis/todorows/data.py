@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from psycopg import Connection, Cursor
@@ -586,3 +587,129 @@ def open_chore_batch(
         """,
         (chore_kind,),
     ).fetchone()
+
+
+def latest_rescue_diagnosis_todo(
+    conn: Connection[Any] | Cursor[Any], *, rescue_for: str, since: datetime
+) -> tuple[Any, ...] | None:
+    """Read the latest live diagnosis todo for a node since the supplied time."""
+    return conn.execute(
+        """
+        SELECT r.ref_id FROM refs r
+         WHERE r.kind = 'todo' AND r.retired_at IS NULL
+           AND r.meta->>'rescue_for' = %s
+           AND r.created_at >= %s
+         ORDER BY r.ref_id DESC LIMIT 1
+        """,
+        (rescue_for, since),
+    ).fetchone()
+
+
+def drop_llm_tier(conn: Connection[Any] | Cursor[Any], *, ref_id: int) -> None:
+    """Remove a record's llm_tier metadata key."""
+    conn.execute(
+        "UPDATE refs SET meta = meta - 'llm_tier' WHERE ref_id = %s", (ref_id,)
+    )
+
+
+def nonterminal_todo_objects(
+    conn: Connection[Any] | Cursor[Any], *, meta_key: str, terminal_statuses: list[str]
+) -> list[tuple[Any, ...]]:
+    """Read nonterminal live todos carrying the supplied metadata object."""
+    return conn.execute(
+        """
+                SELECT r.ref_id, r.meta->%s, NULL FROM refs r
+                 WHERE r.kind = 'todo' AND r.retired_at IS NULL
+                   AND jsonb_typeof(r.meta->%s) = 'object'
+                   AND NOT EXISTS (SELECT 1 FROM ref_tags st
+                                     JOIN tags s ON s.tag_id = st.tag_id
+                                    WHERE st.ref_id = r.ref_id
+                                      AND s.namespace = 'STATUS'
+                                      AND s.value = ANY(%s))
+                """,
+        (meta_key, meta_key, terminal_statuses),
+    ).fetchall()
+
+
+def terminal_todo_objects_since(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    meta_key: str,
+    terminal_statuses: list[str],
+    since: datetime,
+) -> list[tuple[Any, ...]]:
+    """Read recently terminal live todos carrying the supplied metadata object."""
+    return conn.execute(
+        """
+                SELECT r.ref_id, r.meta->%s, st.created_at FROM refs r
+                  JOIN ref_tags st ON st.ref_id = r.ref_id
+                  JOIN tags s ON s.tag_id = st.tag_id
+                   AND s.namespace = 'STATUS' AND s.value = ANY(%s)
+                 WHERE r.kind = 'todo' AND r.retired_at IS NULL
+                   AND jsonb_typeof(r.meta->%s) = 'object'
+                   AND st.created_at > %s
+                """,
+        (meta_key, terminal_statuses, meta_key, since),
+    ).fetchall()
+
+
+def live_todo_judging_job(
+    conn: Connection[Any] | Cursor[Any], *, job_id: int
+) -> tuple[Any, ...] | None:
+    """Read a marker for a live todo judging the supplied job."""
+    return conn.execute(
+        "SELECT 1 FROM refs WHERE kind = 'todo' AND retired_at IS NULL "
+        "AND (meta->'judges'->>'job')::bigint = %s LIMIT 1",
+        (job_id,),
+    ).fetchone()
+
+
+def review_findings_for_build(
+    conn: Connection[Any] | Cursor[Any], *, review_build: str, landed_sha: str
+) -> list[tuple[Any, ...]]:
+    """Read gripe review findings recorded for a build and landed SHA."""
+    return conn.execute(
+        """
+            SELECT meta->>'review_finding'
+              FROM refs
+             WHERE kind = 'gripe' AND meta->>'review_build' = %s
+               AND meta->>'landed_sha' = %s
+            """,
+        (review_build, landed_sha),
+    ).fetchall()
+
+
+def generated_preland_reviewers(
+    conn: Connection[Any] | Cursor[Any], *, source_handle: str, preland_review_key: str
+) -> list[tuple[Any, ...]]:
+    """Read live pre-land reviewer todos generated from a source handle."""
+    return conn.execute(
+        """
+            SELECT ref_id FROM refs
+             WHERE kind = 'todo' AND retired_at IS NULL
+               AND meta->'generate'->>'role' = 'reviewer'
+               AND meta->'generate'->>'from' = %s
+               AND meta->%s = 'true'::jsonb
+            """,
+        (source_handle, preland_review_key),
+    ).fetchall()
+
+
+def release_test_ownership(
+    conn: Connection[Any] | Cursor[Any], *, tests_key: str, carried_key: str
+) -> list[tuple[Any, ...]]:
+    """Read release plans with reserved tests, carry receipts and status."""
+    return conn.execute(
+        """
+            SELECT r.meta->'release', r.meta->%s, r.meta->%s,
+                   (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
+                     WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1)
+              FROM refs r JOIN ref_tags rp ON rp.ref_id = r.ref_id
+              JOIN tags p ON p.tag_id = rp.tag_id
+             WHERE r.kind = 'todo' AND r.retired_at IS NULL
+               AND p.namespace = 'OPEN' AND p.value = 'release-pass'
+               AND r.meta->'release'->>'rN' IS NOT NULL
+             ORDER BY r.ref_id
+            """,
+        (tests_key, carried_key),
+    ).fetchall()

@@ -471,3 +471,61 @@ def tree_billed_cost(
             """,
         {"id": ref_id, "max_depth": max_depth},
     ).fetchone()
+
+
+def latest_status_stamp(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int]
+) -> tuple[Any, ...] | None:
+    """Read the newest STATUS tag timestamp among the supplied records."""
+    return conn.execute(
+        """
+            SELECT max(rt.created_at) FROM ref_tags rt
+              JOIN tags t USING (tag_id)
+             WHERE rt.ref_id = ANY(%s) AND t.namespace = 'STATUS'
+            """,
+        (ref_ids,),
+    ).fetchone()
+
+
+def latest_status_stamps(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int]
+) -> list[tuple[Any, ...]]:
+    """Read each supplied record's newest STATUS tag timestamp."""
+    return conn.execute(
+        """
+        SELECT rt.ref_id, max(rt.created_at)
+          FROM ref_tags rt JOIN tags t USING (tag_id)
+         WHERE rt.ref_id = ANY(%s) AND t.namespace = 'STATUS'
+         GROUP BY rt.ref_id
+        """,
+        (ref_ids,),
+    ).fetchall()
+
+
+def nightly_test_gripe_report_times(
+    conn: Connection[Any] | Cursor[Any], *, test_gripe_sql: str, root: int | None
+) -> list[tuple[Any, ...]]:
+    """Read matching nightly test gripes and their newest report times."""
+    return conn.execute(
+        f"""
+            SELECT r.ref_id, r.meta->'ci'->>'sig', GREATEST(r.created_at,
+                   (SELECT MAX(c.created_at) FROM chunks c WHERE c.ref_id = r.ref_id
+                      AND c.chunk_kind = 'gripe_comment' AND c.text LIKE 'seen again:%%'))
+              FROM refs r
+             WHERE r.kind = 'gripe' AND r.retired_at IS NULL AND ({test_gripe_sql})
+               AND (%s::bigint IS NULL OR EXISTS (
+                    SELECT 1 FROM links l WHERE l.src_ref_id = %s
+                      AND l.dst_ref_id = r.ref_id AND l.relation = 'related-to'
+                      AND 1 = (SELECT count(*) FROM links other
+                               JOIN refs source ON source.ref_id = other.dst_ref_id
+                               WHERE other.src_ref_id = l.src_ref_id
+                                 AND other.relation = 'related-to'
+                                 AND source.kind IN ('gripe', 'todo')
+                                 AND source.retired_at IS NULL)))
+               AND NOT EXISTS (
+                   SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
+                    WHERE rt.ref_id = r.ref_id AND t.namespace IN ('OPEN', 'FLAG')
+                      AND t.value = 'hold:no-autoclose')
+            """,
+        (root, root),
+    ).fetchall()

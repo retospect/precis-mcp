@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from psycopg import Connection, Cursor
@@ -305,3 +306,75 @@ def open_and_status_pairs(
         "WHERE rt.ref_id = %s AND t.namespace IN ('OPEN', 'STATUS')",
         (ref_id,),
     ).fetchall()
+
+
+def live_gripe_with_signature(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    signature_tag: str,
+    terminal_statuses: list[str],
+) -> tuple[Any, ...] | None:
+    """Read the first live nonterminal gripe carrying a signature tag."""
+    return conn.execute(
+        """
+        SELECT g.ref_id FROM refs g
+         WHERE g.kind = 'gripe' AND g.retired_at IS NULL
+           AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                        WHERE rt.ref_id = g.ref_id AND t.namespace = 'OPEN'
+                          AND t.value = %s)
+           AND COALESCE(
+                 (SELECT s.value FROM ref_tags rs
+                    JOIN tags s ON s.tag_id = rs.tag_id
+                   WHERE rs.ref_id = g.ref_id AND s.namespace = 'STATUS'
+                   LIMIT 1),
+                 'open') <> ALL(%s)
+         ORDER BY g.ref_id LIMIT 1
+        """,
+        (signature_tag, terminal_statuses),
+    ).fetchone()
+
+
+def latest_unexpired_claim(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, now: datetime
+) -> tuple[Any, ...] | None:
+    """Read the claim tag with the latest expiry after the supplied time."""
+    return conn.execute(
+        """
+            SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
+             WHERE rt.ref_id = %s AND t.namespace = 'OPEN'
+               AND t.value LIKE 'claimed-by:%%'
+               AND rt.expires_at IS NOT NULL AND rt.expires_at > %s
+             ORDER BY rt.expires_at DESC LIMIT 1
+            """,
+        (ref_id, now),
+    ).fetchone()
+
+
+def review_rescue_tag_at(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, tag_at: datetime
+) -> tuple[Any, ...] | None:
+    """Read a marker for the review rescue tag at its supplied creation time."""
+    return conn.execute(
+        """
+        SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
+         WHERE rt.ref_id = %s AND rt.created_at = %s
+           AND t.namespace = 'OPEN' AND t.value = 'rescue:review'
+        """,
+        (ref_id, tag_at),
+    ).fetchone()
+
+
+#: This run's 1-based attempt ordinal: one open ``attempt:<n>`` tag
+#: stands per prior burned attempt, so the current run is max(n) + 1.
+def next_attempt(
+    conn: Connection[Any] | Cursor[Any], *, todo_id: int
+) -> tuple[Any, ...] | None:
+    """Read the next attempt ordinal from a todo's open attempt tags."""
+    return conn.execute(
+        """
+SELECT COALESCE(max(substring(t.value from 'attempt:(\\d+)')::int), 0) + 1
+  FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+ WHERE rt.ref_id = %s AND t.namespace = 'OPEN' AND t.value ~ '^attempt:\\d+$'
+""",
+        (todo_id,),
+    ).fetchone()

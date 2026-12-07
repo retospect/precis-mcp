@@ -9,6 +9,9 @@ from typing import TYPE_CHECKING, Any
 from precis import settings
 from precis.plans import release
 from precis.todo import TERMINAL_TODO_STATUSES
+from precis.todorows import activity as todorows_activity
+from precis.todorows import data as todorows_data
+from precis.todorows import locks as todorows_locks
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -35,9 +38,7 @@ def note_failures(
 
     root = release.plan_root(store, todo_id)
     with store.atomic() as conn:
-        row = conn.execute(
-            "SELECT meta FROM refs WHERE ref_id = %s FOR UPDATE", (root,)
-        ).fetchone()
+        row = todorows_locks.metadata(conn, ref_id=root)
         if not row or (row[0].get("release") or {}).get("rN") != rn:
             return
         previous = row[0].get(TESTS_KEY) or {}
@@ -113,20 +114,9 @@ class Ownership:
 def ownership(store: Store) -> Ownership:
     """Read active reservations and durable receipts together, across restarts."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.meta->'release', r.meta->%s, r.meta->%s,
-                   (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
-                     WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1)
-              FROM refs r JOIN ref_tags rp ON rp.ref_id = r.ref_id
-              JOIN tags p ON p.tag_id = rp.tag_id
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND p.namespace = 'OPEN' AND p.value = 'release-pass'
-               AND r.meta->'release'->>'rN' IS NOT NULL
-             ORDER BY r.ref_id
-            """,
-            (TESTS_KEY, CARRIED_KEY),
-        ).fetchall()
+        rows = todorows_data.release_test_ownership(
+            conn, tests_key=TESTS_KEY, carried_key=CARRIED_KEY
+        )
     state = Ownership(False, set(), {})
     for rel, tests, receipt, status in rows:
         if receipt and receipt["rN"] == rel["rN"]:
@@ -162,29 +152,9 @@ def _gripes(
 ) -> list[tuple[int, str, datetime]]:
     """The latest report time prevents an old carry closing a fresh regression."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT r.ref_id, r.meta->'ci'->>'sig', GREATEST(r.created_at,
-                   (SELECT MAX(c.created_at) FROM chunks c WHERE c.ref_id = r.ref_id
-                      AND c.chunk_kind = 'gripe_comment' AND c.text LIKE 'seen again:%%'))
-              FROM refs r
-             WHERE r.kind = 'gripe' AND r.retired_at IS NULL AND ({TEST_GRIPE_SQL})
-               AND (%s::bigint IS NULL OR EXISTS (
-                    SELECT 1 FROM links l WHERE l.src_ref_id = %s
-                      AND l.dst_ref_id = r.ref_id AND l.relation = 'related-to'
-                      AND 1 = (SELECT count(*) FROM links other
-                               JOIN refs source ON source.ref_id = other.dst_ref_id
-                               WHERE other.src_ref_id = l.src_ref_id
-                                 AND other.relation = 'related-to'
-                                 AND source.kind IN ('gripe', 'todo')
-                                 AND source.retired_at IS NULL)))
-               AND NOT EXISTS (
-                   SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                    WHERE rt.ref_id = r.ref_id AND t.namespace IN ('OPEN', 'FLAG')
-                      AND t.value = 'hold:no-autoclose')
-            """,
-            (root, root),
-        ).fetchall()
+        rows = todorows_activity.nightly_test_gripe_report_times(
+            conn, test_gripe_sql=TEST_GRIPE_SQL, root=root
+        )
     return [(int(gid), sig, at) for gid, sig, at in rows]
 
 

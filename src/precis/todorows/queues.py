@@ -1380,3 +1380,263 @@ def routed_coordinator_terminal_asks(
             """,
         (terminal_statuses, coordinator_tag, routed_tag, terminal_tags),
     ).fetchall()
+
+
+def live_plan_tag_values(conn: Connection[Any] | Cursor[Any]) -> list[tuple[Any, ...]]:
+    """Read distinct plan tag values on live todos."""
+    return conn.execute(
+        """
+        SELECT DISTINCT t.value
+          FROM ref_tags rt JOIN tags t USING (tag_id)
+          JOIN refs r ON r.ref_id = rt.ref_id
+         WHERE t.namespace = 'OPEN' AND t.value LIKE 'plan:%%'
+           AND r.kind = 'todo' AND r.retired_at IS NULL
+        """
+    ).fetchall()
+
+
+def scheduled_dispatch_todo(
+    conn: Connection[Any] | Cursor[Any], *, terminal_statuses: list[str]
+) -> list[tuple[Any, ...]]:
+    """Read the first live nonterminal scheduled plan dispatcher todo."""
+    return conn.execute(
+        """
+            SELECT r.ref_id FROM refs r
+             WHERE r.kind = 'todo' AND r.retired_at IS NULL
+               AND r.meta->>'job_type' = 'plan_dispatch'
+               AND r.meta ? 'schedule'
+               AND COALESCE(
+                     (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
+                       WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
+                       LIMIT 1),
+                     'open') <> ALL(%s)
+             ORDER BY r.ref_id LIMIT 1
+            """,
+        (terminal_statuses,),
+    ).fetchall()
+
+
+def open_rescued_todos(conn: Connection[Any] | Cursor[Any]) -> list[tuple[Any, ...]]:
+    """Read each open rescued todo's first rescue tag and timestamp."""
+    return conn.execute(
+        """
+            SELECT DISTINCT ON (r.ref_id) r.ref_id, t.value, rt.created_at
+              FROM refs r
+              JOIN ref_tags rt ON rt.ref_id = r.ref_id
+              JOIN tags t ON t.tag_id = rt.tag_id
+             WHERE r.kind = 'todo' AND r.retired_at IS NULL
+               AND t.namespace = 'OPEN' AND t.value LIKE 'rescue:%%'
+               AND NOT (r.meta ? 'rescue_for')
+               AND COALESCE(
+                     (SELECT s.value FROM ref_tags rs
+                        JOIN tags s ON s.tag_id = rs.tag_id
+                       WHERE rs.ref_id = r.ref_id AND s.namespace = 'STATUS'
+                       LIMIT 1),
+                     'open') IN ('open', 'doing')
+             ORDER BY r.ref_id, rt.created_at
+            """
+    ).fetchall()
+
+
+def rescued_gripe_ids(conn: Connection[Any] | Cursor[Any]) -> list[tuple[Any, ...]]:
+    """Read live gripe ids carrying a rescue tag in id order."""
+    return conn.execute(
+        """
+            SELECT r.ref_id FROM refs r
+              JOIN ref_tags rt ON rt.ref_id = r.ref_id
+              JOIN tags t ON t.tag_id = rt.tag_id
+             WHERE r.kind = 'gripe' AND r.retired_at IS NULL
+               AND t.namespace = 'OPEN' AND t.value LIKE 'rescue:%%'
+             ORDER BY r.ref_id
+            """
+    ).fetchall()
+
+
+def terminal_rescued_todos_with_open_asks(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    ref_id: int | None,
+    terminal_statuses: list[str],
+    blocker_terminal_statuses: list[str],
+) -> list[tuple[Any, ...]]:
+    """Read terminal rescued todos and their open rescue ask ids."""
+    return conn.execute(
+        """
+            SELECT DISTINCT ON (r.ref_id) r.ref_id, t.value,
+                   array_agg(DISTINCT b.ref_id ORDER BY b.ref_id)
+              FROM refs r
+              JOIN ref_tags rt ON rt.ref_id = r.ref_id
+              JOIN tags t ON t.tag_id = rt.tag_id
+              JOIN links l ON l.src_ref_id = r.ref_id AND l.relation = 'blocked-by'
+              JOIN refs b ON b.ref_id = l.dst_ref_id
+             WHERE r.kind = 'todo' AND r.retired_at IS NULL
+               AND r.ref_id = COALESCE(%s, r.ref_id)
+               AND t.namespace = 'OPEN' AND t.value LIKE 'rescue:%%'
+               AND NOT (r.meta ? 'rescue_for')
+               AND COALESCE(
+                     (SELECT s.value FROM ref_tags rs
+                        JOIN tags s ON s.tag_id = rs.tag_id
+                       WHERE rs.ref_id = r.ref_id AND s.namespace = 'STATUS'
+                       LIMIT 1),
+                     'open') = ANY(%s)
+               AND b.kind = 'todo' AND b.retired_at IS NULL
+               AND l.src_chunk_id IS NULL AND l.dst_chunk_id IS NULL
+               AND b.meta->'ask'->>'blocks' = 'td' || r.ref_id
+               AND (b.meta ? 'rescue_cls'
+                    OR starts_with(b.title, 'td' || r.ref_id || ': in rescue ('))
+               AND COALESCE(
+                     (SELECT s.value FROM ref_tags rs JOIN tags s USING (tag_id)
+                       WHERE rs.ref_id = b.ref_id AND s.namespace = 'STATUS' LIMIT 1),
+                     'open') <> ALL(%s)
+             GROUP BY r.ref_id, t.value
+             ORDER BY r.ref_id, t.value
+            """,
+        (ref_id, terminal_statuses, blocker_terminal_statuses),
+    ).fetchall()
+
+
+def plan_root_candidates(conn: Connection[Any] | Cursor[Any]) -> list[tuple[Any, ...]]:
+    """Read live plan-root candidates with metadata, status and root flags."""
+    return conn.execute(
+        """
+            SELECT r.ref_id, r.meta,
+                   COALESCE(
+                     (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
+                       WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
+                       LIMIT 1),
+                     'open'),
+                   EXISTS (
+                     SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
+                      WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
+                        AND t.value = 'plan:' || r.ref_id
+                   )
+              FROM refs r
+             WHERE r.kind = 'todo' AND r.retired_at IS NULL
+               AND (EXISTS (
+                     SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
+                      WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
+                        AND t.value = 'plan:' || r.ref_id)
+                    OR r.meta ?| array['gate','loop','generate','auto_close'])
+            """
+    ).fetchall()
+
+
+def settled_plans_with_closed_review_targets(
+    conn: Connection[Any] | Cursor[Any], *, source: str
+) -> list[tuple[Any, ...]]:
+    """Read settled plan roots with system-closed review targets."""
+    return conn.execute(
+        """
+            SELECT DISTINCT root.ref_id, status.created_at
+              FROM ref_tags status JOIN tags done USING (tag_id)
+              JOIN refs root ON root.ref_id = status.ref_id
+              JOIN tags p ON p.namespace = 'OPEN' AND p.value = 'plan:' || root.ref_id
+              JOIN ref_tags member ON member.tag_id = p.tag_id
+             WHERE done.namespace = 'STATUS' AND done.value = 'done'
+               AND status.set_by = 'system' AND root.kind = 'todo'
+               AND root.retired_at IS NULL
+               AND EXISTS (
+                   SELECT 1 FROM ref_events e WHERE e.ref_id = root.ref_id
+                     AND e.source = %s AND e.event = 'status:done'
+                     AND (
+                         (e.payload->>'subtree_settled' = 'true' AND e.ts = status.created_at)
+                         OR (e.payload IS NULL AND e.ts > status.created_at
+                             AND e.ts < status.created_at + interval '1 second')
+                     )
+               )
+               AND EXISTS (
+                   SELECT 1 FROM ref_tags closed JOIN tags t USING (tag_id)
+                   JOIN chunks c ON c.ref_id = closed.ref_id
+                    WHERE closed.ref_id = member.ref_id AND closed.set_by = 'system'
+                      AND t.namespace = 'STATUS' AND t.value = 'won''t-do'
+                      AND c.chunk_kind = 'todo_comment'
+                      AND c.text LIKE 'plan_dispatch: review target %%'
+                      AND closed.created_at <= status.created_at
+               )
+             ORDER BY root.ref_id, status.created_at
+            """,
+        (source,),
+    ).fetchall()
+
+
+def pending_sha_gates(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    todo_id: int,
+    plan_tag: str,
+    pending_sha: str,
+) -> list[tuple[Any, ...]]:
+    """Read live pending SHA gates in a plan and whether they depend on the todo."""
+    return conn.execute(
+        """
+            SELECT r.ref_id,
+                   EXISTS (SELECT 1 FROM links l
+                            WHERE l.src_ref_id = r.ref_id AND l.dst_ref_id = %s
+                              AND l.relation = 'blocked-by')
+              FROM refs r
+              JOIN ref_tags rt ON rt.ref_id = r.ref_id
+              JOIN tags t USING (tag_id)
+             WHERE r.kind = 'todo' AND r.retired_at IS NULL
+               AND t.namespace = 'OPEN' AND t.value = %s
+               AND r.meta->'gate'->>'kind' = 'sha-in-prod'
+               AND r.meta->'gate'->'args'->>'sha' = %s
+             ORDER BY r.ref_id
+            """,
+        (todo_id, plan_tag, pending_sha),
+    ).fetchall()
+
+
+def plan_metadata_candidates(
+    conn: Connection[Any] | Cursor[Any],
+) -> list[tuple[Any, ...]]:
+    """Read live todos with gate, loop, generator or auto-close metadata."""
+    return conn.execute(
+        """
+        SELECT ref_id, meta FROM refs
+         WHERE kind = 'todo' AND retired_at IS NULL
+           AND meta ?| array['gate', 'loop', 'generate', 'auto_close']
+        """
+    ).fetchall()
+
+
+def nonterminal_todo_ids(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    ref_ids: list[int],
+    terminal_statuses: list[str],
+) -> list[tuple[Any, ...]]:
+    """Read live nonterminal todo ids in id order."""
+    return conn.execute(
+        """
+        SELECT r.ref_id FROM refs r
+         WHERE r.ref_id = ANY(%s) AND r.kind = 'todo' AND r.retired_at IS NULL
+           AND COALESCE(
+                 (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
+                   WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
+                 'open'
+               ) <> ALL(%s)
+         ORDER BY r.ref_id
+        """,
+        (ref_ids, terminal_statuses),
+    ).fetchall()
+
+
+def terminal_todo_ids(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    ref_ids: list[int],
+    terminal_statuses: list[str],
+) -> list[tuple[Any, ...]]:
+    """Read live terminal todo ids in id order."""
+    return conn.execute(
+        """
+        SELECT r.ref_id FROM refs r
+         WHERE r.ref_id = ANY(%s) AND r.kind = 'todo' AND r.retired_at IS NULL
+           AND COALESCE(
+                 (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
+                   WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
+                 'open') = ANY(%s)
+         ORDER BY r.ref_id
+        """,
+        (ref_ids, terminal_statuses),
+    ).fetchall()
