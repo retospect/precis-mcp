@@ -61,7 +61,7 @@ def test_switch_refuses_to_turn_on_while_a_stand_in_is_open(
 def test_the_open_stand_ins_are_the_listed_ones() -> None:
     # Each entry leaves in the run that replaces its stand-in; this list
     # changes with it, so the switch cannot open by an entry going missing.
-    assert set(jobapi.SWITCH_BLOCKERS) == {"build_holds"}
+    assert jobapi.SWITCH_BLOCKERS == {}
 
 
 @pytest.mark.db

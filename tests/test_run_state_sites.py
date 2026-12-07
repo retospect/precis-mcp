@@ -26,7 +26,7 @@ def _status_call_count(source: str) -> int:
 _COUNTS = {
     "src/precis/workers/asks_triage.py": 1,
     "src/precis/workers/chase.py": 12,
-    "src/precis/workers/executors/_common.py": 2,
+    "src/precis/workers/executors/_common.py": 1,
     "src/precis/workers/executors/claude_docker.py": 2,
     "src/precis/workers/executors/claude_inproc.py": 5,
     "src/precis/workers/executors/coordinator.py": 1,

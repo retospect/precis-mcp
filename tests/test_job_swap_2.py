@@ -70,7 +70,6 @@ def _forbid(*args: Any, **kwargs: Any) -> Any:
 def no_legacy(monkeypatch: pytest.MonkeyPatch) -> None:
     for module, name in (
         (common, "lane_seconds_in_window"),
-        (common, "build_overlap_holds"),
         (common._footprint_admission, "predicted_rss_mb"),
         (job_inproc, "_poison_guard"),
         (claude_inproc, "_poison_guard"),

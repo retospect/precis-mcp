@@ -66,4 +66,15 @@ not an arbitrary content field. Native execution lanes come from run scratch
 data; the fair-share key is a task class, not an execution lane. Core audit
 events, comment attribution, tag
 creators and clocks follow Content's own write contract.
+
+Worker claims reuse the tick's started-slice and overlap projections on the
+claim connection, together with the queued builds' plan and sequencing holds.
+``claim`` follows raw parents through retired records for the plain ancestor
+and source-hold projections, matching their old SQL. Gripe sources require their
+own core gate. Source holds read related-to from
+either end: core's related-to has no direction (the listed difference). Job events
+and scratch metadata use job.run; gripe rollback uses the gripe writer.
+Direct job STATUS writes and unmapped chunk kinds refuse at the write.
+A freed lane's oldest parked waiter is marked lane_woken and requeued at
+once, where the old update pulled its timer forward for the wake runner.
 """

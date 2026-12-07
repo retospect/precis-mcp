@@ -47,9 +47,7 @@ RUN_COLUMN_KEYS: Mapping[str, str] = {
 #: Parts of the switch-on path that still give a stand-in answer which changes
 #: who is claimed, each mapped to what replaces it. The switch refuses to
 #: turn on while one is open; an entry leaves when its replacement lands.
-SWITCH_BLOCKERS: dict[str, str] = {
-    "build_holds": "the factory's started slices read from job.run",
-}
+SWITCH_BLOCKERS: dict[str, str] = {}
 
 
 def on_run() -> bool:

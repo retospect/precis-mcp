@@ -93,7 +93,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from precis import jobapi
+from precis import jobapi, jobrun
 from precis.jobrows import held as jobrow_held
 from precis.jobrows import transition as jobrow_transition
 from precis.todocore import read as todocore_read
@@ -884,6 +884,11 @@ def freed_lane(conn: Any, ref_id: int) -> str | None:
     Read BEFORE the job's terminal ``STATUS`` write: a job already terminal
     holds no slot, so a second terminal write on it frees nothing and must
     not wake a second waiter (gr611299)."""
+    if jobapi.on_run():
+        run = jobapi.get(conn, ref_id)
+        if run is None or run.job_type != RUN_SLICE or run.state in _TERMINAL_STATUSES:
+            return None
+        return execution_lane(run)
     row = jobrow_held.freed_lane(
         conn,
         job_id=ref_id,
@@ -909,6 +914,46 @@ def wake_lane_waiter(conn: Any, lane: str, now: datetime | None = None) -> int |
     ``ts <= now`` and is not picked again. Returns the woken job's ref id,
     or ``None`` when nothing is parked for the lane. Caller commits."""
     ts = int((now or datetime.now(UTC)).timestamp())
+    if jobapi.on_run():
+
+        def matches(run: jobapi.Run) -> bool:
+            wake = run.wake or {}
+            payload = wake.get("payload") or {}
+            waiting = (run.data or {}).get("lane_wait")
+            names_lane = (
+                lane in waiting
+                if isinstance(waiting, (list, dict))
+                else waiting == lane
+            )
+            timer = payload.get("ts")
+            return (
+                run.job_type == RUN_SLICE
+                and run.state == "waiting_time"
+                and wake.get("kind") == "at_time"
+                and names_lane
+                and str(payload.get("why") or "").startswith(LANE_PARK_WHY)
+                and timer is not None
+                and int(str(timer)) > ts
+            )
+
+        for run in jobapi.runs(
+            conn,
+            jobapi.Where(
+                job_type=RUN_SLICE, states=("waiting_time",), wake_kind="at_time"
+            ),
+            order="oldest",
+        ):
+            if not matches(run):
+                continue
+            held = jobapi.try_hold(conn, run.id)
+            if held is not None and matches(held):
+                # job.run has no writer that only advances a waiting timer:
+                # requeue the waiter now (the wake runner's next pass would
+                # have) and mark the early wake as the old update did.
+                jobrun.data_put(conn, held.id, {"lane_woken": True})
+                jobrun.wake(conn, held.id)
+                return held.id
+        return None
     row = jobrow_transition.wake_lane_waiter(
         conn, now=ts, job_type=RUN_SLICE, lane=lane, why_pattern=f"{LANE_PARK_WHY}%"
     )

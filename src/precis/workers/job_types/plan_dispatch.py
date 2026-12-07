@@ -2162,7 +2162,7 @@ class _Writer:
             return
         if todocore_read.on_core("todo"):
             with self.store.pool.connection() as conn, conn.transaction():
-                todocore_write.set_status(
+                todocore_write.put_status(
                     todocore_read.reader(conn),
                     n.id,
                     value,
@@ -2499,7 +2499,7 @@ def _close_gate(
                 store.stamp_ref_meta(n.id, {"gate_result": gate_result}, conn=conn)
         if todocore_read.on_core("todo"):
             with _core_write(store, conn=conn) as core:
-                todocore_write.set_status(core, n.id, "done", connection=conn)
+                todocore_write.put_status(core, n.id, "done", connection=conn)
         else:
             store.add_tag(
                 n.id,
@@ -2579,7 +2579,7 @@ def _close_node_status(
         _comment_on(store, conn, n.id, text)
         if todocore_read.on_core("todo"):
             with _core_write(store, conn=conn) as core:
-                todocore_write.set_status(core, n.id, value, connection=conn)
+                todocore_write.put_status(core, n.id, value, connection=conn)
         else:
             store.add_tag(
                 n.id,
@@ -4076,7 +4076,7 @@ def _reset_gates(
             if status == "done":
                 if todocore_read.on_core("todo"):
                     with _core_write(w.store, conn=conn) as core:
-                        todocore_write.set_status(core, g.id, "open", connection=conn)
+                        todocore_write.put_status(core, g.id, "open", connection=conn)
                 else:
                     w.store.add_tag(
                         g.id,
@@ -6661,7 +6661,7 @@ def _close_brief_node(
         with store.pool.connection() as conn, conn.transaction():
             core = todocore_read.reader(conn)
             core.tag(n.id, remove=[todocore_write.open_tag_name(v) for v in claims])
-            todocore_write.set_status(core, n.id, "done", connection=conn)
+            todocore_write.put_status(core, n.id, "done", connection=conn)
             todocore_write.stamp(core, n.id, {_BRIEF_READ_KEY: record})
         n.status = "done"
         for value in claims:
@@ -10737,7 +10737,7 @@ def _close_host_gap_ask(
         )
     if todocore_read.on_core("todo"):
         with w.store.pool.connection() as conn, conn.transaction():
-            todocore_write.set_status(
+            todocore_write.put_status(
                 todocore_read.reader(conn), ask_id, status, connection=conn, event=False
             )
     else:
@@ -14952,7 +14952,7 @@ def _step_pin_image_ask(
                     w.comment_id(ask_id, text)
                     if todocore_read.on_core("todo"):
                         with w.store.pool.connection() as conn, conn.transaction():
-                            todocore_write.set_status(
+                            todocore_write.put_status(
                                 todocore_read.reader(conn),
                                 ask_id,
                                 "done",

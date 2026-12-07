@@ -55,10 +55,14 @@ def _run_tags(
         if tag.record not in live:
             continue
         value = tag.value
-        if any(
-            value.startswith(pattern) if pattern.endswith(":") else value == pattern
-            for pattern in _DOABLE_EXCLUSION_TAGS
-        ) or (value.startswith("claimed-by:") and tag.expires_at is not None):
+        if (
+            value == "child-failed"
+            or any(
+                value.startswith(pattern) if pattern.endswith(":") else value == pattern
+                for pattern in _DOABLE_EXCLUSION_TAGS
+            )
+            or (value.startswith("claimed-by:") and tag.expires_at is not None)
+        ):
             tags[tag.record].add(value)
     return tags, terminal
 

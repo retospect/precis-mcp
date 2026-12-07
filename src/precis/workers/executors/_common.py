@@ -62,6 +62,9 @@ from precis.store._todo_sql import (
 )
 from precis.store.types import ChunkInsert, Tag
 from precis.todo import TERMINAL_TODO_STATUSES, blocker_terminal_sql
+from precis.todocore import claim as todocore_claim
+from precis.todocore import read as todocore_read
+from precis.todocore import write as todocore_write
 from precis.todorows import body as todorow_body
 from precis.todorows import status as todorow_status
 from precis.todorows import tags as todorow_tags
@@ -953,6 +956,10 @@ def lane_seconds_in_window(
     yielded/reclaimed row keeps its first ``started_at``, so its queued gap
     reads as service — a small over-credit that errs toward the lane that
     already held the host."""
+    if jobapi.on_run():
+        from precis import jobrun
+
+        return jobrun.lane_seconds(conn, executor, host, timedelta(seconds=window_s))
     key = _LANE_KEY_SQL.format(a="r2")
     rows = jobrow_history.lane_seconds_in_window(
         conn,
@@ -1413,6 +1420,34 @@ def parent_pause_gaps(conn: Connection) -> dict[int, frozenset[str]]:
     so the alert fires exactly when (and only when) the claim gate
     blocks; a terminal parent's stale tags appear in no value, and
     neither does the wait a job itself resolves (gr738684)."""
+    if jobapi.on_run():
+        from precis.store._todo_sql import SERVES_PARENT_WAIT_KEY
+        from precis.workers import claim_pause
+
+        runs = [
+            run
+            for executor in PARENT_GATED_EXECUTORS
+            for run in jobapi.runs(
+                conn, jobapi.Where(executor=executor, states=CLAIMABLE)
+            )
+        ]
+        tags, terminal = claim_pause._run_tags(conn, runs)
+        return {
+            run.id: frozenset(held)
+            for run in runs
+            if run.parent is not None
+            and run.parent not in terminal
+            and (
+                held := {
+                    tag
+                    for tag in tags.get(run.parent, set())
+                    if not (
+                        tag.startswith("waiting-for:")
+                        and tag == (run.data or {}).get(SERVES_PARENT_WAIT_KEY)
+                    )
+                }
+            )
+        }
     rows = jobrow_live.parent_pause_gaps(
         conn,
         executors=list(PARENT_GATED_EXECUTORS),
@@ -1626,6 +1661,7 @@ def release_job_reservation(conn: Connection, ref_id: int) -> None:
     it held a reservation still gives its slots back.
     """
     if jobapi.on_run():
+        # job.run's own transitions (state_runs) refund the reservation.
         return
     row = jobrow_held.reservation_meta(conn, job_id=ref_id)
     reserved = row[0] if row and row[0] else None
@@ -1716,9 +1752,18 @@ def _queued_build_plan(
         ]
     if not parent_ids:
         return None, set()
-    ancestors = {
-        int(r[0]) for r in todorow_tree.ancestor_ids_of(conn, ref_ids=parent_ids)
-    }
+    if todocore_read.on_core("todo"):
+        ancestors = {
+            row.id
+            for chain in todocore_claim.ancestors(
+                todocore_read.reader(conn), parent_ids
+            ).values()
+            for row in chain
+        }
+    else:
+        ancestors = {
+            int(r[0]) for r in todorow_tree.ancestor_ids_of(conn, ref_ids=parent_ids)
+        }
     roots = [r for r in pd._candidate_roots(conn) if r in ancestors]
     if not roots:
         return None, set(parent_ids)
@@ -1775,6 +1820,17 @@ def _blocked_parents_sql(conn: Connection, parent_ids: list[int]) -> set[int]:
     land-held nuance needs the plan model, so it is the fallback only)."""
     if not parent_ids:
         return set()
+    if todocore_read.on_core("todo"):
+        from precis.todo import BLOCKER_TERMINAL_STATUSES
+
+        return {
+            row[0]
+            for row in todocore_claim.blocked_origins(
+                todocore_read.reader(conn),
+                parent_ids,
+                terminal=BLOCKER_TERMINAL_STATUSES,
+            )
+        }
     rows = todorow_tree.origins_with_nonterminal_ancestor_blockers(
         conn, ref_ids=parent_ids, blocker_terminal_sql=blocker_terminal_sql()
     )
@@ -1791,9 +1847,19 @@ def source_gripe_holds(conn: Connection, parent_ids: list[int]) -> dict[int, str
     every ancestor (gr656970 review)."""
     if not parent_ids:
         return {}
-    rows = todorow_tree.ancestor_source_gripe_blockers(
-        conn, ref_ids=parent_ids, blocker_terminal_sql=blocker_terminal_sql()
-    )
+    if todocore_read.on_core("todo"):
+        from precis.todo import BLOCKER_TERMINAL_STATUSES
+
+        rows = todocore_claim.source_gripes(
+            todocore_read.reader(conn),
+            parent_ids,
+            terminal=BLOCKER_TERMINAL_STATUSES,
+            gripe_core=todocore_read.on_core("gripe"),
+        )
+    else:
+        rows = todorow_tree.ancestor_source_gripe_blockers(
+            conn, ref_ids=parent_ids, blocker_terminal_sql=blocker_terminal_sql()
+        )
     return {
         int(parent): (
             f"source gripe gr{source} is blocked-by "
@@ -1833,16 +1899,29 @@ def source_todo_holds(
     )
     from precis.workers.gripe_dispatch import _TERMINAL_STATUSES, HOLD_TAGS
 
-    rows = todorow_tree.ancestor_source_todo_holds(
-        conn,
-        ref_ids=parent_ids,
+    arguments: dict[str, Any] = dict(
         build_tag=FACTORY_BUILD_TAG,
         hold_tags=[*HOLD_TAGS, NEEDS_SPEC_TAG, SKIP_TAG],
         terminal_statuses=list(_TERMINAL_STATUSES),
         source_todo_key=SOURCE_TODO_KEY,
         split_part_key=SPLIT_PART_KEY,
-        blocker_terminal_sql=blocker_terminal_sql(),
     )
+    if todocore_read.on_core("todo"):
+        from precis.todo import BLOCKER_TERMINAL_STATUSES
+
+        rows = todocore_claim.source_todos(
+            todocore_read.reader(conn),
+            parent_ids,
+            terminal=BLOCKER_TERMINAL_STATUSES,
+            **arguments,
+        )
+    else:
+        rows = todorow_tree.ancestor_source_todo_holds(
+            conn,
+            ref_ids=parent_ids,
+            blocker_terminal_sql=blocker_terminal_sql(),
+            **arguments,
+        )
     held: dict[int, str] = {}
     for parent, source, retired, status, tagged, hold, blocker, kind, bstatus in rows:
         reason = None
@@ -2313,6 +2392,14 @@ def _claim_on_run(
         )
         return jobrun.rss_p95(conn, job_type, size, minimum)
 
+    def build_holds() -> set[int]:
+        shared = _queued_build_plan(conn, None)
+        if not shared[1]:
+            return set()
+        return build_overlap_holds(conn, shared=shared) | set(
+            build_blocked_holds(conn, shared=shared)
+        )
+
     with (
         claim_pause.run_snapshot(conn, candidates) if pause != "none" else nullcontext()
     ):
@@ -2366,7 +2453,7 @@ def _claim_on_run(
             check_requires=check_job_type_requires,
             reclaim=reclaim_stale_running,
             reclaim_counts=reclaim_counts_toward_limit,
-            build_holds=lambda: set(),
+            build_holds=build_holds,
             predicted_rss=predicted_rss,
             actor=jobapi.WORKER_ACTOR,
         )
@@ -3866,6 +3953,10 @@ def set_status(
     """
     from precis.store import Tag
 
+    if jobapi.on_run():
+        raise RuntimeError(
+            "set_status: use an explicit run_state transition on job.run"
+        )
     tag = Tag.parse_strict(f"STATUS:{value}")
     lane = _freed_lane(store, ref_id, conn) if value in TERMINAL else None
     store.add_tag(
@@ -3915,9 +4006,17 @@ def _wake_lane_waiter(store: Store, lane: str, conn: Connection | None) -> None:
     """Pull the oldest job parked for ``lane`` forward to now (gr611299).
     Rides the terminal status write's transaction when there is one (a
     savepoint, so a failed wake cannot abort the caller's write). Never
-    raises: the parked job's ``LANE_FULL_BACKOFF`` timer is the fallback."""
+    raises on the old layout: the parked job's timer is the fallback.
+    A native timer edit instead refuses explicitly before any old-table access."""
     from precis.plans import lanes
 
+    if jobapi.on_run():
+        if conn is not None:
+            lanes.wake_lane_waiter(conn, lane)
+        else:
+            with store.pool.connection() as c, c.transaction():
+                lanes.wake_lane_waiter(c, lane)
+        return
     try:
         if conn is not None:
             with conn.transaction():
@@ -4000,6 +4099,9 @@ def append_chunk(
                 {"text": mask_secrets(text)},
             )
             return
+        raise RuntimeError(
+            f"append_chunk: {chunk_kind!r} has no job.run event or result mapping"
+        )
     if conn is not None:
         row = todorow_body.next_nonnegative_ord(conn, ref_id=ref_id)
         next_pos = int(row[0]) if row and row[0] is not None else 0
@@ -4374,7 +4476,19 @@ def record_failure(
             transient_fields["failure_class"] = "transient"
         set_meta(conn, ref_id, **transient_fields)
     if gripe_rollback is not None:
-        set_status(store, gripe_rollback, "open", conn=conn)
+        if todocore_read.on_core("gripe"):
+            todocore_write.put_status(
+                todocore_read.reader(conn), gripe_rollback, "open", connection=conn
+            )
+        else:
+            # This target is a gripe, not a run, even with job.run enabled.
+            store.add_tag(
+                gripe_rollback,
+                Tag.closed("STATUS", "open"),
+                set_by="agent",
+                replace_prefix=True,
+                conn=conn,
+            )
     # Slice-5 failure bubble.
     from precis.utils.job_bubble import bubble_job_failure
 
@@ -4471,7 +4585,12 @@ def poison_guard(
             f"runner: reached {cap} run attempts (crash-loop guard; "
             f"last reclaim: {cause}) — failing"
         )
-    store.add_tag(ref_id, Tag.open("infra:child-killed"), set_by="system", conn=conn)
+    if jobapi.on_run():
+        set_meta(conn, ref_id, open_tag="infra:child-killed")
+    else:
+        store.add_tag(
+            ref_id, Tag.open("infra:child-killed"), set_by="system", conn=conn
+        )
     append_chunk(store, ref_id, JOB_EVENT_KIND, reason, conn=conn)
     set_meta(conn, ref_id, failure_class="infra")
     run_state.finish(store, ref_id, FAILED, error=reason, conn=conn)

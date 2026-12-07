@@ -634,7 +634,8 @@ def test_plan_difference_names_changed_retired_and_missing_records(
     api.rows[30].retired_at = datetime(2026, 12, 7, tzinfo=UTC)
     assert "changed on core" in str(one.expected(*args))
     api.rows[30].retired_at = datetime(2026, 12, 2, tzinfo=UTC)
-    assert "retired or missing" in str(one.expected(*args))
+    # Claim's plain ancestor walk retains retired records, as the old SQL did.
+    assert one.expected(*args) is None
     del api.rows[30]
     assert "retired or missing" in str(one.expected(*args))
 

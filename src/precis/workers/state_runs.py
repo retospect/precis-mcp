@@ -32,6 +32,16 @@ def _refund(connection: Connection[Any], run: int) -> None:
         release_resource_slots(connection, str(host), dict(slots))
 
 
+def _wake_lane(connection: Connection[Any], run: Run | None) -> None:
+    """Wake only a lane actually freed; unsupported timer edits refuse atomically."""
+    from precis.plans import lanes
+
+    if run is not None and run.job_type == "run_slice":
+        lane = lanes.execution_lane(run, native=True)
+        if lane:
+            lanes.wake_lane_waiter(connection, lane)
+
+
 def finish(
     connection: Connection[Any],
     run: int,
@@ -47,14 +57,22 @@ def finish(
     Results must precede finish while the run is held. A rejected finish
     rolls back the savepoint so no result survives without its success.
     """
-    measured = job_footprint.take(run)
-    footprint = {
-        key: measured[key]
-        for key in ("ru_maxrss_mb", "cpu_s")
-        if measured.get(key) is not None
-    }
     try:
         with connection.transaction():
+            held = jobrun.hold(connection, run)
+            if (
+                held is not None
+                and held.state in {"running", "cancel_requested"}
+                and held.claimed_by == holder
+            ):
+                # Refuse an unavailable timer write before draining local usage.
+                _wake_lane(connection, held)
+            measured = job_footprint.take(run)
+            footprint = {
+                key: measured[key]
+                for key in ("ru_maxrss_mb", "cpu_s")
+                if measured.get(key) is not None
+            }
             if state == "succeeded":
                 for result in results:
                     jobrun.result(
@@ -64,10 +82,11 @@ def finish(
                 connection, run, holder, state, error, summary, footprint or None
             ):
                 raise _FinishLost
+            _refund(connection, run)
+            ended = jobrun.get(connection, run)
     except _FinishLost:
         return None
-    _refund(connection, run)
-    return jobrun.get(connection, run)
+    return ended
 
 
 def give_back(
@@ -119,17 +138,30 @@ def close(
     force: bool = False,
 ) -> Run | None:
     """Close work under the module's state and lease checks, then refund it."""
-    if not jobrun.close(
-        connection, run, state, error, None if expect is None else list(expect), force
-    ):
-        return None
-    _refund(connection, run)
-    return jobrun.get(connection, run)
+    with connection.transaction():
+        before = jobrun.hold(connection, run)
+        if not jobrun.close(
+            connection,
+            run,
+            state,
+            error,
+            None if expect is None else list(expect),
+            force,
+        ):
+            return None
+        if before is not None and before.state not in jobrun.TERMINAL:
+            _wake_lane(connection, before)
+        _refund(connection, run)
+        return jobrun.get(connection, run)
 
 
 def cancel(connection: Connection[Any], run: int) -> str | None:
     """Return the cancellation state, refunding only immediately cancelled work."""
-    state = jobrun.cancel(connection, run)
-    if state == "cancelled":
-        _refund(connection, run)
-    return state
+    with connection.transaction():
+        before = jobrun.hold(connection, run)
+        state = jobrun.cancel(connection, run)
+        if state == "cancelled":
+            if before is not None and before.state not in jobrun.TERMINAL:
+                _wake_lane(connection, before)
+            _refund(connection, run)
+        return state

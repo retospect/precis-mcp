@@ -39,6 +39,7 @@ from psycopg import Connection, sql
 
 from precis import jobapi
 from precis.errors import PrecisError
+from precis.todocore import claim as core_claim
 from precis.todocore import comments, links, plan, read, tags
 from precis.todocore import score as core_score
 from precis.todocore import status as core_status
@@ -1942,7 +1943,7 @@ def _plan_answer(
         return sorted(
             {
                 (r.id,)
-                for chain in plan.ancestors(content, call["ref_ids"]).values()
+                for chain in core_claim.ancestors(content, call["ref_ids"]).values()
                 for r in chain
             }
         )
@@ -2091,7 +2092,8 @@ def _plan_reasons(name: str) -> Reason:
         old_anc = {int(r[0]) for r in tree.ancestor_ids_of(conn, ref_ids=sorted(ids))}
         ends = read.records(content, sorted(old_anc | ids))
         if any(
-            id not in ends or ends[id].retired_at is not None
+            id not in ends
+            or (name != "tree.ancestor_ids_of" and ends[id].retired_at is not None)
             for id in old_anc | (ids & legacy.keys())
         ):
             return "a retired or missing record stops the core tree walk"
@@ -2876,6 +2878,59 @@ TICK_READS = (
     ),
 )
 CHECKS.update((c.name, c) for c in TICK_READS)
+
+
+def _claim_tree_calls(inputs: Inputs) -> list[Call]:
+    return [
+        {**call, "blocker_terminal_sql": BLOCKER_TERMINAL_SQL}
+        for call in _plain_batches(inputs)
+    ]
+
+
+CLAIM_READS = (
+    Check(
+        "tree.origins_with_nonterminal_ancestor_blockers",
+        _claim_tree_calls,
+        _sorted_old(tree.origins_with_nonterminal_ancestor_blockers),
+        lambda c, a: core_claim.blocked_origins(
+            c, a["ref_ids"], terminal=BLOCKER_TERMINAL_STATUSES
+        ),
+    ),
+    Check(
+        "tree.ancestor_source_gripe_blockers",
+        _claim_tree_calls,
+        _old(tree.ancestor_source_gripe_blockers),
+        lambda c, a: core_claim.source_gripes(
+            c, a["ref_ids"], terminal=BLOCKER_TERMINAL_STATUSES
+        ),
+    ),
+    Check(
+        "tree.ancestor_source_todo_holds",
+        lambda i: [
+            {
+                **call,
+                "build_tag": "factory:build",
+                "hold_tags": ["hold:no-dispatch", "needs-spec", "factory:skip"],
+                "terminal_statuses": list(PLAN_TERMINAL_STATUSES),
+                "source_todo_key": PLAN_SOURCE_TODO_KEY,
+                "split_part_key": "todo_split_part",
+            }
+            for call in _claim_tree_calls(i)
+        ],
+        _old(tree.ancestor_source_todo_holds),
+        lambda c, a: core_claim.source_todos(
+            c,
+            a["ref_ids"],
+            terminal=BLOCKER_TERMINAL_STATUSES,
+            **{
+                k: v
+                for k, v in a.items()
+                if k not in {"ref_ids", "blocker_terminal_sql"}
+            },
+        ),
+    ),
+)
+CHECKS.update((c.name, c) for c in CLAIM_READS)
 
 
 # ── the command ───────────────────────────────────────────────────────────

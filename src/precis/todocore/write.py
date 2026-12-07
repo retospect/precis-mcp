@@ -66,7 +66,7 @@ def stamp(
             content.state(id, read.STATE_KEYS[key], value)
 
 
-def set_status(
+def put_status(
     content: Content,
     id: int,
     status: str,
