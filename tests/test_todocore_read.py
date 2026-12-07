@@ -73,3 +73,39 @@ def test_updated_at_takes_the_latest_clock(content: Content) -> None:
     assert edited.edited_at is not None
     assert read.updated_at(edited) == max(later, edited.edited_at)
     assert isinstance(read.updated_at(edited), datetime)
+
+
+def test_metadata_values_read_as_the_old_json_operators(content: Content) -> None:
+    row = content.put(
+        "todo",
+        title="t",
+        tags=["STATUS:done", "rescue:x"],
+        data={
+            "builtin": "watch",
+            "budget_usd": 1.5,
+            "flag_text": "yes",
+            "flag_bool": False,
+            "count": "4",
+            "parked": {"bb": 1, "a": [1, "x"]},
+            "at": "2026-12-01T10:00:00",
+        },
+    )
+    content.state(row.id, "factory.unpark_attempts", 2)
+    (fresh,) = content.get(row.id)
+    assert read.value(fresh, "parked") == {"bb": 1, "a": [1, "x"]}
+    assert read.value(fresh, "missing") is None
+    assert read.text(fresh, "builtin") == "watch"
+    assert read.text(fresh, "budget_usd") == "1.5"
+    assert read.text(fresh, "parked") == '{"a": [1, "x"], "bb": 1}'
+    assert read.flag(fresh, "flag_text", False) is True
+    assert read.flag(fresh, "flag_bool", True) is False
+    assert read.flag(fresh, "missing", True) is True
+    assert read.integer(fresh, "count") == 4
+    assert read.integer(fresh, "unpark_attempts") == 2
+    assert read.integer(fresh, "missing") is None
+    assert read.moment(fresh, "at") == datetime(2026, 12, 1, 10, tzinfo=UTC)
+    assert read.status_values(fresh) == ["done"]
+    with pytest.raises(ValueError):
+        read.flag(fresh, "builtin", False)
+    with pytest.raises(ValueError):
+        read.integer(fresh, "budget_usd")

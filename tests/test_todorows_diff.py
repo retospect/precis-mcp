@@ -17,6 +17,16 @@ from precis.todocore import check
 COPIED = ["--copied-at", "2026-12-06T21:56:00+00:00"]
 
 
+def test_data_of_literals_match_their_callers() -> None:
+    from precis.todo import guards
+    from precis.workers.executors import ZERO_LLM_EXECUTORS, claude_inproc
+
+    assert check.ROTATION_ROOT_KEY == guards.META_ROTATION_ROOT
+    assert check.WORKER_MINTABLE_KEY == guards.META_WORKER_MINTABLE
+    assert check.DECOMPOSE_ATTEMPTED_KEY == claude_inproc._DECOMPOSE_ATTEMPTED_KEY
+    assert set(check.ZERO_LLM_EXECUTORS) == ZERO_LLM_EXECUTORS
+
+
 def _args(*extra: str) -> list[str]:
     return [
         "identity.title",
@@ -135,3 +145,30 @@ def test_the_connection_is_read_only_repeatable_read(store: Store) -> None:
     finally:
         conn.rollback()
         conn.close()
+
+
+def test_every_check_runs_both_sides_without_error(
+    store: Store, content_db: psycopg.Connection[Any]
+) -> None:
+    from mcp_dispatch_pg import Content
+
+    from precis.testing.content import ACTOR, register_type, registry_rows
+
+    if "todo" not in registry_rows(content_db):
+        register_type(content_db, type="todo", code="td")
+    api = Content(content_db, actor=ACTOR)
+    root = api.put("todo", title="root", data={"schedule": {"cron": "* * * * *"}})
+    leaf = api.put(
+        "todo",
+        title="leaf",
+        parent=root.id,
+        tags=["STATUS:done", "PRIO:1", "halt"],
+        data={"executor": "ssh_node", "parked": {"why": "x"}, "budget_usd": 2},
+    )
+    api.state(leaf.id, "factory.last_parked_at", "2026-12-01T10:00:00+00:00")
+    inputs = check.Inputs(
+        copied_at=datetime(2026, 12, 6, tzinfo=UTC), open_todos=[root.id, leaf.id]
+    )
+    for name, one in check.CHECKS.items():
+        outcome = check.compare(one, content_db, api, inputs)
+        assert outcome.errors == 0, (name, outcome.error_examples)

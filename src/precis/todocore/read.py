@@ -4,7 +4,9 @@ Replaces the ``fields_of`` group of ``precis.todorows``: ``identity.kind_and_ret
 (and its duplicates ``parent_kind_and_retired``, ``parent_record_identity``),
 ``identity.priorities_of``, ``identity.live_title_of``, ``identity.live_quest_ids``,
 ``identity.live_todo_records``, ``identity.live_memory``, ``identity.title``,
-``identity.parent_id``, ``identity.priority`` and ``tree.live_parent_identity``.
+``identity.parent_id``, ``identity.priority`` and ``tree.live_parent_identity``;
+and the ``data_of`` group of ``todorows.data``, through ``value`` (``meta->key``),
+``text`` (``meta->>key``), ``flag``, ``integer``, ``moment`` and ``status_values``.
 
 The old metadata column is split on core: object keys are ``Record.data``, and
 the keys the copy moved to state (``port.state_keys()`` in the copy's SQL) are
@@ -14,8 +16,9 @@ names. Priority is a ``PRIO:<n>`` tag on core.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from mcp_dispatch_pg import Content, Record
@@ -128,3 +131,72 @@ def updated_at(row: Record) -> datetime:
     if isinstance(copied, str):
         times.append(datetime.fromisoformat(copied))
     return max(times)
+
+
+# ── metadata values, as the old ``meta->`` and ``meta->>`` reads gave them ──
+
+_TRUE = frozenset({"t", "true", "y", "yes", "on", "1"})
+_FALSE = frozenset({"f", "false", "n", "no", "off", "0"})
+
+
+def value(row: Record, key: str) -> Any:
+    """The old ``meta->key``: the JSON value under its old name, or None."""
+    return meta(row).get(key)
+
+
+def _jsonb_text(item: Any) -> str:
+    """JSON text as PostgreSQL prints jsonb: keys by length then bytes."""
+    if isinstance(item, dict):
+        keys = sorted(item, key=lambda k: (len(k.encode()), k.encode()))
+        return (
+            "{"
+            + ", ".join(
+                f"{json.dumps(k, ensure_ascii=False)}: {_jsonb_text(item[k])}"
+                for k in keys
+            )
+            + "}"
+        )
+    if isinstance(item, list):
+        return "[" + ", ".join(_jsonb_text(i) for i in item) + "]"
+    return json.dumps(item, ensure_ascii=False)
+
+
+def text(row: Record, key: str) -> str | None:
+    """The old ``meta->>key``: a string as is, null as None, anything else as JSON text."""
+    item = value(row, key)
+    if item is None or isinstance(item, str):
+        return item
+    return _jsonb_text(item)
+
+
+def flag(row: Record, key: str, default: bool) -> bool:
+    """The old ``COALESCE((meta->>key)::boolean, default)``; a non-boolean raises."""
+    raw = text(row, key)
+    if raw is None:
+        return default
+    word = raw.strip().lower()
+    if word in _TRUE:
+        return True
+    if word in _FALSE:
+        return False
+    raise ValueError(f"meta {key}={raw!r} is not a boolean")
+
+
+def integer(row: Record, key: str) -> int | None:
+    """The old ``(meta->>key)::int``: None when absent; a non-integer raises."""
+    raw = text(row, key)
+    return None if raw is None else int(raw.strip())
+
+
+def moment(row: Record, key: str) -> datetime | None:
+    """The old ``(meta->>key)::timestamptz`` for ISO 8601 values; naive ones are UTC."""
+    raw = text(row, key)
+    if raw is None:
+        return None
+    parsed = datetime.fromisoformat(raw.strip())
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def status_values(row: Record) -> list[str]:
+    """The values of the record's ``STATUS:`` tags, sorted."""
+    return sorted(t[len("STATUS:") :] for t in row.tags if t.startswith("STATUS:"))

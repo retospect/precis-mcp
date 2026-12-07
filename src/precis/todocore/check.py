@@ -32,7 +32,7 @@ from psycopg import Connection, sql
 
 from precis import jobapi
 from precis.todocore import read
-from precis.todorows import identity, tree
+from precis.todorows import data, identity, tree
 
 TODO_TERMINAL = ("STATUS:done", "STATUS:won't-do", "STATUS:auto-timeout")
 GRIPE_TERMINAL = ("STATUS:done", "STATUS:wontfix")
@@ -451,6 +451,280 @@ CHECKS: dict[str, Check] = {
         ),
     )
 }
+
+
+# ── the checks: phase 1, data_of ──────────────────────────────────────────
+
+#: Literal arguments of the data_of callers (pinned against them in tests).
+ROTATION_ROOT_KEY = "rotation_root"
+WORKER_MINTABLE_KEY = "worker_mintable"
+DECOMPOSE_ATTEMPTED_KEY = "plan_tick_decompose_attempted"
+ZERO_LLM_EXECUTORS = ("devin_api", "job_inproc", "ssh_node")
+_HOLD_PREFIXES = ("rescue:", "child-failed:", "waiting-for:", "hold:")
+
+
+def _plain_batches(inputs: Inputs) -> list[Call]:
+    return [{"ref_ids": ids} for ids in inputs.batches()]
+
+
+def _fields(*getters: Callable[[Record], Any]) -> Callable[[Content, Call], Any]:
+    def new(content: Content, call: Call) -> tuple[Any, ...] | None:
+        row = _one(read.records(content, [call["ref_id"]]), call["ref_id"])
+        return None if row is None else tuple(get(row) for get in getters)
+
+    return new
+
+
+def _old(function: Callable[..., Any]) -> Callable[[Connection[Any], Call], Any]:
+    return lambda conn, call: function(conn, **call)
+
+
+def _sorted_old(function: Callable[..., Any]) -> Callable[[Connection[Any], Call], Any]:
+    return lambda conn, call: sorted(function(conn, **call))
+
+
+def _either(
+    *reasons: Callable[[Inputs, Call, Any, Any, Content], str | None],
+) -> Callable[[Inputs, Call, Any, Any, Content], str | None]:
+    def expected(
+        inputs: Inputs, call: Call, old: Any, new: Any, content: Content
+    ) -> str | None:
+        for reason in reasons:
+            found = reason(inputs, call, old, new, content)
+            if found is not None:
+                return found
+        return None
+
+    return expected
+
+
+def _same_number(
+    inputs: Inputs, call: Call, old: Any, new: Any, content: Content
+) -> str | None:
+    """Numeric text that differs only in scale (1.50 on the old side, 1.5 on core)."""
+    try:
+        if old is not None and new is not None and float(old[0]) == float(new[0]):
+            return "numeric text differs only in scale"
+    except (TypeError, ValueError):
+        return None
+    return None
+
+
+def _split(agg: str | None) -> tuple[str, ...] | None:
+    return None if agg is None else tuple(sorted(agg.split(", ")))
+
+
+def _old_parked(conn: Connection[Any], call: Call) -> list[tuple[Any, ...]]:
+    return [
+        (r[0], r[1], _split(r[2]), _split(r[3]))
+        for r in data.parked_and_hold_tags(conn, **call)
+    ]
+
+
+def _new_parked(content: Content, call: Call) -> list[tuple[Any, ...]]:
+    out = []
+    for id, row in sorted(read.records(content, call["ref_ids"]).items()):
+        holds = sorted(
+            t for t in row.tags if t == "halt" or t.startswith(_HOLD_PREFIXES)
+        )
+        statuses = read.status_values(row)
+        out.append(
+            (
+                id,
+                read.value(row, "parked"),
+                tuple(statuses) if statuses else None,
+                tuple(holds) if holds else None,
+            )
+        )
+    return out
+
+
+def _child_failed_cut(
+    inputs: Inputs, call: Call, old: Any, new: Any, content: Content
+) -> str | None:
+    """The copy cut OPEN child-failed:<run> tags; the run is found through job.run."""
+
+    def without(rows: Any) -> Any:
+        return [
+            (
+                r[0],
+                r[1],
+                r[2],
+                tuple(v for v in r[3] if not v.startswith("child-failed:")) or None
+                if r[3]
+                else None,
+            )
+            for r in rows
+        ]
+
+    return (
+        "the copy cut child-failed:<run> tags" if without(old) == without(new) else None
+    )
+
+
+def _old_metadata(conn: Connection[Any], call: Call) -> tuple[Any, ...] | None:
+    row = data.metadata(conn, **call)
+    return None if row is None else (row[0] or {},)
+
+
+def _scheduled_children(content: Content, call: Call) -> list[tuple[Any, ...]]:
+    rows = read.records(content, call["ref_ids"])
+    parents = read.live(
+        content, [r.parent for r in rows.values() if r.parent is not None]
+    )
+    return sorted(
+        (id,)
+        for id, row in rows.items()
+        if row.parent in parents and "schedule" in read.meta(parents[row.parent])
+    )
+
+
+def _without_llm_tier(content: Content, call: Call) -> list[tuple[Any, ...]]:
+    return sorted(
+        (id,)
+        for id, row in read.records(content, call["ref_ids"]).items()
+        if read.text(row, "executor") in call["executors"]
+        and "llm_tier" not in read.meta(row)
+    )
+
+
+DATA_OF = (
+    Check(
+        "data.authority_facets",
+        lambda inputs: [
+            {
+                "rotation_root_key": ROTATION_ROOT_KEY,
+                "worker_mintable_key": WORKER_MINTABLE_KEY,
+                **call,
+            }
+            for call in _ids(inputs)
+        ],
+        _old(data.authority_facets),
+        lambda content, call: _fields(
+            lambda r: read.flag(r, call["rotation_root_key"], False),
+            lambda r: read.flag(r, call["worker_mintable_key"], True),
+        )(content, {"ref_id": call["ref_id"]}),
+        _changed_on_core,
+    ),
+    Check(
+        "data.builtin_of",
+        _ids,
+        _old(data.builtin_of),
+        _fields(lambda r: read.text(r, "builtin")),
+        _changed_on_core,
+    ),
+    Check(
+        "data.fix_of",
+        _ids,
+        _old(data.fix_of),
+        _fields(lambda r: read.value(r, "fix")),
+        _changed_on_core,
+    ),
+    Check(
+        "data.hidden_comments",
+        _ids,
+        _old(data.hidden_comments),
+        _fields(lambda r: read.meta(r).get("hidden_comments", [])),
+        _changed_on_core,
+    ),
+    Check(
+        "data.parked_and_hold_tags",
+        _plain_batches,
+        _old_parked,
+        _new_parked,
+        _either(_child_failed_cut, _changed_on_core),
+    ),
+    Check(
+        "data.workspace",
+        _ids,
+        _old(data.workspace),
+        _fields(lambda r: read.value(r, "workspace")),
+        _changed_on_core,
+    ),
+    Check("data.metadata", _ids, _old_metadata, _fields(read.meta), _changed_on_core),
+    Check(
+        "data.anchor",
+        _ids,
+        _old(data.anchor),
+        _fields(lambda r: read.text(r, "anchor")),
+        _changed_on_core,
+    ),
+    Check(
+        "data.working_set",
+        _ids,
+        _old(data.working_set),
+        _fields(lambda r: read.value(r, "working_set")),
+        _changed_on_core,
+    ),
+    Check(
+        "data.tick_count",
+        _ids,
+        _old(data.tick_count),
+        _fields(lambda r: read.integer(r, "tick_count")),
+        _changed_on_core,
+    ),
+    Check(
+        "data.budget_usd",
+        _ids,
+        _old(data.budget_usd),
+        _fields(lambda r: read.text(r, "budget_usd")),
+        _either(_same_number, _changed_on_core),
+    ),
+    Check(
+        "data.review_and_anchor",
+        _ids,
+        _old(data.review_and_anchor),
+        _fields(lambda r: read.text(r, "review"), lambda r: read.text(r, "anchor")),
+        _changed_on_core,
+    ),
+    Check(
+        "data.plan_tick_resume_streak",
+        _ids,
+        _old(data.plan_tick_resume_streak),
+        _fields(lambda r: read.integer(r, "plan_tick_resume_streak") or 0),
+        _changed_on_core,
+    ),
+    Check(
+        "data.boolean_meta_value",
+        lambda inputs: [
+            {"key": DECOMPOSE_ATTEMPTED_KEY, **call} for call in _ids(inputs)
+        ],
+        _old(data.boolean_meta_value),
+        lambda content, call: _fields(lambda r: read.flag(r, call["key"], False))(
+            content, {"ref_id": call["ref_id"]}
+        ),
+        _changed_on_core,
+    ),
+    Check(
+        "data.children_of_scheduled_records",
+        _plain_batches,
+        _sorted_old(data.children_of_scheduled_records),
+        _scheduled_children,
+        _changed_on_core,
+    ),
+    Check(
+        "data.executor_records_without_llm_tier",
+        lambda inputs: [
+            {"executors": list(ZERO_LLM_EXECUTORS), **call}
+            for call in _plain_batches(inputs)
+        ],
+        _sorted_old(data.executor_records_without_llm_tier),
+        _without_llm_tier,
+        _changed_on_core,
+    ),
+    Check(
+        "data.park_timestamp_and_attempts",
+        _ids,
+        _old(data.park_timestamp_and_attempts),
+        _fields(
+            lambda r: read.moment(r, "last_parked_at"),
+            lambda r: read.integer(r, "unpark_attempts") or 0,
+        ),
+        _changed_on_core,
+    ),
+)
+
+CHECKS.update((c.name, c) for c in DATA_OF)
 
 
 # ── the command ───────────────────────────────────────────────────────────
