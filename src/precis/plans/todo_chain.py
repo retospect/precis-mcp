@@ -34,8 +34,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from psycopg.types.json import Jsonb
-
 from precis.errors import BadInput
 from precis.plans.nodes import finish_mint
 from precis.principal import worker_comment_meta
@@ -43,6 +41,12 @@ from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
 from precis.todo import TERMINAL_TODO_STATUSES
 from precis.todo.asks_view import TRIAGE_PREFIX
 from precis.todo.guards import check_ask_meta
+from precis.todorows import body as bodyrow
+from precis.todorows import data as datarow
+from precis.todorows import locks as lockrow
+from precis.todorows import queues as queuerow
+from precis.todorows import status as statusrow
+from precis.todorows import tree as treerow
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -427,7 +431,7 @@ def post_brief(
         ):
             return False
     for c in existing:
-        conn.execute("DELETE FROM chunks WHERE chunk_id = %s", (int(c.id),))
+        bodyrow.delete_piece(conn, chunk_id=int(c.id))
     ord_ = (
         max(
             (int(c.ord) for c in store.chunks.list_chunks_for_ref(build_id, conn=conn)),
@@ -469,18 +473,12 @@ def _refusal_options(reason: str) -> list[str]:
 
 def _open_refusal(conn: Connection, source_id: int) -> int | None:
     """The source's open ask carrying :data:`REFUSAL_KEY`, if any."""
-    row = conn.execute(
-        """
-        SELECT r.ref_id FROM refs r
-         WHERE r.kind = 'todo' AND r.retired_at IS NULL
-           AND r.parent_id = %s AND r.meta ? %s
-           AND NOT EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                            WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
-                              AND t.value = ANY(%s))
-         ORDER BY r.ref_id LIMIT 1
-        """,
-        (source_id, REFUSAL_KEY, sorted(TERMINAL_TODO_STATUSES)),
-    ).fetchone()
+    row = datarow.open_child_with_meta_key(
+        conn,
+        parent_id=source_id,
+        meta_key=REFUSAL_KEY,
+        terminal_statuses=sorted(TERMINAL_TODO_STATUSES),
+    )
     return int(row[0]) if row is not None else None
 
 
@@ -513,7 +511,7 @@ def refuse_source(
         raise ValueError(f"unknown refusal reason {reason!r}")
     # Serialises two refusals of one source: the check below and the insert
     # are one critical section.
-    conn.execute("SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE", (source_id,))
+    lockrow.lock_record_marker(conn, ref_id=source_id)
     ask_id = _open_refusal(conn, source_id)
     if ask_id is None:
         ask_id = _file_refusal(store, root_id, source_id, reason, why, conn)
@@ -584,7 +582,7 @@ def close_built(
             return close_built(
                 store, root_id, source_id, brief_node_id, why, hold=hold, conn=own
             )
-    conn.execute("SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE", (source_id,))
+    lockrow.lock_record_marker(conn, ref_id=source_id)
     source = store.get_ref(kind="todo", id=source_id, conn=conn)
     if source is None:
         return False
@@ -605,17 +603,9 @@ def close_built(
         return False
     if not _names_evidence(_quote_why(why)):
         return False
-    child = conn.execute(
-        """
-        SELECT 1 FROM refs r
-         WHERE r.kind = 'todo' AND r.retired_at IS NULL AND r.parent_id = %s
-           AND NOT EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                            WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
-                              AND t.value = ANY(%s))
-         LIMIT 1
-        """,
-        (source_id, sorted(TERMINAL_TODO_STATUSES)),
-    ).fetchone()
+    child = treerow.live_nonterminal_child(
+        conn, parent_id=source_id, terminal_statuses=sorted(TERMINAL_TODO_STATUSES)
+    )
     if child is not None:
         return False
     ord_ = max((int(c.ord) for c in existing), default=0)
@@ -866,7 +856,7 @@ def split_source(
             next=f"a split is 2 to {MAX_SPLIT_PARTS} parts; refuse with `split`",
         )
     # Serialises two splits of one source, as in :func:`refuse_source`.
-    conn.execute("SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE", (source_id,))
+    lockrow.lock_record_marker(conn, ref_id=source_id)
     source = store.get_ref(kind="todo", id=source_id, conn=conn)
     if source is None:
         _close_root(store, root_id, conn)
@@ -954,17 +944,9 @@ def _earlier_split_hold(meta: dict[str, Any], conn: Connection) -> str | None:
     if not isinstance(done, dict):
         return None
     old = [int(p) for p in done.get("parts") or []]
-    row = conn.execute(
-        """
-        SELECT 1 FROM refs r
-         WHERE r.kind = 'todo' AND r.retired_at IS NULL AND r.ref_id = ANY(%s)
-           AND NOT EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                            WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
-                              AND t.value = ANY(%s))
-         LIMIT 1
-        """,
-        (old, sorted(TERMINAL_TODO_STATUSES)),
-    ).fetchone()
+    row = statusrow.live_nonterminal_todo(
+        conn, ref_ids=old, terminal_statuses=sorted(TERMINAL_TODO_STATUSES)
+    )
     if row is None:
         return None
     return f"it was already split by chain td{done.get('root')} into {_handles(old)}"
@@ -1091,11 +1073,7 @@ def close_source(
     if source_id is None:
         return False
     # The status check and the close are one critical section.
-    locked = conn.execute(
-        "SELECT 1 FROM refs WHERE ref_id = %s AND kind = 'todo' "
-        "AND retired_at IS NULL FOR UPDATE",
-        (source_id,),
-    ).fetchone()
+    locked = lockrow.live_todo_marker(conn, ref_id=source_id)
     if locked is None:
         return False
     tags = store.tags_for(source_id, conn=conn)
@@ -1163,64 +1141,21 @@ def sweep_landed_sources(store: Store, *, limit: int = SWEEP_LIMIT) -> list[int]
     from precis.plans.templates import PENDING_SHA
 
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT root.ref_id, g.ref_id, g.meta->'gate'->'args'->>'sha'
-              FROM refs root
-              JOIN refs g ON g.kind = 'todo' AND g.retired_at IS NULL
-               AND g.meta->'gate'->>'kind' = 'sha-in-prod'
-               AND g.meta->'gate'->'args'->>'sha' <> %s
-              JOIN refs s ON s.kind = 'todo' AND s.retired_at IS NULL
-               AND s.ref_id::text = root.meta->>%s
-             WHERE root.kind = 'todo' AND root.retired_at IS NULL
-               AND root.meta ? %s
-               AND EXISTS (SELECT 1 FROM ref_tags gt JOIN tags t USING (tag_id)
-                            WHERE gt.ref_id = g.ref_id AND t.namespace = 'OPEN'
-                              AND t.value = 'plan:' || root.ref_id)
-               AND EXISTS (SELECT 1 FROM ref_tags gt JOIN tags t USING (tag_id)
-                            WHERE gt.ref_id = g.ref_id AND t.namespace = 'STATUS'
-                              AND t.value = 'done')
-               AND NOT EXISTS (SELECT 1 FROM ref_tags st JOIN tags t USING (tag_id)
-                                WHERE st.ref_id = s.ref_id AND t.namespace = 'STATUS'
-                                  AND t.value = ANY(%s))
-               AND EXISTS (SELECT 1 FROM chunks c
-                            WHERE c.ref_id = s.ref_id
-                              AND c.chunk_kind = 'todo_comment'
-                              AND c.retired_at IS NULL
-                              AND lower(c.text) LIKE 'landed: '
-                                  || lower(left(g.meta->'gate'->'args'->>'sha', 9))
-                                  || '%%')
-               AND NOT EXISTS (SELECT 1 FROM chunks d
-                                WHERE d.ref_id = s.ref_id
-                                  AND d.chunk_kind = 'todo_comment'
-                                  AND d.retired_at IS NULL
-                                  AND d.text = %s
-                                      || lower(left(g.meta->'gate'->'args'->>'sha', 9))
-                                      || %s || root.ref_id || %s)
-             ORDER BY root.ref_id
-             LIMIT %s
-            """,
-            (
-                PENDING_SHA,
-                SOURCE_TODO_KEY,
-                SOURCE_TODO_KEY,
-                sorted(TERMINAL_TODO_STATUSES),
-                _DONE_HEAD,
-                _DONE_MID,
-                _DONE_TAIL,
-                max(0, limit),
-            ),
-        ).fetchall()
+        rows = queuerow.landed_sources_without_close_note(
+            conn,
+            pending_sha=PENDING_SHA,
+            source_todo_key=SOURCE_TODO_KEY,
+            terminal_statuses=sorted(TERMINAL_TODO_STATUSES),
+            done_head=_DONE_HEAD,
+            done_mid=_DONE_MID,
+            done_tail=_DONE_TAIL,
+            limit=max(0, limit),
+        )
     closed: list[int] = []
     for root_id, gate_id, sha in rows:
         try:
             with store.tx() as conn:
-                gate = conn.execute(
-                    "SELECT 1 FROM refs WHERE ref_id = %s AND kind = 'todo' "
-                    "AND retired_at IS NULL AND meta->'gate'->>'kind' = 'sha-in-prod' "
-                    "AND meta->'gate'->'args'->>'sha' = %s FOR UPDATE",
-                    (gate_id, sha),
-                ).fetchone()
+                gate = lockrow.live_sha_gate_marker(conn, ref_id=gate_id, sha=sha)
                 # Read tags after locking so they reflect a writer that
                 # had the lock when the sweep selected this candidate.
                 if gate is None or not any(
@@ -1246,31 +1181,11 @@ def sweep_landed_sources(store: Store, *, limit: int = SWEEP_LIMIT) -> list[int]
 #: and the sweep's SQL excludes on: ``done: every part is done (td<id>, …)``.
 _SPLIT_DONE_MID = "every part is done ("
 _SPLIT_DONE_TAIL = ")"
-#: ``STATUS:done`` parts of ``%(parts)s`` (a jsonb array of ids) — the
-#: parts that are live and done; a split source closes when it is all of them.
-_DONE_PARTS_SQL = """
-    SELECT count(*) FROM refs c
-     WHERE c.kind = 'todo' AND c.retired_at IS NULL
-       AND c.ref_id::text IN (SELECT jsonb_array_elements_text(%(parts)s))
-       AND EXISTS (SELECT 1 FROM ref_tags ct JOIN tags t USING (tag_id)
-                    WHERE ct.ref_id = c.ref_id AND t.namespace = 'STATUS'
-                      AND t.value = 'done')
-"""
 
 
 def _all_parts_done(conn: Connection, parts: list[int]) -> bool:
-    row = conn.execute(_DONE_PARTS_SQL, {"parts": Jsonb(parts)}).fetchone()
+    row = statusrow.done_todo_parts_count(conn, parts=parts)
     return bool(parts) and row is not None and int(row[0]) == len(set(parts))
-
-
-_CHILDREN_SQL = """
-    SELECT c.ref_id, jsonb_typeof(c.meta->'ask') = 'object',
-           (SELECT t.value FROM ref_tags ct JOIN tags t USING (tag_id)
-             WHERE ct.ref_id = c.ref_id AND t.namespace = 'STATUS' LIMIT 1)
-      FROM refs c
-     WHERE c.kind = 'todo' AND c.retired_at IS NULL AND c.parent_id = %s
-     ORDER BY c.ref_id
-"""
 
 
 def _done_children(conn: Connection, source_id: int) -> list[int]:
@@ -1279,7 +1194,9 @@ def _done_children(conn: Connection, source_id: int) -> list[int]:
     ``STATUS:done`` and every live ask child resolved as ``done`` or
     ``won't-do``. A timed-out ask still leaves the parent open."""
     done: list[int] = []
-    for child_id, is_ask, status in conn.execute(_CHILDREN_SQL, (source_id,)):
+    for child_id, is_ask, status in treerow.live_todo_children_with_ask_and_status(
+        conn, parent_id=source_id
+    ):
         if is_ask:
             if status not in ("done", "won't-do"):
                 return []
@@ -1317,11 +1234,7 @@ def _close_split_source(store: Store, source_id: int) -> bool:
     not (any more) closable or already carries this close's comment (a
     person reopened it: a split closes its source at most once)."""
     with store.tx() as conn:
-        locked = conn.execute(
-            "SELECT 1 FROM refs WHERE ref_id = %s AND kind = 'todo' "
-            "AND retired_at IS NULL FOR UPDATE",
-            (source_id,),
-        ).fetchone()
+        locked = lockrow.live_todo_marker(conn, ref_id=source_id)
         source = store.get_ref(kind="todo", id=source_id, conn=conn)
         if locked is None or source is None:
             return False
@@ -1373,27 +1286,12 @@ def sweep_splits(store: Store, *, limit: int = SWEEP_LIMIT) -> list[int]:
     At most ``limit`` sources per call, lowest id first; a close that
     fails is logged and the sweep goes on."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT s.ref_id FROM refs s
-             WHERE s.kind = 'todo' AND s.retired_at IS NULL
-               AND (s.meta ? %(key)s
-                    OR EXISTS (SELECT 1 FROM ref_tags pt JOIN tags t USING (tag_id)
-                                WHERE pt.ref_id = s.ref_id
-                                  AND t.namespace = 'OPEN'
-                                  AND t.value = %(parent)s))
-               AND NOT EXISTS (SELECT 1 FROM ref_tags st JOIN tags t USING (tag_id)
-                                WHERE st.ref_id = s.ref_id
-                                  AND t.namespace = 'STATUS'
-                                  AND t.value = ANY(%(terminal)s))
-             ORDER BY s.ref_id
-            """,
-            {
-                "key": SPLIT_KEY,
-                "parent": SPLIT_PARENT_TAG,
-                "terminal": sorted(TERMINAL_TODO_STATUSES),
-            },
-        ).fetchall()
+        rows = queuerow.nonterminal_split_sources(
+            conn,
+            split_key=SPLIT_KEY,
+            parent_tag=SPLIT_PARENT_TAG,
+            terminal_statuses=sorted(TERMINAL_TODO_STATUSES),
+        )
         candidates: list[int] = []
         for (source_id,) in rows:
             if len(candidates) >= max(0, limit):
@@ -1409,11 +1307,12 @@ def sweep_splits(store: Store, *, limit: int = SWEEP_LIMIT) -> list[int]:
             # A source carrying this close's comment was closed once and
             # reopened: it is never a candidate again, and never fills the
             # window (:func:`_close_split_source` would refuse it anyway).
-            if conn.execute(
-                "SELECT 1 FROM chunks WHERE ref_id = %s AND chunk_kind = %s "
-                "AND retired_at IS NULL AND text = %s LIMIT 1",
-                (int(source_id), _COMMENT_KIND, _split_done_note(parts)),
-            ).fetchone():
+            if bodyrow.live_piece_with_text(
+                conn,
+                ref_id=int(source_id),
+                chunk_kind=_COMMENT_KIND,
+                text=_split_done_note(parts),
+            ):
                 continue
             candidates.append(int(source_id))
     closed: list[int] = []

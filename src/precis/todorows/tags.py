@@ -277,3 +277,31 @@ def ruling_ask_sql() -> str:
            AND (t.value = 'ask-user' OR t.value LIKE 'ask-user:%%'
                 OR t.value IN ('needs:ruling', 'for-reto:ruling'))
     )"""
+
+
+def ordered_matching_open_tags(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int], pattern: str
+) -> list[tuple[Any, ...]]:
+    """Read matching open tags in record and value order."""
+    return conn.execute(
+        """
+            SELECT rt.ref_id, t.value FROM ref_tags rt
+              JOIN tags t ON t.tag_id = rt.tag_id
+             WHERE rt.ref_id = ANY(%s)
+               AND t.namespace = 'OPEN' AND t.value LIKE %s
+             ORDER BY rt.ref_id, t.value
+            """,
+        (ref_ids, pattern),
+    ).fetchall()
+
+
+def open_and_status_pairs(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> list[tuple[Any, ...]]:
+    """Read a record's OPEN and STATUS namespace-value pairs."""
+    return conn.execute(
+        "SELECT t.namespace, t.value FROM ref_tags rt "
+        "JOIN tags t ON t.tag_id = rt.tag_id "
+        "WHERE rt.ref_id = %s AND t.namespace IN ('OPEN', 'STATUS')",
+        (ref_id,),
+    ).fetchall()

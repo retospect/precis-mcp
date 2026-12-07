@@ -20,6 +20,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from precis.quest.logbook import MEASURED_BY, append_entry
+from precis.todorows import tree as treerow
 
 if TYPE_CHECKING:
     from precis.store import Store
@@ -32,25 +33,7 @@ def plan_root_of(store: Store, todo_id: int) -> int | None:
     todo itself) carrying an open ``plan:<id>`` tag — the tag value is the
     root. ``None`` for a todo outside every plan."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            WITH RECURSIVE chain AS (
-                SELECT ref_id, parent_id, 0 AS depth FROM refs
-                 WHERE ref_id = %s AND retired_at IS NULL
-                UNION ALL
-                SELECT r.ref_id, r.parent_id, c.depth + 1 FROM refs r
-                  JOIN chain c ON r.ref_id = c.parent_id
-                 WHERE r.retired_at IS NULL AND c.depth < %s
-            )
-            SELECT t.value FROM chain c
-              JOIN ref_tags rt ON rt.ref_id = c.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE t.namespace = 'OPEN' AND t.value LIKE 'plan:%%'
-             ORDER BY c.depth
-             LIMIT 1
-            """,
-            (todo_id, 20),
-        ).fetchone()
+        row = treerow.nearest_plan_tag(conn, ref_id=todo_id, max_depth=20)
     if row is None:
         return None
     tail = str(row[0])[5:]

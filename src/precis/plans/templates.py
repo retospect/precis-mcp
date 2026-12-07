@@ -59,6 +59,9 @@ from precis.todo.guards import (
     check_owner_only_ref,
     check_reparent_depth,
 )
+from precis.todorows import data as datarow
+from precis.todorows import locks as lockrow
+from precis.todorows import tree as treerow
 from precis.utils import dispatch_score as _dscore
 from precis.utils import handle_registry
 
@@ -817,19 +820,7 @@ def _status(tags: Sequence[Any]) -> str | None:
 
 def _ancestors(conn: Any, todo_id: int) -> list[int]:
     """The live ancestors of ``todo_id``, nearest first."""
-    rows = conn.execute(
-        """
-        WITH RECURSIVE up(ref_id, parent_id, lvl) AS (
-            SELECT ref_id, parent_id, 0 FROM refs WHERE ref_id = %s
-            UNION ALL
-            SELECT r.ref_id, r.parent_id, up.lvl + 1
-              FROM refs r JOIN up ON r.ref_id = up.parent_id
-             WHERE r.retired_at IS NULL AND up.lvl < 25
-        )
-        SELECT ref_id FROM up WHERE lvl > 0 ORDER BY lvl
-        """,
-        (todo_id,),
-    ).fetchall()
+    rows = treerow.live_ancestor_ids(conn, ref_id=todo_id)
     return [int(r[0]) for r in rows]
 
 
@@ -852,57 +843,9 @@ def _inherited_hold(store: Store, conn: Any, todo_id: int) -> str | None:
             return f"td{aid} carries {parked}"
         if _status(tags) == "paused":
             return f"td{aid} is paused"
-        for bid, status, land_held in conn.execute(
-            """
-            SELECT l.dst_ref_id,
-                   (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
-                     WHERE rt.ref_id = b.ref_id AND t.namespace = 'STATUS'
-                     LIMIT 1),
-                   (
-                     jsonb_typeof(b.meta->'pending_land') = 'object'
-                     OR (b.meta->>'preland_defer_failed' IS NOT NULL
-                         AND EXISTS (
-                           SELECT 1 FROM ref_tags rt2 JOIN tags t2 USING (tag_id)
-                            WHERE rt2.ref_id = b.ref_id
-                              AND t2.namespace = 'STATUS' AND t2.value = 'done'))
-                     OR (
-                       b.meta->'generate'->>'role' = 'reviewer'
-                       AND EXISTS (
-                         SELECT 1
-                           FROM refs t
-                          WHERE t.retired_at IS NULL
-                            AND t.kind = 'todo'
-                            AND jsonb_typeof(t.meta->'pending_land') = 'object'
-                            AND (
-                              (
-                                t.ref_id::text = substring(
-                                  b.meta->'generate'->>'from'
-                                  from '^[[:space:]]*td([0-9]+)[[:space:]]*$')
-                                AND NOT EXISTS (
-                                  SELECT 1 FROM refs c
-                                   WHERE c.parent_id = t.ref_id
-                                     AND c.retired_at IS NULL
-                                     AND c.kind = 'todo'
-                                     AND NOT COALESCE(c.meta ? 'ask', FALSE)
-                                )
-                              )
-                              OR (
-                                t.parent_id::text = substring(
-                                  b.meta->'generate'->>'from'
-                                  from '^[[:space:]]*td([0-9]+)[[:space:]]*$')
-                                AND NOT COALESCE(t.meta ? 'ask', FALSE)
-                              )
-                            )
-                       )
-                     )
-                   ) AS land_held
-              FROM links l JOIN refs b ON b.ref_id = l.dst_ref_id
-             WHERE l.src_ref_id = %s AND l.relation = 'blocked-by'
-               AND b.retired_at IS NULL
-             ORDER BY l.dst_ref_id
-            """,
-            (aid,),
-        ).fetchall():
+        for bid, status, land_held in treerow.blockers_with_status_and_pending_land(
+            conn, ref_id=aid
+        ):
             if str(status or "open") not in BLOCKER_TERMINAL_STATUSES:
                 return f"td{aid} is blocked-by td{bid}, which is still open"
             if land_held:
@@ -972,11 +915,9 @@ def _adoption_problem(
         )
     old = ref.parent_id
     if old is not None and _plan_root_of(store, old) not in (None, old):
-        stay = conn.execute(
-            "SELECT count(*) FROM refs WHERE parent_id = %s AND kind = 'todo' "
-            "AND retired_at IS NULL AND NOT (ref_id = ANY(%s))",
-            (old, list(leaving)),
-        ).fetchone()
+        stay = treerow.remaining_todo_children_count(
+            conn, parent_id=old, leaving_ids=list(leaving)
+        )
         if stay is None or int(stay[0]) == 0:
             return (
                 f"is the last child of td{old}, a node of a live plan; alone, "
@@ -994,11 +935,7 @@ def _waits_on(conn: Any, start: Sequence[int], targets: Sequence[int]) -> int | 
     for _ in range(50):
         if not frontier:
             break
-        rows = conn.execute(
-            "SELECT dst_ref_id FROM links WHERE relation = 'blocked-by' "
-            "AND src_ref_id = ANY(%s)",
-            (frontier,),
-        ).fetchall()
+        rows = treerow.blocked_by_targets(conn, ref_ids=frontier)
         frontier = sorted({int(r[0]) for r in rows} - seen)
         hit = sorted(wanted.intersection(frontier))
         if hit:
@@ -1023,11 +960,7 @@ def _adopt_slice(store: Store, conn: Any, todo_id: int, root: int) -> None:
         conn=conn,
     )
     store.set_parent(todo_id, root, conn=conn)
-    conn.execute(
-        "UPDATE refs SET meta = meta - 'llm_tier', updated_at = now() "
-        "WHERE ref_id = %s",
-        (todo_id,),
-    )
+    datarow.remove_llm_tier(conn, ref_id=todo_id)
 
 
 def mint_repo_batch(
@@ -1110,7 +1043,7 @@ def mint_repo_batch(
 
     with store.atomic() as conn:
         named = [*slice_ids, *glue_ids]
-        conn.execute("SELECT 1 FROM refs WHERE ref_id = ANY(%s) FOR UPDATE", (named,))
+        lockrow.lock_record_markers(conn, ref_ids=named)
         above = [] if parent_id is None else [parent_id, *_ancestors(conn, parent_id)]
         twice = sorted((set(slice_ids) & set(glue_ids)) | (set(named) & set(above)))
         if twice:
@@ -1561,10 +1494,7 @@ def mint_gripe_fix(
         # gr604593: the chain root inherits the gripe's live dispatch
         # score (severity × dups × capped age × a human-prio multiplier
         # — the score, not a pseudo-prio).
-        row = m.conn.execute(
-            f"SELECT {_dscore.score_sql()} FROM refs r WHERE r.ref_id = %s",
-            (gid,),
-        ).fetchone()
+        row = datarow.record_score(m.conn, score_sql=_dscore.score_sql(), ref_id=gid)
         if row and row[0] is not None:
             m.store.stamp_ref_meta(
                 m.ids["root"],
@@ -1843,11 +1773,7 @@ def mint_todo_build(
         return BadInput(f"todo-build: {handle} {what}", next=next_)
 
     def build(m: _Minter) -> None:
-        locked = m.conn.execute(
-            "SELECT 1 FROM refs WHERE ref_id = %s AND kind = 'todo' "
-            "AND retired_at IS NULL FOR UPDATE",
-            (todo_id,),
-        ).fetchone()
+        locked = lockrow.live_todo_marker(m.conn, ref_id=todo_id)
         src = (
             m.store.get_ref(kind="todo", id=todo_id, conn=m.conn)
             if locked is not None
@@ -1909,22 +1835,12 @@ def mint_todo_build(
             )
         if todo_id in blockers:
             raise refuse(blocked_what, blocked_next)
-        live = m.conn.execute(
-            """
-            SELECT r.ref_id FROM refs r
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND r.meta->>%s = %s
-               AND EXISTS (SELECT 1 FROM ref_tags pt JOIN tags p USING (tag_id)
-                            WHERE pt.ref_id = r.ref_id AND p.namespace = 'OPEN'
-                              AND p.value = 'plan:' || r.ref_id)
-               AND NOT EXISTS (SELECT 1 FROM ref_tags st JOIN tags s USING (tag_id)
-                                WHERE st.ref_id = r.ref_id
-                                  AND s.namespace = 'STATUS'
-                                  AND s.value = ANY(%s))
-             ORDER BY r.ref_id LIMIT 1
-            """,
-            (SOURCE_TODO_KEY, str(todo_id), sorted(TERMINAL_TODO_STATUSES)),
-        ).fetchone()
+        live = datarow.live_plan_with_source(
+            m.conn,
+            source_todo_key=SOURCE_TODO_KEY,
+            source_todo_id=str(todo_id),
+            terminal_statuses=sorted(TERMINAL_TODO_STATUSES),
+        )
         if live is not None:
             raise refuse(
                 f"already has a live chain (td{live[0]})",
@@ -3133,14 +3049,7 @@ def mint_release_fix_clusters(
     m_suffix = _ITERATION_RE.search(str(fix.title or ""))
     suffix = m_suffix.group(0) if m_suffix else ""
     with store.pool.connection() as conn:
-        waiters = [
-            int(r[0])
-            for r in conn.execute(
-                "SELECT src_ref_id FROM links WHERE relation = 'blocked-by' "
-                "AND dst_ref_id = %s ORDER BY src_ref_id",
-                (fix_id,),
-            ).fetchall()
-        ]
+        waiters = [int(r[0]) for r in treerow.blocked_by_sources(conn, ref_id=fix_id)]
     with store.tx() as conn:
         m = _Minter(store, conn, loop_id)
         m.root_id = loop_id

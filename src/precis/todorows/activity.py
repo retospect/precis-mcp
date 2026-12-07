@@ -437,3 +437,37 @@ def moot_since_triage_sql() -> str:
         "WHERE mst.ref_id = r.ref_id AND ms.namespace = 'STATUS'), "
         "'-infinity'::timestamptz)))"
     )
+
+
+def tree_billed_cost(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, max_depth: int
+) -> tuple[Any, ...] | None:
+    """Sum billed nonlocal calls across the bounded ancestor-rooted tree."""
+    return conn.execute(
+        """
+            WITH RECURSIVE up (ref_id, parent_id, depth) AS (
+                SELECT r.ref_id, r.parent_id, 0
+                  FROM refs r WHERE r.ref_id = %(id)s
+                UNION ALL
+                SELECT p.ref_id, p.parent_id, u.depth + 1
+                  FROM up u JOIN refs p ON p.ref_id = u.parent_id
+                 WHERE u.depth < %(max_depth)s
+            ),
+            root AS (
+                SELECT ref_id FROM up ORDER BY depth DESC LIMIT 1
+            ),
+            down (ref_id, depth) AS (
+                SELECT ref_id, 0 FROM root
+                UNION ALL
+                SELECT c.ref_id, d.depth + 1
+                  FROM down d JOIN refs c ON c.parent_id = d.ref_id
+                 WHERE d.depth < %(max_depth)s
+            )
+            SELECT COALESCE(SUM(l.cost_usd), 0)::float
+              FROM llm_call_log l
+             WHERE l.cost_usd IS NOT NULL
+               AND l.placement IS DISTINCT FROM 'local'
+               AND l.ref_id IN (SELECT ref_id FROM down)
+            """,
+        {"id": ref_id, "max_depth": max_depth},
+    ).fetchone()

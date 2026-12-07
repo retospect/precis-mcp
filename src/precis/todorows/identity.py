@@ -105,3 +105,13 @@ def kind_slugs(conn: Connection[Any] | Cursor[Any]) -> list[tuple[Any, ...]]:
 def set_title(conn: Connection[Any] | Cursor[Any], *, title: str, ref_id: int) -> None:
     """Set a record's title."""
     conn.execute("UPDATE refs SET title = %s WHERE ref_id = %s", (title, ref_id))
+
+
+def title(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Read a record's title."""
+    return conn.execute(
+        "SELECT title FROM refs WHERE ref_id = %s",
+        (ref_id,),
+    ).fetchone()

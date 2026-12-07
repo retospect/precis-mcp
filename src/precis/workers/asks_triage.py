@@ -160,6 +160,13 @@ from precis.errors import BadInput, NotFound
 from precis.store.revision_context import RevisionContext, revision_context
 from precis.store.types import Tag
 from precis.todo import TERMINAL_TODO_STATUSES, asks_view, blocker_terminal_sql, guards
+from precis.todorows import body as bodyrow
+from precis.todorows import data as datarow
+from precis.todorows import locks as lockrow
+from precis.todorows import queues as queuerow
+from precis.todorows import status as statusrow
+from precis.todorows import tags as tagrow
+from precis.todorows import tree as treerow
 from precis.utils import handle_registry
 from precis.utils.env import env_float, env_int
 from precis.utils.hostname import host_name
@@ -265,12 +272,7 @@ def asks_triage_enabled(
 
 def _parent(store: Store, ref_id: int) -> tuple[int, str] | None:
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT p.ref_id, p.title FROM refs p "
-            "JOIN refs c ON c.parent_id = p.ref_id "
-            "WHERE c.ref_id = %s AND p.retired_at IS NULL",
-            (ref_id,),
-        ).fetchone()
+        row = treerow.live_parent_identity(conn, ref_id=ref_id)
     if row is None:
         return None
     return int(row[0]), str(row[1])
@@ -280,13 +282,7 @@ def _slice_status(store: Store, blocks: int | None) -> tuple[str, str] | None:
     if blocks is None:
         return None
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT title, COALESCE((SELECT t.value FROM ref_tags rt "
-            "JOIN tags t ON t.tag_id = rt.tag_id "
-            "WHERE rt.ref_id = %s AND t.namespace = 'STATUS' LIMIT 1), 'open') "
-            "FROM refs WHERE ref_id = %s",
-            (blocks, blocks),
-        ).fetchone()
+        row = statusrow.title_and_status(conn, ref_id=blocks)
     if row is None:
         return None
     return str(row[0]), str(row[1])
@@ -298,23 +294,9 @@ def _linked_refs(
     """Linked gripe/paper/memory refs — the 1-hop neighbourhood the
     verdict reads (a linked closed gripe is often the whole answer)."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT o.ref_id, o.kind, o.title, l.relation,
-                   COALESCE((SELECT t.value FROM ref_tags rt
-                      JOIN tags t ON t.tag_id = rt.tag_id
-                     WHERE rt.ref_id = o.ref_id AND t.namespace = 'STATUS'
-                     LIMIT 1), 'open')
-              FROM links l JOIN refs o
-                ON o.ref_id = CASE WHEN l.src_ref_id = %s
-                                   THEN l.dst_ref_id ELSE l.src_ref_id END
-             WHERE (l.src_ref_id = %s OR l.dst_ref_id = %s)
-               AND o.kind IN ('gripe', 'paper', 'memory')
-               AND o.retired_at IS NULL
-             ORDER BY o.ref_id LIMIT %s
-            """,
-            (ref_id, ref_id, ref_id, limit),
-        ).fetchall()
+        rows = treerow.linked_gripe_paper_memory_context(
+            conn, ref_id=ref_id, limit=limit
+        )
     return [(int(r[0]), str(r[1]), str(r[2]), str(r[3]), str(r[4])) for r in rows]
 
 
@@ -323,11 +305,7 @@ def _body(store: Store, ref_id: int, *, kinds: str = "todo_body") -> str:
     reads any kind's body (``gripe_body``/``memory_body``/…), which is
     what the linked-ref context needs."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT text FROM chunks WHERE ref_id = %s "
-            "AND chunk_kind LIKE %s ORDER BY ord LIMIT 1",
-            (ref_id, kinds),
-        ).fetchone()
+        row = bodyrow.first_piece_matching_kind(conn, ref_id=ref_id, kind_pattern=kinds)
     return str(row[0]) if row else ""
 
 
@@ -338,11 +316,9 @@ def _comments(
     pattern — ``'%_comment'`` reads any kind's comment surface
     (``gripe_comment`` on a linked gripe, ``todo_comment`` here)."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            "SELECT text FROM chunks WHERE ref_id = %s "
-            "AND chunk_kind LIKE %s ORDER BY ord DESC LIMIT %s",
-            (ref_id, kinds, limit),
-        ).fetchall()
+        rows = bodyrow.latest_pieces_matching_kind(
+            conn, ref_id=ref_id, kind_pattern=kinds, limit=limit
+        )
     return [str(r[0]) for r in reversed(rows)]
 
 
@@ -733,21 +709,9 @@ def _swap_ask_tags(
 def _chore_batch(store: Store, conn: Any, kind: str) -> int:
     """The open batch todo for ``chore:<kind>``, minted on first use —
     one worker todo per kind the repetitive chores fold into."""
-    row = conn.execute(
-        f"""
-        SELECT r.ref_id FROM refs r
-         WHERE r.kind = 'todo' AND r.retired_at IS NULL
-           AND r.meta->>'chore_batch' = %s
-           AND COALESCE(
-                 (SELECT t.value FROM ref_tags rt
-                    JOIN tags t ON t.tag_id = rt.tag_id
-                   WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
-                   LIMIT 1),
-                 'open') NOT IN {blocker_terminal_sql()}
-         ORDER BY r.ref_id LIMIT 1
-        """,
-        (kind,),
-    ).fetchone()
+    row = datarow.open_chore_batch(
+        conn, chore_kind=kind, terminal_sql=blocker_terminal_sql()
+    )
     if row is not None:
         return int(row[0])
     ref = store.insert_ref(
@@ -782,20 +746,11 @@ def _revalidate(
     current open tags for the application step; ``None`` when the row
     no longer qualifies — the verdict is dropped UNSTAMPED rather than
     overwriting a landed answer or a racing stamp."""
-    row = conn.execute(
-        "SELECT resolved_at, meta->'ask' FROM refs WHERE ref_id = %s "
-        "AND kind = 'todo' AND retired_at IS NULL FOR UPDATE",
-        (ref_id,),
-    ).fetchone()
+    row = lockrow.live_todo_resolution_and_ask(conn, ref_id=ref_id)
     if row is None or row[0] is not None:
         return None
     ask = row[1] if isinstance(row[1], dict) else None
-    tag_rows = conn.execute(
-        "SELECT t.namespace, t.value FROM ref_tags rt "
-        "JOIN tags t ON t.tag_id = rt.tag_id "
-        "WHERE rt.ref_id = %s AND t.namespace IN ('OPEN', 'STATUS')",
-        (ref_id,),
-    ).fetchall()
+    tag_rows = tagrow.open_and_status_pairs(conn, ref_id=ref_id)
     status = next((str(v) for ns, v in tag_rows if ns == "STATUS"), "open")
     if status in asks_view._TERMINAL:
         return None
@@ -1033,38 +988,13 @@ def _recover_misrouted(store: Store, when: datetime) -> int:
     transaction with the same locked recheck as a verdict write, so a
     row answered or re-tagged mid-sweep is left alone."""
     with store.pool.connection() as conn:
-        cands = conn.execute(
-            """
-            SELECT r.ref_id FROM refs r
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND r.resolved_at IS NULL
-               AND COALESCE(
-                     (SELECT t.value FROM ref_tags rt
-                        JOIN tags t ON t.tag_id = rt.tag_id
-                       WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
-                       LIMIT 1),
-                     'open') <> ALL(%s)
-               AND EXISTS (
-                   SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                    WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
-                      AND t.value = %s)
-               AND EXISTS (
-                   SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                    WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
-                      AND t.value = %s)
-               AND EXISTS (
-                   SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                    WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
-                      AND t.value = ANY(%s))
-             ORDER BY r.ref_id
-            """,
-            (
-                list(TERMINAL_TODO_STATUSES),
-                asks_view.COORDINATOR_TAG,
-                f"{asks_view.TRIAGE_PREFIX}routed",
-                list(asks_view._TERMINAL_TAGS),
-            ),
-        ).fetchall()
+        cands = queuerow.routed_coordinator_terminal_asks(
+            conn,
+            terminal_statuses=list(TERMINAL_TODO_STATUSES),
+            coordinator_tag=asks_view.COORDINATOR_TAG,
+            routed_tag=f"{asks_view.TRIAGE_PREFIX}routed",
+            terminal_tags=list(asks_view._TERMINAL_TAGS),
+        )
     recovered = 0
     for (rid,) in cands:
         rid = int(rid)
@@ -1075,19 +1005,10 @@ def _recover_misrouted(store: Store, when: datetime) -> int:
         )
         try:
             with _verdict_context(f"td{rid}", verdict, ""), store.tx() as conn:
-                row = conn.execute(
-                    "SELECT resolved_at FROM refs WHERE ref_id = %s "
-                    "AND kind = 'todo' AND retired_at IS NULL FOR UPDATE",
-                    (rid,),
-                ).fetchone()
+                row = lockrow.live_todo_resolution(conn, ref_id=rid)
                 if row is None or row[0] is not None:
                     continue
-                tag_rows = conn.execute(
-                    "SELECT t.namespace, t.value FROM ref_tags rt "
-                    "JOIN tags t ON t.tag_id = rt.tag_id "
-                    "WHERE rt.ref_id = %s AND t.namespace IN ('OPEN', 'STATUS')",
-                    (rid,),
-                ).fetchall()
+                tag_rows = tagrow.open_and_status_pairs(conn, ref_id=rid)
                 status = next((str(v) for ns, v in tag_rows if ns == "STATUS"), "open")
                 fresh = [str(v) for ns, v in tag_rows if ns == "OPEN"]
                 if (

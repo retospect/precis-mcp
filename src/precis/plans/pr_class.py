@@ -42,6 +42,8 @@ import re
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from precis.todorows import queues as queuerow
+
 if TYPE_CHECKING:
     from precis.store import Store
 
@@ -356,17 +358,7 @@ def head_tag(head_sha: str) -> str | None:
 def _intake_ids(store: Store, number: int) -> list[int]:
     """Live todos tagged ``pr:<number>`` (any status), oldest first."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t USING (tag_id)
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND t.namespace = 'OPEN' AND t.value = %s
-             ORDER BY r.ref_id
-            """,
-            (f"pr:{int(number)}",),
-        ).fetchall()
+        rows = queuerow.live_todos_with_open_tag(conn, tag=f"pr:{int(number)}")
     return [int(r[0]) for r in rows]
 
 

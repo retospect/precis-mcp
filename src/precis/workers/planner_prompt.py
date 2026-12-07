@@ -48,6 +48,10 @@ from typing import TYPE_CHECKING, Any
 
 from precis.jobrows.history import planning as job_history_planning
 from precis.mcpd.verbcall import render_verb
+from precis.todorows import body as bodyrow
+from precis.todorows import data as datarow
+from precis.todorows import identity as identityrow
+from precis.todorows import tree as treerow
 from precis.utils.prompt import (
     AssemblyContext,
     Block,
@@ -675,9 +679,7 @@ def _render_project_brief(store: Store, ref_id: int) -> str:
     from precis.utils.workspace import Workspace
 
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT meta FROM refs WHERE ref_id = %s", (ref_id,)
-        ).fetchone()
+        row = datarow.metadata(conn, ref_id=ref_id)
     if not row:
         return ""
     workspace = Workspace.from_meta(row[0])
@@ -709,9 +711,7 @@ def _render_voice(store: Store, ref_id: int) -> str:
     from precis.utils.workspace import Workspace
 
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT meta FROM refs WHERE ref_id = %s", (ref_id,)
-        ).fetchone()
+        row = datarow.metadata(conn, ref_id=ref_id)
     if not row:
         return ""
     workspace = Workspace.from_meta(row[0])
@@ -811,9 +811,7 @@ def _render_seeds(store: Store, ref_id: int) -> str:
     from precis.utils.workspace import Workspace
 
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT meta FROM refs WHERE ref_id = %s", (ref_id,)
-        ).fetchone()
+        row = datarow.metadata(conn, ref_id=ref_id)
     if not row:
         return ""
     workspace = Workspace.from_meta(row[0])
@@ -878,27 +876,7 @@ def bound_draft(store: Store, ref_id: int) -> tuple[str, str, str] | None:
     since both run under the project subtree.
     """
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            WITH RECURSIVE anc AS (
-                SELECT ref_id, parent_id FROM refs WHERE ref_id = %s
-                UNION ALL
-                SELECT r.ref_id, r.parent_id
-                  FROM refs r JOIN anc a ON r.ref_id = a.parent_id
-            )
-            SELECT l.src_ref_id, dr.title,
-                   (SELECT id_value FROM ref_identifiers ri
-                     WHERE ri.ref_id = l.src_ref_id AND ri.id_kind = 'cite_key'
-                     ORDER BY ri.created_at, ri.id_value LIMIT 1) AS slug,
-                   dr.meta->'workspace'->>'format' AS fmt
-              FROM links l JOIN refs dr ON dr.ref_id = l.src_ref_id
-             WHERE l.relation = 'draft-of'
-               AND l.dst_ref_id IN (SELECT ref_id FROM anc)
-               AND dr.retired_at IS NULL
-             LIMIT 1
-            """,
-            (ref_id,),
-        ).fetchone()
+        row = treerow.ancestor_bound_draft(conn, ref_id=ref_id)
     if not row:
         return None
     src, title, slug, fmt = row
@@ -1208,41 +1186,14 @@ def _render_requirements(store: Store, ref_id: int) -> str:
     No-op when no CFP is linked into the subtree.
     """
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            WITH RECURSIVE anc AS (
-                SELECT ref_id, parent_id FROM refs WHERE ref_id = %s
-                UNION ALL
-                SELECT r.ref_id, r.parent_id
-                  FROM refs r JOIN anc a ON r.ref_id = a.parent_id
-            )
-            SELECT cf.ref_id, cf.title,
-                   (SELECT id_value FROM ref_identifiers ri
-                     WHERE ri.ref_id = cf.ref_id AND ri.id_kind = 'cite_key'
-                     ORDER BY ri.created_at, ri.id_value LIMIT 1) AS slug
-              FROM links l JOIN refs cf ON cf.ref_id = l.dst_ref_id
-             WHERE l.relation = 'has-requirement'
-               AND l.src_ref_id IN (SELECT ref_id FROM anc)
-               AND cf.kind = 'cfp'
-               AND cf.retired_at IS NULL
-             LIMIT 1
-            """,
-            (ref_id,),
-        ).fetchone()
+        row = treerow.ancestor_cfp_requirement(conn, ref_id=ref_id)
         if not row:
             return ""
         cfp_ref_id, title, slug = row
         ident = str(slug or cfp_ref_id)
-        headings = conn.execute(
-            """
-            SELECT text FROM chunks
-             WHERE ref_id = %s AND chunk_kind = 'heading'
-               AND COALESCE(text, '') <> ''
-             ORDER BY ord
-             LIMIT %s
-            """,
-            (cfp_ref_id, _CFP_HEADINGS_CAP + 1),
-        ).fetchall()
+        headings = bodyrow.nonempty_headings(
+            conn, ref_id=cfp_ref_id, limit=_CFP_HEADINGS_CAP + 1
+        )
 
     lines = [
         "## Proposal requirements",
@@ -1295,21 +1246,7 @@ def _render_glossary(store: Store, ref_id: int) -> str:
     No-op when no draft is bound to this subtree, or it has no terms.
     """
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            WITH RECURSIVE anc AS (
-                SELECT ref_id, parent_id FROM refs WHERE ref_id = %s
-                UNION ALL
-                SELECT r.ref_id, r.parent_id
-                  FROM refs r JOIN anc a ON r.ref_id = a.parent_id
-            )
-            SELECT l.src_ref_id FROM links l
-             WHERE l.relation = 'draft-of'
-               AND l.dst_ref_id IN (SELECT ref_id FROM anc)
-             LIMIT 1
-            """,
-            (ref_id,),
-        ).fetchone()
+        row = treerow.ancestor_draft_source(conn, ref_id=ref_id)
     if not row:
         return ""
     terms = store.drafts.draft_terms(int(row[0]))  # {handle: (short, long)}
@@ -1359,9 +1296,7 @@ def _render_anchor_context(store: Store, ref_id: int) -> str:
     a chunk that no longer exists, say so (so the agent asks a *grounded*
     question by ``dc<id>`` handle rather than guessing)."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT meta->>'anchor' FROM refs WHERE ref_id = %s", (ref_id,)
-        ).fetchone()
+        row = datarow.anchor(conn, ref_id=ref_id)
     handle = ((row[0] if row else None) or "").strip()
     if not handle:
         return ""
@@ -1494,9 +1429,7 @@ def _render_section_style(store: Store, ref_id: int) -> str:
     Degrades to a pointer when the style names a skill not yet installed
     (the catalogue styles are not all shipped as skill files)."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT meta->>'anchor' FROM refs WHERE ref_id = %s", (ref_id,)
-        ).fetchone()
+        row = datarow.anchor(conn, ref_id=ref_id)
     handle = ((row[0] if row else None) or "").strip()
     if not handle:
         return ""
@@ -1609,20 +1542,10 @@ def _load_ref_body(store: Store, ref_id: int) -> str:
     (``_NON_BODY_CHUNK_KINDS``).
     """
     with store.pool.connection() as conn:
-        title_row = conn.execute(
-            "SELECT title FROM refs WHERE ref_id = %s",
-            (ref_id,),
-        ).fetchone()
-        chunk_rows = conn.execute(
-            """
-            SELECT text
-              FROM chunks
-             WHERE ref_id = %s
-               AND chunk_kind != ALL(%s)
-             ORDER BY ord
-            """,
-            (ref_id, list(_NON_BODY_CHUNK_KINDS)),
-        ).fetchall()
+        title_row = identityrow.title(conn, ref_id=ref_id)
+        chunk_rows = bodyrow.ordered_texts_excluding_kinds(
+            conn, ref_id=ref_id, excluded_kinds=list(_NON_BODY_CHUNK_KINDS)
+        )
     title = str(title_row[0]).strip() if title_row and title_row[0] else ""
     chunk_text = "\n".join(str(r[0]) for r in chunk_rows if r[0]).strip()
     return "\n\n".join(p for p in (title, chunk_text) if p)
@@ -1880,9 +1803,7 @@ def _render_reader_working_set(store: Store, ref_id: int) -> str:
     when the tick carries no working set (the classic single-anchor path then
     applies)."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT meta->'working_set' FROM refs WHERE ref_id = %s", (ref_id,)
-        ).fetchone()
+        row = datarow.working_set(conn, ref_id=ref_id)
     ws_meta = row[0] if row and isinstance(row[0], dict) else None
     if not ws_meta:
         return ""
@@ -2072,9 +1993,7 @@ def _m_review_section(ctx: AssemblyContext) -> str:
     anchor = ctx.extras.get("anchor")
     if not anchor:
         with ctx.store.pool.connection() as conn:
-            row = conn.execute(
-                "SELECT meta->>'anchor' FROM refs WHERE ref_id = %s", (ctx.ref_id,)
-            ).fetchone()
+            row = datarow.anchor(conn, ref_id=ctx.ref_id)
         anchor = ((row[0] if row else None) or "").strip() or None
     if not anchor:
         return ""

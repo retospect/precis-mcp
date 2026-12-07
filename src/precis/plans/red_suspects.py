@@ -62,6 +62,9 @@ from typing import TYPE_CHECKING, Any
 from precis.mcpd.verbcall import render_verb
 from precis.plans import gates as _gates
 from precis.plans import red_waiver as _waiver
+from precis.todorows import body as bodyrow
+from precis.todorows import tags as tagrow
+from precis.todorows import tree as treerow
 
 if TYPE_CHECKING:
     from precis.handlers import _python_impact as _impact
@@ -369,22 +372,15 @@ _LEDGER_RE = re.compile(
 )
 _LEDGER_SQL_RE = r"^[[:space:]]*(resolved|landed):[[:space:]]*[0-9a-f]"
 
-_LEDGER_SQL = """
-    SELECT r.kind, c.ref_id, c.text
-      FROM chunks c JOIN refs r ON r.ref_id = c.ref_id
-     WHERE r.retired_at IS NULL
-       AND r.kind IN ('gripe', 'todo')
-       AND c.chunk_kind IN ('gripe_comment', 'todo_comment')
-       AND c.text ~* %s
-"""
-
 
 def _ledger_entries(store: Any) -> list[tuple[str, int, str]]:
     """``(ref kind, ref id, comment sha)`` of every ``resolved:`` /
     ``landed:`` comment — one scan per digest, narrowed to comment
     chunks of the two kinds that can carry the markers."""
     with store.pool.connection() as conn:
-        rows = conn.execute(_LEDGER_SQL, (_LEDGER_SQL_RE,)).fetchall()
+        rows = bodyrow.matching_live_gripe_and_todo_comments(
+            conn, pattern=_LEDGER_SQL_RE
+        )
     out: list[tuple[str, int, str]] = []
     for kind, ref_id, text in rows:
         m = _LEDGER_RE.match(str(text))
@@ -400,16 +396,9 @@ def _todo_gripe(store: Any, todo_ids: set[int]) -> dict[int, int]:
     if not todo_ids:
         return {}
     with store.pool.connection() as conn:
-        tag_rows = conn.execute(
-            """
-            SELECT rt.ref_id, t.value FROM ref_tags rt
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE rt.ref_id = ANY(%s)
-               AND t.namespace = 'OPEN' AND t.value LIKE %s
-             ORDER BY rt.ref_id, t.value
-            """,
-            (sorted(todo_ids), "plan:%"),
-        ).fetchall()
+        tag_rows = tagrow.ordered_matching_open_tags(
+            conn, ref_ids=sorted(todo_ids), pattern="plan:%"
+        )
         roots: dict[int, int] = {}
         for tid, value in tag_rows:
             v = str(value)
@@ -417,16 +406,9 @@ def _todo_gripe(store: Any, todo_ids: set[int]) -> dict[int, int]:
                 roots.setdefault(int(tid), int(v[5:]))
         if not roots:
             return {}
-        link_rows = conn.execute(
-            """
-            SELECT l.src_ref_id, l.dst_ref_id
-              FROM links l JOIN refs g ON g.ref_id = l.dst_ref_id
-             WHERE l.src_ref_id = ANY(%s) AND l.relation = 'related-to'
-               AND g.kind = 'gripe' AND g.retired_at IS NULL
-             ORDER BY l.dst_ref_id
-            """,
-            (sorted(set(roots.values())),),
-        ).fetchall()
+        link_rows = treerow.related_live_gripe_targets(
+            conn, ref_ids=sorted(set(roots.values()))
+        )
     by_root: dict[int, int] = {}
     for root_id, gripe_id in link_rows:
         by_root.setdefault(int(root_id), int(gripe_id))

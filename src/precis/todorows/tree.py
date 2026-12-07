@@ -744,3 +744,394 @@ def live_gripe_blockers(
         """,
         (ref_ids,),
     )
+
+
+def live_nonterminal_child(
+    conn: Connection[Any] | Cursor[Any], *, parent_id: int, terminal_statuses: list[str]
+) -> tuple[Any, ...] | None:
+    """Read a marker for a live nonterminal todo child."""
+    return conn.execute(
+        """
+        SELECT 1 FROM refs r
+         WHERE r.kind = 'todo' AND r.retired_at IS NULL AND r.parent_id = %s
+           AND NOT EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
+                            WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
+                              AND t.value = ANY(%s))
+         LIMIT 1
+        """,
+        (parent_id, terminal_statuses),
+    ).fetchone()
+
+
+def live_todo_children_with_ask_and_status(
+    conn: Connection[Any] | Cursor[Any], *, parent_id: int
+) -> Cursor[Any]:
+    """Iterate live todo children with their ask flags and status values."""
+    return conn.execute(
+        """
+    SELECT c.ref_id, jsonb_typeof(c.meta->'ask') = 'object',
+           (SELECT t.value FROM ref_tags ct JOIN tags t USING (tag_id)
+             WHERE ct.ref_id = c.ref_id AND t.namespace = 'STATUS' LIMIT 1)
+      FROM refs c
+     WHERE c.kind = 'todo' AND c.retired_at IS NULL AND c.parent_id = %s
+     ORDER BY c.ref_id
+""",
+        (parent_id,),
+    )
+
+
+def live_ancestor_ids(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> list[tuple[Any, ...]]:
+    """Read live ancestors nearest first, bounded at twenty-five hops."""
+    return conn.execute(
+        """
+        WITH RECURSIVE up(ref_id, parent_id, lvl) AS (
+            SELECT ref_id, parent_id, 0 FROM refs WHERE ref_id = %s
+            UNION ALL
+            SELECT r.ref_id, r.parent_id, up.lvl + 1
+              FROM refs r JOIN up ON r.ref_id = up.parent_id
+             WHERE r.retired_at IS NULL AND up.lvl < 25
+        )
+        SELECT ref_id FROM up WHERE lvl > 0 ORDER BY lvl
+        """,
+        (ref_id,),
+    ).fetchall()
+
+
+def blockers_with_status_and_pending_land(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> list[tuple[Any, ...]]:
+    """Read live blockers, their status and pending-land flags."""
+    return conn.execute(
+        """
+            SELECT l.dst_ref_id,
+                   (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
+                     WHERE rt.ref_id = b.ref_id AND t.namespace = 'STATUS'
+                     LIMIT 1),
+                   (
+                     jsonb_typeof(b.meta->'pending_land') = 'object'
+                     OR (b.meta->>'preland_defer_failed' IS NOT NULL
+                         AND EXISTS (
+                           SELECT 1 FROM ref_tags rt2 JOIN tags t2 USING (tag_id)
+                            WHERE rt2.ref_id = b.ref_id
+                              AND t2.namespace = 'STATUS' AND t2.value = 'done'))
+                     OR (
+                       b.meta->'generate'->>'role' = 'reviewer'
+                       AND EXISTS (
+                         SELECT 1
+                           FROM refs t
+                          WHERE t.retired_at IS NULL
+                            AND t.kind = 'todo'
+                            AND jsonb_typeof(t.meta->'pending_land') = 'object'
+                            AND (
+                              (
+                                t.ref_id::text = substring(
+                                  b.meta->'generate'->>'from'
+                                  from '^[[:space:]]*td([0-9]+)[[:space:]]*$')
+                                AND NOT EXISTS (
+                                  SELECT 1 FROM refs c
+                                   WHERE c.parent_id = t.ref_id
+                                     AND c.retired_at IS NULL
+                                     AND c.kind = 'todo'
+                                     AND NOT COALESCE(c.meta ? 'ask', FALSE)
+                                )
+                              )
+                              OR (
+                                t.parent_id::text = substring(
+                                  b.meta->'generate'->>'from'
+                                  from '^[[:space:]]*td([0-9]+)[[:space:]]*$')
+                                AND NOT COALESCE(t.meta ? 'ask', FALSE)
+                              )
+                            )
+                       )
+                     )
+                   ) AS land_held
+              FROM links l JOIN refs b ON b.ref_id = l.dst_ref_id
+             WHERE l.src_ref_id = %s AND l.relation = 'blocked-by'
+               AND b.retired_at IS NULL
+             ORDER BY l.dst_ref_id
+            """,
+        (ref_id,),
+    ).fetchall()
+
+
+def remaining_todo_children_count(
+    conn: Connection[Any] | Cursor[Any], *, parent_id: int, leaving_ids: list[int]
+) -> tuple[Any, ...] | None:
+    """Count live todo children outside the supplied leaving ids."""
+    return conn.execute(
+        "SELECT count(*) FROM refs WHERE parent_id = %s AND kind = 'todo' "
+        "AND retired_at IS NULL AND NOT (ref_id = ANY(%s))",
+        (parent_id, leaving_ids),
+    ).fetchone()
+
+
+def blocked_by_targets(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int]
+) -> list[tuple[Any, ...]]:
+    """Read blocked-by targets of the supplied sources."""
+    return conn.execute(
+        "SELECT dst_ref_id FROM links WHERE relation = 'blocked-by' "
+        "AND src_ref_id = ANY(%s)",
+        (ref_ids,),
+    ).fetchall()
+
+
+def blocked_by_sources(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> list[tuple[Any, ...]]:
+    """Read blocked-by sources of the supplied target in id order."""
+    return conn.execute(
+        "SELECT src_ref_id FROM links WHERE relation = 'blocked-by' "
+        "AND dst_ref_id = %s ORDER BY src_ref_id",
+        (ref_id,),
+    ).fetchall()
+
+
+def nonterminal_sibling_dependents(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, terminal_statuses: list[str]
+) -> list[tuple[Any, ...]]:
+    """Read live nonterminal dependents sharing the supplied record's parent."""
+    return conn.execute(
+        """
+            WITH RECURSIVE dep(id) AS (
+                SELECT l.src_ref_id FROM links l
+                 WHERE l.relation = 'blocked-by' AND l.dst_ref_id = %s
+                UNION
+                SELECT l.src_ref_id FROM links l JOIN dep ON l.dst_ref_id = dep.id
+                 WHERE l.relation = 'blocked-by'
+            )
+            SELECT r.ref_id FROM refs r JOIN dep ON dep.id = r.ref_id
+             WHERE r.kind = 'todo' AND r.retired_at IS NULL
+               AND r.parent_id IS NOT DISTINCT FROM
+                   (SELECT parent_id FROM refs WHERE ref_id = %s)
+               AND NOT EXISTS (SELECT 1 FROM ref_tags st JOIN tags s USING (tag_id)
+                                WHERE st.ref_id = r.ref_id
+                                  AND s.namespace = 'STATUS' AND s.value = ANY(%s))
+             ORDER BY r.ref_id
+            """,
+        (ref_id, ref_id, terminal_statuses),
+    ).fetchall()
+
+
+def related_todo_sources_without_meta_key(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, meta_key: str
+) -> list[tuple[Any, ...]]:
+    """Read related live todo sources without the supplied metadata value."""
+    return conn.execute(
+        """
+                SELECT root.ref_id FROM links l
+                  JOIN refs root ON root.ref_id = l.src_ref_id
+                 WHERE l.dst_ref_id = %s AND l.relation = 'related-to'
+                   AND root.kind = 'todo' AND root.retired_at IS NULL
+                   AND root.meta ->> %s::text IS NULL
+                """,
+        (ref_id, meta_key),
+    ).fetchall()
+
+
+def live_todos_with_plan_tag(
+    conn: Connection[Any] | Cursor[Any], *, plan_tag: str
+) -> list[tuple[Any, ...]]:
+    """Read live todos carrying a plan tag, with metadata and status."""
+    return conn.execute(
+        """
+            SELECT r.ref_id, r.meta,
+                   (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
+                     WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1)
+              FROM refs r
+             WHERE r.kind = 'todo' AND r.retired_at IS NULL
+               AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
+                            WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
+                              AND t.value = %s)
+             ORDER BY r.ref_id
+            """,
+        (plan_tag,),
+    ).fetchall()
+
+
+def approval_blocker_ids(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> list[tuple[Any, ...]]:
+    """Read live approval-ask blockers in id order."""
+    return conn.execute(
+        """
+            SELECT b.ref_id FROM links l JOIN refs b ON b.ref_id = l.dst_ref_id
+             WHERE l.relation = 'blocked-by' AND l.src_ref_id = %s
+               AND b.retired_at IS NULL AND b.meta -> 'ask' ->> 'kind' = 'approval'
+             ORDER BY b.ref_id
+            """,
+        (ref_id,),
+    ).fetchall()
+
+
+def related_live_gripe_targets(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int]
+) -> list[tuple[Any, ...]]:
+    """Read related live gripe targets of the supplied sources."""
+    return conn.execute(
+        """
+            SELECT l.src_ref_id, l.dst_ref_id
+              FROM links l JOIN refs g ON g.ref_id = l.dst_ref_id
+             WHERE l.src_ref_id = ANY(%s) AND l.relation = 'related-to'
+               AND g.kind = 'gripe' AND g.retired_at IS NULL
+             ORDER BY l.dst_ref_id
+            """,
+        (ref_ids,),
+    ).fetchall()
+
+
+def nearest_plan_tag(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, max_depth: int
+) -> tuple[Any, ...] | None:
+    """Read the nearest ancestor plan tag within the supplied depth."""
+    return conn.execute(
+        """
+            WITH RECURSIVE chain AS (
+                SELECT ref_id, parent_id, 0 AS depth FROM refs
+                 WHERE ref_id = %s AND retired_at IS NULL
+                UNION ALL
+                SELECT r.ref_id, r.parent_id, c.depth + 1 FROM refs r
+                  JOIN chain c ON r.ref_id = c.parent_id
+                 WHERE r.retired_at IS NULL AND c.depth < %s
+            )
+            SELECT t.value FROM chain c
+              JOIN ref_tags rt ON rt.ref_id = c.ref_id
+              JOIN tags t ON t.tag_id = rt.tag_id
+             WHERE t.namespace = 'OPEN' AND t.value LIKE 'plan:%%'
+             ORDER BY c.depth
+             LIMIT 1
+            """,
+        (ref_id, max_depth),
+    ).fetchone()
+
+
+def ancestor_bound_draft(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Read a live draft bound to the record or an ancestor."""
+    return conn.execute(
+        """
+            WITH RECURSIVE anc AS (
+                SELECT ref_id, parent_id FROM refs WHERE ref_id = %s
+                UNION ALL
+                SELECT r.ref_id, r.parent_id
+                  FROM refs r JOIN anc a ON r.ref_id = a.parent_id
+            )
+            SELECT l.src_ref_id, dr.title,
+                   (SELECT id_value FROM ref_identifiers ri
+                     WHERE ri.ref_id = l.src_ref_id AND ri.id_kind = 'cite_key'
+                     ORDER BY ri.created_at, ri.id_value LIMIT 1) AS slug,
+                   dr.meta->'workspace'->>'format' AS fmt
+              FROM links l JOIN refs dr ON dr.ref_id = l.src_ref_id
+             WHERE l.relation = 'draft-of'
+               AND l.dst_ref_id IN (SELECT ref_id FROM anc)
+               AND dr.retired_at IS NULL
+             LIMIT 1
+            """,
+        (ref_id,),
+    ).fetchone()
+
+
+def ancestor_cfp_requirement(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Read a live call for proposals required by the record or an ancestor."""
+    return conn.execute(
+        """
+            WITH RECURSIVE anc AS (
+                SELECT ref_id, parent_id FROM refs WHERE ref_id = %s
+                UNION ALL
+                SELECT r.ref_id, r.parent_id
+                  FROM refs r JOIN anc a ON r.ref_id = a.parent_id
+            )
+            SELECT cf.ref_id, cf.title,
+                   (SELECT id_value FROM ref_identifiers ri
+                     WHERE ri.ref_id = cf.ref_id AND ri.id_kind = 'cite_key'
+                     ORDER BY ri.created_at, ri.id_value LIMIT 1) AS slug
+              FROM links l JOIN refs cf ON cf.ref_id = l.dst_ref_id
+             WHERE l.relation = 'has-requirement'
+               AND l.src_ref_id IN (SELECT ref_id FROM anc)
+               AND cf.kind = 'cfp'
+               AND cf.retired_at IS NULL
+             LIMIT 1
+            """,
+        (ref_id,),
+    ).fetchone()
+
+
+def ancestor_draft_source(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Read a draft-of source linked to the record or an ancestor."""
+    return conn.execute(
+        """
+            WITH RECURSIVE anc AS (
+                SELECT ref_id, parent_id FROM refs WHERE ref_id = %s
+                UNION ALL
+                SELECT r.ref_id, r.parent_id
+                  FROM refs r JOIN anc a ON r.ref_id = a.parent_id
+            )
+            SELECT l.src_ref_id FROM links l
+             WHERE l.relation = 'draft-of'
+               AND l.dst_ref_id IN (SELECT ref_id FROM anc)
+             LIMIT 1
+            """,
+        (ref_id,),
+    ).fetchone()
+
+
+def topmost_ancestor(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, max_depth: int
+) -> tuple[Any, ...] | None:
+    """Read the topmost ancestor within the supplied depth."""
+    return conn.execute(
+        """
+            WITH RECURSIVE up (ref_id, parent_id, depth) AS (
+                SELECT r.ref_id, r.parent_id, 0
+                  FROM refs r WHERE r.ref_id = %(id)s
+                UNION ALL
+                SELECT p.ref_id, p.parent_id, u.depth + 1
+                  FROM up u JOIN refs p ON p.ref_id = u.parent_id
+                 WHERE u.depth < %(max_depth)s
+            )
+            SELECT ref_id FROM up ORDER BY depth DESC LIMIT 1
+            """,
+        {"id": ref_id, "max_depth": max_depth},
+    ).fetchone()
+
+
+def live_parent_identity(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Read a live parent's id and title."""
+    return conn.execute(
+        "SELECT p.ref_id, p.title FROM refs p "
+        "JOIN refs c ON c.parent_id = p.ref_id "
+        "WHERE c.ref_id = %s AND p.retired_at IS NULL",
+        (ref_id,),
+    ).fetchone()
+
+
+def linked_gripe_paper_memory_context(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, limit: int
+) -> list[tuple[Any, ...]]:
+    """Read linked live gripes, papers and memories with titles and status."""
+    return conn.execute(
+        """
+            SELECT o.ref_id, o.kind, o.title, l.relation,
+                   COALESCE((SELECT t.value FROM ref_tags rt
+                      JOIN tags t ON t.tag_id = rt.tag_id
+                     WHERE rt.ref_id = o.ref_id AND t.namespace = 'STATUS'
+                     LIMIT 1), 'open')
+              FROM links l JOIN refs o
+                ON o.ref_id = CASE WHEN l.src_ref_id = %s
+                                   THEN l.dst_ref_id ELSE l.src_ref_id END
+             WHERE (l.src_ref_id = %s OR l.dst_ref_id = %s)
+               AND o.kind IN ('gripe', 'paper', 'memory')
+               AND o.retired_at IS NULL
+             ORDER BY o.ref_id LIMIT %s
+            """,
+        (ref_id, ref_id, ref_id, limit),
+    ).fetchall()

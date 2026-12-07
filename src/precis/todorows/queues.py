@@ -1236,3 +1236,147 @@ def older_unfolded_asks(
         """,
         (ref_id,),
     ).fetchall()
+
+
+def landed_sources_without_close_note(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    pending_sha: str,
+    source_todo_key: str,
+    terminal_statuses: list[str],
+    done_head: str,
+    done_mid: str,
+    done_tail: str,
+    limit: int,
+) -> list[tuple[Any, ...]]:
+    """Read landed sources whose gate completed without a matching close note."""
+    return conn.execute(
+        """
+            SELECT root.ref_id, g.ref_id, g.meta->'gate'->'args'->>'sha'
+              FROM refs root
+              JOIN refs g ON g.kind = 'todo' AND g.retired_at IS NULL
+               AND g.meta->'gate'->>'kind' = 'sha-in-prod'
+               AND g.meta->'gate'->'args'->>'sha' <> %s
+              JOIN refs s ON s.kind = 'todo' AND s.retired_at IS NULL
+               AND s.ref_id::text = root.meta->>%s
+             WHERE root.kind = 'todo' AND root.retired_at IS NULL
+               AND root.meta ? %s
+               AND EXISTS (SELECT 1 FROM ref_tags gt JOIN tags t USING (tag_id)
+                            WHERE gt.ref_id = g.ref_id AND t.namespace = 'OPEN'
+                              AND t.value = 'plan:' || root.ref_id)
+               AND EXISTS (SELECT 1 FROM ref_tags gt JOIN tags t USING (tag_id)
+                            WHERE gt.ref_id = g.ref_id AND t.namespace = 'STATUS'
+                              AND t.value = 'done')
+               AND NOT EXISTS (SELECT 1 FROM ref_tags st JOIN tags t USING (tag_id)
+                                WHERE st.ref_id = s.ref_id AND t.namespace = 'STATUS'
+                                  AND t.value = ANY(%s))
+               AND EXISTS (SELECT 1 FROM chunks c
+                            WHERE c.ref_id = s.ref_id
+                              AND c.chunk_kind = 'todo_comment'
+                              AND c.retired_at IS NULL
+                              AND lower(c.text) LIKE 'landed: '
+                                  || lower(left(g.meta->'gate'->'args'->>'sha', 9))
+                                  || '%%')
+               AND NOT EXISTS (SELECT 1 FROM chunks d
+                                WHERE d.ref_id = s.ref_id
+                                  AND d.chunk_kind = 'todo_comment'
+                                  AND d.retired_at IS NULL
+                                  AND d.text = %s
+                                      || lower(left(g.meta->'gate'->'args'->>'sha', 9))
+                                      || %s || root.ref_id || %s)
+             ORDER BY root.ref_id
+             LIMIT %s
+            """,
+        (
+            pending_sha,
+            source_todo_key,
+            source_todo_key,
+            terminal_statuses,
+            done_head,
+            done_mid,
+            done_tail,
+            limit,
+        ),
+    ).fetchall()
+
+
+def nonterminal_split_sources(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    split_key: str,
+    parent_tag: str,
+    terminal_statuses: list[str],
+) -> list[tuple[Any, ...]]:
+    """Read nonterminal todos carrying split metadata or a parent tag."""
+    return conn.execute(
+        """
+            SELECT s.ref_id FROM refs s
+             WHERE s.kind = 'todo' AND s.retired_at IS NULL
+               AND (s.meta ? %(key)s
+                    OR EXISTS (SELECT 1 FROM ref_tags pt JOIN tags t USING (tag_id)
+                                WHERE pt.ref_id = s.ref_id
+                                  AND t.namespace = 'OPEN'
+                                  AND t.value = %(parent)s))
+               AND NOT EXISTS (SELECT 1 FROM ref_tags st JOIN tags t USING (tag_id)
+                                WHERE st.ref_id = s.ref_id
+                                  AND t.namespace = 'STATUS'
+                                  AND t.value = ANY(%(terminal)s))
+             ORDER BY s.ref_id
+            """,
+        {"key": split_key, "parent": parent_tag, "terminal": terminal_statuses},
+    ).fetchall()
+
+
+def live_todos_with_open_tag(
+    conn: Connection[Any] | Cursor[Any], *, tag: str
+) -> list[tuple[Any, ...]]:
+    """Read live todos carrying the supplied open tag in id order."""
+    return conn.execute(
+        """
+            SELECT r.ref_id FROM refs r
+              JOIN ref_tags rt ON rt.ref_id = r.ref_id
+              JOIN tags t USING (tag_id)
+             WHERE r.kind = 'todo' AND r.retired_at IS NULL
+               AND t.namespace = 'OPEN' AND t.value = %s
+             ORDER BY r.ref_id
+            """,
+        (tag,),
+    ).fetchall()
+
+
+def routed_coordinator_terminal_asks(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    terminal_statuses: list[str],
+    coordinator_tag: str,
+    routed_tag: str,
+    terminal_tags: list[str],
+) -> list[tuple[Any, ...]]:
+    """Read unresolved routed coordinator asks carrying terminal need tags."""
+    return conn.execute(
+        """
+            SELECT r.ref_id FROM refs r
+             WHERE r.kind = 'todo' AND r.retired_at IS NULL
+               AND r.resolved_at IS NULL
+               AND COALESCE(
+                     (SELECT t.value FROM ref_tags rt
+                        JOIN tags t ON t.tag_id = rt.tag_id
+                       WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
+                       LIMIT 1),
+                     'open') <> ALL(%s)
+               AND EXISTS (
+                   SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                    WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
+                      AND t.value = %s)
+               AND EXISTS (
+                   SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                    WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
+                      AND t.value = %s)
+               AND EXISTS (
+                   SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                    WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
+                      AND t.value = ANY(%s))
+             ORDER BY r.ref_id
+            """,
+        (terminal_statuses, coordinator_tag, routed_tag, terminal_tags),
+    ).fetchall()

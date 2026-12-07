@@ -52,6 +52,7 @@ from precis import settings as psettings
 from precis.jobrows.history import factory as jobrow_history
 from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
 from precis.todo import TERMINAL_TODO_STATUSES
+from precis.todorows import data as datarow
 
 log = logging.getLogger(__name__)
 
@@ -161,19 +162,9 @@ def release_note(breaker: dict[str, Any]) -> str:
 def _open_breaker_asks(store: Any) -> list[tuple[int, dict[str, Any]]]:
     """``(ask id, meta.breaker)`` of every breaker ask still open."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id, r.meta->'breaker' FROM refs r
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND jsonb_typeof(r.meta->'breaker') = 'object'
-               AND NOT EXISTS (SELECT 1 FROM ref_tags st
-                                 JOIN tags s ON s.tag_id = st.tag_id
-                                WHERE st.ref_id = r.ref_id
-                                  AND s.namespace = 'STATUS'
-                                  AND s.value = ANY(%s))
-            """,
-            (sorted(TERMINAL_TODO_STATUSES),),
-        ).fetchall()
+        rows = datarow.open_breaker_asks(
+            conn, terminal_statuses=sorted(TERMINAL_TODO_STATUSES)
+        )
     return [(int(r[0]), dict(r[1])) for r in rows]
 
 
@@ -192,21 +183,9 @@ def lane_floors(store: Any) -> dict[str, int]:
     each lane it listed, so the same old jobs never re-trip it under
     another scope); only newer jobs count again."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT lane.value, max((r.meta->'breaker'->>'last_job')::bigint)
-              FROM refs r,
-                   jsonb_array_elements_text(r.meta->'breaker'->'lanes') AS lane(value)
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND jsonb_typeof(r.meta->'breaker') = 'object'
-               AND EXISTS (SELECT 1 FROM ref_tags st
-                             JOIN tags s ON s.tag_id = st.tag_id
-                            WHERE st.ref_id = r.ref_id
-                              AND s.namespace = 'STATUS' AND s.value = ANY(%s))
-             GROUP BY lane.value
-            """,
-            (sorted(TERMINAL_TODO_STATUSES),),
-        ).fetchall()
+        rows = datarow.terminal_breaker_last_jobs(
+            conn, terminal_statuses=sorted(TERMINAL_TODO_STATUSES)
+        )
     return {str(r[0]): int(r[1]) for r in rows if r[1] is not None}
 
 

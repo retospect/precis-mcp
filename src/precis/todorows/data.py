@@ -332,3 +332,257 @@ def set_hidden_comments(
         f"'{{hidden_comments}}', {operation_sql}), updated_at = now() WHERE ref_id = %s",
         (number, ref_id),
     )
+
+
+def open_child_with_meta_key(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    parent_id: int,
+    meta_key: str,
+    terminal_statuses: list[str],
+) -> tuple[Any, ...] | None:
+    """Read the first nonterminal child carrying the supplied metadata key."""
+    return conn.execute(
+        """
+        SELECT r.ref_id FROM refs r
+         WHERE r.kind = 'todo' AND r.retired_at IS NULL
+           AND r.parent_id = %s AND r.meta ? %s
+           AND NOT EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
+                            WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
+                              AND t.value = ANY(%s))
+         ORDER BY r.ref_id LIMIT 1
+        """,
+        (parent_id, meta_key, terminal_statuses),
+    ).fetchone()
+
+
+def record_score(
+    conn: Connection[Any] | Cursor[Any], *, score_sql: str, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Read a record's score using the supplied expression."""
+    return conn.execute(
+        f"SELECT {score_sql} FROM refs r WHERE r.ref_id = %s",
+        (ref_id,),
+    ).fetchone()
+
+
+def live_plan_with_source(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    source_todo_key: str,
+    source_todo_id: str,
+    terminal_statuses: list[str],
+) -> tuple[Any, ...] | None:
+    """Read the first nonterminal plan root with the supplied source."""
+    return conn.execute(
+        """
+            SELECT r.ref_id FROM refs r
+             WHERE r.kind = 'todo' AND r.retired_at IS NULL
+               AND r.meta->>%s = %s
+               AND EXISTS (SELECT 1 FROM ref_tags pt JOIN tags p USING (tag_id)
+                            WHERE pt.ref_id = r.ref_id AND p.namespace = 'OPEN'
+                              AND p.value = 'plan:' || r.ref_id)
+               AND NOT EXISTS (SELECT 1 FROM ref_tags st JOIN tags s USING (tag_id)
+                                WHERE st.ref_id = r.ref_id
+                                  AND s.namespace = 'STATUS'
+                                  AND s.value = ANY(%s))
+             ORDER BY r.ref_id LIMIT 1
+            """,
+        (source_todo_key, source_todo_id, terminal_statuses),
+    ).fetchone()
+
+
+def live_gripes_with_object_and_tag(
+    conn: Connection[Any] | Cursor[Any], *, meta_key: str, tag: str
+) -> list[tuple[Any, ...]]:
+    """Read live gripes carrying an object metadata key and open tag."""
+    return conn.execute(
+        """
+            SELECT r.ref_id, r.meta FROM refs r
+             WHERE r.kind = 'gripe' AND r.retired_at IS NULL
+               AND jsonb_typeof(r.meta -> %s::text) = 'object'
+               AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
+                            WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
+                              AND t.value = %s)
+             ORDER BY r.ref_id
+            """,
+        (meta_key, tag),
+    ).fetchall()
+
+
+def live_gripe_objects_with_matching_tag(
+    conn: Connection[Any] | Cursor[Any], *, meta_key: str, tag_pattern: str
+) -> list[tuple[Any, ...]]:
+    """Read live gripe objects and their matching open tags."""
+    return conn.execute(
+        """
+            SELECT r.ref_id, r.meta, t.value FROM refs r
+              JOIN ref_tags rt ON rt.ref_id = r.ref_id
+              JOIN tags t ON t.tag_id = rt.tag_id
+             WHERE r.kind = 'gripe' AND r.retired_at IS NULL
+               AND jsonb_typeof(r.meta -> %s::text) = 'object'
+               AND t.namespace = 'OPEN' AND t.value LIKE %s
+            """,
+        (meta_key, tag_pattern),
+    ).fetchall()
+
+
+def live_todo_with_meta_value(
+    conn: Connection[Any] | Cursor[Any], *, meta_key: str, meta_value: str
+) -> tuple[Any, ...] | None:
+    """Read a marker for a live todo with the supplied metadata value."""
+    return conn.execute(
+        "SELECT 1 FROM refs WHERE kind = 'todo' AND retired_at IS NULL "
+        "AND meta ->> %s = %s LIMIT 1",
+        (meta_key, meta_value),
+    ).fetchone()
+
+
+def ordered_live_gripe_objects_with_matching_tag(
+    conn: Connection[Any] | Cursor[Any], *, meta_key: str, tag_pattern: str
+) -> list[tuple[Any, ...]]:
+    """Read live gripe objects and matching open tags in record order."""
+    return conn.execute(
+        """
+            SELECT r.ref_id, r.meta, t.value
+              FROM refs r
+              JOIN ref_tags rt ON rt.ref_id = r.ref_id
+              JOIN tags t ON t.tag_id = rt.tag_id
+             WHERE r.kind = 'gripe' AND r.retired_at IS NULL
+               AND jsonb_typeof(r.meta -> %s::text) = 'object'
+               AND t.namespace = 'OPEN' AND t.value LIKE %s
+             ORDER BY r.ref_id
+            """,
+        (meta_key, tag_pattern),
+    ).fetchall()
+
+
+def open_breaker_asks(
+    conn: Connection[Any] | Cursor[Any], *, terminal_statuses: list[str]
+) -> list[tuple[Any, ...]]:
+    """Read nonterminal breaker asks and their breaker metadata."""
+    return conn.execute(
+        """
+            SELECT r.ref_id, r.meta->'breaker' FROM refs r
+             WHERE r.kind = 'todo' AND r.retired_at IS NULL
+               AND jsonb_typeof(r.meta->'breaker') = 'object'
+               AND NOT EXISTS (SELECT 1 FROM ref_tags st
+                                 JOIN tags s ON s.tag_id = st.tag_id
+                                WHERE st.ref_id = r.ref_id
+                                  AND s.namespace = 'STATUS'
+                                  AND s.value = ANY(%s))
+            """,
+        (terminal_statuses,),
+    ).fetchall()
+
+
+def terminal_breaker_last_jobs(
+    conn: Connection[Any] | Cursor[Any], *, terminal_statuses: list[str]
+) -> list[tuple[Any, ...]]:
+    """Read each lane's latest job watermark from terminal breaker metadata."""
+    return conn.execute(
+        """
+            SELECT lane.value, max((r.meta->'breaker'->>'last_job')::bigint)
+              FROM refs r,
+                   jsonb_array_elements_text(r.meta->'breaker'->'lanes') AS lane(value)
+             WHERE r.kind = 'todo' AND r.retired_at IS NULL
+               AND jsonb_typeof(r.meta->'breaker') = 'object'
+               AND EXISTS (SELECT 1 FROM ref_tags st
+                             JOIN tags s ON s.tag_id = st.tag_id
+                            WHERE st.ref_id = r.ref_id
+                              AND s.namespace = 'STATUS' AND s.value = ANY(%s))
+             GROUP BY lane.value
+            """,
+        (terminal_statuses,),
+    ).fetchall()
+
+
+def metadata(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Read a record's metadata."""
+    return conn.execute(
+        "SELECT meta FROM refs WHERE ref_id = %s",
+        (ref_id,),
+    ).fetchone()
+
+
+def anchor(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Read a record's anchor metadata value."""
+    return conn.execute(
+        "SELECT meta->>'anchor' FROM refs WHERE ref_id = %s",
+        (ref_id,),
+    ).fetchone()
+
+
+def working_set(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Read a record's working-set metadata."""
+    return conn.execute(
+        "SELECT meta->'working_set' FROM refs WHERE ref_id = %s",
+        (ref_id,),
+    ).fetchone()
+
+
+def tick_count(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Read a record's integer tick count."""
+    return conn.execute(
+        "SELECT (meta->>'tick_count')::int FROM refs WHERE ref_id = %s",
+        (ref_id,),
+    ).fetchone()
+
+
+def budget_usd(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Read a record's budget metadata value."""
+    return conn.execute(
+        "SELECT meta->>'budget_usd' FROM refs WHERE ref_id = %s",
+        (ref_id,),
+    ).fetchone()
+
+
+def increment_tick_count(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Increment a record's tick count and read the new value."""
+    return conn.execute(
+        """
+            UPDATE refs
+               SET meta = jsonb_set(
+                     COALESCE(meta, '{}'::jsonb),
+                     '{tick_count}',
+                     to_jsonb(COALESCE((meta->>'tick_count')::int, 0) + 1),
+                     true
+                   )
+             WHERE ref_id = %s
+         RETURNING (meta->>'tick_count')::int
+            """,
+        (ref_id,),
+    ).fetchone()
+
+
+def open_chore_batch(
+    conn: Connection[Any] | Cursor[Any], *, chore_kind: str, terminal_sql: str
+) -> tuple[Any, ...] | None:
+    """Read the first nonterminal todo with the supplied chore batch."""
+    return conn.execute(
+        f"""
+        SELECT r.ref_id FROM refs r
+         WHERE r.kind = 'todo' AND r.retired_at IS NULL
+           AND r.meta->>'chore_batch' = %s
+           AND COALESCE(
+                 (SELECT t.value FROM ref_tags rt
+                    JOIN tags t ON t.tag_id = rt.tag_id
+                   WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
+                   LIMIT 1),
+                 'open') NOT IN {terminal_sql}
+         ORDER BY r.ref_id LIMIT 1
+        """,
+        (chore_kind,),
+    ).fetchone()

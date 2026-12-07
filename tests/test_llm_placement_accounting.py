@@ -160,9 +160,11 @@ def test_every_dollar_cap_excludes_local() -> None:
     """
     import inspect
 
+    from precis.todorows import activity
     from precis.workers import planner_guardrails as pg
 
-    for fn in (pg._read_cost_usd, pg._read_tree_cost_usd, pg._read_daily_cost):
+    # The tree cap's statement lives in the package of named statements.
+    for fn in (pg._read_cost_usd, activity.tree_billed_cost, pg._read_daily_cost):
         src = inspect.getsource(fn)
         assert "placement IS DISTINCT FROM 'local'" in src, (
             f"{fn.__name__} still counts local rows as spend — a tripped cap "

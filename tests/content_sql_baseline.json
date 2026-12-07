@@ -177,14 +177,6 @@
       "src/precis/nanopub/preflight.py": 4,
       "src/precis/nanopub/term_coverage.py": 5,
       "src/precis/patent/family.py": 1,
-      "src/precis/plans/lane_breaker.py": 2,
-      "src/precis/plans/logbook.py": 1,
-      "src/precis/plans/pr_class.py": 1,
-      "src/precis/plans/red_suspects.py": 3,
-      "src/precis/plans/red_waiver.py": 7,
-      "src/precis/plans/release.py": 3,
-      "src/precis/plans/templates.py": 10,
-      "src/precis/plans/todo_chain.py": 15,
       "src/precis/quest/allocator.py": 2,
       "src/precis/quest/cascade.py": 1,
       "src/precis/quest/catalyst_seed.py": 1,
@@ -325,7 +317,6 @@
       "src/precis/workers/_claim.py": 12,
       "src/precis/workers/_mint.py": 1,
       "src/precis/workers/anki_sync.py": 1,
-      "src/precis/workers/asks_triage.py": 11,
       "src/precis/workers/auto_check.py": 4,
       "src/precis/workers/auto_check_evaluators/all_child_findings_resolved.py": 1,
       "src/precis/workers/auto_check_evaluators/child_job_succeeded.py": 3,
@@ -425,8 +416,6 @@
       "src/precis/workers/paper_glossary.py": 6,
       "src/precis/workers/paper_meta_enrich.py": 1,
       "src/precis/workers/paper_rank.py": 4,
-      "src/precis/workers/planner_guardrails.py": 5,
-      "src/precis/workers/planner_prompt.py": 13,
       "src/precis/workers/pool_refresh.py": 1,
       "src/precis/workers/reaper.py": 2,
       "src/precis/workers/recipe_gap.py": 1,
@@ -486,7 +475,7 @@
       "src/precis_web/routes/todo.py": 8,
       "src/precis_web/smartdraft.py": 3
     },
-    "total": 3181
+    "total": 3110
   },
   "tests": {
     "files": {

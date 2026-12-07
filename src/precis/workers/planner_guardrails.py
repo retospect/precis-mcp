@@ -114,6 +114,9 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from precis.todorows import activity as activityrow
+from precis.todorows import data as datarow
+from precis.todorows import tree as treerow
 from precis.utils.env import env_float, env_int
 
 if TYPE_CHECKING:
@@ -264,10 +267,7 @@ def check_parent(
 def _read_tick_count(store: Store, ref_id: int) -> int:
     """Read ``meta.tick_count`` (default 0). Bump happens at job mint."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT (meta->>'tick_count')::int FROM refs WHERE ref_id = %s",
-            (ref_id,),
-        ).fetchone()
+        row = datarow.tick_count(conn, ref_id=ref_id)
     if row is None or row[0] is None:
         return 0
     return int(row[0])
@@ -284,10 +284,7 @@ def _read_budget_override(store: Store, ref_id: int) -> float | None:
     check beyond "not negative."
     """
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT meta->>'budget_usd' FROM refs WHERE ref_id = %s",
-            (ref_id,),
-        ).fetchone()
+        row = datarow.budget_usd(conn, ref_id=ref_id)
     if row is None or row[0] is None:
         return None
     raw = row[0]
@@ -364,20 +361,7 @@ def _daily_cost(store: Store, ctx: RoundContext | None) -> float:
 def _root_of(store: Store, ref_id: int) -> int:
     """The topmost ancestor of ``ref_id`` (itself when it has no parent)."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            WITH RECURSIVE up (ref_id, parent_id, depth) AS (
-                SELECT r.ref_id, r.parent_id, 0
-                  FROM refs r WHERE r.ref_id = %(id)s
-                UNION ALL
-                SELECT p.ref_id, p.parent_id, u.depth + 1
-                  FROM up u JOIN refs p ON p.ref_id = u.parent_id
-                 WHERE u.depth < %(max_depth)s
-            )
-            SELECT ref_id FROM up ORDER BY depth DESC LIMIT 1
-            """,
-            {"id": ref_id, "max_depth": _MAX_TREE_DEPTH},
-        ).fetchone()
+        row = treerow.topmost_ancestor(conn, ref_id=ref_id, max_depth=_MAX_TREE_DEPTH)
     return int(row[0]) if row and row[0] is not None else ref_id
 
 
@@ -396,34 +380,9 @@ def _read_tree_cost_usd(store: Store, ref_id: int) -> float:
     still spend, and excluding it would let a delete reset the budget.
     """
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            WITH RECURSIVE up (ref_id, parent_id, depth) AS (
-                SELECT r.ref_id, r.parent_id, 0
-                  FROM refs r WHERE r.ref_id = %(id)s
-                UNION ALL
-                SELECT p.ref_id, p.parent_id, u.depth + 1
-                  FROM up u JOIN refs p ON p.ref_id = u.parent_id
-                 WHERE u.depth < %(max_depth)s
-            ),
-            root AS (
-                SELECT ref_id FROM up ORDER BY depth DESC LIMIT 1
-            ),
-            down (ref_id, depth) AS (
-                SELECT ref_id, 0 FROM root
-                UNION ALL
-                SELECT c.ref_id, d.depth + 1
-                  FROM down d JOIN refs c ON c.parent_id = d.ref_id
-                 WHERE d.depth < %(max_depth)s
-            )
-            SELECT COALESCE(SUM(l.cost_usd), 0)::float
-              FROM llm_call_log l
-             WHERE l.cost_usd IS NOT NULL
-               AND l.placement IS DISTINCT FROM 'local'
-               AND l.ref_id IN (SELECT ref_id FROM down)
-            """,
-            {"id": ref_id, "max_depth": _MAX_TREE_DEPTH},
-        ).fetchone()
+        row = activityrow.tree_billed_cost(
+            conn, ref_id=ref_id, max_depth=_MAX_TREE_DEPTH
+        )
     return float(row[0]) if row and row[0] is not None else 0.0
 
 
@@ -485,20 +444,7 @@ def bump_tick_count(store: Store, ref_id: int) -> int:
     idempotent on missing key.
     """
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            UPDATE refs
-               SET meta = jsonb_set(
-                     COALESCE(meta, '{}'::jsonb),
-                     '{tick_count}',
-                     to_jsonb(COALESCE((meta->>'tick_count')::int, 0) + 1),
-                     true
-                   )
-             WHERE ref_id = %s
-         RETURNING (meta->>'tick_count')::int
-            """,
-            (ref_id,),
-        ).fetchone()
+        row = datarow.increment_tick_count(conn, ref_id=ref_id)
         conn.commit()
     return int(row[0]) if row else 0
 

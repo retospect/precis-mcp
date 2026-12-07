@@ -56,6 +56,9 @@ from precis.jobrows.live import factory as jobrow_live
 from precis.plans import release as _release
 from precis.store.types import ChunkInsert, Tag
 from precis.todo import TERMINAL_TODO_STATUSES
+from precis.todorows import data as datarow
+from precis.todorows import status as statusrow
+from precis.todorows import tree as treerow
 from precis.utils import dispatch_score as _dscore
 from precis.utils.secret_scan import mask_secrets
 
@@ -584,18 +587,9 @@ def _gripes_tagged(store: Any, tag: str) -> list[tuple[int, dict[str, Any]]]:
     """``(gripe id, meta)`` of live gripes carrying open tag ``tag`` and a
     ``meta.release_waiver`` that is a JSON object."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id, r.meta FROM refs r
-             WHERE r.kind = 'gripe' AND r.retired_at IS NULL
-               AND jsonb_typeof(r.meta -> %s::text) = 'object'
-               AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                            WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
-                              AND t.value = %s)
-             ORDER BY r.ref_id
-            """,
-            (WAIVER_META_KEY, tag),
-        ).fetchall()
+        rows = datarow.live_gripes_with_object_and_tag(
+            conn, meta_key=WAIVER_META_KEY, tag=tag
+        )
     return [(int(i), dict(m or {})) for i, m in rows]
 
 
@@ -613,17 +607,9 @@ def open_waived_tests(store: Any, rn: str) -> set[str]:
     release ``rn`` itself is excluded: a retried digest must converge on
     its own waiver, not refuse it."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id, r.meta, t.value FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'gripe' AND r.retired_at IS NULL
-               AND jsonb_typeof(r.meta -> %s::text) = 'object'
-               AND t.namespace = 'OPEN' AND t.value LIKE %s
-            """,
-            (WAIVER_META_KEY, f"{WAIVER_TAG_PREFIX}%"),
-        ).fetchall()
+        rows = datarow.live_gripe_objects_with_matching_tag(
+            conn, meta_key=WAIVER_META_KEY, tag_pattern=f"{WAIVER_TAG_PREFIX}%"
+        )
     out: set[str] = set()
     for gid, meta, tag in rows:
         if str(tag) == f"{WAIVER_TAG_PREFIX}{rn}":
@@ -779,26 +765,9 @@ def iteration_nodes(store: Any, digest_id: int) -> list[int]:
     on the digest node, under its loop — the iteration's fix, re-cut and
     poll nodes, which a waiver closes instead of running."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            WITH RECURSIVE dep(id) AS (
-                SELECT l.src_ref_id FROM links l
-                 WHERE l.relation = 'blocked-by' AND l.dst_ref_id = %s
-                UNION
-                SELECT l.src_ref_id FROM links l JOIN dep ON l.dst_ref_id = dep.id
-                 WHERE l.relation = 'blocked-by'
-            )
-            SELECT r.ref_id FROM refs r JOIN dep ON dep.id = r.ref_id
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND r.parent_id IS NOT DISTINCT FROM
-                   (SELECT parent_id FROM refs WHERE ref_id = %s)
-               AND NOT EXISTS (SELECT 1 FROM ref_tags st JOIN tags s USING (tag_id)
-                                WHERE st.ref_id = r.ref_id
-                                  AND s.namespace = 'STATUS' AND s.value = ANY(%s))
-             ORDER BY r.ref_id
-            """,
-            (digest_id, digest_id, sorted(TERMINAL_TODO_STATUSES)),
-        ).fetchall()
+        rows = treerow.nonterminal_sibling_dependents(
+            conn, ref_id=digest_id, terminal_statuses=sorted(TERMINAL_TODO_STATUSES)
+        )
     return [int(r[0]) for r in rows]
 
 
@@ -830,16 +799,9 @@ def _fix_chain_live(store: Any, gripe_id: int) -> bool:
     with store.pool.connection() as conn:
         roots = [
             int(r[0])
-            for r in conn.execute(
-                """
-                SELECT root.ref_id FROM links l
-                  JOIN refs root ON root.ref_id = l.src_ref_id
-                 WHERE l.dst_ref_id = %s AND l.relation = 'related-to'
-                   AND root.kind = 'todo' AND root.retired_at IS NULL
-                   AND root.meta ->> %s::text IS NULL
-                """,
-                (gripe_id, REVERT_META_KEY),
-            ).fetchall()
+            for r in treerow.related_todo_sources_without_meta_key(
+                conn, ref_id=gripe_id, meta_key=REVERT_META_KEY
+            )
         ]
         for root in roots:
             row = jobrow_live.fix_chain_live(
@@ -852,21 +814,15 @@ def _fix_chain_live(store: Any, gripe_id: int) -> bool:
 
 def _gripe_status(store: Any, gripe_id: int) -> str:
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id) "
-            "WHERE rt.ref_id = %s AND t.namespace = 'STATUS' LIMIT 1",
-            (gripe_id,),
-        ).fetchone()
+        row = statusrow.first_status(conn, ref_id=gripe_id)
     return str(row[0]) if row else "open"
 
 
 def _revert_minted(store: Any, gripe_id: int) -> bool:
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT 1 FROM refs WHERE kind = 'todo' AND retired_at IS NULL "
-            "AND meta ->> %s = %s LIMIT 1",
-            (REVERT_META_KEY, str(gripe_id)),
-        ).fetchone()
+        row = datarow.live_todo_with_meta_value(
+            conn, meta_key=REVERT_META_KEY, meta_value=str(gripe_id)
+        )
     return row is not None
 
 
@@ -886,19 +842,9 @@ def mint_reverts(store: Any, confirmed_rn: str) -> list[tuple[int, int]]:
         return []
     minted: list[tuple[int, int]] = []
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id, r.meta, t.value
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'gripe' AND r.retired_at IS NULL
-               AND jsonb_typeof(r.meta -> %s::text) = 'object'
-               AND t.namespace = 'OPEN' AND t.value LIKE %s
-             ORDER BY r.ref_id
-            """,
-            (WAIVER_META_KEY, f"{WAIVER_TAG_PREFIX}r%"),
-        ).fetchall()
+        rows = datarow.ordered_live_gripe_objects_with_matching_tag(
+            conn, meta_key=WAIVER_META_KEY, tag_pattern=f"{WAIVER_TAG_PREFIX}r%"
+        )
     for gid, meta, tag in rows:
         m = _rn_num(str(tag)[len(WAIVER_TAG_PREFIX) :])
         if m is None or m >= n:

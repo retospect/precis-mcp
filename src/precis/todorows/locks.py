@@ -109,3 +109,71 @@ def live_gate(
         "WHERE ref_id = %s AND retired_at IS NULL FOR UPDATE",
         (ref_id,),
     ).fetchone()
+
+
+def lock_record_marker(conn: Connection[Any] | Cursor[Any], *, ref_id: int) -> None:
+    """Lock the supplied record without consuming its marker."""
+    conn.execute(
+        record_lock_sql(),
+        (ref_id,),
+    )
+
+
+def live_todo_marker(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Lock and recheck a live todo, returning a marker."""
+    return conn.execute(
+        "SELECT 1 FROM refs WHERE ref_id = %s AND kind = 'todo' "
+        "AND retired_at IS NULL FOR UPDATE",
+        (ref_id,),
+    ).fetchone()
+
+
+def live_sha_gate_marker(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, sha: str
+) -> tuple[Any, ...] | None:
+    """Lock and recheck a live SHA gate against the supplied SHA."""
+    return conn.execute(
+        "SELECT 1 FROM refs WHERE ref_id = %s AND kind = 'todo' "
+        "AND retired_at IS NULL AND meta->'gate'->>'kind' = 'sha-in-prod' "
+        "AND meta->'gate'->'args'->>'sha' = %s FOR UPDATE",
+        (ref_id, sha),
+    ).fetchone()
+
+
+def lock_record_markers(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int]
+) -> None:
+    """Lock the supplied records without consuming their markers."""
+    conn.execute(
+        "SELECT 1 FROM refs WHERE ref_id = ANY(%s) FOR UPDATE",
+        (ref_ids,),
+    )
+
+
+def record_lock_sql() -> str:
+    """Return the shared record-lock statement."""
+    return "SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE"
+
+
+def live_todo_resolution_and_ask(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Lock and recheck a live todo, reading its resolution and ask metadata."""
+    return conn.execute(
+        "SELECT resolved_at, meta->'ask' FROM refs WHERE ref_id = %s "
+        "AND kind = 'todo' AND retired_at IS NULL FOR UPDATE",
+        (ref_id,),
+    ).fetchone()
+
+
+def live_todo_resolution(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Lock and recheck a live todo, reading its resolution."""
+    return conn.execute(
+        "SELECT resolved_at FROM refs WHERE ref_id = %s "
+        "AND kind = 'todo' AND retired_at IS NULL FOR UPDATE",
+        (ref_id,),
+    ).fetchone()

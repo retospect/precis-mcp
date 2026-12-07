@@ -363,3 +363,93 @@ def live_nonnegative_pieces(
         "ORDER BY c.ref_id, c.ord",
         (ref_ids, chunk_kinds),
     ).fetchall()
+
+
+def delete_piece(conn: Connection[Any] | Cursor[Any], *, chunk_id: int) -> None:
+    """Delete the supplied piece."""
+    conn.execute(
+        "DELETE FROM chunks WHERE chunk_id = %s",
+        (chunk_id,),
+    )
+
+
+def live_piece_with_text(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, chunk_kind: str, text: str
+) -> tuple[Any, ...] | None:
+    """Read a marker for a live piece with the supplied kind and text."""
+    return conn.execute(
+        "SELECT 1 FROM chunks WHERE ref_id = %s AND chunk_kind = %s "
+        "AND retired_at IS NULL AND text = %s LIMIT 1",
+        (ref_id, chunk_kind, text),
+    ).fetchone()
+
+
+def matching_live_gripe_and_todo_comments(
+    conn: Connection[Any] | Cursor[Any], *, pattern: str
+) -> list[tuple[Any, ...]]:
+    """Read matching comment text on live gripes and todos."""
+    return conn.execute(
+        """
+    SELECT r.kind, c.ref_id, c.text
+      FROM chunks c JOIN refs r ON r.ref_id = c.ref_id
+     WHERE r.retired_at IS NULL
+       AND r.kind IN ('gripe', 'todo')
+       AND c.chunk_kind IN ('gripe_comment', 'todo_comment')
+       AND c.text ~* %s
+""",
+        (pattern,),
+    ).fetchall()
+
+
+def nonempty_headings(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, limit: int
+) -> list[tuple[Any, ...]]:
+    """Read nonempty headings in ordinal order up to the supplied limit."""
+    return conn.execute(
+        """
+            SELECT text FROM chunks
+             WHERE ref_id = %s AND chunk_kind = 'heading'
+               AND COALESCE(text, '') <> ''
+             ORDER BY ord
+             LIMIT %s
+            """,
+        (ref_id, limit),
+    ).fetchall()
+
+
+def ordered_texts_excluding_kinds(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, excluded_kinds: list[str]
+) -> list[tuple[Any, ...]]:
+    """Read text in ordinal order excluding the supplied piece kinds."""
+    return conn.execute(
+        """
+            SELECT text
+              FROM chunks
+             WHERE ref_id = %s
+               AND chunk_kind != ALL(%s)
+             ORDER BY ord
+            """,
+        (ref_id, excluded_kinds),
+    ).fetchall()
+
+
+def first_piece_matching_kind(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, kind_pattern: str
+) -> tuple[Any, ...] | None:
+    """Read the first piece whose kind matches the supplied pattern."""
+    return conn.execute(
+        "SELECT text FROM chunks WHERE ref_id = %s "
+        "AND chunk_kind LIKE %s ORDER BY ord LIMIT 1",
+        (ref_id, kind_pattern),
+    ).fetchone()
+
+
+def latest_pieces_matching_kind(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, kind_pattern: str, limit: int
+) -> list[tuple[Any, ...]]:
+    """Read the latest pieces whose kinds match the supplied pattern."""
+    return conn.execute(
+        "SELECT text FROM chunks WHERE ref_id = %s "
+        "AND chunk_kind LIKE %s ORDER BY ord DESC LIMIT %s",
+        (ref_id, kind_pattern, limit),
+    ).fetchall()

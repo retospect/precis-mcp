@@ -92,6 +92,8 @@ from precis.plans.gates import (
 )
 from precis.principal import worker_comment_meta
 from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
+from precis.todorows import locks as lockrow
+from precis.todorows import tree as treerow
 from precis.utils import handle_registry
 
 if TYPE_CHECKING:
@@ -353,20 +355,7 @@ def land_target_of(meta: dict[str, Any] | None, *texts: str | None) -> str | Non
 def _plan_nodes(store: Store, root: int) -> list[tuple[int, dict[str, Any], str]]:
     """``(id, meta, status)`` of every live todo tagged ``plan:<root>``."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id, r.meta,
-                   (SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id)
-                     WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1)
-              FROM refs r
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                            WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
-                              AND t.value = %s)
-             ORDER BY r.ref_id
-            """,
-            (f"plan:{root}",),
-        ).fetchall()
+        rows = treerow.live_todos_with_plan_tag(conn, plan_tag=f"plan:{root}")
     return [(int(i), dict(m or {}), str(s or "open")) for i, m, s in rows]
 
 
@@ -460,7 +449,7 @@ def record_head(
 
 #: The row lock a read-modify-write of the plan root's ``meta.release``
 #: takes (:func:`mark_deploy_started`, ``release_poll.follow_moved_head``).
-_LOCK_ROOT_SQL = "SELECT 1 FROM refs WHERE ref_id = %s FOR UPDATE"
+_LOCK_ROOT_SQL = lockrow.record_lock_sql()
 
 
 def mark_deploy_started(
@@ -476,7 +465,7 @@ def mark_deploy_started(
     restamps, so neither write drops the other's (gr741486)."""
     root = plan_root(store, todo_id)
     with store.atomic() as conn:
-        conn.execute(_LOCK_ROOT_SQL, (root,))
+        lockrow.lock_record_marker(conn, ref_id=root)
         rel = release_of(store, todo_id)
         if rel is None:
             return "deploy start not recorded: no cut on the plan"
@@ -492,7 +481,7 @@ def clear_deploy_started(store: Store, todo_id: int) -> str:
     plan root's row lock like :func:`mark_deploy_started`."""
     root = plan_root(store, todo_id)
     with store.atomic() as conn:
-        conn.execute(_LOCK_ROOT_SQL, (root,))
+        lockrow.lock_record_marker(conn, ref_id=root)
         rel = release_of(store, todo_id)
         if rel is None or "deploy_started_at" not in rel:
             return "deploy start: nothing to clear"
@@ -604,15 +593,7 @@ def _approval_asks(store: Store, todo_id: int) -> list[int]:
     """The ``blocked-by`` targets of ``todo_id`` whose ``meta.ask.kind`` is
     ``approval``."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT b.ref_id FROM links l JOIN refs b ON b.ref_id = l.dst_ref_id
-             WHERE l.relation = 'blocked-by' AND l.src_ref_id = %s
-               AND b.retired_at IS NULL AND b.meta -> 'ask' ->> 'kind' = 'approval'
-             ORDER BY b.ref_id
-            """,
-            (todo_id,),
-        ).fetchall()
+        rows = treerow.approval_blocker_ids(conn, ref_id=todo_id)
     return [int(r[0]) for r in rows]
 
 
