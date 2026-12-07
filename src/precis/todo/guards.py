@@ -1391,12 +1391,23 @@ def check_owner_only_ref(store: Store, ref_id: int) -> None:
     if is_owner():
         return
     with store.pool.connection() as conn:
-        row = todorow_data.authority_facets(
-            conn,
-            rotation_root_key=META_ROTATION_ROOT,
-            worker_mintable_key=META_WORKER_MINTABLE,
-            ref_id=ref_id,
-        )
+        if todocore_read.on_core("todo"):
+            found = todocore_read.one(todocore_read.reader(conn), ref_id)
+            row = (
+                None
+                if found is None
+                else (
+                    todocore_read.flag(found, META_ROTATION_ROOT, False),
+                    todocore_read.flag(found, META_WORKER_MINTABLE, True),
+                )
+            )
+        else:
+            row = todorow_data.authority_facets(
+                conn,
+                rotation_root_key=META_ROTATION_ROOT,
+                worker_mintable_key=META_WORKER_MINTABLE,
+                ref_id=ref_id,
+            )
     if row is None:
         return
     rotation_root, worker_mintable = bool(row[0]), bool(row[1])
@@ -1423,7 +1434,11 @@ def check_not_builtin(store: Store, ref_id: int) -> None:
     builtins doesn't need a new guard.
     """
     with store.pool.connection() as conn:
-        row = todorow_data.builtin_of(conn, ref_id=ref_id)
+        if todocore_read.on_core("todo"):
+            found = todocore_read.one(todocore_read.reader(conn), ref_id)
+            row = None if found is None else (todocore_read.text(found, "builtin"),)
+        else:
+            row = todorow_data.builtin_of(conn, ref_id=ref_id)
     if row is None:
         return
     builtin = row[0]

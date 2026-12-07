@@ -6,8 +6,9 @@
         --database-url "$URL" --copied-at 2026-12-06T21:56:00+00:00 \\
         --report scratch/todorows-diff.md
 
-Read-only: one connection, one REPEATABLE READ READ ONLY transaction with a
-statement time limit, rolled back at the end. There is no default database.
+Read-only: one connection; a fresh REPEATABLE READ READ ONLY snapshot every
+--functions-per-snapshot functions (default 1), each with a statement time
+limit and rolled back. There is no default database.
 Exit 0 when every named function shows no unexplained difference and no
 failed call; exit 1 otherwise; argument errors exit 2. The logic and the
 registered checks are in src/precis/todocore/check.py.

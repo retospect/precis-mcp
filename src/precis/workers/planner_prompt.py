@@ -680,7 +680,13 @@ def _render_project_brief(store: Store, ref_id: int) -> str:
     from precis.utils.workspace import Workspace
 
     with store.pool.connection() as conn:
-        row = datarow.metadata(conn, ref_id=ref_id)
+        row = todocore_read.fields(
+            conn,
+            "todo",
+            ref_id,
+            lambda r: (todocore_read.meta(r),),
+            lambda: datarow.metadata(conn, ref_id=ref_id),
+        )
     if not row:
         return ""
     workspace = Workspace.from_meta(row[0])
@@ -712,7 +718,13 @@ def _render_voice(store: Store, ref_id: int) -> str:
     from precis.utils.workspace import Workspace
 
     with store.pool.connection() as conn:
-        row = datarow.metadata(conn, ref_id=ref_id)
+        row = todocore_read.fields(
+            conn,
+            "todo",
+            ref_id,
+            lambda r: (todocore_read.meta(r),),
+            lambda: datarow.metadata(conn, ref_id=ref_id),
+        )
     if not row:
         return ""
     workspace = Workspace.from_meta(row[0])
@@ -812,7 +824,13 @@ def _render_seeds(store: Store, ref_id: int) -> str:
     from precis.utils.workspace import Workspace
 
     with store.pool.connection() as conn:
-        row = datarow.metadata(conn, ref_id=ref_id)
+        row = todocore_read.fields(
+            conn,
+            "todo",
+            ref_id,
+            lambda r: (todocore_read.meta(r),),
+            lambda: datarow.metadata(conn, ref_id=ref_id),
+        )
     if not row:
         return ""
     workspace = Workspace.from_meta(row[0])
@@ -1297,7 +1315,13 @@ def _render_anchor_context(store: Store, ref_id: int) -> str:
     a chunk that no longer exists, say so (so the agent asks a *grounded*
     question by ``dc<id>`` handle rather than guessing)."""
     with store.pool.connection() as conn:
-        row = datarow.anchor(conn, ref_id=ref_id)
+        row = todocore_read.fields(
+            conn,
+            "todo",
+            ref_id,
+            lambda r: (todocore_read.text(r, "anchor"),),
+            lambda: datarow.anchor(conn, ref_id=ref_id),
+        )
     handle = ((row[0] if row else None) or "").strip()
     if not handle:
         return ""
@@ -1430,7 +1454,13 @@ def _render_section_style(store: Store, ref_id: int) -> str:
     Degrades to a pointer when the style names a skill not yet installed
     (the catalogue styles are not all shipped as skill files)."""
     with store.pool.connection() as conn:
-        row = datarow.anchor(conn, ref_id=ref_id)
+        row = todocore_read.fields(
+            conn,
+            "todo",
+            ref_id,
+            lambda r: (todocore_read.text(r, "anchor"),),
+            lambda: datarow.anchor(conn, ref_id=ref_id),
+        )
     handle = ((row[0] if row else None) or "").strip()
     if not handle:
         return ""
@@ -1810,7 +1840,13 @@ def _render_reader_working_set(store: Store, ref_id: int) -> str:
     when the tick carries no working set (the classic single-anchor path then
     applies)."""
     with store.pool.connection() as conn:
-        row = datarow.working_set(conn, ref_id=ref_id)
+        row = todocore_read.fields(
+            conn,
+            "todo",
+            ref_id,
+            lambda r: (todocore_read.value(r, "working_set"),),
+            lambda: datarow.working_set(conn, ref_id=ref_id),
+        )
     ws_meta = row[0] if row and isinstance(row[0], dict) else None
     if not ws_meta:
         return ""
@@ -2000,7 +2036,13 @@ def _m_review_section(ctx: AssemblyContext) -> str:
     anchor = ctx.extras.get("anchor")
     if not anchor:
         with ctx.store.pool.connection() as conn:
-            row = datarow.anchor(conn, ref_id=ctx.ref_id)
+            row = todocore_read.fields(
+                conn,
+                "todo",
+                ctx.ref_id,
+                lambda r: (todocore_read.text(r, "anchor"),),
+                lambda: datarow.anchor(conn, ref_id=ctx.ref_id),
+            )
         anchor = ((row[0] if row else None) or "").strip() or None
     if not anchor:
         return ""

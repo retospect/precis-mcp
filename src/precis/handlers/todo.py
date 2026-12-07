@@ -267,6 +267,7 @@ from precis.todo import (
     views,
     work_view,
 )
+from precis.todocore import read as todocore_read
 from precis.todorows import data as todorows_data
 from precis.todorows import locks as todorows_locks
 from precis.utils import handle_registry, record_frame
@@ -796,7 +797,11 @@ def _inherit_workspace_from_parent(
     (most legacy todos).
     """
     with store.pool.connection() as conn:
-        row = todorows_data.workspace(conn, ref_id=parent_id)
+        if todocore_read.on_core("todo"):
+            found = todocore_read.one(todocore_read.reader(conn), parent_id)
+            row = None if found is None else (todocore_read.value(found, "workspace"),)
+        else:
+            row = todorows_data.workspace(conn, ref_id=parent_id)
     if row is None or row[0] is None:
         return None
     ws = row[0]

@@ -204,6 +204,7 @@ from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
 from precis.todo import TERMINAL_TODO_STATUSES, blocker_terminal_sql
 from precis.todo.blocked import dispatch_blocked_by
 from precis.todo.guards import check_ask_meta
+from precis.todocore import read as todocore_read
 from precis.todorows import activity as todorows_activity
 from precis.todorows import body as todorows_body
 from precis.todorows import data as todorows_data
@@ -906,7 +907,13 @@ def _chain_state(store: Store, c: Chain) -> tuple[str, list[str], bool]:
     a ``ref``) — the only state a ``resume`` continues a saved commit
     from; the ask's resume instructions branch on it (gr742630)."""
     with store.pool.connection() as conn:
-        rows = todorows_data.parked_and_hold_tags(conn, ref_ids=list(c.build_ids))
+        rows: list[tuple[Any, ...]]
+        if todocore_read.on_core("todo"):
+            rows = todocore_read.parked_and_holds(
+                todocore_read.reader(conn), list(c.build_ids)
+            )
+        else:
+            rows = todorows_data.parked_and_hold_tags(conn, ref_ids=list(c.build_ids))
     states: list[str] = []
     saved: list[str] = []
     hub_saved = False

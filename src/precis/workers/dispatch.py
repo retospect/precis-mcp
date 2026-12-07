@@ -61,6 +61,7 @@ from precis.todo.views import (
     _hard_block_clause,
     _replan_bypass_clause,
 )
+from precis.todocore import read as todocore_read
 from precis.todorows import data as todorow_data
 from precis.todorows import status as todorow_status
 from precis.todorows import tree as todorow_tree
@@ -393,6 +394,10 @@ def _cadence_parent_ids(store: Store, parent_ids: list[int]) -> set[int]:
     if not parent_ids:
         return set()
     with store.pool.connection() as conn:
+        if todocore_read.on_core("todo"):
+            return todocore_read.with_scheduled_parent(
+                todocore_read.reader(conn), parent_ids
+            )
         rows = todorow_data.children_of_scheduled_records(conn, ref_ids=parent_ids)
     return {int(r[0]) for r in rows}
 
@@ -410,6 +415,10 @@ def _zero_llm_parent_ids(store: Store, parent_ids: list[int]) -> set[int]:
     if not parent_ids:
         return set()
     with store.pool.connection() as conn:
+        if todocore_read.on_core("todo"):
+            return todocore_read.executor_without_llm_tier(
+                todocore_read.reader(conn), parent_ids, ZERO_LLM_EXECUTORS
+            )
         rows = todorow_data.executor_records_without_llm_tier(
             conn, ref_ids=parent_ids, executors=list(ZERO_LLM_EXECUTORS)
         )

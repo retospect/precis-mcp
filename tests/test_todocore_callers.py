@@ -1,4 +1,4 @@
-"""Batch-1 callers read core when their kind is on core."""
+"""Moved callers read core when their kind is on core."""
 
 from __future__ import annotations
 
@@ -8,12 +8,89 @@ import psycopg
 import pytest
 from mcp_dispatch_pg import Content
 
-from precis.errors import NotFound
+from precis.errors import BadInput, NotFound
+from precis.handlers import todo as todo_handler
 from precis.store import Store
 from precis.testing.content import ACTOR, register_type, registry_rows
 from precis.todo import guards, release_view, work_view
 from precis.todocore import read
-from precis.workers import asks_triage, factory_rescue, planner_prompt
+from precis.workers import (
+    asks_triage,
+    dispatch,
+    factory_rescue,
+    gripe_dispatch,
+    planner_guardrails,
+    planner_prompt,
+)
+
+
+def test_guards_read_facets_and_builtin_from_core(
+    store: Store,
+    content: Content,
+    content_db: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    strategic = content.put("todo", title="s", data={guards.META_ROTATION_ROOT: True})
+    tactical = content.put(
+        "todo", title="t", data={guards.META_WORKER_MINTABLE: "false"}
+    )
+    plain = content.put("todo", title="p")
+    builtin = content.put("todo", title="w", data={"builtin": "watches-root"})
+    content_db.commit()
+    monkeypatch.setattr(guards, "is_owner", lambda source=None: False)
+    for owner_only in (strategic.id, tactical.id):
+        with pytest.raises(BadInput):
+            guards.check_owner_only_ref(store, owner_only)
+    guards.check_owner_only_ref(store, plain.id)
+    guards.check_owner_only_ref(store, 2**62)
+    with pytest.raises(BadInput, match="watches-root"):
+        guards.check_not_builtin(store, builtin.id)
+    guards.check_not_builtin(store, plain.id)
+
+
+def test_workers_read_data_values_from_core(
+    store: Store, content: Content, content_db: psycopg.Connection[Any]
+) -> None:
+    root = content.put(
+        "todo",
+        title="root",
+        data={"schedule": {"cron": "* * * * *"}, "workspace": {"path": "/w"}},
+    )
+    ticked = content.put(
+        "todo",
+        title="ticked",
+        parent=root.id,
+        data={"budget_usd": 2.5, "executor": "ssh_node"},
+    )
+    content.state(ticked.id, "quest.tick_count", 3)
+    tiered = content.put("todo", title="tiered", data={"executor": "ssh_node"})
+    content.state(tiered.id, "factory.llm_tier", "low")
+    content_db.commit()
+    assert planner_guardrails._read_tick_count(store, ticked.id) == 3
+    assert planner_guardrails._read_tick_count(store, root.id) == 0
+    assert planner_guardrails._read_budget_override(store, ticked.id) == 2.5
+    assert todo_handler._inherit_workspace_from_parent(store, root.id) == {"path": "/w"}
+    assert todo_handler._inherit_workspace_from_parent(store, ticked.id) is None
+    ids = [root.id, ticked.id, tiered.id]
+    assert dispatch._cadence_parent_ids(store, ids) == {ticked.id}
+    assert dispatch._zero_llm_parent_ids(store, ids) == {ticked.id}
+
+
+def test_chain_state_reads_parked_and_hold_tags_from_core(
+    store: Store, content: Content, content_db: psycopg.Connection[Any]
+) -> None:
+    build = content.put(
+        "todo",
+        title="build",
+        tags=["STATUS:open", "halt", "rescue:x"],
+        data={"parked": {"host": "h", "ref": "r", "state": "saved"}},
+    )
+    content_db.commit()
+    chain = gripe_dispatch.Chain(
+        root_id=build.id, gripe_ids=(), build_ids=(build.id,), live=True
+    )
+    states, _saved, _hub = gripe_dispatch._chain_state(store, chain)
+    assert states == f"td{build.id} STATUS:open [halt, rescue:x]"
 
 
 @pytest.fixture

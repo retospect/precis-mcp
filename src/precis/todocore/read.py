@@ -17,7 +17,7 @@ names. Priority is a ``PRIO:<n>`` tag on core.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -92,6 +92,11 @@ def records(content: Content, ids: Iterable[int]) -> dict[int, Record]:
     if not asked:
         return {}
     return {row.id: row for row in content.get(asked, follow=False)}
+
+
+def one(content: Content, id: int) -> Record | None:
+    """One record by id, retired included, or None when missing or unreadable."""
+    return records(content, [id]).get(id)
 
 
 def live(
@@ -200,3 +205,69 @@ def moment(row: Record, key: str) -> datetime | None:
 def status_values(row: Record) -> list[str]:
     """The values of the record's ``STATUS:`` tags, sorted."""
     return sorted(t[len("STATUS:") :] for t in row.tags if t.startswith("STATUS:"))
+
+
+_HOLD_PREFIXES = ("rescue:", "child-failed:", "waiting-for:", "hold:")
+
+
+def parked_and_holds(content: Content, ids: Iterable[int]) -> list[tuple[Any, ...]]:
+    """``(id, meta parked, STATUS values, hold tags)`` per record, in id order.
+
+    The values and tags are joined with ", " in sorted order, None when
+    there are none, as ``todorows.data.parked_and_hold_tags`` gave them.
+    """
+    out: list[tuple[Any, ...]] = []
+    for id, row in sorted(records(content, ids).items()):
+        holds = sorted(
+            t for t in row.tags if t == "halt" or t.startswith(_HOLD_PREFIXES)
+        )
+        statuses = status_values(row)
+        out.append(
+            (
+                id,
+                value(row, "parked"),
+                ", ".join(statuses) or None,
+                ", ".join(holds) or None,
+            )
+        )
+    return out
+
+
+def fields(
+    connection: Connection[Any],
+    kind: str,
+    id: int,
+    new: Callable[[Record], tuple[Any, ...]],
+    old: Callable[[], tuple[Any, ...] | None],
+) -> tuple[Any, ...] | None:
+    """One record's old-style row: ``new(record)`` when ``kind`` is on core, else ``old()``.
+
+    None when the record is missing or unreadable, as the old one-row reads gave it.
+    """
+    if not on_core(kind):
+        return old()
+    found = one(reader(connection), id)
+    return None if found is None else new(found)
+
+
+def with_scheduled_parent(content: Content, ids: Iterable[int]) -> set[int]:
+    """The ids whose live parent's metadata has a ``schedule`` key."""
+    rows = records(content, ids)
+    parents = live(content, [r.parent for r in rows.values() if r.parent is not None])
+    return {
+        id
+        for id, row in rows.items()
+        if row.parent in parents and "schedule" in meta(parents[row.parent])
+    }
+
+
+def executor_without_llm_tier(
+    content: Content, ids: Iterable[int], executors: Iterable[str]
+) -> set[int]:
+    """The ids whose ``executor`` is one of ``executors`` and that have no ``llm_tier``."""
+    wanted = set(executors)
+    return {
+        id
+        for id, row in records(content, ids).items()
+        if text(row, "executor") in wanted and "llm_tier" not in meta(row)
+    }

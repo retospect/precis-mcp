@@ -187,6 +187,7 @@ from precis.todo.work_gripes import (
     render_stale_holds,
     stale_holds,
 )
+from precis.todocore import read as todocore_read
 from precis.todorows import activity as todorows_activity
 from precis.todorows import body as todorows_body
 from precis.todorows import data as todorows_data
@@ -4480,7 +4481,15 @@ def todo_wontdo_work_note(store: Store, todo_id: int, *, conn: Any) -> None:
     targets = {r[0] for r in todorows_tree.live_fixed_gripes(conn, ref_id=todo_id)}
     if not targets:
         return
-    row = todorows_data.hidden_comments(conn, ref_id=todo_id)
+    if todocore_read.on_core("todo"):
+        found = todocore_read.one(todocore_read.reader(conn), todo_id)
+        row = (
+            None
+            if found is None
+            else (todocore_read.meta(found).get("hidden_comments", []),)
+        )
+    else:
+        row = todorows_data.hidden_comments(conn, ref_id=todo_id)
     hidden_ords = {int(o) for o in (row[0] or [])} if row else set()
     newest = todorows_body.latest_visible_todo_comment(
         conn, ref_id=todo_id, hidden_ords=sorted(hidden_ords)

@@ -2,10 +2,12 @@
 
 ``scripts/todorows-diff`` runs this module. In one database that holds both the
 frozen old tables and core, it calls each named old function and its new form
-on the same inputs and compares the answers. The run uses one connection and one
-read-only REPEATABLE READ transaction, which is rolled back at the end; every
-statement has a time limit. It writes its report to a file and exits non-zero
-when any difference is unexplained or any call fails.
+on the same inputs and compares the answers. The run uses one connection and a
+fresh read-only REPEATABLE READ snapshot every ``--functions-per-snapshot``
+functions (default one), so no snapshot holds back vacuum for long; each is
+rolled back, and every statement has a time limit. It writes its report to a
+file, with only the differing elements of each example, and exits non-zero when
+any difference is unexplained or any call fails.
 
 Inputs are sampled from core through ``Content.find``: the open todos, the
 gripes that are not closed, fixed-seed samples of terminal todos and closed
@@ -178,6 +180,49 @@ def _normal(value: Any) -> Any:
     return value
 
 
+def _brief(call: Call) -> str:
+    """The call's arguments, with long id lists as a count."""
+    parts = [
+        f"{k}=<{len(v)} ids>"
+        if isinstance(v, list) and len(v) > EXAMPLES
+        else f"{k}={v!r}"
+        for k, v in call.items()
+        if k != "refs_visibility_sql"
+    ]
+    return "(" + ", ".join(parts) + ")"
+
+
+def _keyed(value: Any) -> dict[Any, Any] | None:
+    """Rows keyed by their first element, when value is a list of distinct rows."""
+    if not isinstance(value, tuple) or not all(
+        isinstance(r, tuple) and r for r in value
+    ):
+        return None
+    keyed = {r[0]: r for r in value}
+    return keyed if len(keyed) == len(value) else None
+
+
+def difference(old: Any, new: Any) -> str:
+    """Only what differs: rows by key for row lists, positions for one row."""
+    old_rows, new_rows = _keyed(old), _keyed(new)
+    if old_rows is not None and new_rows is not None:
+        parts = [f"only old {old_rows[k]!r}" for k in old_rows if k not in new_rows]
+        parts += [f"only new {new_rows[k]!r}" for k in new_rows if k not in old_rows]
+        parts += [
+            f"{k!r}: {difference(old_rows[k], new_rows[k])}"
+            for k in old_rows
+            if k in new_rows and old_rows[k] != new_rows[k]
+        ]
+        return "; ".join(parts)
+    if isinstance(old, tuple) and isinstance(new, tuple) and len(old) == len(new):
+        return ", ".join(
+            f"[{i}] old={o!r} new={n!r}"
+            for i, (o, n) in enumerate(zip(old, new, strict=True))
+            if o != n
+        )
+    return f"old={old!r} new={new!r}"
+
+
 def compare(
     check: Check, conn: Connection[Any], content: Content, inputs: Inputs
 ) -> Outcome:
@@ -193,14 +238,14 @@ def compare(
             outcome.errors += 1
             if len(outcome.error_examples) < EXAMPLES:
                 outcome.error_examples.append(
-                    f"{call}: {type(error).__name__}: {error}"
+                    f"{_brief(call)}: {type(error).__name__}: {error}"
                 )
             continue
         if old == new:
             outcome.equal += 1
             continue
         reason = check.expected(inputs, call, old, new, content)
-        line = f"{call}: old={old!r} new={new!r}"
+        line = f"{_brief(call)}: {difference(old, new)}"
         if reason is None:
             outcome.unexpected += 1
             if len(outcome.unexpected_examples) < EXAMPLES:
@@ -213,12 +258,15 @@ def compare(
     return outcome
 
 
-def report(outcomes: Sequence[Outcome], inputs: Inputs, seed: int) -> str:
+def report(
+    outcomes: Sequence[Outcome], inputs: Inputs, seed: int, per_snapshot: int = 1
+) -> str:
     """The run's report as Markdown."""
     lines = [
         "# todorows-diff",
         "",
-        f"Copy taken at {inputs.copied_at.isoformat()}; sample seed {seed}.",
+        f"Copy taken at {inputs.copied_at.isoformat()}; sample seed {seed}; "
+        f"{per_snapshot} function(s) per snapshot.",
         f"Sample: {len(inputs.open_todos)} open todos, {len(inputs.terminal_todos)} "
         f"terminal todos, {len(inputs.open_gripes)} open gripes, "
         f"{len(inputs.closed_gripes)} closed gripes, {len(inputs.quests)} quests, "
@@ -254,16 +302,22 @@ def report(outcomes: Sequence[Outcome], inputs: Inputs, seed: int) -> str:
 # ── the connection ────────────────────────────────────────────────────────
 
 
-def connect(url: str, *, timeout_seconds: int) -> Connection[Any]:
-    """One connection whose only transaction is read-only REPEATABLE READ.
+def connect(url: str) -> Connection[Any]:
+    """One connection whose transactions are read-only REPEATABLE READ."""
+    conn = psycopg.connect(url, autocommit=False, connect_timeout=10)
+    conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+    conn.read_only = True
+    return conn
+
+
+def begin(conn: Connection[Any], *, timeout_seconds: int) -> None:
+    """Open a fresh read-only snapshot with a statement time limit.
 
     The settings are transaction-local, so a transaction-pooling proxy keeps
     them on this transaction only. A server that does not report the
     transaction as read-only is refused.
     """
-    conn = psycopg.connect(url, autocommit=False, connect_timeout=10)
-    conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
-    conn.read_only = True
+    conn.rollback()
     conn.execute("SET LOCAL default_transaction_read_only = on")
     conn.execute(
         sql.SQL("SET LOCAL statement_timeout = {}").format(
@@ -272,9 +326,8 @@ def connect(url: str, *, timeout_seconds: int) -> Connection[Any]:
     )
     row = conn.execute("SHOW transaction_read_only").fetchone()
     if row is None or row[0] != "on":
-        conn.close()
+        conn.rollback()
         raise RuntimeError("Refusing to run: the transaction is not read-only")
-    return conn
 
 
 # ── the checks: phase 1, fields_of ────────────────────────────────────────
@@ -460,7 +513,6 @@ ROTATION_ROOT_KEY = "rotation_root"
 WORKER_MINTABLE_KEY = "worker_mintable"
 DECOMPOSE_ATTEMPTED_KEY = "plan_tick_decompose_attempted"
 ZERO_LLM_EXECUTORS = ("devin_api", "job_inproc", "ssh_node")
-_HOLD_PREFIXES = ("rescue:", "child-failed:", "waiting-for:", "hold:")
 
 
 def _plain_batches(inputs: Inputs) -> list[Call]:
@@ -522,21 +574,12 @@ def _old_parked(conn: Connection[Any], call: Call) -> list[tuple[Any, ...]]:
 
 
 def _new_parked(content: Content, call: Call) -> list[tuple[Any, ...]]:
-    out = []
-    for id, row in sorted(read.records(content, call["ref_ids"]).items()):
-        holds = sorted(
-            t for t in row.tags if t == "halt" or t.startswith(_HOLD_PREFIXES)
+    return [
+        (id, parked, _split(statuses), _split(holds))
+        for id, parked, statuses, holds in read.parked_and_holds(
+            content, call["ref_ids"]
         )
-        statuses = read.status_values(row)
-        out.append(
-            (
-                id,
-                read.value(row, "parked"),
-                tuple(statuses) if statuses else None,
-                tuple(holds) if holds else None,
-            )
-        )
-    return out
+    ]
 
 
 def _child_failed_cut(
@@ -568,24 +611,12 @@ def _old_metadata(conn: Connection[Any], call: Call) -> tuple[Any, ...] | None:
 
 
 def _scheduled_children(content: Content, call: Call) -> list[tuple[Any, ...]]:
-    rows = read.records(content, call["ref_ids"])
-    parents = read.live(
-        content, [r.parent for r in rows.values() if r.parent is not None]
-    )
-    return sorted(
-        (id,)
-        for id, row in rows.items()
-        if row.parent in parents and "schedule" in read.meta(parents[row.parent])
-    )
+    return sorted((id,) for id in read.with_scheduled_parent(content, call["ref_ids"]))
 
 
 def _without_llm_tier(content: Content, call: Call) -> list[tuple[Any, ...]]:
-    return sorted(
-        (id,)
-        for id, row in read.records(content, call["ref_ids"]).items()
-        if read.text(row, "executor") in call["executors"]
-        and "llm_tier" not in read.meta(row)
-    )
+    found = read.executor_without_llm_tier(content, call["ref_ids"], call["executors"])
+    return sorted((id,) for id in found)
 
 
 DATA_OF = (
@@ -746,6 +777,12 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("--timeout", type=int, default=60, help="seconds per statement")
     parser.add_argument("--seed", type=int, default=20261207)
+    parser.add_argument(
+        "--functions-per-snapshot",
+        type=int,
+        default=1,
+        help="open a fresh snapshot every N functions (default 1)",
+    )
     parser.epilog = "scripts/todorows-diff --list prints the registered checks."
     args = parser.parse_args(argv)
     if args.copied_at.utcoffset() is None:
@@ -755,6 +792,8 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
         parser.error(f"No check for {', '.join(unknown)}; --list shows them")
     if not args.functions:
         parser.error("Name the functions to check")
+    if args.functions_per_snapshot < 1:
+        parser.error("Pass --functions-per-snapshot of 1 or more")
     return args
 
 
@@ -764,17 +803,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("\n".join(CHECKS))
         return 0
     args = _arguments(given)
-    conn = connect(args.database_url, timeout_seconds=args.timeout)
+    conn = connect(args.database_url)
+    step = args.functions_per_snapshot
+    outcomes: list[Outcome] = []
     try:
+        # The old tables are frozen and core's copied rows do not change, so
+        # separate snapshots compare the same data; each stays short.
+        begin(conn, timeout_seconds=args.timeout)
         content = Content(conn, actor=jobapi.WORKER_ACTOR)
         inputs = sample(content, copied_at=args.copied_at, seed=args.seed)
-        outcomes = [
-            compare(CHECKS[name], conn, content, inputs) for name in args.functions
-        ]
+        for start in range(0, len(args.functions), step):
+            begin(conn, timeout_seconds=args.timeout)
+            for name in args.functions[start : start + step]:
+                outcomes.append(compare(CHECKS[name], conn, content, inputs))
     finally:
         conn.rollback()
         conn.close()
-    args.report.write_text(report(outcomes, inputs, args.seed), encoding="utf-8")
+    args.report.write_text(report(outcomes, inputs, args.seed, step), encoding="utf-8")
     for o in outcomes:
         print(
             f"{o.name}: {o.calls} calls, {o.equal} equal, "

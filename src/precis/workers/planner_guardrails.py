@@ -114,6 +114,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from precis.todocore import read as todocore_read
 from precis.todorows import activity as activityrow
 from precis.todorows import data as datarow
 from precis.todorows import tree as treerow
@@ -267,7 +268,13 @@ def check_parent(
 def _read_tick_count(store: Store, ref_id: int) -> int:
     """Read ``meta.tick_count`` (default 0). Bump happens at job mint."""
     with store.pool.connection() as conn:
-        row = datarow.tick_count(conn, ref_id=ref_id)
+        row = todocore_read.fields(
+            conn,
+            "todo",
+            ref_id,
+            lambda r: (todocore_read.integer(r, "tick_count"),),
+            lambda: datarow.tick_count(conn, ref_id=ref_id),
+        )
     if row is None or row[0] is None:
         return 0
     return int(row[0])
@@ -284,7 +291,13 @@ def _read_budget_override(store: Store, ref_id: int) -> float | None:
     check beyond "not negative."
     """
     with store.pool.connection() as conn:
-        row = datarow.budget_usd(conn, ref_id=ref_id)
+        row = todocore_read.fields(
+            conn,
+            "todo",
+            ref_id,
+            lambda r: (todocore_read.text(r, "budget_usd"),),
+            lambda: datarow.budget_usd(conn, ref_id=ref_id),
+        )
     if row is None or row[0] is None:
         return None
     raw = row[0]

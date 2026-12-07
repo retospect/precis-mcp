@@ -1266,7 +1266,13 @@ def _build_job_result_text(
         else:
             cur = jobrow_held.result_job_timestamps(conn, job_id=job_ref_id)
             # Workspace path & project tag from parent
-            meta_cur = todorow_data.metadata(conn, ref_id=parent_ref_id)
+            meta_cur = todocore_read.fields(
+                conn,
+                "todo",
+                parent_ref_id,
+                lambda r: (todocore_read.meta(r),),
+                lambda: todorow_data.metadata(conn, ref_id=parent_ref_id),
+            )
         if cur is None:
             ts_started, ts_finished = "?", "?"
         else:
@@ -1415,7 +1421,16 @@ def _review_meta(store: Store, parent_id: int) -> tuple[str, str] | None:
     One cheap read, run for *every* plan_tick — this is the entire
     "is this tick reviewer mode?" cost a non-review tick pays."""
     with store.pool.connection() as conn:
-        row = todorow_data.review_and_anchor(conn, ref_id=parent_id)
+        row = todocore_read.fields(
+            conn,
+            "todo",
+            parent_id,
+            lambda r: (
+                todocore_read.text(r, "review"),
+                todocore_read.text(r, "anchor"),
+            ),
+            lambda: todorow_data.review_and_anchor(conn, ref_id=parent_id),
+        )
     if row is None or not row[0] or not row[1]:
         return None
     return (row[0], row[1])
@@ -1635,8 +1650,14 @@ def _decompose_already_attempted(conn: Connection, parent_ref_id: int) -> bool:
     workers claim ticks for the same parent concurrently would need to add
     locking here too.
     """
-    row = todorow_data.boolean_meta_value(
-        conn, key=_DECOMPOSE_ATTEMPTED_KEY, ref_id=parent_ref_id
+    row = todocore_read.fields(
+        conn,
+        "todo",
+        parent_ref_id,
+        lambda r: (todocore_read.flag(r, _DECOMPOSE_ATTEMPTED_KEY, False),),
+        lambda: todorow_data.boolean_meta_value(
+            conn, key=_DECOMPOSE_ATTEMPTED_KEY, ref_id=parent_ref_id
+        ),
     )
     return bool(row[0]) if row else False
 

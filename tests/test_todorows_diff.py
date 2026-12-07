@@ -134,8 +134,9 @@ def test_lists_and_tuples_compare_alike() -> None:
 
 
 def test_the_connection_is_read_only_repeatable_read(store: Store) -> None:
-    conn = check.connect(db._active_dsn(), timeout_seconds=5)
+    conn = check.connect(db._active_dsn())
     try:
+        check.begin(conn, timeout_seconds=5)
         assert conn.execute("SHOW transaction_isolation").fetchone() == (
             "repeatable read",
         )
@@ -172,3 +173,25 @@ def test_every_check_runs_both_sides_without_error(
     for name, one in check.CHECKS.items():
         outcome = check.compare(one, content_db, api, inputs)
         assert outcome.errors == 0, (name, outcome.error_examples)
+
+
+def test_difference_shows_only_what_differs() -> None:
+    old = ((1, "a"), (2, "b"), (3, "c"))
+    new = ((1, "a"), (2, "x"), (4, "d"))
+    assert check.difference(old, new) == (
+        "only old (3, 'c'); only new (4, 'd'); 2: [1] old='b' new='x'"
+    )
+    assert check.difference((1, None), (1, 2)) == "[1] old=None new=2"
+    assert check.difference(None, (1,)) == "old=None new=(1,)"
+    assert check._brief({"ref_ids": list(range(9)), "key": "k"}) == (
+        "(ref_ids=<9 ids>, key='k')"
+    )
+
+
+def test_functions_per_snapshot_must_be_positive(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        check._arguments(_args("--functions-per-snapshot", "0"))
+    assert "1 or more" in capsys.readouterr().err
+    assert check._arguments(_args()).functions_per_snapshot == 1

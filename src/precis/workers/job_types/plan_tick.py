@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING, Any
 
 from precis import jobapi
 from precis.runtime.scope import DOMAIN_ENV, DOMAINS
+from precis.todocore import read as todocore_read
 from precis.todorows import data as todorows_data
 from precis.utils.llm.router import (
     PLANNER_MODEL_ALIASES,
@@ -1204,7 +1205,13 @@ def _load_parent_workspace(store: Store, parent_ref_id: int):
     from precis.utils.workspace import Workspace
 
     with store.pool.connection() as conn:
-        row = todorows_data.metadata(conn, ref_id=parent_ref_id)
+        row = todocore_read.fields(
+            conn,
+            "todo",
+            parent_ref_id,
+            lambda r: (todocore_read.meta(r),),
+            lambda: todorows_data.metadata(conn, ref_id=parent_ref_id),
+        )
     if row is None:
         return None
     return Workspace.from_meta(row[0])
