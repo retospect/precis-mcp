@@ -3686,6 +3686,21 @@ async def undelete(request: Request, kind: str, ref_id: int) -> Response:
     structure 303-hops on to its ``/structure/{slug}`` viewer.
     """
     _require_kind(kind, request)
+    from precis.content import core_kind_for
+
+    if core_kind_for(kind):
+
+        def restore() -> None:
+            with human_write_context(request):
+                handler = get_runtime(request).hub.sibling(kind)
+                with handler._request() as content:
+                    rows = content.get(ref_id, follow=False)
+                    if not rows or rows[0].type != kind:
+                        raise NotFound(f"{kind} id={ref_id} not found")
+                    content.restore(ref_id)
+
+        await asyncio.to_thread(restore)
+        return RedirectResponse(url=f"/refs/{kind}/{ref_id}", status_code=303)
     store = get_store(request)
     # Restore only a ref that actually IS this kind — ``restore_ref`` keys on
     # ref_id alone, so without this guard ``/refs/<any-kind>/<id>/undelete``

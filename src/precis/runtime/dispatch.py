@@ -140,6 +140,7 @@ from precis.utils.secret_scan import mask_secrets
 
 if TYPE_CHECKING:
     from precis.content.handler import ContentHandler
+    from precis.runtime.angle import AngleMixin
     from precis.store import Store
     from precis.store.types import ResolvedHandle
 
@@ -3224,6 +3225,15 @@ class DispatchMixin(RuntimeShape):
         The note is **prepended** so it leads the complete bounded result
         rather than appearing after all hits.
         """
+        if verb == "search" and core_kind_for("memory"):
+            extras = args.get(_EXTRAS_KEY)
+            search_args = {**extras, **args} if isinstance(extras, dict) else args
+            if (
+                str(search_args.get("view") or "").strip() == "dreamable"
+                or "angle" in search_args
+                or "like" in search_args
+            ):
+                cast("AngleMixin", self)._angle_target_kinds(args.get("kind"))
         core_kind = core_kind_for(args.get("kind"), args.get("id"))
         if core_kind is not None:
             return self._dispatch_content(verb, args, kind=core_kind)

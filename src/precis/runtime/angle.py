@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from precis.content import core_kind_for
 from precis.errors import BadInput, Unsupported, Upstream
 from precis.response import Response
 from precis.runtime._shared import CROSS_KIND_ALIASES as _CROSS_KIND_ALIASES
@@ -215,16 +216,24 @@ class AngleMixin(RuntimeShape):
     def _angle_target_kinds(self, kind: Any) -> tuple[str, ...]:
         """Resolve the snap-target kinds for an angle spray.
 
-        ``None`` / ``'*'`` / ``'all'`` → the default dream targets
-        (paper+memory). A comma-list or single kind is honoured as-is
-        so a caller can spray within one corpus.
+        Default targets omit core memory because these paths stamp legacy
+        chunks. An explicit core memory target refuses before chunk access.
         """
-        if kind is None:
-            return self._ANGLE_DEFAULT_KINDS
-        if str(kind).strip().lower() in _CROSS_KIND_ALIASES:
-            return self._ANGLE_DEFAULT_KINDS
+        memory_core = core_kind_for("memory") is not None
+        defaults = tuple(
+            target
+            for target in self._ANGLE_DEFAULT_KINDS
+            if target != "memory" or not memory_core
+        )
+        if kind is None or str(kind).strip().lower() in _CROSS_KIND_ALIASES:
+            return defaults
         parsed = tuple(tok.strip() for tok in str(kind).split(",") if tok.strip())
-        return parsed or self._ANGLE_DEFAULT_KINDS
+        if memory_core and any(core_kind_for(target) == "memory" for target in parsed):
+            raise BadInput(
+                "memory's dreaming search has not moved to the new layout",
+                next='search {"t": "memory", "q": "..."}',
+            )
+        return parsed or defaults
 
     def _resolve_angle_seed(
         self, like: Any, q: Any

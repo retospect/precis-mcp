@@ -25,7 +25,7 @@ from fastapi.responses import RedirectResponse
 from precis import profiles
 from precis.store._tag_filter import tag_filter_string
 from precis.store._tags_ops import _bust_tag_caches
-from precis_web.deps import get_store
+from precis_web.deps import get_runtime, get_store, human_write_context
 from precis_web.routes.flags import _safe_local_redirect
 
 router = APIRouter(prefix="/tags", tags=["tags"])
@@ -212,11 +212,13 @@ async def delete_tag(
 ) -> RedirectResponse:
     """Wipe one tag from the entire cluster.
 
-    Single ``DELETE FROM tags`` — the FK on ``ref_tags.tag_id`` is
+    ``DELETE FROM tags`` — the FK on ``ref_tags.tag_id`` is
     ``ON DELETE CASCADE``, so every ref carrying the tag is unhooked
     in the same statement. Protected (closed-vocab) namespaces refuse
     the operation; per-ref removal via the standard ``tag`` verb is
-    still available for those.
+    still available for those. Core taggings are removed through Content
+    in the same transaction, including retired records. On a copied
+    database the old tables refuse writes, so only core taggings change.
 
     ``back`` returns to the page the button was posted from (the
     drive's tag rows pass the current filtered URL); ``q`` is the
@@ -232,16 +234,50 @@ async def delete_tag(
             ),
         )
     store = get_store(request)
-    with store.pool.connection() as conn:
-        with conn.transaction():
-            conn.execute(
-                "DELETE FROM tags WHERE namespace = %s AND value = %s",
-                (namespace, value),
-            )
-    # Committed now — drop this process's cached roster / namespace set so
-    # the discovery surfaces (which read through this same store) reflect
-    # the delete instead of serving it stale for the TTL.
-    _bust_tag_caches(conn)
+    copied = bool(getattr(get_runtime(request).hub, "copied_database", False))
+
+    def delete() -> None:
+        from precis.acting_user import actor_for
+        from precis.content import bind, core_kinds
+        from precis.runtime.dispatch import request_actor
+
+        with human_write_context(request):
+            enabled = core_kinds()
+            # Resolve the viewer before borrowing the write connection.
+            login = profiles.resolve_viewer(store, profiles.ACTING) if enabled else None
+            user = store.get_web_user(login) if login is not None else None
+            viewer = actor_for(user.abbrev) if user is not None else None
+            with store.pool.connection() as conn, conn.transaction():
+                if not copied:
+                    conn.execute(
+                        "DELETE FROM tags WHERE namespace = %s AND value = %s",
+                        (namespace, value),
+                    )
+                name = (
+                    value if namespace in {"OPEN", "FLAG"} else f"{namespace}:{value}"
+                )
+                if enabled and name and not name.startswith(":"):
+                    if name.endswith(":"):
+                        name += "unnamed"
+                    content = bind(conn, actor=request_actor(), viewer=viewer)
+                    ids: list[int] = []
+                    offset = 0
+                    while True:
+                        rows = content.find(
+                            tags=[name], retired=True, limit=1000, offset=offset
+                        )
+                        assert isinstance(rows, list)
+                        ids.extend(row.id for row in rows)
+                        if len(rows) < 1000:
+                            break
+                        offset += len(rows)
+                    # Collect before removing: mutation would shift later offsets.
+                    for start in range(0, len(ids), 1000):
+                        content.tag(ids[start : start + 1000], remove=[name])
+            # Drop the cached roster only after both layouts commit.
+            _bust_tag_caches(conn)
+
+    await asyncio.to_thread(delete)
     pairs: list[tuple[str, str]] = [("k", "tag")]
     if q.strip():
         pairs.append(("q", q.strip()))
