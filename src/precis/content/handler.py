@@ -8,6 +8,7 @@ The request owns one connection and transaction; nested operations share it.
 Kinds declare their type, code, permitted data keys and default tags.
 Optional comment types and terminal statuses enable append-only discussion and
 open listings here, so later kinds share the same transaction and paging rules.
+Release namespaces and statuses let tag changes drop leases in that transaction.
 Rendering hooks consume one Record; the base composes batches and fisheyes.
 Door signatures declare shared arguments; data_keys extends put/edit, and the
 comment/list declarations enable put's id and the open listing's offset.
@@ -103,6 +104,8 @@ class ContentHandler(Handler):
     comment_type: ClassVar[str | None] = None
     log_puts: ClassVar[bool] = False
     terminal_statuses: ClassVar[tuple[str, ...]] = ()
+    release_namespaces: ClassVar[tuple[str, ...]] = ()
+    release_statuses: ClassVar[tuple[str, ...]] = ()
     comment_preview_chars: ClassVar[int] = 400
     get_views: ClassVar[tuple[str, ...]] = (
         "full",
@@ -665,6 +668,13 @@ class ContentHandler(Handler):
                 source = parent if parent is not None else row
                 if parent is not None and new_tags:
                     content.tag(parent.id, add=new_tags)
+                    if self.release_statuses:
+                        _relations.release(
+                            self,
+                            content,
+                            content.get([parent.id], follow=False),
+                            new_tags,
+                        )
                 if target is not None:
                     content.link(source.id, rel or "related-to", target.id)
             if parent is not None:
@@ -886,7 +896,7 @@ class ContentHandler(Handler):
         remove: list[str] | None = None,
         **unsupported: Any,
     ) -> Response:
-        """Apply named tags to one record or an atomic batch."""
+        """Apply named tags and declared status releases to one record or an atomic batch."""
         self._refuse(unsupported)
         return _relations.tag(self, id, add, remove)
 

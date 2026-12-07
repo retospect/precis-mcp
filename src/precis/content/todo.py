@@ -1,0 +1,50 @@
+"""Todo declarations on the shared Content doors.
+
+Todos keep prose on the record and discussion in ordered comment pieces.
+The handler owns under so tree scopes reach Content without legacy expansion.
+Execution and plan metadata are excluded here: accepting those keys
+would bypass their domain validation. Closing by done or won't-do releases
+claims; auto-timeout hides a todo from open listings without releasing them.
+"""
+
+from precis.content.handler import ContentHandler
+from precis.protocol import KindSpec
+from precis.todo import TERMINAL_TODO_STATUSES
+from precis.todocore.tags import CLAIM_NAMESPACE
+
+
+class TodoHandler(ContentHandler):
+    """A task with append-only discussion, tree scope and claim release."""
+
+    type = "todo"
+    code = "td"
+    default_tags = ("STATUS:open",)
+    comment_type = "todo_comment"
+    terminal_statuses = tuple(sorted(TERMINAL_TODO_STATUSES))
+    log_puts = False
+    owns_under = True
+    release_namespaces = (CLAIM_NAMESPACE,)
+    release_statuses = ("done", "won't-do")
+    spec = KindSpec(
+        kind=type,
+        uses_legacy_content=False,
+        title="Todo",
+        description=(
+            "A task with a prose body, tags, graph links and ordered comments. "
+            "New tasks start open; done, won't-do and auto-timeout leave the "
+            "open listing. Adding done or won't-do releases claim leases."
+        ),
+        supports_get=True,
+        supports_put=True,
+        supports_edit=True,
+        supports_search=True,
+        supports_search_hits=True,
+        supports_tag=True,
+        supports_link=True,
+        supports_delete=True,
+        views=ContentHandler.get_views,
+        edit_modes=ContentHandler.edit_modes,
+        note_like=True,
+        is_numeric=True,
+        supports_chunk_selectors=False,
+    )

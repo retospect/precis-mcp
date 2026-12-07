@@ -7,6 +7,7 @@ targets. The package owns namespace replacement and canonical edge storage.
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING
 
 from mcp_dispatch_pg import Content, Record
@@ -107,6 +108,35 @@ def _tags(values: list[str] | None, argument: str) -> list[str]:
     return list(dict.fromkeys(values))
 
 
+def release(
+    handler: ContentHandler,
+    content: Content,
+    rows: Iterable[Record],
+    additions: Sequence[str],
+) -> dict[int, list[str]]:
+    """Drop the kind's release namespaces when a release status was just added.
+
+    ``rows`` are the records as they stand after the addition; returns the
+    names removed per record id. A kind without release statuses does nothing.
+    """
+    if not any(f"STATUS:{status}" in additions for status in handler.release_statuses):
+        return {}
+    released: dict[int, list[str]] = {}
+    for row in rows:
+        names = [
+            name
+            for name in row.tags
+            if any(
+                name.startswith(f"{namespace}:")
+                for namespace in handler.release_namespaces
+            )
+        ]
+        if names:
+            content.tag(row.id, remove=names)
+            released[row.id] = names
+    return released
+
+
 def tag(
     handler: ContentHandler,
     id: str | int | list[str | int] | None,
@@ -129,6 +159,9 @@ def tag(
         }
         content.tag(list(subjects), add=additions, remove=removals)
         after = {row.id: row for row in content.get(list(subjects), follow=False)}
+        released = release(handler, content, after.values(), additions)
+        if released:
+            after = {row.id: row for row in content.get(list(subjects), follow=False)}
         for key, before in subjects.items():
             current = after[key]
             lines = [f"Tagged {current.handle}"]
@@ -138,11 +171,16 @@ def tag(
                     if name in before.tags
                     else f"{name}: not present; unchanged"
                 )
-            displaced = set(before.tags) - set(current.tags) - set(removals)
+            leases = released.get(key, [])
+            displaced = (
+                set(before.tags) - set(current.tags) - set(removals) - set(leases)
+            )
             if displaced:
                 lines.append("Replaced " + ", ".join(sorted(displaced)))
             if additions:
                 lines.append("Added " + ", ".join(additions))
+            if leases:
+                lines.append("Released " + ", ".join(sorted(leases)))
             lines.append("Tags: " + (", ".join(sorted(current.tags)) or "(none)"))
             blocks.append("\n".join(lines))
     ids = list(subjects)

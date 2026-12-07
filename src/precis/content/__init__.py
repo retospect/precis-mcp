@@ -30,6 +30,8 @@ Kinds opting into log_puts record the full put payload before validation and
 one outcome when the attempt ends, including comments and refused calls. Gripe
 opts in so a failed write leaves its prose in the server log; memory does not.
 Unexpected failures repeat the payload at ERROR and propagate unchanged.
+Todo declares claim release for done and won't-do tag additions. The base drops
+those namespace tags in the same transaction; auto-timeout only closes listings.
 Session default tags still
 merge at the runtime boundary on creation. Search delegates selection and scores to
 Content.find, while kind hooks render its projections. Query counts refuse
@@ -98,6 +100,7 @@ MODULE = Module("precis_content", files(__package__).joinpath("migrations"))
 CORE_HANDLERS = {
     "memory": ("precis.content.memory", "MemoryHandler"),
     "gripe": ("precis.content.gripe", "GripeHandler"),
+    "todo": ("precis.content.todo", "TodoHandler"),
 }
 
 

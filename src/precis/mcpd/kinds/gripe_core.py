@@ -204,7 +204,7 @@ class Gripe(Plugin):
         add: list[str] | None = None,
         remove: list[str] | None = None,
     ) -> str:
-        """Apply named tags to one record or an atomic batch.
+        """Apply named tags and declared status releases to one record or an atomic batch.
 
         Args:
             id: Existing record handle or numeric id; get/tag also accept ordered lists, e.g. "me12".

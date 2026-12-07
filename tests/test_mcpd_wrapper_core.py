@@ -21,6 +21,7 @@ from precis.content import CORE_HANDLERS
 from precis.content.gripe import GripeHandler
 from precis.content.handler import ContentHandler
 from precis.content.memory import MemoryHandler
+from precis.content.todo import TodoHandler
 from precis.dispatch import Hub
 from precis.mcpd import _inventory as inventory
 from precis.mcpd.host import Host, build_dispatch
@@ -29,6 +30,8 @@ from precis.mcpd.kinds.gripe import Gripe as LegacyGripe
 from precis.mcpd.kinds.gripe_core import Gripe
 from precis.mcpd.kinds.memory import Memory as LegacyMemory
 from precis.mcpd.kinds.memory_core import Memory
+from precis.mcpd.kinds.todo import Todo as LegacyTodo
+from precis.mcpd.kinds.todo_core import Todo
 from precis.protocol import Response
 from precis.runtime import PrecisRuntime
 from precis.testing.content import ACTOR
@@ -43,6 +46,7 @@ def test_inventory_discovers_registered_content_classes() -> None:
     assert handlers.keys() == CORE_HANDLERS.keys()
     assert handlers["memory"] is MemoryHandler
     assert handlers["gripe"] is GripeHandler
+    assert handlers["todo"] is TodoHandler
     assert inventory.handler_kinds()["memory"] is not MemoryHandler
 
 
@@ -106,7 +110,19 @@ def test_content_wrapper_parity_in_both_directions(kind: str) -> None:
     assert module.RENAMES == module.EXCLUDED == {}
 
 
-@pytest.mark.parametrize("enabled", ["", "memory", "gripe", "memory,gripe"])
+@pytest.mark.parametrize(
+    "enabled",
+    [
+        "",
+        "memory",
+        "gripe",
+        "todo",
+        "memory,gripe",
+        "memory,todo",
+        "gripe,todo",
+        "memory,gripe,todo",
+    ],
+)
 def test_registration_selects_each_kinds_storage_surface(
     enabled: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -121,6 +137,11 @@ def test_registration_selects_each_kinds_storage_surface(
     assert all_kinds()["gripe"] is expected_gripe
     gripe_package = build_dispatch().registry.package("gripe")
     assert gripe_package.actions["get"].fn.__module__ == expected_gripe.__module__
+    expected_todo = Todo if "todo" in enabled else LegacyTodo
+    assert all_kinds()["todo"] is expected_todo
+    assert KINDS["todo"] is LegacyTodo
+    todo_package = build_dispatch().registry.package("todo")
+    assert todo_package.actions["get"].fn.__module__ == expected_todo.__module__
 
 
 def test_generator_checks_completed_content_artifacts(
@@ -257,26 +278,36 @@ def test_no_legacy_arguments_or_modes_are_advertised() -> None:
     [
         ("get", {"id": "/open", "limit": 2, "offset": 4}),
         ("put", {"text": "Body"}),
-        ("put", {"id": "gr1", "text": "Comment", "tags": ["STATUS:done"]}),
+        ("put", {"id": 1, "text": "Comment", "tags": ["STATUS:done"]}),
+        ("tag", {"id": 1, "add": ["STATUS:done"]}),
     ],
 )
-def test_typed_gripe_route_preserves_its_declared_arguments(
-    monkeypatch: pytest.MonkeyPatch, verb: str, arguments: dict[str, Any]
+@pytest.mark.parametrize(
+    ("kind", "cls", "wrapper"),
+    [("gripe", GripeHandler, Gripe), ("todo", TodoHandler, Todo)],
+)
+def test_typed_comment_kind_route_preserves_its_declared_arguments(
+    monkeypatch: pytest.MonkeyPatch,
+    verb: str,
+    arguments: dict[str, Any],
+    kind: str,
+    cls: type[ContentHandler],
+    wrapper: type[Plugin],
 ) -> None:
     from precis.tools import core
 
-    monkeypatch.setenv("PRECIS_CORE_KINDS", "gripe")
+    monkeypatch.setenv("PRECIS_CORE_KINDS", kind)
     hub = Hub()
-    handler = GripeHandler(Mock(), actor=ACTOR)
+    handler = cls(Mock(), actor=ACTOR)
     handler._register_with(hub)
     runtime = PrecisRuntime(config=PrecisConfig(), hub=hub)
     monkeypatch.setattr(core, "_get_runtime", lambda: runtime)
     method = Mock(return_value=Response(body="Reached Content"))
     monkeypatch.setattr(handler, verb, method)
-    host = Host(build_dispatch({"gripe": Gripe}))
+    host = Host(build_dispatch({kind: wrapper}))
     tool = "get" if verb == "get" else "create"
     assert (
-        host.execute(tool, {"path": f"gripe/{verb}", **arguments}) == "Reached Content"
+        host.execute(tool, {"path": f"{kind}/{verb}", **arguments}) == "Reached Content"
     )
     method.assert_called_once_with(**arguments)
 
