@@ -992,6 +992,28 @@ forbidden_modules = [
 ]
 
 [[tool.importlinter.contracts]]
+name = "todocore is below its worker, domain and store callers"
+type = "forbidden"
+source_modules = ["precis.todocore"]
+allow_indirect_imports = true
+forbidden_modules = [
+    "precis.workers",
+    "precis.plans",
+    "precis.quest",
+    "precis.todo",
+    "precis.graph",
+    "precis.reports",
+    "precis_web",
+    "precis.store",
+    "precis.handlers",
+    "precis.tools",
+    "precis.jobs",
+    "precis.ingest",
+    "precis.cli",
+    "precis.server",
+]
+
+[[tool.importlinter.contracts]]
 name = "todorows is below its worker, domain and store callers"
 type = "forbidden"
 source_modules = ["precis.todorows"]

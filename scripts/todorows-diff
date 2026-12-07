@@ -1,0 +1,21 @@
+#!/usr/bin/env -S uv run python
+"""scripts/todorows-diff — compare todorows functions with their todocore forms.
+
+    scripts/todorows-diff --list
+    scripts/todorows-diff identity.title identity.parent_id \\
+        --database-url "$URL" --copied-at 2026-12-06T21:56:00+00:00 \\
+        --report scratch/todorows-diff.md
+
+Read-only: one connection, one REPEATABLE READ READ ONLY transaction with a
+statement time limit, rolled back at the end. There is no default database.
+Exit 0 when every named function shows no unexplained difference and no
+failed call; exit 1 otherwise; argument errors exit 2. The logic and the
+registered checks are in src/precis/todocore/check.py.
+"""
+
+import sys
+
+from precis.todocore.check import main
+
+if __name__ == "__main__":
+    sys.exit(main())
