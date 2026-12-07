@@ -82,6 +82,7 @@ def run(args: argparse.Namespace) -> None:
                     )
                 )
             else:
+                print(f"derive: draining {', '.join(artifacts)}", flush=True)
                 for counts in drain(
                     pool,
                     artifacts=artifacts,
@@ -89,7 +90,9 @@ def run(args: argparse.Namespace) -> None:
                     lease=LEASE,
                     stop=stopped,
                 ):
-                    _report(counts)
+                    # Idle rounds repeat every second; report only rounds with work.
+                    if any(outcomes["claimed"] for outcomes in counts.values()):
+                        _report(counts)
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)

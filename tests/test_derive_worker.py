@@ -413,3 +413,36 @@ def test_cli_repeated_artifact_and_positive_batch() -> None:
     assert args.once and args.artifact == ["keyword", "summary"] and args.batch == 2
     with pytest.raises(SystemExit):
         parser.parse_args(["derive", "run", "--batch", "0"])
+
+
+def test_cli_reports_only_rounds_with_work(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from contextlib import nullcontext
+
+    from precis.cli import _build_parser
+    from precis.cli import derive as command
+
+    store = SimpleNamespace(close=lambda: None)
+    monkeypatch.setattr(
+        command, "Store", SimpleNamespace(connect=lambda address: store)
+    )
+    monkeypatch.setattr(command, "resolve_dsn", lambda address: "dbname=test")
+    monkeypatch.setattr(command, "is_copied", lambda store: True)
+    monkeypatch.setattr(command, "bind_process_store", lambda store: None)
+    monkeypatch.setattr(command, "Pool", lambda *a, **k: nullcontext(object()))
+
+    def idle(claimed: int) -> dict[str, dict[str, int]]:
+        return {"vector": {"claimed": claimed, "ok": claimed}}
+
+    monkeypatch.setattr(
+        command, "drain", lambda pool, **kwargs: iter([idle(0), idle(2), idle(0)])
+    )
+    args = _build_parser(("derive", "run")).parse_args(
+        ["derive", "run", "--artifact", "vector"]
+    )
+    command.run(args)
+    assert capsys.readouterr().out.splitlines() == [
+        "derive: draining vector",
+        "derive: vector claimed=2 ok=2",
+    ]
