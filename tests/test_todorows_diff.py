@@ -816,3 +816,55 @@ def test_score_cluster_tag_left_on_a_closed_gripe(
     assert (
         check._score_cluster_left(inputs, call, (3.0,), (1.0,), content, conn) is None
     )
+
+
+def test_claim_reasons_name_changed_neighbours_new_blockers_and_direction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    copied = datetime(2026, 12, 6, tzinfo=UTC)
+    inputs = check.Inputs(copied_at=copied)
+    chain = [SimpleNamespace(id=2), SimpleNamespace(id=1)]
+    edges: dict[str, list[Any]] = {
+        "related-to": [SimpleNamespace(src=1, dst=9)],
+        "blocked-by": [SimpleNamespace(src=9, dst=5)],
+    }
+    content: Any = SimpleNamespace(
+        links=lambda ids, types: [e for e in edges[types] if e.src in ids]
+    )
+    monkeypatch.setattr(check.core_claim, "ancestors", lambda c, ids: {2: chain})
+    monkeypatch.setattr(
+        check.read,
+        "records",
+        lambda c, ids: {
+            id: SimpleNamespace(created_at=copied, edited_at=None, retired_at=None)
+            for id in ids
+        },
+    )
+    changed: list[Any] = [None]
+    monkeypatch.setattr(check, "_changed_on_core", lambda *a: changed[0])
+    old_blocks: list[Any] = [(1, 9, 5, True)]
+    monkeypatch.setattr(check.diff, "blocker_edges", lambda conn, ref_ids: old_blocks)
+    stored: list[Any] = [(1, 9)]
+    monkeypatch.setattr(check.diff, "related_edges", lambda conn, ref_ids: stored)
+
+    conn: Any = None
+
+    def reason(old: Any, new: Any) -> Any:
+        return check._claim_reasons(inputs, {"ref_ids": [2]}, old, new, content, conn)
+
+    row = (2, 9, 5, "todo", "open")
+    # Retired or re-statused on core after the copy.
+    changed[0] = check.GRIPE_CHANGED
+    assert reason([row], []) == check.GRIPE_CHANGED
+    changed[0] = None
+    # Same neighbourhood, nothing changed: unexpected.
+    assert reason([row], []) is None
+    # A blocker core has and the old tables do not.
+    old_blocks.clear()
+    assert reason([], [row]) == check.BLOCKER_ADDED
+    old_blocks.append((1, 9, 5, True))
+    # An only-new source whose old link ran from the gripe's end.
+    stored[:] = [(9, 1)]
+    assert reason([], [row]) == check.RELATED_FROM_TARGET
+    # Equal rows need no reason.
+    assert reason([row], [row]) is None

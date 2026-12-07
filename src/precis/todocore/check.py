@@ -2880,6 +2880,80 @@ TICK_READS = (
 CHECKS.update((c.name, c) for c in TICK_READS)
 
 
+BLOCKER_ADDED = "a blocked-by link added on core after the copy"
+TODO_CHANGED = "a todo changed on core after the copy"
+
+
+def _claim_reasons(
+    inputs: Inputs,
+    call: Call,
+    old: Any,
+    new: Any,
+    content: Content,
+    conn: Connection[Any],
+) -> str | None:
+    """Explain each differing claim row by its own neighbourhood.
+
+    A row names an origin; its neighbourhood is the origin's ancestors, the
+    gripes they are related to, the row's own ids and every blocker of
+    those. A neighbour changed on core after the copy (a gripe retired or
+    re-statused, a todo edited) or a blocked-by link core has and the old
+    tables do not explains the row; an only-new source row whose old link
+    ran from the gripe's end is the related-to direction. Anything else
+    keeps the call unexpected.
+    """
+    old_rows = {tuple(row) for row in old or []}
+    new_rows = {tuple(row) for row in new or []}
+    reasons: set[str] = set()
+    for row in old_rows ^ new_rows:
+        origin = int(row[0])
+        chain = [r.id for r in core_claim.ancestors(content, [origin]).get(origin, [])]
+        chain = chain or [origin]
+        related = {
+            e.dst for e in content.links(chain, types="related-to") if e.dst is not None
+        }
+        named = {
+            int(v) for v in row[1:] if isinstance(v, int) and not isinstance(v, bool)
+        }
+        near = set(chain) | related | named
+        core_blocks = {
+            (e.src, e.dst)
+            for e in content.links(sorted(near), types="blocked-by")
+            if e.dst is not None
+        }
+        near |= {dst for _, dst in core_blocks}
+        scoped = {"ref_ids": sorted(near)}
+        if _changed_on_core(inputs, scoped, old, new, content, conn):
+            reasons.add(GRIPE_CHANGED)
+            continue
+        if any(
+            stamp is not None and stamp > inputs.copied_at
+            for r in read.records(content, sorted(near)).values()
+            for stamp in (r.created_at, r.edited_at, r.retired_at)
+        ):
+            reasons.add(TODO_CHANGED)
+            continue
+        old_blocks = {
+            (int(src), int(dst))
+            for _, src, dst, *_ in diff.blocker_edges(conn, ref_ids=sorted(near))
+        }
+        if core_blocks - old_blocks:
+            reasons.add(BLOCKER_ADDED)
+            continue
+        if row in new_rows and len(row) > 1 and isinstance(row[1], int):
+            stored = {
+                (int(s), int(d)) for s, d in diff.related_edges(conn, ref_ids=chain)
+            }
+            source = int(row[1])
+            if not any((c, source) in stored for c in chain) and any(
+                (source, c) in stored for c in chain
+            ):
+                reasons.add(RELATED_FROM_TARGET)
+                continue
+        return None
+    return "; ".join(sorted(reasons)) or None
+
+
 def _claim_tree_calls(inputs: Inputs) -> list[Call]:
     return [
         {**call, "blocker_terminal_sql": BLOCKER_TERMINAL_SQL}
@@ -2895,6 +2969,7 @@ CLAIM_READS = (
         lambda c, a: core_claim.blocked_origins(
             c, a["ref_ids"], terminal=BLOCKER_TERMINAL_STATUSES
         ),
+        _claim_reasons,
     ),
     Check(
         "tree.ancestor_source_gripe_blockers",
@@ -2903,6 +2978,7 @@ CLAIM_READS = (
         lambda c, a: core_claim.source_gripes(
             c, a["ref_ids"], terminal=BLOCKER_TERMINAL_STATUSES
         ),
+        _claim_reasons,
     ),
     Check(
         "tree.ancestor_source_todo_holds",
