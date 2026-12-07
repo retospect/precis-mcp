@@ -265,6 +265,13 @@ def drain_once(
                         vectors[cache_key] = values["vector"]
                     outcomes[outcome] += 1
                 except Exception as error:
+                    # The failure is recorded on the claim (retry or park) and logged.
+                    log.warning(
+                        "derive: %s failed for record %s",
+                        artifact,
+                        claim.record,
+                        exc_info=True,
+                    )
                     retry = _retry_at(error)
                     with pool.own() as connection:
                         failed = work_fail(

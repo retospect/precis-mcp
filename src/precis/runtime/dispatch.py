@@ -1608,6 +1608,10 @@ def _ref_carries_ns(hub: Any, kind: str, ref_id: Any, ns: str) -> bool:
                 str(tag).startswith(f"{ns}:") for tag in records[0].tags
             )
         except Exception:
+            # Same answer as the legacy branch below, but the failure is visible.
+            log.warning(
+                "tag-namespace check failed for %s %s", kind, ref_id, exc_info=True
+            )
             return False
     try:
         ref = hub.store.get_ref(kind=kind, id=ref_id)
