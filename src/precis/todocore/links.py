@@ -5,9 +5,10 @@
 ``blocked_by_targets``, ``approval_blocker_ids``, ``nonterminal_blocker_marker``,
 ``nonterminal_ask_blocker_marker``, ``first_ask_blocker_created_since``,
 ``nonterminal_ask_blockers_with_class``, ``nonterminal_ask_blocker_ids`` and
-``live_ci_digest_blockers``. ``ask_flags`` supplies ``blockers_with_ask_and_status``;
-``pending_land`` supplies ``blockers_with_status_and_pending_land`` and
-``blockers_with_ask_status_and_pending_land``. ``undone_sources`` replaces
+``live_ci_digest_blockers``. ``blocker_asks`` supplies ``blockers_with_ask_and_status``
+and ``blockers_with_ask_status_and_pending_land``, using ``ask_flags`` and
+``pending_land``; the latter also supplies ``blockers_with_status_and_pending_land``.
+``undone_sources`` replaces
 ``sources_with_undone_blockers``. ``dependents`` answers ``blocked_by_sources``
 and ``open_dependents_counts``; ``sibling_dependents`` answers
 ``nonterminal_sibling_dependents``. These are all ``precis.todorows.tree`` readers.
@@ -29,6 +30,7 @@ import re
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Iterator, Sequence
 from datetime import datetime
+from typing import Any
 
 from mcp_dispatch_pg import Content, Link, Record
 
@@ -184,6 +186,29 @@ def pending_land(content: Content, rows: Iterable[Record]) -> dict[int, bool | N
             reviewer if source_held else False,
         )
     return result
+
+
+def blocker_asks(
+    content: Content, ids: Iterable[int], *, land: bool = False
+) -> list[tuple[Any, ...]]:
+    """Old plan-loader rows: source, target, created, ask flags, STATUS, optional hold.
+
+    Keep the two loaders and their production comparison on one tuple adapter.
+    STATUS and the optional pending-land value retain SQL NULL as None.
+    """
+    rows = [(edge, row) for edge, row in blockers(content, ids) if row is not None]
+    held = pending_land(content, [row for _, row in rows]) if land else {}
+    return [
+        (
+            edge.src,
+            row.id,
+            row.created_at,
+            *ask_flags(row),
+            status.status(row),
+            *((held[row.id],) if land else ()),
+        )
+        for edge, row in rows
+    ]
 
 
 def sibling_dependents(

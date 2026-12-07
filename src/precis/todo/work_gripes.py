@@ -157,7 +157,7 @@ def _rows(store: Store, refs: list[Ref]) -> list[GripeRow]:
     for the lanes, one for the open blocked-by targets)."""
     tag_rows = store.ref_tags_bulk([r.id for r in refs])
     lanes = _lanes(store, [r.id for r in refs])
-    blocked = open_blocked_by(store, [r.id for r in refs])
+    blocked = open_blocked_by(store, [r.id for r in refs], kind="gripe")
     out: list[GripeRow] = []
     for ref in refs:
         open_tags = [v for ns, v in tag_rows.get(ref.id, []) if ns == "OPEN"]

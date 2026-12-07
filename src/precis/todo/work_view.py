@@ -908,7 +908,12 @@ def _render_root(
         for i in todo_ids
     }
     metas = {i: dict(refs[i].meta or {}) for i in todo_ids if i in refs}
-    blockers = _open_blockers(store, ids)
+    blockers = _open_blockers(store, todo_ids)
+    blockers.update(
+        open_blocked_by(
+            store, [r["id"] for r in rows if r["kind"] == "job"], kind="job"
+        )
+    )
     job_fields = _job_fields(store, [r["id"] for r in rows if r["kind"] == "job"])
     planned = any(t.startswith("plan:") for tags in tags_by_ref.values() for t in tags)
     lane_table = load_lanes(store) if planned else ()

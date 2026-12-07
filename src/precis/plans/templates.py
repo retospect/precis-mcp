@@ -59,6 +59,8 @@ from precis.todo.guards import (
     check_owner_only_ref,
     check_reparent_depth,
 )
+from precis.todocore import links as todocore_links
+from precis.todocore import read as todocore_read
 from precis.todorows import data as datarow
 from precis.todorows import locks as lockrow
 from precis.todorows import tree as treerow
@@ -3049,7 +3051,18 @@ def mint_release_fix_clusters(
     m_suffix = _ITERATION_RE.search(str(fix.title or ""))
     suffix = m_suffix.group(0) if m_suffix else ""
     with store.pool.connection() as conn:
-        waiters = [int(r[0]) for r in treerow.blocked_by_sources(conn, ref_id=fix_id)]
+        if todocore_read.on_core("todo"):
+            waiters = [
+                int(edge.dst)
+                for edge, _ in todocore_links.dependents(
+                    todocore_read.reader(conn), [fix_id], live=False
+                )
+                if edge.dst is not None
+            ]
+        else:
+            waiters = [
+                int(r[0]) for r in treerow.blocked_by_sources(conn, ref_id=fix_id)
+            ]
     with store.tx() as conn:
         m = _Minter(store, conn, loop_id)
         m.root_id = loop_id

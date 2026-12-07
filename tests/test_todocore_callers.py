@@ -5,18 +5,29 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock, Mock
 
 import psycopg
 import pytest
 from mcp_dispatch_pg import Content
+from mcp_dispatch_pg.registry import link_type_put
 
 from precis.errors import BadInput, NotFound
+from precis.handlers import gripe as gripe_handler
 from precis.handlers import todo as todo_handler
-from precis.plans import red_waiver, todo_chain
+from precis.plans import red_waiver, release, templates, todo_chain
 from precis.store import Store
 from precis.testing.content import ACTOR, register_type, registry_rows
-from precis.todo import asks_view, guards, release_view, views, work_view
-from precis.todocore import read
+from precis.todo import (
+    asks_view,
+    blocked,
+    guards,
+    release_view,
+    views,
+    work_gripes,
+    work_view,
+)
+from precis.todocore import check, links, read
 from precis.workers import (
     asks_triage,
     dispatch,
@@ -26,7 +37,9 @@ from precis.workers import (
     gripe_triage,
     planner_guardrails,
     planner_prompt,
+    release_test_fixes,
 )
+from precis.workers.job_types import plan_dispatch, run_slice
 
 
 def test_guards_read_facets_and_builtin_from_core(
@@ -107,6 +120,7 @@ def content(
         if slug not in registry_rows(content_db):
             register_type(content_db, type=slug, code=code)
     monkeypatch.setattr(read, "on_core", lambda kind: True)
+    link_type_put(content_db, slug="blocked-by")
     return Content(content_db, actor=ACTOR)
 
 
@@ -242,3 +256,443 @@ def test_status_readers_read_core(
         assert gripe_triage._gripe_still_reto(conn, gripe.id)
         assert not gripe_triage._gripe_still_reto(conn, settled.id)
     assert factory_rescue._terminal_ancestor(store, leaf.id) == (root.id, "won't-do")
+
+
+@pytest.mark.parametrize("kind", ["todo", "gripe"])
+def test_blocked_readers_use_source_kind_and_core_links(
+    store: Store,
+    content: Content,
+    content_db: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+) -> None:
+    source = content.put(kind, title="source")
+    active = content.put("gripe", title="active")
+    dropped = content.put("todo", title="dropped", tags=["STATUS:won't-do"])
+    done = content.put("todo", title="done", tags=["STATUS:done"])
+    gone = content.put("todo", title="gone", tags=["STATUS:done"])
+    free = content.put(kind, title="free")
+    for row in (active, dropped, done, gone):
+        content.link(source.id, "blocked-by", row.id)
+    content.retire(gone.id)
+    content_db.commit()
+    # Only the source kind is on core; the target's kind cannot select the read.
+    monkeypatch.setattr(read, "on_core", lambda queried: queried == kind)
+    ids = [source.id, free.id]
+    assert blocked.open_blocked_by(store, ids, kind=kind) == {
+        source.id: (("gripe", active.id),)
+    }
+    assert blocked.dispatch_blocked_by(store, ids, kind=kind) == {source.id}
+    assert blocked.undone_blocked_by(store, ids, kind=kind) == {source.id}
+    assert blocked.open_blocked_by(store, [], kind=kind) == {}
+    content.tag(active.id, add=["STATUS:done"])
+    content_db.commit()
+    assert blocked.dispatch_blocked_by(store, ids, kind=kind) == set()
+    assert blocked.undone_blocked_by(store, ids, kind=kind) == {source.id}
+
+
+def test_close_cascade_counts_core_blockers_of_each_referrer_kind(
+    store: Store,
+    content: Content,
+    content_db: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    closed = content.put("gripe", title="closed", tags=["STATUS:done"])
+    source = content.put("todo", title="source", tags=["STATUS:blocked"])
+    other = content.put("gripe", title="other")
+    active = content.put("todo", title="active")
+    for row in (source, other):
+        content.link(row.id, "blocked-by", closed.id)
+    content_db.commit()
+    body = gripe_handler.todorows_body
+    for name in ("latest_gripe_comment", "matching_comment", "latest_visible_comment"):
+        monkeypatch.setattr(body, name, lambda *args, **kw: None)
+    monkeypatch.setattr(body, "next_positive_ord", lambda *args, **kw: (1,))
+    monkeypatch.setattr(store.chunks, "insert_chunks", Mock())
+    added = Mock()
+    monkeypatch.setattr(store, "add_tag", added)
+    monkeypatch.setattr(
+        gripe_handler.todorows_tree,
+        "live_incoming_relations",
+        lambda *args, **kw: [
+            (source.id, "blocked-by", "todo"),
+            (other.id, "blocked-by", "gripe"),
+        ],
+    )
+    monkeypatch.setattr(
+        gripe_handler.todorows_tree, "live_waiting_records", lambda *args, **kw: []
+    )
+    kinds: set[str] = set()
+
+    def gate(kind: str) -> bool:
+        kinds.add(kind)
+        return True
+
+    monkeypatch.setattr(read, "on_core", gate)
+    with store.pool.connection() as conn:
+        gripe_handler.gripe_close_cascade(store, closed.id, "done", conn=conn)
+    assert kinds == {"todo", "gripe"}
+    assert added.call_count == 1 and added.call_args.args[0] == source.id
+    content.link(source.id, "blocked-by", active.id)
+    content_db.commit()
+    added.reset_mock()
+    with store.pool.connection() as conn:
+        gripe_handler.gripe_close_cascade(store, closed.id, "done", conn=conn)
+    added.assert_not_called()
+
+
+def test_release_approval_reads_core_links(
+    store: Store, content: Content, content_db: psycopg.Connection[Any]
+) -> None:
+    source = content.put("todo", title="source")
+    approval = content.put("todo", title="approval", data={"ask": {"kind": "approval"}})
+    ruling = content.put("todo", title="ruling", data={"ask": {"kind": "ruling"}})
+    gone = content.put("todo", title="gone", data={"ask": {"kind": "approval"}})
+    for row in (approval, ruling, gone):
+        content.link(source.id, "blocked-by", row.id)
+    content.retire(gone.id)
+    content_db.commit()
+    assert release._approval_asks(store, source.id) == [approval.id]
+    assert release._approval_asks(store, ruling.id) == []
+
+
+def test_factory_rescue_reads_core_blockers_and_ask_rows(
+    store: Store,
+    content: Content,
+    content_db: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = content.put("todo", title="source")
+    free = content.put("todo", title="free")
+    ask = content.put("todo", title="ask", data={"ask": None, "rescue_cls": "retry"})
+    tagged = content.put("todo", title="in rescue (tagged)", tags=["ask-user"])
+    settled = content.put(
+        "todo", title="settled", data={"ask": {}}, tags=["STATUS:done"]
+    )
+    for row in (ask, tagged, settled):
+        content.link(source.id, "blocked-by", row.id)
+    content_db.commit()
+    assert factory_rescue._held_db(store, source.id) == "blocked-by a live node"
+    assert factory_rescue._held_db(store, free.id) is None
+    with store.pool.connection() as conn:
+        assert factory_rescue._episode_ask(conn, source.id, ask.created_at) == ask.id
+        assert (
+            factory_rescue._episode_ask(conn, source.id, settled.created_at)
+            == settled.id
+        )
+        assert (
+            factory_rescue._episode_ask(
+                conn, source.id, settled.created_at + timedelta(seconds=1)
+            )
+            is None
+        )
+        assert factory_rescue._open_class_ask(conn, source.id, "retry") == ask.id
+        assert factory_rescue._open_class_ask(conn, source.id, "tagged") == tagged.id
+        assert factory_rescue._open_class_ask(conn, source.id, "absent") is None
+    # The rest of the loader still reads old rows; only its link read moves.
+    monkeypatch.setattr(
+        factory_rescue, "_fetch_subtree", lambda *args: [{"id": source.id, "depth": 0}]
+    )
+    plan = factory_rescue._subtree_plan(store, source.id)
+    assert [
+        (b.id, b.status, b.is_ask, b.created_at) for b in plan.blockers[source.id]
+    ] == [
+        (row.id, status, True, row.created_at)
+        for row, status in ((ask, "open"), (tagged, "open"), (settled, "done"))
+    ]
+
+
+def test_plan_dispatch_reads_core_ask_and_pending_land_rows(
+    store: Store,
+    content: Content,
+    content_db: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = content.put("todo", title="source")
+    held = content.put(
+        "todo",
+        title="held",
+        data={"pending_land": {}, "ask": None},
+        tags=["STATUS:done"],
+    )
+    plain = content.put("todo", title="plain")
+    for row in (held, plain):
+        content.link(source.id, "blocked-by", row.id)
+    content_db.commit()
+    monkeypatch.setattr(
+        plan_dispatch, "_fetch_subtree", lambda *args: [{"id": source.id, "depth": 0}]
+    )
+    plan = plan_dispatch._load(store, [source.id])
+    assert [
+        (b.id, b.status, b.is_ask, b.pending_land, b.created_at)
+        for b in plan.blockers[source.id]
+    ] == [
+        (held.id, "done", True, True, held.created_at),
+        (plain.id, "open", False, False, plain.created_at),
+    ]
+
+
+def test_run_slice_reads_both_core_digest_op_forms(
+    store: Store, content: Content, content_db: psycopg.Connection[Any]
+) -> None:
+    source = content.put("todo", title="source")
+    scalar = content.put("todo", title="scalar", data={"op": "ci_red_digest"})
+    structured = content.put(
+        "todo",
+        title="structured",
+        data={"op": {"type": "ci_red_digest"}},
+        tags=["STATUS:done"],
+    )
+    wrong_kind = content.put("gripe", title="wrong kind", data={"op": "ci_red_digest"})
+    gone = content.put("todo", title="gone", data={"op": "ci_red_digest"})
+    for row in (scalar, structured, wrong_kind, gone):
+        content.link(source.id, "blocked-by", row.id)
+    content.retire(gone.id)
+    content_db.commit()
+    assert run_slice._blocked_by_ci_digest(store, source.id) == [
+        scalar.id,
+        structured.id,
+    ]
+    assert run_slice._blocked_by_ci_digest(store, scalar.id) == []
+
+
+@pytest.mark.parametrize("kind", ["todo", "gripe"])
+def test_asks_counts_core_dependents_by_queried_kind(
+    store: Store,
+    content: Content,
+    content_db: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+) -> None:
+    ask = content.put(kind, title="ask")
+    live = content.put("todo", title="live")
+    default_open = content.put("gripe", title="default open")
+    closed = content.put("todo", title="closed", tags=["STATUS:done"])
+    gone = content.put("todo", title="gone")
+    for row in (live, default_open, closed, gone):
+        content.link(row.id, "blocked-by", ask.id)
+    content.retire(gone.id)
+    content_db.commit()
+    monkeypatch.setattr(read, "on_core", lambda queried: queried == kind)
+    assert asks_view._blocked_counts(store, [ask.id, closed.id], kind=kind) == {
+        ask.id: 2
+    }
+
+
+def test_red_waiver_reads_transitive_core_sibling_dependents(
+    store: Store, content: Content, content_db: psycopg.Connection[Any]
+) -> None:
+    parent = content.put("todo", title="parent")
+    digest = content.put("todo", title="digest", parent=parent.id)
+    done = content.put("todo", title="done", parent=parent.id, tags=["STATUS:done"])
+    fix = content.put("todo", title="fix", parent=parent.id)
+    poll = content.put("todo", title="poll", parent=parent.id)
+    elsewhere = content.put("todo", title="elsewhere")
+    for source, target in ((done, digest), (fix, done), (poll, fix), (elsewhere, poll)):
+        content.link(source.id, "blocked-by", target.id)
+    content_db.commit()
+    assert red_waiver.iteration_nodes(store, digest.id) == [fix.id, poll.id]
+
+
+def test_release_fix_clusters_carries_core_dependents_into_new_links(
+    store: Store,
+    content: Content,
+    content_db: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loop = content.put("todo", title="loop")
+    digest = content.put("todo", title="digest", parent=loop.id)
+    fix = content.put("todo", title="fix", parent=loop.id)
+    waiter = content.put("todo", title="waiter")
+    gone = content.put("todo", title="gone")
+    extra = content.put("todo", title="extra", parent=loop.id)
+    for row in (waiter, gone):
+        content.link(row.id, "blocked-by", fix.id)
+    content.retire(gone.id)
+    content_db.commit()
+    monkeypatch.setattr(
+        store,
+        "get_ref",
+        lambda **kw: SimpleNamespace(parent_id=loop.id, meta={}, title="fix"),
+    )
+    minter = SimpleNamespace(node=Mock(return_value=extra.id), ids={})
+    monkeypatch.setattr(templates, "_Minter", lambda *args: minter)
+    monkeypatch.setattr(release, "plan_root", lambda *args: loop.id)
+    monkeypatch.setattr(templates, "finish_mint", lambda *args, **kw: True)
+    add_link = Mock()
+    monkeypatch.setattr(store, "add_link", add_link)
+    assert templates.mint_release_fix_clusters(store, digest.id, fix.id, ["extra"]) == [
+        extra.id
+    ]
+    assert [
+        (c.kwargs["src_ref_id"], c.kwargs["dst_ref_id"])
+        for c in add_link.call_args_list
+    ] == [(waiter.id, extra.id), (gone.id, extra.id)]
+
+
+def test_gripe_board_passes_its_source_kind_to_core_blockers(
+    store: Store,
+    content: Content,
+    content_db: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = content.put("gripe", title="source")
+    blocker = content.put("todo", title="blocker")
+    content.link(source.id, "blocked-by", blocker.id)
+    content_db.commit()
+    monkeypatch.setattr(read, "on_core", lambda kind: kind == "gripe")
+    monkeypatch.setattr(store, "ref_tags_bulk", lambda *args: {})
+    monkeypatch.setattr(work_gripes, "_lanes", lambda *args: {})
+    refs: Any = [source]
+    assert work_gripes._rows(store, refs)[0].after == (f"td{blocker.id}",)
+
+
+def test_work_view_reads_core_todo_blockers(
+    store: Store, content: Content, content_db: psycopg.Connection[Any]
+) -> None:
+    source = content.put("todo", title="source")
+    blocker = content.put("gripe", title="blocker")
+    content.link(source.id, "blocked-by", blocker.id)
+    content_db.commit()
+    assert work_view._open_blockers(store, [source.id]) == {
+        source.id: (("gripe", blocker.id),)
+    }
+
+
+def test_gripe_dispatch_rechecks_core_gripe_links_before_minting(
+    store: Store,
+    content: Content,
+    content_db: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = content.put("gripe", title="source")
+    target = content.put("todo", title="target")
+    content.link(source.id, "blocked-by", target.id)
+    content_db.commit()
+    monkeypatch.setattr(read, "on_core", lambda kind: kind == "gripe")
+    for module, name, value in (
+        (gripe_dispatch, "gripe_dispatch_enabled", True),
+        (plan_dispatch, "read_only_reason", None),
+        (gripe_dispatch, "resolve_moot_gripes", []),
+        (release_test_fixes, "ownership", None),
+        (release_test_fixes, "resolve_carried_gripes", []),
+        (gripe_dispatch, "_run_breaker", []),
+        (gripe_dispatch, "chains", []),
+        (gripe_dispatch, "sweep_stalled", []),
+        (plan_dispatch, "enqueue_roots", []),
+        (gripe_dispatch, "build_queue_supply", (1, 0)),
+        (gripe_dispatch, "max_parked", 10),
+        (gripe_dispatch.psettings, "get_int", 1),
+        (gripe_dispatch, "_note_unsupported_projects", None),
+        (gripe_dispatch._lanes, "deny_paths_for", []),
+        (gripe_dispatch._governs, "governed_skill_paths", []),
+    ):
+        monkeypatch.setattr(module, name, Mock(return_value=value))
+    monkeypatch.setattr(
+        gripe_dispatch,
+        "_candidate_picks",
+        lambda *args, waiver, **kw: (
+            [] if waiver else [SimpleNamespace(gripe_id=source.id)]
+        ),
+    )
+    mint = Mock()
+    monkeypatch.setattr(gripe_dispatch, "mint_gripe_fix_direct", mint)
+    result = gripe_dispatch.run_gripe_dispatch_pass(store)
+    assert result.extra["held"] == [source.id]
+    assert (result.claimed, result.ok, result.failed) == (1, 0, 0)
+    mint.assert_not_called()
+
+
+@pytest.mark.parametrize("kind", ["todo", "gripe"])
+def test_shared_blocker_gate_and_adapter_without_database(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Exercise the shared adapter and caller gates with a Content double."""
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    target = SimpleNamespace(
+        id=2,
+        type="todo",
+        title="ask",
+        created_at=now,
+        retired_at=None,
+        data={"ask": None, "pending_land": {}},
+        state={},
+        tags=[],
+    )
+    edge = SimpleNamespace(id=1, src=1, dst=2)
+    core = Mock(spec=Content)
+    core.links.return_value = [edge]
+    core.get.return_value = [target]
+    monkeypatch.setattr(read, "on_core", lambda queried: queried == kind)
+    monkeypatch.setattr(read, "reader", lambda conn: core)
+    store = MagicMock()
+    assert blocked.open_blocked_by(store, [1], kind=kind) == {1: (("todo", 2),)}
+    assert blocked.dispatch_blocked_by(store, [1], kind=kind) == {1}
+    assert blocked.undone_blocked_by(store, [1], kind=kind) == {1}
+    expected = [(1, 2, now, True, False, None, True)]
+    assert links.blocker_asks(core, [1], land=True) == expected
+    assert (
+        check.CHECKS["tree.blockers_with_ask_status_and_pending_land"].new(
+            core, {"ref_ids": [1]}
+        )
+        == expected
+    )
+    assert links.blocker_asks(core, [1]) == [expected[0][:-1]]
+    # With the queried kind off, the old reader still answers the same helper.
+    monkeypatch.setattr(read, "on_core", lambda queried: False)
+    old = Mock(return_value=[(1, "gripe", 3)])
+    monkeypatch.setattr(blocked.todorow_tree, "open_blocker_targets", old)
+    assert blocked.open_blocked_by(store, [1], kind=kind) == {1: (("gripe", 3),)}
+    old.assert_called_once()
+
+
+def test_row_locked_helpers_keep_old_blocker_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(read, "on_core", lambda kind: True)
+    reader = Mock(side_effect=AssertionError("held read reached core"))
+    monkeypatch.setattr(read, "reader", reader)
+    conn = Mock()
+    store = Mock()
+    store.tags_for.return_value = []
+    monkeypatch.setattr(templates, "_ancestors", lambda *args: [2])
+    land = Mock(return_value=[(3, "done", True)])
+    targets = Mock(side_effect=[[(3,)], []])
+    asks = Mock(return_value=[(4,)])
+    monkeypatch.setattr(
+        templates.treerow, "blockers_with_status_and_pending_land", land
+    )
+    monkeypatch.setattr(templates.treerow, "blocked_by_targets", targets)
+    monkeypatch.setattr(
+        factory_rescue.todorows_tree, "nonterminal_ask_blocker_ids", asks
+    )
+    assert (
+        templates._inherited_hold(store, conn, 1)
+        == "td2 is blocked-by td3, which is done but its land is still held"
+    )
+    assert templates._waits_on(conn, [1], [3]) == 3
+    assert factory_rescue._live_ask_blockers(conn, 1) == [4]
+    land.assert_called_once()
+    targets.assert_called_once()
+    asks.assert_called_once()
+    reader.assert_not_called()
+
+
+def test_gripe_parent_fold_keeps_blocker_read_under_old_row_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(read, "on_core", lambda kind: True)
+    reader = Mock(side_effect=AssertionError("held read reached core"))
+    monkeypatch.setattr(read, "reader", reader)
+    store = MagicMock()
+    locked = Mock(return_value=[(1, {"ask": {"kind": "ruling"}})])
+    monkeypatch.setattr(gripe_parents.todorows_locks, "live_open_ask_metadata", locked)
+    old = Mock(side_effect=RuntimeError("old blocker read"))
+    monkeypatch.setattr(gripe_parents.todorows_tree, "live_gripe_blockers", old)
+    with pytest.raises(RuntimeError, match="old blocker read"):
+        gripe_parents._write_ask_matches(
+            store, 1, [{"id": 2, "kind": "todo", "sim": 1.0}]
+        )
+    locked.assert_called_once()
+    old.assert_called_once()
+    reader.assert_not_called()

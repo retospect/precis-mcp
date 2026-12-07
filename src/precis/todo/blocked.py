@@ -6,6 +6,10 @@ gripe carrying a target whose STATUS is outside
 quest vocabularies, gr520237) is held back from dispatch and named as
 blocked on every surface. One query serves both row builders so the
 work board and the blocked view cannot drift on the terminal policy.
+
+``kind`` names the queried sources and selects their read gate; callers
+split mixed kinds before reading. Core uses the worker reader without a
+viewer fence during this migration step.
 """
 
 from __future__ import annotations
@@ -13,7 +17,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from precis.store._secret_scope import link_fence
-from precis.todo import blocker_terminal_sql
+from precis.todo import BLOCKER_TERMINAL_STATUSES, blocker_terminal_sql
+from precis.todocore import links as todocore_links
+from precis.todocore import read as todocore_read
 from precis.todorows import status as todorow_status
 from precis.todorows import tree as todorow_tree
 
@@ -24,7 +30,11 @@ if TYPE_CHECKING:
 
 
 def open_blocked_by(
-    store: Store, ref_ids: list[int], *, conn: Connection | None = None
+    store: Store,
+    ref_ids: list[int],
+    *,
+    conn: Connection | None = None,
+    kind: str = "todo",
 ) -> dict[int, tuple[tuple[str, int], ...]]:
     """``{src_id: ((target_kind, target_id), …)}`` of live ``blocked-by``
     targets per source ref, target id order; an empty map for no ids."""
@@ -32,13 +42,22 @@ def open_blocked_by(
         return {}
     if conn is None:
         with store.pool.connection() as read_conn:
-            return open_blocked_by(store, ref_ids, conn=read_conn)
-    rows = todorow_tree.open_blocker_targets(
-        conn,
-        open_blocker_sql=_open_blocker_predicate(),
-        link_visibility_sql=link_fence(path="work_view"),
-        ref_ids=list(ref_ids),
-    )
+            return open_blocked_by(store, ref_ids, conn=read_conn, kind=kind)
+    if todocore_read.on_core(kind):
+        rows = [
+            (edge.src, row.type, row.id)
+            for edge, row in todocore_links.blockers(
+                todocore_read.reader(conn), ref_ids, outside=BLOCKER_TERMINAL_STATUSES
+            )
+            if row is not None
+        ]
+    else:
+        rows = todorow_tree.open_blocker_targets(
+            conn,
+            open_blocker_sql=_open_blocker_predicate(),
+            link_visibility_sql=link_fence(path="work_view"),
+            ref_ids=list(ref_ids),
+        )
     grouped: dict[int, list[tuple[str, int]]] = {}
     for src, kind, dst in rows:
         grouped.setdefault(int(src), []).append((str(kind), int(dst)))
@@ -50,7 +69,11 @@ def _open_blocker_predicate() -> str:
 
 
 def dispatch_blocked_by(
-    store: Store, ref_ids: list[int], *, conn: Connection | None = None
+    store: Store,
+    ref_ids: list[int],
+    *,
+    conn: Connection | None = None,
+    kind: str = "todo",
 ) -> set[int]:
     """Check dispatch eligibility against all open dependencies.
 
@@ -61,7 +84,14 @@ def dispatch_blocked_by(
         return set()
     if conn is None:
         with store.pool.connection() as read_conn:
-            return dispatch_blocked_by(store, ref_ids, conn=read_conn)
+            return dispatch_blocked_by(store, ref_ids, conn=read_conn, kind=kind)
+    if todocore_read.on_core(kind):
+        return {
+            edge.src
+            for edge, _ in todocore_links.blockers(
+                todocore_read.reader(conn), ref_ids, outside=BLOCKER_TERMINAL_STATUSES
+            )
+        }
     rows = todorow_tree.sources_with_open_blockers(
         conn, open_blocker_sql=_open_blocker_predicate(), ref_ids=ref_ids
     )
@@ -69,7 +99,11 @@ def dispatch_blocked_by(
 
 
 def undone_blocked_by(
-    store: Store, ref_ids: list[int], *, conn: Connection | None = None
+    store: Store,
+    ref_ids: list[int],
+    *,
+    conn: Connection | None = None,
+    kind: str = "todo",
 ) -> set[int]:
     """The subset of ``ref_ids`` with a ``blocked-by`` target that is not
     finished — retired, dropped (a blocker-terminal status short of
@@ -83,7 +117,9 @@ def undone_blocked_by(
         return set()
     if conn is None:
         with store.pool.connection() as read_conn:
-            return undone_blocked_by(store, ref_ids, conn=read_conn)
+            return undone_blocked_by(store, ref_ids, conn=read_conn, kind=kind)
+    if todocore_read.on_core(kind):
+        return todocore_links.undone_sources(todocore_read.reader(conn), ref_ids)
     rows = todorow_tree.sources_with_undone_blockers(conn, ref_ids=list(ref_ids))
     return {int(r[0]) for r in rows}
 

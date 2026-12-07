@@ -92,6 +92,8 @@ from precis.plans.gates import (
 )
 from precis.principal import worker_comment_meta
 from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
+from precis.todocore import links as todocore_links
+from precis.todocore import read as todocore_read
 from precis.todorows import locks as lockrow
 from precis.todorows import tree as treerow
 from precis.utils import handle_registry
@@ -593,6 +595,16 @@ def _approval_asks(store: Store, todo_id: int) -> list[int]:
     """The ``blocked-by`` targets of ``todo_id`` whose ``meta.ask.kind`` is
     ``approval``."""
     with store.pool.connection() as conn:
+        if todocore_read.on_core("todo"):
+            return [
+                row.id
+                for _, row in todocore_links.blockers(
+                    todocore_read.reader(conn), [todo_id]
+                )
+                if row is not None
+                and isinstance(ask := todocore_read.value(row, "ask"), dict)
+                and ask.get("kind") == "approval"
+            ]
         rows = treerow.approval_blocker_ids(conn, ref_id=todo_id)
     return [int(r[0]) for r in rows]
 

@@ -6,8 +6,12 @@ moves to a helper only after ``scripts/todorows-diff`` shows the helper
 answers as the old function did on the copied data (``precis.todocore.check``).
 A ``todorows`` function is deleted with its last caller.
 
-Helpers batch: one ``get`` for any number of ids. They return ``Record``
-values and plain Python values, not the old row tuples; each caller adapts
-once when it moves. Ids of things are the old ``ref_id``s, which the copy
-kept.
+Helpers batch: one ``get`` for any number of ids. Most return ``Record``
+values and plain Python values; a shared tuple adapter keeps the two plan
+loaders and their comparison on the same row shape. Ids of things are the
+old ``ref_id``s, which the copy kept.
+
+Callers gate on the kind of the queried records, including gripe sources
+whose targets are todos. Reads under old-table row locks stay with their
+old-table writes until those locks and writes move together.
 """

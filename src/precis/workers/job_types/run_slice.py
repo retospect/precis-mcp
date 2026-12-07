@@ -453,6 +453,7 @@ from precis.plans.todo_chain import (
 )
 from precis.principal import worker_comment_meta
 from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
+from precis.todocore import links as todocore_links
 from precis.todocore import read as todocore_read
 from precis.todocore import write as todocore_write
 from precis.todorows import data as todorows_data
@@ -10496,6 +10497,21 @@ def _blocked_by_ci_digest(store: Any, todo_id: int) -> list[int]:
     if pool is None:
         return []  # a store without the SQL surface expresses no links
     with pool.connection() as conn:
+        if todocore_read.on_core("todo"):
+            return [
+                row.id
+                for _, row in todocore_links.blockers(
+                    todocore_read.reader(conn), [todo_id], types=["todo"]
+                )
+                if row is not None
+                and (
+                    todocore_read.text(row, "op") == "ci_red_digest"
+                    or (
+                        isinstance(op := todocore_read.value(row, "op"), dict)
+                        and op.get("type") == "ci_red_digest"
+                    )
+                )
+            ]
         rows = todorows_tree.live_ci_digest_blockers(conn, todo_id=todo_id)
     return [int(r[0]) for r in rows]
 

@@ -187,6 +187,7 @@ from precis.todo.work_gripes import (
     render_stale_holds,
     stale_holds,
 )
+from precis.todocore import links as todocore_links
 from precis.todocore import read as todocore_read
 from precis.todocore import status as todocore_status
 from precis.todorows import activity as todorows_activity
@@ -4413,9 +4414,20 @@ def gripe_close_cascade(
         # unblocked; everything else is a re-evaluation note.
         unblocked = False
         if relation == "blocked-by":
-            live = todorows_tree.live_blocker_count(
-                conn, ref_id=src_id, terminal_sql=blocker_terminal_sql()
-            )
+            if todocore_read.on_core(str(kind)):
+                live: Any = (
+                    len(
+                        todocore_links.blockers(
+                            todocore_read.reader(conn),
+                            [src_id],
+                            outside=BLOCKER_TERMINAL_STATUSES,
+                        )
+                    ),
+                )
+            else:
+                live = todorows_tree.live_blocker_count(
+                    conn, ref_id=src_id, terminal_sql=blocker_terminal_sql()
+                )
             unblocked = live is not None and int(live[0]) == 0
         comment_kind = _CLOSE_COMMENT_KIND.get(kind)
         if comment_kind is not None:

@@ -721,6 +721,7 @@ from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
 from precis.todo import BLOCKER_TERMINAL_STATUSES, TERMINAL_TODO_STATUSES
 from precis.todo.guards import check_ask_meta, release_claims
 from precis.todo.views import _fetch_subtree
+from precis.todocore import links as todocore_links
 from precis.todocore import read as todocore_read
 from precis.todocore import status as todocore_status
 from precis.todorows import body as todorows_body
@@ -1694,9 +1695,14 @@ def _load(store: Any, roots: list[int] | None = None) -> _Plan:
             """,
             (ids,),
         ).fetchall()
-        link_rows = todorows_tree.blockers_with_ask_status_and_pending_land(
-            conn, ref_ids=ids
-        )
+        if todocore_read.on_core("todo"):
+            link_rows = todocore_links.blocker_asks(
+                todocore_read.reader(conn), ids, land=True
+            )
+        else:
+            link_rows = todorows_tree.blockers_with_ask_status_and_pending_land(
+                conn, ref_ids=ids
+            )
     nodes: dict[int, _Node] = {}
     for ref_id, kind, parent_id, title, meta, created_at, prio, status in ref_rows:
         root, depth = placement[int(ref_id)]

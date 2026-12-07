@@ -26,6 +26,13 @@ def content(
     stored, reverse = (
         ("blocks", "blocked-by") if request.param else ("blocked-by", "blocks")
     )
+    # An earlier test of the session may have committed one orientation; the
+    # registry then refuses the other, which only a fresh database can test.
+    committed = content_db.execute(
+        "SELECT inverse FROM core.link_type WHERE slug = 'blocked-by'"
+    ).fetchone()
+    if committed is not None and (committed[0] == "blocks") != request.param:
+        pytest.skip("blocked-by is already registered in the other orientation")
     link_type_put(content_db, slug=stored)
     link_type_put(content_db, slug=reverse, inverse=stored)
     return Content(content_db, actor=ACTOR)

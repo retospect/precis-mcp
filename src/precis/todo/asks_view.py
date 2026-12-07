@@ -71,6 +71,7 @@ from precis.response import Response
 from precis.store._secret_scope import link_fence, secret_fence, secret_fence_for
 from precis.todo import BLOCKER_TERMINAL_STATUSES, blocker_terminal_sql
 from precis.todo.blocked import open_blocked_by
+from precis.todocore import links as todocore_links
 from precis.todocore import read as todocore_read
 from precis.todocore import status as todocore_status
 from precis.todocore import tags as todocore_tags
@@ -425,12 +426,26 @@ def _needs_of(tags: list[str]) -> str:
     return NEED_CHAT
 
 
-def _blocked_counts(store: Store, ids: list[int]) -> dict[int, int]:
+def _blocked_counts(
+    store: Store, ids: list[int], *, kind: str = "todo"
+) -> dict[int, int]:
     """Open refs that carry a ``blocked-by`` link to each of ``ids`` —
-    retired, resolved and terminal-STATUS srcs no longer wait."""
+    retired, resolved and terminal-STATUS srcs no longer wait.
+
+    ``kind`` is the queried asks' kind. Core uses the worker reader with
+    no viewer fence during this migration step.
+    """
     if not ids:
         return {}
     with store.pool.connection() as conn:
+        if todocore_read.on_core(kind):
+            grouped: dict[int, set[int]] = {}
+            for edge, row in todocore_links.dependents(
+                todocore_read.reader(conn), ids, outside=BLOCKER_TERMINAL_STATUSES
+            ):
+                if row is not None:
+                    grouped.setdefault(edge.src, set()).add(row.id)
+            return {id: len(dependents) for id, dependents in grouped.items()}
         rows = todorow_tree.open_dependents_counts(
             conn,
             link_visibility_sql=link_fence(path="asks_view"),
@@ -619,9 +634,20 @@ def _ref_rows(store: Store, *, include_closed_thread_decisions: bool) -> list[As
                 updated_at=updated,
             )
         )
-    ids = [r.ref_id for r in rows if r.ref_id]
-    blocked = _blocked_counts(store, ids)
-    holds = open_blocked_by(store, ids)
+    ids_by_kind: dict[str, list[int]] = {}
+    for row in rows:
+        if row.ref_id:
+            ids_by_kind.setdefault(row.kind, []).append(row.ref_id)
+    blocked = {
+        id: count
+        for kind, ids in ids_by_kind.items()
+        for id, count in _blocked_counts(store, ids, kind=kind).items()
+    }
+    holds = {
+        id: targets
+        for kind, ids in ids_by_kind.items()
+        for id, targets in open_blocked_by(store, ids, kind=kind).items()
+    }
     candidate_ids = {match for matches in candidates.values() for match, _ in matches}
     visible: dict[int, str] = {}
     if candidate_ids:

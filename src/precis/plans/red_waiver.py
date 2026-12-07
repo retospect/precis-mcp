@@ -56,6 +56,7 @@ from precis.jobrows.live import factory as jobrow_live
 from precis.plans import release as _release
 from precis.store.types import ChunkInsert, Tag
 from precis.todo import TERMINAL_TODO_STATUSES
+from precis.todocore import links as todocore_links
 from precis.todocore import read as todocore_read
 from precis.todocore import status as todocore_status
 from precis.todorows import data as datarow
@@ -767,6 +768,15 @@ def iteration_nodes(store: Any, digest_id: int) -> list[int]:
     on the digest node, under its loop — the iteration's fix, re-cut and
     poll nodes, which a waiver closes instead of running."""
     with store.pool.connection() as conn:
+        if todocore_read.on_core("todo"):
+            return [
+                row.id
+                for row in todocore_links.sibling_dependents(
+                    todocore_read.reader(conn),
+                    [digest_id],
+                    outside=TERMINAL_TODO_STATUSES,
+                )[digest_id]
+            ]
         rows = treerow.nonterminal_sibling_dependents(
             conn, ref_id=digest_id, terminal_statuses=sorted(TERMINAL_TODO_STATUSES)
         )

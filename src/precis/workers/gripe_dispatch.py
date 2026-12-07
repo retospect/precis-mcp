@@ -1417,7 +1417,7 @@ def run_gripe_dispatch_pass(store: Store, *, host: str | None = None) -> BatchRe
         # gripe next pass until the blocker closes. The claim re-gates
         # it too (``executors._common.build_blocked_holds`` follows the
         # chain's ``related-to`` edge back to the gripe).
-        if dispatch_blocked_by(store, [c.gripe_id]):
+        if dispatch_blocked_by(store, [c.gripe_id], kind="gripe"):
             log.info(
                 "gripe_dispatch: gr%d blocked since the pick — no mint",
                 c.gripe_id,

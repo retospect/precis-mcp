@@ -1382,19 +1382,7 @@ def _ask_blocker_ids(content: Content, call: Call) -> list[tuple[int]]:
 def _blocker_asks(
     content: Content, call: Call, *, land: bool = False
 ) -> list[tuple[Any, ...]]:
-    rows = _blocker_records(content, call)
-    held = links.pending_land(content, [row for _, row in rows]) if land else {}
-    return [
-        (
-            src,
-            row.id,
-            row.created_at,
-            *links.ask_flags(row),
-            core_status.status(row),
-            *((held[row.id],) if land else ()),
-        )
-        for src, row in rows
-    ]
+    return links.blocker_asks(content, _call_ids(call), land=land)
 
 
 def _blocker_land(content: Content, call: Call) -> list[tuple[Any, ...]]:

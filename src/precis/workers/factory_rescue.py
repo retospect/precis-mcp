@@ -78,6 +78,7 @@ from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
 from precis.todo import BLOCKER_TERMINAL_STATUSES, TERMINAL_TODO_STATUSES
 from precis.todo.guards import check_ask_meta
 from precis.todo.views import _fetch_subtree
+from precis.todocore import links as todocore_links
 from precis.todocore import read as todocore_read
 from precis.todocore import status as todocore_status
 from precis.todocore import tags as todocore_tags
@@ -725,14 +726,35 @@ def _held_db(store: Store, ref_id: int) -> str | None:
         paused = _paused(conn, ids)
         if paused:
             return "paused"
-        live_blocker = todorows_tree.nonterminal_blocker_marker(
-            conn, ref_ids=ids, terminal_statuses=sorted(BLOCKER_TERMINAL_STATUSES)
-        )
+        if todocore_read.on_core("todo"):
+            live_blocker = (
+                (1,)
+                if todocore_links.blockers(
+                    todocore_read.reader(conn), ids, outside=BLOCKER_TERMINAL_STATUSES
+                )
+                else None
+            )
+        else:
+            live_blocker = todorows_tree.nonterminal_blocker_marker(
+                conn, ref_ids=ids, terminal_statuses=sorted(BLOCKER_TERMINAL_STATUSES)
+            )
         if live_blocker:
             return "blocked-by a live node"
-        ask = todorows_tree.nonterminal_ask_blocker_marker(
-            conn, ref_id=ref_id, terminal_statuses=sorted(BLOCKER_TERMINAL_STATUSES)
-        )
+        if todocore_read.on_core("todo"):
+            ask = (
+                (1,)
+                if todocore_links.blockers(
+                    todocore_read.reader(conn),
+                    [ref_id],
+                    ask=True,
+                    outside=BLOCKER_TERMINAL_STATUSES,
+                )
+                else None
+            )
+        else:
+            ask = todorows_tree.nonterminal_ask_blocker_marker(
+                conn, ref_id=ref_id, terminal_statuses=sorted(BLOCKER_TERMINAL_STATUSES)
+            )
     if ask:
         return "an open ask blocks it"
     return None
@@ -2285,7 +2307,10 @@ def _subtree_plan(store: Store, root: int) -> Any:
             """,
             (ids,),
         ).fetchall()
-        link_rows = todorows_tree.blockers_with_ask_and_status(conn, ref_ids=ids)
+        if todocore_read.on_core("todo"):
+            link_rows = todocore_links.blocker_asks(todocore_read.reader(conn), ids)
+        else:
+            link_rows = todorows_tree.blockers_with_ask_and_status(conn, ref_ids=ids)
     nodes: dict[int, Any] = {}
     for ref_id, kind, parent_id, title, meta, created_at, prio, status in ref_rows:
         r, depth = placement[int(ref_id)]
@@ -2902,6 +2927,17 @@ def _episode_ask(conn: Any, ref_id: int, tag_at: Any) -> int | None:
     still tagged after its ask was answered is not asked again; the
     plan tick's ``_step_rearm`` clears the tag when the answer re-arms
     the node (td584381 S1a F1)."""
+    if todocore_read.on_core("todo"):
+        return next(
+            (
+                row.id
+                for _, row in todocore_links.blockers(
+                    todocore_read.reader(conn), [ref_id], ask=True, since=tag_at
+                )
+                if row is not None
+            ),
+            None,
+        )
     row = todorows_tree.first_ask_blocker_created_since(
         conn, ref_id=ref_id, since=tag_at
     )
@@ -2915,9 +2951,21 @@ def _open_class_ask(conn: Any, ref_id: int, cls: str) -> int | None:
     per node and class (gr598110): a tick that finds it comments, never
     mints a second — the ``_episode_ask`` bound misses it only because
     a re-tag moved ``tag_at``."""
-    rows = todorows_tree.nonterminal_ask_blockers_with_class(
-        conn, ref_id=ref_id, terminal_statuses=sorted(BLOCKER_TERMINAL_STATUSES)
-    )
+    if todocore_read.on_core("todo"):
+        rows = [
+            (row.id, row.title, todocore_read.text(row, "rescue_cls"))
+            for _, row in todocore_links.blockers(
+                todocore_read.reader(conn),
+                [ref_id],
+                ask=True,
+                outside=BLOCKER_TERMINAL_STATUSES,
+            )
+            if row is not None
+        ]
+    else:
+        rows = todorows_tree.nonterminal_ask_blockers_with_class(
+            conn, ref_id=ref_id, terminal_statuses=sorted(BLOCKER_TERMINAL_STATUSES)
+        )
     for bid, title, rcls in rows:
         if rcls == cls or f"in rescue ({cls})" in str(title or ""):
             return int(bid)
