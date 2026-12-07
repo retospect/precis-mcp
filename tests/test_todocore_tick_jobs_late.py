@@ -111,6 +111,16 @@ def test_overlap_input_reader_uses_core_body_comments_and_attempt_state(
     ]
     inputs = tick._overlap_inputs(env.store, [row.id])
     assert inputs[row.id][0] == frozenset({"widget.py", "other.py"})
+    # A gripe's text is a gripe_body, which the old reader never selected.
+    gripe = env.core.put("gripe", text="paper not found")
+    assert core_tick.overlap_inputs(
+        env.core,
+        [gripe.id],
+        target_key="land_target",
+        branch_files_key="branch_files",
+        body_kind="todo_body",
+        comment_kind="todo_comment",
+    ) == [(gripe.id, None, [], None, None, None, None)]
 
 
 def test_tagged_descendants_use_parent_position_and_time(tick_core: Any) -> None:

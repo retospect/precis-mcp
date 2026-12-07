@@ -33,8 +33,12 @@ def overlap_inputs(
             attempts,
             read.value(row, branch_files_key),
         )
+        # The old reader selected body_kind chunks only: another kind's
+        # record (a gripe's gripe_body) had no pieces there.
         pieces: list[tuple[float, str, str | None]] = (
-            [(0, body_kind, row.text)] if row.text is not None else []
+            [(0, body_kind, row.text)]
+            if row.text is not None and body_kind == f"{row.type}_body"
+            else []
         )
         pieces.extend(
             (piece.pos or 0, comment_kind, piece.text)

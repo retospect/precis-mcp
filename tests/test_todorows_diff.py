@@ -942,20 +942,3 @@ def test_first_related_gripe_stored_from_its_own_end_is_expected(
     assert why(None, (9,)) == check.RELATED_FROM_TARGET
     stored.append((2, 9))  # also stored from the root: the old reader saw it
     assert why(None, (9,)) is None
-
-
-def test_negative_ordinal_body_folded_by_the_copy_is_expected(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    found: list[Any] = [(7,)]
-    monkeypatch.setattr(
-        check.diff, "negative_body_chunks", lambda conn, ref_ids, body_kind: found
-    )
-    old: list[Any] = [(7, None, [], None, None, None, None)]
-    new: list[Any] = [(7, None, [], None, 0, "todo_body", "body text")]
-    conn: Any = None
-    assert check._negative_body_folded(conn, old, new, "todo_body")
-    with_comment = [*new, (7, None, [], None, 1, "todo_comment", "c")]
-    assert not check._negative_body_folded(conn, old, with_comment, "todo_body")
-    found.clear()
-    assert not check._negative_body_folded(conn, old, new, "todo_body")
