@@ -1,4 +1,4 @@
-"""Reads of the old tables that only ``scripts/todorows-diff`` uses.
+"""Reads of the old tables used only by the todorows comparison commands.
 
 They explain a difference between an old reader and its core form; they
 answer nothing for the factory and go when the old tables go.
@@ -120,4 +120,72 @@ def blocker_edges(
             OR (NOT %s AND e.src = ANY(%s))
         """,
         (ref_ids, recursive, incoming, incoming, ref_ids),
+    ).fetchall()
+
+
+def write_sample_gripes(
+    conn: Connection[Any] | Cursor[Any], *, limit: int, seed: int, fixes: bool
+) -> list[tuple[Any, ...]]:
+    """A deterministic sample of open gripes, optionally requiring a fix tag."""
+    return conn.execute(
+        """
+        SELECT r.ref_id FROM refs r
+         WHERE r.kind = 'gripe' AND r.retired_at IS NULL
+           AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
+                        WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
+                          AND t.value = 'open')
+           AND (NOT %s OR EXISTS (
+               SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
+                WHERE rt.ref_id = r.ref_id AND t.namespace IN ('OPEN', 'FLAG')
+                  AND starts_with(t.value, 'fix:')
+                  AND (rt.expires_at IS NULL OR rt.expires_at > now())))
+         ORDER BY md5(r.ref_id::text || ':' || %s::text), r.ref_id LIMIT %s
+        """,
+        (fixes, seed, limit),
+    ).fetchall()
+
+
+def written_refs(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int]
+) -> list[tuple[Any, ...]]:
+    """Id, kind, title, parent and metadata of a writer's records."""
+    return conn.execute(
+        "SELECT ref_id, kind, title, parent_id, meta FROM refs "
+        "WHERE ref_id = ANY(%s) ORDER BY ref_id",
+        (ref_ids,),
+    ).fetchall()
+
+
+def written_tags(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int]
+) -> list[tuple[Any, ...]]:
+    """Id, namespace and value of a writer's unexpired tags."""
+    return conn.execute(
+        "SELECT rt.ref_id, t.namespace, t.value FROM ref_tags rt "
+        "JOIN tags t USING (tag_id) WHERE rt.ref_id = ANY(%s) "
+        "AND (rt.expires_at IS NULL OR rt.expires_at > now()) "
+        "ORDER BY rt.ref_id, t.namespace, t.value",
+        (ref_ids,),
+    ).fetchall()
+
+
+def written_links(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int]
+) -> list[tuple[Any, ...]]:
+    """Source, relation and target of a writer's outgoing links."""
+    return conn.execute(
+        "SELECT src_ref_id, relation, dst_ref_id FROM links "
+        "WHERE src_ref_id = ANY(%s) ORDER BY src_ref_id, relation, dst_ref_id",
+        (ref_ids,),
+    ).fetchall()
+
+
+def written_pieces(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int]
+) -> list[tuple[Any, ...]]:
+    """Chunk id, owner, kind, text and metadata in stored order, including retired."""
+    return conn.execute(
+        "SELECT chunk_id, ref_id, chunk_kind, text, meta FROM chunks "
+        "WHERE ref_id = ANY(%s) ORDER BY ref_id, ord, chunk_id",
+        (ref_ids,),
     ).fetchall()

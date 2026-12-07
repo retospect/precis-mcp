@@ -1,0 +1,14 @@
+#!/usr/bin/env -S uv run python
+"""Compare legacy and core writers on a disposable, explicitly enabled database.
+
+The coordinator must set precis.write_check = on on the disposable database.
+Both sides run in separate transactions that always roll back. No database URL
+is assumed. The implementation and registered cases live in todocore.writecheck.
+"""
+
+import sys
+
+from precis.todocore.writecheck import main
+
+if __name__ == "__main__":
+    sys.exit(main())

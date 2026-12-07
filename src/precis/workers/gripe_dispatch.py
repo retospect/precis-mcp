@@ -1684,6 +1684,29 @@ def _append_comment(
 ) -> None:
     from precis.store.types import ChunkInsert
 
+    if todocore_read.on_core("gripe"):
+        from precis.todocore import comments
+
+        with store.pool.connection() as conn, conn.transaction():
+            content = todocore_read.reader(conn)
+            if once_prefix is not None:
+                # Piece appends need no ordinal lock. A marker check does:
+                # serialize it with the append so overlapping ticks converge.
+                content.lock([gripe_id], wait=True)
+                if any(
+                    comments.like(piece.text or "", once_prefix + "%")
+                    for piece in comments.pieces(
+                        content, gripe_id, "gripe_comment", retired=True
+                    )
+                ):
+                    return
+            content.put(
+                "gripe_comment",
+                under=gripe_id,
+                text=text,
+                data={**worker_comment_meta()},
+            )
+        return
     with store.tx() as conn:
         if once_prefix is not None:
             # Serialize the check and append so overlapping ticks also converge.

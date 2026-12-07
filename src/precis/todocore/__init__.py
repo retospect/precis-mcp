@@ -14,4 +14,20 @@ old ``ref_id``s, which the copy kept.
 Callers gate on the kind of the queried records, including gripe sources
 whose targets are todos. Reads under old-table row locks stay with their
 old-table writes until those locks and writes move together.
+
+Plan templates choose the todo layout once per mint and borrow one worker
+Content in one transaction. Core roots carry only ``plan-root``; children
+inherit membership through parents. Metadata splits by ``read.STATE_KEYS``
+and comments become pieces. Templates with old content readers refuse;
+quest-linked mints also refuse because the quest logbook still writes old
+chunks. A plain comment append needs no ordinal lock, but a check-and-append
+marker keeps a core record lock to serialize concurrent dispatch ticks.
+Old hidden-comment ordinals refuse until mapped to piece identities; copied
+positions may be ranks. Null metadata stamps refuse because Content removes
+null keys rather than preserving the old merge's present JSON null.
+
+``score`` follows the SQL arithmetic, including zero severity and future
+age, rather than the older Python helper's clamps. ``writecheck`` compares
+writers only on an explicitly enabled disposable database and rolls back
+every old and core case separately; the read comparison remains read-only.
 """

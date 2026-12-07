@@ -19,8 +19,10 @@ everything else is unexpected.
 from __future__ import annotations
 
 import argparse
+import math
 import random
 import sys
+import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
@@ -34,9 +36,11 @@ from psycopg import Connection, sql
 
 from precis import jobapi
 from precis.todocore import links, plan, read, tags
+from precis.todocore import score as core_score
 from precis.todocore import status as core_status
 from precis.todorows import data, diff, identity, queues, status, tree
 from precis.todorows import tags as old_tags
+from precis.utils import dispatch_score
 
 TODO_TERMINAL = ("STATUS:done", "STATUS:won't-do", "STATUS:auto-timeout")
 GRIPE_TERMINAL = ("STATUS:done", "STATUS:wontfix")
@@ -102,6 +106,10 @@ def _never(
 Reason = Callable[[Inputs, Call, Any, Any, Content, Connection[Any]], str | None]
 
 
+def _equal(old: Any, new: Any) -> bool:
+    return bool(old == new)
+
+
 @dataclass(frozen=True)
 class Check:
     """One old function, its new form, the calls to compare and the known reasons."""
@@ -111,6 +119,7 @@ class Check:
     old: Callable[[Connection[Any], Call], Any]
     new: Callable[[Content, Call], Any]
     expected: Reason = _never
+    equal: Callable[[Any, Any], bool] = _equal
 
 
 @dataclass
@@ -226,7 +235,7 @@ def _brief(call: Call) -> str:
         if isinstance(v, list) and len(v) > EXAMPLES
         else f"{k}={v!r}"
         for k, v in call.items()
-        if k != "refs_visibility_sql"
+        if k != "refs_visibility_sql" and not k.startswith("_")
     ]
     return "(" + ", ".join(parts) + ")"
 
@@ -284,7 +293,7 @@ def compare(
                     f"{_brief(call)}: {type(error).__name__}: {error}"
                 )
             continue
-        if old == new:
+        if check.equal(old, new):
             outcome.equal += 1
             continue
         reason = check.expected(inputs, call, old, new, content, conn)
@@ -2033,6 +2042,83 @@ PLAN = (
 
 CHECKS.update((c.name, c) for c in PLAN)
 
+
+# ── the checks: phase 1, dispatch score ──────────────────────────────────
+
+
+def _score_calls(inputs: Inputs) -> list[Call]:
+    ids = dict.fromkeys(
+        inputs.open_gripes
+        + inputs.closed_gripes
+        + inputs.open_todos
+        + inputs.terminal_todos
+        + list(MISSING_IDS)
+    )
+    return [{"ref_id": id} for id in ids]
+
+
+def _old_score(conn: Connection[Any], call: Call) -> Any:
+    # now() is the snapshot transaction's clock, not the savepoint's start.
+    # Advance that same clock by the measured pair runtime on the new side,
+    # avoiding workstation/server clock skew in the age-only explanation.
+    clock = conn.execute("SELECT now()").fetchone()
+    assert clock is not None
+    call["_score_now"] = clock[0]
+    call["_score_started"] = time.monotonic()
+    return data.record_score(
+        conn, score_sql=dispatch_score.score_sql(), ref_id=call["ref_id"]
+    )
+
+
+def _new_score(content: Content, call: Call) -> tuple[float] | None:
+    elapsed = time.monotonic() - call["_score_started"]
+    call["_score_read_at"] = call["_score_now"] + timedelta(seconds=elapsed)
+    value = core_score.score(content, call["ref_id"], call["_score_read_at"])
+    call["_score_elapsed"] = time.monotonic() - call["_score_started"]
+    return None if value is None else (value,)
+
+
+def _score_equal(old: Any, new: Any) -> bool:
+    if old is None or new is None:
+        return old is new
+    return math.isclose(float(old[0]), float(new[0]), rel_tol=1e-9, abs_tol=0.0)
+
+
+def _score_age_moved(
+    inputs: Inputs,
+    call: Call,
+    old: Any,
+    new: Any,
+    content: Content,
+    conn: Connection[Any],
+) -> str | None:
+    if old is None or new is None:
+        return None
+    start = call["_score_now"]
+    end = call["_score_read_at"]
+    if not 0 <= (end - start).total_seconds() <= call["_score_elapsed"]:
+        return None
+    at_start = core_score.score(content, call["ref_id"], start)
+    at_end = core_score.score(content, call["ref_id"], end)
+    if (
+        at_start is not None
+        and at_end is not None
+        and _score_equal(old, (at_start,))
+        and _score_equal(new, (at_end,))
+        and not _score_equal((at_start,), (at_end,))
+    ):
+        return "age moved between the two reads"
+    return None
+
+
+CHECKS["data.record_score"] = Check(
+    "data.record_score",
+    _score_calls,
+    _old_score,
+    _new_score,
+    _score_age_moved,
+    _score_equal,
+)
 
 # ── the command ───────────────────────────────────────────────────────────
 

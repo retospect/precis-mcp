@@ -36,6 +36,8 @@ from __future__ import annotations
 import re
 from typing import Any, Literal, NotRequired, TypedDict
 
+from mcp_dispatch_pg import Content
+
 NodeKind = Literal["task", "phase", "gate", "loop", "generator"]
 
 #: The dispatcher-owned current wait, with its reason and UTC since time.
@@ -362,7 +364,9 @@ MOOT_TAG = "verdict:moot"
 MINT_HOLD_TAG = "waiting-for:mint"
 
 
-def finish_mint(store: Any, todo_id: int, *, conn: Any = None) -> bool:
+def finish_mint(
+    store: Any, todo_id: int, *, conn: Any = None, content: Content | None = None
+) -> bool:
     """The mint barrier's completion call — the LAST write of a mint
     sequence, after the minted todo's ``blocked-by``/``part-of`` links
     and body are in (td603429): drops ``waiting-for:mint`` so the
@@ -374,6 +378,13 @@ def finish_mint(store: Any, todo_id: int, *, conn: Any = None) -> bool:
     transaction where the site runs one."""
     from precis.store.types import Tag
 
+    if content is not None:
+        from precis.todocore.read import one
+
+        row = one(content, todo_id)
+        present = row is not None and MINT_HOLD_TAG in row.tags
+        content.tag(todo_id, remove=[MINT_HOLD_TAG])
+        return present
     return bool(store.remove_tag(todo_id, Tag.open(MINT_HOLD_TAG), conn=conn))
 
 

@@ -13,7 +13,8 @@ Every minted todo
   dropped: a stored null would still satisfy dispatch's ``meta ? 'llm_tier'``
   check) -- so ``plan_tick`` never auto-dispatches a plan node; the plan
   dispatcher does,
-- is tagged ``plan:<root id>`` (the root too), and
+- carries a ``plan:<root id>`` tag on the old layout; core marks only
+  the root with ``plan-root`` and inherits membership through parents,
 - is sequenced by ``blocked-by`` links (``src`` is the blocked node).
 
 The whole subtree is minted in one transaction. A loop's ``body``
@@ -21,8 +22,17 @@ The whole subtree is minted in one transaction. A loop's ``body``
 ``precis.plan_templates`` entry point, :mod:`precis.plugin_data`) names the
 iteration the tick re-mints; it is a key of :func:`all_bodies`, not of
 :func:`all_templates`.
-:func:`mint_body` mints one iteration under the loop todo, tagged with the
-loop's own ``plan:<root>``.
+:func:`mint_body` mints one iteration under the loop todo. Legacy loop
+readers currently refuse on core.
+
+Core-ready registered templates: gripe-fix, gripe-fix-direct, spec-build,
+hand-land, slice-tree and release-pass. pr-intake and repo-batch refuse
+before their old content readers run. The same guard covers todo-build,
+repo-pin and the release-fix, release-head-poll and release-fix-clusters
+helpers. Core minting appends comment pieces inside the mint transaction;
+quest-linked mints refuse until the quest logbook has moved too.
+Null stamps also refuse: Content's null means
+remove, whereas the old shallow metadata merge kept a present null key.
 """
 
 from __future__ import annotations
@@ -31,7 +41,10 @@ import logging
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
+
+from mcp_dispatch_pg import Content, Record
 
 from precis.errors import BadInput, NotFound, Upstream
 from precis.jobrows.live import factory as jobrow_live
@@ -50,7 +63,7 @@ from precis.plans.todo_chain import (
     SPLIT_PART_KEY,
 )
 from precis.store import Store, Tag
-from precis.store.types import TODO_BODY_KIND, ChunkInsert
+from precis.store.types import TODO_BODY_KIND, ActorSlug, ChunkInsert
 from precis.todo import TERMINAL_TODO_STATUSES
 from precis.todo.blocked import dispatch_blocked_by, undone_blocked_by
 from precis.todo.guards import (
@@ -59,8 +72,10 @@ from precis.todo.guards import (
     check_owner_only_ref,
     check_reparent_depth,
 )
+from precis.todocore import comments as core_comments
 from precis.todocore import links as todocore_links
 from precis.todocore import read as todocore_read
+from precis.todocore import score as core_score
 from precis.todorows import data as datarow
 from precis.todorows import locks as lockrow
 from precis.todorows import tree as treerow
@@ -109,10 +124,13 @@ class Template:
 class _Minter:
     """Mints one plan's todos inside a single transaction."""
 
-    def __init__(self, store: Store, conn: Any, parent_id: int | None) -> None:
+    def __init__(
+        self, store: Store, conn: Any, parent_id: int | None, *, core: bool = False
+    ) -> None:
         self.store = store
         self.conn = conn
         self.parent_id = parent_id
+        self.content = todocore_read.reader(conn) if core else None
         self.root_id: int | None = None
         #: The ``plan:<id>`` tag value when it is not ``root_id`` (a loop
         #: body mints under the loop but belongs to the loop's plan).
@@ -144,6 +162,49 @@ class _Minter:
                 next="this is a template defect; file a gripe naming the template",
             )
         is_root = self.root_id is None
+        if self.content is not None:
+            self._check_stamp(
+                {k: v for k, v in meta.items() if k in todocore_read.STATE_KEYS}
+            )
+            tags = ["STATUS:open"]
+            if is_root and self.plan_root is None:
+                tags.append("plan-root")
+            ref = self.content.put(
+                "todo",
+                title=title,
+                text=body or None,
+                parent=self.parent_id if is_root else (parent or self.root_id),
+                data={
+                    k: v for k, v in meta.items() if k not in todocore_read.STATE_KEYS
+                },
+                tags=tags,
+            )
+            self.stamp(
+                ref.id, {k: v for k, v in meta.items() if k in todocore_read.STATE_KEYS}
+            )
+            tid = ref.id
+        else:
+            tid = self._old_node(title, meta, parent, body, is_root)
+        if is_root:
+            self.root_id = tid
+            self.root_title = title
+        if isinstance(meta.get("ask"), dict):
+            self.ask_nodes.append((tid, title))
+        for dep in blocked_by:
+            self.link(src_ref_id=tid, dst_ref_id=self.ids[dep], relation="blocked-by")
+        if comment:
+            self.comments.append((tid, comment))
+        self.ids[key] = tid
+        return tid
+
+    def _old_node(
+        self,
+        title: str,
+        meta: dict[str, Any],
+        parent: int | None,
+        body: str | None,
+        is_root: bool,
+    ) -> int:
         ref = self.store.insert_ref(
             kind="todo",
             slug=None,
@@ -152,12 +213,7 @@ class _Minter:
             parent_id=self.parent_id if is_root else (parent or self.root_id),
             conn=self.conn,
         )
-        if is_root:
-            self.root_id = ref.id
-            self.root_title = title
-        if isinstance(meta.get("ask"), dict):
-            self.ask_nodes.append((ref.id, title))
-        tags = ["STATUS:open", f"plan:{self.plan_root or self.root_id}"]
+        tags = ["STATUS:open", f"plan:{self.plan_root or self.root_id or ref.id}"]
         for tag in tags:
             self.store.add_tag(
                 ref.id,
@@ -172,17 +228,58 @@ class _Minter:
                 [ChunkInsert(ord=0, text=body, meta={"chunk_kind": TODO_BODY_KIND})],
                 conn=self.conn,
             )
-        for dep in blocked_by:
+        return ref.id
+
+    def link(self, *, src_ref_id: int, dst_ref_id: int, relation: str) -> None:
+        """Link two records on the selected layout."""
+        if self.content is not None:
+            self.content.link(src_ref_id, relation, dst_ref_id)
+        else:
             self.store.add_link(
-                src_ref_id=ref.id,
-                dst_ref_id=self.ids[dep],
-                relation="blocked-by",
+                src_ref_id=src_ref_id,
+                dst_ref_id=dst_ref_id,
+                relation=relation,
                 conn=self.conn,
             )
-        if comment:
-            self.comments.append((ref.id, comment))
-        self.ids[key] = ref.id
-        return ref.id
+
+    def stamp(self, id: int, meta: dict[str, Any]) -> None:
+        """Merge metadata, splitting state keys exactly as the copy does."""
+        if self.content is None:
+            self.store.stamp_ref_meta(id, meta, conn=self.conn)
+            return
+        self._check_stamp(meta)
+        data = {k: v for k, v in meta.items() if k not in todocore_read.STATE_KEYS}
+        if data:
+            self.content.edit(id, data=data)
+        for key, value in meta.items():
+            if key in todocore_read.STATE_KEYS:
+                self.content.state(id, todocore_read.STATE_KEYS[key], value)
+
+    @staticmethod
+    def _check_stamp(meta: dict[str, Any]) -> None:
+        """Content uses null to remove keys; it cannot represent an old null stamp."""
+        if any(value is None for value in meta.values()):
+            raise BadInput(
+                "plan mint: null metadata stamps are not on core yet",
+                next="omit null stamp keys; Content uses null to remove a key",
+            )
+
+    def tag(
+        self,
+        id: int,
+        tag: Tag,
+        *,
+        set_by: ActorSlug = "agent",
+        replace_prefix: bool = False,
+    ) -> None:
+        """Apply a tag; core's namespace registry handles exclusive prefixes."""
+        if self.content is not None:
+            name = f"{tag.prefix}:{tag.value}" if tag.prefix else tag.value
+            self.content.tag(id, add=[name])
+        else:
+            self.store.add_tag(
+                id, tag, set_by=set_by, replace_prefix=replace_prefix, conn=self.conn
+            )
 
     def result(self) -> PlanMint:
         assert self.root_id is not None
@@ -197,15 +294,30 @@ def _run(
     related_to: int | None = None,
 ) -> PlanMint:
     """Run ``build`` in one transaction, then post the deferred comments."""
+    core = todocore_read.on_core("todo")
+    if core:
+        with store.pool.connection() as conn, conn.transaction():
+            m = _Minter(store, conn, parent_id, core=True)
+            assert m.content is not None
+            _check_core_logbook(m.content, parent_id)
+            build(m)
+            if related_to is not None:
+                m.link(
+                    src_ref_id=m.ids["root"],
+                    dst_ref_id=related_to,
+                    relation="related-to",
+                )
+            _complete_core(m)
+            _log_plan_events(store, m)
+        return m.result()
     with store.tx() as conn:
         m = _Minter(store, conn, parent_id)
         build(m)
         if related_to is not None:
-            store.add_link(
+            m.link(
                 src_ref_id=m.ids["root"],
                 dst_ref_id=related_to,
                 relation="related-to",
-                conn=conn,
             )
         for tid in m.ids.values():
             finish_mint(store, tid, conn=conn)
@@ -214,12 +326,58 @@ def _run(
     return m.result()
 
 
+def _check_core_logbook(content: Content, parent: int | None) -> None:
+    """Quest log chunks have not moved: refuse a served plan before writing."""
+    seen: set[int] = set()
+    while parent is not None and parent not in seen:
+        seen.add(parent)
+        row = todocore_read.one(content, parent)
+        if row is None:
+            return
+        # All types, filtered here: naming an unregistered link type raises,
+        # and a database without ``serves`` simply has no served plans.
+        targets = [
+            edge.dst
+            for edge in content.links([parent])
+            if edge.type == "serves" and edge.dst is not None
+        ]
+        served = todocore_read.records(content, targets)
+        if row.type == "quest" or any(r.type == "quest" for r in served.values()):
+            raise BadInput(
+                "quest-linked plan mint is not on core yet (quest logbook)",
+                next="mint a standalone plan until the quest logbook moves to core",
+            )
+        parent = row.parent
+
+
+def _complete_core(m: _Minter) -> None:
+    """Append deferred pieces and release every mint barrier in this transaction."""
+    assert m.content is not None
+    for tid, text in m.comments:
+        m.content.put("todo_comment", under=tid, text=text)
+    for tid in m.ids.values():
+        finish_mint(m.store, tid, conn=m.conn, content=m.content)
+
+
+def _not_on_core(template: str) -> None:
+    """Refuse before a template's old content-table reads or writes."""
+    if todocore_read.on_core("todo"):
+        raise BadInput(
+            f"{template}: not on core yet",
+            next="use a core-ready plan template until this template's readers move",
+        )
+
+
 def _log_plan_events(store: Store, m: _Minter) -> None:
     """gr548800: the "plan opened" line plus one "ask raised" line per
     minted ask node, appended on the quest above the plan root (a no-op
     for a plan no quest serves). Post-commit: the parent chain must be
     readable to resolve the quest."""
     root = m.result().root_id
+    if m.content is not None:
+        # No quest serves this plan; the preflight refuses served ancestors.
+        _check_core_logbook(m.content, root)
+        return
     log_plan_event(store, root, f"opened — {first_line(m.root_title)}", root=root)
     for ask_id, title in m.ask_nodes:
         log_plan_event(
@@ -698,9 +856,7 @@ def mint_repo_release(
         )
         _tag(m, rid, f"repo:{repo}")
         for dep in blocked_by:
-            m.store.add_link(
-                src_ref_id=rid, dst_ref_id=dep, relation="blocked-by", conn=m.conn
-            )
+            m.link(src_ref_id=rid, dst_ref_id=dep, relation="blocked-by")
 
     return _run_body(store, plan_root, plan_root, build).ids["release"]
 
@@ -739,6 +895,7 @@ def mint_repo_pin(
     ``plan_root``, or is ``plan_root`` or an ancestor of it — the glue→pin
     ``blocked-by`` edge would hold the pin through the dispatcher's own
     ancestor walk and deadlock it (td659522 step 4 R7, gr687055)."""
+    _not_on_core("repo-pin")
     profile = _lanes.repo_profile(repo)
     if repo == _lanes.DEFAULT_REPO or profile is None or profile.pinner is None:
         raise BadInput(
@@ -788,13 +945,9 @@ def mint_repo_pin(
             ),
         )
         _tag(m, pid, f"repo:{_lanes.DEFAULT_REPO}")
-        m.store.add_link(
-            src_ref_id=pid, dst_ref_id=release, relation="blocked-by", conn=m.conn
-        )
+        m.link(src_ref_id=pid, dst_ref_id=release, relation="blocked-by")
         for gid in glue:
-            m.store.add_link(
-                src_ref_id=gid, dst_ref_id=pid, relation="blocked-by", conn=m.conn
-            )
+            m.link(src_ref_id=gid, dst_ref_id=pid, relation="blocked-by")
 
     return _run_body(store, plan_root, plan_root, build).ids["pin"]
 
@@ -997,6 +1150,7 @@ def mint_repo_batch(
     the parent); a slice :func:`_adoption_problem` rejects; and a slice that
     waits, over ``blocked-by`` edges, on a glue todo, which would wait on
     the pin and deadlock the batch (td659522 step 5 R5)."""
+    _not_on_core("repo-batch")
     from precis.todo.guards import check_parent_exists
     from precis.workers.job_types.plan_dispatch import _plan_root_of
 
@@ -1161,7 +1315,7 @@ def mint_merge_back_resolver(
             blocked_by=("resolve",),
         )
         op["params"]["todo_id"] = mid
-        m.store.stamp_ref_meta(mid, {"op": op}, conn=m.conn)
+        m.stamp(mid, {"op": op})
 
     ids = _run_body(store, plan_root, plan_root, build).ids
     return ids["resolve"], ids["merge_back"]
@@ -1206,7 +1360,7 @@ def mint_release_carry(
             ),
         )
         op["params"]["todo_id"] = cid
-        m.store.stamp_ref_meta(cid, {"op": op}, conn=m.conn)
+        m.stamp(cid, {"op": op})
 
     return _run_body(store, plan_root, plan_root, build).ids["carry"]
 
@@ -1261,11 +1415,10 @@ def mint_reviewer(
         )
         if repo is not None:
             _tag(m, rid, f"repo:{repo}")
-        store.add_link(
+        m.link(
             src_ref_id=rid,
             dst_ref_id=target_id,
             relation="blocked-by",
-            conn=m.conn,
         )
 
     return _run_body(store, plan_root, plan_root, build).ids["review"]
@@ -1302,6 +1455,8 @@ def mint_sha_reviewer(
             body=_sha_reviewer_brief(sha12, release_base or "main"),
         )
 
+    if todocore_read.on_core("todo"):
+        return _run(store, None, build).ids["review"]
     with store.tx() as conn:
         m = _Minter(store, conn, None)
         build(m)
@@ -1363,6 +1518,9 @@ def gripe_report_texts(store: Store, gid: int) -> list[str]:
     reads it (gr653037 — gr573439 stayed held after its comment was hidden)."""
     from precis.handlers import _comment_timeline as tl
 
+    if todocore_read.on_core("gripe"):
+        with store.pool.connection() as conn:
+            return _core_gripe_texts(todocore_read.reader(conn), gid)
     ref = store.get_ref(kind="gripe", id=gid)
     hidden = tl.hidden_comments(ref) if ref is not None else set()
     return [
@@ -1372,11 +1530,37 @@ def gripe_report_texts(store: Store, gid: int) -> list[str]:
     ]
 
 
-def _gripe_report(store: Store, gid: int, handle: str, title: str) -> str:
+def _core_gripe_texts(content: Content, gid: int) -> list[str]:
+    """The core body and visible comments, as ``gripe_report_texts`` reads them.
+
+    An old hidden comment number is the comment chunk's ``ord``. The copy
+    kept ``ord`` as the piece's position for every chunk without a text
+    position (``port/sql/03_pieces.sql``), which gripe comments do not have,
+    so a hidden number matches the piece at that position.
+    """
+    row = todocore_read.one(content, gid)
+    if row is None:
+        return []
+    raw_hidden = todocore_read.value(row, "hidden_comments") or []
+    hidden = {n for n in raw_hidden if isinstance(n, int) and not isinstance(n, bool)}
+    return ([row.text] if row.text else []) + [
+        piece.text
+        for piece in core_comments.pieces(content, gid, "gripe_comment")
+        if piece.text and not (piece.pos is not None and piece.pos in hidden)
+    ]
+
+
+def _gripe_report(
+    store: Store, gid: int, handle: str, title: str, *, content: Content | None = None
+) -> str:
     """The gripe's visible chunks (body and comments, in order) verbatim at
     mint time, headed by its handle and title: what a lane without the
     precis MCP gets instead of ``get(kind='gripe')``."""
-    parts = gripe_report_texts(store, gid)
+    parts = (
+        gripe_report_texts(store, gid)
+        if content is None
+        else _core_gripe_texts(content, gid)
+    )
     text = "\n\n".join(parts).strip()
     if len(text) > _DIRECT_REPORT_CAP:
         text = (
@@ -1471,24 +1655,32 @@ def mint_gripe_fix(
     waiver gripe's chain and its revert chain (``plans/red_waiver``)
     use these."""
     gid = _gripe_id(gripe_id)
-    gripe = store.get_ref(kind="gripe", id=gid)
-    if gripe is None:
-        raise BadInput(
-            f"gripe {gid} not found",
-            next='search {"t": "gripe", "q": "..."} to find the gripe id',
-        )
     handle = handle_registry.format_handle("gripe", gid)
-    title = str(gripe.title).strip()
-    label = f"{handle}: {title[:80]}"
-    root_title = chain_title or f"Fix {label}"
-    build_title = chain_title or f"Build the fix for {handle}"
+    label = root_title = build_title = report = ""
     build_op: Any = "run_slice"
     if lane:
         build_op = {"type": "run_slice", "params": {"lane": str(lane)}}
 
-    report = _gripe_report(store, gid, handle, title)
-
     def build(m: _Minter) -> None:
+        nonlocal label, root_title, build_title, report
+        gripe = (
+            todocore_read.one(m.content, gid)
+            if m.content is not None
+            else store.get_ref(kind="gripe", id=gid)
+        )
+        if gripe is None or (
+            isinstance(gripe, Record)
+            and (gripe.type != "gripe" or gripe.retired_at is not None)
+        ):
+            raise BadInput(
+                f"gripe {gid} not found",
+                next='search {"t": "gripe", "q": "..."} to find the gripe id',
+            )
+        title = str(gripe.title).strip()
+        label = f"{handle}: {title[:80]}"
+        root_title = chain_title or f"Fix {label}"
+        build_title = chain_title or f"Build the fix for {handle}"
+        report = _gripe_report(store, gid, handle, title, content=m.content)
         if direct:
             _build_direct(m)
         else:
@@ -1496,18 +1688,23 @@ def mint_gripe_fix(
         # gr604593: the chain root inherits the gripe's live dispatch
         # score (severity × dups × capped age × a human-prio multiplier
         # — the score, not a pseudo-prio).
-        row = datarow.record_score(m.conn, score_sql=_dscore.score_sql(), ref_id=gid)
-        if row and row[0] is not None:
-            m.store.stamp_ref_meta(
+        if m.content is not None:
+            score = core_score.score(m.content, gid, datetime.now(UTC))
+        else:
+            row = datarow.record_score(
+                m.conn, score_sql=_dscore.score_sql(), ref_id=gid
+            )
+            score = float(row[0]) if row and row[0] is not None else None
+        if score is not None:
+            m.stamp(
                 m.ids["root"],
-                {_dscore.SCORE_META_KEY: float(row[0])},
-                conn=m.conn,
+                {_dscore.SCORE_META_KEY: score},
             )
         extra = dict(root_meta or {})
         if claim_band:
             extra[_dscore.CLAIM_BAND_META_KEY] = claim_band
         if extra:
-            m.store.stamp_ref_meta(m.ids["root"], extra, conn=m.conn)
+            m.stamp(m.ids["root"], extra)
 
     def _build_direct(m: _Minter) -> None:
         m.node("root", root_title, _phase())
@@ -1608,7 +1805,7 @@ def mint_gripe_fix(
         )
         _tail(m)
 
-    return _run(store, parent_id, build, related_to=gripe.id)
+    return _run(store, parent_id, build, related_to=gid)
 
 
 # -- todo-build --------------------------------------------------------------
@@ -1758,6 +1955,7 @@ def mint_todo_build(
     Deliberately NOT in :data:`TEMPLATES`: a hand mint through ``put`` would
     bypass the dispatch switch and the open-chain budget, which only
     ``workers.todo_dispatch`` applies."""
+    _not_on_core("todo-build")
     from precis.workers.gripe_dispatch import HOLD_TAGS
 
     if isinstance(todo_id, bool) or not isinstance(todo_id, int):
@@ -1899,11 +2097,10 @@ def mint_todo_build(
             ),
             comment=f"lane: {lane_note}" if lane_note else None,
         )
-        m.store.add_link(
+        m.link(
             src_ref_id=build_id,
             dst_ref_id=brief_id,
             relation="blocked-by",
-            conn=m.conn,
         )
         m.node(
             "review",
@@ -2071,7 +2268,7 @@ def mint_hand_land(
                 "on the review's findings with new commits on top of it."
             ),
         )
-        m.store.stamp_ref_meta(
+        m.stamp(
             b,
             {
                 HAND_LAND_KEY: True,
@@ -2082,7 +2279,6 @@ def mint_hand_land(
                     **({"head": head} if head else {}),
                 },
             },
-            conn=m.conn,
         )
         m.node(
             "review",
@@ -2092,12 +2288,11 @@ def mint_hand_land(
             blocked_by=("build",),
         )
         for key, status in (("build", "done"), ("root", "paused")):
-            m.store.add_tag(
+            m.tag(
                 m.ids[key],
                 Tag.closed("STATUS", status),
                 set_by="system",
                 replace_prefix=True,
-                conn=m.conn,
             )
 
     return _run(store, parent_id, build)
@@ -2170,9 +2365,7 @@ RELEASE_RANGE_NOTE = (
 
 
 def _tag(m: _Minter, todo_id: int, value: str) -> None:
-    m.store.add_tag(
-        todo_id, Tag.parse_strict(value, kind="todo"), set_by="agent", conn=m.conn
-    )
+    m.tag(todo_id, Tag.parse_strict(value, kind="todo"), set_by="agent")
 
 
 #: The tag a release-pass root carries for the sha it cuts —
@@ -2234,13 +2427,12 @@ def mint_release_pass(
         # claim band rides every job minted under the root (the fixers'
         # run_slice and their lands), so a release fixer claims in the
         # release band, not as background (gr681901).
-        m.store.stamp_ref_meta(
+        m.stamp(
             root,
             {
                 _dscore.SCORE_META_KEY: _dscore.RELEASE_SCORE,
                 _dscore.CLAIM_BAND_META_KEY: _dscore.RELEASE_CLAIM_BAND,
             },
-            conn=m.conn,
         )
         stamped = release_main_tag(main_sha)
         if stamped is not None:
@@ -2334,11 +2526,11 @@ def mint_release_pass(
             blocked_by=("deploy",),
         )
         merge_op["params"]["todo_id"] = mid
-        m.store.stamp_ref_meta(mid, {"op": merge_op}, conn=m.conn)
+        m.stamp(mid, {"op": merge_op})
         final = {**ask, "blocks": f"td{deploy}"}
         check_ask_meta({"ask": final})
         if approval is not None:
-            m.store.stamp_ref_meta(approval, {"ask": final}, conn=m.conn)
+            m.stamp(approval, {"ask": final})
 
     return _run(store, parent_id, build)
 
@@ -2399,7 +2591,7 @@ def _land_op(params: dict[str, Any]) -> dict[str, Any]:
 def _stamp_land(m: _Minter, land_id: int, number: int) -> None:
     """The land node's op names its own todo (known only after the insert)."""
     params = {"todo_id": land_id, "pr": number, "checked": True}
-    m.store.stamp_ref_meta(land_id, _land_op(params), conn=m.conn)
+    m.stamp(land_id, _land_op(params))
 
 
 def _pr_reviewer_brief(target_id: int, pr: dict[str, Any]) -> str:
@@ -2492,6 +2684,7 @@ def mint_pr_intake(
     PR that has an open intake plan, or a closed one on the same head
     (:func:`precis.plans.pr_class.needs_intake`); a head that moved after the
     plan closed gets a new plan."""
+    _not_on_core("pr-intake")
     number = _pr_number(pr)
     f = facts if facts is not None else _pr_facts(store, number)
     if not pr_class.needs_intake(store, number, f.head_sha):
@@ -2542,7 +2735,7 @@ def mint_pr_intake(
         )
         final = {**ask, "blocks": f"td{act}"}
         check_ask_meta({"ask": final})
-        m.store.stamp_ref_meta(ask_id, {"ask": final}, conn=m.conn)
+        m.stamp(ask_id, {"ask": final})
 
     def land_and_review(m: _Minter, blocked_by: tuple[str, ...]) -> None:
         land = m.node(
@@ -2572,10 +2765,9 @@ def mint_pr_intake(
         head = pr_class.head_tag(f.head_sha)
         if head:
             _tag(m, root, head)
-        m.store.stamp_ref_meta(
+        m.stamp(
             root,
             {_dscore.SCORE_META_KEY: pr_class.score_of(cls, f)},
-            conn=m.conn,
         )
         if cls == pr_class.DEPENDABOT:
             m.node(
@@ -2832,6 +3024,16 @@ def _run_body(
     store: Store, loop_todo_id: int, plan_root: int, build: Callable[[_Minter], None]
 ) -> PlanMint:
     """Mint one loop iteration under ``loop_todo_id`` in one transaction."""
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn, conn.transaction():
+            m = _Minter(store, conn, loop_todo_id, core=True)
+            assert m.content is not None
+            _check_core_logbook(m.content, loop_todo_id)
+            m.root_id = loop_todo_id
+            m.plan_root = plan_root
+            build(m)
+            _complete_core(m)
+        return PlanMint(root_id=loop_todo_id, ids=dict(m.ids))
     with store.tx() as conn:
         m = _Minter(store, conn, loop_todo_id)
         m.root_id = loop_todo_id  # every node parents to the loop
@@ -2929,6 +3131,7 @@ def mint_release_fix(
     mints the next iteration, whose digest reads the head's red run --
     never the cut's. T2's targeted ``release_rerun`` goes between the
     restamp and the poll."""
+    _not_on_core("release-fix")
     _loop, root = _loop_context(store, loop_todo_id)
     suffix = _iteration_suffix(iteration)
     rel = _release.release_of(store, loop_todo_id)
@@ -2972,7 +3175,7 @@ def mint_release_fix(
         )
         # The op names its own node: a dict op gets no todo_id from the tick.
         restamp_op["params"]["todo_id"] = rid
-        m.store.stamp_ref_meta(rid, {"op": restamp_op}, conn=m.conn)
+        m.stamp(rid, {"op": restamp_op})
         m.node(
             "poll",
             f"Record the CI verdict on the release head{suffix}",
@@ -2998,6 +3201,7 @@ def mint_release_head_poll(store: Store, loop_todo_id: int) -> PlanMint:
     for any child and then judges ``until`` on the new head: green closes
     it, red mints the next ``release-fix`` iteration. Not a loop body —
     it does not increment the fix iteration count."""
+    _not_on_core("release-head-poll")
     _loop, root = _loop_context(store, loop_todo_id)
 
     def build(m: _Minter) -> None:
@@ -3038,6 +3242,7 @@ def mint_release_fix_clusters(
     transaction; returns the new ids in ``clusters`` order. The digest
     (``ci_red_digest``) calls it when the red splits into more clusters
     than the body minted fix nodes for."""
+    _not_on_core("release-fix-clusters")
     if not clusters:
         return []
     fix = store.get_ref(kind="todo", id=fix_id)

@@ -20,6 +20,12 @@ on existing fields, never by a new kind:
 Edges: containment is ``parent_id``, sequence is a ``blocked-by`` link,
 service is ``serves``.
 
+On core the templates mint through one worker Content transaction, with
+``plan-root`` only on the root and comment pieces inside that transaction.
+Templates whose source checks still read old content tables refuse before
+those checks. Quest-linked mints refuse too: their logbook still appends
+old quest chunks, so silently calling it would cross the layout boundary.
+
 Modules (each lands as its own slice under td540836):
 
 - :mod:`precis.plans.nodes` — the meta shapes and ``node_kind(meta)``;
