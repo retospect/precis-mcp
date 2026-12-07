@@ -187,6 +187,13 @@ from precis.todo.work_gripes import (
     render_stale_holds,
     stale_holds,
 )
+from precis.todorows import activity as todorows_activity
+from precis.todorows import body as todorows_body
+from precis.todorows import data as todorows_data
+from precis.todorows import identity as todorows_identity
+from precis.todorows import status as todorows_status
+from precis.todorows import tags as todorows_tags
+from precis.todorows import tree as todorows_tree
 from precis.utils import gripe_order, record_frame
 from precis.utils.db_retry import retry_locked
 from precis.utils.friction_reflect import RO_FRICTION_PREFIX
@@ -1079,12 +1086,11 @@ class GripeHandler(NumericRefHandler):
         if slug != _DEFAULT_PROJECT:
             return [*(tags or []), f"{_PROJECT_TAG_PREFIX}{slug}"], excluded
         with self.store.pool.connection() as conn:
-            rows = conn.execute(
-                "SELECT DISTINCT t.value FROM tags t "
-                "WHERE t.namespace = 'OPEN' AND t.value LIKE %s "
-                "AND t.value <> %s",
-                (f"{_PROJECT_TAG_PREFIX}%", f"{_PROJECT_TAG_PREFIX}{slug}"),
-            ).fetchall()
+            rows = todorows_tags.matching_other_open_values(
+                conn,
+                pattern=f"{_PROJECT_TAG_PREFIX}%",
+                excluded_value=f"{_PROJECT_TAG_PREFIX}{slug}",
+            )
         return tags, [*excluded, *(str(r[0]) for r in rows)]
 
     # ── put: create or append-comment ───────────────────────────────
@@ -1662,13 +1668,13 @@ class GripeHandler(NumericRefHandler):
                 ref_id=existing,
                 reused=True,
             )
-        row = conn.execute(
-            "SELECT c.ref_id FROM chunks c JOIN refs r ON r.ref_id = c.ref_id "
-            "WHERE r.kind = %s AND r.retired_at IS NULL AND c.chunk_kind = %s "
-            "AND c.meta->>'idem_key' = %s AND c.meta->>%s = 'true' "
-            "ORDER BY c.chunk_id DESC LIMIT 1",
-            (self.kind, _COMMENT_KIND, key, _MERGE_FILING_META),
-        ).fetchone()
+        row = todorows_body.latest_idempotent_comment_record(
+            conn,
+            kind=self.kind,
+            chunk_kind=_COMMENT_KIND,
+            idem_key=key,
+            marker_key=_MERGE_FILING_META,
+        )
         if row is None:
             return None
         return Response(
@@ -2436,7 +2442,6 @@ class GripeHandler(NumericRefHandler):
         ``_resolve_parked_until``, carried here via ``_PARK_UNTIL``); any
         other STATUS add — the wake flip back to ``open`` included —
         clears the key."""
-        from psycopg.types.json import Jsonb
 
         from precis.todo import guards
 
@@ -2444,16 +2449,11 @@ class GripeHandler(NumericRefHandler):
         if PARKED_STATUS_TAG in status_adds:
             if (park := _PARK_UNTIL.get()) is not None:
                 payload = {**park, "parked_at": datetime.now(UTC).isoformat()}
-                conn.execute(
-                    "UPDATE refs SET meta = COALESCE(meta, '{}'::jsonb) "
-                    "|| %s::jsonb WHERE ref_id = %s",
-                    (Jsonb({"until": payload}), ref_id),
+                todorows_data.merge_metadata(
+                    conn, meta_patch={"until": payload}, ref_id=ref_id
                 )
         elif status_adds:
-            conn.execute(
-                "UPDATE refs SET meta = meta - 'until' WHERE ref_id = %s",
-                (ref_id,),
-            )
+            todorows_data.remove_until(conn, ref_id=ref_id)
         guards.stamp_claim_lease(conn, ref_id, added)
         if any(str(t) in _RESOLVED_REQUIRED_TAGS for t in added):
             guards.release_claims(conn, ref_id)
@@ -2572,30 +2572,7 @@ class GripeHandler(NumericRefHandler):
     def _check_write_friction_cap(conn: Any) -> None:
         """Serialize the rolling-hour count and insert across workers."""
         conn.execute("SELECT pg_advisory_xact_lock(hashtext('gripe_write_friction'))")
-        row = conn.execute(
-            """SELECT count(*)
-                 FROM refs r
-                WHERE r.kind = 'gripe'
-                  AND r.created_at > statement_timestamp() - interval '1 hour'
-                  AND (
-                      r.meta->>'write_friction' = 'true'
-                      OR (
-                          EXISTS (
-                              SELECT 1 FROM ref_tags rt
-                              JOIN tags t ON t.tag_id = rt.tag_id
-                              WHERE rt.ref_id = r.ref_id
-                                AND t.namespace = 'OPEN' AND t.value = 'friction'
-                          )
-                          AND NOT EXISTS (
-                              SELECT 1 FROM ref_tags rt
-                              JOIN tags t ON t.tag_id = rt.tag_id
-                              WHERE rt.ref_id = r.ref_id
-                                AND t.namespace = 'OPEN'
-                                AND t.value = 'source:agent_ro'
-                          )
-                      )
-                  )"""
-        ).fetchone()
+        row = todorows_activity.write_friction_count_last_hour(conn)
         assert row is not None
         if row[0] >= 20:
             raise Denied(
@@ -2770,8 +2747,6 @@ class GripeHandler(NumericRefHandler):
                 assert row is not None
                 ref_id = int(row[0])
                 if not ro:
-                    from psycopg.types.json import Jsonb
-
                     from precis.filing_origin import current_filed_by
 
                     origin = current_filed_by(self.store.pool, conn=conn)
@@ -2780,10 +2755,8 @@ class GripeHandler(NumericRefHandler):
                     if write_friction:
                         filing_meta["write_friction"] = True
                     if filing_meta:
-                        conn.execute(
-                            "UPDATE refs SET meta = COALESCE(meta, '{}'::jsonb) "
-                            "|| %s::jsonb WHERE ref_id = %s",
-                            (Jsonb(filing_meta), ref_id),
+                        todorows_data.merge_metadata(
+                            conn, meta_patch=filing_meta, ref_id=ref_id
                         )
                 short = self._shorten_title(conn, ref_id, text)
                 if not ro and prio_from_tag is not None:
@@ -2812,12 +2785,8 @@ class GripeHandler(NumericRefHandler):
                         conn=conn,
                     )
                 if park_until is not None:
-                    from psycopg.types.json import Jsonb
-
-                    conn.execute(
-                        "UPDATE refs SET meta = COALESCE(meta, '{}'::jsonb) "
-                        "|| %s::jsonb WHERE ref_id = %s",
-                        (Jsonb({"until": park_until}), ref_id),
+                    todorows_data.merge_metadata(
+                        conn, meta_patch={"until": park_until}, ref_id=ref_id
                     )
                 if route is not None:
                     self.store.update_ref(
@@ -2903,9 +2872,7 @@ class GripeHandler(NumericRefHandler):
             return None
         try:
             with conn.transaction():
-                conn.execute(
-                    "UPDATE refs SET title = %s WHERE ref_id = %s", (title, ref_id)
-                )
+                todorows_identity.set_title(conn, title=title, ref_id=ref_id)
         except psycopg.Error:
             log.info("gripe: title not shortened for id=%d (write refused)", ref_id)
             return None
@@ -4414,41 +4381,21 @@ def gripe_close_cascade(
     wake line on top would fail that referrer's own close gate
     (gr673558).
     """
-    row = conn.execute(
-        "SELECT c.text FROM chunks c WHERE c.ref_id = %s "
-        "AND c.chunk_kind = 'gripe_comment' ORDER BY c.ord DESC LIMIT 1",
-        (gripe_id,),
-    ).fetchone()
+    row = todorows_body.latest_gripe_comment(conn, ref_id=gripe_id)
     gist = " ".join((row[0] if row else "").split())[:120]
     close_note = f"gr{gripe_id} closed ({gist or status_value})"
 
-    referrers = conn.execute(
-        "SELECT l.src_ref_id, l.relation, r.kind FROM links l "
-        "JOIN refs r ON r.ref_id = l.src_ref_id "
-        "WHERE l.dst_ref_id = %s AND l.relation = ANY(%s) "
-        "AND r.retired_at IS NULL",
-        (gripe_id, list(_CLOSE_CASCADE_RELS)),
-    ).fetchall()
-    waiters = conn.execute(
-        "SELECT rt.ref_id, 'waiting-for', r.kind FROM ref_tags rt "
-        "JOIN tags t ON t.tag_id = rt.tag_id "
-        "JOIN refs r ON r.ref_id = rt.ref_id "
-        "WHERE t.namespace = 'OPEN' AND t.value = %s "
-        "AND r.retired_at IS NULL",
-        (f"waiting-for:gr{gripe_id}",),
-    ).fetchall()
+    referrers = todorows_tree.live_incoming_relations(
+        conn, ref_id=gripe_id, relations=list(_CLOSE_CASCADE_RELS)
+    )
+    waiters = todorows_tree.live_waiting_records(
+        conn, waiting_tag=f"waiting-for:gr{gripe_id}"
+    )
 
     from precis.todo import BLOCKER_TERMINAL_STATUSES, blocker_terminal_sql
 
     for src_id, relation, kind in {tuple(r) for r in referrers + waiters}:
-        cur = conn.execute(
-            "SELECT (SELECT t.value FROM ref_tags rt JOIN tags t "
-            "ON t.tag_id = rt.tag_id WHERE rt.ref_id = r.ref_id "
-            "AND t.namespace = 'STATUS' LIMIT 1), "
-            "COALESCE(r.meta->'hidden_comments', '[]'::jsonb) "
-            "FROM refs r WHERE r.ref_id = %s",
-            (src_id,),
-        ).fetchone()
+        cur = todorows_status.status_and_hidden_comments(conn, ref_id=src_id)
         referrer_status = (
             str(cur[0]) if cur is not None and cur[0] is not None else None
         )
@@ -4459,31 +4406,24 @@ def gripe_close_cascade(
         # unblocked; everything else is a re-evaluation note.
         unblocked = False
         if relation == "blocked-by":
-            live = conn.execute(
-                "SELECT count(*) FROM links l JOIN refs b "
-                " ON b.ref_id = l.dst_ref_id "
-                "WHERE l.src_ref_id = %s AND l.relation = 'blocked-by' "
-                " AND b.retired_at IS NULL "
-                " AND COALESCE((SELECT t.value FROM ref_tags rt "
-                "   JOIN tags t ON t.tag_id = rt.tag_id "
-                "   WHERE rt.ref_id = b.ref_id AND t.namespace = 'STATUS' "
-                "   LIMIT 1), 'open') NOT IN " + blocker_terminal_sql(),
-                (src_id,),
-            ).fetchone()
+            live = todorows_tree.live_blocker_count(
+                conn, ref_id=src_id, terminal_sql=blocker_terminal_sql()
+            )
             unblocked = live is not None and int(live[0]) == 0
         comment_kind = _CLOSE_COMMENT_KIND.get(kind)
         if comment_kind is not None:
-            already = conn.execute(
-                "SELECT 1 FROM chunks c WHERE c.ref_id = %s "
-                "AND c.chunk_kind = %s AND c.text LIKE %s LIMIT 1",
-                (src_id, comment_kind, f"gr{gripe_id} closed%"),
-            ).fetchone()
-            newest = conn.execute(
-                "SELECT c.text FROM chunks c WHERE c.ref_id = %s "
-                "AND c.chunk_kind = %s AND NOT (c.ord = ANY(%s::int[])) "
-                "ORDER BY c.ord DESC LIMIT 1",
-                (src_id, comment_kind, sorted(hidden_ords)),
-            ).fetchone()
+            already = todorows_body.matching_comment(
+                conn,
+                ref_id=src_id,
+                chunk_kind=comment_kind,
+                pattern=f"gr{gripe_id} closed%",
+            )
+            newest = todorows_body.latest_visible_comment(
+                conn,
+                ref_id=src_id,
+                chunk_kind=comment_kind,
+                hidden_ords=sorted(hidden_ords),
+            )
             # gr673558: a referrer whose newest comment already carries
             # its own ``resolved:`` is closing on its own — a wake note
             # on top would fail its close gate (and roll a batch close
@@ -4493,10 +4433,7 @@ def gripe_close_cascade(
             )
             if already is None and not settled:
                 nxt = "unblocked" if unblocked else "re-evaluate"
-                (ord_,) = conn.execute(
-                    "SELECT coalesce(max(ord), 0) + 1 FROM chunks WHERE ref_id = %s",
-                    (src_id,),
-                ).fetchone()
+                (ord_,) = todorows_body.next_positive_ord(conn, ref_id=src_id)
                 store.chunks.insert_chunks(
                     src_id,
                     [
@@ -4540,54 +4477,27 @@ def todo_wontdo_work_note(store: Store, todo_id: int, *, conn: Any) -> None:
     again — a gripe already carrying ``work: td<N> dropped`` gets no
     second line.
     """
-    targets = {
-        r[0]
-        for r in conn.execute(
-            "SELECT l.dst_ref_id FROM links l "
-            "JOIN refs r ON r.ref_id = l.dst_ref_id "
-            "WHERE l.src_ref_id = %s AND l.relation = 'fixes' "
-            "AND r.kind = 'gripe' AND r.retired_at IS NULL",
-            (todo_id,),
-        ).fetchall()
-    }
+    targets = {r[0] for r in todorows_tree.live_fixed_gripes(conn, ref_id=todo_id)}
     if not targets:
         return
-    row = conn.execute(
-        "SELECT COALESCE(r.meta->'hidden_comments', '[]'::jsonb) "
-        "FROM refs r WHERE r.ref_id = %s",
-        (todo_id,),
-    ).fetchone()
+    row = todorows_data.hidden_comments(conn, ref_id=todo_id)
     hidden_ords = {int(o) for o in (row[0] or [])} if row else set()
-    newest = conn.execute(
-        "SELECT c.text FROM chunks c WHERE c.ref_id = %s "
-        "AND c.chunk_kind = 'todo_comment' "
-        "AND NOT (c.ord = ANY(%s::int[])) "
-        "ORDER BY c.ord DESC LIMIT 1",
-        (todo_id, sorted(hidden_ords)),
-    ).fetchone()
+    newest = todorows_body.latest_visible_todo_comment(
+        conn, ref_id=todo_id, hidden_ords=sorted(hidden_ords)
+    )
     gist = (
         " ".join(newest[0].split())[:120] if newest is not None else ""
     ) or "won't-do"
     for gid in targets:
-        cur = conn.execute(
-            "SELECT t.value FROM ref_tags rt JOIN tags t "
-            "ON t.tag_id = rt.tag_id WHERE rt.ref_id = %s "
-            "AND t.namespace = 'STATUS' LIMIT 1",
-            (gid,),
-        ).fetchone()
+        cur = todorows_status.status_value(conn, ref_id=gid)
         if cur is None or str(cur[0]) != "fixing":
             continue
-        already = conn.execute(
-            "SELECT 1 FROM chunks c WHERE c.ref_id = %s "
-            "AND c.chunk_kind = 'gripe_comment' AND c.text LIKE %s LIMIT 1",
-            (gid, f"work: td{todo_id} dropped%"),
-        ).fetchone()
+        already = todorows_body.matching_gripe_comment(
+            conn, ref_id=gid, pattern=f"work: td{todo_id} dropped%"
+        )
         if already is not None:
             continue
-        (ord_,) = conn.execute(
-            "SELECT coalesce(max(ord), 0) + 1 FROM chunks WHERE ref_id = %s",
-            (gid,),
-        ).fetchone()
+        (ord_,) = todorows_body.next_positive_ord(conn, ref_id=gid)
         store.chunks.insert_chunks(
             gid,
             [

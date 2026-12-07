@@ -97,3 +97,56 @@ def gripe_awaiting_ruling(
             """,
         (ref_id, settled_statuses),
     ).fetchone()
+
+
+def status_and_hidden_comments(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Read a record's STATUS and hidden comment ordinals."""
+    return conn.execute(
+        "SELECT (SELECT t.value FROM ref_tags rt JOIN tags t "
+        "ON t.tag_id = rt.tag_id WHERE rt.ref_id = r.ref_id "
+        "AND t.namespace = 'STATUS' LIMIT 1), "
+        "COALESCE(r.meta->'hidden_comments', '[]'::jsonb) "
+        "FROM refs r WHERE r.ref_id = %s",
+        (ref_id,),
+    ).fetchone()
+
+
+def status_value(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Read a record's first STATUS value."""
+    return conn.execute(
+        "SELECT t.value FROM ref_tags rt JOIN tags t "
+        "ON t.tag_id = rt.tag_id WHERE rt.ref_id = %s "
+        "AND t.namespace = 'STATUS' LIMIT 1",
+        (ref_id,),
+    ).fetchone()
+
+
+def open_ruling_ask_sql(*, terminal_sql: str, ask_tag_sql: str) -> str:
+    """Build the unresolved, nonterminal ruling-ask predicate."""
+    return f"""r.kind = 'todo' AND r.resolved_at IS NULL
+    AND NOT EXISTS (
+        SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+         WHERE rt.ref_id = r.ref_id AND
+               ((t.namespace = 'STATUS' AND t.value IN {terminal_sql})
+                OR (t.namespace = 'OPEN'
+                    AND t.value IN ('asks-triage:routed', 'asks-triage:resolved')))
+    ) AND {ask_tag_sql}"""
+
+
+def status_pairs(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int]
+) -> list[tuple[Any, ...]]:
+    """Read record ids and their STATUS values."""
+    return conn.execute(
+        """
+        SELECT rt.ref_id, t.value
+          FROM ref_tags rt
+          JOIN tags t ON t.tag_id = rt.tag_id
+         WHERE rt.ref_id = ANY(%s) AND t.namespace = 'STATUS'
+        """,
+        (ref_ids,),
+    ).fetchall()

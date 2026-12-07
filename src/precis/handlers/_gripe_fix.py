@@ -44,6 +44,7 @@ from precis.errors import BadInput, Upstream
 from precis.mcpd.verbcall import render_verb
 from precis.store import Tag
 from precis.store.types import ChunkInsert, ChunkRow, Ref
+from precis.todorows import body as todorows_body
 from precis.utils.handle_registry import try_format
 
 BRIEF_KIND = "gripe_brief"
@@ -245,13 +246,9 @@ def bulk_states(store: Any, refs: list[Ref]) -> list[FixState]:
     ids = [r.id for r in refs]
     tag_rows = store.ref_tags_bulk(ids)
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            "SELECT c.ref_id, c.ord, c.chunk_kind, c.text, c.created_at "
-            "FROM chunks c WHERE c.ref_id = ANY(%s) AND c.ord >= 0 "
-            "AND c.chunk_kind = ANY(%s) AND c.retired_at IS NULL "
-            "ORDER BY c.ref_id, c.ord",
-            (ids, list(FIX_KINDS)),
-        ).fetchall()
+        rows = todorows_body.live_nonnegative_pieces(
+            conn, ref_ids=ids, chunk_kinds=list(FIX_KINDS)
+        )
     by_ref: dict[int, list[FixEvent]] = {}
     for ref_id, ord_, kind, text, created_at in rows:
         by_ref.setdefault(int(ref_id), []).append(

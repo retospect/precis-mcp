@@ -71,7 +71,6 @@
       "src/precis/handlers/_argument_view.py": 1,
       "src/precis/handlers/_attribution.py": 5,
       "src/precis/handlers/_audited_retirement.py": 6,
-      "src/precis/handlers/_comment_timeline.py": 1,
       "src/precis/handlers/_edgar_diff.py": 1,
       "src/precis/handlers/_eye.py": 1,
       "src/precis/handlers/_finding_acquire.py": 1,
@@ -80,8 +79,7 @@
       "src/precis/handlers/_finding_hub_mint.py": 2,
       "src/precis/handlers/_finding_hypothesis.py": 1,
       "src/precis/handlers/_good_search.py": 1,
-      "src/precis/handlers/_gripe_fix.py": 2,
-      "src/precis/handlers/_gripe_summary.py": 3,
+      "src/precis/handlers/_gripe_fix.py": 1,
       "src/precis/handlers/_links_render.py": 1,
       "src/precis/handlers/_measure_write.py": 2,
       "src/precis/handlers/_memory_considerations.py": 1,
@@ -109,7 +107,6 @@
       "src/precis/handlers/draft.py": 3,
       "src/precis/handlers/finding.py": 3,
       "src/precis/handlers/folder.py": 4,
-      "src/precis/handlers/gripe.py": 22,
       "src/precis/handlers/job.py": 20,
       "src/precis/handlers/llm.py": 1,
       "src/precis/handlers/make.py": 1,
@@ -121,7 +118,6 @@
       "src/precis/handlers/quest.py": 1,
       "src/precis/handlers/skill.py": 2,
       "src/precis/handlers/structure.py": 4,
-      "src/precis/handlers/todo.py": 6,
       "src/precis/handlers/youtube.py": 1,
       "src/precis/health_checks.py": 9,
       "src/precis/ingest/add.py": 30,
@@ -376,8 +372,6 @@
       "src/precis/workers/fetch_google_patents.py": 2,
       "src/precis/workers/fetch_oa.py": 2,
       "src/precis/workers/gen_abstract.py": 4,
-      "src/precis/workers/gripe_dispatch.py": 18,
-      "src/precis/workers/gripe_parents.py": 11,
       "src/precis/workers/halt_policy.py": 5,
       "src/precis/workers/halt_recovery.py": 10,
       "src/precis/workers/health_digest.py": 18,
@@ -492,7 +486,7 @@
       "src/precis_web/routes/todo.py": 8,
       "src/precis_web/smartdraft.py": 3
     },
-    "total": 3243
+    "total": 3181
   },
   "tests": {
     "files": {

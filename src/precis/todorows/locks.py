@@ -74,3 +74,38 @@ def claimed_meta(
                     """,
         (ref_id, claim_stamp),
     ).fetchone()
+
+
+def lock_record(conn: Connection[Any] | Cursor[Any], *, ref_id: int) -> None:
+    """Lock the supplied record."""
+    conn.execute("SELECT ref_id FROM refs WHERE ref_id = %s FOR UPDATE", (ref_id,))
+
+
+def live_open_ask_metadata(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    ref_ids: list[int],
+    ask_open_sql: str,
+    fence_sql: str,
+) -> list[tuple[Any, ...]]:
+    """Lock and recheck live open asks, returning ids and metadata."""
+    return conn.execute(
+        f"""
+        SELECT r.ref_id, r.meta FROM refs r
+         WHERE r.ref_id = ANY(%s) AND r.retired_at IS NULL AND {ask_open_sql}
+           AND {fence_sql}
+         ORDER BY r.ref_id FOR UPDATE OF r
+        """,
+        (ref_ids,),
+    ).fetchall()
+
+
+def live_gate(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Lock and recheck a live record, returning its gate metadata."""
+    return conn.execute(
+        "SELECT meta->'gate' FROM refs "
+        "WHERE ref_id = %s AND retired_at IS NULL FOR UPDATE",
+        (ref_id,),
+    ).fetchone()

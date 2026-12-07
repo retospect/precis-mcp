@@ -100,3 +100,8 @@ def live_memory(
 def kind_slugs(conn: Connection[Any] | Cursor[Any]) -> list[tuple[Any, ...]]:
     """Read the registered kind slugs."""
     return conn.execute("SELECT slug FROM kinds").fetchall()
+
+
+def set_title(conn: Connection[Any] | Cursor[Any], *, title: str, ref_id: int) -> None:
+    """Set a record's title."""
+    conn.execute("UPDATE refs SET title = %s WHERE ref_id = %s", (title, ref_id))

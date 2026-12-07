@@ -51,6 +51,7 @@ from precis.mcpd.verbcall import render_verb
 from precis.response import Response
 from precis.store.revision_context import current_revision_context
 from precis.store.types import ChunkInsert, ChunkRow, Ref
+from precis.todorows import data as todorows_data
 from precis.utils import record_frame
 from precis.utils.idem import idem_lock_key, normalize_key
 
@@ -682,10 +683,8 @@ def _set_hidden(store: Any, ref_id: int, number: int, *, hide: bool) -> None:
         + ") s)"
     )
     with store.tx() as conn:
-        conn.execute(
-            "UPDATE refs SET meta = jsonb_set(COALESCE(meta, '{}'::jsonb), "
-            f"'{{hidden_comments}}', {op}), updated_at = now() WHERE ref_id = %s",
-            (number, ref_id),
+        todorows_data.set_hidden_comments(
+            conn, number=number, ref_id=ref_id, operation_sql=op
         )
         store.append_event(
             ref_id,

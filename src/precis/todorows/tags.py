@@ -213,3 +213,67 @@ def gripe_not_closed_sql() -> str:
         "AND t.value = %s "
         "AND (rt.expires_at IS NULL OR rt.expires_at > now()))"
     )
+
+
+def matching_other_open_values(
+    conn: Connection[Any] | Cursor[Any], *, pattern: str, excluded_value: str
+) -> list[tuple[Any, ...]]:
+    """Read matching OPEN tag values other than the supplied value."""
+    return conn.execute(
+        "SELECT DISTINCT t.value FROM tags t "
+        "WHERE t.namespace = 'OPEN' AND t.value LIKE %s "
+        "AND t.value <> %s",
+        (pattern, excluded_value),
+    ).fetchall()
+
+
+def release_waiver_sql(*, tag_prefix: str, meta_key: str) -> str:
+    """Build the release-waiver tag and metadata predicate."""
+    return (
+        "(EXISTS (SELECT 1 FROM ref_tags wt JOIN tags w ON w.tag_id = wt.tag_id "
+        "WHERE wt.ref_id = r.ref_id AND w.namespace IN ('OPEN', 'FLAG') "
+        f"AND w.value LIKE '{tag_prefix}%%') "
+        f"AND jsonb_typeof(r.meta->'{meta_key}') = 'object')"
+    )
+
+
+def ci_signature_sql(*, tag_values_sql: str) -> str:
+    """Build the predicate for the supplied CI signature tag values."""
+    return (
+        "EXISTS (SELECT 1 FROM ref_tags ct JOIN tags cg ON cg.tag_id = ct.tag_id "
+        "WHERE ct.ref_id = r.ref_id AND cg.namespace IN ('OPEN', 'FLAG') "
+        "AND cg.value IN (" + tag_values_sql + "))"
+    )
+
+
+def matching_open_values(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, pattern: str
+) -> list[tuple[Any, ...]]:
+    """Read a record's OPEN tag values matching the supplied pattern."""
+    return conn.execute(
+        "SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
+        "WHERE rt.ref_id = %s AND t.namespace = 'OPEN' AND t.value LIKE %s",
+        (ref_id, pattern),
+    ).fetchall()
+
+
+def open_value_marker(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, value: str
+) -> tuple[Any, ...] | None:
+    """Read a marker for the supplied OPEN tag value."""
+    return conn.execute(
+        "SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
+        "WHERE rt.ref_id = %s AND t.namespace = 'OPEN' "
+        "AND t.value = %s LIMIT 1",
+        (ref_id, value),
+    ).fetchone()
+
+
+def ruling_ask_sql() -> str:
+    """Build the ruling-ask OPEN tag predicate."""
+    return """EXISTS (
+        SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+         WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
+           AND (t.value = 'ask-user' OR t.value LIKE 'ask-user:%%'
+                OR t.value IN ('needs:ruling', 'for-reto:ruling'))
+    )"""

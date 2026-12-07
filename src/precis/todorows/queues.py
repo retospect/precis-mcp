@@ -962,3 +962,277 @@ def parked_gripes(conn: Connection[Any] | Cursor[Any]) -> list[tuple[Any, ...]]:
         "WHERE r.kind = 'gripe' AND r.retired_at IS NULL "
         "ORDER BY r.ref_id"
     ).fetchall()
+
+
+def moot_gripes_for_recheck(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    moot_pattern: str,
+    statuses: list[str],
+    triage_pattern: str,
+    limit: int,
+    ci_signature_sql: str,
+    moot_since_triage_sql: str,
+    recheck_due_sql: str,
+) -> list[tuple[Any, ...]]:
+    """Read moot gripe candidates and their latest moot comments."""
+    return conn.execute(
+        f"""
+            SELECT r.ref_id,
+                   (SELECT mc.text FROM chunks mc
+                     WHERE mc.ref_id = r.ref_id AND mc.chunk_kind = 'gripe_comment'
+                       AND mc.text LIKE %s
+                     ORDER BY mc.created_at DESC, mc.ord DESC LIMIT 1)
+              FROM refs r
+              JOIN ref_tags st ON st.ref_id = r.ref_id
+              JOIN tags s ON s.tag_id = st.tag_id
+                         AND s.namespace = 'STATUS' AND s.value = ANY(%s)
+             WHERE r.kind = 'gripe' AND r.retired_at IS NULL
+               AND {ci_signature_sql}
+               AND {moot_since_triage_sql}
+               AND {recheck_due_sql}
+               AND NOT EXISTS (SELECT 1 FROM ref_tags ht JOIN tags h ON h.tag_id = ht.tag_id
+                                WHERE ht.ref_id = r.ref_id AND h.namespace IN ('OPEN', 'FLAG')
+                                  AND h.value = 'hold:no-autoclose')
+             ORDER BY r.ref_id DESC
+             LIMIT %s
+        """,
+        (moot_pattern, statuses, moot_pattern, triage_pattern, limit),
+    ).fetchall()
+
+
+def plain_related_todos(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    ref_ids: list[int],
+    terminal_statuses: list[str],
+    gripe_id: int | None,
+    related_hold_sql: str,
+) -> list[tuple[Any, ...]]:
+    """Read live nonterminal todos without holding work or a fixes link."""
+    return conn.execute(
+        f"""
+        SELECT t.ref_id FROM refs t
+         WHERE t.ref_id = ANY(%s) AND t.kind = 'todo' AND t.retired_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM ref_tags st
+                             JOIN tags s ON s.tag_id = st.tag_id
+                            WHERE st.ref_id = t.ref_id
+                              AND s.namespace = 'STATUS'
+                              AND s.value = ANY(%s))
+           AND NOT {related_hold_sql}
+           AND NOT EXISTS (SELECT 1 FROM links fl
+                            WHERE fl.src_ref_id = t.ref_id
+                              AND fl.dst_ref_id = %s
+                              AND fl.relation = 'fixes')
+         ORDER BY t.ref_id
+        """,
+        (ref_ids, terminal_statuses, gripe_id),
+    ).fetchall()
+
+
+def dispatchable_gripes(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    statuses: list[str],
+    pending_all: bool,
+    pending_signatures: list[str],
+    fix_tags: list[str],
+    min_age_minutes: int,
+    trust_all: bool,
+    agent_client_pattern: str,
+    human_actor_pattern: str,
+    ci_watch_principal: str,
+    elsewhere_projects: list[str],
+    unsupported_projects: bool,
+    supported_projects: bool,
+    project_skip_pattern: str,
+    hold_tags: list[str],
+    moot_pattern: str,
+    triage_pattern: str,
+    terminal_todo_statuses: list[str],
+    limit: int,
+    score_sql: str,
+    waiver_sql: str,
+    waiver_filter_sql: str,
+    test_gripe_sql: str,
+    ci_signature_sql: str,
+    moot_since_triage_sql: str,
+    terminal_sql: str,
+    related_hold_sql: str,
+) -> list[tuple[Any, ...]]:
+    """Read gripe dispatch candidates, scores and waiver flags."""
+    return conn.execute(
+        f"""
+            SELECT r.ref_id, r.title, {score_sql} AS score,
+                   {waiver_sql} AS is_waiver
+              FROM refs r
+              JOIN ref_tags st ON st.ref_id = r.ref_id
+              JOIN tags s ON s.tag_id = st.tag_id
+                         AND s.namespace = 'STATUS' AND s.value = ANY(%s)
+             WHERE r.kind = 'gripe' AND r.retired_at IS NULL
+               AND {waiver_filter_sql}
+               AND NOT (COALESCE(({test_gripe_sql}), FALSE)
+                        AND (%s OR r.meta->'ci'->>'sig' = ANY(%s)))
+               AND ({waiver_sql} OR COALESCE((SELECT max(tt.created_at)
+                               FROM ref_tags tt JOIN tags t ON t.tag_id = tt.tag_id
+                              WHERE tt.ref_id = r.ref_id
+                                AND ((t.namespace = 'STATUS' AND t.value = 'triaged')
+                                     OR (t.namespace IN ('OPEN', 'FLAG')
+                                         AND t.value = ANY(%s)))),
+                            r.created_at) < now() - %s * interval '1 minute')
+               AND (%s OR {waiver_sql} OR r.meta->'filed_by'->>'client' LIKE %s
+                    OR r.meta->'filed_by'->>'actor' LIKE %s
+                    OR (r.meta->'ci'->>'sig' IS NOT NULL
+                        AND r.meta->'filed_by'->>'principal' = %s))
+               AND EXISTS (SELECT 1 FROM ref_tags ft JOIN tags f ON f.tag_id = ft.tag_id
+                            WHERE ft.ref_id = r.ref_id AND f.namespace IN ('OPEN', 'FLAG')
+                              AND f.value = ANY(%s))
+               AND EXISTS (SELECT 1 FROM ref_tags pt JOIN tags p ON p.tag_id = pt.tag_id
+                            WHERE pt.ref_id = r.ref_id AND p.namespace IN ('OPEN', 'FLAG')
+                              AND p.value LIKE 'project:%%'
+                              AND substr(p.value, 9) = ANY(%s)) = %s
+               AND (%s OR NOT EXISTS (
+                    SELECT 1 FROM chunks c WHERE c.ref_id = r.ref_id
+                      AND c.chunk_kind = 'gripe_comment' AND c.text LIKE %s))
+               AND NOT EXISTS (SELECT 1 FROM ref_tags ht JOIN tags h ON h.tag_id = ht.tag_id
+                                WHERE ht.ref_id = r.ref_id AND h.namespace IN ('OPEN', 'FLAG')
+                                  AND h.value = ANY(%s))
+               -- gr759153: a moot drop the tick could not resolve stamps
+               -- meta.dispatch_cooldown_until — out of candidates until it
+               -- lapses (a malformed stamp fails open toward dispatch).
+               AND CASE
+                    WHEN r.meta->>'dispatch_cooldown_until'
+                         ~ '^[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}T[0-9]{{2}}:[0-9]{{2}}(:[0-9]{{2}}([.][0-9]+)?)?Z$'
+                     AND pg_input_is_valid(r.meta->>'dispatch_cooldown_until', 'timestamptz')
+                    THEN (r.meta->>'dispatch_cooldown_until')::timestamptz <= now()
+                    ELSE TRUE
+               END
+               -- gr759153: a CI-signature gripe whose own chain already ended
+               -- moot, with no triage or status change since, is not re-minted.
+               AND NOT ({ci_signature_sql} AND {moot_since_triage_sql})
+               AND NOT EXISTS (SELECT 1 FROM links bl JOIN refs bt ON bt.ref_id = bl.dst_ref_id
+                                WHERE bl.src_ref_id = r.ref_id AND bl.relation = 'blocked-by'
+                                  AND bt.retired_at IS NULL
+                                  AND COALESCE((SELECT t.value FROM ref_tags rt
+                                                        JOIN tags t ON t.tag_id = rt.tag_id
+                                                 WHERE rt.ref_id = bt.ref_id
+                                                   AND t.namespace = 'STATUS' LIMIT 1),
+                                               'open') NOT IN {terminal_sql})
+               -- gr761574: only work in flight holds the gripe out — a live
+               -- todo linked ``fixes`` it, or one related-to it that is a
+               -- plan root, an open ask, a hand build (a live
+               -- ``claimed-by:`` lease or STATUS:doing; fleet-wave claims
+               -- the todo, never the gripe) or a todo-factory build
+               -- (``factory:build``). A plain related-to pointer does not.
+               AND NOT EXISTS (SELECT 1 FROM links l JOIN refs t ON t.ref_id = l.src_ref_id
+                                WHERE l.dst_ref_id = r.ref_id
+                                  AND t.kind = 'todo' AND t.retired_at IS NULL
+                                  AND (l.relation = 'fixes'
+                                       OR (l.relation = 'related-to'
+                                           AND {related_hold_sql}))
+                                  AND NOT EXISTS (SELECT 1 FROM ref_tags lt
+                                                    JOIN tags ls ON ls.tag_id = lt.tag_id
+                                                   WHERE lt.ref_id = t.ref_id
+                                                     AND ls.namespace = 'STATUS'
+                                                     AND ls.value = ANY(%s)))
+             ORDER BY {waiver_sql} DESC, {score_sql} DESC,
+                      r.created_at, r.ref_id
+             LIMIT %s
+        """,
+        (
+            statuses,
+            pending_all,
+            pending_signatures,
+            fix_tags,
+            min_age_minutes,
+            trust_all,
+            agent_client_pattern,
+            human_actor_pattern,
+            ci_watch_principal,
+            fix_tags,
+            elsewhere_projects,
+            unsupported_projects,
+            supported_projects,
+            project_skip_pattern,
+            hold_tags,
+            moot_pattern,
+            triage_pattern,
+            terminal_todo_statuses,
+            limit,
+        ),
+    ).fetchall()
+
+
+def embedded_records_missing_parents(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    claim_minutes: int,
+    flood_tag: str,
+    chunk_kind: str,
+    limit: int,
+    kind_sql: str,
+    fence_sql: str,
+) -> list[tuple[Any, ...]]:
+    """Read embedded records eligible for duplicate-parent claims."""
+    eligible = f"""
+            SELECT r.ref_id FROM refs r
+             WHERE ({kind_sql}) AND r.retired_at IS NULL
+               AND {fence_sql}
+               AND NOT (r.meta ? 'dup_parents')
+               AND (r.meta->'pipeline'->>'claimed_at' IS NULL
+                    OR (r.meta->'pipeline'->>'claimed_at')::timestamptz
+                       < now() - %s * interval '1 minute')
+               AND NOT EXISTS (
+                     -- Processed set is non-terminal only (ruling:
+                     -- done/wontfix gripes get no parents pass, same
+                     -- boundary as the candidate set).
+                     SELECT 1 FROM ref_tags rt
+                       JOIN tags t ON t.tag_id = rt.tag_id
+                      WHERE rt.ref_id = r.ref_id
+                        AND t.namespace = 'STATUS'
+                        AND t.value IN ('done', 'wontfix'))
+               AND (r.created_at <= now() - interval '1 hour'
+                    OR NOT EXISTS (
+                     SELECT 1 FROM ref_tags rt
+                       JOIN tags t ON t.tag_id = rt.tag_id
+                      WHERE rt.ref_id = r.ref_id
+                        AND t.value = %s
+                        AND t.namespace IN ('OPEN', 'FLAG')))
+               AND EXISTS (
+                     -- The e.is_default join keeps eligibility in
+                     -- lockstep with _gripe_vector: a gripe embedded
+                     -- only under a non-default embedder would claim,
+                     -- fetch NULL and churn forever otherwise.
+                     SELECT 1 FROM chunks ch
+                       JOIN chunk_embeddings ce
+                         ON ce.chunk_id = ch.chunk_id
+                        AND ce.status = 'ok'
+                       JOIN embedders e
+                         ON e.name = ce.embedder AND e.is_default
+                      WHERE ch.ref_id = r.ref_id
+                        AND ch.chunk_kind = %s
+                        AND ch.retired_at IS NULL)
+    """
+    return conn.execute(
+        eligible + "ORDER BY r.ref_id LIMIT %s",
+        (claim_minutes, flood_tag, chunk_kind, limit),
+    ).fetchall()
+
+
+def older_unfolded_asks(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    ref_id: int,
+    ask_open_sql: str,
+    fence_sql: str,
+) -> list[tuple[Any, ...]]:
+    """Read older open asks without ask-folded metadata."""
+    return conn.execute(
+        f"""
+        SELECT r.ref_id FROM refs r
+         WHERE r.ref_id < %s AND r.retired_at IS NULL AND {ask_open_sql}
+           AND NOT (r.meta ? 'ask_folded')
+           AND {fence_sql}
+        """,
+        (ref_id,),
+    ).fetchall()

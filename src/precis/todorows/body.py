@@ -195,3 +195,171 @@ def recommendation_text_sql(
            AND c.text LIKE %s AND c.text NOT LIKE '{priority_nudge_prefix}%%'
            {comparison}
          ORDER BY {order} LIMIT 1)"""
+
+
+def latest_idempotent_comment_record(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    kind: str,
+    chunk_kind: str,
+    idem_key: str,
+    marker_key: str,
+) -> tuple[Any, ...] | None:
+    """Read the latest live record with a marked idempotent comment."""
+    return conn.execute(
+        "SELECT c.ref_id FROM chunks c JOIN refs r ON r.ref_id = c.ref_id "
+        "WHERE r.kind = %s AND r.retired_at IS NULL AND c.chunk_kind = %s "
+        "AND c.meta->>'idem_key' = %s AND c.meta->>%s = 'true' "
+        "ORDER BY c.chunk_id DESC LIMIT 1",
+        (kind, chunk_kind, idem_key, marker_key),
+    ).fetchone()
+
+
+def latest_gripe_comment(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Read a gripe's latest comment by ordinal."""
+    return conn.execute(
+        "SELECT c.text FROM chunks c WHERE c.ref_id = %s "
+        "AND c.chunk_kind = 'gripe_comment' ORDER BY c.ord DESC LIMIT 1",
+        (ref_id,),
+    ).fetchone()
+
+
+def matching_comment(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, chunk_kind: str, pattern: str
+) -> tuple[Any, ...] | None:
+    """Read a marker for a matching piece of the supplied kind."""
+    return conn.execute(
+        "SELECT 1 FROM chunks c WHERE c.ref_id = %s "
+        "AND c.chunk_kind = %s AND c.text LIKE %s LIMIT 1",
+        (ref_id, chunk_kind, pattern),
+    ).fetchone()
+
+
+def latest_visible_comment(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    ref_id: int,
+    chunk_kind: str,
+    hidden_ords: list[int],
+) -> tuple[Any, ...] | None:
+    """Read the latest comment outside the hidden ordinals."""
+    return conn.execute(
+        "SELECT c.text FROM chunks c WHERE c.ref_id = %s "
+        "AND c.chunk_kind = %s AND NOT (c.ord = ANY(%s::int[])) "
+        "ORDER BY c.ord DESC LIMIT 1",
+        (ref_id, chunk_kind, hidden_ords),
+    ).fetchone()
+
+
+def next_positive_ord(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...]:
+    """Read the next piece ordinal, starting at one."""
+    return cast(
+        tuple[Any, ...],
+        conn.execute(
+            "SELECT coalesce(max(ord), 0) + 1 FROM chunks WHERE ref_id = %s", (ref_id,)
+        ).fetchone(),
+    )
+
+
+def latest_visible_todo_comment(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, hidden_ords: list[int]
+) -> tuple[Any, ...] | None:
+    """Read the latest todo comment outside the hidden ordinals."""
+    return conn.execute(
+        "SELECT c.text FROM chunks c WHERE c.ref_id = %s "
+        "AND c.chunk_kind = 'todo_comment' "
+        "AND NOT (c.ord = ANY(%s::int[])) "
+        "ORDER BY c.ord DESC LIMIT 1",
+        (ref_id, hidden_ords),
+    ).fetchone()
+
+
+def matching_gripe_comment(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, pattern: str
+) -> tuple[Any, ...] | None:
+    """Read a marker for a matching gripe comment."""
+    return conn.execute(
+        "SELECT 1 FROM chunks c WHERE c.ref_id = %s "
+        "AND c.chunk_kind = 'gripe_comment' AND c.text LIKE %s LIMIT 1",
+        (ref_id, pattern),
+    ).fetchone()
+
+
+def gripe_comment_marker(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, pattern: str
+) -> tuple[Any, ...] | None:
+    """Read a marker for a gripe comment matching the supplied pattern."""
+    return conn.execute(
+        "SELECT 1 FROM chunks WHERE ref_id = %s "
+        "AND chunk_kind = 'gripe_comment' AND text LIKE %s LIMIT 1",
+        (ref_id, pattern),
+    ).fetchone()
+
+
+def next_zero_based_ord(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Read the next piece ordinal, starting at zero."""
+    return conn.execute(
+        "SELECT coalesce(max(ord), -1) + 1 FROM chunks WHERE ref_id = %s", (ref_id,)
+    ).fetchone()
+
+
+def ordered_matching_gripe_comments(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, pattern: str
+) -> list[tuple[Any, ...]]:
+    """Read matching gripe comments in ordinal order."""
+    return conn.execute(
+        "SELECT text FROM chunks WHERE ref_id = %s "
+        "AND chunk_kind = 'gripe_comment' AND text LIKE %s ORDER BY ord",
+        (ref_id, pattern),
+    ).fetchall()
+
+
+def first_default_embedding(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, chunk_kind: str
+) -> tuple[Any, ...] | None:
+    """Read a record's first live piece vector from the default embedder."""
+    return conn.execute(
+        """
+        SELECT ce.vector
+          FROM chunks c
+          JOIN chunk_embeddings ce
+            ON ce.chunk_id = c.chunk_id AND ce.status = 'ok'
+          JOIN embedders e ON e.name = ce.embedder AND e.is_default
+         WHERE c.ref_id = %s AND c.chunk_kind = %s
+           AND c.retired_at IS NULL
+         ORDER BY c.ord
+         LIMIT 1
+        """,
+        (ref_id, chunk_kind),
+    ).fetchone()
+
+
+def live_nonnegative_comments(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int], chunk_kind: str
+) -> list[tuple[Any, ...]]:
+    """Read live comments with nonnegative ordinals in record and ordinal order."""
+    return conn.execute(
+        "SELECT ref_id, ord, text FROM chunks WHERE ref_id = ANY(%s) "
+        "AND chunk_kind = %s AND ord >= 0 AND retired_at IS NULL "
+        "ORDER BY ref_id, ord",
+        (ref_ids, chunk_kind),
+    ).fetchall()
+
+
+def live_nonnegative_pieces(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int], chunk_kinds: list[str]
+) -> list[tuple[Any, ...]]:
+    """Read live pieces of the supplied kinds with nonnegative ordinals."""
+    return conn.execute(
+        "SELECT c.ref_id, c.ord, c.chunk_kind, c.text, c.created_at "
+        "FROM chunks c WHERE c.ref_id = ANY(%s) AND c.ord >= 0 "
+        "AND c.chunk_kind = ANY(%s) AND c.retired_at IS NULL "
+        "ORDER BY c.ref_id, c.ord",
+        (ref_ids, chunk_kinds),
+    ).fetchall()

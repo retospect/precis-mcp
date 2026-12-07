@@ -94,6 +94,8 @@ from typing import TYPE_CHECKING, Any
 from precis.errors import BadInput
 from precis.handlers import _comment_timeline as tl
 from precis.mcpd.verbcall import render_verb
+from precis.todorows import body as todorows_body
+from precis.todorows import data as todorows_data
 
 if TYPE_CHECKING:
     from precis.store.types import ChunkRow, Ref
@@ -894,15 +896,7 @@ def resolve_anchors(store: Any, handles: set[str]) -> dict[str, str]:
         return {}
     wanted = sorted(h.lower() for h in handles)
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            "SELECT meta->'alias'->>'a', meta->'alias'->>'b' FROM refs "
-            "WHERE kind = 'alias' AND retired_at IS NULL "
-            "AND (meta->'alias'->>'expires_at' IS NULL "
-            "     OR (meta->'alias'->>'expires_at')::timestamptz > now()) "
-            "AND (lower(meta->'alias'->>'a') = ANY(%s) "
-            "     OR lower(meta->'alias'->>'b') = ANY(%s))",
-            (wanted, wanted),
-        ).fetchall()
+        rows = todorows_data.live_alias_pairs_matching(conn, wanted=wanted)
     out: dict[str, str] = {}
     for a, b in rows:
         if not isinstance(a, str) or not isinstance(b, str):
@@ -966,14 +960,7 @@ def mint_anchors(
         )
         # ``live`` marks the pairs find-or-mint may reuse; ``top`` is
         # over ALL pairs — a retired/expired an<N>'s number stays spent.
-        rows = conn.execute(
-            "SELECT meta->'alias'->>'a', meta->'alias'->>'b', "
-            "(retired_at IS NULL "
-            " AND (meta->'alias'->>'expires_at' IS NULL "
-            "      OR (meta->'alias'->>'expires_at')::timestamptz > now())) "
-            "AS live, meta ? 'code_anchor' "
-            "FROM refs WHERE kind = 'alias'"
-        ).fetchall()
+        rows = todorows_data.alias_pairs_with_liveness(conn)
         by_location: dict[str, str] = {}
         top = 0
         for a, b, live, has_observation in rows:
@@ -1145,12 +1132,9 @@ def match_rows(
     if not ids:
         return []
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            "SELECT ref_id, ord, text FROM chunks WHERE ref_id = ANY(%s) "
-            "AND chunk_kind = %s AND ord >= 0 AND retired_at IS NULL "
-            "ORDER BY ref_id, ord",
-            (ids, COMMENT_KIND),
-        ).fetchall()
+        rows = todorows_body.live_nonnegative_comments(
+            conn, ref_ids=ids, chunk_kind=COMMENT_KIND
+        )
     ledger_by_ref: dict[int, list[tuple[int, str]]] = {}
     for ref_id, ord_, text in rows:
         ledger_by_ref.setdefault(int(ref_id), []).append((int(ord_), str(text)))

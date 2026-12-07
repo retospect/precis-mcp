@@ -40,11 +40,16 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from psycopg.types.json import Jsonb
-
 from precis.store._secret_scope import link_fence, secret_fence
 from precis.store.types import TODO_BODY_KIND
 from precis.todo import blocker_terminal_sql
+from precis.todorows import body as todorows_body
+from precis.todorows import data as todorows_data
+from precis.todorows import locks as todorows_locks
+from precis.todorows import queues as todorows_queues
+from precis.todorows import status as todorows_status
+from precis.todorows import tags as todorows_tags
+from precis.todorows import tree as todorows_tree
 from precis.utils.env import env_float, env_int
 
 if TYPE_CHECKING:
@@ -84,20 +89,10 @@ _EXCLUDE_TAGS = ("STATUS:done", "STATUS:wontfix")
 #: control — the tick folds flood rows into one keeper instead.
 _FLOOD_TAG = "flood"
 _ASK_FOLD_FLOOR = 0.92
-_ASK_TAG = """EXISTS (
-    SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-     WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
-       AND (t.value = 'ask-user' OR t.value LIKE 'ask-user:%%'
-            OR t.value IN ('needs:ruling', 'for-reto:ruling'))
-)"""
-_ASK_OPEN = f"""r.kind = 'todo' AND r.resolved_at IS NULL
-    AND NOT EXISTS (
-        SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-         WHERE rt.ref_id = r.ref_id AND
-               ((t.namespace = 'STATUS' AND t.value IN {blocker_terminal_sql()})
-                OR (t.namespace = 'OPEN'
-                    AND t.value IN ('asks-triage:routed', 'asks-triage:resolved')))
-    ) AND {_ASK_TAG}"""
+_ASK_TAG = todorows_tags.ruling_ask_sql()
+_ASK_OPEN = todorows_status.open_ruling_ask_sql(
+    terminal_sql=blocker_terminal_sql(), ask_tag_sql=_ASK_TAG
+)
 
 
 def _k() -> int:
@@ -131,50 +126,16 @@ def _claim_batch(store: Store, limit: int, *, asks: bool = False) -> list[int]:
     UPDATE re-checks the lease at write time, so two workers racing
     the same tick can never both win a gripe.
     """
-    eligible = f"""
-            SELECT r.ref_id FROM refs r
-             WHERE ({_ASK_OPEN if asks else "r.kind = 'gripe'"}) AND r.retired_at IS NULL
-               AND {secret_fence("r", path="gripe_parents")}
-               AND NOT (r.meta ? 'dup_parents')
-               AND (r.meta->'pipeline'->>'claimed_at' IS NULL
-                    OR (r.meta->'pipeline'->>'claimed_at')::timestamptz
-                       < now() - %s * interval '1 minute')
-               AND NOT EXISTS (
-                     -- Processed set is non-terminal only (ruling:
-                     -- done/wontfix gripes get no parents pass, same
-                     -- boundary as the candidate set).
-                     SELECT 1 FROM ref_tags rt
-                       JOIN tags t ON t.tag_id = rt.tag_id
-                      WHERE rt.ref_id = r.ref_id
-                        AND t.namespace = 'STATUS'
-                        AND t.value IN ('done', 'wontfix'))
-               AND (r.created_at <= now() - interval '1 hour'
-                    OR NOT EXISTS (
-                     SELECT 1 FROM ref_tags rt
-                       JOIN tags t ON t.tag_id = rt.tag_id
-                      WHERE rt.ref_id = r.ref_id
-                        AND t.value = %s
-                        AND t.namespace IN ('OPEN', 'FLAG')))
-               AND EXISTS (
-                     -- The e.is_default join keeps eligibility in
-                     -- lockstep with _gripe_vector: a gripe embedded
-                     -- only under a non-default embedder would claim,
-                     -- fetch NULL and churn forever otherwise.
-                     SELECT 1 FROM chunks ch
-                       JOIN chunk_embeddings ce
-                         ON ce.chunk_id = ch.chunk_id
-                        AND ce.status = 'ok'
-                       JOIN embedders e
-                         ON e.name = ce.embedder AND e.is_default
-                      WHERE ch.ref_id = r.ref_id
-                        AND ch.chunk_kind = %s
-                        AND ch.retired_at IS NULL)
-    """
     with store.tx() as conn:
-        cand = conn.execute(
-            eligible + "ORDER BY r.ref_id LIMIT %s",
-            (_CLAIM_MINUTES, _FLOOD_TAG, TODO_BODY_KIND if asks else _BODY_KIND, limit),
-        ).fetchall()
+        cand = todorows_queues.embedded_records_missing_parents(
+            conn,
+            claim_minutes=_CLAIM_MINUTES,
+            flood_tag=_FLOOD_TAG,
+            chunk_kind=TODO_BODY_KIND if asks else _BODY_KIND,
+            limit=limit,
+            kind_sql=_ASK_OPEN if asks else "r.kind = 'gripe'",
+            fence_sql=secret_fence("r", path="gripe_parents"),
+        )
         if not cand:
             return []
         # Conditional claim: the WHERE re-reads the row's latest
@@ -184,26 +145,9 @@ def _claim_batch(store: Store, limit: int, *, asks: bool = False) -> list[int]:
         # is built by hand: coalesce the existing object (a gripe that
         # already carries triaged_at keeps it), merge claimed_at, then
         # set the pipeline key itself.
-        rows = conn.execute(
-            """
-            UPDATE refs r
-               SET meta = jsonb_set(
-                            r.meta, '{pipeline}',
-                            coalesce(r.meta->'pipeline', '{}'::jsonb)
-                            || jsonb_build_object(
-                                'claimed_at',
-                                to_char(now() AT TIME ZONE 'UTC',
-                                        'YYYY-MM-DD"T"HH24:MI:SS"Z"')))
-             WHERE r.ref_id = ANY(%s)
-               AND r.retired_at IS NULL
-               AND NOT (r.meta ? 'dup_parents')
-               AND (r.meta->'pipeline'->>'claimed_at' IS NULL
-                    OR (r.meta->'pipeline'->>'claimed_at')::timestamptz
-                       < now() - %s * interval '1 minute')
-            RETURNING r.ref_id
-            """,
-            ([int(r[0]) for r in cand], _CLAIM_MINUTES),
-        ).fetchall()
+        rows = todorows_data.claim_records_missing_parents(
+            conn, ref_ids=[int(r[0]) for r in cand], claim_minutes=_CLAIM_MINUTES
+        )
     return [int(r[0]) for r in rows]
 
 
@@ -214,20 +158,9 @@ def _gripe_vector(
     there is exactly one per spec'd filing) under the default
     embedder, or ``None`` when the embed worker hasn't reached it."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            SELECT ce.vector
-              FROM chunks c
-              JOIN chunk_embeddings ce
-                ON ce.chunk_id = c.chunk_id AND ce.status = 'ok'
-              JOIN embedders e ON e.name = ce.embedder AND e.is_default
-             WHERE c.ref_id = %s AND c.chunk_kind = %s
-               AND c.retired_at IS NULL
-             ORDER BY c.ord
-             LIMIT 1
-            """,
-            (ref_id, chunk_kind),
-        ).fetchone()
+        row = todorows_body.first_default_embedding(
+            conn, ref_id=ref_id, chunk_kind=chunk_kind
+        )
     return row[0] if row else None
 
 
@@ -247,15 +180,7 @@ def _status_map(store: Store, ref_ids: list[int]) -> dict[int, str]:
     if not ref_ids:
         return {}
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT rt.ref_id, t.value
-              FROM ref_tags rt
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE rt.ref_id = ANY(%s) AND t.namespace = 'STATUS'
-            """,
-            (list(ref_ids),),
-        ).fetchall()
+        rows = todorows_status.status_pairs(conn, ref_ids=list(ref_ids))
     return {int(rid): str(val) for rid, val in rows}
 
 
@@ -310,15 +235,12 @@ def _ask_candidates(
     store: Store, ref_id: int, vec: Any, k: int
 ) -> list[dict[str, Any]]:
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT r.ref_id FROM refs r
-             WHERE r.ref_id < %s AND r.retired_at IS NULL AND {_ASK_OPEN}
-               AND NOT (r.meta ? 'ask_folded')
-               AND {secret_fence("r", path="gripe_parents")}
-            """,
-            (ref_id,),
-        ).fetchall()
+        rows = todorows_queues.older_unfolded_asks(
+            conn,
+            ref_id=ref_id,
+            ask_open_sql=_ASK_OPEN,
+            fence_sql=secret_fence("r", path="gripe_parents"),
+        )
     asks = (
         _nearest(store, ref_id, vec, k, kind="todo", included=[int(r[0]) for r in rows])
         if rows
@@ -360,15 +282,12 @@ def _write_ask_matches(
         if hit["kind"] == "todo" and hit["sim"] >= _ASK_FOLD_FLOOR
     ]
     with store.tx() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT r.ref_id, r.meta FROM refs r
-             WHERE r.ref_id = ANY(%s) AND r.retired_at IS NULL AND {_ASK_OPEN}
-               AND {secret_fence("r", path="gripe_parents")}
-             ORDER BY r.ref_id FOR UPDATE OF r
-            """,
-            ([ref_id, *older],),
-        ).fetchall()
+        rows = todorows_locks.live_open_ask_metadata(
+            conn,
+            ref_ids=[ref_id, *older],
+            ask_open_sql=_ASK_OPEN,
+            fence_sql=secret_fence("r", path="gripe_parents"),
+        )
         live = dict(rows)
         if ref_id not in live:
             _release_claim(store, ref_id, conn=conn)
@@ -378,20 +297,10 @@ def _write_ask_matches(
         if isinstance(ask, dict) and ask.get("kind") == "ruling":
             causes: dict[int, set[int]] = {}
             if older:
-                for ask_id, gripe_id in conn.execute(
-                    f"""
-                    SELECT l.src_ref_id, l.dst_ref_id FROM links l
-                      JOIN refs g ON g.ref_id = l.dst_ref_id
-                     WHERE l.src_ref_id = ANY(%s) AND l.relation = 'blocked-by'
-                       AND g.kind = 'gripe' AND g.retired_at IS NULL
-                       AND {link_fence(path="gripe_parents")}
-                       AND NOT EXISTS (
-                           SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                            WHERE rt.ref_id = g.ref_id AND t.namespace = 'STATUS'
-                              AND t.value IN ('done', 'wontfix')
-                       )
-                    """,
-                    ([ref_id, *older],),
+                for ask_id, gripe_id in todorows_tree.live_gripe_blockers(
+                    conn,
+                    ref_ids=[ref_id, *older],
+                    fence_sql=link_fence(path="gripe_parents"),
                 ):
                     causes.setdefault(ask_id, set()).add(gripe_id)
             route_cause = _ask_cause(ask)
@@ -458,14 +367,8 @@ def _write_back(
     no-hits marker — key presence, not non-emptiness, means "done") and
     the ``pipeline.claimed_at`` lease out."""
     with store.tx() if conn is None else nullcontext(conn) as conn:
-        conn.execute(
-            f"""
-            UPDATE refs
-               SET meta = ({_drop_lease_sql()})
-                          || jsonb_build_object('dup_parents', %s::jsonb)
-             WHERE ref_id = %s AND retired_at IS NULL
-            """,
-            (Jsonb(parents), ref_id),
+        todorows_data.set_duplicate_parents(
+            conn, parents=parents, ref_id=ref_id, drop_lease_sql=_drop_lease_sql()
         )
 
 
@@ -474,9 +377,8 @@ def _release_claim(
 ) -> None:
     """Drop ``pipeline.claimed_at`` without touching ``dup_parents``."""
     with store.tx() if conn is None else nullcontext(conn) as conn:
-        conn.execute(
-            f"UPDATE refs SET meta = {_drop_lease_sql()} WHERE ref_id = %s",
-            (ref_id,),
+        todorows_data.release_pipeline_claim(
+            conn, ref_id=ref_id, drop_lease_sql=_drop_lease_sql()
         )
 
 

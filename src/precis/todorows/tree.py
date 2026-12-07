@@ -520,3 +520,227 @@ def first_live_gripe_source(
         "ORDER BY l.src_ref_id LIMIT 1",
         (ref_id, relation),
     ).fetchone()
+
+
+def live_incoming_relations(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, relations: list[str]
+) -> list[tuple[Any, ...]]:
+    """Read live incoming sources, relation names and source kinds."""
+    return conn.execute(
+        "SELECT l.src_ref_id, l.relation, r.kind FROM links l "
+        "JOIN refs r ON r.ref_id = l.src_ref_id "
+        "WHERE l.dst_ref_id = %s AND l.relation = ANY(%s) "
+        "AND r.retired_at IS NULL",
+        (ref_id, relations),
+    ).fetchall()
+
+
+def live_waiting_records(
+    conn: Connection[Any] | Cursor[Any], *, waiting_tag: str
+) -> list[tuple[Any, ...]]:
+    """Read live records carrying the supplied waiting tag."""
+    return conn.execute(
+        "SELECT rt.ref_id, 'waiting-for', r.kind FROM ref_tags rt "
+        "JOIN tags t ON t.tag_id = rt.tag_id "
+        "JOIN refs r ON r.ref_id = rt.ref_id "
+        "WHERE t.namespace = 'OPEN' AND t.value = %s "
+        "AND r.retired_at IS NULL",
+        (waiting_tag,),
+    ).fetchall()
+
+
+def live_blocker_count(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, terminal_sql: str
+) -> tuple[Any, ...] | None:
+    """Count live blockers without a terminal status."""
+    return conn.execute(
+        "SELECT count(*) FROM links l JOIN refs b "
+        " ON b.ref_id = l.dst_ref_id "
+        "WHERE l.src_ref_id = %s AND l.relation = 'blocked-by' "
+        " AND b.retired_at IS NULL "
+        " AND COALESCE((SELECT t.value FROM ref_tags rt "
+        "   JOIN tags t ON t.tag_id = rt.tag_id "
+        "   WHERE rt.ref_id = b.ref_id AND t.namespace = 'STATUS' "
+        "   LIMIT 1), 'open') NOT IN " + terminal_sql,
+        (ref_id,),
+    ).fetchone()
+
+
+def live_fixed_gripes(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> list[tuple[Any, ...]]:
+    """Read live gripe targets of outgoing fixes links."""
+    return conn.execute(
+        "SELECT l.dst_ref_id FROM links l "
+        "JOIN refs r ON r.ref_id = l.dst_ref_id "
+        "WHERE l.src_ref_id = %s AND l.relation = 'fixes' "
+        "AND r.kind = 'gripe' AND r.retired_at IS NULL",
+        (ref_id,),
+    ).fetchall()
+
+
+def live_plan_nodes(
+    conn: Connection[Any] | Cursor[Any], *, root_ids: list[int]
+) -> list[tuple[Any, ...]]:
+    """Read live todo nodes tagged with the supplied plan roots."""
+    return conn.execute(
+        """
+        SELECT r.ref_id, n.ref_id
+          FROM refs r
+          JOIN tags p ON p.namespace = 'OPEN' AND p.value = 'plan:' || r.ref_id
+          JOIN ref_tags pt ON pt.tag_id = p.tag_id
+          JOIN refs n ON n.ref_id = pt.ref_id
+         WHERE r.ref_id = ANY(%s)
+           AND n.kind = 'todo' AND n.retired_at IS NULL
+         ORDER BY r.ref_id, n.ref_id
+        """,
+        (root_ids,),
+    ).fetchall()
+
+
+def live_plan_targets_and_builds(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    build_ops: list[str],
+    build_task_class: str,
+    terminal_todo_statuses: list[str],
+    source_todo_key: str,
+    terminal_statuses: list[str],
+) -> list[tuple[Any, ...]]:
+    """Read live plan roots, related targets and nonterminal build nodes."""
+    return conn.execute(
+        """
+        SELECT r.ref_id,
+               COALESCE(array_agg(DISTINCT g.ref_id)
+                        FILTER (WHERE g.kind = 'gripe'), '{}'),
+               COALESCE(array_agg(DISTINCT g.ref_id)
+                        FILTER (WHERE g.kind = 'todo'), '{}'),
+               (SELECT array_agg(bn.ref_id ORDER BY bn.ref_id)
+                  FROM refs bn
+                  JOIN ref_tags bpt ON bpt.ref_id = bn.ref_id
+                  JOIN tags bp ON bp.tag_id = bpt.tag_id
+                             AND bp.namespace = 'OPEN'
+                             AND bp.value = 'plan:' || r.ref_id
+                 WHERE bn.kind = 'todo' AND bn.retired_at IS NULL
+                   AND COALESCE(bn.meta->'op'->>'type', bn.meta->>'op')
+                       = ANY(%s)
+                   AND COALESCE(bn.meta->>'task_class', %s) = %s
+                   AND NOT EXISTS (SELECT 1 FROM ref_tags bst
+                                     JOIN tags bs ON bs.tag_id = bst.tag_id
+                                    WHERE bst.ref_id = bn.ref_id
+                                      AND bs.namespace = 'STATUS'
+                                      AND bs.value = ANY(%s)))
+          FROM refs r
+          JOIN links l ON l.src_ref_id = r.ref_id AND l.relation = 'related-to'
+          JOIN refs g ON g.ref_id = l.dst_ref_id
+                     AND (g.kind = 'gripe'
+                          OR (g.kind = 'todo'
+                              AND r.meta->>%s = g.ref_id::text))
+         WHERE r.kind = 'todo' AND r.retired_at IS NULL
+           AND EXISTS (SELECT 1 FROM ref_tags pt JOIN tags p ON p.tag_id = pt.tag_id
+                        WHERE pt.ref_id = r.ref_id AND p.namespace = 'OPEN'
+                          AND p.value = 'plan:' || r.ref_id)
+           AND NOT EXISTS (SELECT 1 FROM ref_tags st JOIN tags s ON s.tag_id = st.tag_id
+                            WHERE st.ref_id = r.ref_id AND s.namespace = 'STATUS'
+                              AND s.value = ANY(%s))
+         GROUP BY r.ref_id
+         ORDER BY r.ref_id
+        """,
+        (
+            build_ops,
+            build_task_class,
+            build_task_class,
+            terminal_todo_statuses,
+            source_todo_key,
+            terminal_statuses,
+        ),
+    ).fetchall()
+
+
+def live_plan_ask(
+    conn: Connection[Any] | Cursor[Any], *, plan_tag: str, terminal_statuses: list[str]
+) -> tuple[Any, ...] | None:
+    """Read a marker for a nonterminal ask under the supplied plan tag."""
+    return conn.execute(
+        """
+        SELECT 1 FROM refs a
+          JOIN ref_tags pt ON pt.ref_id = a.ref_id
+          JOIN tags p ON p.tag_id = pt.tag_id
+                     AND p.namespace = 'OPEN' AND p.value = %s
+         WHERE a.kind = 'todo' AND a.retired_at IS NULL
+           AND (jsonb_typeof(a.meta->'ask') = 'object'
+                OR EXISTS (SELECT 1 FROM ref_tags xt
+                             JOIN tags x ON x.tag_id = xt.tag_id
+                            WHERE xt.ref_id = a.ref_id
+                              AND x.namespace = 'OPEN'
+                              AND x.value LIKE 'ask-user%%'))
+           AND NOT EXISTS (SELECT 1 FROM ref_tags st
+                             JOIN tags s ON s.tag_id = st.tag_id
+                            WHERE st.ref_id = a.ref_id
+                              AND s.namespace = 'STATUS'
+                              AND s.value = ANY(%s))
+         LIMIT 1
+        """,
+        (plan_tag, terminal_statuses),
+    ).fetchone()
+
+
+def related_work_in_flight_sql(*, factory_build_tag: str) -> str:
+    """Build the related todo predicate for work in flight."""
+    return f"""(COALESCE(jsonb_typeof(t.meta->'ask') = 'object', FALSE)
+    OR EXISTS (SELECT 1 FROM ref_tags pt JOIN tags p ON p.tag_id = pt.tag_id
+                WHERE pt.ref_id = t.ref_id AND p.namespace = 'OPEN'
+                  AND p.value = 'plan:' || t.ref_id)
+    OR EXISTS (SELECT 1 FROM ref_tags ct JOIN tags c ON c.tag_id = ct.tag_id
+                WHERE ct.ref_id = t.ref_id AND c.namespace = 'OPEN'
+                  AND c.value LIKE 'claimed-by:%%'
+                  AND (ct.expires_at IS NULL OR ct.expires_at > now()))
+    OR EXISTS (SELECT 1 FROM ref_tags dt JOIN tags d ON d.tag_id = dt.tag_id
+                WHERE dt.ref_id = t.ref_id AND d.namespace = 'STATUS'
+                  AND d.value = 'doing')
+    OR EXISTS (SELECT 1 FROM ref_tags ft JOIN tags f ON f.tag_id = ft.tag_id
+                WHERE ft.ref_id = t.ref_id AND f.namespace = 'OPEN'
+                  AND f.value = '{factory_build_tag}'))"""
+
+
+def exclude_todo_chain_ancestors_sql() -> str:
+    """Build the exclusion for active todo-chain ancestors."""
+    return (
+        " AND NOT EXISTS (WITH RECURSIVE up(ref_id, parent_id) AS ("
+        "SELECT ref_id, parent_id FROM refs WHERE ref_id = r.parent_id "
+        "UNION SELECT x.ref_id, x.parent_id FROM refs x "
+        "JOIN up ON x.ref_id = up.parent_id) "
+        "SELECT 1 FROM up JOIN refs a ON a.ref_id = up.ref_id "
+        "AND a.kind = 'todo' AND a.retired_at IS NULL "
+        "AND EXISTS (SELECT 1 FROM ref_tags pt JOIN tags p "
+        "ON p.tag_id = pt.tag_id WHERE pt.ref_id = a.ref_id "
+        "AND p.namespace = 'OPEN' AND p.value = 'plan:' || a.ref_id) "
+        "AND NOT EXISTS (SELECT 1 FROM ref_tags st JOIN tags s "
+        "ON s.tag_id = st.tag_id WHERE st.ref_id = a.ref_id "
+        "AND s.namespace = 'STATUS' AND s.value = ANY(%s)) "
+        "AND EXISTS (SELECT 1 FROM links l JOIN refs g "
+        "ON g.ref_id = l.dst_ref_id "
+        "WHERE l.src_ref_id = a.ref_id AND l.relation = 'related-to' "
+        "AND g.kind = 'todo' AND a.meta->>%s = g.ref_id::text))"
+    )
+
+
+def live_gripe_blockers(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int], fence_sql: str
+) -> Cursor[Any]:
+    """Iterate live nonterminal gripe blockers for the supplied sources."""
+    return conn.execute(
+        f"""
+        SELECT l.src_ref_id, l.dst_ref_id FROM links l
+          JOIN refs g ON g.ref_id = l.dst_ref_id
+         WHERE l.src_ref_id = ANY(%s) AND l.relation = 'blocked-by'
+           AND g.kind = 'gripe' AND g.retired_at IS NULL
+           AND {fence_sql}
+           AND NOT EXISTS (
+               SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                WHERE rt.ref_id = g.ref_id AND t.namespace = 'STATUS'
+                  AND t.value IN ('done', 'wontfix')
+           )
+        """,
+        (ref_ids,),
+    )

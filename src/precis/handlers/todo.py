@@ -267,6 +267,8 @@ from precis.todo import (
     views,
     work_view,
 )
+from precis.todorows import data as todorows_data
+from precis.todorows import locks as todorows_locks
 from precis.utils import handle_registry, record_frame
 from precis.utils.edit_resolve import (
     EditOp,
@@ -794,10 +796,7 @@ def _inherit_workspace_from_parent(
     (most legacy todos).
     """
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT meta->'workspace' FROM refs WHERE ref_id = %s",
-            (parent_id,),
-        ).fetchone()
+        row = todorows_data.workspace(conn, ref_id=parent_id)
     if row is None or row[0] is None:
         return None
     ws = row[0]
@@ -2944,11 +2943,7 @@ class TodoHandler(NumericRefHandler):
                 # ``meta ? 'llm_tier'`` existence check doesn't inspect
                 # the value, only key presence, so a stored null would
                 # still mint a plan_tick.
-                conn.execute(
-                    "UPDATE refs SET meta = meta - 'llm_tier', "
-                    "updated_at = now() WHERE ref_id = %s",
-                    (ref_id,),
-                )
+                todorows_data.remove_llm_tier(conn, ref_id=ref_id)
             if params_value is not None or clear_params:
                 old_params = (ref.meta or {}).get("params")
                 if params_value is not None:
@@ -2959,11 +2954,7 @@ class TodoHandler(NumericRefHandler):
                         ref_id, {"params": params_value}, conn=conn
                     )
                 else:
-                    conn.execute(
-                        "UPDATE refs SET meta = meta - 'params', "
-                        "updated_at = now() WHERE ref_id = %s",
-                        (ref_id,),
-                    )
+                    todorows_data.remove_params(conn, ref_id=ref_id)
                 # Same audit shape quest's meta patch carries
                 # (agent/meta_patched, view='log').
                 self.store.append_event(
@@ -3004,11 +2995,7 @@ class TodoHandler(NumericRefHandler):
                     # Whole-key replace (jsonb ||), like params and ask.
                     self.store.stamp_ref_meta(ref_id, plan_set, conn=conn)
                 for k in plan_clear:
-                    conn.execute(
-                        "UPDATE refs SET meta = meta - %s::text, "
-                        "updated_at = now() WHERE ref_id = %s",
-                        (k, ref_id),
-                    )
+                    todorows_data.remove_meta_key(conn, key=k, ref_id=ref_id)
                 self.store.append_event(
                     ref_id,
                     source="agent",
@@ -3175,11 +3162,7 @@ class TodoHandler(NumericRefHandler):
             # Lock the row and re-run the verdict on the locked meta: a
             # concurrent fill committed between the resolve above and this
             # lock is seen here, never overwritten.
-            row = conn.execute(
-                "SELECT meta->'gate' FROM refs "
-                "WHERE ref_id = %s AND retired_at IS NULL FOR UPDATE",
-                (ref_id,),
-            ).fetchone()
+            row = todorows_locks.live_gate(conn, ref_id=ref_id)
             if row is None:
                 raise Gone(
                     f"todo id={ref_id} was deleted concurrently",
@@ -3568,11 +3551,7 @@ class TodoHandler(NumericRefHandler):
             # ``meta ||`` merge cannot express it (the edit-side park
             # runs the same statement, gr439934).
             with self.store.tx() as conn:
-                conn.execute(
-                    "UPDATE refs SET meta = meta - 'llm_tier', "
-                    "updated_at = now() WHERE ref_id = %s",
-                    (ref_id,),
-                )
+                todorows_data.remove_llm_tier(conn, ref_id=ref_id)
         if (
             not add
             and not remove

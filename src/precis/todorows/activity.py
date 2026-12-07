@@ -391,3 +391,49 @@ def count_matching_records(
     return conn.execute(
         "SELECT count(*) FROM refs r WHERE " + " AND ".join(clauses), filter_params
     ).fetchone()
+
+
+def write_friction_count_last_hour(
+    conn: Connection[Any] | Cursor[Any],
+) -> tuple[Any, ...] | None:
+    """Count write-friction filings within the rolling hour."""
+    return conn.execute(
+        """SELECT count(*)
+             FROM refs r
+            WHERE r.kind = 'gripe'
+              AND r.created_at > statement_timestamp() - interval '1 hour'
+              AND (
+                  r.meta->>'write_friction' = 'true'
+                  OR (
+                      EXISTS (
+                          SELECT 1 FROM ref_tags rt
+                          JOIN tags t ON t.tag_id = rt.tag_id
+                          WHERE rt.ref_id = r.ref_id
+                            AND t.namespace = 'OPEN' AND t.value = 'friction'
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM ref_tags rt
+                          JOIN tags t ON t.tag_id = rt.tag_id
+                          WHERE rt.ref_id = r.ref_id
+                            AND t.namespace = 'OPEN'
+                            AND t.value = 'source:agent_ro'
+                      )
+                  )
+              )"""
+    ).fetchone()
+
+
+def moot_since_triage_sql() -> str:
+    """Build the predicate for a moot comment newer than triage and status."""
+    return (
+        "EXISTS (SELECT 1 FROM chunks mc WHERE mc.ref_id = r.ref_id "
+        "AND mc.chunk_kind = 'gripe_comment' AND mc.text LIKE %s "
+        "AND mc.created_at > GREATEST("
+        "COALESCE((SELECT max(tc.created_at) FROM chunks tc "
+        "WHERE tc.ref_id = r.ref_id AND tc.chunk_kind = 'gripe_comment' "
+        "AND tc.text LIKE %s), '-infinity'::timestamptz), "
+        "COALESCE((SELECT max(mst.created_at) FROM ref_tags mst "
+        "JOIN tags ms ON ms.tag_id = mst.tag_id "
+        "WHERE mst.ref_id = r.ref_id AND ms.namespace = 'STATUS'), "
+        "'-infinity'::timestamptz)))"
+    )

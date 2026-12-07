@@ -204,6 +204,13 @@ from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
 from precis.todo import TERMINAL_TODO_STATUSES, blocker_terminal_sql
 from precis.todo.blocked import dispatch_blocked_by
 from precis.todo.guards import check_ask_meta
+from precis.todorows import activity as todorows_activity
+from precis.todorows import body as todorows_body
+from precis.todorows import data as todorows_data
+from precis.todorows import locks as todorows_locks
+from precis.todorows import queues as todorows_queues
+from precis.todorows import tags as todorows_tags
+from precis.todorows import tree as todorows_tree
 from precis.utils import dispatch_score as _dscore
 from precis.utils.hostname import host_name
 from precis.workers.job_types import _slice_ws
@@ -287,11 +294,8 @@ _HUMAN_ACTOR_PREFIX = "user:"
 WAIVER_TAG_PREFIX = "release-waiver:"
 _WAIVER_META_KEY = "release_waiver"
 #: The predicate over ``refs r`` — module constants only, never row data.
-_WAIVER_SQL = (
-    "(EXISTS (SELECT 1 FROM ref_tags wt JOIN tags w ON w.tag_id = wt.tag_id "
-    "WHERE wt.ref_id = r.ref_id AND w.namespace IN ('OPEN', 'FLAG') "
-    f"AND w.value LIKE '{WAIVER_TAG_PREFIX}%%') "
-    f"AND jsonb_typeof(r.meta->'{_WAIVER_META_KEY}') = 'object')"
+_WAIVER_SQL = todorows_tags.release_waiver_sql(
+    tag_prefix=WAIVER_TAG_PREFIX, meta_key=_WAIVER_META_KEY
 )
 #: Waiver gripes minted per fire, over and above the lane slots.
 _WAIVER_BATCH = 5
@@ -359,18 +363,7 @@ _MOOT_SWEEP_BATCH = 50
 #: STATUS stamp — the dispatcher's own chain already found the fix on
 #: main and nobody has re-triaged or re-opened the gripe since. Two
 #: ``%s`` parameters: ``_MOOT_PREFIX + '%'`` then ``_TRIAGE_PREFIX + '%'``.
-_MOOT_SINCE_TRIAGE_SQL = (
-    "EXISTS (SELECT 1 FROM chunks mc WHERE mc.ref_id = r.ref_id "
-    "AND mc.chunk_kind = 'gripe_comment' AND mc.text LIKE %s "
-    "AND mc.created_at > GREATEST("
-    "COALESCE((SELECT max(tc.created_at) FROM chunks tc "
-    "WHERE tc.ref_id = r.ref_id AND tc.chunk_kind = 'gripe_comment' "
-    "AND tc.text LIKE %s), '-infinity'::timestamptz), "
-    "COALESCE((SELECT max(mst.created_at) FROM ref_tags mst "
-    "JOIN tags ms ON ms.tag_id = mst.tag_id "
-    "WHERE mst.ref_id = r.ref_id AND ms.namespace = 'STATUS'), "
-    "'-infinity'::timestamptz)))"
-)
+_MOOT_SINCE_TRIAGE_SQL = todorows_activity.moot_since_triage_sql()
 #: Open tags marking a CI-signature gripe — what ``ci_watch._insert_gripe``
 #: stamps on every gripe it files (``origin:ci-watch``, plus ``ci:nightly``
 #: for a nightly red). The moot resolve and the moot guard apply to these
@@ -382,10 +375,8 @@ _MOOT_SINCE_TRIAGE_SQL = (
 CI_SIGNATURE_TAGS: tuple[str, ...] = ("origin:ci-watch", "ci:nightly")
 #: The predicate over ``refs r``: the gripe carries a
 #: :data:`CI_SIGNATURE_TAGS` tag — module constants only, never row data.
-_CI_SIGNATURE_SQL = (
-    "EXISTS (SELECT 1 FROM ref_tags ct JOIN tags cg ON cg.tag_id = ct.tag_id "
-    "WHERE ct.ref_id = r.ref_id AND cg.namespace IN ('OPEN', 'FLAG') "
-    "AND cg.value IN (" + ", ".join(f"'{t}'" for t in CI_SIGNATURE_TAGS) + "))"
+_CI_SIGNATURE_SQL = todorows_tags.ci_signature_sql(
+    tag_values_sql=", ".join(f"'{t}'" for t in CI_SIGNATURE_TAGS)
 )
 #: Gripe ``meta`` key :func:`resolve_moot_gripes` stamps when neither
 #: GitHub nor the local repo could answer for the moot's sha: an ISO-8601
@@ -497,19 +488,7 @@ class Chain:
 def _plan_nodes(store: Store, roots: list[int]) -> dict[int, tuple[int, ...]]:
     """``{root: every live todo tagged plan:<root>}``."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id, n.ref_id
-              FROM refs r
-              JOIN tags p ON p.namespace = 'OPEN' AND p.value = 'plan:' || r.ref_id
-              JOIN ref_tags pt ON pt.tag_id = p.tag_id
-              JOIN refs n ON n.ref_id = pt.ref_id
-             WHERE r.ref_id = ANY(%s)
-               AND n.kind = 'todo' AND n.retired_at IS NULL
-             ORDER BY r.ref_id, n.ref_id
-            """,
-            (roots,),
-        ).fetchall()
+        rows = todorows_tree.live_plan_nodes(conn, root_ids=roots)
     out: dict[int, list[int]] = {}
     for root, node in rows:
         out.setdefault(int(root), []).append(int(node))
@@ -532,53 +511,14 @@ def _unlanded_chains(
     tail (gate, validate, review) may run on for hours without holding
     a lane slot (gr584410)."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id,
-                   COALESCE(array_agg(DISTINCT g.ref_id)
-                            FILTER (WHERE g.kind = 'gripe'), '{}'),
-                   COALESCE(array_agg(DISTINCT g.ref_id)
-                            FILTER (WHERE g.kind = 'todo'), '{}'),
-                   (SELECT array_agg(bn.ref_id ORDER BY bn.ref_id)
-                      FROM refs bn
-                      JOIN ref_tags bpt ON bpt.ref_id = bn.ref_id
-                      JOIN tags bp ON bp.tag_id = bpt.tag_id
-                                 AND bp.namespace = 'OPEN'
-                                 AND bp.value = 'plan:' || r.ref_id
-                     WHERE bn.kind = 'todo' AND bn.retired_at IS NULL
-                       AND COALESCE(bn.meta->'op'->>'type', bn.meta->>'op')
-                           = ANY(%s)
-                       AND COALESCE(bn.meta->>'task_class', %s) = %s
-                       AND NOT EXISTS (SELECT 1 FROM ref_tags bst
-                                         JOIN tags bs ON bs.tag_id = bst.tag_id
-                                        WHERE bst.ref_id = bn.ref_id
-                                          AND bs.namespace = 'STATUS'
-                                          AND bs.value = ANY(%s)))
-              FROM refs r
-              JOIN links l ON l.src_ref_id = r.ref_id AND l.relation = 'related-to'
-              JOIN refs g ON g.ref_id = l.dst_ref_id
-                         AND (g.kind = 'gripe'
-                              OR (g.kind = 'todo'
-                                  AND r.meta->>%s = g.ref_id::text))
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND EXISTS (SELECT 1 FROM ref_tags pt JOIN tags p ON p.tag_id = pt.tag_id
-                            WHERE pt.ref_id = r.ref_id AND p.namespace = 'OPEN'
-                              AND p.value = 'plan:' || r.ref_id)
-               AND NOT EXISTS (SELECT 1 FROM ref_tags st JOIN tags s ON s.tag_id = st.tag_id
-                                WHERE st.ref_id = r.ref_id AND s.namespace = 'STATUS'
-                                  AND s.value = ANY(%s))
-             GROUP BY r.ref_id
-             ORDER BY r.ref_id
-            """,
-            (
-                list(_BUILD_OPS),
-                _BUILD_TASK_CLASS,
-                _BUILD_TASK_CLASS,
-                sorted(TERMINAL_TODO_STATUSES),
-                SOURCE_TODO_KEY,
-                list(_TERMINAL_STATUSES),
-            ),
-        ).fetchall()
+        rows = todorows_tree.live_plan_targets_and_builds(
+            conn,
+            build_ops=list(_BUILD_OPS),
+            build_task_class=_BUILD_TASK_CLASS,
+            terminal_todo_statuses=sorted(TERMINAL_TODO_STATUSES),
+            source_todo_key=SOURCE_TODO_KEY,
+            terminal_statuses=list(_TERMINAL_STATUSES),
+        )
     return [
         (
             int(r[0]),
@@ -752,37 +692,17 @@ def resolve_moot_gripes(store: Store) -> list[dict[str, Any]]:
     gripe."""
     from precis.workers.job_types import land_slice as _ls
 
-    sql = f"""
-        SELECT r.ref_id,
-               (SELECT mc.text FROM chunks mc
-                 WHERE mc.ref_id = r.ref_id AND mc.chunk_kind = 'gripe_comment'
-                   AND mc.text LIKE %s
-                 ORDER BY mc.created_at DESC, mc.ord DESC LIMIT 1)
-          FROM refs r
-          JOIN ref_tags st ON st.ref_id = r.ref_id
-          JOIN tags s ON s.tag_id = st.tag_id
-                     AND s.namespace = 'STATUS' AND s.value = ANY(%s)
-         WHERE r.kind = 'gripe' AND r.retired_at IS NULL
-           AND {_CI_SIGNATURE_SQL}
-           AND {_MOOT_SINCE_TRIAGE_SQL}
-           AND {_MOOT_RECHECK_DUE_SQL}
-           AND NOT EXISTS (SELECT 1 FROM ref_tags ht JOIN tags h ON h.tag_id = ht.tag_id
-                            WHERE ht.ref_id = r.ref_id AND h.namespace IN ('OPEN', 'FLAG')
-                              AND h.value = 'hold:no-autoclose')
-         ORDER BY r.ref_id DESC
-         LIMIT %s
-    """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            sql,
-            (
-                _MOOT_PREFIX + "%",
-                list(_DISPATCH_STATUSES),
-                _MOOT_PREFIX + "%",
-                _TRIAGE_PREFIX + "%",
-                _MOOT_SWEEP_BATCH,
-            ),
-        ).fetchall()
+        rows = todorows_queues.moot_gripes_for_recheck(
+            conn,
+            moot_pattern=_MOOT_PREFIX + "%",
+            statuses=list(_DISPATCH_STATUSES),
+            triage_pattern=_TRIAGE_PREFIX + "%",
+            limit=_MOOT_SWEEP_BATCH,
+            ci_signature_sql=_CI_SIGNATURE_SQL,
+            moot_since_triage_sql=_MOOT_SINCE_TRIAGE_SQL,
+            recheck_due_sql=_MOOT_RECHECK_DUE_SQL,
+        )
     resolved: list[dict[str, Any]] = []
     for gid_raw, text_raw in rows:
         gid, text = int(gid_raw), str(text_raw or "")
@@ -842,28 +762,11 @@ def _open_ask(store: Store, root_id: int) -> bool:
     the plan: a human may be waiting, so the chain is not stalled."""
     with store.pool.connection() as conn:
         return (
-            conn.execute(
-                """
-                SELECT 1 FROM refs a
-                  JOIN ref_tags pt ON pt.ref_id = a.ref_id
-                  JOIN tags p ON p.tag_id = pt.tag_id
-                             AND p.namespace = 'OPEN' AND p.value = %s
-                 WHERE a.kind = 'todo' AND a.retired_at IS NULL
-                   AND (jsonb_typeof(a.meta->'ask') = 'object'
-                        OR EXISTS (SELECT 1 FROM ref_tags xt
-                                     JOIN tags x ON x.tag_id = xt.tag_id
-                                    WHERE xt.ref_id = a.ref_id
-                                      AND x.namespace = 'OPEN'
-                                      AND x.value LIKE 'ask-user%%'))
-                   AND NOT EXISTS (SELECT 1 FROM ref_tags st
-                                     JOIN tags s ON s.tag_id = st.tag_id
-                                    WHERE st.ref_id = a.ref_id
-                                      AND s.namespace = 'STATUS'
-                                      AND s.value = ANY(%s))
-                 LIMIT 1
-                """,
-                (f"plan:{root_id}", sorted(TERMINAL_TODO_STATUSES)),
-            ).fetchone()
+            todorows_tree.live_plan_ask(
+                conn,
+                plan_tag=f"plan:{root_id}",
+                terminal_statuses=sorted(TERMINAL_TODO_STATUSES),
+            )
             is not None
         )
 
@@ -871,11 +774,9 @@ def _open_ask(store: Store, root_id: int) -> bool:
 def _stall_count(store: Store, gripe_id: int) -> tuple[int, list[str]]:
     """The gripe's ``chain-stalls:<n>`` count and the tag values held."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            "SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
-            "WHERE rt.ref_id = %s AND t.namespace = 'OPEN' AND t.value LIKE %s",
-            (gripe_id, STALL_TAG_PREFIX + "%"),
-        ).fetchall()
+        rows = todorows_tags.matching_open_values(
+            conn, ref_id=gripe_id, pattern=STALL_TAG_PREFIX + "%"
+        )
     values = [str(r[0]) for r in rows]
     count = 0
     for v in values:
@@ -1005,22 +906,7 @@ def _chain_state(store: Store, c: Chain) -> tuple[str, list[str], bool]:
     a ``ref``) — the only state a ``resume`` continues a saved commit
     from; the ask's resume instructions branch on it (gr742630)."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id, r.meta->'parked',
-                   (SELECT string_agg(t.value, ', ' ORDER BY t.value)
-                      FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                     WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'),
-                   (SELECT string_agg(t.value, ', ' ORDER BY t.value)
-                      FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                     WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
-                       AND (t.value LIKE 'rescue:%%' OR t.value LIKE 'child-failed:%%'
-                            OR t.value LIKE 'waiting-for:%%' OR t.value LIKE 'hold:%%'
-                            OR t.value = 'halt'))
-              FROM refs r WHERE r.ref_id = ANY(%s) ORDER BY r.ref_id
-            """,
-            (list(c.build_ids),),
-        ).fetchall()
+        rows = todorows_data.parked_and_hold_tags(conn, ref_ids=list(c.build_ids))
     states: list[str] = []
     saved: list[str] = []
     hub_saved = False
@@ -1252,20 +1138,9 @@ def _write_stalled_ask(store: Store, c: Chain, idle: float) -> dict[str, Any]:
 #: root is ``related-to`` the todo, not the gripe. ``%%`` because both users
 #: run it with bound parameters; never NULL (a todo with no ``meta.ask``
 #: reads FALSE), so :func:`plain_related_todos` can negate it.
-_RELATED_HOLD_SQL = f"""(COALESCE(jsonb_typeof(t.meta->'ask') = 'object', FALSE)
-    OR EXISTS (SELECT 1 FROM ref_tags pt JOIN tags p ON p.tag_id = pt.tag_id
-                WHERE pt.ref_id = t.ref_id AND p.namespace = 'OPEN'
-                  AND p.value = 'plan:' || t.ref_id)
-    OR EXISTS (SELECT 1 FROM ref_tags ct JOIN tags c ON c.tag_id = ct.tag_id
-                WHERE ct.ref_id = t.ref_id AND c.namespace = 'OPEN'
-                  AND c.value LIKE 'claimed-by:%%'
-                  AND (ct.expires_at IS NULL OR ct.expires_at > now()))
-    OR EXISTS (SELECT 1 FROM ref_tags dt JOIN tags d ON d.tag_id = dt.tag_id
-                WHERE dt.ref_id = t.ref_id AND d.namespace = 'STATUS'
-                  AND d.value = 'doing')
-    OR EXISTS (SELECT 1 FROM ref_tags ft JOIN tags f ON f.tag_id = ft.tag_id
-                WHERE ft.ref_id = t.ref_id AND f.namespace = 'OPEN'
-                  AND f.value = '{FACTORY_BUILD_TAG}'))"""
+_RELATED_HOLD_SQL = todorows_tree.related_work_in_flight_sql(
+    factory_build_tag=FACTORY_BUILD_TAG
+)
 
 
 def plain_related_todos(
@@ -1279,24 +1154,13 @@ def plain_related_todos(
     if not todo_ids:
         return []
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT t.ref_id FROM refs t
-             WHERE t.ref_id = ANY(%s) AND t.kind = 'todo' AND t.retired_at IS NULL
-               AND NOT EXISTS (SELECT 1 FROM ref_tags st
-                                 JOIN tags s ON s.tag_id = st.tag_id
-                                WHERE st.ref_id = t.ref_id
-                                  AND s.namespace = 'STATUS'
-                                  AND s.value = ANY(%s))
-               AND NOT {_RELATED_HOLD_SQL}
-               AND NOT EXISTS (SELECT 1 FROM links fl
-                                WHERE fl.src_ref_id = t.ref_id
-                                  AND fl.dst_ref_id = %s
-                                  AND fl.relation = 'fixes')
-             ORDER BY t.ref_id
-            """,
-            (list(todo_ids), sorted(TERMINAL_TODO_STATUSES), gripe_id),
-        ).fetchall()
+        rows = todorows_queues.plain_related_todos(
+            conn,
+            ref_ids=list(todo_ids),
+            terminal_statuses=sorted(TERMINAL_TODO_STATUSES),
+            gripe_id=gripe_id,
+            related_hold_sql=_RELATED_HOLD_SQL,
+        )
     return [int(r[0]) for r in rows]
 
 
@@ -1324,110 +1188,38 @@ def _candidate_picks(
     from precis.workers import release_test_fixes
 
     ownership = release_test_fixes.ownership(store)
-    sql = f"""
-        SELECT r.ref_id, r.title, {_dscore.score_sql()} AS score,
-               {_WAIVER_SQL} AS is_waiver
-          FROM refs r
-          JOIN ref_tags st ON st.ref_id = r.ref_id
-          JOIN tags s ON s.tag_id = st.tag_id
-                     AND s.namespace = 'STATUS' AND s.value = ANY(%s)
-         WHERE r.kind = 'gripe' AND r.retired_at IS NULL
-           AND {waiver_filter}
-           AND NOT (COALESCE(({release_test_fixes.TEST_GRIPE_SQL}), FALSE)
-                    AND (%s OR r.meta->'ci'->>'sig' = ANY(%s)))
-           AND ({_WAIVER_SQL} OR COALESCE((SELECT max(tt.created_at)
-                           FROM ref_tags tt JOIN tags t ON t.tag_id = tt.tag_id
-                          WHERE tt.ref_id = r.ref_id
-                            AND ((t.namespace = 'STATUS' AND t.value = 'triaged')
-                                 OR (t.namespace IN ('OPEN', 'FLAG')
-                                     AND t.value = ANY(%s)))),
-                        r.created_at) < now() - %s * interval '1 minute')
-           AND (%s OR {_WAIVER_SQL} OR r.meta->'filed_by'->>'client' LIKE %s
-                OR r.meta->'filed_by'->>'actor' LIKE %s
-                OR (r.meta->'ci'->>'sig' IS NOT NULL
-                    AND r.meta->'filed_by'->>'principal' = %s))
-           AND EXISTS (SELECT 1 FROM ref_tags ft JOIN tags f ON f.tag_id = ft.tag_id
-                        WHERE ft.ref_id = r.ref_id AND f.namespace IN ('OPEN', 'FLAG')
-                          AND f.value = ANY(%s))
-           AND EXISTS (SELECT 1 FROM ref_tags pt JOIN tags p ON p.tag_id = pt.tag_id
-                        WHERE pt.ref_id = r.ref_id AND p.namespace IN ('OPEN', 'FLAG')
-                          AND p.value LIKE 'project:%%'
-                          AND substr(p.value, 9) = ANY(%s)) = %s
-           AND (%s OR NOT EXISTS (
-                SELECT 1 FROM chunks c WHERE c.ref_id = r.ref_id
-                  AND c.chunk_kind = 'gripe_comment' AND c.text LIKE %s))
-           AND NOT EXISTS (SELECT 1 FROM ref_tags ht JOIN tags h ON h.tag_id = ht.tag_id
-                            WHERE ht.ref_id = r.ref_id AND h.namespace IN ('OPEN', 'FLAG')
-                              AND h.value = ANY(%s))
-           -- gr759153: a moot drop the tick could not resolve stamps
-           -- meta.dispatch_cooldown_until — out of candidates until it
-           -- lapses (a malformed stamp fails open toward dispatch).
-           AND CASE
-                WHEN r.meta->>'dispatch_cooldown_until'
-                     ~ '^[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}T[0-9]{{2}}:[0-9]{{2}}(:[0-9]{{2}}([.][0-9]+)?)?Z$'
-                 AND pg_input_is_valid(r.meta->>'dispatch_cooldown_until', 'timestamptz')
-                THEN (r.meta->>'dispatch_cooldown_until')::timestamptz <= now()
-                ELSE TRUE
-           END
-           -- gr759153: a CI-signature gripe whose own chain already ended
-           -- moot, with no triage or status change since, is not re-minted.
-           AND NOT ({_CI_SIGNATURE_SQL} AND {_MOOT_SINCE_TRIAGE_SQL})
-           AND NOT EXISTS (SELECT 1 FROM links bl JOIN refs bt ON bt.ref_id = bl.dst_ref_id
-                            WHERE bl.src_ref_id = r.ref_id AND bl.relation = 'blocked-by'
-                              AND bt.retired_at IS NULL
-                              AND COALESCE((SELECT t.value FROM ref_tags rt
-                                                    JOIN tags t ON t.tag_id = rt.tag_id
-                                             WHERE rt.ref_id = bt.ref_id
-                                               AND t.namespace = 'STATUS' LIMIT 1),
-                                           'open') NOT IN {blocker_terminal_sql()})
-           -- gr761574: only work in flight holds the gripe out — a live
-           -- todo linked ``fixes`` it, or one related-to it that is a
-           -- plan root, an open ask, a hand build (a live
-           -- ``claimed-by:`` lease or STATUS:doing; fleet-wave claims
-           -- the todo, never the gripe) or a todo-factory build
-           -- (``factory:build``). A plain related-to pointer does not.
-           AND NOT EXISTS (SELECT 1 FROM links l JOIN refs t ON t.ref_id = l.src_ref_id
-                            WHERE l.dst_ref_id = r.ref_id
-                              AND t.kind = 'todo' AND t.retired_at IS NULL
-                              AND (l.relation = 'fixes'
-                                   OR (l.relation = 'related-to'
-                                       AND {_RELATED_HOLD_SQL}))
-                              AND NOT EXISTS (SELECT 1 FROM ref_tags lt
-                                                JOIN tags ls ON ls.tag_id = lt.tag_id
-                                               WHERE lt.ref_id = t.ref_id
-                                                 AND ls.namespace = 'STATUS'
-                                                 AND ls.value = ANY(%s)))
-         ORDER BY {_WAIVER_SQL} DESC, {_dscore.score_sql()} DESC,
-                  r.created_at, r.ref_id
-         LIMIT %s
-    """
     trust_all = gripe_trust(store) == TRUST_ALL
     fix_tags = list(FIX_CLASS_TAGS)
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            sql,
-            (
-                list(_DISPATCH_STATUSES),
-                ownership.pending_all,
-                sorted(ownership.pending),
-                fix_tags,
-                _MIN_AGE_MINUTES,
-                trust_all,
-                _AGENT_CLIENT_PREFIX + "%",
-                _HUMAN_ACTOR_PREFIX + "%",
-                _CI_WATCH_PRINCIPAL,
-                fix_tags,
-                sorted(_ELSEWHERE_PROJECTS),
-                not supported_projects,
-                supported_projects,
-                _PROJECT_SKIP_PREFIX + "%",
-                list(HOLD_TAGS),
-                _MOOT_PREFIX + "%",
-                _TRIAGE_PREFIX + "%",
-                sorted(TERMINAL_TODO_STATUSES),
-                limit,
-            ),
-        ).fetchall()
+        rows = todorows_queues.dispatchable_gripes(
+            conn,
+            statuses=list(_DISPATCH_STATUSES),
+            pending_all=ownership.pending_all,
+            pending_signatures=sorted(ownership.pending),
+            fix_tags=fix_tags,
+            min_age_minutes=_MIN_AGE_MINUTES,
+            trust_all=trust_all,
+            agent_client_pattern=_AGENT_CLIENT_PREFIX + "%",
+            human_actor_pattern=_HUMAN_ACTOR_PREFIX + "%",
+            ci_watch_principal=_CI_WATCH_PRINCIPAL,
+            elsewhere_projects=sorted(_ELSEWHERE_PROJECTS),
+            unsupported_projects=not supported_projects,
+            supported_projects=supported_projects,
+            project_skip_pattern=_PROJECT_SKIP_PREFIX + "%",
+            hold_tags=list(HOLD_TAGS),
+            moot_pattern=_MOOT_PREFIX + "%",
+            triage_pattern=_TRIAGE_PREFIX + "%",
+            terminal_todo_statuses=sorted(TERMINAL_TODO_STATUSES),
+            limit=limit,
+            score_sql=_dscore.score_sql(),
+            waiver_sql=_WAIVER_SQL,
+            waiver_filter_sql=waiver_filter,
+            test_gripe_sql=release_test_fixes.TEST_GRIPE_SQL,
+            ci_signature_sql=_CI_SIGNATURE_SQL,
+            moot_since_triage_sql=_MOOT_SINCE_TRIAGE_SQL,
+            terminal_sql=blocker_terminal_sql(),
+            related_hold_sql=_RELATED_HOLD_SQL,
+        )
     return [
         DispatchPick(int(r[0]), str(r[1] or ""), float(r[2]), bool(r[3])) for r in rows
     ]
@@ -1487,22 +1279,7 @@ def build_queue_supply(
             # The inventory's validation, not metadata alone: the
             # meta-carrying ancestor must be a live plan root with a
             # related-to edge to the todo its source_todo names.
-            chain_filter_sql=" AND NOT EXISTS (WITH RECURSIVE up(ref_id, parent_id) AS ("
-            "SELECT ref_id, parent_id FROM refs WHERE ref_id = r.parent_id "
-            "UNION SELECT x.ref_id, x.parent_id FROM refs x "
-            "JOIN up ON x.ref_id = up.parent_id) "
-            "SELECT 1 FROM up JOIN refs a ON a.ref_id = up.ref_id "
-            "AND a.kind = 'todo' AND a.retired_at IS NULL "
-            "AND EXISTS (SELECT 1 FROM ref_tags pt JOIN tags p "
-            "ON p.tag_id = pt.tag_id WHERE pt.ref_id = a.ref_id "
-            "AND p.namespace = 'OPEN' AND p.value = 'plan:' || a.ref_id) "
-            "AND NOT EXISTS (SELECT 1 FROM ref_tags st JOIN tags s "
-            "ON s.tag_id = st.tag_id WHERE st.ref_id = a.ref_id "
-            "AND s.namespace = 'STATUS' AND s.value = ANY(%s)) "
-            "AND EXISTS (SELECT 1 FROM links l JOIN refs g "
-            "ON g.ref_id = l.dst_ref_id "
-            "WHERE l.src_ref_id = a.ref_id AND l.relation = 'related-to' "
-            "AND g.kind = 'todo' AND a.meta->>%s = g.ref_id::text))"
+            chain_filter_sql=todorows_tree.exclude_todo_chain_ancestors_sql()
             if exclude_todo_chains
             else "",
         )
@@ -1758,12 +1535,9 @@ def _route_override(store: Store, gripe_id: int) -> bool:
     route (gr685970)."""
     with store.pool.connection() as conn:
         return (
-            conn.execute(
-                "SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
-                "WHERE rt.ref_id = %s AND t.namespace = 'OPEN' "
-                "AND t.value = %s LIMIT 1",
-                (gripe_id, ROUTE_BUILDER_TAG),
-            ).fetchone()
+            todorows_tags.open_value_marker(
+                conn, ref_id=gripe_id, value=ROUTE_BUILDER_TAG
+            )
             is not None
         )
 
@@ -1902,19 +1676,12 @@ def _append_comment(
     with store.tx() as conn:
         if once_prefix is not None:
             # Serialize the check and append so overlapping ticks also converge.
-            conn.execute(
-                "SELECT ref_id FROM refs WHERE ref_id = %s FOR UPDATE", (gripe_id,)
-            )
-            if conn.execute(
-                "SELECT 1 FROM chunks WHERE ref_id = %s "
-                "AND chunk_kind = 'gripe_comment' AND text LIKE %s LIMIT 1",
-                (gripe_id, once_prefix + "%"),
-            ).fetchone():
+            todorows_locks.lock_record(conn, ref_id=gripe_id)
+            if todorows_body.gripe_comment_marker(
+                conn, ref_id=gripe_id, pattern=once_prefix + "%"
+            ):
                 return
-        ords = conn.execute(
-            "SELECT coalesce(max(ord), -1) + 1 FROM chunks WHERE ref_id = %s",
-            (gripe_id,),
-        ).fetchone()
+        ords = todorows_body.next_zero_based_ord(conn, ref_id=gripe_id)
         store.chunks.insert_chunks(
             gripe_id,
             [
@@ -1952,11 +1719,9 @@ def _record_mint_failure(store: Store, gripe_id: int, exc: Exception) -> list[st
     ``dispatch: mint failed:`` comment text on the gripe, oldest first."""
     _append_comment(store, gripe_id, f"{_MINT_FAIL_PREFIX} {exc}")
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            "SELECT text FROM chunks WHERE ref_id = %s "
-            "AND chunk_kind = 'gripe_comment' AND text LIKE %s ORDER BY ord",
-            (gripe_id, _MINT_FAIL_PREFIX + "%"),
-        ).fetchall()
+        rows = todorows_body.ordered_matching_gripe_comments(
+            conn, ref_id=gripe_id, pattern=_MINT_FAIL_PREFIX + "%"
+        )
     return [str(r[0]) for r in rows]
 
 
