@@ -2243,6 +2243,38 @@ SUPERSEDES_OMITTED = "a supersedes edge whose other end the copy left out"
 SUPERSEDES_COLLAPSED = "the copy collapsed duplicate supersedes edges"
 
 
+def _score_cluster_left(
+    inputs: Inputs,
+    call: Call,
+    old: Any,
+    new: Any,
+    content: Content,
+    conn: Connection[Any],
+) -> str | None:
+    """A closed gripe's factory cluster tag stayed on the old tables.
+
+    Cluster tags were re-added on open items only, so a done or wontfix
+    gripe loses the factory multiplier on core. Expected when the score
+    differs by exactly that multiplier and the old tag explains it.
+    """
+    if old is None or new is None or old[0] is None or new[0] is None:
+        return None
+    id = call["ref_id"]
+    if not math.isclose(
+        float(old[0]), float(new[0]) * dispatch_score.FACTORY_MULT, rel_tol=1e-9
+    ):
+        return None
+    row = read.records(content, [id]).get(id)
+    if row is None or any(t in row.tags for t in dispatch_score.FACTORY_TAGS):
+        return None
+    rows = _old_tag_rows(conn, [id])
+    closed = _closed_gripes(conn, [id])
+    for tag in dispatch_score.FACTORY_TAGS:
+        if any(r[1] == "OPEN" and r[2] == tag and not r[3] for r in rows):
+            return _why_only_old(id, tag, rows, closed)
+    return None
+
+
 def _score_supersedes(
     inputs: Inputs,
     call: Call,
@@ -2295,7 +2327,7 @@ CHECKS["data.record_score"] = Check(
     _score_calls,
     _old_score,
     _new_score,
-    _either(_score_age_moved, _changed_on_core, _score_supersedes),
+    _either(_score_age_moved, _changed_on_core, _score_supersedes, _score_cluster_left),
     _score_equal,
 )
 
@@ -2431,6 +2463,11 @@ def _load_new(content: Content, call: Call) -> dict[int, Any]:
         )
 
 
+JOB_LEFT_OUT = "a job ref the copy left out of core, with its open tags"
+ATTEMPT_STATE = "the attempt count moved to the factory.attempt state key"
+CHILD_FAILED_PLAIN = "child-failed is a plain tag on core; the run is not kept"
+
+
 def _load_reasons(
     inputs: Inputs,
     call: Call,
@@ -2530,12 +2567,35 @@ def _load_reasons(
                     )
                     if before[key][name] == after[key][name + "unnamed"]
                 }
+                if before["kind"] == "job" and id not in rows:
+                    # Old job refs were left out of core: their tags with them.
+                    reasons.add(JOB_LEFT_OUT)
+                    continue
                 for tag in before[key].keys() | after[key].keys():
                     if before[key].get(tag) == after[key].get(tag):
                         continue
                     if tag in renamed or tag in {t + "unnamed" for t in renamed}:
                         reasons.add(UNNAMED)
                         continue
+                    attempts = [t for t in after[key] if t.startswith("attempt:")]
+                    if tag.startswith("attempt:") and tag in before[key]:
+                        if tag in after[key]:
+                            # Same count; the time is the state's, not the tag's.
+                            reasons.add(ATTEMPT_STATE)
+                            continue
+                        if attempts:
+                            return None
+                    if tag.startswith("child-failed:") and (
+                        (tag == plan_tick.CORE_CHILD_FAILED and tag not in before[key])
+                        or (
+                            tag not in after[key]
+                            and plan_tick.CORE_CHILD_FAILED in after[key]
+                        )
+                    ):
+                        if any(t.startswith("child-failed:") for t in before[key]):
+                            reasons.add(CHILD_FAILED_PLAIN)
+                            continue
+                        return None
                     reason = (
                         _why_only_old(id, tag, old_tags, closed_gripes)
                         if tag not in after[key]

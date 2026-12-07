@@ -1753,6 +1753,10 @@ def _load(store: Any, roots: list[int] | None = None) -> _Plan:
     return _Plan(roots=roots, nodes=nodes, blockers=blockers)
 
 
+#: The node-model name of core's plain ``child-failed`` tag: the old prefix
+#: with no run, so every ``child-failed:`` test in the tick still matches.
+CORE_CHILD_FAILED = "child-failed:"
+
 # Every job metadata key consumed by this tick, including placement helpers
 # and run_quality.mint_review. Keep the comparison scoped to this contract.
 PLAN_JOB_META_KEYS = frozenset(
@@ -1898,9 +1902,26 @@ def _load_core(store: Any, roots: list[int] | None) -> _Plan:
         } | job_records.keys()
         for tagging in content.tags(sorted(tag_ids)):
             if not todocore_tags.closed(tagging.name):
+                # Core writes child-failed plain, without the run; the tick
+                # matches the old ``child-failed:`` prefix.
+                name = (
+                    CORE_CHILD_FAILED
+                    if tagging.name == "child-failed"
+                    else tagging.name
+                )
                 targets = job_records.get(tagging.record, [tagging.record])
                 for id in targets:
-                    nodes[id].open_tags[tagging.name] = tagging.set_at
+                    nodes[id].open_tags[name] = tagging.set_at
+        # Burned attempts are the factory.attempt state key on core; the
+        # tick reads them as the old ``attempt:<n>`` tag (_attempt_tag).
+        for root in roots:
+            for row, _ in subtrees[root]:
+                burned = todocore_read.attempt(row)
+                node = nodes.get(row.id)
+                if burned and node is not None and node.kind == "todo":
+                    node.open_tags.setdefault(
+                        f"attempt:{burned}", todocore_read.updated_at(row)
+                    )
         link_rows = todocore_links.blocker_asks(content, sorted(nodes), land=True)
     for node in nodes.values():
         if node.parent_id is not None and node.parent_id in nodes:

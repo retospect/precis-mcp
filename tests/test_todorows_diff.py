@@ -654,3 +654,31 @@ def test_score_supersedes_differences_from_the_copy_are_named(
     assert run(inverse, [10], 16.0, 33.0) is None
     # So does a core edge the old data does not explain.
     assert run(inverse, [10, 12], 16.0, 48.0) is None
+
+
+def test_score_cluster_tag_left_on_a_closed_gripe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import Mock
+
+    conn: Any = None
+    inputs = check.Inputs(copied_at=datetime(2026, 12, 6, tzinfo=UTC))
+    content: Any = Mock()
+    content.get.return_value = [SimpleNamespace(id=1, tags=["STATUS:done"])]
+    rows = [(1, "OPEN", "cluster:dark-factory", False)]
+    monkeypatch.setattr(check, "_old_tag_rows", lambda c, ids: rows)
+    monkeypatch.setattr(check, "_closed_gripes", lambda c, ids: {1})
+    call = {"ref_id": 1}
+    assert (
+        check._score_cluster_left(inputs, call, (3.0,), (1.0,), content, conn)
+        == "a cluster tag on a done or wontfix gripe, left on the old tables"
+    )
+    # Any other ratio is not the factory multiplier.
+    assert (
+        check._score_cluster_left(inputs, call, (2.0,), (1.0,), content, conn) is None
+    )
+    # An open gripe keeps its cluster tag on core: unexpected.
+    monkeypatch.setattr(check, "_closed_gripes", lambda c, ids: set())
+    assert (
+        check._score_cluster_left(inputs, call, (3.0,), (1.0,), content, conn) is None
+    )

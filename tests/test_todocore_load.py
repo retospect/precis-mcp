@@ -509,3 +509,76 @@ def test_load_check_samples_roots_together_and_refuses_bad_sample() -> None:
                 AT.isoformat(),
             ]
         )
+
+
+def test_core_load_shows_attempt_state_and_plain_child_failed_in_tick_form(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn, content = Mock(), Mock(spec=Content)
+    monkeypatch.setattr(read, "on_core", lambda kind: True)
+    monkeypatch.setattr(read, "reader", lambda c: content)
+    root = _record(1, tags=["plan-root"], state={read.ATTEMPT_KEY: 2})
+    child = _record(2, 1)
+    monkeypatch.setattr(plan, "subtree", lambda c, id: [(root, 0), (child, 1)])
+    monkeypatch.setattr(jobapi, "runs", _runs())
+    content.tags.return_value = [
+        Tagging(2, "child-failed", "child-failed", AT, "worker", None)
+    ]
+    monkeypatch.setattr(tick.todocore_links, "blocker_asks", lambda *a, **kw: [])
+    loaded = tick._load(_store(conn), roots=[1])
+    assert tick._attempt_tag(loaded.nodes[1]) == 2
+    assert tick._attempt_tag(loaded.nodes[2]) == 0
+    assert loaded.nodes[2].open_tags == {tick.CORE_CHILD_FAILED: AT}
+
+
+def _load_reason(old_tags: dict[str, Any], new_tags: dict[str, Any], kind: str) -> Any:
+    def plan_of(tags: dict[str, Any]) -> dict[int, Any]:
+        node: dict[str, Any] = {
+            "kind": kind,
+            "parent": None,
+            "title": "",
+            "status": "open",
+            "prio": None,
+            "depth": 0,
+            "root": 1,
+            "created_at": AT,
+            "open_tags": tags,
+            "children": [],
+            "meta": {},
+        }
+        return {1: {"nodes": {1: node}, "blockers": {}}}
+
+    content = Mock(spec=Content)
+    content.get.return_value = [] if kind == "job" else [_record(1)]
+    with (
+        patch.object(check, "_old_tag_rows", lambda conn, ids: []),
+        patch.object(check, "_closed_gripes", lambda conn, ids: set()),
+        patch.object(check.queues, "live_plan_tag_values", lambda conn: []),
+    ):
+        return check._load_reasons(
+            check.Inputs(copied_at=AT + timedelta(days=1)),
+            {"roots": [1], "old_candidates": [1], "core_candidates": [1]},
+            plan_of(old_tags),
+            plan_of(new_tags),
+            content,
+            Mock(),
+        )
+
+
+def test_load_reasons_for_job_tags_attempt_state_and_plain_child_failed() -> None:
+    later = AT + timedelta(hours=1)
+    assert _load_reason({"reaped:dead": AT}, {}, "job") == check.JOB_LEFT_OUT
+    assert (
+        _load_reason({"attempt:2": AT}, {"attempt:2": later}, "todo")
+        == check.ATTEMPT_STATE
+    )
+    # A different count is a real difference, not a cut tag.
+    assert _load_reason({"attempt:2": AT}, {"attempt:3": AT}, "todo") is None
+    assert (
+        _load_reason({"child-failed:77": AT}, {tick.CORE_CHILD_FAILED: AT}, "todo")
+        == check.CHILD_FAILED_PLAIN
+    )
+    # Plain child-failed on core with nothing on old is a real difference.
+    assert _load_reason({}, {tick.CORE_CHILD_FAILED: AT}, "todo") is None
+    # Not backfilled on copied todos: the copy cut it.
+    assert _load_reason({"child-failed:77": AT}, {}, "todo") == "a tag the copy cut"
