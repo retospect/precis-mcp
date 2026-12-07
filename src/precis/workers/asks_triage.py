@@ -160,6 +160,7 @@ from precis.errors import BadInput, NotFound
 from precis.store.revision_context import RevisionContext, revision_context
 from precis.store.types import Tag
 from precis.todo import TERMINAL_TODO_STATUSES, asks_view, blocker_terminal_sql, guards
+from precis.todocore import read as todocore_read
 from precis.todorows import body as bodyrow
 from precis.todorows import data as datarow
 from precis.todorows import locks as lockrow
@@ -272,6 +273,13 @@ def asks_triage_enabled(
 
 def _parent(store: Store, ref_id: int) -> tuple[int, str] | None:
     with store.pool.connection() as conn:
+        if todocore_read.on_core("todo"):
+            content = todocore_read.reader(conn)
+            child = todocore_read.records(content, [ref_id]).get(ref_id)
+            if child is None or child.parent is None:
+                return None
+            parent = todocore_read.live(content, [child.parent]).get(child.parent)
+            return None if parent is None else (parent.id, str(parent.title))
         row = treerow.live_parent_identity(conn, ref_id=ref_id)
     if row is None:
         return None

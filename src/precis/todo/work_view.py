@@ -66,6 +66,7 @@ from precis.store._secret_scope import secret_fence
 from precis.todo import views, work_gripes, work_quest
 from precis.todo.blocked import open_blocked_by
 from precis.todo.work_gripes import GripeBlock
+from precis.todocore import read as todocore_read
 from precis.todorows import body as todorow_body
 from precis.todorows import identity as todorow_identity
 from precis.todorows import tags as todorow_tags
@@ -607,6 +608,9 @@ def _prios_for(store: Store, ref_ids: list[int]) -> dict[int, int | None]:
     if not ref_ids:
         return {}
     with store.pool.connection() as conn:
+        if todocore_read.on_core("todo"):
+            records = todocore_read.records(todocore_read.reader(conn), ref_ids)
+            return {id: todocore_read.priority(row) for id, row in records.items()}
         rows = todorow_identity.priorities_of(
             conn,
             refs_visibility_sql=secret_fence("refs", path="work_view"),
@@ -1427,7 +1431,12 @@ def render_tree_ring(store: Store, ref_id: int) -> str:
         )
         siblings: list[tuple[Any, ...]] = []
         parent: tuple[Any, ...] | None = None
-        if focus.parent_id is not None:
+        if focus.parent_id is not None and todocore_read.on_core("todo"):
+            found = todocore_read.live(
+                todocore_read.reader(conn), [focus.parent_id]
+            ).get(focus.parent_id)
+            parent = None if found is None else (found.id, found.title)
+        elif focus.parent_id is not None:
             parent = todorow_identity.live_title_of(
                 conn,
                 refs_visibility_sql=secret_fence("refs", path="work_view"),

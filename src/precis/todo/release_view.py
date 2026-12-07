@@ -44,6 +44,7 @@ from precis.response import Response
 from precis.store._secret_scope import secret_fence
 from precis.todo import TERMINAL_TODO_STATUSES, views
 from precis.todo.blocked import open_blocked_by
+from precis.todocore import read as todocore_read
 from precis.todorows import identity as todorow_identity
 from precis.todorows import queues as todorow_queues
 from precis.utils import handle_registry
@@ -167,6 +168,22 @@ def _todo_rows(store: Store, ref_ids: list[int]) -> dict[int, dict[str, Any]]:
     if not ref_ids:
         return {}
     with store.pool.connection() as conn:
+        if todocore_read.on_core("todo"):
+            records = todocore_read.live(
+                todocore_read.reader(conn), ref_ids, types=["todo"]
+            )
+            return {
+                id: {
+                    "id": id,
+                    "parent_id": row.parent,
+                    "kind": row.type,
+                    "title": row.title or "",
+                    "meta": todocore_read.meta(row),
+                    "created_at": row.created_at,
+                    "updated_at": todocore_read.updated_at(row),
+                }
+                for id, row in records.items()
+            }
         rows = todorow_identity.live_todo_records(
             conn,
             refs_visibility_sql=secret_fence("refs", path="release_view"),

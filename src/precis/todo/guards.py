@@ -52,6 +52,7 @@ from precis.jobrows.history import planning as jobrow_history
 from precis.mcpd.verbcall import render_verb
 from precis.store._todo_sql import todo_root_sql
 from precis.store.types import Tag
+from precis.todocore import read as todocore_read
 from precis.todorows import activity as todorow_activity
 from precis.todorows import data as todorow_data
 from precis.todorows import identity as todorow_identity
@@ -649,8 +650,13 @@ def check_ask_blocks_target(
             next="name the slice that waits on the answer, or 'nothing'",
         )
     with store.pool.connection() as conn:
-        row = todorow_identity.kind_and_retired(conn, ref_id=blocks_id)
-    if row is None or row[0] != "todo" or row[1] is not None:
+        if todocore_read.on_core("todo"):
+            content = todocore_read.reader(conn)
+            live = blocks_id in todocore_read.live(content, [blocks_id], types=["todo"])
+        else:
+            row = todorow_identity.kind_and_retired(conn, ref_id=blocks_id)
+            live = row is not None and row[0] == "todo" and row[1] is None
+    if not live:
         raise NotFound(
             f"meta.ask.blocks=td{blocks_id}: no live todo with that id",
             next="name a live slice ('td<id>') or 'nothing'",

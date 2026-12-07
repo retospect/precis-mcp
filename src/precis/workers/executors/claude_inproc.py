@@ -45,6 +45,7 @@ from precis.jobrows import held as jobrow_held
 from precis.jobrows import lease as jobrow_lease
 from precis.liveness import drain_requested
 from precis.quest import review_guard
+from precis.todocore import read as todocore_read
 from precis.todorows import activity as todorow_activity
 from precis.todorows import body as todorow_body
 from precis.todorows import data as todorow_data
@@ -1687,12 +1688,18 @@ def _mint_auto_decompose(
     # (COALESCE(prio, 5), _common.py::claim_executor_jobs, ASC = lower-first)
     # and queues behind every more-urgent prio<5 job, defeating the point of
     # an urgent auto-recovery.
-    parent_prio_row = todorow_identity.priority(conn, ref_id=parent_ref_id)
-    parent_prio = (
-        int(parent_prio_row[0])
-        if parent_prio_row and parent_prio_row[0] is not None
-        else None
-    )
+    if todocore_read.on_core("todo"):
+        found = todocore_read.records(todocore_read.reader(conn), [parent_ref_id]).get(
+            parent_ref_id
+        )
+        parent_prio = None if found is None else todocore_read.priority(found)
+    else:
+        parent_prio_row = todorow_identity.priority(conn, ref_id=parent_ref_id)
+        parent_prio = (
+            int(parent_prio_row[0])
+            if parent_prio_row and parent_prio_row[0] is not None
+            else None
+        )
 
     child = mint_background_job(
         store,

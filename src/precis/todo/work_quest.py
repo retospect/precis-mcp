@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from precis.jobrows.live import planning as jobrow_live
 from precis.store._secret_scope import link_fence, secret_fence, secret_fence_for
+from precis.todocore import read as todocore_read
 from precis.todorows import identity as todorow_identity
 from precis.todorows import tree as todorow_tree
 from precis.workers.job_describe import (
@@ -157,8 +158,16 @@ def _resolve(
         for meta in jobs.values()
         if (qid := quest_id_from_meta(meta, structure_quests)) is not None
     }
-    live_meta_quests = (
-        {
+    if not meta_qids:
+        live_meta_quests: set[int] = set()
+    elif todocore_read.on_core("quest"):
+        live_meta_quests = set(
+            todocore_read.live(
+                todocore_read.reader(conn), sorted(meta_qids), types=["quest"]
+            )
+        )
+    else:
+        live_meta_quests = {
             int(r[0])
             for r in todorow_identity.live_quest_ids(
                 conn,
@@ -166,9 +175,6 @@ def _resolve(
                 ref_ids=sorted(meta_qids),
             )
         }
-        if meta_qids
-        else set()
-    )
     for jid, meta in jobs.items():
         resolved: int | None = None
         for _depth, anc in sorted(chain.get(jid, [])):

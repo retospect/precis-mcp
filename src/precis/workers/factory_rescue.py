@@ -78,6 +78,7 @@ from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
 from precis.todo import BLOCKER_TERMINAL_STATUSES, TERMINAL_TODO_STATUSES
 from precis.todo.guards import check_ask_meta
 from precis.todo.views import _fetch_subtree
+from precis.todocore import read as todocore_read
 from precis.todorows import activity as todorows_activity
 from precis.todorows import body as todorows_body
 from precis.todorows import data as todorows_data
@@ -688,8 +689,13 @@ def _ancestor_ids(conn: Any, ref_id: int) -> list[int]:
     ancestors: list[int] = []
     seen = {ref_id}
     cur = ref_id
+    content = todocore_read.reader(conn) if todocore_read.on_core("todo") else None
     for _ in range(12):
-        row = todorows_identity.parent_id(conn, ref_id=cur)
+        if content is not None:
+            found = todocore_read.records(content, [cur]).get(cur)
+            row = None if found is None else (found.parent,)
+        else:
+            row = todorows_identity.parent_id(conn, ref_id=cur)
         if row is None or row[0] is None or int(row[0]) in seen:
             break
         cur = int(row[0])

@@ -19,6 +19,9 @@ from datetime import datetime
 from typing import Any
 
 from mcp_dispatch_pg import Content, Record
+from psycopg import Connection
+
+from precis import jobapi
 
 #: Old metadata keys the copy moved to state, with their state key.
 STATE_KEYS: dict[str, str] = {
@@ -61,6 +64,20 @@ STATE_KEYS: dict[str, str] = {
 }
 
 _PRIO = "PRIO:"
+
+
+def on_core(kind: str) -> bool:
+    """Whether reads of ``kind`` go to core: the runtime's kind switch."""
+    from precis.content import core_kind_for
+
+    return core_kind_for(kind) is not None
+
+
+def reader(connection: Connection[Any]) -> Content:
+    """Content on the caller's connection for factory reads: worker actor, no viewer."""
+    from precis.content import bind
+
+    return bind(connection, actor=jobapi.WORKER_ACTOR)
 
 
 def records(content: Content, ids: Iterable[int]) -> dict[int, Record]:

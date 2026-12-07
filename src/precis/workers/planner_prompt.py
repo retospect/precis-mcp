@@ -48,6 +48,7 @@ from typing import TYPE_CHECKING, Any
 
 from precis.jobrows.history import planning as job_history_planning
 from precis.mcpd.verbcall import render_verb
+from precis.todocore import read as todocore_read
 from precis.todorows import body as bodyrow
 from precis.todorows import data as datarow
 from precis.todorows import identity as identityrow
@@ -1542,7 +1543,13 @@ def _load_ref_body(store: Store, ref_id: int) -> str:
     (``_NON_BODY_CHUNK_KINDS``).
     """
     with store.pool.connection() as conn:
-        title_row = identityrow.title(conn, ref_id=ref_id)
+        if todocore_read.on_core("todo"):
+            found = todocore_read.records(todocore_read.reader(conn), [ref_id]).get(
+                ref_id
+            )
+            title_row = None if found is None else (found.title,)
+        else:
+            title_row = identityrow.title(conn, ref_id=ref_id)
         chunk_rows = bodyrow.ordered_texts_excluding_kinds(
             conn, ref_id=ref_id, excluded_kinds=list(_NON_BODY_CHUNK_KINDS)
         )
