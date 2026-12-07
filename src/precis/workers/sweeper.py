@@ -543,8 +543,11 @@ def _gc_transcripts(store: Store) -> int:
     separate knob; stripped in the same UPDATE as ``transcript`` so a job
     never carries one without the other past the window.
 
-    Two cheap UPDATEs on the same clock; returns the combined row count
-    reaped."""
+    Core review digests use Content's data merge on the same retention clock.
+    Returns the combined number of records reaped.
+    """
+    from precis.content import bind, core_kind_for
+
     days = _transcript_retention_days()
     with store.pool.connection() as conn:
         if jobapi.on_run():
@@ -553,12 +556,45 @@ def _gc_transcripts(store: Store) -> int:
                 before=datetime.now(UTC) - max(timedelta(days=days), timedelta(days=1)),
                 actor=jobapi.WORKER_ACTOR,
             )
-            conn.commit()
-            return reaped
-        cur = jobrow_keys.drop_old_transcripts(conn, age=f"{days} days")
-        reaped = cur or 0
-        cur2 = jobrow_keys.drop_old_assembled_context(conn, age=f"{days} days")
-        reaped += cur2 or 0
+        else:
+            cur = jobrow_keys.drop_old_transcripts(conn, age=f"{days} days")
+            reaped = cur or 0
+            cur2 = jobrow_keys.drop_old_assembled_context(conn, age=f"{days} days")
+            reaped += cur2 or 0
+        if core_kind_for("memory"):
+            from precis.workers.deep_review import DEEP_REVIEW
+            from precis.workers.structural import STRUCTURAL
+
+            content = bind(conn, actor=jobapi.WORKER_ACTOR)
+            cutoff = datetime.now(UTC) - timedelta(days=days)
+            limit = 100
+            for reviewer in (STRUCTURAL, DEEP_REVIEW):
+                offset = 0
+                while True:
+                    rows = content.find(
+                        types="memory",
+                        tags=[reviewer.digest_tag],
+                        until=cutoff,
+                        limit=limit,
+                        offset=offset,
+                    )
+                    assert isinstance(rows, list)
+                    for row in rows:
+                        if isinstance(row.data, dict) and (
+                            "assembled_context" in row.data
+                            or "assembled_context_at" in row.data
+                        ):
+                            content.edit(
+                                row.id,
+                                data={
+                                    "assembled_context": None,
+                                    "assembled_context_at": None,
+                                },
+                            )
+                            reaped += 1
+                    if len(rows) < limit:
+                        break
+                    offset += limit
         conn.commit()
         return reaped
 

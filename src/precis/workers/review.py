@@ -68,6 +68,7 @@ from precis.utils.prompt import (
     assemble,
     persist_assembled_context,
 )
+from precis.utils.prompt.capture import assembled_context_meta
 from precis.workers.envelope import DENY_VERBS_ENV
 from precis.workers.runner import BatchResult
 
@@ -401,8 +402,21 @@ def run_review_pass(reviewer: Reviewer, store: Store) -> BatchResult:
             reviewer.name,
             _tool_starved_evidence(res),
         )
+    from precis.content import core_kind_for
+
+    core_memory = core_kind_for("memory")
+    capture_meta: dict[str, Any] = {}
+    if core_memory:
+        try:
+            capture_meta = assembled_context_meta(blocks)
+        except Exception:
+            log.exception(
+                "review[%s]: failed to capture assembled context", reviewer.name
+            )
     try:
-        digest_id = _write_digest(store, reviewer, res.text, res.cost_usd)
+        digest_id = _write_digest(
+            store, reviewer, res.text, res.cost_usd, meta=capture_meta
+        )
     except BadInput as e:
         # The model's stdout was transcript debris or a one-liner, not a
         # review — refuse to store it as a digest. Same shape as a dispatch
@@ -415,7 +429,8 @@ def run_review_pass(reviewer: Reviewer, store: Store) -> BatchResult:
     # ``meta.transcript`` output capture on a plan_tick job ref — reviewers
     # mint no job ref, so the digest memory itself is the closest per-run
     # artifact to attach it to. Never-fatal internally.
-    persist_assembled_context(store, digest_id, blocks)
+    if not core_memory:
+        persist_assembled_context(store, digest_id, blocks)
     # A real digest landed — clear any empty-pass / tool-starved alert this
     # reviewer left open, and retire its live failure markers: the cooldown
     # they backed off is over and the marker is dead state.
@@ -948,6 +963,8 @@ def _write_digest(
     reviewer: Reviewer,
     body: str,
     cost_usd: float | None,
+    *,
+    meta: dict[str, Any] | None = None,
 ) -> int:
     """Insert the digest as a ``kind='memory'`` ref and return its id.
 
@@ -973,7 +990,8 @@ def _write_digest(
     if refusal is not None:
         raise BadInput(f"{reviewer.name} digest refused: {refusal}")
     today = datetime.now(UTC).date().isoformat()
-    meta: dict[str, Any] = {
+    meta = {
+        **(meta or {}),
         f"{reviewer.meta_prefix}date": today,
         f"{reviewer.meta_prefix}cost_usd": cost_usd,
     }
