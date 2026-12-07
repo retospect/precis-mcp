@@ -621,6 +621,46 @@ def test_gripe_note_and_cooldown_are_gripe_gated(
     assert gripe.data[gripe_dispatch.DISPATCH_COOLDOWN_META] == until
 
 
+def test_verified_moot_resolves_the_gripe_and_skips_the_alert_on_core(
+    tick_core: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from precis.plans.nodes import MOOT_TAG
+    from precis.workers.job_types import land_slice
+
+    env = tick_core
+    row = env.core.put("todo", title="triage", tags=["STATUS:done", MOOT_TAG])
+    node = _node(row.id)
+    node.status = "done"
+    node.meta = {"generate": {"role": "triage", "from": "gr9"}}
+    node.open_tags[MOOT_TAG] = env.now
+    plan = tick._Plan([node.id], {node.id: node}, {})
+    sha = "f628e681f"
+    monkeypatch.setattr(
+        plan,
+        "jobs",
+        lambda n: [
+            SimpleNamespace(meta={tick.MOOT_VERIFIED_KEY: {"sha": sha, "line": "x"}})
+        ],
+    )
+    monkeypatch.setattr(tick, "_plan_gripe", lambda store, root: 9)
+    notified: list[tuple[int, str]] = []
+
+    def notify(store: Any, gid: int, s: str, subject: str, todo: int) -> str:
+        notified.append((gid, s))
+        return "stamped"
+
+    monkeypatch.setattr(land_slice, "_notify_gripe", notify)
+    monkeypatch.setattr(
+        tick, "raise_alert", Mock(side_effect=AssertionError("alert on core"))
+    )
+    result = tick.PassResult(dry_run=False)
+    tick._step_moot(env.store, plan, tick._Writer(env.store, False), result)
+    assert notified == [(9, sha)]
+    assert "stamped" in result.notes
+    assert any("moot alert: not on core yet, skipped" in n for n in result.notes)
+    assert MOOT_TAG not in row.tags
+
+
 def test_hold_and_deploy_log_never_use_old_content(tick_core: Any) -> None:
     env = tick_core
     row = env.core.put("todo", title="task")

@@ -60,18 +60,38 @@ def test_job_score_write_refuses_before_mutating_a_core_record(tick_core: Any) -
     assert job.meta == {"dispatch_score": 100}
 
 
-def test_source_free_build_preflight_does_not_refuse(tick_core: Any) -> None:
+def test_core_dispatch_holds_a_build_behind_its_source_gripe(
+    tick_core: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A gripe-fix build reads its source holds on core, as the claim does."""
+    from precis.workers.executors import _common
+
     env = tick_core
-    root = env.core.put("todo", tags=["plan-root"])
-    task = env.core.put("todo", parent=root.id)
-    env.core.links.return_value = []
-    tick._core_source_hold_read(env.core, [task.id])
-    root.data[tick.SOURCE_TODO_KEY] = str(task.id)
-    # Metadata alone did not establish a source chain in the old query.
-    tick._core_source_hold_read(env.core, [task.id])
-    env.core.links.return_value = [SimpleNamespace(src=root.id, dst=task.id)]
-    with pytest.raises(RuntimeError, match="source-hold readers"):
-        tick._core_source_hold_read(env.core, [task.id])
+    row = env.core.put("todo", title="build", tags=["STATUS:open"])
+    node = _node(row.id)
+    plan = tick._Plan([node.id], {node.id: node}, {})
+    read: list[list[int]] = []
+
+    def holds(conn: Any, ids: list[int]) -> dict[int, str]:
+        read.append(list(ids))
+        return {row.id: "source gripe gr9 is blocked-by td8 (open)"}
+
+    mint = Mock(side_effect=AssertionError("a held build must not mint"))
+    monkeypatch.setattr(_common, "source_holds", holds)
+    monkeypatch.setattr(tick, "_resolve_op", lambda n: (tick.DEFAULT_OP, {}))
+    monkeypatch.setattr(tick, "_dispatchable", lambda plan, n: True)
+    monkeypatch.setattr(tick, "_excluded", lambda plan, n: False)
+    monkeypatch.setattr(tick, "_started_slices", lambda *args, **kwargs: {})
+    monkeypatch.setattr(tick, "_awaits_brief", lambda *args: None)
+    monkeypatch.setattr(tick, "_reland_params", lambda *args: None)
+    monkeypatch.setattr(tick, "_mint_job", mint)
+    monkeypatch.setattr(tick._lanes, "deny_paths_for", lambda store: ())
+    monkeypatch.setattr(tick._governs, "governed_skill_paths", lambda: ())
+    result = tick.PassResult(dry_run=False)
+    tick._step_dispatch(plan, tick._Writer(env.store, False), result, (), now=env.now)
+    assert read == [[row.id]]
+    assert "source gripe gr9" in result.dispatch_holds[row.id]
+    mint.assert_not_called()
 
 
 def test_core_todo_refuses_old_job_refs_before_any_access(

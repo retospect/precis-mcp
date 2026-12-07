@@ -7742,10 +7742,6 @@ def _step_moot(store: Any, plan: _Plan, w: _Writer, res: PassResult) -> None:
                     w.stamp_meta(n, {MOOT_STAMP_KEY: 0})
                     fails = 0
                 try:
-                    if todocore_read.on_core("gripe"):
-                        raise RuntimeError(
-                            "_notify_gripe: resolution is not on core yet"
-                        )
                     res.notes.append(
                         _land_slice._notify_gripe(
                             store, gid, sha, str(mv_line or n.title)[:200], n.id
@@ -7805,8 +7801,6 @@ def _step_moot(store: Any, plan: _Plan, w: _Writer, res: PassResult) -> None:
             # not retried — the plan is gone from the candidates. Kept
             # for parity; the task path stamps before its root close.
             try:
-                if todocore_read.on_core("gripe"):
-                    raise RuntimeError("_notify_gripe: resolution is not on core yet")
                 res.notes.append(
                     _land_slice._notify_gripe(
                         store, gid, sha, str(mv_line or n.title)[:200], n.id
@@ -7823,7 +7817,11 @@ def _step_moot(store: Any, plan: _Plan, w: _Writer, res: PassResult) -> None:
         w.remove_tags(n, [MOOT_TAG])
         root = plan.nodes.get(n.root)
         if todocore_read.on_core("todo"):
-            raise RuntimeError("_step_moot: alert writes are not on core yet")
+            # Alerts have no core writer. The plan close and gripe stamp
+            # above are already committed: raising here would fail the
+            # pass after them, so the info alert is skipped with a note.
+            res.notes.append(f"plan td{n.root} moot alert: not on core yet, skipped")
+            continue
         raise_alert(
             store,
             source=NAME,
@@ -12658,43 +12656,6 @@ def _node_deny_paths(store: Any, plan: _Plan, n: _Node) -> tuple[str, ...]:
     return _lanes.deny_paths_for(store)
 
 
-def _core_source_hold_read(content: Content, ids: list[int]) -> None:
-    """Allow source-free builds; source-chain proof still needs its reader.
-
-    The old read walks every ancestor, including retired ones. Follow raw
-    parent ids without a depth cap so this preflight cannot overlook a
-    source beyond the loaded plan or behind a retired ancestor.
-    """
-    rows = {}
-    pending = set(ids)
-    while pending:
-        found = todocore_read.records(content, pending)
-        rows.update(found)
-        pending = {
-            row.parent for row in found.values() if row.parent is not None
-        } - rows.keys()
-    edges = content.links(list(rows), types="related-to") if rows else []
-    ends = todocore_read.records(
-        content, [edge.dst for edge in edges if edge.dst is not None]
-    )
-    for row in rows.values():
-        source = todocore_read.text(row, SOURCE_TODO_KEY)
-        if (
-            row.type == "todo"
-            and row.retired_at is None
-            and todocore_plan.is_root(row)
-            and todocore_status.status(row) not in {"done", "won't-do"}
-            and source is not None
-            and re.fullmatch(r"[0-9]{1,15}", source)
-            and any(edge.src == row.id and edge.dst == int(source) for edge in edges)
-            and int(source) in ends
-            and ends[int(source)].type == "todo"
-        ):
-            raise RuntimeError("_step_dispatch: source-hold readers are not on core")
-    if any(row.type == "gripe" and row.retired_at is None for row in ends.values()):
-        raise RuntimeError("_step_dispatch: source-hold readers are not on core")
-
-
 def _step_dispatch(
     plan: _Plan,
     w: _Writer,
@@ -12721,11 +12682,10 @@ def _step_dispatch(
     build_ids = [n.id for n in waiting if _resolve_op(n)[0] == DEFAULT_OP]
     source_holds = {}
     if build_ids:
+        # Both layouts: the source readers choose their own todo and gripe
+        # gates (executors._common.source_gripe_holds / source_todo_holds).
         with w.store.pool.connection() as conn:
-            if todocore_read.on_core("todo"):
-                _core_source_hold_read(todocore_read.reader(conn), build_ids)
-            else:
-                source_holds = _read_source_holds(conn, build_ids)
+            source_holds = _read_source_holds(conn, build_ids)
     # File overlap remains a claim-time hold. Minting behind a source
     # (gripe or todo) hold, by contrast, would leave a job waiting
     # indefinitely.
