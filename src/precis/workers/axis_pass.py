@@ -830,6 +830,8 @@ def _claim_ref(
     1764ms and 993ms per claim on prod EXPLAIN ANALYZE. ``ref_ids``
     scopes the same slices (targeted backfill / tests). Ordering only;
     eligibility is the unchanged WHERE below."""
+    from precis.content import core_kind_for
+
     ns = axis_id.upper()
     marker_ns = f"{ns}CASCADE"
     kinds = effective_kinds(
@@ -837,6 +839,14 @@ def _claim_ref(
         axis.get("opt_in_kinds"),
         opt_in_kinds,
     )
+    if core_kind_for("memory"):
+        kinds = [kind for kind in kinds if kind != "memory"]
+        if not kinds:
+            log.info(
+                "axis %s has nothing to claim while memory is on the new layout",
+                axis_id,
+            )
+            return []
     ref_filter = "AND r.ref_id = ANY(%(ref_ids)s)" if ref_ids else ""
     prereq_sql, prereq_params = _prereq_clauses(
         axis, ref_col="r.ref_id", chunk_col=None

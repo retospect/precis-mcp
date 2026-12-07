@@ -135,7 +135,15 @@ def backfill_mentions(
     store: Store, *, apply: bool = False, kind: str | None = None
 ) -> BackfillResult:
     """Scan live sources in bounded pages and reconcile one source per transaction."""
+    from precis.content import core_kind_for, stood_down
+
     result = BackfillResult()
+    if kind == "memory" and (message := stood_down("memory", "mention backfill")):
+        print(message)
+        return result
+    excluded = mentions.NO_REFERENCE_KINDS | {"checklist"}
+    if core_kind_for("memory"):
+        excluded |= {"memory"}
     # Building the fence emits the admin bypass audit warning.
     ref_fence = secret_fence("refs", path="get")
     if kind != "checklist":
@@ -150,7 +158,7 @@ def backfill_mentions(
                     "ORDER BY ref_id LIMIT 500",
                     (
                         after,
-                        sorted(mentions.NO_REFERENCE_KINDS | {"checklist"}),
+                        sorted(excluded),
                         kind,
                         kind,
                     ),
@@ -168,7 +176,7 @@ def backfill_mentions(
                     if row is None:
                         continue
                     source_kind, *fields = row
-                    if source_kind in mentions.NO_REFERENCE_KINDS | {"checklist"}:
+                    if source_kind in excluded:
                         continue
                     # The draft title is already stored as its own chunk.
                     if source_kind == "draft":

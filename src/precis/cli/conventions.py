@@ -163,6 +163,14 @@ def dtree_manifest_dir() -> Path:
     return Path(__file__).resolve().parents[1] / "data" / "design-tree"
 
 
+def _rules_stood_down(manifest: Path | str) -> str | None:
+    from precis.content import stood_down
+
+    if manifest == "design-tree" or Path(manifest).is_dir():
+        return None
+    return stood_down("memory", "conventions rules import")
+
+
 def repo_root() -> Path | None:
     """Repo checkout root, or ``None`` when running from an installed package."""
     root = Path(__file__).resolve().parents[3]
@@ -359,6 +367,9 @@ def import_conventions(
     lane fixes the ref kind and SPACE; ``space``/``kind`` args must match
     it when given.
     """
+    if message := _rules_stood_down(manifest):
+        print(message)
+        return ConventionsReport()
     named = isinstance(manifest, str) and manifest == "design-tree"
     if named:
         manifest = dtree_manifest_dir()
@@ -729,10 +740,13 @@ def run(args: argparse.Namespace) -> None:
     """Implements ``precis conventions import``."""
     from precis.config import load_config
 
+    manifest = args.manifest if args.manifest else default_manifest()
+    if message := _rules_stood_down(manifest):
+        print(message)
+        return
     cfg = load_config()
     store = Store.connect(resolve_dsn(args.database_url, cfg=cfg))
     try:
-        manifest = args.manifest if args.manifest else default_manifest()
         report = import_conventions(
             store,
             manifest,

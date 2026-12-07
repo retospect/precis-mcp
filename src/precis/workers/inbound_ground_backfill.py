@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 from psycopg import Connection
 
+from precis.content import core_kind_for
 from precis.taproot.canon import (
     CLAIM_HUB_PREDICATE_PARAMS,
     NOT_HYPOTHESIS_PREDICATE_PARAMS,
@@ -60,7 +61,10 @@ if TYPE_CHECKING:
     from precis.store.store import Store
 
 _SOURCE = "inbound_ground_backfill"
-_CLAIMS_SQL = claim_embedding_target_sql(include_memories=True)
+
+
+def _claims_sql() -> str:
+    return claim_embedding_target_sql(include_memories=not core_kind_for("memory"))
 
 
 def _next_claim(
@@ -75,7 +79,7 @@ def _next_claim(
            AND ce.vector IS NOT NULL
          WHERE r.retired_at IS NULL
            AND NOT (r.ref_id = ANY(%(visited)s))
-           AND {_CLAIMS_SQL}
+           AND {_claims_sql()}
            AND {_NOT_HYPOTHESIS_SQL}
            AND {_WIDENABLE_SQL}
            AND NOT EXISTS (
@@ -333,7 +337,11 @@ def run_inbound_ground_backfill_pass(
     visited: list[int] = []
     with store.pool.connection() as conn:
         _refresh_claim_embeddings(
-            conn, embedder, model, limit=64, include_memories=True
+            conn,
+            embedder,
+            model,
+            limit=64,
+            include_memories=not core_kind_for("memory"),
         )
         conn.commit()
         while (

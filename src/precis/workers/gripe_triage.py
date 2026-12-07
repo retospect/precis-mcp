@@ -153,7 +153,9 @@ the marker line, gr682861), or the
 verdict's ``memory`` field naming a handle the gripe's text carries
 (:func:`_memory_concern`) — and, when that memory is live, tags the
 gripe ``project:memory`` and links it ``raises-concern-about`` the
-memory. ``project:memory`` keeps it out of the coder wave; the
+memory. With memory on the new layout, Content checks liveness on the pass's
+connection and a ``concerns memory me<id>`` comment replaces the cross-layout
+link. ``project:memory`` keeps it out of the coder wave; the
 gardener's ``griped`` detector takes it first, newest first. When the
 gripe's body and comments carry no marker line for that memory, the
 tick comments once (:func:`_marker_ask`) that no review is minted
@@ -2144,6 +2146,18 @@ def _anchored(store: Store, ref_id: int, text: str) -> str:
 def _live_memory(conn: Any, ref_id: int) -> int | None:
     """``ref_id`` when it is a live memory ref, else ``None`` — a memory
     gripe naming a retired or non-memory handle stays ordinary."""
+    from precis import jobapi
+    from precis.content import bind, core_kind_for
+
+    if core_kind_for("memory"):
+        rows = bind(conn, actor=jobapi.WORKER_ACTOR).get(
+            ref_id, follow=False, mark=None
+        )
+        return (
+            ref_id
+            if rows and rows[0].type == "memory" and rows[0].retired_at is None
+            else None
+        )
     row = todorow_identity.live_memory(conn, ref_id=ref_id)
     return ref_id if row is not None else None
 
@@ -2461,10 +2475,7 @@ def _write_verdict(
                 conn=conn,
             )
 
-        # gr657257: a memory gripe names a live memory — it becomes
-        # ``project:memory`` (the gardener's queue, never the coder wave)
-        # and links the memory ``raises-concern-about`` so the open
-        # complaint shows on that memory's fisheye.
+        # A live memory concern routes to the gardener's project.
         memory = _live_memory(conn, v.memory) if v.memory is not None else None
         project = _MEMORY_PROJECT if memory is not None else v.project
         if memory is not None:
@@ -2486,13 +2497,18 @@ def _write_verdict(
                     f"{_one_line(project_why or reason or 'see gripe text')}"
                 )
         if memory is not None:
-            store.add_link(
-                src_ref_id=g.ref_id,
-                dst_ref_id=memory,
-                relation="raises-concern-about",
-                set_by="system",
-                conn=conn,
-            )
+            from precis.content import core_kind_for
+
+            if core_kind_for("memory"):
+                comments.append(f"concerns memory me{memory}")
+            else:
+                store.add_link(
+                    src_ref_id=g.ref_id,
+                    dst_ref_id=memory,
+                    relation="raises-concern-about",
+                    set_by="system",
+                    conn=conn,
+                )
             comments.append(
                 f"{_TRIAGE_PREFIX}memory gripe on me{memory} — routed to the "
                 "gardener, which takes memory gripes first"

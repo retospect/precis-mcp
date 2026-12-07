@@ -440,17 +440,29 @@ def _purge_soft_deleted(
     the soft-delete recovery window is the ``older_than_days``
     gate.
     """
+    from precis.content import core_kind_for, is_copied
+
+    if is_copied(store):
+        print("The old tables are read-only after the copy; tombstone purge skipped.")
+        return 0
+    memory_filter = ""
+    if core_kind_for("memory"):
+        memory_filter = " AND kind <> 'memory'"
+        print(
+            "Memory is on the new layout, where a delete is a retire; "
+            "its retired records are not purged here."
+        )
     sql_count = (
         "SELECT count(*) FROM refs "
         "WHERE retired_at IS NOT NULL "
         "  AND retired_at < now() - (%s || ' days')::interval"
-        f"  AND {_NO_MEASURES}"
+        f"  AND {_NO_MEASURES}{memory_filter}"
     )
     sql_delete = (
         "DELETE FROM refs "
         "WHERE retired_at IS NOT NULL "
         "  AND retired_at < now() - (%s || ' days')::interval"
-        f"  AND {_NO_MEASURES}"
+        f"  AND {_NO_MEASURES}{memory_filter}"
     )
     with store.pool.connection() as conn:
         row = conn.execute(sql_count, (str(older_than_days),)).fetchone()
