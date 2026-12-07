@@ -27,6 +27,20 @@ def test_data_of_literals_match_their_callers() -> None:
     assert set(check.ZERO_LLM_EXECUTORS) == ZERO_LLM_EXECUTORS
 
 
+def test_status_of_literals_match_their_callers() -> None:
+    from precis.todo import (
+        BLOCKER_TERMINAL_STATUSES,
+        TERMINAL_TODO_STATUSES,
+        blocker_terminal_sql,
+    )
+    from precis.workers import gripe_triage
+
+    assert set(check.TODO_TERMINAL_STATUSES) == TERMINAL_TODO_STATUSES
+    assert set(check.BLOCKER_TERMINAL_STATUSES) == BLOCKER_TERMINAL_STATUSES
+    assert blocker_terminal_sql() == check.BLOCKER_TERMINAL_SQL
+    assert set(check.GRIPE_SETTLED_STATUSES) == set(gripe_triage._RETO_SETTLED_STATUSES)
+
+
 def test_tags_of_literals_match_their_callers() -> None:
     from precis.todo import guards
     from precis.todocore import tags

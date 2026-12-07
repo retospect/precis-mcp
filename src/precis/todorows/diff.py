@@ -53,3 +53,13 @@ def open_values_only_closed_or_expired(
         " GROUP BY t.value",
         (values,),
     ).fetchall()
+
+
+def resolved_records(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int]
+) -> list[tuple[Any, ...]]:
+    """The records among ref_ids with resolved_at set."""
+    return conn.execute(
+        "SELECT ref_id FROM refs WHERE ref_id = ANY(%s) AND resolved_at IS NOT NULL",
+        (ref_ids,),
+    ).fetchall()

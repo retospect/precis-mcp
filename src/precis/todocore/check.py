@@ -34,7 +34,8 @@ from psycopg import Connection, sql
 
 from precis import jobapi
 from precis.todocore import read, tags
-from precis.todorows import data, diff, identity, tree
+from precis.todocore import status as core_status
+from precis.todorows import data, diff, identity, queues, status, tree
 from precis.todorows import tags as old_tags
 
 TODO_TERMINAL = ("STATUS:done", "STATUS:won't-do", "STATUS:auto-timeout")
@@ -1098,6 +1099,248 @@ TAGS_OF = (
 )
 
 CHECKS.update((c.name, c) for c in TAGS_OF)
+
+
+# ── the checks: phase 1, status_of ────────────────────────────────────────
+
+#: Literal arguments of the status_of callers (pinned against them in tests).
+TODO_TERMINAL_STATUSES = ("auto-timeout", "done", "won't-do")
+BLOCKER_TERMINAL_STATUSES = ("abandoned", "auto-timeout", "done", "won't-do", "wontfix")
+BLOCKER_TERMINAL_SQL = "('abandoned', 'auto-timeout', 'done', 'won''t-do', 'wontfix')"
+GRIPE_SETTLED_STATUSES = ("auto_verify", "done", "verify", "wontfix")
+RULING_ASK_TAG = "reto:ask"
+
+
+def _several_statuses(
+    inputs: Inputs,
+    call: Call,
+    old: Any,
+    new: Any,
+    content: Content,
+    conn: Connection[Any],
+) -> str | None:
+    """A record with several old STATUS tags: core keeps one of them."""
+    ids = _call_ids_any(call)
+    held: dict[int, set[str]] = {}
+    for id, value in status.status_pairs(conn, ref_ids=ids):
+        held.setdefault(int(id), set()).add(str(value))
+    kept = core_status.statuses(content, ids)
+    several = [id for id, values in held.items() if len(values) > 1]
+    if several and all(kept.get(id) in held[id] for id in several):
+        return "several STATUS tags on one old record; core keeps one"
+    return None
+
+
+def _resolved_not_terminal(
+    inputs: Inputs,
+    call: Call,
+    old: Any,
+    new: Any,
+    content: Content,
+    conn: Connection[Any],
+) -> str | None:
+    """Old resolved_at set on a record whose STATUS is not terminal (the uniform rule)."""
+    ids = _call_ids_any(call)
+    resolved = {int(r[0]) for r in diff.resolved_records(conn, ref_ids=ids)}
+    only_old = {r[0] for r in old or ()} - {r[0] for r in new or ()}
+    only_new = {r[0] for r in new or ()} - {r[0] for r in old or ()}
+    if only_new and not only_old and only_new <= resolved:
+        return "resolved_at set on a record whose STATUS is not terminal"
+    return None
+
+
+def _call_ids_any(call: Call) -> list[int]:
+    for key in ("ref_ids", "parts"):
+        if key in call:
+            return list(call[key])
+    return [int(call["ref_id"])]
+
+
+def _singles(inputs: Inputs) -> list[Call]:
+    return [{"ref_ids": [id]} for id in inputs.every()]
+
+
+def _status_rows(content: Content, call: Call) -> list[tuple[Any, ...]]:
+    return sorted(core_status.statuses(content, call["ref_ids"]).items())
+
+
+def _one_status(content: Content, call: Call) -> tuple[Any, ...] | None:
+    found = core_status.statuses(content, [call["ref_id"]]).get(call["ref_id"])
+    return None if found is None else (found,)
+
+
+def _live_ids(**kwargs: Any) -> Callable[[Content, Call], list[tuple[Any, ...]]]:
+    def new(content: Content, call: Call) -> list[tuple[Any, ...]]:
+        found = core_status.live_statuses(content, call["ref_ids"], **kwargs)
+        return sorted((id,) for id in found)
+
+    return new
+
+
+def _marker(
+    rows: Callable[[Content, Call], list[tuple[Any, ...]]],
+) -> Callable[[Content, Call], tuple[Any, ...] | None]:
+    return lambda content, call: (1,) if rows(content, call) else None
+
+
+def _parts_done(content: Content, call: Call) -> tuple[Any, ...]:
+    found = core_status.live_statuses(
+        content, call["parts"], types=["todo"], among={"done"}
+    )
+    return (len(found),)
+
+
+def _live_record_statuses(content: Content, call: Call) -> list[tuple[Any, ...]]:
+    found = core_status.live_statuses(content, call["ref_ids"])
+    return sorted((id, core_status.status_or_open(row)) for id, row in found.items())
+
+
+def _unresolved(content: Content, call: Call) -> list[tuple[Any, ...]]:
+    found = core_status.live_statuses(
+        content, call["ref_ids"], outside=BLOCKER_TERMINAL_STATUSES
+    )
+    return sorted((id, row.type) for id, row in found.items())
+
+
+def _terminal_batches(inputs: Inputs) -> list[Call]:
+    return [
+        {"ref_ids": ids, "terminal_statuses": list(TODO_TERMINAL_STATUSES)}
+        for ids in inputs.batches()
+    ]
+
+
+_STATUS_REASONS = _either(_several_statuses, _changed_on_core)
+
+STATUS_OF = (
+    Check(
+        "status.statuses_of",
+        _open_batches,
+        _sorted_old(status.statuses_of),
+        _status_rows,
+        _STATUS_REASONS,
+    ),
+    Check(
+        "status.status_pairs",
+        _plain_batches,
+        _sorted_old(status.status_pairs),
+        _status_rows,
+        _STATUS_REASONS,
+    ),
+    Check(
+        "status.status_value",
+        _ids,
+        _old(status.status_value),
+        _one_status,
+        _STATUS_REASONS,
+    ),
+    Check(
+        "status.first_status",
+        _ids,
+        _old(status.first_status),
+        _one_status,
+        _STATUS_REASONS,
+    ),
+    Check(
+        "status.title_and_status",
+        _ids,
+        _old(status.title_and_status),
+        lambda content, call: core_status.title_and_status(content, call["ref_id"]),
+        _STATUS_REASONS,
+    ),
+    Check(
+        "status.status_and_hidden_comments",
+        _ids,
+        _old(status.status_and_hidden_comments),
+        lambda content, call: core_status.status_and_hidden_comments(
+            content, call["ref_id"]
+        ),
+        _STATUS_REASONS,
+    ),
+    Check(
+        "status.live_nonterminal_todo",
+        lambda inputs: [
+            {**call, "terminal_statuses": list(TODO_TERMINAL_STATUSES)}
+            for call in _singles(inputs)
+        ],
+        _old(status.live_nonterminal_todo),
+        _marker(_live_ids(types=["todo"], outside=TODO_TERMINAL_STATUSES)),
+        _STATUS_REASONS,
+    ),
+    Check(
+        "status.done_todo_parts_count",
+        lambda inputs: (
+            [{"parts": ids} for ids in inputs.batches()]
+            + [{"parts": [id]} for id in inputs.every()]
+        ),
+        _old(status.done_todo_parts_count),
+        _parts_done,
+        _STATUS_REASONS,
+    ),
+    Check(
+        "status.paused_record_marker",
+        _singles,
+        _old(status.paused_record_marker),
+        _marker(_live_ids(among={"paused"})),
+        _STATUS_REASONS,
+    ),
+    Check(
+        "status.live_record_statuses",
+        _plain_batches,
+        _sorted_old(status.live_record_statuses),
+        _live_record_statuses,
+        _STATUS_REASONS,
+    ),
+    Check(
+        "status.gripe_awaiting_ruling",
+        lambda inputs: [
+            {"ref_id": id, "settled_statuses": list(GRIPE_SETTLED_STATUSES)}
+            for id in inputs.every()
+        ],
+        _old(status.gripe_awaiting_ruling),
+        lambda content, call: (
+            (1,)
+            if core_status.awaiting_ruling(
+                content, call["ref_id"], RULING_ASK_TAG, call["settled_statuses"]
+            )
+            else None
+        ),
+        _either(
+            _several_statuses,
+            _tags_differ(lambda v: v == RULING_ASK_TAG),
+            _changed_on_core,
+        ),
+    ),
+    Check(
+        "queues.live_unresolved_records",
+        lambda inputs: [
+            {
+                "r_visibility_sql": "TRUE",
+                "blocker_terminal_sql": BLOCKER_TERMINAL_SQL,
+                "ref_ids": ids,
+            }
+            for ids in inputs.batches()
+        ],
+        _sorted_old(queues.live_unresolved_records),
+        _unresolved,
+        _either(_several_statuses, _resolved_not_terminal, _changed_on_core),
+    ),
+    Check(
+        "queues.nonterminal_todo_ids",
+        _terminal_batches,
+        _old(queues.nonterminal_todo_ids),
+        _live_ids(types=["todo"], outside=TODO_TERMINAL_STATUSES),
+        _STATUS_REASONS,
+    ),
+    Check(
+        "queues.terminal_todo_ids",
+        _terminal_batches,
+        _old(queues.terminal_todo_ids),
+        _live_ids(types=["todo"], among=TODO_TERMINAL_STATUSES),
+        _STATUS_REASONS,
+    ),
+)
+
+CHECKS.update((c.name, c) for c in STATUS_OF)
 
 
 # ── the command ───────────────────────────────────────────────────────────
