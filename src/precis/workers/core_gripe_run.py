@@ -13,7 +13,8 @@ Runbook (one root R, cap 1):
    reaches the newest file in ``src/precis/jobrun/migrations/``
    (``precis migrate --dry-run`` lists pending ones without applying).
 2. ``mint --gripe G`` prints ``td<R>``: ``mint_gripe_fix_direct`` plus the
-   dispatch comment on the gripe, exactly as ``gripe_dispatch`` mints.
+   dispatch comment on the gripe, exactly as ``gripe_dispatch`` mints. It
+   refuses while the gripe has an unlanded chain: close that one first.
 3. ``queue --root R`` lists live job runs outside R's tree; it exits 1
    while any exist. Cancel or hold them first: the builder worker claims
    from the whole queue, not from R.
@@ -184,7 +185,9 @@ def mint(url: str, gripe_id: int, *, production: bool) -> int:
     """Mint ``gripe-fix-direct`` for one gripe as ``gripe_dispatch`` does.
 
     The chain comment on the gripe follows, as the dispatch pass writes it.
-    Returns the chain root id.
+    Returns the chain root id. Like the dispatch pass, it refuses a gripe
+    that already has an unlanded chain (``open_build_roots``): the
+    template itself mints a second chain beside it.
     """
     from precis.plans.templates import mint_gripe_fix_direct
     from precis.workers import gripe_dispatch
@@ -192,6 +195,13 @@ def mint(url: str, gripe_id: int, *, production: bool) -> int:
     require_core()
     store = _store(url, production=production)
     try:
+        existing = gripe_dispatch.open_build_roots(store, [gripe_id]).get(gripe_id)
+        if existing:
+            roots = ", ".join(f"td{r}" for r in existing)
+            raise SystemExit(
+                f"refusing: gr{gripe_id} already has an unlanded chain ({roots}). "
+                "Close its root and open nodes won't-do first."
+            )
         chain = mint_gripe_fix_direct(store, gripe_id=gripe_id)
         gripe_dispatch._comment(store, gripe_id, chain.root_id)
     finally:

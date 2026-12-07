@@ -150,3 +150,28 @@ def test_tick_runs_one_scoped_pass(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(plan_dispatch, "run_pass", run_pass)
     assert kit.tick(object(), 4) == "1 dispatched"
     assert calls == [{"roots": [4]}]
+
+
+def test_mint_refuses_a_gripe_with_an_unlanded_chain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from precis.plans import templates
+    from precis.workers import gripe_dispatch
+
+    monkeypatch.setenv("PRECIS_CORE_KINDS", "memory,todo,gripe")
+    closed: list[bool] = []
+    store = SimpleNamespace(pool=SimpleNamespace(close=lambda: closed.append(True)))
+    monkeypatch.setattr(kit, "_store", lambda url, production: store)
+    monkeypatch.setattr(
+        gripe_dispatch, "open_build_roots", lambda s, ids: {ids[0]: [41, 42]}
+    )
+    monkeypatch.setattr(
+        templates,
+        "mint_gripe_fix_direct",
+        lambda *a, **k: pytest.fail("minted a second chain"),
+    )
+    with pytest.raises(
+        SystemExit, match=r"gr7 already has an unlanded chain \(td41, td42\)"
+    ):
+        kit.mint("postgresql://unused", 7, production=False)
+    assert closed == [True]
