@@ -175,3 +175,40 @@ def test_mint_refuses_a_gripe_with_an_unlanded_chain(
     ):
         kit.mint("postgresql://unused", 7, production=False)
     assert closed == [True]
+
+
+def test_cancel_goes_through_the_job_door(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import nullcontext
+
+    from precis.todocore import plan as todocore_plan
+    from precis.todocore import read as todocore_read
+    from precis.workers import state_runs
+
+    monkeypatch.setattr(todocore_read, "reader", lambda connection: object())
+    monkeypatch.setattr(
+        todocore_plan,
+        "subtree",
+        lambda content, root: [(SimpleNamespace(id=4), 0), (SimpleNamespace(id=5), 1)],
+    )
+    asked: list[Any] = []
+    cancelled: list[int] = []
+    run = SimpleNamespace(id=9, job_type="run_slice", state="queued", record=5)
+
+    def live(store: Any, ids: Any) -> list[Any]:
+        asked.append(sorted(ids))
+        return [run]
+
+    def door(connection: Any, id: int) -> str:
+        cancelled.append(id)
+        return "cancelled"
+
+    monkeypatch.setattr(kit, "live_runs", live)
+    monkeypatch.setattr(state_runs, "cancel", door)
+    store = SimpleNamespace(pool=SimpleNamespace(connection=lambda: nullcontext()))
+    assert kit.cancel(store, 4, dry_run=True) == ["run 9 run_slice queued record 5"]
+    assert cancelled == []
+    assert kit.cancel(store, 4, dry_run=False) == [
+        "run 9 run_slice queued -> cancelled"
+    ]
+    assert cancelled == [9]
+    assert asked[0] == [4, 4, 5]

@@ -15,6 +15,9 @@ Runbook (one root R, cap 1):
 2. ``mint --gripe G`` prints ``td<R>``: ``mint_gripe_fix_direct`` plus the
    dispatch comment on the gripe, exactly as ``gripe_dispatch`` mints. It
    refuses while the gripe has an unlanded chain: close that one first.
+   ``close --root OLD --reason TEXT [--dry-run]`` closes an old chain's open
+   nodes, then its root, won't-do with one comment on the root, and lists
+   live runs left on it; ``cancel --root OLD [--dry-run]`` cancels those.
 3. ``queue --root R`` lists live job runs outside R's tree; it exits 1
    while any exist. Cancel or hold them first: the builder worker claims
    from the whole queue, not from R.
@@ -173,6 +176,99 @@ def strays(store: Any, root: int) -> list[str]:
     ]
 
 
+def open_nodes(store: Any, root: int) -> list[tuple[int, str]]:
+    """``(id, status)`` of every non-terminal todo under ``root``, root last.
+
+    Refuses an id that is not a todo or has a parent: only a chain root is
+    closed whole.
+    """
+    from precis.todo import TERMINAL_TODO_STATUSES
+    from precis.todocore import plan as todocore_plan
+    from precis.todocore import read as todocore_read
+    from precis.todocore import status as todocore_status
+
+    with store.pool.connection() as connection:
+        content = todocore_read.reader(connection)
+        head = todocore_read.one(content, root)
+        if head is None or head.type != "todo" or head.parent is not None:
+            raise SystemExit(f"refusing: td{root} is not a live todo root")
+        rows = todocore_plan.subtree(content, root)
+    found = [
+        (int(row.id), todocore_status.status(row) or "open") for row, _depth in rows
+    ]
+    live = [(id, s) for id, s in found if s not in TERMINAL_TODO_STATUSES]
+    return sorted(live, key=lambda node: node[0] == root)
+
+
+def live_runs(store: Any, ids: Iterable[int]) -> list[Any]:
+    """Live ``job.run`` rows whose record is one of ``ids``."""
+    from precis import jobapi
+    from precis.jobrun import LIVE, Where
+
+    wanted = sorted(set(ids))
+    if not wanted:
+        return []
+    with store.pool.connection() as connection:
+        return list(
+            jobapi.runs(connection, Where(record=wanted, states=LIVE), order="oldest")
+        )
+
+
+def close(store: Any, root: int, reason: str, *, dry_run: bool) -> list[str]:
+    """Close every open node under ``root`` won't-do, then ``root``.
+
+    One comment carrying ``reason`` goes on the root first. Each status is
+    set under the record's lock through ``todocore.write.put_status``, as
+    the tick closes nodes. Returns one line per node, then one per live run
+    left on the chain's nodes (closing a todo does not stop its job).
+    """
+    from precis.todocore import read as todocore_read
+    from precis.todocore import write as todocore_write
+
+    nodes = open_nodes(store, root)
+    lines = [f"td{id} {status} -> won't-do" for id, status in nodes]
+    if not dry_run and nodes:
+        with store.pool.connection() as connection:
+            content = todocore_read.reader(connection)
+            with connection.transaction():
+                todocore_write.append_comment(
+                    content, root, f"core-gripe-run close: {reason}"
+                )
+            for id, _status in nodes:
+                with connection.transaction():
+                    content.lock([id], wait=True)
+                    todocore_write.put_status(
+                        content, id, "won't-do", connection=connection
+                    )
+    runs = live_runs(store, [id for id, _ in nodes] + [root])
+    lines += [f"live run {r.id} {r.job_type} {r.state} record {r.record}" for r in runs]
+    return lines
+
+
+def cancel(store: Any, root: int, *, dry_run: bool) -> list[str]:
+    """Cancel every live run on ``root``'s tree, as the job door does.
+
+    ``state_runs.cancel`` cancels unheld work outright and asks a running
+    holder to stop; the returned state says which.
+    """
+    from precis.todocore import plan as todocore_plan
+    from precis.todocore import read as todocore_read
+    from precis.workers import state_runs
+
+    with store.pool.connection() as connection:
+        rows = todocore_plan.subtree(todocore_read.reader(connection), root)
+    runs = live_runs(store, [int(row.id) for row, _ in rows] + [root])
+    lines = []
+    for r in runs:
+        if dry_run:
+            lines.append(f"run {r.id} {r.job_type} {r.state} record {r.record}")
+            continue
+        with store.pool.connection() as connection:
+            state = state_runs.cancel(connection, r.id)
+        lines.append(f"run {r.id} {r.job_type} {r.state} -> {state}")
+    return lines
+
+
 def tick(store: Any, root: int) -> str:
     """One ``plan_dispatch`` pass scoped to ``root``, as the job runs it."""
     from precis.workers.job_types import plan_dispatch
@@ -265,6 +361,13 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     t.add_argument("--root", type=int, required=True)
     t.add_argument("--every", type=float, default=30.0)
     t.add_argument("--once", action="store_true")
+    c = target("close", "close a chain root and its open nodes won't-do")
+    c.add_argument("--root", type=int, required=True)
+    c.add_argument("--reason", required=True)
+    c.add_argument("--dry-run", action="store_true")
+    x = target("cancel", "cancel the live job runs on a chain's nodes")
+    x.add_argument("--root", type=int, required=True)
+    x.add_argument("--dry-run", action="store_true")
     target("counts", "snapshot the old table counts as JSON").add_argument(
         "--out", type=Path, required=True
     )
@@ -286,6 +389,14 @@ def _run_scoped(args: argparse.Namespace) -> int:
                 "\n".join(lines) if lines else "no live ssh_node runs outside the tree"
             )
             return 1 if lines else 0
+        if args.command in ("close", "cancel"):
+            if args.command == "close":
+                lines = close(store, args.root, args.reason, dry_run=args.dry_run)
+            else:
+                lines = cancel(store, args.root, dry_run=args.dry_run)
+            prefix = "would: " if args.dry_run else ""
+            print("\n".join(prefix + ln for ln in lines) if lines else "nothing to do")
+            return 0
         while True:
             print(tick(store, args.root), flush=True)
             if args.once:
@@ -300,7 +411,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "mint":
         print(f"td{mint(args.database_url, args.gripe, production=args.production)}")
         return 0
-    if args.command in ("queue", "tick"):
+    if args.command in ("queue", "tick", "close", "cancel"):
         return _run_scoped(args)
     if args.command == "counts":
         with _connect(args.database_url) as connection:

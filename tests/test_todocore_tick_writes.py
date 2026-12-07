@@ -1049,3 +1049,35 @@ def test_release_fix_loop_refuses_before_old_access(
         )
     env.core.tag.assert_not_called()
     env.core.edit.assert_not_called()
+
+
+def test_core_gripe_run_close_ends_a_chain_on_core(
+    store: Store, content: Content, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from precis.workers import core_gripe_run as kit
+
+    root = content.put("todo", title="Fix gr1", tags=["STATUS:open"])
+    build = content.put("todo", title="build", parent=root.id, tags=["STATUS:open"])
+    done = content.put("todo", title="old", parent=root.id, tags=["STATUS:done"])
+    gate = content.put("todo", title="gate", parent=build.id, tags=["STATUS:blocked"])
+    monkeypatch.setattr(kit, "live_runs", lambda s, ids: [])
+
+    plan = kit.close(store, root.id, "superseded", dry_run=True)
+    assert sorted(plan[:-1]) == sorted(
+        [f"td{build.id} open -> won't-do", f"td{gate.id} blocked -> won't-do"]
+    )
+    assert plan[-1] == f"td{root.id} open -> won't-do"
+    untouched = read.one(content, build.id)
+    assert untouched is not None and untouched.tags == ["STATUS:open"]
+
+    kit.close(store, root.id, "superseded", dry_run=False)
+    for row in (root, build, gate):
+        got = read.one(content, row.id)
+        assert got is not None and "STATUS:won't-do" in got.tags
+    old = read.one(content, done.id)
+    assert old is not None and "STATUS:done" in old.tags
+    texts = [r.text for r in comments.pieces(content, root.id, "todo_comment")]
+    assert texts == ["core-gripe-run close: superseded"]
+    assert kit.close(store, root.id, "again", dry_run=False) == []
+    with pytest.raises(SystemExit, match="not a live todo root"):
+        kit.close(store, build.id, "child", dry_run=True)
