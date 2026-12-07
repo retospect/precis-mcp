@@ -658,6 +658,7 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from itertools import groupby
 from operator import itemgetter
+from types import SimpleNamespace
 from typing import Any, Literal, overload
 
 from mcp_dispatch_pg import Content
@@ -718,15 +719,18 @@ from precis.plans.todo_chain import (
 from precis.principal import worker_comment_meta
 from precis.store._todo_sql import _DOABLE_EXCLUSION_TAGS, SERVES_PARENT_WAIT_KEY
 from precis.store.advisory import try_xact_advisory_lock
+from precis.store.pool import PrecisPool, pin_connection
 from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
 from precis.todo import BLOCKER_TERMINAL_STATUSES, TERMINAL_TODO_STATUSES
 from precis.todo.guards import check_ask_meta, release_claims
 from precis.todo.views import _fetch_subtree
+from precis.todocore import comments as todocore_comments
 from precis.todocore import links as todocore_links
 from precis.todocore import plan as todocore_plan
 from precis.todocore import read as todocore_read
 from precis.todocore import status as todocore_status
 from precis.todocore import tags as todocore_tags
+from precis.todocore import write as todocore_write
 from precis.todorows import body as todorows_body
 from precis.todorows import data as todorows_data
 from precis.todorows import locks as todorows_locks
@@ -1351,6 +1355,8 @@ PARAMS_SCHEMA: dict[str, Any] = {
     "properties": {
         # Run the pass read-only: count and report, write nothing.
         "dry_run": {"type": "boolean"},
+        # Load only these plan roots; every step then sees only their trees.
+        "roots": {"type": "array", "items": {"type": "integer"}, "minItems": 1},
     },
     "additionalProperties": False,
 }
@@ -1968,6 +1974,9 @@ class PassResult:
     held: int = 0
     #: Why the pass did nothing (another tick held the lock); ``None`` = ran.
     skipped: str | None = None
+    #: The pass loaded only named roots: sweeps outside the loaded plans
+    #: (dead roots, settled dead chains, gripe leases) do not run.
+    scoped: bool = False
     notes: list[str] = field(default_factory=list)
     #: Notes the tick job also records as ``job_result`` lines — a
     #: ``release_cut`` refusal, once per change (gr651885).
@@ -2048,6 +2057,78 @@ class PassResult:
         return "\n".join(lines)
 
 
+@contextmanager
+def _tick_atomic(store: Any) -> Iterator[Any]:
+    """The tick's todo transaction, borrowing core's connection when selected."""
+    if todocore_read.on_core("todo"):
+        if not isinstance(store.pool, PrecisPool):
+            raise RuntimeError("_tick_atomic requires a PrecisPool")
+        with store.pool.connection() as conn, conn.transaction(), pin_connection(conn):
+            yield conn
+    else:
+        with store.atomic() as conn:
+            yield conn
+
+
+@contextmanager
+def _core_write(store: Any, *, conn: Any = None) -> Iterator[Content]:
+    """Bind a write to its caller's transaction, or borrow a short one."""
+    if conn is not None:
+        yield todocore_read.reader(conn)
+    else:
+        with store.pool.connection() as own, own.transaction():
+            yield todocore_read.reader(own)
+
+
+def _tick_log_plan_event(
+    store: Any,
+    node_id: int,
+    event: str,
+    *,
+    entry_type: str = "note",
+    root: int | None = None,
+) -> int | None:
+    """Standalone plans have no logbook; quest log chunks still need a port."""
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn:
+            try:
+                _templates._check_core_logbook(
+                    todocore_read.reader(conn), root or node_id
+                )
+            except BadInput as exc:
+                raise RuntimeError("_tick_log_plan_event: not on core yet") from exc
+        return None
+    return log_plan_event(store, node_id, event, entry_type=entry_type, root=root)
+
+
+def _mint_core_ask(
+    store: Any,
+    *,
+    title: str,
+    body: str,
+    meta: dict[str, Any],
+    parent_id: int | None,
+    tags: tuple[str, ...],
+    blocked: int | None = None,
+    links: list[tuple[str, int]] | None = None,
+) -> int:
+    """Mint the ask and all its edges together, with membership from its parent."""
+    with store.pool.connection() as conn, conn.transaction():
+        core = todocore_read.reader(conn)
+        id = todocore_write.mint_ask(
+            core,
+            title=title,
+            text=body,
+            parent_id=parent_id,
+            meta=meta,
+            tags=("STATUS:open", *tags),
+            links=links or (),
+        )
+        if blocked is not None:
+            core.link(blocked, "blocked-by", id)
+    return id
+
+
 class _Writer:
     """Store writes for one pass; every method is a no-op when ``dry_run``."""
 
@@ -2061,6 +2142,16 @@ class _Writer:
     def set_status(self, n: _Node, value: str, *, settled: bool = False) -> None:
         n.status = value
         if self.dry_run:
+            return
+        if todocore_read.on_core("todo"):
+            with self.store.pool.connection() as conn, conn.transaction():
+                todocore_write.set_status(
+                    todocore_read.reader(conn),
+                    n.id,
+                    value,
+                    connection=conn,
+                    settled=settled,
+                )
             return
         tag = Tag.closed("STATUS", value)
         if value == "done":
@@ -2083,13 +2174,25 @@ class _Writer:
     def stamp_meta(self, n: _Node, updates: dict[str, Any]) -> None:
         n.meta.update(updates)
         if not self.dry_run:
-            self.store.stamp_ref_meta(n.id, updates)
+            if todocore_read.on_core("todo"):
+                with self.store.pool.connection() as conn, conn.transaction():
+                    todocore_write.stamp(
+                        todocore_read.reader(conn), n.id, updates, allow_remove=True
+                    )
+            else:
+                self.store.stamp_ref_meta(n.id, updates)
 
     def remove_tags(self, n: _Node, values: list[str]) -> None:
         for value in values:
             n.open_tags.pop(value, None)
             if not self.dry_run:
-                self.store.remove_tag(n.id, Tag.open(value))
+                if todocore_read.on_core("todo"):
+                    with self.store.pool.connection() as conn, conn.transaction():
+                        todocore_read.reader(conn).tag(
+                            n.id, remove=[todocore_write.open_tag_name(value)]
+                        )
+                else:
+                    self.store.remove_tag(n.id, Tag.open(value))
 
     def add_tag(self, n: _Node, value: str, at: datetime) -> None:
         """One open tag, mirrored on the in-memory node at ``at`` (its
@@ -2097,13 +2200,25 @@ class _Writer:
         that clock)."""
         n.open_tags[value] = at
         if not self.dry_run:
-            self.store.add_tag(n.id, Tag.open(value), set_by="system")
+            if todocore_read.on_core("todo"):
+                with self.store.pool.connection() as conn, conn.transaction():
+                    todocore_read.reader(conn).tag(
+                        n.id, add=[todocore_write.open_tag_name(value)]
+                    )
+            else:
+                self.store.add_tag(n.id, Tag.open(value), set_by="system")
 
     def add_tags(self, n: _Node, values: list[str]) -> None:
         for value in values:
             n.open_tags.setdefault(value, datetime.now(UTC))
             if not self.dry_run:
-                self.store.add_tag(n.id, Tag.open(value), set_by="system")
+                if todocore_read.on_core("todo"):
+                    with self.store.pool.connection() as conn, conn.transaction():
+                        todocore_read.reader(conn).tag(
+                            n.id, add=[todocore_write.open_tag_name(value)]
+                        )
+                else:
+                    self.store.add_tag(n.id, Tag.open(value), set_by="system")
 
     def comment(self, n: _Node, text: str) -> None:
         self.comment_id(n.id, text)
@@ -2113,6 +2228,20 @@ class _Writer:
         if self.dry_run:
             self.dry_comments.append((ref_id, text))
             return
+        if todocore_read.on_core("todo") or todocore_read.on_core("gripe"):
+            with self.store.pool.connection() as conn, conn.transaction():
+                content = todocore_read.reader(conn)
+                row = todocore_read.one(content, ref_id)
+                if row is None and not todocore_read.on_core("todo"):
+                    # A legacy todo need not have a core record while only
+                    # gripes are enabled; retain its old comment path.
+                    if self.store.get_ref(kind="todo", id=ref_id) is None:
+                        raise RuntimeError("comment_id: target kind is not on core yet")
+                elif row is None or row.type not in {"todo", "gripe"}:
+                    raise RuntimeError("comment_id: target kind is not on core yet")
+                elif todocore_read.on_core(row.type):
+                    todocore_write.append_comment(content, ref_id, text, kind=row.type)
+                    return
         existing = list(self.store.chunks.list_chunks_for_ref(ref_id))
         ord_ = max((int(c.ord) for c in existing), default=0) + 1
         self.store.chunks.insert_chunks(
@@ -2204,6 +2333,23 @@ def _gate_write_recheck(
     pause) or ``"terminal"`` (``live_status`` then carries the STATUS for
     the caller to mirror); a STATUS in ``terminal_ok`` does not skip (the
     REVERT reset reopens a ``done`` gate)."""
+    if todocore_read.on_core("todo"):
+        content = todocore_read.reader(conn)
+        core_row = todocore_read.one(content, gate_id)
+        if core_row is None or core_row.retired_at is not None:
+            return "retired", None
+        content.lock([gate_id], wait=True)
+        core_row = todocore_read.one(content, gate_id)
+        if core_row is None or core_row.retired_at is not None:
+            return "retired", None
+        if todocore_read.value(core_row, "gate") != expect_spec:
+            return "spec-changed", None
+        status = todocore_status.status(core_row)
+        if status in TERMINAL_TODO_STATUSES and status not in terminal_ok:
+            return "terminal", status
+        if status == "paused":
+            return "paused", status
+        return None, status
     row = todorows_locks.live_gate(conn, ref_id=gate_id)
     if row is None:
         return "retired", None
@@ -2237,7 +2383,7 @@ def _locked_gate(
     live_status)`` and the caller writes on ``conn`` only when ``skip`` is
     ``None``. :func:`factory_rescue.enter_rescue` rechecks on its own
     connection through the core instead."""
-    with store.atomic() as conn:
+    with _tick_atomic(store) as conn:
         skip, status = _gate_write_recheck(
             store, conn, gate_id, expect_spec, terminal_ok
         )
@@ -2273,7 +2419,13 @@ def _stamp_gate_result(
             res.notes.append(f"gate td{n.id}: {why} — no stamp")
             return False
         if changed:
-            store.stamp_ref_meta(n.id, {"gate_result": gate_result}, conn=conn)
+            if todocore_read.on_core("todo"):
+                with _core_write(store, conn=conn) as core:
+                    todocore_write.stamp(
+                        core, n.id, {"gate_result": gate_result}, allow_remove=True
+                    )
+            else:
+                store.stamp_ref_meta(n.id, {"gate_result": gate_result}, conn=conn)
     if changed:
         n.meta["gate_result"] = gate_result
     return True
@@ -2301,6 +2453,12 @@ def _close_gate(
     retired, the spec changed, or a concurrent close already ended the
     node under the lock; the live terminal status is mirrored onto ``n``
     then, so no later step this tick re-judges it."""
+    if todocore_read.on_core("todo"):
+        spec = n.meta.get("gate") or {}
+        if spec.get("kind") == "sha-in-prod" and any(
+            SOURCE_TODO_KEY in a.meta for a in plan.ancestors(n)
+        ):
+            raise RuntimeError("_close_gate: not on core yet")
     with _locked_gate(store, n.id, n.meta["gate"]) as (conn, skip, status):
         if skip is not None:
             if status is not None:
@@ -2313,16 +2471,27 @@ def _close_gate(
             res.notes.append(f"gate td{n.id}: {why}")
             return False
         if changed:
-            store.stamp_ref_meta(n.id, {"gate_result": gate_result}, conn=conn)
-        store.add_tag(
-            n.id,
-            Tag.closed("STATUS", "done"),
-            set_by="system",
-            replace_prefix=True,
-            conn=conn,
-        )
+            if todocore_read.on_core("todo"):
+                with _core_write(store, conn=conn) as core:
+                    todocore_write.stamp(
+                        core, n.id, {"gate_result": gate_result}, allow_remove=True
+                    )
+            else:
+                store.stamp_ref_meta(n.id, {"gate_result": gate_result}, conn=conn)
+        if todocore_read.on_core("todo"):
+            with _core_write(store, conn=conn) as core:
+                todocore_write.set_status(core, n.id, "done", connection=conn)
+        else:
+            store.add_tag(
+                n.id,
+                Tag.closed("STATUS", "done"),
+                set_by="system",
+                replace_prefix=True,
+                conn=conn,
+            )
         # Picks-7d accounting, as ``_Writer.set_status`` writes it.
-        store.append_event(n.id, source=NAME, event="status:done", conn=conn)
+        if not todocore_read.on_core("todo"):
+            store.append_event(n.id, source=NAME, event="status:done", conn=conn)
         _close_chain_source(store, plan, res, n, conn)
     n.status = "done"
     n.meta["gate_result"] = gate_result
@@ -2332,6 +2501,9 @@ def _close_gate(
 def _comment_on(store: Any, conn: Any, ref_id: int, text: str) -> None:
     """``_Writer.comment_id`` on the caller's transaction: the audit
     comment rides the same commit as the guarded write it records."""
+    if todocore_read.on_core("todo"):
+        todocore_write.append_comment(todocore_read.reader(conn), ref_id, text)
+        return
     row = todorows_body.next_zero_based_ord(conn, ref_id=ref_id)
     store.chunks.insert_chunks(
         ref_id,
@@ -2386,14 +2558,18 @@ def _close_node_status(
             res.notes.append(f"td{n.id}: {why} — no {value} close")
             return False
         _comment_on(store, conn, n.id, text)
-        store.add_tag(
-            n.id,
-            Tag.closed("STATUS", value),
-            set_by="system",
-            replace_prefix=True,
-            conn=conn,
-        )
-        if value == "done":
+        if todocore_read.on_core("todo"):
+            with _core_write(store, conn=conn) as core:
+                todocore_write.set_status(core, n.id, value, connection=conn)
+        else:
+            store.add_tag(
+                n.id,
+                Tag.closed("STATUS", value),
+                set_by="system",
+                replace_prefix=True,
+                conn=conn,
+            )
+        if value == "done" and not todocore_read.on_core("todo"):
             # Picks-7d accounting, as ``_Writer.set_status`` writes it.
             store.append_event(n.id, source=NAME, event="status:done", conn=conn)
     n.status = value
@@ -2487,8 +2663,10 @@ def _step_loops(
             )
             continue
         try:
-            with nullcontext() if w.dry_run else store.atomic() as conn:
+            with nullcontext() if w.dry_run else _tick_atomic(store) as conn:
                 if body == "release-fix":
+                    if todocore_read.on_core("todo") and not w.dry_run:
+                        raise RuntimeError("_step_loops: not on core yet")
                     # Serialize with deploy launch and any moved-head poll.
                     if conn is not None:
                         conn.execute(_release._LOCK_ROOT_SQL, (n.root,))
@@ -2615,6 +2793,23 @@ def _builder_vendors(
 
 def _comments(store: Any, todo_id: int) -> list[Any]:
     """The todo's comment chunks, newest first."""
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn:
+            pieces = todocore_comments.pieces(
+                todocore_read.reader(conn), todo_id, "todo_comment"
+            )
+        return [
+            SimpleNamespace(
+                id=p.id,
+                ord=p.pos or 0,
+                text=p.text,
+                meta=p.data,
+                created_at=p.created_at,
+                chunk_kind=_COMMENT_KIND,
+            )
+            for p in reversed(pieces)
+            if p.text
+        ]
     return sorted(
         (
             c
@@ -3030,6 +3225,16 @@ def _mint_brief_ask(store: Any, n: _Node, depth: int, lineage: str) -> int:
         f"altogether, close td{n.id} STATUS:won't-do (this ask then "
         "closes moot)."
     )
+    if todocore_read.on_core("todo"):
+        return _mint_core_ask(
+            store,
+            title=title,
+            body=body,
+            meta=meta,
+            parent_id=n.root,
+            tags=("ask-user", "showstopper"),
+            blocked=None,
+        )
     with store.tx() as conn:
         ref = store.insert_ref(
             kind="todo",
@@ -3067,10 +3272,20 @@ def _chain_item(store: Any, plan: _Plan, todo_id: int) -> str:
     node = plan.nodes.get(todo_id)
     title = node.title.splitlines()[0][:80] if node is not None and node.title else ""
     findings = ""
-    for c in store.chunks.list_chunks_for_ref(todo_id):
-        if c.chunk_kind == TODO_BODY_KIND and str(c.text or "").strip():
-            findings = str(c.text).strip().rsplit("\n\nFindings of the review td", 1)[0]
-            break
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn:
+            row = todocore_read.one(todocore_read.reader(conn), todo_id)
+        if row is not None and (row.text or "").strip():
+            findings = (
+                (row.text or "").strip().rsplit("\n\nFindings of the review td", 1)[0]
+            )
+    else:
+        for c in store.chunks.list_chunks_for_ref(todo_id):
+            if c.chunk_kind == TODO_BODY_KIND and str(c.text or "").strip():
+                findings = (
+                    str(c.text).strip().rsplit("\n\nFindings of the review td", 1)[0]
+                )
+                break
     sha = _landed_sha(store, todo_id)
     out = f"- td{todo_id} {title}".rstrip()
     out += f" — landed: {sha}" if sha else ""
@@ -3168,40 +3383,51 @@ def _mint_coordinator_ask(
     check_ask_meta(meta)
     if extra_meta:
         meta.update(extra_meta)
-    with store.tx() as conn:
-        ref = store.insert_ref(
-            kind="todo",
-            slug=None,
+    if todocore_read.on_core("todo"):
+        ask_id = _mint_core_ask(
+            store,
             title=title,
+            body=body,
             meta=meta,
             parent_id=parent_id,
-            conn=conn,
+            tags=(COORDINATOR_ASK_TAG, "ask-user", "showstopper"),
+            blocked=n.id if block_node else None,
         )
-        store.add_tag(
-            ref.id,
-            Tag.closed("STATUS", "open"),
-            set_by="system",
-            replace_prefix=True,
-            conn=conn,
-        )
-        for value in (
-            COORDINATOR_ASK_TAG,
-            "ask-user",
-            "showstopper",
-            f"plan:{n.root}",
-        ):
-            store.add_tag(ref.id, Tag.open(value), set_by="system", conn=conn)
-        store.chunks.insert_chunks(
-            ref.id,
-            [ChunkInsert(ord=0, text=body, meta={"chunk_kind": TODO_BODY_KIND})],
-            conn=conn,
-        )
-        if block_node:
-            store.add_link(
-                src_ref_id=n.id, dst_ref_id=ref.id, relation="blocked-by", conn=conn
+    else:
+        with store.tx() as conn:
+            ref = store.insert_ref(
+                kind="todo",
+                slug=None,
+                title=title,
+                meta=meta,
+                parent_id=parent_id,
+                conn=conn,
             )
-        finish_mint(store, ref.id, conn=conn)
-    ask_id = int(ref.id)
+            store.add_tag(
+                ref.id,
+                Tag.closed("STATUS", "open"),
+                set_by="system",
+                replace_prefix=True,
+                conn=conn,
+            )
+            for value in (
+                COORDINATOR_ASK_TAG,
+                "ask-user",
+                "showstopper",
+                f"plan:{n.root}",
+            ):
+                store.add_tag(ref.id, Tag.open(value), set_by="system", conn=conn)
+            store.chunks.insert_chunks(
+                ref.id,
+                [ChunkInsert(ord=0, text=body, meta={"chunk_kind": TODO_BODY_KIND})],
+                conn=conn,
+            )
+            if block_node:
+                store.add_link(
+                    src_ref_id=n.id, dst_ref_id=ref.id, relation="blocked-by", conn=conn
+                )
+            finish_mint(store, ref.id, conn=conn)
+        ask_id = int(ref.id)
     parent = plan.nodes.get(parent_id) if parent_id is not None else None
     plan.nodes[ask_id] = _Node(
         id=ask_id,
@@ -3391,14 +3617,22 @@ def _mint_fix_reviewer(
     land unreviewed; the FIX depth cap bounds the chain. The caller skips a
     dry run (nothing is minted)."""
     rid = _templates.mint_reviewer(store, n.root, fix_id, repo=repo)
-    ref = store.get_ref(kind="todo", id=rid)
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn:
+            row = todocore_read.one(todocore_read.reader(conn), rid)
+        title = (row.title or "") if row is not None else ""
+        meta = todocore_read.meta(row) if row is not None else {}
+    else:
+        ref = store.get_ref(kind="todo", id=rid)
+        title = str(ref.title or "") if ref is not None else ""
+        meta = dict(ref.meta or {}) if ref is not None else {}
     root = plan.nodes.get(n.root)
     plan.nodes[rid] = _Node(
         id=rid,
         kind="todo",
         parent_id=n.root,
-        title=str(ref.title or "") if ref is not None else "",
-        meta=dict(ref.meta or {}) if ref is not None else {},
+        title=title,
+        meta=meta,
         status="open",
         created_at=now,
         prio=None,
@@ -3663,7 +3897,13 @@ def _review_revert(
             _Blocker(id=revert_id, status="open", is_ask=False, created_at=now)
         )
         if not w.dry_run:
-            store.add_link(src_ref_id=t.id, dst_ref_id=revert_id, relation="blocked-by")
+            if todocore_read.on_core("todo"):
+                with _core_write(store, conn=None) as core:
+                    core.link(t.id, "blocked-by", revert_id)
+            else:
+                store.add_link(
+                    src_ref_id=t.id, dst_ref_id=revert_id, relation="blocked-by"
+                )
     if not requeue and _review_sha(n) is None:
         # A reviewer whose `from` target is not in this plan has no
         # landed todo to hold it through the revert: the reviewer
@@ -3672,7 +3912,13 @@ def _review_revert(
         # sha-keyed reviewer closes at the verdict instead
         # (_step_reviews) — its land has no rebuild to re-read.
         if not w.dry_run:
-            store.add_link(src_ref_id=n.id, dst_ref_id=revert_id, relation="blocked-by")
+            if todocore_read.on_core("todo"):
+                with _core_write(store, conn=None) as core:
+                    core.link(n.id, "blocked-by", revert_id)
+            else:
+                store.add_link(
+                    src_ref_id=n.id, dst_ref_id=revert_id, relation="blocked-by"
+                )
         plan.blockers.setdefault(n.id, []).append(
             _Blocker(id=revert_id, status="open", is_ask=False, created_at=now)
         )
@@ -3744,15 +3990,23 @@ def _reset_gates(
                 )
                 res.notes.append(f"gate td{g.id}: {why} — no reset")
                 continue
-            w.store.stamp_ref_meta(g.id, reset, conn=conn)
+            if todocore_read.on_core("todo"):
+                with _core_write(w.store, conn=conn) as core:
+                    todocore_write.stamp(core, g.id, reset, allow_remove=True)
+            else:
+                w.store.stamp_ref_meta(g.id, reset, conn=conn)
             if status == "done":
-                w.store.add_tag(
-                    g.id,
-                    Tag.closed("STATUS", "open"),
-                    set_by="system",
-                    replace_prefix=True,
-                    conn=conn,
-                )
+                if todocore_read.on_core("todo"):
+                    with _core_write(w.store, conn=conn) as core:
+                        todocore_write.set_status(core, g.id, "open", connection=conn)
+                else:
+                    w.store.add_tag(
+                        g.id,
+                        Tag.closed("STATUS", "open"),
+                        set_by="system",
+                        replace_prefix=True,
+                        conn=conn,
+                    )
         g.meta.update(reset)
         w.comment(g, "sha reset after review REVERT")
         if status == "done":
@@ -3763,6 +4017,10 @@ def _reset_gates(
 def _todo_status(store: Any, todo_id: int) -> str:
     """A todo's STATUS value, ``"open"`` when it carries none — the
     fallback for a review target the loaded plan does not reach."""
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn:
+            row = todocore_read.one(todocore_read.reader(conn), todo_id)
+        return todocore_status.status_or_open(row) if row is not None else "open"
     for t in store.tags_for(todo_id):
         if t.prefix == "STATUS":
             return str(t.value)
@@ -3773,6 +4031,12 @@ def _pending_land(store: Any, todo_id: int) -> bool:
     """``meta.pending_land`` set on ``todo_id`` — its clean build is done
     with the land held for a pre-land review (gr570506), so a ``done``
     target with no ``landed:`` comment is NOT a dead land."""
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn:
+            row = todocore_read.one(todocore_read.reader(conn), todo_id)
+        return row is not None and isinstance(
+            todocore_read.value(row, _templates.PENDING_LAND_KEY), dict
+        )
     ref = store.get_ref(kind="todo", id=todo_id)
     return bool(
         ref is not None
@@ -3786,6 +4050,12 @@ def _defer_failed(store: Any, todo_id: int) -> bool:
     hub, it sits only in an attempt folder — so a ``done`` with
     no ``landed:`` is a lost push, not a dead land: neither the verdict
     close nor the dead-chain sweep may drop it silently."""
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn:
+            row = todocore_read.one(todocore_read.reader(conn), todo_id)
+        return row is not None and bool(
+            todocore_read.value(row, _templates.PRELAND_DEFER_FAILED_KEY)
+        )
     ref = store.get_ref(kind="todo", id=todo_id)
     return bool(
         ref is not None and (ref.meta or {}).get(_templates.PRELAND_DEFER_FAILED_KEY)
@@ -4067,6 +4337,8 @@ def _status_row(
 
 def _close_dead_chain_node(w: _Writer, n: _Node, text: str, res: PassResult) -> bool:
     """Commit the audit, STATUS and recovery receipt together."""
+    if todocore_read.on_core("todo") and not w.dry_run:
+        raise RuntimeError("_close_dead_chain_node: not on core yet")
     if w.dry_run:
         w.comment(n, text)
         w.set_status(n, "won't-do")
@@ -4174,6 +4446,8 @@ def _reopen_dead_closed(
     meta: dict[str, Any] | None = None,
 ) -> bool:
     """Swap the recorded close for open under the STATUS replacement lock."""
+    if todocore_read.on_core("todo") and not w.dry_run:
+        raise RuntimeError("_reopen_dead_closed: not on core yet")
     stamps = {**(meta or {}), _DEAD_CHAIN_RECEIPT_KEY: None}
     if w.dry_run:
         w.comment(n, text)
@@ -4942,9 +5216,13 @@ def _park_preland_rounds(
             },
         )
         if not any(b.id == existing.id for b in plan.blockers.get(t.id, [])):
-            w.store.add_link(
-                src_ref_id=t.id, dst_ref_id=existing.id, relation="blocked-by"
-            )
+            if todocore_read.on_core("todo"):
+                with _core_write(w.store, conn=None) as core:
+                    core.link(t.id, "blocked-by", existing.id)
+            else:
+                w.store.add_link(
+                    src_ref_id=t.id, dst_ref_id=existing.id, relation="blocked-by"
+                )
             plan.blockers.setdefault(t.id, []).append(
                 _Blocker(id=existing.id, status="open", is_ask=True, created_at=now)
             )
@@ -6232,6 +6510,19 @@ def _close_brief_node(
     in the same transaction, so the node never closes without it. A dry
     pass queues the comment on the writer instead: later steps of the same
     pass read it like a landed one (gr738860)."""
+    if todocore_read.on_core("todo") and not w.dry_run:
+        if post is not None:
+            raise RuntimeError("_close_brief_node: not on core yet")
+        with store.pool.connection() as conn, conn.transaction():
+            core = todocore_read.reader(conn)
+            core.tag(n.id, remove=[todocore_write.open_tag_name(v) for v in claims])
+            todocore_write.set_status(core, n.id, "done", connection=conn)
+            todocore_write.stamp(core, n.id, {_BRIEF_READ_KEY: record})
+        n.status = "done"
+        for value in claims:
+            n.open_tags.pop(value, None)
+        n.meta.update({_BRIEF_READ_KEY: record})
+        return
     if w.dry_run:
         if post is not None:
             build, source, brief = post
@@ -7033,6 +7324,23 @@ def _gripe_verdict_note(store: Any, gid: int, n: _Node, mv_line: Any) -> str | N
     last tick wrote it): the close's own order — note before the tag
     drops — makes a mid-write raise safe to retry. Returns the note for
     ``res.notes``, ``None`` when already written."""
+    if todocore_read.on_core("gripe"):
+        with store.pool.connection() as conn, conn.transaction():
+            core = todocore_read.reader(conn)
+            pieces = todocore_comments.pieces(core, gid, "gripe_comment")
+            texts = [p.text for p in pieces if p.text]
+            if texts and "plan dropped" in texts[-1]:
+                return None
+            verdict = _verdict_comment(store, n.id)
+            line = str(mv_line or "") or (
+                f"{verdict[0]}: {verdict[1]}"
+                if verdict
+                else f"td{n.id} reported `moot:`"
+            )
+            todocore_write.append_comment(
+                core, gid, f"{line[:300]} — plan dropped (td{n.id})", kind="gripe"
+            )
+        return f"gripe gr{gid}: verdict noted — {line[:120]}"
     comments = [
         c
         for c in store.chunks.list_chunks_for_ref(gid)
@@ -7082,7 +7390,13 @@ def _cool_moot_gripe(store: Any, gid: int) -> str | None:
     until = (
         (datetime.now(UTC) + timedelta(hours=hours)).isoformat().replace("+00:00", "Z")
     )
-    store.stamp_ref_meta(gid, {_gd.DISPATCH_COOLDOWN_META: until})
+    if todocore_read.on_core("gripe"):
+        with _core_write(store, conn=None) as core:
+            todocore_write.stamp(
+                core, gid, {_gd.DISPATCH_COOLDOWN_META: until}, allow_remove=True
+            )
+    else:
+        store.stamp_ref_meta(gid, {_gd.DISPATCH_COOLDOWN_META: until})
     return until
 
 
@@ -9258,6 +9572,10 @@ def _step_review_lane_failover(
             or _coordinator_hit(plan, n) is not None
         ):
             continue
+        # Refuse at the first reviewer it would act on, not at the step's
+        # entry: an empty step must not stop the rest of a core pass.
+        if todocore_read.on_core("todo") and not w.dry_run:
+            raise RuntimeError("_step_review_lane_failover: not on core yet")
         tag_at = n.open_tags.get(rescue_tag)
         with w.store.atomic() as conn:
             if not w.dry_run:
@@ -9660,7 +9978,13 @@ def _gate_release_on(
         if any(b.id == gate_id for b in edges):
             continue
         if not w.dry_run:
-            store.add_link(src_ref_id=m.id, dst_ref_id=gate_id, relation="blocked-by")
+            if todocore_read.on_core("todo"):
+                with _core_write(store, conn=None) as core:
+                    core.link(m.id, "blocked-by", gate_id)
+            else:
+                store.add_link(
+                    src_ref_id=m.id, dst_ref_id=gate_id, relation="blocked-by"
+                )
         edges.append(_Blocker(id=gate_id, status="open", is_ask=False, created_at=now))
 
 
@@ -9919,6 +10243,12 @@ def _review_target_metas(
     if targets:
         return sorted((t.id, t.meta) for t in targets)
     fid = _review_from(n)
+    if todocore_read.on_core("todo"):
+        if fid is None:
+            return []
+        with store.pool.connection() as conn:
+            row = todocore_read.one(todocore_read.reader(conn), fid)
+        return [(fid, todocore_read.meta(row))] if row is not None else []
     ref = store.get_ref(kind="todo", id=fid) if fid is not None else None
     return [(fid, dict(ref.meta or {}))] if fid is not None and ref is not None else []
 
@@ -10145,6 +10475,29 @@ def _host_gap_asks(
     """``(ask id, meta.host_gap, closed at)`` of the host-gap asks: the
     open ones (``closed at`` ``None``), or with ``closed_since`` the ones
     closed after it (the terminal STATUS tag's stamp)."""
+    if todocore_read.on_core("todo"):
+        out: list[tuple[int, dict[str, Any], datetime | None]] = []
+        with store.pool.connection() as conn:
+            core = todocore_read.reader(conn)
+            offset = 0
+            while True:
+                records = core.find(types="todo", limit=1000, offset=offset)
+                assert isinstance(records, list)
+                for record in records:
+                    meta = todocore_read.value(record, HOST_GAP_ASK_KEY)
+                    if not isinstance(meta, dict):
+                        continue
+                    terminal = todocore_status.status(record) in TERMINAL_TODO_STATUSES
+                    if closed_since is None:
+                        if not terminal:
+                            out.append((record.id, meta, None))
+                    elif terminal:
+                        for tag in core.tags([record.id], namespaces="STATUS"):
+                            if tag.set_at > closed_since:
+                                out.append((record.id, meta, tag.set_at))
+                if len(records) < 1000:
+                    return out
+                offset += len(records)
     with store.pool.connection() as conn:
         if closed_since is None:
             rows = todorows_data.nonterminal_todo_objects(
@@ -10174,21 +10527,43 @@ def _close_host_gap_ask(
     keeps the close from reading as a person's ruling
     (:data:`HOST_GAP_ASK_QUIET`)."""
     w.comment_id(ask_id, f"plan_dispatch: {why} — this ask is moot.")
-    w.store.stamp_ref_meta(
-        ask_id, {HOST_GAP_ASK_KEY: {**rec, "closed_by": "tick", "closed_why": why}}
-    )
-    w.store.add_tag(
-        ask_id, Tag.closed("STATUS", status), set_by="system", replace_prefix=True
-    )
+    if todocore_read.on_core("todo"):
+        with _core_write(w.store, conn=None) as core:
+            todocore_write.stamp(
+                core,
+                ask_id,
+                {HOST_GAP_ASK_KEY: {**rec, "closed_by": "tick", "closed_why": why}},
+                allow_remove=True,
+            )
+    else:
+        w.store.stamp_ref_meta(
+            ask_id, {HOST_GAP_ASK_KEY: {**rec, "closed_by": "tick", "closed_why": why}}
+        )
+    if todocore_read.on_core("todo"):
+        with w.store.pool.connection() as conn, conn.transaction():
+            todocore_write.set_status(
+                todocore_read.reader(conn), ask_id, status, connection=conn, event=False
+            )
+    else:
+        w.store.add_tag(
+            ask_id, Tag.closed("STATUS", status), set_by="system", replace_prefix=True
+        )
     res.notes.append(f"td{ask_id}: host-gap ask closed {status} — {why}")
 
 
 def _link_reviews(w: _Writer, ask_id: int, ids: list[int]) -> None:
     """``related-to`` from the ask to each held review it names."""
     for rid in ids:
-        w.store.add_link(
-            src_ref_id=ask_id, dst_ref_id=rid, relation="related-to", set_by="system"
-        )
+        if todocore_read.on_core("todo"):
+            with _core_write(w.store, conn=None) as core:
+                core.link(ask_id, "related-to", rid)
+        else:
+            w.store.add_link(
+                src_ref_id=ask_id,
+                dst_ref_id=rid,
+                relation="related-to",
+                set_by="system",
+            )
 
 
 def _step_host_gap_asks(
@@ -10223,9 +10598,18 @@ def _step_host_gap_asks(
         if held:
             open_keys.add((host, token))
             if sorted(held) != list(rec.get("reviews") or []):
-                w.store.stamp_ref_meta(
-                    ask_id, {HOST_GAP_ASK_KEY: {**rec, "reviews": sorted(held)}}
-                )
+                if todocore_read.on_core("todo"):
+                    with _core_write(w.store, conn=None) as core:
+                        todocore_write.stamp(
+                            core,
+                            ask_id,
+                            {HOST_GAP_ASK_KEY: {**rec, "reviews": sorted(held)}},
+                            allow_remove=True,
+                        )
+                else:
+                    w.store.stamp_ref_meta(
+                        ask_id, {HOST_GAP_ASK_KEY: {**rec, "reviews": sorted(held)}}
+                    )
                 _link_reviews(
                     w, ask_id, sorted(set(held) - set(rec.get("reviews") or []))
                 )
@@ -10257,7 +10641,17 @@ def _step_host_gap_asks(
             if rec.get("closed_by") == "tick" or closed_at is None:
                 continue
             key = (str(rec.get("host")), str(rec.get("token")))
-            answer = (_release._newest_answer(w.store, ask_id) or "").lower()
+            if todocore_read.on_core("todo"):
+                answer = next(
+                    (
+                        str(c.text).lstrip()[len("answer:") :].strip().lower()
+                        for c in _comments(w.store, ask_id)
+                        if str(c.text).lstrip().lower().startswith("answer:")
+                    ),
+                    "",
+                )
+            else:
+                answer = (_release._newest_answer(w.store, ask_id) or "").lower()
             quiet = HOST_GAP_WAIT if "fixed" in answer else HOST_GAP_ASK_QUIET
             until = closed_at + quiet
             if key not in rulings or until > rulings[key]:
@@ -10301,27 +10695,46 @@ def _step_host_gap_asks(
             },
         }
         check_ask_meta(meta)
-        with w.store.tx() as conn:
-            ref = w.store.insert_ref(
-                kind="todo", slug=None, title=title, meta=meta, conn=conn
+        if todocore_read.on_core("todo"):
+            ask_id = _mint_core_ask(
+                w.store,
+                title=title,
+                body=body,
+                meta=meta,
+                parent_id=None,
+                tags=("ask-user",),
+                links=[("related-to", rid) for rid in sorted(ids)],
             )
-            w.store.add_tag(
-                ref.id,
-                Tag.closed("STATUS", "open"),
-                set_by="system",
-                replace_prefix=True,
-                conn=conn,
-            )
-            w.store.add_tag(ref.id, Tag.open("ask-user"), set_by="system", conn=conn)
-            w.store.chunks.insert_chunks(
-                ref.id,
-                [ChunkInsert(ord=0, text=body, meta={"chunk_kind": TODO_BODY_KIND})],
-                conn=conn,
-            )
-            finish_mint(w.store, ref.id, conn=conn)
-        _link_reviews(w, int(ref.id), sorted(ids))
+        else:
+            with w.store.tx() as conn:
+                ref = w.store.insert_ref(
+                    kind="todo", slug=None, title=title, meta=meta, conn=conn
+                )
+                w.store.add_tag(
+                    ref.id,
+                    Tag.closed("STATUS", "open"),
+                    set_by="system",
+                    replace_prefix=True,
+                    conn=conn,
+                )
+                w.store.add_tag(
+                    ref.id, Tag.open("ask-user"), set_by="system", conn=conn
+                )
+                w.store.chunks.insert_chunks(
+                    ref.id,
+                    [
+                        ChunkInsert(
+                            ord=0, text=body, meta={"chunk_kind": TODO_BODY_KIND}
+                        )
+                    ],
+                    conn=conn,
+                )
+                finish_mint(w.store, ref.id, conn=conn)
+            ask_id = int(ref.id)
+        if not todocore_read.on_core("todo"):
+            _link_reviews(w, ask_id, sorted(ids))
         res.asks += 1
-        res.notes.append(f"td{ref.id}: host-gap ask — {title}")
+        res.notes.append(f"td{ask_id}: host-gap ask — {title}")
 
 
 def _root_claim_band(store: Any, root_id: int) -> str | None:
@@ -10748,6 +11161,16 @@ def _mint_rerun_ask(store: Any, n: _Node, why: str, continued: str) -> int | Non
         f"rerun path stalled: {why}. {continued} This ask only records "
         "the stall — close it to acknowledge."
     )
+    if todocore_read.on_core("todo"):
+        return _mint_core_ask(
+            store,
+            title=title,
+            body=body,
+            meta=meta,
+            parent_id=n.root,
+            tags=("ask-user", "showstopper"),
+            blocked=None,
+        )
     with store.tx() as conn:
         ref = store.insert_ref(
             kind="todo",
@@ -11803,6 +12226,16 @@ def _log_deploy_refusal(
         w.stamp_meta(n, {DEPLOY_REFUSAL_LOGGED_KEY: None})
         return
 
+    if todocore_read.on_core("todo"):
+        with w.store.pool.connection() as conn, conn.transaction():
+            core = todocore_read.reader(conn)
+            todocore_write.stamp(core, n.id, {DEPLOY_REFUSAL_LOGGED_KEY: note})
+            todocore_write.append_comment(core, n.id, f"plan_dispatch: {note}")
+        n.meta[DEPLOY_REFUSAL_LOGGED_KEY] = note
+        res.logged.append(note)
+        log.info("plan_dispatch: %s", note)
+        return
+
     def _write() -> None:
         with w.store.tx() as conn:
             w.store.stamp_ref_meta(n.id, {DEPLOY_REFUSAL_LOGGED_KEY: note}, conn=conn)
@@ -12754,9 +13187,17 @@ def _write_hold(w: _Writer, n: _Node, stamp: dict[str, Any] | None) -> None:
     same lock, so a refusal never commits between that read and the ask's
     insert (gr764807)."""
     n.meta[DISPATCH_HOLD_KEY] = stamp
-    with w.store.atomic() as conn:
+    with _tick_atomic(w.store) as conn:
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (RESCUE_PASS_LOCK_KEY,))
-        w.store.stamp_ref_meta(n.id, {DISPATCH_HOLD_KEY: stamp}, conn=conn)
+        if todocore_read.on_core("todo"):
+            todocore_write.stamp(
+                todocore_read.reader(conn),
+                n.id,
+                {DISPATCH_HOLD_KEY: stamp},
+                allow_remove=True,
+            )
+        else:
+            w.store.stamp_ref_meta(n.id, {DISPATCH_HOLD_KEY: stamp}, conn=conn)
 
 
 # ── (5) hygiene ────────────────────────────────────────────────────
@@ -13072,6 +13513,16 @@ def _mint_ask(
                 vline = _handoff_verdict(store, n.id, since=newest.created_at)
             if vline is not None:
                 body += f" The session left no commit; its verdict: {vline}."
+    if todocore_read.on_core("todo"):
+        return _mint_core_ask(
+            store,
+            title=title,
+            body=body,
+            meta=meta,
+            parent_id=n.root,
+            tags=("ask-user", "showstopper"),
+            blocked=n.id,
+        )
     with store.tx() as conn:
         ref = store.insert_ref(
             kind="todo",
@@ -13138,6 +13589,16 @@ def _mint_stamp_ask(store: Any, n: _Node, gid: int, sha: str, err: str) -> int:
         f"retry (or clear td{n.id}'s meta.{MOOT_STAMP_KEY} to retry at "
         f"once); pick 'won't do' by closing td{n.root} STATUS:won't-do."
     )
+    if todocore_read.on_core("todo"):
+        return _mint_core_ask(
+            store,
+            title=title,
+            body=body,
+            meta=meta,
+            parent_id=n.root,
+            tags=("ask-user", "showstopper"),
+            blocked=n.root,
+        )
     with store.tx() as conn:
         ref = store.insert_ref(
             kind="todo",
@@ -13206,6 +13667,16 @@ def _mint_orphan_ask(store: Any, n: _Node, minutes: int) -> int:
         f"and close this todo. Pick 'won't do' by closing td{n.id} "
         "STATUS:won't-do."
     )
+    if todocore_read.on_core("todo"):
+        return _mint_core_ask(
+            store,
+            title=title,
+            body=body,
+            meta=meta,
+            parent_id=n.root,
+            tags=("ask-user", "showstopper"),
+            blocked=n.id,
+        )
     with store.tx() as conn:
         ref = store.insert_ref(
             kind="todo",
@@ -13246,6 +13717,8 @@ def _stale_gripe_claims(
     re-claim, ``stamp_claim_lease``) has passed; a legacy row without one is
     judged by its tag ``created_at`` against :data:`CLAIM_STALE`.
     """
+    if todocore_read.on_core("gripe"):
+        raise RuntimeError("_stale_gripe_claims: not on core yet")
     rows = jobrow_live.stale_gripe_claims(
         conn, gripe_id=gripe_id, terminal_statuses=sorted(_JOB_TERMINAL)
     )
@@ -13267,6 +13740,8 @@ def _release_gripe(store: Any, gripe_id: int, now: datetime) -> list[str] | None
     ``resolved:`` comment means the work is done, so the status stays.
     Re-checked under the row lock; ``None`` when the lease was refreshed or
     the gripe moved on since the scan."""
+    if todocore_read.on_core("gripe"):
+        raise RuntimeError("_release_gripe: not on core yet")
     with store.tx() as conn:
         todorows_locks.lock_record_marker(conn, ref_id=gripe_id)
         held = _stale_gripe_claims(conn, now, gripe_id=gripe_id).get(gripe_id)
@@ -13308,6 +13783,14 @@ def _release_gripe(store: Any, gripe_id: int, now: datetime) -> list[str] | None
 def _step_gripe_leases(store: Any, w: _Writer, res: PassResult, now: datetime) -> None:
     """gr542086: a ``STATUS:fixing`` gripe whose ``claimed-by:`` lease lapsed
     with no live job goes back to ``triaged`` (counted in ``released``)."""
+    if res.scoped:
+        return
+    if todocore_read.on_core("gripe"):
+        # The expired-lease scan is not ported (core readers omit expired
+        # taggings). Gripe is live on core, so refusing here would stop
+        # every pass: skip the sweep and say so in the pass result.
+        res.notes.append("gripe leases: not on core yet, sweep skipped")
+        return
     with store.pool.connection() as conn:
         stale = _stale_gripe_claims(conn, now)
     for gripe_id, held in stale.items():
@@ -13380,6 +13863,16 @@ def _mint_unplaced_ask(
             f"`meta.pending_land`, if set) on td{pin.get('todo')}. That "
             "loses the work held on that host: the task builds again from "
             "the base."
+        )
+    if todocore_read.on_core("todo"):
+        return _mint_core_ask(
+            store,
+            title=title,
+            body=body,
+            meta=meta,
+            parent_id=n.root,
+            tags=("ask-user",),
+            blocked=None,
         )
     with store.tx() as conn:
         ref = store.insert_ref(
@@ -13602,7 +14095,7 @@ def _step_unplaced(
         res.notes.append(
             f"td{n.id}: job jo{j.id} unplaceable {minutes}m, asked in td{ask_id}"
         )
-        log_plan_event(
+        _tick_log_plan_event(
             w.store,
             n.id,
             f"ask td{ask_id} raised (job jo{j.id} unplaceable {minutes}m; "
@@ -13722,7 +14215,7 @@ def _step_mint_holds(
         res.notes.append(
             f"td{n.id}: orphan mint (minter silent {minutes}m), asked in td{ask_id}"
         )
-        log_plan_event(
+        _tick_log_plan_event(
             w.store,
             n.id,
             f"ask td{ask_id} raised (orphan mint td{n.id}; minter silent {minutes}m)",
@@ -13948,7 +14441,7 @@ def _rescue_node(
             f"td{n.id}: lane ladder spent ({attempts} attempts, cap {cap}); "
             f"entered rescue ({cls}, gripe gr{r.gripe_id})"
         )
-        log_plan_event(
+        _tick_log_plan_event(
             w.store,
             n.id,
             f"node td{n.id} entered rescue ({cls}) at retry cap "
@@ -14050,6 +14543,10 @@ def _todo_status_of(plan: _Plan, store: Any, ref_id: int) -> str | None:
     node = plan.nodes.get(ref_id)
     if node is not None:
         return node.status
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn:
+            row = todocore_read.one(todocore_read.reader(conn), ref_id)
+        return todocore_status.status(row) if row is not None else None
     for t in store.tags_for(ref_id):
         if t.prefix == "STATUS":
             return str(t.value)
@@ -14108,12 +14605,22 @@ def _step_pin_image_ask(
                     w.set_status(ask, "done")
                 elif not w.dry_run:
                     w.comment_id(ask_id, text)
-                    w.store.add_tag(
-                        ask_id,
-                        Tag.closed("STATUS", "done"),
-                        set_by="system",
-                        replace_prefix=True,
-                    )
+                    if todocore_read.on_core("todo"):
+                        with w.store.pool.connection() as conn, conn.transaction():
+                            todocore_write.set_status(
+                                todocore_read.reader(conn),
+                                ask_id,
+                                "done",
+                                connection=conn,
+                                event=False,
+                            )
+                    else:
+                        w.store.add_tag(
+                            ask_id,
+                            Tag.closed("STATUS", "done"),
+                            set_by="system",
+                            replace_prefix=True,
+                        )
             w.stamp_meta(n, {PIN_IMAGE_ASK_KEY: None})
             continue
         image = _pin_image(n)
@@ -14585,14 +15092,14 @@ def _step_hygiene(
         )
         res.notes.append(f"td{n.id}: {why}, asked in td{ask_id}")
         # gr548800: the park and the ask are quest-logbook events.
-        log_plan_event(
+        _tick_log_plan_event(
             w.store,
             n.id,
             f"node td{n.id} parked ({why}; {attempts} attempts, retry cap {cap})",
             entry_type="observation",
             root=n.root,
         )
-        log_plan_event(
+        _tick_log_plan_event(
             w.store,
             n.id,
             f"ask td{ask_id} raised (blocks td{n.id})",
@@ -14818,6 +15325,22 @@ def _step_park_stamp(plan: _Plan, w: _Writer, res: PassResult) -> None:
         newer = _park_newer_line(n.id, parked)
         for ask in plan.open_asks(n):
             try:
+                if todocore_read.on_core("todo"):
+                    with w.store.pool.connection() as conn, conn.transaction():
+                        core = todocore_read.reader(conn)
+                        row = todocore_read.one(core, ask.id)
+                        body = (row.text or "") if row is not None else ""
+                        add = [
+                            text
+                            for mark, text in (
+                                (_slice_park.BODY_MARK, line),
+                                (NEWER_MARK, newer),
+                            )
+                            if text is not None and mark not in body
+                        ]
+                        if add:
+                            core.edit(ask.id, text="\n\n".join([body, *add]).strip())
+                    continue
                 chunks = [
                     c
                     for c in w.store.chunks.list_chunks_for_ref(ask.id)
@@ -14956,11 +15479,14 @@ def run_pass(
     dry_run: bool = False,
     reason: str | None = None,
     now: datetime | None = None,
+    roots: list[int] | None = None,
 ) -> PassResult:
     """One dispatcher pass over every plan subtree (module docstring).
 
     The whole tick runs under :data:`TICK_LOCK_KEY`; when another tick holds
-    it this returns a ``skipped`` result and touches nothing.
+    it this returns a ``skipped`` result and touches nothing. ``roots`` given,
+    the pass loads only those plans; the gripe lease sweep is not a plan
+    step and is skipped with them.
     """
     now = now or datetime.now(UTC)
     res = PassResult(dry_run=dry_run, reason=reason)
@@ -14977,13 +15503,22 @@ def run_pass(
             res.skipped = "another tick holds the lock"
             return res
         w = _Writer(store, dry_run)
-        plan = _load(store)
-        _restore_settled_dead_chains(plan, w, res)
+        plan = _load(store, roots=roots)
+        res.scoped = roots is not None
+        if res.scoped:
+            res.notes.append(
+                "scoped to roots "
+                + ", ".join(str(r) for r in roots or [])
+                + ": dead-root, dead-chain and gripe-lease sweeps skipped"
+            )
+        else:
+            _restore_settled_dead_chains(plan, w, res)
         res.roots = len(plan.roots)
         lane_table = _lanes.load_lanes(store)
         rules = _spend_rules(store)
         plan = _release_test_holds(plan, w, res)
-        _step_dead_roots(store, plan, w, res)
+        if not res.scoped:
+            _step_dead_roots(store, plan, w, res)
         _step_gates(store, plan, w, res, now)
         _step_loops(store, plan, w, res, now)
         _step_reviews(store, plan, w, res, now, lane_table, rules)
@@ -15010,7 +15545,13 @@ def _dispatch(ctx: Any, spec: JobTypeSpec) -> None:
     del spec
     params = dict(ctx.meta.get("params") or {})
     reason = read_only_reason(ctx.store, params)
-    res = run_pass(ctx.store, dry_run=reason is not None, reason=reason)
+    roots = params.get("roots")
+    res = run_pass(
+        ctx.store,
+        dry_run=reason is not None,
+        reason=reason,
+        roots=[int(r) for r in roots] if roots else None,
+    )
     ctx.set_meta(plan_dispatch=res.counts())
     ctx.append_chunk("job_summary", res.render())
     for line in res.logged:

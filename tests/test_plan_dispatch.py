@@ -15413,7 +15413,7 @@ def test_the_tick_lock_connection_shows_in_pg_stat_activity(
     names: list[str] = []
     real_load = pd._load
 
-    def _spy(s: Any) -> Any:
+    def _spy(s: Any, roots: list[int] | None = None) -> Any:
         # pg_stat_activity is cluster-wide: a parallel worker's tick on
         # its own test DB would show here too, so scope to this one.
         with s.pool.connection() as c:
@@ -15423,7 +15423,7 @@ def test_the_tick_lock_connection_shows_in_pg_stat_activity(
                 (pd.TICK_LOCK_APP_NAME,),
             ).fetchall()
             names.extend(r[0] for r in rows)
-        return real_load(s)
+        return real_load(s, roots)
 
     monkeypatch.setattr(pd, "_load", _spy)
     pd.run_pass(store)

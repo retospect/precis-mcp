@@ -1004,6 +1004,7 @@ ignore_imports = [
     "precis.todocore.writecheck -> precis.store",
     "precis.todocore.writecheck -> precis.store.pool",
     "precis.todocore.writecheck -> precis.workers.gripe_dispatch",
+    "precis.todocore.writecheck -> precis.workers.job_types.plan_dispatch",
 ]
 forbidden_modules = [
     "precis.workers",

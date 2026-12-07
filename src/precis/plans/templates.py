@@ -76,6 +76,7 @@ from precis.todocore import comments as core_comments
 from precis.todocore import links as todocore_links
 from precis.todocore import read as todocore_read
 from precis.todocore import score as core_score
+from precis.todocore import write as todocore_write
 from precis.todorows import data as datarow
 from precis.todorows import locks as lockrow
 from precis.todorows import tree as treerow
@@ -247,13 +248,7 @@ class _Minter:
         if self.content is None:
             self.store.stamp_ref_meta(id, meta, conn=self.conn)
             return
-        self._check_stamp(meta)
-        data = {k: v for k, v in meta.items() if k not in todocore_read.STATE_KEYS}
-        if data:
-            self.content.edit(id, data=data)
-        for key, value in meta.items():
-            if key in todocore_read.STATE_KEYS:
-                self.content.state(id, todocore_read.STATE_KEYS[key], value)
+        todocore_write.stamp(self.content, id, meta)
 
     @staticmethod
     def _check_stamp(meta: dict[str, Any]) -> None:

@@ -195,6 +195,70 @@ def written_refs(
     ).fetchall()
 
 
+def write_sample_todos(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    limit: int,
+    seed: int,
+    roots_only: bool = False,
+) -> list[tuple[Any, ...]]:
+    """Open todo and its outer live plan root, within the tick's depth limit.
+
+    Resolve the same self plan tag and metadata root shapes as the old
+    ``_plan_root_of``. A sampled todo must be reachable by ``_load`` from
+    that root on both sides; old job parents cannot provide core membership.
+    """
+    return conn.execute(
+        """
+        WITH RECURSIVE walk(origin, id, parent_id, meta, depth) AS (
+            SELECT ref_id, ref_id, parent_id, meta, 0 FROM refs r
+             WHERE kind = 'todo' AND retired_at IS NULL
+               AND NOT EXISTS (
+                   SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
+                    WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
+                      AND t.value IN ('done', 'won''t-do', 'auto-timeout'))
+            UNION ALL
+            SELECT w.origin, r.ref_id, r.parent_id, r.meta, w.depth + 1
+              FROM walk w JOIN refs r ON r.ref_id = w.parent_id
+             WHERE r.kind = 'todo' AND r.retired_at IS NULL AND w.depth < 25
+        ), roots AS (
+            SELECT DISTINCT ON (w.origin) w.origin, w.id, w.depth
+              FROM walk w
+             WHERE NOT EXISTS (
+                   SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
+                    WHERE rt.ref_id = w.id AND t.namespace = 'STATUS'
+                      AND t.value IN ('done', 'won''t-do', 'auto-timeout'))
+               AND (w.meta->'gate' IS NOT NULL AND w.meta->'gate' <> 'null'::jsonb
+                 OR w.meta->'loop' IS NOT NULL AND w.meta->'loop' <> 'null'::jsonb
+                 OR w.meta->'generate' IS NOT NULL AND w.meta->'generate' <> 'null'::jsonb
+                 OR w.meta->'auto_close' = 'true'::jsonb
+                 OR EXISTS (
+                     SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
+                      WHERE rt.ref_id = w.id AND t.namespace = 'OPEN'
+                        AND t.value = 'plan:' || w.id))
+             ORDER BY w.origin, w.depth DESC
+        )
+        SELECT origin, id FROM roots WHERE depth <= 10 AND (NOT %s OR depth = 0)
+         ORDER BY md5(origin::text || ':' || %s::text), origin LIMIT %s
+        """,
+        (roots_only, seed, limit),
+    ).fetchall()
+
+
+def written_events(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int], core: bool
+) -> list[tuple[Any, ...]]:
+    """Event id, owner, name and payload for a writer's records in stored order."""
+    query = (
+        "SELECT id, record, event, payload FROM core.event "
+        "WHERE record = ANY(%s) ORDER BY id"
+        if core
+        else "SELECT event_id, ref_id, event, payload FROM ref_events "
+        "WHERE ref_id = ANY(%s) ORDER BY event_id"
+    )
+    return conn.execute(query, (ref_ids,)).fetchall()
+
+
 def written_tags(
     conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int]
 ) -> list[tuple[Any, ...]]:

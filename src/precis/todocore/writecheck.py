@@ -10,8 +10,9 @@ are consumed; records, tags, links, state and comments never persist.
 
 Reports use sample ordinals and differing fields, never copied report prose or
 database credentials. Normalized values remain in memory. Quest annotation is
-outside these standalone, parentless gripe cases and is suppressed on the old
-side; no quest is attached by either writer.
+outside the standalone, parentless gripe cases and is suppressed on the old
+side. Tick cases load sampled plan subtrees through each layout, then compare
+completion, metadata, tags, comments and ask minting without writing job rows.
 """
 
 from __future__ import annotations
@@ -22,8 +23,8 @@ import re
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -41,16 +42,25 @@ from precis.todocore import score as core_score
 from precis.todocore.check import EXAMPLES, Outcome
 from precis.todorows import diff
 
-CASES = ("mint_gripe_fix_direct", "gripe_dispatch._append_comment")
+CASES = (
+    "mint_gripe_fix_direct",
+    "gripe_dispatch._append_comment",
+    "plan_dispatch._Writer.set_status",
+    "plan_dispatch._Writer.mutations",
+    "plan_dispatch._mint_ask",
+)
 EXPECTED = (
     "plan:<root> on old nodes vs plan-root on the core root (tree membership)",
     "metadata split into data and state (joined under the old metadata keys)",
     "body chunk vs record text; comment chunks vs comment pieces",
     "set times and creators (including filed_by and comment attribution)",
+    "core content audit events; the tick's status:done event is compared separately",
 )
 _ATTRIBUTION = frozenset({"filed_by", "authored_by", "principal", "set_by"})
 _COMMENT_TEXT = "dispatch: write-check append"
 _ONCE_TEXT = "dispatch: write-check once"
+_ADD_TAG = "write-check:added"
+_REMOVE_TAG = "write-check:removed"
 
 
 class _BorrowedPool(PrecisPool):
@@ -240,6 +250,150 @@ def core_mint(content: Content, mint: templates.PlanMint) -> dict[str, Any]:
     return normalize(nodes, mint.ids, core=True)
 
 
+def tick_delta(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+    """Project changed fields so copied history cannot mask a tick write.
+
+    Metadata changes retain their old names after the state join. Tags report
+    additions and removals separately; a missing removal stays observable.
+    """
+    old, new = before["todo"], after["todo"]
+    return {
+        "todo": {
+            "added_tags": sorted(set(new["tags"]) - set(old["tags"])),
+            "removed_tags": sorted(set(old["tags"]) - set(new["tags"])),
+            "meta": {
+                key: value
+                for key, value in new["meta"].items()
+                if key not in old["meta"] or not _equal(old["meta"][key], value)
+            },
+            "removed_meta": sorted(old["meta"].keys() - new["meta"].keys()),
+            "state": {
+                key: value
+                for key, value in new["state"].items()
+                if key not in old["state"] or not _equal(old["state"][key], value)
+            },
+            "comments": new["comments"][len(old["comments"]) :],
+        }
+    }
+
+
+def _tick_comments(
+    connection: Connection[Any], content: Content, todo: int, *, core: bool
+) -> dict[int, dict[str, Any]]:
+    """Comment piece shape, excluding the separately named attribution change."""
+    pieces = (
+        [
+            (piece.id, piece.type, piece.text, piece.data)
+            for piece in _records(content, types="todo_comment", under=todo)
+        ]
+        if core
+        else [
+            (id, kind, text, meta)
+            for id, _, kind, text, meta in diff.written_pieces(
+                connection, ref_ids=[todo]
+            )
+            if kind == "todo_comment"
+        ]
+    )
+    return {
+        id: {
+            "type": kind,
+            "text": text,
+            "data": {
+                key: value
+                for key, value in (meta or {}).items()
+                if key != "chunk_kind" and key not in _ATTRIBUTION
+            },
+        }
+        for id, kind, text, meta in pieces
+    }
+
+
+def _tick_case(
+    connection: Connection[Any],
+    store: Store,
+    content: Content,
+    case: str,
+    todo: int,
+    root: int,
+    *,
+    core: bool,
+    clock: datetime,
+) -> dict[str, Any]:
+    """Run the tick's actual loader and writer against one sampled plan."""
+    from precis.workers.job_types import plan_dispatch as tick
+
+    plan = tick._load(store, roots=[root])
+    node = plan.nodes[todo]
+    if node.kind != "todo":
+        raise RuntimeError("write-check: the sampled record is not a todo")
+    if case == "plan_dispatch._mint_ask":
+        # A failed run in the loaded model supplies ask wording. Its log tail
+        # is deliberately empty: this case compares content minting, not jobs.
+        job = replace(
+            node,
+            id=-1,
+            kind="job",
+            parent_id=node.id,
+            status="failed",
+            created_at=max([clock, *(job.created_at for job in plan.jobs(node))])
+            + timedelta(microseconds=1),
+            meta={},
+            open_tags={},
+            children=[],
+        )
+        plan.nodes[job.id] = job
+        node.children.append(job.id)
+        with patch.object(tick, "_failure_tail", return_value=""):
+            ask = tick._mint_ask(store, plan, node, 2, 2)
+        # Include the parent chain to verify tree membership, then report only
+        # the freshly minted role. Ask samples are roots, so parent is todo.
+        mint = templates.PlanMint(root, {"todo": todo, "ask": ask})
+        value = core_mint(content, mint) if core else old_mint(connection, mint)
+        value["ask"]["blocking_links"] = [
+            ("todo", relation, target)
+            for relation, target in value["todo"]["links"]
+            if target == "ask"
+        ]
+        return {"ask": value["ask"]}
+    writer = tick._Writer(store, dry_run=False)
+    mint = templates.PlanMint(root, {"todo": todo})
+
+    def snapshot() -> dict[str, Any]:
+        return core_mint(content, mint) if core else old_mint(connection, mint)
+
+    if case == "plan_dispatch._Writer.mutations":
+        writer.add_tag(node, _REMOVE_TAG, clock)
+    before = snapshot()
+    comments = _tick_comments(connection, content, todo, core=core)
+    events = {
+        row[0] for row in diff.written_events(connection, ref_ids=[todo], core=core)
+    }
+    if case == "plan_dispatch._Writer.set_status":
+        writer.set_status(node, "done", settled=True)
+    else:
+        writer.stamp_meta(
+            node, {"write_check": {"value": True}, "dispatch": {"write_check": True}}
+        )
+        writer.add_tag(node, _ADD_TAG, clock)
+        writer.remove_tags(node, [_REMOVE_TAG])
+        writer.comment(node, _COMMENT_TEXT)
+    value = tick_delta(before, snapshot())
+    value["todo"]["comment_pieces"] = [
+        piece
+        for id, piece in _tick_comments(connection, content, todo, core=core).items()
+        if id not in comments
+    ]
+    value["todo"]["events"] = [
+        (name, payload)
+        for id, _, name, payload in diff.written_events(
+            connection, ref_ids=[todo], core=core
+        )
+        if id not in events and name == "status:done"
+    ]
+    return value
+
+
 @dataclass(frozen=True)
 class Snapshot:
     value: dict[str, Any]
@@ -254,6 +408,7 @@ def run_side(
     core: bool,
     timeout: int,
     score_at: datetime | None = None,
+    todo_root: int | None = None,
 ) -> Snapshot:
     """One writer and its readback, always rolled back even on an exception."""
     from precis.workers.gripe_dispatch import _append_comment
@@ -289,7 +444,20 @@ def run_side(
                 ),
             ),
         ):
-            if case == "mint_gripe_fix_direct":
+            if case.startswith("plan_dispatch."):
+                if todo_root is None:
+                    raise ValueError("Tick write checks require the sampled plan root")
+                value = _tick_case(
+                    connection,
+                    store,
+                    content,
+                    case,
+                    gripe,
+                    todo_root,
+                    core=core,
+                    clock=clock,
+                )
+            elif case == "mint_gripe_fix_direct":
                 mint = templates.mint_gripe_fix_direct(store, gripe_id=gripe)
                 value = core_mint(content, mint) if core else old_mint(connection, mint)
             elif case == "gripe_dispatch._append_comment":
@@ -405,7 +573,7 @@ def report(outcomes: Sequence[Outcome], *, seed: int, sample: int) -> str:
     lines = [
         "# todorows-write-diff",
         "",
-        f"Sample seed {seed}; at most {sample} gripes per case.",
+        f"Sample seed {seed}; at most {sample} records per case.",
         "Each old/core writer transaction was rolled back.",
         "Score age uses the old transaction clock on both sides; float relative tolerance 1e-9.",
         "",
@@ -458,7 +626,7 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("--report", required=True, type=Path, help="report file")
     parser.add_argument(
-        "--sample", type=int, default=20, help="gripes per case (default 20)"
+        "--sample", type=int, default=20, help="eligible records per case (default 20)"
     )
     parser.add_argument("--seed", type=int, default=20261207)
     parser.add_argument("--timeout", type=int, default=60, help="seconds per statement")
@@ -485,18 +653,38 @@ def main(argv: Sequence[str] | None = None) -> int:
     outcomes: list[Outcome] = []
     try:
         require_enabled(connection)
-        samples = {
-            case: [
-                int(row[0])
-                for row in diff.write_sample_gripes(
-                    connection,
-                    limit=args.sample,
-                    seed=args.seed,
-                    fixes=case == "mint_gripe_fix_direct",
-                )
-            ]
-            for case in args.cases
-        }
+        samples: dict[str, list[int]] = {}
+        roots: dict[int, int] = {}
+        tick_samples = (
+            diff.write_sample_todos(connection, limit=args.sample * 2, seed=args.seed)
+            if any(case.startswith("plan_dispatch.") for case in args.cases)
+            else []
+        )
+        for case in args.cases:
+            if case.startswith("plan_dispatch."):
+                if case == "plan_dispatch._mint_ask":
+                    rows = diff.write_sample_todos(
+                        connection,
+                        limit=args.sample,
+                        seed=args.seed,
+                        roots_only=True,
+                    )
+                else:
+                    # Completion and mutation run on different sampled todos.
+                    start = int(case.endswith("mutations"))
+                    rows = tick_samples[start::2]
+                samples[case] = [int(row[0]) for row in rows]
+                roots.update({int(row[0]): int(row[1]) for row in rows})
+            else:
+                samples[case] = [
+                    int(row[0])
+                    for row in diff.write_sample_gripes(
+                        connection,
+                        limit=args.sample,
+                        seed=args.seed,
+                        fixes=case == "mint_gripe_fix_direct",
+                    )
+                ]
         connection.rollback()
         clocks: dict[int, datetime] = {}
         for case in args.cases:
@@ -509,6 +697,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     core=core,
                     timeout=args.timeout,
                     score_at=clocks.get(gripe) if core else None,
+                    todo_root=roots.get(gripe)
+                    if name.startswith("plan_dispatch.")
+                    else None,
                 )
                 if not core:
                     clocks[gripe] = snapshot.clock

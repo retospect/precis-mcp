@@ -308,3 +308,214 @@ def test_score_precision_and_empty_samples_are_reported() -> None:
     assert outcome.clean and outcome.equal == 1
     empty = writecheck.compare("fake", [], lambda gripe, core: _snapshot({}))
     assert not empty.clean and empty.errors == 1
+
+
+def test_tick_mutations_compare_state_split_tags_and_new_comments() -> None:
+    old_before = writecheck.normalize(
+        [_node(10, tags=["STATUS:open", "write-check:removed"], comments=["old"])],
+        {"todo": 10},
+        core=False,
+    )
+    old_after = writecheck.normalize(
+        [
+            _node(
+                10,
+                tags=["STATUS:open", "write-check:added"],
+                comments=["old", "dispatch: write-check append"],
+                data={
+                    "write_check": {"value": True},
+                    "dispatch": {"write_check": True},
+                },
+            )
+        ],
+        {"todo": 10},
+        core=False,
+    )
+    core_before = writecheck.normalize(
+        [
+            _node(
+                100,
+                tags=["STATUS:open", "write-check:removed"],
+                comments=["different copied history"],
+                state={"core.updated_at": "2026-12-01T00:00:00Z"},
+            )
+        ],
+        {"todo": 100},
+        core=True,
+    )
+    core_after = writecheck.normalize(
+        [
+            _node(
+                100,
+                tags=["STATUS:open", "write-check:added"],
+                comments=["different copied history", "dispatch: write-check append"],
+                data={"write_check": {"value": True}},
+                state={
+                    "core.updated_at": "2026-12-01T00:00:00Z",
+                    "factory.dispatch": {"write_check": True},
+                },
+            )
+        ],
+        {"todo": 100},
+        core=True,
+    )
+    delta = writecheck.tick_delta(old_before, old_after)
+    assert delta == writecheck.tick_delta(core_before, core_after)
+    assert delta["todo"]["added_tags"] == ["write-check:added"]
+    assert delta["todo"]["removed_tags"] == ["write-check:removed"]
+    assert delta["todo"]["comments"] == ["dispatch: write-check append"]
+    core_after["todo"]["meta"]["dispatch"] = {"write_check": False}
+    assert writecheck.differing_fields(
+        delta, writecheck.tick_delta(core_before, core_after)
+    ) == ["todo.meta"]
+
+
+def test_tick_completion_normalization_keeps_event_payload_and_status() -> None:
+    before = writecheck.normalize([_node(10)], {"todo": 10}, core=False)
+    after = writecheck.normalize(
+        [_node(10, tags=["STATUS:done"])], {"todo": 10}, core=False
+    )
+    delta = writecheck.tick_delta(before, after)
+    delta["todo"]["events"] = [("status:done", {"subtree_settled": True})]
+    assert delta["todo"]["added_tags"] == ["STATUS:done"]
+    assert delta["todo"]["removed_tags"] == ["STATUS:open"]
+    wrong = {"todo": {**delta["todo"], "events": [("status:done", None)]}}
+    assert writecheck.differing_fields(delta, wrong) == ["todo.events"]
+
+
+def test_ask_normalization_checks_parent_membership_body_and_blocker() -> None:
+    old = writecheck.normalize(
+        [
+            _node(10, tags=["plan:10", "STATUS:open"], links=[("blocked-by", 20)]),
+            _node(
+                20,
+                parent=10,
+                tags=["plan:10", "STATUS:open", "ask-user", "showstopper"],
+                text="Choose a ruling for td10.",
+                data={"ask": {"blocks": "td10"}},
+            ),
+        ],
+        {"todo": 10, "ask": 20},
+        core=False,
+    )
+    core = writecheck.normalize(
+        [
+            _node(100, tags=["plan-root", "STATUS:open"], links=[("blocked-by", 200)]),
+            _node(
+                200,
+                parent=100,
+                tags=["STATUS:open", "ask-user", "showstopper"],
+                text="Choose a ruling for td100.",
+                data={"ask": {"blocks": "td100"}},
+            ),
+        ],
+        {"todo": 100, "ask": 200},
+        core=True,
+    )
+    assert old["ask"] == core["ask"]
+    assert old["ask"]["parent"] == old["ask"]["plan"] == "todo"
+    assert old["todo"]["links"] == core["todo"]["links"] == [("blocked-by", "ask")]
+    core["ask"]["parent"] = None
+    assert writecheck.differing_fields(old, core) == ["ask.parent"]
+
+
+def test_open_todo_sampling_and_event_readbacks_stay_in_diff() -> None:
+    from precis.todorows import diff
+
+    class Capture:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, Any]] = []
+
+        def execute(self, query: str, args: Any) -> Any:
+            self.calls.append((query, args))
+            return SimpleNamespace(fetchall=lambda: [])
+
+    connection: Any = Capture()
+    assert diff.write_sample_todos(connection, limit=4, seed=7) == []
+    query, args = connection.calls[-1]
+    assert "'done', 'won''t-do', 'auto-timeout'" in query
+    assert "depth <= 10" in query and "ORDER BY w.origin, w.depth DESC" in query
+    assert args == (False, 7, 4)
+    diff.write_sample_todos(connection, limit=2, seed=3, roots_only=True)
+    assert connection.calls[-1][1] == (True, 3, 2)
+    diff.written_events(connection, ref_ids=[10], core=False)
+    assert "FROM ref_events" in connection.calls[-1][0]
+    diff.written_events(connection, ref_ids=[10], core=True)
+    assert "FROM core.event" in connection.calls[-1][0]
+
+
+@pytest.mark.parametrize("core", [False, True])
+@pytest.mark.parametrize("has_real_job", [False, True])
+def test_tick_ask_loads_the_sampled_root_and_uses_its_synthetic_newest_run(
+    monkeypatch: pytest.MonkeyPatch, core: bool, has_real_job: bool
+) -> None:
+    from precis.workers.job_types import plan_dispatch as tick
+
+    connection: Any = _Connection("on")
+    root = tick._Node(
+        id=10,
+        kind="todo",
+        parent_id=None,
+        title="root",
+        meta={},
+        status="open",
+        created_at=datetime(2026, 11, 1, tzinfo=UTC),
+        prio=None,
+        depth=0,
+        root=10,
+        children=[20] if has_real_job else [],
+    )
+    real_job = tick._Node(
+        id=20,
+        kind="job",
+        parent_id=10,
+        title="existing run",
+        meta={},
+        status="failed",
+        # Also later than the fake transaction clock: max must cover both.
+        created_at=datetime(2026, 12, 2, tzinfo=UTC),
+        prio=None,
+        depth=1,
+        root=10,
+    )
+    plan = tick._Plan(
+        roots=[10],
+        nodes={10: root, **({20: real_job} if has_real_job else {})},
+        blockers={},
+    )
+    loads = []
+
+    def load(store: Any, roots: list[int]) -> tick._Plan:
+        loads.append((writecheck.read.on_core("todo"), roots))
+        return plan
+
+    def mint(store: Any, loaded: tick._Plan, node: tick._Node, *args: Any) -> int:
+        assert loaded is plan and node is root
+        newest = loaded.jobs(node)[-1]
+        assert newest.id == -1
+        assert newest.created_at > (
+            real_job.created_at if has_real_job else datetime(2026, 12, 1, tzinfo=UTC)
+        )
+        assert newest.meta == {} and newest.status == "failed"
+        return 30
+
+    def snapshot(*args: Any) -> dict[str, Any]:
+        return {"todo": {"links": [("blocked-by", "ask")]}, "ask": {"parent": "todo"}}
+
+    monkeypatch.setattr(tick, "_load", load)
+    monkeypatch.setattr(tick, "_mint_ask", mint)
+    monkeypatch.setattr(writecheck, "old_mint", snapshot)
+    monkeypatch.setattr(writecheck, "core_mint", snapshot)
+    value = writecheck.run_side(
+        connection,
+        "plan_dispatch._mint_ask",
+        10,
+        core=core,
+        timeout=1,
+        todo_root=10,
+    ).value
+    assert loads == [(core, [10])]
+    assert value == {
+        "ask": {"parent": "todo", "blocking_links": [("todo", "blocked-by", "ask")]}
+    }
+    assert connection.transactions == [{"force_rollback": True}]
