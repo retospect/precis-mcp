@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import psycopg
@@ -40,6 +41,21 @@ def test_status_of_literals_match_their_callers() -> None:
     assert blocker_terminal_sql() == check.BLOCKER_TERMINAL_SQL
     assert set(check.GRIPE_SETTLED_STATUSES) == set(gripe_triage._RETO_SETTLED_STATUSES)
     assert check.RULING_ASK_TAG == gripe_triage.RULING_ASK_TAG
+
+
+def test_blockers_of_literals_match_their_callers() -> None:
+    from precis.plans import red_waiver
+    from precis.todo import blocked, blocker_terminal_sql
+    from precis.todocore import links
+    from precis.workers import factory_rescue
+
+    assert blocked._open_blocker_predicate() == check.OPEN_BLOCKER_SQL
+    assert f"l.relation = '{links.BLOCKED_BY}'" in check.OPEN_BLOCKER_SQL
+    assert blocker_terminal_sql() == check.BLOCKER_TERMINAL_SQL
+    assert (
+        set(check.BLOCKER_TERMINAL_STATUSES) == factory_rescue.BLOCKER_TERMINAL_STATUSES
+    )
+    assert set(check.TODO_TERMINAL_STATUSES) == red_waiver.TERMINAL_TODO_STATUSES
 
 
 def test_tags_of_literals_match_their_callers() -> None:
@@ -177,6 +193,7 @@ def test_every_check_runs_both_sides_without_error(
     store: Store, content_db: psycopg.Connection[Any]
 ) -> None:
     from mcp_dispatch_pg import Content
+    from mcp_dispatch_pg.registry import link_type_put
 
     from precis.testing.content import ACTOR, register_type, registry_rows
 
@@ -184,6 +201,7 @@ def test_every_check_runs_both_sides_without_error(
         if slug not in registry_rows(content_db):
             register_type(content_db, type=slug, code=code)
     api = Content(content_db, actor=ACTOR)
+    link_type_put(content_db, slug="blocked-by")
     root = api.put("todo", title="root", data={"schedule": {"cron": "* * * * *"}})
     leaf = api.put(
         "todo",
@@ -192,6 +210,14 @@ def test_every_check_runs_both_sides_without_error(
         tags=["STATUS:done", "PRIO:1", "halt"],
         data={"executor": "ssh_node", "parked": {"why": "x"}, "budget_usd": 2},
     )
+    blocker = api.put(
+        "todo",
+        title="ask blocker",
+        tags=["ask-user"],
+        data={"ask": {"kind": "approval"}, "pending_land": {}, "op": "ci_red_digest"},
+    )
+    api.link(root.id, "blocked-by", blocker.id)
+    api.link(leaf.id, "blocked-by", root.id)
     api.state(leaf.id, "factory.last_parked_at", "2026-12-01T10:00:00+00:00")
     api.tag(leaf.id, add=["attempt:2", "route:builder"])
     api.tag(
@@ -241,6 +267,32 @@ def test_tag_differences_name_their_reason() -> None:
     assert str(check._why_only_new(3, "fix:y", rows)).startswith("a FLAG tag")
     assert str(check._why_only_new(6, "plan-root", rows)).startswith("the plan-root")
     assert check._why_only_new(5, "halt", rows) is None
+
+
+def test_resolved_dependent_difference_checks_the_actual_count_delta(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def dependents(content: Any, ids: list[int], **filters: Any) -> Any:
+        assert ids == [100]
+        assert filters["outside"] == check.BLOCKER_TERMINAL_STATUSES
+        return [
+            (SimpleNamespace(src=100), SimpleNamespace(id=1)),
+            (SimpleNamespace(src=100), SimpleNamespace(id=2)),
+        ]
+
+    def resolved(conn: Any, *, ref_ids: list[int]) -> list[tuple[int]]:
+        assert ref_ids == [1, 2]
+        return [(1,)]
+
+    monkeypatch.setattr(check.links, "dependents", dependents)
+    monkeypatch.setattr(check.diff, "resolved_records", resolved)
+    reason: Any = check._resolved_dependents
+    args = (_inputs(), {"ref_ids": [100]})
+    assert reason(*args, [(100, 1)], [(100, 2)], None, None) == (
+        "resolved_at set on a dependent whose STATUS is not terminal"
+    )
+    assert reason(*args, [], [(100, 2)], None, None) is None
+    assert reason(*args, [(100, 1)], [(100, 3)], None, None) is None
 
 
 def test_an_empty_tag_part_reads_as_unnamed() -> None:

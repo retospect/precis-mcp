@@ -63,3 +63,42 @@ def resolved_records(
         "SELECT ref_id FROM refs WHERE ref_id = ANY(%s) AND resolved_at IS NOT NULL",
         (ref_ids,),
     ).fetchall()
+
+
+def blocker_edges(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    ref_ids: list[int],
+    incoming: bool = False,
+    recursive: bool = False,
+) -> list[tuple[Any, ...]]:
+    """Old edge id, blocked source, blocker, and whether spelled blocked-by.
+
+    Include inverse-spelled edges to explain the copy's canonicalization.
+    Recursive scope follows only old blocked-by edges, as the sibling reader
+    did; intermediate kinds, liveness and statuses do not limit that walk.
+    """
+    return conn.execute(
+        """
+        WITH RECURSIVE edges AS MATERIALIZED (
+            SELECT l.link_id,
+                   CASE WHEN l.relation = 'blocked-by' THEN l.src_ref_id
+                        ELSE l.dst_ref_id END AS src,
+                   CASE WHEN l.relation = 'blocked-by' THEN l.dst_ref_id
+                        ELSE l.src_ref_id END AS dst,
+                   l.relation = 'blocked-by' AS direct
+              FROM links l
+             WHERE l.relation = 'blocked-by' OR l.relation = (
+                 SELECT inverse_slug FROM relations WHERE slug = 'blocked-by')
+        ), reach(id) AS (
+            SELECT unnest(%s::bigint[])
+            UNION
+            SELECT e.src FROM edges e JOIN reach r ON e.dst = r.id
+             WHERE %s AND e.direct
+        )
+        SELECT e.link_id, e.src, e.dst, e.direct FROM edges e
+         WHERE (%s AND e.dst IN (SELECT id FROM reach))
+            OR (NOT %s AND e.src = ANY(%s))
+        """,
+        (ref_ids, recursive, incoming, incoming, ref_ids),
+    ).fetchall()

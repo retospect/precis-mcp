@@ -24,7 +24,7 @@ import sys
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +33,7 @@ from mcp_dispatch_pg import Content, Record
 from psycopg import Connection, sql
 
 from precis import jobapi
-from precis.todocore import read, tags
+from precis.todocore import links, read, tags
 from precis.todocore import status as core_status
 from precis.todorows import data, diff, identity, queues, status, tree
 from precis.todorows import tags as old_tags
@@ -1341,6 +1341,344 @@ STATUS_OF = (
 )
 
 CHECKS.update((c.name, c) for c in STATUS_OF)
+
+
+# ── the checks: phase 1, blockers_of and dependents_of ────────────────────
+
+#: How far before the copy ``first_ask_blocker_created_since`` looks, so the
+#: check meets real asks; the frozen tables gain none after the copy.
+ASK_WINDOW = timedelta(days=30)
+
+#: The blocked board callers pass this exact predicate, rather than a reader.
+OPEN_BLOCKER_SQL = status.open_blocker_sql(blocker_terminal_sql=BLOCKER_TERMINAL_SQL)
+
+
+def _blocker_calls(inputs: Inputs, **arguments: Any) -> list[Call]:
+    return [{**call, **arguments} for call in _plain_batches(inputs)]
+
+
+def _blocker_singles(inputs: Inputs, **arguments: Any) -> list[Call]:
+    return [{**call, **arguments} for call in _ids(inputs)]
+
+
+def _blocker_records(
+    content: Content, call: Call, **filters: Any
+) -> list[tuple[int, Record]]:
+    return [
+        (edge.src, row)
+        for edge, row in links.blockers(content, _call_ids(call), **filters)
+        if row is not None
+    ]
+
+
+def _blocker_ids(content: Content, call: Call, **filters: Any) -> list[tuple[int]]:
+    return [(row.id,) for _, row in _blocker_records(content, call, **filters)]
+
+
+def _ask_blocker_ids(content: Content, call: Call) -> list[tuple[int]]:
+    return _blocker_ids(content, call, ask=True, outside=call["terminal_statuses"])
+
+
+def _blocker_asks(
+    content: Content, call: Call, *, land: bool = False
+) -> list[tuple[Any, ...]]:
+    rows = _blocker_records(content, call)
+    held = links.pending_land(content, [row for _, row in rows]) if land else {}
+    return [
+        (
+            src,
+            row.id,
+            row.created_at,
+            *links.ask_flags(row),
+            core_status.status(row),
+            *((held[row.id],) if land else ()),
+        )
+        for src, row in rows
+    ]
+
+
+def _blocker_land(content: Content, call: Call) -> list[tuple[Any, ...]]:
+    rows = _blocker_records(content, call)
+    held = links.pending_land(content, [row for _, row in rows])
+    return [(row.id, core_status.status(row), held[row.id]) for _, row in rows]
+
+
+def _dependents_counts(content: Content, call: Call) -> list[tuple[int, int]]:
+    grouped: dict[int, set[int]] = {}
+    for edge, row in links.dependents(
+        content, call["ref_ids"], outside=BLOCKER_TERMINAL_STATUSES
+    ):
+        if row is not None:
+            grouped.setdefault(edge.src, set()).add(row.id)
+    return sorted((id, len(ids)) for id, ids in grouped.items())
+
+
+def _resolved_dependents(
+    inputs: Inputs,
+    call: Call,
+    old: Any,
+    new: Any,
+    content: Content,
+    conn: Connection[Any],
+) -> str | None:
+    """Explain exactly the counts contributed by resolved, nonterminal sources."""
+    edges = links.dependents(
+        content, call["ref_ids"], outside=BLOCKER_TERMINAL_STATUSES
+    )
+    ids = {row.id for _, row in edges if row is not None}
+    resolved = {int(r[0]) for r in diff.resolved_records(conn, ref_ids=sorted(ids))}
+    grouped: dict[int, set[int]] = {}
+    for edge, row in edges:
+        if row is not None and row.id not in resolved:
+            grouped.setdefault(edge.src, set()).add(row.id)
+    without_resolved = sorted((id, len(ids)) for id, ids in grouped.items())
+    all_grouped: dict[int, set[int]] = {}
+    for edge, row in edges:
+        if row is not None:
+            all_grouped.setdefault(edge.src, set()).add(row.id)
+    with_resolved = sorted((id, len(ids)) for id, ids in all_grouped.items())
+    if (
+        resolved
+        and _normal(old) == _normal(without_resolved)
+        and _normal(new) == _normal(with_resolved)
+    ):
+        return "resolved_at set on a dependent whose STATUS is not terminal"
+    return None
+
+
+def _linked_reasons(*, incoming: bool = False, recursive: bool = False) -> Reason:
+    def expected(
+        inputs: Inputs,
+        call: Call,
+        old: Any,
+        new: Any,
+        content: Content,
+        conn: Connection[Any],
+    ) -> str | None:
+        edges = diff.blocker_edges(
+            conn, ref_ids=_call_ids(call), incoming=incoming, recursive=recursive
+        )
+        ids = sorted({int(id) for e in edges for id in e[1:3]} | set(_call_ids(call)))
+        # STATUS and ask tags belong to neighbors, not merely the queried ids.
+        neighbor_call = {"ref_ids": ids}
+        reason = _either(
+            _several_statuses,
+            _tags_differ(
+                lambda name: name == "ask-user" or name.startswith("ask-user:")
+            ),
+            _changed_on_core,
+        )(inputs, neighbor_call, old, new, content, conn)
+        if reason:
+            return reason
+        rows = read.records(content, ids)
+        if any(
+            moment is not None and moment > inputs.copied_at
+            for row in rows.values()
+            for moment in (row.created_at, row.edited_at, row.retired_at)
+        ):
+            return "a linked record changed on core after the copy"
+        if any(e[3] and (e[1] not in rows or e[2] not in rows) for e in edges):
+            return "a blocked-by edge lost an endpoint in the copy"
+        if any(row.replaced_by is not None for row in rows.values()):
+            return "Content.links follows a replaced link endpoint"
+        pairs = Counter((e[1], e[2]) for e in edges if e[3])
+        if any(count > 1 for count in pairs.values()):
+            return "the copy collapsed duplicate blocked-by edges"
+        if any(not e[3] and (e[1], e[2]) not in pairs for e in edges):
+            return "the copy includes an inverse-spelled blocked-by edge"
+        return None
+
+    return expected
+
+
+_BLOCKER_REASONS = _linked_reasons()
+_DEPENDENT_REASONS = _linked_reasons(incoming=True)
+
+BLOCKERS_OF = (
+    Check(
+        "tree.open_blocker_targets",
+        lambda i: _blocker_calls(
+            i, open_blocker_sql=OPEN_BLOCKER_SQL, link_visibility_sql="TRUE"
+        ),
+        _old(tree.open_blocker_targets),
+        lambda c, a: [
+            (src, r.type, r.id)
+            for src, r in _blocker_records(c, a, outside=BLOCKER_TERMINAL_STATUSES)
+        ],
+        _BLOCKER_REASONS,
+    ),
+    Check(
+        "tree.sources_with_open_blockers",
+        lambda i: _blocker_calls(i, open_blocker_sql=OPEN_BLOCKER_SQL),
+        _sorted_old(tree.sources_with_open_blockers),
+        lambda c, a: sorted(
+            {
+                (src,)
+                for src, _ in _blocker_records(c, a, outside=BLOCKER_TERMINAL_STATUSES)
+            }
+        ),
+        _BLOCKER_REASONS,
+    ),
+    Check(
+        "tree.sources_with_undone_blockers",
+        _plain_batches,
+        _sorted_old(tree.sources_with_undone_blockers),
+        lambda c, a: sorted((id,) for id in links.undone_sources(c, a["ref_ids"])),
+        _BLOCKER_REASONS,
+    ),
+    Check(
+        "tree.live_blocker_count",
+        lambda i: _blocker_singles(i, terminal_sql=BLOCKER_TERMINAL_SQL),
+        _old(tree.live_blocker_count),
+        lambda c, a: (len(_blocker_records(c, a, outside=BLOCKER_TERMINAL_STATUSES)),),
+        _BLOCKER_REASONS,
+    ),
+    Check(
+        "tree.live_gripe_blockers",
+        lambda i: _blocker_calls(i, fence_sql="TRUE"),
+        _sorted_old(tree.live_gripe_blockers),
+        lambda c, a: sorted(
+            (src, r.id)
+            for src, r in _blocker_records(
+                c, a, types=["gripe"], outside=["done", "wontfix"]
+            )
+        ),
+        _BLOCKER_REASONS,
+    ),
+    Check(
+        "tree.blockers_with_status_and_pending_land",
+        _ids,
+        _old(tree.blockers_with_status_and_pending_land),
+        _blocker_land,
+        _BLOCKER_REASONS,
+    ),
+    Check(
+        "tree.blocked_by_targets",
+        _plain_batches,
+        _sorted_old(tree.blocked_by_targets),
+        lambda c, a: sorted(
+            (e.dst,) for e, _ in links.blockers(c, a["ref_ids"], live=False)
+        ),
+        _BLOCKER_REASONS,
+    ),
+    Check(
+        "tree.approval_blocker_ids",
+        _ids,
+        _old(tree.approval_blocker_ids),
+        lambda c, a: [
+            (r.id,)
+            for _, r in _blocker_records(c, a)
+            if isinstance(ask := read.value(r, "ask"), dict)
+            and ask.get("kind") == "approval"
+        ],
+        _BLOCKER_REASONS,
+    ),
+    Check(
+        "tree.nonterminal_blocker_marker",
+        lambda i: _blocker_calls(i, terminal_statuses=list(BLOCKER_TERMINAL_STATUSES)),
+        _old(tree.nonterminal_blocker_marker),
+        _marker(lambda c, a: _blocker_ids(c, a, outside=a["terminal_statuses"])),
+        _BLOCKER_REASONS,
+    ),
+    Check(
+        "tree.nonterminal_ask_blocker_marker",
+        lambda i: _blocker_singles(
+            i, terminal_statuses=list(BLOCKER_TERMINAL_STATUSES)
+        ),
+        _old(tree.nonterminal_ask_blocker_marker),
+        _marker(_ask_blocker_ids),
+        _BLOCKER_REASONS,
+    ),
+    Check(
+        "tree.blockers_with_ask_and_status",
+        _plain_batches,
+        _sorted_old(tree.blockers_with_ask_and_status),
+        _blocker_asks,
+        _BLOCKER_REASONS,
+    ),
+    Check(
+        "tree.first_ask_blocker_created_since",
+        lambda i: _blocker_singles(i, since=i.copied_at - ASK_WINDOW),
+        _old(tree.first_ask_blocker_created_since),
+        lambda c, a: next(iter(_blocker_ids(c, a, ask=True, since=a["since"])), None),
+        _BLOCKER_REASONS,
+    ),
+    Check(
+        "tree.nonterminal_ask_blockers_with_class",
+        lambda i: _blocker_singles(
+            i, terminal_statuses=list(BLOCKER_TERMINAL_STATUSES)
+        ),
+        _old(tree.nonterminal_ask_blockers_with_class),
+        lambda c, a: [
+            (r.id, r.title, read.text(r, "rescue_cls"))
+            for _, r in _blocker_records(c, a, ask=True, outside=a["terminal_statuses"])
+        ],
+        _BLOCKER_REASONS,
+    ),
+    Check(
+        "tree.nonterminal_ask_blocker_ids",
+        lambda i: _blocker_singles(
+            i, terminal_statuses=list(BLOCKER_TERMINAL_STATUSES)
+        ),
+        _old(tree.nonterminal_ask_blocker_ids),
+        _ask_blocker_ids,
+        _BLOCKER_REASONS,
+    ),
+    Check(
+        "tree.blockers_with_ask_status_and_pending_land",
+        _plain_batches,
+        _sorted_old(tree.blockers_with_ask_status_and_pending_land),
+        lambda c, a: _blocker_asks(c, a, land=True),
+        _BLOCKER_REASONS,
+    ),
+    Check(
+        "tree.live_ci_digest_blockers",
+        lambda i: [{"todo_id": id} for id in i.every()],
+        _old(tree.live_ci_digest_blockers),
+        lambda c, a: [
+            (r.id,)
+            for _, r in _blocker_records(c, a, types=["todo"])
+            if read.text(r, "op") == "ci_red_digest"
+            or (
+                isinstance(op := read.value(r, "op"), dict)
+                and op.get("type") == "ci_red_digest"
+            )
+        ],
+        _BLOCKER_REASONS,
+    ),
+    Check(
+        "tree.open_dependents_counts",
+        lambda i: _blocker_calls(
+            i, link_visibility_sql="TRUE", blocker_terminal_sql=BLOCKER_TERMINAL_SQL
+        ),
+        _sorted_old(tree.open_dependents_counts),
+        _dependents_counts,
+        _either(_resolved_dependents, _DEPENDENT_REASONS),
+    ),
+    Check(
+        "tree.blocked_by_sources",
+        _ids,
+        _old(tree.blocked_by_sources),
+        lambda c, a: [
+            (e.dst,) for e, _ in links.dependents(c, [a["ref_id"]], live=False)
+        ],
+        _DEPENDENT_REASONS,
+    ),
+    Check(
+        "tree.nonterminal_sibling_dependents",
+        lambda i: _blocker_singles(i, terminal_statuses=list(TODO_TERMINAL_STATUSES)),
+        _old(tree.nonterminal_sibling_dependents),
+        lambda c, a: [
+            (r.id,)
+            for r in links.sibling_dependents(
+                c, [a["ref_id"]], outside=a["terminal_statuses"]
+            )[a["ref_id"]]
+        ],
+        _linked_reasons(incoming=True, recursive=True),
+    ),
+)
+
+CHECKS.update((c.name, c) for c in BLOCKERS_OF)
 
 
 # ── the command ───────────────────────────────────────────────────────────
