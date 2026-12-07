@@ -62,6 +62,7 @@ from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from precis import jobapi
+from precis.content import bind
 from precis.design import history as design_history
 from precis.errors import BadInput, NotFound, Unsupported
 from precis.handlers._slug_ref_shared import resolve_live_slug_ref
@@ -69,7 +70,7 @@ from precis.handlers.structure import paper_provenance_rows
 from precis.jobrows import results as job_results
 from precis.jobrows.history import outside as job_history_outside
 from precis.jobrows.live import outside as job_live_outside
-from precis.structure import evaluate_measure
+from precis.structure import evaluate_measure, products
 from precis.structure import export as structure_export
 from precis.structure.cache import apply_geometry
 from precis.structure.elements import covalent_radius_A as covalent_radius
@@ -998,10 +999,13 @@ def _quest_context(store: Store, ref_id: int) -> dict[str, Any] | None:
 
 
 def _latest_proposal(store: Store, ref_id: int) -> dict[str, Any] | None:
-    """The newest ``structure_propose`` job for this design — its STATUS + the
-    ``job_result`` proposal chunk. Keyed on ``params.structure_ref_id`` so the
-    route never has to capture the job id at mint time."""
+    """The newest saved proposal on runs, or proposal job on legacy."""
     with store.pool.connection() as conn:
+        if jobapi.on_run():
+            saved = products.latest_proposal(
+                bind(conn, actor=jobapi.WORKER_ACTOR), ref_id
+            )
+            return {**saved, "created": _ago(saved["created"])} if saved else None
         row = job_results.latest_structure_proposal(conn, structure_id=ref_id)
     if row is None:
         return None
@@ -1218,9 +1222,7 @@ def _not_found(request: Request, detail: str) -> HTMLResponse:
 async def structure_instruct(
     request: Request, slug: str, instruction: str = Form(...)
 ) -> RedirectResponse:
-    """The "Further instructions" box: mint a todo + a ``structure_propose`` job
-    so the agent worker proposes ops for this design (propose-only; the human
-    applies them separately). Redirects back to the design."""
+    """Queue proposed ops for this design, then redirect back for review."""
     store = get_store(request)
     instruction = instruction.strip()
     try:
@@ -1230,25 +1232,28 @@ async def structure_instruct(
     if not instruction:
         return RedirectResponse(url=f"/structure/{slug}", status_code=303)
 
-    # A todo to parent the job (JobHandler.put requires a live todo parent).
-    todo_body, err = await await_dispatch(
-        request,
-        "put",
-        {"kind": "todo", "text": f"structure {slug}: {instruction[:200]}"},
-    )
-    if err:
-        return RedirectResponse(url=f"/structure/{slug}", status_code=303)
-    m = re.search(r"\btd(\d+)\b", todo_body)
-    if m is None:
-        return RedirectResponse(url=f"/structure/{slug}", status_code=303)
-    todo_id = int(m.group(1))
+    if jobapi.on_run():
+        parent_id = ref.id
+    else:
+        # Legacy jobs require a live todo parent.
+        todo_body, err = await await_dispatch(
+            request,
+            "put",
+            {"kind": "todo", "text": f"structure {slug}: {instruction[:200]}"},
+        )
+        if err:
+            return RedirectResponse(url=f"/structure/{slug}", status_code=303)
+        m = re.search(r"\btd(\d+)\b", todo_body)
+        if m is None:
+            return RedirectResponse(url=f"/structure/{slug}", status_code=303)
+        parent_id = int(m.group(1))
 
     await await_dispatch(
         request,
         "put",
         {
             "kind": "job",
-            "parent_id": todo_id,
+            "parent_id": parent_id,
             "job_type": "structure_propose",
             "executor": "claude_inproc",
             "params": {

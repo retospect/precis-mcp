@@ -3,10 +3,11 @@
 
 The web "Further instructions" box mints one of these under a todo. It runs on
 the agent-profile worker (which has ``claude`` auth) and its whole deliverable is
-a *proposal*: a ``job_result`` chunk holding
+a *proposal* holding
 ``{source, rationale, valid, warnings, error?}``. The human reviews it in the
 viewer and clicks Apply — a separate step (:meth:`CadHandler.derive`) that
-branches a new design.
+branches a new design. Runs save the proposal under the part on successful
+finish; legacy jobs append a ``job_result`` chunk.
 
 Unlike ``structure_propose`` (which returns incremental *ops*), a CAD design is
 authored as **whole text** (:mod:`precis.cad.scene`), so the model returns a
@@ -32,6 +33,8 @@ import logging
 import os
 from typing import Any
 
+from precis import jobapi
+from precis.cad import products
 from precis.cad.bulk import volume as cad_volume
 from precis.cad.dsl import FieldLoader
 from precis.cad.graph import Design
@@ -297,7 +300,7 @@ def dry_run(
 
 def _dispatch(ctx: Any, spec: Any) -> None:
     """Plugin dispatcher (claude_inproc): build the prompt, run tool-less claude,
-    parse + dry-run the proposal, and write it as a ``job_result`` chunk."""
+    parse + dry-run the proposal, and save it for review."""
     params = (ctx.meta or {}).get("params") or {}
     try:
         cad_ref_id = int(params["cad_ref_id"])
@@ -372,7 +375,10 @@ def _dispatch(ctx: Any, spec: Any) -> None:
     proposal["instruction"] = instruction
     proposal["cad_ref_id"] = cad_ref_id
 
-    ctx.append_chunk("job_result", json.dumps(proposal))
+    if jobapi.on_run():
+        products.write_proposal(ctx, proposal)
+    else:
+        ctx.append_chunk("job_result", json.dumps(proposal))
     verdict = "valid" if proposal["valid"] else f"INVALID ({err})"
     warn_note = f" [{len(warnings)} warning(s)]" if warnings else ""
     ctx.append_chunk(

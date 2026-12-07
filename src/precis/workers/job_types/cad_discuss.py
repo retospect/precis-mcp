@@ -17,7 +17,7 @@ Two things make it useful:
   a later enhancement; today the facts are precomputed and inlined.)
 * **It is threaded.** Each turn's prompt includes the prior turns for the same
   design (their questions + answers), so it is a real back-and-forth. The thread
-  *is* the sequence of ``cad_discuss`` jobs for the design.
+  uses saved turns under the part on runs, or ``cad_discuss`` jobs on legacy.
 
 **Read-only by construction.** The ``claude -p`` call is given no MCP tools
 (``mcp_config=None``); a discussion can only produce text. The module-level
@@ -31,6 +31,8 @@ import logging
 import os
 from typing import TYPE_CHECKING, Any
 
+from precis import jobapi
+from precis.cad import products
 from precis.cad.scene import build_design, spec_to_source
 from precis.cad_resolve import design_resolver
 from precis.jobrows import results as job_results
@@ -167,8 +169,7 @@ def _design_facts(store: Store, cad_ref_id: int) -> tuple[str, str]:
 def _prior_turns(
     store: Store, cad_ref_id: int, exclude_job_id: int
 ) -> list[dict[str, str]]:
-    """The design's earlier discussion turns (oldest first): each a
-    ``{instruction, answer}`` from a succeeded ``cad_discuss`` job."""
+    """Legacy discussion turns oldest first, keeping nonempty answers."""
     with store.pool.connection() as conn:
         rows = job_results.cad_prior_turns(
             conn, cad_id=cad_ref_id, exclude_job_id=exclude_job_id
@@ -218,7 +219,7 @@ def build_prompt(
 
 def _dispatch(ctx: Any, spec: Any) -> None:
     """Plugin dispatcher (claude_inproc): gather facts + thread, run tool-less
-    claude, and write the prose answer as a ``job_result`` chunk."""
+    claude, and save the prose answer."""
     params = (ctx.meta or {}).get("params") or {}
     try:
         cad_ref_id = int(params["cad_ref_id"])
@@ -236,7 +237,11 @@ def _dispatch(ctx: Any, spec: Any) -> None:
         ctx.record_failure(f"cad_discuss: cannot load design: {exc}")
         return
     slug = str(params.get("slug") or cad_ref_id)
-    prior = _prior_turns(ctx.store, cad_ref_id, ctx.ref_id)
+    if jobapi.on_run():
+        with ctx.content() as content:
+            prior = products.prior_turns(content, cad_ref_id, ctx.ref_id)
+    else:
+        prior = _prior_turns(ctx.store, cad_ref_id, ctx.ref_id)
 
     prompt = build_prompt(slug, source, facts, instruction, prior)
     model = os.environ.get("PRECIS_CAD_DISCUSS_MODEL")
@@ -277,7 +282,10 @@ def _dispatch(ctx: Any, spec: Any) -> None:
         return
 
     payload = {"answer": answer, "instruction": instruction, "cad_ref_id": cad_ref_id}
-    ctx.append_chunk("job_result", json.dumps(payload))
+    if jobapi.on_run():
+        products.write_turn(ctx, payload)
+    else:
+        ctx.append_chunk("job_result", json.dumps(payload))
     ctx.append_chunk("job_summary", f"Discussed {slug}: {instruction[:200]}")
     ctx.set_status("succeeded")
 

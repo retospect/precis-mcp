@@ -3,7 +3,8 @@ into **proposed structure ops**, without applying them (viewer bundle).
 
 The web "Further instructions" box mints one of these under a todo. It runs on
 the agent-profile worker (which has ``claude`` auth) and its whole deliverable is
-a *proposal*: a ``job_result`` chunk holding ``{ops, rationale, valid}``. The
+a *proposal* holding ``{ops, rationale, valid}``. Runs save it under the
+structure on successful finish; legacy jobs append a ``job_result`` chunk. The
 human reviews it in the viewer (each op hover-highlights its atoms) and clicks
 Apply — a separate step that derives a new design.
 
@@ -24,7 +25,8 @@ import logging
 import os
 from typing import Any
 
-from precis.structure import apply_ops
+from precis import jobapi
+from precis.structure import apply_ops, products
 from precis.structure.ops import OpError
 from precis.structure.probe import toc as _toc
 from precis.utils.llm.router import LlmRequest, Tier, route
@@ -152,7 +154,7 @@ def dry_run(scene: Any, ops: list[dict[str, Any]]) -> str | None:
 
 def _dispatch(ctx: Any, spec: Any) -> None:
     """Plugin dispatcher (claude_inproc): build the prompt, run tool-less claude,
-    parse + dry-run the proposal, and write it as a ``job_result`` chunk."""
+    parse + dry-run the proposal, and save it for review."""
     params = (ctx.meta or {}).get("params") or {}
     try:
         structure_ref_id = int(params["structure_ref_id"])
@@ -220,7 +222,10 @@ def _dispatch(ctx: Any, spec: Any) -> None:
     proposal["instruction"] = instruction
     proposal["structure_ref_id"] = structure_ref_id
 
-    ctx.append_chunk("job_result", json.dumps(proposal))
+    if jobapi.on_run():
+        products.write_proposal(ctx, proposal)
+    else:
+        ctx.append_chunk("job_result", json.dumps(proposal))
     n = len(proposal["ops"])
     verdict = "valid" if proposal["valid"] else f"INVALID ({err})"
     ctx.append_chunk(

@@ -522,12 +522,12 @@ setMode('features');
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const inFlight = (d) => d && (d.status === 'queued' || d.status === 'running');
 
-  // One card per proposal job.
+  // The job_id field also carries a saved proposal's record ID for Apply.
   function card(d) {
     const instr = d.instruction
       ? '<div class="text-[11px] text-fg-subtle mb-1 truncate" title="' + esc(d.instruction) + '">“' + esc(d.instruction) + '”</div>'
       : '';
-    const meta = '<span class="ml-auto text-[10px] text-fg-faint">job r' + esc(d.job_id) + ' · ' + esc(d.created) + '</span>';
+    const meta = '<span class="ml-auto text-[10px] text-fg-faint">proposal ' + esc(d.job_id) + ' · ' + esc(d.created) + '</span>';
     if (inFlight(d)) {
       return '<div class="rounded-lg border border-line bg-surface-subtle p-3">'
         + '<div class="flex items-center gap-2 mb-1"><span class="text-xs text-fg-subtle">⟳ proposing… (' + esc(d.status) + ')</span>' + meta + '</div>'

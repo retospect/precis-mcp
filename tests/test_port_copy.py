@@ -1470,7 +1470,8 @@ def test_the_copy_keeps_whole_job_and_content_rows_when_modules_were_applied_fir
         _rows(
             old_database,
             "SELECT * FROM core.type WHERE slug IN "
-            "('job', 'job_summary', 'job_result', 'memory', 'tag') ORDER BY slug",
+            "('cad_proposal', 'cad_turn', 'job', 'job_summary', 'job_result', "
+            "'memory', 'structure_proposal', 'tag') ORDER BY slug",
         )
         == types
     )

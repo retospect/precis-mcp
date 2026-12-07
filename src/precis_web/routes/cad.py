@@ -42,6 +42,8 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
+from precis import jobapi
+from precis.cad import products
 from precis.cad.bulk import expr_aabb
 from precis.cad.bulk import volume as cad_volume
 from precis.cad.dsl import DslError
@@ -66,6 +68,7 @@ from precis.cad.scene import (
 from precis.cad.tessellate import design_aabb, halfspace_clamp_params
 from precis.cad.vec import Vec3, euler_rad_from_matrix
 from precis.cad_resolve import design_resolver
+from precis.content import bind
 from precis.errors import BadInput, NotFound
 from precis.handlers._slug_ref_shared import resolve_live_slug_ref
 from precis.jobrows import results as job_results
@@ -292,24 +295,33 @@ def _parse_proposal_row(row: Any) -> dict[str, Any]:
 def _recent_proposals(
     store: Store, ref_id: int, limit: int = 6
 ) -> list[dict[str, Any]]:
-    """All recent proposal jobs for this design, newest first. This is the
-    reload-safe view: every outstanding request rehydrates from the DB, not
-    just the single newest one."""
+    """Newest saved proposals on runs, or recent proposal jobs on legacy."""
     with store.pool.connection() as conn:
+        if jobapi.on_run():
+            proposals = products.recent_proposals(
+                bind(conn, actor=jobapi.WORKER_ACTOR), ref_id, limit=limit
+            )
+            return [{**p, "created": _ago(p["created"])} for p in proposals]
         rows = job_results.recent_cad_proposals(conn, cad_id=ref_id, limit=limit)
     return [_parse_proposal_row(r) for r in rows]
 
 
 def _latest_proposal(store: Store, ref_id: int) -> dict[str, Any] | None:
-    """The newest proposal job (back-compat single-row view)."""
+    """The newest proposal (back-compat single-row view)."""
     rows = _recent_proposals(store, ref_id, limit=1)
     return rows[0] if rows else None
 
 
 def _proposal_by_job(store: Store, ref_id: int, job_id: int) -> dict[str, Any] | None:
-    """A specific proposal job for this design — so Apply resolves the card the
-    user actually clicked, not merely the newest (matters once >1 outstanding)."""
+    """Resolve the clicked card: a record ID on runs, a job ID on legacy."""
     with store.pool.connection() as conn:
+        if jobapi.on_run():
+            proposal = products.proposal_by_id(
+                bind(conn, actor=jobapi.WORKER_ACTOR), ref_id, job_id
+            )
+            return (
+                {**proposal, "created": _ago(proposal["created"])} if proposal else None
+            )
         row = job_results.cad_proposal_by_job(conn, cad_id=ref_id, job_id=job_id)
     return _parse_proposal_row(row) if row else None
 
@@ -317,10 +329,16 @@ def _proposal_by_job(store: Store, ref_id: int, job_id: int) -> dict[str, Any] |
 def _discussion_thread(
     store: Store, ref_id: int, limit: int = 40
 ) -> list[dict[str, Any]]:
-    """The design's discussion turns (``cad_discuss`` jobs), oldest first — a
-    conversational thread. Each turn is ``{job_id, status, instruction, answer,
-    created}``; an in-flight turn has ``answer=''`` until it succeeds."""
+    """The design's discussion window in conversational order.
+
+    Runs show saved answers; legacy also shows in-flight and failed jobs.
+    """
     with store.pool.connection() as conn:
+        if jobapi.on_run():
+            thread = products.discussion_thread(
+                bind(conn, actor=jobapi.WORKER_ACTOR), ref_id, limit=limit
+            )
+            return [{**t, "created": _ago(t["created"])} for t in thread]
         rows = job_results.cad_discussion_thread(conn, cad_id=ref_id, limit=limit)
     turns: list[dict[str, Any]] = []
     for job_id, status, result_text, instruction, created in rows:
@@ -561,8 +579,7 @@ async def cad_export(request: Request, slug: str, fmt: str) -> Response:
 async def cad_instruct(
     request: Request, slug: str, instruction: str = Form(...)
 ) -> RedirectResponse:
-    """The "Further instructions" box: mint a todo + a ``cad_propose`` job so the
-    agent worker proposes a rewrite (propose-only; the human applies separately)."""
+    """Queue a rewrite request; the human applies its proposal separately."""
     store = get_store(request)
     instruction = instruction.strip()
     try:
@@ -572,23 +589,26 @@ async def cad_instruct(
     if not instruction:
         return RedirectResponse(url=f"/cad/{slug}", status_code=303)
 
-    # A todo to parent the job (JobHandler.put requires a live todo parent).
-    todo_body, err = await await_dispatch(
-        request, "put", {"kind": "todo", "text": f"cad {slug}: {instruction[:200]}"}
-    )
-    if err:
-        return RedirectResponse(url=f"/cad/{slug}", status_code=303)
-    m = re.search(r"\btd(\d+)\b", todo_body)
-    if m is None:
-        return RedirectResponse(url=f"/cad/{slug}", status_code=303)
-    todo_id = int(m.group(1))
+    if jobapi.on_run():
+        parent_id = ref.id
+    else:
+        # Legacy jobs require a live todo parent.
+        todo_body, err = await await_dispatch(
+            request, "put", {"kind": "todo", "text": f"cad {slug}: {instruction[:200]}"}
+        )
+        if err:
+            return RedirectResponse(url=f"/cad/{slug}", status_code=303)
+        m = re.search(r"\btd(\d+)\b", todo_body)
+        if m is None:
+            return RedirectResponse(url=f"/cad/{slug}", status_code=303)
+        parent_id = int(m.group(1))
 
     await await_dispatch(
         request,
         "put",
         {
             "kind": "job",
-            "parent_id": todo_id,
+            "parent_id": parent_id,
             "job_type": "cad_propose",
             "executor": "claude_inproc",
             "params": {
@@ -605,9 +625,7 @@ async def cad_instruct(
 async def cad_discuss(
     request: Request, slug: str, instruction: str = Form(...)
 ) -> RedirectResponse:
-    """The "Discuss" box: mint a todo + a ``cad_discuss`` job so the agent worker
-    *answers a question* about the design (threaded, read-only — nothing to
-    apply). Distinct from ``/instruct`` which proposes a rewrite."""
+    """Queue a discussion question about the design without applying edits."""
     store = get_store(request)
     instruction = instruction.strip()
     try:
@@ -617,25 +635,28 @@ async def cad_discuss(
     if not instruction:
         return RedirectResponse(url=f"/cad/{slug}", status_code=303)
 
-    # A todo to parent the job (JobHandler.put requires a live todo parent).
-    todo_body, err = await await_dispatch(
-        request,
-        "put",
-        {"kind": "todo", "text": f"cad discuss {slug}: {instruction[:200]}"},
-    )
-    if err:
-        return RedirectResponse(url=f"/cad/{slug}", status_code=303)
-    m = re.search(r"\btd(\d+)\b", todo_body)
-    if m is None:
-        return RedirectResponse(url=f"/cad/{slug}", status_code=303)
-    todo_id = int(m.group(1))
+    if jobapi.on_run():
+        parent_id = ref.id
+    else:
+        # Legacy jobs require a live todo parent.
+        todo_body, err = await await_dispatch(
+            request,
+            "put",
+            {"kind": "todo", "text": f"cad discuss {slug}: {instruction[:200]}"},
+        )
+        if err:
+            return RedirectResponse(url=f"/cad/{slug}", status_code=303)
+        m = re.search(r"\btd(\d+)\b", todo_body)
+        if m is None:
+            return RedirectResponse(url=f"/cad/{slug}", status_code=303)
+        parent_id = int(m.group(1))
 
     await await_dispatch(
         request,
         "put",
         {
             "kind": "job",
-            "parent_id": todo_id,
+            "parent_id": parent_id,
             "job_type": "cad_discuss",
             "executor": "claude_inproc",
             "params": {
@@ -691,7 +712,7 @@ async def cad_apply(
     job_id: int = Form(...),
     delete_original: str = Form(""),
 ) -> Any:
-    """Apply a proposal: read its source from the job's ``job_result`` chunk and
+    """Apply a proposal: read its saved source and
     ``derive`` a new design ``to`` from this one (linked derived-from). Optionally
     soft-delete the parent afterwards ("we can soft-delete the parents after")."""
     store = get_store(request)
