@@ -188,6 +188,7 @@ from precis.todo.work_gripes import (
     stale_holds,
 )
 from precis.todocore import read as todocore_read
+from precis.todocore import status as todocore_status
 from precis.todorows import activity as todorows_activity
 from precis.todorows import body as todorows_body
 from precis.todorows import data as todorows_data
@@ -4396,7 +4397,12 @@ def gripe_close_cascade(
     from precis.todo import BLOCKER_TERMINAL_STATUSES, blocker_terminal_sql
 
     for src_id, relation, kind in {tuple(r) for r in referrers + waiters}:
-        cur = todorows_status.status_and_hidden_comments(conn, ref_id=src_id)
+        if todocore_read.on_core(str(kind)):
+            cur: Any = todocore_status.status_and_hidden_comments(
+                todocore_read.reader(conn), int(src_id)
+            )
+        else:
+            cur = todorows_status.status_and_hidden_comments(conn, ref_id=src_id)
         referrer_status = (
             str(cur[0]) if cur is not None and cur[0] is not None else None
         )
@@ -4498,7 +4504,12 @@ def todo_wontdo_work_note(store: Store, todo_id: int, *, conn: Any) -> None:
         " ".join(newest[0].split())[:120] if newest is not None else ""
     ) or "won't-do"
     for gid in targets:
-        cur = todorows_status.status_value(conn, ref_id=gid)
+        if todocore_read.on_core("gripe"):
+            reader = todocore_read.reader(conn)
+            target_status = todocore_status.statuses(reader, [gid]).get(gid)
+            cur = None if target_status is None else (target_status,)
+        else:
+            cur = todorows_status.status_value(conn, ref_id=gid)
         if cur is None or str(cur[0]) != "fixing":
             continue
         already = todorows_body.matching_gripe_comment(

@@ -721,6 +721,8 @@ from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
 from precis.todo import BLOCKER_TERMINAL_STATUSES, TERMINAL_TODO_STATUSES
 from precis.todo.guards import check_ask_meta, release_claims
 from precis.todo.views import _fetch_subtree
+from precis.todocore import read as todocore_read
+from precis.todocore import status as todocore_status
 from precis.todorows import body as todorows_body
 from precis.todorows import data as todorows_data
 from precis.todorows import locks as todorows_locks
@@ -1641,6 +1643,14 @@ def _candidate_roots(conn: Any) -> list[int]:
             ids.add(int(ref_id))
     if not ids:
         return []
+    if todocore_read.on_core("todo"):
+        found = todocore_status.live_statuses(
+            todocore_read.reader(conn),
+            sorted(ids),
+            types=["todo"],
+            outside=TERMINAL_TODO_STATUSES,
+        )
+        return sorted(found)
     rows = todorows_queues.nonterminal_todo_ids(
         conn, ref_ids=sorted(ids), terminal_statuses=sorted(TERMINAL_TODO_STATUSES)
     )

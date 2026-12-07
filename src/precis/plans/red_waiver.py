@@ -56,6 +56,8 @@ from precis.jobrows.live import factory as jobrow_live
 from precis.plans import release as _release
 from precis.store.types import ChunkInsert, Tag
 from precis.todo import TERMINAL_TODO_STATUSES
+from precis.todocore import read as todocore_read
+from precis.todocore import status as todocore_status
 from precis.todorows import data as datarow
 from precis.todorows import status as statusrow
 from precis.todorows import tree as treerow
@@ -814,6 +816,10 @@ def _fix_chain_live(store: Any, gripe_id: int) -> bool:
 
 def _gripe_status(store: Any, gripe_id: int) -> str:
     with store.pool.connection() as conn:
+        if todocore_read.on_core("gripe"):
+            reader = todocore_read.reader(conn)
+            found = todocore_status.statuses(reader, [gripe_id]).get(gripe_id)
+            return "open" if found is None else found
         row = statusrow.first_status(conn, ref_id=gripe_id)
     return str(row[0]) if row else "open"
 

@@ -34,6 +34,7 @@ from precis.store._todo_sql import (  # noqa: F401  (re-export)
 from precis.todo import TERMINAL_TODO_STATUSES, blocker_terminal_sql
 from precis.todo.guards import todo_root_sql
 from precis.todocore import read as todocore_read
+from precis.todocore import status as todocore_status
 from precis.todocore import tags as todocore_tags
 from precis.todorows import activity as todorow_activity
 from precis.todorows import data as todorow_data
@@ -143,11 +144,17 @@ def _status_of_many(store: Store, ref_ids: list[int]) -> dict[int, str]:
     if not ref_ids:
         return {}
     with store.pool.connection() as conn:
-        rows = todorow_status.statuses_of(
-            conn,
-            rt_ref_id_visibility_sql=secret_fence_for("rt.ref_id", path="todo_views"),
-            ref_ids=ref_ids,
-        )
+        if todocore_read.on_core("todo"):
+            reader = todocore_read.reader(conn)
+            rows: Any = todocore_status.statuses(reader, ref_ids).items()
+        else:
+            rows = todorow_status.statuses_of(
+                conn,
+                rt_ref_id_visibility_sql=secret_fence_for(
+                    "rt.ref_id", path="todo_views"
+                ),
+                ref_ids=ref_ids,
+            )
     out = {int(r[0]): str(r[1]) for r in rows}
     for ref_id in ref_ids:
         out.setdefault(ref_id, "open")

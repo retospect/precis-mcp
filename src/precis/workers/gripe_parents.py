@@ -43,6 +43,8 @@ from typing import TYPE_CHECKING, Any
 from precis.store._secret_scope import link_fence, secret_fence
 from precis.store.types import TODO_BODY_KIND
 from precis.todo import blocker_terminal_sql
+from precis.todocore import read as todocore_read
+from precis.todocore import status as todocore_status
 from precis.todorows import body as todorows_body
 from precis.todorows import data as todorows_data
 from precis.todorows import locks as todorows_locks
@@ -180,6 +182,9 @@ def _status_map(store: Store, ref_ids: list[int]) -> dict[int, str]:
     if not ref_ids:
         return {}
     with store.pool.connection() as conn:
+        if todocore_read.on_core("gripe"):
+            reader = todocore_read.reader(conn)
+            return todocore_status.statuses(reader, ref_ids)
         rows = todorows_status.status_pairs(conn, ref_ids=list(ref_ids))
     return {int(rid): str(val) for rid, val in rows}
 

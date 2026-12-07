@@ -72,6 +72,7 @@ from precis.store._secret_scope import link_fence, secret_fence, secret_fence_fo
 from precis.todo import BLOCKER_TERMINAL_STATUSES, blocker_terminal_sql
 from precis.todo.blocked import open_blocked_by
 from precis.todocore import read as todocore_read
+from precis.todocore import status as todocore_status
 from precis.todocore import tags as todocore_tags
 from precis.todorows import queues as todorow_queues
 from precis.todorows import tags as todorow_tags
@@ -625,14 +626,22 @@ def _ref_rows(store: Store, *, include_closed_thread_decisions: bool) -> list[As
     visible: dict[int, str] = {}
     if candidate_ids:
         with store.pool.connection() as conn:
-            visible = dict(
-                todorow_queues.live_unresolved_records(
-                    conn,
-                    r_visibility_sql=secret_fence("r", path="asks_view"),
-                    blocker_terminal_sql=blocker_terminal_sql(),
-                    ref_ids=sorted(candidate_ids),
+            if todocore_read.on_core("todo"):
+                found = todocore_status.live_statuses(
+                    todocore_read.reader(conn),
+                    sorted(candidate_ids),
+                    outside=BLOCKER_TERMINAL_STATUSES,
                 )
-            )
+                visible = {id: row.type for id, row in found.items()}
+            else:
+                visible = dict(
+                    todorow_queues.live_unresolved_records(
+                        conn,
+                        r_visibility_sql=secret_fence("r", path="asks_view"),
+                        blocker_terminal_sql=blocker_terminal_sql(),
+                        ref_ids=sorted(candidate_ids),
+                    )
+                )
     return [
         replace(
             r,

@@ -12,6 +12,7 @@ from mcp_dispatch_pg import Content
 
 from precis.errors import BadInput, NotFound
 from precis.handlers import todo as todo_handler
+from precis.plans import red_waiver, todo_chain
 from precis.store import Store
 from precis.testing.content import ACTOR, register_type, registry_rows
 from precis.todo import asks_view, guards, release_view, views, work_view
@@ -21,6 +22,7 @@ from precis.workers import (
     dispatch,
     factory_rescue,
     gripe_dispatch,
+    gripe_parents,
     gripe_triage,
     planner_guardrails,
     planner_prompt,
@@ -198,3 +200,35 @@ def test_gripe_workers_read_clusters_and_route_tag_from_core(
     assert {"core-tags-a", "core-tags-b"} <= set(gripe_triage._live_clusters(store))
     assert gripe_dispatch._route_override(store, routed.id)
     assert not gripe_dispatch._route_override(store, plain.id)
+
+
+def test_status_readers_read_core(
+    store: Store, content: Content, content_db: psycopg.Connection[Any]
+) -> None:
+    root = content.put("todo", title="root", tags=["STATUS:won't-do"])
+    mid = content.put("todo", title="mid", parent=root.id, tags=["STATUS:paused"])
+    leaf = content.put("todo", title="leaf", parent=mid.id)
+    done = content.put("todo", title="done", tags=["STATUS:done"])
+    gripe = content.put("gripe", title="g", tags=["STATUS:fixing", "reto:ask"])
+    settled = content.put("gripe", title="h", tags=["STATUS:done", "reto:ask"])
+    content_db.commit()
+    assert views._status_of_many(store, [leaf.id, done.id]) == {
+        leaf.id: "open",
+        done.id: "done",
+    }
+    assert gripe_parents._status_map(store, [gripe.id]) == {gripe.id: "fixing"}
+    assert red_waiver._gripe_status(store, gripe.id) == "fixing"
+    assert red_waiver._gripe_status(store, 2**62) == "open"
+    assert asks_triage._slice_status(store, leaf.id) == ("leaf", "open")
+    with store.pool.connection() as conn:
+        assert todo_chain._all_parts_done(conn, [done.id])
+        assert not todo_chain._all_parts_done(conn, [done.id, leaf.id])
+        split = {todo_chain.SPLIT_KEY: {"parts": [done.id, leaf.id], "root": 1}}
+        assert todo_chain._earlier_split_hold(split, conn) is not None
+        split = {todo_chain.SPLIT_KEY: {"parts": [done.id], "root": 1}}
+        assert todo_chain._earlier_split_hold(split, conn) is None
+        assert factory_rescue._paused(conn, [leaf.id, mid.id])
+        assert not factory_rescue._paused(conn, [leaf.id])
+        assert gripe_triage._gripe_still_reto(conn, gripe.id)
+        assert not gripe_triage._gripe_still_reto(conn, settled.id)
+    assert factory_rescue._terminal_ancestor(store, leaf.id) == (root.id, "won't-do")

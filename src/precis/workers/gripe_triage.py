@@ -211,6 +211,7 @@ from typing import TYPE_CHECKING, Any
 from psycopg import Connection
 
 from precis.todocore import read as todocore_read
+from precis.todocore import status as todocore_status
 from precis.todocore import tags as todocore_tags
 from precis.todorows import activity as todorow_activity
 from precis.todorows import body as todorow_body
@@ -3815,6 +3816,9 @@ _GRIPE_TERMINAL_STATUSES: tuple[str, ...] = ("done", "wontfix")
 #: td762983). ``user_verify`` is NOT here: that wait IS a live human
 #: check with its own ask, so a ``reto:ask`` it still carries is a
 #: real pending question.
+#: The OPEN tag that puts a gripe on the owner's ruling queue.
+RULING_ASK_TAG = "reto:ask"
+
 _RETO_SETTLED_STATUSES: tuple[str, ...] = (
     *_GRIPE_TERMINAL_STATUSES,
     "auto_verify",
@@ -3899,6 +3903,10 @@ def _gripe_still_reto(conn: Any, gid: int) -> bool:
     queue — settled means nothing is pending, whatever the tag says;
     gr763387 extends that to the verify states, whose fix is already
     on main)."""
+    if todocore_read.on_core("gripe"):
+        return todocore_status.awaiting_ruling(
+            todocore_read.reader(conn), gid, RULING_ASK_TAG, _RETO_SETTLED_STATUSES
+        )
     row = todorow_status.gripe_awaiting_ruling(
         conn, ref_id=gid, settled_statuses=list(_RETO_SETTLED_STATUSES)
     )

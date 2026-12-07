@@ -161,6 +161,7 @@ from precis.store.revision_context import RevisionContext, revision_context
 from precis.store.types import Tag
 from precis.todo import TERMINAL_TODO_STATUSES, asks_view, blocker_terminal_sql, guards
 from precis.todocore import read as todocore_read
+from precis.todocore import status as todocore_status
 from precis.todorows import body as bodyrow
 from precis.todorows import data as datarow
 from precis.todorows import locks as lockrow
@@ -290,7 +291,11 @@ def _slice_status(store: Store, blocks: int | None) -> tuple[str, str] | None:
     if blocks is None:
         return None
     with store.pool.connection() as conn:
-        row = statusrow.title_and_status(conn, ref_id=blocks)
+        if todocore_read.on_core("todo"):
+            reader = todocore_read.reader(conn)
+            row: Any = todocore_status.title_and_status(reader, blocks)
+        else:
+            row = statusrow.title_and_status(conn, ref_id=blocks)
     if row is None:
         return None
     return str(row[0]), str(row[1])

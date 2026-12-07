@@ -39,6 +39,7 @@ def test_status_of_literals_match_their_callers() -> None:
     assert set(check.BLOCKER_TERMINAL_STATUSES) == BLOCKER_TERMINAL_STATUSES
     assert blocker_terminal_sql() == check.BLOCKER_TERMINAL_SQL
     assert set(check.GRIPE_SETTLED_STATUSES) == set(gripe_triage._RETO_SETTLED_STATUSES)
+    assert check.RULING_ASK_TAG == gripe_triage.RULING_ASK_TAG
 
 
 def test_tags_of_literals_match_their_callers() -> None:

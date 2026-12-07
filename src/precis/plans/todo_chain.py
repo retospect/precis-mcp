@@ -41,6 +41,8 @@ from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
 from precis.todo import TERMINAL_TODO_STATUSES
 from precis.todo.asks_view import TRIAGE_PREFIX
 from precis.todo.guards import check_ask_meta
+from precis.todocore import read as todocore_read
+from precis.todocore import status as todocore_status
 from precis.todorows import body as bodyrow
 from precis.todorows import data as datarow
 from precis.todorows import locks as lockrow
@@ -944,9 +946,18 @@ def _earlier_split_hold(meta: dict[str, Any], conn: Connection) -> str | None:
     if not isinstance(done, dict):
         return None
     old = [int(p) for p in done.get("parts") or []]
-    row = statusrow.live_nonterminal_todo(
-        conn, ref_ids=old, terminal_statuses=sorted(TERMINAL_TODO_STATUSES)
-    )
+    if todocore_read.on_core("todo"):
+        live = todocore_status.live_statuses(
+            todocore_read.reader(conn),
+            old,
+            types=["todo"],
+            outside=TERMINAL_TODO_STATUSES,
+        )
+        row = (1,) if live else None
+    else:
+        row = statusrow.live_nonterminal_todo(
+            conn, ref_ids=old, terminal_statuses=sorted(TERMINAL_TODO_STATUSES)
+        )
     if row is None:
         return None
     return f"it was already split by chain td{done.get('root')} into {_handles(old)}"
@@ -1184,7 +1195,16 @@ _SPLIT_DONE_TAIL = ")"
 
 
 def _all_parts_done(conn: Connection, parts: list[int]) -> bool:
-    row = statusrow.done_todo_parts_count(conn, parts=parts)
+    if todocore_read.on_core("todo"):
+        done = todocore_status.live_statuses(
+            todocore_read.reader(conn),
+            [int(p) for p in parts if str(p).isdigit()],
+            types=["todo"],
+            among={"done"},
+        )
+        row: tuple[Any, ...] | None = (len(done),)
+    else:
+        row = statusrow.done_todo_parts_count(conn, parts=parts)
     return bool(parts) and row is not None and int(row[0]) == len(set(parts))
 
 

@@ -79,6 +79,7 @@ from precis.todo import BLOCKER_TERMINAL_STATUSES, TERMINAL_TODO_STATUSES
 from precis.todo.guards import check_ask_meta
 from precis.todo.views import _fetch_subtree
 from precis.todocore import read as todocore_read
+from precis.todocore import status as todocore_status
 from precis.todocore import tags as todocore_tags
 from precis.todorows import activity as todorows_activity
 from precis.todorows import body as todorows_body
@@ -705,6 +706,14 @@ def _ancestor_ids(conn: Any, ref_id: int) -> list[int]:
     return ancestors
 
 
+def _paused(conn: Any, ids: list[int]) -> bool:
+    """Whether any live record among ids is STATUS paused."""
+    if todocore_read.on_core("todo"):
+        reader = todocore_read.reader(conn)
+        return bool(todocore_status.live_statuses(reader, ids, among={"paused"}))
+    return todorows_status.paused_record_marker(conn, ref_ids=ids) is not None
+
+
 def _held_db(store: Store, ref_id: int) -> str | None:
     """``_held_in_plan`` for a node no ``_Plan`` covers (the tick todo)."""
     open_tags = [str(t.value) for t in store.tags_for(ref_id) if t.namespace == "open"]
@@ -713,7 +722,7 @@ def _held_db(store: Store, ref_id: int) -> str | None:
         return held
     with store.pool.connection() as conn:
         ids = [ref_id, *_ancestor_ids(conn, ref_id)]
-        paused = todorows_status.paused_record_marker(conn, ref_ids=ids)
+        paused = _paused(conn, ids)
         if paused:
             return "paused"
         live_blocker = todorows_tree.nonterminal_blocker_marker(
@@ -2320,6 +2329,14 @@ def _terminal_root_ids(conn: Any) -> list[int]:
     ids = {int(v[5:]) for (v,) in values if str(v)[5:].isdigit()}
     if not ids:
         return []
+    if todocore_read.on_core("todo"):
+        found = todocore_status.live_statuses(
+            todocore_read.reader(conn),
+            sorted(ids),
+            types=["todo"],
+            among=TERMINAL_TODO_STATUSES,
+        )
+        return sorted(found)
     rows = todorows_queues.terminal_todo_ids(
         conn, ref_ids=sorted(ids), terminal_statuses=sorted(TERMINAL_TODO_STATUSES)
     )
@@ -2874,7 +2891,7 @@ def _rescued_hold(store: Store, n: Any) -> str | None:
         return f"refused dispatch — {refused}"
     with store.pool.connection() as conn:
         ids = [n.id, *_ancestor_ids(conn, n.id)]
-        paused = todorows_status.paused_record_marker(conn, ref_ids=ids)
+        paused = _paused(conn, ids)
     return "paused" if paused else None
 
 
@@ -2927,7 +2944,13 @@ def _terminal_ancestor(store: Store, ref_id: int) -> tuple[int, str] | None:
         ids = _ancestor_ids(conn, ref_id)
         if not ids:
             return None
-        rows = todorows_status.live_record_statuses(conn, ref_ids=ids)
+        if todocore_read.on_core("todo"):
+            found = todocore_status.live_statuses(todocore_read.reader(conn), ids)
+            rows: Any = [
+                (id, todocore_status.status_or_open(row)) for id, row in found.items()
+            ]
+        else:
+            rows = todorows_status.live_record_statuses(conn, ref_ids=ids)
     status = {int(rid): str(v) for rid, v in rows}
     term: tuple[int, str] | None = None
     for aid in ids:
