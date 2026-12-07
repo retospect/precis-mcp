@@ -22,6 +22,9 @@ from mcp_dispatch_pg import Content, read
 from precis import jobapi, jobrun
 from precis.alert_ids import RULES_BY_ID
 from precis.store.types import Tag
+from precis.todorows import data as todorow_data
+from precis.todorows import locks as todorow_locks
+from precis.todorows import tags as todorow_tags
 from precis.workers.executors._common import (
     SUCCEEDED,
     append_chunk,
@@ -144,12 +147,7 @@ def snapshot_halt_tags(store: Store, parent_id: int) -> frozenset[str]:
                 for tag in row.tags
                 if tag == "halt" or tag.startswith("halt:")
             )
-        rows = conn.execute(
-            "SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id) "
-            "WHERE rt.ref_id = %s AND t.namespace = 'OPEN' "
-            "AND (t.value = 'halt' OR t.value LIKE 'halt:%%')",
-            (parent_id,),
-        ).fetchall()
+        rows = todorow_tags.halt_values(conn, ref_id=parent_id)
     return frozenset(str(row[0]) for row in rows)
 
 
@@ -230,9 +228,7 @@ def handle_halt(
         rows = content.get(parent_id)
         previous = rows[0].state.get("factory.halt", {}) if rows else {}
     else:
-        row = conn.execute(
-            "SELECT meta FROM refs WHERE ref_id = %s FOR UPDATE", (parent_id,)
-        ).fetchone()
+        row = todorow_locks.metadata(conn, ref_id=parent_id)
         previous = (row[0] or {}).get("halt", {}) if row else {}
     if not isinstance(previous, dict):
         previous = {}
@@ -317,8 +313,4 @@ def clear_repair_pending(conn: Connection, parent_id: int) -> None:
         if isinstance(halt, dict) and halt.get("repair_pending") is True:
             content.state(parent_id, "factory.halt", {**halt, "repair_pending": False})
         return
-    conn.execute(
-        "UPDATE refs SET meta = jsonb_set(meta, '{halt,repair_pending}', 'false'::jsonb) "
-        "WHERE ref_id = %s AND meta->'halt'->>'repair_pending' = 'true'",
-        (parent_id,),
-    )
+    todorow_data.clear_halt_repair_pending(conn, ref_id=parent_id)

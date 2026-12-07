@@ -112,6 +112,10 @@ from typing import Any
 from precis.errors import BadInput
 from precis.jobrows.history import planning as jobrow_history
 from precis.store import Store
+from precis.todorows import activity as todorow_activity
+from precis.todorows import data as todorow_data
+from precis.todorows import locks as todorow_locks
+from precis.todorows import queues as todorow_queues
 from precis.workers._mint import JOB_TERMINAL_STATUSES
 from precis.workers.runner import BatchResult
 from precis.workers.schedule.parse import (
@@ -249,25 +253,9 @@ def mint_deliverable_retries(store: Store, *, now: datetime) -> int:
     """
     n = 0
     with store.tx() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT c.ref_id, c.meta, p.ref_id, p.title,
-                   p.meta->>'executor', p.meta->>'job_type', p.meta->'params'
-              FROM refs c JOIN refs p ON p.ref_id = c.parent_id
-             WHERE c.kind = 'todo' AND c.retired_at IS NULL
-               AND p.retired_at IS NULL AND p.meta ? 'schedule'
-               -- An operator-paused recurring stops its retries too.
-               AND NOT EXISTS (
-                   SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                    WHERE rt.ref_id = p.ref_id AND t.namespace = 'STATUS'
-                      AND t.value = 'paused'
-               )
-               AND c.meta ? '{DELIVERABLE_RETRY_AT}'
-               AND (c.meta->>'{DELIVERABLE_RETRY_AT}')::timestamptz <= %s
-             FOR UPDATE OF c SKIP LOCKED
-            """,
-            (now,),
-        ).fetchall()
+        rows = todorow_locks.due_deliverable_retry_todos(
+            conn, retry_at_key=DELIVERABLE_RETRY_AT, now=now
+        )
         for child_id, child_meta, rec_id, title, executor, job_type, params in rows:
             meta = dict(child_meta or {})
             base = str(
@@ -289,11 +277,11 @@ def mint_deliverable_retries(store: Store, *, now: datetime) -> int:
                 stamp=f"{base}~retry{attempt}",
                 extra_meta={"deliverable_tick": base, "deliverable_attempt": attempt},
             )
-            conn.execute(
-                f"UPDATE refs SET meta = (meta - '{DELIVERABLE_RETRY_AT}') "
-                "|| jsonb_build_object('deliverable_retried_at', %s::text) "
-                "WHERE ref_id = %s",
-                (now.isoformat(), int(child_id)),
+            todorow_data.consume_deliverable_retry(
+                conn,
+                retry_at_key=DELIVERABLE_RETRY_AT,
+                retried_at=now.isoformat(),
+                ref_id=int(child_id),
             )
             n += 1
     return n
@@ -327,33 +315,14 @@ def _candidate_recurring_ids(store: Store, *, limit: int) -> list[int]:
     * not the umbrella folder (``meta.builtin = 'watches-root'``)
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT r.ref_id
-              FROM refs r
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND r.meta ? 'schedule'
-               AND (
-                     CASE WHEN {_IS_ONE_SHOT_SQL} THEN
-                       COALESCE(
-                             (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                               WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                             'open'
-                           ) NOT IN {_ONE_SHOT_INELIGIBLE_STATUSES_SQL}
-                     ELSE
-                       COALESCE(
-                             (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                               WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                             'open'
-                           ) NOT IN {_CRON_INELIGIBLE_STATUSES_SQL}
-                     END
-                   )
-               AND COALESCE(r.meta->>'builtin', '') <> %s
-             ORDER BY r.ref_id
-             LIMIT %s
-            """,
-            (WATCHES_BUILTIN, limit),
-        ).fetchall()
+        rows = todorow_queues.eligible_recurring_todo_ids(
+            conn,
+            is_one_shot_sql=_IS_ONE_SHOT_SQL,
+            one_shot_ineligible_statuses_sql=_ONE_SHOT_INELIGIBLE_STATUSES_SQL,
+            cron_ineligible_statuses_sql=_CRON_INELIGIBLE_STATUSES_SQL,
+            excluded_builtin=WATCHES_BUILTIN,
+            limit=limit,
+        )
     return [int(r[0]) for r in rows]
 
 
@@ -389,44 +358,14 @@ def _claim_and_process(
     still work, otherwise it's a no-op.
     """
     with store.tx() as conn:
-        row = conn.execute(
-            f"""
-            SELECT r.ref_id,
-                   r.title,
-                   r.meta->'schedule' AS schedule,
-                   r.meta->>'executor' AS executor,
-                   r.meta->>'job_type' AS job_type,
-                   r.meta->'params' AS params,
-                   r.meta->'deliver' AS deliver,
-                   (SELECT max(e.ts) FROM ref_events e
-                     WHERE e.ref_id = r.ref_id
-                       AND e.source = 'schedule'
-                       AND e.event = 'spawn') AS last_tick
-              FROM refs r
-             WHERE r.ref_id = %s
-               AND r.kind = 'todo'
-               AND r.retired_at IS NULL
-               AND r.meta ? 'schedule'
-               AND COALESCE(r.meta->>'builtin', '') <> %s
-               AND (
-                     CASE WHEN {_IS_ONE_SHOT_SQL} THEN
-                       COALESCE(
-                             (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                               WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                             'open'
-                           ) NOT IN {_ONE_SHOT_INELIGIBLE_STATUSES_SQL}
-                     ELSE
-                       COALESCE(
-                             (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                               WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                             'open'
-                           ) NOT IN {_CRON_INELIGIBLE_STATUSES_SQL}
-                     END
-                   )
-             FOR UPDATE OF r SKIP LOCKED
-            """,
-            (rec_id, WATCHES_BUILTIN),
-        ).fetchone()
+        row = todorow_locks.eligible_recurring_todo(
+            conn,
+            is_one_shot_sql=_IS_ONE_SHOT_SQL,
+            one_shot_ineligible_statuses_sql=_ONE_SHOT_INELIGIBLE_STATUSES_SQL,
+            cron_ineligible_statuses_sql=_CRON_INELIGIBLE_STATUSES_SQL,
+            ref_id=rec_id,
+            excluded_builtin=WATCHES_BUILTIN,
+        )
         if row is None:
             # Either another worker holds the row, or the row was
             # paused / deleted / resolved between the enumeration
@@ -614,15 +553,7 @@ def _deliver_stamp_exists_conn(conn: Any, rec_id: int, stamp: str) -> bool:
     ``ref_events`` — the same table :func:`_mint_child_conn` appends
     ``schedule:spawn`` to for queue-mode ticks.
     """
-    row = conn.execute(
-        """
-        SELECT 1 FROM ref_events
-         WHERE ref_id = %s AND source = 'schedule' AND event = 'deliver'
-           AND payload->>'tick' = %s
-         LIMIT 1
-        """,
-        (rec_id, stamp),
-    ).fetchone()
+    row = todorow_activity.schedule_delivery_marker(conn, ref_id=rec_id, stamp=stamp)
     return row is not None
 
 
@@ -660,16 +591,9 @@ def _fire_delivery_conn(
 
 def _child_with_stamp_exists_conn(conn: Any, parent_id: int, stamp: str) -> bool:
     """True when a child already carries this ``spawned_for_tick`` stamp."""
-    row = conn.execute(
-        """
-        SELECT 1 FROM refs
-         WHERE parent_id = %s
-           AND retired_at IS NULL
-           AND meta->>'spawned_for_tick' = %s
-         LIMIT 1
-        """,
-        (parent_id, stamp),
-    ).fetchone()
+    row = todorow_data.live_child_with_tick_stamp(
+        conn, parent_id=parent_id, stamp=stamp
+    )
     return row is not None
 
 

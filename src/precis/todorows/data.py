@@ -906,3 +906,217 @@ def task_class(
         "SELECT meta->>'task_class' FROM refs WHERE ref_id = %s",
         (ref_id,),
     ).fetchone()
+
+
+#: Initializes ``meta.last_parked_at`` to ``now()`` the first time the
+#: phase sees this leaf without one already tracked — "refreshed when the
+#: pass first sees a new park" (see ``precis.workers.sweeper``): a successful
+#: unpark clears the key (below) so the NEXT park re-initializes it fresh
+#: rather than measuring cool-down against a stale prior park.
+def initialize_last_parked_at(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> None:
+    """Initialize the park timestamp only when it has not been tracked."""
+    conn.execute(
+        """
+    UPDATE refs
+       SET meta = jsonb_set(
+             COALESCE(meta, '{}'::jsonb), '{last_parked_at}', to_jsonb(now()), true
+           )
+     WHERE ref_id = %s
+       AND NOT (meta ? 'last_parked_at')
+""",
+        (ref_id,),
+    )
+
+
+#: Atomic bump of ``meta.unpark_attempts`` + clear of ``last_parked_at``
+#: (the just-completed park cycle is over) — mirrors ``_job_bubble.
+#: _bump_orphan_retry_count``'s single ``UPDATE … RETURNING`` shape.
+def increment_unpark_attempts(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Clear the completed park timestamp and read the incremented retry count."""
+    return conn.execute(
+        """
+    UPDATE refs
+       SET meta = (meta - 'last_parked_at') || jsonb_build_object(
+             'unpark_attempts', COALESCE((meta->>'unpark_attempts')::int, 0) + 1
+           )
+     WHERE ref_id = %s
+ RETURNING (meta->>'unpark_attempts')::int
+""",
+        (ref_id,),
+    ).fetchone()
+
+
+def park_timestamp_and_attempts(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Read the park timestamp and retry count, defaulting the count to zero."""
+    return conn.execute(
+        "SELECT (meta->>'last_parked_at')::timestamptz, "
+        "       COALESCE((meta->>'unpark_attempts')::int, 0) "
+        "  FROM refs WHERE ref_id = %s",
+        (ref_id,),
+    ).fetchone()
+
+
+def remove_park_bookkeeping(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> None:
+    """Remove the failure engine, retry count and park timestamp."""
+    conn.execute(
+        "UPDATE refs SET meta = meta - 'parked_engine_version' "
+        "                 - 'unpark_attempts' - 'last_parked_at' "
+        "WHERE ref_id = %s",
+        (ref_id,),
+    )
+
+
+def set_halt(
+    conn: Connection[Any] | Cursor[Any], *, halt: dict[str, Any], ref_id: int
+) -> None:
+    """Set halt metadata and stamp the update time."""
+    conn.execute(
+        "UPDATE refs SET meta = jsonb_set(meta, '{halt}', %s), updated_at = now() "
+        "WHERE ref_id = %s",
+        (Jsonb(halt), ref_id),
+    )
+
+
+def merge_meta_and_stamp(
+    conn: Connection[Any] | Cursor[Any], *, meta_patch: dict[str, Any], ref_id: int
+) -> None:
+    """Merge top-level metadata and stamp the update time."""
+    conn.execute(
+        "UPDATE refs SET meta = meta || %s, updated_at = now() WHERE ref_id = %s",
+        (Jsonb(meta_patch), ref_id),
+    )
+
+
+def latest_open_alert(
+    conn: Connection[Any] | Cursor[Any], *, source: str, fingerprint: str
+) -> tuple[Any, ...] | None:
+    """Read the newest unresolved live alert id and metadata."""
+    return conn.execute(
+        "SELECT ref_id, meta FROM refs WHERE kind = 'alert' AND retired_at IS NULL "
+        "AND alert_source = %s AND fingerprint = %s AND resolved_at IS NULL "
+        "ORDER BY ref_id DESC LIMIT 1",
+        (source, fingerprint),
+    ).fetchone()
+
+
+def latest_resolved_alert_watermark(
+    conn: Connection[Any] | Cursor[Any], *, source: str, fingerprint: str
+) -> tuple[Any, ...] | None:
+    """Read the newest resolved alert's halt watermark and resolution time."""
+    return conn.execute(
+        "SELECT meta->>'halt_watermark', resolved_at FROM refs WHERE kind = 'alert' "
+        "AND alert_source = %s AND fingerprint = %s AND resolved_at IS NOT NULL "
+        "ORDER BY ref_id DESC LIMIT 1",
+        (source, fingerprint),
+    ).fetchone()
+
+
+def resolved_alert_marker(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: str, source: str
+) -> tuple[Any, ...] | None:
+    """Read a marker for a resolved alert matching its text id and source."""
+    return conn.execute(
+        "SELECT 1 FROM refs WHERE kind = 'alert' AND ref_id::text = %s "
+        "AND alert_source = %s AND resolved_at IS NOT NULL",
+        (ref_id, source),
+    ).fetchone()
+
+
+def consume_deliverable_retry(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    retry_at_key: str,
+    retried_at: str,
+    ref_id: int,
+) -> None:
+    """Remove the retry request and record the retried timestamp."""
+    conn.execute(
+        f"UPDATE refs SET meta = (meta - '{retry_at_key}') "
+        "|| jsonb_build_object('deliverable_retried_at', %s::text) "
+        "WHERE ref_id = %s",
+        (retried_at, ref_id),
+    )
+
+
+def live_child_with_tick_stamp(
+    conn: Connection[Any] | Cursor[Any], *, parent_id: int, stamp: str
+) -> tuple[Any, ...] | None:
+    """Read a marker for a live child with the supplied spawned tick stamp."""
+    return conn.execute(
+        """
+        SELECT 1 FROM refs
+         WHERE parent_id = %s
+           AND retired_at IS NULL
+           AND meta->>'spawned_for_tick' = %s
+         LIMIT 1
+        """,
+        (parent_id, stamp),
+    ).fetchone()
+
+
+def live_builtin_todo(
+    conn: Connection[Any] | Cursor[Any], *, builtin: str
+) -> tuple[Any, ...] | None:
+    """Read the first live todo with the supplied builtin metadata value."""
+    return conn.execute(
+        "SELECT ref_id FROM refs "
+        "WHERE kind='todo' AND retired_at IS NULL "
+        "AND meta->>'builtin' = %s LIMIT 1",
+        (builtin,),
+    ).fetchone()
+
+
+def clear_halt_repair_pending(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> None:
+    """Clear the halt repair-pending flag when it is true."""
+    conn.execute(
+        "UPDATE refs SET meta = jsonb_set(meta, '{halt,repair_pending}', 'false'::jsonb) "
+        "WHERE ref_id = %s AND meta->'halt'->>'repair_pending' = 'true'",
+        (ref_id,),
+    )
+
+
+def remove_auto_check(conn: Connection[Any] | Cursor[Any], *, ref_id: int) -> None:
+    """Remove a record's automatic check metadata."""
+    conn.execute(
+        "UPDATE refs SET meta = meta - 'auto_check' WHERE ref_id = %s",
+        (ref_id,),
+    )
+
+
+def reclaim_unfinished_agentlog(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    still_advertised_sql: str,
+    claim_id: int,
+    boot_id: str,
+    host: str,
+    process: str,
+    patch: str,
+) -> tuple[Any, ...] | None:
+    """Finalize an unfinished agentlog only if its holder is no longer advertised."""
+    return conn.execute(
+        "UPDATE refs "
+        "   SET meta = meta || %(patch)s::jsonb, updated_at = now() "
+        " WHERE ref_id = %(claim_id)s AND kind = 'agentlog' "
+        "   AND NOT meta ? 'ended_at' "
+        "   AND meta -> 'worker' ->> 'boot_id' = %(boot_id)s "
+        "   AND NOT EXISTS (" + still_advertised_sql + ") "
+        "RETURNING ref_id",
+        {
+            "claim_id": claim_id,
+            "boot_id": boot_id,
+            "host": host,
+            "process": process,
+            "patch": patch,
+        },
+    ).fetchone()

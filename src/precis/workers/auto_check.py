@@ -36,6 +36,10 @@ from typing import Any
 from precis.errors import BadInput
 from precis.store import Store
 from precis.store.types import Tag
+from precis.todorows import activity as todorow_activity
+from precis.todorows import data as todorow_data
+from precis.todorows import queues as todorow_queues
+from precis.todorows import tags as todorow_tags
 from precis.workers.auto_check_evaluators import evaluators
 from precis.workers.runner import BatchResult
 
@@ -129,26 +133,9 @@ def _fetch_candidates(store: Store, *, limit: int) -> list[tuple[int, dict[str, 
     does next.
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id, r.meta->'auto_check'
-              FROM refs r
-             WHERE r.kind = 'todo'
-               AND r.retired_at IS NULL
-               AND r.meta ? 'auto_check'
-               AND COALESCE(
-                     (SELECT t.value FROM ref_tags rt
-                        JOIN tags t ON t.tag_id = rt.tag_id
-                       WHERE rt.ref_id = r.ref_id
-                         AND t.namespace = 'STATUS'
-                       LIMIT 1),
-                     'open'
-                   ) = ANY(%s)
-             ORDER BY random()
-             LIMIT %s
-            """,
-            (sorted(_OPEN_STATUSES), limit),
-        ).fetchall()
+        rows = todorow_queues.auto_check_todos(
+            conn, open_statuses=sorted(_OPEN_STATUSES), limit=limit
+        )
     if len(rows) >= limit:
         # Sampling removes the starvation, but not the latency: at N leaves and
         # a limit of L, a given leaf waits ~N/L passes to be looked at. Say so,
@@ -167,23 +154,9 @@ def _fetch_candidates(store: Store, *, limit: int) -> list[tuple[int, dict[str, 
 def _open_auto_check_total(store: Store) -> int:
     """Total open auto_check leaves — for the saturation warning only."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            SELECT count(*) FROM refs r
-             WHERE r.kind = 'todo'
-               AND r.retired_at IS NULL
-               AND r.meta ? 'auto_check'
-               AND COALESCE(
-                     (SELECT t.value FROM ref_tags rt
-                        JOIN tags t ON t.tag_id = rt.tag_id
-                       WHERE rt.ref_id = r.ref_id
-                         AND t.namespace = 'STATUS'
-                       LIMIT 1),
-                     'open'
-                   ) = ANY(%s)
-            """,
-            (sorted(_OPEN_STATUSES),),
-        ).fetchone()
+        row = todorow_activity.open_auto_check_count(
+            conn, open_statuses=sorted(_OPEN_STATUSES)
+        )
     return int(row[0]) if row else 0
 
 
@@ -319,16 +292,8 @@ def _wake(store: Store, ref_id: int) -> None:
             replace_prefix=True,
             conn=conn,
         )
-        conn.execute(
-            "DELETE FROM ref_tags rt USING tags t"
-            " WHERE rt.tag_id = t.tag_id AND rt.ref_id = %s"
-            "   AND t.namespace = 'OPEN' AND t.value LIKE 'waiting-for:%%'",
-            (ref_id,),
-        )
-        conn.execute(
-            "UPDATE refs SET meta = meta - 'auto_check' WHERE ref_id = %s",
-            (ref_id,),
-        )
+        todorow_tags.remove_waiting_for(conn, ref_id=ref_id)
+        todorow_data.remove_auto_check(conn, ref_id=ref_id)
         store.append_event(
             ref_id,
             source="auto-check",

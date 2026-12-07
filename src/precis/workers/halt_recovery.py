@@ -18,13 +18,15 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from mcp_dispatch_pg import Content, read
-from psycopg.types.json import Jsonb
 
 from precis import jobapi
 from precis.alert_ids import RULES_BY_ID
 from precis.alerts import _flip_resolved, raise_alert
 from precis.jobrows import results as jobrow_results
 from precis.store.types import Tag
+from precis.todorows import data as todorow_data
+from precis.todorows import locks as todorow_locks
+from precis.todorows import tags as todorow_tags
 from precis.workers.claim_gates import serialize
 from precis.workers.executors._common import TERMINAL
 from precis.workers.halt_retry import assess_halt_retry
@@ -123,11 +125,7 @@ def _save_halt(conn: Connection, ref_id: int, halt: dict[str, Any]) -> None:
     if jobapi.on_run():
         Content(conn, actor=jobapi.WORKER_ACTOR).state(ref_id, "factory.halt", halt)
         return
-    conn.execute(
-        "UPDATE refs SET meta = jsonb_set(meta, '{halt}', %s), updated_at = now() "
-        "WHERE ref_id = %s",
-        (Jsonb(halt), ref_id),
-    )
+    todorow_data.set_halt(conn, halt=halt, ref_id=ref_id)
 
 
 def _save_breaker(conn: Connection, ref_id: int, state: dict[str, Any]) -> None:
@@ -140,10 +138,7 @@ def _save_breaker(conn: Connection, ref_id: int, state: dict[str, Any]) -> None:
                 "at": datetime.now(UTC).isoformat(),
             },
         )
-    conn.execute(
-        "UPDATE refs SET meta = meta || %s, updated_at = now() WHERE ref_id = %s",
-        (Jsonb(state), ref_id),
-    )
+    todorow_data.merge_meta_and_stamp(conn, meta_patch=state, ref_id=ref_id)
 
 
 def _receipt_safe(conn: Connection, parent_id: int, halt: dict[str, Any]) -> bool:
@@ -246,43 +241,8 @@ def _park_rows(conn: Connection, *, probe: bool = False) -> list[Any]:
         return locked
     probe_filter = ""
     if probe:
-        probe_filter = """
-           AND NOT EXISTS (
-               SELECT 1 FROM ref_tags ht JOIN tags h ON h.tag_id = ht.tag_id
-                WHERE ht.ref_id = r.ref_id AND h.namespace = 'OPEN'
-                  AND h.value <> t.value
-                  AND (h.value = 'halt' OR h.value LIKE 'halt:%%'
-                       OR h.value = 'ask-user' OR h.value LIKE 'ask-user:%%'
-                       OR h.value LIKE 'waiting-for:%%' OR h.value LIKE 'child-failed:%%')
-           )
-        """
-    return conn.execute(
-        """
-        SELECT r.ref_id, r.meta->'halt', t.value
-          FROM refs r JOIN ref_tags rt ON rt.ref_id = r.ref_id
-          JOIN tags t ON t.tag_id = rt.tag_id
-         WHERE r.kind = 'todo' AND r.retired_at IS NULL
-           AND t.namespace = 'OPEN'
-           AND ((t.value = 'waiting-for:infra' AND r.meta->'halt'->>'class' = 'infra')
-                OR (t.value = 'waiting-for:plan-repair'
-                    AND r.meta->'halt'->>'class' = 'misconceived')
-                OR (t.value LIKE 'waiting-for:outage-%%'
-                    AND r.meta->'halt'->>'class' = 'infra'))
-           AND NOT EXISTS (
-               SELECT 1 FROM ref_tags st JOIN tags s ON s.tag_id = st.tag_id
-                WHERE st.ref_id = r.ref_id AND s.namespace = 'STATUS'
-                  AND s.value NOT IN ('open', 'doing')
-           )
-        """
-        + probe_filter
-        + """
-         ORDER BY CASE WHEN t.value = 'waiting-for:infra' THEN 0
-                       WHEN t.value = 'waiting-for:plan-repair' THEN 1 ELSE 2 END,
-                  r.meta->'halt'->>'retry_at' NULLS LAST, r.ref_id
-         LIMIT 200
-         FOR UPDATE OF r SKIP LOCKED
-        """
-    ).fetchall()
+        probe_filter = todorow_tags.no_other_hold_sql()
+    return todorow_locks.recovery_park_rows(conn, probe_filter=probe_filter)
 
 
 def _release(
@@ -299,12 +259,7 @@ def _release(
 
 
 def _open_breaker(conn: Connection) -> tuple[int, dict[str, Any]] | None:
-    row = conn.execute(
-        "SELECT ref_id, meta FROM refs WHERE kind = 'alert' AND retired_at IS NULL "
-        "AND alert_source = %s AND fingerprint = %s AND resolved_at IS NULL "
-        "ORDER BY ref_id DESC LIMIT 1",
-        (SOURCE, FINGERPRINT),
-    ).fetchone()
+    row = todorow_data.latest_open_alert(conn, source=SOURCE, fingerprint=FINGERPRINT)
     return (int(row[0]), dict(row[1])) if row else None
 
 
@@ -313,12 +268,9 @@ def _trip(
 ) -> tuple[int, dict[str, Any]] | None:
     # A resolved episode's receipts must not immediately reopen it. The
     # watermark includes every halt seen before close, including probes.
-    previous = conn.execute(
-        "SELECT meta->>'halt_watermark', resolved_at FROM refs WHERE kind = 'alert' "
-        "AND alert_source = %s AND fingerprint = %s AND resolved_at IS NOT NULL "
-        "ORDER BY ref_id DESC LIMIT 1",
-        (SOURCE, FINGERPRINT),
-    ).fetchone()
+    previous = todorow_data.latest_resolved_alert_watermark(
+        conn, source=SOURCE, fingerprint=FINGERPRINT
+    )
     if jobapi.on_run():
         watermark = (
             Content(conn, actor=jobapi.WORKER_ACTOR)
@@ -489,11 +441,9 @@ def advance_halt_recovery(store: Store) -> None:
                 due = _time(halt.get("retry_at"))
                 if tag.startswith("waiting-for:outage-"):
                     alert_id = tag.removeprefix("waiting-for:outage-")
-                    resolved = conn.execute(
-                        "SELECT 1 FROM refs WHERE kind = 'alert' AND ref_id::text = %s "
-                        "AND alert_source = %s AND resolved_at IS NOT NULL",
-                        (alert_id, SOURCE),
-                    ).fetchone()
+                    resolved = todorow_data.resolved_alert_marker(
+                        conn, ref_id=alert_id, source=SOURCE
+                    )
                     if resolved:
                         _release(store, conn, int(parent_id), halt, tag)
                 elif due is not None and due <= now:
@@ -545,11 +495,7 @@ def advance_halt_recovery(store: Store) -> None:
                     )
                     row = (parents[0].state.get("factory.halt"),) if parents else None
                 else:
-                    row = conn.execute(
-                        "SELECT meta->'halt' FROM refs WHERE ref_id = %s "
-                        "FOR UPDATE SKIP LOCKED",
-                        (probe,),
-                    ).fetchone()
+                    row = todorow_locks.halt_skip_locked(conn, ref_id=probe)
                 if row and isinstance(row[0], dict) and row[0].get("class") == "infra":
                     halt = dict(row[0])
                     after = state.get("probe_after_job", 0)
@@ -747,18 +693,10 @@ def release_uncertain_park(
             halt.pop("retry_at", None)
             _save_halt(conn, parent_id, halt)
         return True, note
-    row = conn.execute(
-        "SELECT meta->'halt' FROM refs WHERE ref_id = %s AND kind = 'todo' "
-        "AND retired_at IS NULL FOR UPDATE",
-        (parent_id,),
-    ).fetchone()
+    row = todorow_locks.live_todo_halt(conn, ref_id=parent_id)
     if row is None:
         return None
-    parked = conn.execute(
-        "SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
-        "WHERE rt.ref_id = %s AND t.namespace = 'OPEN' AND t.value = %s",
-        (parent_id, _UNCERTAIN),
-    ).fetchone()
+    parked = todorow_tags.open_value(conn, ref_id=parent_id, value=_UNCERTAIN)
     if parked is None:
         return None
     halt = row[0] if isinstance(row[0], dict) else {}

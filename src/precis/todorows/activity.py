@@ -574,3 +574,85 @@ def todo_children_created_since(
         "AND retired_at IS NULL AND created_at >= %s",
         (parent_id, since),
     ).fetchone()
+
+
+def final_latched_todo_count(
+    conn: Connection[Any] | Cursor[Any], *, terminal_statuses: list[str]
+) -> tuple[Any, ...] | None:
+    """Count nonterminal todos carrying the final child-failure latch."""
+    return conn.execute(
+        """
+            SELECT count(*)
+              FROM refs r
+              JOIN ref_tags rt ON rt.ref_id = r.ref_id
+              JOIN tags t ON t.tag_id = rt.tag_id
+             WHERE r.kind = 'todo' AND r.retired_at IS NULL
+               AND t.namespace = 'OPEN'
+               AND t.value = 'child-failed-final'
+               AND COALESCE(
+                     (SELECT t2.value FROM ref_tags rt2 JOIN tags t2 ON t2.tag_id = rt2.tag_id
+                       WHERE rt2.ref_id = r.ref_id AND t2.namespace = 'STATUS' LIMIT 1),
+                     'open'
+                   ) <> ALL(%s)
+            """,
+        (terminal_statuses,),
+    ).fetchone()
+
+
+def repeated_events_last_day(
+    conn: Connection[Any] | Cursor[Any], *, min_events: int
+) -> list[tuple[Any, ...]]:
+    """Read event sources exceeding a daily count, excluding schedule closes."""
+    return conn.execute(
+        """
+            SELECT ref_id, source,
+                   (array_agg(event ORDER BY ts DESC))[1] AS last_event,
+                   count(*)::int AS n
+              FROM ref_events
+             WHERE ts > now() - interval '24 hours'
+               AND NOT (source = 'schedule' AND event = 'close')
+             GROUP BY ref_id, source
+            HAVING count(*) > %s
+             ORDER BY count(*) DESC
+             LIMIT 50
+            """,
+        (min_events,),
+    ).fetchall()
+
+
+def schedule_delivery_marker(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, stamp: str
+) -> tuple[Any, ...] | None:
+    """Read a marker for a schedule delivery carrying the supplied tick stamp."""
+    return conn.execute(
+        """
+        SELECT 1 FROM ref_events
+         WHERE ref_id = %s AND source = 'schedule' AND event = 'deliver'
+           AND payload->>'tick' = %s
+         LIMIT 1
+        """,
+        (ref_id, stamp),
+    ).fetchone()
+
+
+def open_auto_check_count(
+    conn: Connection[Any] | Cursor[Any], *, open_statuses: list[str]
+) -> tuple[Any, ...] | None:
+    """Count live todos with automatic checks in the supplied statuses."""
+    return conn.execute(
+        """
+            SELECT count(*) FROM refs r
+             WHERE r.kind = 'todo'
+               AND r.retired_at IS NULL
+               AND r.meta ? 'auto_check'
+               AND COALESCE(
+                     (SELECT t.value FROM ref_tags rt
+                        JOIN tags t ON t.tag_id = rt.tag_id
+                       WHERE rt.ref_id = r.ref_id
+                         AND t.namespace = 'STATUS'
+                       LIMIT 1),
+                     'open'
+                   ) = ANY(%s)
+            """,
+        (open_statuses,),
+    ).fetchone()

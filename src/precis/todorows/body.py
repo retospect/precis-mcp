@@ -551,3 +551,46 @@ def matching_live_piece(
         "AND retired_at IS NULL AND text LIKE %s LIMIT 1",
         (ref_id, chunk_kind, pattern),
     ).fetchone()
+
+
+def reopen_failed_artifacts(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    table: str,
+    artifact_col: str,
+    artifact: str,
+    max_attempts: int,
+    patterns: list[str],
+    limit: int,
+) -> list[tuple[Any, ...]]:
+    """Delete matching failed artifacts and their claims, returning piece ids."""
+    return conn.execute(
+        f"""
+        WITH doomed AS (
+            SELECT chunk_id
+              FROM {table}
+             WHERE {artifact_col} = %(artifact)s
+               AND status = 'failed'
+               AND attempts < %(max_attempts)s
+               AND last_error ILIKE ANY(%(patterns)s)
+             ORDER BY chunk_id
+             LIMIT %(limit)s
+               FOR UPDATE SKIP LOCKED
+        ),
+        drop_claims AS (
+            DELETE FROM chunk_claims cl
+             USING doomed d
+             WHERE cl.chunk_id = d.chunk_id AND cl.artifact = %(artifact)s
+        )
+        DELETE FROM {table} t
+         USING doomed d
+         WHERE t.chunk_id = d.chunk_id AND t.{artifact_col} = %(artifact)s
+        RETURNING t.chunk_id
+    """,
+        {
+            "artifact": artifact,
+            "max_attempts": max_attempts,
+            "patterns": patterns,
+            "limit": limit,
+        },
+    ).fetchall()

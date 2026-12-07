@@ -1845,3 +1845,501 @@ def ended_todo_chain_roots(
             "done_tail": done_tail,
         },
     ).fetchall()
+
+
+def parked_todo_ids(
+    conn: Connection[Any] | Cursor[Any], *, terminal_statuses: list[str], limit: int
+) -> list[tuple[Any, ...]]:
+    """Read nonterminal todos parked by child failures without a final latch."""
+    return conn.execute(
+        """
+            SELECT r.ref_id
+              FROM refs r
+             WHERE r.kind = 'todo'
+               AND r.retired_at IS NULL
+               AND EXISTS (
+                     SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                      WHERE rt.ref_id = r.ref_id
+                        AND t.namespace = 'OPEN'
+                        AND t.value LIKE 'child-failed:%%'
+                   )
+               AND NOT EXISTS (
+                     SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                      WHERE rt.ref_id = r.ref_id
+                        AND t.namespace = 'OPEN'
+                        AND t.value = 'child-failed-final'
+                   )
+               AND COALESCE(
+                     (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                       WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
+                     'open'
+                   ) <> ALL(%s)
+             ORDER BY r.ref_id
+             LIMIT %s
+            """,
+        (terminal_statuses, limit),
+    ).fetchall()
+
+
+def engine_mismatch_latched_todo_ids(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    engine_version: str,
+    terminal_statuses: list[str],
+    limit: int,
+) -> list[tuple[Any, ...]]:
+    """Read final-latched todos whose recorded failure engine differs."""
+    return conn.execute(
+        """
+            SELECT r.ref_id
+              FROM refs r
+             WHERE r.kind = 'todo'
+               AND r.retired_at IS NULL
+               AND r.meta ? 'parked_engine_version'
+               AND r.meta->>'parked_engine_version' <> %s
+               AND EXISTS (
+                     SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                      WHERE rt.ref_id = r.ref_id
+                        AND t.namespace = 'OPEN'
+                        AND t.value = 'child-failed-final'
+                   )
+               AND COALESCE(
+                     (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                       WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
+                     'open'
+                   ) <> ALL(%s)
+             ORDER BY r.ref_id
+             LIMIT %s
+            """,
+        (engine_version, terminal_statuses, limit),
+    ).fetchall()
+
+
+def orphan_todos(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    todo_root_sql: str,
+    direction_todo_sql: str,
+    terminal_statuses: list[str],
+) -> list[tuple[Any, ...]]:
+    """Read nonterminal todos outside strategic and recurring roots."""
+    return conn.execute(
+        f"""
+            WITH RECURSIVE walk(ref_id, parent_id, root_id) AS (
+                SELECT ref_id, parent_id, ref_id
+                  FROM refs
+                 WHERE kind = 'todo' AND retired_at IS NULL
+                UNION ALL
+                SELECT w.ref_id, r.parent_id, r.ref_id
+                  FROM walk w
+                  JOIN refs r ON r.ref_id = w.parent_id
+                 WHERE r.kind = 'todo' AND r.retired_at IS NULL
+            ),
+            roots AS (
+                -- folder placement roles: the root is the topmost *todo* — a folder
+                -- parent above it is placement, not tree membership.
+                SELECT DISTINCT ON (w.ref_id) w.ref_id AS leaf_id,
+                       w.root_id,
+                       COALESCE((r.meta->>'rotation_root')::boolean, false) AS root_is_strategic,
+                       ((r.meta ? 'schedule') OR (r.meta->>'builtin') IS NOT NULL)
+                         AS root_is_recurring
+                  FROM walk w
+                  JOIN refs r ON r.ref_id = w.root_id
+                 WHERE {todo_root_sql}
+                 ORDER BY w.ref_id, w.root_id
+            )
+            SELECT r.ref_id, r.title, COUNT(*) OVER () AS total_count
+              FROM refs r
+              JOIN roots rt ON rt.leaf_id = r.ref_id
+             WHERE r.kind = 'todo' AND r.retired_at IS NULL
+               AND COALESCE(
+                     (SELECT t.value FROM ref_tags rtg JOIN tags t ON t.tag_id = rtg.tag_id
+                       WHERE rtg.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
+                     'open'
+                   ) <> ALL(%s)
+               -- Root is not strategic
+               AND NOT rt.root_is_strategic
+               -- And not in a recurring subtree (root is not recurring either)
+               AND NOT rt.root_is_recurring
+               -- Rotation fence (retire-dossier): direction todos are a
+               -- quest's attempt tree, not work — never orphans.
+               AND NOT {direction_todo_sql}
+               -- Backlog-spec placeholders (quest-rollup.md) mark where a
+               -- spec lives under its quest; not strategic work.
+               AND NOT EXISTS (
+                     SELECT 1 FROM ref_tags rtg JOIN tags t ON t.tag_id = rtg.tag_id
+                      WHERE rtg.ref_id = rt.root_id AND t.namespace = 'OPEN'
+                        AND t.value = 'backlog-spec')
+             ORDER BY r.ref_id
+             LIMIT 50
+            """,
+        (terminal_statuses,),
+    ).fetchall()
+
+
+def stale_claimed_todos(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    direction_todo_sql: str,
+    age: str,
+    terminal_statuses: list[str],
+) -> list[tuple[Any, ...]]:
+    """Read nonterminal todos with old claims outside direction trees."""
+    return conn.execute(
+        """
+            SELECT r.ref_id, r.title, t.value AS claim, rt.created_at
+              FROM refs r
+              JOIN ref_tags rt ON rt.ref_id = r.ref_id
+              JOIN tags t ON t.tag_id = rt.tag_id
+             WHERE r.kind = 'todo' AND r.retired_at IS NULL
+               AND t.namespace = 'OPEN'
+               AND t.value LIKE 'claimed-by:%%'
+               AND rt.created_at < now() - %s::interval
+               AND COALESCE(
+                     (SELECT t2.value FROM ref_tags rt2 JOIN tags t2 ON t2.tag_id = rt2.tag_id
+                       WHERE rt2.ref_id = r.ref_id AND t2.namespace = 'STATUS' LIMIT 1),
+                     'open'
+                   ) <> ALL(%s)
+               -- Rotation fence (retire-dossier): direction todos are a
+               -- quest's attempt tree, not work — never claimed.
+               AND NOT """
+        + direction_todo_sql
+        + """
+             ORDER BY r.ref_id
+             LIMIT 50
+            """,
+        (age, terminal_statuses),
+    ).fetchall()
+
+
+def long_waiting_records(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    direction_todo_sql: str,
+    secret_fence_sql: str,
+    exempt: list[str],
+    wait_age: str,
+    wait_days: int,
+    stale_age: str,
+    stale_days: int,
+    terminal: list[str],
+    body_kind: str,
+) -> list[tuple[Any, ...]]:
+    """Read stale waits and blockers with their first body and handoff flag."""
+    return conn.execute(
+        f"""
+            WITH wait_tags AS (
+                SELECT rt.ref_id, t.value AS wait, rt.created_at AS since,
+                       %(stale_days)s AS threshold
+                  FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                 WHERE ((t.namespace = 'OPEN' AND t.value LIKE 'waiting-for:%%')
+                        OR (t.namespace = 'STATUS' AND t.value IN ('blocked', 'parked')))
+                   AND rt.created_at < now() - %(stale_age)s::interval
+                UNION ALL
+                SELECT r.ref_id, t.value, rt.created_at, %(wait_days)s
+                  FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                  JOIN refs r ON r.ref_id = rt.ref_id
+                 WHERE r.kind = 'todo'
+                   AND t.namespace = 'OPEN' AND t.value LIKE 'waiting-for:%%'
+                   AND t.value <> ALL(%(exempt)s::text[])
+                   AND rt.created_at < now() - %(wait_age)s::interval
+                   AND NOT {direction_todo_sql}
+            ),
+            old_links AS (
+                SELECT src_ref_id AS waiter, dst_ref_id AS blocker, created_at
+                  FROM links WHERE relation = 'blocked-by'
+                   AND created_at < now() - %(stale_age)s::interval
+                UNION ALL
+                SELECT dst_ref_id, src_ref_id, created_at
+                  FROM links WHERE relation = 'blocks'
+                   AND created_at < now() - %(stale_age)s::interval
+            ),
+            waits AS (
+                SELECT ref_id, wait, since, threshold FROM wait_tags
+                UNION ALL
+                SELECT l.waiter, 'dependency', l.created_at, %(stale_days)s
+                  FROM old_links l JOIN refs b ON b.ref_id = l.blocker
+                 WHERE b.retired_at IS NULL
+                   AND NOT EXISTS (
+                       SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                        WHERE rt.ref_id = b.ref_id AND t.namespace = 'STATUS'
+                          AND t.value = ANY(%(terminal)s)
+                   )
+            ),
+            oldest AS (
+                SELECT DISTINCT ON (ref_id) ref_id, wait, since, threshold
+                  FROM waits ORDER BY ref_id, since, threshold DESC, wait
+            ),
+            active AS (
+                SELECT w.*
+                  FROM oldest w JOIN refs r ON r.ref_id = w.ref_id
+                 WHERE r.retired_at IS NULL
+                   AND {secret_fence_sql}
+                   AND NOT EXISTS (
+                       SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                        WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
+                          AND t.value = ANY(%(terminal)s)
+                   )
+            ),
+            surfaced AS (
+                SELECT * FROM active WHERE threshold = %(stale_days)s
+                UNION ALL
+                (SELECT * FROM active WHERE threshold = %(wait_days)s
+                  ORDER BY ref_id LIMIT 50)
+            )
+            SELECT r.ref_id, r.title, w.wait, w.since,
+                   (SELECT c.text FROM chunks c
+                     WHERE c.ref_id = r.ref_id
+                       AND c.chunk_kind = %(body_kind)s
+                       AND c.retired_at IS NULL
+                     ORDER BY c.ord LIMIT 1) AS body,
+                   EXISTS (SELECT 1 FROM ref_tags ht JOIN tags h ON h.tag_id = ht.tag_id
+                            WHERE ht.ref_id = r.ref_id
+                              AND h.value = 'session-handoff') AS is_handoff,
+                   r.kind, w.threshold
+              FROM surfaced w JOIN refs r ON r.ref_id = w.ref_id
+             ORDER BY w.threshold DESC, r.ref_id
+            """,
+        {
+            "exempt": exempt,
+            "wait_age": wait_age,
+            "wait_days": wait_days,
+            "stale_age": stale_age,
+            "stale_days": stale_days,
+            "terminal": terminal,
+            "body_kind": body_kind,
+        },
+    ).fetchall()
+
+
+def stale_unreviewed_halted_todos(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    direction_todo_sql: str,
+    age: str,
+    terminal_statuses: list[str],
+) -> list[tuple[Any, ...]]:
+    """Read old unreviewed legacy halts without live todo children."""
+    return conn.execute(
+        """
+            SELECT r.ref_id, r.title, min(rt.created_at),
+                   string_agg(DISTINCT t.value, ', ' ORDER BY t.value)
+              FROM refs r
+              JOIN ref_tags rt ON rt.ref_id = r.ref_id
+              JOIN tags t ON t.tag_id = rt.tag_id
+             WHERE r.kind = 'todo' AND r.retired_at IS NULL
+               AND t.namespace = 'OPEN'
+               AND (t.value = 'halt' OR t.value LIKE 'halt:%%')
+               AND rt.created_at < now() - %(age)s::interval
+               AND (t.value = 'halt:agent-declared'
+                    OR jsonb_typeof(r.meta->'halt') IS DISTINCT FROM 'object')
+               AND NOT EXISTS (
+                   SELECT 1 FROM ref_tags st JOIN tags status ON status.tag_id = st.tag_id
+                    WHERE st.ref_id = r.ref_id AND status.namespace = 'STATUS'
+                      AND status.value = ANY(%(terminal)s)
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM refs child
+                    WHERE child.parent_id = r.ref_id AND child.kind = 'todo'
+                      AND child.retired_at IS NULL
+                      AND NOT EXISTS (
+                          SELECT 1 FROM ref_tags cst
+                            JOIN tags cs ON cs.tag_id = cst.tag_id
+                           WHERE cst.ref_id = child.ref_id AND cs.namespace = 'STATUS'
+                             AND cs.value = ANY(%(terminal)s)
+                      )
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM chunks rev
+                    WHERE rev.ref_id = r.ref_id
+                      AND rev.chunk_kind = 'todo_comment'
+                      AND rev.retired_at IS NULL
+                      AND rev.text LIKE 'triage:%%'
+                      AND rev.created_at > (
+                          SELECT max(ht.created_at)
+                            FROM ref_tags ht
+                            JOIN tags h ON h.tag_id = ht.tag_id
+                           WHERE ht.ref_id = r.ref_id
+                             AND h.namespace = 'OPEN'
+                             AND (h.value = 'halt' OR h.value LIKE 'halt:%%')
+                      )
+               )
+               AND NOT """
+        + direction_todo_sql
+        + """
+             GROUP BY r.ref_id, r.title
+             ORDER BY min(rt.created_at), r.ref_id
+             LIMIT 50
+            """,
+        {"age": age, "terminal": terminal_statuses},
+    ).fetchall()
+
+
+def stuck_doable_todos(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    exclusion_clause_sql: str,
+    blocker_terminal_sql: str,
+    direction_todo_sql: str,
+    age: str,
+) -> list[tuple[Any, ...]]:
+    """Read old dispatchable leaves with no active exclusions or blockers."""
+    return conn.execute(
+        """
+            SELECT r.ref_id, r.title, r.created_at, COUNT(*) OVER () AS total_count
+              FROM refs r
+             WHERE r.kind = 'todo' AND r.retired_at IS NULL
+               AND r.created_at < now() - %s::interval
+               AND COALESCE(
+                     (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                       WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
+                     'open'
+                   ) IN ('open', 'doing')
+               -- Leaf (no children)
+               AND NOT EXISTS (
+                   SELECT 1 FROM refs c
+                    WHERE c.parent_id = r.ref_id
+                      AND c.retired_at IS NULL
+               )
+               -- Dispatch-candidacy gate — mirrors dispatch.py::
+               -- _candidate_parent_ids' first eligibility check.
+               AND (
+                   r.meta ? 'executor'
+                   OR r.meta ? 'llm_tier'
+                   OR EXISTS (
+                       SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                        WHERE rt.ref_id = r.ref_id
+                          AND t.namespace = 'OPEN' AND t.value LIKE 'executor:%%'
+                   )
+               )
+               -- Not a recurring root
+               AND NOT (r.meta ? 'schedule')
+               -- None of the shared doable-exclusion tags (the clause
+               -- includes live claimed-by leases; an EXPIRED claim no
+               -- longer shields the leaf — a dead claimer's work is
+               -- exactly what this sweep should surface)
+               AND NOT EXISTS (
+                   SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                    WHERE rt.ref_id = r.ref_id
+                      AND t.namespace = 'OPEN'
+                      AND """
+        + exclusion_clause_sql
+        + """
+               )
+               -- Not blocked
+               AND NOT EXISTS (
+                   SELECT 1 FROM links l JOIN refs b ON b.ref_id = l.dst_ref_id
+                    WHERE l.src_ref_id = r.ref_id
+                      AND l.relation = 'blocked-by'
+                      AND b.retired_at IS NULL
+                      AND COALESCE(
+                            (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                              WHERE rt.ref_id = b.ref_id AND t.namespace = 'STATUS' LIMIT 1),
+                            'open'
+                          ) NOT IN """
+        + blocker_terminal_sql
+        + """
+               )
+               -- Rotation fence (retire-dossier): direction todos are a
+               -- quest's attempt tree — never dispatch candidates.
+               AND NOT """
+        + direction_todo_sql
+        + """
+             ORDER BY r.ref_id
+             LIMIT 50
+            """,
+        (age,),
+    ).fetchall()
+
+
+def eligible_recurring_todo_ids(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    is_one_shot_sql: str,
+    one_shot_ineligible_statuses_sql: str,
+    cron_ineligible_statuses_sql: str,
+    excluded_builtin: str,
+    limit: int,
+) -> list[tuple[Any, ...]]:
+    """Read recurring todo ids using the supplied schedule eligibility tests."""
+    return conn.execute(
+        f"""
+            SELECT r.ref_id
+              FROM refs r
+             WHERE r.kind = 'todo' AND r.retired_at IS NULL
+               AND r.meta ? 'schedule'
+               AND (
+                     CASE WHEN {is_one_shot_sql} THEN
+                       COALESCE(
+                             (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                               WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
+                             'open'
+                           ) NOT IN {one_shot_ineligible_statuses_sql}
+                     ELSE
+                       COALESCE(
+                             (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                               WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
+                             'open'
+                           ) NOT IN {cron_ineligible_statuses_sql}
+                     END
+                   )
+               AND COALESCE(r.meta->>'builtin', '') <> %s
+             ORDER BY r.ref_id
+             LIMIT %s
+            """,
+        (excluded_builtin, limit),
+    ).fetchall()
+
+
+def auto_check_todos(
+    conn: Connection[Any] | Cursor[Any], *, open_statuses: list[str], limit: int
+) -> list[tuple[Any, ...]]:
+    """Read a random bounded set of todos with open automatic checks."""
+    return conn.execute(
+        """
+            SELECT r.ref_id, r.meta->'auto_check'
+              FROM refs r
+             WHERE r.kind = 'todo'
+               AND r.retired_at IS NULL
+               AND r.meta ? 'auto_check'
+               AND COALESCE(
+                     (SELECT t.value FROM ref_tags rt
+                        JOIN tags t ON t.tag_id = rt.tag_id
+                       WHERE rt.ref_id = r.ref_id
+                         AND t.namespace = 'STATUS'
+                       LIMIT 1),
+                     'open'
+                   ) = ANY(%s)
+             ORDER BY random()
+             LIMIT %s
+            """,
+        (open_statuses, limit),
+    ).fetchall()
+
+
+def open_alert_fingerprints(
+    conn: Connection[Any] | Cursor[Any], *, source: str, fingerprint_pattern: str
+) -> list[tuple[Any, ...]]:
+    """Read unresolved live alert fingerprints matching a source and pattern."""
+    return conn.execute(
+        "SELECT fingerprint FROM refs WHERE kind = 'alert' "
+        "AND retired_at IS NULL AND resolved_at IS NULL "
+        "AND alert_source = %s AND fingerprint LIKE %s",
+        (source, fingerprint_pattern),
+    ).fetchall()
+
+
+def unfinished_agentlog_holders(
+    conn: Connection[Any] | Cursor[Any], *, min_age_s: float
+) -> list[tuple[Any, ...]]:
+    """Read unfinished live agentlog holder identities older than the age floor."""
+    return conn.execute(
+        "SELECT ref_id, meta -> 'worker' ->> 'boot_id', "
+        "       meta -> 'worker' ->> 'host', meta -> 'worker' ->> 'process', "
+        "       EXTRACT(EPOCH FROM (now() - created_at)) "
+        "  FROM refs "
+        " WHERE kind = 'agentlog' AND retired_at IS NULL "
+        "   AND meta ? 'worker' AND NOT meta ? 'ended_at' "
+        "   AND created_at < now() - make_interval(secs => %s)",
+        (min_age_s,),
+    ).fetchall()

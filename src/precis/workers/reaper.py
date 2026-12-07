@@ -40,6 +40,8 @@ from precis.liveness import (
     reclaim_reason,
 )
 from precis.store import Store
+from precis.todorows import data as todorow_data
+from precis.todorows import queues as todorow_queues
 
 log = logging.getLogger(__name__)
 
@@ -152,30 +154,10 @@ def _reap_slot_hold(store: Store, c: DeadHold) -> bool:
 
 # ── Row: agentlogs (orphaned logs — opened, holder gone, never finalized) ──
 
-_LOCATE_AGENTLOGS = (
-    "SELECT ref_id, meta -> 'worker' ->> 'boot_id', "
-    "       meta -> 'worker' ->> 'host', meta -> 'worker' ->> 'process', "
-    "       EXTRACT(EPOCH FROM (now() - created_at)) "
-    "  FROM refs "
-    " WHERE kind = 'agentlog' AND retired_at IS NULL "
-    "   AND meta ? 'worker' AND NOT meta ? 'ended_at' "
-    "   AND created_at < now() - make_interval(secs => %s)"
-)
-
-_REAP_AGENTLOG = (
-    "UPDATE refs "
-    "   SET meta = meta || %(patch)s::jsonb, updated_at = now() "
-    " WHERE ref_id = %(claim_id)s AND kind = 'agentlog' "
-    "   AND NOT meta ? 'ended_at' "
-    "   AND meta -> 'worker' ->> 'boot_id' = %(boot_id)s "
-    "   AND NOT EXISTS (" + _STILL_ADVERTISED + ") "
-    "RETURNING ref_id"
-)
-
 
 def _locate_agentlogs(store: Store, min_age_s: float) -> list[DeadHold]:
     with store.pool.connection() as conn:
-        rows = conn.execute(_LOCATE_AGENTLOGS, (min_age_s,)).fetchall()
+        rows = todorow_queues.unfinished_agentlog_holders(conn, min_age_s=min_age_s)
     return [
         DeadHold(int(r[0]), str(r[1]), str(r[2]), str(r[3]), float(r[4])) for r in rows
     ]
@@ -192,16 +174,15 @@ def _reap_agentlog(store: Store, c: DeadHold) -> bool:
         }
     )
     with store.tx() as conn:
-        row = conn.execute(
-            _REAP_AGENTLOG,
-            {
-                "claim_id": c.claim_id,
-                "boot_id": c.boot_id,
-                "host": c.host,
-                "process": c.process,
-                "patch": patch,
-            },
-        ).fetchone()
+        row = todorow_data.reclaim_unfinished_agentlog(
+            conn,
+            still_advertised_sql=_STILL_ADVERTISED,
+            claim_id=c.claim_id,
+            boot_id=c.boot_id,
+            host=c.host,
+            process=c.process,
+            patch=patch,
+        )
     return row is not None
 
 

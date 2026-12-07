@@ -132,6 +132,10 @@ from precis.jobrows.live import queue as jobrow_live
 from precis.store import Store
 from precis.store.types import Tag
 from precis.todo import TERMINAL_TODO_STATUSES
+from precis.todorows import body as todorow_body
+from precis.todorows import data as todorow_data
+from precis.todorows import locks as todorow_locks
+from precis.todorows import queues as todorow_queues
 from precis.utils.job_bubble import bubble_job_failure, remove_child_failed_tags
 from precis.workers import sweep_runs
 from precis.workers.capability_probe import LOGIN_GATED_TOKENS
@@ -400,38 +404,16 @@ def _reopen_transient_failed_artifacts(
     """
     if limit <= 0:
         return 0
-    sql = f"""
-        WITH doomed AS (
-            SELECT chunk_id
-              FROM {table}
-             WHERE {artifact_col} = %(artifact)s
-               AND status = 'failed'
-               AND attempts < %(max_attempts)s
-               AND last_error ILIKE ANY(%(patterns)s)
-             ORDER BY chunk_id
-             LIMIT %(limit)s
-               FOR UPDATE SKIP LOCKED
-        ),
-        drop_claims AS (
-            DELETE FROM chunk_claims cl
-             USING doomed d
-             WHERE cl.chunk_id = d.chunk_id AND cl.artifact = %(artifact)s
-        )
-        DELETE FROM {table} t
-         USING doomed d
-         WHERE t.chunk_id = d.chunk_id AND t.{artifact_col} = %(artifact)s
-        RETURNING t.chunk_id
-    """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            sql,
-            {
-                "artifact": artifact,
-                "max_attempts": _REOPEN_MAX_ATTEMPTS,
-                "patterns": list(patterns),
-                "limit": limit,
-            },
-        ).fetchall()
+        rows = todorow_body.reopen_failed_artifacts(
+            conn,
+            table=table,
+            artifact_col=artifact_col,
+            artifact=artifact,
+            max_attempts=_REOPEN_MAX_ATTEMPTS,
+            patterns=list(patterns),
+            limit=limit,
+        )
         conn.commit()
         return len(rows)
 
@@ -2069,12 +2051,11 @@ def _resolve_rejoined_off_lane_alerts(store: Store, silence_s: int) -> int:
     """Resolve open off-lane alerts whose node runs the pass again."""
     rejoined: list[str] = []
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            "SELECT fingerprint FROM refs WHERE kind = 'alert' "
-            "AND retired_at IS NULL AND resolved_at IS NULL "
-            "AND alert_source = %s AND fingerprint LIKE %s",
-            (_OFF_LANE_ALERT_SOURCE, f"{_OFF_LANE_FP_PREFIX}%"),
-        ).fetchall()
+        rows = todorow_queues.open_alert_fingerprints(
+            conn,
+            source=_OFF_LANE_ALERT_SOURCE,
+            fingerprint_pattern=f"{_OFF_LANE_FP_PREFIX}%",
+        )
         for (fp,) in rows:
             node, _, executor = str(fp)[len(_OFF_LANE_FP_PREFIX) :].rpartition("/")
             seen = _lane_sighting(conn, node, executor, silence_s)
@@ -2336,62 +2317,10 @@ def _enumerate_parked_leaves(store: Store, *, limit: int) -> list[_ParkedLeaf]:
     carrying ``child-failed-final`` (a terminal park this phase never
     revisits — see the module docstring)."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id
-              FROM refs r
-             WHERE r.kind = 'todo'
-               AND r.retired_at IS NULL
-               AND EXISTS (
-                     SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                      WHERE rt.ref_id = r.ref_id
-                        AND t.namespace = 'OPEN'
-                        AND t.value LIKE 'child-failed:%%'
-                   )
-               AND NOT EXISTS (
-                     SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                      WHERE rt.ref_id = r.ref_id
-                        AND t.namespace = 'OPEN'
-                        AND t.value = 'child-failed-final'
-                   )
-               AND COALESCE(
-                     (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                       WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                     'open'
-                   ) <> ALL(%s)
-             ORDER BY r.ref_id
-             LIMIT %s
-            """,
-            (list(_UNPARK_TERMINAL_STATUSES), limit),
-        ).fetchall()
+        rows = todorow_queues.parked_todo_ids(
+            conn, terminal_statuses=list(_UNPARK_TERMINAL_STATUSES), limit=limit
+        )
     return [_ParkedLeaf(ref_id=int(r[0])) for r in rows]
-
-
-#: Initializes ``meta.last_parked_at`` to ``now()`` the first time the
-#: phase sees this leaf without one already tracked — "refreshed when the
-#: pass first sees a new park" (see the module docstring): a successful
-#: unpark clears the key (below) so the NEXT park re-initializes it fresh
-#: rather than measuring cool-down against a stale prior park.
-_INIT_LAST_PARKED_SQL = """
-    UPDATE refs
-       SET meta = jsonb_set(
-             COALESCE(meta, '{}'::jsonb), '{last_parked_at}', to_jsonb(now()), true
-           )
-     WHERE ref_id = %s
-       AND NOT (meta ? 'last_parked_at')
-"""
-
-#: Atomic bump of ``meta.unpark_attempts`` + clear of ``last_parked_at``
-#: (the just-completed park cycle is over) — mirrors ``_job_bubble.
-#: _bump_orphan_retry_count``'s single ``UPDATE … RETURNING`` shape.
-_BUMP_UNPARK_ATTEMPTS_SQL = """
-    UPDATE refs
-       SET meta = (meta - 'last_parked_at') || jsonb_build_object(
-             'unpark_attempts', COALESCE((meta->>'unpark_attempts')::int, 0) + 1
-           )
-     WHERE ref_id = %s
- RETURNING (meta->>'unpark_attempts')::int
-"""
 
 
 def _unpark_cooldown_hours(attempts: int) -> float:
@@ -2514,44 +2443,14 @@ def _transition_unpark(store: Store, ref_id: int) -> str:
     enumeration and lock).
     """
     with store.tx() as conn:
-        row = conn.execute(
-            """
-            SELECT 1
-              FROM refs r
-             WHERE r.ref_id = %s
-               AND r.kind = 'todo'
-               AND r.retired_at IS NULL
-               AND EXISTS (
-                     SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                      WHERE rt.ref_id = r.ref_id
-                        AND t.namespace = 'OPEN'
-                        AND t.value LIKE 'child-failed:%%'
-                   )
-               AND NOT EXISTS (
-                     SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                      WHERE rt.ref_id = r.ref_id
-                        AND t.namespace = 'OPEN'
-                        AND t.value = 'child-failed-final'
-                   )
-               AND COALESCE(
-                     (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                       WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                     'open'
-                   ) <> ALL(%s)
-             FOR UPDATE OF r SKIP LOCKED
-            """,
-            (ref_id, list(_UNPARK_TERMINAL_STATUSES)),
-        ).fetchone()
+        row = todorow_locks.parked_todo_marker(
+            conn, ref_id=ref_id, terminal_statuses=list(_UNPARK_TERMINAL_STATUSES)
+        )
         if row is None:
             return "raced"
 
-        conn.execute(_INIT_LAST_PARKED_SQL, (ref_id,))
-        meta_row = conn.execute(
-            "SELECT (meta->>'last_parked_at')::timestamptz, "
-            "       COALESCE((meta->>'unpark_attempts')::int, 0) "
-            "  FROM refs WHERE ref_id = %s",
-            (ref_id,),
-        ).fetchone()
+        todorow_data.initialize_last_parked_at(conn, ref_id=ref_id)
+        meta_row = todorow_data.park_timestamp_and_attempts(conn, ref_id=ref_id)
         # The row is FOR-UPDATE-locked by the SELECT above (confirmed to
         # exist there) — this same-tx re-select against the same ref_id can
         # never come back empty; the assert is for mypy, not runtime safety.
@@ -2615,7 +2514,7 @@ def _transition_unpark(store: Store, ref_id: int) -> str:
 
         remove_child_failed_tags(store, ref_id, conn=conn)
         store.remove_tag(ref_id, Tag.open("halt:orphan-retry-cap"), conn=conn)
-        new_attempts_row = conn.execute(_BUMP_UNPARK_ATTEMPTS_SQL, (ref_id,)).fetchone()
+        new_attempts_row = todorow_data.increment_unpark_attempts(conn, ref_id=ref_id)
         new_attempts = int(new_attempts_row[0]) if new_attempts_row else attempts + 1
         store.append_event(
             ref_id,
@@ -2640,30 +2539,12 @@ def _enumerate_engine_mismatch_latched(
     (gr498683). A leaf with no stamp can't be compared, so it keeps the
     human-only latch it had before this release condition existed."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id
-              FROM refs r
-             WHERE r.kind = 'todo'
-               AND r.retired_at IS NULL
-               AND r.meta ? 'parked_engine_version'
-               AND r.meta->>'parked_engine_version' <> %s
-               AND EXISTS (
-                     SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                      WHERE rt.ref_id = r.ref_id
-                        AND t.namespace = 'OPEN'
-                        AND t.value = 'child-failed-final'
-                   )
-               AND COALESCE(
-                     (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                       WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                     'open'
-                   ) <> ALL(%s)
-             ORDER BY r.ref_id
-             LIMIT %s
-            """,
-            (engine_version, list(_UNPARK_TERMINAL_STATUSES), limit),
-        ).fetchall()
+        rows = todorow_queues.engine_mismatch_latched_todo_ids(
+            conn,
+            engine_version=engine_version,
+            terminal_statuses=list(_UNPARK_TERMINAL_STATUSES),
+            limit=limit,
+        )
     return [_ParkedLeaf(ref_id=int(r[0])) for r in rows]
 
 
@@ -2674,30 +2555,12 @@ def _transition_engine_rearm(store: Store, ref_id: int, *, engine_version: str) 
     dispatch re-mints under the new engine. Returns ``"unparked"`` or
     ``"raced"`` (tag/meta changed between enumeration and lock)."""
     with store.tx() as conn:
-        row = conn.execute(
-            """
-            SELECT r.meta->>'parked_engine_version'
-              FROM refs r
-             WHERE r.ref_id = %s
-               AND r.kind = 'todo'
-               AND r.retired_at IS NULL
-               AND r.meta ? 'parked_engine_version'
-               AND r.meta->>'parked_engine_version' <> %s
-               AND EXISTS (
-                     SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                      WHERE rt.ref_id = r.ref_id
-                        AND t.namespace = 'OPEN'
-                        AND t.value = 'child-failed-final'
-                   )
-               AND COALESCE(
-                     (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                       WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                     'open'
-                   ) <> ALL(%s)
-             FOR UPDATE OF r SKIP LOCKED
-            """,
-            (ref_id, engine_version, list(_UNPARK_TERMINAL_STATUSES)),
-        ).fetchone()
+        row = todorow_locks.engine_mismatch_latched_todo(
+            conn,
+            ref_id=ref_id,
+            engine_version=engine_version,
+            terminal_statuses=list(_UNPARK_TERMINAL_STATUSES),
+        )
         if row is None:
             return "raced"
         old_engine = str(row[0])
@@ -2707,12 +2570,7 @@ def _transition_engine_rearm(store: Store, ref_id: int, *, engine_version: str) 
         store.remove_tag(ref_id, Tag.open("halt:orphan-retry-cap"), conn=conn)
         # Fresh budget under the new engine: drop the park cycle and the
         # version stamp outright (absent == 0 attempts, as everywhere else).
-        conn.execute(
-            "UPDATE refs SET meta = meta - 'parked_engine_version' "
-            "                 - 'unpark_attempts' - 'last_parked_at' "
-            "WHERE ref_id = %s",
-            (ref_id,),
-        )
+        todorow_data.remove_park_bookkeeping(conn, ref_id=ref_id)
         store.append_event(
             ref_id,
             source="sweeper",

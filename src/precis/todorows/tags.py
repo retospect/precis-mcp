@@ -389,3 +389,50 @@ def open_tag_exclusion_sql(*, exclusion_clause_sql: str) -> str:
                     AND t.namespace = 'OPEN'
                     AND {exclusion_clause_sql}
                )"""
+
+
+def no_other_hold_sql() -> str:
+    """Build the exclusion of other hold tags for aliases r and t."""
+    return """
+           AND NOT EXISTS (
+               SELECT 1 FROM ref_tags ht JOIN tags h ON h.tag_id = ht.tag_id
+                WHERE ht.ref_id = r.ref_id AND h.namespace = 'OPEN'
+                  AND h.value <> t.value
+                  AND (h.value = 'halt' OR h.value LIKE 'halt:%%'
+                       OR h.value = 'ask-user' OR h.value LIKE 'ask-user:%%'
+                       OR h.value LIKE 'waiting-for:%%' OR h.value LIKE 'child-failed:%%')
+           )
+        """
+
+
+def open_value(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, value: str
+) -> tuple[Any, ...] | None:
+    """Read a marker for the supplied open tag value without a row limit."""
+    return conn.execute(
+        "SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
+        "WHERE rt.ref_id = %s AND t.namespace = 'OPEN' AND t.value = %s",
+        (ref_id, value),
+    ).fetchone()
+
+
+def halt_values(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> list[tuple[Any, ...]]:
+    """Read a record's open halt tags."""
+    return conn.execute(
+        "SELECT t.value FROM ref_tags rt JOIN tags t USING (tag_id) "
+        "WHERE rt.ref_id = %s AND t.namespace = 'OPEN' "
+        "AND (t.value = 'halt' OR t.value LIKE 'halt:%%')",
+        (ref_id,),
+    ).fetchall()
+
+
+def remove_waiting_for(conn: Connection[Any] | Cursor[Any], *, ref_id: int) -> None:
+    """Remove a record's open waiting-for tags."""
+    conn.execute(
+        "DELETE FROM ref_tags rt USING tags t"
+        " WHERE rt.tag_id = t.tag_id AND rt.ref_id = %s"
+        "   AND t.namespace = 'OPEN' AND t.value LIKE 'waiting-for:%%'",
+        (ref_id,),
+    )

@@ -141,6 +141,8 @@ from precis.todo import (
     TERMINAL_TODO_STATUSES,
     blocker_terminal_sql,
 )
+from precis.todorows import activity as todorow_activity
+from precis.todorows import queues as todorow_queues
 from precis.utils import handle_registry
 from precis.workers._mint import JOB_TERMINAL_STATUSES
 from precis.workers.failure_cause import classify_failure
@@ -580,58 +582,12 @@ def _detect_orphans(store: Store) -> list[Symptom]:
     recurring parents under).
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            WITH RECURSIVE walk(ref_id, parent_id, root_id) AS (
-                SELECT ref_id, parent_id, ref_id
-                  FROM refs
-                 WHERE kind = 'todo' AND retired_at IS NULL
-                UNION ALL
-                SELECT w.ref_id, r.parent_id, r.ref_id
-                  FROM walk w
-                  JOIN refs r ON r.ref_id = w.parent_id
-                 WHERE r.kind = 'todo' AND r.retired_at IS NULL
-            ),
-            roots AS (
-                -- folder placement roles: the root is the topmost *todo* — a folder
-                -- parent above it is placement, not tree membership.
-                SELECT DISTINCT ON (w.ref_id) w.ref_id AS leaf_id,
-                       w.root_id,
-                       COALESCE((r.meta->>'rotation_root')::boolean, false) AS root_is_strategic,
-                       ((r.meta ? 'schedule') OR (r.meta->>'builtin') IS NOT NULL)
-                         AS root_is_recurring
-                  FROM walk w
-                  JOIN refs r ON r.ref_id = w.root_id
-                 WHERE {todo_root_sql("r")}
-                 ORDER BY w.ref_id, w.root_id
-            )
-            SELECT r.ref_id, r.title, COUNT(*) OVER () AS total_count
-              FROM refs r
-              JOIN roots rt ON rt.leaf_id = r.ref_id
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND COALESCE(
-                     (SELECT t.value FROM ref_tags rtg JOIN tags t ON t.tag_id = rtg.tag_id
-                       WHERE rtg.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                     'open'
-                   ) <> ALL(%s)
-               -- Root is not strategic
-               AND NOT rt.root_is_strategic
-               -- And not in a recurring subtree (root is not recurring either)
-               AND NOT rt.root_is_recurring
-               -- Rotation fence (retire-dossier): direction todos are a
-               -- quest's attempt tree, not work — never orphans.
-               AND NOT {direction_todo_sql("r")}
-               -- Backlog-spec placeholders (quest-rollup.md) mark where a
-               -- spec lives under its quest; not strategic work.
-               AND NOT EXISTS (
-                     SELECT 1 FROM ref_tags rtg JOIN tags t ON t.tag_id = rtg.tag_id
-                      WHERE rtg.ref_id = rt.root_id AND t.namespace = 'OPEN'
-                        AND t.value = 'backlog-spec')
-             ORDER BY r.ref_id
-             LIMIT 50
-            """,
-            (sorted(TERMINAL_TODO_STATUSES),),
-        ).fetchall()
+        rows = todorow_queues.orphan_todos(
+            conn,
+            todo_root_sql=todo_root_sql("r"),
+            direction_todo_sql=direction_todo_sql("r"),
+            terminal_statuses=sorted(TERMINAL_TODO_STATUSES),
+        )
     return [
         Symptom(
             category="orphan",
@@ -660,31 +616,12 @@ def _detect_stale_claims(store: Store) -> list[Symptom]:
     — the leaf is stuck under a phantom claim.
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id, r.title, t.value AS claim, rt.created_at
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND t.namespace = 'OPEN'
-               AND t.value LIKE 'claimed-by:%%'
-               AND rt.created_at < now() - %s::interval
-               AND COALESCE(
-                     (SELECT t2.value FROM ref_tags rt2 JOIN tags t2 ON t2.tag_id = rt2.tag_id
-                       WHERE rt2.ref_id = r.ref_id AND t2.namespace = 'STATUS' LIMIT 1),
-                     'open'
-                   ) <> ALL(%s)
-               -- Rotation fence (retire-dossier): direction todos are a
-               -- quest's attempt tree, not work — never claimed.
-               AND NOT """
-            + direction_todo_sql("r")
-            + """
-             ORDER BY r.ref_id
-             LIMIT 50
-            """,
-            (f"{STALE_CLAIM_HOURS} hours", sorted(TERMINAL_TODO_STATUSES)),
-        ).fetchall()
+        rows = todorow_queues.stale_claimed_todos(
+            conn,
+            direction_todo_sql=direction_todo_sql("r"),
+            age=f"{STALE_CLAIM_HOURS} hours",
+            terminal_statuses=sorted(TERMINAL_TODO_STATUSES),
+        )
     out: list[Symptom] = []
     for r in rows:
         claim = str(r[2])
@@ -739,90 +676,18 @@ def _detect_long_waits(store: Store) -> list[Symptom]:
     short-wait quota so unresolved older items cannot crowd it out.
     """
     with viewing_public_refs(), store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            WITH wait_tags AS (
-                SELECT rt.ref_id, t.value AS wait, rt.created_at AS since,
-                       %(stale_days)s AS threshold
-                  FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                 WHERE ((t.namespace = 'OPEN' AND t.value LIKE 'waiting-for:%%')
-                        OR (t.namespace = 'STATUS' AND t.value IN ('blocked', 'parked')))
-                   AND rt.created_at < now() - %(stale_age)s::interval
-                UNION ALL
-                SELECT r.ref_id, t.value, rt.created_at, %(wait_days)s
-                  FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                  JOIN refs r ON r.ref_id = rt.ref_id
-                 WHERE r.kind = 'todo'
-                   AND t.namespace = 'OPEN' AND t.value LIKE 'waiting-for:%%'
-                   AND t.value <> ALL(%(exempt)s::text[])
-                   AND rt.created_at < now() - %(wait_age)s::interval
-                   AND NOT {direction_todo_sql("r")}
-            ),
-            old_links AS (
-                SELECT src_ref_id AS waiter, dst_ref_id AS blocker, created_at
-                  FROM links WHERE relation = 'blocked-by'
-                   AND created_at < now() - %(stale_age)s::interval
-                UNION ALL
-                SELECT dst_ref_id, src_ref_id, created_at
-                  FROM links WHERE relation = 'blocks'
-                   AND created_at < now() - %(stale_age)s::interval
-            ),
-            waits AS (
-                SELECT ref_id, wait, since, threshold FROM wait_tags
-                UNION ALL
-                SELECT l.waiter, 'dependency', l.created_at, %(stale_days)s
-                  FROM old_links l JOIN refs b ON b.ref_id = l.blocker
-                 WHERE b.retired_at IS NULL
-                   AND NOT EXISTS (
-                       SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                        WHERE rt.ref_id = b.ref_id AND t.namespace = 'STATUS'
-                          AND t.value = ANY(%(terminal)s)
-                   )
-            ),
-            oldest AS (
-                SELECT DISTINCT ON (ref_id) ref_id, wait, since, threshold
-                  FROM waits ORDER BY ref_id, since, threshold DESC, wait
-            ),
-            active AS (
-                SELECT w.*
-                  FROM oldest w JOIN refs r ON r.ref_id = w.ref_id
-                 WHERE r.retired_at IS NULL
-                   AND {secret_fence("r", path="nursery_long_wait")}
-                   AND NOT EXISTS (
-                       SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                        WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
-                          AND t.value = ANY(%(terminal)s)
-                   )
-            ),
-            surfaced AS (
-                SELECT * FROM active WHERE threshold = %(stale_days)s
-                UNION ALL
-                (SELECT * FROM active WHERE threshold = %(wait_days)s
-                  ORDER BY ref_id LIMIT 50)
-            )
-            SELECT r.ref_id, r.title, w.wait, w.since,
-                   (SELECT c.text FROM chunks c
-                     WHERE c.ref_id = r.ref_id
-                       AND c.chunk_kind = %(body_kind)s
-                       AND c.retired_at IS NULL
-                     ORDER BY c.ord LIMIT 1) AS body,
-                   EXISTS (SELECT 1 FROM ref_tags ht JOIN tags h ON h.tag_id = ht.tag_id
-                            WHERE ht.ref_id = r.ref_id
-                              AND h.value = 'session-handoff') AS is_handoff,
-                   r.kind, w.threshold
-              FROM surfaced w JOIN refs r ON r.ref_id = w.ref_id
-             ORDER BY w.threshold DESC, r.ref_id
-            """,
-            {
-                "exempt": sorted(_LONG_WAIT_EXEMPT_TARGETS),
-                "wait_age": f"{LONG_WAIT_DAYS} days",
-                "wait_days": LONG_WAIT_DAYS,
-                "stale_age": f"{STALE_BLOCKED_DAYS} days",
-                "stale_days": STALE_BLOCKED_DAYS,
-                "terminal": sorted(BLOCKER_TERMINAL_STATUSES),
-                "body_kind": TODO_BODY_KIND,
-            },
-        ).fetchall()
+        rows = todorow_queues.long_waiting_records(
+            conn,
+            direction_todo_sql=direction_todo_sql("r"),
+            secret_fence_sql=secret_fence("r", path="nursery_long_wait"),
+            exempt=sorted(_LONG_WAIT_EXEMPT_TARGETS),
+            wait_age=f"{LONG_WAIT_DAYS} days",
+            wait_days=LONG_WAIT_DAYS,
+            stale_age=f"{STALE_BLOCKED_DAYS} days",
+            stale_days=STALE_BLOCKED_DAYS,
+            terminal=sorted(BLOCKER_TERMINAL_STATUSES),
+            body_kind=TODO_BODY_KIND,
+        )
     out: list[Symptom] = []
     for r in rows:
         wait = str(r[2])
@@ -866,62 +731,12 @@ def _detect_stale_halts(store: Store) -> list[Symptom]:
     ~940 sightings, drowning the ones still awaiting a reader).
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id, r.title, min(rt.created_at),
-                   string_agg(DISTINCT t.value, ', ' ORDER BY t.value)
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND t.namespace = 'OPEN'
-               AND (t.value = 'halt' OR t.value LIKE 'halt:%%')
-               AND rt.created_at < now() - %(age)s::interval
-               AND (t.value = 'halt:agent-declared'
-                    OR jsonb_typeof(r.meta->'halt') IS DISTINCT FROM 'object')
-               AND NOT EXISTS (
-                   SELECT 1 FROM ref_tags st JOIN tags status ON status.tag_id = st.tag_id
-                    WHERE st.ref_id = r.ref_id AND status.namespace = 'STATUS'
-                      AND status.value = ANY(%(terminal)s)
-               )
-               AND NOT EXISTS (
-                   SELECT 1 FROM refs child
-                    WHERE child.parent_id = r.ref_id AND child.kind = 'todo'
-                      AND child.retired_at IS NULL
-                      AND NOT EXISTS (
-                          SELECT 1 FROM ref_tags cst
-                            JOIN tags cs ON cs.tag_id = cst.tag_id
-                           WHERE cst.ref_id = child.ref_id AND cs.namespace = 'STATUS'
-                             AND cs.value = ANY(%(terminal)s)
-                      )
-               )
-               AND NOT EXISTS (
-                   SELECT 1 FROM chunks rev
-                    WHERE rev.ref_id = r.ref_id
-                      AND rev.chunk_kind = 'todo_comment'
-                      AND rev.retired_at IS NULL
-                      AND rev.text LIKE 'triage:%%'
-                      AND rev.created_at > (
-                          SELECT max(ht.created_at)
-                            FROM ref_tags ht
-                            JOIN tags h ON h.tag_id = ht.tag_id
-                           WHERE ht.ref_id = r.ref_id
-                             AND h.namespace = 'OPEN'
-                             AND (h.value = 'halt' OR h.value LIKE 'halt:%%')
-                      )
-               )
-               AND NOT """
-            + direction_todo_sql("r")
-            + """
-             GROUP BY r.ref_id, r.title
-             ORDER BY min(rt.created_at), r.ref_id
-             LIMIT 50
-            """,
-            {
-                "age": f"{STALE_HALT_DAYS} days",
-                "terminal": sorted(TERMINAL_TODO_STATUSES),
-            },
-        ).fetchall()
+        rows = todorow_queues.stale_unreviewed_halted_todos(
+            conn,
+            direction_todo_sql=direction_todo_sql("r"),
+            age=f"{STALE_HALT_DAYS} days",
+            terminal_statuses=sorted(TERMINAL_TODO_STATUSES),
+        )
     return [
         Symptom(
             category="stale-halt",
@@ -980,72 +795,13 @@ def _detect_stuck_doable(store: Store) -> list[Symptom]:
     surfaces the existence so the operator notices.
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id, r.title, r.created_at, COUNT(*) OVER () AS total_count
-              FROM refs r
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND r.created_at < now() - %s::interval
-               AND COALESCE(
-                     (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                       WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                     'open'
-                   ) IN ('open', 'doing')
-               -- Leaf (no children)
-               AND NOT EXISTS (
-                   SELECT 1 FROM refs c
-                    WHERE c.parent_id = r.ref_id
-                      AND c.retired_at IS NULL
-               )
-               -- Dispatch-candidacy gate — mirrors dispatch.py::
-               -- _candidate_parent_ids' first eligibility check.
-               AND (
-                   r.meta ? 'executor'
-                   OR r.meta ? 'llm_tier'
-                   OR EXISTS (
-                       SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                        WHERE rt.ref_id = r.ref_id
-                          AND t.namespace = 'OPEN' AND t.value LIKE 'executor:%%'
-                   )
-               )
-               -- Not a recurring root
-               AND NOT (r.meta ? 'schedule')
-               -- None of the shared doable-exclusion tags (the clause
-               -- includes live claimed-by leases; an EXPIRED claim no
-               -- longer shields the leaf — a dead claimer's work is
-               -- exactly what this sweep should surface)
-               AND NOT EXISTS (
-                   SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                    WHERE rt.ref_id = r.ref_id
-                      AND t.namespace = 'OPEN'
-                      AND """
-            + _doable_exclusion_clause()
-            + """
-               )
-               -- Not blocked
-               AND NOT EXISTS (
-                   SELECT 1 FROM links l JOIN refs b ON b.ref_id = l.dst_ref_id
-                    WHERE l.src_ref_id = r.ref_id
-                      AND l.relation = 'blocked-by'
-                      AND b.retired_at IS NULL
-                      AND COALESCE(
-                            (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                              WHERE rt.ref_id = b.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                            'open'
-                          ) NOT IN """
-            + blocker_terminal_sql()
-            + """
-               )
-               -- Rotation fence (retire-dossier): direction todos are a
-               -- quest's attempt tree — never dispatch candidates.
-               AND NOT """
-            + direction_todo_sql("r")
-            + """
-             ORDER BY r.ref_id
-             LIMIT 50
-            """,
-            (f"{STUCK_DOABLE_HOURS} hours",),
-        ).fetchall()
+        rows = todorow_queues.stuck_doable_todos(
+            conn,
+            exclusion_clause_sql=_doable_exclusion_clause(),
+            blocker_terminal_sql=blocker_terminal_sql(),
+            direction_todo_sql=direction_todo_sql("r"),
+            age=f"{STUCK_DOABLE_HOURS} hours",
+        )
     return [
         Symptom(
             category="stuck-doable",
@@ -1195,23 +951,9 @@ def _detect_child_failed_final(store: Store) -> list[Symptom]:
     the count is zero — the ordinary "cleared" case.
     """
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            SELECT count(*)
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND t.namespace = 'OPEN'
-               AND t.value = 'child-failed-final'
-               AND COALESCE(
-                     (SELECT t2.value FROM ref_tags rt2 JOIN tags t2 ON t2.tag_id = rt2.tag_id
-                       WHERE rt2.ref_id = r.ref_id AND t2.namespace = 'STATUS' LIMIT 1),
-                     'open'
-                   ) <> ALL(%s)
-            """,
-            (sorted(TERMINAL_TODO_STATUSES),),
-        ).fetchone()
+        row = todorow_activity.final_latched_todo_count(
+            conn, terminal_statuses=sorted(TERMINAL_TODO_STATUSES)
+        )
     count = int(row[0]) if row else 0
     if count == 0:
         return []
@@ -1368,21 +1110,9 @@ def _detect_spin_loops(store: Store) -> list[Symptom]:
     which is GIN/btree-indexed on ``ts``. Capped at 50 like the others.
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT ref_id, source,
-                   (array_agg(event ORDER BY ts DESC))[1] AS last_event,
-                   count(*)::int AS n
-              FROM ref_events
-             WHERE ts > now() - interval '24 hours'
-               AND NOT (source = 'schedule' AND event = 'close')
-             GROUP BY ref_id, source
-            HAVING count(*) > %s
-             ORDER BY count(*) DESC
-             LIMIT 50
-            """,
-            (SPIN_LOOP_EVENTS_24H,),
-        ).fetchall()
+        rows = todorow_activity.repeated_events_last_day(
+            conn, min_events=SPIN_LOOP_EVENTS_24H
+        )
     out: list[Symptom] = []
     for r in rows:
         ref_id, source, last_event, n = int(r[0]), str(r[1]), r[2], int(r[3])

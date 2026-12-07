@@ -25,6 +25,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from precis.todorows import data as todorow_data
+from precis.todorows import locks as todorow_locks
+
 if TYPE_CHECKING:
     from precis.store import Store
 
@@ -44,12 +47,7 @@ def ensure_watches_root(store: Store) -> int:
     marker (no ``meta.schedule`` — it's a folder, not a tick source).
     """
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT ref_id FROM refs "
-            "WHERE kind='todo' AND retired_at IS NULL "
-            "AND meta->>'builtin' = %s LIMIT 1",
-            (WATCHES_BUILTIN,),
-        ).fetchone()
+        row = todorow_data.live_builtin_todo(conn, builtin=WATCHES_BUILTIN)
     if row is not None:
         return int(row[0])
     with store.tx() as conn:
@@ -58,12 +56,7 @@ def ensure_watches_root(store: Store) -> int:
         # on meta->>'builtin'), but the second writer's SELECT inside
         # the same advisory-lock-protected window will see the first
         # writer's INSERT — losers retry safely.
-        row = conn.execute(
-            "SELECT ref_id FROM refs "
-            "WHERE kind='todo' AND retired_at IS NULL "
-            "AND meta->>'builtin' = %s LIMIT 1 FOR UPDATE",
-            (WATCHES_BUILTIN,),
-        ).fetchone()
+        row = todorow_locks.live_builtin_todo(conn, builtin=WATCHES_BUILTIN)
         if row is not None:
             return int(row[0])
         ref = store.insert_ref(

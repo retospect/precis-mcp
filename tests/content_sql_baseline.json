@@ -316,7 +316,6 @@
       "src/precis/vendor/datasheets.py": 5,
       "src/precis/workers/_claim.py": 12,
       "src/precis/workers/anki_sync.py": 1,
-      "src/precis/workers/auto_check.py": 4,
       "src/precis/workers/auto_check_evaluators/all_child_findings_resolved.py": 1,
       "src/precis/workers/auto_check_evaluators/child_job_succeeded.py": 3,
       "src/precis/workers/auto_check_evaluators/discord_reply_received.py": 1,
@@ -358,8 +357,7 @@
       "src/precis/workers/fetch_google_patents.py": 2,
       "src/precis/workers/fetch_oa.py": 2,
       "src/precis/workers/gen_abstract.py": 4,
-      "src/precis/workers/halt_policy.py": 5,
-      "src/precis/workers/halt_recovery.py": 10,
+      "src/precis/workers/halt_policy.py": 2,
       "src/precis/workers/health_digest.py": 18,
       "src/precis/workers/hub_refine.py": 25,
       "src/precis/workers/hub_tagline.py": 2,
@@ -398,7 +396,7 @@
       "src/precis/workers/memory_recall_harvest.py": 2,
       "src/precis/workers/memory_retirement.py": 4,
       "src/precis/workers/memory_thread_sweep.py": 8,
-      "src/precis/workers/nursery.py": 9,
+      "src/precis/workers/nursery.py": 2,
       "src/precis/workers/offer_discovery.py": 5,
       "src/precis/workers/openalex_enrich.py": 2,
       "src/precis/workers/openalex_snapshot.py": 4,
@@ -407,7 +405,6 @@
       "src/precis/workers/paper_meta_enrich.py": 1,
       "src/precis/workers/paper_rank.py": 4,
       "src/precis/workers/pool_refresh.py": 1,
-      "src/precis/workers/reaper.py": 2,
       "src/precis/workers/recipe_gap.py": 1,
       "src/precis/workers/ref_body_bytes.py": 3,
       "src/precis/workers/ref_lease.py": 3,
@@ -415,8 +412,6 @@
       "src/precis/workers/retire_prose.py": 5,
       "src/precis/workers/review.py": 4,
       "src/precis/workers/run_quality.py": 1,
-      "src/precis/workers/schedule/seed.py": 2,
-      "src/precis/workers/schedule/worker.py": 6,
       "src/precis/workers/scout_tick.py": 7,
       "src/precis/workers/si_fetch.py": 5,
       "src/precis/workers/skill_audit.py": 4,
@@ -424,7 +419,6 @@
       "src/precis/workers/stub_rank.py": 12,
       "src/precis/workers/summarize.py": 1,
       "src/precis/workers/survey_requeue.py": 4,
-      "src/precis/workers/sweeper.py": 10,
       "src/precis/workers/transcript_audit.py": 2,
       "src/precis/workers/upstream_watch.py": 1,
       "src/precis/workers/walk_cards.py": 5,
@@ -463,7 +457,7 @@
       "src/precis_web/routes/todo.py": 8,
       "src/precis_web/smartdraft.py": 3
     },
-    "total": 2999
+    "total": 2955
   },
   "tests": {
     "files": {
