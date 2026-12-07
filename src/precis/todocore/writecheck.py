@@ -41,6 +41,7 @@ from precis.todocore import read
 from precis.todocore import score as core_score
 from precis.todocore.check import CALL_ERRORS, EXAMPLES, Outcome
 from precis.todorows import diff
+from precis.utils.db import with_tcp_keepalive
 
 CASES = (
     "mint_gripe_fix_direct",
@@ -647,7 +648,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     args = _arguments(given)
     connection = psycopg.connect(
-        args.database_url, autocommit=False, connect_timeout=10
+        with_tcp_keepalive(args.database_url), autocommit=False, connect_timeout=10
     )
     connection.read_only = False
     outcomes: list[Outcome] = []

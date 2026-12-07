@@ -48,6 +48,7 @@ from precis.todocore import tick as core_tick
 from precis.todorows import activity, body, data, diff, identity, queues, status, tree
 from precis.todorows import tags as old_tags
 from precis.utils import dispatch_score
+from precis.utils.db import with_tcp_keepalive
 from precis.workers.job_types import plan_dispatch as plan_tick
 
 TODO_TERMINAL = ("STATUS:done", "STATUS:won't-do", "STATUS:auto-timeout")
@@ -447,7 +448,9 @@ def report(
 
 def connect(url: str) -> Connection[Any]:
     """One connection whose transactions are read-only REPEATABLE READ."""
-    conn = psycopg.connect(url, autocommit=False, connect_timeout=10)
+    conn = psycopg.connect(
+        with_tcp_keepalive(url), autocommit=False, connect_timeout=10
+    )
     conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
     conn.read_only = True
     return conn
