@@ -3,6 +3,9 @@
 Writes queue through the dispatch context so only a successful finish saves
 the product. The run's parent owns it: the run's thing can be a job record.
 Readers return the page's existing keys, with record IDs in ``job_id``.
+A run that has not produced its record yet (queued, running, failed,
+cancelled) is listed too, with its run number in ``job_id`` and its
+state, so a request shows up as soon as it is made.
 """
 
 from __future__ import annotations
@@ -14,8 +17,30 @@ from precis import jobapi
 
 if TYPE_CHECKING:
     from mcp_dispatch_pg import Content, Record
+    from psycopg import Connection
 
     from precis.workers.executors._context import DispatchContext
+
+_UNFINISHED = (*jobapi.LIVE, "failed", "cancelled", "timed-out")
+
+
+def _unfinished_runs(
+    conn: Connection[Any], job_type: str, cad_id: int, limit: int
+) -> list[jobapi.Run]:
+    return jobapi.runs(
+        conn,
+        jobapi.Where(job_type=job_type, parent=cad_id, states=_UNFINISHED),
+        order="newest",
+        limit=limit,
+    )
+
+
+def _instruction(run: jobapi.Run) -> str:
+    return str((run.params or {}).get("instruction") or "")
+
+
+def _newest(entries: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    return sorted(entries, key=lambda e: e["created"], reverse=True)[:limit]
 
 
 def _write(ctx: DispatchContext, type: str, data: dict[str, Any]) -> None:
@@ -55,14 +80,24 @@ def _proposal(record: Record) -> dict[str, Any]:
 
 
 def recent_proposals(
-    content: Content, cad_id: int, limit: int = 6
+    conn: Connection[Any], content: Content, cad_id: int, limit: int = 6
 ) -> list[dict[str, Any]]:
-    """Return the part's newest proposals, with their record IDs and times."""
+    """Return the part's newest proposals and unfinished requests, newest first."""
     records = content.find(
         types="cad_proposal", under=cad_id, order="created", limit=limit
     )
     assert isinstance(records, list)
-    return [_proposal(record) for record in records]
+    pending = [
+        {
+            "job_id": run.id,
+            "status": run.state,
+            "proposal": None,
+            "instruction": _instruction(run),
+            "created": run.created_at,
+        }
+        for run in _unfinished_runs(conn, "cad_propose", cad_id, limit)
+    ]
+    return _newest(pending + [_proposal(record) for record in records], limit)
 
 
 def proposal_by_id(
@@ -83,13 +118,22 @@ def proposal_by_id(
 
 
 def discussion_thread(
-    content: Content, cad_id: int, limit: int = 40
+    conn: Connection[Any], content: Content, cad_id: int, limit: int = 40
 ) -> list[dict[str, Any]]:
     """Return the newest window of discussion in conversational order."""
     records = content.find(types="cad_turn", under=cad_id, order="created", limit=limit)
     assert isinstance(records, list)
-    turns = []
-    for record in reversed(records):
+    turns = [
+        {
+            "job_id": run.id,
+            "status": run.state,
+            "instruction": _instruction(run),
+            "answer": "",
+            "created": run.created_at,
+        }
+        for run in _unfinished_runs(conn, "cad_discuss", cad_id, limit)
+    ]
+    for record in records:
         data = record.data if isinstance(record.data, dict) else {}
         turns.append(
             {
@@ -100,7 +144,7 @@ def discussion_thread(
                 "created": record.created_at,
             }
         )
-    return turns
+    return list(reversed(_newest(turns, limit)))
 
 
 def prior_turns(

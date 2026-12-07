@@ -999,11 +999,11 @@ def _quest_context(store: Store, ref_id: int) -> dict[str, Any] | None:
 
 
 def _latest_proposal(store: Store, ref_id: int) -> dict[str, Any] | None:
-    """The newest saved proposal on runs, or proposal job on legacy."""
+    """The newest proposal or unfinished proposal request for this design."""
     with store.pool.connection() as conn:
         if jobapi.on_run():
             saved = products.latest_proposal(
-                bind(conn, actor=jobapi.WORKER_ACTOR), ref_id
+                conn, bind(conn, actor=jobapi.WORKER_ACTOR), ref_id
             )
             return {**saved, "created": _ago(saved["created"])} if saved else None
         row = job_results.latest_structure_proposal(conn, structure_id=ref_id)

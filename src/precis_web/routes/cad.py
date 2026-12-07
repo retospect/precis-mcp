@@ -295,11 +295,11 @@ def _parse_proposal_row(row: Any) -> dict[str, Any]:
 def _recent_proposals(
     store: Store, ref_id: int, limit: int = 6
 ) -> list[dict[str, Any]]:
-    """Newest saved proposals on runs, or recent proposal jobs on legacy."""
+    """Newest proposals and unfinished requests, newest first."""
     with store.pool.connection() as conn:
         if jobapi.on_run():
             proposals = products.recent_proposals(
-                bind(conn, actor=jobapi.WORKER_ACTOR), ref_id, limit=limit
+                conn, bind(conn, actor=jobapi.WORKER_ACTOR), ref_id, limit=limit
             )
             return [{**p, "created": _ago(p["created"])} for p in proposals]
         rows = job_results.recent_cad_proposals(conn, cad_id=ref_id, limit=limit)
@@ -329,14 +329,12 @@ def _proposal_by_job(store: Store, ref_id: int, job_id: int) -> dict[str, Any] |
 def _discussion_thread(
     store: Store, ref_id: int, limit: int = 40
 ) -> list[dict[str, Any]]:
-    """The design's discussion window in conversational order.
-
-    Runs show saved answers; legacy also shows in-flight and failed jobs.
-    """
+    """The design's discussion window in conversational order, including
+    questions still being answered and ones whose answer failed."""
     with store.pool.connection() as conn:
         if jobapi.on_run():
             thread = products.discussion_thread(
-                bind(conn, actor=jobapi.WORKER_ACTOR), ref_id, limit=limit
+                conn, bind(conn, actor=jobapi.WORKER_ACTOR), ref_id, limit=limit
             )
             return [{**t, "created": _ago(t["created"])} for t in thread]
         rows = job_results.cad_discussion_thread(conn, cad_id=ref_id, limit=limit)

@@ -412,6 +412,117 @@ def test_structure_page_reads_latest_of_its_structure(
     assert proposal["status"] == "succeeded" and proposal["created"]
 
 
+def _request_run(
+    conn: psycopg.Connection[Any],
+    job_type: str,
+    parent: int,
+    instruction: str,
+    created: datetime,
+    state: str = "queued",
+) -> int:
+    number, _ = jobrun.put(
+        conn,
+        job_type,
+        "claude_inproc",
+        jobapi.WORKER_ACTOR,
+        params={"instruction": instruction},
+        parent=parent,
+        thing=True,
+        title="Design request",
+    )
+    values: dict[str, Any] = {"created_at": created, "queued_at": created}
+    if state != "queued":
+        values.update(state=state, finished_at=created)
+    fixtures.seed_run_fields(conn, number, **values)
+    return number
+
+
+@pytest.mark.db
+@pytest.mark.usefixtures("job_run_enabled")
+def test_cad_pages_list_unfinished_requests_with_their_state(
+    store: Store,
+    job_store_connection: psycopg.Connection[Any],
+    parents: dict[str, list[int]],
+) -> None:
+    from precis_web.routes import cad
+
+    conn = job_store_connection
+    content = bind(conn, actor=jobapi.WORKER_ACTOR)
+    parent, other = parents["cad"]
+    saved = content.put("cad_proposal", under=parent, data={"source": "saved"})
+    answered = content.put(
+        "cad_turn", under=parent, data={"instruction": "Q", "answer": "A"}
+    )
+    conn.commit()
+    later = datetime.now(UTC) + timedelta(minutes=1)
+    queued = _request_run(conn, "cad_propose", parent, "queued one", later)
+    failed = _request_run(
+        conn,
+        "cad_propose",
+        parent,
+        "failed one",
+        later + timedelta(minutes=1),
+        "failed",
+    )
+    _request_run(
+        conn, "cad_propose", parent, "done", later + timedelta(minutes=2), "succeeded"
+    )
+    _request_run(conn, "cad_propose", other, "elsewhere", later)
+    asking = _request_run(conn, "cad_discuss", parent, "Still thinking?", later)
+    conn.commit()
+
+    recent = cad._recent_proposals(store, parent)
+    assert [(r["job_id"], r["status"]) for r in recent] == [
+        (failed, "failed"),
+        (queued, "queued"),
+        (saved.id, "succeeded"),
+    ]
+    assert recent[1]["instruction"] == "queued one" and recent[1]["proposal"] is None
+    assert [r["job_id"] for r in cad._recent_proposals(store, parent, limit=2)] == [
+        failed,
+        queued,
+    ]
+    thread = cad._discussion_thread(store, parent)
+    assert [(t["job_id"], t["status"], t["answer"]) for t in thread] == [
+        (answered.id, "succeeded", "A"),
+        (asking, "queued", ""),
+    ]
+    assert thread[1]["instruction"] == "Still thinking?"
+
+
+@pytest.mark.db
+@pytest.mark.usefixtures("job_run_enabled")
+def test_structure_page_shows_a_newer_unfinished_request(
+    store: Store,
+    job_store_connection: psycopg.Connection[Any],
+    parents: dict[str, list[int]],
+) -> None:
+    from precis_web.routes import structure
+
+    conn = job_store_connection
+    content = bind(conn, actor=jobapi.WORKER_ACTOR)
+    parent, other = parents["structure"]
+    now = datetime.now(UTC)
+    _request_run(conn, "structure_propose", parent, "old", now - timedelta(days=1))
+    conn.commit()
+    pending = structure._latest_proposal(store, parent)
+    assert pending is not None and pending["status"] == "queued"
+    data: dict[str, Any] = {"ops": OPS}
+    saved = content.put("structure_proposal", under=parent, data=data)
+    conn.commit()
+    proposal = structure._latest_proposal(store, parent)
+    assert proposal is not None and proposal["job_id"] == saved.id
+    newer = _request_run(
+        conn, "structure_propose", parent, "new", now + timedelta(minutes=1), "failed"
+    )
+    _request_run(conn, "structure_propose", other, "other", now + timedelta(minutes=2))
+    conn.commit()
+    proposal = structure._latest_proposal(store, parent)
+    assert proposal is not None
+    assert (proposal["job_id"], proposal["status"]) == (newer, "failed")
+    assert proposal["proposal"] is None
+
+
 @pytest.mark.db
 @pytest.mark.usefixtures("job_run_enabled")
 def test_product_migration_is_idempotent_with_parent_rules(
