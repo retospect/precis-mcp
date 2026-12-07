@@ -11,7 +11,7 @@ from tests.test_content_sql_ratchet import scan_source
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "src/precis/todorows"
-TODOROWS_STATEMENTS = 373
+TODOROWS_STATEMENTS = 374
 
 
 def test_statement_count() -> None:

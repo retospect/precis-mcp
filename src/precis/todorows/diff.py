@@ -119,6 +119,17 @@ def related_edges(
     ).fetchall()
 
 
+def negative_body_chunks(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int], body_kind: str
+) -> list[tuple[Any, ...]]:
+    """Old records among ref_ids with a live body chunk below ordinal 0."""
+    return conn.execute(
+        "SELECT DISTINCT ref_id FROM chunks WHERE ref_id = ANY(%s) "
+        "AND chunk_kind = %s AND ord < 0 AND retired_at IS NULL",
+        (ref_ids, body_kind),
+    ).fetchall()
+
+
 def blocker_edges(
     conn: Connection[Any] | Cursor[Any],
     *,

@@ -923,3 +923,39 @@ def test_claim_reasons_name_changed_neighbours_new_blockers_and_direction(
     assert reason([], [row]) == check.RELATED_FROM_TARGET
     # Equal rows need no reason.
     assert reason([row], [row]) is None
+
+
+def test_first_related_gripe_stored_from_its_own_end_is_expected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(check, "_changed_on_core", lambda *a: None)
+    monkeypatch.setattr(check.read, "records", lambda c, ids: {})
+    stored: list[Any] = [(9, 2)]
+    monkeypatch.setattr(check.diff, "related_edges", lambda conn, ref_ids: stored)
+    reason = check._tick_read_reasons("tree.first_related_live_gripe")
+    content: Any = None
+    conn: Any = None
+
+    def why(old: Any, new: Any) -> Any:
+        return reason(_inputs(), {"root_id": 2}, old, new, content, conn)
+
+    assert why(None, (9,)) == check.RELATED_FROM_TARGET
+    stored.append((2, 9))  # also stored from the root: the old reader saw it
+    assert why(None, (9,)) is None
+
+
+def test_negative_ordinal_body_folded_by_the_copy_is_expected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    found: list[Any] = [(7,)]
+    monkeypatch.setattr(
+        check.diff, "negative_body_chunks", lambda conn, ref_ids, body_kind: found
+    )
+    old: list[Any] = [(7, None, [], None, None, None, None)]
+    new: list[Any] = [(7, None, [], None, 0, "todo_body", "body text")]
+    conn: Any = None
+    assert check._negative_body_folded(conn, old, new, "todo_body")
+    with_comment = [*new, (7, None, [], None, 1, "todo_comment", "c")]
+    assert not check._negative_body_folded(conn, old, with_comment, "todo_body")
+    found.clear()
+    assert not check._negative_body_folded(conn, old, new, "todo_body")

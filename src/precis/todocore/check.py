@@ -2736,6 +2736,14 @@ def _tick_read_reasons(name: str) -> Reason:
         reason = _changed_on_core(inputs, scoped, old, new, content, conn)
         if reason:
             return reason
+        if name == "tree.first_related_live_gripe" and new is not None:
+            # The old reader followed links.src_ref_id = root only.
+            root, gripe = int(call["root_id"]), int(new[0])
+            stored = {
+                (int(s), int(d)) for s, d in diff.related_edges(conn, ref_ids=[root])
+            }
+            if (gripe, root) in stored and (root, gripe) not in stored:
+                return RELATED_FROM_TARGET
         rows = read.records(content, sorted(ids))
         if any(
             stamp is not None and stamp > inputs.copied_at
@@ -2792,6 +2800,10 @@ def _tick_read_reasons(name: str) -> Reason:
 
         if without_position(adapted) == without_position(new):
             return "the copy assigned todo pieces document positions"
+        if "body_kind" in call and _negative_body_folded(
+            conn, adapted, new, call["body_kind"]
+        ):
+            return NEGATIVE_BODY_FOLDED
         for id in ids:
             if any(
                 stamp is not None and stamp > inputs.copied_at
@@ -2802,6 +2814,42 @@ def _tick_read_reasons(name: str) -> Reason:
         return None
 
     return expected
+
+
+NEGATIVE_BODY_FOLDED = (
+    "the copy folded a body chunk at a negative ordinal into the record text; "
+    "the old reader selects ord >= 0 only"
+)
+
+
+def _negative_body_folded(
+    conn: Connection[Any], old: Any, new: Any, body_kind: str
+) -> bool:
+    """Whether core's only extra rows are bodies the old reader skipped.
+
+    The copy folds every live body chunk into the record text whatever its
+    ordinal; the old reader joins ``c.ord >= 0``. Expected when each record
+    with an extra core body row has no old pieces, a live body chunk below
+    ordinal 0 on the old tables, and removing that row gives the old answer.
+    """
+    old_bare = {row[0] for row in old if list(row[4:]) == [None, None, None]}
+    extra = {
+        row[0]
+        for row in new
+        if row[0] in old_bare and row[4] == 0 and row[5] == body_kind
+    }
+    if not extra:
+        return False
+    found = diff.negative_body_chunks(conn, ref_ids=sorted(extra), body_kind=body_kind)
+    if {int(r[0]) for r in found} != extra:
+        return False
+    trimmed = [
+        (*row[:4], None, None, None)
+        if row[0] in extra and row[4] == 0 and row[5] == body_kind
+        else row
+        for row in new
+    ]
+    return _normal(trimmed) == _normal(old)
 
 
 _JUDGES: dict[int, tuple[Content, dict[int, list[int]]]] = {}
