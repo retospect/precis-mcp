@@ -16,6 +16,11 @@ in 64-hop windows rather than silently truncating unbounded old SQL. Core
 stops at retired/unreadable/version records; old plain walks crossed them.
 Each tree call refuses more than 10,000 records. Continued walks retain that
 limit across windows and expose their size to the comparison report.
+
+``subtree`` serves the plan tick rather than plan membership: todo-only
+descent, a ten-edge limit matching the old mixed todo/job SQL, and no cut
+at nested roots. The tick attaches runs separately through jobapi. Other
+child kinds stop this walk; ``members`` deliberately has different rules.
 """
 
 from __future__ import annotations
@@ -64,6 +69,7 @@ def _walk(
     *,
     down: bool = False,
     depth: int | None = None,
+    through: str | None = None,
 ) -> dict[int, Record]:
     if not ids:
         return {}
@@ -72,8 +78,14 @@ def _walk(
     remaining = depth
     while frontier:
         window = 64 if remaining is None else min(64, max(1, remaining))
+        if through is not None:
+            # A kind barrier must bind each frontier, not merely the final
+            # results; otherwise unrelated descendants can exhaust the cap.
+            window = 1
         hops = content.tree(frontier, down=down, depth=window)
         fresh = read.records(content, [h.id for h in hops])
+        if through is not None:
+            fresh = {id: row for id, row in fresh.items() if row.type == through}
         rows.update(fresh)
         if len(rows) > 10_000:
             raise ValueError("Tree exceeds 10,000 records; narrow the tree walk")
@@ -81,7 +93,11 @@ def _walk(
             remaining -= window
             if remaining <= 0:
                 break
-        boundary = [h.id for h in hops if h.depth == window]
+        boundary = [
+            h.id
+            for h in hops
+            if h.depth == window and (through is None or h.id in fresh)
+        ]
         if down:
             # Include boundary starts again to discover their children.
             frontier = boundary
@@ -173,6 +189,41 @@ def members(
 def live_roots(content: Content) -> list[int]:
     """Live root ids, paged; replaces plan tag values, callers should take ids."""
     return sorted(r.id for r in _find(content, tags=[ROOT_TAG]))
+
+
+def subtree(content: Content, root: int) -> list[tuple[Record, int]]:
+    """The tick's todo subtree, including nested roots, through ten edges.
+
+    The port brief drops the old viewer ``secret_fence``: the reader is
+    worker-bound without a viewer. Content still enforces readable/live
+    tree records. Filter paths, not just results, so a gripe stops descent.
+    """
+    start = read.one(content, root)
+    if start is None or start.type != "todo" or start.retired_at is not None:
+        return []
+    rows = _walk(content, [root], down=True, depth=10, through="todo")
+    measured = _SUBTREE_SIZES.get()
+    if measured is not None:
+        measured.append(len(rows))
+    children: dict[int | None, list[Record]] = {}
+    for row in rows.values():
+        children.setdefault(row.parent, []).append(row)
+    start = rows.get(root)
+    if start is None or start.type != "todo":
+        return []
+    found: dict[int, tuple[Record, int]] = {root: (start, 0)}
+    frontier = [start]
+    for depth in range(1, 11):
+        following = []
+        for parent in frontier:
+            for child in children.get(parent.id, []):
+                if child.type == "todo" and child.id not in found:
+                    found[child.id] = (child, depth)
+                    following.append(child)
+        frontier = following
+        if not frontier:
+            break
+    return sorted(found.values(), key=lambda item: (item[1], item[0].id))
 
 
 def metadata_candidates(

@@ -996,8 +996,10 @@ name = "todocore is below its worker, domain and store callers"
 type = "forbidden"
 source_modules = ["precis.todocore"]
 allow_indirect_imports = true
-# The offline rollback harness invokes both writers; runtime helpers stay below them.
+# The offline rollback harness invokes both writers, and the read-only
+# comparison exercises the gated worker loader; runtime helpers stay below them.
 ignore_imports = [
+    "precis.todocore.check -> precis.workers.job_types.plan_dispatch",
     "precis.todocore.writecheck -> precis.plans.templates",
     "precis.todocore.writecheck -> precis.store",
     "precis.todocore.writecheck -> precis.store.pool",

@@ -660,9 +660,10 @@ from itertools import groupby
 from operator import itemgetter
 from typing import Any, Literal, overload
 
+from mcp_dispatch_pg import Content
 from psycopg.errors import UniqueViolation
 
-from precis import alerts
+from precis import alerts, jobapi
 from precis.alert_ids import RULES_BY_ID
 from precis.alerts import raise_alert, resolve_stale_alerts
 from precis.errors import BadInput
@@ -722,8 +723,10 @@ from precis.todo import BLOCKER_TERMINAL_STATUSES, TERMINAL_TODO_STATUSES
 from precis.todo.guards import check_ask_meta, release_claims
 from precis.todo.views import _fetch_subtree
 from precis.todocore import links as todocore_links
+from precis.todocore import plan as todocore_plan
 from precis.todocore import read as todocore_read
 from precis.todocore import status as todocore_status
+from precis.todocore import tags as todocore_tags
 from precis.todorows import body as todorows_body
 from precis.todorows import data as todorows_data
 from precis.todorows import locks as todorows_locks
@@ -1632,21 +1635,30 @@ def _step_dead_roots(store: Any, plan: _Plan, w: _Writer, res: PassResult) -> No
                 b.status = "won't-do"
 
 
-def _candidate_roots(conn: Any) -> list[int]:
+def _candidate_roots(conn: Any, *, content: Content | None = None) -> list[int]:
     """Live, non-closed todos that root a plan (see the module docstring)."""
     ids: set[int] = set()
-    for (value,) in todorows_queues.live_plan_tag_values(conn):
-        tail = str(value)[5:]
-        if tail.isdigit():
-            ids.add(int(tail))
-    for ref_id, meta in todorows_queues.plan_metadata_candidates(conn):
-        if node_kind(meta) not in (None, "task"):
-            ids.add(int(ref_id))
+    if todocore_read.on_core("todo"):
+        content = content if content is not None else todocore_read.reader(conn)
+        ids.update(todocore_plan.live_roots(content))
+        for ref_id, meta in todocore_plan.metadata_candidates(
+            content, outside=TERMINAL_TODO_STATUSES
+        ):
+            if node_kind(meta) not in (None, "task"):
+                ids.add(ref_id)
+    else:
+        for (value,) in todorows_queues.live_plan_tag_values(conn):
+            tail = str(value)[5:]
+            if tail.isdigit():
+                ids.add(int(tail))
+        for ref_id, meta in todorows_queues.plan_metadata_candidates(conn):
+            if node_kind(meta) not in (None, "task"):
+                ids.add(int(ref_id))
     if not ids:
         return []
     if todocore_read.on_core("todo"):
         found = todocore_status.live_statuses(
-            todocore_read.reader(conn),
+            content if content is not None else todocore_read.reader(conn),
             sorted(ids),
             types=["todo"],
             outside=TERMINAL_TODO_STATUSES,
@@ -1661,6 +1673,8 @@ def _candidate_roots(conn: Any) -> list[int]:
 def _load(store: Any, roots: list[int] | None = None) -> _Plan:
     """The in-memory model of every plan subtree — or, ``roots`` given,
     of just those."""
+    if todocore_read.on_core("todo"):
+        return _load_core(store, roots)
     with store.pool.connection() as conn:
         candidates = _candidate_roots(conn) if roots is None else roots
     subtrees = {root: _fetch_subtree(store, root) for root in candidates}
@@ -1722,6 +1736,172 @@ def _load(store: Any, roots: list[int] | None = None) -> _Plan:
         node = nodes.get(int(ref_id))
         if node is not None:
             node.open_tags[str(value)] = set_at
+    for node in nodes.values():
+        if node.parent_id is not None and node.parent_id in nodes:
+            nodes[node.parent_id].children.append(node.id)
+    blockers: dict[int, list[_Blocker]] = {}
+    for src, dst, created_at, has_ask, ask_tag, status, pending_land in link_rows:
+        blockers.setdefault(int(src), []).append(
+            _Blocker(
+                id=int(dst),
+                status=str(status or "open"),
+                is_ask=bool(has_ask) or bool(ask_tag),
+                created_at=created_at,
+                pending_land=bool(pending_land),
+            )
+        )
+    return _Plan(roots=roots, nodes=nodes, blockers=blockers)
+
+
+# Every job metadata key consumed by this tick, including placement helpers
+# and run_quality.mint_review. Keep the comparison scoped to this contract.
+PLAN_JOB_META_KEYS = frozenset(
+    {
+        "adapter",
+        "attempt_free",
+        "branch_commits",
+        "ci_rerun",
+        "coordinator_ask",
+        "cut_refusal",
+        "deny_blocked",
+        "finished_at",
+        "git_blocked",
+        "git_write_blocked",
+        "host_fault",
+        "host_refusal",
+        "hub_pin",
+        "human_only_hit",
+        "job_type",
+        "land_again_cap",
+        "lane",
+        "model",
+        "model_rule_refusal",
+        "moot_verified",
+        "no_commit",
+        "outcome",
+        "params",
+        "push",
+        "red_class",
+        "rerun_of",
+        "reviewed_attempt",
+        "start",
+        "usage",
+    }
+)
+
+
+def _plan_job_meta(run: jobapi.Run) -> dict[str, Any]:
+    """Restore tick-consumed old metadata from scratch data and run columns.
+
+    _parse_ts and _job_finished_at consume ISO text, not datetime objects.
+    error is retained for the legacy failure record even though this tick
+    currently reads failure prose from job events instead.
+    """
+    meta = jobapi.run_meta(run)
+    for key, value in (
+        ("lane", run.share_key),
+        ("finished_at", run.finished_at.isoformat() if run.finished_at else None),
+        ("error", run.error),
+    ):
+        if value is not None:
+            meta[key] = value
+    return meta
+
+
+def _plan_job_node(run: jobapi.Run, root: int, depth: int) -> _Node:
+    # Run.created_at projects refs.created_at, not queued_at (which can
+    # change on requeue). No tick consumer reads a job's title.
+    return _Node(
+        id=run.id,
+        kind="job",
+        parent_id=run.parent,
+        title="",
+        meta=_plan_job_meta(run),
+        status=run.state,
+        created_at=run.created_at,
+        prio=run.prio,
+        depth=depth,
+        root=root,
+    )
+
+
+def _load_core(store: Any, roots: list[int] | None) -> _Plan:
+    """Load todos through one Content, and direct child jobs through jobapi.
+
+    Coordinator jobs can own jobs (JobHandler.put); the old mixed CTE
+    crossed them, and so does the job walk here. Todos below a job are
+    absent: the copy did not carry job refs into core's tree. Nested todo
+    roots still merge into the outer root.
+    """
+    with store.pool.connection() as conn:
+        content = todocore_read.reader(conn)
+        candidates = _candidate_roots(conn, content=content) if roots is None else roots
+        subtrees = {root: todocore_plan.subtree(content, root) for root in candidates}
+        contained = {
+            row.id
+            for root, rows in subtrees.items()
+            for row, _ in rows
+            if row.id != root
+        }
+        roots = [r for r in candidates if r not in contained]
+        nodes: dict[int, _Node] = {}
+        for root in roots:
+            for row, depth in subtrees[root]:
+                nodes.setdefault(
+                    row.id,
+                    _Node(
+                        id=row.id,
+                        kind="todo",
+                        parent_id=row.parent,
+                        title=row.title or "",
+                        meta=todocore_read.meta(row),
+                        status=todocore_status.status(row) or "open",
+                        created_at=row.created_at,
+                        prio=todocore_read.priority(row),
+                        depth=depth,
+                        root=root,
+                    ),
+                )
+        if not nodes:
+            return _Plan(roots=roots, nodes={}, blockers={})
+        # Jobs level by level, as the old CTE crossed them: a coordinator
+        # job can own jobs. A child names its parent job by the old ref id
+        # (jobrows) or by the parent run's content record (job.run).
+        owner = {id: id for id, n in nodes.items() if n.depth < 10}
+        job_records: dict[int, list[int]] = {}
+        while owner:
+            parents = sorted(owner)
+            found: dict[int, int] = {}
+            for start in range(0, len(parents), 1000):
+                for run in jobapi.runs(
+                    conn,
+                    jobapi.Where(parent=parents[start : start + 1000]),
+                    order="oldest",
+                ):
+                    assert run.parent is not None
+                    if run.id in nodes:
+                        continue
+                    parent = nodes[owner[run.parent]]
+                    nodes[run.id] = _plan_job_node(run, parent.root, parent.depth + 1)
+                    if run.record is not None:
+                        job_records.setdefault(run.record, []).append(run.id)
+                    if parent.depth + 1 < 10:
+                        found[run.id] = run.id
+                        if run.record is not None:
+                            found[run.record] = run.id
+            owner = found
+        # _voided reads job OPEN tags. On job.run these belong to the run's
+        # optional content record, not its numeric run id. Legacy jobs not
+        # copied to core have no readable tagging here.
+        tag_ids = {
+            n.id for n in nodes.values() if n.kind == "todo"
+        } | job_records.keys()
+        for tagging in content.tags(sorted(tag_ids)):
+            if not todocore_tags.closed(tagging.name):
+                targets = job_records.get(tagging.record, [tagging.record])
+                for id in targets:
+                    nodes[id].open_tags[tagging.name] = tagging.set_at
+        link_rows = todocore_links.blocker_asks(content, sorted(nodes), land=True)
     for node in nodes.values():
         if node.parent_id is not None and node.parent_id in nodes:
             nodes[node.parent_id].children.append(node.id)

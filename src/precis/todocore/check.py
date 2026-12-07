@@ -25,10 +25,13 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 import psycopg
 from mcp_dispatch_pg import Content, Record
@@ -41,6 +44,7 @@ from precis.todocore import status as core_status
 from precis.todorows import data, diff, identity, queues, status, tree
 from precis.todorows import tags as old_tags
 from precis.utils import dispatch_score
+from precis.workers.job_types import plan_dispatch as plan_tick
 
 TODO_TERMINAL = ("STATUS:done", "STATUS:won't-do", "STATUS:auto-timeout")
 GRIPE_TERMINAL = ("STATUS:done", "STATUS:wontfix")
@@ -64,6 +68,9 @@ class Inputs:
     plan_ids: list[int] = field(default_factory=list)
     plan_members: list[int] = field(default_factory=list)
     largest_plan_subtree: int = 0
+    load_candidates: list[int] = field(default_factory=list)
+    load_old_candidates: list[int] = field(default_factory=list)
+    load_core_candidates: list[int] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
     def every(self) -> list[int]:
@@ -167,7 +174,14 @@ def _sample(content: Content, n: int, rng: random.Random, **filters: Any) -> lis
     return picked
 
 
-def sample(content: Content, *, copied_at: datetime, seed: int) -> Inputs:
+def sample(
+    content: Content,
+    *,
+    copied_at: datetime,
+    seed: int,
+    conn: Connection[Any] | None = None,
+    limit: int = 500,
+) -> Inputs:
     """Sample the inputs from core; a type core does not register is noted."""
     rng = random.Random(seed)
     inputs = Inputs(copied_at=copied_at)
@@ -200,6 +214,21 @@ def sample(content: Content, *, copied_at: datetime, seed: int) -> Inputs:
         for t in content.tags(ids, namespaces=tags.CLAIM_NAMESPACE):
             inputs.claims.setdefault(t.record, []).append(t.name)
     inputs.plan_ids = plan.live_roots(content)
+    if conn is not None:
+        with patch.object(read, "on_core", return_value=False):
+            old_candidates = plan_tick._candidate_roots(conn)
+        with patch.object(read, "on_core", return_value=True):
+            core_candidates = plan_tick._candidate_roots(conn, content=content)
+        candidates = sorted(set(old_candidates) | set(core_candidates))
+        inputs.load_candidates = sorted(
+            rng.sample(candidates, min(limit, len(candidates)))
+        )
+        inputs.load_old_candidates = sorted(
+            set(inputs.load_candidates) & set(old_candidates)
+        )
+        inputs.load_core_candidates = sorted(
+            set(inputs.load_candidates) & set(core_candidates)
+        )
     for root in inputs.plan_ids:
         # Count the complete walk, before nested roots are cut.
         def observe(size: int) -> None:
@@ -252,6 +281,14 @@ def _keyed(value: Any) -> dict[Any, Any] | None:
 
 def difference(old: Any, new: Any) -> str:
     """Only what differs: rows by key for row lists, positions for one row."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        return "; ".join(
+            f"{k!r}: {difference(old[k], new[k])}"
+            if k in old and k in new
+            else f"only {'old' if k in old else 'new'} {k!r}={(old if k in old else new)[k]!r}"
+            for k in sorted(old.keys() | new.keys())
+            if k not in old or k not in new or old[k] != new[k]
+        )
     old_rows, new_rows = _keyed(old), _keyed(new)
     if old_rows is not None and new_rows is not None:
         parts = [f"only old {old_rows[k]!r}" for k in old_rows if k not in new_rows]
@@ -283,6 +320,10 @@ def compare(
                 old = _normal(check.old(conn, call))
                 with plan.measure_subtrees() as sizes:
                     new = _normal(check.new(content, call))
+                if check.name == "plan_dispatch.load":
+                    # The todo walk measures before pruning other kinds;
+                    # count attached runs as well in the final tick model.
+                    sizes.extend(len(group["nodes"]) for group in new.values())
                 outcome.largest_subtree = max(
                     outcome.largest_subtree, max(sizes, default=0)
                 )
@@ -326,6 +367,8 @@ def report(
         f"Plans: {len(inputs.plan_ids)} live roots; largest walked subtree "
         f"{inputs.largest_plan_subtree} records (before nested-root cuts; "
         "tree refuses more than 10,000).",
+        f"Tick loader: {len(inputs.load_candidates)} sampled candidate roots "
+        f"({len(inputs.load_old_candidates)} old, {len(inputs.load_core_candidates)} core).",
     ]
     lines += [f"Note: {note}" for note in inputs.notes]
     lines += [
@@ -2201,6 +2244,291 @@ CHECKS["data.record_score"] = Check(
     _score_equal,
 )
 
+# ── plan tick loader ──────────────────────────────────────────────────────
+
+
+def normalize_plan(loaded: Any) -> dict[int, Any]:
+    """Compare a tick model by root and node id, retaining metadata presence.
+
+    Only job metadata the tick consumes is contractual; todo metadata is
+    compared in full. Tag clocks are compared to the second, in UTC.
+    """
+    result: dict[int, Any] = {
+        root: {"nodes": {}, "blockers": {}} for root in sorted(loaded.roots)
+    }
+    for id, node in sorted(loaded.nodes.items()):
+        group = result.setdefault(node.root, {"nodes": {}, "blockers": {}})
+        group["nodes"][id] = {
+            "kind": node.kind,
+            "parent": node.parent_id,
+            "title": node.title,
+            "status": node.status,
+            "prio": node.prio,
+            "depth": node.depth,
+            "root": node.root,
+            "created_at": node.created_at,
+            "open_tags": {
+                name: at.astimezone(UTC).replace(microsecond=0)
+                for name, at in sorted(node.open_tags.items())
+            },
+            "children": sorted(node.children),
+            "meta": {
+                key: value
+                for key, value in sorted(node.meta.items())
+                if node.kind == "todo" or key in plan_tick.PLAN_JOB_META_KEYS
+            },
+        }
+        if id in loaded.blockers:
+            group["blockers"][id] = sorted(
+                (b.id, b.status, b.is_ask, b.created_at, b.pending_land)
+                for b in loaded.blockers[id]
+            )
+    return result
+
+
+def _load_calls(inputs: Inputs) -> list[Call]:
+    # One combined call retains the loader's nested-root containment rule.
+    return [
+        {
+            "roots": inputs.load_candidates,
+            "old_candidates": inputs.load_old_candidates,
+            "core_candidates": inputs.load_core_candidates,
+        }
+    ]
+
+
+def _load_store(conn: Connection[Any]) -> Any:
+    """Reuse the comparison's read-only snapshot for every pool checkout."""
+    return SimpleNamespace(pool=SimpleNamespace(connection=lambda: nullcontext(conn)))
+
+
+def _load_old(conn: Connection[Any], call: Call) -> dict[int, Any]:
+    with patch.object(read, "on_core", return_value=False):
+        loaded = plan_tick._load(_load_store(conn), roots=call["old_candidates"])
+    # The loader being compared still reads legacy job refs directly. Replace
+    # those fields with the selected jobapi source on BOTH sides: frozen todo
+    # placement remains old, but job.run need not have an old refs row.
+    old_jobs = {id: n for id, n in loaded.nodes.items() if n.kind == "job"}
+    loaded.nodes = {id: n for id, n in loaded.nodes.items() if n.kind == "todo"}
+    parents = {**loaded.nodes, **old_jobs}
+    ids = sorted(id for id, n in parents.items() if n.depth < 10)
+    native_runs = jobapi.on_run()
+    job_records: dict[int, list[int]] = {}
+    for start in range(0, len(ids), BATCH):
+        for run in jobapi.runs(
+            conn, jobapi.Where(parent=ids[start : start + BATCH]), order="oldest"
+        ):
+            assert run.parent is not None
+            parent = parents[run.parent]
+            # Keep this projection independent of the loader's adapter: a
+            # missing column-backed key there must remain a real difference.
+            meta = jobapi.run_meta(run)
+            for key, value in (("lane", run.share_key), ("error", run.error)):
+                if value is not None:
+                    meta[key] = value
+            if run.finished_at is not None:
+                meta["finished_at"] = run.finished_at.isoformat()
+            node = plan_tick._Node(
+                run.id,
+                "job",
+                run.parent,
+                "",
+                meta,
+                run.state,
+                run.created_at,
+                run.prio,
+                parent.depth + 1,
+                parent.root,
+            )
+            old_node = old_jobs.get(run.id)
+            if old_node is not None and not native_runs:
+                # With jobrows selected, preserve actual old metadata key
+                # presence, including a missing finished_at or explicit null.
+                node.meta = old_node.meta
+                node.open_tags = old_node.open_tags
+            elif run.record is not None:
+                job_records.setdefault(run.record, []).append(run.id)
+            loaded.nodes[run.id] = node
+    if job_records:
+        for tagging in read.reader(conn).tags(sorted(job_records)):
+            if not tags.closed(tagging.name):
+                for id in job_records[tagging.record]:
+                    loaded.nodes[id].open_tags[tagging.name] = tagging.set_at
+    for node in loaded.nodes.values():
+        node.children = []
+    for node in loaded.nodes.values():
+        if node.parent_id in loaded.nodes:
+            loaded.nodes[node.parent_id].children.append(node.id)
+    return normalize_plan(loaded)
+
+
+def _load_new(content: Content, call: Call) -> dict[int, Any]:
+    # Content is already bound to this check's connection. Do not bind a
+    # second reader or acquire a different snapshot inside the pool adapter.
+    with (
+        patch.object(read, "on_core", return_value=True),
+        patch.object(read, "reader", return_value=content),
+    ):
+        return normalize_plan(
+            plan_tick._load(
+                _load_store(content._connection), roots=call["core_candidates"]
+            )
+        )
+
+
+def _load_reasons(
+    inputs: Inputs,
+    call: Call,
+    old: Any,
+    new: Any,
+    content: Content,
+    conn: Connection[Any],
+) -> str | None:
+    """Account for every differing field; a known tag cannot hide a job red."""
+    reasons: set[str] = set()
+    old_nodes = {id: n for group in old.values() for id, n in group["nodes"].items()}
+    new_nodes = {id: n for group in new.values() for id, n in group["nodes"].items()}
+    ids = sorted(old_nodes.keys() | new_nodes.keys() | set(call["roots"]))
+    rows = read.records(content, ids)
+    changed = {
+        id
+        for id, row in rows.items()
+        if any(
+            t is not None and t > inputs.copied_at
+            for t in (row.created_at, row.edited_at, row.retired_at)
+        )
+    }
+    old_tags = _old_tag_rows(conn, ids)
+    closed_gripes = _closed_gripes(conn, ids)
+    differing_candidates = set(call["old_candidates"]) ^ set(call["core_candidates"])
+    legacy_roots = {
+        int(value[5:])
+        for (value,) in queues.live_plan_tag_values(conn)
+        if str(value).startswith("plan:") and str(value)[5:].isdigit()
+    }
+    for root in differing_candidates:
+        if root in changed:
+            reasons.add(
+                "a plan, member, target or ancestor changed on core after the copy"
+            )
+        elif (
+            root in call["old_candidates"]
+            and root in legacy_roots
+            and (root not in rows or not plan.is_root(rows[root]))
+        ):
+            reasons.add(
+                "old plan tag names no ancestor core plan root (verdict, non-root or non-ancestor)"
+            )
+        elif (
+            root in call["core_candidates"]
+            and root in rows
+            and plan.is_root(rows[root])
+        ):
+            reasons.add("the plan-root marker, added after the copy")
+        else:
+            return None
+    absent: set[int] = set()
+    for id in old_nodes.keys() ^ new_nodes.keys():
+        present = old_nodes.get(id, new_nodes.get(id))
+        assert present is not None
+        if id in changed or present["root"] in differing_candidates:
+            absent.add(id)
+            continue
+        if id in old_nodes:
+            parent_id = present["parent"]
+            seen: set[int] = set()
+            while parent_id in old_nodes and parent_id not in seen:
+                seen.add(parent_id)
+                parent = old_nodes[parent_id]
+                if parent["kind"] == "job":
+                    reasons.add("the old mixed subtree traversed a job parent")
+                    absent.add(id)
+                    break
+                parent_id = parent["parent"]
+            if present["kind"] == "todo" and (
+                id not in rows or rows[id].retired_at is not None
+            ):
+                reasons.add("a retired or missing record stops the core tree walk")
+                absent.add(id)
+    for id in old_nodes.keys() | new_nodes.keys():
+        before, after = old_nodes.get(id), new_nodes.get(id)
+        if before == after:
+            continue
+        if id in changed:
+            reasons.add(
+                "a plan, member, target or ancestor changed on core after the copy"
+            )
+            continue
+        if before is None or after is None:
+            if id in absent:
+                continue
+            return None
+        for key in before.keys() | after.keys():
+            if before.get(key) == after.get(key):
+                continue
+            if key == "open_tags":
+                renamed = {
+                    name
+                    for _, name in _unnamed(
+                        {(id, t) for t in before[key].keys() - after[key].keys()},
+                        {(id, t) for t in after[key].keys() - before[key].keys()},
+                    )
+                    if before[key][name] == after[key][name + "unnamed"]
+                }
+                for tag in before[key].keys() | after[key].keys():
+                    if before[key].get(tag) == after[key].get(tag):
+                        continue
+                    if tag in renamed or tag in {t + "unnamed" for t in renamed}:
+                        reasons.add(UNNAMED)
+                        continue
+                    reason = (
+                        _why_only_old(id, tag, old_tags, closed_gripes)
+                        if tag not in after[key]
+                        else _why_only_new(id, tag, old_tags)
+                        if tag not in before[key]
+                        else None
+                    )
+                    if reason is None:
+                        return None
+                    reasons.add(reason)
+            elif key == "children" and (set(before[key]) ^ set(after[key])) <= absent:
+                continue
+            elif key == "status":
+                reason = _several_statuses(
+                    inputs, {"ref_ids": [id]}, before[key], after[key], content, conn
+                )
+                if reason is None:
+                    return None
+                reasons.add(reason)
+            elif key in ("children", "root", "depth") and differing_candidates:
+                if (
+                    before["root"] not in differing_candidates
+                    and after["root"] not in differing_candidates
+                ):
+                    return None
+            else:
+                return None
+    # Blockers are independent of node metadata and must not be hidden by a
+    # known OPEN-tag change. Their existing check knows expiry and state moves.
+    for root in old.keys() & new.keys():
+        if old[root]["blockers"] != new[root]["blockers"]:
+            blocker_ids = sorted(
+                old[root]["blockers"].keys() | new[root]["blockers"].keys()
+            )
+            reason = _BLOCKER_REASONS(
+                inputs, {"ref_ids": blocker_ids}, old, new, content, conn
+            )
+            if reason is None:
+                return None
+            reasons.add(reason)
+    return "; ".join(sorted(reasons)) or None
+
+
+CHECKS["plan_dispatch.load"] = Check(
+    "plan_dispatch.load", _load_calls, _load_old, _load_new, _load_reasons
+)
+
+
 # ── the command ───────────────────────────────────────────────────────────
 
 
@@ -2221,6 +2549,12 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--timeout", type=int, default=60, help="seconds per statement")
     parser.add_argument("--seed", type=int, default=20261207)
     parser.add_argument(
+        "--sample",
+        type=int,
+        default=500,
+        help="maximum candidate roots for plan_dispatch.load",
+    )
+    parser.add_argument(
         "--functions-per-snapshot",
         type=int,
         default=1,
@@ -2237,6 +2571,8 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
         parser.error("Name the functions to check")
     if args.functions_per_snapshot < 1:
         parser.error("Pass --functions-per-snapshot of 1 or more")
+    if args.sample < 1:
+        parser.error("Pass --sample of 1 or more")
     return args
 
 
@@ -2254,7 +2590,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         # separate snapshots compare the same data; each stays short.
         begin(conn, timeout_seconds=args.timeout)
         content = Content(conn, actor=jobapi.WORKER_ACTOR)
-        inputs = sample(content, copied_at=args.copied_at, seed=args.seed)
+        inputs = sample(
+            content,
+            copied_at=args.copied_at,
+            seed=args.seed,
+            conn=conn if "plan_dispatch.load" in args.functions else None,
+            limit=args.sample,
+        )
         for start in range(0, len(args.functions), step):
             begin(conn, timeout_seconds=args.timeout)
             for name in args.functions[start : start + step]:

@@ -169,9 +169,14 @@ def test_list_prints_every_check(capsys: pytest.CaptureFixture[str]) -> None:
 
 def test_every_check_names_an_existing_todorows_function() -> None:
     from precis import todorows
+    from precis.workers.job_types import plan_dispatch
 
     for name in check.CHECKS:
         module, function = name.split(".")
+        if module == "plan_dispatch":
+            assert function == "load"
+            assert callable(plan_dispatch._load)
+            continue
         assert callable(getattr(getattr(todorows, module), function)), name
 
 

@@ -30,4 +30,9 @@ null keys rather than preserving the old merge's present JSON null.
 age, rather than the older Python helper's clamps. ``writecheck`` compares
 writers only on an explicitly enabled disposable database and rolls back
 every old and core case separately; the read comparison remains read-only.
+
+The plan tick reads todo paths through ``plan.subtree`` and attaches direct
+child runs through jobapi. This keeps queue storage out of content traversal;
+the tick retains its ten-edge limit and merges nested roots. The read-only
+``check`` harness alone imports the worker loader to compare both gates.
 """
