@@ -461,12 +461,49 @@ def test_slice_sampling_is_open_live_and_follows_fix_edges() -> None:
     assert "r.retired_at IS NULL" in calls[-1][0]
     assert "t.value = 'open'" in calls[-1][0]
     assert calls[-1][1] == (7, 3)
-    assert diff.write_sample_gripe_fixes(connection, limit=4, seed=8) == []
+    assert (
+        diff.write_sample_gripe_fixes(
+            connection,
+            limit=4,
+            seed=8,
+            gripe_settled=["done", "verify"],
+            todo_terminal=["done"],
+        )
+        == []
+    )
     query, args = calls[-1]
     assert "l.relation = 'fixes'" in query and "g.kind = 'gripe'" in query
     assert "g.retired_at IS NULL AND t.retired_at IS NULL" in query
-    assert query.count("s.value = 'open'") == 2
-    assert args == (8, 4)
+    assert "gs.value <> ALL(%s) AND ts.value <> ALL(%s)" in query
+    assert args == (["done", "verify"], ["done"], 8, 4)
+
+
+def test_gripe_fix_sampling_keeps_pairs_whose_gripe_status_core_shares(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [(1, 10, "open"), (2, 20, "fixing"), (3, 30, "open"), (4, 40, "open")]
+    seen: dict[str, Any] = {}
+
+    def sample(connection: Any, **kwargs: Any) -> list[Any]:
+        seen.update(kwargs)
+        return rows
+
+    monkeypatch.setattr(writecheck.diff, "write_sample_gripe_fixes", sample)
+    core = {
+        1: SimpleNamespace(status="open"),
+        2: SimpleNamespace(status="wontfix"),  # retired on core since the copy
+        3: SimpleNamespace(status="open"),
+    }
+    monkeypatch.setattr(writecheck.read, "records", lambda content, ids: core)
+    monkeypatch.setattr(writecheck.core_status, "status", lambda row: row.status)
+    monkeypatch.setattr(writecheck, "Content", lambda conn, actor: None)
+    connection: Any = None
+    assert writecheck._unchanged_gripe_fixes(connection, 1, 5) == [(1, 10, "open")]
+    assert writecheck._unchanged_gripe_fixes(connection, 5, 5) == [
+        (1, 10, "open"),
+        (3, 30, "open"),
+    ]
+    assert seen["limit"] == 20 and "verify" in seen["gripe_settled"]
 
 
 @pytest.mark.parametrize("core", [False, True])

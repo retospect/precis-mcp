@@ -210,20 +210,32 @@ def write_sample_slice_todos(
 
 
 def write_sample_gripe_fixes(
-    conn: Connection[Any] | Cursor[Any], *, limit: int, seed: int
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    limit: int,
+    seed: int,
+    gripe_settled: list[str],
+    todo_terminal: list[str],
 ) -> list[tuple[Any, ...]]:
-    """Live open gripe and open fix todo pairs for the land resolution check."""
+    """Live unsettled gripe, live nonterminal fix todo and the gripe's old status.
+
+    The land resolution writer acts on any gripe that is not settled, so any
+    such pair exercises it; the caller keeps pairs whose gripe status core
+    still shares, so both sides start alike.
+    """
     return conn.execute(
-        "SELECT gripe, todo FROM (SELECT DISTINCT g.ref_id AS gripe, t.ref_id AS todo FROM refs g "
+        "SELECT gripe, todo, gripe_status FROM (SELECT DISTINCT g.ref_id AS gripe, "
+        "t.ref_id AS todo, gs.value AS gripe_status FROM refs g "
         "JOIN links l ON l.dst_ref_id = g.ref_id AND l.relation = 'fixes' "
         "JOIN refs t ON t.ref_id = l.src_ref_id AND t.kind = 'todo' "
+        "JOIN ref_tags grt ON grt.ref_id = g.ref_id "
+        "JOIN tags gs ON gs.tag_id = grt.tag_id AND gs.namespace = 'STATUS' "
+        "JOIN ref_tags trt ON trt.ref_id = t.ref_id "
+        "JOIN tags ts ON ts.tag_id = trt.tag_id AND ts.namespace = 'STATUS' "
         "WHERE g.kind = 'gripe' AND g.retired_at IS NULL AND t.retired_at IS NULL "
-        "AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags s USING (tag_id) "
-        " WHERE rt.ref_id = g.ref_id AND s.namespace = 'STATUS' AND s.value = 'open') "
-        "AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags s USING (tag_id) "
-        " WHERE rt.ref_id = t.ref_id AND s.namespace = 'STATUS' AND s.value = 'open')) pairs "
+        "AND gs.value <> ALL(%s) AND ts.value <> ALL(%s)) pairs "
         "ORDER BY md5(gripe::text || ':' || todo::text || ':' || %s::text), gripe, todo LIMIT %s",
-        (seed, limit),
+        (gripe_settled, todo_terminal, seed, limit),
     ).fetchall()
 
 

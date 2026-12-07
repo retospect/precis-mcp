@@ -39,7 +39,13 @@ from precis.store import Store
 from precis.store.pool import PrecisPool
 from precis.todocore import read
 from precis.todocore import score as core_score
-from precis.todocore.check import CALL_ERRORS, EXAMPLES, Outcome
+from precis.todocore import status as core_status
+from precis.todocore.check import (
+    CALL_ERRORS,
+    EXAMPLES,
+    TODO_TERMINAL_STATUSES,
+    Outcome,
+)
 from precis.todorows import diff
 from precis.utils.db import with_tcp_keepalive
 
@@ -435,6 +441,35 @@ def slice_delta(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]
     return out
 
 
+def _unchanged_gripe_fixes(
+    connection: Connection[Any], limit: int, seed: int
+) -> list[tuple[Any, ...]]:
+    """Gripe/fix pairs the resolution writer acts on, alike on both sides.
+
+    A gripe written on core since the copy can carry another status there
+    than on the frozen old tables; such a pair would start the two writers
+    from different states, so only pairs whose core gripe status matches
+    the old one are kept. Over-sample, then cut to ``limit``.
+    """
+    from precis.workers.job_types import land_slice
+
+    rows = diff.write_sample_gripe_fixes(
+        connection,
+        limit=limit * 4,
+        seed=seed,
+        gripe_settled=sorted(land_slice._GRIPE_SETTLED),
+        todo_terminal=list(TODO_TERMINAL_STATUSES),
+    )
+    content = Content(connection, actor=jobapi.WORKER_ACTOR)
+    core = read.records(content, sorted({int(row[0]) for row in rows}))
+    kept = [
+        row
+        for row in rows
+        if int(row[0]) in core and core_status.status(core[int(row[0])]) == row[2]
+    ]
+    return kept[:limit]
+
+
 def _slice_case(
     connection: Connection[Any],
     store: Store,
@@ -762,9 +797,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     )
                 ]
             elif case == "land_slice.resolution":
-                rows = diff.write_sample_gripe_fixes(
-                    connection, limit=args.sample, seed=args.seed
-                )
+                rows = _unchanged_gripe_fixes(connection, args.sample, args.seed)
                 fixes.update({int(row[0]): int(row[1]) for row in rows})
                 samples[case] = list(dict.fromkeys(int(row[0]) for row in rows))
             elif case.startswith("plan_dispatch."):
