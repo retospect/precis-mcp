@@ -862,7 +862,10 @@ def test_claim_reasons_name_changed_neighbours_new_blockers_and_direction(
     # A blocker core has and the old tables do not.
     old_blocks.clear()
     assert reason([], [row]) == check.BLOCKER_ADDED
-    old_blocks.append((1, 9, 5, True))
+    # Stored as "5 blocks 9" on the old tables: the old reader missed it.
+    old_blocks.append((1, 9, 5, False))
+    assert reason([], [row]) == check.INVERSE_SPELLED
+    old_blocks[:] = [(1, 9, 5, True)]
     # An only-new source whose old link ran from the gripe's end.
     stored[:] = [(9, 1)]
     assert reason([], [row]) == check.RELATED_FROM_TARGET

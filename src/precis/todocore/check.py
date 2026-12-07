@@ -1614,7 +1614,7 @@ def _linked_reasons(*, incoming: bool = False, recursive: bool = False) -> Reaso
         if any(count > 1 for count in pairs.values()):
             return "the copy collapsed duplicate blocked-by edges"
         if any(not e[3] and (e[1], e[2]) not in pairs for e in edges):
-            return "the copy includes an inverse-spelled blocked-by edge"
+            return INVERSE_SPELLED
         return None
 
     return expected
@@ -2881,6 +2881,7 @@ CHECKS.update((c.name, c) for c in TICK_READS)
 
 
 BLOCKER_ADDED = "a blocked-by link added on core after the copy"
+INVERSE_SPELLED = "the copy includes an inverse-spelled blocked-by edge"
 TODO_CHANGED = "a todo changed on core after the copy"
 
 
@@ -2933,12 +2934,16 @@ def _claim_reasons(
         ):
             reasons.add(TODO_CHANGED)
             continue
-        old_blocks = {
-            (int(src), int(dst))
-            for _, src, dst, *_ in diff.blocker_edges(conn, ref_ids=sorted(near))
-        }
+        old_edges = diff.blocker_edges(conn, ref_ids=sorted(near))
+        old_blocks = {(int(e[1]), int(e[2])) for e in old_edges}
         if core_blocks - old_blocks:
             reasons.add(BLOCKER_ADDED)
+            continue
+        spelled = {(int(e[1]), int(e[2])) for e in old_edges if e[3]}
+        if core_blocks - spelled:
+            # Stored as ``blocks`` on the old tables, which the old reader
+            # (relation = 'blocked-by' only) never followed.
+            reasons.add(INVERSE_SPELLED)
             continue
         if row in new_rows and len(row) > 1 and isinstance(row[1], int):
             stored = {
