@@ -71,6 +71,8 @@ from precis.response import Response
 from precis.store._secret_scope import link_fence, secret_fence, secret_fence_for
 from precis.todo import BLOCKER_TERMINAL_STATUSES, blocker_terminal_sql
 from precis.todo.blocked import open_blocked_by
+from precis.todocore import read as todocore_read
+from precis.todocore import tags as todocore_tags
 from precis.todorows import queues as todorow_queues
 from precis.todorows import tags as todorow_tags
 from precis.todorows import tree as todorow_tree
@@ -378,6 +380,9 @@ def _open_tags(store: Store, ids: list[int]) -> dict[int, list[str]]:
     if not ids:
         return {}
     with store.pool.connection() as conn:
+        if todocore_read.on_core("todo"):
+            reader = todocore_read.reader(conn)
+            return todocore_tags.open_tags(reader, ids)
         rows = todorow_tags.open_tags_with_visibility(
             conn,
             rt_ref_id_visibility_sql=secret_fence_for("rt.ref_id", path="asks_view"),

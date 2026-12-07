@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import psycopg
@@ -12,13 +14,14 @@ from precis.errors import BadInput, NotFound
 from precis.handlers import todo as todo_handler
 from precis.store import Store
 from precis.testing.content import ACTOR, register_type, registry_rows
-from precis.todo import guards, release_view, work_view
+from precis.todo import asks_view, guards, release_view, views, work_view
 from precis.todocore import read
 from precis.workers import (
     asks_triage,
     dispatch,
     factory_rescue,
     gripe_dispatch,
+    gripe_triage,
     planner_guardrails,
     planner_prompt,
 )
@@ -97,7 +100,7 @@ def test_chain_state_reads_parked_and_hold_tags_from_core(
 def content(
     store: Store, content_db: psycopg.Connection[Any], monkeypatch: pytest.MonkeyPatch
 ) -> Content:
-    for slug, code in (("todo", "td"), ("quest", "qu")):
+    for slug, code in (("todo", "td"), ("quest", "qu"), ("gripe", "gr")):
         # Another test of the session may have committed the toy kind.
         if slug not in registry_rows(content_db):
             register_type(content_db, type=slug, code=code)
@@ -150,3 +153,48 @@ def test_workers_read_parents_and_titles_from_core(
     content.retire(mid.id)
     content_db.commit()
     assert asks_triage._parent(store, leaf.id) is None
+
+
+def test_views_and_guards_read_open_tags_and_claims_from_core(
+    store: Store,
+    content: Content,
+    content_db: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    soon = datetime.now(UTC) + timedelta(hours=1)
+    leaf = content.put("todo", title="leaf", tags=["STATUS:open", "halt", "level:2"])
+    content.tag(leaf.id, add=["claimed-by:a"], expires_at=soon)
+    legacy = content.put("todo", title="legacy", tags=["claimed-by:b"])
+    content_db.commit()
+    ids = [leaf.id, legacy.id]
+    expected = {
+        leaf.id: ["claimed-by:a", "halt", "level:2"],
+        legacy.id: ["claimed-by:b"],
+    }
+    assert views._all_open_tags(store, ids) == expected
+    assert asks_view._open_tags(store, ids) == expected
+    assert work_view._live_claims(store, ids) == {leaf.id}
+    monkeypatch.setattr(guards, "is_owner", lambda source=None: False)
+    with pytest.raises(BadInput, match="already claimed by 'a'"):
+        guards.check_claim_takeover(store, leaf.id, ["claimed-by:z"])
+    guards.check_claim_takeover(store, leaf.id, ["claimed-by:a"])
+    guards.check_claim_takeover(store, legacy.id, ["claimed-by:z"])
+    node = SimpleNamespace(id=leaf.id, status="open", open_tags=["claimed-by:a"])
+    now = datetime.now(UTC)
+    assert factory_rescue._parent_gate_tag(store, now, node) == "claimed-by:a"
+    assert factory_rescue._parent_gate_tag(store, soon, node) is None
+
+
+def test_gripe_workers_read_clusters_and_route_tag_from_core(
+    store: Store, content: Content, content_db: psycopg.Connection[Any]
+) -> None:
+    routed = content.put(
+        "gripe",
+        title="g",
+        tags=["cluster:core-tags-a", gripe_dispatch.ROUTE_BUILDER_TAG],
+    )
+    plain = content.put("gripe", title="h", tags=["cluster:core-tags-b"])
+    content_db.commit()
+    assert {"core-tags-a", "core-tags-b"} <= set(gripe_triage._live_clusters(store))
+    assert gripe_dispatch._route_override(store, routed.id)
+    assert not gripe_dispatch._route_override(store, plain.id)

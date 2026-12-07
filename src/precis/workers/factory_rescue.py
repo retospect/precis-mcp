@@ -79,6 +79,7 @@ from precis.todo import BLOCKER_TERMINAL_STATUSES, TERMINAL_TODO_STATUSES
 from precis.todo.guards import check_ask_meta
 from precis.todo.views import _fetch_subtree
 from precis.todocore import read as todocore_read
+from precis.todocore import tags as todocore_tags
 from precis.todorows import activity as todorows_activity
 from precis.todorows import body as todorows_body
 from precis.todorows import data as todorows_data
@@ -1289,6 +1290,8 @@ def _parent_gate_tag(store: Store, now: datetime, n: Any) -> str | None:
     if not any(v.startswith("claimed-by:") for v in n.open_tags):
         return None
     with store.pool.connection() as conn:
+        if todocore_read.on_core("todo"):
+            return todocore_tags.latest_claim(todocore_read.reader(conn), n.id, now)
         row = todorows_tags.latest_unexpired_claim(conn, ref_id=n.id, now=now)
     return str(row[0]) if row else None
 

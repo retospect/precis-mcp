@@ -844,6 +844,20 @@ def _why_only_old(
     return None
 
 
+UNNAMED = "an empty-valued OPEN tag '<ns>:' read as '<ns>:unnamed'"
+
+
+def _unnamed(
+    only_old: set[tuple[int, str]], only_new: set[tuple[int, str]]
+) -> set[tuple[int, str]]:
+    """Old ``<ns>:`` tags that core carries as ``<ns>:unnamed``, the copy's rename."""
+    return {
+        (id, v)
+        for id, v in only_old
+        if len(v) > 1 and v.endswith(":") and (id, v + "unnamed") in only_new
+    }
+
+
 def _why_only_new(
     id: int, name: str, rows: list[tuple[int, str, str, bool]]
 ) -> str | None:
@@ -875,9 +889,13 @@ def _explain_tags(
     }
     if old == new:
         return None
-    closed_gripes = _closed_gripes(conn, [id for id, v in old - new])
-    found = [_why_only_old(id, v, rows, closed_gripes) for id, v in old - new]
-    found += [_why_only_new(id, name, rows) for id, name in new - old]
+    renamed = _unnamed(old - new, new - old)
+    found: list[str | None] = [UNNAMED] if renamed else []
+    only_old = old - new - renamed
+    only_new = new - old - {(id, v + "unnamed") for id, v in renamed}
+    closed_gripes = _closed_gripes(conn, [id for id, v in only_old])
+    found += [_why_only_old(id, v, rows, closed_gripes) for id, v in only_old]
+    found += [_why_only_new(id, name, rows) for id, name in only_new]
     if None in found:
         return None
     return "; ".join(sorted({f for f in found if f is not None}))

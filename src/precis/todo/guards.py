@@ -53,6 +53,7 @@ from precis.mcpd.verbcall import render_verb
 from precis.store._todo_sql import todo_root_sql
 from precis.store.types import Tag
 from precis.todocore import read as todocore_read
+from precis.todocore import tags as todocore_tags
 from precis.todorows import activity as todorow_activity
 from precis.todorows import data as todorow_data
 from precis.todorows import identity as todorow_identity
@@ -1564,7 +1565,13 @@ def check_claim_takeover(
         )
     holder = claims[0]
     with store.pool.connection() as conn:
-        row = todorow_tags.other_live_claim(conn, ref_id=ref_id, holder=holder)
+        if todocore_read.on_core(kind):
+            other = todocore_tags.other_claim(
+                todocore_read.reader(conn), ref_id, holder
+            )
+            row = None if other is None else (other,)
+        else:
+            row = todorow_tags.other_live_claim(conn, ref_id=ref_id, holder=holder)
     if row is not None and not is_owner():
         current = str(row[0])[len(CLAIM_PREFIX) :]
         raise BadInput(

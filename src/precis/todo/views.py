@@ -33,6 +33,8 @@ from precis.store._todo_sql import (  # noqa: F401  (re-export)
 )
 from precis.todo import TERMINAL_TODO_STATUSES, blocker_terminal_sql
 from precis.todo.guards import todo_root_sql
+from precis.todocore import read as todocore_read
+from precis.todocore import tags as todocore_tags
 from precis.todorows import activity as todorow_activity
 from precis.todorows import data as todorow_data
 from precis.todorows import queues as todorow_queues
@@ -630,6 +632,9 @@ def _all_open_tags(store: Store, ref_ids: list[int]) -> dict[int, list[str]]:
     if not ref_ids:
         return {}
     with store.pool.connection() as conn:
+        if todocore_read.on_core("todo"):
+            reader = todocore_read.reader(conn)
+            return todocore_tags.open_tags(reader, ref_ids)
         rows = todorow_tags.open_tags_of(
             conn,
             rt_ref_id_visibility_sql=secret_fence_for("rt.ref_id", path="todo_views"),

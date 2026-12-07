@@ -67,6 +67,7 @@ from precis.todo import views, work_gripes, work_quest
 from precis.todo.blocked import open_blocked_by
 from precis.todo.work_gripes import GripeBlock
 from precis.todocore import read as todocore_read
+from precis.todocore import tags as todocore_tags
 from precis.todorows import body as todorow_body
 from precis.todorows import identity as todorow_identity
 from precis.todorows import tags as todorow_tags
@@ -599,6 +600,8 @@ def _live_claims(store: Store, ref_ids: list[int]) -> set[int]:
         return set()
     fence = secret_fence("r", path="work_view")
     with store.pool.connection() as conn:
+        if todocore_read.on_core("todo"):
+            return todocore_tags.claimed(todocore_read.reader(conn), ref_ids)
         rows = todorow_tags.live_claims_of(conn, fence_sql=fence, ref_ids=ref_ids)
     return {int(r[0]) for r in rows}
 

@@ -228,6 +228,12 @@ def test_tag_differences_name_their_reason() -> None:
     assert check._why_only_new(5, "halt", rows) is None
 
 
+def test_an_empty_tag_part_reads_as_unnamed() -> None:
+    old = {(1, "thread:"), (2, "thread:"), (3, ":")}
+    new = {(1, "thread:unnamed"), (3, ":unnamed")}
+    assert check._unnamed(old, new) == {(1, "thread:")}
+
+
 def test_functions_per_snapshot_must_be_positive(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

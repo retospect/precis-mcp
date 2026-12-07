@@ -205,6 +205,7 @@ from precis.todo import TERMINAL_TODO_STATUSES, blocker_terminal_sql
 from precis.todo.blocked import dispatch_blocked_by
 from precis.todo.guards import check_ask_meta
 from precis.todocore import read as todocore_read
+from precis.todocore import tags as todocore_tags
 from precis.todorows import activity as todorows_activity
 from precis.todorows import body as todorows_body
 from precis.todorows import data as todorows_data
@@ -1541,6 +1542,9 @@ def _route_override(store: Store, gripe_id: int) -> bool:
     coordinator's read-the-report override that skips the deny-path
     route (gr685970)."""
     with store.pool.connection() as conn:
+        if todocore_read.on_core("gripe"):
+            reader = todocore_read.reader(conn)
+            return todocore_tags.has_open(reader, gripe_id, ROUTE_BUILDER_TAG)
         return (
             todorows_tags.open_value_marker(
                 conn, ref_id=gripe_id, value=ROUTE_BUILDER_TAG

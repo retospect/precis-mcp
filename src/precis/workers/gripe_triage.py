@@ -210,6 +210,8 @@ from typing import TYPE_CHECKING, Any
 
 from psycopg import Connection
 
+from precis.todocore import read as todocore_read
+from precis.todocore import tags as todocore_tags
 from precis.todorows import activity as todorow_activity
 from precis.todorows import body as todorow_body
 from precis.todorows import data as todorow_data
@@ -1198,6 +1200,8 @@ def _live_clusters(store: Store) -> list[str]:
     """Every ``cluster:<slug>`` currently on a live gripe — the reuse
     list the prompt shows so the model keeps clusters stable."""
     with store.pool.connection() as conn:
+        if todocore_read.on_core("gripe"):
+            return todocore_tags.clusters(todocore_read.reader(conn))
         rows = todorow_tags.live_gripe_clusters(conn)
     return sorted(str(r[0]).split(":", 1)[1] for r in rows)
 
