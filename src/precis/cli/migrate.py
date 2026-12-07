@@ -72,8 +72,11 @@ def run(args: argparse.Namespace) -> None:
     m = packaged_migrator(dsn, use_baseline=not getattr(args, "from_scratch", False))
     pending = m.pending()
 
+    # The module runner below also gets the keepalive target; wrapping twice is idempotent.
     target = with_tcp_keepalive(make_conninfo(conninfo(dsn), connect_timeout=15))
-    with psycopg.connect(target, autocommit=True, connect_timeout=15) as connection:
+    with psycopg.connect(
+        with_tcp_keepalive(target), autocommit=True, connect_timeout=15
+    ) as connection:
         has_core = PortRunner._exists(connection, "core.record")
         # Check even when only module migrations or renewed grants are needed.
         if not args.dry_run and (pending or has_core):
