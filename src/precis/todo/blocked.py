@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING
 
 from precis.store._secret_scope import link_fence
 from precis.todo import blocker_terminal_sql
+from precis.todorows import status as todorow_status
+from precis.todorows import tree as todorow_tree
 
 if TYPE_CHECKING:
     from psycopg import Connection
@@ -31,14 +33,12 @@ def open_blocked_by(
     if conn is None:
         with store.pool.connection() as read_conn:
             return open_blocked_by(store, ref_ids, conn=read_conn)
-    rows = conn.execute(
-        f"""SELECT l.src_ref_id, b.kind, b.ref_id FROM links l
-            JOIN refs b ON b.ref_id = l.dst_ref_id
-            WHERE {_open_blocker_predicate()}
-              AND {link_fence(path="work_view")}
-            ORDER BY l.src_ref_id, b.ref_id""",
-        (list(ref_ids),),
-    ).fetchall()
+    rows = todorow_tree.open_blocker_targets(
+        conn,
+        open_blocker_sql=_open_blocker_predicate(),
+        link_visibility_sql=link_fence(path="work_view"),
+        ref_ids=list(ref_ids),
+    )
     grouped: dict[int, list[tuple[str, int]]] = {}
     for src, kind, dst in rows:
         grouped.setdefault(int(src), []).append((str(kind), int(dst)))
@@ -46,12 +46,7 @@ def open_blocked_by(
 
 
 def _open_blocker_predicate() -> str:
-    return f"""l.src_ref_id = ANY(%s) AND l.relation = 'blocked-by'
-              AND b.retired_at IS NULL
-              AND NOT EXISTS (
-                SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                WHERE rt.ref_id = b.ref_id AND t.namespace = 'STATUS'
-                  AND t.value IN {blocker_terminal_sql()})"""
+    return todorow_status.open_blocker_sql(blocker_terminal_sql=blocker_terminal_sql())
 
 
 def dispatch_blocked_by(
@@ -67,12 +62,9 @@ def dispatch_blocked_by(
     if conn is None:
         with store.pool.connection() as read_conn:
             return dispatch_blocked_by(store, ref_ids, conn=read_conn)
-    rows = conn.execute(
-        f"""SELECT DISTINCT l.src_ref_id FROM links l
-            JOIN refs b ON b.ref_id = l.dst_ref_id
-            WHERE {_open_blocker_predicate()}""",
-        (ref_ids,),
-    ).fetchall()
+    rows = todorow_tree.sources_with_open_blockers(
+        conn, open_blocker_sql=_open_blocker_predicate(), ref_ids=ref_ids
+    )
     return {int(row[0]) for row in rows}
 
 
@@ -92,18 +84,7 @@ def undone_blocked_by(
     if conn is None:
         with store.pool.connection() as read_conn:
             return undone_blocked_by(store, ref_ids, conn=read_conn)
-    rows = conn.execute(
-        """SELECT DISTINCT l.src_ref_id FROM links l
-            LEFT JOIN refs b ON b.ref_id = l.dst_ref_id
-            WHERE l.src_ref_id = ANY(%s) AND l.relation = 'blocked-by'
-              AND (b.ref_id IS NULL OR b.retired_at IS NOT NULL
-                   OR NOT EXISTS (
-                       SELECT 1 FROM ref_tags rt
-                        JOIN tags t ON t.tag_id = rt.tag_id
-                        WHERE rt.ref_id = b.ref_id AND t.namespace = 'STATUS'
-                          AND t.value = 'done'))""",
-        (list(ref_ids),),
-    ).fetchall()
+    rows = todorow_tree.sources_with_undone_blockers(conn, ref_ids=list(ref_ids))
     return {int(r[0]) for r in rows}
 
 

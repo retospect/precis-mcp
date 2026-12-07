@@ -52,6 +52,11 @@ from precis.jobrows.history import planning as jobrow_history
 from precis.mcpd.verbcall import render_verb
 from precis.store._todo_sql import todo_root_sql
 from precis.store.types import Tag
+from precis.todorows import activity as todorow_activity
+from precis.todorows import data as todorow_data
+from precis.todorows import identity as todorow_identity
+from precis.todorows import tags as todorow_tags
+from precis.todorows import tree as todorow_tree
 from precis.utils import handle_registry
 from precis.utils.llm.router import PLANNER_MODEL_ALIASES as _PLANNER_ALIASES
 
@@ -644,9 +649,7 @@ def check_ask_blocks_target(
             next="name the slice that waits on the answer, or 'nothing'",
         )
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT kind, retired_at FROM refs WHERE ref_id = %s", (blocks_id,)
-        ).fetchone()
+        row = todorow_identity.kind_and_retired(conn, ref_id=blocks_id)
     if row is None or row[0] != "todo" or row[1] is not None:
         raise NotFound(
             f"meta.ask.blocks=td{blocks_id}: no live todo with that id",
@@ -713,10 +716,7 @@ def check_parent_exists(store: Store, parent_id: int) -> int:
     caller from accidentally rooting a todo under a paper.
     """
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT kind, retired_at FROM refs WHERE ref_id = %s",
-            (parent_id,),
-        ).fetchone()
+        row = todorow_identity.parent_kind_and_retired(conn, parent_id=parent_id)
     if row is None:
         raise NotFound(
             f"parent todo id={parent_id} not found",
@@ -756,10 +756,7 @@ def check_job_parent_exists(
     ref whose kind is outside ``allowed_kinds``.
     """
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT kind, retired_at FROM refs WHERE ref_id = %s",
-            (parent_id,),
-        ).fetchone()
+        row = todorow_identity.parent_record_identity(conn, parent_id=parent_id)
     if row is None:
         raise NotFound(
             f"job parent id={parent_id} not found",
@@ -800,19 +797,7 @@ def check_no_cycle(store: Store, *, child_id: int, parent_id: int) -> None:
             next="pick a different parent or omit parent_id=",
         )
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            WITH RECURSIVE ancestors AS (
-                SELECT ref_id, parent_id FROM refs WHERE ref_id = %s
-                UNION ALL
-                SELECT r.ref_id, r.parent_id
-                  FROM refs r
-                  JOIN ancestors a ON r.ref_id = a.parent_id
-            )
-            SELECT 1 FROM ancestors WHERE ref_id = %s LIMIT 1
-            """,
-            (parent_id, child_id),
-        ).fetchone()
+        row = todorow_tree.ancestor_match(conn, parent_id=parent_id, child_id=child_id)
     if row is not None:
         raise BadInput(
             f"cycle: todo id={parent_id} is already a descendant of todo id={child_id}",
@@ -879,21 +864,7 @@ def _subtree_height(store: Store, ref_id: int) -> int:
     excluded — a tombstoned branch doesn't constrain a move.
     """
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            WITH RECURSIVE sub(ref_id, lvl) AS (
-                SELECT ref_id, 0
-                  FROM refs WHERE ref_id = %s AND retired_at IS NULL
-                UNION ALL
-                SELECT r.ref_id, s.lvl + 1
-                  FROM refs r
-                  JOIN sub s ON r.parent_id = s.ref_id
-                 WHERE r.retired_at IS NULL
-            )
-            SELECT max(lvl) FROM sub
-            """,
-            (ref_id,),
-        ).fetchone()
+        row = todorow_tree.subtree_height(conn, ref_id=ref_id)
     if row is None or row[0] is None:
         return 0
     return int(row[0])
@@ -909,21 +880,7 @@ def _depth_of(store: Store, ref_id: int) -> int:
     never consume the MAX_DEPTH budget.
     """
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            WITH RECURSIVE walk(ref_id, parent_id, lvl) AS (
-                SELECT ref_id, parent_id, 0
-                  FROM refs WHERE ref_id = %s
-                UNION ALL
-                SELECT r.ref_id, r.parent_id, w.lvl + 1
-                  FROM refs r
-                  JOIN walk w ON r.ref_id = w.parent_id
-                 WHERE r.kind = 'todo'
-            )
-            SELECT max(lvl) FROM walk
-            """,
-            (ref_id,),
-        ).fetchone()
+        row = todorow_tree.todo_depth(conn, ref_id=ref_id)
     if row is None or row[0] is None:
         return 0
     return int(row[0])
@@ -1290,22 +1247,7 @@ def check_memory_review_done(
             message, next="leave the memory review open until the feature moves"
         )
     with store.tx() as conn:
-        rows = conn.execute(
-            "SELECT m.ref_id, m.trust_confidence = 'considered' AND EXISTS ("
-            "SELECT 1 FROM revisions rev "
-            "CROSS JOIN LATERAL jsonb_array_elements(rev.trust_acts) act "
-            "WHERE rev.target_kind = 'ref' AND rev.target_id = m.ref_id "
-            "AND rev.at >= t.created_at "
-            "AND act->>'action' = 'consider' "
-            "AND act->'payload'->'kg_review'->>'verdict' IN ('ok', 'fixed') "
-            "AND act->>'expected_sha' = precis_target_sha('ref', m.ref_id)) "
-            "FROM refs t JOIN links l ON l.src_ref_id = t.ref_id "
-            "JOIN refs m ON m.ref_id = l.dst_ref_id "
-            "WHERE t.ref_id = %s AND l.relation = 'raises-concern-about' "
-            "AND m.kind = 'memory' AND m.retired_at IS NULL "
-            "ORDER BY m.ref_id",
-            (todo_id,),
-        ).fetchall()
+        rows = todorow_activity.memory_review_stamps(conn, todo_id=todo_id)
     if not rows:
         raise BadInput(
             "memory review has no live memory linked by raises-concern-about",
@@ -1370,66 +1312,18 @@ def check_status_done_artifact(
         if cur:
             return
         # 2. All live child todos are STATUS:done / won't-do (stitching role)?
-        cur = conn.execute(
-            """
-            SELECT count(*) FILTER (WHERE c.kind = 'todo' AND c.retired_at IS NULL
-                                     AND COALESCE(
-                                       (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                                         WHERE rt.ref_id = c.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                                       'open'
-                                     ) NOT IN ('done', 'won''t-do')) AS open_kids,
-                   count(*) FILTER (WHERE c.kind = 'todo' AND c.retired_at IS NULL) AS total_kids
-              FROM refs c WHERE c.parent_id = %s
-            """,
-            (ref_id,),
-        ).fetchone()
+        cur = todorow_tree.open_and_total_children(conn, ref_id=ref_id)
         assert cur is not None
         open_kids = int(cur[0] or 0)
         total_kids = int(cur[1] or 0)
         if total_kids > 0 and open_kids == 0:
             return
         # 3. Citation minted under the same project tag?
-        cur = conn.execute(
-            """
-            SELECT EXISTS (
-                SELECT 1 FROM refs cit
-                  JOIN ref_tags rt_cit ON rt_cit.ref_id = cit.ref_id
-                  JOIN tags t_cit ON t_cit.tag_id = rt_cit.tag_id
-                 WHERE cit.kind = 'citation'
-                   AND cit.retired_at IS NULL
-                   AND t_cit.namespace = 'OPEN'
-                   AND t_cit.value LIKE 'project:%%'
-                   AND t_cit.value IN (
-                       SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                         WHERE rt.ref_id = %s AND t.namespace = 'OPEN'
-                           AND t.value LIKE 'project:%%'
-                   )
-                   AND cit.created_at > now() - interval '24 hours'
-            )
-            """,
-            (ref_id,),
-        ).fetchone()
+        cur = todorow_activity.recent_project_citation(conn, ref_id=ref_id)
         if cur and cur[0]:
             return
         # 4. Mesh output linked to this specific todo?
-        cur = conn.execute(
-            """
-            SELECT 1
-              FROM (
-                  SELECT dst_ref_id AS output_ref, dst_chunk_id AS output_chunk
-                    FROM links WHERE src_ref_id = %s AND relation = 'derived-into'
-                  UNION ALL
-                  SELECT src_ref_id, src_chunk_id
-                    FROM links WHERE dst_ref_id = %s AND relation = 'derived-from'
-              ) outputs
-              JOIN refs r ON r.ref_id = outputs.output_ref
-             WHERE r.retired_at IS NULL
-               AND (r.kind = 'memory'
-                    OR (r.kind = 'draft' AND outputs.output_chunk IS NOT NULL))
-             LIMIT 1
-            """,
-            (ref_id, ref_id),
-        ).fetchone()
+        cur = todorow_tree.linked_output(conn, ref_id=ref_id)
         if cur:
             return
     raise BadInput(
@@ -1491,14 +1385,12 @@ def check_owner_only_ref(store: Store, ref_id: int) -> None:
     if is_owner():
         return
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            SELECT COALESCE((meta->>%s)::boolean, false) AS rotation_root,
-                   COALESCE((meta->>%s)::boolean, true) AS worker_mintable
-              FROM refs WHERE ref_id = %s
-            """,
-            (META_ROTATION_ROOT, META_WORKER_MINTABLE, ref_id),
-        ).fetchone()
+        row = todorow_data.authority_facets(
+            conn,
+            rotation_root_key=META_ROTATION_ROOT,
+            worker_mintable_key=META_WORKER_MINTABLE,
+            ref_id=ref_id,
+        )
     if row is None:
         return
     rotation_root, worker_mintable = bool(row[0]), bool(row[1])
@@ -1525,10 +1417,7 @@ def check_not_builtin(store: Store, ref_id: int) -> None:
     builtins doesn't need a new guard.
     """
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT meta->>'builtin' FROM refs WHERE ref_id = %s",
-            (ref_id,),
-        ).fetchone()
+        row = todorow_data.builtin_of(conn, ref_id=ref_id)
     if row is None:
         return
     builtin = row[0]
@@ -1654,14 +1543,7 @@ def check_claim_takeover(
         )
     holder = claims[0]
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id"
-            " WHERE rt.ref_id = %s AND t.namespace = 'OPEN'"
-            "   AND t.value LIKE 'claimed-by:%%' AND t.value <> %s"
-            "   AND rt.expires_at IS NOT NULL AND rt.expires_at > now()"
-            " LIMIT 1",
-            (ref_id, holder),
-        ).fetchone()
+        row = todorow_tags.other_live_claim(conn, ref_id=ref_id, holder=holder)
     if row is not None and not is_owner():
         current = str(row[0])[len(CLAIM_PREFIX) :]
         raise BadInput(
@@ -1689,20 +1571,9 @@ def stamp_claim_lease(conn: Any, ref_id: int, added: list[Any]) -> bool:
     if not claim_vals:
         return False
     holder = claim_vals[-1]
-    conn.execute(
-        "DELETE FROM ref_tags rt USING tags t"
-        " WHERE rt.tag_id = t.tag_id AND rt.ref_id = %s"
-        "   AND t.namespace = 'OPEN'"
-        "   AND t.value LIKE 'claimed-by:%%' AND t.value <> %s",
-        (ref_id, holder),
-    )
-    conn.execute(
-        "UPDATE ref_tags rt"
-        "   SET expires_at = now() + make_interval(hours => %s)"
-        "  FROM tags t"
-        " WHERE rt.tag_id = t.tag_id AND rt.ref_id = %s"
-        "   AND t.namespace = 'OPEN' AND t.value = %s",
-        (CLAIM_TTL_HOURS, ref_id, holder),
+    todorow_tags.remove_other_claims(conn, ref_id=ref_id, holder=holder)
+    todorow_tags.extend_claim(
+        conn, ttl_hours=CLAIM_TTL_HOURS, ref_id=ref_id, holder=holder
     )
     return True
 
@@ -1710,13 +1581,7 @@ def stamp_claim_lease(conn: Any, ref_id: int, added: list[Any]) -> bool:
 def release_claims(conn: Any, ref_id: int) -> None:
     """Drop every ``claimed-by:`` row on ``ref_id`` — a finished ref does
     not accumulate stale leases."""
-    conn.execute(
-        "DELETE FROM ref_tags rt USING tags t"
-        " WHERE rt.tag_id = t.tag_id AND rt.ref_id = %s"
-        "   AND t.namespace = 'OPEN'"
-        "   AND t.value LIKE 'claimed-by:%%'",
-        (ref_id,),
-    )
+    todorow_tags.remove_claims(conn, ref_id=ref_id)
 
 
 __all__ = [

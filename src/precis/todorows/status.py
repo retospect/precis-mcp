@@ -1,0 +1,57 @@
+"""Status SQL on the caller's connection or cursor."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from psycopg import Connection, Cursor
+
+
+def statuses_of(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    rt_ref_id_visibility_sql: str,
+    ref_ids: list[int],
+) -> list[tuple[Any, ...]]:
+    """Read STATUS values for the supplied visible records."""
+    return conn.execute(
+        f"""
+            SELECT rt.ref_id, t.value
+              FROM ref_tags rt
+              JOIN tags t ON t.tag_id = rt.tag_id
+             WHERE rt.ref_id = ANY(%s)
+               AND {rt_ref_id_visibility_sql}
+               AND t.namespace = 'STATUS'
+            """,
+        (ref_ids,),
+    ).fetchall()
+
+
+def status_matches_sql() -> str:
+    """Match alias r's STATUS against an array, defaulting to open."""
+    return (
+        "COALESCE("
+        "(SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id"
+        " WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),"
+        " 'open') = ANY(%s)"
+    )
+
+
+def status_excludes_sql() -> str:
+    """Exclude an array of STATUS values for alias r, defaulting to open."""
+    return (
+        "COALESCE("
+        "(SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id"
+        " WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),"
+        " 'open') <> ALL(%s)"
+    )
+
+
+def open_blocker_sql(*, blocker_terminal_sql: str) -> str:
+    """Build the live, nonterminal blocked-by predicate for aliases l and b."""
+    return f"""l.src_ref_id = ANY(%s) AND l.relation = 'blocked-by'
+              AND b.retired_at IS NULL
+              AND NOT EXISTS (
+                SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+                WHERE rt.ref_id = b.ref_id AND t.namespace = 'STATUS'
+                  AND t.value IN {blocker_terminal_sql})"""

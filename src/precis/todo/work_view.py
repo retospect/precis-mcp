@@ -66,6 +66,10 @@ from precis.store._secret_scope import secret_fence
 from precis.todo import views, work_gripes, work_quest
 from precis.todo.blocked import open_blocked_by
 from precis.todo.work_gripes import GripeBlock
+from precis.todorows import body as todorow_body
+from precis.todorows import identity as todorow_identity
+from precis.todorows import tags as todorow_tags
+from precis.todorows import tree as todorow_tree
 from precis.utils import handle_registry
 from precis.utils.next_block import render_next_section
 from precis.workers.job_describe import (
@@ -594,15 +598,7 @@ def _live_claims(store: Store, ref_ids: list[int]) -> set[int]:
         return set()
     fence = secret_fence("r", path="work_view")
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            "SELECT rt.ref_id FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id"
-            " JOIN refs r ON r.ref_id = rt.ref_id"
-            " WHERE rt.ref_id = ANY(%s) AND t.namespace = 'OPEN'"
-            "   AND t.value LIKE 'claimed-by:%%'"
-            "   AND rt.expires_at IS NOT NULL AND rt.expires_at > now()"
-            f" AND {fence}",
-            (ref_ids,),
-        ).fetchall()
+        rows = todorow_tags.live_claims_of(conn, fence_sql=fence, ref_ids=ref_ids)
     return {int(r[0]) for r in rows}
 
 
@@ -611,11 +607,11 @@ def _prios_for(store: Store, ref_ids: list[int]) -> dict[int, int | None]:
     if not ref_ids:
         return {}
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            "SELECT ref_id, prio FROM refs WHERE ref_id = ANY(%s) AND "
-            + secret_fence("refs", path="work_view"),
-            (ref_ids,),
-        ).fetchall()
+        rows = todorow_identity.priorities_of(
+            conn,
+            refs_visibility_sql=secret_fence("refs", path="work_view"),
+            ref_ids=ref_ids,
+        )
     return {int(r[0]): r[1] for r in rows}
 
 
@@ -777,13 +773,7 @@ def _landed_shas(store: Store, ref_ids: list[int]) -> dict[int, str]:
     if not ref_ids:
         return {}
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            "SELECT c.ref_id, c.text FROM chunks c "
-            "WHERE c.ref_id = ANY(%s) AND c.chunk_kind = 'todo_comment' "
-            "AND c.retired_at IS NULL AND c.text LIKE 'landed:%%' "
-            "ORDER BY c.ref_id, c.ord",
-            (ref_ids,),
-        ).fetchall()
+        rows = todorow_body.landed_comments(conn, ref_ids=ref_ids)
     out: dict[int, str] = {}
     for rid, text in rows:  # ``ord`` ascending — the newest lands last
         m = _LANDED_RE.match(str(text))
@@ -1438,19 +1428,18 @@ def render_tree_ring(store: Store, ref_id: int) -> str:
         siblings: list[tuple[Any, ...]] = []
         parent: tuple[Any, ...] | None = None
         if focus.parent_id is not None:
-            parent = conn.execute(
-                "SELECT ref_id, title FROM refs WHERE ref_id = %s AND retired_at IS NULL AND "
-                + secret_fence("refs", path="work_view"),
-                (focus.parent_id,),
-            ).fetchone()
+            parent = todorow_identity.live_title_of(
+                conn,
+                refs_visibility_sql=secret_fence("refs", path="work_view"),
+                parent_id=focus.parent_id,
+            )
             if parent is not None:
-                siblings = conn.execute(
-                    "SELECT ref_id, title FROM refs WHERE parent_id = %s AND ref_id <> %s"
-                    " AND kind = 'todo' AND retired_at IS NULL AND "
-                    + secret_fence("refs", path="work_view")
-                    + " ORDER BY COALESCE(prio, 5), ref_id",
-                    (focus.parent_id, ref_id),
-                ).fetchall()
+                siblings = todorow_tree.live_siblings(
+                    conn,
+                    refs_visibility_sql=secret_fence("refs", path="work_view"),
+                    parent_id=focus.parent_id,
+                    ref_id=ref_id,
+                )
     if parent is None and not children:
         return ""
     ids = [int(r[0]) for r in children + siblings] + (

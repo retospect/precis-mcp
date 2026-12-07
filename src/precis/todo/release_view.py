@@ -44,6 +44,8 @@ from precis.response import Response
 from precis.store._secret_scope import secret_fence
 from precis.todo import TERMINAL_TODO_STATUSES, views
 from precis.todo.blocked import open_blocked_by
+from precis.todorows import identity as todorow_identity
+from precis.todorows import queues as todorow_queues
 from precis.utils import handle_registry
 from precis.utils.next_block import render_next_section
 
@@ -165,15 +167,11 @@ def _todo_rows(store: Store, ref_ids: list[int]) -> dict[int, dict[str, Any]]:
     if not ref_ids:
         return {}
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT ref_id, parent_id, kind, title, meta, created_at, updated_at
-              FROM refs
-             WHERE ref_id = ANY(%s) AND kind = 'todo' AND retired_at IS NULL
-               AND {secret_fence("refs", path="release_view")}
-            """,
-            (list(ref_ids),),
-        ).fetchall()
+        rows = todorow_identity.live_todo_records(
+            conn,
+            refs_visibility_sql=secret_fence("refs", path="release_view"),
+            ref_ids=list(ref_ids),
+        )
     return {
         int(r[0]): {
             "id": int(r[0]),
@@ -435,23 +433,13 @@ def _wait_asks(store: Store, key: str, rn: str) -> list[int]:
     another release's carry ask of the same unit is not this pass's)."""
     like = f"{_WAIT_TAG}:{key}"
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT r.ref_id FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t USING (tag_id)
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND {secret_fence("r", path="release_view")}
-               AND t.namespace = 'OPEN'
-               AND (t.value = %s OR t.value LIKE %s)
-               AND NOT EXISTS (
-                 SELECT 1 FROM ref_tags rs JOIN tags s USING (tag_id)
-                  WHERE rs.ref_id = r.ref_id AND s.namespace = 'STATUS'
-                    AND s.value = ANY(%s))
-             ORDER BY r.ref_id
-            """,
-            (like, f"{like}:carry:{rn}:%", sorted(_CLOSED)),
-        ).fetchall()
+        rows = todorow_queues.release_wait_asks(
+            conn,
+            r_visibility_sql=secret_fence("r", path="release_view"),
+            tag_pattern=like,
+            carry_pattern=f"{like}:carry:{rn}:%",
+            closed_statuses=sorted(_CLOSED),
+        )
     return [int(r[0]) for r in rows]
 
 

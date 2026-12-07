@@ -33,6 +33,12 @@ from precis.store._todo_sql import (  # noqa: F401  (re-export)
 )
 from precis.todo import TERMINAL_TODO_STATUSES, blocker_terminal_sql
 from precis.todo.guards import todo_root_sql
+from precis.todorows import activity as todorow_activity
+from precis.todorows import data as todorow_data
+from precis.todorows import queues as todorow_queues
+from precis.todorows import status as todorow_status
+from precis.todorows import tags as todorow_tags
+from precis.todorows import tree as todorow_tree
 from precis.utils import handle_registry
 from precis.utils.next_block import render_next_section
 from precis.utils.ref_miss import raise_ref_miss
@@ -135,17 +141,11 @@ def _status_of_many(store: Store, ref_ids: list[int]) -> dict[int, str]:
     if not ref_ids:
         return {}
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT rt.ref_id, t.value
-              FROM ref_tags rt
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE rt.ref_id = ANY(%s)
-               AND {secret_fence_for("rt.ref_id", path="todo_views")}
-               AND t.namespace = 'STATUS'
-            """,
-            (ref_ids,),
-        ).fetchall()
+        rows = todorow_status.statuses_of(
+            conn,
+            rt_ref_id_visibility_sql=secret_fence_for("rt.ref_id", path="todo_views"),
+            ref_ids=ref_ids,
+        )
     out = {int(r[0]): str(r[1]) for r in rows}
     for ref_id in ref_ids:
         out.setdefault(ref_id, "open")
@@ -179,29 +179,12 @@ def _ancestor_chain(store: Store, ref_id: int) -> list[dict[str, Any]]:
     :func:`_level_label`.
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            WITH RECURSIVE chain(ref_id, parent_id, title, depth) AS (
-                SELECT ref_id, parent_id, title, 0
-                  FROM refs WHERE ref_id = %s AND retired_at IS NULL
-                    AND {secret_fence("refs", path="todo_views")}
-                UNION ALL
-                SELECT r.ref_id, r.parent_id, r.title, c.depth + 1
-                  FROM refs r
-                  JOIN chain c ON r.ref_id = c.parent_id
-                 WHERE r.retired_at IS NULL
-                   AND {secret_fence("r", path="todo_views")}
-            )
-            SELECT c.ref_id, c.title, c.depth,
-                   COALESCE((rf.meta->>'rotation_root')::boolean, false),
-                   COALESCE((rf.meta->>'worker_mintable')::boolean, true),
-                   (rf.meta ? 'schedule')
-              FROM chain c
-              JOIN refs rf ON rf.ref_id = c.ref_id
-             ORDER BY c.depth DESC
-            """,
-            (ref_id,),
-        ).fetchall()
+        rows = todorow_tree.ancestors_with_facets(
+            conn,
+            refs_visibility_sql=secret_fence("refs", path="todo_views"),
+            r_visibility_sql=secret_fence("r", path="todo_views"),
+            ref_id=ref_id,
+        )
     return [
         {
             "id": int(r[0]),
@@ -224,42 +207,11 @@ def _picks_7d_by_strategic(store: Store) -> dict[int, int]:
     paused strategics so they don't sink the rotation.
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            WITH RECURSIVE
-              strat AS (
-                SELECT r.ref_id
-                  FROM refs r
-                 WHERE r.kind = 'todo'
-                   AND {secret_fence("r", path="todo_views")}
-                   AND r.retired_at IS NULL
-                   AND {todo_root_sql("r")}
-                   AND COALESCE((r.meta->>'rotation_root')::boolean, false)
-                   AND NOT EXISTS (
-                       SELECT 1 FROM ref_tags rt
-                         JOIN tags t ON t.tag_id = rt.tag_id
-                        WHERE rt.ref_id = r.ref_id
-                          AND t.namespace = 'STATUS'
-                          AND t.value = 'paused'
-                   )
-              ),
-              subtree AS (
-                SELECT s.ref_id AS ref_id, s.ref_id AS strategic_id FROM strat s
-                UNION ALL
-                SELECT r.ref_id, st.strategic_id
-                  FROM refs r
-                  JOIN subtree st ON r.parent_id = st.ref_id
-                 WHERE r.kind = 'todo' AND r.retired_at IS NULL
-                   AND {secret_fence("r", path="todo_views")}
-              )
-            SELECT st.strategic_id, count(e.event_id) AS picks_7d
-              FROM subtree st
-              LEFT JOIN ref_events e ON e.ref_id = st.ref_id
-                                    AND e.event = 'status:done'
-                                    AND e.ts >= now() - interval '7 days'
-             GROUP BY st.strategic_id
-            """,
-        ).fetchall()
+        rows = todorow_activity.strategic_picks_7d(
+            conn,
+            r_visibility_sql=secret_fence("r", path="todo_views"),
+            root_r_sql=todo_root_sql("r"),
+        )
     return {int(r[0]): int(r[1] or 0) for r in rows}
 
 
@@ -274,23 +226,11 @@ def render_roots(store: Store) -> Response:
     open leaf — same rule the doable view uses.
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT r.ref_id, r.title,
-                   (SELECT t.value FROM ref_tags rt
-                      JOIN tags t ON t.tag_id = rt.tag_id
-                     WHERE rt.ref_id = r.ref_id
-                       AND t.namespace = 'STATUS'
-                     LIMIT 1) AS status
-              FROM refs r
-             WHERE r.kind = 'todo'
-               AND r.retired_at IS NULL
-               AND {secret_fence("r", path="todo_views")}
-               AND {todo_root_sql("r")}
-               AND COALESCE((r.meta->>'rotation_root')::boolean, false)
-             ORDER BY r.ref_id
-            """,
-        ).fetchall()
+        rows = todorow_queues.strategic_roots(
+            conn,
+            r_visibility_sql=secret_fence("r", path="todo_views"),
+            root_r_sql=todo_root_sql("r"),
+        )
     if not rows:
         body = "no strategic todos yet"
         body += render_next_section(
@@ -398,51 +338,19 @@ def render_projects(store: Store) -> Response:
 
     precis_root = os.environ.get("PRECIS_ROOT", "")
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT r.ref_id, r.title,
-                   r.meta->'workspace'->>'path'    AS path,
-                   r.meta->'workspace'->>'format'  AS format,
-                   r.meta->'workspace'->>'brief'   AS brief
-              FROM refs r
-             WHERE r.kind = 'todo'
-               AND r.retired_at IS NULL
-               AND {secret_fence("r", path="todo_views")}
-               AND r.meta->'workspace'->>'path' IS NOT NULL
-               AND (
-                   r.parent_id IS NULL
-                   OR (SELECT p.meta->'workspace'->>'path' FROM refs p
-                         WHERE p.ref_id = r.parent_id AND {secret_fence("p", path="todo_views")})
-                      IS DISTINCT FROM r.meta->'workspace'->>'path'
-               )
-             ORDER BY r.ref_id
-            """,
-        ).fetchall()
+        rows = todorow_data.workspace_roots(
+            conn,
+            r_visibility_sql=secret_fence("r", path="todo_views"),
+            p_visibility_sql=secret_fence("p", path="todo_views"),
+        )
         projects: list[dict[str, Any]] = []
         for ref_id, title, path, fmt, brief in rows:
             ref_id = int(ref_id)
-            open_count_row = conn.execute(
-                f"""
-                WITH RECURSIVE sub(ref_id) AS (
-                    SELECT %s::bigint
-                    UNION ALL
-                    SELECT c.ref_id FROM refs c
-                      JOIN sub ON c.parent_id = sub.ref_id
-                     WHERE c.retired_at IS NULL
-                       AND {secret_fence("c", path="todo_views")}
-                )
-                SELECT count(*)
-                  FROM sub s
-                  JOIN refs r ON r.ref_id = s.ref_id AND r.kind = 'todo'
-                 WHERE NOT EXISTS (
-                    SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                     WHERE rt.ref_id = s.ref_id
-                       AND t.namespace = 'STATUS'
-                       AND t.value IN ('done', 'won''t-do')
-                 )
-                """,
-                (ref_id,),
-            ).fetchone()
+            open_count_row = todorow_tree.open_subtree_count(
+                conn,
+                c_visibility_sql=secret_fence("c", path="todo_views"),
+                ref_id=ref_id,
+            )
             assert open_count_row is not None  # count(*) always returns one row
             open_count = open_count_row[0]
             projects.append(
@@ -547,24 +455,9 @@ def _watches_panel_rows(store: Store) -> list[dict[str, Any]]:
       fired
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT r.ref_id, r.title,
-                   COALESCE(r.meta->'schedule'->>'cron',
-                            'at:' || (r.meta->'schedule'->>'at')) AS cron,
-                   r.meta->'deliver'->>'target' AS deliver,
-                   (SELECT max(e.ts)::text FROM ref_events e
-                     WHERE e.ref_id = r.ref_id
-                       AND e.source = 'schedule'
-                       AND e.event IN ('spawn', 'deliver')) AS last_tick
-              FROM refs r
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND {secret_fence("r", path="todo_views")}
-               AND (r.meta ? 'schedule')
-               AND (r.meta->>'builtin') IS NULL
-             ORDER BY r.ref_id
-            """,
-        ).fetchall()
+        rows = todorow_data.scheduled_records(
+            conn, r_visibility_sql=secret_fence("r", path="todo_views")
+        )
     return [
         {
             "id": int(r[0]),
@@ -580,51 +473,12 @@ def _watches_panel_rows(store: Store) -> list[dict[str, Any]]:
 def _active_strategic_ids(store: Store) -> list[int]:
     """Strategic roots that have at least one open leaf (= eligible for picks)."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            WITH RECURSIVE
-              strat AS (
-                SELECT r.ref_id
-                  FROM refs r
-                 WHERE r.kind = 'todo' AND r.retired_at IS NULL
-                   AND {secret_fence("r", path="todo_views")}
-                   AND {todo_root_sql("r")}
-                   AND COALESCE((r.meta->>'rotation_root')::boolean, false)
-                   AND NOT EXISTS (
-                       SELECT 1 FROM ref_tags rt
-                         JOIN tags t ON t.tag_id = rt.tag_id
-                        WHERE rt.ref_id = r.ref_id
-                          AND t.namespace = 'STATUS'
-                          AND t.value = 'paused'
-                   )
-              ),
-              subtree AS (
-                SELECT s.ref_id AS ref_id, s.ref_id AS strategic_id FROM strat s
-                UNION ALL
-                SELECT r.ref_id, st.strategic_id
-                  FROM refs r
-                  JOIN subtree st ON r.parent_id = st.ref_id
-                 WHERE r.kind = 'todo' AND r.retired_at IS NULL
-                   AND {secret_fence("r", path="todo_views")}
-              )
-            SELECT DISTINCT st.strategic_id
-              FROM subtree st
-              JOIN refs r ON r.ref_id = st.ref_id
-             WHERE NOT EXISTS (
-                 SELECT 1 FROM refs c
-                  WHERE c.parent_id = r.ref_id
-                    AND c.retired_at IS NULL
-                    AND {secret_fence("c", path="todo_views")}
-             )
-               AND NOT EXISTS (
-                 SELECT 1 FROM ref_tags rt
-                   JOIN tags t ON t.tag_id = rt.tag_id
-                  WHERE rt.ref_id = r.ref_id
-                    AND t.namespace = 'STATUS'
-                    AND t.value IN ('done', 'won''t-do')
-             )
-            """,
-        ).fetchall()
+        rows = todorow_tree.strategic_roots_with_open_leaves(
+            conn,
+            r_visibility_sql=secret_fence("r", path="todo_views"),
+            root_r_sql=todo_root_sql("r"),
+            c_visibility_sql=secret_fence("c", path="todo_views"),
+        )
     return [int(r[0]) for r in rows]
 
 
@@ -639,69 +493,14 @@ def render_strategic(store: Store) -> Response:
     that tactical's subtree. ``open`` = status not in (done, won't-do).
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            WITH RECURSIVE
-              tac AS (
-                SELECT t.ref_id AS tactical_id, t.title AS tactical_title,
-                       t.parent_id AS strategic_id
-                  FROM refs t
-                 WHERE t.kind = 'todo' AND t.retired_at IS NULL
-                   AND {secret_fence("t", path="todo_views")}
-                   AND EXISTS (
-                       SELECT 1 FROM refs s
-                        WHERE s.ref_id = t.parent_id
-                          AND s.kind = 'todo' AND s.retired_at IS NULL
-                          AND {secret_fence("s", path="todo_views")}
-                          AND {todo_root_sql("s")}
-                          AND COALESCE((s.meta->>'rotation_root')::boolean, false)
-                   )
-              ),
-              tac_subtree AS (
-                SELECT tac.tactical_id, tac.tactical_id AS desc_id FROM tac
-                UNION ALL
-                SELECT ts.tactical_id, r.ref_id
-                  FROM tac_subtree ts
-                  JOIN refs r ON r.parent_id = ts.desc_id
-                 WHERE r.kind = 'todo' AND r.retired_at IS NULL
-                   AND {secret_fence("r", path="todo_views")}
-              ),
-              leaves AS (
-                SELECT ts.tactical_id, ts.desc_id AS leaf_id,
-                       COALESCE(
-                         (SELECT t.value FROM ref_tags rt
-                            JOIN tags t ON t.tag_id = rt.tag_id
-                           WHERE rt.ref_id = ts.desc_id
-                             AND t.namespace = 'STATUS'
-                           LIMIT 1),
-                         'open'
-                       ) AS status
-                  FROM tac_subtree ts
-                 WHERE NOT EXISTS (
-                     SELECT 1 FROM refs c
-                      WHERE c.parent_id = ts.desc_id
-                        AND c.kind = 'todo'
-                        AND c.retired_at IS NULL
-                        AND {secret_fence("c", path="todo_views")}
-                 )
-              )
-            SELECT s.ref_id AS strategic_id, s.title AS strategic_title,
-                   tac.tactical_id, tac.tactical_title,
-                   COUNT(l.leaf_id) FILTER (
-                       WHERE l.status NOT IN ('done', 'won''t-do')
-                   ) AS open_count,
-                   COUNT(l.leaf_id) AS total_count
-              FROM refs s
-              LEFT JOIN tac ON tac.strategic_id = s.ref_id
-              LEFT JOIN leaves l ON l.tactical_id = tac.tactical_id
-             WHERE s.kind = 'todo' AND s.retired_at IS NULL
-               AND {secret_fence("s", path="todo_views")}
-               AND {todo_root_sql("s")}
-               AND COALESCE((s.meta->>'rotation_root')::boolean, false)
-             GROUP BY s.ref_id, s.title, tac.tactical_id, tac.tactical_title
-             ORDER BY s.ref_id, tac.tactical_id NULLS FIRST
-            """,
-        ).fetchall()
+        rows = todorow_tree.tactical_leaf_counts(
+            conn,
+            t_visibility_sql=secret_fence("t", path="todo_views"),
+            s_visibility_sql=secret_fence("s", path="todo_views"),
+            root_s_sql=todo_root_sql("s"),
+            r_visibility_sql=secret_fence("r", path="todo_views"),
+            c_visibility_sql=secret_fence("c", path="todo_views"),
+        )
     if not rows:
         return Response(body="no strategic todos yet")
     lines = ["# strategic + tactical layer"]
@@ -831,16 +630,11 @@ def _all_open_tags(store: Store, ref_ids: list[int]) -> dict[int, list[str]]:
     if not ref_ids:
         return {}
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT rt.ref_id, t.value
-              FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE rt.ref_id = ANY(%s)
-               AND {secret_fence_for("rt.ref_id", path="todo_views")}
-               AND t.namespace = 'OPEN'
-            """,
-            (ref_ids,),
-        ).fetchall()
+        rows = todorow_tags.open_tags_of(
+            conn,
+            rt_ref_id_visibility_sql=secret_fence_for("rt.ref_id", path="todo_views"),
+            ref_ids=ref_ids,
+        )
     out: dict[int, list[str]] = {}
     for ref_id, value in rows:
         out.setdefault(int(ref_id), []).append(str(value))
@@ -948,25 +742,11 @@ def render_scratch(store: Store, ref_id: int) -> Response:
 
     owner_tag = f"scratch-for:{_h(ref_id)}"
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT r.ref_id, r.title
-              FROM refs r
-             WHERE r.kind = 'memory'
-               AND r.retired_at IS NULL
-               AND {secret_fence("r", path="todo_views")}
-               AND EXISTS (
-                   SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                    WHERE rt.ref_id = r.ref_id
-                      AND t.namespace = 'SPACE' AND t.value = 'scratch')
-               AND EXISTS (
-                   SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                    WHERE rt.ref_id = r.ref_id
-                      AND t.namespace = 'OPEN' AND t.value = %s)
-             ORDER BY r.ref_id
-            """,
-            (owner_tag,),
-        ).fetchall()
+        rows = todorow_queues.scratch_owned_by(
+            conn,
+            r_visibility_sql=secret_fence("r", path="todo_views"),
+            owner_tag=owner_tag,
+        )
     owner = _h(ref_id)
     if not rows:
         body = f"{owner} owns no scratch"
@@ -1115,17 +895,8 @@ def _doable_rows(
         # A resolved-but-empty list stays scoped: ANY('{}') matches no
         # row, never degrades to an unscoped list.
         under_ids = [under] if isinstance(under, int) else [int(u) for u in under]
-        under_clause = (
-            "AND EXISTS ("
-            "  WITH RECURSIVE up(ref_id, parent_id) AS ("
-            "    SELECT ref_id, parent_id FROM refs WHERE ref_id = r.ref_id"
-            "    UNION ALL"
-            "    SELECT p.ref_id, p.parent_id FROM refs p"
-            "      JOIN up ON p.ref_id = up.parent_id"
-            f"    WHERE {secret_fence('p', path='todo_views')}"
-            "  )"
-            "  SELECT 1 FROM up WHERE ref_id = ANY(%s)"
-            ")"
+        under_clause = todorow_tree.subtree_membership_sql(
+            p_visibility_sql=secret_fence("p", path="todo_views")
         )
         under_params = (under_ids,)
     # gr568264: the caller's tags= applies to the leaf itself — a leaf
@@ -1133,125 +904,26 @@ def _doable_rows(
     tag_fragment, tag_params = build_tag_filter(tags, ref_alias="r")
     tag_clause = f"AND {tag_fragment}" if tag_fragment else ""
     exclusion_clause = _doable_exclusion_clause()
-    sql = f"""
-        WITH RECURSIVE
-          strat AS (
-            SELECT r.ref_id
-              FROM refs r
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND {secret_fence("r", path="todo_views")}
-               AND {todo_root_sql("r")}
-               AND COALESCE((r.meta->>'rotation_root')::boolean, false)
-          ),
-          subtree AS (
-            SELECT s.ref_id AS ref_id, s.ref_id AS strategic_id FROM strat s
-            UNION ALL
-            SELECT r.ref_id, st.strategic_id
-              FROM refs r JOIN subtree st ON r.parent_id = st.ref_id
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND {secret_fence("r", path="todo_views")}
-          ),
-          picks AS (
-            SELECT st.strategic_id, count(e.event_id) AS picks_7d
-              FROM subtree st
-              LEFT JOIN ref_events e ON e.ref_id = st.ref_id
-                                    AND e.event = 'status:done'
-                                    AND e.ts >= now() - interval '7 days'
-             GROUP BY st.strategic_id
-          ),
-          ancestry_paused AS (
-            -- ref_ids whose ancestor chain contains a paused branch.
-            SELECT DISTINCT r.ref_id
-              FROM refs r
-             WHERE {secret_fence("r", path="todo_views")}
-               AND EXISTS (
-                 WITH RECURSIVE up(ref_id, parent_id) AS (
-                     SELECT ref_id, parent_id FROM refs WHERE ref_id = r.ref_id
-                     UNION ALL
-                     SELECT p.ref_id, p.parent_id FROM refs p
-                       JOIN up ON p.ref_id = up.parent_id
-                      WHERE {secret_fence("p", path="todo_views")}
-                 )
-                 SELECT 1 FROM up u
-                   JOIN ref_tags rt ON rt.ref_id = u.ref_id
-                   JOIN tags t ON t.tag_id = rt.tag_id
-                  WHERE t.namespace = 'STATUS' AND t.value = 'paused'
-             )
-          ),
-          sv(strategic_id, w) AS (
-            -- quest striving weight per strategic root (slice 2 reweighting).
-            SELECT s, w FROM unnest(%s::bigint[], %s::float8[]) AS x(s, w)
-          )
-        SELECT
-          r.ref_id, r.title, COALESCE(st.strategic_id, 0) AS strategic_id,
-          COALESCE(p.picks_7d, 0) AS picks_7d,
-          COALESCE(r.prio, 5) AS prio
-          FROM refs r
-          LEFT JOIN subtree st ON st.ref_id = r.ref_id
-          LEFT JOIN picks p ON p.strategic_id = st.strategic_id
-          LEFT JOIN sv ON sv.strategic_id = st.strategic_id
-         WHERE r.kind = 'todo' AND r.retired_at IS NULL
-           AND {secret_fence("r", path="todo_views")}
-           AND COALESCE(
-                 (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                   WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                 'open'
-               ) IN ('open', 'doing')
-           AND NOT EXISTS (
-               SELECT 1 FROM refs c WHERE c.parent_id = r.ref_id
-                                      AND c.retired_at IS NULL
-                                      AND {secret_fence("c", path="todo_views")}
-           )
-           AND NOT EXISTS (
-               SELECT 1 FROM links l JOIN refs b ON b.ref_id = l.dst_ref_id
-                WHERE l.src_ref_id = r.ref_id
-                  AND l.relation = 'blocked-by'
-                  AND b.retired_at IS NULL
-                  AND {secret_fence("b", path="todo_views")}
-                  AND COALESCE(
-                        (SELECT t.value FROM ref_tags rt2 JOIN tags t ON t.tag_id = rt2.tag_id
-                          WHERE rt2.ref_id = b.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                        'open'
-                      ) NOT IN {blocker_terminal_sql()}
-           )
-           AND NOT EXISTS (
-               -- ``_DOABLE_EXCLUSION_TAGS`` registry: every "robot
-               -- stay away" reason in one place — waiting-for / ask-
-               -- user / child-failed (Slice 5 bubble) / halt (explicit
-               -- owner-applied marker). Adding a new exclusion form
-               -- means appending to the registry above, no SQL edits
-               -- needed here or in dispatch.
-               SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                WHERE rt.ref_id = r.ref_id
-                  AND t.namespace = 'OPEN'
-                  AND {exclusion_clause}
-           )
-           AND NOT EXISTS (
-               SELECT 1 FROM ancestry_paused ap WHERE ap.ref_id = r.ref_id
-           )
-           -- Rotation fence (retire-dossier): a quest's direction todos
-           -- are its attempt tree, not work — never doable.
-           AND NOT {direction_todo_sql("r")}
-           -- Slice 4: the recurring umbrella itself (``meta.schedule``
-           -- set) is a folder, not an action; its spawned children are
-           -- normal worker-mintable subtasks (no ``meta.schedule`` of
-           -- their own) and pass through untouched.
-           AND NOT (r.meta ? 'schedule')
-           -- Plan control nodes (gate / loop / generator / phase) are the
-           -- tick's to evaluate, never a leaf to work (gr559623).
-           AND NOT {plan_control_node_sql("r")}
-           {under_clause}
-           {tag_clause}
-         ORDER BY prio ASC,
-                  ((picks_7d + 1) / (1 + COALESCE(sv.w, 0))) ASC,
-                  r.ref_id ASC
-         LIMIT %s
-    """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            sql,
-            (weight_sids, weight_vals) + under_params + tuple(tag_params) + (limit,),
-        ).fetchall()
+        rows = todorow_queues.doable_leaves(
+            conn,
+            r_visibility_sql=secret_fence("r", path="todo_views"),
+            root_r_sql=todo_root_sql("r"),
+            p_visibility_sql=secret_fence("p", path="todo_views"),
+            c_visibility_sql=secret_fence("c", path="todo_views"),
+            b_visibility_sql=secret_fence("b", path="todo_views"),
+            blocker_terminal_sql=blocker_terminal_sql(),
+            exclusion_clause_sql=exclusion_clause,
+            direction_sql=direction_todo_sql("r"),
+            control_node_sql=plan_control_node_sql("r"),
+            under_clause_sql=under_clause,
+            tag_clause_sql=tag_clause,
+            weight_sids=weight_sids,
+            weight_vals=weight_vals,
+            under_params=under_params,
+            tag_params=tuple(tag_params),
+            limit=limit,
+        )
     return [{"id": int(r[0]), "title": r[1]} for r in rows]
 
 
@@ -1283,49 +955,13 @@ def _doable_counters(store: Store) -> dict[str, int]:
     fence (retire-dossier) keeps a quest's direction todos out of every
     count — they are the attempt tree, not work."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            f"""
-            SELECT
-              count(*) FILTER (
-                WHERE COALESCE(
-                  (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                    WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                  'open'
-                ) IN ('open', 'doing')
-              ) AS open,
-              count(*) FILTER (
-                WHERE EXISTS (
-                  SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                   WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
-                     AND t.value LIKE 'waiting-for:%%'
-                ) AND NOT EXISTS (
-                  SELECT 1 FROM ref_tags st JOIN tags s ON s.tag_id = st.tag_id
-                   WHERE st.ref_id = r.ref_id AND s.namespace = 'STATUS'
-                     AND s.value = ANY(%s)
-                )
-              ) AS waiting,
-              count(*) FILTER (
-                WHERE EXISTS (
-                  SELECT 1 FROM links l JOIN refs b ON b.ref_id = l.dst_ref_id
-                   WHERE l.src_ref_id = r.ref_id AND l.relation = 'blocked-by'
-                     AND b.retired_at IS NULL
-                     AND {secret_fence("b", path="todo_views")}
-                )
-              ) AS blocked,
-              count(*) FILTER (
-                WHERE EXISTS (
-                  SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                   WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
-                     AND (t.value = 'ask-user' OR t.value LIKE 'ask-user:%%')
-                )
-              ) AS asking
-              FROM refs r
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND {secret_fence("r", path="todo_views")}
-               AND NOT {direction_todo_sql("r")}
-            """,
-            (sorted(TERMINAL_TODO_STATUSES),),
-        ).fetchone()
+        row = todorow_activity.todo_queue_counts(
+            conn,
+            b_visibility_sql=secret_fence("b", path="todo_views"),
+            r_visibility_sql=secret_fence("r", path="todo_views"),
+            direction_sql=direction_todo_sql("r"),
+            terminal_statuses=sorted(TERMINAL_TODO_STATUSES),
+        )
     if row is None:
         return {"open": 0, "waiting": 0, "blocked": 0, "asking": 0}
     return {
@@ -1414,10 +1050,7 @@ def render_status_flat(
         "r.retired_at IS NULL",
         secret_fence("r", path="todo_views"),
         f"NOT {direction_todo_sql('r')}",
-        "COALESCE("
-        "(SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id"
-        " WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),"
-        " 'open') = ANY(%s)",
+        todorow_status.status_matches_sql(),
     ]
     params: list[Any] = [sorted(statuses)]
     tag_frag, tag_params = build_tag_filter(tags, ref_alias="r")
@@ -1428,22 +1061,9 @@ def render_status_flat(
     clauses.extend(q_clauses)
     params.extend(q_params)
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT r.ref_id,
-                   COALESCE(
-                     (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                       WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                     'open'
-                   ) AS status,
-                   r.title
-              FROM refs r
-             WHERE {" AND ".join(clauses)}
-             ORDER BY r.ref_id DESC
-             LIMIT %s
-            """,
-            (*params, limit),
-        ).fetchall()
+        rows = todorow_queues.todos_matching_status(
+            conn, where_sql=" AND ".join(clauses), filter_params=params, limit=limit
+        )
     note = _filter_note(tags, q)
     if not rows:
         body = f"no todos with status in {sorted(statuses)}{note}"
@@ -1509,12 +1129,7 @@ def render_flat(
         clauses.append("r.ref_id = ANY(%s)")
         params.append(include_ref_ids)
     if not _status_pinned(tags):
-        clauses.append(
-            "COALESCE("
-            "(SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id"
-            " WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),"
-            " 'open') <> ALL(%s)"
-        )
+        clauses.append(todorow_status.status_excludes_sql())
         params.append(sorted(views_terminal()))
     tag_frag, tag_params = build_tag_filter(tags, ref_alias="r")
     if tag_frag:
@@ -1524,22 +1139,15 @@ def render_flat(
     clauses.extend(q_clauses)
     params.extend(q_params)
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT r.ref_id,
-                   COALESCE(
-                     (SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                       WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' LIMIT 1),
-                     'open'
-                   ) AS status,
-                   CASE WHEN {secret_fence_for("r.parent_id", path="todo_views")} THEN r.parent_id END, r.title
-              FROM refs r
-             WHERE {" AND ".join(clauses)}
-             ORDER BY r.ref_id DESC
-             LIMIT %s
-            """,
-            (*params, limit),
-        ).fetchall()
+        rows = todorow_queues.todos_matching_filters(
+            conn,
+            r_parent_id_visibility_sql=secret_fence_for(
+                "r.parent_id", path="todo_views"
+            ),
+            where_sql=" AND ".join(clauses),
+            filter_params=params,
+            limit=limit,
+        )
     note = _filter_note(tags, q)
     if not rows:
         return Response(body=f"no live todos{note}")
@@ -1575,28 +1183,11 @@ def render_waiting(store: Store) -> Response:
     done/won't-do/auto-timeout row keeps its tag as history, but listing it
     buried the 40 live asks in Reto's queue under 211 closed ones."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT r.ref_id, r.title,
-                   array_agg(t.value) AS waits
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND {secret_fence("r", path="todo_views")}
-               AND t.namespace = 'OPEN'
-               AND t.value LIKE 'waiting-for:%%'
-               AND NOT EXISTS (
-                 SELECT 1 FROM ref_tags st JOIN tags s ON s.tag_id = st.tag_id
-                  WHERE st.ref_id = r.ref_id AND s.namespace = 'STATUS'
-                    AND s.value = ANY(%s)
-               )
-             GROUP BY r.ref_id, r.title
-             ORDER BY r.ref_id DESC
-             LIMIT 50
-            """,
-            (sorted(TERMINAL_TODO_STATUSES),),
-        ).fetchall()
+        rows = todorow_queues.todos_waiting_on(
+            conn,
+            r_visibility_sql=secret_fence("r", path="todo_views"),
+            terminal_statuses=sorted(TERMINAL_TODO_STATUSES),
+        )
     if not rows:
         return Response(body="no waiting-for leaves")
     lines = [f"# {len(rows)} waiting"]
@@ -1624,65 +1215,12 @@ def render_blocked(store: Store) -> Response:
     target (todo or gripe) renders here, named by the blocker handle.
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT r.ref_id, r.kind, r.title,
-                   array_agg(l.dst_ref_id ORDER BY l.dst_ref_id)
-                       FILTER (WHERE l.dst_ref_id IS NOT NULL) AS blockers,
-                   array_agg(b.kind ORDER BY l.dst_ref_id)
-                       FILTER (WHERE l.dst_ref_id IS NOT NULL) AS blocker_kinds
-              FROM refs r
-              LEFT JOIN links l
-                     ON l.src_ref_id = r.ref_id AND l.relation = 'blocked-by'
-                    AND EXISTS (
-                        SELECT 1 FROM refs b
-                         WHERE b.ref_id = l.dst_ref_id
-                           AND b.retired_at IS NULL
-                           AND {secret_fence("b", path="todo_views")}
-                           AND COALESCE(
-                                 (SELECT t.value FROM ref_tags rt
-                                    JOIN tags t ON t.tag_id = rt.tag_id
-                                   WHERE rt.ref_id = b.ref_id
-                                     AND t.namespace = 'STATUS' LIMIT 1),
-                                 'open'
-                               ) NOT IN {blocker_terminal_sql()}
-                    )
-              LEFT JOIN refs b ON b.ref_id = l.dst_ref_id
-             WHERE r.kind IN ('todo', 'gripe') AND r.retired_at IS NULL
-               AND {secret_fence("r", path="todo_views")}
-               -- Defensive parity with render_ask_user: a terminal leaf
-               -- can't normally also be STATUS:blocked (closed-prefix
-               -- replace), but a direct-SQL backfill could violate that —
-               -- keep finished leaves out of the triage view regardless.
-               -- Terminal vocabularies differ per kind (gr520237).
-               AND CASE WHEN r.kind = 'gripe' THEN
-                     COALESCE(
-                       (SELECT t2.value FROM ref_tags rt2
-                          JOIN tags t2 ON t2.tag_id = rt2.tag_id
-                         WHERE rt2.ref_id = r.ref_id
-                           AND t2.namespace = 'STATUS' LIMIT 1),
-                       'open'
-                     ) NOT IN ('done', 'wontfix')
-                   ELSE
-                     COALESCE(
-                       (SELECT t2.value FROM ref_tags rt2
-                          JOIN tags t2 ON t2.tag_id = rt2.tag_id
-                         WHERE rt2.ref_id = r.ref_id
-                           AND t2.namespace = 'STATUS' LIMIT 1),
-                       'open'
-                     ) NOT IN ('done', 'won''t-do')
-                   END
-             GROUP BY r.ref_id, r.kind, r.title
-            HAVING count(l.dst_ref_id) > 0
-                OR (r.kind = 'todo' AND EXISTS (
-                    SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                     WHERE rt.ref_id = r.ref_id
-                       AND t.namespace = 'STATUS' AND t.value = 'blocked'
-                ))
-             ORDER BY r.ref_id DESC
-             LIMIT 50
-            """,
-        ).fetchall()
+        rows = todorow_queues.blocked_records(
+            conn,
+            b_visibility_sql=secret_fence("b", path="todo_views"),
+            blocker_terminal_sql=blocker_terminal_sql(),
+            r_visibility_sql=secret_fence("r", path="todo_views"),
+        )
     if not rows:
         return Response(body="no blocked leaves")
     lines = [f"# {len(rows)} blocked"]
@@ -1715,25 +1253,9 @@ def render_ask_user(store: Store) -> Response:
     the preamble as a "Pending asks" block (slice 2).
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT DISTINCT r.ref_id, r.title, r.created_at
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND {secret_fence("r", path="todo_views")}
-               AND t.namespace = 'OPEN'
-               AND (t.value = 'ask-user' OR t.value LIKE 'ask-user:%%')
-               AND COALESCE(
-                     (SELECT t2.value FROM ref_tags rt2 JOIN tags t2 ON t2.tag_id = rt2.tag_id
-                       WHERE rt2.ref_id = r.ref_id AND t2.namespace = 'STATUS' LIMIT 1),
-                     'open'
-                   ) NOT IN ('done', 'won''t-do')
-             ORDER BY r.created_at DESC
-             LIMIT 50
-            """,
-        ).fetchall()
+        rows = todorow_queues.open_user_asks(
+            conn, r_visibility_sql=secret_fence("r", path="todo_views")
+        )
     if not rows:
         return Response(body="no pending asks")
     lines = [f"# {len(rows)} pending ask{'' if len(rows) == 1 else 's'}"]
@@ -1774,23 +1296,14 @@ def _sig_gripes_for(store: Store, ref_ids: list[int]) -> dict[int, int]:
     if not ref_ids:
         return {}
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT l.src_ref_id, l.dst_ref_id
-              FROM links l
-              JOIN refs g ON g.ref_id = l.dst_ref_id AND g.kind = 'gripe'
-             WHERE l.src_ref_id = ANY(%s) AND l.relation = 'related-to'
-               AND {secret_fence_for("l.src_ref_id", path="todo_views")}
-               AND g.retired_at IS NULL
-               AND {secret_fence("g", path="todo_views")}
-               AND EXISTS (SELECT 1 FROM ref_tags rt
-                             JOIN tags t ON t.tag_id = rt.tag_id
-                            WHERE rt.ref_id = g.ref_id AND t.namespace = 'OPEN'
-                              AND t.value LIKE 'rescue-sig:%%')
-             ORDER BY l.dst_ref_id
-            """,
-            (ref_ids,),
-        ).fetchall()
+        rows = todorow_tree.rescue_signal_gripes(
+            conn,
+            l_src_ref_id_visibility_sql=secret_fence_for(
+                "l.src_ref_id", path="todo_views"
+            ),
+            g_visibility_sql=secret_fence("g", path="todo_views"),
+            ref_ids=ref_ids,
+        )
     out: dict[int, int] = {}
     for src, dst in rows:
         out.setdefault(int(src), int(dst))
@@ -1803,27 +1316,11 @@ def _rescue_rows(store: Store) -> list[dict[str, Any]]:
     linked signature gripe for a todo (``None`` for a gripe — it is its
     own signature gripe, and for a plan root, which is never linked)."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT r.ref_id, r.kind, r.title, min(t.value) AS rescue_tag
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind IN ('todo', 'gripe') AND r.retired_at IS NULL
-               AND {secret_fence("r", path="todo_views")}
-               AND t.namespace = 'OPEN' AND t.value LIKE 'rescue:%%'
-               AND COALESCE(
-                     (SELECT s.value FROM ref_tags rs
-                        JOIN tags s ON s.tag_id = rs.tag_id
-                       WHERE rs.ref_id = r.ref_id AND s.namespace = 'STATUS'
-                       LIMIT 1),
-                     'open'
-                   ) <> ALL(%s)
-             GROUP BY r.ref_id, r.kind, r.title
-             ORDER BY rescue_tag, r.ref_id
-            """,
-            (list(_RESCUE_TERMINAL),),
-        ).fetchall()
+        rows = todorow_queues.rescue_records(
+            conn,
+            r_visibility_sql=secret_fence("r", path="todo_views"),
+            terminal_statuses=list(_RESCUE_TERMINAL),
+        )
     out: list[dict[str, Any]] = [
         {
             "id": int(ref_id),
@@ -2058,25 +1555,9 @@ def _attention_ask_user(store: Store) -> list[dict[str, Any]]:
     ``render_ask_user`` already knows how to fetch.
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT DISTINCT r.ref_id, r.title, r.created_at
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND {secret_fence("r", path="todo_views")}
-               AND t.namespace = 'OPEN'
-               AND (t.value = 'ask-user' OR t.value LIKE 'ask-user:%%')
-               AND COALESCE(
-                     (SELECT t2.value FROM ref_tags rt2 JOIN tags t2 ON t2.tag_id = rt2.tag_id
-                       WHERE rt2.ref_id = r.ref_id AND t2.namespace = 'STATUS' LIMIT 1),
-                     'open'
-                   ) NOT IN ('done', 'won''t-do')
-             ORDER BY r.created_at DESC
-             LIMIT 50
-            """,
-        ).fetchall()
+        rows = todorow_queues.recent_user_asks(
+            conn, r_visibility_sql=secret_fence("r", path="todo_views")
+        )
     return [{"id": int(r[0]), "title": r[1], "created_at": r[2]} for r in rows]
 
 
@@ -2096,27 +1577,9 @@ def _attention_halted(store: Store) -> list[dict[str, Any]]:
     separate ``get()`` to discover.
     """
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT r.ref_id, r.title, r.created_at, r.meta->>'budget_usd',
-                   array_agg(t.value ORDER BY t.value) AS halt_tags
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND {secret_fence("r", path="todo_views")}
-               AND t.namespace = 'OPEN'
-               AND (t.value = 'halt' OR t.value LIKE 'halt:%%')
-               AND COALESCE(
-                     (SELECT t2.value FROM ref_tags rt2 JOIN tags t2 ON t2.tag_id = rt2.tag_id
-                       WHERE rt2.ref_id = r.ref_id AND t2.namespace = 'STATUS' LIMIT 1),
-                     'open'
-                   ) NOT IN ('done', 'won''t-do')
-             GROUP BY r.ref_id, r.title, r.created_at, r.meta
-             ORDER BY r.created_at DESC
-             LIMIT 50
-            """,
-        ).fetchall()
+        rows = todorow_queues.halted_todos(
+            conn, r_visibility_sql=secret_fence("r", path="todo_views")
+        )
     out: list[dict[str, Any]] = []
     for ref_id, title, created_at, budget_usd_raw, halt_tags in rows:
         reasons: list[str] = []

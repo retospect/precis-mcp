@@ -38,6 +38,7 @@ from precis.mcpd.verbcall import render_verb
 from precis.store._secret_scope import secret_fence, secret_fence_for
 from precis.todo import views
 from precis.todo.blocked import open_blocked_by
+from precis.todorows import activity as todorow_activity
 from precis.utils import handle_registry
 
 if TYPE_CHECKING:
@@ -402,50 +403,16 @@ def stale_holds(
     per_page = max(1, min(per_page, HOLD_PAGE_MAX))
     off = (page - 1) * per_page if offset is None else max(0, offset)
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT r.ref_id, r.title, rt.created_at,
-                   COALESCE(
-                     (SELECT e.payload->>'set_by' FROM ref_events e
-                       WHERE e.ref_id = r.ref_id AND e.event = %s
-                         AND e.ts >= rt.created_at
-                       ORDER BY e.event_id DESC LIMIT 1),
-                     rt.principal, rt.set_by) AS set_by,
-                   (SELECT e.payload->>'reason' FROM ref_events e
-                     WHERE e.ref_id = r.ref_id AND e.event = %s
-                       AND e.ts >= rt.created_at
-                     ORDER BY e.event_id DESC LIMIT 1),
-                   (SELECT NULLIF(e.payload->>'review_by', '')
-                     FROM ref_events e
-                     WHERE e.ref_id = r.ref_id AND e.event = %s
-                       AND e.ts >= rt.created_at
-                     ORDER BY e.event_id DESC LIMIT 1),
-                   count(*) OVER () AS total
-            FROM refs r
-            JOIN ref_tags rt ON rt.ref_id = r.ref_id
-            JOIN tags t ON t.tag_id = rt.tag_id
-            WHERE r.kind = 'gripe' AND r.retired_at IS NULL
-              AND {secret_fence("r", path="stale_holds")}
-              AND t.namespace = 'OPEN' AND t.value = %s
-              AND rt.created_at < now() - make_interval(days => %s)
-              AND NOT EXISTS (
-                SELECT 1 FROM ref_tags x JOIN tags xt ON xt.tag_id = x.tag_id
-                WHERE x.ref_id = r.ref_id
-                  AND xt.namespace || ':' || xt.value = ANY(%s))
-            ORDER BY rt.created_at, r.ref_id
-            LIMIT %s OFFSET %s
-            """,
-            (
-                HOLD_EVENT,
-                HOLD_EVENT,
-                HOLD_EVENT,
-                HOLD_TAG,
-                HOLD_REVIEW_DAYS,
-                terminal,
-                per_page,
-                off,
-            ),
-        ).fetchall()
+        rows = todorow_activity.stale_gripe_holds(
+            conn,
+            r_visibility_sql=secret_fence("r", path="stale_holds"),
+            hold_event=HOLD_EVENT,
+            hold_tag=HOLD_TAG,
+            review_days=HOLD_REVIEW_DAYS,
+            terminal_tags=terminal,
+            limit=per_page,
+            offset=off,
+        )
     return HoldBlock(
         rows=tuple(
             HoldRow(

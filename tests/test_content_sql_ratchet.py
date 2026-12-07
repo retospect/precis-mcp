@@ -73,6 +73,8 @@ SOURCE_EXEMPT = (
     "src/precis/docstore/",
     "src/precis/jobrun/",
     "src/precis/testing/",
+    # The factory's statements on today's content tables, by what they answer.
+    "src/precis/todorows/",
     # The job reads served from today's job rows; removed when jobs move.
     "src/precis/jobrows/names.py",
 )

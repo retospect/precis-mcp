@@ -297,14 +297,8 @@
       "src/precis/taproot/seniority.py": 12,
       "src/precis/taproot/slice_refine_eval.py": 2,
       "src/precis/taproot/verify_edges.py": 6,
-      "src/precis/todo/asks_view.py": 8,
-      "src/precis/todo/blocked.py": 4,
-      "src/precis/todo/guards.py": 16,
-      "src/precis/todo/release_view.py": 2,
-      "src/precis/todo/views.py": 26,
-      "src/precis/todo/work_gripes.py": 1,
-      "src/precis/todo/work_quest.py": 2,
-      "src/precis/todo/work_view.py": 6,
+      "src/precis/todo/views.py": 1,
+      "src/precis/todo/work_view.py": 1,
       "src/precis/tools/core.py": 1,
       "src/precis/utils/compile_guard.py": 2,
       "src/precis/utils/dispatch_score.py": 1,
@@ -501,7 +495,7 @@
       "src/precis_web/routes/todo.py": 8,
       "src/precis_web/smartdraft.py": 3
     },
-    "total": 3358
+    "total": 3295
   },
   "tests": {
     "files": {

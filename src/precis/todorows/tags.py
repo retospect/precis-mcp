@@ -1,0 +1,111 @@
+"""Tags SQL on the caller's connection or cursor."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from psycopg import Connection, Cursor
+
+
+def open_tags_of(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    rt_ref_id_visibility_sql: str,
+    ref_ids: list[int],
+) -> list[tuple[Any, ...]]:
+    """Read OPEN tag values for the supplied visible records."""
+    return conn.execute(
+        f"""
+            SELECT rt.ref_id, t.value
+              FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+             WHERE rt.ref_id = ANY(%s)
+               AND {rt_ref_id_visibility_sql}
+               AND t.namespace = 'OPEN'
+            """,
+        (ref_ids,),
+    ).fetchall()
+
+
+def remove_other_claims(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, holder: str
+) -> None:
+    """Remove claim tags belonging to holders other than the supplied holder."""
+    conn.execute(
+        "DELETE FROM ref_tags rt USING tags t"
+        " WHERE rt.tag_id = t.tag_id AND rt.ref_id = %s"
+        "   AND t.namespace = 'OPEN'"
+        "   AND t.value LIKE 'claimed-by:%%' AND t.value <> %s",
+        (ref_id, holder),
+    )
+
+
+def extend_claim(
+    conn: Connection[Any] | Cursor[Any], *, ttl_hours: int, ref_id: int, holder: str
+) -> None:
+    """Set the supplied holder's claim expiry relative to the current time."""
+    conn.execute(
+        "UPDATE ref_tags rt"
+        "   SET expires_at = now() + make_interval(hours => %s)"
+        "  FROM tags t"
+        " WHERE rt.tag_id = t.tag_id AND rt.ref_id = %s"
+        "   AND t.namespace = 'OPEN' AND t.value = %s",
+        (ttl_hours, ref_id, holder),
+    )
+
+
+def remove_claims(conn: Connection[Any] | Cursor[Any], *, ref_id: int) -> None:
+    """Remove every claim tag on the supplied record."""
+    conn.execute(
+        "DELETE FROM ref_tags rt USING tags t"
+        " WHERE rt.tag_id = t.tag_id AND rt.ref_id = %s"
+        "   AND t.namespace = 'OPEN'"
+        "   AND t.value LIKE 'claimed-by:%%'",
+        (ref_id,),
+    )
+
+
+def other_live_claim(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, holder: str
+) -> tuple[Any, ...] | None:
+    """Read one other holder's unexpired claim tag."""
+    return conn.execute(
+        "SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id"
+        " WHERE rt.ref_id = %s AND t.namespace = 'OPEN'"
+        "   AND t.value LIKE 'claimed-by:%%' AND t.value <> %s"
+        "   AND rt.expires_at IS NOT NULL AND rt.expires_at > now()"
+        " LIMIT 1",
+        (ref_id, holder),
+    ).fetchone()
+
+
+def open_tags_with_visibility(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    rt_ref_id_visibility_sql: str,
+    ref_ids: list[int],
+) -> list[tuple[Any, ...]]:
+    """Read visible OPEN tag values for the supplied ids."""
+    return conn.execute(
+        f"""
+            SELECT rt.ref_id, t.value
+              FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
+             WHERE rt.ref_id = ANY(%s) AND t.namespace = 'OPEN'
+               AND {rt_ref_id_visibility_sql}
+            """,
+        (ref_ids,),
+    ).fetchall()
+
+
+def live_claims_of(
+    conn: Connection[Any] | Cursor[Any], *, fence_sql: str, ref_ids: list[int]
+) -> list[tuple[Any, ...]]:
+    """Read visible record ids with an unexpired claim."""
+    return conn.execute(
+        "SELECT rt.ref_id FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id"
+        " JOIN refs r ON r.ref_id = rt.ref_id"
+        " WHERE rt.ref_id = ANY(%s) AND t.namespace = 'OPEN'"
+        "   AND t.value LIKE 'claimed-by:%%'"
+        "   AND rt.expires_at IS NOT NULL AND rt.expires_at > now()"
+        f" AND {fence_sql}",
+        (ref_ids,),
+    ).fetchall()

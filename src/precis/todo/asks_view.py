@@ -71,6 +71,9 @@ from precis.response import Response
 from precis.store._secret_scope import link_fence, secret_fence, secret_fence_for
 from precis.todo import BLOCKER_TERMINAL_STATUSES, blocker_terminal_sql
 from precis.todo.blocked import open_blocked_by
+from precis.todorows import queues as todorow_queues
+from precis.todorows import tags as todorow_tags
+from precis.todorows import tree as todorow_tree
 from precis.utils import handle_registry
 from precis.utils.memory_threads import PENDING_THREAD_ASKS
 from precis.utils.next_block import render_next_section
@@ -329,22 +332,13 @@ def _first_line(text: str | None, cap: int = _TITLE_CAP) -> str:
 def _chain(store: Store, ref_id: int) -> list[int]:
     """``ref_id`` then its ancestors up ``refs.parent_id``, nearest first."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            WITH RECURSIVE chain AS (
-                SELECT ref_id, parent_id, 0 AS depth FROM refs
-                 WHERE ref_id = %s AND retired_at IS NULL
-                   AND {secret_fence("refs", path="asks_view")}
-                UNION ALL
-                SELECT r.ref_id, r.parent_id, c.depth + 1 FROM refs r
-                  JOIN chain c ON r.ref_id = c.parent_id
-                 WHERE r.retired_at IS NULL AND c.depth < %s
-                   AND {secret_fence("r", path="asks_view")}
-            )
-            SELECT ref_id FROM chain ORDER BY depth
-            """,
-            (ref_id, _MAX_HOPS),
-        ).fetchall()
+        rows = todorow_tree.ancestor_ids(
+            conn,
+            refs_visibility_sql=secret_fence("refs", path="asks_view"),
+            r_visibility_sql=secret_fence("r", path="asks_view"),
+            ref_id=ref_id,
+            max_hops=_MAX_HOPS,
+        )
     return [int(r[0]) for r in rows]
 
 
@@ -355,16 +349,9 @@ def _quest_in_chain(
     if not chain:
         return None
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT l.src_ref_id, q.ref_id, q.title, q.prio
-              FROM links l JOIN refs q ON q.ref_id = l.dst_ref_id
-             WHERE l.src_ref_id = ANY(%s) AND l.relation = 'serves'
-               AND q.kind = 'quest' AND q.retired_at IS NULL
-               AND {link_fence(path="asks_view")}
-            """,
-            (chain,),
-        ).fetchall()
+        rows = todorow_tree.served_quests_with_priority(
+            conn, link_visibility_sql=link_fence(path="asks_view"), ref_ids=chain
+        )
     best: tuple[int, int, str, int | None] | None = None
     for src, qid, title, prio in rows:
         pos = chain.index(int(src))
@@ -391,15 +378,11 @@ def _open_tags(store: Store, ids: list[int]) -> dict[int, list[str]]:
     if not ids:
         return {}
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT rt.ref_id, t.value
-              FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE rt.ref_id = ANY(%s) AND t.namespace = 'OPEN'
-               AND {secret_fence_for("rt.ref_id", path="asks_view")}
-            """,
-            (ids,),
-        ).fetchall()
+        rows = todorow_tags.open_tags_with_visibility(
+            conn,
+            rt_ref_id_visibility_sql=secret_fence_for("rt.ref_id", path="asks_view"),
+            ref_ids=ids,
+        )
     out: dict[int, list[str]] = {}
     for rid, value in rows:
         out.setdefault(int(rid), []).append(str(value))
@@ -442,25 +425,12 @@ def _blocked_counts(store: Store, ids: list[int]) -> dict[int, int]:
     if not ids:
         return {}
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT l.dst_ref_id, COUNT(DISTINCT l.src_ref_id)
-              FROM links l JOIN refs s ON s.ref_id = l.src_ref_id
-             WHERE l.dst_ref_id = ANY(%s) AND l.relation = 'blocked-by'
-               AND s.retired_at IS NULL
-               AND {link_fence(path="asks_view")}
-               AND s.resolved_at IS NULL
-               AND COALESCE(
-                     (SELECT t.value FROM ref_tags rt
-                        JOIN tags t ON t.tag_id = rt.tag_id
-                       WHERE rt.ref_id = s.ref_id AND t.namespace = 'STATUS'
-                       LIMIT 1),
-                     'open'
-                   ) NOT IN {blocker_terminal_sql()}
-             GROUP BY l.dst_ref_id
-            """,
-            (ids,),
-        ).fetchall()
+        rows = todorow_tree.open_dependents_counts(
+            conn,
+            link_visibility_sql=link_fence(path="asks_view"),
+            blocker_terminal_sql=blocker_terminal_sql(),
+            ref_ids=ids,
+        )
     return {int(r[0]): int(r[1]) for r in rows}
 
 
@@ -550,67 +520,15 @@ def _ask_question(store: Store, ref_id: int, tags: list[str]) -> str:
 
 def _ref_rows(store: Store, *, include_closed_thread_decisions: bool) -> list[AskRow]:
     with store.pool.connection() as conn:
-        cands = conn.execute(
-            f"""
-            WITH pending AS ({PENDING_THREAD_ASKS})
-            SELECT r.ref_id, r.kind, r.title, r.meta->'ask', r.created_at,
-                   r.updated_at, r.meta->'ask_folded',
-                   CASE WHEN r.kind = 'todo' THEN r.meta->'dup_parents' END,
-                   COALESCE(
-                         (SELECT t3.value FROM ref_tags rt3
-                            JOIN tags t3 ON t3.tag_id = rt3.tag_id
-                           WHERE rt3.ref_id = r.ref_id
-                             AND t3.namespace = 'STATUS'
-                           LIMIT 1),
-                         'open') AS status, pending.ask_id IS NOT NULL
-              FROM refs r LEFT JOIN pending ON pending.ask_id = r.ref_id
-             WHERE r.kind IN ('todo', 'gripe', 'alert') AND r.retired_at IS NULL
-               AND {secret_fence("r", path="asks_view")}
-               -- only alerts ever stamp resolved_at: a resolved alert
-               -- leaves the list even without a terminal STATUS tag
-               AND r.resolved_at IS NULL
-               -- An ack silences every route into the asks model until expiry.
-               AND (r.kind <> 'alert' OR NOT {ACKED_SQL})
-               AND (pending.ask_id IS NOT NULL OR (EXISTS (
-                       SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                        WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
-                          AND (t.value = ANY(%s) OR t.value LIKE 'ask-user:%%'
-                               OR t.value LIKE 'for-reto:%%'
-                               OR t.value LIKE 'rescue:%%'))
-                    -- gr653289: a needs_spec gripe carrying reto:ask /
-                    -- fix:reto waits on Reto's ruling, spec pass or not
-                    OR (r.kind = 'gripe'
-                        AND EXISTS (
-                            SELECT 1 FROM ref_tags rt JOIN tags t
-                              ON t.tag_id = rt.tag_id
-                             WHERE rt.ref_id = r.ref_id
-                               AND t.namespace = 'OPEN'
-                               AND t.value IN ('reto:ask', 'fix:reto'))
-                        AND EXISTS (
-                            SELECT 1 FROM ref_tags rt JOIN tags t
-                              ON t.tag_id = rt.tag_id
-                             WHERE rt.ref_id = r.ref_id
-                               AND t.namespace = 'STATUS'
-                               AND t.value = 'needs_spec'))
-                    -- every open alert is a candidate; _classify keeps
-                    -- warn-or-higher outside _NOISY_ALERT_SOURCES
-                    OR (r.kind = 'alert'
-                        AND EXISTS (
-                            SELECT 1 FROM ref_tags rt JOIN tags t
-                              ON t.tag_id = rt.tag_id
-                             WHERE rt.ref_id = r.ref_id
-                               AND t.namespace = 'OPEN'
-                               AND t.value = 'alert-state:open'))))
-               -- The thread review keeps closed decisions as records.
-               AND ((%s AND pending.ask_id IS NOT NULL) OR NOT EXISTS (
-                   SELECT 1 FROM ref_tags rt2 JOIN tags t2 ON t2.tag_id = rt2.tag_id
-                    WHERE rt2.ref_id = r.ref_id AND t2.namespace = 'STATUS'
-                      AND (t2.value = ANY(%s)
-                           OR (r.kind = 'gripe' AND t2.value IN ('auto_verify', 'verify')))))
-             ORDER BY r.ref_id
-            """,
-            (list(_TAGS), include_closed_thread_decisions, list(_TERMINAL)),
-        ).fetchall()
+        cands = todorow_queues.asks_waiting_on(
+            conn,
+            pending_thread_asks_sql=PENDING_THREAD_ASKS,
+            r_visibility_sql=secret_fence("r", path="asks_view"),
+            acked_sql=ACKED_SQL,
+            ask_tags=list(_TAGS),
+            include_closed_thread_decisions=include_closed_thread_decisions,
+            terminal_statuses=list(_TERMINAL),
+        )
     tags_by_ref = _open_tags(store, [int(c[0]) for c in cands])
     rows: list[AskRow] = []
     candidates: dict[int, list[tuple[int, float]]] = {}
@@ -703,19 +621,12 @@ def _ref_rows(store: Store, *, include_closed_thread_decisions: bool) -> list[As
     if candidate_ids:
         with store.pool.connection() as conn:
             visible = dict(
-                conn.execute(
-                    f"""
-                SELECT r.ref_id, r.kind FROM refs r
-                 WHERE r.ref_id = ANY(%s) AND r.retired_at IS NULL
-                   AND r.resolved_at IS NULL AND {secret_fence("r", path="asks_view")}
-                   AND NOT EXISTS (
-                       SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                        WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
-                          AND t.value IN {blocker_terminal_sql()}
-                   )
-                """,
-                    (sorted(candidate_ids),),
-                ).fetchall()
+                todorow_queues.live_unresolved_records(
+                    conn,
+                    r_visibility_sql=secret_fence("r", path="asks_view"),
+                    blocker_terminal_sql=blocker_terminal_sql(),
+                    ref_ids=sorted(candidate_ids),
+                )
             )
     return [
         replace(
@@ -913,24 +824,11 @@ def _pending_release_rows(store: Store) -> list[AskRow]:
     it the same way. ``needs='terminal'``: the deploy is a shell job,
     not a chat answer."""
     with store.pool.connection() as conn:
-        cands = conn.execute(
-            f"""
-            SELECT r.ref_id, r.meta -> 'release_target', r.meta -> 'release',
-                   r.created_at
-              FROM refs r
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND {secret_fence("r", path="asks_view")}
-               AND r.meta ? 'release_target'
-               AND COALESCE(
-                     (SELECT t2.value FROM ref_tags rt2
-                        JOIN tags t2 ON t2.tag_id = rt2.tag_id
-                       WHERE rt2.ref_id = r.ref_id AND t2.namespace = 'STATUS'
-                       LIMIT 1),
-                     'open') <> ALL(%s)
-             ORDER BY r.ref_id
-            """,
-            (list(_TERMINAL),),
-        ).fetchall()
+        cands = todorow_queues.pending_release_targets(
+            conn,
+            r_visibility_sql=secret_fence("r", path="asks_view"),
+            terminal_statuses=list(_TERMINAL),
+        )
     rec = read_prod_head(store)
     head9 = str(rec.get("head") or "").lower()[:9] if rec else ""
     rows: list[AskRow] = []
@@ -1210,27 +1108,12 @@ def coordinator_model(store: Store) -> list[AskRow]:
     leaves :func:`asks_model` and waits here for the coordinator lane.
     Oldest first — the longest wait surfaces first."""
     with store.pool.connection() as conn:
-        cands = conn.execute(
-            f"""
-            SELECT r.ref_id, r.title, r.created_at, r.updated_at
-              FROM refs r
-             WHERE r.kind = 'todo' AND r.retired_at IS NULL
-               AND {secret_fence("r", path="asks_view")}
-               AND r.resolved_at IS NULL
-               AND EXISTS (
-                   SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
-                    WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
-                      AND t.value = %s)
-               AND COALESCE(
-                     (SELECT t2.value FROM ref_tags rt2
-                        JOIN tags t2 ON t2.tag_id = rt2.tag_id
-                       WHERE rt2.ref_id = r.ref_id AND t2.namespace = 'STATUS'
-                       LIMIT 1),
-                     'open') <> ALL(%s)
-             ORDER BY r.created_at, r.ref_id
-            """,
-            (COORDINATOR_TAG, list(_TERMINAL)),
-        ).fetchall()
+        cands = todorow_queues.todos_waiting_for(
+            conn,
+            r_visibility_sql=secret_fence("r", path="asks_view"),
+            waiting_tag=COORDINATOR_TAG,
+            terminal_statuses=list(_TERMINAL),
+        )
     return [
         AskRow(
             klass="coordinator",

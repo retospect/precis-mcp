@@ -35,6 +35,8 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from precis.jobrows.live import planning as jobrow_live
 from precis.store._secret_scope import link_fence, secret_fence, secret_fence_for
+from precis.todorows import identity as todorow_identity
+from precis.todorows import tree as todorow_tree
 from precis.workers.job_describe import (
     PLATFORM_UPKEEP,
     quest_id_from_meta,
@@ -136,14 +138,11 @@ def _resolve(
     ancestor_ids = sorted({anc for pairs in chain.values() for _d, anc in pairs})
     serves_by_ancestor: dict[int, list[int]] = {}
     if ancestor_ids:
-        for src, dst in conn.execute(
-            "SELECT l.src_ref_id, l.dst_ref_id FROM links l "
-            "JOIN refs q ON q.ref_id = l.dst_ref_id "
-            "WHERE l.src_ref_id = ANY(%s) AND l.relation = 'serves' "
-            "AND q.kind = 'quest' AND q.retired_at IS NULL AND "
-            + link_fence(path="work_quest"),
-            (ancestor_ids,),
-        ).fetchall():
+        for src, dst in todorow_tree.served_quest_ids(
+            conn,
+            link_visibility_sql=link_fence(path="work_quest"),
+            ancestor_ids=ancestor_ids,
+        ):
             serves_by_ancestor.setdefault(int(src), []).append(int(dst))
     structure_quests = quest_ids_for_structures(
         conn,
@@ -161,12 +160,11 @@ def _resolve(
     live_meta_quests = (
         {
             int(r[0])
-            for r in conn.execute(
-                "SELECT ref_id FROM refs WHERE ref_id = ANY(%s) "
-                "AND kind = 'quest' AND retired_at IS NULL AND "
-                + secret_fence("refs", path="work_quest"),
-                (sorted(meta_qids),),
-            ).fetchall()
+            for r in todorow_identity.live_quest_ids(
+                conn,
+                refs_visibility_sql=secret_fence("refs", path="work_quest"),
+                ref_ids=sorted(meta_qids),
+            )
         }
         if meta_qids
         else set()
