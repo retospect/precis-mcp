@@ -207,8 +207,15 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from psycopg import Connection
-from psycopg.types.json import Jsonb
 
+from precis.todorows import activity as todorow_activity
+from precis.todorows import body as todorow_body
+from precis.todorows import data as todorow_data
+from precis.todorows import identity as todorow_identity
+from precis.todorows import locks as todorow_locks
+from precis.todorows import queues as todorow_queues
+from precis.todorows import status as todorow_status
+from precis.todorows import tags as todorow_tags
 from precis.utils import dispatch_score as _dscore
 from precis.utils.env import env_float, env_int
 from precis.utils.hostname import host_name
@@ -975,48 +982,16 @@ def _claim_batch(store: Store, limit: int) -> list[tuple[int, str]]:
     ``jsonb_set`` UPDATE re-checks the lease at write time, so two
     workers racing the same tick can never both win a gripe.
     """
-    eligible = """
-            SELECT r.ref_id,
-                   EXISTS (SELECT 1 FROM ref_tags frt
-                             JOIN tags ft ON ft.tag_id = frt.tag_id
-                            WHERE frt.ref_id = r.ref_id
-                              AND ft.value = %s
-                              AND ft.namespace IN ('OPEN', 'FLAG')) AS reopened
-              FROM refs r
-              JOIN ref_tags st ON st.ref_id = r.ref_id
-              JOIN tags s ON s.tag_id = st.tag_id
-                         AND s.namespace = 'STATUS' AND s.value = 'open'
-             WHERE r.kind = 'gripe' AND r.retired_at IS NULL
-               AND (r.meta ? 'dup_parents'
-                    OR r.created_at < now() - interval '2 hours')
-               AND (r.meta->'pipeline'->>'claimed_at' IS NULL
-                    OR (r.meta->'pipeline'->>'claimed_at')::timestamptz
-                       < now() - %s * interval '1 minute')
-               AND (r.meta->'pipeline'->>'triage_misses' IS NULL
-                    OR r.meta->'pipeline'->>'triage_misses' !~ %s
-                    OR (r.meta->'pipeline'->>'triage_misses')::int < %s)
-               AND (r.created_at <= now() - interval '1 hour'
-                    OR NOT EXISTS (
-                     SELECT 1 FROM ref_tags rt
-                       JOIN tags t ON t.tag_id = rt.tag_id
-                      WHERE rt.ref_id = r.ref_id
-                        AND t.value = %s
-                        AND t.namespace IN ('OPEN', 'FLAG')))
-             ORDER BY reopened DESC, r.created_at, r.ref_id
-             LIMIT %s
-    """
     with store.tx() as conn:
-        cand = conn.execute(
-            eligible,
-            (
-                _REOPENED_TAG,
-                _CLAIM_MINUTES,
-                _MISS_RE.pattern,
-                _MISS_LIMIT,
-                _FLOOD_TAG,
-                limit,
-            ),
-        ).fetchall()
+        cand = todorow_queues.open_gripes_for_claim(
+            conn,
+            reopened_tag=_REOPENED_TAG,
+            claim_minutes=_CLAIM_MINUTES,
+            miss_pattern=_MISS_RE.pattern,
+            miss_limit=_MISS_LIMIT,
+            flood_tag=_FLOOD_TAG,
+            limit=limit,
+        )
         if not cand:
             return []
         won = _stamp_claims(conn, [int(r[0]) for r in cand])
@@ -1033,25 +1008,9 @@ def _stamp_claims(conn: Any, ids: list[int]) -> dict[int, str]:
     check and loses. ``jsonb_set`` creates only the LAST key in a path,
     so ``{pipeline}`` is built by hand. Returns ``{ref_id: stamp}`` of
     the claims actually won."""
-    rows = conn.execute(
-        """
-        UPDATE refs r
-           SET meta = jsonb_set(
-                        r.meta, '{pipeline}',
-                        coalesce(r.meta->'pipeline', '{}'::jsonb)
-                        || jsonb_build_object(
-                            'claimed_at',
-                            to_char(now() AT TIME ZONE 'UTC',
-                                    'YYYY-MM-DD"T"HH24:MI:SS"Z"')))
-         WHERE r.ref_id = ANY(%s)
-           AND r.retired_at IS NULL
-           AND (r.meta->'pipeline'->>'claimed_at' IS NULL
-                OR (r.meta->'pipeline'->>'claimed_at')::timestamptz
-                   < now() - %s * interval '1 minute')
-        RETURNING r.ref_id, r.meta->'pipeline'->>'claimed_at'
-        """,
-        (ids, _CLAIM_MINUTES),
-    ).fetchall()
+    rows = todorow_data.stamp_expired_claims(
+        conn, ref_ids=ids, claim_minutes=_CLAIM_MINUTES
+    )
     return {int(r[0]): str(r[1]) for r in rows}
 
 
@@ -1091,41 +1050,15 @@ def _claim_backfill(store: Store, limit: int) -> list[tuple[int, str]]:
     """
     if limit <= 0:
         return []
-    eligible = """
-            SELECT r.ref_id
-              FROM refs r
-              JOIN ref_tags st ON st.ref_id = r.ref_id
-              JOIN tags s ON s.tag_id = st.tag_id
-                         AND s.namespace = 'STATUS'
-                         AND s.value = ANY(%s)
-             WHERE r.kind = 'gripe' AND r.retired_at IS NULL
-               AND (r.meta->'dispatch'->>'severity' IS NULL
-                    OR NOT EXISTS (
-                      SELECT 1 FROM ref_tags ft
-                        JOIN tags f ON f.tag_id = ft.tag_id
-                       WHERE ft.ref_id = r.ref_id
-                         AND f.namespace IN ('OPEN', 'FLAG')
-                         AND f.value LIKE 'fix:%%'))
-               AND (r.meta->'pipeline'->>'claimed_at' IS NULL
-                    OR (r.meta->'pipeline'->>'claimed_at')::timestamptz
-                       < now() - %s * interval '1 minute')
-               AND (r.meta->'pipeline'->>'triage_misses' IS NULL
-                    OR r.meta->'pipeline'->>'triage_misses' !~ %s
-                    OR (r.meta->'pipeline'->>'triage_misses')::int < %s)
-             ORDER BY r.created_at, r.ref_id
-             LIMIT %s
-    """
     with store.tx() as conn:
-        cand = conn.execute(
-            eligible,
-            (
-                list(_BACKFILL_STATUSES),
-                _CLAIM_MINUTES,
-                _MISS_RE.pattern,
-                _MISS_LIMIT,
-                limit,
-            ),
-        ).fetchall()
+        cand = todorow_queues.gripes_missing_dispatch_inputs(
+            conn,
+            statuses=list(_BACKFILL_STATUSES),
+            claim_minutes=_CLAIM_MINUTES,
+            miss_pattern=_MISS_RE.pattern,
+            miss_limit=_MISS_LIMIT,
+            limit=limit,
+        )
         if not cand:
             return []
         won = _stamp_claims(conn, [int(r[0]) for r in cand])
@@ -1146,73 +1079,21 @@ def _batch_rows(
     from precis.todo import TERMINAL_TODO_STATUSES
 
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT r.ref_id, coalesce(r.title, ''), r.created_at,
-                   coalesce(r.meta, '{{}}'::jsonb), r.set_by,
-                   coalesce((SELECT c.text FROM chunks c
-                              WHERE c.ref_id = r.ref_id
-                                AND c.chunk_kind = 'gripe_body'
-                              ORDER BY c.ord LIMIT 1), ''),
-                   coalesce((SELECT array_agg(t.namespace || ':' || t.value)
-                               FROM ref_tags rt
-                               JOIN tags t ON t.tag_id = rt.tag_id
-                              WHERE rt.ref_id = r.ref_id
-                                AND t.namespace IN ('OPEN', 'FLAG')), '{{}}'),
-                   (SELECT count(*) FROM links l
-                     WHERE l.src_ref_id = r.ref_id
-                       AND l.relation = 'supersedes'),
-                   (SELECT max(c.created_at) FROM chunks c
-                     WHERE c.ref_id = r.ref_id
-                       AND c.chunk_kind = ANY(%s)
-                       AND c.text ~ %s) AS ruled_at,
-                   (SELECT max(c.created_at) FROM chunks c
-                     WHERE c.ref_id = r.ref_id
-                       AND c.chunk_kind = %s
-                       AND c.text LIKE %s) AS spec_asked_at,
-                   (SELECT max(a.created_at) FROM refs a
-                     WHERE a.kind = 'todo' AND a.retired_at IS NULL
-                       AND a.meta->>'digest' = %s
-                       AND a.meta->>'ask_of' = r.ref_id::text
-                       AND COALESCE(
-                             (SELECT t.value FROM ref_tags art
-                                JOIN tags t ON t.tag_id = art.tag_id
-                               WHERE art.ref_id = a.ref_id
-                                 AND t.namespace = 'STATUS' LIMIT 1),
-                             'open') <> ALL(%s)) AS ask_todo_at,
-                   (SELECT rt.created_at FROM ref_tags rt
-                      JOIN tags t ON t.tag_id = rt.tag_id
-                     WHERE rt.ref_id = r.ref_id
-                       AND t.namespace = 'OPEN'
-                       AND t.value LIKE 'reto:%%'
-                     ORDER BY t.value LIMIT 1) AS ask_tag_at,
-                   (SELECT max(ac.created_at) {_answered_ask_from("r.ref_id")}
-                      ) AS answered_at,
-                   {_recommend_text_sql("r.ref_id", "<=")} AS rec_before,
-                   {_recommend_text_sql("r.ref_id", ">")} AS rec_after
-              FROM refs r
-             WHERE r.ref_id = ANY(%s)
-            """,
-            (
-                list(_RULING_CHUNK_KINDS),
-                _RULING_SQL,
-                _COMMENT_KIND,
-                f"{_NEEDS_SPEC_PREFIX}%",
-                _DIGEST_META,
-                sorted(TERMINAL_TODO_STATUSES),
-                sorted(TERMINAL_TODO_STATUSES),
-                _ANSWER_BODY_RE,
-                _COMMENT_KIND,
-                f"{_RECOMMEND_PREFIX}%",
-                sorted(TERMINAL_TODO_STATUSES),
-                _ANSWER_BODY_RE,
-                _COMMENT_KIND,
-                f"{_RECOMMEND_PREFIX}%",
-                sorted(TERMINAL_TODO_STATUSES),
-                _ANSWER_BODY_RE,
-                [int(i) for i, _s in claimed],
-            ),
-        ).fetchall()
+        rows = todorow_body.gripe_reports_with_asks(
+            conn,
+            answered_ask_from_sql=_answered_ask_from("r.ref_id"),
+            recommend_before_sql=_recommend_text_sql("r.ref_id", "<="),
+            recommend_after_sql=_recommend_text_sql("r.ref_id", ">"),
+            ruling_chunk_kinds=list(_RULING_CHUNK_KINDS),
+            ruling_pattern=_RULING_SQL,
+            comment_kind=_COMMENT_KIND,
+            spec_prefix=f"{_NEEDS_SPEC_PREFIX}%",
+            digest=_DIGEST_META,
+            terminal_statuses=sorted(TERMINAL_TODO_STATUSES),
+            answer_pattern=_ANSWER_BODY_RE,
+            recommend_prefix=f"{_RECOMMEND_PREFIX}%",
+            ref_ids=[int(i) for i, _s in claimed],
+        )
     stamps = {int(i): s for i, s in claimed}
     by_id: dict[int, ClaimedGripe] = {}
     for (
@@ -1315,16 +1196,7 @@ def _live_clusters(store: Store) -> list[str]:
     """Every ``cluster:<slug>`` currently on a live gripe — the reuse
     list the prompt shows so the model keeps clusters stable."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT DISTINCT t.value FROM tags t
-              JOIN ref_tags rt ON rt.tag_id = t.tag_id
-              JOIN refs r ON r.ref_id = rt.ref_id
-             WHERE t.namespace = 'OPEN' AND t.value LIKE 'cluster:%%'
-               AND r.kind = 'gripe' AND r.retired_at IS NULL
-             ORDER BY t.value
-            """
-        ).fetchall()
+        rows = todorow_tags.live_gripe_clusters(conn)
     return sorted(str(r[0]).split(":", 1)[1] for r in rows)
 
 
@@ -1341,19 +1213,7 @@ def _parent_reports(
     if not ids:
         return {}
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.ref_id, coalesce(r.title, ''),
-                   coalesce((SELECT c.text FROM chunks c
-                              WHERE c.ref_id = r.ref_id
-                                AND c.chunk_kind = 'gripe_body'
-                              ORDER BY c.ord LIMIT 1), '')
-              FROM refs r
-             WHERE r.ref_id = ANY(%s) AND r.kind = 'gripe'
-               AND r.retired_at IS NULL
-            """,
-            (list(ids),),
-        ).fetchall()
+        rows = todorow_body.live_gripe_reports(conn, ref_ids=list(ids))
     return {int(rid): (str(title), str(body)) for rid, title, body in rows}
 
 
@@ -2218,22 +2078,14 @@ def _needs_spec(conn: Any, g: ClaimedGripe, v: Verdict) -> bool:
         return False
     if _BACKLOG_SPEC_RE.search(g.title):
         return False
-    rows = conn.execute(
-        "SELECT text FROM chunks WHERE ref_id = %s "
-        "AND chunk_kind IN ('gripe_body', 'gripe_comment') "
-        "AND retired_at IS NULL",
-        (g.ref_id,),
-    ).fetchall()
+    rows = todorow_body.live_gripe_texts(conn, ref_id=g.ref_id)
     return not any(
         _SPEC_LINE_RE.search(text) or _BACKLOG_SPEC_RE.search(text) for (text,) in rows
     )
 
 
 def _next_ord(conn: Any, ref_id: int) -> int:
-    row = conn.execute(
-        "SELECT coalesce(max(ord) + 1, 0) FROM chunks WHERE ref_id = %s",
-        (ref_id,),
-    ).fetchone()
+    row = todorow_body.next_ord(conn, ref_id=ref_id)
     return int(row[0])
 
 
@@ -2292,11 +2144,7 @@ def _anchored(store: Store, ref_id: int, text: str) -> str:
 def _live_memory(conn: Any, ref_id: int) -> int | None:
     """``ref_id`` when it is a live memory ref, else ``None`` — a memory
     gripe naming a retired or non-memory handle stays ordinary."""
-    row = conn.execute(
-        "SELECT 1 FROM refs WHERE ref_id = %s AND kind = 'memory' "
-        "AND retired_at IS NULL",
-        (ref_id,),
-    ).fetchone()
+    row = todorow_identity.live_memory(conn, ref_id=ref_id)
     return ref_id if row is not None else None
 
 
@@ -2319,13 +2167,7 @@ def _marker_ask(conn: Any, ref_id: int, memory: int) -> str | None:
     from precis.graph.garden.candidates import fix_markers
 
     texts = [
-        str(r[0])
-        for r in conn.execute(
-            "SELECT text FROM chunks WHERE ref_id = %s "
-            "AND chunk_kind IN ('gripe_body', 'gripe_comment') "
-            "AND retired_at IS NULL ORDER BY ord, chunk_id",
-            (ref_id,),
-        ).fetchall()
+        str(r[0]) for r in todorow_body.ordered_live_gripe_texts(conn, ref_id=ref_id)
     ]
     if any(t.startswith(_MARKER_ASK_PREFIX) for t in texts):
         return None
@@ -2353,15 +2195,9 @@ def _copy_duplicate_facts(
     report = f"merged: gr{g.ref_id} — {_one_line(g.title)}"
     if g.body.strip():
         report = f"{report}\n{g.body}"
-    rows = conn.execute(
-        """
-        SELECT ref_id, text FROM chunks
-         WHERE ref_id = ANY(%s) AND chunk_kind = %s
-           AND retired_at IS NULL AND text LIKE 'merged: gr%%'
-         ORDER BY ord
-        """,
-        ([g.ref_id, keeper], _COMMENT_KIND),
-    ).fetchall()
+    rows = todorow_body.merged_comments(
+        conn, ref_ids=[g.ref_id, keeper], comment_kind=_COMMENT_KIND
+    )
     existing = {str(body) for rid, body in rows if rid == keeper}
     inherited = [str(body) for rid, body in rows if rid == g.ref_id]
     pos = _next_ord(conn, keeper)
@@ -2455,25 +2291,12 @@ def _write_verdict(
             # in id order first: a cross-merge (each side judged the
             # other's duplicate) must lock in one global order or two
             # ticks can deadlock.
-            conn.execute(
-                "SELECT ref_id FROM refs WHERE ref_id = ANY(%s) "
-                "ORDER BY ref_id FOR UPDATE",
-                ([g.ref_id, *merge_parents],),
+            todorow_locks.lock_records_in_order(
+                conn, ref_ids=[g.ref_id, *merge_parents]
             )
-        row = conn.execute(
-            """
-            SELECT r.meta, r.prio FROM refs r
-             WHERE r.ref_id = %s AND r.retired_at IS NULL
-               AND r.meta->'pipeline'->>'claimed_at' = %s
-               AND EXISTS (SELECT 1 FROM ref_tags rt
-                             JOIN tags t ON t.tag_id = rt.tag_id
-                            WHERE rt.ref_id = r.ref_id
-                              AND t.namespace = 'STATUS'
-                              AND t.value = 'open')
-             FOR UPDATE
-            """,
-            (g.ref_id, g.claim_stamp),
-        ).fetchone()
+        row = todorow_locks.claimed_open_meta_and_priority(
+            conn, ref_id=g.ref_id, claim_stamp=g.claim_stamp
+        )
         if row is None:
             return None
         meta = _drop_lease(dict(row[0] or {}))
@@ -2482,15 +2305,11 @@ def _write_verdict(
         # only on a live, non-terminal gripe keeper.
         live_keepers: set[int] = set()
         if merge_parents:
-            keeper_rows = conn.execute(
-                "SELECT r.ref_id, EXISTS(SELECT 1 FROM ref_tags rt "
-                "JOIN tags t ON t.tag_id = rt.tag_id "
-                "WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' "
-                "AND t.value = ANY(%s)) FROM refs r "
-                "WHERE r.ref_id = ANY(%s) AND r.kind = 'gripe' "
-                "AND r.retired_at IS NULL",
-                (list(_GRIPE_TERMINAL_STATUSES), merge_parents),
-            ).fetchall()
+            keeper_rows = todorow_status.live_gripe_terminal_flags(
+                conn,
+                terminal_statuses=list(_GRIPE_TERMINAL_STATUSES),
+                ref_ids=merge_parents,
+            )
             live_keepers = {int(rid) for rid, terminal in keeper_rows if not terminal}
         pipeline = meta.get("pipeline")
         meta["pipeline"] = {
@@ -2599,15 +2418,8 @@ def _write_verdict(
                 if reason:
                     comments.append(f"{_NEEDS_SPEC_PREFIX}{reason}")
         # Replace the OPEN triage tags + a stale disagreement flag.
-        conn.execute(
-            """
-            DELETE FROM ref_tags rt USING tags t
-             WHERE rt.tag_id = t.tag_id AND rt.ref_id = %s
-               AND ((t.namespace = 'OPEN'
-                     AND split_part(t.value, ':', 1) = ANY(%s))
-                 OR (t.namespace = 'FLAG' AND t.value = 'disagreement'))
-            """,
-            (g.ref_id, list(_REPLACE_PREFIXES)),
+        todorow_tags.remove_prefixed_open_and_disagreement(
+            conn, ref_id=g.ref_id, prefixes=list(_REPLACE_PREFIXES)
         )
         store.add_tag(
             g.ref_id,
@@ -2624,11 +2436,7 @@ def _write_verdict(
         from precis.utils.gripe_goal import goal_of
         from precis.utils.gripe_origin_class import classify_origin
 
-        pairs = conn.execute(
-            "SELECT t.namespace, t.value FROM ref_tags rt JOIN tags t USING (tag_id) "
-            "WHERE rt.ref_id = %s",
-            (g.ref_id,),
-        ).fetchall()
+        pairs = todorow_tags.namespace_value_pairs(conn, ref_id=g.ref_id)
         tag_values = [
             f"{ns}:{value}" if ns not in {"OPEN", "FLAG"} else value
             for ns, value in pairs
@@ -2741,10 +2549,9 @@ def _write_verdict(
         # newest comment (the `_require_resolved_comment` convention).
         existing = {
             str(r[0])
-            for r in conn.execute(
-                "SELECT text FROM chunks WHERE ref_id = %s AND chunk_kind = %s",
-                (g.ref_id, _COMMENT_KIND),
-            ).fetchall()
+            for r in todorow_body.texts_of_kind(
+                conn, ref_id=g.ref_id, chunk_kind=_COMMENT_KIND
+            )
         }
         pos = _next_ord(conn, g.ref_id)
         for text in comments:
@@ -2752,10 +2559,7 @@ def _write_verdict(
                 pos = _add_comment(conn, store, g.ref_id, text, pos, stage="triage")
         for text in close:
             pos = _add_comment(conn, store, g.ref_id, text, pos, stage="triage")
-        conn.execute(
-            "UPDATE refs SET meta = %s WHERE ref_id = %s",
-            (Jsonb(meta), g.ref_id),
-        )
+        todorow_data.replace_meta(conn, meta=meta, ref_id=g.ref_id)
     # gr595551: the ledger entries committed above — now the stage
     # rewrites the summary. Outside the tx and fail-soft: a fold
     # fault must not count as a write failure (or charge a miss).
@@ -2790,20 +2594,12 @@ def _write_backfill(
 
     stamp = when.strftime("%Y-%m-%dT%H:%M:%SZ")
     with store.tx() as conn:
-        row = conn.execute(
-            """
-            SELECT r.meta FROM refs r
-             WHERE r.ref_id = %s AND r.retired_at IS NULL
-               AND r.meta->'pipeline'->>'claimed_at' = %s
-               AND EXISTS (SELECT 1 FROM ref_tags rt
-                             JOIN tags t ON t.tag_id = rt.tag_id
-                            WHERE rt.ref_id = r.ref_id
-                              AND t.namespace = 'STATUS'
-                              AND t.value = ANY(%s))
-             FOR UPDATE
-            """,
-            (g.ref_id, g.claim_stamp, list(_BACKFILL_STATUSES)),
-        ).fetchone()
+        row = todorow_locks.claimed_meta_in_statuses(
+            conn,
+            ref_id=g.ref_id,
+            claim_stamp=g.claim_stamp,
+            statuses=list(_BACKFILL_STATUSES),
+        )
         if row is None:
             return None
         meta = _drop_lease(dict(row[0] or {}))
@@ -2822,24 +2618,12 @@ def _write_backfill(
                 **(dispatch if isinstance(dispatch, dict) else {}),
                 "severity": v.severity,
             }
-        has_fix = conn.execute(
-            """
-            SELECT 1 FROM ref_tags rt
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE rt.ref_id = %s AND t.namespace IN ('OPEN', 'FLAG')
-               AND t.value LIKE 'fix:%%'
-             LIMIT 1
-            """,
-            (g.ref_id,),
-        ).fetchone()
+        has_fix = todorow_tags.fix_tag(conn, ref_id=g.ref_id)
         if has_fix is None:
             store.add_tag(
                 g.ref_id, Tag.open(f"fix:{v.fix}"), set_by="system", conn=conn
             )
-        conn.execute(
-            "UPDATE refs SET meta = %s WHERE ref_id = %s",
-            (Jsonb(meta), g.ref_id),
-        )
+        todorow_data.replace_meta(conn, meta=meta, ref_id=g.ref_id)
     return "backfilled"
 
 
@@ -2859,20 +2643,9 @@ def _record_miss(
     claimed cohort's membership check — ``("open",)`` for the primary
     arm, :data:`_BACKFILL_STATUSES` for a backfill-claimed gripe."""
     with store.tx() as conn:
-        row = conn.execute(
-            """
-            SELECT r.meta FROM refs r
-             WHERE r.ref_id = %s AND r.retired_at IS NULL
-               AND r.meta->'pipeline'->>'claimed_at' = %s
-               AND EXISTS (SELECT 1 FROM ref_tags rt
-                             JOIN tags t ON t.tag_id = rt.tag_id
-                            WHERE rt.ref_id = r.ref_id
-                              AND t.namespace = 'STATUS'
-                              AND t.value = ANY(%s))
-             FOR UPDATE
-            """,
-            (g.ref_id, g.claim_stamp, list(statuses)),
-        ).fetchone()
+        row = todorow_locks.claimed_meta_in_statuses(
+            conn, ref_id=g.ref_id, claim_stamp=g.claim_stamp, statuses=list(statuses)
+        )
         if row is None:
             return False
         meta = _drop_lease(dict(row[0] or {}))
@@ -2882,10 +2655,7 @@ def _record_miss(
         pipeline["triage_misses"] = misses
         pipeline["last_missed_at"] = when.strftime("%Y-%m-%dT%H:%M:%SZ")
         meta["pipeline"] = pipeline
-        conn.execute(
-            "UPDATE refs SET meta = %s WHERE ref_id = %s",
-            (Jsonb(meta), g.ref_id),
-        )
+        todorow_data.replace_meta(conn, meta=meta, ref_id=g.ref_id)
         appended = misses >= _MISS_LIMIT
         if appended:
             _add_comment(
@@ -2913,20 +2683,13 @@ def _release_leases(store: Store, gripes: list[ClaimedGripe]) -> int:
     released = 0
     with store.tx() as conn:
         for g in gripes:
-            row = conn.execute(
-                """
-                SELECT r.meta FROM refs r
-                 WHERE r.ref_id = %s AND r.retired_at IS NULL
-                   AND r.meta->'pipeline'->>'claimed_at' = %s
-                 FOR UPDATE
-                """,
-                (g.ref_id, g.claim_stamp),
-            ).fetchone()
+            row = todorow_locks.claimed_meta(
+                conn, ref_id=g.ref_id, claim_stamp=g.claim_stamp
+            )
             if row is None:
                 continue
-            conn.execute(
-                "UPDATE refs SET meta = %s WHERE ref_id = %s",
-                (Jsonb(_drop_lease(dict(row[0] or {}))), g.ref_id),
+            todorow_data.replace_meta(
+                conn, meta=_drop_lease(dict(row[0] or {})), ref_id=g.ref_id
             )
             released += 1
     return released
@@ -3060,47 +2823,10 @@ def _flood_sweep(store: Store, *, notify: bool) -> dict[str, int]:
     per_filer = env_int(_FLOOD_PER_FILER_ENV, _FLOOD_PER_FILER_DEFAULT, lo=1)
     global_cap = env_int(_FLOOD_GLOBAL_ENV, _FLOOD_GLOBAL_DEFAULT, lo=1)
     with store.pool.connection() as conn:
-        total_row = conn.execute(
-            "SELECT count(*) FROM refs WHERE kind = 'gripe' "
-            "AND retired_at IS NULL "
-            "AND created_at > now() - interval '1 hour'"
-        ).fetchone()
-        over = conn.execute(
-            """
-            WITH recent AS (
-              SELECT r.ref_id, r.created_at,
-                     (SELECT t.value FROM ref_tags rt
-                        JOIN tags t ON t.tag_id = rt.tag_id
-                       WHERE rt.ref_id = r.ref_id
-                         AND t.namespace = 'OPEN'
-                         AND (t.value LIKE 'source:%%'
-                              OR t.value LIKE 'agent:%%')
-                       ORDER BY t.value LIMIT 1) AS filer,
-                     EXISTS (SELECT 1 FROM ref_tags frt
-                               JOIN tags ft ON ft.tag_id = frt.tag_id
-                              WHERE frt.ref_id = r.ref_id
-                                AND ft.value = %s
-                                AND ft.namespace IN ('OPEN', 'FLAG'))
-                       AS has_flood
-                FROM refs r
-               WHERE r.kind = 'gripe' AND r.retired_at IS NULL
-                 AND r.created_at > now() - interval '1 hour'
-            ), ranked AS (
-              SELECT ref_id, filer, has_flood,
-                     row_number() OVER (PARTITION BY filer
-                                        ORDER BY created_at, ref_id) AS rn
-                FROM recent
-               WHERE filer IS NOT NULL
-            )
-            SELECT filer, count(*) AS n,
-                   array_agg(ref_id ORDER BY rn)
-                     FILTER (WHERE rn > %s AND NOT has_flood) AS over_ids
-              FROM ranked
-             GROUP BY filer
-            HAVING count(*) > %s
-            """,
-            (_FLOOD_TAG, per_filer, per_filer),
-        ).fetchall()
+        total_row = todorow_activity.gripe_count_last_hour(conn)
+        over = todorow_activity.filers_over_hourly_cap(
+            conn, flood_tag=_FLOOD_TAG, per_filer=per_filer
+        )
     total = int(total_row[0]) if total_row else 0
     tagged = 0
     for filer, n, over_ids in over:
@@ -3239,31 +2965,11 @@ def _friction_groups(conn: Any) -> list[_FrictionGroup]:
     """Held and released nonterminal group keepers,
     oldest first, with the terms of its seed body as the fold target's
     base when ``meta.friction`` has none yet."""
-    rows = conn.execute(
-        """
-        SELECT r.ref_id, r.created_at, coalesce(r.meta, '{}'::jsonb),
-               coalesce(r.title, ''),
-               coalesce((SELECT c.text FROM chunks c
-                          WHERE c.ref_id = r.ref_id
-                            AND c.chunk_kind = 'gripe_body'
-                            AND c.retired_at IS NULL
-                          ORDER BY c.ord LIMIT 1), '')
-          FROM refs r
-          JOIN ref_tags st ON st.ref_id = r.ref_id
-          JOIN tags s ON s.tag_id = st.tag_id
-                     AND s.namespace = 'STATUS'
-          JOIN ref_tags grt ON grt.ref_id = r.ref_id
-          JOIN tags g ON g.tag_id = grt.tag_id
-                     AND g.namespace = 'OPEN' AND g.value = %s
-         WHERE r.kind = 'gripe' AND r.retired_at IS NULL
-           AND (s.value = 'held' OR (
-               r.meta->'friction'->>'outcome' = 'released'
-               AND NOT (s.value = ANY(%s))
-           ))
-         ORDER BY r.created_at, r.ref_id
-        """,
-        (_FRICTION_GROUP_TAG, list(_GRIPE_TERMINAL_STATUSES)),
-    ).fetchall()
+    rows = todorow_queues.live_friction_groups(
+        conn,
+        group_tag=_FRICTION_GROUP_TAG,
+        terminal_statuses=list(_GRIPE_TERMINAL_STATUSES),
+    )
     groups: list[_FrictionGroup] = []
     for ref_id, created_at, meta, title, body in rows:
         fr_meta = meta.get("friction") if isinstance(meta, dict) else None
@@ -3292,57 +2998,14 @@ def _friction_ungrouped(conn: Any, limit: int) -> list[tuple[Any, ...]]:
     """Held ``friction`` filings with no group marker yet — not
     ``flood``-tagged within the trailing hour (the claim's windowed
     skip: a stranded flood row re-enters afterwards), oldest first."""
-    return conn.execute(
-        """
-        SELECT r.ref_id, r.created_at,
-               coalesce(r.title, ''),
-               coalesce((SELECT c.text FROM chunks c
-                          WHERE c.ref_id = r.ref_id
-                            AND c.chunk_kind = 'gripe_body'
-                            AND c.retired_at IS NULL
-                          ORDER BY c.ord LIMIT 1), ''),
-               coalesce(r.meta, '{}'::jsonb),
-               (SELECT t.value FROM ref_tags rt
-                  JOIN tags t ON t.tag_id = rt.tag_id
-                 WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
-                   AND t.value LIKE 'agent:%%'
-                 ORDER BY t.value LIMIT 1) AS agent_tag
-          FROM refs r
-          JOIN ref_tags st ON st.ref_id = r.ref_id
-          JOIN tags s ON s.tag_id = st.tag_id
-                     AND s.namespace = 'STATUS' AND s.value = 'held'
-          JOIN ref_tags frt ON frt.ref_id = r.ref_id
-          JOIN tags fr ON fr.tag_id = frt.tag_id
-                     AND fr.namespace = 'OPEN' AND fr.value = %s
-         WHERE r.kind = 'gripe' AND r.retired_at IS NULL
-           AND NOT EXISTS (
-                 SELECT 1 FROM ref_tags rt
-                   JOIN tags t ON t.tag_id = rt.tag_id
-                  WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
-                    AND t.value = %s)
-           AND NOT EXISTS (
-                 SELECT 1 FROM ref_tags rt
-                   JOIN tags t ON t.tag_id = rt.tag_id
-                  WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
-                    AND t.value LIKE %s)
-           AND (r.created_at <= now() - interval '1 hour'
-                OR NOT EXISTS (
-                     SELECT 1 FROM ref_tags rt
-                       JOIN tags t ON t.tag_id = rt.tag_id
-                      WHERE rt.ref_id = r.ref_id
-                        AND t.value = %s
-                        AND t.namespace IN ('OPEN', 'FLAG')))
-         ORDER BY r.created_at, r.ref_id
-         LIMIT %s
-        """,
-        (
-            _FRICTION_TAG,
-            _FRICTION_GROUP_TAG,
-            f"{_FRICTION_MEMBER_PREFIX}%%",
-            _FLOOD_TAG,
-            limit,
-        ),
-    ).fetchall()
+    return todorow_queues.ungrouped_held_gripes(
+        conn,
+        friction_tag=_FRICTION_TAG,
+        group_tag=_FRICTION_GROUP_TAG,
+        member_pattern=f"{_FRICTION_MEMBER_PREFIX}%%",
+        flood_tag=_FLOOD_TAG,
+        limit=limit,
+    )
 
 
 def _friction_close_group(
@@ -3361,17 +3024,7 @@ def _friction_close_group(
     from precis.store.types import Tag
 
     member_tag = f"{_FRICTION_MEMBER_PREFIX}{group.ref_id}"
-    for (rid,) in conn.execute(
-        """
-        SELECT rt.ref_id FROM ref_tags rt
-          JOIN tags t ON t.tag_id = rt.tag_id
-          JOIN ref_tags st ON st.ref_id = rt.ref_id
-          JOIN tags s ON s.tag_id = st.tag_id
-                     AND s.namespace = 'STATUS' AND s.value = 'held'
-         WHERE t.namespace = 'OPEN' AND t.value = %s
-        """,
-        (member_tag,),
-    ).fetchall():
+    for (rid,) in todorow_tags.held_records_with_open_tag(conn, member_tag=member_tag):
         store.add_tag(
             int(rid),
             Tag.closed("STATUS", "wontfix"),
@@ -3391,11 +3044,7 @@ def _friction_close_group(
         outcome="aged_out",
         outcome_at=when.isoformat(),
     )
-    conn.execute(
-        "UPDATE refs SET meta = coalesce(meta, '{}'::jsonb) || %s::jsonb "
-        "WHERE ref_id = %s",
-        (Jsonb({"friction": stamp}), group.ref_id),
-    )
+    todorow_data.merge_meta(conn, meta_patch={"friction": stamp}, ref_id=group.ref_id)
     _add_comment(
         conn,
         store,
@@ -3426,10 +3075,8 @@ def _friction_release(
         conn=conn,
     )
     group.released_at = when.isoformat()
-    conn.execute(
-        "UPDATE refs SET meta = coalesce(meta, '{}'::jsonb) || %s::jsonb "
-        "WHERE ref_id = %s",
-        (Jsonb({"friction": group.meta_stamp()}), group.ref_id),
+    todorow_data.merge_meta(
+        conn, meta_patch={"friction": group.meta_stamp()}, ref_id=group.ref_id
     )
     _add_comment(
         conn,
@@ -3508,24 +3155,19 @@ def _friction_sweep(store: Store, *, now: datetime) -> dict[str, int]:
                     replace_prefix=True,
                     conn=conn,
                 )
-                conn.execute(
-                    "UPDATE refs SET meta = coalesce(meta, '{}'::jsonb) "
-                    "|| %s::jsonb WHERE ref_id = %s",
-                    (
-                        Jsonb(
-                            {
-                                "friction": {
-                                    "count": 1,
-                                    "runs": [run_key],
-                                    "tools": sorted(tools),
-                                    "terms": sorted(terms)[-_FRICTION_TERM_CAP:],
-                                    "outcome": "aged_out",
-                                    "outcome_at": now.isoformat(),
-                                }
-                            }
-                        ),
-                        int(ref_id),
-                    ),
+                todorow_data.merge_meta(
+                    conn,
+                    meta_patch={
+                        "friction": {
+                            "count": 1,
+                            "runs": [run_key],
+                            "tools": sorted(tools),
+                            "terms": sorted(terms)[-_FRICTION_TERM_CAP:],
+                            "outcome": "aged_out",
+                            "outcome_at": now.isoformat(),
+                        }
+                    },
+                    ref_id=int(ref_id),
                 )
                 out["friction_aged_out"] += 1
                 continue
@@ -3552,10 +3194,10 @@ def _friction_sweep(store: Store, *, now: datetime) -> dict[str, int]:
                     set_by="system",
                     conn=conn,
                 )
-                conn.execute(
-                    "UPDATE refs SET meta = coalesce(meta, '{}'::jsonb) "
-                    "|| %s::jsonb WHERE ref_id = %s",
-                    (Jsonb({"friction": group.meta_stamp()}), int(ref_id)),
+                todorow_data.merge_meta(
+                    conn,
+                    meta_patch={"friction": group.meta_stamp()},
+                    ref_id=int(ref_id),
                 )
                 live.append(group)
                 out["friction_seeded"] += 1
@@ -3578,10 +3220,8 @@ def _friction_sweep(store: Store, *, now: datetime) -> dict[str, int]:
                 _friction_release(conn, store, best, now)
                 out["friction_released"] += 1
             else:
-                conn.execute(
-                    "UPDATE refs SET meta = coalesce(meta, '{}'::jsonb) "
-                    "|| %s::jsonb WHERE ref_id = %s",
-                    (Jsonb({"friction": best.meta_stamp()}), best.ref_id),
+                todorow_data.merge_meta(
+                    conn, meta_patch={"friction": best.meta_stamp()}, ref_id=best.ref_id
                 )
             out["friction_folded"] += 1
     return out
@@ -3594,21 +3234,7 @@ def friction_stats(store: Store) -> dict[str, int]:
     every later status, so the count survives the group's own fix.
     Rendered as the last line of ``get(kind='gripe', id='/stats')``."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            """
-            SELECT count(*) FILTER (
-                     WHERE r.meta->>'footer_friction' = 'true'
-                        OR r.meta->>'write_friction' = 'true') AS filed,
-                   count(*) FILTER (
-                     WHERE r.meta->'friction'->>'outcome' = 'released')
-                       AS released,
-                   count(*) FILTER (
-                     WHERE r.meta->'friction'->>'outcome' = 'aged_out')
-                       AS aged_out
-              FROM refs r
-             WHERE r.kind = 'gripe' AND r.retired_at IS NULL
-            """
-        ).fetchone()
+        row = todorow_activity.friction_outcome_counts(conn)
     assert row is not None
     return {
         "filed": int(row[0]),
@@ -4199,33 +3825,7 @@ def _answered_ask_from(g: str) -> str:
     ``meta.ask_of``; it must be terminal and carry an answer. Ask
     metadata survives closure, which can remove the ``ask-user``
     tag. A dependency link alone identifies only the waiting gripe."""
-    return f"""FROM refs a
-                  JOIN chunks ac ON ac.ref_id = a.ref_id
-                 WHERE a.kind = 'todo' AND a.retired_at IS NULL
-                   AND (a.meta->>'ask_of' = {g}::text
-                        OR EXISTS (SELECT 1 FROM links l
-                                     WHERE l.src_ref_id = {g}
-                                       AND l.relation = 'blocked-by'
-                                       AND l.dst_ref_id = a.ref_id))
-                   AND (a.meta->>'ask_of' = {g}::text
-                        OR jsonb_typeof(a.meta->'ask') = 'object'
-                        OR EXISTS (SELECT 1 FROM ref_tags art
-                                     JOIN tags at ON at.tag_id = art.tag_id
-                                    WHERE art.ref_id = a.ref_id
-                                      AND at.namespace = 'OPEN'
-                                      AND (at.value = 'ask-user'
-                                           OR at.value LIKE 'ask-user:%%')))
-                   AND COALESCE(
-                         (SELECT st.value FROM ref_tags srt
-                            JOIN tags st ON st.tag_id = srt.tag_id
-                           WHERE srt.ref_id = a.ref_id
-                             AND st.namespace = 'STATUS' LIMIT 1),
-                         'open') = ANY(%s)
-                   AND ac.retired_at IS NULL
-                   AND ((ac.chunk_kind = 'todo_comment'
-                         AND lower(ltrim(ac.text)) LIKE 'answer:%%')
-                     OR (ac.chunk_kind = 'todo_body'
-                         AND ac.text ~* %s))"""
+    return todorow_activity.answered_ask_from_sql(g=g)
 
 
 def _answered_at_sql(g: str) -> str:
@@ -4246,13 +3846,12 @@ def _recommend_text_sql(g: str, op: str | None = None) -> str:
     pair when comparing timestamps."""
     comparison = f"AND c.created_at {op} {_answered_at_sql(g)}" if op else ""
     order = "c.created_at DESC, c.ord DESC" if op else "c.ord DESC"
-    return f"""(
-        SELECT c.text FROM chunks c
-         WHERE c.ref_id = {g} AND c.chunk_kind = %s
-           AND c.retired_at IS NULL
-           AND c.text LIKE %s AND c.text NOT LIKE '{_PRIORITY_NUDGE_PREFIX}%%'
-           {comparison}
-         ORDER BY {order} LIMIT 1)"""
+    return todorow_body.recommendation_text_sql(
+        g=g,
+        priority_nudge_prefix=_PRIORITY_NUDGE_PREFIX,
+        comparison=comparison,
+        order=order,
+    )
 
 
 def _live_reto_asks(conn: Any) -> dict[int | None, list[int]]:
@@ -4262,22 +3861,9 @@ def _live_reto_asks(conn: Any) -> dict[int | None, list[int]]:
     list newest first."""
     from precis.todo import TERMINAL_TODO_STATUSES
 
-    rows = conn.execute(
-        """
-        SELECT r.ref_id, r.meta->>'ask_of' FROM refs r
-         WHERE r.kind = 'todo' AND r.retired_at IS NULL
-           AND r.meta->>'digest' = %s
-           AND COALESCE(
-                 (SELECT t.value FROM ref_tags rt
-                    JOIN tags t ON t.tag_id = rt.tag_id
-                   WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
-                   LIMIT 1),
-                 'open'
-               ) <> ALL(%s)
-         ORDER BY r.ref_id DESC
-        """,
-        (_DIGEST_META, sorted(TERMINAL_TODO_STATUSES)),
-    ).fetchall()
+    rows = todorow_data.live_digest_asks(
+        conn, digest=_DIGEST_META, terminal_statuses=sorted(TERMINAL_TODO_STATUSES)
+    )
     out: dict[int | None, list[int]] = {}
     for rid, ask_of in rows:
         gid = int(ask_of) if str(ask_of or "").isdigit() else None
@@ -4293,24 +3879,9 @@ def _gripe_still_reto(conn: Any, gid: int) -> bool:
     queue — settled means nothing is pending, whatever the tag says;
     gr763387 extends that to the verify states, whose fix is already
     on main)."""
-    row = conn.execute(
-        """
-        SELECT 1 FROM refs r
-         WHERE r.ref_id = %s AND r.kind = 'gripe' AND r.retired_at IS NULL
-           AND EXISTS (SELECT 1 FROM ref_tags rt
-                         JOIN tags t ON t.tag_id = rt.tag_id
-                        WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
-                          AND t.value = 'reto:ask')
-           AND COALESCE(
-                 (SELECT t.value FROM ref_tags rt
-                    JOIN tags t ON t.tag_id = rt.tag_id
-                   WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
-                   LIMIT 1),
-                 'open'
-               ) <> ALL(%s)
-        """,
-        (gid, list(_RETO_SETTLED_STATUSES)),
-    ).fetchone()
+    row = todorow_status.gripe_awaiting_ruling(
+        conn, ref_id=gid, settled_statuses=list(_RETO_SETTLED_STATUSES)
+    )
     return row is not None
 
 
@@ -4399,73 +3970,21 @@ def _stranded_reto_gripes(
     try:
         with store.tx() as conn:
             live = {k for k in _live_reto_asks(conn) if k is not None}
-            rows = conn.execute(
-                f"""
-                SELECT r.ref_id, r.title,
-                       {_recommend_text_sql("r.ref_id")},
-                       (SELECT max(ac.created_at) {_answered_ask_from("r.ref_id")}
-                          ) AS answered_at,
-                       (SELECT max(c.created_at) FROM chunks c
-                         WHERE c.ref_id = r.ref_id
-                           AND c.chunk_kind = ANY(%s)
-                           AND c.text ~ %s) AS ruled_at,
-                       (SELECT max(c.created_at) FROM chunks c
-                         WHERE c.ref_id = r.ref_id
-                           AND c.chunk_kind = %s
-                           AND c.text LIKE %s) AS spec_asked_at,
-                       {_recommend_text_sql("r.ref_id", "<=")} AS rec_before,
-                       {_recommend_text_sql("r.ref_id", ">")} AS rec_after
-                  FROM refs r
-                 WHERE r.kind = 'gripe' AND r.retired_at IS NULL
-                   AND EXISTS (SELECT 1 FROM ref_tags rt
-                                 JOIN tags t ON t.tag_id = rt.tag_id
-                                WHERE rt.ref_id = r.ref_id
-                                  AND t.namespace = 'OPEN'
-                                  AND t.value = 'reto:ask')
-                   AND COALESCE(
-                         (SELECT t.value FROM ref_tags rt
-                            JOIN tags t ON t.tag_id = rt.tag_id
-                           WHERE rt.ref_id = r.ref_id
-                             AND t.namespace = 'STATUS'
-                           LIMIT 1),
-                         'open'
-                       ) <> ALL(%s)
-                   AND NOT EXISTS (SELECT 1 FROM chunks c
-                                     WHERE c.ref_id = r.ref_id
-                                       AND c.chunk_kind = ANY(%s)
-                                       AND c.text ~ %s
-                                       AND c.created_at > (SELECT rt.created_at
-                                                             FROM ref_tags rt
-                                                             JOIN tags t
-                                                               ON t.tag_id = rt.tag_id
-                                                            WHERE rt.ref_id = r.ref_id
-                                                              AND t.namespace = 'OPEN'
-                                                              AND t.value = 'reto:ask'
-                                                            LIMIT 1))
-                 ORDER BY r.ref_id
-                """,
-                (
-                    _COMMENT_KIND,
-                    f"{_RECOMMEND_PREFIX}%",
-                    sorted(TERMINAL_TODO_STATUSES),
-                    _ANSWER_BODY_RE,
-                    list(_RULING_CHUNK_KINDS),
-                    _RULING_SQL,
-                    _COMMENT_KIND,
-                    f"{_NEEDS_SPEC_PREFIX}%",
-                    _COMMENT_KIND,
-                    f"{_RECOMMEND_PREFIX}%",
-                    sorted(TERMINAL_TODO_STATUSES),
-                    _ANSWER_BODY_RE,
-                    _COMMENT_KIND,
-                    f"{_RECOMMEND_PREFIX}%",
-                    sorted(TERMINAL_TODO_STATUSES),
-                    _ANSWER_BODY_RE,
-                    list(_RETO_SETTLED_STATUSES),
-                    list(_RULING_CHUNK_KINDS),
-                    _RULING_SQL,
-                ),
-            ).fetchall()
+            rows = todorow_queues.gripes_with_unsettled_asks(
+                conn,
+                answered_ask_from_sql=_answered_ask_from("r.ref_id"),
+                recommend_before_sql=_recommend_text_sql("r.ref_id", "<="),
+                recommend_after_sql=_recommend_text_sql("r.ref_id", ">"),
+                recommend_sql=_recommend_text_sql("r.ref_id"),
+                ruling_chunk_kinds=list(_RULING_CHUNK_KINDS),
+                ruling_pattern=_RULING_SQL,
+                comment_kind=_COMMENT_KIND,
+                spec_prefix=f"{_NEEDS_SPEC_PREFIX}%",
+                terminal_statuses=sorted(TERMINAL_TODO_STATUSES),
+                answer_pattern=_ANSWER_BODY_RE,
+                recommend_prefix=f"{_RECOMMEND_PREFIX}%",
+                settled_statuses=list(_RETO_SETTLED_STATUSES),
+            )
     except Exception:
         log.warning("gripe_triage: stranded reto:ask scan failed", exc_info=True)
         return []
@@ -4531,62 +4050,20 @@ def _drop_ruled_asks(store: Store) -> int:
 
     try:
         with store.tx() as conn:
-            rows = conn.execute(
-                f"""
-                SELECT rt.ref_id, rt.created_at,
-                       (SELECT max(c.created_at) FROM chunks c
-                         WHERE c.ref_id = rt.ref_id
-                           AND c.chunk_kind = ANY(%s)
-                           AND c.text ~ %s) AS ruled_at,
-                       (SELECT max(a.created_at) FROM refs a
-                         WHERE a.kind = 'todo' AND a.retired_at IS NULL
-                           AND a.meta->>'digest' = %s
-                           AND a.meta->>'ask_of' = rt.ref_id::text
-                           AND COALESCE(
-                                 (SELECT st.value FROM ref_tags srt
-                                    JOIN tags st ON st.tag_id = srt.tag_id
-                                   WHERE srt.ref_id = a.ref_id
-                                     AND st.namespace = 'STATUS' LIMIT 1),
-                                 'open') <> ALL(%s)) AS ask_todo_at,
-                       (SELECT st.value FROM ref_tags srt
-                          JOIN tags st ON st.tag_id = srt.tag_id
-                         WHERE srt.ref_id = rt.ref_id
-                           AND st.namespace = 'STATUS' LIMIT 1) AS gstatus,
-                       (SELECT max(ac.created_at) {_answered_ask_from("rt.ref_id")}
-                          ) AS answered_at,
-                       (SELECT max(c.created_at) FROM chunks c
-                         WHERE c.ref_id = rt.ref_id
-                           AND c.chunk_kind = %s
-                           AND c.text LIKE %s) AS spec_asked_at,
-                       {_recommend_text_sql("rt.ref_id", "<=")} AS rec_before,
-                       {_recommend_text_sql("rt.ref_id", ">")} AS rec_after
-                  FROM ref_tags rt
-                  JOIN tags t ON t.tag_id = rt.tag_id
-                 WHERE t.namespace = 'OPEN' AND t.value = 'reto:ask'
-                   AND EXISTS (SELECT 1 FROM refs r
-                                 WHERE r.ref_id = rt.ref_id
-                                   AND r.kind = 'gripe'
-                                   AND r.retired_at IS NULL)
-                """,
-                (
-                    list(_RULING_CHUNK_KINDS),
-                    _RULING_SQL,
-                    _DIGEST_META,
-                    sorted(TERMINAL_TODO_STATUSES),
-                    sorted(TERMINAL_TODO_STATUSES),
-                    _ANSWER_BODY_RE,
-                    _COMMENT_KIND,
-                    f"{_NEEDS_SPEC_PREFIX}%",
-                    _COMMENT_KIND,
-                    f"{_RECOMMEND_PREFIX}%",
-                    sorted(TERMINAL_TODO_STATUSES),
-                    _ANSWER_BODY_RE,
-                    _COMMENT_KIND,
-                    f"{_RECOMMEND_PREFIX}%",
-                    sorted(TERMINAL_TODO_STATUSES),
-                    _ANSWER_BODY_RE,
-                ),
-            ).fetchall()
+            rows = todorow_activity.gripe_ask_settlement_stamps(
+                conn,
+                answered_ask_from_sql=_answered_ask_from("rt.ref_id"),
+                recommend_before_sql=_recommend_text_sql("rt.ref_id", "<="),
+                recommend_after_sql=_recommend_text_sql("rt.ref_id", ">"),
+                ruling_chunk_kinds=list(_RULING_CHUNK_KINDS),
+                ruling_pattern=_RULING_SQL,
+                comment_kind=_COMMENT_KIND,
+                spec_prefix=f"{_NEEDS_SPEC_PREFIX}%",
+                digest=_DIGEST_META,
+                terminal_statuses=sorted(TERMINAL_TODO_STATUSES),
+                answer_pattern=_ANSWER_BODY_RE,
+                recommend_prefix=f"{_RECOMMEND_PREFIX}%",
+            )
             settled = []
             for (
                 ref_id,
@@ -4622,16 +4099,7 @@ def _drop_ruled_asks(store: Store) -> int:
                 if settled_at > (todo_at or tag_at):
                     settled.append(int(ref_id))
             if settled:
-                conn.execute(
-                    """
-                    DELETE FROM ref_tags rt
-                     USING tags t
-                     WHERE rt.tag_id = t.tag_id
-                       AND t.namespace = 'OPEN' AND t.value = 'reto:ask'
-                       AND rt.ref_id = ANY(%s)
-                    """,
-                    (settled,),
-                )
+                todorow_tags.remove_ruling_asks(conn, ref_ids=settled)
     except Exception:
         log.warning("gripe_triage: ruled-ask sweep failed", exc_info=True)
         return 0

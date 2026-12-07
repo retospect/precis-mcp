@@ -376,11 +376,8 @@
       "src/precis/workers/fetch_google_patents.py": 2,
       "src/precis/workers/fetch_oa.py": 2,
       "src/precis/workers/gen_abstract.py": 4,
-      "src/precis/workers/gripe_autoclose.py": 8,
       "src/precis/workers/gripe_dispatch.py": 18,
       "src/precis/workers/gripe_parents.py": 11,
-      "src/precis/workers/gripe_parked.py": 1,
-      "src/precis/workers/gripe_triage.py": 43,
       "src/precis/workers/halt_policy.py": 5,
       "src/precis/workers/halt_recovery.py": 10,
       "src/precis/workers/health_digest.py": 18,
@@ -495,7 +492,7 @@
       "src/precis_web/routes/todo.py": 8,
       "src/precis_web/smartdraft.py": 3
     },
-    "total": 3295
+    "total": 3243
   },
   "tests": {
     "files": {

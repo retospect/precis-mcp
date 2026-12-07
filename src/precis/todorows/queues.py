@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Any
 
 from psycopg import Connection, Cursor
@@ -625,4 +626,339 @@ def release_wait_asks(
              ORDER BY r.ref_id
             """,
         (tag_pattern, carry_pattern, closed_statuses),
+    ).fetchall()
+
+
+def open_gripes_for_claim(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    reopened_tag: str,
+    claim_minutes: int,
+    miss_pattern: str,
+    miss_limit: int,
+    flood_tag: str,
+    limit: int,
+) -> list[tuple[Any, ...]]:
+    """Read open gripes eligible for a lease, reopened first."""
+    return conn.execute(
+        """
+                SELECT r.ref_id,
+                       EXISTS (SELECT 1 FROM ref_tags frt
+                                 JOIN tags ft ON ft.tag_id = frt.tag_id
+                                WHERE frt.ref_id = r.ref_id
+                                  AND ft.value = %s
+                                  AND ft.namespace IN ('OPEN', 'FLAG')) AS reopened
+                  FROM refs r
+                  JOIN ref_tags st ON st.ref_id = r.ref_id
+                  JOIN tags s ON s.tag_id = st.tag_id
+                             AND s.namespace = 'STATUS' AND s.value = 'open'
+                 WHERE r.kind = 'gripe' AND r.retired_at IS NULL
+                   AND (r.meta ? 'dup_parents'
+                        OR r.created_at < now() - interval '2 hours')
+                   AND (r.meta->'pipeline'->>'claimed_at' IS NULL
+                        OR (r.meta->'pipeline'->>'claimed_at')::timestamptz
+                           < now() - %s * interval '1 minute')
+                   AND (r.meta->'pipeline'->>'triage_misses' IS NULL
+                        OR r.meta->'pipeline'->>'triage_misses' !~ %s
+                        OR (r.meta->'pipeline'->>'triage_misses')::int < %s)
+                   AND (r.created_at <= now() - interval '1 hour'
+                        OR NOT EXISTS (
+                         SELECT 1 FROM ref_tags rt
+                           JOIN tags t ON t.tag_id = rt.tag_id
+                          WHERE rt.ref_id = r.ref_id
+                            AND t.value = %s
+                            AND t.namespace IN ('OPEN', 'FLAG')))
+                 ORDER BY reopened DESC, r.created_at, r.ref_id
+                 LIMIT %s
+        """,
+        (reopened_tag, claim_minutes, miss_pattern, miss_limit, flood_tag, limit),
+    ).fetchall()
+
+
+def gripes_missing_dispatch_inputs(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    statuses: list[str],
+    claim_minutes: int,
+    miss_pattern: str,
+    miss_limit: int,
+    limit: int,
+) -> list[tuple[Any, ...]]:
+    """Read nonopen gripes missing severity or a fix tag."""
+    return conn.execute(
+        """
+                SELECT r.ref_id
+                  FROM refs r
+                  JOIN ref_tags st ON st.ref_id = r.ref_id
+                  JOIN tags s ON s.tag_id = st.tag_id
+                             AND s.namespace = 'STATUS'
+                             AND s.value = ANY(%s)
+                 WHERE r.kind = 'gripe' AND r.retired_at IS NULL
+                   AND (r.meta->'dispatch'->>'severity' IS NULL
+                        OR NOT EXISTS (
+                          SELECT 1 FROM ref_tags ft
+                            JOIN tags f ON f.tag_id = ft.tag_id
+                           WHERE ft.ref_id = r.ref_id
+                             AND f.namespace IN ('OPEN', 'FLAG')
+                             AND f.value LIKE 'fix:%%'))
+                   AND (r.meta->'pipeline'->>'claimed_at' IS NULL
+                        OR (r.meta->'pipeline'->>'claimed_at')::timestamptz
+                           < now() - %s * interval '1 minute')
+                   AND (r.meta->'pipeline'->>'triage_misses' IS NULL
+                        OR r.meta->'pipeline'->>'triage_misses' !~ %s
+                        OR (r.meta->'pipeline'->>'triage_misses')::int < %s)
+                 ORDER BY r.created_at, r.ref_id
+                 LIMIT %s
+        """,
+        (statuses, claim_minutes, miss_pattern, miss_limit, limit),
+    ).fetchall()
+
+
+def live_friction_groups(
+    conn: Connection[Any] | Cursor[Any], *, group_tag: str, terminal_statuses: list[str]
+) -> list[tuple[Any, ...]]:
+    """Read held and released nonterminal friction group keepers."""
+    return conn.execute(
+        """
+            SELECT r.ref_id, r.created_at, coalesce(r.meta, '{}'::jsonb),
+                   coalesce(r.title, ''),
+                   coalesce((SELECT c.text FROM chunks c
+                              WHERE c.ref_id = r.ref_id
+                                AND c.chunk_kind = 'gripe_body'
+                                AND c.retired_at IS NULL
+                              ORDER BY c.ord LIMIT 1), '')
+              FROM refs r
+              JOIN ref_tags st ON st.ref_id = r.ref_id
+              JOIN tags s ON s.tag_id = st.tag_id
+                         AND s.namespace = 'STATUS'
+              JOIN ref_tags grt ON grt.ref_id = r.ref_id
+              JOIN tags g ON g.tag_id = grt.tag_id
+                         AND g.namespace = 'OPEN' AND g.value = %s
+             WHERE r.kind = 'gripe' AND r.retired_at IS NULL
+               AND (s.value = 'held' OR (
+                   r.meta->'friction'->>'outcome' = 'released'
+                   AND NOT (s.value = ANY(%s))
+               ))
+             ORDER BY r.created_at, r.ref_id
+            """,
+        (group_tag, terminal_statuses),
+    ).fetchall()
+
+
+def ungrouped_held_gripes(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    friction_tag: str,
+    group_tag: str,
+    member_pattern: str,
+    flood_tag: str,
+    limit: int,
+) -> list[tuple[Any, ...]]:
+    """Read ungrouped held friction reports, oldest first."""
+    return conn.execute(
+        """
+            SELECT r.ref_id, r.created_at,
+                   coalesce(r.title, ''),
+                   coalesce((SELECT c.text FROM chunks c
+                              WHERE c.ref_id = r.ref_id
+                                AND c.chunk_kind = 'gripe_body'
+                                AND c.retired_at IS NULL
+                              ORDER BY c.ord LIMIT 1), ''),
+                   coalesce(r.meta, '{}'::jsonb),
+                   (SELECT t.value FROM ref_tags rt
+                      JOIN tags t ON t.tag_id = rt.tag_id
+                     WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
+                       AND t.value LIKE 'agent:%%'
+                     ORDER BY t.value LIMIT 1) AS agent_tag
+              FROM refs r
+              JOIN ref_tags st ON st.ref_id = r.ref_id
+              JOIN tags s ON s.tag_id = st.tag_id
+                         AND s.namespace = 'STATUS' AND s.value = 'held'
+              JOIN ref_tags frt ON frt.ref_id = r.ref_id
+              JOIN tags fr ON fr.tag_id = frt.tag_id
+                         AND fr.namespace = 'OPEN' AND fr.value = %s
+             WHERE r.kind = 'gripe' AND r.retired_at IS NULL
+               AND NOT EXISTS (
+                     SELECT 1 FROM ref_tags rt
+                       JOIN tags t ON t.tag_id = rt.tag_id
+                      WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
+                        AND t.value = %s)
+               AND NOT EXISTS (
+                     SELECT 1 FROM ref_tags rt
+                       JOIN tags t ON t.tag_id = rt.tag_id
+                      WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
+                        AND t.value LIKE %s)
+               AND (r.created_at <= now() - interval '1 hour'
+                    OR NOT EXISTS (
+                         SELECT 1 FROM ref_tags rt
+                           JOIN tags t ON t.tag_id = rt.tag_id
+                          WHERE rt.ref_id = r.ref_id
+                            AND t.value = %s
+                            AND t.namespace IN ('OPEN', 'FLAG')))
+             ORDER BY r.created_at, r.ref_id
+             LIMIT %s
+            """,
+        (friction_tag, group_tag, member_pattern, flood_tag, limit),
+    ).fetchall()
+
+
+def gripes_with_unsettled_asks(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    answered_ask_from_sql: str,
+    recommend_before_sql: str,
+    recommend_after_sql: str,
+    recommend_sql: str,
+    ruling_chunk_kinds: list[str],
+    ruling_pattern: str,
+    comment_kind: str,
+    spec_prefix: str,
+    terminal_statuses: list[str],
+    answer_pattern: str,
+    recommend_prefix: str,
+    settled_statuses: list[str],
+) -> list[tuple[Any, ...]]:
+    """Read live gripes with unanswered ruling tags and question details."""
+    return conn.execute(
+        f"""
+                    SELECT r.ref_id, r.title,
+                           {recommend_sql},
+                           (SELECT max(ac.created_at) {answered_ask_from_sql}
+                              ) AS answered_at,
+                           (SELECT max(c.created_at) FROM chunks c
+                             WHERE c.ref_id = r.ref_id
+                               AND c.chunk_kind = ANY(%s)
+                               AND c.text ~ %s) AS ruled_at,
+                           (SELECT max(c.created_at) FROM chunks c
+                             WHERE c.ref_id = r.ref_id
+                               AND c.chunk_kind = %s
+                               AND c.text LIKE %s) AS spec_asked_at,
+                           {recommend_before_sql} AS rec_before,
+                           {recommend_after_sql} AS rec_after
+                      FROM refs r
+                     WHERE r.kind = 'gripe' AND r.retired_at IS NULL
+                       AND EXISTS (SELECT 1 FROM ref_tags rt
+                                     JOIN tags t ON t.tag_id = rt.tag_id
+                                    WHERE rt.ref_id = r.ref_id
+                                      AND t.namespace = 'OPEN'
+                                      AND t.value = 'reto:ask')
+                       AND COALESCE(
+                             (SELECT t.value FROM ref_tags rt
+                                JOIN tags t ON t.tag_id = rt.tag_id
+                               WHERE rt.ref_id = r.ref_id
+                                 AND t.namespace = 'STATUS'
+                               LIMIT 1),
+                             'open'
+                           ) <> ALL(%s)
+                       AND NOT EXISTS (SELECT 1 FROM chunks c
+                                         WHERE c.ref_id = r.ref_id
+                                           AND c.chunk_kind = ANY(%s)
+                                           AND c.text ~ %s
+                                           AND c.created_at > (SELECT rt.created_at
+                                                                 FROM ref_tags rt
+                                                                 JOIN tags t
+                                                                   ON t.tag_id = rt.tag_id
+                                                                WHERE rt.ref_id = r.ref_id
+                                                                  AND t.namespace = 'OPEN'
+                                                                  AND t.value = 'reto:ask'
+                                                                LIMIT 1))
+                     ORDER BY r.ref_id
+                    """,
+        (
+            comment_kind,
+            recommend_prefix,
+            terminal_statuses,
+            answer_pattern,
+            ruling_chunk_kinds,
+            ruling_pattern,
+            comment_kind,
+            spec_prefix,
+            comment_kind,
+            recommend_prefix,
+            terminal_statuses,
+            answer_pattern,
+            comment_kind,
+            recommend_prefix,
+            terminal_statuses,
+            answer_pattern,
+            settled_statuses,
+            ruling_chunk_kinds,
+            ruling_pattern,
+        ),
+    ).fetchall()
+
+
+def check_lined_gripes(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    scope: str,
+    ids: Collection[int] | None,
+    terminal_statuses: list[str],
+    hold_tag: str,
+    gripe_not_closed_sql: str,
+) -> list[tuple[Any, ...]]:
+    """Read live check-lined gripes."""
+    params: list[Any] = ([list(ids)] if ids is not None else []) + [
+        terminal_statuses,
+        hold_tag,
+    ]
+    return conn.execute(
+        "SELECT g.ref_id, g.title, g.meta->'fix' AS fix "
+        "FROM refs g "
+        "WHERE g.kind = 'gripe' AND g.retired_at IS NULL "
+        + scope
+        + "AND COALESCE(btrim(g.meta->'fix'->>'check'), '') <> '' "
+        + gripe_not_closed_sql
+        + " ORDER BY g.ref_id",
+        params,
+    ).fetchall()
+
+
+def check_lined_fixing_todos(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    scope: str,
+    ids: Collection[int] | None,
+    terminal_statuses: list[str],
+    hold_tag: str,
+    gripe_not_closed_sql: str,
+    todo_check_lined_sql: str,
+) -> list[tuple[Any, ...]]:
+    """Read live check-lined fixing todos and their newest landed comment."""
+    params: list[Any] = ([list(ids)] if ids is not None else []) + [
+        terminal_statuses,
+        hold_tag,
+    ]
+    return conn.execute(
+        "SELECT g.ref_id, g.title, t.ref_id, t.meta->'fix' AS fix, "
+        "EXISTS ("
+        "SELECT 1 FROM ref_tags rt JOIN tags t2 ON t2.tag_id = rt.tag_id "
+        "WHERE rt.ref_id = t.ref_id AND t2.namespace = 'STATUS' "
+        "AND t2.value = 'done' "
+        "AND (rt.expires_at IS NULL OR rt.expires_at > now())) AS done, "
+        "(SELECT c.text FROM chunks c WHERE c.ref_id = t.ref_id "
+        " AND c.chunk_kind = 'todo_comment' AND c.retired_at IS NULL "
+        " AND c.text LIKE 'landed:%%' ORDER BY c.ord DESC LIMIT 1) "
+        "FROM refs g "
+        "JOIN links l ON l.dst_ref_id = g.ref_id AND l.relation = 'fixes' "
+        "JOIN refs t ON t.ref_id = l.src_ref_id "
+        "WHERE g.kind = 'gripe' AND g.retired_at IS NULL "
+        + scope
+        + "AND t.kind = 'todo' AND t.retired_at IS NULL "
+        + todo_check_lined_sql
+        + gripe_not_closed_sql
+        + " ORDER BY g.ref_id, t.ref_id",
+        params,
+    ).fetchall()
+
+
+def parked_gripes(conn: Connection[Any] | Cursor[Any]) -> list[tuple[Any, ...]]:
+    """Read live parked gripe ids in ascending order."""
+    return conn.execute(
+        "SELECT r.ref_id FROM refs r "
+        "JOIN ref_tags rt ON rt.ref_id = r.ref_id "
+        "JOIN tags t ON t.tag_id = rt.tag_id "
+        "AND t.namespace = 'STATUS' AND t.value = 'parked' "
+        "WHERE r.kind = 'gripe' AND r.retired_at IS NULL "
+        "ORDER BY r.ref_id"
     ).fetchall()

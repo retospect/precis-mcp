@@ -55,3 +55,45 @@ def open_blocker_sql(*, blocker_terminal_sql: str) -> str:
                 SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id
                 WHERE rt.ref_id = b.ref_id AND t.namespace = 'STATUS'
                   AND t.value IN {blocker_terminal_sql})"""
+
+
+def live_gripe_terminal_flags(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    terminal_statuses: list[str],
+    ref_ids: list[int],
+) -> list[tuple[Any, ...]]:
+    """Read terminal-status flags for live gripe keepers."""
+    return conn.execute(
+        "SELECT r.ref_id, EXISTS(SELECT 1 FROM ref_tags rt "
+        "JOIN tags t ON t.tag_id = rt.tag_id "
+        "WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' "
+        "AND t.value = ANY(%s)) FROM refs r "
+        "WHERE r.ref_id = ANY(%s) AND r.kind = 'gripe' "
+        "AND r.retired_at IS NULL",
+        (terminal_statuses, ref_ids),
+    ).fetchall()
+
+
+def gripe_awaiting_ruling(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, settled_statuses: list[str]
+) -> tuple[Any, ...] | None:
+    """Read a marker for an unsettled live gripe carrying its ask tag."""
+    return conn.execute(
+        """
+            SELECT 1 FROM refs r
+             WHERE r.ref_id = %s AND r.kind = 'gripe' AND r.retired_at IS NULL
+               AND EXISTS (SELECT 1 FROM ref_tags rt
+                             JOIN tags t ON t.tag_id = rt.tag_id
+                            WHERE rt.ref_id = r.ref_id AND t.namespace = 'OPEN'
+                              AND t.value = 'reto:ask')
+               AND COALESCE(
+                     (SELECT t.value FROM ref_tags rt
+                        JOIN tags t ON t.tag_id = rt.tag_id
+                       WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
+                       LIMIT 1),
+                     'open'
+                   ) <> ALL(%s)
+            """,
+        (ref_id, settled_statuses),
+    ).fetchone()

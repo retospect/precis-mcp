@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 from psycopg import Connection, Cursor
 
@@ -18,3 +18,180 @@ def landed_comments(
         "ORDER BY c.ref_id, c.ord",
         (ref_ids,),
     ).fetchall()
+
+
+def gripe_reports_with_asks(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    answered_ask_from_sql: str,
+    recommend_before_sql: str,
+    recommend_after_sql: str,
+    ruling_chunk_kinds: list[str],
+    ruling_pattern: str,
+    comment_kind: str,
+    spec_prefix: str,
+    digest: str,
+    terminal_statuses: list[str],
+    answer_pattern: str,
+    recommend_prefix: str,
+    ref_ids: list[int],
+) -> list[tuple[Any, ...]]:
+    """Read gripe reports, tags and ruling-question timestamps."""
+    return conn.execute(
+        f"""
+                SELECT r.ref_id, coalesce(r.title, ''), r.created_at,
+                       coalesce(r.meta, '{{}}'::jsonb), r.set_by,
+                       coalesce((SELECT c.text FROM chunks c
+                                  WHERE c.ref_id = r.ref_id
+                                    AND c.chunk_kind = 'gripe_body'
+                                  ORDER BY c.ord LIMIT 1), ''),
+                       coalesce((SELECT array_agg(t.namespace || ':' || t.value)
+                                   FROM ref_tags rt
+                                   JOIN tags t ON t.tag_id = rt.tag_id
+                                  WHERE rt.ref_id = r.ref_id
+                                    AND t.namespace IN ('OPEN', 'FLAG')), '{{}}'),
+                       (SELECT count(*) FROM links l
+                         WHERE l.src_ref_id = r.ref_id
+                           AND l.relation = 'supersedes'),
+                       (SELECT max(c.created_at) FROM chunks c
+                         WHERE c.ref_id = r.ref_id
+                           AND c.chunk_kind = ANY(%s)
+                           AND c.text ~ %s) AS ruled_at,
+                       (SELECT max(c.created_at) FROM chunks c
+                         WHERE c.ref_id = r.ref_id
+                           AND c.chunk_kind = %s
+                           AND c.text LIKE %s) AS spec_asked_at,
+                       (SELECT max(a.created_at) FROM refs a
+                         WHERE a.kind = 'todo' AND a.retired_at IS NULL
+                           AND a.meta->>'digest' = %s
+                           AND a.meta->>'ask_of' = r.ref_id::text
+                           AND COALESCE(
+                                 (SELECT t.value FROM ref_tags art
+                                    JOIN tags t ON t.tag_id = art.tag_id
+                                   WHERE art.ref_id = a.ref_id
+                                     AND t.namespace = 'STATUS' LIMIT 1),
+                                 'open') <> ALL(%s)) AS ask_todo_at,
+                       (SELECT rt.created_at FROM ref_tags rt
+                          JOIN tags t ON t.tag_id = rt.tag_id
+                         WHERE rt.ref_id = r.ref_id
+                           AND t.namespace = 'OPEN'
+                           AND t.value LIKE 'reto:%%'
+                         ORDER BY t.value LIMIT 1) AS ask_tag_at,
+                       (SELECT max(ac.created_at) {answered_ask_from_sql}
+                          ) AS answered_at,
+                       {recommend_before_sql} AS rec_before,
+                       {recommend_after_sql} AS rec_after
+                  FROM refs r
+                 WHERE r.ref_id = ANY(%s)
+                """,
+        (
+            ruling_chunk_kinds,
+            ruling_pattern,
+            comment_kind,
+            spec_prefix,
+            digest,
+            terminal_statuses,
+            terminal_statuses,
+            answer_pattern,
+            comment_kind,
+            recommend_prefix,
+            terminal_statuses,
+            answer_pattern,
+            comment_kind,
+            recommend_prefix,
+            terminal_statuses,
+            answer_pattern,
+            ref_ids,
+        ),
+    ).fetchall()
+
+
+def live_gripe_reports(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int]
+) -> list[tuple[Any, ...]]:
+    """Read live gripe titles and their first body pieces."""
+    return conn.execute(
+        """
+                SELECT r.ref_id, coalesce(r.title, ''),
+                       coalesce((SELECT c.text FROM chunks c
+                                  WHERE c.ref_id = r.ref_id
+                                    AND c.chunk_kind = 'gripe_body'
+                                  ORDER BY c.ord LIMIT 1), '')
+                  FROM refs r
+                 WHERE r.ref_id = ANY(%s) AND r.kind = 'gripe'
+                   AND r.retired_at IS NULL
+                """,
+        (ref_ids,),
+    ).fetchall()
+
+
+def live_gripe_texts(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> list[tuple[Any, ...]]:
+    """Read live gripe body and comment text."""
+    return conn.execute(
+        "SELECT text FROM chunks WHERE ref_id = %s "
+        "AND chunk_kind IN ('gripe_body', 'gripe_comment') "
+        "AND retired_at IS NULL",
+        (ref_id,),
+    ).fetchall()
+
+
+def next_ord(conn: Connection[Any] | Cursor[Any], *, ref_id: int) -> tuple[Any, ...]:
+    """Read the next piece ordinal for a record."""
+    return cast(
+        tuple[Any, ...],
+        conn.execute(
+            "SELECT coalesce(max(ord) + 1, 0) FROM chunks WHERE ref_id = %s", (ref_id,)
+        ).fetchone(),
+    )
+
+
+def ordered_live_gripe_texts(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> list[tuple[Any, ...]]:
+    """Read live gripe body and comments in ordinal and piece order."""
+    return conn.execute(
+        "SELECT text FROM chunks WHERE ref_id = %s "
+        "AND chunk_kind IN ('gripe_body', 'gripe_comment') "
+        "AND retired_at IS NULL ORDER BY ord, chunk_id",
+        (ref_id,),
+    ).fetchall()
+
+
+def merged_comments(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int], comment_kind: str
+) -> list[tuple[Any, ...]]:
+    """Read live merged-report comments in ordinal order."""
+    return conn.execute(
+        """
+            SELECT ref_id, text FROM chunks
+             WHERE ref_id = ANY(%s) AND chunk_kind = %s
+               AND retired_at IS NULL AND text LIKE 'merged: gr%%'
+             ORDER BY ord
+            """,
+        (ref_ids, comment_kind),
+    ).fetchall()
+
+
+def texts_of_kind(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, chunk_kind: str
+) -> list[tuple[Any, ...]]:
+    """Read text pieces of the supplied kind."""
+    return conn.execute(
+        "SELECT text FROM chunks WHERE ref_id = %s AND chunk_kind = %s",
+        (ref_id, chunk_kind),
+    ).fetchall()
+
+
+def recommendation_text_sql(
+    *, g: str, priority_nudge_prefix: str, comparison: str, order: str
+) -> str:
+    """Build a ruling recommendation text subquery."""
+    return f"""(
+        SELECT c.text FROM chunks c
+         WHERE c.ref_id = {g} AND c.chunk_kind = %s
+           AND c.retired_at IS NULL
+           AND c.text LIKE %s AND c.text NOT LIKE '{priority_nudge_prefix}%%'
+           {comparison}
+         ORDER BY {order} LIMIT 1)"""

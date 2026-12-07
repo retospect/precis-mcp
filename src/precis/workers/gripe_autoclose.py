@@ -117,6 +117,12 @@ if TYPE_CHECKING:
 from precis.errors import PrecisError
 from precis.store._tag_filter import build_tag_filter
 from precis.store.types import Tag
+from precis.todorows import activity as todorow_activity
+from precis.todorows import data as todorow_data
+from precis.todorows import identity as todorow_identity
+from precis.todorows import queues as todorow_queues
+from precis.todorows import tags as todorow_tags
+from precis.todorows import tree as todorow_tree
 from precis.utils.env import env_int
 
 log = logging.getLogger(__name__)
@@ -440,7 +446,6 @@ def _count_check(store: Store, check: CountCheck) -> tuple[bool, str]:
         clauses.append("r.meta #>> %s = %s")
         params.append("{" + path.replace(".", ",") + "}")
         params.append(literal)
-    sql = "SELECT count(*) FROM refs r WHERE " + " AND ".join(clauses)
     with store.pool.connection() as conn, conn.transaction():
         # ``set_config(..., true)`` is ``SET LOCAL`` — the cap dies with
         # this transaction. A cancelled count raises QueryCanceled; the
@@ -449,7 +454,9 @@ def _count_check(store: Store, check: CountCheck) -> tuple[bool, str]:
             "SELECT set_config('statement_timeout', %s, true)",
             (f"{CHECK_TIMEOUT_S}s",),
         )
-        row = conn.execute(sql, params).fetchone()
+        row = todorow_activity.count_matching_records(
+            conn, clauses=clauses, filter_params=params
+        )
     got = int(row[0]) if row else 0
     ok = _cmp_ok(got, check.cmp, check.n)
     return ok, f"count={got} (want {check.cmp} {check.n})"
@@ -497,18 +504,7 @@ _TODO_CHECK_LINED = "AND COALESCE(btrim(t.meta->'fix'->>'check'), '') <> '' "
 
 #: The gripe-side exclusions both candidate sources share: a terminal
 #: STATUS or a ``hold:no-autoclose`` row, each only while unexpired.
-_GRIPE_NOT_CLOSED = (
-    "AND NOT EXISTS ("
-    "SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
-    "WHERE rt.ref_id = g.ref_id AND t.namespace = 'STATUS' "
-    "AND t.value = ANY(%s) "
-    "AND (rt.expires_at IS NULL OR rt.expires_at > now())) "
-    "AND NOT EXISTS ("
-    "SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
-    "WHERE rt.ref_id = g.ref_id AND t.namespace = 'OPEN' "
-    "AND t.value = %s "
-    "AND (rt.expires_at IS NULL OR rt.expires_at > now()))"
-)
+_GRIPE_NOT_CLOSED = todorow_tags.gripe_not_closed_sql()
 
 
 def _candidate_rows(
@@ -530,42 +526,24 @@ def _candidate_rows(
     (:func:`check_lined_ids`).
     """
     scope = "AND g.ref_id = ANY(%s) " if ids is not None else ""
-    params: list[Any] = ([list(ids)] if ids is not None else []) + [
-        list(_TERMINAL_STATUS),
-        HOLD_TAG,
-    ]
     with store.pool.connection() as conn:
-        legacy = conn.execute(
-            "SELECT g.ref_id, g.title, g.meta->'fix' AS fix "
-            "FROM refs g "
-            "WHERE g.kind = 'gripe' AND g.retired_at IS NULL "
-            + scope
-            + "AND COALESCE(btrim(g.meta->'fix'->>'check'), '') <> '' "
-            + _GRIPE_NOT_CLOSED
-            + " ORDER BY g.ref_id",
-            params,
-        ).fetchall()
-        todos = conn.execute(
-            "SELECT g.ref_id, g.title, t.ref_id, t.meta->'fix' AS fix, "
-            "EXISTS ("
-            "SELECT 1 FROM ref_tags rt JOIN tags t2 ON t2.tag_id = rt.tag_id "
-            "WHERE rt.ref_id = t.ref_id AND t2.namespace = 'STATUS' "
-            "AND t2.value = 'done' "
-            "AND (rt.expires_at IS NULL OR rt.expires_at > now())) AS done, "
-            "(SELECT c.text FROM chunks c WHERE c.ref_id = t.ref_id "
-            " AND c.chunk_kind = 'todo_comment' AND c.retired_at IS NULL "
-            " AND c.text LIKE 'landed:%%' ORDER BY c.ord DESC LIMIT 1) "
-            "FROM refs g "
-            "JOIN links l ON l.dst_ref_id = g.ref_id AND l.relation = 'fixes' "
-            "JOIN refs t ON t.ref_id = l.src_ref_id "
-            "WHERE g.kind = 'gripe' AND g.retired_at IS NULL "
-            + scope
-            + "AND t.kind = 'todo' AND t.retired_at IS NULL "
-            + _TODO_CHECK_LINED
-            + _GRIPE_NOT_CLOSED
-            + " ORDER BY g.ref_id, t.ref_id",
-            params,
-        ).fetchall()
+        legacy = todorow_queues.check_lined_gripes(
+            conn,
+            scope=scope,
+            ids=ids,
+            terminal_statuses=list(_TERMINAL_STATUS),
+            hold_tag=HOLD_TAG,
+            gripe_not_closed_sql=_GRIPE_NOT_CLOSED,
+        )
+        todos = todorow_queues.check_lined_fixing_todos(
+            conn,
+            scope=scope,
+            ids=ids,
+            terminal_statuses=list(_TERMINAL_STATUS),
+            hold_tag=HOLD_TAG,
+            gripe_not_closed_sql=_GRIPE_NOT_CLOSED,
+            todo_check_lined_sql=_TODO_CHECK_LINED,
+        )
     todo_rows: dict[int, list[_Candidate]] = {}
     for gid, title, tid, fix, done, landed_line in todos:
         todo_rows.setdefault(int(gid), []).append(
@@ -734,9 +712,7 @@ def _kind_slugs(store: Store) -> set[str] | None:
     then fails on its own query instead of being caught early)."""
     try:
         with store.pool.connection() as conn:
-            return {
-                str(r[0]) for r in conn.execute("SELECT slug FROM kinds").fetchall()
-            }
+            return {str(r[0]) for r in todorow_identity.kind_slugs(conn)}
     except Exception:
         log.warning("gripe_autoclose: kinds table unread", exc_info=True)
         return None
@@ -750,14 +726,9 @@ def _chain_depth(store: Store, ref_id: int, *, cap: int) -> int:
     cur = ref_id
     with store.pool.connection() as conn:
         while depth < cap:
-            row = conn.execute(
-                "SELECT l.dst_ref_id FROM links l JOIN refs r "
-                "ON r.ref_id = l.dst_ref_id "
-                "WHERE l.src_ref_id = %s AND l.relation = %s "
-                "AND r.kind = 'gripe' AND r.retired_at IS NULL "
-                "ORDER BY l.dst_ref_id LIMIT 1",
-                (cur, _REFILE_REL),
-            ).fetchone()
+            row = todorow_tree.first_live_gripe_target(
+                conn, ref_id=cur, relation=_REFILE_REL
+            )
             if row is None or int(row[0]) in seen:
                 break
             seen.add(int(row[0]))
@@ -772,14 +743,9 @@ def _derived_refile(store: Store, ref_id: int) -> int | None:
     an earlier filing would otherwise mint a new triage gripe every
     pass)."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT l.src_ref_id FROM links l JOIN refs r "
-            "ON r.ref_id = l.src_ref_id "
-            "WHERE l.dst_ref_id = %s AND l.relation = %s "
-            "AND r.kind = 'gripe' AND r.retired_at IS NULL "
-            "ORDER BY l.src_ref_id LIMIT 1",
-            (ref_id, _REFILE_REL),
-        ).fetchone()
+        row = todorow_tree.first_live_gripe_source(
+            conn, ref_id=ref_id, relation=_REFILE_REL
+        )
     return int(row[0]) if row is not None else None
 
 
@@ -857,9 +823,7 @@ def _write_check_failed_at(store: Store, ref_id: int, stamp: datetime | None) ->
     ``{"fix": {"check_failed_at": …}}``, which would drop
     ``landed``/``check``."""
     with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT meta->'fix' FROM refs WHERE ref_id = %s", (ref_id,)
-        ).fetchone()
+        row = todorow_data.fix_of(conn, ref_id=ref_id)
     fix = dict(row[0]) if row is not None and isinstance(row[0], dict) else {}
     if stamp is None:
         fix.pop(_FAILED_AT_KEY, None)

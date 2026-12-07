@@ -492,3 +492,31 @@ def served_quest_ids(
         "AND q.kind = 'quest' AND q.retired_at IS NULL AND " + link_visibility_sql,
         (ancestor_ids,),
     ).fetchall()
+
+
+def first_live_gripe_target(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, relation: str
+) -> tuple[Any, ...] | None:
+    """Read the first live gripe target of an outgoing relation."""
+    return conn.execute(
+        "SELECT l.dst_ref_id FROM links l JOIN refs r "
+        "ON r.ref_id = l.dst_ref_id "
+        "WHERE l.src_ref_id = %s AND l.relation = %s "
+        "AND r.kind = 'gripe' AND r.retired_at IS NULL "
+        "ORDER BY l.dst_ref_id LIMIT 1",
+        (ref_id, relation),
+    ).fetchone()
+
+
+def first_live_gripe_source(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, relation: str
+) -> tuple[Any, ...] | None:
+    """Read the first live gripe source of an incoming relation."""
+    return conn.execute(
+        "SELECT l.src_ref_id FROM links l JOIN refs r "
+        "ON r.ref_id = l.src_ref_id "
+        "WHERE l.dst_ref_id = %s AND l.relation = %s "
+        "AND r.kind = 'gripe' AND r.retired_at IS NULL "
+        "ORDER BY l.src_ref_id LIMIT 1",
+        (ref_id, relation),
+    ).fetchone()

@@ -205,3 +205,189 @@ def stale_gripe_holds(
             offset,
         ),
     ).fetchall()
+
+
+def gripe_count_last_hour(
+    conn: Connection[Any] | Cursor[Any],
+) -> tuple[Any, ...] | None:
+    """Count live gripes filed in the last hour."""
+    return conn.execute(
+        "SELECT count(*) FROM refs WHERE kind = 'gripe' "
+        "AND retired_at IS NULL "
+        "AND created_at > now() - interval '1 hour'"
+    ).fetchone()
+
+
+def filers_over_hourly_cap(
+    conn: Connection[Any] | Cursor[Any], *, flood_tag: str, per_filer: int
+) -> list[tuple[Any, ...]]:
+    """Read hourly filer counts and unflagged records beyond the cap."""
+    return conn.execute(
+        """
+                WITH recent AS (
+                  SELECT r.ref_id, r.created_at,
+                         (SELECT t.value FROM ref_tags rt
+                            JOIN tags t ON t.tag_id = rt.tag_id
+                           WHERE rt.ref_id = r.ref_id
+                             AND t.namespace = 'OPEN'
+                             AND (t.value LIKE 'source:%%'
+                                  OR t.value LIKE 'agent:%%')
+                           ORDER BY t.value LIMIT 1) AS filer,
+                         EXISTS (SELECT 1 FROM ref_tags frt
+                                   JOIN tags ft ON ft.tag_id = frt.tag_id
+                                  WHERE frt.ref_id = r.ref_id
+                                    AND ft.value = %s
+                                    AND ft.namespace IN ('OPEN', 'FLAG'))
+                           AS has_flood
+                    FROM refs r
+                   WHERE r.kind = 'gripe' AND r.retired_at IS NULL
+                     AND r.created_at > now() - interval '1 hour'
+                ), ranked AS (
+                  SELECT ref_id, filer, has_flood,
+                         row_number() OVER (PARTITION BY filer
+                                            ORDER BY created_at, ref_id) AS rn
+                    FROM recent
+                   WHERE filer IS NOT NULL
+                )
+                SELECT filer, count(*) AS n,
+                       array_agg(ref_id ORDER BY rn)
+                         FILTER (WHERE rn > %s AND NOT has_flood) AS over_ids
+                  FROM ranked
+                 GROUP BY filer
+                HAVING count(*) > %s
+                """,
+        (flood_tag, per_filer, per_filer),
+    ).fetchall()
+
+
+def friction_outcome_counts(
+    conn: Connection[Any] | Cursor[Any],
+) -> tuple[Any, ...] | None:
+    """Count friction filings, released groups and aged-out groups."""
+    return conn.execute("""
+                SELECT count(*) FILTER (
+                         WHERE r.meta->>'footer_friction' = 'true'
+                            OR r.meta->>'write_friction' = 'true') AS filed,
+                       count(*) FILTER (
+                         WHERE r.meta->'friction'->>'outcome' = 'released')
+                           AS released,
+                       count(*) FILTER (
+                         WHERE r.meta->'friction'->>'outcome' = 'aged_out')
+                           AS aged_out
+                  FROM refs r
+                 WHERE r.kind = 'gripe' AND r.retired_at IS NULL
+                """).fetchone()
+
+
+def gripe_ask_settlement_stamps(
+    conn: Connection[Any] | Cursor[Any],
+    *,
+    answered_ask_from_sql: str,
+    recommend_before_sql: str,
+    recommend_after_sql: str,
+    ruling_chunk_kinds: list[str],
+    ruling_pattern: str,
+    comment_kind: str,
+    spec_prefix: str,
+    digest: str,
+    terminal_statuses: list[str],
+    answer_pattern: str,
+    recommend_prefix: str,
+) -> list[tuple[Any, ...]]:
+    """Read ruling-tag generations, settlements and question timestamps."""
+    return conn.execute(
+        f"""
+                    SELECT rt.ref_id, rt.created_at,
+                           (SELECT max(c.created_at) FROM chunks c
+                             WHERE c.ref_id = rt.ref_id
+                               AND c.chunk_kind = ANY(%s)
+                               AND c.text ~ %s) AS ruled_at,
+                           (SELECT max(a.created_at) FROM refs a
+                             WHERE a.kind = 'todo' AND a.retired_at IS NULL
+                               AND a.meta->>'digest' = %s
+                               AND a.meta->>'ask_of' = rt.ref_id::text
+                               AND COALESCE(
+                                     (SELECT st.value FROM ref_tags srt
+                                        JOIN tags st ON st.tag_id = srt.tag_id
+                                       WHERE srt.ref_id = a.ref_id
+                                         AND st.namespace = 'STATUS' LIMIT 1),
+                                     'open') <> ALL(%s)) AS ask_todo_at,
+                           (SELECT st.value FROM ref_tags srt
+                              JOIN tags st ON st.tag_id = srt.tag_id
+                             WHERE srt.ref_id = rt.ref_id
+                               AND st.namespace = 'STATUS' LIMIT 1) AS gstatus,
+                           (SELECT max(ac.created_at) {answered_ask_from_sql}
+                              ) AS answered_at,
+                           (SELECT max(c.created_at) FROM chunks c
+                             WHERE c.ref_id = rt.ref_id
+                               AND c.chunk_kind = %s
+                               AND c.text LIKE %s) AS spec_asked_at,
+                           {recommend_before_sql} AS rec_before,
+                           {recommend_after_sql} AS rec_after
+                      FROM ref_tags rt
+                      JOIN tags t ON t.tag_id = rt.tag_id
+                     WHERE t.namespace = 'OPEN' AND t.value = 'reto:ask'
+                       AND EXISTS (SELECT 1 FROM refs r
+                                     WHERE r.ref_id = rt.ref_id
+                                       AND r.kind = 'gripe'
+                                       AND r.retired_at IS NULL)
+                    """,
+        (
+            ruling_chunk_kinds,
+            ruling_pattern,
+            digest,
+            terminal_statuses,
+            terminal_statuses,
+            answer_pattern,
+            comment_kind,
+            spec_prefix,
+            comment_kind,
+            recommend_prefix,
+            terminal_statuses,
+            answer_pattern,
+            comment_kind,
+            recommend_prefix,
+            terminal_statuses,
+            answer_pattern,
+        ),
+    ).fetchall()
+
+
+def answered_ask_from_sql(*, g: str) -> str:
+    """Build the answered linked-ask FROM and WHERE fragment."""
+    return f"""FROM refs a
+                  JOIN chunks ac ON ac.ref_id = a.ref_id
+                 WHERE a.kind = 'todo' AND a.retired_at IS NULL
+                   AND (a.meta->>'ask_of' = {g}::text
+                        OR EXISTS (SELECT 1 FROM links l
+                                     WHERE l.src_ref_id = {g}
+                                       AND l.relation = 'blocked-by'
+                                       AND l.dst_ref_id = a.ref_id))
+                   AND (a.meta->>'ask_of' = {g}::text
+                        OR jsonb_typeof(a.meta->'ask') = 'object'
+                        OR EXISTS (SELECT 1 FROM ref_tags art
+                                     JOIN tags at ON at.tag_id = art.tag_id
+                                    WHERE art.ref_id = a.ref_id
+                                      AND at.namespace = 'OPEN'
+                                      AND (at.value = 'ask-user'
+                                           OR at.value LIKE 'ask-user:%%')))
+                   AND COALESCE(
+                         (SELECT st.value FROM ref_tags srt
+                            JOIN tags st ON st.tag_id = srt.tag_id
+                           WHERE srt.ref_id = a.ref_id
+                             AND st.namespace = 'STATUS' LIMIT 1),
+                         'open') = ANY(%s)
+                   AND ac.retired_at IS NULL
+                   AND ((ac.chunk_kind = 'todo_comment'
+                         AND lower(ltrim(ac.text)) LIKE 'answer:%%')
+                     OR (ac.chunk_kind = 'todo_body'
+                         AND ac.text ~* %s))"""
+
+
+def count_matching_records(
+    conn: Connection[Any] | Cursor[Any], *, clauses: list[str], filter_params: list[Any]
+) -> tuple[Any, ...] | None:
+    """Count records using the supplied predicates and bound values."""
+    return conn.execute(
+        "SELECT count(*) FROM refs r WHERE " + " AND ".join(clauses), filter_params
+    ).fetchone()

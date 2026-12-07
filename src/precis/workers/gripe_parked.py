@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from precis.todorows import queues as todorow_queues
 from precis.utils.parked import describe_until, parse_until_date
 
 log = logging.getLogger(__name__)
@@ -71,14 +72,7 @@ class UnparkResult:
 def parked_list(store: Any) -> list[int]:
     """Every live ``STATUS:parked`` gripe id, oldest first."""
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            "SELECT r.ref_id FROM refs r "
-            "JOIN ref_tags rt ON rt.ref_id = r.ref_id "
-            "JOIN tags t ON t.tag_id = rt.tag_id "
-            "AND t.namespace = 'STATUS' AND t.value = 'parked' "
-            "WHERE r.kind = 'gripe' AND r.retired_at IS NULL "
-            "ORDER BY r.ref_id"
-        ).fetchall()
+        rows = todorow_queues.parked_gripes(conn)
     return [int(r[0]) for r in rows]
 
 

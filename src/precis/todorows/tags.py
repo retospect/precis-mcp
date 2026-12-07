@@ -109,3 +109,107 @@ def live_claims_of(
         f" AND {fence_sql}",
         (ref_ids,),
     ).fetchall()
+
+
+def live_gripe_clusters(conn: Connection[Any] | Cursor[Any]) -> list[tuple[Any, ...]]:
+    """Read cluster tag values on live gripes."""
+    return conn.execute("""
+                SELECT DISTINCT t.value FROM tags t
+                  JOIN ref_tags rt ON rt.tag_id = t.tag_id
+                  JOIN refs r ON r.ref_id = rt.ref_id
+                 WHERE t.namespace = 'OPEN' AND t.value LIKE 'cluster:%%'
+                   AND r.kind = 'gripe' AND r.retired_at IS NULL
+                 ORDER BY t.value
+                """).fetchall()
+
+
+def remove_prefixed_open_and_disagreement(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, prefixes: list[str]
+) -> None:
+    """Remove matching open prefixes and the disagreement flag."""
+    conn.execute(
+        """
+                DELETE FROM ref_tags rt USING tags t
+                 WHERE rt.tag_id = t.tag_id AND rt.ref_id = %s
+                   AND ((t.namespace = 'OPEN'
+                         AND split_part(t.value, ':', 1) = ANY(%s))
+                     OR (t.namespace = 'FLAG' AND t.value = 'disagreement'))
+                """,
+        (ref_id, prefixes),
+    )
+
+
+def namespace_value_pairs(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> list[tuple[Any, ...]]:
+    """Read namespace and value pairs on a record."""
+    return conn.execute(
+        "SELECT t.namespace, t.value FROM ref_tags rt JOIN tags t USING (tag_id) "
+        "WHERE rt.ref_id = %s",
+        (ref_id,),
+    ).fetchall()
+
+
+def fix_tag(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Read one marker for an open or flag fix tag."""
+    return conn.execute(
+        """
+                SELECT 1 FROM ref_tags rt
+                  JOIN tags t ON t.tag_id = rt.tag_id
+                 WHERE rt.ref_id = %s AND t.namespace IN ('OPEN', 'FLAG')
+                   AND t.value LIKE 'fix:%%'
+                 LIMIT 1
+                """,
+        (ref_id,),
+    ).fetchone()
+
+
+def held_records_with_open_tag(
+    conn: Connection[Any] | Cursor[Any], *, member_tag: str
+) -> list[tuple[Any, ...]]:
+    """Read held record ids carrying the supplied open tag."""
+    return conn.execute(
+        """
+            SELECT rt.ref_id FROM ref_tags rt
+              JOIN tags t ON t.tag_id = rt.tag_id
+              JOIN ref_tags st ON st.ref_id = rt.ref_id
+              JOIN tags s ON s.tag_id = st.tag_id
+                         AND s.namespace = 'STATUS' AND s.value = 'held'
+             WHERE t.namespace = 'OPEN' AND t.value = %s
+            """,
+        (member_tag,),
+    ).fetchall()
+
+
+def remove_ruling_asks(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int]
+) -> None:
+    """Remove open ruling-ask tags from the supplied records."""
+    conn.execute(
+        """
+                        DELETE FROM ref_tags rt
+                         USING tags t
+                         WHERE rt.tag_id = t.tag_id
+                           AND t.namespace = 'OPEN' AND t.value = 'reto:ask'
+                           AND rt.ref_id = ANY(%s)
+                        """,
+        (ref_ids,),
+    )
+
+
+def gripe_not_closed_sql() -> str:
+    """Build the unexpired terminal-status and hold exclusions for alias g."""
+    return (
+        "AND NOT EXISTS ("
+        "SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
+        "WHERE rt.ref_id = g.ref_id AND t.namespace = 'STATUS' "
+        "AND t.value = ANY(%s) "
+        "AND (rt.expires_at IS NULL OR rt.expires_at > now())) "
+        "AND NOT EXISTS ("
+        "SELECT 1 FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
+        "WHERE rt.ref_id = g.ref_id AND t.namespace = 'OPEN' "
+        "AND t.value = %s "
+        "AND (rt.expires_at IS NULL OR rt.expires_at > now()))"
+    )

@@ -84,3 +84,19 @@ def live_todo_records(
             """,
         (ref_ids,),
     ).fetchall()
+
+
+def live_memory(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> tuple[Any, ...] | None:
+    """Read a marker for a live memory."""
+    return conn.execute(
+        "SELECT 1 FROM refs WHERE ref_id = %s AND kind = 'memory' "
+        "AND retired_at IS NULL",
+        (ref_id,),
+    ).fetchone()
+
+
+def kind_slugs(conn: Connection[Any] | Cursor[Any]) -> list[tuple[Any, ...]]:
+    """Read the registered kind slugs."""
+    return conn.execute("SELECT slug FROM kinds").fetchall()
