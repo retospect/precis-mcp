@@ -6,9 +6,12 @@ In-process callers use records, edges and find_records, sharing the doors'
 request identity and selection without depending on their rendered answers.
 The request owns one connection and transaction; nested operations share it.
 Kinds declare their type, code, permitted data keys and default tags.
+Optional comment types and terminal statuses enable append-only discussion and
+open listings here, so later kinds share the same transaction and paging rules.
 Rendering hooks consume one Record; the base composes batches and fisheyes.
-Door signatures are the accepted argument declarations; data_keys extends
-put/edit, and search's _Query table owns its accepted names and types. The
+Door signatures declare shared arguments; data_keys extends put/edit, and the
+comment/list declarations enable put's id and the open listing's offset.
+Search's _Query table owns its accepted names and types. The
 typed tool inventory reads these same declarations, without legacy runtime
 arguments. Finite choices below also drive validation.
 """
@@ -16,6 +19,7 @@ arguments. Finite choices below also drive validation.
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
@@ -43,6 +47,15 @@ from precis.errors import (
 )
 from precis.protocol import Handler, Response
 from precis.utils.search_merge import SearchHit
+
+_log = logging.getLogger(__name__)
+
+
+def _failure(error: BaseException) -> str:
+    """The outcome of a failed write: the error and, under it, its cause."""
+    text = f"failed: {type(error).__name__}: {error}"
+    cause = error.__cause__
+    return text if cause is None else f"{text} (from {type(cause).__name__}: {cause})"
 
 
 class ConnectionSource(Protocol):
@@ -87,6 +100,10 @@ class ContentHandler(Handler):
     code: ClassVar[str]
     data_keys: ClassVar[frozenset[str]] = frozenset()
     default_tags: ClassVar[tuple[str, ...]] = ()
+    comment_type: ClassVar[str | None] = None
+    log_puts: ClassVar[bool] = False
+    terminal_statuses: ClassVar[tuple[str, ...]] = ()
+    comment_preview_chars: ClassVar[int] = 400
     get_views: ClassVar[tuple[str, ...]] = (
         "full",
         "summary",
@@ -144,7 +161,7 @@ class ContentHandler(Handler):
         )
 
     @contextmanager
-    def _request(self) -> Iterator[Content]:
+    def _request(self, *, actor: str | None = None) -> Iterator[Content]:
         """Bind Content within one borrowed connection's transaction."""
         active = self._bound.get()
         if active is not None:
@@ -153,7 +170,8 @@ class ContentHandler(Handler):
         try:
             # A reader resolver can borrow from this same pool to map an
             # account. Resolve first so a one-connection pool cannot deadlock.
-            actor = self._actor() if callable(self._actor) else self._actor
+            if actor is None:
+                actor = self._actor() if callable(self._actor) else self._actor
             viewer = self._viewer() if callable(self._viewer) else self._viewer
             groups = self._groups() if callable(self._groups) else self._groups
             with self._pool.connection() as connection, connection.transaction():
@@ -364,15 +382,18 @@ class ContentHandler(Handler):
             )
         return handles
 
-    def _resolve(self, handle: int | str) -> tuple[Record, str]:
+    def _resolve(
+        self, handle: int | str, *, comments: bool = False
+    ) -> tuple[Record, str]:
         original = self._read(handle, follow=False)
-        if not original or original[0].type != self.type:
+        allowed = {self.type, self.comment_type} if comments else {self.type}
+        if not original or original[0].type not in allowed:
             raise NotFound(f"{handle} is absent", next="check the handle and try again")
         row = original[0]
         notice = ""
         if row.retired_at is not None and row.replaced_by is not None:
             successors = self._read(handle)
-            if not successors or successors[0].type != self.type:
+            if not successors or successors[0].type != row.type:
                 raise NotFound(
                     f"{handle} has no readable successor of this kind",
                     next="read the successor through its owning kind",
@@ -382,6 +403,25 @@ class ContentHandler(Handler):
         if row.retired_at is not None:
             raise Gone(f"{handle} is retired", next="choose a live handle")
         return row, notice
+
+    def _comments(self, record: Record) -> str:
+        """Show five newest pieces, with an exact-handle full-read call."""
+        if self.comment_type is None or record.type != self.type:
+            return ""
+        rows = self._content().find(
+            types=self.comment_type, under=record.id, order="created", limit=5
+        )
+        assert isinstance(rows, list)
+        blocks = []
+        for row in rows:
+            at = row.created_at.isoformat().replace("+00:00", "Z")
+            setter = f" by {row.created_by}" if row.created_by else ""
+            text = row.text or ""
+            if len(text) > self.comment_preview_chars:
+                call = json.dumps({"path": f"{self.type}/get", "id": row.handle})
+                text = text[: self.comment_preview_chars] + f"… [full: get {call}]"
+            blocks.append(f"## {row.handle} — {at}{setter}\n\n{text}")
+        return "\n\n" + "\n\n".join(blocks) if blocks else ""
 
     def get(
         self,
@@ -393,7 +433,21 @@ class ContentHandler(Handler):
         mark: str | None = "read",
         **unsupported: Any,
     ) -> Response:
-        """Read a handle or ordered batch, preserving per-handle failures."""
+        """Read handles; declared open listings take search's limit and offset."""
+        if mark is not None and mark not in self.door_choices("get")["mark"]:
+            raise BadInput(
+                "mark must be read or null", next="use mark=null to skip attention"
+            )
+        if id == "/open" and self.terminal_statuses:
+            offset = unsupported.pop("offset", 0)
+            self._refuse(unsupported)
+            self._refuse({"depth": depth} if depth is not None else {})
+            return self.search(
+                without=[f"STATUS:{status}" for status in self.terminal_statuses],
+                limit=10 if limit is None else limit,
+                offset=offset,
+                view=view,
+            )
         self._refuse(unsupported)
         view = "full" if view is None else view
         views = self.door_choices("get")["view"]
@@ -402,10 +456,6 @@ class ContentHandler(Handler):
                 f"view={view!r} not available for this kind yet",
                 options=views,
                 next="choose a listed view",
-            )
-        if mark is not None and mark not in self.door_choices("get")["mark"]:
-            raise BadInput(
-                "mark must be read or null", next="use mark=null to skip attention"
             )
         if view != "fisheye":
             self._refuse(
@@ -422,7 +472,7 @@ class ContentHandler(Handler):
         with self._request() as content:
             for handle in handles:
                 try:
-                    row, notice = self._resolve(handle)
+                    row, notice = self._resolve(handle, comments=True)
                 except (NotFound, Gone) as error:
                     if not isinstance(id, list):
                         raise
@@ -442,6 +492,8 @@ class ContentHandler(Handler):
                     body = _json([asdict(change) for change in content.history(row.id)])
                 else:
                     body = self._render(rows, view=view)
+                    if view in ("full", "summary", "keywords", "fisheye"):
+                        body += self._comments(row)
                 blocks.append(notice + body)
                 found.append(row.id)
         return Response(
@@ -521,49 +573,155 @@ class ContentHandler(Handler):
         rel: str | None = None,
         **fields: Any,
     ) -> Response:
-        """Store exact prose and optional initial tags and an existing-record link."""
-        values = self._data(meta, data, fields)
-        if not isinstance(text, str) or (
-            title is not None and not isinstance(title, str)
-        ):
-            raise BadInput(
-                "text must be a string; title must be a string", next="pass text=<body>"
+        """Store prose or a comment, logging opted-in attempts before validation."""
+        payload: dict[str, Any] = {}
+        actor = None
+        try:
+            if self.log_puts:
+                payload = {
+                    **fields,
+                    "event": "put",
+                    "kind": self.type,
+                    "id": None,
+                    "parent": fields.get("id"),
+                    "actor": self._actor,
+                    "title": title,
+                    "tags": tags,
+                    "text": text,
+                }
+                for key, value in (
+                    ("link", link),
+                    ("rel", rel),
+                    ("meta", meta),
+                    ("data", data),
+                ):
+                    if value is not None:
+                        payload[key] = value
+                try:
+                    actor = self._actor() if callable(self._actor) else self._actor
+                    payload["actor"] = actor
+                finally:
+                    _log.info(json.dumps(payload, ensure_ascii=False, default=str))
+            commenting = self.comment_type is not None and "id" in fields
+            subject = fields.pop("id") if commenting else None
+            values = self._data(meta, data, fields)
+            if not isinstance(text, str) or (
+                title is not None and not isinstance(title, str)
+            ):
+                raise BadInput(
+                    "text must be a string; title must be a string",
+                    next="pass text=<body>",
+                )
+            if rel is not None and link is None:
+                raise BadInput(
+                    "rel requires link", next="pass link=<handle> with rel=<relation>"
+                )
+            if rel is not None and (not isinstance(rel, str) or not rel):
+                raise BadInput("rel must be nonempty text", next="pass rel=<relation>")
+            if commenting and title is not None:
+                self._refuse({"title": title})
+            new_tags = (
+                _relations._tags(tags, "tags") if commenting else self._put_tags(tags)
             )
-        if rel is not None and link is None:
-            raise BadInput(
-                "rel requires link", next="pass link=<handle> with rel=<relation>"
+            subject_handle = (
+                _relations._one(self, subject, "id") if commenting else None
             )
-        if rel is not None and (not isinstance(rel, str) or not rel):
-            raise BadInput("rel must be nonempty text", next="pass rel=<relation>")
-        new_tags = self._put_tags(tags)
-        with self._request() as content:
-            target = None
-            if link is not None:
-                requested = self._handles(link)
-                if len(requested) != 1 or isinstance(link, list):
-                    raise BadInput(
-                        "link requires one handle", next="pass link=<handle>"
+            with self._request(actor=actor) as content:
+                parent = (
+                    _relations._record(
+                        content, subject_handle, argument="id", kind=self.type
                     )
-                targets = self._read(requested[0])
-                if not targets:
-                    raise NotFound(
-                        f"link {link} is absent", next="choose an existing link target"
+                    if subject_handle is not None
+                    else None
+                )
+                target = None
+                if link is not None:
+                    requested = self._handles(link)
+                    if len(requested) != 1 or isinstance(link, list):
+                        raise BadInput(
+                            "link requires one handle", next="pass link=<handle>"
+                        )
+                    targets = self._read(requested[0])
+                    if not targets:
+                        raise NotFound(
+                            f"link {link} is absent",
+                            next="choose an existing link target",
+                        )
+                    target = targets[0]
+                    if target.retired_at is not None:
+                        raise Gone(
+                            f"link {link} is retired", next="choose a live link target"
+                        )
+                record_type = self.comment_type if parent is not None else self.type
+                assert record_type is not None
+                row = content.put(
+                    record_type,
+                    title=derive_title(text) if title is None else title,
+                    text=text,
+                    tags=() if parent is not None else new_tags,
+                    data=values or None,
+                    under=parent.id if parent is not None else None,
+                )
+                source = parent if parent is not None else row
+                if parent is not None and new_tags:
+                    content.tag(parent.id, add=new_tags)
+                if target is not None:
+                    content.link(source.id, rel or "related-to", target.id)
+            if parent is not None:
+                response = Response(
+                    body=f"Created {row.handle} under {parent.handle} — {row.title}",
+                    ref_id=parent.id,
+                    result_ids=[row.id],
+                    result_count=1,
+                )
+            else:
+                response = Response(
+                    body=f"Created {row.handle} — {row.title}", ref_id=row.id
+                )
+        except (BadInput, NotFound, Gone, Denied, Unsupported) as error:
+            if self.log_puts:
+                _log.info(
+                    json.dumps(
+                        {
+                            "event": "put-outcome",
+                            "kind": self.type,
+                            "parent": payload["parent"],
+                            "outcome": f"refused: {error}",
+                        },
+                        ensure_ascii=False,
+                        default=str,
                     )
-                target = targets[0]
-                if target.retired_at is not None:
-                    raise Gone(
-                        f"link {link} is retired", next="choose a live link target"
+                )
+            raise
+        except Exception as error:
+            if self.log_puts:
+                _log.error(
+                    json.dumps(
+                        payload
+                        | {
+                            "event": "put-outcome",
+                            "outcome": _failure(error),
+                        },
+                        ensure_ascii=False,
+                        default=str,
                     )
-            row = content.put(
-                self.type,
-                title=derive_title(text) if title is None else title,
-                text=text,
-                tags=new_tags,
-                data=values or None,
-            )
-            if target is not None:
-                content.link(row.id, rel or "related-to", target.id)
-        return Response(body=f"Created {row.handle} — {row.title}", ref_id=row.id)
+                )
+            raise
+        else:
+            if self.log_puts:
+                _log.info(
+                    json.dumps(
+                        {
+                            "event": "put-outcome",
+                            "kind": self.type,
+                            "parent": payload["parent"],
+                            "outcome": row.id,
+                        },
+                        ensure_ascii=False,
+                        default=str,
+                    )
+                )
+            return response
 
     def put_system(
         self,

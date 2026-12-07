@@ -1,0 +1,17 @@
+#!/usr/bin/env -S uv run python
+"""Compare frozen gripes and core, without writing to either layout.
+
+    scripts/gripe-parity --database-url "$URL" \\
+        --copied-at 2026-12-06T21:56:00+00:00 --report scratch/gripe-parity.md
+
+One read-only REPEATABLE READ snapshot, statement time limits, and rollback.
+There is no default database. Exit 1 for an unexpected difference or failed
+call; argument errors exit 2. See precis.port.gripe_parity for comparisons.
+"""
+
+import sys
+
+from precis.port.gripe_parity import main
+
+if __name__ == "__main__":
+    sys.exit(main())

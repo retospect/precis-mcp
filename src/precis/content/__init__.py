@@ -1,4 +1,4 @@
-"""Memory's registries and request binding on dispatch's core content schema.
+"""Kind registries and request binding on dispatch's core content schema.
 
 Register MODULE with mcp_dispatch_pg.Runner beside its built-in core module.
 Registry conflicts refuse unequal definitions rather than silently changing a
@@ -22,6 +22,14 @@ and lazy sibling construction share the registry below. Core calls bypass
 legacy address resolution, argument aliases and ref side effects because
 Content owns their handles, attention and history. Account identity resolves
 before borrowing the content connection, avoiding nested pool checkouts.
+Kinds may declare a comment piece type and terminal statuses. The base appends
+pieces, tags and links atomically, renders bounded comment previews, and lists
+live nonterminal records through the same search paging path. Read doors accept
+their declared pieces by handle; mutations still require the owning thing type.
+Kinds opting into log_puts record the full put payload before validation and
+one outcome when the attempt ends, including comments and refused calls. Gripe
+opts in so a failed write leaves its prose in the server log; memory does not.
+Unexpected failures repeat the payload at ERROR and propagate unchanged.
 Session default tags still
 merge at the runtime boundary on creation. Search delegates selection and scores to
 Content.find, while kind hooks render its projections. Query counts refuse
@@ -87,7 +95,10 @@ from precis.embedder import (
 
 MODULE = Module("precis_content", files(__package__).joinpath("migrations"))
 
-CORE_HANDLERS = {"memory": ("precis.content.memory", "MemoryHandler")}
+CORE_HANDLERS = {
+    "memory": ("precis.content.memory", "MemoryHandler"),
+    "gripe": ("precis.content.gripe", "GripeHandler"),
+}
 
 
 def core_kinds() -> frozenset[str]:

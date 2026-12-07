@@ -19,7 +19,8 @@ remove = 'Whether to remove this edge; omitted means add, e.g. false.'
 
 [get]
 depth = 'Fisheye hop depth only, an integer from 1 to 3; default 2, e.g. 2.'
-limit = 'Positive fisheye neighbourhood cap only; default 60, e.g. 60.'
+limit = 'Positive fisheye neighbourhood cap (default 60); kinds declaring /open also use this as a page size from 1 to 100 (default 10), e.g. 10.'
+offset = 'Nonnegative page offset for id="/open" only; default 0, e.g. 10.'
 mark = 'Read attention marker; null skips attention, e.g. "read".'
 view = 'full is title plus exact text; meta is Record JSON, links lists edges, history is change JSON; fisheye composes depth/limit, e.g. "full".'
 
@@ -39,6 +40,7 @@ view = 'Search projection; lists use the kind default, queries use summary. Wher
 count = 'true counts records; a nonempty string counts a tag namespace. Counts with q refuse, e.g. "SPACE".'
 
 [put]
+id = 'Existing record to append a comment to, where the kind declares comments; tags and link apply to that record, e.g. 12.'
 link = 'One existing readable record to link on creation; never lazily creates targets, e.g. "me12".'
 
 [edit]

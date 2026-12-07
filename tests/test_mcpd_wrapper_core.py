@@ -18,12 +18,15 @@ from mcp_dispatch_pg import Content
 
 from precis.config import PrecisConfig
 from precis.content import CORE_HANDLERS
+from precis.content.gripe import GripeHandler
 from precis.content.handler import ContentHandler
 from precis.content.memory import MemoryHandler
 from precis.dispatch import Hub
 from precis.mcpd import _inventory as inventory
 from precis.mcpd.host import Host, build_dispatch
 from precis.mcpd.kinds import KINDS, all_kinds
+from precis.mcpd.kinds.gripe import Gripe as LegacyGripe
+from precis.mcpd.kinds.gripe_core import Gripe
 from precis.mcpd.kinds.memory import Memory as LegacyMemory
 from precis.mcpd.kinds.memory_core import Memory
 from precis.protocol import Response
@@ -39,6 +42,7 @@ def test_inventory_discovers_registered_content_classes() -> None:
     handlers = inventory.content_handlers()
     assert handlers.keys() == CORE_HANDLERS.keys()
     assert handlers["memory"] is MemoryHandler
+    assert handlers["gripe"] is GripeHandler
     assert inventory.handler_kinds()["memory"] is not MemoryHandler
 
 
@@ -80,8 +84,8 @@ def test_content_wrapper_parity_in_both_directions(kind: str) -> None:
         args = inventory.argument_set(handler, verb)
         assert {p.name for p in action.params} == args.keys()
         assert list(action.doc.args) == [p.name for p in action.params]
-        # Signatures govern the real Python acceptance check; only declared
-        # data keys are accepted through **fields on put/edit.
+        # Signatures govern shared arguments; declarations enable per-kind
+        # data, comments and open listings through the strict catch-alls.
         signature = inspect.signature(getattr(handler, verb))
         declared = {
             name
@@ -90,6 +94,10 @@ def test_content_wrapper_parity_in_both_directions(kind: str) -> None:
         }
         if verb in ("put", "edit"):
             declared |= handler.data_keys
+        if verb == "put" and handler.comment_type is not None:
+            declared.add("id")
+        if verb == "get" and handler.terminal_statuses:
+            declared.add("offset")
         assert args.keys() == declared
         hints = get_type_hints(action.fn)
         for name, arg in args.items():
@@ -98,17 +106,21 @@ def test_content_wrapper_parity_in_both_directions(kind: str) -> None:
     assert module.RENAMES == module.EXCLUDED == {}
 
 
-@pytest.mark.parametrize("enabled", ["", "memory"])
+@pytest.mark.parametrize("enabled", ["", "memory", "gripe", "memory,gripe"])
 def test_registration_selects_each_kinds_storage_surface(
     enabled: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PRECIS_CORE_KINDS", enabled)
     monkeypatch.setattr("precis.mcpd.kinds.plugin_kinds", lambda: {})
-    expected = Memory if enabled else LegacyMemory
+    expected = Memory if "memory" in enabled else LegacyMemory
     assert all_kinds()["memory"] is expected
     assert KINDS["memory"] is LegacyMemory
     package = build_dispatch().registry.package("memory")
     assert package.actions["get"].fn.__module__ == expected.__module__
+    expected_gripe = Gripe if "gripe" in enabled else LegacyGripe
+    assert all_kinds()["gripe"] is expected_gripe
+    gripe_package = build_dispatch().registry.package("gripe")
+    assert gripe_package.actions["get"].fn.__module__ == expected_gripe.__module__
 
 
 def test_generator_checks_completed_content_artifacts(
@@ -238,6 +250,35 @@ def test_no_legacy_arguments_or_modes_are_advertised() -> None:
             "reason",
             "superseded_by",
         }.intersection(p.name for p in action.params)
+
+
+@pytest.mark.parametrize(
+    ("verb", "arguments"),
+    [
+        ("get", {"id": "/open", "limit": 2, "offset": 4}),
+        ("put", {"text": "Body"}),
+        ("put", {"id": "gr1", "text": "Comment", "tags": ["STATUS:done"]}),
+    ],
+)
+def test_typed_gripe_route_preserves_its_declared_arguments(
+    monkeypatch: pytest.MonkeyPatch, verb: str, arguments: dict[str, Any]
+) -> None:
+    from precis.tools import core
+
+    monkeypatch.setenv("PRECIS_CORE_KINDS", "gripe")
+    hub = Hub()
+    handler = GripeHandler(Mock(), actor=ACTOR)
+    handler._register_with(hub)
+    runtime = PrecisRuntime(config=PrecisConfig(), hub=hub)
+    monkeypatch.setattr(core, "_get_runtime", lambda: runtime)
+    method = Mock(return_value=Response(body="Reached Content"))
+    monkeypatch.setattr(handler, verb, method)
+    host = Host(build_dispatch({"gripe": Gripe}))
+    tool = "get" if verb == "get" else "create"
+    assert (
+        host.execute(tool, {"path": f"gripe/{verb}", **arguments}) == "Reached Content"
+    )
+    method.assert_called_once_with(**arguments)
 
 
 @pytest.mark.parametrize(

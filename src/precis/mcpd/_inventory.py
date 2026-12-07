@@ -265,6 +265,14 @@ def argument_set(cls: type[Handler], verb: str) -> dict[str, Arg]:
             for name, param in _parameters(func).items()
             if param.kind is inspect.Parameter.KEYWORD_ONLY
         }
+        # These keys stay in the shared doors' catch-alls so undeclared kinds
+        # retain their existing refusal, including an explicitly supplied null.
+        if verb == "put" and cls.comment_type is not None:
+            content_args["id"] = Arg(
+                "id", str | int | None, None, "param", _location(func)
+            )
+        if verb == "get" and cls.terminal_statuses:
+            content_args["offset"] = Arg("offset", int, 0, "param", _location(func))
         if verb in ("put", "edit"):
             for name in sorted(cls.data_keys):
                 if name in content_args:

@@ -55,6 +55,17 @@ def test_a_refused_data_key_names_the_key() -> None:
         handler.put(text="body", meta={"private_note": "refuse"})
 
 
+@pytest.mark.parametrize("id", [1, "me1", None])
+def test_memory_keeps_refusing_comment_put_and_open_listing(id: Any) -> None:
+    pool = Mock()
+    handler = MemoryHandler(pool, actor=ACTOR)
+    with pytest.raises(BadInput, match="id not available for this kind yet"):
+        handler.put(id=id, text="body")
+    with pytest.raises(BadInput, match="id not available for this kind yet"):
+        handler.get(id="/open")
+    pool.connection.assert_not_called()
+
+
 @pytest.mark.db
 def test_put_then_get_preserves_exact_text_and_the_given_title(
     handler: MemoryHandler, content: Content
