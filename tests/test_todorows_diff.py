@@ -356,6 +356,58 @@ def test_compare_counts_equal_expected_unexpected_and_failed_calls() -> None:
     )
 
 
+def test_compare_replaces_a_snapshot_older_than_the_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = iter([0.0, 10.0, 70.0, 80.0, 200.0, 210.0])
+    monkeypatch.setattr(check.time, "monotonic", lambda: next(clock))
+    renewed: list[int] = []
+    fake = check.Check(
+        "fake.check", lambda i: [{"ref_id": x} for x in (1, 2, 3)], _same, _same
+    )
+    conn: Any = _Conn()
+    content: Any = None
+    outcome = check.compare(
+        fake,
+        conn,
+        content,
+        _inputs(),
+        renew=lambda: renewed.append(1),
+        snapshot_seconds=60,
+    )
+    # Opened at 0; call 1 at 10 keeps it; call 2 at 70 renews (reopened at
+    # 80); call 3 at 200 renews again.
+    assert outcome.equal == 3
+    assert len(renewed) == 2
+
+
+def _same(_: Any, call: check.Call) -> Any:
+    return call["ref_id"]
+
+
+def test_judging_job_check_scans_core_todos_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scans: list[int] = []
+
+    def judges(content: Any) -> dict[int, list[int]]:
+        scans.append(1)
+        return {30: [7]}
+
+    monkeypatch.setattr(check.core_tick, "judges_by_job", judges)
+    reader = check.CHECKS["data.live_todo_judging_job"]
+    content: Any = object()
+    assert [reader.new(content, {"job_id": j}) for j in (30, 40, 30)] == [
+        (1,),
+        None,
+        (1,),
+    ]
+    assert scans == [1]
+    inputs = _inputs()
+    inputs.jobs = list(range(1000, 1000 + 2 * check.SCAN_CALLS))
+    assert len(reader.calls(inputs)) == check.SCAN_CALLS
+
+
 def test_lists_and_tuples_compare_alike() -> None:
     assert check._normal([(1, {"b": 2, "a": [1]})]) == check._normal(
         ((1, {"a": (1,), "b": 2}),)

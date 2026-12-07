@@ -4,8 +4,9 @@
 frozen old tables and core, it calls each named old function and its new form
 on the same inputs and compares the answers. The run uses one connection and a
 fresh read-only REPEATABLE READ snapshot every ``--functions-per-snapshot``
-functions (default one), so no snapshot holds back vacuum for long; each is
-rolled back, and every statement has a time limit. It writes its report to a
+functions (default one), replaced between calls once older than
+``--snapshot-seconds`` (default 60), so no snapshot holds back vacuum for long;
+each is rolled back, and every statement has a time limit. It writes its report to a
 file, with only the differing elements of each example, and exits non-zero when
 any difference is unexplained or any call fails.
 
@@ -327,11 +328,31 @@ def difference(old: Any, new: Any) -> str:
 
 
 def compare(
-    check: Check, conn: Connection[Any], content: Content, inputs: Inputs
+    check: Check,
+    conn: Connection[Any],
+    content: Content,
+    inputs: Inputs,
+    *,
+    renew: Callable[[], None] | None = None,
+    snapshot_seconds: float | None = None,
 ) -> Outcome:
-    """Run every call of one check, each inside its own savepoint."""
+    """Run every call of one check, each inside its own savepoint.
+
+    With ``renew`` and ``snapshot_seconds``, a snapshot older than the limit
+    is replaced between calls, so one slow check never holds production's
+    vacuum horizon for long. The copied data does not change, so the
+    snapshots compare the same rows.
+    """
     outcome = Outcome(check.name)
+    opened = time.monotonic()
     for call in check.calls(inputs):
+        if (
+            renew is not None
+            and snapshot_seconds is not None
+            and time.monotonic() - opened > snapshot_seconds
+        ):
+            renew()
+            opened = time.monotonic()
         outcome.calls += 1
         try:
             with conn.transaction():
@@ -2704,12 +2725,7 @@ def _tick_read_reasons(name: str) -> Reason:
         if "root_id" in call:
             ids.add(call["root_id"])
         if name == "data.live_todo_judging_job":
-            ids.update(
-                row.id
-                for row in plan._find(content)
-                if isinstance(read.value(row, "judges"), dict)
-                and str(read.value(row, "judges").get("job")) == str(call["job_id"])
-            )
+            ids.update(_judges(content).get(int(call["job_id"]), []))
         elif name == "data.release_test_ownership":
             ids.update(row.id for row in plan._find(content, tags=["release-pass"]))
         elif name == "tree.first_related_live_gripe":
@@ -2787,6 +2803,26 @@ def _tick_read_reasons(name: str) -> Reason:
 
     return expected
 
+
+_JUDGES: dict[int, tuple[Content, dict[int, list[int]]]] = {}
+
+
+def _judges(content: Content) -> dict[int, list[int]]:
+    """``{job: live todos judging it}``, scanned once per Content.
+
+    The core read scans every todo; per call that held one snapshot for
+    most of an hour on production. The copied todos do not change during
+    a run, so one scan serves every call and its reasons.
+    """
+    cached = _JUDGES.get(id(content))
+    if cached is None or cached[0] is not content:
+        _JUDGES.clear()
+        cached = _JUDGES[id(content)] = (content, core_tick.judges_by_job(content))
+    return cached[1]
+
+
+#: Calls per check whose old side scans a whole table each call.
+SCAN_CALLS = 120
 
 RELEASE_TESTS_KEY = "release_test_failures"
 RELEASE_TESTS_CARRIED_KEY = "release_tests_carried"
@@ -2871,9 +2907,12 @@ TICK_READS = (
     ),
     Check(
         "data.live_todo_judging_job",
-        lambda i: [{"job_id": id} for id in dict.fromkeys(i.jobs + i.every())],
+        lambda i: [
+            {"job_id": id}
+            for id in list(dict.fromkeys(i.jobs + i.every()))[:SCAN_CALLS]
+        ],
         _old(data.live_todo_judging_job),
-        lambda c, a: core_tick.judging_job(c, a["job_id"]),
+        lambda c, a: (1,) if int(a["job_id"]) in _judges(c) else None,
         _tick_read_reasons("data.live_todo_judging_job"),
     ),
 )
@@ -3045,6 +3084,12 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
         default=1,
         help="open a fresh snapshot every N functions (default 1)",
     )
+    parser.add_argument(
+        "--snapshot-seconds",
+        type=float,
+        default=60.0,
+        help="replace a snapshot older than this between calls (default 60)",
+    )
     parser.epilog = "scripts/todorows-diff --list prints the registered checks."
     args = parser.parse_args(argv)
     if args.copied_at.utcoffset() is None:
@@ -3054,6 +3099,8 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
         parser.error(f"No check for {', '.join(unknown)}; --list shows them")
     if not args.functions:
         parser.error("Name the functions to check")
+    if args.snapshot_seconds <= 0:
+        parser.error("Pass --snapshot-seconds above 0")
     if args.functions_per_snapshot < 1:
         parser.error("Pass --functions-per-snapshot of 1 or more")
     if args.sample < 1:
@@ -3085,7 +3132,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         for start in range(0, len(args.functions), step):
             begin(conn, timeout_seconds=args.timeout)
             for name in args.functions[start : start + step]:
-                outcomes.append(compare(CHECKS[name], conn, content, inputs))
+                outcomes.append(
+                    compare(
+                        CHECKS[name],
+                        conn,
+                        content,
+                        inputs,
+                        renew=lambda: begin(conn, timeout_seconds=args.timeout),
+                        snapshot_seconds=args.snapshot_seconds,
+                    )
+                )
     finally:
         conn.rollback()
         conn.close()

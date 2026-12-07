@@ -70,18 +70,21 @@ def tagged_descendants_created_since(
     ]
 
 
-def judging_job(content: Content, job: int) -> tuple[int] | None:
-    """A live todo judging the requested job, without filtering its STATUS."""
+def judges_by_job(content: Content) -> dict[int, list[int]]:
+    """``{job: live todos judging it}`` (``judges.job``), in one scan."""
+    found: dict[int, list[int]] = {}
     for row in plan._find(content):
         value = read.value(row, "judges")
         if isinstance(value, dict) and value.get("job") is not None:
             target = value["job"]
-            if (
-                int(target if isinstance(target, str) else read._jsonb_text(target))
-                == job
-            ):
-                return (1,)
-    return None
+            job = int(target if isinstance(target, str) else read._jsonb_text(target))
+            found.setdefault(job, []).append(row.id)
+    return found
+
+
+def judging_job(content: Content, job: int) -> tuple[int] | None:
+    """A live todo judging the requested job, without filtering its STATUS."""
+    return (1,) if job in judges_by_job(content) else None
 
 
 def breaker_asks(
