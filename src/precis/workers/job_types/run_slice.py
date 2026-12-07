@@ -418,12 +418,15 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import IO, Any
 
+from precis import jobapi, jobrun
 from precis.alerts import (
     notify_critical_alert,
     open_alert_severity,
@@ -452,9 +455,14 @@ from precis.plans.todo_chain import (
     without_affordance_reports,
 )
 from precis.principal import worker_comment_meta
+from precis.store.pool import pin_connection
 from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
+from precis.todocore import comments as todocore_comments
 from precis.todocore import links as todocore_links
+from precis.todocore import plan as todocore_plan
 from precis.todocore import read as todocore_read
+from precis.todocore import slices as todocore_slices
+from precis.todocore import tags as todocore_tags
 from precis.todocore import write as todocore_write
 from precis.todorows import data as todorows_data
 from precis.todorows import tree as todorows_tree
@@ -2203,7 +2211,7 @@ def _stamp_branch_files(store: Any, todo_id: int, tree: Path, head: str | None) 
                     fields[BRANCH_FILES_HEAD_KEY] = head
         except Exception:
             log.warning("run_slice: branch_files diff for td%d failed", todo_id)
-    store.stamp_ref_meta(todo_id, fields)
+    _stamp_todo(store, todo_id, fields)
 
 
 def _land_head(tree: Path, ref: str) -> str | None:
@@ -2252,7 +2260,9 @@ def _mint_land(
         # The waiver gripe's land claims in the same band as its build.
         extra = {**(extra or {}), _CLAIM_BAND_KEY: _RELEASE_CLAIM_BAND}
     store = ctx.store
-    with store.tx() as conn:
+    if todocore_read.on_core("todo") and not jobapi.on_run():
+        raise RuntimeError("_mint_land: core todos need job.run")
+    with _todo_atomic(store) if todocore_read.on_core("todo") else store.tx() as conn:
         job_id, _reused = mint_job_once(
             store,
             conn=conn,
@@ -2276,9 +2286,18 @@ def _preland_reviewer(store: Any, todo_id: int) -> int | None:
     from precis.todo import TERMINAL_TODO_STATUSES
 
     with store.pool.connection() as conn:
-        rows = todorows_data.generated_preland_reviewers(
-            conn, source_handle=f"td{todo_id}", preland_review_key=PRELAND_REVIEW_KEY
-        )
+        if todocore_read.on_core("todo"):
+            rows = todocore_slices.generated_preland_reviewers(
+                todocore_read.reader(conn),
+                source_handle=f"td{todo_id}",
+                preland_review_key=PRELAND_REVIEW_KEY,
+            )
+        else:
+            rows = todorows_data.generated_preland_reviewers(
+                conn,
+                source_handle=f"td{todo_id}",
+                preland_review_key=PRELAND_REVIEW_KEY,
+            )
     for (rid,) in rows:
         if _todo_status(store, int(rid)) not in TERMINAL_TODO_STATUSES:
             return int(rid)
@@ -2297,7 +2316,7 @@ def rearm_preland_review(store: Any, todo_id: int) -> list[int]:
     Returns the reopened reviewer ids."""
     from precis.plans.templates import PENDING_LAND_KEY, PRELAND_REVIEW_KEY
 
-    ref = store.get_ref(kind="todo", id=todo_id)
+    ref = _todo_ref(store, todo_id)
     if ref is None or not (ref.meta or {}).get(PENDING_LAND_KEY):
         return []
     if _terminal_ruling(store, todo_id) is not None:
@@ -2305,11 +2324,20 @@ def rearm_preland_review(store: Any, todo_id: int) -> list[int]:
         # rebuild comes, so no reviewer re-arms either. (The held
         # ``done`` itself is no ruling and re-arms as before.)
         return []
-    store.stamp_ref_meta(todo_id, {PENDING_LAND_KEY: None})
+    _stamp_todo(store, todo_id, {PENDING_LAND_KEY: None})
     with store.pool.connection() as conn:
-        rows = todorows_data.generated_preland_reviewers(
-            conn, source_handle=f"td{todo_id}", preland_review_key=PRELAND_REVIEW_KEY
-        )
+        if todocore_read.on_core("todo"):
+            rows = todocore_slices.generated_preland_reviewers(
+                todocore_read.reader(conn),
+                source_handle=f"td{todo_id}",
+                preland_review_key=PRELAND_REVIEW_KEY,
+            )
+        else:
+            rows = todorows_data.generated_preland_reviewers(
+                conn,
+                source_handle=f"td{todo_id}",
+                preland_review_key=PRELAND_REVIEW_KEY,
+            )
     reopened: list[int] = []
     for (rid,) in rows:
         rid = int(rid)
@@ -2319,12 +2347,14 @@ def rearm_preland_review(store: Any, todo_id: int) -> list[int]:
         if _todo_status(store, rid) != "done":
             continue
         with store.pool.connection() as conn:
-            row = jobrow_history.latest_review_job_id(conn, parent_id=rid)
+            if jobapi.on_run():
+                jobs = jobapi.runs(conn, jobapi.Where(parent=rid), limit=1)
+                row = (jobs[0].id,) if jobs else None
+            else:
+                row = jobrow_history.latest_review_job_id(conn, parent_id=rid)
         if row and row[0] is not None:
-            store.stamp_ref_meta(rid, {"rearmed_after_job": int(row[0])})
-        store.add_tag(
-            rid, Tag.closed("STATUS", "open"), set_by="system", replace_prefix=True
-        )
+            _stamp_todo(store, rid, {"rearmed_after_job": int(row[0])})
+        _todo_tag(store, rid, Tag.closed("STATUS", "open"))
         reopened.append(rid)
     return reopened
 
@@ -2363,7 +2393,8 @@ def _defer_land_for_review(
     # preland_held stash and its re-hold carry it like the other params.
     params = _land_params(ctx, todo_id, lane, checked, ref=ref, head=head)
     _stamp_branch_files(ctx.store, todo_id, tree, head)
-    ctx.store.stamp_ref_meta(
+    _stamp_todo(
+        ctx.store,
         todo_id,
         {
             PENDING_LAND_KEY: params,
@@ -2427,7 +2458,7 @@ def _preland_verdict_hold(
         PRELAND_HELD_KEY,
     )
 
-    ref = ctx.store.get_ref(kind="todo", id=todo_id)
+    ref = _todo_ref(ctx.store, todo_id)
     tmeta = dict((ref.meta if ref is not None else None) or {})
     if tmeta.get(PRELAND_DEFER_FAILED_KEY):
         unclaim_todo(ctx.store, todo_id, str(lane) if lane else None)
@@ -2466,7 +2497,8 @@ def _preland_verdict_hold(
     # the hub. Its head is the one the next verdict judges (gr688058):
     # unchanged on a second send-back, the tick's unchanged-head stop reads it.
     params = _land_params(ctx, todo_id, lane, checked, ref=pushed_ref, head=tip)
-    ctx.store.stamp_ref_meta(
+    _stamp_todo(
+        ctx.store,
         todo_id,
         {
             PENDING_LAND_KEY: params,
@@ -2511,8 +2543,115 @@ def _process_identity(pid: int) -> tuple[str, int] | None:
 # ── Todo reads and writes (store-level; workers never import handlers) ──
 
 
+def _todo_ref(store: Any, todo_id: int) -> Any:
+    """Live todo fields through the selected layout, with the old field names."""
+    if not todocore_read.on_core("todo"):
+        return store.get_ref(kind="todo", id=todo_id)
+    with store.pool.connection() as conn:
+        row = todocore_read.live(
+            todocore_read.reader(conn), [todo_id], types=["todo"]
+        ).get(todo_id)
+    return (
+        None
+        if row is None
+        else SimpleNamespace(
+            id=row.id,
+            kind=row.type,
+            title=row.title,
+            meta=todocore_read.meta(row),
+            parent_id=row.parent,
+            created_at=row.created_at,
+            updated_at=todocore_read.updated_at(row),
+            retired_at=row.retired_at,
+            prio=todocore_read.priority(row),
+        )
+    )
+
+
+def _todo_tags(store: Any, todo_id: int) -> list[Tag]:
+    """Project core tag names for the existing repo and lease readers."""
+    if not todocore_read.on_core("todo"):
+        return list(store.tags_for(todo_id))
+    with store.pool.connection() as conn:
+        row = todocore_read.one(todocore_read.reader(conn), todo_id)
+    if row is None:
+        return []
+    names = [
+        Tag.closed(*name.split(":", 1))
+        if todocore_tags.closed(name)
+        else Tag.open(name)
+        for name in row.tags
+    ]
+    if (attempt := todocore_read.attempt(row)) is not None:
+        names.append(Tag.open(f"attempt:{attempt}"))
+    return names
+
+
+def _stamp_todo(store: Any, todo_id: int, fields: dict[str, Any]) -> None:
+    """Stamp data/state together; null clears transient keys on core."""
+    if not todocore_read.on_core("todo"):
+        store.stamp_ref_meta(todo_id, fields)
+        return
+    with store.pool.connection() as conn, conn.transaction():
+        todocore_write.stamp(
+            todocore_read.reader(conn), todo_id, fields, allow_remove=True
+        )
+
+
+def _todo_tag(store: Any, todo_id: int, tag: Tag, *, remove: bool = False) -> None:
+    """Write a lease, open marker or exclusive status in its own layout."""
+    if not todocore_read.on_core("todo"):
+        if remove:
+            store.remove_tag(todo_id, tag)
+        elif tag.prefix == "STATUS":
+            store.add_tag(todo_id, tag, set_by="system", replace_prefix=True)
+        else:
+            store.add_tag(todo_id, tag, set_by="system")
+        return
+    name = (
+        f"{tag.prefix}:{tag.value}"
+        if tag.prefix is not None
+        else todocore_write.open_tag_name(str(tag.value))
+    )
+    with store.pool.connection() as conn, conn.transaction():
+        content = todocore_read.reader(conn)
+        if tag.prefix == "STATUS" and not remove:
+            todocore_write.put_status(
+                content, todo_id, str(tag.value), connection=conn, event=False
+            )
+        else:
+            content.tag(todo_id, remove=[name]) if remove else content.tag(
+                todo_id, add=[name]
+            )
+
+
+def _todo_children(store: Any, parent: int, *, limit: int = 1000) -> list[Any]:
+    """Live todo children, retaining the old callers' bounded listing."""
+    if not todocore_read.on_core("todo"):
+        return list(store.recent_refs(["todo"], parent_id=parent, limit=limit))
+    with store.pool.connection() as conn:
+        rows = list(todocore_plan._find(todocore_read.reader(conn), parent=parent))
+    rows.sort(key=lambda row: (todocore_read.updated_at(row), row.id), reverse=True)
+    return [
+        SimpleNamespace(id=row.id, meta=todocore_read.meta(row), title=row.title)
+        for row in rows
+        if row.type == "todo"
+    ][:limit]
+
+
+@contextmanager
+def _todo_atomic(store: Any) -> Iterator[Any]:
+    """Keep nested core writes and job events on the outcome's connection."""
+    if not todocore_read.on_core("todo"):
+        with store.atomic() as conn:
+            yield conn
+        return
+    with store.pool.connection() as conn, conn.transaction(), pin_connection(conn):
+        yield conn
+
+
 def _todo_status(store: Any, todo_id: int) -> str | None:
-    for t in store.tags_for(todo_id):
+    for t in _todo_tags(store, todo_id):
         if t.prefix == "STATUS":
             return str(t.value)
     return None
@@ -2541,7 +2680,7 @@ def _terminal_ruling(store: Any, todo_id: int) -> str | None:
     if status == "done":
         from precis.plans.templates import PENDING_LAND_KEY
 
-        ref = store.get_ref(kind="todo", id=todo_id)
+        ref = _todo_ref(store, todo_id)
         if ref is not None and (ref.meta or {}).get(PENDING_LAND_KEY):
             return None
     return status
@@ -2559,7 +2698,7 @@ def _discarded_writeback(store: Any, todo_id: int, status: str) -> None:
     )
     newest = max(
         (c for c in _todo_chunks(store, todo_id) if c.chunk_kind == _COMMENT_KIND),
-        key=lambda c: int(c.ord),
+        key=lambda c: c.ord,
         default=None,
     )
     if newest is None or str(newest.text or "") != text:
@@ -2567,7 +2706,7 @@ def _discarded_writeback(store: Any, todo_id: int, status: str) -> None:
 
 
 def _is_generator(store: Any, todo_id: int) -> bool:
-    ref = store.get_ref(kind="todo", id=todo_id)
+    ref = _todo_ref(store, todo_id)
     return ref is not None and node_kind(ref.meta) == "generator"
 
 
@@ -2577,7 +2716,7 @@ def mints_children(meta: dict[str, Any] | None) -> bool:
 
 
 def _mints_children(store: Any, todo_id: int) -> bool:
-    ref = store.get_ref(kind="todo", id=todo_id)
+    ref = _todo_ref(store, todo_id)
     return ref is not None and mints_children(ref.meta)
 
 
@@ -2588,7 +2727,7 @@ def _no_commit_kind(store: Any, todo_id: int) -> str | None:
     not a branch — else ``generate role '<r>'`` for a
     :data:`_ROLE_CLOSE` role. ``None`` for a plain code node: its
     no-commit exit stays a failed attempt."""
-    ref = store.get_ref(kind="todo", id=todo_id)
+    ref = _todo_ref(store, todo_id)
     meta = (ref.meta if ref is not None else None) or {}
     cls = str(meta.get("task_class") or _DEFAULT_TASK_CLASS)
     if cls not in (_DEFAULT_TASK_CLASS, "skill"):
@@ -2601,15 +2740,52 @@ def _no_commit_kind(store: Any, todo_id: int) -> str | None:
 
 def _child_todo_count(store: Any, todo_id: int) -> int:
     """Live todos parented to ``todo_id`` (the children a generator minted)."""
-    return len(store.recent_refs(["todo"], parent_id=todo_id, limit=1000))
+    return len(_todo_children(store, todo_id))
 
 
 def _open_tag_values(store: Any, todo_id: int) -> list[str]:
-    return [str(t.value) for t in store.tags_for(todo_id) if t.namespace == "open"]
+    return [str(t.value) for t in _todo_tags(store, todo_id) if t.namespace == "open"]
 
 
 def _todo_chunks(store: Any, todo_id: int) -> list[Any]:
+    if todocore_read.on_core("todo"):
+        return _core_chunks(store, todo_id, "todo", TODO_BODY_KIND, _COMMENT_KIND)
     return list(store.chunks.list_chunks_for_ref(todo_id))
+
+
+def _core_chunks(
+    store: Any, id: int, kind: str, body_kind: str, comment_kind: str
+) -> list[Any]:
+    """Body and live pieces in document order; retain fractional positions."""
+    with store.pool.connection() as conn:
+        content = todocore_read.reader(conn)
+        row = todocore_read.one(content, id)
+        if row is None:
+            return []
+        chunks = (
+            [
+                SimpleNamespace(
+                    ord=0,
+                    chunk_kind=body_kind,
+                    text=row.text,
+                    meta={},
+                    created_at=row.created_at,
+                )
+            ]
+            if row.text is not None
+            else []
+        )
+        chunks.extend(
+            SimpleNamespace(
+                ord=piece.pos or 0,
+                chunk_kind=comment_kind,
+                text=piece.text,
+                meta=piece.data or {},
+                created_at=piece.created_at,
+            )
+            for piece in todocore_comments.pieces(content, id, f"{kind}_comment")
+        )
+        return chunks
 
 
 def _append_comment(
@@ -2620,8 +2796,17 @@ def _append_comment(
     ``job_id`` binds the comment to the job that wrote it: the tick
     reads a ``handoff:`` comment as THAT job's outcome and no one
     else's, however new another ``handoff:`` comment may be."""
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn, conn.transaction():
+            todocore_write.append_comment(
+                todocore_read.reader(conn),
+                todo_id,
+                text,
+                meta={HANDOFF_JOB_KEY: job_id} if job_id is not None else None,
+            )
+        return
     existing = _todo_chunks(store, todo_id)
-    ord_ = max((int(c.ord) for c in existing), default=0) + 1
+    ord_ = max((c.ord for c in existing), default=0) + 1
     meta: dict[str, Any] = {
         "chunk_kind": _COMMENT_KIND,
         # worker-stamped — the G2 trust boundary (td575705).
@@ -2662,10 +2847,8 @@ def _file_fix_markers(ctx: Any, todo_id: int, handoff: str) -> None:
 
 def _claim_todo(store: Any, todo_id: int, lane: str) -> None:
     """Take the lease: ``claimed-by:lane-<lane>`` + ``STATUS:doing``."""
-    store.add_tag(todo_id, Tag.open(f"claimed-by:lane-{lane}"), set_by="system")
-    store.add_tag(
-        todo_id, Tag.closed("STATUS", "doing"), set_by="system", replace_prefix=True
-    )
+    _todo_tag(store, todo_id, Tag.open(f"claimed-by:lane-{lane}"))
+    _todo_tag(store, todo_id, Tag.closed("STATUS", "doing"))
 
 
 def release_todo(store: Any, todo_id: int, lane: str | None) -> int | None:
@@ -2678,7 +2861,7 @@ def release_todo(store: Any, todo_id: int, lane: str | None) -> int | None:
     The pre-land ``done`` hold is not a ruling
     (:func:`_terminal_ruling`): a failed land reopens it as before."""
     if lane:
-        store.remove_tag(todo_id, Tag.open(f"claimed-by:lane-{lane}"))
+        _todo_tag(store, todo_id, Tag.open(f"claimed-by:lane-{lane}"), remove=True)
     if (status := _terminal_ruling(store, todo_id)) is not None:
         _discarded_writeback(store, todo_id, status)
         return None
@@ -2691,12 +2874,10 @@ def release_todo(store: Any, todo_id: int, lane: str | None) -> int | None:
             m = _ATTEMPT_RE.match(value)
             if m:
                 prior = max(prior, int(m.group(1)))
-                store.remove_tag(todo_id, Tag.open(value))
+                _todo_tag(store, todo_id, Tag.open(value), remove=True)
         attempt = prior + 1
         store.add_tag(todo_id, Tag.open(f"attempt:{attempt}"), set_by="system")
-    store.add_tag(
-        todo_id, Tag.closed("STATUS", "open"), set_by="system", replace_prefix=True
-    )
+    _todo_tag(store, todo_id, Tag.closed("STATUS", "open"))
     return attempt
 
 
@@ -2705,13 +2886,11 @@ def unclaim_todo(store: Any, todo_id: int, lane: str | None) -> None:
     (a quota or rate notice), not the task (gr565359). A todo a mid-run
     ruling already closed keeps its terminal STATUS (gr663909)."""
     if lane:
-        store.remove_tag(todo_id, Tag.open(f"claimed-by:lane-{lane}"))
+        _todo_tag(store, todo_id, Tag.open(f"claimed-by:lane-{lane}"), remove=True)
     if (status := _terminal_ruling(store, todo_id)) is not None:
         _discarded_writeback(store, todo_id, status)
         return
-    store.add_tag(
-        todo_id, Tag.closed("STATUS", "open"), set_by="system", replace_prefix=True
-    )
+    _todo_tag(store, todo_id, Tag.closed("STATUS", "open"))
 
 
 def close_todo(
@@ -2724,15 +2903,13 @@ def close_todo(
     closed keeps its terminal STATUS — the run's verdict is discarded
     with the rest of its writeback (gr663909)."""
     if lane:
-        store.remove_tag(todo_id, Tag.open(f"claimed-by:lane-{lane}"))
+        _todo_tag(store, todo_id, Tag.open(f"claimed-by:lane-{lane}"), remove=True)
     if (status := _terminal_ruling(store, todo_id)) is not None:
         _discarded_writeback(store, todo_id, status)
         return
     for value in tags:
-        store.add_tag(todo_id, Tag.open(value), set_by="system")
-    store.add_tag(
-        todo_id, Tag.closed("STATUS", "done"), set_by="system", replace_prefix=True
-    )
+        _todo_tag(store, todo_id, Tag.open(value))
+    _todo_tag(store, todo_id, Tag.closed("STATUS", "done"))
 
 
 # ── Brief ──────────────────────────────────────────────────────────
@@ -3230,7 +3407,7 @@ def _review_target(
     if m is None:
         return None
     target_id = int(m.group(1))
-    ref = store.get_ref(kind="todo", id=target_id)
+    ref = _todo_ref(store, target_id)
     if ref is None:
         return None
     landed = None
@@ -3469,13 +3646,13 @@ def _review_target_repo(
     if m is None:
         return "the reviewer names no td<N> target; next: mint it with generate.from"
     target_id = int(m.group(1))
-    if store.get_ref(kind="todo", id=target_id) is None:
+    if _todo_ref(store, target_id) is None:
         return f"review target td{target_id} does not exist; next: re-mint the review"
     ids = [target_id]
     if _newest_landed_sha(store, target_id) is None:
         kids = sorted(
             int(r.id)
-            for r in store.recent_refs(["todo"], parent_id=target_id, limit=1000)
+            for r in _todo_children(store, target_id)
             if _newest_landed_sha(store, int(r.id)) is not None
         )
         ids = kids or ids
@@ -3483,7 +3660,7 @@ def _review_target_repo(
     titles: list[str] = []
     briefs: list[str] = []
     for tid in ids:
-        ref = store.get_ref(kind="todo", id=tid)
+        ref = _todo_ref(store, tid)
         landed = _newest_landed_comment(store, tid)
         if landed is None:
             return (
@@ -5129,7 +5306,7 @@ def _is_review_handback(text: str) -> bool:
     )
 
 
-def _pending_review_handback(store: Any, todo_id: int) -> tuple[str, int] | None:
+def _pending_review_handback(store: Any, todo_id: int) -> tuple[str, float] | None:
     """Find the newest marked hand-back until a build session takes it.
 
     The launch event is written after the adapter starts. A queued build,
@@ -5149,13 +5326,36 @@ def _pending_review_handback(store: Any, todo_id: int) -> tuple[str, int] | None
     if handback is None:
         return None
     with store.pool.connection() as conn:
-        launched = jobrow_results.launched_since_handback(
-            conn,
-            todo_id=todo_id,
-            since=_utc(handback.created_at),
-            launch_prefix=f"run_slice: launched td{todo_id} ",
-        )
-    return None if launched else (str(handback.text).lstrip(), int(handback.ord))
+        if jobapi.on_run():
+            jobs = jobapi.runs(conn, jobapi.Where(parent=todo_id, job_type="run_slice"))
+            eligible = [
+                job.id
+                for job in jobs
+                if (interrupted := jobapi.run_meta(job).get("interrupted_build"))
+                is not True
+                and interrupted != "true"
+            ]
+            launched = (
+                any(
+                    event.at >= _utc(handback.created_at)
+                    and isinstance(event.payload, dict)
+                    and str(event.payload.get("text") or "").startswith(
+                        f"run_slice: launched td{todo_id} "
+                    )
+                    for event in jobapi.history(conn, eligible, names=["job.event"])
+                )
+                if eligible
+                else False
+            )
+        else:
+            old_launched = jobrow_results.launched_since_handback(
+                conn,
+                todo_id=todo_id,
+                since=_utc(handback.created_at),
+                launch_prefix=f"run_slice: launched td{todo_id} ",
+            )
+            launched = old_launched is not None
+    return None if launched else (str(handback.text).lstrip(), handback.ord)
 
 
 def _wants_session(steer: str) -> bool:
@@ -5172,7 +5372,7 @@ def _wants_session(steer: str) -> bool:
     return text.lower().startswith("brief:") and MECH_BRIEF_MARK in text
 
 
-def _brief_parts(store: Any, todo_id: int) -> tuple[str, str | None, int]:
+def _brief_parts(store: Any, todo_id: int) -> tuple[str, str | None, float]:
     """``(body, newest brief:/handoff: comment, that comment's ord)`` of the todo.
 
     gr571311: a failed attempt still posts its session's last message as
@@ -5205,7 +5405,7 @@ def _brief_parts(store: Any, todo_id: int) -> tuple[str, str | None, int]:
     exact comment this selection kept: the ask brief wins only at a
     higher ``ord`` than the chosen one, never over a newer lander
     failure handoff or marked pre-land review hand-back."""
-    ref = store.get_ref(kind="todo", id=todo_id)
+    ref = _todo_ref(store, todo_id)
     meta = ref.meta if ref is not None else None
     reviewer = node_kind(meta) == "generator" and _generate_role(meta) == "reviewer"
     chunks = _todo_chunks(store, todo_id)
@@ -5213,11 +5413,7 @@ def _brief_parts(store: Any, todo_id: int) -> tuple[str, str | None, int]:
         str(c.text) for c in chunks if c.chunk_kind == TODO_BODY_KIND and c.text
     )
     latest, latest_ord = _select_slice_brief(
-        (
-            (int(c.ord), str(c.text or ""))
-            for c in chunks
-            if c.chunk_kind == _COMMENT_KIND
-        ),
+        ((c.ord, str(c.text or "")) for c in chunks if c.chunk_kind == _COMMENT_KIND),
         reviewer=reviewer,
         open_tags=lambda: _open_tag_values(store, todo_id),
     )
@@ -5264,7 +5460,7 @@ def _ask_steer_spent(
 
 def _answered_ask_steer(
     store: Any, todo_id: int, meta: dict[str, Any]
-) -> tuple[int, str | None, int] | None:
+) -> tuple[int, str | None, float] | None:
     """Return the re-arming ask, its fresh brief and that brief's ``ord``,
     pending a builder launch.
 
@@ -5276,7 +5472,7 @@ def _answered_ask_steer(
     ask_id = meta.get("rearmed_by_ask")
     if not isinstance(ask_id, int) or ask_id == meta.get("built_for_ask"):
         return None
-    ask = store.get_ref(kind="todo", id=ask_id)
+    ask = _todo_ref(store, ask_id)
     if ask is None or _todo_status(store, ask_id) != "done":
         return None
     comments = [
@@ -5296,7 +5492,7 @@ def _answered_ask_steer(
     if _ask_steer_spent(meta, comments, since):
         return None
     if brief is not None:
-        return ask_id, str(brief.text).lstrip(), int(brief.ord)
+        return ask_id, str(brief.text).lstrip(), brief.ord
     answer = _release._newest_answer(store, ask_id)
     if answer is None:
         comment = max(
@@ -5309,11 +5505,11 @@ def _answered_ask_steer(
 
 
 def _select_slice_brief(
-    comments: Iterable[tuple[int, str]],
+    comments: Iterable[tuple[float, str]],
     *,
     reviewer: bool,
     open_tags: Callable[[], Iterable[str]],
-) -> tuple[str | None, int]:
+) -> tuple[str | None, float]:
     """Select the brief from ordered comment positions and retry tags.
 
     Returns the chosen text and its ``ord`` (``-1`` when no comment
@@ -5321,9 +5517,9 @@ def _select_slice_brief(
     weighing a rival steer against the comment this selection kept
     (gr747453)."""
     latest: str | None = None
-    latest_ord = -1
+    latest_ord: float = -1
     steer: str | None = None
-    steer_ord = -1
+    steer_ord: float = -1
     for ord_, comment in comments:
         text = comment.lstrip()
         lowered = text.lower()
@@ -5356,7 +5552,7 @@ def _todo_rejection(store: Any, todo_id: Any) -> str | None:
         return "run_slice: params.todo_id must be a positive integer (the slice todo)"
     if store is None:
         return None
-    ref = store.get_ref(kind="todo", id=todo_id)
+    ref = _todo_ref(store, todo_id)
     if ref is None:
         return (
             f"run_slice: todo {todo_id} not found (missing or retired); "
@@ -5380,10 +5576,10 @@ def slice_repos(store: Any, todo_id: int) -> list[str]:
     cur: int | None = todo_id
     while cur is not None and cur not in seen:
         seen.add(cur)
-        repos = _lanes.repo_tags(store.tags_for(cur))
+        repos = _lanes.repo_tags(_todo_tags(store, cur))
         if repos:
             return repos
-        ref = store.get_ref(kind="todo", id=cur)
+        ref = _todo_ref(store, cur)
         cur = getattr(ref, "parent_id", None)
     return []
 
@@ -5472,7 +5668,7 @@ def _repo_param_rejection(
             f"run_slice: todo {todo_id} resolves to repo {resolved!r} but "
             f"params.repo is {repo!r}; next: {hint}"
         )
-    ref = store.get_ref(kind="todo", id=todo_id)
+    ref = _todo_ref(store, todo_id)
     if (
         repo != _lanes.DEFAULT_REPO
         and ref is not None
@@ -5922,7 +6118,7 @@ def _merge_back_resolver_head(store: Any, todo_id: int) -> tuple[str, str] | Non
     recorded head."""
     from precis.workers.job_types import release_merge_back as _mb
 
-    ref = store.get_ref(kind="todo", id=todo_id)
+    ref = _todo_ref(store, todo_id)
     meta = (ref.meta if ref is not None else None) or {}
     rn = str(meta.get(_mb.RESOLVER_KEY) or "").strip()
     if not rn:
@@ -5981,7 +6177,7 @@ def _recorded_build_ref(store: Any, todo_id: int) -> dict[str, Any] | None:
     """The task's ``meta.build_ref`` (:data:`BUILD_REF_KEY`), freshly read."""
     from precis.plans.templates import BUILD_REF_KEY
 
-    ref = store.get_ref(kind="todo", id=todo_id)
+    ref = _todo_ref(store, todo_id)
     rec = ((ref.meta if ref is not None else None) or {}).get(BUILD_REF_KEY)
     return dict(rec) if isinstance(rec, dict) and rec.get("sha") else None
 
@@ -6024,7 +6220,7 @@ def _record_push(
         record["launch"] = launch
     ctx.set_meta(push=record)
     if pushed.state == _slice_ws.PUSHED:
-        ctx.store.stamp_ref_meta(todo_id, {BUILD_REF_KEY: record})
+        _stamp_todo(ctx.store, todo_id, {BUILD_REF_KEY: record})
     return record
 
 
@@ -6732,7 +6928,7 @@ def _open_attempt(
                 "reports it and a person saves it"
             )
     start = at
-    todo_now = store.get_ref(kind="todo", id=todo_id)
+    todo_now = _todo_ref(store, todo_id)
     tmeta = (todo_now.meta if todo_now is not None else None) or {}
     start_over = bool(tmeta.get(_slice_park.START_OVER_KEY))
     floor = _task_floor(tmeta)
@@ -6743,9 +6939,7 @@ def _open_attempt(
             # attempt ref of an earlier job is ever a start again, on any
             # host's hub (gr741695).
             notes.append(_slice_ws.delete_builds(hub, todo_id))
-            store.stamp_ref_meta(
-                todo_id, {BUILD_REF_KEY: None, BUILD_FLOOR_KEY: job_id}
-            )
+            _stamp_todo(store, todo_id, {BUILD_REF_KEY: None, BUILD_FLOOR_KEY: job_id})
         else:
             recorded = _recorded_build_ref(store, todo_id)
             start = _slice_ws.resolve_start(
@@ -6794,7 +6988,8 @@ def _open_attempt(
     if start_over:
         # Consumed: the pushed attempts are gone and the node is no longer
         # parked work.
-        store.stamp_ref_meta(
+        _stamp_todo(
+            store,
             todo_id,
             {
                 _slice_park.START_OVER_KEY: None,
@@ -6843,6 +7038,34 @@ def _job_row(store: Any, job_id: int) -> tuple[str | None, dict[str, Any]] | Non
     never recorded ``meta.finished_at``."""
     try:
         with store.pool.connection() as conn:
+            if jobapi.on_run():
+                run = jobapi.get(conn, job_id)
+                if run is None:
+                    return ROW_ABSENT, {}
+                meta = jobapi.run_meta(run)
+                meta["compute_handle"] = run.handle
+                meta["compute_handle_released"] = not run.handle_open
+                meta["lease_until"] = (
+                    run.lease_until.isoformat() if run.lease_until is not None else None
+                )
+                # Queue, claim, yield/wait and finish retain their clocks.
+                # A cancel request has no clock: keep its folder until the
+                # queue settles it rather than inventing an abandonment age.
+                meta.pop("_status_at", None)
+                if run.state != "cancel_requested":
+                    meta["_status_at"] = max(
+                        stamp
+                        for stamp in (
+                            run.queued_at,
+                            run.claimed_at,
+                            run.served_until,
+                            run.finished_at,
+                        )
+                        if stamp is not None
+                    ).isoformat()
+                if run.finished_at is not None:
+                    meta["finished_at"] = run.finished_at.isoformat()
+                return run.state, meta
             row = jobrow_held.reviewed_job_row(conn, job_id=job_id)
     except Exception:
         log.warning("run_slice: job row %s unreadable", job_id, exc_info=True)
@@ -6965,7 +7188,7 @@ def _build_ref_may_take(store: Any, todo_id: int, job_id: int) -> bool:
     from precis.plans.templates import BUILD_REF_KEY
 
     try:
-        todo = store.get_ref(kind="todo", id=todo_id)
+        todo = _todo_ref(store, todo_id)
     except Exception:
         return False
     tmeta = (todo.meta if todo is not None else None) or {}
@@ -7244,11 +7467,15 @@ def _settle(
     if tries:
         record["tries"] = tries
     try:
-        store.stamp_ref_meta(job_id, {"push": record})
+        if jobapi.on_run():
+            with store.pool.connection() as conn, conn.transaction():
+                jobrun.data_put(conn, job_id, {"push": record})
+        else:
+            store.stamp_ref_meta(job_id, {"push": record})
         if pushed.state == _slice_ws.PUSHED and _build_ref_may_take(
             store, todo_id, job_id
         ):
-            store.stamp_ref_meta(todo_id, {BUILD_REF_KEY: record})
+            _stamp_todo(store, todo_id, {BUILD_REF_KEY: record})
     except Exception:
         log.warning("run_slice: stamping the sweep's push of j%d failed", job_id)
     if confirming and stored is not None:
@@ -7539,13 +7766,36 @@ def _fixes_refs(store: Any, todo_id: int) -> tuple[str, ...]:
     read that throws — narrows to the todo itself."""
     own = f"td{todo_id}"
     try:
-        links = store.links_for(todo_id, direction="out", relation="fixes")
-        gripes = [
-            f"gr{link.dst_ref_id}"
-            for link in links or ()
-            if isinstance(getattr(link, "dst_ref_id", None), int)
-            and store.get_ref(kind="gripe", id=link.dst_ref_id) is not None
-        ]
+        if todocore_read.on_core("todo"):
+            with store.pool.connection() as conn:
+                content = todocore_read.reader(conn)
+                edges = content.links([todo_id], types="fixes")
+                ids = [
+                    edge.dst
+                    for edge in edges
+                    if edge.src == todo_id and edge.dst is not None
+                ]
+        else:
+            links = store.links_for(todo_id, direction="out", relation="fixes")
+            ids = [
+                link.dst_ref_id
+                for link in links or ()
+                if isinstance(getattr(link, "dst_ref_id", None), int)
+            ]
+        if todocore_read.on_core("gripe"):
+            with store.pool.connection() as conn:
+                gripes = [
+                    f"gr{id}"
+                    for id in todocore_read.live(
+                        todocore_read.reader(conn), ids, types=["gripe"]
+                    )
+                ]
+        else:
+            gripes = [
+                f"gr{id}"
+                for id in ids
+                if store.get_ref(kind="gripe", id=id) is not None
+            ]
     except Exception:
         return (own,)
     return (own, *gripes)
@@ -8403,7 +8653,7 @@ def submit(ctx: Any, spec: Any) -> Any:
         ctx.record_failure(reason)
         return None
     assert isinstance(todo_id, int)
-    todo = store.get_ref(kind="todo", id=todo_id)
+    todo = _todo_ref(store, todo_id)
     # td659522 step 1: the repo this job builds in. Every job repeats the
     # validate_submit guard at claim time (the setting or the todo's tag may
     # have changed since the mint, and a job minted before a todo was
@@ -9570,7 +9820,7 @@ def submit(ctx: Any, spec: Any) -> Any:
         if ask_steer is not None and conflict is None:
             # A refusal or a conflict-only session leaves the ask's steer
             # pending. An actual build spends it once.
-            store.stamp_ref_meta(todo_id, {"built_for_ask": ask_steer[0]})
+            _stamp_todo(store, todo_id, {"built_for_ask": ask_steer[0]})
         token_note = (
             f"slice {grant['name']}"
             if grant
@@ -9874,7 +10124,7 @@ def _land_base(store: Any, todo_id: int) -> str:
     round on would count the release's earlier fixes as its own commits
     and changes. An unreadable todo reads ``origin/main``."""
     try:
-        ref = store.get_ref(kind="todo", id=todo_id)
+        ref = _todo_ref(store, todo_id)
         body, latest, _latest_ord = _brief_parts(store, todo_id)
         target = _release.land_target_of(ref.meta if ref else None, body, latest)
     except Exception:
@@ -10328,7 +10578,7 @@ SKILL_WRITE_PATHS = ("src/precis/data/skills/**", "src/precis/data/skill-evals/*
 
 
 def _skill_allow_only(store: Any, todo_id: int) -> tuple[str, ...] | None:
-    ref = store.get_ref(kind="todo", id=todo_id)
+    ref = _todo_ref(store, todo_id)
     return (
         SKILL_WRITE_PATHS
         if ref is not None and (ref.meta or {}).get("task_class") == "skill"
@@ -10482,7 +10732,10 @@ def _moot_line(result: str | None) -> str | None:
 
 def _plan_root(store: Any, todo_id: int) -> int | None:
     """The ``plan:<id>`` open tag on the todo — its plan root — or ``None``."""
-    for t in store.tags_for(todo_id):
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn:
+            return todocore_plan.plan_root(todocore_read.reader(conn), todo_id)
+    for t in _todo_tags(store, todo_id):
         value = str(t.value)
         if value.startswith("plan:") and value[5:].isdigit():
             return int(value[5:])
@@ -10555,7 +10808,7 @@ def _plan_chain_ids(store: Any, root: int, todo_id: int) -> set[int]:
     frontier = [int(root)]
     while frontier:
         parent = frontier.pop()
-        for r in store.recent_refs(["todo"], parent_id=parent, limit=1000):
+        for r in _todo_children(store, parent):
             rid = int(r.id)
             if rid not in ids:
                 ids.add(rid)
@@ -10723,11 +10976,12 @@ def _verified_moot(
         # A moot pinned to a different gripe can never be this plan's.
         return None
     try:
-        paths = {
-            p
-            for c in store.chunks.list_chunks_for_ref(gid)
-            for p in _MOOT_TEST_RE.findall(str(c.text or ""))
-        }
+        chunks = (
+            _core_chunks(store, gid, "gripe", "gripe_body", "gripe_comment")
+            if todocore_read.on_core("gripe")
+            else store.chunks.list_chunks_for_ref(gid)
+        )
+        paths = {p for c in chunks for p in _MOOT_TEST_RE.findall(str(c.text or ""))}
     except Exception:  # an unreadable gripe fails closed
         log.warning("run_slice: moot gripe gr%s unreadable", gid)
         return None
@@ -10812,7 +11066,7 @@ def _posted_verdict(store: Any, todo_id: int) -> tuple[str, str] | None:
             for c in _todo_chunks(store, todo_id)
             if c.chunk_kind == _COMMENT_KIND and c.text
         ),
-        key=lambda c: (int(c.ord), int(getattr(c, "id", 0))),
+        key=lambda c: (c.ord, int(getattr(c, "id", 0))),
         reverse=True,
     )
     boundary_seen = False
@@ -11418,7 +11672,7 @@ def _todo_pins_lane(store: Any, todo_id: int) -> bool:
     """True when the todo's own ``meta.op.params.lane`` pins the lane (a
     human's or the triage's pin). A lane only in the job's params is the
     ladder's (``plan_dispatch._escalate``) and may be left on an outage."""
-    todo = store.get_ref(kind="todo", id=todo_id)
+    todo = _todo_ref(store, todo_id)
     op = (getattr(todo, "meta", None) or {}).get("op")
     if not isinstance(op, dict):
         return False
@@ -11561,7 +11815,7 @@ def _outage_alternative(
     del params
     if not vendor or _todo_pins_lane(store, todo_id):
         return False
-    todo = store.get_ref(kind="todo", id=todo_id)
+    todo = _todo_ref(store, todo_id)
     if node_kind(todo.meta) == "generator":
         return False
     task_class = str((todo.meta or {}).get("task_class") or _DEFAULT_TASK_CLASS)
@@ -12152,7 +12406,11 @@ def _release_mint_holds(ctx: Any, handle: dict[str, Any], todo_id: int) -> list[
     root created in this job's window — plan_dispatch owns the settled
     rule and the sweep stays the fallback for anything less."""
     try:
-        job = ctx.store.get_ref(kind="job", id=int(ctx.ref_id or 0))
+        if jobapi.on_run():
+            with ctx.store.pool.connection() as conn:
+                job = jobapi.get(conn, int(ctx.ref_id or 0))
+        else:
+            job = ctx.store.get_ref(kind="job", id=int(ctx.ref_id or 0))
     except Exception:
         job = None
     since = getattr(job, "created_at", None)
@@ -12347,7 +12605,7 @@ def _finish_after_drop(
         ctx.set_status("succeeded")
         return True
     _revoke_slice_grant(ctx, todo_id, grant, "failed")
-    with ctx.store.atomic():
+    with _todo_atomic(ctx.store):
         attempt = None
         if meta.get(ATTEMPT_FREE_KEY):
             unclaim_todo(ctx.store, todo_id, str(lane) if lane else None)
@@ -12375,7 +12633,7 @@ def _land_state(
     ``meta.land_job``: the lease stays, STATUS:doing, until the land), else
     ``None``."""
     try:
-        todo = store.get_ref(kind="todo", id=todo_id)
+        todo = _todo_ref(store, todo_id)
     except Exception:
         todo = None
     from precis.plans.templates import PENDING_LAND_KEY
@@ -12415,7 +12673,9 @@ def _end_after_drop_without_outcome(
     land = _land_state(ctx.store, todo_id, row_meta)
     if land == "review":
         if lane:
-            ctx.store.remove_tag(todo_id, Tag.open(f"claimed-by:lane-{lane}"))
+            _todo_tag(
+                ctx.store, todo_id, Tag.open(f"claimed-by:lane-{lane}"), remove=True
+            )
         todo_note = "todo stays held for its pre-land review"
     elif land == "minted":
         todo_note = "todo keeps its lease until its land"
@@ -12491,7 +12751,7 @@ def _confirm_adopted(
     if pushed.state == _slice_ws.PUSHED and _build_ref_may_take(
         ctx.store, todo_id, int(ctx.ref_id)
     ):
-        ctx.store.stamp_ref_meta(todo_id, {BUILD_REF_KEY: record})
+        _stamp_todo(ctx.store, todo_id, {BUILD_REF_KEY: record})
     return record, record
 
 
@@ -12869,7 +13129,7 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
     )
     if retry_interrupted:
         ctx.set_meta(interrupted_build=True)
-        ctx.store.stamp_ref_meta(todo_id, {"interrupted_build": True})
+        _stamp_todo(ctx.store, todo_id, {"interrupted_build": True})
         # Error output belongs in the job's failure record. Posting it as
         # a handoff would let it supersede the brief that still needs work.
         if handoff:
@@ -13070,7 +13330,7 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
     if stamped_usage:
         job_meta["usage"] = stamped_usage
     try:
-        todo_ref = ctx.store.get_ref(kind="todo", id=todo_id)
+        todo_ref = _todo_ref(ctx.store, todo_id)
         task_class = str(
             ((todo_ref.meta if todo_ref is not None else None) or {}).get("task_class")
             or _DEFAULT_TASK_CLASS
@@ -13154,7 +13414,9 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
         # ages out (hygiene skips closed nodes). Only this run's lane
         # claim goes, the same drop the lease functions make.
         if lane:
-            ctx.store.remove_tag(todo_id, Tag.open(f"claimed-by:lane-{lane}"))
+            _todo_tag(
+                ctx.store, todo_id, Tag.open(f"claimed-by:lane-{lane}"), remove=True
+            )
         try:
             _discarded_writeback(ctx.store, todo_id, terminal)
         except Exception:  # pragma: no cover — the job outcome still lands
@@ -13354,7 +13616,7 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
             kind_, why = verdict if verdict is not None else ("validated", "")
             land = False
             unclaim_todo(ctx.store, todo_id, str(lane) if lane else None)
-            ctx.store.add_tag(todo_id, Tag.open(NOREPRO_WAIT_TAG), set_by="system")
+            _todo_tag(ctx.store, todo_id, Tag.open(NOREPRO_WAIT_TAG))
             ctx.set_meta(
                 **{
                     VALIDATED_NOREPRO_KEY: {
@@ -13605,8 +13867,8 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
                     or ""
                 ).strip()
                 try:
-                    ctx.store.stamp_ref_meta(
-                        todo_id, {PRELAND_DEFER_FAILED_KEY: tip or True}
+                    _stamp_todo(
+                        ctx.store, todo_id, {PRELAND_DEFER_FAILED_KEY: tip or True}
                     )
                 except Exception:
                     log.warning(
@@ -13742,9 +14004,9 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
         and not retry_interrupted
     )
     if succeeded or pushed_new_work:
-        todo = ctx.store.get_ref(kind="todo", id=todo_id)
+        todo = _todo_ref(ctx.store, todo_id)
         if todo is not None and (todo.meta or {}).get("interrupted_build"):
-            ctx.store.stamp_ref_meta(todo_id, {"interrupted_build": None})
+            _stamp_todo(ctx.store, todo_id, {"interrupted_build": None})
     if adopted is None:
         folder_record = push_record
 
@@ -13850,7 +14112,7 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
     try:
         # A failed job write must roll back the lease release as well:
         # replay may run this arm again or finish after the folder drops.
-        with ctx.store.atomic():
+        with _todo_atomic(ctx.store):
             attempt = None
             if stale_image or git_write_blocked:
                 unclaim_todo(ctx.store, todo_id, str(lane) if lane else None)

@@ -20,6 +20,8 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from precis.quest.logbook import MEASURED_BY, append_entry
+from precis.todocore import plan as todocore_plan
+from precis.todocore import read as todocore_read
 from precis.todorows import tree as treerow
 
 if TYPE_CHECKING:
@@ -33,6 +35,8 @@ def plan_root_of(store: Store, todo_id: int) -> int | None:
     todo itself) carrying an open ``plan:<id>`` tag — the tag value is the
     root. ``None`` for a todo outside every plan."""
     with store.pool.connection() as conn:
+        if todocore_read.on_core("todo"):
+            return todocore_plan.plan_root(todocore_read.reader(conn), todo_id)
         row = treerow.nearest_plan_tag(conn, ref_id=todo_id, max_depth=20)
     if row is None:
         return None
@@ -53,6 +57,12 @@ def log_plan_event(
     caller already knows it). Returns the 1-based entry number, or
     ``None`` when there is no plan or no quest above it, or the append
     failed."""
+    if todocore_read.on_core("todo"):
+        from precis.plans.templates import _check_core_logbook
+
+        with store.pool.connection() as conn:
+            _check_core_logbook(todocore_read.reader(conn), root or node_id)
+        return None
     try:
         if root is None:
             root = plan_root_of(store, node_id)

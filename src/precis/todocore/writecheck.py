@@ -49,6 +49,8 @@ CASES = (
     "plan_dispatch._Writer.set_status",
     "plan_dispatch._Writer.mutations",
     "plan_dispatch._mint_ask",
+    "run_slice.outcome",
+    "land_slice.resolution",
 )
 EXPECTED = (
     "plan:<root> on old nodes vs plan-root on the core root (tree membership)",
@@ -56,6 +58,8 @@ EXPECTED = (
     "body chunk vs record text; comment chunks vs comment pieces",
     "set times and creators (including filed_by and comment attribution)",
     "core content audit events; the tick's status:done event is compared separately",
+    "attempt:<n> tags vs factory.attempt state (compared as a burned attempt count)",
+    "null metadata stamps remove core keys (compared as absent keys)",
 )
 _ATTRIBUTION = frozenset({"filed_by", "authored_by", "principal", "set_by"})
 _COMMENT_TEXT = "dispatch: write-check append"
@@ -221,9 +225,9 @@ def old_mint(connection: Connection[Any], mint: templates.PlanMint) -> dict[str,
     for src, relation, dst in diff.written_links(connection, ref_ids=ids):
         nodes[src]["links"].append((relation, dst))
     for _, id, kind, text, _ in diff.written_pieces(connection, ref_ids=ids):
-        if kind == "todo_body":
+        if kind == f"{nodes[id]['type']}_body":
             nodes[id]["text"] += text or ""
-        elif kind == "todo_comment":
+        elif kind == f"{nodes[id]['type']}_comment":
             nodes[id]["comments"].append(text or "")
     return normalize(list(nodes.values()), mint.ids, core=False)
 
@@ -232,7 +236,7 @@ def core_mint(content: Content, mint: templates.PlanMint) -> dict[str, Any]:
     """Read records, tags, state, edges and pieces through Content."""
     nodes: list[dict[str, Any]] = []
     for row in read.records(content, mint.ids.values()).values():
-        comments = _records(content, types="todo_comment", under=row.id)
+        comments = _records(content, types=f"{row.type}_comment", under=row.id)
         comments.sort(key=lambda piece: (piece.pos or 0, piece.id))
         nodes.append(
             {
@@ -401,6 +405,82 @@ class Snapshot:
     clock: datetime
 
 
+def slice_delta(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+    """Compare slice effects, naming attempt and null-removal layout changes.
+
+    Every other tag, state key and metadata value remains in the projection.
+    """
+
+    def project(node: dict[str, Any]) -> tuple[dict[str, Any], int]:
+        value = {**node, "state": dict(node["state"])}
+        attempts = [
+            int(tag[8:]) for tag in node["tags"] if re.fullmatch(r"attempt:[0-9]+", tag)
+        ]
+        attempt = value["state"].pop(read.ATTEMPT_KEY, max(attempts, default=0))
+        value["tags"] = [
+            tag for tag in node["tags"] if not re.fullmatch(r"attempt:[0-9]+", tag)
+        ]
+        value["meta"] = {
+            key: item for key, item in node["meta"].items() if item is not None
+        }
+        return value, attempt
+
+    out = {}
+    for role in before:
+        old, old_attempt = project(before[role])
+        new, new_attempt = project(after[role])
+        changes = tick_delta({"todo": old}, {"todo": new})["todo"]
+        changes["attempt"] = (old_attempt, new_attempt)
+        out[role] = changes
+    return out
+
+
+def _slice_case(
+    connection: Connection[Any],
+    store: Store,
+    content: Content,
+    case: str,
+    todo: int,
+    *,
+    core: bool,
+    gripe: int | None,
+) -> dict[str, Any]:
+    """Exercise the runner's outcome helpers and the lander's resolution helpers."""
+    from precis.plans.templates import BUILD_FLOOR_KEY, BUILD_REF_KEY, PENDING_LAND_KEY
+    from precis.workers.job_types import land_slice, run_slice
+
+    ids = {"todo": todo, **({"gripe": gripe} if gripe is not None else {})}
+    mint = templates.PlanMint(todo, ids)
+
+    def snapshot() -> dict[str, Any]:
+        return core_mint(content, mint) if core else old_mint(connection, mint)
+
+    # Seed transient state through the same writer so the check verifies clear
+    # semantics even when the sampled todo has never held a pre-land review.
+    sha = "a" * 40
+    run_slice._stamp_todo(store, todo, {PENDING_LAND_KEY: {"head": sha}})
+    before = snapshot()
+    if case == "run_slice.outcome":
+        run_slice._stamp_todo(
+            store,
+            todo,
+            {
+                BUILD_REF_KEY: {"head": sha, "status": "failed"},
+                "dispatch": {"write_check": True},
+            },
+        )
+        run_slice.release_todo(store, todo, None)
+        run_slice._append_comment(store, todo, "handoff: write-check outcome")
+    else:
+        assert gripe is not None
+        run_slice._stamp_todo(store, todo, {BUILD_FLOOR_KEY: 1})
+        land_slice._record_land(store, todo, sha, "write-check land")
+        land_slice._resolve_gripe(
+            store, gripe, sha, "write-check repair", status="verify"
+        )
+    return slice_delta(before, snapshot())
+
+
 def run_side(
     connection: Connection[Any],
     case: str,
@@ -410,6 +490,7 @@ def run_side(
     timeout: int,
     score_at: datetime | None = None,
     todo_root: int | None = None,
+    fix_todo: int | None = None,
 ) -> Snapshot:
     """One writer and its readback, always rolled back even on an exception."""
     from precis.workers.gripe_dispatch import _append_comment
@@ -445,7 +526,17 @@ def run_side(
                 ),
             ),
         ):
-            if case.startswith("plan_dispatch."):
+            if case in ("run_slice.outcome", "land_slice.resolution"):
+                value = _slice_case(
+                    connection,
+                    store,
+                    content,
+                    case,
+                    fix_todo if fix_todo is not None else gripe,
+                    core=core,
+                    gripe=gripe if case == "land_slice.resolution" else None,
+                )
+            elif case.startswith("plan_dispatch."):
                 if todo_root is None:
                     raise ValueError("Tick write checks require the sampled plan root")
                 value = _tick_case(
@@ -656,13 +747,27 @@ def main(argv: Sequence[str] | None = None) -> int:
         require_enabled(connection)
         samples: dict[str, list[int]] = {}
         roots: dict[int, int] = {}
+        fixes: dict[int, int] = {}
         tick_samples = (
             diff.write_sample_todos(connection, limit=args.sample * 2, seed=args.seed)
             if any(case.startswith("plan_dispatch.") for case in args.cases)
             else []
         )
         for case in args.cases:
-            if case.startswith("plan_dispatch."):
+            if case == "run_slice.outcome":
+                samples[case] = [
+                    int(row[0])
+                    for row in diff.write_sample_slice_todos(
+                        connection, limit=args.sample, seed=args.seed
+                    )
+                ]
+            elif case == "land_slice.resolution":
+                rows = diff.write_sample_gripe_fixes(
+                    connection, limit=args.sample, seed=args.seed
+                )
+                fixes.update({int(row[0]): int(row[1]) for row in rows})
+                samples[case] = list(dict.fromkeys(int(row[0]) for row in rows))
+            elif case.startswith("plan_dispatch."):
                 if case == "plan_dispatch._mint_ask":
                     rows = diff.write_sample_todos(
                         connection,
@@ -700,6 +805,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     score_at=clocks.get(gripe) if core else None,
                     todo_root=roots.get(gripe)
                     if name.startswith("plan_dispatch.")
+                    else None,
+                    fix_todo=fixes.get(gripe)
+                    if name == "land_slice.resolution"
                     else None,
                 )
                 if not core:

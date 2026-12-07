@@ -47,6 +47,8 @@ from typing import Any
 
 from precis.plans import release as _release
 from precis.store.types import ChunkInsert, Tag
+from precis.todocore import read as todocore_read
+from precis.todocore import write as todocore_write
 from precis.utils.secret_scan import mask_secrets
 
 log = logging.getLogger(__name__)
@@ -170,7 +172,7 @@ def _mint_gripe(
         f"Filed by the dispatcher from the hand-off of td{todo_id} "
         f"({where}job jo{job_id}); the fixer session cannot write to the graph."
     )
-    meta = {
+    meta: dict[str, Any] = {
         GRIPE_META_KEY: {
             "digest": digest,
             "plan": root,
@@ -178,6 +180,27 @@ def _mint_gripe(
             "job": job_id,
         }
     }
+    if todocore_read.on_core("gripe") or todocore_read.on_core("todo"):
+        if not (todocore_read.on_core("gripe") and todocore_read.on_core("todo")):
+            raise RuntimeError(
+                "release fix gripe mint needs todo and gripe on core together"
+            )
+        with store.tx() as conn:
+            content = todocore_read.reader(conn)
+            gripe = content.put(
+                "gripe",
+                title=title,
+                text=body,
+                data=meta,
+                tags=["STATUS:open", ORIGIN_TAG, CLUSTER_TAG],
+            )
+            content.link(todo_id, "related-to", gripe.id)
+            gripes = {**state["gripes"], digest: f"gr{gripe.id}"}
+            todocore_write.stamp(
+                content, root, {STATE_KEY: {"gripes": gripes, "jobs": state["jobs"]}}
+            )
+        state["gripes"] = gripes
+        return gripe.id
     with store.tx() as conn:
         ref = store.insert_ref(
             kind="gripe", slug=None, title=title, meta=meta, conn=conn
@@ -211,6 +234,17 @@ def _mint_gripe(
     return int(ref.id)
 
 
+def _todo_meta(store: Any, id: int) -> dict[str, Any] | None:
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn:
+            row = todocore_read.live(
+                todocore_read.reader(conn), [id], types=["todo"]
+            ).get(id)
+        return todocore_read.meta(row) if row is not None else None
+    ref = store.get_ref(kind="todo", id=id)
+    return (ref.meta or {}) if ref is not None else None
+
+
 def file_markers(
     store: Any,
     *,
@@ -226,14 +260,13 @@ def file_markers(
     gripes, unfixed = parse_markers(handoff)
     if not gripes and not unfixed:
         return []
-    ref = store.get_ref(kind="todo", id=todo_id)
-    if ref is None or not _is_release_fix(ref.meta):
+    meta = _todo_meta(store, todo_id)
+    if meta is None or not _is_release_fix(meta):
         return []
-    target = _release.land_target_of(ref.meta) or ""
+    target = _release.land_target_of(meta) or ""
     rn = target.rsplit("/", 1)[-1]
     root = _release.plan_root(store, todo_id)
-    root_ref = store.get_ref(kind="todo", id=root)
-    state = _state(root_ref.meta if root_ref is not None else None)
+    state = _state(_todo_meta(store, root))
     job = int(job_id or 0)
     if job and job in state["jobs"]:
         return []
@@ -298,13 +331,15 @@ def file_markers(
             )
 
     if job:
-        store.stamp_ref_meta(
-            root,
-            {
-                STATE_KEY: {
-                    "gripes": state["gripes"],
-                    "jobs": [*state["jobs"], job][-_JOBS_KEPT:],
-                }
-            },
-        )
+        fields = {
+            STATE_KEY: {
+                "gripes": state["gripes"],
+                "jobs": [*state["jobs"], job][-_JOBS_KEPT:],
+            }
+        }
+        if todocore_read.on_core("todo"):
+            with store.pool.connection() as conn, conn.transaction():
+                todocore_write.stamp(todocore_read.reader(conn), root, fields)
+        else:
+            store.stamp_ref_meta(root, fields)
     return filed

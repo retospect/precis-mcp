@@ -204,6 +204,7 @@ from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
 from precis.todo import TERMINAL_TODO_STATUSES, blocker_terminal_sql
 from precis.todo.blocked import dispatch_blocked_by
 from precis.todo.guards import check_ask_meta
+from precis.todocore import plan as todocore_plan
 from precis.todocore import read as todocore_read
 from precis.todocore import tags as todocore_tags
 from precis.todorows import activity as todorows_activity
@@ -513,14 +514,28 @@ def _unlanded_chains(
     tail (gate, validate, review) may run on for hours without holding
     a lane slot (gr584410)."""
     with store.pool.connection() as conn:
-        rows = todorows_tree.live_plan_targets_and_builds(
-            conn,
-            build_ops=list(_BUILD_OPS),
-            build_task_class=_BUILD_TASK_CLASS,
-            terminal_todo_statuses=sorted(TERMINAL_TODO_STATUSES),
-            source_todo_key=SOURCE_TODO_KEY,
-            terminal_statuses=list(_TERMINAL_STATUSES),
-        )
+        if todocore_read.on_core("todo"):
+            rows = todocore_plan.targets_and_builds(
+                todocore_read.reader(conn),
+                build_ops=list(_BUILD_OPS),
+                build_task_class=_BUILD_TASK_CLASS,
+                terminal_todo_statuses=sorted(TERMINAL_TODO_STATUSES),
+                source_todo_key=SOURCE_TODO_KEY,
+                terminal_statuses=list(_TERMINAL_STATUSES),
+            )
+            if any(row[1] for row in rows) and not todocore_read.on_core("gripe"):
+                raise RuntimeError("open build roots need the gripe core gate")
+        else:
+            if todocore_read.on_core("gripe"):
+                raise RuntimeError("open build roots for core gripes need core todos")
+            rows = todorows_tree.live_plan_targets_and_builds(
+                conn,
+                build_ops=list(_BUILD_OPS),
+                build_task_class=_BUILD_TASK_CLASS,
+                terminal_todo_statuses=sorted(TERMINAL_TODO_STATUSES),
+                source_todo_key=SOURCE_TODO_KEY,
+                terminal_statuses=list(_TERMINAL_STATUSES),
+            )
     return [
         (
             int(r[0]),

@@ -100,6 +100,74 @@ def test_plan_literals_match_their_callers() -> None:
     assert not set(plan.METADATA_KEYS) & read.STATE_KEYS.keys()
 
 
+def test_slice_read_checks_cover_sources_gate_sentinel_and_findings() -> None:
+    from precis.plans import templates
+
+    inputs = check.Inputs(
+        copied_at=datetime(2026, 12, 1, tzinfo=UTC),
+        open_todos=[10],
+        terminal_todos=[20],
+        plan_ids=[30],
+        plan_members=[10],
+        review_builds=[("10", "a" * 40)],
+    )
+    gates = check.CHECKS["queues.pending_sha_gates"].calls(inputs)
+    assert {call["pending_sha"] for call in gates} == {templates.PENDING_SHA}
+    assert {
+        "todo_id": 10,
+        "plan_tag": "plan:30",
+        "pending_sha": templates.PENDING_SHA,
+    } in gates
+    reviewers = check.CHECKS["data.generated_preland_reviewers"].calls(inputs)
+    assert {
+        "source_handle": "td10",
+        "preland_review_key": templates.PRELAND_REVIEW_KEY,
+    } in reviewers
+    assert {
+        "source_handle": "td20",
+        "preland_review_key": templates.PRELAND_REVIEW_KEY,
+    } in reviewers
+    findings = check.CHECKS["data.review_findings_for_build"].calls(inputs)
+    assert {"review_build": "10", "landed_sha": "a" * 40} in findings
+    locked = check.CHECKS["locks.metadata"]
+    unlocked = check.CHECKS["data.metadata"]
+    assert locked.old is unlocked.old and locked.calls is unlocked.calls
+
+
+def test_slice_read_checks_use_the_ported_helpers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[tuple[str, dict[str, Any]]] = []
+
+    def capture(name: str) -> Any:
+        def call(content: Any, **kwargs: Any) -> list[tuple[int]]:
+            seen.append((name, kwargs))
+            return [(5,)]
+
+        return call
+
+    for name in (
+        "generated_preland_reviewers",
+        "review_findings_for_build",
+        "pending_sha_gates",
+    ):
+        monkeypatch.setattr(check.core_slices, name, capture(name))
+    content: Any = object()
+    assert check.CHECKS["data.generated_preland_reviewers"].new(
+        content, {"source_handle": "td10", "preland_review_key": "preland_review"}
+    ) == [(5,)]
+    assert check.CHECKS["data.review_findings_for_build"].new(
+        content, {"review_build": "10", "landed_sha": "a" * 40}
+    ) == [(5,)]
+    assert check.CHECKS["queues.pending_sha_gates"].new(
+        content, {"todo_id": 10, "plan_tag": "plan:30", "pending_sha": "0000000"}
+    ) == [(5,)]
+    assert seen[-1] == (
+        "pending_sha_gates",
+        {"root": 30, "todo_id": 10, "pending_sha": "0000000"},
+    )
+
+
 def test_plan_arguments_include_roots_and_sampled_todos() -> None:
     inputs = _inputs()
     inputs.plan_ids = [10, 20]
@@ -120,7 +188,7 @@ def test_plan_arguments_include_roots_and_sampled_todos() -> None:
     assert {
         a["ref_id"] for a in check.CHECKS["tree.nearest_plan_tag"].calls(inputs)
     } >= {10, 20, 11, 21}
-    assert len(check.PLAN) == 13
+    assert len(check.PLAN) == 14
 
 
 def test_tick_read_calls_keep_the_tick_arguments() -> None:

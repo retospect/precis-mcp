@@ -1031,6 +1031,13 @@ def source_of_root(
 ) -> int | None:
     """The source todo's ref id of the chain rooted at ``root_id`` (its
     ``meta.source_todo``), or ``None`` for any other plan root."""
+    if todocore_read.on_core("todo"):
+        if conn is None:
+            with store.pool.connection() as own:
+                return source_of_root(store, root_id, conn=own)
+        row = todocore_read.one(todocore_read.reader(conn), root_id)
+        value = todocore_read.value(row, SOURCE_TODO_KEY) if row is not None else None
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
     # ``conn`` rides only when given: ``land_slice`` reads through the
     # plain store calls its neighbours use.
     root = (
@@ -1053,6 +1060,19 @@ def has_landed_comment(
     want = sha.strip().lower()
     if len(want) < 7:
         return False
+    if todocore_read.on_core("todo"):
+        from precis.todocore import comments
+
+        if conn is None:
+            with store.pool.connection() as own:
+                return has_landed_comment(store, todo_id, sha, conn=own)
+        return any(
+            (match := _LANDED_RE.match(str(piece.text or "").lstrip())) is not None
+            and (want.startswith(match[1].lower()) or match[1].lower().startswith(want))
+            for piece in comments.pieces(
+                todocore_read.reader(conn), todo_id, _COMMENT_KIND
+            )
+        )
     chunks = (
         store.chunks.list_chunks_for_ref(todo_id)
         if conn is None

@@ -89,6 +89,16 @@ requirement just because it has generator metadata.
 The dispatcher tick lives with the other job types
 (``precis.workers.job_types``), not here: this package holds the plan
 model and its pure evaluators, the worker side holds the pass.
+
+Slice outcome readers choose Content for todos and jobapi for runs independently.
+Sibling todos keep the old metadata-edit ordering and limit. A sibling with
+more than 25 runs refuses because jobapi has no metadata-edit ordering for the
+old capped history. Below that cap the full set is unchanged. Category deciles
+interpolate positive outcome values in Python from the run scratch records. Build
+signals merge under the run lock so a land cannot overwrite the review signal.
+Standalone core plans have no logbook write. Quest-linked annotations refuse
+before the legacy quest lookup or chunk append because that logbook has no core
+write contract yet.
 The tick stores the current dispatch hold on the todo as
 ``meta.dispatch_hold = {reason, since}``, so operators can inspect it
 independently of the tick summary. Deploy holds keep their first observed

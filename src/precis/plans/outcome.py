@@ -85,10 +85,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from precis import jobapi, jobrun
 from precis.jobrows import keys as jobrow_keys
 from precis.jobrows.history import factory as jobrow_history
 from precis.plans.review_findings import LAND_VERDICTS
 from precis.plans.templates import VALIDATE_TASK_CLASS
+from precis.todocore import read as todocore_read
 
 log = logging.getLogger(__name__)
 
@@ -274,34 +276,89 @@ def prior_picks(
     tell a failed read apart from "no prior picks" (gr595545 review
     td655142 — a dropped sibling is a model the test session may
     repeat). The default stays best-effort for ``build_outcome``'s
-    disagreement read, where a missing sibling just means no signal."""
+    disagreement read, where a missing sibling just means no signal.
+
+    Native run reads have no metadata-edit clock. A sibling with more than
+    25 runs refuses instead of selecting a different capped history; below
+    that cap the full set is the same and its order does not decide a pick.
+    """
     try:
-        todo = store.get_ref(kind="todo", id=int(todo_id))
-        parent = getattr(todo, "parent_id", None)
-        siblings = (
-            store.recent_refs(["todo"], parent_id=int(parent), limit=limit, oldest=True)
-            if parent is not None
-            else []
-        )
+        if todocore_read.on_core("todo"):
+            with store.pool.connection() as conn:
+                content = todocore_read.reader(conn)
+                todo = todocore_read.live(content, [todo_id], types=["todo"]).get(
+                    todo_id
+                )
+                if todo is None or todo.parent is None:
+                    siblings = []
+                else:
+                    rows: list[Any] = []
+                    while True:
+                        page = content.find(
+                            types="todo",
+                            parent=todo.parent,
+                            limit=1000,
+                            offset=len(rows),
+                        )
+                        assert isinstance(page, list)
+                        rows.extend(page)
+                        if len(page) < 1000:
+                            break
+                    siblings = [
+                        (row.id, todocore_read.meta(row))
+                        for row in sorted(
+                            rows,
+                            key=lambda row: (todocore_read.updated_at(row), row.id),
+                        )[:limit]
+                    ]
+        else:
+            todo = store.get_ref(kind="todo", id=int(todo_id))
+            parent = getattr(todo, "parent_id", None)
+            siblings = (
+                [
+                    (row.id, row.meta or {})
+                    for row in store.recent_refs(
+                        ["todo"], parent_id=int(parent), limit=limit, oldest=True
+                    )
+                ]
+                if parent is not None
+                else []
+            )
     except Exception:
         if strict:
             raise
         return []
     picks: list[PriorPick] = []
-    for sib in siblings:
-        if int(sib.id) == int(todo_id):
+    for sibling_id, sibling_meta in siblings:
+        if int(sibling_id) == int(todo_id):
             continue
-        cls = str((sib.meta or {}).get("task_class") or CODE_TASK_CLASS)
+        cls = str(sibling_meta.get("task_class") or CODE_TASK_CLASS)
         try:
-            jobs = store.recent_refs(
-                ["job"], parent_id=int(sib.id), limit=25, oldest=True
-            )
+            if jobapi.on_run():
+                with store.pool.connection() as conn:
+                    runs = jobapi.runs(
+                        conn,
+                        jobapi.Where(parent=int(sibling_id)),
+                        order="oldest",
+                        limit=26,
+                    )
+                    if len(runs) > 25:
+                        raise RuntimeError(
+                            "prior_picks: run history over 25 needs metadata-edit ordering"
+                        )
+                    jobs = [(run.id, jobapi.run_meta(run)) for run in runs]
+            else:
+                jobs = [
+                    (row.id, row.meta or {})
+                    for row in store.recent_refs(
+                        ["job"], parent_id=int(sibling_id), limit=25, oldest=True
+                    )
+                ]
         except Exception:
             if strict:
                 raise
             continue
-        for job in jobs:
-            meta = job.meta or {}
+        for job_id, meta in jobs:
             if meta.get("job_type") != "run_slice":
                 continue
             outcome = meta.get("outcome")
@@ -309,8 +366,8 @@ def prior_picks(
             gp = rec.get("gate_pass")
             picks.append(
                 PriorPick(
-                    todo_id=int(sib.id),
-                    job_id=int(job.id),
+                    todo_id=int(sibling_id),
+                    job_id=int(job_id),
                     task_class=cls,
                     lane=str(meta["lane"]) if meta.get("lane") else None,
                     model=str(meta["model"]) if meta.get("model") else None,
@@ -508,6 +565,37 @@ def category_stats(
     """``{n, cost_p10, wall_p10}`` over the run category (``meta.task_kind``)
     — the run count behind the new-category rule and the bottom deciles
     the suspicious-cheap rule compares against."""
+    if jobapi.on_run():
+        runs = jobapi.runs(
+            conn, jobapi.Where(job_type="run_slice", data={"task_kind": task_kind})
+        )
+        outcomes = [
+            run.data["outcome"]
+            for run in runs
+            if run.id != int(exclude_job_id or 0) and "outcome" in (run.data or {})
+        ]
+
+        def decile(field: str) -> float | None:
+            values = sorted(
+                float(record[field])
+                for record in outcomes
+                if isinstance(record, dict)
+                and record.get(field) is not None
+                and float(record[field]) > 0
+            )
+            if not values:
+                return None
+            position = (len(values) - 1) * 0.1
+            lower = int(position)
+            return values[lower] + (
+                values[min(lower + 1, len(values) - 1)] - values[lower]
+            ) * (position - lower)
+
+        return {
+            "n": len(outcomes),
+            "cost_p10": decile("cost_usd"),
+            "wall_p10": decile("wall_s"),
+        }
     n = int(
         jobrow_history.category_count(
             conn, task_kind=task_kind, exclude_job_id=int(exclude_job_id or 0)
@@ -610,9 +698,16 @@ def build_outcome(
     ``False``."""
     task_class = CODE_TASK_CLASS
     try:
-        todo = store.get_ref(kind="todo", id=int(todo_id))
-        if todo is not None:
-            task_class = str((todo.meta or {}).get("task_class") or CODE_TASK_CLASS)
+        if todocore_read.on_core("todo"):
+            with store.pool.connection() as conn:
+                row = todocore_read.live(
+                    todocore_read.reader(conn), [todo_id], types=["todo"]
+                ).get(todo_id)
+            meta = todocore_read.meta(row) if row is not None else {}
+        else:
+            todo = store.get_ref(kind="todo", id=int(todo_id))
+            meta = (todo.meta or {}) if todo is not None else {}
+        task_class = str(meta.get("task_class") or CODE_TASK_CLASS)
     except Exception:
         pass
     usage = job_meta.get("usage")
@@ -990,6 +1085,9 @@ def record_verdict(
     if note:
         payload["note"] = note[:300]
     with store.tx() as conn:
+        if jobapi.on_run():
+            jobrun.data_put(conn, int(job_id), {"verdict": payload})
+            return
         jobrow_keys.record_verdict(
             conn, payload_json=json.dumps(payload), job_id=int(job_id)
         )
@@ -1029,6 +1127,13 @@ def record_build_signal(
     field = "verdict" if kind == "review" else "result"
     payload = {field: value, "job": by_job, "at": _utcnow()}
     with store.tx() as conn:
+        if jobapi.on_run():
+            run = jobapi.hold(conn, int(job_id))
+            if run is not None:
+                signal = dict((run.data or {}).get(BUILD_SIGNAL_KEY) or {})
+                signal[kind] = payload
+                jobrun.data_put(conn, int(job_id), {BUILD_SIGNAL_KEY: signal})
+            return
         jobrow_keys.record_build_signal(
             conn,
             signal_key=BUILD_SIGNAL_KEY,

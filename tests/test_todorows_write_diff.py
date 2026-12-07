@@ -383,6 +383,155 @@ def test_tick_completion_normalization_keeps_event_payload_and_status() -> None:
     assert writecheck.differing_fields(delta, wrong) == ["todo.events"]
 
 
+def test_slice_outcome_normalizes_attempt_storage_but_checks_the_increment() -> None:
+    def snapshot(
+        *, core: bool, attempt: int, status: str, pending: bool
+    ) -> dict[str, Any]:
+        return writecheck.normalize(
+            [
+                _node(
+                    10,
+                    tags=[
+                        f"STATUS:{status}",
+                        *([] if core else [f"attempt:{attempt}"]),
+                    ],
+                    state={writecheck.read.ATTEMPT_KEY: attempt} if core else {},
+                    data={"pending_land": {"head": "a" * 40}}
+                    if pending
+                    else ({} if core else {"pending_land": None}),
+                    comments=[] if pending else ["handoff: outcome"],
+                )
+            ],
+            {"todo": 10},
+            core=core,
+        )
+
+    old = writecheck.slice_delta(
+        snapshot(core=False, attempt=2, status="doing", pending=True),
+        snapshot(core=False, attempt=3, status="open", pending=False),
+    )
+    core_before = snapshot(core=True, attempt=2, status="doing", pending=True)
+    core_after = snapshot(core=True, attempt=3, status="open", pending=False)
+    assert old == writecheck.slice_delta(core_before, core_after)
+    assert old["todo"]["attempt"] == (2, 3)
+    assert old["todo"]["removed_meta"] == ["pending_land"]
+    core_after["todo"]["state"][writecheck.read.ATTEMPT_KEY] = 4
+    assert writecheck.differing_fields(
+        old, writecheck.slice_delta(core_before, core_after)
+    ) == ["todo.attempt"]
+
+
+def test_slice_resolution_compares_gripe_status_and_new_comment() -> None:
+    before = writecheck.normalize(
+        [_node(10), _node(20, type="gripe")], {"todo": 10, "gripe": 20}, core=False
+    )
+    after = writecheck.normalize(
+        [
+            _node(10, tags=["STATUS:done"], comments=["landed: aaaaaaaaa — repair"]),
+            _node(
+                20,
+                type="gripe",
+                tags=["STATUS:verify"],
+                comments=["resolved: aaaaaaaaa — repair"],
+            ),
+        ],
+        {"todo": 10, "gripe": 20},
+        core=False,
+    )
+    value = writecheck.slice_delta(before, after)
+    assert value["todo"]["added_tags"] == ["STATUS:done"]
+    assert value["gripe"]["added_tags"] == ["STATUS:verify"]
+    assert value["gripe"]["comments"] == ["resolved: aaaaaaaaa — repair"]
+    wrong = {**value, "gripe": {**value["gripe"], "added_tags": ["STATUS:done"]}}
+    assert writecheck.differing_fields(value, wrong) == ["gripe.added_tags"]
+
+
+def test_slice_sampling_is_open_live_and_follows_fix_edges() -> None:
+    from precis.todorows import diff
+
+    calls: list[tuple[str, Any]] = []
+
+    class Capture:
+        def execute(self, query: str, args: Any) -> Any:
+            calls.append((query, args))
+            return SimpleNamespace(fetchall=lambda: [])
+
+    connection: Any = Capture()
+    assert diff.write_sample_slice_todos(connection, limit=3, seed=7) == []
+    assert "r.retired_at IS NULL" in calls[-1][0]
+    assert "t.value = 'open'" in calls[-1][0]
+    assert calls[-1][1] == (7, 3)
+    assert diff.write_sample_gripe_fixes(connection, limit=4, seed=8) == []
+    query, args = calls[-1]
+    assert "l.relation = 'fixes'" in query and "g.kind = 'gripe'" in query
+    assert "g.retired_at IS NULL AND t.retired_at IS NULL" in query
+    assert query.count("s.value = 'open'") == 2
+    assert args == (8, 4)
+
+
+@pytest.mark.parametrize("core", [False, True])
+@pytest.mark.parametrize("case", ["run_slice.outcome", "land_slice.resolution"])
+def test_slice_write_cases_call_the_actual_outcome_and_resolution_helpers(
+    monkeypatch: pytest.MonkeyPatch, core: bool, case: str
+) -> None:
+    from precis.plans.templates import BUILD_FLOOR_KEY, BUILD_REF_KEY, PENDING_LAND_KEY
+    from precis.workers.job_types import land_slice, run_slice
+
+    connection: Any = _Connection("on")
+    calls: list[tuple[Any, ...]] = []
+
+    monkeypatch.setattr(
+        run_slice,
+        "_stamp_todo",
+        lambda store, todo, fields: calls.append(("stamp", todo, fields)),
+    )
+    monkeypatch.setattr(
+        run_slice,
+        "release_todo",
+        lambda store, todo, lane: calls.append(("release", todo, lane)),
+    )
+    monkeypatch.setattr(
+        run_slice,
+        "_append_comment",
+        lambda store, todo, text: calls.append(("comment", todo, text)),
+    )
+    monkeypatch.setattr(
+        land_slice,
+        "_record_land",
+        lambda store, todo, sha, subject: calls.append(("land", todo, sha, subject)),
+    )
+    monkeypatch.setattr(
+        land_slice,
+        "_resolve_gripe",
+        lambda store, gripe, sha, detail, **kwargs: calls.append(
+            ("resolve", gripe, sha, kwargs)
+        ),
+    )
+    monkeypatch.setattr(writecheck, "core_mint", lambda *args: {})
+    monkeypatch.setattr(writecheck, "old_mint", lambda *args: {})
+
+    writecheck.run_side(
+        connection,
+        case,
+        20 if case == "land_slice.resolution" else 10,
+        fix_todo=10 if case == "land_slice.resolution" else None,
+        core=core,
+        timeout=1,
+    )
+    assert calls[0] == ("stamp", 10, {PENDING_LAND_KEY: {"head": "a" * 40}})
+    if case == "run_slice.outcome":
+        assert calls[1][2][BUILD_REF_KEY] == {"head": "a" * 40, "status": "failed"}
+        assert calls[2:] == [
+            ("release", 10, None),
+            ("comment", 10, "handoff: write-check outcome"),
+        ]
+    else:
+        assert calls[1] == ("stamp", 10, {BUILD_FLOOR_KEY: 1})
+        assert calls[2][0:3] == ("land", 10, "a" * 40)
+        assert calls[3] == ("resolve", 20, "a" * 40, {"status": "verify"})
+    assert connection.transactions == [{"force_rollback": True}]
+
+
 def test_ask_normalization_checks_parent_membership_body_and_blocker() -> None:
     old = writecheck.normalize(
         [

@@ -409,9 +409,16 @@ def needs_intake(store: Store, number: int, head_sha: str) -> bool:
 def pr_of(store: Store, todo_id: int) -> dict[str, Any] | None:
     """The plan root's ``meta.pr`` for a node of a ``pr-intake`` plan."""
     from precis.plans import release as _release
+    from precis.todocore import read
 
-    ref = store.get_ref(kind="todo", id=_release.plan_root(store, todo_id))
-    pr = (ref.meta or {}).get("pr") if ref is not None else None
+    root = _release.plan_root(store, todo_id)
+    if read.on_core("todo"):
+        with store.pool.connection() as conn:
+            row = read.one(read.reader(conn), root)
+        pr = read.value(row, "pr") if row is not None else None
+    else:
+        ref = store.get_ref(kind="todo", id=root)
+        pr = (ref.meta or {}).get("pr") if ref is not None else None
     if not isinstance(pr, dict) or not isinstance(pr.get("number"), int):
         return None
     return pr

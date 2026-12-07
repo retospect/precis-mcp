@@ -43,6 +43,7 @@ from precis.errors import PrecisError
 from precis.todocore import claim as core_claim
 from precis.todocore import comments, links, plan, read, tags
 from precis.todocore import score as core_score
+from precis.todocore import slices as core_slices
 from precis.todocore import status as core_status
 from precis.todocore import tick as core_tick
 from precis.todorows import activity, body, data, diff, identity, queues, status, tree
@@ -90,6 +91,7 @@ class Inputs:
     load_old_candidates: list[int] = field(default_factory=list)
     load_core_candidates: list[int] = field(default_factory=list)
     jobs: list[int] = field(default_factory=list)
+    review_builds: list[tuple[str, str]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
     def every(self) -> list[int]:
@@ -233,6 +235,16 @@ def sample(
         for t in content.tags(ids, namespaces=tags.CLAIM_NAMESPACE):
             inputs.claims.setdefault(t.record, []).append(t.name)
     inputs.plan_ids = plan.live_roots(content)
+    inputs.review_builds = sorted(
+        {
+            (build, sha)
+            for row in read.records(
+                content, inputs.open_gripes + inputs.closed_gripes
+            ).values()
+            if (build := read.text(row, "review_build")) is not None
+            and (sha := read.text(row, "landed_sha")) is not None
+        }
+    )
     if conn is not None:
         inputs.jobs = [run.id for run in jobapi.runs(conn, jobapi.Where(), limit=100)]
         with patch.object(read, "on_core", return_value=False):
@@ -1942,6 +1954,34 @@ def _plan_answer(
             }
         )
         return plan.targets_and_builds(content, **call, membership=membership)
+    if name == "queues.pending_sha_gates":
+        root = int(call["plan_tag"][5:])
+        if legacy is None:
+            return core_slices.pending_sha_gates(
+                content,
+                root=root,
+                todo_id=call["todo_id"],
+                pending_sha=call["pending_sha"],
+            )
+        rows = members(root)
+        gates = [
+            row.id
+            for row in rows
+            if isinstance((gate := read.value(row, "gate")), dict)
+            and gate.get("kind") == "sha-in-prod"
+            and isinstance(gate.get("args"), dict)
+            and gate["args"].get("sha") == call["pending_sha"]
+        ]
+        mine = (
+            {
+                edge.src
+                for edge in content.links(gates, types="blocked-by")
+                if edge.dst == call["todo_id"]
+            }
+            if gates
+            else set()
+        )
+        return [(id, id in mine) for id in sorted(gates)]
     if name == "tree.nearest_plan_tag":
         if legacy is not None:
             chain = plan.ancestors(content, [call["ref_id"]], depth=call["max_depth"])
@@ -2061,6 +2101,8 @@ def _plan_reasons(name: str) -> Reason:
         ids = set(call.get("ref_ids", []))
         if "ref_id" in call:
             ids.add(call["ref_id"])
+        if "todo_id" in call:
+            ids.add(call["todo_id"])
         roots = set(call.get("root_ids", []))
         if "plan_tag" in call:
             roots.add(int(call["plan_tag"][len("plan:") :]))
@@ -2225,6 +2267,19 @@ PLAN = (
         tree.todos_under_rescue,
     ),
     _plan_check("tree.ancestor_ids_of", _plain_batches, tree.ancestor_ids_of),
+    _plan_check(
+        "queues.pending_sha_gates",
+        lambda inputs: [
+            {"todo_id": todo, "plan_tag": f"plan:{root}", "pending_sha": "0000000"}
+            for root in dict.fromkeys(inputs.plan_ids + list(MISSING_IDS))
+            for todo in list(
+                dict.fromkeys(
+                    inputs.plan_members + inputs.open_todos + list(MISSING_IDS)
+                )
+            )[:20]
+        ],
+        queues.pending_sha_gates,
+    ),
 )
 
 CHECKS.update((c.name, c) for c in PLAN)
@@ -3007,6 +3062,43 @@ def _claim_reasons(
                 continue
         return None
     return "; ".join(sorted(reasons)) or None
+
+
+SLICE_READS = (
+    # locks.metadata has precisely data.metadata's projection and predicates.
+    # Compare that read here without FOR UPDATE in the read-only snapshot;
+    # this check covers its value, not writer lock behavior.
+    Check("locks.metadata", _ids, _old_metadata, _fields(read.meta), _changed_on_core),
+    Check(
+        "data.generated_preland_reviewers",
+        lambda inputs: [
+            {"source_handle": f"td{id}", "preland_review_key": PRELAND_REVIEW_KEY}
+            for id in [
+                *list(dict.fromkeys(inputs.open_todos + inputs.terminal_todos))[
+                    :SCAN_CALLS
+                ],
+                *MISSING_IDS,
+            ]
+        ],
+        _sorted_old(data.generated_preland_reviewers),
+        lambda content, call: core_slices.generated_preland_reviewers(content, **call),
+        _tick_read_reasons("data.generated_preland_reviewers"),
+    ),
+    Check(
+        "data.review_findings_for_build",
+        lambda inputs: [
+            {"review_build": build, "landed_sha": sha}
+            for build, sha in [*inputs.review_builds[:SCAN_CALLS], ("0", "0" * 40)]
+        ],
+        lambda conn, call: sorted(
+            data.review_findings_for_build(conn, **call), key=repr
+        ),
+        lambda content, call: sorted(
+            core_slices.review_findings_for_build(content, **call), key=repr
+        ),
+    ),
+)
+CHECKS.update((check.name, check) for check in SLICE_READS)
 
 
 def _claim_tree_calls(inputs: Inputs) -> list[Call]:

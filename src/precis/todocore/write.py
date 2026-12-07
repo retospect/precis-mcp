@@ -91,11 +91,18 @@ def put_status(
             )
 
 
-def append_comment(content: Content, id: int, text: str, *, kind: str = "todo") -> int:
+def append_comment(
+    content: Content,
+    id: int,
+    text: str,
+    *,
+    kind: str = "todo",
+    meta: dict[str, Any] | None = None,
+) -> int:
     """Append a worker-attributed comment piece matching its owning kind."""
     if kind not in {"todo", "gripe"}:
         raise RuntimeError("append_comment: target kind is not on core yet")
-    data: dict[str, Any] = worker_comment_meta()
+    data: dict[str, Any] = {**(meta or {}), **worker_comment_meta()}
     return content.put(f"{kind}_comment", under=id, text=text, data=data).id
 
 

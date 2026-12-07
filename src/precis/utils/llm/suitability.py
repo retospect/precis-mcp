@@ -28,16 +28,23 @@ keys as :data:`UNNAMED_MODEL`. The same rows feed the build pick's
 exploration input (:func:`build_explore_counts`: outcomes and tries) and the per-lane
 model table (:func:`lane_model_outcomes`, printed by ``precis llm
 suitability``).
+
+On job.run, an empty build-evidence window stays empty. Eligible runs refuse
+before todo reads: the old content-id scan floor cannot be mapped faithfully
+to independent run ids. The slice pick already treats unavailable exploration
+evidence as a default pick.
 """
 
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from precis import jobapi
 from precis.jobrows.history import outside as job_history_outside
+from precis.todocore import read as todocore_read
 
 if TYPE_CHECKING:
     from precis.store import Store
@@ -251,6 +258,43 @@ def build_runs(
     ``meta[BUILD_SIGNAL_KEY]``)."""
     from precis.plans.outcome import BUILD_SIGNAL_KEY, build_signal_outcome
 
+    native = jobapi.on_run()
+    if native or todocore_read.on_core("todo"):
+        # The old scan floor is in the shared content id space, not the
+        # independent run id space. Probe runs before refusing: a window
+        # without eligible evidence needs neither that floor nor todo reads.
+        with store.pool.connection() as conn:
+            clock = conn.execute("SELECT now()").fetchone()
+            assert clock is not None and isinstance(clock[0], datetime)
+            cutoff = clock[0] - timedelta(days=window_days)
+            runs = jobapi.runs(conn, jobapi.Where(job_type="run_slice", since=cutoff))
+
+        def text(meta: dict[str, Any], key: str) -> str | None:
+            value = meta.get(key)
+            if value is None or isinstance(value, str):
+                return value
+            return todocore_read._jsonb_text(value)
+
+        for run in runs:
+            if run.created_at <= cutoff:
+                continue
+            meta = jobapi.run_meta(run)
+
+            if "lane" not in meta or text(meta, "adapter") is None:
+                continue
+            if model is not None and (text(meta, "model") or UNNAMED_MODEL) != model:
+                continue
+            if adapter is not None and text(meta, "adapter") != adapter:
+                continue
+            if task_kind is not None and text(meta, "task_kind") != task_kind:
+                continue
+            if not native:
+                raise RuntimeError("build_runs: core todo history requires job.run")
+            raise RuntimeError(
+                "build_runs: exploration history scan floor has no core contract; "
+                "the old content id floor cannot be applied to independent run ids"
+            )
+        return []
     filters = ""
     params: list[Any] = [UNNAMED_MODEL, BUILD_SIGNAL_KEY, window_days, window_days]
     if model is not None:

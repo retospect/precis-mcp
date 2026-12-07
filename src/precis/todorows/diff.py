@@ -195,6 +195,38 @@ def written_refs(
     ).fetchall()
 
 
+def write_sample_slice_todos(
+    conn: Connection[Any] | Cursor[Any], *, limit: int, seed: int
+) -> list[tuple[Any, ...]]:
+    """Live open todos for outcome recording, without requiring plan membership."""
+    return conn.execute(
+        "SELECT r.ref_id FROM refs r WHERE r.kind = 'todo' "
+        "AND r.retired_at IS NULL AND EXISTS ("
+        " SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)"
+        " WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS' AND t.value = 'open')"
+        " ORDER BY md5(r.ref_id::text || ':' || %s::text), r.ref_id LIMIT %s",
+        (seed, limit),
+    ).fetchall()
+
+
+def write_sample_gripe_fixes(
+    conn: Connection[Any] | Cursor[Any], *, limit: int, seed: int
+) -> list[tuple[Any, ...]]:
+    """Live open gripe and open fix todo pairs for the land resolution check."""
+    return conn.execute(
+        "SELECT gripe, todo FROM (SELECT DISTINCT g.ref_id AS gripe, t.ref_id AS todo FROM refs g "
+        "JOIN links l ON l.dst_ref_id = g.ref_id AND l.relation = 'fixes' "
+        "JOIN refs t ON t.ref_id = l.src_ref_id AND t.kind = 'todo' "
+        "WHERE g.kind = 'gripe' AND g.retired_at IS NULL AND t.retired_at IS NULL "
+        "AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags s USING (tag_id) "
+        " WHERE rt.ref_id = g.ref_id AND s.namespace = 'STATUS' AND s.value = 'open') "
+        "AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags s USING (tag_id) "
+        " WHERE rt.ref_id = t.ref_id AND s.namespace = 'STATUS' AND s.value = 'open')) pairs "
+        "ORDER BY md5(gripe::text || ':' || todo::text || ':' || %s::text), gripe, todo LIMIT %s",
+        (seed, limit),
+    ).fetchall()
+
+
 def write_sample_todos(
     conn: Connection[Any] | Cursor[Any],
     *,

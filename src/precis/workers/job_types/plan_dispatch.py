@@ -13312,7 +13312,9 @@ def _step_dispatch(
         # pending"), and every other submit check may answer a ruling.
         schema_refused = problem is not None
         if problem is None and not w.dry_run and spec.validate_submit is not None:
-            if todocore_read.on_core("todo"):
+            if todocore_read.on_core("todo") and not getattr(
+                spec, "validate_submit_core_ready", False
+            ):
                 raise RuntimeError(
                     "_step_dispatch: submit validator has no core contract"
                 )

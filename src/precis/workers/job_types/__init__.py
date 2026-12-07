@@ -261,6 +261,9 @@ class JobTypeSpec:
     #: ``None`` here means "no extra validation beyond the static
     #: schema / executor / REQUIRES checks".
     validate_submit: Callable[..., str | None] | None = None
+    #: The submit validator reads todos through their core gate. Unported
+    #: validators remain refused by the core plan tick before invocation.
+    validate_submit_core_ready: bool = False
     #: Optional submit-time semantic check, ``validate(store, params)``
     #: (gr511724). ``JobHandler.put`` calls it right after the static
     #: ``params_schema`` check; the hook raises ``BadInput`` — with its
@@ -879,6 +882,7 @@ def _load_run_slice() -> JobTypeSpec:
         requires=run_slice.REQUIRES,
         description=run_slice.DESCRIPTION,
         validate_submit=run_slice.validate_submit,
+        validate_submit_core_ready=True,
         submit=run_slice.submit,
         poll=run_slice.poll,
         reconcile=run_slice.reconcile,

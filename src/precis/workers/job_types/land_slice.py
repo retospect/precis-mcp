@@ -451,6 +451,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from precis import jobapi
 from precis.plans import governs as _governs
 from precis.plans import lanes as _lanes
 from precis.plans import release as _release
@@ -467,6 +468,12 @@ from precis.plans.templates import (
 )
 from precis.plans.todo_chain import has_landed_comment, source_of_root
 from precis.store.types import ChunkInsert, Tag
+from precis.todocore import comments as todocore_comments
+from precis.todocore import plan as todocore_plan
+from precis.todocore import read as todocore_read
+from precis.todocore import slices as todocore_slices
+from precis.todocore import status as todocore_status
+from precis.todocore import write as todocore_write
 from precis.todorows import data as todorows_data
 from precis.todorows import locks as todorows_locks
 from precis.todorows import queues as todorows_queues
@@ -1295,9 +1302,17 @@ def _pending_gates(store: Any, plan_tag: str, todo_id: int) -> list[tuple[int, b
     """``(gate id, blocked-by todo_id)`` of every live ``sha-in-prod`` gate
     tagged ``plan_tag`` whose ``args.sha`` is still :data:`PENDING_SHA`."""
     with store.pool.connection() as conn:
-        rows = todorows_queues.pending_sha_gates(
-            conn, todo_id=todo_id, plan_tag=plan_tag, pending_sha=PENDING_SHA
-        )
+        if todocore_read.on_core("todo"):
+            rows = todocore_slices.pending_sha_gates(
+                todocore_read.reader(conn),
+                root=int(plan_tag[5:]),
+                todo_id=todo_id,
+                pending_sha=PENDING_SHA,
+            )
+        else:
+            rows = todorows_queues.pending_sha_gates(
+                conn, todo_id=todo_id, plan_tag=plan_tag, pending_sha=PENDING_SHA
+            )
     return [(int(r[0]), bool(r[1])) for r in rows]
 
 
@@ -1877,12 +1892,26 @@ def _newest_comment(store: Any, todo_id: int) -> str | None:
     ]
     if not comments:
         return None
-    return str(max(comments, key=lambda c: int(c.ord)).text or "")
+    return str(max(comments, key=lambda c: c.ord).text or "")
 
 
 def _close_todo(store: Any, todo_id: int) -> None:
     """``STATUS:done`` and every ``claimed-by:`` lease dropped (what the todo
     handler does on a terminal STATUS)."""
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn, conn.transaction():
+            content = todocore_read.reader(conn)
+            content.lock([todo_id], wait=True)
+            row = todocore_read.one(content, todo_id)
+            if row is not None:
+                content.tag(
+                    todo_id,
+                    remove=[tag for tag in row.tags if tag.startswith("claimed-by:")],
+                )
+            todocore_write.put_status(
+                content, todo_id, "done", connection=conn, event=False
+            )
+        return
     for value in _rs._open_tag_values(store, todo_id):
         if value.startswith("claimed-by:"):
             store.remove_tag(todo_id, Tag.open(value))
@@ -1922,7 +1951,7 @@ def _record_land(store: Any, todo_id: int, sha: str | None, subject: str) -> lis
         note = NO_DIFF_NOTE if sha is None else f"landed: {sha[:9]} — {subject}"
         _rs._append_comment(store, todo_id, note)
         wrote.append("landed comment")
-    ref = store.get_ref(kind="todo", id=todo_id)
+    ref = _rs._todo_ref(store, todo_id)
     if ref is not None and (
         (ref.meta or {}).get(PENDING_LAND_KEY)
         or (ref.meta or {}).get(PRELAND_DEFER_FAILED_KEY)
@@ -1933,7 +1962,8 @@ def _record_land(store: Any, todo_id: int, sha: str | None, subject: str) -> lis
         # review as pre-land. A stale preland_defer_failed (gr663738),
         # the FIX-round count (gr684815) and the preland_held stash
         # (gr681208) discharge with it.
-        store.stamp_ref_meta(
+        _rs._stamp_todo(
+            store,
             todo_id,
             {
                 PENDING_LAND_KEY: None,
@@ -1968,6 +1998,10 @@ def _pin_image_wait(ref: Any) -> bool:
 
 
 def _plan_tag(store: Any, todo_id: int) -> str | None:
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn:
+            root = todocore_plan.plan_root(todocore_read.reader(conn), todo_id)
+        return f"plan:{root}" if root is not None else None
     for value in _rs._open_tag_values(store, todo_id):
         if value.startswith("plan:") and value[5:].isdigit():
             return value
@@ -1989,11 +2023,11 @@ def pending_gate(store: Any, todo_id: int) -> int | None:
 
 
 def _write_gate(store: Any, gate_id: int, sha: str, todo_id: int) -> None:
-    ref = store.get_ref(kind="todo", id=gate_id)
+    ref = _rs._todo_ref(store, gate_id)
     gate = dict((ref.meta or {}).get("gate") or {}) if ref is not None else {}
     args = dict(gate.get("args") or {})
     args["sha"] = sha
-    store.stamp_ref_meta(gate_id, {"gate": {**gate, "args": args}})
+    _rs._stamp_todo(store, gate_id, {"gate": {**gate, "args": args}})
     _rs._append_comment(store, gate_id, f"sha: {sha} — landed by td{todo_id}")
 
 
@@ -2025,7 +2059,7 @@ def _landed_comment_sha(store: Any, todo_id: int) -> str | None:
     comments = [
         c for c in _rs._todo_chunks(store, todo_id) if c.chunk_kind == _rs._COMMENT_KIND
     ]
-    for c in sorted(comments, key=lambda c: int(c.ord), reverse=True):
+    for c in sorted(comments, key=lambda c: c.ord, reverse=True):
         text = str(c.text).strip()
         if _REVERT_HANDOFF_RE.match(text):
             break
@@ -2047,12 +2081,60 @@ _GRIPE_COMMENT_KIND = "gripe_comment"
 _GRIPE_SETTLED = frozenset({"done", "wontfix", "verify", "auto_verify", "user_verify"})
 
 
+def _gripe_comments(store: Any, gripe_id: int) -> list[str]:
+    """The gripe's visible comments in document order, under its own gate."""
+    if todocore_read.on_core("gripe"):
+        with store.pool.connection() as conn:
+            return [
+                str(piece.text or "")
+                for piece in todocore_comments.pieces(
+                    todocore_read.reader(conn),
+                    gripe_id,
+                    _GRIPE_COMMENT_KIND,
+                )
+            ]
+    return [
+        str(chunk.text or "")
+        for chunk in sorted(
+            store.chunks.list_chunks_for_ref(gripe_id),
+            key=lambda chunk: chunk.ord,
+        )
+        if chunk.chunk_kind == _GRIPE_COMMENT_KIND
+    ]
+
+
+def _append_gripe_comment(store: Any, gripe_id: int, text: str) -> None:
+    """Append a land notice using the gripe's active layout."""
+    if todocore_read.on_core("gripe"):
+        with store.pool.connection() as conn, conn.transaction():
+            todocore_write.append_comment(
+                todocore_read.reader(conn), gripe_id, text, kind="gripe"
+            )
+        return
+    chunks = store.chunks.list_chunks_for_ref(gripe_id)
+    store.chunks.insert_chunks(
+        gripe_id,
+        [
+            ChunkInsert(
+                ord=max((int(chunk.ord) for chunk in chunks), default=0) + 1,
+                text=text,
+                meta={"chunk_kind": _GRIPE_COMMENT_KIND},
+            )
+        ],
+    )
+
+
 def _plan_gripe(store: Any, plan_tag: str) -> int | None:
     """The gripe the plan root is ``related-to`` (a ``gripe-fix`` plan), or
     ``None`` for any other plan."""
     root_id = int(plan_tag[5:])
     with store.pool.connection() as conn:
-        row = todorows_tree.first_related_live_gripe(conn, root_id=root_id)
+        if todocore_read.on_core("gripe"):
+            row = todocore_plan.first_related_live_gripe(
+                todocore_read.reader(conn), root_id
+            )
+        else:
+            row = todorows_tree.first_related_live_gripe(conn, root_id=root_id)
     return int(row[0]) if row else None
 
 
@@ -2062,11 +2144,69 @@ def _file_review_followups(
     """File approved findings once per landed SHA, with the source's live priority."""
     plan_tag = _plan_tag(store, todo_id)
     source_id = _plan_gripe(store, plan_tag) if plan_tag else None
+    if todocore_read.on_core("gripe"):
+        if not findings:
+            return 0
+        with store.pool.connection() as conn, conn.transaction():
+            content = todocore_read.reader(conn)
+            if todocore_read.on_core("todo"):
+                content.lock([todo_id], wait=True)
+            else:
+                todorows_locks.lock_record_marker(conn, ref_id=todo_id)
+            source_row = (
+                todocore_read.one(content, source_id) if source_id is not None else None
+            )
+            existing = {
+                row[0]
+                for row in todocore_slices.review_findings_for_build(
+                    content,
+                    review_build=str(todo_id),
+                    landed_sha=sha,
+                )
+            }
+            filed = 0
+            for finding, reason in findings.items():
+                if finding in existing:
+                    continue
+                body = f"{finding}\n\nPre-land review of td{todo_id}, landed as {sha}."
+                if reason:
+                    body += f"\nBuilder declined: {reason}"
+                priority = (
+                    todocore_read.priority(source_row)
+                    if source_row is not None
+                    else None
+                )
+                row = content.put(
+                    "gripe",
+                    title=finding[:200],
+                    text=body,
+                    data={
+                        "review_build": todo_id,
+                        "landed_sha": sha,
+                        "review_finding": finding,
+                    },
+                    tags=[
+                        "STATUS:open",
+                        "origin:pre-land-review",
+                        *([f"PRIO:{priority}"] if priority is not None else []),
+                    ],
+                )
+                content.link(
+                    row.id,
+                    "related-to",
+                    source_id if source_id is not None else todo_id,
+                    note={"landed_sha": sha},
+                )
+                filed += 1
+        return filed
     source = store.get_ref(kind="gripe", id=source_id) if source_id else None
     filed = 0
     with store.atomic() as conn:
         # Serialize retries of the same land. Creation and provenance are atomic.
-        todorows_locks.lock_record_marker(conn, ref_id=todo_id)
+        if todocore_read.on_core("todo"):
+            todocore_read.reader(conn).lock([todo_id], wait=True)
+        else:
+            todorows_locks.lock_record_marker(conn, ref_id=todo_id)
         rows = todorows_data.review_findings_for_build(
             conn, review_build=str(todo_id), landed_sha=sha
         )
@@ -2128,15 +2268,48 @@ def _resolve_gripe(
     ``settled_comment`` (land_notify's shape), gets no comment either.
     Returns what it did: ``resolved comment``, ``STATUS:<status>`` or
     ``left STATUS:<current>``."""
-    current = _rs._todo_status(store, gripe_id)
+    if todocore_read.on_core("gripe"):
+        with store.pool.connection() as conn, conn.transaction():
+            content = todocore_read.reader(conn)
+            content.lock([gripe_id], wait=True)
+            row = todocore_read.one(content, gripe_id)
+            current = todocore_status.status(row) if row is not None else None
+            settled = current in _GRIPE_SETTLED
+            core_did: list[str] = []
+            if settled_comment or not settled:
+                pieces = todocore_comments.pieces(
+                    content, gripe_id, _GRIPE_COMMENT_KIND
+                )
+                newest = str(pieces[-1].text or "") if pieces else ""
+                if not (
+                    newest.lstrip().lower().startswith("resolved:")
+                    and sha[:9] in newest
+                ):
+                    todocore_write.append_comment(
+                        content,
+                        gripe_id,
+                        f"resolved: {sha[:9]} (main, release pending) — {detail}",
+                        kind="gripe",
+                    )
+                    core_did.append("resolved comment")
+            if settled:
+                core_did.append(f"left STATUS:{current}")
+            else:
+                todocore_write.put_status(
+                    content, gripe_id, status, connection=conn, event=False
+                )
+                core_did.append(f"STATUS:{status}")
+        return core_did
+    current = next(
+        (str(tag.value) for tag in store.tags_for(gripe_id) if tag.prefix == "STATUS"),
+        None,
+    )
     settled = current in _GRIPE_SETTLED
     did: list[str] = []
     if settled_comment or not settled:
         chunks = store.chunks.list_chunks_for_ref(gripe_id)
         comments = [c for c in chunks if c.chunk_kind == _GRIPE_COMMENT_KIND]
-        newest = (
-            str(max(comments, key=lambda c: int(c.ord)).text or "") if comments else ""
-        )
+        newest = str(max(comments, key=lambda c: c.ord).text or "") if comments else ""
         if not (newest.lstrip().lower().startswith("resolved:") and sha[:9] in newest):
             store.chunks.insert_chunks(
                 gripe_id,
@@ -2276,7 +2449,7 @@ def _subject_handles(subject: str) -> list[tuple[str, int, bool]]:
 def _landed_elsewhere(store: Any, todo_id: int) -> str | None:
     """The second repo ``todo_id`` landed in (``meta.landed_repo``,
     stamped by ``repo_land``), or ``None`` for a precis todo."""
-    ref = store.get_ref(kind="todo", id=todo_id)
+    ref = _rs._todo_ref(store, todo_id)
     repo = (getattr(ref, "meta", None) or {}).get(_lanes.LANDED_REPO_KEY)
     if isinstance(repo, str) and repo and repo != _lanes.DEFAULT_REPO:
         return repo
@@ -2323,29 +2496,11 @@ def _deferred_notify(
     message = (show.stdout or "") if show.returncode == 0 else ""
     text = f"landed {sha[:9]} on main"
     for gid in _gripe_note_ids(message or subject):
-        comments = [
-            c
-            for c in store.chunks.list_chunks_for_ref(gid)
-            if c.chunk_kind == _GRIPE_COMMENT_KIND
-        ]
-        if any(str(c.text or "").strip() == text for c in comments):
+        comments = _gripe_comments(store, gid)
+        if any(comment.strip() == text for comment in comments):
             notes.append(f"gripe gr{gid}: landed note already posted")
             continue
-        ord_ = (
-            max(
-                (int(c.ord) for c in store.chunks.list_chunks_for_ref(gid)),
-                default=0,
-            )
-            + 1
-        )
-        store.chunks.insert_chunks(
-            gid,
-            [
-                ChunkInsert(
-                    ord=ord_, text=text, meta={"chunk_kind": _GRIPE_COMMENT_KIND}
-                )
-            ],
-        )
+        _append_gripe_comment(store, gid, text)
         notes.append(f"gripe gr{gid}: landed note")
     source: int | None = None
     unknown = False
@@ -2418,33 +2573,12 @@ def _deferred_notify(
         if partial or why:
             # ``landed (partial):`` — touches the gripe, no status.
             text = f"landed (partial): {sha[:9]} — {subject.strip()}"
-            comments = [
-                c
-                for c in store.chunks.list_chunks_for_ref(n)
-                if c.chunk_kind == _GRIPE_COMMENT_KIND
-            ]
-            newest = (
-                str(max(comments, key=lambda c: int(c.ord)).text or "")
-                if comments
-                else ""
-            )
+            comments = _gripe_comments(store, n)
+            newest = comments[-1] if comments else ""
             if newest.lstrip().startswith("landed (partial):") and sha[:9] in newest:
                 notes.append(f"gripe gr{n}: already noted")
                 continue
-            ord_ = (
-                max(
-                    (int(c.ord) for c in store.chunks.list_chunks_for_ref(n)), default=0
-                )
-                + 1
-            )
-            store.chunks.insert_chunks(
-                n,
-                [
-                    ChunkInsert(
-                        ord=ord_, text=text, meta={"chunk_kind": _GRIPE_COMMENT_KIND}
-                    )
-                ],
-            )
+            _append_gripe_comment(store, n, text)
             suffix = f" ({why})" if why else ""
             notes.append(f"gripe gr{n}: partial landed comment{suffix}")
         else:
@@ -2539,7 +2673,7 @@ def _cleanup(tree: Path, branch: str, todo_id: int = 0, store: Any = None) -> li
                 if floor is not None:
                     stamps[BUILD_FLOOR_KEY] = floor
                 try:
-                    store.stamp_ref_meta(todo_id, stamps)
+                    _rs._stamp_todo(store, todo_id, stamps)
                     stamped = True
                     notes.append(
                         f"meta.{BUILD_REF_KEY}: cleared"
@@ -2694,6 +2828,11 @@ def _repo_refusal(store: Any, params: dict[str, Any]) -> str | None:
     if not other:
         return None
     lead = f"land_slice: repo {other[0]!r} cannot be landed here: "
+    if jobapi.on_run():
+        return (
+            lead + "per-repo job leases have no job.run contract; "
+            "next: land this repository by hand until its lease path is ported"
+        )
     repo = params.get("repo")
     if not isinstance(repo, str) or not repo.strip():
         return lead + "the job has no params.repo; next: land the slice by hand"
@@ -2799,7 +2938,7 @@ def land_target(store: Any, params: dict[str, Any], todo_id: int) -> str | None:
     pull-request land is never a release fix."""
     if store is None or _pr_param(params) is not None:
         return None
-    ref = store.get_ref(kind="todo", id=todo_id)
+    ref = _rs._todo_ref(store, todo_id)
     if ref is None:
         return None
     body, latest, _latest_ord = _rs._brief_parts(store, todo_id)
@@ -2909,7 +3048,7 @@ def _pr_to_close(store: Any, params: dict[str, Any], todo_id: int) -> int | None
     number = _pr_param(params)
     if number is not None:
         return number
-    ref = store.get_ref(kind="todo", id=todo_id)
+    ref = _rs._todo_ref(store, todo_id)
     raw = (ref.meta or {}).get("pr_close") if ref is not None else None
     return (
         raw if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0 else None
@@ -3040,7 +3179,7 @@ def _stamp_conflict(
         job = int(getattr(ctx, "ref_id", 0) or 0)
         if job > 0:
             stamp["job"] = job
-        ctx.store.stamp_ref_meta(todo_id, {CONFLICT_KEY: stamp})
+        _rs._stamp_todo(ctx.store, todo_id, {CONFLICT_KEY: stamp})
         ctx.append_chunk(
             "job_event",
             f"land_slice: conflict stamped on td{todo_id}: "
@@ -3204,10 +3343,16 @@ def _pin_exempt(
     only = denied == [pin_bump.GROUP_VARS_PATH]
     commit = ""
     try:
-        ref = ctx.store.get_ref(kind="todo", id=todo_id)
+        ref = _rs._todo_ref(ctx.store, todo_id)
         record = (getattr(ref, "meta", None) or {}).get(pin_bump.RECORD_KEY)
         if not isinstance(record, dict):
             return denied, None, False
+        if todocore_read.on_core("todo"):
+            return (
+                denied,
+                "pin exemption: pin_bump's land contract is not on core yet",
+                only,
+            )
         commit = str(record.get("commit"))[:9]
         why = pin_bump.land_refusal(ctx.store, todo_id, tree, base_ref, paths)
     except pin_bump.LandUnreadable as exc:
@@ -3271,7 +3416,7 @@ def _fail_workspace(ctx: Any, todo_id: int, lane: Any, why: str) -> None:
 def _pending_land_head(store: Any, todo_id: int) -> str:
     """The task's ``meta.pending_land.head``, ``""`` when it holds none."""
     try:
-        ref = store.get_ref(kind="todo", id=todo_id)
+        ref = _rs._todo_ref(store, todo_id)
     except Exception:
         return ""
     pending = ((getattr(ref, "meta", None) or {}).get(PENDING_LAND_KEY)) or {}
@@ -4188,7 +4333,7 @@ def submit(ctx: Any, spec: Any) -> Any:
             # nothing-new job fails or defers on a dead CAS basis
             # instead of completing (review td660513, third pass).
             try:
-                ctx.store.stamp_ref_meta(todo_id, {FACTORY_MIRROR_KEY: None})
+                _rs._stamp_todo(ctx.store, todo_id, {FACTORY_MIRROR_KEY: None})
             except Exception:
                 pass
             try:
@@ -5260,6 +5405,7 @@ def _finish_if_landed(
         sha=landed_sha,
         exit_code=None,
         status="already-landed",
+        notify_deferred=todocore_read.on_core("todo") or todocore_read.on_core("gripe"),
     )
     return True
 
@@ -5472,7 +5618,7 @@ def _finish_release_test_land(
 ) -> bool:
     if fix is not None:
         _rs._append_comment(ctx.store, todo_id, f"carried: {fix.note}")
-        ctx.store.stamp_ref_meta(todo_id, {PENDING_LAND_KEY: None})
+        _rs._stamp_todo(ctx.store, todo_id, {PENDING_LAND_KEY: None})
         _close_todo(ctx.store, todo_id)
         _drop_land_folder(ctx, todo_id)
         ctx.append_chunk("job_summary", f"land_slice td{todo_id}: {fix.note}")
@@ -5733,11 +5879,11 @@ def _launch_ship(
             except Exception:
                 pass
             try:
-                ctx.store.stamp_ref_meta(todo_id, {FACTORY_MIRROR_KEY: None})
+                _rs._stamp_todo(ctx.store, todo_id, {FACTORY_MIRROR_KEY: None})
             except Exception:
                 pass
         if onto is None and number is None and todo_id:
-            todo = ctx.store.get_ref(kind="todo", id=todo_id)
+            todo = _rs._todo_ref(ctx.store, todo_id)
             if (
                 todo is not None
                 and (todo.meta or {}).get("merge_back_resolver")
@@ -5855,7 +6001,7 @@ def _launch_ship(
                 # stamp that cannot be written fails the launch like the
                 # launch record's.
                 try:
-                    ctx.store.stamp_ref_meta(todo_id, {FACTORY_MIRROR_KEY: True})
+                    _rs._stamp_todo(ctx.store, todo_id, {FACTORY_MIRROR_KEY: True})
                 except Exception as exc:
                     raise RuntimeError(
                         "the mirror-mode record could not be persisted"
@@ -6128,7 +6274,7 @@ def _mirror_in_play(
     if isinstance(handle.get("factory_mirror_tips"), dict):
         return True
     if todo_id:
-        ref = store.get_ref(kind="todo", id=todo_id)
+        ref = _rs._todo_ref(store, todo_id)
         if ref is not None and (ref.meta or {}).get(FACTORY_MIRROR_KEY):
             return True
     if root is None or not todo_id:
@@ -6283,7 +6429,7 @@ def _sync_to_origin(
             _factory_git_mirror.drop_launch(root, launch_id)
         try:
             # And its durable half: the mirror-mode stamp on the todo.
-            ctx.store.stamp_ref_meta(todo_id, {FACTORY_MIRROR_KEY: None})
+            _rs._stamp_todo(ctx.store, todo_id, {FACTORY_MIRROR_KEY: None})
         except Exception:
             pass
         return None
@@ -8059,20 +8205,26 @@ def _carries_pin(store: Any, todo_id: int) -> bool:
     say: this guards ship's land_notify close, and holding the notify for
     a plain slice only moves its marks to the lander's deferred write."""
     try:
-        return _pin_record(store.get_ref(kind="todo", id=todo_id)) is not None
+        return _pin_record(_rs._todo_ref(store, todo_id)) is not None
     except Exception:
         log.warning("land_slice: reading td%d's pin record failed", todo_id)
         return True
 
 
 def _holds_notify(store: Any, todo_id: int) -> bool:
-    """Whether ``todo_id`` builds a todo-build plan: ship's land_notify
+    """Whether the lander must write the subject's notification marks.
+
+    A core todo or gripe keeps ship's old-table notifiers disabled; the
+    lander writes their effects through each kind's gate after the land.
+    Otherwise, a todo-build plan holds ship's land_notify because it
     would close a source todo its subject names, so the notify marks are
     held as for a pin-bump node and :func:`_deferred_notify` writes them
     with the source skipped. Fails closed like :func:`_carries_pin` —
     ``True`` when the store cannot say, so launch and poll agree and ship's
     notifier never closes a source because of a read error; holding the
     notify for a plain slice only moves its marks to the deferred write."""
+    if todocore_read.on_core("todo") or todocore_read.on_core("gripe"):
+        return True
     try:
         plan_tag = _plan_tag(store, todo_id)
         return plan_tag is not None and _plan_source_todo(store, plan_tag) is not None
@@ -8095,10 +8247,12 @@ def _pin_finish(store: Any, todo_id: int, sha: str | None) -> str | None:
     record is what the dispatcher's next ``pin_bump`` resumes into the
     gate image wait (td659522 F7)."""
     try:
-        ref = store.get_ref(kind="todo", id=todo_id)
+        ref = _rs._todo_ref(store, todo_id)
         record = (getattr(ref, "meta", None) or {}).get("pin_bump")
         if not isinstance(record, dict):
             return None
+        if todocore_read.on_core("todo"):
+            return "pin: finish refused; pin_bump's writes are not on core yet"
         landed_sha = sha
         if landed_sha is None:
             from precis.workers import repo_land
@@ -8119,7 +8273,7 @@ def _mint_skill_edit(store: Any, todo_id: int, sha: str) -> str:
     """Mint one follow-up per landed diff, atomically with the source receipt."""
     from precis.plans.nodes import finish_mint
 
-    chunks = store.chunks.list_chunks_for_ref(todo_id)
+    chunks = _rs._todo_chunks(store, todo_id)
     handoffs = [
         c.text
         for c in chunks
@@ -8130,7 +8284,43 @@ def _mint_skill_edit(store: Any, todo_id: int, sha: str) -> str:
         return "skills: not stated"
     if not ids:
         return "skills: none"
+    body = (
+        f"Read landed diff `git show {sha}` from td{todo_id}.\n"
+        f"Named skills: {', '.join(ids)}.\nRun each example on the live tool and correct drift. "
+        "Escalate governs:factory skills and missing rulings to Reto."
+    )
     plan_tag = _plan_tag(store, todo_id)
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn, conn.transaction():
+            content = todocore_read.reader(conn)
+            content.lock([todo_id], wait=True)
+            source = todocore_read.one(content, todo_id)
+            if source is None:
+                raise RuntimeError(f"skill-edit source td{todo_id} disappeared")
+            receipts = dict(todocore_read.value(source, "skill_edit_jobs") or {})
+            if sha in receipts:
+                return f"skills: follow-up td{receipts[sha]} already minted"
+            minted = content.put(
+                "todo",
+                title=f"Update skills after td{todo_id}",
+                parent=todo_id,
+                text=body,
+                data={
+                    "task_class": "skill",
+                    "op": "run_slice",
+                    "skill_ids": list(ids),
+                    "landed_sha": sha,
+                },
+                tags=[
+                    "STATUS:open",
+                    "skill-edit",
+                    *([] if plan_tag else ["plan-root"]),
+                ],
+            )
+            receipts[sha] = minted.id
+            todocore_write.stamp(content, todo_id, {"skill_edit_jobs": receipts})
+            finish_mint(store, minted.id, conn=conn, content=content)
+        return f"skills: minted td{minted.id} for {', '.join(ids)}"
     with store.tx() as conn:
         row = todorows_locks.metadata(conn, ref_id=todo_id)
         if row is None:
@@ -8161,9 +8351,7 @@ def _mint_skill_edit(store: Any, todo_id: int, sha: str) -> str:
             [
                 ChunkInsert(
                     ord=0,
-                    text=f"Read landed diff `git show {sha}` from td{todo_id}.\n"
-                    f"Named skills: {', '.join(ids)}.\nRun each example on the live tool and correct drift. "
-                    "Escalate governs:factory skills and missing rulings to Reto.",
+                    text=body,
                     meta={"chunk_kind": "todo_body"},
                 )
             ],
@@ -8228,6 +8416,13 @@ def _landed_finish(
     landed = f"landed {sha[:9]} — {subject}" if sha else NO_DIFF_NOTE
     summary = [f"land_slice td{todo_id}: {landed}"]
     store = ctx.store
+    # Also covers recovered/pre-ship finishes whose caller has no ship
+    # environment or mirror handle from which to recover the held marks.
+    notify_deferred = (
+        notify_deferred
+        or todocore_read.on_core("todo")
+        or todocore_read.on_core("gripe")
+    )
     # The first write after the land: the task's build floor is this land's
     # job id, so the attempt refs below it are harmless from here on even if
     # the worker dies before the land record or the cleanup (the cleanup
@@ -8235,7 +8430,7 @@ def _landed_finish(
     floor = _land_floor(tree)
     if floor is not None:
         try:
-            store.stamp_ref_meta(todo_id, {BUILD_FLOOR_KEY: floor})
+            _rs._stamp_todo(store, todo_id, {BUILD_FLOOR_KEY: floor})
         except Exception as exc:  # pragma: no cover — the cleanup stamps it again
             log.warning(
                 "land_slice: build floor of td%d failed", todo_id, exc_info=True
@@ -8577,6 +8772,7 @@ SPEC = JobTypeSpec(
     requires=REQUIRES,
     description=DESCRIPTION,
     validate_submit=validate_submit,
+    validate_submit_core_ready=True,
     submit=submit,
     poll=poll,
     reconcile=reconcile,

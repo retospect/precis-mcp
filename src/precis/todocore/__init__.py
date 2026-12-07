@@ -77,4 +77,31 @@ and scratch metadata use job.run; gripe rollback uses the gripe writer.
 Direct job STATUS writes and unmapped chunk kinds refuse at the write.
 A freed lane's oldest parked waiter is marked lane_woken and requeued at
 once, where the old update pulled its timer forward for the wake runner.
+
+Slice runs and lands use the same kind gates for live todo fields, leases,
+STATUS, metadata and body/comment reads. Run handoffs keep their job binding
+on comment pieces and document positions keep their fractional ordering.
+``write.burn_attempt`` locks the todo and increments ``factory.attempt``;
+the brief readers project that state as the retry tag they already consume.
+Slice status writes suppress a separate done receipt, as the old direct tag
+writes did. Null outcome stamps remove transient keys on core.
+
+Land submit validation advertises its core contract through JobTypeSpec, so
+the tick can validate a core-ready job while refusing other validators.
+Pending SHA gates follow plan tree membership, and gripe notices, resolution
+and review follow-ups use the gripe gate independently. Pin exemptions and
+pin completion refuse only after finding a pin record: the pin writer has
+no core contract. The offline writer comparison alone imports slice workers
+to compare their outcome effects on rolled-back sampled records.
+Core lands hold the ship process's old notification scripts and apply their
+effects through the lander's deferred notification path. Job sweep reads
+retain the run's compute handle and lease, with transition clocks from queue,
+claim, yield/wait and finish columns. A cancel request has no transition
+clock, so its folder waits for queue settlement instead of an invented age.
+Non-default repository lands refuse native runs before the unported per-repo
+lease path. Exploration history probes native jobs, then refuses candidate
+evidence because the old content-id scan floor has no run-id equivalent;
+the existing best-effort picker retains its default model. An empty history
+keeps its no-op. The tick already refuses unported source-chain writes and
+validators, so those callers still cannot reach the old source writer.
 """

@@ -796,7 +796,7 @@ def _stamp_floor(
     if job_id <= 0:
         return False
     try:
-        ctx.store.stamp_ref_meta(todo_id, {BUILD_FLOOR_KEY: job_id})
+        _rs._stamp_todo(ctx.store, todo_id, {BUILD_FLOOR_KEY: job_id})
         return True
     except Exception as exc:
         log.warning("repo_land: build floor of td%d failed", todo_id, exc_info=True)
@@ -848,7 +848,7 @@ def _cleanup(
         stamp: dict[str, Any] = {BUILD_REF_KEY: None, _ls.CONFLICT_KEY: None}
         if job_id > 0:
             stamp[BUILD_FLOOR_KEY] = job_id
-        ctx.store.stamp_ref_meta(todo_id, stamp)
+        _rs._stamp_todo(ctx.store, todo_id, stamp)
         notes.append(
             f"meta: {BUILD_REF_KEY} and {_ls.CONFLICT_KEY} cleared"
             + (f", {BUILD_FLOOR_KEY} j{job_id}" if job_id > 0 else "")
@@ -1051,7 +1051,7 @@ def _poll_green(
     # main, every reader of this todo's ``landed:`` line must be able to
     # tell it is not a precis sha, whatever fails afterwards.
     try:
-        ctx.store.stamp_ref_meta(todo_id, {_lanes.LANDED_REPO_KEY: profile.name})
+        _rs._stamp_todo(ctx.store, todo_id, {_lanes.LANDED_REPO_KEY: profile.name})
     except Exception as exc:
         log.warning("repo_land: landed_repo stamp on td%d failed", todo_id)
         return free(
