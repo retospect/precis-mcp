@@ -414,15 +414,52 @@ def _changed_on_core(
     content: Content,
     conn: Connection[Any],
 ) -> str | None:
-    """A memory created, edited or retired on core after the copy."""
+    """A memory or gripe changed on core after the copy (both are live there)."""
     ids = call.get("ref_ids") or [call.get("ref_id") or call.get("parent_id")]
-    for row in read.records(content, [i for i in ids if i is not None]).values():
+    rows = read.records(content, [i for i in ids if i is not None])
+    for row in rows.values():
         if row.type != "memory":
             continue
         times = [row.created_at, row.edited_at, row.retired_at]
         if any(t is not None and t > inputs.copied_at for t in times):
             return "a memory changed on core after the copy"
+    if _gripes_changed(content, list(rows.values()), inputs.copied_at):
+        return GRIPE_CHANGED
     return None
+
+
+GRIPE_CHANGED = "a gripe changed on core after the copy"
+
+
+def _gripes_changed(
+    content: Content, rows: Sequence[Record], copied_at: datetime
+) -> bool:
+    """Whether any gripe among rows changed on core after the copy.
+
+    Gripes are written on core since the copy: a status change is a new
+    STATUS tagging and a comment a new piece, neither of which moves the
+    gripe's own edit time. So test its times, its taggings' set times and
+    its comment pieces' creation times.
+    """
+    gripes = [r.id for r in rows if r.type == "gripe"]
+    if not gripes:
+        return False
+    if any(
+        t is not None and t > copied_at
+        for r in rows
+        if r.type == "gripe"
+        for t in (r.created_at, r.edited_at, r.retired_at)
+    ):
+        return True
+    if any(t.set_at > copied_at for t in content.tags(gripes)):
+        return True
+    for gripe in gripes:
+        pieces = content.find(
+            types="gripe_comment", under=gripe, since=copied_at, retired=True, limit=1
+        )
+        if pieces:
+            return True
+    return False
 
 
 def _kind_and_retired(content: Content, call: Call) -> tuple[Any, ...] | None:
@@ -1869,6 +1906,46 @@ def _plan_change_reasons(
     return reasons
 
 
+RELATED_FROM_TARGET = (
+    "a related-to link stored from the target's end, which the old reader "
+    "did not follow; core's related-to has no direction"
+)
+
+
+def _related_from_target(conn: Connection[Any], old: Any, new: Any) -> str | None:
+    """Explain targets only core returns by old links stored target -> root.
+
+    The old reader joined ``links.src_ref_id = root``. related-to is
+    symmetrical, so the copy stored each edge with its ends sorted by id and
+    Content.links reads it from either end. Expected only when removing those
+    targets (and rows left without one) turns the core answer into the old.
+    """
+
+    def pairs(result: Any) -> set[tuple[int, int]]:
+        return {
+            (int(root), int(t))
+            for root, gripes, todos, _ in result
+            for t in (*gripes, *todos)
+        }
+
+    extra = pairs(new) - pairs(old)
+    if not extra or pairs(old) - pairs(new):
+        return None
+    stored = {
+        (int(s), int(d))
+        for s, d in diff.related_edges(conn, ref_ids=sorted({r for r, _ in extra}))
+    }
+    if not all((t, r) in stored and (r, t) not in stored for r, t in extra):
+        return None
+    trimmed = []
+    for root, gripes, todos, builds in new:
+        kept_g = [g for g in gripes if (int(root), int(g)) not in extra]
+        kept_t = [t for t in todos if (int(root), int(t)) not in extra]
+        if kept_g or kept_t:
+            trimmed.append((root, kept_g, kept_t, builds))
+    return RELATED_FROM_TARGET if _normal(trimmed) == _normal(old) else None
+
+
 def _plan_reasons(name: str) -> Reason:
     def expected(
         inputs: Inputs,
@@ -1925,6 +2002,10 @@ def _plan_reasons(name: str) -> Reason:
             for moment in (r.created_at, r.edited_at, r.retired_at)
         ):
             return "a plan, member, target or ancestor changed on core after the copy"
+        if name == "tree.live_plan_targets_and_builds":
+            reason = _related_from_target(conn, old, new)
+            if reason:
+                return reason
         replay = _normal(_plan_answer(name, content, call, legacy))
         if replay == _normal(old):
             reasons = _plan_change_reasons(legacy, chains)

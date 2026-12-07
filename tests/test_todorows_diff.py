@@ -562,3 +562,55 @@ def test_functions_per_snapshot_must_be_positive(
         check._arguments(_args("--functions-per-snapshot", "0"))
     assert "1 or more" in capsys.readouterr().err
     assert check._arguments(_args()).functions_per_snapshot == 1
+
+
+def test_targets_only_core_sees_from_the_target_end_are_expected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Old stored 20 -> 1 and 30 -> 2 (target -> root); root 2 had no row.
+    stored = [(20, 1), (30, 2), (1, 10)]
+    monkeypatch.setattr(check.diff, "related_edges", lambda conn, ref_ids: stored)
+    conn: Any = None
+    old: list[Any] = [(1, [10], [], [5])]
+    new: list[Any] = [(1, [10, 20], [], [5]), (2, [30], [], None)]
+    assert check._related_from_target(conn, old, new) == check.RELATED_FROM_TARGET
+    # A link stored root -> target is a real difference.
+    stored.append((1, 20))
+    assert check._related_from_target(conn, old, new) is None
+    stored.pop()
+    # So is any other change, such as a build.
+    changed: list[Any] = [(1, [10, 20], [], [6]), (2, [30], [], None)]
+    assert check._related_from_target(conn, old, changed) is None
+    # And a target only old returns.
+    assert check._related_from_target(conn, new, old) is None
+
+
+def test_a_gripe_changed_after_the_copy_by_tag_comment_or_time() -> None:
+    from unittest.mock import Mock
+
+    copied = datetime(2026, 12, 6, tzinfo=UTC)
+    gripe: Any = SimpleNamespace(
+        id=1,
+        type="gripe",
+        created_at=copied - timedelta(days=9),
+        edited_at=None,
+        retired_at=None,
+    )
+    todo: Any = SimpleNamespace(
+        id=2,
+        type="todo",
+        created_at=copied + timedelta(days=1),
+        edited_at=None,
+        retired_at=None,
+    )
+    content: Any = Mock()
+    content.tags.return_value = [SimpleNamespace(set_at=copied - timedelta(days=1))]
+    content.find.return_value = []
+    assert not check._gripes_changed(content, [gripe, todo], copied)
+    assert not check._gripes_changed(content, [todo], copied)
+    content.tags.return_value = [SimpleNamespace(set_at=copied + timedelta(hours=1))]
+    assert check._gripes_changed(content, [gripe], copied)
+    content.tags.return_value = []
+    content.find.return_value = [SimpleNamespace(id=9)]
+    assert check._gripes_changed(content, [gripe], copied)
+    assert content.find.call_args.kwargs["since"] == copied

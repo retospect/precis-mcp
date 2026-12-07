@@ -84,6 +84,20 @@ def resolved_records(
     ).fetchall()
 
 
+def related_edges(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int]
+) -> list[tuple[Any, ...]]:
+    """Old related-to edges touching ref_ids, as stored: source, destination."""
+    return conn.execute(
+        """
+        SELECT src_ref_id, dst_ref_id FROM links
+         WHERE relation = 'related-to'
+           AND (src_ref_id = ANY(%s) OR dst_ref_id = ANY(%s))
+        """,
+        (ref_ids, ref_ids),
+    ).fetchall()
+
+
 def blocker_edges(
     conn: Connection[Any] | Cursor[Any],
     *,
