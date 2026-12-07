@@ -25,8 +25,9 @@ import logging
 import math
 import os
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from types import SimpleNamespace
@@ -73,6 +74,7 @@ from precis.workers.service_config import reserve_active
 
 if TYPE_CHECKING:
     from precis.store.store import Store
+    from precis.workers.claim_order import Policy
 
 log = logging.getLogger(__name__)
 
@@ -602,7 +604,62 @@ def lane_has_waiters(
     predicate tracks only the SQL rank keys, so it can miss a yield a
     starved lane's waiter would earn on deficit, or take one the real
     order's deficit term would deny; yield checks stay heuristic by
-    design."""
+    design.
+
+    With runs enabled, the waiters and the running run as just yielded are
+    ranked by :class:`~precis.workers.claim_order.Ranking` with the claim's
+    own policy, so scarcity, lane deficit and warm-model affinity count too;
+    only the periodic background pick is left out."""
+    if jobapi.on_run():
+        from precis import jobrun
+        from precis.workers.claim_order import Ranking, lane
+
+        if exclude_ref_id is None:
+            return False
+        me = jobrun.get(conn, exclude_ref_id)
+        if me is None:
+            return False
+        now = datetime.now(UTC)
+        suspended = suspended_job_types()
+        waiters = [
+            run
+            for run in jobrun.runs(
+                conn,
+                jobrun.Where(
+                    executor=executor,
+                    states=CLAIMABLE,
+                    for_host=node,
+                    time="due_at",
+                    until=now,
+                ),
+                order="queue",
+            )
+            if run.id != me.id
+            and run.job_type not in suspended
+            and (node is not None or run.target_host is None)
+        ]
+        me_yielded = replace(me, state=YIELDED, queued_at=now, due_at=now)
+        candidates = waiters + [me_yielded]
+        host = reserve_host()
+        class_rank = claim_class_rank_enabled()
+        usage = (
+            jobrun.lane_seconds(
+                conn, executor, host, timedelta(seconds=claim_share_window_s())
+            )
+            if class_rank
+            else {}
+        )
+        policy = _run_claim_policy(
+            conn,
+            candidates=candidates,
+            host=host,
+            class_rank=class_rank,
+            eligible_lanes=frozenset(lane(run) for run in candidates),
+        )
+        ranking = Ranking(candidates, now=now, policy=policy, usage=usage, ticks=0)
+        yielded_key = ranking.key(me_yielded)
+        return any(ranking.key(waiter) < yielded_key for waiter in waiters)
+
     age_step = claim_age_step_s()
     class_age = claim_class_age_s()
     class_rank = claim_class_rank_enabled()
@@ -2199,6 +2256,47 @@ def _note_uninstalled_job_types(conn: Connection, installed: list[str]) -> None:
         )
 
 
+def _run_claim_policy(
+    conn: Connection,
+    *,
+    candidates: Sequence[jobapi.Run],
+    host: str,
+    class_rank: bool,
+    eligible_lanes: frozenset[str],
+) -> Policy:
+    """Resolve the shared ordering policy for claims and slice-boundary yields."""
+    from precis.workers.claim_order import Policy
+
+    weights = lane_share_weights(conn) if class_rank else {}
+    advertised = _advertised_by_host(conn)
+    host_count: dict[str, int] = {}
+    for resources in advertised.values():
+        for resource in resources:
+            host_count[resource] = host_count.get(resource, 0) + 1
+    warm_hosts = {
+        run.target_host or host
+        for run in candidates
+        if _footprint_admission.effective_model(jobapi.run_meta(run))
+    }
+    warm_model = _footprint_admission.last_models(conn, warm_hosts)
+    return Policy(
+        class_rank=class_rank,
+        age_step_s=claim_age_step_s(),
+        class_age_s=claim_class_age_s(),
+        factory_types=frozenset(FACTORY_PIPELINE_JOB_TYPES),
+        release_types=frozenset(RELEASE_LEG_JOB_TYPES),
+        lane_weights=weights,
+        eligible_lanes=eligible_lanes,
+        host_count=host_count,
+        warm_model=warm_model,
+        default_host=host,
+        background_every=_BG_SHARE_EVERY,
+        charge_s=_BATCH_CLAIM_CHARGE_S,
+        requires=lambda run: effective_requires(jobapi.run_meta(run)),
+        model=lambda run: _footprint_admission.effective_model(jobapi.run_meta(run)),
+    )
+
+
 def _claim_on_run(
     conn: Connection,
     *,
@@ -2220,7 +2318,7 @@ def _claim_on_run(
     from precis.handlers.skill import code_stamp
     from precis.utils.job_bubble import bubble_job_failure
     from precis.workers import claim_pause, pass_runs
-    from precis.workers.claim_order import Policy, lane
+    from precis.workers.claim_order import lane
     from precis.workers.claim_runs import Limits
     from precis.workers.run_state import _holder
 
@@ -2312,18 +2410,6 @@ def _claim_on_run(
         if class_rank
         else {}
     )
-    weights = lane_share_weights(conn) if class_rank else {}
-    advertised = _advertised_by_host(conn)
-    host_count: dict[str, int] = {}
-    for resources in advertised.values():
-        for resource in resources:
-            host_count[resource] = host_count.get(resource, 0) + 1
-    warm_hosts = {
-        run.target_host or host
-        for run in candidates
-        if _footprint_admission.effective_model(jobapi.run_meta(run))
-    }
-    warm_model = _footprint_admission.last_models(conn, warm_hosts)
     pause: Literal["none", "record", "record_and_parent"] = (
         "record_and_parent"
         if parent_not_paused
@@ -2365,26 +2451,15 @@ def _claim_on_run(
                 total < executor_cap - (reserve_total - own) or n < own
             )
 
-        policy = Policy(
+        policy = _run_claim_policy(
+            conn,
+            candidates=candidates,
+            host=host,
             class_rank=class_rank,
-            age_step_s=claim_age_step_s(),
-            class_age_s=claim_class_age_s(),
-            factory_types=frozenset(FACTORY_PIPELINE_JOB_TYPES),
-            release_types=frozenset(RELEASE_LEG_JOB_TYPES),
-            lane_weights=weights,
             eligible_lanes=frozenset(
                 lane(run)
                 for run in waiting
                 if run.id not in held and open_type(run.job_type)
-            ),
-            host_count=host_count,
-            warm_model=warm_model,
-            default_host=host,
-            background_every=_BG_SHARE_EVERY,
-            charge_s=_BATCH_CLAIM_CHARGE_S,
-            requires=lambda run: effective_requires(jobapi.run_meta(run)),
-            model=lambda run: _footprint_admission.effective_model(
-                jobapi.run_meta(run)
             ),
         )
         passed = pass_runs.claim_for_pass(
