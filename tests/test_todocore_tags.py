@@ -57,13 +57,19 @@ def test_claims_need_a_future_expiry(content: Content) -> None:
     assert tags.latest_claim(content, legacy.id, now) is None
 
 
-def test_next_attempt_is_one_past_the_highest(content: Content) -> None:
-    fresh = content.put("todo", title="fresh", tags=["attempted:3"])
-    tried = content.put(
-        "todo", title="tried", tags=["attempt:1", "attempt:4", "attempt:x"]
-    )
+def test_next_attempt_is_one_past_the_burned_count(
+    content: Content, content_db: psycopg.Connection[Any]
+) -> None:
+    from precis.todocore import read, write
+
+    fresh = content.put("todo", title="fresh", tags=["attempt:4"])
     assert tags.next_attempt(fresh) == 1
-    assert tags.next_attempt(tried) == 5
+    content_db.commit()
+    assert write.burn_attempt(content_db, fresh.id) == 1
+    assert write.burn_attempt(content_db, fresh.id) == 2
+    row = read.one(content, fresh.id)
+    assert row is not None and read.attempt(row) == 2
+    assert tags.next_attempt(row) == 3
 
 
 def test_clusters_are_the_slugs_on_live_gripes(content: Content) -> None:

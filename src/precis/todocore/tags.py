@@ -1,4 +1,4 @@
-"""Tags of known records: OPEN tags, claims, clusters and attempt ordinals.
+"""Tags of known records: OPEN tags, claims and clusters; attempt ordinals.
 
 Replaces part of the ``tags_of`` group of ``precis.todorows.tags``:
 ``open_tags_of`` and ``open_tags_with_visibility`` (``open_tags``),
@@ -19,7 +19,6 @@ condition also returned expired ones.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable
 from datetime import datetime
 
@@ -32,7 +31,6 @@ CLUSTER_NAMESPACE = "cluster"
 
 #: Closed axes of the old tables whose name is not upper case.
 _LOWER_CASE_AXES = frozenset({"alert-state"})
-_ATTEMPT = re.compile(r"attempt:([0-9]+)")
 
 
 def closed(name: str) -> bool:
@@ -96,9 +94,12 @@ def latest_claim(content: Content, id: int, now: datetime) -> str | None:
 
 
 def next_attempt(row: Record) -> int:
-    """This run's 1-based attempt ordinal: one more than the highest ``attempt:<n>``."""
-    found = [int(m.group(1)) for t in row.tags if (m := _ATTEMPT.fullmatch(t))]
-    return max(found, default=0) + 1
+    """This run's 1-based attempt ordinal: one more than the burned attempts.
+
+    The old tables kept them as ``attempt:<n>`` tags; core keeps the count in
+    the ``factory.attempt`` state key (``read.attempt``).
+    """
+    return (read.attempt(row) or 0) + 1
 
 
 def clusters(content: Content, types: str = "gripe") -> list[str]:

@@ -63,6 +63,8 @@ from typing import Any
 from pgvector import Vector
 
 from precis.plans.nodes import node_kind
+from precis.todocore import read as todocore_read
+from precis.todocore import tags as todocore_tags
 from precis.todorows import tags as todorows_tags
 from precis.todorows import tree as todorows_tree
 from precis.utils import handle_registry
@@ -264,7 +266,11 @@ def record(
         with store.tx() as conn:
             hop2 = todorows_tree.two_hop_live_count(conn, todo_id=todo_id)
             dep = todorows_tree.dependency_depth(conn, todo_id=todo_id)
-            att = todorows_tags.next_attempt(conn, todo_id=todo_id)
+            if todocore_read.on_core("todo"):
+                found = todocore_read.one(todocore_read.reader(conn), todo_id)
+                att: Any = (1 if found is None else todocore_tags.next_attempt(found),)
+            else:
+                att = todorows_tags.next_attempt(conn, todo_id=todo_id)
             lau = conn.execute(_LAUNCH_SQL, (job_ref_id,)).fetchone()
             if vec is not None:
                 row = conn.execute(

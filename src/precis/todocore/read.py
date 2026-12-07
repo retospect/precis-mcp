@@ -68,6 +68,10 @@ STATE_KEYS: dict[str, str] = {
 
 _PRIO = "PRIO:"
 
+#: State key of a todo's burned run attempts; on the old tables an
+#: ``attempt:<n>`` OPEN tag, which the copy cut and a data step seeded here.
+ATTEMPT_KEY = "factory.attempt"
+
 
 def on_core(kind: str) -> bool:
     """Whether reads of ``kind`` go to core: the runtime's kind switch."""
@@ -116,6 +120,12 @@ def priority(row: Record) -> int | None:
         if tag.startswith(_PRIO) and tag[len(_PRIO) :].lstrip("-").isdigit():
             return int(tag[len(_PRIO) :])
     return None
+
+
+def attempt(row: Record) -> int | None:
+    """The todo's burned run attempts, or None before the first."""
+    found = row.state.get(ATTEMPT_KEY)
+    return found if isinstance(found, int) and not isinstance(found, bool) else None
 
 
 def meta(row: Record) -> dict[str, Any]:

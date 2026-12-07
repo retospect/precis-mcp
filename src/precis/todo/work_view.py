@@ -434,6 +434,20 @@ def _attempt(tags: list[str]) -> int | None:
     return int(raw) if raw is not None and raw.isdigit() else None
 
 
+def _attempts(store: Store, ids: list[int]) -> dict[int, int] | None:
+    """``{id: burned attempts}`` from the ``factory.attempt`` state key when
+    todos are on core; None off core, where the ``attempt:<n>`` tag says it."""
+    if not todocore_read.on_core("todo"):
+        return None
+    with store.pool.connection() as conn:
+        rows = todocore_read.records(todocore_read.reader(conn), ids)
+    return {
+        id: n
+        for id, row in rows.items()
+        if (n := todocore_read.attempt(row)) is not None
+    }
+
+
 def _row(
     node: dict[str, Any],
     *,
@@ -449,6 +463,7 @@ def _row(
     blockers: dict[int, tuple[tuple[str, int], ...]] | None = None,
     preview_leaf: bool = False,
     lane_table: tuple[Lane, ...] = (),
+    attempts: dict[int, int] | None = None,
 ) -> WorkRow:
     rid = int(node["id"])
     tags = tags_by_ref.get(rid, [])
@@ -500,7 +515,7 @@ def _row(
         node=plan,
         node_text=_node_text(plan, meta),
         lane=(lanes or {}).get(rid, ""),
-        attempt=_attempt(tags),
+        attempt=_attempt(tags) if attempts is None else attempts.get(rid),
         after=tuple(_h(k, i) for k, i in (blockers or {}).get(rid, ())),
         hold=hold,
         preview=preview,
@@ -885,6 +900,7 @@ def _render_root(
     statuses = views._status_of_many(store, ids)
     tags_by_ref = views._all_open_tags(store, ids)
     todo_ids = [r["id"] for r in rows if r["kind"] != "job"]
+    attempts = _attempts(store, todo_ids)
     refs = store.fetch_refs_by_ids(set(todo_ids))
     prios = {i: (refs[i].prio if i in refs else None) for i in todo_ids}
     stamps = {
@@ -968,6 +984,7 @@ def _render_root(
                         blockers=blockers,
                         preview_leaf=planned and not by_parent.get(node["id"]),
                         lane_table=lane_table,
+                        attempts=attempts,
                     )
                 )
         for c in by_parent.get(node["id"], []):

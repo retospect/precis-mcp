@@ -202,6 +202,16 @@ def test_gripe_workers_read_clusters_and_route_tag_from_core(
     assert not gripe_dispatch._route_override(store, plain.id)
 
 
+def test_work_view_reads_attempts_from_state(
+    store: Store, content: Content, content_db: psycopg.Connection[Any]
+) -> None:
+    tried = content.put("todo", title="tried")
+    content.state(tried.id, read.ATTEMPT_KEY, 3)
+    fresh = content.put("todo", title="fresh")
+    content_db.commit()
+    assert work_view._attempts(store, [tried.id, fresh.id]) == {tried.id: 3}
+
+
 def test_status_readers_read_core(
     store: Store, content: Content, content_db: psycopg.Connection[Any]
 ) -> None:

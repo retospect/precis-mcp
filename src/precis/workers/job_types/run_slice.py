@@ -453,6 +453,8 @@ from precis.plans.todo_chain import (
 )
 from precis.principal import worker_comment_meta
 from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
+from precis.todocore import read as todocore_read
+from precis.todocore import write as todocore_write
 from precis.todorows import data as todorows_data
 from precis.todorows import tree as todorows_tree
 from precis.utils import run_as as _run_as
@@ -2667,7 +2669,8 @@ def _claim_todo(store: Any, todo_id: int, lane: str) -> None:
 
 def release_todo(store: Any, todo_id: int, lane: str | None) -> int | None:
     """Release the lease after a failed run: drop the claim, return the
-    todo to ``STATUS:open`` and bump ``attempt:<n>``. Returns ``n`` —
+    todo to ``STATUS:open`` and bump the attempt count (``attempt:<n>``,
+    or the ``factory.attempt`` state key on core). Returns ``n`` —
     ``None`` when the todo already sits at a terminal STATUS (a mid-run
     ruling): the writeback burns no attempt and never reopens it
     (gr663909); the claim still drops since the run is over either way.
@@ -2678,14 +2681,18 @@ def release_todo(store: Any, todo_id: int, lane: str | None) -> int | None:
     if (status := _terminal_ruling(store, todo_id)) is not None:
         _discarded_writeback(store, todo_id, status)
         return None
-    prior = 0
-    for value in _open_tag_values(store, todo_id):
-        m = _ATTEMPT_RE.match(value)
-        if m:
-            prior = max(prior, int(m.group(1)))
-            store.remove_tag(todo_id, Tag.open(value))
-    attempt = prior + 1
-    store.add_tag(todo_id, Tag.open(f"attempt:{attempt}"), set_by="system")
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn:
+            attempt = todocore_write.burn_attempt(conn, todo_id)
+    else:
+        prior = 0
+        for value in _open_tag_values(store, todo_id):
+            m = _ATTEMPT_RE.match(value)
+            if m:
+                prior = max(prior, int(m.group(1)))
+                store.remove_tag(todo_id, Tag.open(value))
+        attempt = prior + 1
+        store.add_tag(todo_id, Tag.open(f"attempt:{attempt}"), set_by="system")
     store.add_tag(
         todo_id, Tag.closed("STATUS", "open"), set_by="system", replace_prefix=True
     )
