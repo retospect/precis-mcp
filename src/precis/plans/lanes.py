@@ -93,10 +93,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from precis import jobapi
 from precis.jobrows import held as jobrow_held
 from precis.jobrows import transition as jobrow_transition
-from precis.jobrows.history import factory as jobrow_history
-from precis.jobrows.live import factory as jobrow_live
+from precis.todocore import read as todocore_read
 
 log = logging.getLogger(__name__)
 
@@ -762,6 +762,19 @@ def load_lanes(store: Any) -> tuple[Lane, ...]:
     return derive_lanes(accounts.list_accounts(store), deny_paths=deny_paths_for(store))
 
 
+def execution_lane(run: jobapi.Run, *, native: bool | None = None) -> str | None:
+    """The submit-selected lane; native fair-share keys name task classes."""
+    if native is None:
+        native = jobapi.on_run()
+    if not native:
+        # The legacy API projects meta.lane here, unlike native job.run.
+        return run.share_key
+    value = run.data.get("lane") if isinstance(run.data, dict) else None
+    if value is None or isinstance(value, str):
+        return value
+    return todocore_read._jsonb_text(value)
+
+
 def live_lane_counts(store: Any) -> dict[str, int]:
     """``{lane name: live run_slice jobs carrying it}`` from the DB.
 
@@ -770,10 +783,19 @@ def live_lane_counts(store: Any) -> dict[str, int]:
     still queued with no lane yet does not hold a slot.
     """
     with store.pool.connection() as conn:
-        rows = jobrow_live.live_lane_counts(
-            conn, job_type=RUN_SLICE, terminal_statuses=list(_TERMINAL_STATUSES)
-        )
-    return {str(r[0]): int(r[1]) for r in rows if r[0] is not None}
+        # Every state the old query counted (it did not treat timed-out as
+        # terminal), so the database filters rather than the whole history.
+        counted = [
+            s for s in (*jobapi.LIVE, *jobapi.TERMINAL) if s not in _TERMINAL_STATUSES
+        ]
+        runs = jobapi.runs(conn, jobapi.Where(job_type=RUN_SLICE, states=counted))
+    native = jobapi.on_run()
+    counts: dict[str, int] = {}
+    for run in runs:
+        lane = execution_lane(run, native=native)
+        if lane is not None and run.state not in _TERMINAL_STATUSES:
+            counts[lane] = counts.get(lane, 0) + 1
+    return counts
 
 
 def lane_backoffs(store: Any, now: datetime | None = None) -> dict[str, datetime]:
@@ -788,8 +810,33 @@ def lane_backoffs(store: Any, now: datetime | None = None) -> dict[str, datetime
     a far deadline: closing the ask lifts it.
     """
     now = now or datetime.now(UTC)
+    native = jobapi.on_run()
     with store.pool.connection() as conn:
-        rows = jobrow_history.lane_backoffs(conn, job_type=RUN_SLICE)
+        runs = jobapi.runs(conn, jobapi.Where(job_type=RUN_SLICE))
+        # A legacy explicit JSON null is a lane group; an absent lane is not.
+        # share_key alone cannot retain that distinction, so read its group.
+        null_lanes = (
+            jobapi.runs(conn, jobapi.Where(job_type=RUN_SLICE, data={"lane": None}))
+            if not native
+            else [
+                run
+                for run in runs
+                if isinstance(run.data, dict)
+                and "lane" in run.data
+                and run.data["lane"] is None
+            ]
+        )
+    newest: dict[str | None, jobapi.Run] = {}
+    for run in runs:
+        lane = execution_lane(run, native=native)
+        if lane is not None and (lane not in newest or newest[lane].id < run.id):
+            newest[lane] = run
+    if null_lanes:
+        newest[None] = max(null_lanes, key=lambda run: run.id)
+    rows = []
+    for lane, run in newest.items():
+        refusal = jobapi.run_meta(run).get("host_refusal")
+        rows.append((lane, refusal.get("until") if isinstance(refusal, dict) else None))
     out: dict[str, datetime] = {}
     for lane, raw in rows:
         if not raw:
@@ -1195,6 +1242,7 @@ __all__ = [
     "deny_paths_for",
     "derive_lanes",
     "engine_hits",
+    "execution_lane",
     "explore_draw",
     "explore_model",
     "freed_lane",

@@ -521,13 +521,12 @@ def test_release_fix_clusters_carries_core_dependents_into_new_links(
     monkeypatch.setattr(templates, "finish_mint", lambda *args, **kw: True)
     add_link = Mock()
     monkeypatch.setattr(store, "add_link", add_link)
-    assert templates.mint_release_fix_clusters(store, digest.id, fix.id, ["extra"]) == [
-        extra.id
-    ]
-    assert [
-        (c.kwargs["src_ref_id"], c.kwargs["dst_ref_id"])
-        for c in add_link.call_args_list
-    ] == [(waiter.id, extra.id), (gone.id, extra.id)]
+    # The dependents now read core, but the template still writes its links
+    # and reads the fix through the old store: it refuses on core until the
+    # release-fix template moves (the core mint's _not_on_core list).
+    with pytest.raises(BadInput, match="not on core yet"):
+        templates.mint_release_fix_clusters(store, digest.id, fix.id, ["extra"])
+    add_link.assert_not_called()
 
 
 def test_gripe_board_passes_its_source_kind_to_core_blockers(

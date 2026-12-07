@@ -391,19 +391,34 @@ def enter_rescue(
         log.info("factory_rescue: read-only (%s) — no writes", reason)
         return RescueResult(skipped=reason)
 
-    ref = store.fetch_refs_by_ids([node], include_deleted=False).get(node)
-    if ref is None:
+    core_kind = "gripe" if cls == "intake" else "todo"
+    on_core = todocore_read.on_core(core_kind)
+    if on_core:
+        with store.pool.connection() as conn:
+            row = todocore_read.live(todocore_read.reader(conn), [node]).get(node)
+        ref = None
+        kind = row.type if row is not None else None
+    else:
+        ref = store.fetch_refs_by_ids([node], include_deleted=False).get(node)
+        kind = ref.kind if ref is not None else None
+    if kind is None:
         raise NotFound(
             f"ref {node} not found (or retired)",
             next="enter_rescue takes a live todo or gripe ref id",
         )
-    if ref.kind not in ("todo", "gripe"):
+    if kind not in ("todo", "gripe"):
         raise BadInput(
-            f"rescue takes a todo or gripe ref, got kind {ref.kind!r}",
+            f"rescue takes a todo or gripe ref, got kind {kind!r}",
             options=["todo", "gripe"],
         )
 
-    open_tags = [str(t.value) for t in store.tags_for(node) if t.namespace == "open"]
+    if on_core:
+        assert row is not None
+        open_tags = todocore_tags.open_names(row)
+    else:
+        open_tags = [
+            str(t.value) for t in store.tags_for(node) if t.namespace == "open"
+        ]
     held = next((t for t in open_tags if t.startswith("rescue:")), None)
     if held is not None:
         return RescueResult(skipped=f"already in rescue ({held})")
@@ -425,13 +440,15 @@ def enter_rescue(
         )
 
     key, sig = _sig_key(cls, evidence)
-    kind = str(ref.kind)
+    kind = str(kind)
     node_handle = handle_registry.format_handle(kind, node)
     is_gripe = kind == "gripe"
     # A plan root carries ``plan:<its own id>``; linking it to the rescue
     # gripe would make land_slice._plan_gripe write ``resolved:`` on it.
     is_plan_root = f"plan:{node}" in open_tags
 
+    if on_core:
+        raise RuntimeError("enter_rescue: signature rescue writes are not on core")
     with store.atomic() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (_SIG_LOCK_KEY,))
         # Recheck under the lock: a racer that passed the unlocked check
@@ -468,6 +485,10 @@ def enter_rescue(
         if is_gripe:
             gripe_id, gripe_created = node, False
         else:
+            if todocore_read.on_core("gripe"):
+                raise RuntimeError(
+                    "enter_rescue: signature gripe lookup is not on core"
+                )
             found = _live_sig_gripe(conn, sig)
             gripe_created = found is None
             gripe_id = (

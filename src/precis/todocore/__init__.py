@@ -34,7 +34,11 @@ every old and core case separately; the read comparison remains read-only.
 
 The plan tick reads todo paths through ``plan.subtree`` and attaches direct
 child runs through jobapi. This keeps queue storage out of content traversal;
-the tick retains its ten-edge limit and merges nested roots. The read-only
+the tick retains its ten-edge limit and merges nested roots. Dead-root sweeps
+retain their separate 25-edge limit. Root markers, release test reservations,
+related gripe sources and their repeated-report clocks read Content; gripe
+sources choose their own gate. Brief ordering keeps fractional piece positions,
+and historical hidden chunk ordinals cannot hide new pieces. The read-only
 ``check`` harness alone imports the worker loader to compare both gates.
 
 Tick writes borrow Content on one connection per unit; done receipts use
@@ -43,10 +47,23 @@ scopes pin that connection for nested template and writer checkouts. Ask mints k
 their parent and edges, omitting plan tags. A coordinator ask beside a root
 task consequently loses that root's membership; host-gap asks already lived
 outside plans. The tick refuses legacy STATUS-identity recovery, expired
-gripe-lease scans, rescue-lane failover, source-chain closes and replacement
-brief posts until those contracts have matching core readers and writers.
+gripe-lease scans, rescue-lane failover, source-chain split/refusal/close writes,
+replacement brief posts and gripe resolution until those contracts have matching
+core readers and writers. Recovery probes core candidates before refusing:
+a step without a recovery candidate can finish. Other unported accesses refuse
+where the value is needed, including containment edge identities, source holds,
+job chunk transcripts, alerts and configured ops-message delivery. Source-free
+builds pass the core ancestor/link preflight. The alert resolution scan still
+refuses on an empty plan: its outstanding work cannot be known without the old
+alert reader. A dark ops target keeps its no-op. PCB gate reads and submit
+validators without a core contract also refuse before reaching old content.
 Quest log annotations also refuse served plans instead of writing old chunks.
-Release-scope and release-hold policy readers remain with the release layer.
-The job mint stays with the job layer. Core audit events, comment attribution,
-tag creators and clocks follow Content's own write contract.
+Release-scope and release-hold readers use core records and comments. Core todos
+require job.run for a mint: the run, stale child-failed removal, todo audit event
+and job events share one transaction. Build review signals merge under the run
+lock. Existing job-score writes refuse because a run's score is a queue column,
+not an arbitrary content field. Native execution lanes come from run scratch
+data; the fair-share key is a task class, not an execution lane. Core audit
+events, comment attribution, tag
+creators and clocks follow Content's own write contract.
 """

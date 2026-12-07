@@ -29,6 +29,17 @@ def open_tag_name(value: str) -> str:
     return "child-failed" if value.startswith("child-failed:") else value
 
 
+def append_event(
+    connection: Connection[Any],
+    id: int,
+    event: str,
+    *,
+    payload: Any = None,
+) -> None:
+    """Append a tick event using the same actor as its done receipts."""
+    event_put(connection, record=id, actor=EVENT_ACTOR, event=event, payload=payload)
+
+
 def stamp(
     content: Content,
     id: int,
@@ -72,11 +83,10 @@ def set_status(
     with connection.transaction():
         content.tag(id, add=[f"STATUS:{status}"])
         if status == "done" and event:
-            event_put(
+            append_event(
                 connection,
-                record=id,
-                actor=EVENT_ACTOR,
-                event="status:done",
+                id,
+                "status:done",
                 payload={"subtree_settled": True} if settled else None,
             )
 

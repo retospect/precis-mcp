@@ -39,7 +39,7 @@ from precis.store import Store
 from precis.store.pool import PrecisPool
 from precis.todocore import read
 from precis.todocore import score as core_score
-from precis.todocore.check import EXAMPLES, Outcome
+from precis.todocore.check import CALL_ERRORS, EXAMPLES, Outcome
 from precis.todorows import diff
 
 CASES = (
@@ -550,7 +550,7 @@ def compare(
         for core in (False, True):
             try:
                 sides.append(run(gripe, core))
-            except Exception as error:
+            except CALL_ERRORS as error:
                 # Exceptions can contain copied titles, handles or credentials.
                 errors.append(f"{'core' if core else 'old'}: {type(error).__name__}")
         label = f"sample {ordinal}"

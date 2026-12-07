@@ -661,6 +661,7 @@ from operator import itemgetter
 from types import SimpleNamespace
 from typing import Any, Literal, overload
 
+import psycopg
 from mcp_dispatch_pg import Content
 from psycopg.errors import UniqueViolation
 
@@ -730,6 +731,7 @@ from precis.todocore import plan as todocore_plan
 from precis.todocore import read as todocore_read
 from precis.todocore import status as todocore_status
 from precis.todocore import tags as todocore_tags
+from precis.todocore import tick as todocore_tick
 from precis.todocore import write as todocore_write
 from precis.todorows import body as todorows_body
 from precis.todorows import data as todorows_data
@@ -1544,7 +1546,11 @@ def _dead_root_orphans(store: Any, live_ids: set[int]) -> list[tuple[int, int, s
     plan root — dies with the outer plan, it is only self-rooted, not
     live-owned. ``None``-ish statuses read as ``open``."""
     with store.pool.connection() as conn:
-        rows = todorows_queues.plan_root_candidates(conn)
+        rows = (
+            todocore_plan.root_candidates(todocore_read.reader(conn))
+            if todocore_read.on_core("todo")
+            else todorows_queues.plan_root_candidates(conn)
+        )
     dead = sorted(
         int(rid)
         for rid, meta, status, self_tag in rows
@@ -1555,7 +1561,11 @@ def _dead_root_orphans(store: Any, live_ids: set[int]) -> list[tuple[int, int, s
     if not dead:
         return []
     with store.pool.connection() as conn:
-        orphans = todorows_tree.todo_descendants_with_root_status(conn, root_ids=dead)
+        orphans = (
+            todocore_plan.descendants_with_root_status(todocore_read.reader(conn), dead)
+            if todocore_read.on_core("todo")
+            else todorows_tree.todo_descendants_with_root_status(conn, root_ids=dead)
+        )
     return [
         (int(rid), int(root), str(status or "open"))
         for rid, root, status in orphans
@@ -1568,10 +1578,11 @@ def _live_job_parents(store: Any, ids: list[int]) -> set[int]:
     if not ids:
         return set()
     with store.pool.connection() as conn:
-        rows = jobrow_live.live_job_parents(
-            conn, parent_ids=list(ids), terminal_statuses=sorted(_JOB_TERMINAL)
-        )
-    return {int(r[0]) for r in rows if r[0] is not None}
+        return {
+            run.parent
+            for run in jobapi.runs(conn, jobapi.Where(parent=ids), limit=None)
+            if run.parent is not None and run.state not in _JOB_TERMINAL
+        }
 
 
 def _step_dead_roots(store: Any, plan: _Plan, w: _Writer, res: PassResult) -> None:
@@ -1604,13 +1615,19 @@ def _step_dead_roots(store: Any, plan: _Plan, w: _Writer, res: PassResult) -> No
         if n is None:
             # A victim outside the loaded plan still carries its live
             # gate spec, so the close takes the row lock below.
-            ref = store.get_ref(kind="todo", id=rid)
+            if todocore_read.on_core("todo"):
+                with store.pool.connection() as conn:
+                    row = todocore_read.one(todocore_read.reader(conn), rid)
+                meta = todocore_read.meta(row) if row is not None else {}
+            else:
+                ref = store.get_ref(kind="todo", id=rid)
+                meta = dict(ref.meta or {}) if ref is not None else {}
             n = _Node(
                 id=rid,
                 kind="todo",
                 parent_id=None,
                 title="",
-                meta=dict(ref.meta or {}) if ref is not None else {},
+                meta=meta,
                 status=status,
                 created_at=datetime.now(UTC),
                 prio=None,
@@ -1809,7 +1826,7 @@ def _plan_job_meta(run: jobapi.Run) -> dict[str, Any]:
     """
     meta = jobapi.run_meta(run)
     for key, value in (
-        ("lane", run.share_key),
+        ("lane", _lanes.execution_lane(run)),
         ("finished_at", run.finished_at.isoformat() if run.finished_at else None),
         ("error", run.error),
     ):
@@ -2172,6 +2189,8 @@ class _Writer:
             self.store.add_tag(n.id, tag, set_by="system", replace_prefix=True)
 
     def stamp_meta(self, n: _Node, updates: dict[str, Any]) -> None:
+        if not self.dry_run and todocore_read.on_core("todo") and n.kind == "job":
+            raise RuntimeError("_Writer.stamp_meta: job scheduling score has no writer")
         n.meta.update(updates)
         if not self.dry_run:
             if todocore_read.on_core("todo"):
@@ -2789,6 +2808,43 @@ def _builder_vendors(
         if vendor not in out:
             out.append(vendor)
     return tuple(out)
+
+
+def _todo_chunks(store: Any, todo_id: int) -> list[Any]:
+    """The tick's todo body and comments without reaching the old chunk store."""
+    if not todocore_read.on_core("todo"):
+        from precis.workers.job_types import run_slice
+
+        return run_slice._todo_chunks(store, todo_id)
+    with store.pool.connection() as conn:
+        content = todocore_read.reader(conn)
+        row = todocore_read.one(content, todo_id)
+        pieces = todocore_comments.pieces(content, todo_id, "todo_comment")
+    body = (
+        [
+            SimpleNamespace(
+                id=row.id,
+                ord=0,
+                text=row.text,
+                meta={},
+                created_at=row.created_at,
+                chunk_kind=TODO_BODY_KIND,
+            )
+        ]
+        if row is not None and row.text
+        else []
+    )
+    return body + [
+        SimpleNamespace(
+            id=piece.id,
+            ord=piece.pos or 0,
+            text=piece.text,
+            meta=piece.data,
+            created_at=piece.created_at,
+            chunk_kind=_COMMENT_KIND,
+        )
+        for piece in pieces
+    ]
 
 
 def _comments(store: Any, todo_id: int) -> list[Any]:
@@ -3470,6 +3526,26 @@ def _mint_coordinator_ask(
     return ask_id
 
 
+def _open_release_pass(store: Any) -> int | None:
+    """The oldest live release-pass todo, through the selected todo layout."""
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn:
+            rows = todocore_plan._find(
+                todocore_read.reader(conn), tags=["release-pass"]
+            )
+            return min(
+                (
+                    row.id
+                    for row in rows
+                    if todocore_status.status_or_open(row) not in TERMINAL_TODO_STATUSES
+                ),
+                default=None,
+            )
+    from precis.workers.job_types import release_poll
+
+    return release_poll._open_pass_id(store)
+
+
 def _release_hold(store: Any, plan: _Plan, n: _Node) -> str | None:
     """The live release a coordinator ask on ``n`` holds (gr682541 want
     3), else ``None``: the ``release/r<N>`` land target stamped on ``n``
@@ -3480,9 +3556,7 @@ def _release_hold(store: Any, plan: _Plan, n: _Node) -> str | None:
     release its capped FIX chain was cut for; or the ``release-pass``
     root ``n`` sits under. A sha a second repo governs is no precis sha:
     its scope is never read (:func:`_review_fix`'s own rule)."""
-    from precis.workers.job_types import release_poll as _rp
-
-    open_id = _rp._open_pass_id(store)
+    open_id = _open_release_pass(store)
     if open_id is None or _release.deploy_started(store, open_id) is not None:
         return None
     rel = _release.release_of(store, open_id)
@@ -3514,6 +3588,10 @@ def _page_release_hold(
     (:func:`precis.alerts.queue_ops_message`; dark until
     ``PRECIS_OPS_ALERT_TARGET`` is wired) — a failed push never fails
     the mint."""
+    if todocore_read.on_core("todo"):
+        if not alerts._ops_alert_target().strip():
+            return
+        raise RuntimeError("_page_release_hold: ops message writes are not on core yet")
     try:
         alerts.queue_ops_message(
             store,
@@ -3568,7 +3646,7 @@ def _release_scope_target(
     from precis.workers.job_types import release_poll as _rp
 
     try:
-        root = _rp._open_pass_id(store)
+        root = _open_release_pass(store)
         if root is None:
             return None
         rel = _release.release_of(store, root)
@@ -4328,6 +4406,10 @@ def _status_row(
     conn: Any, todo_id: int
 ) -> tuple[str, str | None, datetime, str | None] | None:
     """Read the sole standing STATUS row and its write identity."""
+    if todocore_read.on_core("todo"):
+        raise RuntimeError(
+            "_status_row: legacy STATUS write identity is not on core yet"
+        )
     rows = todorows_status.status_write_identities(conn, ref_id=todo_id)
     if len(rows) != 1:
         return None
@@ -4611,6 +4693,31 @@ def _restore_dead_chain(
 
 def _restore_settled_dead_chains(plan: _Plan, w: _Writer, res: PassResult) -> None:
     """Find settled plans through closed chain members before the orphan sweep."""
+    if todocore_read.on_core("todo"):
+        with w.store.pool.connection() as conn:
+            content = todocore_read.reader(conn)
+            for root_id, _meta, status, root_marker in todocore_plan.root_candidates(
+                content
+            ):
+                if not root_marker or status != "done" or root_id in plan.nodes:
+                    continue
+                for member in todocore_plan.members(content, root_id):
+                    if todocore_status.status(member) != "won't-do":
+                        continue
+                    if any(
+                        (piece.text or "").startswith("plan_dispatch: review target ")
+                        for piece in todocore_comments.pieces(
+                            content, member.id, "todo_comment"
+                        )
+                    ):
+                        # The old recovery proof depends on STATUS writer identity
+                        # and old event clocks. A matching comment alone cannot
+                        # establish that this tick owns either standing close.
+                        raise RuntimeError(
+                            "_restore_settled_dead_chains: legacy STATUS write "
+                            "identity is not on core yet"
+                        )
+        return
     with w.store.pool.connection() as conn:
         rows = todorows_queues.settled_plans_with_closed_review_targets(
             conn, source=NAME
@@ -5503,10 +5610,9 @@ def _rehold_exemption(store: Any, plan: _Plan, n: _Node, t: _Node) -> str | None
     since = _rejected_at(plan, t)
     if since is None:
         return None
-    from precis.workers.job_types import run_slice as _rs
 
     brief_at = getattr(
-        _newest_brief_chunk(n, _rs._todo_chunks(store, n.id)), "created_at", None
+        _newest_brief_chunk(n, _todo_chunks(store, n.id)), "created_at", None
     )
     if isinstance(brief_at, datetime) and brief_at > since:
         return "brief"
@@ -6093,8 +6199,27 @@ def _stamp_review_signal(store: Any, jobs: list[int], verdict: str, by: int) -> 
     from precis.plans import outcome as _outcome
 
     for job in jobs:
+        if todocore_read.on_core("todo") and not jobapi.on_run():
+            raise RuntimeError("_stamp_review_signal: core todos need job.run")
         try:
-            _outcome.record_build_signal(store, job, "review", verdict, by_job=by)
+            if todocore_read.on_core("todo"):
+                from precis import jobrun
+
+                if verdict not in _outcome.REVIEW_SIGNALS:
+                    raise ValueError(f"bad review signal {verdict!r}")
+                with store.pool.connection() as conn, conn.transaction():
+                    run = jobapi.hold(conn, job)
+                    if run is None:
+                        continue
+                    signal = dict((run.data or {}).get(_outcome.BUILD_SIGNAL_KEY) or {})
+                    signal["review"] = {
+                        "verdict": verdict,
+                        "job": by,
+                        "at": _outcome._utcnow(),
+                    }
+                    jobrun.data_put(conn, job, {_outcome.BUILD_SIGNAL_KEY: signal})
+            else:
+                _outcome.record_build_signal(store, job, "review", verdict, by_job=by)
         except Exception:
             log.warning(
                 "plan_dispatch: review signal on job %d failed", job, exc_info=True
@@ -6174,7 +6299,6 @@ def _awaits_brief(plan: _Plan, n: _Node, w: _Writer) -> str | None:
         for b in plan.blockers.get(n.id, [])
     ):
         return None
-    from precis.workers.job_types import run_slice as _rs
 
     pending = [
         text
@@ -6186,7 +6310,7 @@ def _awaits_brief(plan: _Plan, n: _Node, w: _Writer) -> str | None:
     else:
         texts = [
             str(c.text or "")
-            for c in _rs._todo_chunks(w.store, n.id)
+            for c in _todo_chunks(w.store, n.id)
             if c.chunk_kind == _COMMENT_KIND
             and str(c.text or "").lstrip().lower().startswith("brief:")
         ]
@@ -6389,6 +6513,10 @@ def _todo_brief_node(
 
     if split is not None:
         if not w.dry_run:
+            if todocore_read.on_core("todo"):
+                raise RuntimeError(
+                    "split_source: source row-lock writes are not on core yet"
+                )
             part_ids = split_source(store, n.root, source, n.id, split, hold=hold)
             withdrawn = not part_ids
         record["outcome"] = (
@@ -6403,12 +6531,20 @@ def _todo_brief_node(
     else:
         assert isinstance(outcome, Refusal)  # ``what`` is set otherwise
         if outcome.reason == "built" and not w.dry_run:
+            if todocore_read.on_core("todo"):
+                raise RuntimeError(
+                    "close_built: source row-lock writes are not on core yet"
+                )
             built = close_built(store, n.root, source, n.id, outcome.why, hold=hold)
         record["outcome"] = "built-closed" if built else f"refuse:{outcome.reason}"
         if built:
             ended = f"td{source} was closed as already built"
         else:
             if not w.dry_run:
+                if todocore_read.on_core("todo"):
+                    raise RuntimeError(
+                        "refuse_source: source writes are not on core yet"
+                    )
                 ask_id = refuse_source(
                     store, n.root, source, outcome.reason, outcome.why
                 )
@@ -6483,8 +6619,17 @@ def _refuse_split(store: Any, source: int, split: Split) -> Refusal | None:
             f"the brief session split it into {n} parts; more than four needs "
             "the owner",
         )
-    ref = store.get_ref(kind="todo", id=source)
-    part = (getattr(ref, "meta", None) or {}).get(SPLIT_PART_KEY)
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn:
+            row = todocore_read.one(todocore_read.reader(conn), source)
+        part = (
+            todocore_read.value(row, SPLIT_PART_KEY)
+            if row is not None and row.type == "todo"
+            else None
+        )
+    else:
+        ref = store.get_ref(kind="todo", id=source)
+        part = (getattr(ref, "meta", None) or {}).get(SPLIT_PART_KEY)
     if isinstance(part, dict):
         titles = "; ".join(p.title for p in split.parts)
         return Refusal(
@@ -6948,6 +7093,19 @@ def _verdict_comment(
     return None
 
 
+def _plan_gripe(store: Any, root: int) -> int | None:
+    """The plan's first related live gripe, selected by the gripe gate."""
+    if todocore_read.on_core("gripe"):
+        with store.pool.connection() as conn:
+            row = todocore_plan.first_related_live_gripe(
+                todocore_read.reader(conn), root
+            )
+        return row[0] if row is not None else None
+    from precis.workers.job_types import land_slice
+
+    return land_slice._plan_gripe(store, f"plan:{root}")
+
+
 def _foreign_verdict(store: Any, n: _Node, verdict: tuple[str, str]) -> bool:
     """The ``moot:`` verdict pins its claim to a ``gr<N>`` that is NOT
     the plan's gripe (gr602896): it is another plan's statement, never
@@ -6958,10 +7116,8 @@ def _foreign_verdict(store: Any, n: _Node, verdict: tuple[str, str]) -> bool:
     named = _GRIPE_TOKEN_RE.search(why)
     if named is None:
         return False
-    from precis.workers.job_types import land_slice as _land_slice
-
     try:
-        gid = _land_slice._plan_gripe(store, f"plan:{n.root}")
+        gid = _plan_gripe(store, n.root)
     except Exception:  # an unresolvable gripe proves no conflict
         log.warning("plan_dispatch: plan gripe lookup for td%s raised", n.root)
         return False
@@ -7123,10 +7279,9 @@ def _step_verdicts(
             # brief; a verdict from before it is the rejected head's, and
             # replaying it would restore that head and close the build
             # before dispatch runs the rebuild on the brief.
-            from precis.workers.job_types import run_slice as _rs
 
             brief_at = getattr(
-                _newest_brief_chunk(n, _rs._todo_chunks(store, n.id)),
+                _newest_brief_chunk(n, _todo_chunks(store, n.id)),
                 "created_at",
                 None,
             )
@@ -7473,7 +7628,7 @@ def _step_moot(store: Any, plan: _Plan, w: _Writer, res: PassResult) -> None:
         mv_line: Any = None
         if isinstance(mv, dict) and mv.get("sha"):
             sha, mv_line = str(mv["sha"]), mv.get("line")
-        gid = _land_slice._plan_gripe(store, f"plan:{n.root}")
+        gid = _plan_gripe(store, n.root)
         stamped = False
         if node_kind(n.meta) == "generator":
             # Whole-plan close (gr548813, unchanged): every open node of
@@ -7587,6 +7742,10 @@ def _step_moot(store: Any, plan: _Plan, w: _Writer, res: PassResult) -> None:
                     w.stamp_meta(n, {MOOT_STAMP_KEY: 0})
                     fails = 0
                 try:
+                    if todocore_read.on_core("gripe"):
+                        raise RuntimeError(
+                            "_notify_gripe: resolution is not on core yet"
+                        )
                     res.notes.append(
                         _land_slice._notify_gripe(
                             store, gid, sha, str(mv_line or n.title)[:200], n.id
@@ -7646,6 +7805,8 @@ def _step_moot(store: Any, plan: _Plan, w: _Writer, res: PassResult) -> None:
             # not retried — the plan is gone from the candidates. Kept
             # for parity; the task path stamps before its root close.
             try:
+                if todocore_read.on_core("gripe"):
+                    raise RuntimeError("_notify_gripe: resolution is not on core yet")
                 res.notes.append(
                     _land_slice._notify_gripe(
                         store, gid, sha, str(mv_line or n.title)[:200], n.id
@@ -7661,6 +7822,8 @@ def _step_moot(store: Any, plan: _Plan, w: _Writer, res: PassResult) -> None:
             _unverified_moot_gripe(store, n, gid, mv_line, res)
         w.remove_tags(n, [MOOT_TAG])
         root = plan.nodes.get(n.root)
+        if todocore_read.on_core("todo"):
+            raise RuntimeError("_step_moot: alert writes are not on core yet")
         raise_alert(
             store,
             source=NAME,
@@ -7924,7 +8087,11 @@ def _plan_root_of(store: Any, ref_id: int) -> int | None:
     two root shapes — so a root inside another root's subtree folds into
     the outer."""
     with store.pool.connection() as conn:
-        rows = todorows_tree.todo_ancestors_with_plan_markers(conn, ref_id=ref_id)
+        rows = (
+            todocore_plan.ancestor_markers(todocore_read.reader(conn), ref_id)
+            if todocore_read.on_core("todo")
+            else todorows_tree.todo_ancestors_with_plan_markers(conn, ref_id=ref_id)
+        )
     for rid, meta, status, self_root in rows:
         if str(status or "open") in TERMINAL_TODO_STATUSES:
             continue
@@ -8498,7 +8665,36 @@ def _node_land_target(store: Any, n: _Node) -> str:
     node with no recorded target still must not say main."""
     from precis.workers.job_types import run_slice
 
-    body, latest, _latest_ord = run_slice._brief_parts(store, n.id)
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn:
+            row = todocore_read.one(todocore_read.reader(conn), n.id)
+        meta = todocore_read.meta(row) if row is not None else None
+        reviewer = (
+            node_kind(meta) == "generator"
+            and run_slice._generate_role(meta) == "reviewer"
+        )
+        chunks = _todo_chunks(store, n.id)
+        body = "\n\n".join(
+            str(chunk.text)
+            for chunk in chunks
+            if chunk.chunk_kind == TODO_BODY_KIND and chunk.text
+        )
+        attempt = todocore_read.attempt(row) if row is not None else None
+        # The selector compares positions only. Rank the core piece positions
+        # without truncating their fractional order to historical chunk ords.
+        latest, _latest_ord = run_slice._select_slice_brief(
+            (
+                (position, str(chunk.text or ""))
+                for position, chunk in enumerate(
+                    sorted(chunks, key=lambda chunk: (chunk.ord, chunk.id))
+                )
+                if chunk.chunk_kind == _COMMENT_KIND
+            ),
+            reviewer=reviewer,
+            open_tags=lambda: [f"attempt:{attempt}"] if attempt is not None else [],
+        )
+    else:
+        body, latest, _latest_ord = run_slice._brief_parts(store, n.id)
     return _release.land_target_of(n.meta, body, latest) or "release/r<N>"
 
 
@@ -10741,6 +10937,15 @@ def _root_claim_band(store: Any, root_id: int) -> str | None:
     """The plan root's ``meta.claim_band`` (the waiver gripe's chain
     stamps ``release``), else ``None``. Unreadable reads as no band."""
     try:
+        if todocore_read.on_core("todo"):
+            with store.pool.connection() as conn:
+                row = todocore_read.one(todocore_read.reader(conn), root_id)
+            band = (
+                todocore_read.value(row, _dscore.CLAIM_BAND_META_KEY)
+                if row is not None
+                else None
+            )
+            return band if band == _dscore.RELEASE_CLAIM_BAND else None
         ref = store.get_ref(kind="todo", id=root_id)
     except Exception:
         return None
@@ -10763,14 +10968,21 @@ def _mint_job(
     ``job_events`` (``(event, payload)``) are appended to the job inside
     the mint transaction, and only when the job is new: a reused live job
     already carries the record of its own mint."""
+    from precis import jobrun
     from precis.workers._mint import mint_job_once
 
+    core = todocore_read.on_core("todo")
+    if core and not jobapi.on_run():
+        raise RuntimeError("_mint_job: core todos need job.run")
     stale = [v for v in n.open_tags if v.startswith("child-failed:")]
     meta_extra = dict(meta_extra or {})
     band = _root_claim_band(store, n.root) if job_type in _BAND_JOB_TYPES else None
     if band is not None:
         meta_extra[_dscore.CLAIM_BAND_META_KEY] = band
-    with store.tx() as conn:
+    with (
+        store.pool.connection() if core else store.tx() as conn,
+        conn.transaction() if core else nullcontext(),
+    ):
         job_id, reused = mint_job_once(
             store,
             conn=conn,
@@ -10784,21 +10996,35 @@ def _mint_job(
             meta_extra={"plan_root": n.root, **meta_extra},
         )
         for value in stale:
-            store.remove_tag(n.id, Tag.open(value), conn=conn)
+            if core:
+                todocore_read.reader(conn).tag(
+                    n.id, remove=[todocore_write.open_tag_name(value)]
+                )
+            else:
+                store.remove_tag(n.id, Tag.open(value), conn=conn)
         if not reused:
             # gr657310: a reused mint is silent — the idem key's live job
             # was already counted at its own mint.
-            store.append_event(
-                n.id,
-                source=NAME,
-                event="job-minted",
-                payload={"job_id": job_id, "job_type": job_type, "executor": executor},
-                conn=conn,
-            )
-            for event, payload in job_events:
+            payload = {"job_id": job_id, "job_type": job_type, "executor": executor}
+            if core:
+                todocore_write.append_event(conn, n.id, "job-minted", payload=payload)
+            else:
                 store.append_event(
-                    job_id, source=NAME, event=event, payload=payload, conn=conn
+                    n.id,
+                    source=NAME,
+                    event="job-minted",
+                    payload=payload,
+                    conn=conn,
                 )
+            for event, payload in job_events:
+                if core:
+                    jobrun.event(
+                        conn, job_id, event, todocore_write.EVENT_ACTOR, payload
+                    )
+                else:
+                    store.append_event(
+                        job_id, source=NAME, event=event, payload=payload, conn=conn
+                    )
     for value in stale:
         n.open_tags.pop(value, None)
     return job_id
@@ -11756,16 +11982,26 @@ def _started_slices(
             ).fetchone()
             if not lock or not lock[0]:
                 return None
-        rows = jobrow_live.started_slices(
-            conn,
-            terminal_statuses=sorted(_JOB_TERMINAL),
-            branch_files_key=_templates.BRANCH_FILES_KEY,
-            branch_head_key=_templates.BRANCH_FILES_HEAD_KEY,
-            attempt_free_key=ATTEMPT_FREE_KEY,
-            failed_run_statuses=sorted(_JOB_TERMINAL - {"cancelled"}),
-            dead_land_statuses=sorted(_JOB_TERMINAL - {"succeeded"}),
-            ruling_statuses=sorted(_RULING_STATUSES),
-        )
+        if todocore_read.on_core("todo"):
+            rows = todocore_tick.started_slices(
+                todocore_read.reader(conn),
+                conn,
+                branch_files_key=_templates.BRANCH_FILES_KEY,
+                branch_head_key=_templates.BRANCH_FILES_HEAD_KEY,
+                attempt_free_key=ATTEMPT_FREE_KEY,
+                ruling_statuses=set(_RULING_STATUSES),
+            )
+        else:
+            rows = jobrow_live.started_slices(
+                conn,
+                terminal_statuses=sorted(_JOB_TERMINAL),
+                branch_files_key=_templates.BRANCH_FILES_KEY,
+                branch_head_key=_templates.BRANCH_FILES_HEAD_KEY,
+                attempt_free_key=ATTEMPT_FREE_KEY,
+                failed_run_statuses=sorted(_JOB_TERMINAL - {"cancelled"}),
+                dead_land_statuses=sorted(_JOB_TERMINAL - {"succeeded"}),
+                ruling_statuses=sorted(_RULING_STATUSES),
+            )
     out: dict[int, _Started] = {}
     # Read the cap only when there is a holder to judge.
     max_runs = _overlap_hold_max_runs(store) if rows else 0
@@ -11797,7 +12033,10 @@ def _started_slices(
     # ``repo:`` tags, else the nearest tagged ancestor's) resolved in the
     # store, since the loaded plan cannot see an out-of-subtree todo.
     with store.pool.connection() as conn:
-        rows = todorows_tree.nearest_ancestor_repo_tags(conn, ref_ids=sorted(out))
+        if todocore_read.on_core("todo"):
+            rows = todocore_plan.repo_tags(todocore_read.reader(conn), sorted(out))
+        else:
+            rows = todorows_tree.nearest_ancestor_repo_tags(conn, ref_ids=sorted(out))
     repos: dict[int, list[str]] = {}
     for origin, value in rows:
         repos.setdefault(int(origin), []).append(str(value)[len("repo:") :].strip())
@@ -11830,9 +12069,16 @@ def _rescued_ids(store: Any, ids: list[int]) -> set[int]:
     if not ids:
         return set()
     with store.pool.connection() as conn:
-        rows = todorows_tree.todos_under_rescue(
-            conn, ref_ids=sorted(ids), preland_review_key=_templates.PRELAND_REVIEW_KEY
-        )
+        if todocore_read.on_core("todo"):
+            rows = todocore_plan.under_rescue(
+                todocore_read.reader(conn), sorted(ids), _templates.PRELAND_REVIEW_KEY
+            )
+        else:
+            rows = todorows_tree.todos_under_rescue(
+                conn,
+                ref_ids=sorted(ids),
+                preland_review_key=_templates.PRELAND_REVIEW_KEY,
+            )
     return {int(r[0]) for r in rows}
 
 
@@ -11879,14 +12125,24 @@ def _overlap_inputs(
     from precis.workers.job_types import run_slice
 
     with store.pool.connection() as conn:
-        rows = todorows_body.records_with_target_files_and_pieces(
-            conn,
-            target_key=_release.LAND_TARGET_KEY,
-            branch_files_key=_templates.BRANCH_FILES_KEY,
-            ref_ids=ids,
-            body_kind=TODO_BODY_KIND,
-            comment_kind=_COMMENT_KIND,
-        )
+        if todocore_read.on_core("todo"):
+            rows = todocore_tick.overlap_inputs(
+                todocore_read.reader(conn),
+                ids,
+                target_key=_release.LAND_TARGET_KEY,
+                branch_files_key=_templates.BRANCH_FILES_KEY,
+                body_kind=TODO_BODY_KIND,
+                comment_kind=_COMMENT_KIND,
+            )
+        else:
+            rows = todorows_body.records_with_target_files_and_pieces(
+                conn,
+                target_key=_release.LAND_TARGET_KEY,
+                branch_files_key=_templates.BRANCH_FILES_KEY,
+                ref_ids=ids,
+                body_kind=TODO_BODY_KIND,
+                comment_kind=_COMMENT_KIND,
+            )
 
     result: dict[int, tuple[frozenset[str], str]] = {}
     for rid, group in groupby(rows, key=itemgetter(0)):
@@ -11962,11 +12218,20 @@ def _newest_brief_chunk(n: _Node, chunks: list[Any]) -> Any | None:
     (gr738860)."""
     from precis.workers.job_types import run_slice as _rs
 
-    hidden = set(n.meta.get(_HIDDEN_META_KEY) or ())
+    hidden = (
+        set()
+        if todocore_read.on_core("todo")
+        else set(n.meta.get(_HIDDEN_META_KEY) or ())
+    )
+    ordered = (
+        sorted(chunks, key=lambda c: (c.ord, c.id), reverse=True)
+        if todocore_read.on_core("todo")
+        else sorted(chunks, key=lambda c: int(c.ord), reverse=True)
+    )
     return next(
         (
             c
-            for c in sorted(chunks, key=lambda c: int(c.ord), reverse=True)
+            for c in ordered
             if c.chunk_kind == _rs._COMMENT_KIND
             and int(c.ord) not in hidden
             and not str((c.meta or {}).get("principal", "")).startswith("worker:")
@@ -12031,9 +12296,7 @@ def _handback_finding(
     stamp = getattr(hand, "created_at", None)
     if hand is None or not isinstance(stamp, datetime):
         return None
-    from precis.workers.job_types import run_slice as _rs
-
-    brief = _newest_brief_chunk(n, _rs._todo_chunks(store, n.id))
+    brief = _newest_brief_chunk(n, _todo_chunks(store, n.id))
     brief_at = getattr(brief, "created_at", None)
     if brief is not None and (not isinstance(brief_at, datetime) or brief_at > stamp):
         return None
@@ -12097,9 +12360,7 @@ def _route_text(store: Any, n: _Node) -> tuple[str, str | None]:
     never the brief either (gr653037). ``route.strip_direct_head``
     removes the ``gripe-fix-direct`` instruction head for the same
     reason."""
-    from precis.workers.job_types import run_slice as _rs
-
-    chunks = _rs._todo_chunks(store, n.id)
+    chunks = _todo_chunks(store, n.id)
     parts = [str(c.text) for c in chunks if c.chunk_kind == TODO_BODY_KIND and c.text]
     newest = _newest_brief_chunk(n, chunks)
     brief = str(newest.text).lstrip() if newest is not None else None
@@ -12397,6 +12658,43 @@ def _node_deny_paths(store: Any, plan: _Plan, n: _Node) -> tuple[str, ...]:
     return _lanes.deny_paths_for(store)
 
 
+def _core_source_hold_read(content: Content, ids: list[int]) -> None:
+    """Allow source-free builds; source-chain proof still needs its reader.
+
+    The old read walks every ancestor, including retired ones. Follow raw
+    parent ids without a depth cap so this preflight cannot overlook a
+    source beyond the loaded plan or behind a retired ancestor.
+    """
+    rows = {}
+    pending = set(ids)
+    while pending:
+        found = todocore_read.records(content, pending)
+        rows.update(found)
+        pending = {
+            row.parent for row in found.values() if row.parent is not None
+        } - rows.keys()
+    edges = content.links(list(rows), types="related-to") if rows else []
+    ends = todocore_read.records(
+        content, [edge.dst for edge in edges if edge.dst is not None]
+    )
+    for row in rows.values():
+        source = todocore_read.text(row, SOURCE_TODO_KEY)
+        if (
+            row.type == "todo"
+            and row.retired_at is None
+            and todocore_plan.is_root(row)
+            and todocore_status.status(row) not in {"done", "won't-do"}
+            and source is not None
+            and re.fullmatch(r"[0-9]{1,15}", source)
+            and any(edge.src == row.id and edge.dst == int(source) for edge in edges)
+            and int(source) in ends
+            and ends[int(source)].type == "todo"
+        ):
+            raise RuntimeError("_step_dispatch: source-hold readers are not on core")
+    if any(row.type == "gripe" and row.retired_at is None for row in ends.values()):
+        raise RuntimeError("_step_dispatch: source-hold readers are not on core")
+
+
 def _step_dispatch(
     plan: _Plan,
     w: _Writer,
@@ -12424,7 +12722,10 @@ def _step_dispatch(
     source_holds = {}
     if build_ids:
         with w.store.pool.connection() as conn:
-            source_holds = _read_source_holds(conn, build_ids)
+            if todocore_read.on_core("todo"):
+                _core_source_hold_read(todocore_read.reader(conn), build_ids)
+            else:
+                source_holds = _read_source_holds(conn, build_ids)
     # File overlap remains a claim-time hold. Minting behind a source
     # (gripe or todo) hold, by contrast, would leave a job waiting
     # indefinitely.
@@ -13011,6 +13312,10 @@ def _step_dispatch(
         # pending"), and every other submit check may answer a ruling.
         schema_refused = problem is not None
         if problem is None and not w.dry_run and spec.validate_submit is not None:
+            if todocore_read.on_core("todo"):
+                raise RuntimeError(
+                    "_step_dispatch: submit validator has no core contract"
+                )
             problem = spec.validate_submit(w.store, gripe_id=None, params=params)
         refusal = f"{job_type} not dispatched — {problem}" if problem else None
         if job_type == "release_cut":
@@ -13205,6 +13510,23 @@ def _write_hold(w: _Writer, n: _Node, stamp: dict[str, Any] | None) -> None:
 
 def _job_chunk_text(store: Any, job_id: int, chunk_kind: str) -> str:
     """The newest ``chunk_kind`` chunk's text on the job."""
+    if jobapi.on_run():
+        # job.run keeps these as run events (``job_event`` → ``job.event``,
+        # executors._common.append_chunk), appended in order like the ords.
+        try:
+            with store.pool.connection() as conn:
+                events = jobapi.history(
+                    conn, [job_id], names=[chunk_kind.replace("_", ".", 1)]
+                )
+        except psycopg.Error:  # a missing tail must not stop the ask
+            log.warning("plan_dispatch: reading job:%d events failed", job_id)
+            return ""
+        texts = [
+            str(e.payload["text"])
+            for e in events
+            if isinstance(e.payload, dict) and e.payload.get("text")
+        ]
+        return texts[-1].strip() if texts else ""
     try:
         chunks = [
             c
@@ -14110,6 +14432,10 @@ def _mint_linked(store: Any, ref_id: int) -> bool:
     :func:`_mint_orphan_ask` — is the ask's dedup mark, not a settled
     link: the mint behind it is still the empty task the ask parks
     (td601973)."""
+    if todocore_read.on_core("todo"):
+        raise RuntimeError(
+            "_mint_linked: explicit old containment edges are not on core"
+        )
     with store.pool.connection() as conn:
         return (
             todorows_tree.linked_outside_own_orphan_ask(
@@ -14125,6 +14451,10 @@ def _mint_linked(store: Any, ref_id: int) -> bool:
 def _mint_has_body(store: Any, ref_id: int) -> bool:
     """A non-empty ``TODO_BODY_KIND`` chunk on the mint — the minter's
     brief landed."""
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn:
+            row = todocore_read.one(todocore_read.reader(conn), ref_id)
+        return row is not None and bool(str(row.text or "").strip())
     return any(
         c.chunk_kind == TODO_BODY_KIND and str(c.text or "").strip()
         for c in store.chunks.list_chunks_for_ref(ref_id)
@@ -14166,9 +14496,14 @@ def release_session_mints(store: Any, todo_id: int, since: datetime) -> list[int
     if root is None:
         return []
     with store.pool.connection() as conn:
-        rows = todorows_tree.tagged_todo_descendants_created_since(
-            conn, root_id=root, since=since, tag_value=MINT_HOLD_TAG
-        )
+        if todocore_read.on_core("todo"):
+            rows = todocore_tick.tagged_descendants_created_since(
+                todocore_read.reader(conn), root, since, MINT_HOLD_TAG
+            )
+        else:
+            rows = todorows_tree.tagged_todo_descendants_created_since(
+                conn, root_id=root, since=since, tag_value=MINT_HOLD_TAG
+            )
     released: list[int] = []
     for (rid,) in rows:
         rid = int(rid)
@@ -14282,7 +14617,10 @@ def _judge_pending(store: Any, job_id: int) -> bool:
     """A live judge todo already covers ``job_id`` (``meta.judges.job`` —
     the run_quality pass's idempotency backlink)."""
     with store.pool.connection() as conn:
-        row = todorows_data.live_todo_judging_job(conn, job_id=int(job_id))
+        if todocore_read.on_core("todo"):
+            row = todocore_tick.judging_job(todocore_read.reader(conn), int(job_id))
+        else:
+            row = todorows_data.live_todo_judging_job(conn, job_id=int(job_id))
     return row is not None
 
 
@@ -14504,6 +14842,8 @@ def _step_pin_stale(plan: _Plan, w: _Writer, res: PassResult, now: datetime) -> 
         )
         if w.dry_run:
             continue
+        if todocore_read.on_core("todo"):
+            raise RuntimeError("_step_pin_stale: alert writes are not on core")
         raise_alert(
             w.store,
             source=_PIN_STALE_SOURCE,
@@ -14530,6 +14870,11 @@ def _step_pin_stale(plan: _Plan, w: _Writer, res: PassResult, now: datetime) -> 
             subject_ref_id=n.id,
         )
     if w.dry_run:
+        return
+    if todocore_read.on_core("todo"):
+        # Alerts are not on core. Raising here would stop every pass, as
+        # this scan runs with nothing to resolve: skip it and say so.
+        res.notes.append("pin-stale alerts: not on core yet, resolution skipped")
         return
     resolved = resolve_stale_alerts(
         w.store, source=_PIN_STALE_SOURCE, live_fingerprints=live
@@ -15417,6 +15762,10 @@ def _release_test_holds(plan: _Plan, w: _Writer, res: PassResult) -> _Plan:
             held.remove(root)
             continue
         if not w.dry_run:
+            if todocore_read.on_core("todo") or todocore_read.on_core("gripe"):
+                raise RuntimeError(
+                    "_release_test_holds: carried gripe resolution is not on core yet"
+                )
             gid = land_slice._plan_gripe(w.store, f"plan:{root}")
             if gid is not None:
                 land_slice._resolve_gripe(

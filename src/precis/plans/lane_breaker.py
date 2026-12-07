@@ -52,6 +52,8 @@ from precis import settings as psettings
 from precis.jobrows.history import factory as jobrow_history
 from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
 from precis.todo import TERMINAL_TODO_STATUSES
+from precis.todocore import read as todocore_read
+from precis.todocore import tick as todocore_tick
 from precis.todorows import data as datarow
 
 log = logging.getLogger(__name__)
@@ -162,6 +164,10 @@ def release_note(breaker: dict[str, Any]) -> str:
 def _open_breaker_asks(store: Any) -> list[tuple[int, dict[str, Any]]]:
     """``(ask id, meta.breaker)`` of every breaker ask still open."""
     with store.pool.connection() as conn:
+        if todocore_read.on_core("todo"):
+            return todocore_tick.breaker_asks(
+                todocore_read.reader(conn), set(TERMINAL_TODO_STATUSES)
+            )
         rows = datarow.open_breaker_asks(
             conn, terminal_statuses=sorted(TERMINAL_TODO_STATUSES)
         )

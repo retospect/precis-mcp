@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING, Any
 from precis import settings
 from precis.plans import release
 from precis.todo import TERMINAL_TODO_STATUSES
+from precis.todocore import plan as todocore_plan
+from precis.todocore import read as todocore_read
 from precis.todorows import activity as todorows_activity
 from precis.todorows import data as todorows_data
 from precis.todorows import locks as todorows_locks
@@ -114,8 +116,14 @@ class Ownership:
 def ownership(store: Store) -> Ownership:
     """Read active reservations and durable receipts together, across restarts."""
     with store.pool.connection() as conn:
-        rows = todorows_data.release_test_ownership(
-            conn, tests_key=TESTS_KEY, carried_key=CARRIED_KEY
+        rows = (
+            todocore_plan.release_test_ownership(
+                todocore_read.reader(conn), TESTS_KEY, CARRIED_KEY
+            )
+            if todocore_read.on_core("todo")
+            else todorows_data.release_test_ownership(
+                conn, tests_key=TESTS_KEY, carried_key=CARRIED_KEY
+            )
         )
     state = Ownership(False, set(), {})
     for rel, tests, receipt, status in rows:
@@ -152,8 +160,14 @@ def _gripes(
 ) -> list[tuple[int, str, datetime]]:
     """The latest report time prevents an old carry closing a fresh regression."""
     with store.pool.connection() as conn:
-        rows = todorows_activity.nightly_test_gripe_report_times(
-            conn, test_gripe_sql=TEST_GRIPE_SQL, root=root
+        rows = (
+            todocore_plan.nightly_test_gripe_report_times(
+                todocore_read.reader(conn), root
+            )
+            if todocore_read.on_core("gripe")
+            else todorows_activity.nightly_test_gripe_report_times(
+                conn, test_gripe_sql=TEST_GRIPE_SQL, root=root
+            )
         )
     return [(int(gid), sig, at) for gid, sig, at in rows]
 

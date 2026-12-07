@@ -68,6 +68,9 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from precis.errors import BadInput, NotFound
+from precis.todocore import comments as todocore_comments
+from precis.todocore import read as todocore_read
+from precis.todocore import status as todocore_status
 from precis.utils import handle_registry
 from precis.utils.slug_ref import resolve_live_slug_ref
 
@@ -141,6 +144,20 @@ def _not_before(
 def _answer(
     store: Store, args: dict[str, Any], *, todo_id: int, now: datetime
 ) -> GateVerdict:
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn:
+            content = todocore_read.reader(conn)
+            row = todocore_read.live(content, [todo_id], types=["todo"]).get(todo_id)
+            if row is None:
+                return _closed(f"answer: td{todo_id} not found")
+            if todocore_status.status(row) == "done":
+                return GateVerdict(True, f"td{todo_id} is STATUS:done")
+            pieces = todocore_comments.pieces(content, todo_id, _COMMENT_KIND)
+            if pieces and str(pieces[-1].text or "").lstrip().lower().startswith(
+                "answer:"
+            ):
+                return GateVerdict(True, f"td{todo_id} newest comment is an answer")
+        return _closed(f"waiting for an answer on td{todo_id}")
     ref = store.get_ref(kind="todo", id=todo_id)
     if ref is None:
         return _closed(f"answer: td{todo_id} not found")
@@ -379,6 +396,8 @@ def _drc_clean(
     raw = args.get("board")
     if not isinstance(raw, str) or not raw.strip():
         return _closed("drc-clean needs args.board (a pcb handle 'pb<id>' or slug)")
+    if todocore_read.on_core("todo"):
+        raise RuntimeError("drc-clean: PCB content reads are not on core yet")
     try:
         ref_id = resolve_board(store, raw)
     except (BadInput, NotFound) as e:

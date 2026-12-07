@@ -432,6 +432,7 @@ def test_loader_candidate_sample_is_seeded_and_includes_both_sides(
     monkeypatch.setattr(check, "_pages", lambda *a, **kw: iter([]))
     monkeypatch.setattr(check, "_sample", lambda *a, **kw: [])
     monkeypatch.setattr(plan, "live_roots", lambda c: [])
+    monkeypatch.setattr(jobapi, "runs", lambda *a, **kw: [])
 
     def candidates(conn: Any, **kw: Any) -> list[int]:
         return [1, 2, 3] if "content" not in kw else [3, 4, 5]

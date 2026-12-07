@@ -28,11 +28,12 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
+from datetime import datetime
 from typing import Any
 
 from mcp_dispatch_pg import Content, Record
 
-from precis.todocore import read, status, tags
+from precis.todocore import comments, read, status, tags
 
 ROOT_TAG = "plan-root"
 METADATA_KEYS = ("gate", "loop", "generate", "auto_close")
@@ -189,6 +190,120 @@ def members(
 def live_roots(content: Content) -> list[int]:
     """Live root ids, paged; replaces plan tag values, callers should take ids."""
     return sorted(r.id for r in _find(content, tags=[ROOT_TAG]))
+
+
+def root_candidates(content: Content) -> list[tuple[Any, ...]]:
+    """Live root markers and plan metadata, including terminal roots."""
+    return [
+        (row.id, read.meta(row), status.status_or_open(row), is_root(row))
+        for row in _find(content)
+        if is_root(row) or any(key in read.meta(row) for key in METADATA_KEYS)
+    ]
+
+
+def release_test_ownership(
+    content: Content, tests_key: str, carried_key: str
+) -> list[tuple[Any, ...]]:
+    """Release pass reservations and receipts, including closed passes."""
+    return [
+        (
+            read.value(row, "release"),
+            read.value(row, tests_key),
+            read.value(row, carried_key),
+            status.status(row),
+        )
+        for row in sorted(_find(content, tags=["release-pass"]), key=lambda row: row.id)
+        if isinstance(read.value(row, "release"), dict)
+        and read.value(row, "release").get("rN") is not None
+    ]
+
+
+def nightly_test_gripe_report_times(
+    content: Content, root: int | None
+) -> list[tuple[int, str, datetime]]:
+    """Nightly test reports, scoped to a plan's sole live gripe/todo source."""
+    source: int | None = None
+    if root is not None:
+        targets = [
+            edge.dst
+            for edge in content.links([root], types="related-to")
+            if edge.dst is not None
+        ]
+        live = [
+            row
+            for row in read.records(content, targets).values()
+            if row.retired_at is None and row.type in {"todo", "gripe"}
+        ]
+        if len(live) != 1 or live[0].type != "gripe":
+            return []
+        source = live[0].id
+    rows = []
+    offset = 0
+    while True:
+        page = content.find(types="gripe", limit=1000, offset=offset)
+        assert isinstance(page, list)
+        rows.extend(page)
+        if len(page) < 1000:
+            break
+        offset += 1000
+    found: list[tuple[int, str, datetime]] = []
+    for row in rows:
+        if source is not None and row.id != source:
+            continue
+        ci = read.value(row, "ci")
+        filed_by = read.value(row, "filed_by")
+        if not isinstance(ci, dict) or not isinstance(filed_by, dict):
+            continue
+        sig = ci.get("sig")
+        if (
+            filed_by.get("principal") != "worker:ci_watch"
+            or ci.get("wf") != "nightly"
+            or not isinstance(sig, str)
+            or not sig.startswith("ci:check.yml:tests/")
+            or "::" not in sig
+            or "hold:no-autoclose" in row.tags
+        ):
+            continue
+        seen = [
+            piece.created_at
+            for piece in comments.pieces(content, row.id, "gripe_comment")
+            if (piece.text or "").startswith("seen again:")
+        ]
+        found.append((row.id, sig, max([row.created_at, *seen])))
+    return found
+
+
+def first_related_live_gripe(content: Content, root: int) -> tuple[int] | None:
+    """The lowest live gripe id related from this plan root."""
+    targets = [
+        edge.dst
+        for edge in content.links([root], types="related-to")
+        if edge.dst is not None
+    ]
+    id = min(
+        (
+            row.id
+            for row in read.records(content, targets).values()
+            if row.type == "gripe" and row.retired_at is None
+        ),
+        default=None,
+    )
+    return (id,) if id is not None else None
+
+
+def descendants_with_root_status(
+    content: Content, root_ids: Iterable[int]
+) -> list[tuple[int, int, str]]:
+    """Todo descendants per root, including nested roots, through 25 edges."""
+    found: list[tuple[int, int, str]] = []
+    for root in root_ids:
+        rows = _walk(content, [root], down=True, depth=25, through="todo")
+        found.extend(
+            (row.id, root, status.status_or_open(row))
+            for row in rows.values()
+            if row.id != root and row.type == "todo"
+        )
+    return sorted(found, key=lambda item: item[0])
 
 
 def subtree(content: Content, root: int) -> list[tuple[Record, int]]:

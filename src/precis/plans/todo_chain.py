@@ -205,6 +205,16 @@ def source_updated_at(
     """The source todo's ``updated_at`` in :data:`_STAMP_FORMAT` — the
     revision a brief's carried read stamp is compared against
     (``"unknown"`` when the row carries none)."""
+    if todocore_read.on_core("todo"):
+        if conn is None:
+            with store.pool.connection() as own:
+                return source_updated_at(store, source_id, conn=own)
+        row = todocore_read.one(todocore_read.reader(conn), source_id)
+        return (
+            todocore_read.updated_at(row).astimezone(UTC).strftime(_STAMP_FORMAT)
+            if row is not None and row.type == "todo"
+            else "unknown"
+        )
     ref = (
         store.get_ref(kind="todo", id=source_id)
         if conn is None

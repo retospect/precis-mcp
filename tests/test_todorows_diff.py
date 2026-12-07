@@ -120,7 +120,135 @@ def test_plan_arguments_include_roots_and_sampled_todos() -> None:
     assert {
         a["ref_id"] for a in check.CHECKS["tree.nearest_plan_tag"].calls(inputs)
     } >= {10, 20, 11, 21}
-    assert len(check.PLAN) == 11
+    assert len(check.PLAN) == 13
+
+
+def test_tick_read_calls_keep_the_tick_arguments() -> None:
+    from precis.workers import release_test_fixes
+    from precis.workers.job_types import plan_dispatch
+
+    inputs = _inputs()
+    inputs.plan_ids = [10, 20]
+    assert check.CHECKS["queues.plan_root_candidates"].calls(inputs) == [{}]
+    assert check.CHECKS["tree.todo_descendants_with_root_status"].calls(inputs) == [
+        {"root_ids": [10, 20, 1, 2, 3, 4, *check.MISSING_IDS]}
+    ]
+    calls = check.CHECKS["body.records_with_target_files_and_pieces"].calls(inputs)
+    assert calls[0]["target_key"] == plan_dispatch._release.LAND_TARGET_KEY
+    assert calls[0]["branch_files_key"] == plan_dispatch._templates.BRANCH_FILES_KEY
+    assert calls[0]["body_kind"] == plan_dispatch.TODO_BODY_KIND
+    assert calls[0]["comment_kind"] == plan_dispatch._COMMENT_KIND
+    descendants = check.CHECKS["tree.tagged_todo_descendants_created_since"].calls(
+        inputs
+    )
+    assert {call["root_id"] for call in descendants} >= {10, 20, 1, 2}
+    assert all(call["tag_value"] == plan_dispatch.MINT_HOLD_TAG for call in descendants)
+    assert all(call["since"] == inputs.copied_at for call in descendants)
+    assert check.CHECKS["data.release_test_ownership"].calls(inputs) == [
+        {
+            "tests_key": release_test_fixes.TESTS_KEY,
+            "carried_key": release_test_fixes.CARRIED_KEY,
+        }
+    ]
+    reports = check.CHECKS["activity.nightly_test_gripe_report_times"].calls(inputs)
+    assert {call["root"] for call in reports} == {None, 10, 20, *check.MISSING_IDS}
+    assert all(
+        call["test_gripe_sql"] == release_test_fixes.TEST_GRIPE_SQL for call in reports
+    )
+    assert check.CHECKS["data.open_breaker_asks"].calls(inputs) == [
+        {"terminal_statuses": list(check.TODO_TERMINAL_STATUSES)}
+    ]
+    inputs.jobs = [30, 40]
+    assert {
+        call["job_id"]
+        for call in check.CHECKS["data.live_todo_judging_job"].calls(inputs)
+    } >= {30, 40}
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "queues.plan_root_candidates",
+        "tree.todo_descendants_with_root_status",
+        "body.records_with_target_files_and_pieces",
+        "tree.tagged_todo_descendants_created_since",
+        "data.live_todo_judging_job",
+        "data.release_test_ownership",
+        "activity.nightly_test_gripe_report_times",
+        "tree.first_related_live_gripe",
+        "data.open_breaker_asks",
+    ],
+)
+def test_tick_checks_call_old_reader_with_sampled_arguments(
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+) -> None:
+    module, function = name.split(".")
+    reader = check.CHECKS[name]
+    calls = reader.calls(_inputs())
+    assert calls
+
+    # _old captures the function, so inspect its actual SQL parameters on a
+    # cursor double rather than replacing the module attribute after capture.
+    class Connection:
+        def execute(self, query: str, args: Any = ()) -> Any:
+            assert "SELECT" in query
+            return SimpleNamespace(fetchall=lambda: [], fetchone=lambda: None)
+
+    for call in calls:
+        connection: Any = Connection()
+        assert reader.old(connection, call) in ([], None)
+
+
+def test_tick_piece_reasons_do_not_hide_unrelated_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from precis.todocore import read
+
+    row = SimpleNamespace(
+        id=1,
+        type="todo",
+        state={read.ATTEMPT_KEY: 2},
+        data={},
+        created_at=datetime(2026, 12, 1, tzinfo=UTC),
+        edited_at=None,
+        retired_at=None,
+    )
+    content = SimpleNamespace(get=lambda ids, **kw: [row] if 1 in ids else [])
+    monkeypatch.setattr(check, "_changed_on_core", lambda *a: None)
+    monkeypatch.setattr(
+        check, "_old_tag_rows", lambda *a: [(1, "OPEN", "attempt:2", False)]
+    )
+    monkeypatch.setattr(check, "_closed_gripes", lambda *a: set())
+    monkeypatch.setattr(check.comments, "pieces", lambda *a, **kw: [])
+    expected: Any = check.CHECKS["body.records_with_target_files_and_pieces"].expected
+    old = [(1, "main", ["attempt:2"], ["a.py"], 10, "todo_body", "File: a.py")]
+    new = [(1, "main", ["attempt:2"], ["a.py"], 0, "todo_body", "File: a.py")]
+    assert expected(_inputs(), {"ref_ids": [1]}, old, new, content, _Conn()) == (
+        "the copy assigned todo pieces document positions"
+    )
+    changed = [(1, "other", ["attempt:2"], ["a.py"], 0, "todo_body", "File: a.py")]
+    assert expected(_inputs(), {"ref_ids": [1]}, old, changed, content, _Conn()) is None
+
+
+def test_tick_piece_job_omission_must_explain_the_entire_difference(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    content = SimpleNamespace(get=lambda ids, **kw: [])
+    monkeypatch.setattr(check, "_changed_on_core", lambda *a: None)
+    monkeypatch.setattr(
+        check.identity, "kind_and_retired", lambda *a, **kw: ("job", None)
+    )
+    monkeypatch.setattr(check, "_old_tag_rows", lambda *a: [])
+    monkeypatch.setattr(check, "_closed_gripes", lambda *a: set())
+    monkeypatch.setattr(check.comments, "pieces", lambda *a, **kw: [])
+    expected: Any = check.CHECKS["body.records_with_target_files_and_pieces"].expected
+    old: list[tuple[Any, ...]] = [(2, None, [], None, None, None, None)]
+    assert (
+        expected(_inputs(), {"ref_ids": [2]}, old, [], content, _Conn())
+        == check.JOB_LEFT_OUT
+    )
+    assert expected(_inputs(), {"ref_ids": [2]}, old, [(3,)], content, _Conn()) is None
 
 
 def _args(*extra: str) -> list[str]:
@@ -257,7 +385,12 @@ def test_every_check_runs_both_sides_without_error(
 
     from precis.testing.content import ACTOR, register_type, registry_rows
 
-    for slug, code in (("todo", "td"), ("gripe", "gr")):
+    for slug, code in (
+        ("todo", "td"),
+        ("gripe", "gr"),
+        ("todo_comment", "tcm"),
+        ("gripe_comment", "gcm"),
+    ):
         if slug not in registry_rows(content_db):
             register_type(content_db, type=slug, code=code)
     api = Content(content_db, actor=ACTOR)

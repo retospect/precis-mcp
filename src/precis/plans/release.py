@@ -79,6 +79,7 @@ import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
+from precis import jobapi
 from precis.jobrows.history import factory as jobrow_history
 from precis.jobrows.live import factory as jobrow_live
 from precis.jobrows.live.factory import _LIVE_DEPLOY_JOB_SQL as _LIVE_DEPLOY_JOB_SQL
@@ -92,8 +93,11 @@ from precis.plans.gates import (
 )
 from precis.principal import worker_comment_meta
 from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
+from precis.todocore import comments as todocore_comments
 from precis.todocore import links as todocore_links
+from precis.todocore import plan as todocore_plan
 from precis.todocore import read as todocore_read
+from precis.todocore import write as todocore_write
 from precis.todorows import locks as lockrow
 from precis.todorows import tree as treerow
 from precis.utils import handle_registry
@@ -179,6 +183,11 @@ def parse_deployed(text: str) -> tuple[str, str, str] | None:
 def plan_root(store: Store, todo_id: int) -> int:
     """The id in ``todo_id``'s ``plan:<id>`` tag; a todo without one is its
     own root."""
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn:
+            return (
+                todocore_plan.plan_root(todocore_read.reader(conn), todo_id) or todo_id
+            )
     for tag in store.tags_for(todo_id):
         value = str(tag.value)
         if value.startswith("plan:") and value[5:].isdigit():
@@ -189,8 +198,16 @@ def plan_root(store: Store, todo_id: int) -> int:
 def release_of(store: Store, todo_id: int) -> dict[str, Any] | None:
     """The plan root's ``meta.release`` for a node of the plan, or ``None``
     before the cut has recorded one."""
-    ref = store.get_ref(kind="todo", id=plan_root(store, todo_id))
-    rel = (ref.meta or {}).get("release") if ref is not None else None
+    if todocore_read.on_core("todo"):
+        root = plan_root(store, todo_id)
+        with store.pool.connection() as conn:
+            row = todocore_read.live(
+                todocore_read.reader(conn), [root], types=["todo"]
+            ).get(root)
+        rel = todocore_read.value(row, "release") if row is not None else None
+    else:
+        ref = store.get_ref(kind="todo", id=plan_root(store, todo_id))
+        rel = (ref.meta or {}).get("release") if ref is not None else None
     if not isinstance(rel, dict) or not _RN_RE.match(str(rel.get("rN") or "")):
         return None
     return rel
@@ -577,6 +594,24 @@ def _follow_release(store: Store, root: int, rn: str, sha: str, rng: str) -> lis
 
 
 def _newest_answer(store: Store, todo_id: int) -> str | None:
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn:
+            pieces = todocore_comments.pieces(
+                todocore_read.reader(conn), todo_id, _COMMENT_KIND
+            )
+        newest_piece = next(
+            (
+                row
+                for row in reversed(pieces)
+                if str(row.text or "").lstrip().lower().startswith("answer:")
+            ),
+            None,
+        )
+        return (
+            str(newest_piece.text).lstrip()[len("answer:") :].strip()
+            if newest_piece is not None
+            else None
+        )
     comments = [
         c
         for c in store.chunks.list_chunks_for_ref(todo_id)
@@ -839,6 +874,12 @@ def _blocks_release_deploy(store: Store, blocks: object) -> bool:
     parsed = handle_registry.parse(blocks)
     if parsed is None or parsed[0] != "todo" or parsed[1]:
         return False
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn:
+            row = todocore_read.live(
+                todocore_read.reader(conn), [parsed[2]], types=["todo"]
+            ).get(parsed[2])
+        return row is not None and todocore_read.value(row, "op") == "release_deploy"
     ref = store.get_ref(kind="todo", id=parsed[2])
     return ref is not None and (ref.meta or {}).get("op") == "release_deploy"
 
@@ -922,9 +963,19 @@ def _resurface_approval_ask(
     already carries the tag (minted while disarmed) is left alone and
     returns ``""``; a re-tag after an operator stripped it posts no
     second comment (the ``needs a human:`` line is the mark)."""
-    if store.has_tag(approval_id, "OPEN", "ask-user"):
-        return ""
-    store.add_tag(approval_id, Tag.open("ask-user"), set_by="system")
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn:
+            approval_row = todocore_read.live(
+                todocore_read.reader(conn), [approval_id], types=["todo"]
+            ).get(approval_id)
+        if approval_row is not None and "ask-user" in approval_row.tags:
+            return ""
+        with store.pool.connection() as conn, conn.transaction():
+            todocore_read.reader(conn).tag(approval_id, add=["ask-user"])
+    else:
+        if store.has_tag(approval_id, "OPEN", "ask-user"):
+            return ""
+        store.add_tag(approval_id, Tag.open("ask-user"), set_by="system")
     rel = release_of(store, approval_id) or {}
     rn = str(rel.get("rN") or "r?")
     sha12 = str(rel.get("sha") or "")[:LANDED_SHA_LEN] or "unrecorded"
@@ -950,6 +1001,20 @@ def _resurface_approval_ask(
         f"{ROUND_KEY} {rtext}; surfaced {_stamp(now or datetime.now(UTC))}. "
         f"Answer 'deploy {rn}' or 'hold'."
     )
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn:
+            marked = any(
+                str(piece.text or "").startswith("needs a human:")
+                for piece in todocore_comments.pieces(
+                    todocore_read.reader(conn), approval_id, _COMMENT_KIND
+                )
+            )
+        if not marked:
+            with store.pool.connection() as conn, conn.transaction():
+                todocore_write.append_comment(
+                    todocore_read.reader(conn), approval_id, text
+                )
+        return f"re-tagged td{approval_id} ask-user: {why}"
     existing = list(store.chunks.list_chunks_for_ref(approval_id))
     marked = any(
         c.chunk_kind == _COMMENT_KIND and str(c.text or "").startswith("needs a human:")
@@ -976,8 +1041,15 @@ def _auto_answer_approval(
 ) -> tuple[bool, str]:
     from precis import settings
 
-    ref = store.get_ref(kind="todo", id=approval_id)
-    ask = (ref.meta or {}).get("ask") if ref is not None else None
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn:
+            row = todocore_read.live(
+                todocore_read.reader(conn), [approval_id], types=["todo"]
+            ).get(approval_id)
+        ask = todocore_read.value(row, "ask") if row is not None else None
+    else:
+        ref = store.get_ref(kind="todo", id=approval_id)
+        ask = (ref.meta or {}).get("ask") if ref is not None else None
     rel = release_of(store, approval_id)
     rn = str(rel["rN"]) if rel is not None else ""
     if (
@@ -1030,6 +1102,12 @@ def _auto_answer_approval(
         f"round record r{rec.get('n')} {rec.get('state')}; "
         f"answered {_stamp(now or datetime.now(UTC))})"
     )
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn, conn.transaction():
+            todocore_write.append_comment(todocore_read.reader(conn), approval_id, text)
+        with store.pool.connection() as conn, conn.transaction():
+            todocore_read.reader(conn).tag(approval_id, remove=["ask-user"])
+        return True, f"auto-answered td{approval_id}: deploy {rn} at {sha12}"
     existing = list(store.chunks.list_chunks_for_ref(approval_id))
     ord_ = max((int(c.ord) for c in existing), default=0) + 1
     store.chunks.insert_chunks(
@@ -1203,6 +1281,13 @@ def ci_rerun_fired(store: Store, run_id: str) -> bool:
     (gr588028) outlives a job's active window, which ``mint_job_once``'s
     idem dedupe alone only covers."""
     with store.pool.connection() as conn:
+        if todocore_read.on_core("todo") or jobapi.on_run():
+            return any(
+                row.n
+                for row in jobapi.count(
+                    conn, jobapi.Where(idem_key=f"ci_rerun:{run_id}")
+                )
+            )
         row = jobrow_history.ci_rerun_fired(conn, idem_key=f"ci_rerun:{run_id}")
     return row is not None
 

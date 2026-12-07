@@ -38,10 +38,12 @@ from mcp_dispatch_pg import Content, Record
 from psycopg import Connection, sql
 
 from precis import jobapi
-from precis.todocore import links, plan, read, tags
+from precis.errors import PrecisError
+from precis.todocore import comments, links, plan, read, tags
 from precis.todocore import score as core_score
 from precis.todocore import status as core_status
-from precis.todorows import data, diff, identity, queues, status, tree
+from precis.todocore import tick as core_tick
+from precis.todorows import activity, body, data, diff, identity, queues, status, tree
 from precis.todorows import tags as old_tags
 from precis.utils import dispatch_score
 from precis.workers.job_types import plan_dispatch as plan_tick
@@ -51,6 +53,19 @@ GRIPE_TERMINAL = ("STATUS:done", "STATUS:wontfix")
 MISSING_IDS = (0, 2**62)
 BATCH = 200
 EXAMPLES = 5
+#: What a compared call may raise and still be reported, not raised: the
+#: database, the product's own errors and Python's ordinary failures.
+CALL_ERRORS: tuple[type[BaseException], ...] = (
+    psycopg.Error,
+    PrecisError,
+    ArithmeticError,
+    LookupError,
+    ValueError,
+    TypeError,
+    AttributeError,
+    RuntimeError,
+    AssertionError,
+)
 
 
 @dataclass
@@ -71,6 +86,7 @@ class Inputs:
     load_candidates: list[int] = field(default_factory=list)
     load_old_candidates: list[int] = field(default_factory=list)
     load_core_candidates: list[int] = field(default_factory=list)
+    jobs: list[int] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
     def every(self) -> list[int]:
@@ -215,6 +231,7 @@ def sample(
             inputs.claims.setdefault(t.record, []).append(t.name)
     inputs.plan_ids = plan.live_roots(content)
     if conn is not None:
+        inputs.jobs = [run.id for run in jobapi.runs(conn, jobapi.Where(), limit=100)]
         with patch.object(read, "on_core", return_value=False):
             old_candidates = plan_tick._candidate_roots(conn)
         with patch.object(read, "on_core", return_value=True):
@@ -327,7 +344,7 @@ def compare(
                 outcome.largest_subtree = max(
                     outcome.largest_subtree, max(sizes, default=0)
                 )
-        except Exception as error:  # a failed call is reported, not raised
+        except CALL_ERRORS as error:  # a failed call is reported, not raised
             outcome.errors += 1
             if len(outcome.error_examples) < EXAMPLES:
                 outcome.error_examples.append(
@@ -1869,6 +1886,18 @@ def _plan_answer(
         return sorted((f"plan:{id}",) for id in plan.live_roots(content))
     if name == "queues.plan_metadata_candidates":
         return plan.metadata_candidates(content, outside=TODO_TERMINAL_STATUSES)
+    if name == "queues.plan_root_candidates":
+        candidates = plan.root_candidates(content)
+        if legacy is not None:
+            return sorted(
+                (id, meta, status, f"plan:{id}" in legacy.get(id, []))
+                for id, meta, status, _ in candidates
+                if f"plan:{id}" in legacy.get(id, [])
+                or any(key in meta for key in plan.METADATA_KEYS)
+            )
+        return sorted(candidates)
+    if name == "tree.todo_descendants_with_root_status":
+        return plan.descendants_with_root_status(content, call["root_ids"])
     if name == "tree.live_plan_nodes":
         return sorted((root, r.id) for root in call["root_ids"] for r in members(root))
     if name in ("tree.live_plan_ask", "tree.live_todos_with_plan_tag"):
@@ -2031,7 +2060,7 @@ def _plan_reasons(name: str) -> Reason:
         if name == "queues.live_plan_tag_values":
             ids.update(legacy)
             ids.update(plan.live_roots(content))
-        if name == "queues.plan_metadata_candidates":
+        if name in ("queues.plan_metadata_candidates", "queues.plan_root_candidates"):
             ids.update(int(row[0]) for result in (old, new) for row in result)
         chains: dict[int, list[Record]] = {}
         ordered = sorted(ids)
@@ -2111,6 +2140,14 @@ def _old_plan_targets(conn: Connection[Any], call: Call) -> list[tuple[Any, ...]
 
 
 PLAN = (
+    _plan_check(
+        "queues.plan_root_candidates", lambda i: [{}], queues.plan_root_candidates
+    ),
+    _plan_check(
+        "tree.todo_descendants_with_root_status",
+        _plan_batches,
+        tree.todo_descendants_with_root_status,
+    ),
     _plan_check("tree.live_plan_nodes", _plan_batches, tree.live_plan_nodes),
     _plan_check(
         "tree.live_plan_targets_and_builds",
@@ -2410,7 +2447,13 @@ def _load_old(conn: Connection[Any], call: Call) -> dict[int, Any]:
             # Keep this projection independent of the loader's adapter: a
             # missing column-backed key there must remain a real difference.
             meta = jobapi.run_meta(run)
-            for key, value in (("lane", run.share_key), ("error", run.error)):
+            for key, value in (
+                (
+                    "lane",
+                    (run.data or {}).get("lane") if native_runs else run.share_key,
+                ),
+                ("error", run.error),
+            ):
                 if value is not None:
                     meta[key] = value
             if run.finished_at is not None:
@@ -2642,6 +2685,197 @@ def _load_reasons(
 CHECKS["plan_dispatch.load"] = Check(
     "plan_dispatch.load", _load_calls, _load_old, _load_new, _load_reasons
 )
+
+
+def _tick_read_reasons(name: str) -> Reason:
+    """Explain tick projections using the same copy reasons as other reads."""
+
+    def expected(
+        inputs: Inputs,
+        call: Call,
+        old: Any,
+        new: Any,
+        content: Content,
+        conn: Connection[Any],
+    ) -> str | None:
+        ids = set(call.get("ref_ids", []))
+        if "root_id" in call:
+            ids.add(call["root_id"])
+        if name == "data.live_todo_judging_job":
+            ids.update(
+                row.id
+                for row in plan._find(content)
+                if isinstance(read.value(row, "judges"), dict)
+                and str(read.value(row, "judges").get("job")) == str(call["job_id"])
+            )
+        elif name == "data.release_test_ownership":
+            ids.update(row.id for row in plan._find(content, tags=["release-pass"]))
+        elif name == "tree.first_related_live_gripe":
+            ids.update(int(result[0]) for result in (old, new) if result is not None)
+        else:
+            ids.update(int(row[0]) for result in (old, new) for row in result)
+        scoped = {"ref_ids": sorted(ids)}
+        reason = _changed_on_core(inputs, scoped, old, new, content, conn)
+        if reason:
+            return reason
+        rows = read.records(content, sorted(ids))
+        if any(
+            stamp is not None and stamp > inputs.copied_at
+            for row in rows.values()
+            for stamp in (row.created_at, row.edited_at, row.retired_at)
+        ):
+            return "a todo changed on core after the copy"
+        if name == "tree.tagged_todo_descendants_created_since":
+            return _tags_differ(lambda value: value == call["tag_value"])(
+                inputs, scoped, old, new, content, conn
+            )
+        if name == "activity.nightly_test_gripe_report_times":
+            return _tags_differ(lambda value: value == "hold:no-autoclose")(
+                inputs, scoped, old, new, content, conn
+            )
+        if name == "data.release_test_ownership":
+            return _either(
+                _several_statuses, _tags_differ(lambda t: t == "release-pass")
+            )(inputs, scoped, old, new, content, conn)
+        if name != "body.records_with_target_files_and_pieces":
+            return None
+        missing_jobs = {
+            id
+            for id in ids - rows.keys()
+            if (identity.kind_and_retired(conn, ref_id=id) or (None,))[0] == "job"
+        }
+        if missing_jobs and _normal(
+            [row for row in old if row[0] not in missing_jobs]
+        ) == _normal(new):
+            return JOB_LEFT_OUT
+        old_tags = _old_tag_rows(conn, sorted(ids))
+        closed = _closed_gripes(conn, sorted(ids))
+        reasons = set()
+        adapted = []
+        for row in old:
+            id, target, retry, files, pos, kind, text = row
+            kept = []
+            for value in retry:
+                why = _why_only_old(id, value, old_tags, closed)
+                if why and value.startswith("attempt:"):
+                    reasons.add(why)
+                else:
+                    kept.append(value)
+            current = rows.get(id)
+            attempt = None if current is None else read.attempt(current)
+            if attempt is not None:
+                kept.append(f"attempt:{attempt}")
+            adapted.append((id, target, kept, files, pos, kind, text))
+        if reasons and _normal(adapted) == _normal(new):
+            return "; ".join(sorted(reasons))
+
+        def without_position(result: Any) -> Any:
+            return _normal([tuple(row[:4]) + tuple(row[5:]) for row in result])
+
+        if without_position(adapted) == without_position(new):
+            return "the copy assigned todo pieces document positions"
+        for id in ids:
+            if any(
+                stamp is not None and stamp > inputs.copied_at
+                for piece in comments.pieces(content, id, "todo_comment", retired=True)
+                for stamp in (piece.created_at, piece.edited_at, piece.retired_at)
+            ):
+                return "a todo comment changed on core after the copy"
+        return None
+
+    return expected
+
+
+RELEASE_TESTS_KEY = "release_test_failures"
+RELEASE_TESTS_CARRIED_KEY = "release_tests_carried"
+NIGHTLY_TEST_GRIPE_SQL = """
+    r.meta->'filed_by'->>'principal' = 'worker:ci_watch'
+    AND r.meta->'ci'->>'wf' = 'nightly'
+    AND starts_with(r.meta->'ci'->>'sig', 'ci:check.yml:tests/')
+    AND strpos(r.meta->'ci'->>'sig', '::') > 0
+"""
+
+
+TICK_READS = (
+    Check(
+        "tree.first_related_live_gripe",
+        lambda i: [{"root_id": id} for id in dict.fromkeys(i.plan_ids + i.every())],
+        _old(tree.first_related_live_gripe),
+        lambda c, a: plan.first_related_live_gripe(c, a["root_id"]),
+        _tick_read_reasons("tree.first_related_live_gripe"),
+    ),
+    Check(
+        "data.open_breaker_asks",
+        lambda i: [{"terminal_statuses": list(TODO_TERMINAL_STATUSES)}],
+        _sorted_old(data.open_breaker_asks),
+        lambda c, a: sorted(core_tick.breaker_asks(c, set(a["terminal_statuses"]))),
+        _tick_read_reasons("data.open_breaker_asks"),
+    ),
+    Check(
+        "data.release_test_ownership",
+        lambda i: [
+            {
+                "tests_key": RELEASE_TESTS_KEY,
+                "carried_key": RELEASE_TESTS_CARRIED_KEY,
+            }
+        ],
+        _old(data.release_test_ownership),
+        lambda c, a: plan.release_test_ownership(c, a["tests_key"], a["carried_key"]),
+        _tick_read_reasons("data.release_test_ownership"),
+    ),
+    Check(
+        "activity.nightly_test_gripe_report_times",
+        lambda i: [
+            {"root": root, "test_gripe_sql": NIGHTLY_TEST_GRIPE_SQL}
+            for root in [None, *i.plan_ids[:5], *MISSING_IDS]
+        ],
+        _sorted_old(activity.nightly_test_gripe_report_times),
+        lambda c, a: sorted(plan.nightly_test_gripe_report_times(c, a["root"])),
+        _tick_read_reasons("activity.nightly_test_gripe_report_times"),
+    ),
+    Check(
+        "body.records_with_target_files_and_pieces",
+        lambda i: [
+            {
+                **call,
+                "target_key": plan_tick._release.LAND_TARGET_KEY,
+                "branch_files_key": plan_tick._templates.BRANCH_FILES_KEY,
+                "body_kind": plan_tick.TODO_BODY_KIND,
+                "comment_kind": plan_tick._COMMENT_KIND,
+            }
+            for call in _plain_batches(i)
+        ],
+        _old(body.records_with_target_files_and_pieces),
+        lambda c, a: core_tick.overlap_inputs(
+            c, a["ref_ids"], **{k: v for k, v in a.items() if k != "ref_ids"}
+        ),
+        _tick_read_reasons("body.records_with_target_files_and_pieces"),
+    ),
+    Check(
+        "tree.tagged_todo_descendants_created_since",
+        lambda i: [
+            {
+                "root_id": id,
+                "since": i.copied_at,
+                "tag_value": plan_tick.MINT_HOLD_TAG,
+            }
+            for id in dict.fromkeys(i.plan_ids + i.open_todos[:5] + list(MISSING_IDS))
+        ],
+        _old(tree.tagged_todo_descendants_created_since),
+        lambda c, a: core_tick.tagged_descendants_created_since(
+            c, a["root_id"], a["since"], a["tag_value"]
+        ),
+        _tick_read_reasons("tree.tagged_todo_descendants_created_since"),
+    ),
+    Check(
+        "data.live_todo_judging_job",
+        lambda i: [{"job_id": id} for id in dict.fromkeys(i.jobs + i.every())],
+        _old(data.live_todo_judging_job),
+        lambda c, a: core_tick.judging_job(c, a["job_id"]),
+        _tick_read_reasons("data.live_todo_judging_job"),
+    ),
+)
+CHECKS.update((c.name, c) for c in TICK_READS)
 
 
 # ── the command ───────────────────────────────────────────────────────────

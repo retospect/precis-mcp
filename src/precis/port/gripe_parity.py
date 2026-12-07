@@ -248,7 +248,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         inputs = sample(content, copied_at=args.copied_at, seed=args.seed)
         for item in CHECKS:
             outcomes.append(check.compare(item, conn, content, inputs))
-    except Exception as error:
+    except check.CALL_ERRORS as error:
         outcome = check.Outcome("failed call", calls=1, errors=1)
         outcome.error_examples.append(f"{type(error).__name__}: {error}")
         outcomes.append(outcome)
