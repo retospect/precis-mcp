@@ -33,7 +33,7 @@ from mcp_dispatch_pg import Content, Record
 from psycopg import Connection, sql
 
 from precis import jobapi
-from precis.todocore import links, read, tags
+from precis.todocore import links, plan, read, tags
 from precis.todocore import status as core_status
 from precis.todorows import data, diff, identity, queues, status, tree
 from precis.todorows import tags as old_tags
@@ -57,6 +57,9 @@ class Inputs:
     quests: list[int] = field(default_factory=list)
     memories: list[int] = field(default_factory=list)
     claims: dict[int, list[str]] = field(default_factory=dict)
+    plan_ids: list[int] = field(default_factory=list)
+    plan_members: list[int] = field(default_factory=list)
+    largest_plan_subtree: int = 0
     notes: list[str] = field(default_factory=list)
 
     def every(self) -> list[int]:
@@ -69,6 +72,8 @@ class Inputs:
                 + self.closed_gripes
                 + self.quests
                 + self.memories
+                + self.plan_ids
+                + self.plan_members
                 + list(MISSING_IDS)
             )
         )
@@ -119,6 +124,7 @@ class Outcome:
     unexpected_examples: list[str] = field(default_factory=list)
     errors: int = 0
     error_examples: list[str] = field(default_factory=list)
+    largest_subtree: int = 0
 
     @property
     def clean(self) -> bool:
@@ -184,6 +190,21 @@ def sample(content: Content, *, copied_at: datetime, seed: int) -> Inputs:
     for ids in inputs.batches():
         for t in content.tags(ids, namespaces=tags.CLAIM_NAMESPACE):
             inputs.claims.setdefault(t.record, []).append(t.name)
+    inputs.plan_ids = plan.live_roots(content)
+    for root in inputs.plan_ids:
+        # Count the complete walk, before nested roots are cut.
+        def observe(size: int) -> None:
+            inputs.largest_plan_subtree = max(inputs.largest_plan_subtree, size)
+
+        try:
+            rows = plan.members(content, root, observe=observe)
+        except ValueError as error:
+            inputs.notes.append(f"plan subtree not sampled: {error}")
+            continue
+        if rows:
+            inputs.plan_members.extend(
+                r.id for r in rng.sample(rows, min(5, len(rows)))
+            )
     return inputs
 
 
@@ -251,7 +272,11 @@ def compare(
         try:
             with conn.transaction():
                 old = _normal(check.old(conn, call))
-                new = _normal(check.new(content, call))
+                with plan.measure_subtrees() as sizes:
+                    new = _normal(check.new(content, call))
+                outcome.largest_subtree = max(
+                    outcome.largest_subtree, max(sizes, default=0)
+                )
         except Exception as error:  # a failed call is reported, not raised
             outcome.errors += 1
             if len(outcome.error_examples) < EXAMPLES:
@@ -289,6 +314,9 @@ def report(
         f"terminal todos, {len(inputs.open_gripes)} open gripes, "
         f"{len(inputs.closed_gripes)} closed gripes, {len(inputs.quests)} quests, "
         f"{len(inputs.memories)} memories, {len(MISSING_IDS)} missing ids.",
+        f"Plans: {len(inputs.plan_ids)} live roots; largest walked subtree "
+        f"{inputs.largest_plan_subtree} records (before nested-root cuts; "
+        "tree refuses more than 10,000).",
     ]
     lines += [f"Note: {note}" for note in inputs.notes]
     lines += [
@@ -301,6 +329,12 @@ def report(
             f"| `{o.name}` | {o.calls} | {o.equal} | {sum(o.expected.values())} "
             f"| {o.unexpected} | {o.errors} |"
         )
+    for o in outcomes:
+        if o.largest_subtree:
+            lines.append(
+                f"Largest subtree walked by `{o.name}`: {o.largest_subtree} records "
+                "before nested-root cuts (limit 10,000)."
+            )
     for o in outcomes:
         if o.clean and not o.expected:
             continue
@@ -1667,6 +1701,337 @@ BLOCKERS_OF = (
 )
 
 CHECKS.update((c.name, c) for c in BLOCKERS_OF)
+
+
+# ── PLAN: phase 2 roots; phase 3 plan_members and ancestors ───────────────
+
+#: Literal arguments of the factory callers, pinned in test_todorows_diff.
+PLAN_BUILD_OPS = ("run_slice", "land_slice")
+PLAN_BUILD_TASK_CLASS = "code"
+PLAN_SOURCE_TODO_KEY = "source_todo"
+PLAN_TERMINAL_STATUSES = ("done", "won't-do")
+PLAN_MAX_DEPTH = 20
+PRELAND_REVIEW_KEY = "preland_review"
+
+
+def _open_metadata_candidates(conn: Connection[Any]) -> list[tuple[Any, ...]]:
+    """The old candidates its caller keeps: those whose old STATUS is not terminal."""
+    rows = queues.plan_metadata_candidates(conn)
+    open_ids = {
+        int(r[0])
+        for r in queues.nonterminal_todo_ids(
+            conn,
+            ref_ids=[int(r[0]) for r in rows],
+            terminal_statuses=list(TODO_TERMINAL_STATUSES),
+        )
+    }
+    return [r for r in rows if int(r[0]) in open_ids]
+
+
+def _plan_batches(inputs: Inputs) -> list[Call]:
+    ids = list(
+        dict.fromkeys(
+            inputs.plan_ids
+            + inputs.open_todos[:5]
+            + inputs.terminal_todos[:5]
+            + list(MISSING_IDS)
+        )
+    )
+    return [{"root_ids": ids[i : i + BATCH]} for i in range(0, len(ids), BATCH)]
+
+
+def _plan_tags(inputs: Inputs, *, ask: bool = False) -> list[Call]:
+    return [
+        {
+            "plan_tag": f"plan:{id}",
+            **({"terminal_statuses": list(TODO_TERMINAL_STATUSES)} if ask else {}),
+        }
+        for id in dict.fromkeys(inputs.plan_ids + list(MISSING_IDS))
+    ]
+
+
+def _plan_answer(
+    name: str,
+    content: Content,
+    call: Call,
+    legacy: dict[int, list[str]] | None = None,
+) -> Any:
+    """The core adapter, also replayable with old membership as a counterfactual.
+
+    The replay changes membership only: row fields, statuses and links still
+    come from core. Equality with the actual old result prevents a membership
+    reason from hiding an unrelated field or predicate difference.
+    """
+
+    def members(root: int) -> list[Record]:
+        if legacy is None:
+            return plan.members(content, root)
+        return list(
+            read.live(
+                content,
+                [id for id, values in legacy.items() if f"plan:{root}" in values],
+                types=["todo"],
+            ).values()
+        )
+
+    if name == "queues.live_plan_tag_values":
+        if legacy is not None:
+            return sorted({(t,) for values in legacy.values() for t in values})
+        return sorted((f"plan:{id}",) for id in plan.live_roots(content))
+    if name == "queues.plan_metadata_candidates":
+        return plan.metadata_candidates(content, outside=TODO_TERMINAL_STATUSES)
+    if name == "tree.live_plan_nodes":
+        return sorted((root, r.id) for root in call["root_ids"] for r in members(root))
+    if name in ("tree.live_plan_ask", "tree.live_todos_with_plan_tag"):
+        root = int(call["plan_tag"][len("plan:") :])
+        rows = members(root)
+        if name == "tree.live_plan_ask":
+            return (1,) if plan.ask(rows, call["terminal_statuses"]) else None
+        return sorted((r.id, read.meta(r), core_status.status(r)) for r in rows)
+    if name == "tree.live_plan_targets_and_builds":
+        membership = (
+            None
+            if legacy is None
+            else {
+                id: members(id)
+                for id, values in legacy.items()
+                if f"plan:{id}" in values
+            }
+        )
+        return plan.targets_and_builds(content, **call, membership=membership)
+    if name == "tree.nearest_plan_tag":
+        if legacy is not None:
+            chain = plan.ancestors(content, [call["ref_id"]], depth=call["max_depth"])
+            return next(
+                ((legacy[r.id][0],) for r in chain[call["ref_id"]] if legacy.get(r.id)),
+                None,
+            )
+        nearest = plan.plan_root(content, call["ref_id"])
+        return None if nearest is None else (f"plan:{nearest}",)
+    if name == "tree.todo_ancestors_with_plan_markers":
+        markers = plan.ancestor_markers(content, call["ref_id"])
+        if legacy is not None:
+            return [
+                (id, meta, status, f"plan:{id}" in legacy.get(id, []))
+                for id, meta, status, _ in markers
+            ]
+        return markers
+    if name == "tree.nearest_ancestor_repo_tags":
+        return plan.repo_tags(content, call["ref_ids"])
+    if name == "tree.todos_under_rescue":
+        return plan.under_rescue(content, call["ref_ids"], call["preland_review_key"])
+    if name == "tree.ancestor_ids_of":
+        return sorted(
+            {
+                (r.id,)
+                for chain in plan.ancestors(content, call["ref_ids"]).values()
+                for r in chain
+            }
+        )
+    raise ValueError(f"No plan adapter for {name}")
+
+
+def _plan_change_reasons(
+    legacy: dict[int, list[str]],
+    chains: dict[int, list[Record]],
+) -> set[str]:
+    reasons = set()
+    for id, chain in chains.items():
+        if not chain or chain[0].type != "todo":
+            continue
+        roots = [r.id for r in chain if plan.is_root(r)]
+        nearest = roots[0] if roots else None
+        values = legacy.get(id, [])
+        for value in values:
+            suffix = value[len("plan:") :]
+            target = (
+                int(suffix)
+                if suffix.isdecimal() and str(int(suffix)) == suffix
+                else None
+            )
+            if target not in roots:
+                reasons.add(
+                    "old plan tag names no ancestor core plan root (verdict, non-root or non-ancestor)"
+                )
+            elif target != nearest:
+                reasons.add("a nearer nested plan root now owns the todo")
+        if nearest is not None and not values:
+            reasons.add("a todo without an old plan tag now belongs by tree position")
+    return reasons
+
+
+def _plan_reasons(name: str) -> Reason:
+    def expected(
+        inputs: Inputs,
+        call: Call,
+        old: Any,
+        new: Any,
+        content: Content,
+        conn: Connection[Any],
+    ) -> str | None:
+        legacy: dict[int, list[str]] = {}
+        for id, value in diff.plan_taggings(conn):
+            values = legacy.setdefault(int(id), [])
+            if value is not None:
+                values.append(str(value))
+        # Scope reasons to this call, never to an unrelated changed plan.
+        ids = set(call.get("ref_ids", []))
+        if "ref_id" in call:
+            ids.add(call["ref_id"])
+        roots = set(call.get("root_ids", []))
+        if "plan_tag" in call:
+            roots.add(int(call["plan_tag"][len("plan:") :]))
+        if name == "tree.live_plan_targets_and_builds":
+            roots.update(plan.live_roots(content))
+            roots.update(id for id, values in legacy.items() if f"plan:{id}" in values)
+            ids.update(
+                e.dst
+                for e in content.links(sorted(roots), types="related-to")
+                if e.dst is not None
+            )
+            for result in (old, new):
+                for root, gripes, todos, builds in result:
+                    ids.add(root)
+                    ids.update(gripes)
+                    ids.update(todos)
+                    ids.update(builds or [])
+        for root in roots:
+            ids.add(root)
+            ids.update(id for id, values in legacy.items() if f"plan:{root}" in values)
+            ids.update(r.id for r in plan.members(content, root))
+        if name == "queues.live_plan_tag_values":
+            ids.update(legacy)
+            ids.update(plan.live_roots(content))
+        if name == "queues.plan_metadata_candidates":
+            ids.update(int(row[0]) for result in (old, new) for row in result)
+        chains: dict[int, list[Record]] = {}
+        ordered = sorted(ids)
+        for start in range(0, len(ordered), BATCH):
+            chains.update(plan.ancestors(content, ordered[start : start + BATCH]))
+        rows = {r.id: r for chain in chains.values() for r in chain}
+        rows.update(read.records(content, sorted(ids)))
+        if any(
+            moment is not None and moment > inputs.copied_at
+            for r in rows.values()
+            for moment in (r.created_at, r.edited_at, r.retired_at)
+        ):
+            return "a plan, member, target or ancestor changed on core after the copy"
+        replay = _normal(_plan_answer(name, content, call, legacy))
+        if replay == _normal(old):
+            reasons = _plan_change_reasons(legacy, chains)
+            if reasons:
+                return "; ".join(sorted(reasons))
+        neighbor_call = {"ref_ids": sorted(rows)}
+        reason = _several_statuses(inputs, neighbor_call, old, new, content, conn)
+        if reason:
+            return reason
+        # Old plain CTEs crossed retired records; core.tree stops at them.
+        old_anc = {int(r[0]) for r in tree.ancestor_ids_of(conn, ref_ids=sorted(ids))}
+        ends = read.records(content, sorted(old_anc | ids))
+        if any(
+            id not in ends or ends[id].retired_at is not None
+            for id in old_anc | (ids & legacy.keys())
+        ):
+            return "a retired or missing record stops the core tree walk"
+        if name == "tree.live_plan_ask":
+            return _tags_differ(lambda t: t.startswith("ask-user"))(
+                inputs, neighbor_call, old, new, content, conn
+            )
+        if name in ("tree.nearest_ancestor_repo_tags", "tree.todos_under_rescue"):
+            return _tags_differ(
+                lambda t: t.startswith(("repo:", "rescue:", "child-failed:"))
+            )(inputs, neighbor_call, old, new, content, conn)
+        return None
+
+    return expected
+
+
+def _plan_check(
+    name: str, calls: Callable[[Inputs], list[Call]], old: Callable[..., Any]
+) -> Check:
+    return Check(
+        name,
+        calls,
+        (
+            _old_plan_targets
+            if name == "tree.live_plan_targets_and_builds"
+            else _sorted_old(old)
+        )
+        if name
+        not in (
+            "tree.nearest_plan_tag",
+            "tree.live_plan_ask",
+            "tree.todo_ancestors_with_plan_markers",
+        )
+        else _old(old),
+        lambda c, a: _plan_answer(name, c, a),
+        _plan_reasons(name),
+    )
+
+
+def _old_plan_targets(conn: Connection[Any], call: Call) -> list[tuple[Any, ...]]:
+    # DISTINCT array_agg has no ORDER BY; compare the sets in stable order.
+    return [
+        (id, sorted(gripes), sorted(todos), builds)
+        for id, gripes, todos, builds in tree.live_plan_targets_and_builds(conn, **call)
+    ]
+
+
+PLAN = (
+    _plan_check("tree.live_plan_nodes", _plan_batches, tree.live_plan_nodes),
+    _plan_check(
+        "tree.live_plan_targets_and_builds",
+        lambda i: [
+            {
+                "build_ops": list(PLAN_BUILD_OPS),
+                "build_task_class": PLAN_BUILD_TASK_CLASS,
+                "terminal_todo_statuses": list(TODO_TERMINAL_STATUSES),
+                "source_todo_key": PLAN_SOURCE_TODO_KEY,
+                "terminal_statuses": list(PLAN_TERMINAL_STATUSES),
+            }
+        ],
+        tree.live_plan_targets_and_builds,
+    ),
+    _plan_check(
+        "tree.live_plan_ask", lambda i: _plan_tags(i, ask=True), tree.live_plan_ask
+    ),
+    _plan_check(
+        "tree.live_todos_with_plan_tag", _plan_tags, tree.live_todos_with_plan_tag
+    ),
+    _plan_check(
+        "queues.live_plan_tag_values", lambda i: [{}], queues.live_plan_tag_values
+    ),
+    _plan_check(
+        "queues.plan_metadata_candidates",
+        lambda i: [{}],
+        _open_metadata_candidates,
+    ),
+    _plan_check(
+        "tree.nearest_plan_tag",
+        lambda i: [{**a, "max_depth": PLAN_MAX_DEPTH} for a in _ids(i)],
+        tree.nearest_plan_tag,
+    ),
+    _plan_check(
+        "tree.todo_ancestors_with_plan_markers",
+        _ids,
+        tree.todo_ancestors_with_plan_markers,
+    ),
+    _plan_check(
+        "tree.nearest_ancestor_repo_tags",
+        _plain_batches,
+        tree.nearest_ancestor_repo_tags,
+    ),
+    _plan_check(
+        "tree.todos_under_rescue",
+        lambda i: [
+            {**a, "preland_review_key": PRELAND_REVIEW_KEY} for a in _plain_batches(i)
+        ],
+        tree.todos_under_rescue,
+    ),
+    _plan_check("tree.ancestor_ids_of", _plain_batches, tree.ancestor_ids_of),
+)
+
+CHECKS.update((c.name, c) for c in PLAN)
 
 
 # ── the command ───────────────────────────────────────────────────────────

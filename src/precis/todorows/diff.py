@@ -11,6 +11,25 @@ from typing import Any
 from psycopg import Connection, Cursor
 
 
+def plan_taggings(
+    conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int] | None = None
+) -> list[tuple[Any, ...]]:
+    """Live todo id and each old OPEN plan value; None for an untagged todo.
+
+    Include untagged records to explain membership acquired by tree position.
+    Expired tags are included, as in the old plan readers.
+    """
+    return conn.execute(
+        "SELECT r.ref_id, p.value FROM refs r LEFT JOIN ("
+        " SELECT rt.ref_id, t.value FROM ref_tags rt JOIN tags t USING (tag_id)"
+        " WHERE t.namespace = 'OPEN' AND starts_with(t.value, 'plan:')"
+        ") p ON p.ref_id = r.ref_id"
+        " WHERE r.kind = 'todo' AND r.retired_at IS NULL"
+        " AND (%s::bigint[] IS NULL OR r.ref_id = ANY(%s))",
+        (ref_ids, ref_ids),
+    ).fetchall()
+
+
 def open_and_flag_taggings(
     conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int]
 ) -> list[tuple[Any, ...]]:

@@ -68,6 +68,61 @@ def test_tags_of_literals_match_their_callers() -> None:
     assert check.NOBODY.startswith(guards.CLAIM_PREFIX)
 
 
+def test_plan_literals_match_their_callers() -> None:
+    import ast
+    import inspect
+
+    from precis.plans import logbook, templates, todo_chain
+    from precis.todocore import plan, read
+    from precis.workers import gripe_dispatch
+
+    assert check.PLAN_BUILD_OPS == gripe_dispatch._BUILD_OPS
+    assert check.PLAN_BUILD_TASK_CLASS == gripe_dispatch._BUILD_TASK_CLASS
+    assert check.PLAN_SOURCE_TODO_KEY == todo_chain.SOURCE_TODO_KEY
+    assert check.PLAN_TERMINAL_STATUSES == gripe_dispatch._TERMINAL_STATUSES
+    assert check.PRELAND_REVIEW_KEY == templates.PRELAND_REVIEW_KEY
+    # This caller passes an inline literal, not a module constant.
+    calls = [
+        node
+        for node in ast.walk(ast.parse(inspect.getsource(logbook)))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "nearest_plan_tag"
+    ]
+    assert len(calls) == 1
+    depths = [
+        ast.literal_eval(arg.value)
+        for arg in calls[0].keywords
+        if arg.arg == "max_depth"
+    ]
+    assert depths == [check.PLAN_MAX_DEPTH]
+    assert check.PLAN_ROOT == plan.ROOT_TAG
+    assert not set(plan.METADATA_KEYS) & read.STATE_KEYS.keys()
+
+
+def test_plan_arguments_include_roots_and_sampled_todos() -> None:
+    inputs = _inputs()
+    inputs.plan_ids = [10, 20]
+    inputs.plan_members = [11, 21]
+    assert check.CHECKS["tree.live_plan_nodes"].calls(inputs)[0]["root_ids"] == [
+        10,
+        20,
+        1,
+        2,
+        3,
+        4,
+        *check.MISSING_IDS,
+    ]
+    assert check.CHECKS["tree.live_plan_ask"].calls(inputs)[0] == {
+        "plan_tag": "plan:10",
+        "terminal_statuses": list(check.TODO_TERMINAL_STATUSES),
+    }
+    assert {
+        a["ref_id"] for a in check.CHECKS["tree.nearest_plan_tag"].calls(inputs)
+    } >= {10, 20, 11, 21}
+    assert len(check.PLAN) == 11
+
+
 def _args(*extra: str) -> list[str]:
     return [
         "identity.title",
@@ -201,8 +256,22 @@ def test_every_check_runs_both_sides_without_error(
         if slug not in registry_rows(content_db):
             register_type(content_db, type=slug, code=code)
     api = Content(content_db, actor=ACTOR)
-    link_type_put(content_db, slug="blocked-by")
-    root = api.put("todo", title="root", data={"schedule": {"cron": "* * * * *"}})
+    # An earlier test of the session may have committed it already.
+    if not content_db.execute(
+        "SELECT 1 FROM core.link_type WHERE slug = %s", ("blocked-by",)
+    ).fetchone():
+        link_type_put(content_db, slug="blocked-by")
+    # An earlier test of the session may have committed it already.
+    if not content_db.execute(
+        "SELECT 1 FROM core.link_type WHERE slug = %s", ("related-to",)
+    ).fetchone():
+        link_type_put(content_db, slug="related-to")
+    root = api.put(
+        "todo",
+        title="root",
+        tags=["plan-root"],
+        data={"schedule": {"cron": "* * * * *"}},
+    )
     leaf = api.put(
         "todo",
         title="leaf",
@@ -218,6 +287,15 @@ def test_every_check_runs_both_sides_without_error(
     )
     api.link(root.id, "blocked-by", blocker.id)
     api.link(leaf.id, "blocked-by", root.id)
+    subject = api.put("gripe", title="plan subject")
+    api.link(root.id, "related-to", subject.id)
+    nested = api.put("todo", title="nested root", parent=root.id, tags=["plan-root"])
+    nested_leaf = api.put(
+        "todo", title="nested member", parent=nested.id, data={"gate": None}
+    )
+    api.put(
+        "todo", title="untagged plan member", parent=root.id, data={"op": "run_slice"}
+    )
     api.state(leaf.id, "factory.last_parked_at", "2026-12-01T10:00:00+00:00")
     api.tag(leaf.id, add=["attempt:2", "route:builder"])
     api.tag(
@@ -229,6 +307,8 @@ def test_every_check_runs_both_sides_without_error(
         copied_at=datetime(2026, 12, 6, tzinfo=UTC),
         open_todos=[root.id, leaf.id],
         claims={leaf.id: ["claimed-by:w"]},
+        plan_ids=[root.id, nested.id],
+        plan_members=[leaf.id, nested_leaf.id],
     )
     for name, one in check.CHECKS.items():
         outcome = check.compare(one, content_db, api, inputs)
@@ -293,6 +373,180 @@ def test_resolved_dependent_difference_checks_the_actual_count_delta(
     )
     assert reason(*args, [], [(100, 2)], None, None) is None
     assert reason(*args, [(100, 1)], [(100, 3)], None, None) is None
+
+
+def _plan_api() -> Any:
+    """Small core tree for reason tests that run without PostgreSQL."""
+    from mcp_dispatch_pg import TreeHop
+
+    rows = {}
+    for id, parent, names in (
+        (10, None, ["plan-root"]),
+        (11, 10, []),
+        (20, 10, ["plan-root"]),
+        (21, 20, []),
+        (30, None, []),
+    ):
+        rows[id] = SimpleNamespace(
+            id=id,
+            parent=parent,
+            tags=names,
+            type="todo",
+            retired_at=None,
+            created_at=datetime(2026, 12, 1, tzinfo=UTC),
+            edited_at=None,
+        )
+
+    def tree(ids: Any, *, down: bool = False, depth: int = 1) -> Any:
+        asked = [ids] if isinstance(ids, int) else ids
+        hops = [TreeHop(id, 0, None) for id in asked if id in rows]
+        seen = {h.id for h in hops}
+        for level in range(1, depth + 1):
+            previous = [h.id for h in hops if h.depth == level - 1]
+            fresh = [
+                TreeHop(
+                    r.id,
+                    level,
+                    r.parent
+                    if down
+                    else next(id for id in previous if rows[id].parent == r.id),
+                )
+                for r in rows.values()
+                if r.id not in seen
+                and (
+                    r.parent in previous
+                    if down
+                    else any(rows[id].parent == r.id for id in previous)
+                )
+            ]
+            hops.extend(fresh)
+            seen.update(h.id for h in fresh)
+            if not fresh:
+                break
+        return hops
+
+    return SimpleNamespace(
+        get=lambda ids, **kw: [rows[id] for id in ids if id in rows],
+        tree=tree,
+        rows=rows,
+    )
+
+
+def test_plan_difference_reasons_replay_membership_and_reject_other_deltas(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api = _plan_api()
+    old_tags = [
+        (10, "plan:10"),
+        (11, None),
+        (20, "plan:10"),
+        (20, "plan:20"),
+        (21, "plan:10"),
+        (30, "plan:approved"),
+    ]
+    monkeypatch.setattr(check.diff, "plan_taggings", lambda *a, **k: old_tags)
+    monkeypatch.setattr(check.status, "status_pairs", lambda *a, **k: [])
+    monkeypatch.setattr(
+        check.tree, "ancestor_ids_of", lambda *a, **k: [(id,) for id in api.rows]
+    )
+    one = check.CHECKS["tree.live_plan_nodes"]
+    call = {"root_ids": [10, 20]}
+    old = [(10, 10), (10, 20), (10, 21), (20, 20)]
+    new = one.new(api, call)
+    assert new == [(10, 10), (10, 11), (20, 20), (20, 21)]
+    reason = one.expected(_inputs(), call, old, new, api, None)  # type: ignore[arg-type]
+    assert (
+        reason is not None
+        and "nearer nested" in reason
+        and "without an old plan tag" in reason
+    )
+    assert "verdict" not in reason  # An unrelated invalid tag is outside this call.
+    assert one.expected(_inputs(), call, old + [(10, 999)], new, api, None) is None  # type: ignore[arg-type]
+    # An unrelated edit is also outside the call and must not hide a bad delta.
+    api.rows[30].edited_at = datetime(2026, 12, 7, tzinfo=UTC)
+    assert one.expected(_inputs(), call, old + [(10, 999)], new, api, None) is None  # type: ignore[arg-type]
+
+
+def test_plan_difference_report_measures_subtree_before_nested_cut() -> None:
+    api = _plan_api()
+    one = check.Check(
+        "tree.live_plan_nodes",
+        lambda i: [{"root_ids": [10]}],
+        lambda c, a: [(10, 10), (10, 11)],
+        check.CHECKS["tree.live_plan_nodes"].new,
+    )
+    outcome = check.compare(one, _Conn(), api, _inputs())  # type: ignore[arg-type]
+    assert outcome.clean and outcome.equal == 1 and outcome.largest_subtree == 4
+    assert (
+        "Largest subtree walked by `tree.live_plan_nodes`: 4 records"
+        in check.report([outcome], _inputs(), 1)
+    )
+
+
+def test_plan_difference_names_changed_retired_and_missing_records(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api = _plan_api()
+    monkeypatch.setattr(check.diff, "plan_taggings", lambda *a, **k: [(30, None)])
+    monkeypatch.setattr(check.status, "status_pairs", lambda *a, **k: [])
+    monkeypatch.setattr(check.tree, "ancestor_ids_of", lambda *a, **k: [(30,)])
+    one = check.CHECKS["tree.ancestor_ids_of"]
+    args: Any = (_inputs(), {"ref_ids": [30]}, [(30,)], [], api, None)
+    api.tree = lambda *a, **k: []
+    api.rows[30].retired_at = datetime(2026, 12, 7, tzinfo=UTC)
+    assert "changed on core" in str(one.expected(*args))
+    api.rows[30].retired_at = datetime(2026, 12, 2, tzinfo=UTC)
+    assert "retired or missing" in str(one.expected(*args))
+    del api.rows[30]
+    assert "retired or missing" in str(one.expected(*args))
+
+
+def test_plan_difference_reasons_distinguish_invalid_tags_from_nearer_roots() -> None:
+    api = _plan_api()
+    chains = check.plan.ancestors(api, [10, 11, 20, 21, 30])
+    why = check._plan_change_reasons
+    assert (
+        why(
+            {10: ["plan:10"], 11: ["plan:10"], 20: ["plan:20"], 21: ["plan:20"]}, chains
+        )
+        == set()
+    )
+    for invalid in ("plan:approved", "plan:30", "plan:20", "plan:010"):
+        reasons = why({11: [invalid]}, {11: chains[11]})
+        assert len(reasons) == 1 and "no ancestor core plan root" in next(iter(reasons))
+    assert why({21: ["plan:10"]}, {21: chains[21]}) == {
+        "a nearer nested plan root now owns the todo"
+    }
+    assert why({}, {11: chains[11]}) == {
+        "a todo without an old plan tag now belongs by tree position"
+    }
+
+
+def test_plan_list_readers_page_and_preserve_null_key_presence() -> None:
+    from unittest.mock import Mock, call
+
+    from precis.todocore import plan
+
+    rows = [
+        SimpleNamespace(id=id, data={"gate": None}, state={}) for id in range(1, 1002)
+    ]
+    api: Any = SimpleNamespace(find=Mock(side_effect=[rows[:1000], rows[1000:]]))
+    assert plan.metadata_candidates(api, outside=("done", "won't-do")) == [
+        (r.id, {"gate": None}) for r in rows
+    ]
+    # Only the open set: the caller drops terminal todos anyway.
+    without = ["STATUS:done", "STATUS:won't-do"]
+    assert api.find.call_args_list == [
+        call(types="todo", limit=1000, offset=0, without=without),
+        call(types="todo", limit=1000, offset=1000, without=without),
+    ]
+    api.find.reset_mock(side_effect=True)
+    api.find.side_effect = [rows[:1000], rows[1000:]]
+    assert plan.live_roots(api) == list(range(1, 1002))
+    assert api.find.call_args_list == [
+        call(types="todo", limit=1000, offset=0, tags=["plan-root"]),
+        call(types="todo", limit=1000, offset=1000, tags=["plan-root"]),
+    ]
 
 
 def test_an_empty_tag_part_reads_as_unnamed() -> None:
