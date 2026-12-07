@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +25,16 @@ def test_data_of_literals_match_their_callers() -> None:
     assert check.WORKER_MINTABLE_KEY == guards.META_WORKER_MINTABLE
     assert check.DECOMPOSE_ATTEMPTED_KEY == claude_inproc._DECOMPOSE_ATTEMPTED_KEY
     assert set(check.ZERO_LLM_EXECUTORS) == ZERO_LLM_EXECUTORS
+
+
+def test_tags_of_literals_match_their_callers() -> None:
+    from precis.todo import guards
+    from precis.todocore import tags
+    from precis.workers import gripe_dispatch
+
+    assert check.ROUTE_BUILDER_TAG == gripe_dispatch.ROUTE_BUILDER_TAG
+    assert tags.CLAIM_NAMESPACE + ":" == guards.CLAIM_PREFIX
+    assert check.NOBODY.startswith(guards.CLAIM_PREFIX)
 
 
 def _args(*extra: str) -> list[str]:
@@ -102,7 +112,7 @@ def test_compare_counts_equal_expected_unexpected_and_failed_calls() -> None:
         return answers.get(call["ref_id"], (None, None))[1]
 
     def expected(
-        inputs: Any, call: check.Call, o: Any, n: Any, content: Any
+        inputs: Any, call: check.Call, o: Any, n: Any, content: Any, conn: Any
     ) -> str | None:
         return "known" if n == "b" else None
 
@@ -155,8 +165,9 @@ def test_every_check_runs_both_sides_without_error(
 
     from precis.testing.content import ACTOR, register_type, registry_rows
 
-    if "todo" not in registry_rows(content_db):
-        register_type(content_db, type="todo", code="td")
+    for slug, code in (("todo", "td"), ("gripe", "gr")):
+        if slug not in registry_rows(content_db):
+            register_type(content_db, type=slug, code=code)
     api = Content(content_db, actor=ACTOR)
     root = api.put("todo", title="root", data={"schedule": {"cron": "* * * * *"}})
     leaf = api.put(
@@ -167,8 +178,16 @@ def test_every_check_runs_both_sides_without_error(
         data={"executor": "ssh_node", "parked": {"why": "x"}, "budget_usd": 2},
     )
     api.state(leaf.id, "factory.last_parked_at", "2026-12-01T10:00:00+00:00")
+    api.tag(leaf.id, add=["attempt:2", "route:builder"])
+    api.tag(
+        leaf.id,
+        add=["claimed-by:w"],
+        expires_at=datetime.now(UTC) + timedelta(hours=1),
+    )
     inputs = check.Inputs(
-        copied_at=datetime(2026, 12, 6, tzinfo=UTC), open_todos=[root.id, leaf.id]
+        copied_at=datetime(2026, 12, 6, tzinfo=UTC),
+        open_todos=[root.id, leaf.id],
+        claims={leaf.id: ["claimed-by:w"]},
     )
     for name, one in check.CHECKS.items():
         outcome = check.compare(one, content_db, api, inputs)
@@ -186,6 +205,27 @@ def test_difference_shows_only_what_differs() -> None:
     assert check._brief({"ref_ids": list(range(9)), "key": "k"}) == (
         "(ref_ids=<9 ids>, key='k')"
     )
+
+
+def test_tag_differences_name_their_reason() -> None:
+    rows = [
+        (1, "OPEN", "claimed-by:a", True),
+        (1, "OPEN", "attempt:2", False),
+        (2, "OPEN", "cluster:x", False),
+        (3, "FLAG", "fix:y", False),
+        (4, "OPEN", "SPACE:work", False),
+        (5, "OPEN", "halt", False),
+    ]
+    why = check._why_only_old
+    assert str(why(1, "claimed-by:a", rows, set())).startswith("an expired tagging")
+    assert why(1, "attempt:2", rows, set()) == "a tag the copy cut"
+    assert str(why(2, "cluster:x", rows, {2})).startswith("a cluster tag on a done")
+    assert why(2, "cluster:x", rows, set()) is None
+    assert str(why(4, "SPACE:work", rows, set())).startswith("an OPEN value spelled")
+    assert why(5, "halt", rows, set()) is None
+    assert str(check._why_only_new(3, "fix:y", rows)).startswith("a FLAG tag")
+    assert str(check._why_only_new(6, "plan-root", rows)).startswith("the plan-root")
+    assert check._why_only_new(5, "halt", rows) is None
 
 
 def test_functions_per_snapshot_must_be_positive(

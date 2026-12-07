@@ -24,7 +24,7 @@ import sys
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -33,8 +33,9 @@ from mcp_dispatch_pg import Content, Record
 from psycopg import Connection, sql
 
 from precis import jobapi
-from precis.todocore import read
-from precis.todorows import data, identity, tree
+from precis.todocore import read, tags
+from precis.todorows import data, diff, identity, tree
+from precis.todorows import tags as old_tags
 
 TODO_TERMINAL = ("STATUS:done", "STATUS:won't-do", "STATUS:auto-timeout")
 GRIPE_TERMINAL = ("STATUS:done", "STATUS:wontfix")
@@ -54,6 +55,7 @@ class Inputs:
     closed_gripes: list[int] = field(default_factory=list)
     quests: list[int] = field(default_factory=list)
     memories: list[int] = field(default_factory=list)
+    claims: dict[int, list[str]] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
 
     def every(self) -> list[int]:
@@ -78,8 +80,20 @@ class Inputs:
 Call = dict[str, Any]
 
 
-def _never(inputs: Inputs, call: Call, old: Any, new: Any, content: Content) -> None:
+def _never(
+    inputs: Inputs,
+    call: Call,
+    old: Any,
+    new: Any,
+    content: Content,
+    conn: Connection[Any],
+) -> None:
     return None
+
+
+#: A known reason for a difference, or None: given the inputs, the call, both
+#: answers, core and the connection to the old tables.
+Reason = Callable[[Inputs, Call, Any, Any, Content, Connection[Any]], str | None]
 
 
 @dataclass(frozen=True)
@@ -90,7 +104,7 @@ class Check:
     calls: Callable[[Inputs], list[Call]]
     old: Callable[[Connection[Any], Call], Any]
     new: Callable[[Content, Call], Any]
-    expected: Callable[[Inputs, Call, Any, Any, Content], str | None] = _never
+    expected: Reason = _never
 
 
 @dataclass
@@ -166,6 +180,9 @@ def sample(content: Content, *, copied_at: datetime, seed: int) -> Inputs:
             setattr(inputs, role, take())
         except ValueError as error:
             inputs.notes.append(f"{role}: not sampled ({error})")
+    for ids in inputs.batches():
+        for t in content.tags(ids, namespaces=tags.CLAIM_NAMESPACE):
+            inputs.claims.setdefault(t.record, []).append(t.name)
     return inputs
 
 
@@ -244,7 +261,7 @@ def compare(
         if old == new:
             outcome.equal += 1
             continue
-        reason = check.expected(inputs, call, old, new, content)
+        reason = check.expected(inputs, call, old, new, content, conn)
         line = f"{_brief(call)}: {difference(old, new)}"
         if reason is None:
             outcome.unexpected += 1
@@ -346,7 +363,12 @@ def _one(rows: dict[int, Record], id: int) -> Record | None:
 
 
 def _changed_on_core(
-    inputs: Inputs, call: Call, old: Any, new: Any, content: Content
+    inputs: Inputs,
+    call: Call,
+    old: Any,
+    new: Any,
+    content: Content,
+    conn: Connection[Any],
 ) -> str | None:
     """A memory created, edited or retired on core after the copy."""
     ids = call.get("ref_ids") or [call.get("ref_id") or call.get("parent_id")]
@@ -535,14 +557,17 @@ def _sorted_old(function: Callable[..., Any]) -> Callable[[Connection[Any], Call
     return lambda conn, call: sorted(function(conn, **call))
 
 
-def _either(
-    *reasons: Callable[[Inputs, Call, Any, Any, Content], str | None],
-) -> Callable[[Inputs, Call, Any, Any, Content], str | None]:
+def _either(*reasons: Reason) -> Reason:
     def expected(
-        inputs: Inputs, call: Call, old: Any, new: Any, content: Content
+        inputs: Inputs,
+        call: Call,
+        old: Any,
+        new: Any,
+        content: Content,
+        conn: Connection[Any],
     ) -> str | None:
         for reason in reasons:
-            found = reason(inputs, call, old, new, content)
+            found = reason(inputs, call, old, new, content, conn)
             if found is not None:
                 return found
         return None
@@ -551,7 +576,12 @@ def _either(
 
 
 def _same_number(
-    inputs: Inputs, call: Call, old: Any, new: Any, content: Content
+    inputs: Inputs,
+    call: Call,
+    old: Any,
+    new: Any,
+    content: Content,
+    conn: Connection[Any],
 ) -> str | None:
     """Numeric text that differs only in scale (1.50 on the old side, 1.5 on core)."""
     try:
@@ -583,7 +613,12 @@ def _new_parked(content: Content, call: Call) -> list[tuple[Any, ...]]:
 
 
 def _child_failed_cut(
-    inputs: Inputs, call: Call, old: Any, new: Any, content: Content
+    inputs: Inputs,
+    call: Call,
+    old: Any,
+    new: Any,
+    content: Content,
+    conn: Connection[Any],
 ) -> str | None:
     """The copy cut OPEN child-failed:<run> tags; the run is found through job.run."""
 
@@ -756,6 +791,295 @@ DATA_OF = (
 )
 
 CHECKS.update((c.name, c) for c in DATA_OF)
+
+
+# ── the checks: phase 1, tags_of ──────────────────────────────────────────
+
+#: Literal arguments of the tags_of callers (pinned against them in tests).
+ROUTE_BUILDER_TAG = "route:builder"
+NOBODY = "claimed-by:nobody"
+
+#: OPEN prefixes the copy cut (port/sql/01_registries.sql, port.tag_cut).
+CUT_PREFIXES = (
+    "attempt:",
+    "child-failed:",
+    "plan:",
+    "topic:",
+    "interest:",
+    "quest:",
+    "release-main:",
+    "rescue-sig:",
+    "release-review-wait:",
+    "discovered-via:cite:",
+)
+#: The marker the plan step tagged on plan roots after the copy.
+PLAN_ROOT = "plan-root"
+
+
+def _old_tag_rows(
+    conn: Connection[Any], ids: list[int]
+) -> list[tuple[int, str, str, bool]]:
+    """``(id, namespace, value, expired)`` of the OPEN and FLAG taggings."""
+    rows = diff.open_and_flag_taggings(conn, ref_ids=ids)
+    return [(int(r[0]), str(r[1]), str(r[2]), bool(r[3])) for r in rows]
+
+
+def _closed_gripes(conn: Connection[Any], ids: list[int]) -> set[int]:
+    """The gripes among ids whose old STATUS is done or wontfix."""
+    return {int(r[0]) for r in diff.closed_gripes(conn, ref_ids=ids)}
+
+
+def _why_only_old(
+    id: int, value: str, rows: list[tuple[int, str, str, bool]], closed_gripes: set[int]
+) -> str | None:
+    opens = [r for r in rows if r[0] == id and r[1] == "OPEN" and r[2] == value]
+    if opens and all(r[3] for r in opens):
+        return "an expired tagging, which core does not return"
+    if value.startswith("cluster:") and id in closed_gripes:
+        return "a cluster tag on a done or wontfix gripe, left on the old tables"
+    if value.startswith(CUT_PREFIXES):
+        return "a tag the copy cut"
+    if tags.closed(value):
+        return "an OPEN value spelled like a closed axis"
+    return None
+
+
+def _why_only_new(
+    id: int, name: str, rows: list[tuple[int, str, str, bool]]
+) -> str | None:
+    if any(r[0] == id and r[1] == "FLAG" and r[2] == name for r in rows):
+        return "a FLAG tag, which core names like an OPEN one"
+    if name == PLAN_ROOT:
+        return "the plan-root marker, added after the copy"
+    return None
+
+
+def _explain_tags(
+    conn: Connection[Any],
+    content: Content,
+    ids: list[int],
+    match: Callable[[str], bool],
+) -> str | None:
+    """Why the OPEN tags matching ``match`` differ between the two sides, or None.
+
+    None also when they do not differ: then the tags do not explain the answer.
+    """
+    ids = [id for id in ids if id is not None]
+    rows = _old_tag_rows(conn, ids)
+    old = {(r[0], r[2]) for r in rows if r[1] == "OPEN" and match(r[2])}
+    new = {
+        (id, name)
+        for id, names in tags.open_tags(content, ids).items()
+        for name in names
+        if match(name)
+    }
+    if old == new:
+        return None
+    closed_gripes = _closed_gripes(conn, [id for id, v in old - new])
+    found = [_why_only_old(id, v, rows, closed_gripes) for id, v in old - new]
+    found += [_why_only_new(id, name, rows) for id, name in new - old]
+    if None in found:
+        return None
+    return "; ".join(sorted({f for f in found if f is not None}))
+
+
+def _call_ids(call: Call) -> list[int]:
+    if "ref_ids" in call:
+        return list(call["ref_ids"])
+    return [int(call["ref_id"] if "ref_id" in call else call["todo_id"])]
+
+
+def _tags_differ(match: Callable[[str], bool]) -> Reason:
+    def expected(
+        inputs: Inputs,
+        call: Call,
+        old: Any,
+        new: Any,
+        content: Content,
+        conn: Connection[Any],
+    ) -> str | None:
+        return _explain_tags(conn, content, _call_ids(call), match)
+
+    return expected
+
+
+def _any(value: str) -> bool:
+    return True
+
+
+def _claim(value: str) -> bool:
+    return value.startswith(tags.CLAIM_NAMESPACE + ":")
+
+
+def _open_batches(inputs: Inputs) -> list[Call]:
+    return [
+        {"ref_ids": ids, "rt_ref_id_visibility_sql": "TRUE"} for ids in inputs.batches()
+    ]
+
+
+def _old_open_tags(
+    function: Callable[..., Any],
+) -> Callable[[Connection[Any], Call], Any]:
+    def old(conn: Connection[Any], call: Call) -> list[tuple[Any, ...]]:
+        grouped: dict[int, list[str]] = {}
+        for id, value in function(conn, **call):
+            grouped.setdefault(int(id), []).append(str(value))
+        return sorted((id, tuple(sorted(v))) for id, v in grouped.items())
+
+    return old
+
+
+def _new_open_tags(content: Content, call: Call) -> list[tuple[Any, ...]]:
+    found = tags.open_tags(content, call["ref_ids"])
+    return sorted((id, tuple(names)) for id, names in found.items())
+
+
+def _claim_calls(inputs: Inputs) -> list[Call]:
+    calls = [{"ref_id": id, "holder": NOBODY} for id in inputs.every()]
+    calls += [
+        {"ref_id": id, "holder": holder}
+        for id, held in sorted(inputs.claims.items())
+        for holder in held
+    ]
+    return calls
+
+
+def _other_claim(content: Content, call: Call) -> tuple[Any, ...] | None:
+    found = tags.other_claim(content, call["ref_id"], call["holder"])
+    return None if found is None else (found,)
+
+
+def _several_claims(
+    inputs: Inputs,
+    call: Call,
+    old: Any,
+    new: Any,
+    content: Content,
+    conn: Connection[Any],
+) -> str | None:
+    """Several other live claims: the old read took any one, core the lowest."""
+    if old is None or new is None:
+        return None
+    others = {
+        t.name
+        for t in content.tags([call["ref_id"]], namespaces=tags.CLAIM_NAMESPACE)
+        if t.expires_at is not None and t.name != call["holder"]
+    }
+    return "several other live claims" if {old[0], new[0]} <= others else None
+
+
+def _latest_claim_calls(inputs: Inputs) -> list[Call]:
+    now = datetime.now(UTC)
+    return [{"ref_id": id, "now": now} for id in inputs.every()]
+
+
+def _latest_claim(content: Content, call: Call) -> tuple[Any, ...] | None:
+    found = tags.latest_claim(content, call["ref_id"], call["now"])
+    return None if found is None else (found,)
+
+
+def _has_open(content: Content, call: Call) -> tuple[Any, ...] | None:
+    return (1,) if tags.has_open(content, call["ref_id"], call["value"]) else None
+
+
+def _next_attempt(content: Content, call: Call) -> tuple[Any, ...]:
+    row = read.one(content, call["todo_id"])
+    return (1 if row is None else tags.next_attempt(row),)
+
+
+def _old_clusters(conn: Connection[Any], call: Call) -> list[str]:
+    return [str(r[0]) for r in old_tags.live_gripe_clusters(conn)]
+
+
+def _new_clusters(content: Content, call: Call) -> list[str]:
+    return [f"cluster:{slug}" for slug in tags.clusters(content)]
+
+
+def _clusters_left_behind(
+    inputs: Inputs,
+    call: Call,
+    old: Any,
+    new: Any,
+    content: Content,
+    conn: Connection[Any],
+) -> str | None:
+    """Clusters held only by done or wontfix gripes, or only by expired taggings."""
+    if set(new) - set(old):
+        return None
+    rows = diff.open_values_only_closed_or_expired(
+        conn, values=sorted(set(old) - set(new))
+    )
+    if rows and all(r[1] for r in rows):
+        return "clusters held only by done or wontfix gripes or expired taggings"
+    return None
+
+
+TAGS_OF = (
+    Check(
+        "tags.open_tags_of",
+        _open_batches,
+        _old_open_tags(old_tags.open_tags_of),
+        _new_open_tags,
+        _either(_tags_differ(_any), _changed_on_core),
+    ),
+    Check(
+        "tags.open_tags_with_visibility",
+        _open_batches,
+        _old_open_tags(old_tags.open_tags_with_visibility),
+        _new_open_tags,
+        _either(_tags_differ(_any), _changed_on_core),
+    ),
+    Check(
+        "tags.live_claims_of",
+        lambda inputs: [
+            {"fence_sql": "TRUE", "ref_ids": ids} for ids in inputs.batches()
+        ],
+        _sorted_old(old_tags.live_claims_of),
+        lambda content, call: sorted(
+            (id,) for id in tags.claimed(content, call["ref_ids"])
+        ),
+        _tags_differ(_claim),
+    ),
+    Check(
+        "tags.other_live_claim",
+        _claim_calls,
+        _old(old_tags.other_live_claim),
+        _other_claim,
+        _either(_several_claims, _tags_differ(_claim)),
+    ),
+    Check(
+        "tags.latest_unexpired_claim",
+        _latest_claim_calls,
+        _old(old_tags.latest_unexpired_claim),
+        _latest_claim,
+        _tags_differ(_claim),
+    ),
+    Check(
+        "tags.open_value_marker",
+        lambda inputs: [
+            {"ref_id": id, "value": ROUTE_BUILDER_TAG} for id in inputs.every()
+        ],
+        _old(old_tags.open_value_marker),
+        _has_open,
+        _tags_differ(lambda v: v == ROUTE_BUILDER_TAG),
+    ),
+    Check(
+        "tags.next_attempt",
+        lambda inputs: [{"todo_id": id} for id in inputs.every()],
+        _old(old_tags.next_attempt),
+        _next_attempt,
+        _tags_differ(lambda v: v.startswith("attempt:")),
+    ),
+    Check(
+        "tags.live_gripe_clusters",
+        lambda inputs: [{}],
+        _old_clusters,
+        _new_clusters,
+        _clusters_left_behind,
+    ),
+)
+
+CHECKS.update((c.name, c) for c in TAGS_OF)
 
 
 # ── the command ───────────────────────────────────────────────────────────
