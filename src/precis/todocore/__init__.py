@@ -22,8 +22,8 @@ and comments become pieces. Templates with old content readers refuse;
 quest-linked mints also refuse because the quest logbook still writes old
 chunks. A plain comment append needs no ordinal lock, but a check-and-append
 marker keeps a core record lock to serialize concurrent dispatch ticks.
-Old hidden-comment ordinals refuse until mapped to piece identities; copied
-positions may be ranks. Null metadata stamps refuse because Content removes
+Old comment numbers (``hidden_comments``) are history and are not read: a
+comment is hidden by its own record. Null metadata stamps refuse because Content removes
 null keys rather than preserving the old merge's present JSON null.
 
 ``score`` follows the SQL arithmetic, including zero severity and future

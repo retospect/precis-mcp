@@ -1531,22 +1531,19 @@ def gripe_report_texts(store: Store, gid: int) -> list[str]:
 
 
 def _core_gripe_texts(content: Content, gid: int) -> list[str]:
-    """The core body and visible comments, as ``gripe_report_texts`` reads them.
+    """The core body and live comment pieces, in order.
 
-    An old hidden comment number is the comment chunk's ``ord``. The copy
-    kept ``ord`` as the piece's position for every chunk without a text
-    position (``port/sql/03_pieces.sql``), which gripe comments do not have,
-    so a hidden number matches the piece at that position.
+    On core a comment is hidden by its own record (retired), never by an
+    old comment number: the old ``hidden_comments`` list is history and
+    is not read.
     """
     row = todocore_read.one(content, gid)
     if row is None:
         return []
-    raw_hidden = todocore_read.value(row, "hidden_comments") or []
-    hidden = {n for n in raw_hidden if isinstance(n, int) and not isinstance(n, bool)}
     return ([row.text] if row.text else []) + [
         piece.text
         for piece in core_comments.pieces(content, gid, "gripe_comment")
-        if piece.text and not (piece.pos is not None and piece.pos in hidden)
+        if piece.text
     ]
 
 

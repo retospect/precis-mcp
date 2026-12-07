@@ -140,14 +140,18 @@ def blocker_edges(
 def write_sample_gripes(
     conn: Connection[Any] | Cursor[Any], *, limit: int, seed: int, fixes: bool
 ) -> list[tuple[Any, ...]]:
-    """A deterministic sample of open gripes, optionally requiring a fix tag."""
+    """A deterministic sample of live, nonterminal gripes, optionally with a fix tag.
+
+    Nonterminal is any STATUS but done and wontfix (triaged, needs_spec,
+    parked, fixing and so on), as the gripe repair pass reads it.
+    """
     return conn.execute(
         """
         SELECT r.ref_id FROM refs r
          WHERE r.kind = 'gripe' AND r.retired_at IS NULL
-           AND EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
-                        WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
-                          AND t.value = 'open')
+           AND NOT EXISTS (SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
+                            WHERE rt.ref_id = r.ref_id AND t.namespace = 'STATUS'
+                              AND t.value IN ('done', 'wontfix'))
            AND (NOT %s OR EXISTS (
                SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id)
                 WHERE rt.ref_id = r.ref_id AND t.namespace IN ('OPEN', 'FLAG')

@@ -340,20 +340,18 @@ def test_core_dispatch_comment_never_uses_old_locks_or_chunks(
     assert core.find.call_args.kwargs["retired"] is True
 
 
-def test_core_gripe_report_hides_comments_by_their_old_number() -> None:
-    # The copy kept an unpositioned chunk's ord as the piece position.
-    row = SimpleNamespace(
-        id=1, text="body", data={"hidden_comments": [2, True]}, state={}
-    )
+def test_core_gripe_report_ignores_old_comment_numbers() -> None:
+    # Old hidden_comments is history; a core comment hides by its own record.
+    row = SimpleNamespace(id=1, text="body", data={"hidden_comments": [2]}, state={})
     pieces = [
-        SimpleNamespace(id=2, pos=1, text="visible"),
-        SimpleNamespace(id=3, pos=2, text="hidden"),
+        SimpleNamespace(id=2, pos=1, text="first"),
+        SimpleNamespace(id=3, pos=2, text="second"),
     ]
-    core = Mock(get=lambda ids, **kwargs: [row], find=lambda **kwargs: pieces)
-    assert templates._core_gripe_texts(core, 1) == ["body", "visible"]
-    # Booleans are not old comment numbers.
-    row.data["hidden_comments"] = [True]
-    assert templates._core_gripe_texts(core, 1) == ["body", "visible", "hidden"]
+    find = Mock(return_value=pieces)
+    core = Mock(get=lambda ids, **kwargs: [row], find=find)
+    assert templates._core_gripe_texts(core, 1) == ["body", "first", "second"]
+    # Retired (hidden) pieces are not asked for.
+    assert find.call_args.kwargs["retired"] is False
 
 
 def test_core_minter_refuses_null_stamps_before_writing() -> None:
