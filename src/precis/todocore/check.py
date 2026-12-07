@@ -2235,12 +2235,67 @@ def _score_age_moved(
     return None
 
 
+SUPERSEDES_INVERSE = (
+    "a supersedes edge stored in its inverse spelling, which the old score "
+    "did not count; core counts the edge whichever way it was spelled"
+)
+SUPERSEDES_OMITTED = "a supersedes edge whose other end the copy left out"
+SUPERSEDES_COLLAPSED = "the copy collapsed duplicate supersedes edges"
+
+
+def _score_supersedes(
+    inputs: Inputs,
+    call: Call,
+    old: Any,
+    new: Any,
+    content: Content,
+    conn: Connection[Any],
+) -> str | None:
+    """Explain a score whose only difference is the duplicates factor.
+
+    The old score counted links with relation supersedes stored from the
+    record. The copy canonicalized supersedes and its inverse into one
+    stored type, kept one edge per pair and omitted edges to records it left
+    out; core counts the record's supersedes edges however they were stored.
+    """
+    if old is None or new is None or old[0] in (None, 0) or new[0] is None:
+        return None
+    id = call["ref_id"]
+    edges = diff.supersedes_edges(conn, ref_id=id)
+    direct = [
+        int(dst) for relation, src, dst, inverse in edges if not inverse and src == id
+    ]
+    reverse = [
+        int(src) for relation, src, dst, inverse in edges if inverse and dst == id
+    ]
+    core = {e.dst for e in content.links(id, types="supersedes") if e.dst is not None}
+    # The duplicates factor alone must account for the change.
+    if not math.isclose(
+        float(new[0]) * (1 + len(direct)), float(old[0]) * (1 + len(core)), rel_tol=1e-9
+    ):
+        return None
+    present = set(read.records(content, sorted(set(direct) | set(reverse))))
+    expected = {d for d in direct if d in present} | {
+        s for s in reverse if s in present
+    }
+    if expected != core:
+        return None
+    reasons = []
+    if any(s in present for s in reverse):
+        reasons.append(SUPERSEDES_INVERSE)
+    if any(d not in present for d in direct) or any(s not in present for s in reverse):
+        reasons.append(SUPERSEDES_OMITTED)
+    if len(direct) != len(set(direct)):
+        reasons.append(SUPERSEDES_COLLAPSED)
+    return "; ".join(reasons) or None
+
+
 CHECKS["data.record_score"] = Check(
     "data.record_score",
     _score_calls,
     _old_score,
     _new_score,
-    _score_age_moved,
+    _either(_score_age_moved, _changed_on_core, _score_supersedes),
     _score_equal,
 )
 

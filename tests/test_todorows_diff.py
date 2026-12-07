@@ -619,3 +619,38 @@ def test_a_gripe_changed_after_the_copy_by_tag_comment_or_time() -> None:
     content.find.return_value = [SimpleNamespace(id=9)]
     assert check._gripes_changed(content, [gripe], copied)
     assert content.find.call_args.kwargs["since"] == copied
+
+
+def test_score_supersedes_differences_from_the_copy_are_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import Mock
+
+    conn: Any = None
+    inputs = check.Inputs(copied_at=datetime(2026, 12, 6, tzinfo=UTC))
+    content: Any = Mock()
+    present = {10, 11, 12}
+    content.get.side_effect = lambda ids, **kw: [
+        SimpleNamespace(id=i, retired_at=None) for i in ids if i in present
+    ]
+
+    def run(edges: list[Any], core: list[int], old: float, new: float) -> Any:
+        monkeypatch.setattr(check.diff, "supersedes_edges", lambda c, ref_id: edges)
+        content.links.return_value = [SimpleNamespace(dst=d) for d in core]
+        return check._score_supersedes(
+            inputs, {"ref_id": 1}, (old,), (new,), content, conn
+        )
+
+    # Old counted nothing; the edge was stored superseded-by from 10 to 1.
+    inverse = [("superseded-by", 10, 1, True)]
+    assert run(inverse, [10], 16.0, 32.0) == check.SUPERSEDES_INVERSE
+    # Old counted two edges to records the copy left out.
+    gone = [("supersedes", 1, 98, False), ("supersedes", 1, 99, False)]
+    assert run(gone, [], 41.797, 41.797 / 3) == check.SUPERSEDES_OMITTED
+    # Two old rows for one pair became one edge.
+    twice = [("supersedes", 1, 11, False), ("supersedes", 1, 11, False)]
+    assert run(twice, [11], 3.0, 2.0) == check.SUPERSEDES_COLLAPSED
+    # A difference beyond the duplicates factor stays unexpected.
+    assert run(inverse, [10], 16.0, 33.0) is None
+    # So does a core edge the old data does not explain.
+    assert run(inverse, [10, 12], 16.0, 48.0) is None

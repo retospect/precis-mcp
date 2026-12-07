@@ -139,7 +139,6 @@ def test_score_check_samples_gripes_and_todos_only_and_uses_relative_tolerance()
 
 
 def test_age_reason_requires_the_age_delta_to_explain_the_difference() -> None:
-    case = check.CHECKS["data.record_score"]
     content = _content(severity=2)
     later = NOW + timedelta(seconds=2)
     old, new = (score(content, 1, NOW),), (score(content, 1, later),)
@@ -149,7 +148,9 @@ def test_age_reason_requires_the_age_delta_to_explain_the_difference() -> None:
         "_score_read_at": later,
         "_score_elapsed": 2.1,
     }
-    reason: Any = case.expected
+    # The age reason alone; the check chains it with the post-copy and
+    # supersedes reasons (tested in test_todorows_diff).
+    reason: Any = check._score_age_moved
     assert reason(None, call, old, new, content, None) == (
         "age moved between the two reads"
     )

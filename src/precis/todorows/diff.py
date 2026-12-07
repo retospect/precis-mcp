@@ -84,6 +84,27 @@ def resolved_records(
     ).fetchall()
 
 
+def supersedes_edges(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int
+) -> list[tuple[Any, ...]]:
+    """Old supersedes edges of a record in either spelling.
+
+    Relation, source, destination, and whether the edge is the inverse
+    spelling (stored from the superseded record to ref_id).
+    """
+    return conn.execute(
+        """
+        SELECT l.relation, l.src_ref_id, l.dst_ref_id, l.relation <> 'supersedes'
+          FROM links l
+         WHERE (l.relation = 'supersedes' AND l.src_ref_id = %s)
+            OR (l.relation = (SELECT inverse_slug FROM relations
+                               WHERE slug = 'supersedes')
+                AND l.relation <> 'supersedes' AND l.dst_ref_id = %s)
+        """,
+        (ref_id, ref_id),
+    ).fetchall()
+
+
 def related_edges(
     conn: Connection[Any] | Cursor[Any], *, ref_ids: list[int]
 ) -> list[tuple[Any, ...]]:
