@@ -12,7 +12,7 @@ from tests.test_content_sql_ratchet import scan_source
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "src/precis/todorows"
 # Two slice writer samples: an open todo, and an open gripe with an open fix todo.
-TODOROWS_STATEMENTS = 375
+TODOROWS_STATEMENTS = 376
 
 
 def test_statement_count() -> None:

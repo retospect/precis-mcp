@@ -209,6 +209,14 @@ def write_sample_slice_todos(
     ).fetchall()
 
 
+def old_table_counts(conn: Connection[Any] | Cursor[Any]) -> tuple[Any, ...] | None:
+    """Row counts of the frozen old content tables: refs, chunks, ref_tags, links."""
+    return conn.execute(
+        "SELECT (SELECT count(*) FROM refs), (SELECT count(*) FROM chunks), "
+        "(SELECT count(*) FROM ref_tags), (SELECT count(*) FROM links)"
+    ).fetchone()
+
+
 def write_sample_gripe_fixes(
     conn: Connection[Any] | Cursor[Any],
     *,

@@ -1,0 +1,9 @@
+#!/usr/bin/env -S uv run python
+"""Core gripe-repair run kit; the runbook is precis.workers.core_gripe_run's docstring."""
+
+import sys
+
+from precis.workers.core_gripe_run import main
+
+if __name__ == "__main__":
+    sys.exit(main())
