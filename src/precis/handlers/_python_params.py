@@ -14,14 +14,15 @@ from __future__ import annotations
 from precis.errors import NotFound
 from precis.format import render_agent_table
 from precis.mcpd.verbcall import render_verb
+from precis.python_index.address import qualname_id, reference_for
 from precis.python_index.docparams import first_sentence
-from precis.python_index.types import ParamDoc, Symbol
+from precis.python_index.types import ParamDoc, RepoIndex, Symbol
 
 #: Column order pinned for stable output (matches the spec's header).
 _PARAMS_SCHEMA = ["name", "hint", "default", "doc", "line"]
 
 
-def render_params(alias: str, sym: Symbol) -> str:
+def render_params(alias: str, sym: Symbol, *, idx: RepoIndex | None = None) -> str:
     """The ``params[N]{name,hint,default,doc,line}`` TOON table."""
     rows = [
         {
@@ -34,9 +35,11 @@ def render_params(alias: str, sym: Symbol) -> str:
         for p in sym.params
     ]
     body = (
-        f"# {alias}::{sym.qualname} — {sym.file}:{sym.start_line}-{sym.end_line}\n"
+        f"# {qualname_id(alias, sym.qualname, idx)} — {sym.file}:{sym.start_line}-{sym.end_line}\n"
         f"params[{len(rows)}]" + render_agent_table(rows, schema=_PARAMS_SCHEMA)
     )
+    if ref := reference_for(alias, sym.qualname, idx):
+        body += f"\nreference: {ref}"
     doc_only = [p.name for p in sym.params if p.drift == "doc-only"]
     undocumented = [p.name for p in sym.params if p.drift == "undocumented"]
     notes: list[str] = []
@@ -51,7 +54,9 @@ def render_params(alias: str, sym: Symbol) -> str:
     return body
 
 
-def render_param(alias: str, sym: Symbol, selector: str) -> str:
+def render_param(
+    alias: str, sym: Symbol, selector: str, *, idx: RepoIndex | None = None
+) -> str:
     """One param's full doc — the ``id='<alias>::<qualname>~<param>'`` read."""
     name = selector.lstrip("*")
     param = _find_param(sym, name)
@@ -60,9 +65,13 @@ def render_param(alias: str, sym: Symbol, selector: str) -> str:
         raise NotFound(
             f"no param {name!r} on {sym.qualname!r}"
             + (f" (params: {', '.join(known)})" if known else ""),
-            next=f"{render_verb('get', 'python', id=f'{alias}::{sym.qualname}', view='params')}",
+            next=f"{render_verb('get', 'python', id=qualname_id(alias, sym.qualname, idx), view='params')}",
         )
-    lines = [f"# {alias}::{sym.qualname}~{param.name} — {sym.file}:{param.line}"]
+    lines = [
+        f"# {qualname_id(alias, sym.qualname, idx)}~{param.name} — {sym.file}:{param.line}"
+    ]
+    if ref := reference_for(alias, sym.qualname, idx):
+        lines.append(f"reference: {ref}")
     meta = []
     if param.hint:
         meta.append(f"hint: {param.hint}")

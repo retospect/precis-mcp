@@ -28,7 +28,19 @@ source last.
 ## Python address grammar — file/lines vs qualname
 ## How do I point at a Python symbol or line range?
 
-Two distinct address tracks:
+Canonical output is `<repo>/<path>/<file.py>/<Class>/<function>`; `.py`
+ends the file path. A module is `<repo>/<path>/<file.py>` and a package
+is `<repo>/<path>/__init__.py`. Nested symbol names become successive
+segments. Legacy forms below remain accepted as input.
+
+Each displayed symbol includes `id@hash` and a signature snippet. Save both.
+The hash is the first eight SHA256 hex digits of source after dedenting,
+normalizing line endings and trimming trailing whitespace. Read it with
+`get {"path": "python/get", "id": "repo/pkg/module.py/function@1234abcd", "snippet": "def function(arg):"}`.
+A changed body says `changed since <hash>`. A missing id searches enabled
+repos by hash, then the exact snippet, then its signature ignoring the
+declared name; it says `moved to <id>` or offers ambiguous candidates.
+References need no database table. Source views preserve literal source.
 
 ```text
 Track A — file + lines:   <alias>/<rel/path>.py~L<a>-L<b>
@@ -41,11 +53,23 @@ Track B — symbol:         <alias>::<dotted.qualname>
 | A — coordinates | `precis/src/precis/cli.py~L42-58` or `~L120` | from a stack trace, grep, IDE |
 | B — symbol | `precis::precis.cli.main` or `~Hub.register_ability` | durable; survives edits above |
 
-The alias comes from `PRECIS_PYTHON_ROOTS` (e.g.
-`PRECIS_PYTHON_ROOTS=precis:/path/to/precis,cluster:/path/to/cluster`
-gives aliases `precis` and `cluster`). The `::` separator is python-
-specific and goes straight to a dotted qualname; `/` introduces a
-file path and `~` introduces a selector inside it.
+The repo segment is a configured alias; list available aliases with
+`get {"path": "python/get"}`. The legacy `::` separator introduces a dotted
+qualname; `/` introduces a file path and `~` a selector inside it.
+
+## Navigate the repositories available on this server
+
+A server may discover repositories under a configured directory, using each
+immediate git-repository child's name as its alias. Explicit roots win name
+clashes. Ask a human operator to enable or mount additional repositories.
+Listing roots does not index them; navigation indexes repositories on demand.
+Unscoped searches consult all enabled static repositories. Imports, callers
+and importers follow definitions across repositories, preferring the importing
+repository when package names overlap.
+
+Copied databases serve these reads and say `note anchors: not on core yet`.
+Note-link anchors and saved `an<N>`/`ac<N>` operations refuse there; source
+references with hashes and snippets remain available.
 
 Sessions using the shared production MCP have no corpus of their local task
 worktree. Its `main`, `precis`, and `catpath` roots expose server code; use local
@@ -308,7 +332,11 @@ module). Each rung strictly contains the previous:
 | `verbatim` | the focus **in full**: signature + whole docstring (+ methods/members) |
 | `fisheye` | `verbatim` + the module's member list around it (the reading-order analogue; a module focus lists its sibling modules) |
 | `fisheye+1hop` | `fisheye` + ring 1 — callers, callees, the package `__init__` gloss, the referencing tests (evidence-labelled) — each at signature + first docstring line |
-| `fisheye+2hop` | `+1hop` + ring 2 — one edge further, plus the file-mates of whatever it lands on — names only |
+| `fisheye+2hop` | `+1hop` + ring 2 — one edge further within the focused repo, plus file-mates — short references |
+
+Ring 1 follows callers, callees, imports and importers across enabled static
+repos. Ring 2 expands same-repo neighbours; open a foreign row's canonical id
+to continue in that repository. Worktree eyes retain their single-root scope.
 
 Every ring section states its character budget (`≤N chars`, ~4 per
 token) and overflows with a `… +N more` line naming the view that

@@ -212,6 +212,7 @@ def build_runtime(
         precis_root=config.root,
         precis_roots=config.roots,
         python_roots=config.python_roots,
+        python_repos_dir=config.python_repos_dir,
         md_roots=config.md_roots,
         kinds_disabled=parse_disabled(config.kinds_disabled),
         kinds_disabled_reasons=parse_disabled_reasons(config.kinds_disabled),

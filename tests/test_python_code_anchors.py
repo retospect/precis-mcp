@@ -104,7 +104,9 @@ def test_explicit_anchor_reuses_overlap_and_shows_gripe_comments(
     source = handler.get(id="example/example.py~L2-L3").body
     assert '"mode": "anchor", "id": "example/example.py~L2-L3"' in source
     assert "first = 1" in handler.get(id=handle, view="context").body
-    assert "eye on example::example.work" in handler.get(id=handle, view="fisheye").body
+    assert (
+        "eye on example/example.py/work" in handler.get(id=handle, view="fisheye").body
+    )
 
     gripe = insert_gripe(store, "Observations")
     GripeHandler(hub=hub).put(id=gripe.id, text=f"See {handle}.")

@@ -104,7 +104,7 @@ def test_module_entry_via_handler(repo: Path) -> None:
     handler = PythonHandler(hub=Hub(), roots={"r": repo})
     out = handler.get(id="r", view="callgraph", entry="pkg.m", depth=2)
     assert "Top-level callables" in out.body
-    assert "pkg.m.main" in out.body
+    assert "r/pkg/m.py/main" in out.body
 
 
 def test_function_entry_has_no_module_note(repo: Path) -> None:

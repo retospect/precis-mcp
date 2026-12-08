@@ -150,9 +150,9 @@ def test_args_passes_through_to_python_callgraph(
         view="callgraph",
         args={"entry": "demopkg.m.main", "depth": 2},
     )
-    assert "Static call graph from demo::demopkg.m.main" in out
+    assert "Static call graph from demo/demopkg/m.py/main" in out
     assert "depth=2" in out
-    assert "demopkg.m.helper" in out
+    assert "demo/demopkg/m.py/helper" in out
 
 
 def test_args_pass_through_supports_cross_repo_flag(

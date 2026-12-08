@@ -3425,10 +3425,47 @@ class DispatchMixin(RuntimeShape):
                 raise BadInput(f"{names} supplied twice", next=f"supply {names} once")
             clean.update(extras)
         self._apply_default_tags_policy(handler, verb, clean)
-        eye = verb == "get" and clean.get("view") == "fisheye" and core_kind_for(kind)
+        python_eye = (
+            kind == "python" and verb == "get" and clean.get("extent") is not None
+        )
+        eye = python_eye or (
+            verb == "get" and clean.get("view") == "fisheye" and core_kind_for(kind)
+        )
         method = handler.eye if eye else getattr(handler, verb)
         if eye:
-            clean.pop("view")
+            clean.pop("view", None)
+        if kind == "python":
+            # File navigation is also served through the copied-layout door.
+            # Preserve strict argument validation without legacy resolution.
+            clean = {key: value for key, value in clean.items() if value is not None}
+            method_name = "eye" if python_eye else verb
+            accepted = _handler_accepted_kwargs(type(handler), method_name)
+            declared = (
+                handler.ARGS_KEYS.get(verb, frozenset())
+                if not python_eye
+                else frozenset()
+            )
+            unknown = sorted(
+                set(clean)
+                - accepted
+                - declared
+                - _WRAPPER_DEFAULTED_KWARGS.get(verb, frozenset())
+            )
+            if unknown:
+                raise BadInput(
+                    f"python.{method_name} does not accept {unknown!r}",
+                    options=sorted(accepted | declared),
+                    next="drop the unsupported arguments and retry",
+                )
+            _alias_prose_field(type(handler), verb, kind, clean)
+            self._validate_mode(handler, verb, kind, clean)
+            args_only = {
+                key: clean.pop(key)
+                for key in list(clean)
+                if key in declared and key not in accepted
+            }
+            if args_only:
+                clean["args"] = {**clean.get("args", {}), **args_only}
         token = IN_FLIGHT_CALL.set((verb, kind, dict(clean)))
         try:
             return method(**clean)
@@ -5387,6 +5424,13 @@ class DispatchMixin(RuntimeShape):
                 extras = args.get(_EXTRAS_KEY)
                 if ring is None and isinstance(extras, dict):
                     ring = extras.pop("ring", None)
+                python_eye_args: dict[str, Any] = {}
+                if kind == "python":
+                    snippet = args.pop("snippet", None)
+                    if snippet is None and isinstance(extras, dict):
+                        snippet = extras.pop("snippet", None)
+                    if snippet is not None:
+                        python_eye_args["snippet"] = snippet
                 # gr524663: ``handler.eye`` takes only id/extent/q/ring —
                 # any other payload or args= key (``kinds``, ``spec``,
                 # ``tag``, ``project``, ``full``…) silently did nothing.
@@ -5409,7 +5453,11 @@ class DispatchMixin(RuntimeShape):
                     )
                 try:
                     response = handler.eye(
-                        id=args.get("id"), extent=extent, q=args.get("q"), ring=ring
+                        id=args.get("id"),
+                        extent=extent,
+                        q=args.get("q"),
+                        ring=ring,
+                        **python_eye_args,
                     )
                     self._stamp_recalled(kind, args.get("id"))
                     self._bump_ref_read(kind, args.get("id"))

@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 
 from precis.mcpd.verbcall import render_verb
 from precis.python_index import CallEdge, RepoIndex
+from precis.python_index.address import qualname_id, reference_for
 
 # ---------------------------------------------------------------------------
 # Tree node
@@ -288,16 +289,23 @@ def render_callgraph(
     entry: str,
     max_depth: int,
     cross_repo: bool,
+    idx: RepoIndex | None = None,
 ) -> str:
     """Render a built `_Node` tree as a string body."""
     header = (
-        f"# Static call graph from {alias}::{entry}  "
+        f"# Static call graph from {qualname_id(alias, root.label, idx)}  "
         f"(depth={max_depth}{', cross-repo' if cross_repo else ''})\n"
     )
-    lines = [header, _render_label(root)]
+    lines = [header, _render_label(root, alias=alias, idx=idx)]
     if root.note:
-        lines.insert(1, root.note + "\n")
-    _render_children(root.children, prefix="", out=lines)
+        note = "\n".join(
+            "  " + qualname_id(alias, line.strip(), idx)
+            if line.startswith("  ") and not line.startswith("  …")
+            else line
+            for line in root.note.splitlines()
+        )
+        lines.insert(1, note + "\n")
+    _render_children(root.children, alias=alias, idx=idx, prefix="", out=lines)
 
     # Legend covers what tags can appear.
     if _tree_uses_tags(root, {"ext", "cycle", "see above", "truncated"}):
@@ -331,9 +339,20 @@ def render_callgraph(
     return "\n".join(lines)
 
 
-def _render_label(node: _Node) -> str:
+def _render_label(node: _Node, *, alias: str, idx: RepoIndex | None = None) -> str:
     """Compose `<label>  [tag]  Nx` for one node."""
-    parts: list[str] = [node.label]
+    target_alias = (
+        node.tag
+        if node.tag not in ("", "ext", "cycle", "see above", "truncated")
+        else alias
+    )
+    target_index = idx if target_alias == alias else None
+    label = node.label
+    if node.tag != "ext":
+        label = reference_for(target_alias, node.label, target_index) or qualname_id(
+            target_alias, node.label, target_index
+        )
+    parts: list[str] = [label]
     if node.tag:
         parts.append(f"[{node.tag}]")
     if node.multiplicity > 1:
@@ -341,15 +360,24 @@ def _render_label(node: _Node) -> str:
     return "  ".join(parts)
 
 
-def _render_children(children: list[_Node], *, prefix: str, out: list[str]) -> None:
+def _render_children(
+    children: list[_Node],
+    *,
+    alias: str,
+    idx: RepoIndex | None = None,
+    prefix: str,
+    out: list[str],
+) -> None:
     """Append tree-glyph-prefixed lines for `children` to `out`."""
     n = len(children)
     for i, child in enumerate(children):
         is_last = i == n - 1
         glyph = "└── " if is_last else "├── "
-        out.append(f"{prefix}{glyph}{_render_label(child)}")
+        out.append(f"{prefix}{glyph}{_render_label(child, alias=alias, idx=idx)}")
         next_prefix = prefix + ("    " if is_last else "│   ")
-        _render_children(child.children, prefix=next_prefix, out=out)
+        _render_children(
+            child.children, alias=alias, idx=idx, prefix=next_prefix, out=out
+        )
 
 
 def _tree_uses_tags(root: _Node, watched: set[str]) -> bool:

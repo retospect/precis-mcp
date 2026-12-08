@@ -360,7 +360,7 @@ def test_handler_read_answers_main_not_checked_out_branch(
     assert "main_func" in body
     assert "feature_func" not in body
     found = handler.search(q="feature_func").body
-    assert "r::pkg.m.feature_func" not in found
+    assert "r/pkg/m.py/feature_func" not in found
 
 
 def test_handler_search_carries_pin_fragment(
@@ -372,7 +372,7 @@ def test_handler_search_carries_pin_fragment(
 
     body = handler.search(q="main_func").body
     assert "pinned to origin/main@" in body
-    assert "r::pkg.m.main_func" in body
+    assert "r/pkg/m.py/main_func" in body
 
 
 def test_first_handler_read_pins_local_main_when_fetch_fails(

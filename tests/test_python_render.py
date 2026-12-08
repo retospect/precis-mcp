@@ -13,7 +13,7 @@ from precis.handlers._python_render import (
     _split_top_level,
     render_symbol,
 )
-from precis.python_index import RepoIndex, Symbol
+from precis.python_index import ModuleIndex, RepoIndex, Symbol, index_repo
 
 # ---------------------------------------------------------------------------
 # _split_top_level
@@ -136,9 +136,81 @@ def _make_symbol(**overrides: object) -> Symbol:
 
 def test_render_symbol_header_keeps_full_signature() -> None:
     sym = _make_symbol()
-    idx = RepoIndex(root=Path("pkg"), modules={})
+    mod = ModuleIndex(
+        qualname="pkg.m",
+        file=sym.file,
+        sha256="",
+        symbols=(sym,),
+        source=f"{sym.signature}:\n    pass\n",
+    )
+    idx = RepoIndex.build(Path("pkg"), [mod])
     out = render_symbol("r", sym, idx)
     # All 10 params present verbatim — drill-down is the "show me
     # everything" view, unlike outline/list views.
     assert "p10: int" in out
     assert "… +" not in out
+    assert out.startswith("# r/pkg/m.py/put ")
+    assert "reference: r/pkg/m.py/put@" in out
+    assert "r::" not in out
+
+
+def _cross_repo_indexes(tmp_path: Path) -> dict[str, RepoIndex]:
+    for repo, package in (("a", "app"), ("b", "lib")):
+        root = tmp_path / repo / package
+        root.mkdir(parents=True)
+        (root / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "a/app/run.py").write_text(
+        "from lib.api import ping\n\ndef run():\n    return ping()\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "b/lib/api.py").write_text(
+        "def ping():\n    return 42\n", encoding="utf-8"
+    )
+    return {"a": index_repo(tmp_path / "a"), "b": index_repo(tmp_path / "b")}
+
+
+def test_symbol_detail_links_cross_repo_callers_and_callees(tmp_path: Path) -> None:
+    indexes = _cross_repo_indexes(tmp_path)
+    target = indexes["b"].symbol("lib.api.ping")
+    assert target is not None
+    body = render_symbol("b", target, indexes["b"], others=indexes)
+    assert "Called by:" in body
+    assert "a/app/run.py/run\t1×\ta/app/run.py/run@" in body
+    caller = indexes["a"].symbol("app.run.run")
+    assert caller is not None
+    body = render_symbol("a", caller, indexes["a"], others=indexes)
+    assert "b/lib/api.py/ping\t\t1×\tb/lib/api.py/ping@" in body
+
+
+def test_symbol_detail_prefers_callers_own_module_definition(tmp_path: Path) -> None:
+    indexes = _cross_repo_indexes(tmp_path)
+    local = tmp_path / "a/lib"
+    local.mkdir()
+    (local / "__init__.py").write_text("", encoding="utf-8")
+    (local / "api.py").write_text("def ping():\n    return -1\n", encoding="utf-8")
+    indexes["a"] = index_repo(tmp_path / "a")
+    target = indexes["b"].symbol("lib.api.ping")
+    assert target is not None
+    body = render_symbol("b", target, indexes["b"], others=indexes)
+    assert "Called by:" not in body
+    assert "a/app/run.py/run" not in body
+    caller = indexes["a"].symbol("app.run.run")
+    assert caller is not None
+    body = render_symbol("a", caller, indexes["a"], others=indexes)
+    assert "a/lib/api.py/ping\t\t1×\ta/lib/api.py/ping@" in body
+    assert "b/lib/api.py/ping" not in body
+
+
+def test_placed_header_carries_workspace_symbol_reference(tmp_path: Path) -> None:
+    from precis.handlers._python_ws import render_placed
+    from precis.python_index.address import indexed_repos
+
+    indexes = _cross_repo_indexes(tmp_path)
+    token = indexed_repos.set({"ws-demo": indexes["a"]})
+    try:
+        body = render_placed("ws-demo", "app.run.run", [])
+    finally:
+        indexed_repos.reset(token)
+    assert body.startswith("placed: ws-demo/app/run.py/run\n")
+    assert "reference: ws-demo/app/run.py/run@" in body
+    assert "def run():" in body

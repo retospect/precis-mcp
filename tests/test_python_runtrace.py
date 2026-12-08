@@ -164,10 +164,10 @@ def test_runtrace_captures_call_tree(handler: PythonHandler, gate_on: None) -> N
         timeout=5,
     )
     body = out.body
-    assert "Runtime trace of r::demopkg.m:main" in body
-    assert "demopkg.m.main" in body
-    assert "demopkg.m.loop" in body
-    assert "demopkg.m.helper" in body
+    assert "Runtime trace of r/m.py/main" in body
+    assert "r/m.py/main@" in body
+    assert "r/m.py/loop@" in body
+    assert "r/m.py/helper@" in body
     # The inner-loop helper call coalesces into 3×.
     assert "3×" in body
 
@@ -426,6 +426,39 @@ def test_render_marks_truncated() -> None:
         alias="r", entry="a:main", argv=[], result=result, tree=None
     )
     assert "truncated" in body
+
+
+def test_render_known_symbols_carries_canonical_references(repo: Path) -> None:
+    from precis.python_index import index_repo
+    from precis.python_index.address import indexed_repos
+
+    token = indexed_repos.set({"r": index_repo(repo)})
+    try:
+        tree = rtrace.TraceNode(
+            "demopkg.m.main",
+            children=[
+                rtrace.TraceNode("demopkg.m.helper"),
+                rtrace.TraceNode("builtins.len", is_c=True),
+            ],
+        )
+        result = rtrace.TraceResult(
+            ok=True, events=(), truncated=False, exit_code=0, elapsed_s=0
+        )
+        body = rtrace.render_runtrace(
+            alias="r",
+            entry="demopkg.m:main",
+            argv=[],
+            result=result,
+            tree=tree,
+            static_only=["demopkg.m.dead_code"],
+        )
+    finally:
+        indexed_repos.reset(token)
+    assert body.startswith("# Runtime trace of r/demopkg/m.py/main ")
+    assert "r/demopkg/m.py/helper@" in body and "def helper()" in body
+    assert "r/demopkg/m.py/dead_code@" in body
+    assert "builtins.len  [ext]" in body
+    assert "r::" not in body
 
 
 def test_render_static_only_section() -> None:

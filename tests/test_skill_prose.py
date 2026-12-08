@@ -199,7 +199,7 @@ _ALLOWLIST: dict[str, dict[str, int]] = {
         "precis-patent-power": 9,
         "precis-perplexity-help": 3,
         "precis-provenance-help": 4,
-        "precis-python-help": 2,
+        "precis-python-help": 1,
         "precis-recurring-help": 1,
         "precis-wikipedia-help": 1,
     },

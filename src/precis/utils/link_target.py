@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from precis.content import core_kind_for
-from precis.errors import BadInput, NotFound
+from precis.errors import BadInput, NotFound, Unsupported
 from precis.hints import merged_redirect_hint
 from precis.mcpd.verbcall import render_verb
 from precis.utils import handle_registry
@@ -576,6 +576,11 @@ def _lazy_link_target(target: str, *, store: Store, hub: Any, mint: bool) -> str
             ),
         )
     if kind == "python":
+        if getattr(hub, "copied_database", False):
+            raise Unsupported(
+                "note anchors: not on core yet; Python link targets cannot mint anchors on core",
+                next="keep the repo/file.py/symbol@hash reference and its snippet in the note text",
+            )
         # Python symbols are file-backed; the anchor row is minted on
         # first link, validated against the live code index — an unknown
         # qualname mints nothing and refuses (gr702978). Search rows
@@ -583,9 +588,6 @@ def _lazy_link_target(target: str, *, store: Store, hub: Any, mint: bool) -> str
         # alias-prefixed target mints by its bare qualname — the anchor
         # slug carries no alias — and a wrong alias refuses rather than
         # silently anchoring the symbol under another root.
-        alias, identifier = _split_python_identifier(rest.partition("~")[0])
-        if not identifier:
-            return None
         handler = hub.handler_for(kind) if hub is not None else None
         if handler is None:
             raise NotFound(
@@ -593,6 +595,12 @@ def _lazy_link_target(target: str, *, store: Store, hub: Any, mint: bool) -> str
                 "this hub, so the symbol cannot be validated",
                 next="check PRECIS_PYTHON_ROOTS, or link a store-backed kind",
             )
+        if "/" in rest:
+            alias, identifier = handler.anchor_identifier(rest)
+        else:
+            alias, identifier = _split_python_identifier(rest.partition("~")[0])
+        if not identifier:
+            return None
         if alias is not None:
             _require_python_root(target, alias, handler.roots)
         anchor = handler.symbol_anchor(identifier, alias=alias)
@@ -903,6 +911,10 @@ def canonical_python_target(
     kind, sep, rest = target.strip().partition(":")
     if not sep or kind.strip() != "python":
         return target
+    handler = hub.handler_for("python") if hub is not None else None
+    if "/" in rest and handler is not None:
+        alias, identifier = handler.anchor_identifier(rest)
+        return f"python:{alias}::{identifier}"
     body, tilde, suffix = rest.partition("~")
     alias, identifier = _split_python_identifier(body)
     if alias is None or "." not in alias or not identifier:

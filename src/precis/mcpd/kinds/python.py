@@ -49,6 +49,7 @@ class Python(Plugin):
         ]
         | None = None,
         expected_root: str | None = None,
+        snippet: str | None = None,
         entry: str | None = None,
         depth: int | None = None,
         max_results: int | None = None,
@@ -67,19 +68,23 @@ class Python(Plugin):
     ) -> str:
         """Read a Python repository, file, symbol, or code anchor.
 
-        No id lists the configured repos. Addresses: "<alias>", "<alias>/<file.py>",
-        "<alias>/<file.py>~L12-L20", "<alias>::<qualname>" or an anchor handle "an<N>".
+        No id lists the configured repos. Canonical addresses are "<alias>/<file.py>"
+        and "<alias>/<file.py>/<Class>/<method>", optionally followed by "@<hash>".
+        Legacy "<alias>::<qualname>", "<alias>/<file.py>~L12-L20" and anchor
+        handles "an<N>" remain accepted; note anchors require a legacy database.
         runtrace executes code and is refused unless the server enables it.
 
         Args:
             id: A repo alias, file, line range, qualname or anchor handle,
-                e.g. "main::precis.dispatch.Dispatch.resolve".
+                e.g. "main/src/precis/dispatch.py/Hub/handler_for".
             view: toc and outline (structure), source, callers, importers, imports,
                 tests, impact, params, provenance; placed takes a "ws-<slug>::<qualname>"
                 id; callgraph, entries and runtrace take a bare alias id; bare, context,
                 meta and fisheye need an anchor handle, e.g. "callers".
             expected_root: Absolute checkout path the alias must point at, else the read is
                 refused; needs an alias id, e.g. "/work/repo".
+            snippet: Saved signature line used to re-find a missing id@hash reference,
+                e.g. "def handler_for(self, kind: str) -> Any | None:".
             entry: Required for callgraph and runtrace: module:function or
                 module.function, e.g. "precis.cli:main".
             depth: Traversal depth for callgraph, tests or impact, default 3, e.g. 3.
@@ -105,7 +110,7 @@ class Python(Plugin):
             name the checkout and indexed corpus they used.
 
         Example:
-            get {"path": "python/get", "id": "main::precis.dispatch.Dispatch.resolve", "view": "callers"}
+            get {"path": "python/get", "id": "main/src/precis/dispatch.py/Hub/handler_for", "view": "callers"}
         """
         return forward(call, "get", KIND, locals(), RENAMES.get("get"))
 
@@ -139,7 +144,7 @@ class Python(Plugin):
             mode: hybrid (default), lexical or semantic ranking; pattern for structural
                 predicates; literal (or verbatim) finds string constants by value.
             scope: One repo alias, "<alias>::<qualname prefix>" or "<alias>/<file.py>",
-                e.g. "main::precis.dispatch".
+                e.g. "main/src/precis/dispatch.py".
             expected_root: Absolute checkout path the scope alias must point at; needs
                 scope, e.g. "/work/repo".
             page_size: How many symbol hits at most, default 10, e.g. 20.
@@ -232,7 +237,7 @@ class Python(Plugin):
 
         Args:
             id: File, line range or qualname to edit; the search for find stays inside it,
-                e.g. "main::precis.service.Hub.handler_for".
+                e.g. "main/src/precis/dispatch.py/Hub/handler_for".
             mode: find-replace (default) swaps literal text; insert adds text beside a
                 match; replace rewrites the addressed region; append adds to the end of
                 a file (file id only). "trust" records a trust act (see trust) instead of an edit.
@@ -260,7 +265,7 @@ class Python(Plugin):
             content hash, or the preview when dry_run is set.
 
         Example:
-            create {"path": "python/edit", "id": "main::precis.service.boot", "mode": "find-replace", "find": "deprecated_call(", "text": "new_call(", "match": "all"}
+            create {"path": "python/edit", "id": "main/src/precis/dispatch.py/boot", "mode": "find-replace", "find": "deprecated_call(", "text": "new_call(", "match": "all"}
         """
         return forward(call, "edit", KIND, locals(), RENAMES.get("edit"))
 
@@ -280,7 +285,7 @@ class Python(Plugin):
 
         Args:
             id: Symbol or line range to delete; a bare file id is refused,
-                e.g. "main::precis.service.Hub.deprecated".
+                e.g. "main/src/precis/dispatch.py/Hub/deprecated".
             allow_rename: No effect: deletion already drops the addressed qualnames.
             base_sha: With a line-range id only: the sha from an earlier range read;
                 relocation and refusal behave as on edit, e.g. "1a2b3c4d".
@@ -290,7 +295,7 @@ class Python(Plugin):
             The deletion acknowledgement with gate and formatting results.
 
         Example:
-            destroy {"path": "python/delete", "id": "main::precis.service.Hub.deprecated"}
+            destroy {"path": "python/delete", "id": "main/src/precis/dispatch.py/Hub/deprecated"}
         """
         return forward(call, "delete", KIND, locals(), RENAMES.get("delete"))
 
@@ -307,8 +312,8 @@ class Python(Plugin):
         """Link a Python symbol's anchor to another ref, or remove that link.
 
         Args:
-            id: Symbol qualname, alias-qualified qualname, or module::member form,
-                e.g. "main::precis.dispatch.Dispatch.resolve".
+            id: Canonical symbol address, qualname, or module::member form,
+                e.g. "main/src/precis/dispatch.py/Hub/handler_for".
             mode: add makes the link, remove takes it away.
             target: The ref to link to, as kind:id or handle, e.g. "memory:me47".
             rel: The link relation, default "related-to", e.g. "derived-from".
@@ -318,6 +323,6 @@ class Python(Plugin):
             the live index before minting or reusing its anchor.
 
         Example:
-            create {"path": "python/link", "id": "main::precis.dispatch.Dispatch.resolve", "target": "memory:me47", "rel": "derived-from"}
+            create {"path": "python/link", "id": "main/src/precis/dispatch.py/Hub/handler_for", "target": "memory:me47", "rel": "derived-from"}
         """
         return forward(call, "link", KIND, locals(), RENAMES.get("link"))

@@ -31,6 +31,7 @@ from pathlib import Path
 
 from precis.mcpd.verbcall import render_verb
 from precis.python_index import RepoIndex
+from precis.python_index.address import qualname_id, reference_for
 
 log = logging.getLogger(__name__)
 
@@ -430,17 +431,19 @@ def render_runtrace(
     flags_str = ", " + ", ".join(flags) if flags else ""
 
     header = (
-        f"# Runtime trace of {alias}::{entry}"
+        f"# Runtime trace of {qualname_id(alias, entry.replace(':', '.'))}"
         + (f" {argv_repr}" if argv_repr else "")
         + f"  ({n_calls} calls, {elapsed_ms:.1f}ms{flags_str})"
     )
     lines = [header, ""]
+    if ref := reference_for(alias, entry.replace(":", ".")):
+        lines.append(f"reference: {ref}")
 
     if tree is None:
         lines.append("(no events captured)")
     else:
-        lines.append(_render_node(tree))
-        _render_children(tree.children, prefix="", out=lines)
+        lines.append(_render_node(tree, alias=alias))
+        _render_children(tree.children, alias=alias, prefix="", out=lines)
 
     if static_only:
         lines.append("")
@@ -449,7 +452,9 @@ def render_runtrace(
         sorted_static = sorted(set(static_only))
         per_line = 4
         for i in range(0, len(sorted_static), per_line):
-            chunk = ", ".join(sorted_static[i : i + per_line])
+            chunk = ", ".join(
+                _trace_label(alias, qn) for qn in sorted_static[i : i + per_line]
+            )
             lines.append(f"  {chunk}")
 
     if result.stderr.strip() and not result.ok:
@@ -480,9 +485,12 @@ def render_runtrace(
     return "\n".join(lines)
 
 
-def _render_node(node: TraceNode) -> str:
+def _render_node(node: TraceNode, *, alias: str | None = None) -> str:
     """Format one row's content (without tree glyphs)."""
-    parts = [node.qualname]
+    label = node.qualname
+    if alias is not None and not node.is_c:
+        label = _trace_label(alias, node.qualname)
+    parts = [label]
     if node.multiplicity > 1:
         parts.append(f"{node.multiplicity}×")
     ms = node.total_ns / 1e6
@@ -495,14 +503,24 @@ def _render_node(node: TraceNode) -> str:
     return "  ".join(parts)
 
 
-def _render_children(children: list[TraceNode], *, prefix: str, out: list[str]) -> None:
+def _trace_label(alias: str, qualname: str) -> str:
+    target = qualname_id(alias, qualname)
+    if "::" in target:
+        return qualname
+    owner = target.partition("/")[0]
+    return reference_for(owner, qualname) or target
+
+
+def _render_children(
+    children: list[TraceNode], *, alias: str | None = None, prefix: str, out: list[str]
+) -> None:
     n = len(children)
     for i, child in enumerate(children):
         is_last = i == n - 1
         glyph = "└── " if is_last else "├── "
-        out.append(f"{prefix}{glyph}{_render_node(child)}")
+        out.append(f"{prefix}{glyph}{_render_node(child, alias=alias)}")
         next_prefix = prefix + ("    " if is_last else "│   ")
-        _render_children(child.children, prefix=next_prefix, out=out)
+        _render_children(child.children, alias=alias, prefix=next_prefix, out=out)
 
 
 # ---------------------------------------------------------------------------

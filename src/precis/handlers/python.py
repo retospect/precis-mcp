@@ -9,6 +9,8 @@ Address grammar accepted by `get`:
     None                           → list registered roots
     '/'                            → list registered roots
     <alias>                        → repo overview
+    <alias>/<file.py>/<Class>/<method> → canonical symbol
+    <canonical-id>@<8-hex-hash>     → stored source reference
     <alias>/<rel/path/to/file.py>  → file outline (default)
     <alias>/<file>~La-Lb           → line range (Track A; L-prefixed)
     <alias>/<file>~Sym             → local symbol selector (Track B)
@@ -52,6 +54,15 @@ linked symbol that drops out of the index renders a "gone" stub (anchor
 handle, where it was last seen, its notes, and did-you-mean rename
 hints) instead of a bare NotFound. The ``link()`` verb takes a
 qualname id and a generic ``kind:identifier`` target.
+
+Canonical output uses repository/file/local-symbol paths. Source hashes and
+signature snippets re-find moved definitions across enabled indexes; a renamed
+definition uses the saved signature with its declared name normalized and
+returns candidates on ambiguity. ``PRECIS_PYTHON_REPOS_DIR`` adds immediate
+git-repository children to explicit roots, which take precedence. Listing stays
+lazy; reverse navigation consults other repos only when queried. On copied
+databases note anchors are omitted with a disclosure. Anchor writes and stored
+anchor reads refuse: core's free-text anchor note is not a note-to-symbol edge.
 """
 
 from __future__ import annotations
@@ -113,7 +124,18 @@ from precis.handlers.plaintext import _require_find_and_text
 from precis.mcpd.verbcall import render_verb
 from precis.protocol import ArgsSpec, Handler, KindSpec
 from precis.python_index import ModuleIndex, RepoCache, RepoIndex, Symbol
-from precis.python_index.indexer import _qualname_for_file
+from precis.python_index.address import (
+    _parse_id,
+    _ParsedId,
+    qualname_id,
+    reference,
+    resolution_notes,
+    snippet_key,
+    symbol_hash,
+    symbol_id,
+    symbol_snippet,
+)
+from precis.python_index.indexer import _qualname_for_file, index_module_bytes
 from precis.response import Response
 from precis.utils import handle_registry
 from precis.utils.edit_resolve import (
@@ -198,7 +220,9 @@ def _default_snapshot_dir() -> Path | None:
 # ---------------------------------------------------------------------------
 
 
-def parse_python_roots(raw: str | None) -> dict[str, Path]:
+def parse_python_roots(
+    raw: str | None, repos_dir: str | None = None
+) -> dict[str, Path]:
     """Parse a ``PRECIS_PYTHON_ROOTS`` value into ``{alias: abs_path}``.
 
     Format: ``alias1:/abs/path1,alias2:/abs/path2``. Whitespace around
@@ -218,7 +242,17 @@ def parse_python_roots(raw: str | None) -> dict[str, Path]:
     Thin wrapper over the shared :func:`precis.handlers._roots.parse_alias_roots`
     — see that module for the parser the ``md`` kind also uses.
     """
-    return parse_alias_roots(raw, env_var="PRECIS_PYTHON_ROOTS")
+    roots: dict[str, Path] = {}
+    if repos_dir:
+        directory = Path(repos_dir).expanduser().resolve()
+        if directory.is_dir():
+            for repo in sorted(directory.iterdir()):
+                if repo.is_dir() and (repo / ".git").exists():
+                    roots[repo.name] = repo.resolve()
+        else:
+            log.warning("PRECIS_PYTHON_REPOS_DIR: not a directory: %s", directory)
+    roots.update(parse_alias_roots(raw, env_var="PRECIS_PYTHON_ROOTS"))
+    return roots
 
 
 # ---------------------------------------------------------------------------
@@ -239,92 +273,6 @@ class _Guard:
     end: int  # effective (post-relocation, EOF-clamped) range
     total: int  # file line count before the edit
     notes: list[str]
-
-
-@dataclass(frozen=True, slots=True)
-class _ParsedId:
-    """Components of an address string accepted by `get`.
-
-    Exactly one of `file`, `qualname` is non-None (or both are None for
-    a bare alias). `start_line` / `end_line` hold the optional Track A
-    line range; `block_selector` holds the Track B selector text (e.g.
-    a method or `Class.method` on a file id, or a `~<param>` name on a
-    `::` qualname id). At most one of (line range, block
-    selector) is set.
-    """
-
-    alias: str
-    file: str | None = None
-    qualname: str | None = None
-    start_line: int | None = None
-    end_line: int | None = None
-    block_selector: str | None = None
-
-
-_LINE_RANGE_RE = re.compile(r"^L(\d+)(?:-L?(\d+))?$")
-
-
-def _parse_id(raw: str) -> _ParsedId:
-    """Parse an address string. Raises BadInput on syntactic problems."""
-    if not raw:
-        raise BadInput("empty id", next='get {"path": "python/get"}')
-
-    # Split off the trailing `~SELECTOR` if present. We keep splitting
-    # before `::` and `/` because those separators only matter on the
-    # alias-side base.
-    base, sep, raw_selector = raw.partition("~")
-    selector: str | None = raw_selector if sep else None
-
-    # Symbol address: `<alias>::<qualname>`. A `~<name>` selector names
-    # a param of that symbol (the params view's drill-down — gr520905).
-    if "::" in base:
-        alias, qn = base.split("::", 1)
-        if not alias or not qn:
-            raise BadInput(
-                f"malformed id {raw!r}: expected '<alias>::<qualname>'",
-                next='get {"path": "python/get", "id": "myrepo::pkg.mod.Symbol"}',
-            )
-        return _ParsedId(alias=alias, qualname=qn, block_selector=selector)
-
-    # File or alias address.
-    if "/" in base:
-        alias, file = base.split("/", 1)
-        if not alias:
-            raise BadInput(
-                f"malformed id {raw!r}: missing alias before '/'",
-                next='get {"path": "python/get"} to list known aliases',
-            )
-        # `<alias>/` (trailing slash, no file) — treat as alias.
-        if not file:
-            return _ParsedId(alias=alias)
-    else:
-        alias, file = base, None
-
-    parsed_start: int | None = None
-    parsed_end: int | None = None
-    block_sel: str | None = None
-    if selector is not None:
-        m = _LINE_RANGE_RE.match(selector)
-        if m:
-            parsed_start = int(m.group(1))
-            parsed_end = int(m.group(2)) if m.group(2) else parsed_start
-            if parsed_end < parsed_start:
-                raise BadInput(
-                    f"line range {selector!r} has end < start",
-                    next=f"{render_verb('get', 'python', id=f'{alias}/{file}~L{parsed_end}-L{parsed_start}')}",
-                )
-        else:
-            # Track B local symbol selector — interpreted by the handler
-            # against the file's symbol table.
-            block_sel = selector
-
-    return _ParsedId(
-        alias=alias,
-        file=file,
-        start_line=parsed_start,
-        end_line=parsed_end,
-        block_selector=block_sel,
-    )
 
 
 def _top_level_assign_span(source: str, name: str) -> tuple[int, int] | None:
@@ -376,7 +324,7 @@ def _member_miss_hint(idx: RepoIndex, alias: str, qualname: str) -> str | None:
         if idx.symbol(resolved) is not None:
             return (
                 f"{leaf!r} is imported into {mod_qn} — the symbol it "
-                f"re-exports is {render_verb('get', 'python', id=f'{alias}::{resolved}')}"
+                f"re-exports is {render_verb('get', 'python', id=qualname_id(alias, resolved))}"
             )
         return (
             f"{leaf!r} is imported into {mod_qn} ({resolved}) but is not "
@@ -445,7 +393,8 @@ def _symbol_not_found(
         nexts.append(
             "did you mean "
             + ", ".join(
-                f"{render_verb('get', 'python', id=f'{alias}::{q}')}" for q in close
+                f"{render_verb('get', 'python', id=qualname_id(alias, q))}"
+                for q in close
             )
         )
     member = _member_miss_hint(idx, alias, qualname)
@@ -531,6 +480,7 @@ class PythonHandler(Handler):
                 "timeout",
                 "max_events",
                 "expand_stdlib",
+                "snippet",
             }
         ),
         "put": ArgsSpec({"note"}),
@@ -538,6 +488,7 @@ class PythonHandler(Handler):
 
     spec: ClassVar[KindSpec] = KindSpec(
         kind="python",
+        uses_legacy_content=False,
         title="Python code navigator",
         description=(
             "Navigate one or more Python repos: outlines, source slices, "
@@ -566,6 +517,7 @@ class PythonHandler(Handler):
         worktrees: WorktreeRegistry | None = None,
         workspaces: WorkspaceRoots | None = None,
         pinner: RootPinner | None = None,
+        lazy_roots: set[str] | None = None,
     ) -> None:
         # ``hub`` is taken for signature uniformity; python is an
         # in-memory kind (no DB, no embedder), so we don't actually
@@ -586,6 +538,8 @@ class PythonHandler(Handler):
                 raise ValueError(f"python repo {alias!r} root is not a directory: {p}")
             resolved[alias] = p
         self.roots = resolved
+        self._lazy_roots = lazy_roots or set()
+        self._copied_database = bool(getattr(hub, "copied_database", False))
         self.cache = cache or RepoCache(snapshot_dir=_default_snapshot_dir())
         self.worktrees = worktrees
         # Aliases whose READS answer refs/remotes/origin/main instead of
@@ -612,10 +566,12 @@ class PythonHandler(Handler):
             if workspaces is not None
             else (
                 WorkspaceRoots(hub.store)
-                if getattr(hub, "store", None) is not None
+                if not self._copied_database and getattr(hub, "store", None) is not None
                 else None
             )
         )
+        if self._copied_database:
+            self.workspaces = None
         # Semantic half of search (embedder may be None -> lexical only).
         self._semantic = SemanticIndex(getattr(hub, "embedder", None))
         # Speculative worktree-corpus warm bookkeeping (gr525769): see
@@ -652,6 +608,7 @@ class PythonHandler(Handler):
         return [
             sym
             for alias, root in self.roots.items()
+            if alias not in self._lazy_roots or root in self.cache.known_roots()
             for mod in self._index(alias, root).modules.values()
             for sym in mod.symbols
         ]
@@ -664,6 +621,7 @@ class PythonHandler(Handler):
         *,
         id: str | int | None = None,
         expected_root: str | None = None,
+        snippet: str | None = None,
         view: str | None = None,
         entry: str | None = None,
         depth: int = 3,
@@ -683,6 +641,7 @@ class PythonHandler(Handler):
         # of flattening it into the named kwargs, so fold the named keys
         # back in here (``run`` is read straight from args).
         extra = dict(args or {})
+        snippet = extra.get("snippet", snippet)
         expected_root = extra.get("expected_root", expected_root)
         if isinstance(id, str) and anchors.HANDLE.fullmatch(id):
             return self._get_code_anchor(
@@ -723,8 +682,11 @@ class PythonHandler(Handler):
             return Response(body=render.render_index(self.roots))
 
         parsed = _parse_id(str(id))
+        idx = self._reference_index(parsed, snippet=snippet)
+        parsed, idx, notice = self._resolve_reference(parsed, idx, snippet=snippet)
+        if notice and (notices := resolution_notes.get()) is not None:
+            notices.append(notice)
         root = self._resolve_alias(parsed.alias)
-        idx = self._index(parsed.alias, root)
 
         # A configured root that indexed zero modules is empty on disk —
         # name that with the reason instead of a bare not-found whose
@@ -827,7 +789,9 @@ class PythonHandler(Handler):
                     next=f"{render_verb('get', 'python', id=parsed.alias, view='entries')}",
                 )
             report = entries_mod.find_entries(idx)
-            return Response(body=entries_mod.render_entries(parsed.alias, report))
+            return Response(
+                body=entries_mod.render_entries(parsed.alias, report, idx=idx)
+            )
 
         # Reverse lookups — `<alias>::<qualname>` id only.
         if view in _REVERSE_VIEWS:
@@ -873,6 +837,7 @@ class PythonHandler(Handler):
         extent: Any = "fisheye",
         q: str | None = None,
         ring: Any = None,
+        snippet: str | None = None,
     ) -> Response:
         """The fisheye ladder on a symbol or module (gr498663).
 
@@ -915,13 +880,16 @@ class PythonHandler(Handler):
             return self.get(id=id, view="fisheye")
 
         parsed = _parse_id(str(id))
+        idx = self._reference_index(parsed, snippet=snippet)
+        parsed, idx, notice = self._resolve_reference(parsed, idx, snippet=snippet)
+        if notice and (notices := resolution_notes.get()) is not None:
+            notices.append(notice)
         if parsed.start_line is not None or parsed.block_selector is not None:
             raise BadInput(
                 f"an eye focuses one symbol, not a window or selector ({id!r})",
-                next=f"{render_verb('get', 'python', id=f'{parsed.alias}::<qualname>', extent='fisheye')}",
+                next=f"{render_verb('get', 'python', id=f'{parsed.alias}/pkg/mod.py/<symbol>', extent='fisheye')}",
             )
         root = self._resolve_alias(parsed.alias)
-        idx = self._index(parsed.alias, root)
         if idx.n_modules == 0:
             raise NotFound(
                 f"python root {parsed.alias!r} is empty: {empty_root_reason(root)}",
@@ -984,6 +952,13 @@ class PythonHandler(Handler):
                 hits=hits,
                 placed=placed,
                 notes=self._notes_section(sym.qualname) if ext >= Extent.HOP1 else None,
+                others={
+                    a: self._index(a, root)
+                    for a, root in self.roots.items()
+                    if a != parsed.alias and parsed.alias in self.roots
+                }
+                if ext >= Extent.HOP1
+                else None,
             )
         )
 
@@ -1082,6 +1057,13 @@ class PythonHandler(Handler):
                 next='search {"t": "python", "mode": "pattern", "q": "async @property"}',
             )
         scope_qn_prefix, scope_file = _split_scope(scope)
+        if scope is not None and "/" in scope and "::" not in scope:
+            scoped_id = _parse_id(scope)
+            scope_file = scoped_id.file
+            if scoped_id.block_selector:
+                index = self._index(scoped_id.alias, roots[scoped_id.alias])
+                if (module := index.file(scope_file or "")) is not None:
+                    scope_qn_prefix = module.qualname + "." + scoped_id.block_selector
         if mode == "literal":
             return self._search_literal(
                 q=q,
@@ -1305,7 +1287,7 @@ class PythonHandler(Handler):
             indexed = indexed_file(alias, sym.file)
             if indexed is not None:
                 note_file(indexed[0], indexed[1])
-            handle = f"{alias}::{sym.qualname}"
+            handle = qualname_id(alias, sym.qualname)
             sig = sym.signature or sym.kind
             sim = sim_of.get(id(sym))
             sim_txt = f", sim={sim:.2f}" if sim is not None else ""
@@ -1314,6 +1296,8 @@ class PythonHandler(Handler):
                 f"{sym.file}:{sym.start_line})"
             )
             lines.append(f"  {sig}")
+            if indexed is not None:
+                lines.append("  " + reference(alias, sym, indexed[1]))
             if sym.docstring:
                 lines.append(f"  {render._oneline(sym.docstring)}")
         return Response(body="\n".join(lines))
@@ -1478,10 +1462,11 @@ class PythonHandler(Handler):
             indexed = indexed_file(alias, mod.file)
             if indexed is not None:
                 note_file(indexed[0], indexed[1])
-            handle = f"{alias}::{sym.qualname}"
+            handle = symbol_id(alias, sym, mod)
             sig = sym.signature or sym.kind
             lines.append(f"\n## {handle}  ({mod.file}:{lineno})")
             lines.append(f"  {sig}")
+            lines.append("  " + reference(alias, sym, mod))
             lines.append(f"  {needle!r}")
         return Response(body="\n".join(lines))
 
@@ -1527,7 +1512,7 @@ class PythonHandler(Handler):
         if mode == "delete":
             raise BadInput(
                 "mode='delete' is not accepted on put for the python kind",
-                next='use destroy {"path": "python/delete", "id": "r::pkg.mod.symbol"} instead',
+                next='use destroy {"path": "python/delete", "id": "r/pkg/mod.py/symbol"} instead',
             )
         if mode != "create":
             raise BadInput(
@@ -1717,9 +1702,9 @@ class PythonHandler(Handler):
                 ):
                     sym = s_
         nxt = f"{render_verb('get', 'python', id=f'{rid}~L{a}-L{b}')} to re-read the range"
-        if sym is not None:
+        if sym is not None and mod is not None:
             nxt += (
-                f"; or edit the symbol by name: id='{parsed.alias}::{sym.qualname}'"
+                f"; or edit the symbol by name: id='{symbol_id(parsed.alias, sym, mod)}'"
                 f" (position-independent)"
             )
         raise BadInput(
@@ -2148,7 +2133,7 @@ class PythonHandler(Handler):
                 raise BadInput(
                     f"~{parsed.block_selector!r} names a param, not an editable region",
                     next=f"edit the symbol itself: "
-                    f"id='{parsed.alias}::{parsed.qualname}'",
+                    f"id='{qualname_id(parsed.alias, parsed.qualname, idx)}'",
                 )
             sym = _lookup_symbol(
                 idx,
@@ -2293,11 +2278,35 @@ class PythonHandler(Handler):
         # mtime change is what triggers reparse, so this is implicit.
         # No explicit drop needed — RepoCache.get() handles it.
 
-        return Response(
-            body=_render_put_response(
-                parsed, ast_gate, qn_gate, ruff_changes, change_summary
-            )
+        relative = path.relative_to(self.roots[parsed.alias]).as_posix()
+        mod = index_module_bytes(
+            canonical.encode("utf-8"), qualname=module_qn, file_relative=relative
         )
+        local = (
+            parsed.qualname.removeprefix(module_qn + ".")
+            if parsed.qualname
+            else parsed.block_selector
+        )
+        from precis.python_index.address import format_id
+
+        target = format_id(_ParsedId(parsed.alias, file=relative, block_selector=local))
+        if parsed.qualname:
+            change_summary = change_summary.replace(
+                f"{parsed.alias}::{parsed.qualname}", target
+            )
+        body = _render_put_response(
+            parsed, ast_gate, qn_gate, ruff_changes, change_summary, target=target
+        )
+        sym = (
+            mod.by_qualname(parsed.qualname)
+            if parsed.qualname
+            else _resolve_block_selector(mod, local)
+            if local
+            else mod.module_symbol
+        )
+        if sym is not None:
+            body += "\n" + reference(parsed.alias, sym, mod)
+        return Response(body=body)
 
     def _render_dry_run(
         self,
@@ -2619,6 +2628,7 @@ class PythonHandler(Handler):
         return None
 
     def _mint_code_anchor(self, id: str | int | None, note: Any) -> Response:
+        self._require_legacy_anchors()
         self._check_writes_enabled()
         if note is not None and (not isinstance(note, str) or len(note) > 2000):
             raise BadInput(
@@ -2689,6 +2699,7 @@ class PythonHandler(Handler):
     def _get_code_anchor(
         self, handle: str, view: str | None, *, checkout: Any, expected_root: str | None
     ) -> Response:
+        self._require_legacy_anchors()
         view = view or "bare"
         if view not in anchors.VIEWS:
             raise Unsupported(
@@ -2904,10 +2915,194 @@ class PythonHandler(Handler):
 
     # ── anchor refs: linking notes to symbols (gr702978) ───────────
 
+    def _require_legacy_anchors(self) -> None:
+        if self._copied_database:
+            raise Unsupported(
+                "note anchors: not on core yet; Python anchor reads and writes require the legacy layout",
+                next="use a repo/file.py/symbol@hash reference and its snippet",
+            )
+
+    def _resolved_id(self, parsed: _ParsedId, idx: RepoIndex) -> str:
+        if parsed.qualname is not None:
+            target = qualname_id(parsed.alias, parsed.qualname, idx)
+            return target + (
+                "~" + parsed.block_selector if parsed.block_selector else ""
+            )
+        from precis.python_index.address import format_id
+
+        return format_id(parsed)
+
+    def _reference_index(self, parsed: _ParsedId, *, snippet: str | None) -> RepoIndex:
+        try:
+            root = self._resolve_alias(parsed.alias)
+        except NotFound:
+            if parsed.content_hash is None and not snippet:
+                raise
+            # The original alias may have been disabled after the reference
+            # was saved. No unconfigured path is opened during recovery.
+            return RepoIndex(root=Path("."))
+        return self._index(parsed.alias, root)
+
+    def _resolve_reference(
+        self, parsed: _ParsedId, idx: RepoIndex, *, snippet: str | None
+    ) -> tuple[_ParsedId, RepoIndex, str]:
+        """Normalize file symbols, then relocate a stale reference without DB I/O."""
+        sym = idx.symbol(parsed.qualname) if parsed.qualname is not None else None
+        if parsed.file is not None and (mod := idx.file(parsed.file)) is not None:
+            if parsed.block_selector is not None:
+                selector, sep, param = parsed.block_selector.partition("~")
+                sym = _resolve_block_selector(mod, selector)
+                if sym is not None:
+                    parsed = dataclasses.replace(
+                        parsed,
+                        file=None,
+                        qualname=sym.qualname,
+                        block_selector=param if sep else None,
+                    )
+            elif parsed.start_line is None:
+                sym = mod.module_symbol
+        digest = parsed.content_hash
+        clean = dataclasses.replace(parsed, content_hash=None)
+        if sym is not None:
+            mod = idx.file(sym.file)
+            assert mod is not None
+            changed = digest is not None and symbol_hash(sym, mod) != digest
+            return clean, idx, f"changed since {digest}" if changed else ""
+        # A name bound by an import points at its definition, even when
+        # the defining package lives in a different enabled checkout.
+        if parsed.qualname is not None:
+            parts = parsed.qualname.split(".")
+            for boundary in range(len(parts) - 1, 0, -1):
+                importing = idx.module(".".join(parts[:boundary]))
+                if importing is None:
+                    continue
+                bound = importing.imports.get(parts[boundary])
+                if bound is None:
+                    break
+                destination = ".".join([bound, *parts[boundary + 1 :]])
+                if idx.symbol(destination) is not None:
+                    break  # preserve the same-repo re-export hint
+                for alias, root in self.roots.items():
+                    if alias == parsed.alias:
+                        continue
+                    other = idx if alias == parsed.alias else self._index(alias, root)
+                    if other.symbol(destination) is not None:
+                        relocated = dataclasses.replace(
+                            clean, alias=alias, qualname=destination
+                        )
+                        resolved, other, warning = self._resolve_reference(
+                            dataclasses.replace(relocated, content_hash=digest),
+                            other,
+                            snippet=snippet,
+                        )
+                        notice = f"import resolves to {qualname_id(alias, destination, other)}"
+                        return (
+                            resolved,
+                            other,
+                            notice + (f"; {warning}" if warning else ""),
+                        )
+                break
+        if digest is None and not snippet:
+            return clean, idx, ""
+        indexes = {parsed.alias: idx}
+        indexes.update(
+            {
+                a: self._index(a, root)
+                for a, root in self.roots.items()
+                if a != parsed.alias
+            }
+        )
+        candidates = (
+            [
+                (a, index, s)
+                for a, index in indexes.items()
+                for s in index.by_hash(digest)
+            ]
+            if digest
+            else []
+        )
+        if parsed.file is not None and parsed.block_selector is not None:
+            candidates = [
+                (a, index, s) for a, index, s in candidates if s.kind != "module"
+            ]
+        elif parsed.file is not None:
+            candidates = [
+                (a, index, s) for a, index, s in candidates if s.kind == "module"
+            ]
+        if not candidates and snippet:
+            module_reference = (
+                (parsed.block_selector is None) if parsed.file is not None else None
+            )
+            candidates = [
+                (a, index, s)
+                for a, index in indexes.items()
+                for mod in index.modules.values()
+                for s in mod.symbols
+                if (
+                    module_reference is None or (s.kind == "module") == module_reference
+                )
+                and symbol_snippet(s, mod) == snippet.strip()
+            ]
+            if not candidates:
+                key = snippet_key(snippet)
+                candidates = [
+                    (a, index, s)
+                    for a, index in indexes.items()
+                    for mod in index.modules.values()
+                    for s in mod.symbols
+                    if (
+                        module_reference is None
+                        or (s.kind == "module") == module_reference
+                    )
+                    and snippet_key(symbol_snippet(s, mod)) == key
+                ]
+        if parsed.qualname is not None:
+            same_name = [
+                (a, index, s)
+                for a, index, s in candidates
+                if s.name == parsed.qualname.rsplit(".", 1)[-1]
+            ]
+            if same_name:
+                candidates = same_name
+        if len(candidates) > 1:
+            raise BadInput(
+                "reference has several candidates",
+                options=[
+                    qualname_id(a, s.qualname, index) for a, index, s in candidates
+                ],
+                next="choose a candidate id and read it",
+            )
+        if candidates:
+            alias, index, found = candidates[0]
+            target = qualname_id(alias, found.qualname, index)
+            return (
+                _ParsedId(
+                    alias,
+                    file=found.file if found.kind == "module" else None,
+                    qualname=found.qualname if found.kind != "module" else None,
+                    block_selector=clean.block_selector if clean.qualname else None,
+                ),
+                index,
+                f"moved to {target}",
+            )
+        raise NotFound(
+            f"Python reference {self._resolved_id(clean, idx)!r} not found by hash or snippet",
+            next=render_verb(
+                "search",
+                "python",
+                q=snippet
+                or (
+                    parsed.qualname or parsed.block_selector or parsed.file or ""
+                ).split(".")[-1],
+            ),
+        )
+
     def _store_or_none(self) -> Any | None:
         """The booted hub's store, or ``None`` (python reads must stay
         DB-free on a store-less hub — every anchor/inbound-notes surface
         degrades to 'not available' instead of raising)."""
+        if self._copied_database:
+            return None
         return getattr(self, "store", None) or getattr(
             getattr(self, "hub", None), "store", None
         )
@@ -2936,6 +3131,41 @@ class PythonHandler(Handler):
             if sym is not None:
                 return name, sym.file
         return None
+
+    def anchor_identifier(self, identifier: str) -> tuple[str, str]:
+        """Resolve a canonical note-link target to the legacy anchor identity."""
+        self._require_legacy_anchors()
+        parsed = _parse_id(identifier)
+        if parsed.alias not in self.roots:
+            raise BadInput(
+                "persistent Python anchors require a configured static repo",
+                next="use a static repo alias from python/get",
+            )
+        idx = self._reference_index(parsed, snippet=None)
+        parsed, idx, _ = self._resolve_reference(parsed, idx, snippet=None)
+        sym: Symbol | None
+        if parsed.qualname is not None:
+            sym = _lookup_symbol(
+                idx,
+                parsed.alias,
+                parsed.qualname,
+                fallback_next=render_verb("search", "python", q=parsed.qualname),
+            )
+        elif (
+            parsed.file is not None
+            and parsed.block_selector is None
+            and parsed.start_line is None
+        ):
+            mod = idx.file(parsed.file)
+            sym = mod.module_symbol if mod is not None else None
+        else:
+            sym = None
+        if sym is None or parsed.block_selector is not None:
+            raise BadInput(
+                "Python link targets require a module or symbol id",
+                next="use repo/path/file.py/Class/method",
+            )
+        return parsed.alias, sym.qualname
 
     #: Inbound-notes section cap (rows) before the visible overflow line.
     _NOTES_CAP = 8
@@ -3025,7 +3255,8 @@ class PythonHandler(Handler):
             lines.append(
                 "did you mean "
                 + ", ".join(
-                    f"{render_verb('get', 'python', id=f'{alias}::{q}')}" for q in close
+                    f"{render_verb('get', 'python', id=qualname_id(alias, q))}"
+                    for q in close
                 )
             )
         if rows:
@@ -3051,6 +3282,7 @@ class PythonHandler(Handler):
         before anything writes. The target side is the generic
         ``kind:identifier`` grammar (``apply_link_ops``).
         """
+        self._require_legacy_anchors()
         from precis.utils.link_tag_ops import (
             apply_link_ops,
             format_link_tag_ack,
@@ -3073,6 +3305,8 @@ class PythonHandler(Handler):
             )
         qn = str(id).strip()
         alias = None
+        if "/" in qn:
+            alias, qn = self.anchor_identifier(qn)
         if "::" in qn:
             lhs, _, rhs = qn.partition("::")
             lhs, rhs = lhs.strip(), rhs.strip()
@@ -3191,7 +3425,7 @@ class PythonHandler(Handler):
         if parsed.qualname is None:
             raise BadInput(
                 "view='placed' takes a symbol id '<alias>::<qualname>'",
-                next=f"{render_verb('get', 'python', id=f'{parsed.alias}::<qualname>', view='placed')}",
+                next=f"{render_verb('get', 'python', id=f'{parsed.alias}/pkg/mod.py/<symbol>', view='placed')}",
             )
         if self.workspaces is None or not self.workspaces.owns(parsed.alias):
             raise BadInput(
@@ -3209,7 +3443,7 @@ class PythonHandler(Handler):
             raise BadInput(
                 f"view='placed' takes a function or class symbol, not "
                 f"module {parsed.qualname!r}",
-                next=f"{render_verb('get', 'python', id=f'{parsed.alias}::<module>.<qualname>', view='placed')}",
+                next=f"{render_verb('get', 'python', id=f'{parsed.alias}/pkg/mod.py/<symbol>', view='placed')}",
             )
         if run is not None:
             try:
@@ -3260,6 +3494,8 @@ class PythonHandler(Handler):
                 + "\n"
                 + write.range_line(text, parsed.start_line, end_line)
                 + "\n"
+                + reference(parsed.alias, mod.module_symbol, mod)
+                + "\n"
                 + _enclosing_note(parsed.alias, mod, parsed.start_line, end_line)
                 + self._code_anchor_listing(
                     parsed.alias,
@@ -3289,6 +3525,8 @@ class PythonHandler(Handler):
                     start_line=1,
                     end_line=mod.module_symbol.end_line,
                 )
+                + "\n"
+                + reference(parsed.alias, mod.module_symbol, mod)
                 + self._code_anchor_listing(parsed.alias, mod=mod)
             )
         if view == "toc":
@@ -3331,21 +3569,23 @@ class PythonHandler(Handler):
         if parsed.qualname is None:
             raise BadInput(
                 "view='params' takes a symbol id '<alias>::<qualname>'",
-                next=f"{render_verb('get', 'python', id=f'{parsed.alias}::pkg.mod.func', view='params')}",
+                next=f"{render_verb('get', 'python', id=f'{parsed.alias}/pkg/mod.py/func', view='params')}",
             )
         sym = self._resolve_params_symbol(parsed, idx)
         if sym.kind not in ("function", "method"):
             raise BadInput(
                 f"view='params' applies to a function or method "
                 f"({sym.qualname!r} is a {sym.kind})",
-                next=f"{render_verb('get', 'python', id=f'{parsed.alias}::{sym.qualname}', view='outline')}",
+                next=f"{render_verb('get', 'python', id=qualname_id(parsed.alias, sym.qualname), view='outline')}",
             )
         mod = idx.file(sym.file)
         assert mod is not None
         note_file(idx, mod)
         if param is not None:
-            return Response(body=pparams.render_param(parsed.alias, sym, param))
-        return Response(body=pparams.render_params(parsed.alias, sym))
+            return Response(
+                body=pparams.render_param(parsed.alias, sym, param, idx=idx)
+            )
+        return Response(body=pparams.render_params(parsed.alias, sym, idx=idx))
 
     def _resolve_params_symbol(self, parsed: _ParsedId, idx: RepoIndex) -> Symbol:
         """Symbol lookup for the params view: exact, then short qualname.
@@ -3371,10 +3611,10 @@ class PythonHandler(Handler):
             raise BadInput(
                 f"short qualname {qn!r} matches {len(candidates)} symbols "
                 f"in repo {parsed.alias!r}",
-                options=sorted(f"{parsed.alias}::{s.qualname}" for s in candidates)[
-                    :20
-                ],
-                next=f"{render_verb('get', 'python', id=f'{parsed.alias}::<full qualname>', view='params')}",
+                options=sorted(
+                    qualname_id(parsed.alias, s.qualname, idx) for s in candidates
+                )[:20],
+                next=f"{render_verb('get', 'python', id=f'{parsed.alias}/pkg/mod.py/<symbol>', view='params')}",
             )
         raise _symbol_not_found(
             parsed.alias,
@@ -3417,6 +3657,8 @@ class PythonHandler(Handler):
                 + "\n"
                 + write.range_line(text, sym.start_line, sym.end_line)
                 + "\n"
+                + reference(alias, sym, mod)
+                + "\n"
                 + self._code_anchor_listing(alias, mod=mod, sym=sym)
             )
         if view == "toc":
@@ -3425,9 +3667,14 @@ class PythonHandler(Handler):
                 next=f"{render_verb('get', 'python', id=alias, view='toc')}",
             )
         # Default and view='outline'.
-        body = render.render_symbol(alias, sym, idx) + self._code_anchor_listing(
-            alias, mod=mod, sym=sym
-        )
+        others = {
+            a: self._index(a, root)
+            for a, root in self.roots.items()
+            if a != alias and alias in self.roots
+        }
+        body = render.render_symbol(
+            alias, sym, idx, others=others
+        ) + self._code_anchor_listing(alias, mod=mod, sym=sym)
         notes = self._notes_section(qualname)
         if notes is not None:
             body += "\n" + notes
@@ -3487,7 +3734,7 @@ class PythonHandler(Handler):
         else:
             raise BadInput(
                 "view='tests' requires a file or symbol id",
-                next=f"{render_verb('get', 'python', id=f'{parsed.alias}::pkg.mod.func', view='tests')}",
+                next=f"{render_verb('get', 'python', id=f'{parsed.alias}/pkg/mod.py/func', view='tests')}",
             )
         mod = idx.file(sym.file)
         assert mod is not None
@@ -3502,6 +3749,7 @@ class PythonHandler(Handler):
                 measured=measured,
                 depth=depth,
                 limit=max_results,
+                idx=idx,
             )
         )
 
@@ -3548,7 +3796,7 @@ class PythonHandler(Handler):
                 raise BadInput(
                     "view='impact' on a qualname takes no base=/head= — "
                     "the symbol is the change seed",
-                    next=f"{render_verb('get', 'python', id=f'{parsed.alias}::{parsed.qualname}', view='impact')}",
+                    next=f"{render_verb('get', 'python', id=qualname_id(parsed.alias, parsed.qualname), view='impact')}",
                 )
             sym = _lookup_symbol(
                 idx,
@@ -3612,12 +3860,20 @@ class PythonHandler(Handler):
         self, parsed: _ParsedId, idx: RepoIndex, view: str | None
     ) -> Response:
         """`callers` / `importers` / `imports` — `<alias>::<qualname>` ids."""
+        if parsed.qualname is None and parsed.file is not None:
+            if (mod := idx.file(parsed.file)) is not None:
+                parsed = dataclasses.replace(parsed, file=None, qualname=mod.qualname)
         if parsed.qualname is None:
             raise BadInput(
                 f"view={view!r} takes an '<alias>::<qualname>' id",
-                next=f"{render_verb('get', 'python', id=f'{parsed.alias}::pkg.mod', view=view)}",
+                next=f"{render_verb('get', 'python', id=f'{parsed.alias}/pkg/mod.py', view=view)}",
             )
         qn = parsed.qualname
+        others = {
+            a: self._index(a, root)
+            for a, root in self.roots.items()
+            if a != parsed.alias
+        }
         if view == "callers":
             sym = _lookup_symbol(
                 idx,
@@ -3628,7 +3884,7 @@ class PythonHandler(Handler):
             mod = idx.file(sym.file)
             assert mod is not None
             return Response(
-                body=reverse.render_callers(parsed.alias, sym, idx)
+                body=reverse.render_callers(parsed.alias, sym, idx, others=others)
                 + self._code_anchor_listing(parsed.alias, mod=mod, sym=sym)
             )
         mod = idx.module(qn)
@@ -3639,8 +3895,12 @@ class PythonHandler(Handler):
                 next=f"{render_verb('get', 'python', id=parsed.alias, view='toc')}",
             )
         if view == "importers":
-            return Response(body=reverse.render_importers(parsed.alias, qn, idx))
-        return Response(body=reverse.render_imports(parsed.alias, mod, idx))
+            return Response(
+                body=reverse.render_importers(parsed.alias, qn, idx, others=others)
+            )
+        return Response(
+            body=reverse.render_imports(parsed.alias, mod, idx, others=others)
+        )
 
     def _render_callgraph(
         self,
@@ -3722,6 +3982,7 @@ class PythonHandler(Handler):
             entry=resolved_entry,
             max_depth=depth,
             cross_repo=cross_repo,
+            idx=idx,
         )
         return Response(body=body)
 
@@ -4136,13 +4397,13 @@ def _enclosing_note(alias: str, mod: ModuleIndex, start: int, end: int) -> str:
     for sym in found:
         out += (
             f"  {sym.name} (lines {sym.start_line}-{sym.end_line})  "
-            f"{alias}::{sym.qualname}\n"
+            f"{reference(alias, sym, mod)}\n"
         )
     first = found[0]
     out += render_next_section(
         [
             (
-                f"{render_verb('get', 'python', id=f'{alias}::{first.qualname}')}",
+                f"{render_verb('get', 'python', id=qualname_id(alias, first.qualname))}",
                 f"open {first.name}",
             )
         ]
@@ -4244,7 +4505,7 @@ def _module_qualname_for(path: Path, *, repo_root: Path) -> str:
 def _replace_summary(parsed: _ParsedId, region: tuple[int, int] | None) -> str:
     """One-line description of what was replaced. Used in put responses."""
     target = (
-        f"{parsed.alias}::{parsed.qualname}"
+        qualname_id(parsed.alias, parsed.qualname)
         if parsed.qualname is not None
         else f"{parsed.alias}/{parsed.file}"
     )
@@ -4261,6 +4522,8 @@ def _render_put_response(
     qn_gate,
     ruff_changes,
     change_summary: str,
+    *,
+    target: str | None = None,
 ) -> str:
     """Render the post-write response shape per spec § Response shape.
 
@@ -4270,8 +4533,8 @@ def _render_put_response(
     both — matches what an interactive `ruff check --fix && ruff format`
     run would produce.
     """
-    target = (
-        f"{parsed.alias}::{parsed.qualname}"
+    target = target or (
+        qualname_id(parsed.alias, parsed.qualname)
         if parsed.qualname is not None
         else f"{parsed.alias}/{parsed.file or ''}"
     )
@@ -4306,7 +4569,7 @@ def _render_put_response(
     if parsed.qualname is not None:
         nav.append(
             (
-                f"{render_verb('get', 'python', id=f'{parsed.alias}::{parsed.qualname}')}",
+                f"{render_verb('get', 'python', id=target)}",
                 "re-fetch the edited symbol",
             )
         )

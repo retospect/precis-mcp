@@ -38,6 +38,7 @@ from typing import Any, NamedTuple
 
 from precis.errors import BadInput, NotFound
 from precis.mcpd.verbcall import render_verb
+from precis.python_index.address import qualname_id, reference_for
 
 log = logging.getLogger(__name__)
 
@@ -145,7 +146,9 @@ def render_placed_row(r: PlacedRow) -> str:
 
 def render_placed(alias: str, qualname: str, rows: list[PlacedRow]) -> str:
     """The ``view='placed'`` body: the id, then one line per design."""
-    lines = [f"placed: {alias}::{qualname}"]
+    lines = [f"placed: {qualname_id(alias, qualname)}"]
+    if ref := reference_for(alias, qualname):
+        lines.append(f"reference: {ref}")
     if not rows:
         lines.append("no design built from this workspace places it")
     lines.extend(render_placed_row(r) for r in rows)

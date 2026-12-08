@@ -211,6 +211,24 @@ class RepoIndex:
     _by_file: dict[str, ModuleIndex] = field(default_factory=dict, repr=False)
 
     observation: IndexObservation | None = None
+    _hashes: dict[str, list[Symbol]] | None = field(
+        default=None, repr=False, compare=False
+    )
+
+    def by_hash(self, digest: str) -> list[Symbol]:
+        """Lazily build this snapshot's normalized-source hash index."""
+        from precis.python_index.address import symbol_hash
+
+        hashes = self._hashes
+        if hashes is None:
+            hashes = {}
+            for mod in self.modules.values():
+                for sym in mod.symbols:
+                    hashes.setdefault(symbol_hash(sym, mod), []).append(sym)
+            # Concurrent readers can duplicate a build, but must never see
+            # an incomplete map and incorrectly conclude a reference is gone.
+            object.__setattr__(self, "_hashes", hashes)
+        return hashes.get(digest, [])
 
     @classmethod
     def build(cls, root: Path, modules: list[ModuleIndex]) -> RepoIndex:

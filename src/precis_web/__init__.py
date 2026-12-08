@@ -21,6 +21,7 @@ escaped HTML, literal code and single newlines. ``ref_urls`` maps handles
 and pivots. Stored detail tolerates absent handlers; ORCID uses stored
 identity and papers. File readers use chunks because filesystem ``get``
 can retire refs on missing mounts. ``routes.papers.replace_pdf`` preserves identity.
+``routes.python`` resolves code addresses like MCP reads.
 
 **Anki cards.** Keep each math span intact so TeX braces and colons stay
 inside cloze answers. KaTeX renders the escaped source.

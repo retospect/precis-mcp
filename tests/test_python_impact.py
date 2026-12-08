@@ -149,14 +149,14 @@ def test_impact_revision_pair(repo: Path) -> None:
 
     assert f"{base[:12]}..{head[:12]}" in body
     # Symbol-level classification.
-    assert "signature" in body and "pkg.core.target" in body
+    assert "signature" in body and "r/pkg/core.py/target" in body
     assert "scale: int=1" in body
-    assert "body" in body and "pkg.core.helper" in body
-    assert "removed" in body and "pkg.core.doomed" in body
-    assert "added" in body and "pkg.added.brand_new" in body
+    assert "body" in body and "r/pkg/core.py/helper" in body
+    assert "removed" in body and "r/pkg/core.py/doomed" in body
+    assert "added" in body and "r/pkg/added.py/brand_new" in body
     # Cross-file move: pkg.mover.relocated -> pkg.newhome.relocated.
     assert "moved" in body and "pkg.mover.relocated" in body
-    assert "pkg.newhome.relocated" in body
+    assert "r/pkg/newhome.py/relocated" in body
 
 
 def test_impact_reports_callers_importers_tests_docs(repo: Path) -> None:
@@ -167,9 +167,9 @@ def test_impact_reports_callers_importers_tests_docs(repo: Path) -> None:
     body = handler.get(id="r", view="impact", base=base, head=head).body
 
     assert "Callers of changed symbols" in body
-    assert "r::pkg.user.run" in body
+    assert "r/pkg/user.py/run" in body
     assert "Importers of changed modules" in body
-    assert "r::pkg.user" in body
+    assert "r/pkg/user.py" in body
     # Affected tests: the direct caller surfaces, labelled.
     assert "Affected tests:" in body
     assert "test_target" in body
@@ -207,8 +207,8 @@ def test_impact_worktree_diff_fingerprints(repo: Path) -> None:
     _write(repo, "pkg/untracked_new.py", "def fresh() -> int:\n    return 1\n")
     body = handler.get(id="r", view="impact", base=base).body
     assert "worktree" in body
-    assert "body" in body and "pkg.core.helper" in body
-    assert "added" in body and "pkg.untracked_new.fresh" in body
+    assert "body" in body and "r/pkg/core.py/helper" in body
+    assert "added" in body and "r/pkg/untracked_new.py/fresh" in body
     assert "fingerprints" in body.lower() or "sha256" in body
     assert "pkg/core.py" in body
 
@@ -219,8 +219,8 @@ def test_impact_file_scoped(repo: Path) -> None:
     _commit_v2(repo)
     head = _git(repo, "rev-parse", "HEAD")
     body = handler.get(id="r/pkg/core.py", view="impact", base=base, head=head).body
-    assert "pkg.core.target" in body
-    assert "pkg.added.brand_new" not in body
+    assert "r/pkg/core.py/target" in body
+    assert "r/pkg/added.py/brand_new" not in body
     # An unchanged file errors rather than emitting an empty diff.
     with pytest.raises(BadInput):
         handler.get(id="r/pkg/user.py", view="impact", base=base, head=head)
@@ -230,7 +230,7 @@ def test_impact_symbol_mode(repo: Path) -> None:
     handler = PythonHandler(hub=Hub(), roots={"r": repo})
     body = handler.get(id="r::pkg.core.target", view="impact").body
     assert "seed" in body or "pkg.core.target" in body
-    assert "r::pkg.user.run" in body  # caller fan-out
+    assert "r/pkg/user.py/run" in body  # caller fan-out
     assert "test_target" in body  # test fan-out
     with pytest.raises(BadInput):
         handler.get(id="r::pkg.core.target", view="impact", base="HEAD")
@@ -265,10 +265,10 @@ def test_impact_bounds(repo: Path) -> None:
     )
     handler = PythonHandler(hub=Hub(), roots={"r": repo})
     shallow = handler.get(id="r", view="impact", base=base, head=head, depth=1).body
-    assert "r::pkg.user.run" in shallow
-    assert "r::pkg.top.top" not in shallow
+    assert "r/pkg/user.py/run" in shallow
+    assert "r/pkg/top.py/top" not in shallow
     deep = handler.get(id="r", view="impact", base=base, head=head, depth=2).body
-    assert "r::pkg.top.top" in deep
+    assert "r/pkg/top.py/top" in deep
 
 
 def test_impact_hints_round_trip(repo: Path) -> None:
@@ -312,9 +312,9 @@ def test_impact_transitive_callers_name_their_chain(repo: Path) -> None:
     )
     handler = PythonHandler(hub=Hub(), roots={"r": repo})
     body = handler.get(id="r::pkg.core.target", view="impact", depth=3).body
-    run_row = next(ln for ln in body.splitlines() if "r::pkg.user.run\t" in ln)
+    run_row = next(ln for ln in body.splitlines() if "r/pkg/user.py/run\t" in ln)
     assert "calls pkg.core.target" in run_row  # run calls target directly
-    top_row = next(ln for ln in body.splitlines() if "r::pkg.top.top\t" in ln)
+    top_row = next(ln for ln in body.splitlines() if "r/pkg/top.py/top\t" in ln)
     assert "reaches pkg.core.target via run" in top_row
     test_row = next(
         ln for ln in body.splitlines() if "tests/test_top.py::test_top " in ln
@@ -350,7 +350,7 @@ def test_impact_line_shift_only_is_one_summary_line(repo: Path) -> None:
     handler = PythonHandler(hub=Hub(), roots={"r": repo})
     body = handler.get(id="r", view="impact", base=base).body
     assert "1 changed symbol + 2 line-shift only" in body
-    assert "~\tbody\tr::pkg.core.target" in body
+    assert "~\tbody\tr/pkg/core.py/target@" in body
     assert "~ shifted   2 symbols moved lines only" in body
     assert "helper" in body and "doomed" in body
 

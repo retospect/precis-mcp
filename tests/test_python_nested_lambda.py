@@ -84,36 +84,39 @@ def handler(tmp_path: Path) -> PythonHandler:
 def test_lambda_call_credited_to_enclosing_function(handler: PythonHandler) -> None:
     # `g` is bound by a function-local import, used inside the lambda.
     body = handler.get(id="r::pkg.a.g", view="callers").body
-    assert "r::pkg.lam.in_lambda\tpkg/lam.py:" in body
+    assert "r/pkg/lam.py/in_lambda\tpkg/lam.py:" in body
     body = handler.get(id="r::pkg.a.f", view="callers").body
-    assert "r::pkg.lam.K.m\tpkg/lam.py:" in body
+    assert "r/pkg/lam.py/K/m\tpkg/lam.py:" in body
 
 
 def test_module_scope_lambda_credited_to_module(handler: PythonHandler) -> None:
     body = handler.get(id="r::pkg.a.f", view="callers").body
-    assert "r::pkg.lam\tpkg/lam.py:3" in body
+    assert "r/pkg/lam.py\tpkg/lam.py:3" in body
 
 
 def test_nested_function_call_edge_and_local_import(handler: PythonHandler) -> None:
     body = handler.get(id="r::pkg.a.g", view="callers").body
-    assert "r::pkg.nest.outer.inner\tpkg/nest.py:" in body
+    assert "r/pkg/nest.py/outer/inner\tpkg/nest.py:" in body
     body = handler.get(id="r::pkg.a.f", view="callers").body
-    assert "r::pkg.nest.outer\tpkg/nest.py:" in body
-    assert "r::pkg.nest.C.meth.helper\tpkg/nest.py:" in body
+    assert "r/pkg/nest.py/outer\tpkg/nest.py:" in body
+    assert "r/pkg/nest.py/C/meth/helper\tpkg/nest.py:" in body
     imp = handler.get(id="r::pkg.a", view="importers").body
     assert "mod (in outer.inner)" in imp
 
 
 def test_nested_function_addressable_by_qualname(handler: PythonHandler) -> None:
     body = handler.get(id="r::pkg.nest.outer.inner").body
-    assert "# pkg.nest.outer.inner  (function" in body
-    assert "pkg.a.g" in body  # its own call edge
+    assert "# r/pkg/nest.py/outer/inner  (function" in body
+    assert "r/pkg/a.py/g" in body  # its own call edge
 
 
 def test_repeated_nested_name_disambiguated(handler: PythonHandler) -> None:
-    assert "# pkg.nest.twice.step  " in handler.get(id="r::pkg.nest.twice.step").body
     assert (
-        "# pkg.nest.twice.step#2  " in handler.get(id="r::pkg.nest.twice.step#2").body
+        "# r/pkg/nest.py/twice/step  " in handler.get(id="r::pkg.nest.twice.step").body
+    )
+    assert (
+        "# r/pkg/nest.py/twice/step#2  "
+        in handler.get(id="r::pkg.nest.twice.step#2").body
     )
 
 

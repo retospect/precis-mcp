@@ -36,6 +36,7 @@ from typing import Any
 
 from precis.errors import NotFound
 from precis.mcpd.verbcall import render_verb
+from precis.python_index.address import indexed_repos, resolution_notes
 from precis.python_index.types import IndexObservation, ModuleIndex, RepoIndex
 from precis.response import Response
 
@@ -77,6 +78,8 @@ def _utc_now() -> str:
 
 
 def note_index(alias: str, idx: RepoIndex) -> None:
+    if (indexes := indexed_repos.get()) is not None:
+        indexes[alias] = idx
     if (reads := _reads.get()) is not None:
         reads.indexes[alias] = idx
 
@@ -897,9 +900,20 @@ def with_provenance(method: Callable[..., Response]) -> Callable[..., Response]:
                 return method(self, **kwargs)
         reads = _Reads()
         token = _reads.set(reads)
+        address_token = indexed_repos.set({})
+        notices: list[str] = []
+        notice_token = resolution_notes.set(notices)
         try:
             try:
                 response = method(self, **kwargs)
+                if (
+                    getattr(self, "_copied_database", False)
+                    and "note anchors: not on core yet" not in response.body
+                ):
+                    response = replace(
+                        response,
+                        body=response.body + "\nnote anchors: not on core yet\n",
+                    )
             except NotFound as exc:
                 if (
                     method.__name__ in ("get", "search", "eye")
@@ -909,6 +923,11 @@ def with_provenance(method: Callable[..., Response]) -> Callable[..., Response]:
                     exc.cause += "\n" + WORKTREE_NOTE
                     exc.args = (exc.cause,)
                 raise
+            if notices:
+                headline, _, content = response.body.partition("\n")
+                response = replace(
+                    response, body=headline + "\n" + "\n".join(notices) + "\n" + content
+                )
             roots = {
                 alias: reads.pins.get(alias, (idx.root, ""))[0]
                 for alias, idx in reads.indexes.items()
@@ -976,5 +995,7 @@ def with_provenance(method: Callable[..., Response]) -> Callable[..., Response]:
             return replace(response, body=body)
         finally:
             _reads.reset(token)
+            indexed_repos.reset(address_token)
+            resolution_notes.reset(notice_token)
 
     return wrapped

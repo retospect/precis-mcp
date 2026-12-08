@@ -477,7 +477,7 @@ def test_create_then_get_lists_new_symbol(handler: PythonHandler, repo: Path) ->
         mode="create",
     )
     out = handler.get(id="r::pkg.n.created_fn")
-    assert "pkg.n.created_fn" in out.body
+    assert "r/pkg/n.py/created_fn" in out.body
 
 
 # ---------------------------------------------------------------------------
@@ -493,7 +493,7 @@ def test_response_includes_change_summary(handler: PythonHandler, repo: Path) ->
     )
     assert "Replaced" in out.body
     assert "Next:" in out.body
-    assert "r::pkg.m.helper" in out.body
+    assert "r/pkg/m.py/helper" in out.body
 
 
 def test_put_response_next_hint_round_trips(handler: PythonHandler, repo: Path) -> None:
@@ -513,7 +513,7 @@ def test_put_response_next_hint_round_trips(handler: PythonHandler, repo: Path) 
         return getattr(handler, verb)(**kwargs)
 
     hints = assert_hints_round_trip(out.body, dispatch)
-    assert any("r::pkg.m.helper" in h for h in hints)
+    assert any("r/pkg/m.py/helper" in h for h in hints)
 
 
 def test_kind_spec_supports_seven_verb_surface() -> None:

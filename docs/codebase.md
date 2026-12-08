@@ -638,7 +638,11 @@ backoff stays off the MCP request path.
 
 When `PRECIS_ROOT` and `PRECIS_MD_ROOTS` are unset, boot uses the
 registered `python` checkout paths and aliases for read-only `md`
-navigation. Both indexes read those checkouts directly.
+navigation. Both indexes read those checkouts directly. Python can augment
+explicit aliases with git repositories under `PRECIS_PYTHON_REPOS_DIR`;
+directory-discovered roots index on demand. Repo/file/symbol IDs and in-memory
+source fingerprints support navigation across enabled repositories. On copied
+databases Python omits legacy note anchors and refuses anchor operations.
 
 Handlers return `Response`; runtime appends hints and applies result budgets.
 Dispatch admits `max_bytes` only for the bounded get shapes listed in

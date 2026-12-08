@@ -67,20 +67,19 @@ onto the same row at mint, put and chase probe
 stub whose arXiv id only lives in ``refs.meta`` / a ``paper_id`` alias,
 heals the strict row on the pass, and runs the arXiv leg first for any
 stub that carried the id in.
-Python-only navigation provenance precedes content so pagination retains
-checkout identity. Call-local collection covers empty searches and cross-root
-views; Git observations do not attest indexed bytes. Entry metadata and runtrace
-execution remain separate. Root inventory does not index; authorization stays
-in ``PRECIS_PYTHON_ROOTS``.
-Explicit Python source anchors share the gripe ledger's alias namespace so
-legacy comment handles stay addressable. A worktree observation is recorded
-under its repository alias so the handle survives the worktree.
-Python symbol link targets use static roots so persistent edges survive
-session-scoped worktrees. Roots with the same qualname share its stored anchor.
-Python reads warn when an explicitly requested ``wt-*`` alias is absent,
-or when no worktrees are registered. Static aliases and the worktree registry
-snapshot determine availability without discovery or index warming: a cold
-registered worktree stays quiet, preserving its useful cold-build guidance.
+Python provenance precedes content for pagination; call-local collection covers
+empty searches and cross-root views. Git observations do not attest indexed
+bytes, separately read entry metadata or runtrace execution. Root inventory
+does not index; authorization uses ``PRECIS_PYTHON_ROOTS`` and
+``PRECIS_PYTHON_REPOS_DIR``. Repo/file/symbol IDs carry source hashes and
+signature snippets for in-memory relocation. Directory roots skip boot warming;
+cross-repo calls/imports prefer the importing repository on package overlap.
+Core omits note anchors and refuses their operations: it has no equivalent
+inbound note-to-anchor relation. Legacy source anchors share the gripe alias
+namespace and record worktrees under repository aliases. Symbol links use
+static roots so edges outlive worktrees; matching qualnames share anchors.
+Absent worktrees warn using static roots and the registry snapshot, without
+discovery or warming; cold registered worktrees retain cold-build guidance.
 ``datasheet`` inbox-drop paths and the browser two-pane reader/citation
 detail: ``docs/runbooks/datasheet-ops.md``.
 

@@ -118,7 +118,7 @@ def handler(repo: Path) -> PythonHandler:
 
 def test_kwd_is_a_bookmark(handler: PythonHandler) -> None:
     body = handler.eye(id="r::pkg.runner.target", extent="kwd").body
-    assert "pkg.runner.target" in body and "function" in body
+    assert "r/pkg/runner.py/target" in body and "function" in body
     assert "Run the thing" in body
     assert "ring" not in body
 
@@ -151,10 +151,10 @@ def test_1hop_adds_callers_callees_package_and_tests(
     body = handler.eye(id="r::pkg.runner.target", extent="fisheye+1hop").body
     assert "ring 1" in body
     # caller, signature + first doc line
-    assert "pkg.dispatch._dispatch" in body
+    assert "r/pkg/dispatch.py/_dispatch" in body
     assert "Dispatch the claimed job." in body
     # callee likewise
-    assert "pkg.runner.helper" in body and "Small helper." in body
+    assert "r/pkg/runner.py/helper" in body and "Small helper." in body
     # package __init__ gloss
     assert "pkg — the sample package." in body
     # the referencing test, evidence-labelled
@@ -168,22 +168,64 @@ def test_2hop_adds_second_hop_and_file_mates_as_names(
     handler: PythonHandler,
 ) -> None:
     body = handler.eye(id="r::pkg.runner.target", extent="fisheye+2hop").body
-    assert "ring 2" in body and "names only" in body
+    assert "ring 2" in body and "references" in body
     # one edge further: pkg.mates.via_dispatch calls the caller _dispatch
-    assert "pkg.mates.via_dispatch" in body
+    assert "r/pkg/mates.py/via_dispatch" in body
     # and the rest of that file's top-level symbols ride along as names
-    assert "pkg.mates.scalar" in body
+    assert "r/pkg/mates.py/scalar" in body
+    assert "r/pkg/mates.py/via_dispatch@" in body
+    assert "def via_dispatch(" in body
     # names only: no signature text leaking through
     assert "return _dispatch(1)" not in body
     # ring 1 still rendered (containment)
     assert "ring 1" in body and "— in pkg.runner" in body
 
 
+@pytest.fixture
+def cross_repo_handler(tmp_path: Path) -> PythonHandler:
+    caller = tmp_path / "caller"
+    library = tmp_path / "library"
+    _write(caller, "app/__init__.py", "")
+    _write(
+        caller,
+        "app/run.py",
+        "from lib.api import ping\n\ndef run():\n    return ping()\n",
+    )
+    _write(library, "lib/__init__.py", "")
+    _write(library, "lib/api.py", "def ping():\n    return 42\n")
+    return PythonHandler(hub=Hub(), roots={"caller": caller, "library": library})
+
+
+def test_eye_symbol_ring_links_cross_repo_callers_and_callees(
+    cross_repo_handler: PythonHandler,
+) -> None:
+    body = cross_repo_handler.eye(
+        id="library::lib.api.ping", extent="fisheye+1hop"
+    ).body
+    assert "Callers:" in body
+    assert "caller/app/run.py/run@" in body
+    assert "def run():" in body
+    body = cross_repo_handler.eye(id="caller::app.run.run", extent="fisheye+1hop").body
+    assert "Calls:" in body
+    assert "library/lib/api.py/ping@" in body
+
+
+def test_eye_module_ring_links_cross_repo_importers_and_imports(
+    cross_repo_handler: PythonHandler,
+) -> None:
+    body = cross_repo_handler.eye(id="library::lib.api", extent="fisheye+1hop").body
+    assert "Importers:" in body
+    assert "caller/app/run.py@" in body
+    body = cross_repo_handler.eye(id="caller::app.run", extent="fisheye+1hop").body
+    assert "Imports:" in body
+    assert "library/lib/api.py@" in body
+
+
 def test_2hop_excludes_focus_and_ring1(handler: PythonHandler) -> None:
     body = handler.eye(id="r::pkg.runner.target", extent="fisheye+2hop").body
     ring2 = body.split("— ring 2", 1)[1].split("\nNext:", 1)[0]
-    assert "pkg.runner.target" not in ring2
-    assert "pkg.dispatch._dispatch" not in ring2  # already ring 1
+    assert "r/pkg/runner.py/target" not in ring2
+    assert "r/pkg/dispatch.py/_dispatch" not in ring2  # already ring 1
 
 
 # ---------------------------------------------------------------------------
@@ -193,14 +235,14 @@ def test_2hop_excludes_focus_and_ring1(handler: PythonHandler) -> None:
 
 def test_module_focus_uses_import_edges(handler: PythonHandler) -> None:
     body = handler.eye(id="r::pkg.runner", extent="fisheye+1hop").body
-    assert "pkg.runner" in body and "(module" in body
-    assert "Importers:" in body and "pkg.dispatch" in body
+    assert "r/pkg/runner.py" in body and "(module" in body
+    assert "Importers:" in body and "r/pkg/dispatch.py" in body
     assert "target" in body  # module card lists its members
 
 
 def test_file_id_focuses_the_module(handler: PythonHandler) -> None:
     body = handler.eye(id="r/pkg/runner.py", extent="fisheye").body
-    assert "pkg.runner" in body and "(module" in body
+    assert "r/pkg/runner.py" in body and "(module" in body
 
 
 # ---------------------------------------------------------------------------
@@ -249,7 +291,7 @@ def test_wt_alias_eyes_its_own_tree(tmp_path: Path) -> None:
     reg = WorktreeRegistry("wt", main, gitdir_map=("/hostprefix", str(tmp_path)))
     handler = PythonHandler(hub=Hub(), roots={"main": main}, worktrees=reg)
     body = handler.eye(id="wt-mine::pkg.m.f", extent="fisheye+1hop").body
-    assert "wt-mine::pkg.m.f" in body and "Worktree f." in body
+    assert "wt-mine/pkg/m.py/f" in body and "Worktree f." in body
 
 
 # ---------------------------------------------------------------------------

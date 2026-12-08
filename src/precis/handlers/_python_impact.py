@@ -38,7 +38,7 @@ import hashlib
 import os
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from precis.errors import BadInput
@@ -46,6 +46,7 @@ from precis.handlers import _python_tests as ptests
 from precis.handlers._python_reverse import _import_target
 from precis.mcpd.verbcall import render_verb
 from precis.python_index import ModuleIndex, RepoIndex, Symbol
+from precis.python_index.address import qualname_id, reference, reference_for
 from precis.python_index.indexer import _SKIP_DIRS, index_module_bytes
 from precis.utils.next_block import render_next_section
 
@@ -78,6 +79,8 @@ class ChangedSymbol:
     change: str  # added | removed | signature | body | moved | shifted
     detail: str = ""  # e.g. "def f(a) -> def f(a, b)" or "moved to pkg/b.py"
     live: bool = True  # False for removed symbols (no live callers)
+    symbol: Symbol | None = None
+    module: ModuleIndex | None = None
 
 
 @dataclass(slots=True)
@@ -457,7 +460,14 @@ def _diff_modules(
                     f"{gone.qualname} ({gone.file}) -> {new.qualname} ({new.file})",
                 )
             )
-    return sorted(changes, key=lambda c: _CHANGE_RANK.get(c.change, len(_CHANGE_RANK)))
+    snapshots = []
+    for changed in changes:
+        mod = (head if changed.live else base).get(changed.file)
+        sym = mod.by_qualname(changed.qualname) if mod is not None else None
+        snapshots.append(replace(changed, symbol=sym, module=mod))
+    return sorted(
+        snapshots, key=lambda c: _CHANGE_RANK.get(c.change, len(_CHANGE_RANK))
+    )
 
 
 #: Render and seed order: contract changes first, line shifts last.
@@ -843,7 +853,12 @@ def render_impact(alias: str, imp: Impact, *, depth: int, limit: int) -> str:
                     {
                         "mark": _GLYPH.get(c.change, "?"),
                         "change": c.change,
-                        "symbol": f"{alias}::{c.qualname}",
+                        "symbol": (
+                            reference(alias, c.symbol, c.module)
+                            if c.symbol is not None and c.module is not None
+                            else reference_for(alias, c.qualname)
+                        )
+                        or qualname_id(alias, c.qualname),
                         "file": c.file + (f"  {c.detail}" if c.detail else ""),
                     }
                     for c in real[:limit]
@@ -871,7 +886,8 @@ def render_impact(alias: str, imp: Impact, *, depth: int, limit: int) -> str:
             render_agent_table(
                 [
                     {
-                        "caller": f"{alias}::{caller}",
+                        "caller": qualname_id(alias, caller),
+                        "reference": reference_for(alias, caller) or "",
                         "at": f"{file}:{line}",
                         "how": (
                             f"reaches {seed} via {' -> '.join(_short(q) for q in via)}"
@@ -881,7 +897,7 @@ def render_impact(alias: str, imp: Impact, *, depth: int, limit: int) -> str:
                     }
                     for caller, file, line, seed, via in imp.callers
                 ],
-                schema=["caller", "at", "how"],
+                schema=["caller", "at", "how", "reference"],
             )
         )
     if imp.n_caller_rows > len(imp.callers):
@@ -894,7 +910,9 @@ def render_impact(alias: str, imp: Impact, *, depth: int, limit: int) -> str:
     if not imp.importers:
         lines.append("  (none)")
     for qn, file, bound in imp.importers:
-        lines.append(f"  {alias}::{qn}  {file}  [{bound}]")
+        lines.append(
+            f"  {reference_for(alias, qn) or qualname_id(alias, qn)}  {file}  [{bound}]"
+        )
 
     if imp.fingerprints:
         lines.append("")
@@ -934,13 +952,13 @@ def render_impact(alias: str, imp: Impact, *, depth: int, limit: int) -> str:
         if first.live:
             hints.append(
                 (
-                    f"{render_verb('get', 'python', id=f'{alias}::{first.qualname}', view='tests')}",
+                    f"{render_verb('get', 'python', id=qualname_id(alias, first.qualname), view='tests')}",
                     "full evidence ladder for one changed symbol",
                 )
             )
             hints.append(
                 (
-                    f"{render_verb('get', 'python', id=f'{alias}::{first.qualname}', view='callers')}",
+                    f"{render_verb('get', 'python', id=qualname_id(alias, first.qualname), view='callers')}",
                     "its resolved call sites",
                 )
             )

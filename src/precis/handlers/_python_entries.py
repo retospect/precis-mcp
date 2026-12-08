@@ -35,6 +35,7 @@ from precis.handlers._python_provenance import (
     note_external,
 )
 from precis.python_index import RepoIndex
+from precis.python_index.address import qualname_id, reference_for
 
 log = logging.getLogger(__name__)
 
@@ -238,7 +239,9 @@ def _summarise_body(body: list[ast.stmt]) -> str:
 # ---------------------------------------------------------------------------
 
 
-def render_entries(alias: str, report: EntriesReport) -> str:
+def render_entries(
+    alias: str, report: EntriesReport, *, idx: RepoIndex | None = None
+) -> str:
     """Format an `EntriesReport` for the agent."""
     lines = [f"# {alias} - entry points\n"]
 
@@ -254,7 +257,10 @@ def render_entries(alias: str, report: EntriesReport) -> str:
                     [
                         {
                             "name": s.name,
-                            "entry": s.entry,
+                            "entry": reference_for(
+                                alias, s.entry.replace(":", "."), idx
+                            )
+                            or qualname_id(alias, s.entry.replace(":", "."), idx),
                             "file": f"{s.file}:{s.line}" if s.file else "-",
                         }
                         for s in entries
@@ -275,7 +281,11 @@ def render_entries(alias: str, report: EntriesReport) -> str:
         lines.append(
             render_agent_table(
                 [
-                    {"file": g.file, "line": g.line, "body": g.body_summary}
+                    {
+                        "file": f"{alias}/{g.file}",
+                        "line": g.line,
+                        "body": g.body_summary,
+                    }
                     for g in report.main_guards
                 ],
                 schema=["file", "line", "body"],

@@ -101,7 +101,7 @@ def test_expected_root_accepts_same_worktree_across_mounts(env, verb, mount):
             q="f", scope="wt-alpha", mode="lexical", expected_root=expected
         ).body
     assert "checkout: wt-alpha@" in body
-    assert "m.f" in body
+    assert "wt-alpha/m.py/f" in body
     assert h.cache.known_roots() == [(wts / "alpha").resolve()]
 
 
@@ -265,7 +265,7 @@ def test_expected_root_accepts_exact_server_path_with_overlapping_prefixes(env):
     body = h.get(id="r::m.f", expected_root=str(root)).body
 
     assert "checkout: r@" in body
-    assert "m.f" in body
+    assert "r/m.py/f" in body
     assert h.cache.known_roots() == [root.resolve()]
 
 

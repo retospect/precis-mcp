@@ -1,4 +1,4 @@
-"""``/python/<alias>::<qualname>`` — the code eye page (gr499107): the
+"""``/python/<repo>/<file.py>/<symbol>`` — the code eye page (gr499107): the
 python kind's ``get(extent=…)`` rendered in the browser through the
 same dispatcher, with every caller/callee/test/member linked to its own
 page so a click re-centres the eye.
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import textwrap
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 
@@ -20,6 +21,8 @@ from fastapi.testclient import TestClient
 
 from precis.config import PrecisConfig
 from precis.dispatch import boot
+from precis.python_index import index_repo
+from precis.python_index.address import reference
 from precis.runtime import PrecisRuntime
 from precis_web.app import create_app
 from precis_web.config import WebConfig
@@ -124,12 +127,23 @@ def client(runtime: PrecisRuntime) -> TestClient:
     return TestClient(app)
 
 
+def _reference_href(repo: Path, qualname: str) -> str:
+    idx = index_repo(repo)
+    sym = idx.symbol(qualname)
+    assert sym is not None
+    mod = idx.file(sym.file)
+    assert mod is not None
+    ref = reference("r", sym, mod).split(" ·", 1)[0]
+    return "/python/" + quote(ref, safe=":~/") + "?extent=fisheye%2B1hop"
+
+
+@pytest.mark.parametrize("ref", ["r::pkg.runner.target", "r/pkg/runner.py/target"])
 def test_focus_page_renders_the_mcp_eye_with_links(
-    client: TestClient, runtime: PrecisRuntime
+    client: TestClient, runtime: PrecisRuntime, repo: Path, ref: str
 ) -> None:
     """The body is the MCP ``get(extent='fisheye+1hop')`` output; every
     caller/callee/test/member it names is a link that re-centres the eye."""
-    page = client.get("/python/r::pkg.runner.target")
+    page = client.get("/python/" + ref)
     assert page.status_code == 200
     mcp_body, err = runtime.dispatch_with_status(
         "get",
@@ -138,20 +152,24 @@ def test_focus_page_renders_the_mcp_eye_with_links(
     assert not err and "— ring 1" in mcp_body
     # ring 1 renders, with the caller and callee as eye links
     assert "ring 1" in page.text
-    assert 'href="/python/r::pkg.dispatch._dispatch?extent=fisheye%2B1hop"' in page.text
-    assert 'href="/python/r::pkg.runner.helper?extent=fisheye%2B1hop"' in page.text
+    for qn in ("pkg.dispatch._dispatch", "pkg.runner.helper"):
+        href = _reference_href(repo, qn)
+        assert f'href="{href}"' in page.text
+        linked = client.get(href)
+        assert linked.status_code == 200 and "ring 1" in linked.text
     # the module span's member rows link through their L<line> markers
-    assert 'href="/python/r::pkg.runner.other?extent=fisheye%2B1hop"' in page.text
+    assert 'href="/python/r/pkg/runner.py/other?extent=fisheye%2B1hop"' in page.text
     # the referencing test's nodeid links to the test symbol's own page
     assert (
-        'href="/python/r::test_target.test_target_direct?extent=fisheye%2B1hop"'
+        'href="/python/r/tests/test_target.py/test_target_direct?extent=fisheye%2B1hop"'
         in page.text
     )
     # the rung selector names every rung, the current one marked
     for rung in ("fisheye", "fisheye+2hop", "verbatim"):
         assert f">{rung}</a>" in page.text
     # the source toggle is offered
-    assert "?view=source" in page.text
+    assert 'href="/python/r/pkg/runner.py/target?view=source"' in page.text
+    assert 'href="/python/r::' not in page.text
 
 
 def test_focus_page_takes_the_rung(client: TestClient) -> None:
@@ -163,22 +181,24 @@ def test_focus_page_takes_the_rung(client: TestClient) -> None:
     two = client.get("/python/r::pkg.runner.target", params={"extent": "fisheye+2hop"})
     assert two.status_code == 200 and "ring 2" in two.text
     # ring-2's bare qualnames link too — the second hop walks on
-    assert 'href="/python/r::pkg.mates.via_dispatch' in two.text
+    assert 'href="/python/r/pkg/mates.py/via_dispatch' in two.text
     bad = client.get("/python/r::pkg.runner.target", params={"extent": "fisheye+9hop"})
     assert "error" in bad.text
 
 
-def test_module_focus_links_importers(client: TestClient) -> None:
-    page = client.get("/python/r::pkg.runner")
+@pytest.mark.parametrize("ref", ["r::pkg.runner", "r/pkg/runner.py"])
+def test_module_focus_links_importers(client: TestClient, repo: Path, ref: str) -> None:
+    page = client.get("/python/" + ref)
     assert page.status_code == 200
     assert "Importers:" in page.text
-    assert 'href="/python/r::pkg.dispatch?extent=fisheye%2B1hop"' in page.text
+    assert f'href="{_reference_href(repo, "pkg.dispatch")}"' in page.text
     # sibling modules of the package span are links as well
-    assert 'href="/python/r::pkg.mates' in page.text
+    assert 'href="/python/r/pkg/mates.py' in page.text
 
 
-def test_source_toggle_shows_raw_source(client: TestClient) -> None:
-    page = client.get("/python/r::pkg.runner.target", params={"view": "source"})
+@pytest.mark.parametrize("ref", ["r::pkg.runner.target", "r/pkg/runner.py/target"])
+def test_source_toggle_shows_raw_source(client: TestClient, ref: str) -> None:
+    page = client.get("/python/" + ref, params={"view": "source"})
     assert page.status_code == 200
     assert "return helper(x) * 2" in page.text
     assert "range: L" in page.text
@@ -200,16 +220,18 @@ def test_dead_ref_renders_the_handler_error(client: TestClient) -> None:
     assert bad.status_code == 200 and "[error:" in bad.text
 
 
-def test_index_redirects_an_id_and_searches_a_query(client: TestClient) -> None:
-    r = client.get(
-        "/python/", params={"q": "r::pkg.runner.target"}, follow_redirects=False
-    )
+@pytest.mark.parametrize("ref", ["r::pkg.runner.target", "r/pkg/runner.py/target"])
+def test_index_redirects_an_id_and_searches_a_query(
+    client: TestClient, ref: str
+) -> None:
+    r = client.get("/python/", params={"q": ref}, follow_redirects=False)
     assert r.status_code == 303
-    assert r.headers["location"] == "/python/r::pkg.runner.target"
+    assert r.headers["location"] == "/python/r/pkg/runner.py/target"
+    assert "ring 1" in client.get(r.headers["location"]).text
     hits = client.get("/python/", params={"q": "runner"})
     assert hits.status_code == 200
-    assert 'href="/python/r::pkg.runner' in hits.text
-    assert 'href="/python/r::pkg.runner.target' in hits.text
+    assert 'href="/python/r/pkg/runner.py' in hits.text
+    assert 'href="/python/r/pkg/runner.py/target' in hits.text
 
 
 def test_bare_alias_renders_the_repo_overview(client: TestClient) -> None:
@@ -217,4 +239,4 @@ def test_bare_alias_renders_the_repo_overview(client: TestClient) -> None:
     assert page.status_code == 200
     assert "repo overview" in page.text and "Top-level packages" in page.text
     # the Next: drill-in links to the package's own page
-    assert 'href="/python/r::pkg' in page.text
+    assert 'href="/python/r/pkg/__init__.py' in page.text

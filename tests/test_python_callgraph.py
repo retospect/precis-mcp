@@ -201,9 +201,9 @@ def test_render_includes_header_and_legend(repo: Path) -> None:
     idx = index_repo(repo)
     tree = cgraph.build_callgraph(idx, entry="pkg.m.main", max_depth=2)
     body = cgraph.render_callgraph(
-        tree, alias="r", entry="pkg.m.main", max_depth=2, cross_repo=False
+        tree, alias="r", entry="pkg.m.main", max_depth=2, cross_repo=False, idx=idx
     )
-    assert "Static call graph from r::pkg.m.main" in body
+    assert "Static call graph from r/pkg/m.py/main" in body
     assert "depth=2" in body
     # 'see above' or 'truncated' or 'ext' should trigger legend.
     assert "Legend:" in body
@@ -215,10 +215,10 @@ def test_render_root_label_is_entry_qualname(repo: Path) -> None:
     idx = index_repo(repo)
     tree = cgraph.build_callgraph(idx, entry="pkg.m.helper", max_depth=1)
     body = cgraph.render_callgraph(
-        tree, alias="r", entry="pkg.m.helper", max_depth=1, cross_repo=False
+        tree, alias="r", entry="pkg.m.helper", max_depth=1, cross_repo=False, idx=idx
     )
     # Root is on its own line, no glyphs, no tag.
-    assert "\npkg.m.helper\n" in body or body.count("pkg.m.helper") >= 1
+    assert "\nr/pkg/m.py/helper@" in body
 
 
 # ---------------------------------------------------------------------------
@@ -273,7 +273,7 @@ def test_cross_repo_resolves_imported_symbol(tmp_path: Path) -> None:
         depth=2,
         cross_repo=True,
     )
-    assert "libpkg.lib.shared" in out_cross.body
+    assert "b/libpkg/lib.py/shared@" in out_cross.body
     assert "[b]" in out_cross.body
 
 
@@ -314,16 +314,16 @@ def test_handler_callgraph_accepts_colon_form(handler: PythonHandler) -> None:
     out_colon = handler.get(id="r", view="callgraph", entry="pkg.m:main", depth=2)
     out_dot = handler.get(id="r", view="callgraph", entry="pkg.m.main", depth=2)
     # Same tree shape — we accept both spellings of the entry point.
-    assert "pkg.m.main" in out_colon.body
-    assert "pkg.m.main" in out_dot.body
+    assert "r/pkg/m.py/main" in out_colon.body
+    assert "r/pkg/m.py/main" in out_dot.body
 
 
 def test_handler_callgraph_renders_end_to_end(handler: PythonHandler) -> None:
     out = handler.get(id="r", view="callgraph", entry="pkg.m.main", depth=3)
-    assert "Static call graph from r::pkg.m.main" in out.body
-    assert "pkg.m.a" in out.body
-    assert "pkg.m.b" in out.body
-    assert "pkg.m.helper" in out.body
+    assert "Static call graph from r/pkg/m.py/main" in out.body
+    assert "r/pkg/m.py/a" in out.body
+    assert "r/pkg/m.py/b" in out.body
+    assert "r/pkg/m.py/helper" in out.body
     # Fully expanded: nothing deeper to suggest.
     assert "Next:" not in out.body
     shallow = handler.get(id="r", view="callgraph", entry="pkg.m.main", depth=1)
@@ -367,9 +367,9 @@ def test_handler_callgraph_resolves_console_script_name(
     out = handler.get(id="r", view="callgraph", entry="my-cli", depth=3)
     # The body should render the underlying qualname, not the script
     # name — the alias is a lookup key, not a render target.
-    assert "pkg.m.main" in out.body
-    assert "pkg.m.a" in out.body
-    assert "pkg.m.helper" in out.body
+    assert "r/pkg/m.py/main" in out.body
+    assert "r/pkg/m.py/a" in out.body
+    assert "r/pkg/m.py/helper" in out.body
 
 
 def test_handler_callgraph_bare_word_without_pyproject_match_still_errors(
@@ -408,7 +408,7 @@ def test_handler_callgraph_dotted_entry_bypasses_console_script_lookup(
     # pointing at helper. The dotted form must resolve to the real
     # qualname (main), not get rewritten to helper.
     out = handler.get(id="r", view="callgraph", entry="pkg.m.main", depth=2)
-    assert "pkg.m.main" in out.body
+    assert "r/pkg/m.py/main" in out.body
     # main calls a() and b(); helper does not.
-    assert "pkg.m.a" in out.body
-    assert "pkg.m.b" in out.body
+    assert "r/pkg/m.py/a" in out.body
+    assert "r/pkg/m.py/b" in out.body

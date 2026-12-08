@@ -180,7 +180,8 @@ roots) lives with the node that owns the capability — topology:
 | `PRECIS_PATENT_RAW_ROOT` | Patent raw store | Config-defaulted path — no longer the `patent` kind gate (see §1 kind-gating note). |
 | `PRECIS_STRUCT_BUNDLE_DIR` | MOF bundle indexes (`<dir>/<source>.json`) that `get {"path": "structure/get", "source": "qmof", "config_id": "…"}` (or `"source": "core-mof"`) reads one record through | Default `~/.cache/precis/struct-bundles`. Point it at the NAS dir the bundle was downloaded to; `precis structure index-bundle <source> <bundle>` writes the index there. Missing index → the get refuses with that command. |
 | `PRECIS_ROOT` | md/plaintext/tex root (gates trio) | Unset ⇒ the file-trio kinds are hidden. Set it for file-backed notes. |
-| `PRECIS_PYTHON_ROOTS` | python-kind repos | Empty/unset ⇒ `python` kind hidden. |
+| `PRECIS_PYTHON_ROOTS` | python-kind repos | Comma-separated `alias:/path` roots; overrides directory-discovered aliases. With no valid roots from either Python setting, the kind is hidden. |
+| `PRECIS_PYTHON_REPOS_DIR` | Directory of Python repositories | Immediate children with a `.git` directory or file become roots under their directory names. Mount the directory and its repos into the server. Discovered repos skip eager boot indexing; navigation indexes them as needed. |
 | `PRECIS_PODCAST_DIR` / `PRECIS_PODCAST_BASE_URL` | Podcast output + feed URL | |
 | `PRECIS_CLAUDE_BIN` / `PRECIS_MCP_CONFIG` | claude CLI + MCP config for spawned agents | Agentic passes need them. |
 | `PRECIS_CHAT_MCP_CONFIG` | Path to the rendered MCP config for Ask chat on the web host | The web startup preflight warns when the path is unset or does not name a file. |

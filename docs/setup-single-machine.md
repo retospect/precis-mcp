@@ -197,6 +197,19 @@ using the existing configuration (directories must already exist):
 PRECIS_PYTHON_ROOTS=precis:/absolute/task/root
 ```
 
+Alternatively set `PRECIS_PYTHON_REPOS_DIR=/roots` to enable each git repo
+directly under `/roots`, named by its directory. Explicit
+`PRECIS_PYTHON_ROOTS` aliases win name clashes. Mount these checkouts into
+the server at the configured paths (read-only for a navigation-only service).
+Listing repositories does not build their indexes; navigation and searches
+index the repositories they consult.
+
+Python IDs render as `precis/src/precis/dispatch.py/Hub`. Save the displayed
+`id@hash` and signature snippet together; `get` accepts the reference and
+`snippet=` to recover a moved or renamed definition. Legacy `::` and `~`
+inputs remain accepted. Copied databases serve navigation with note anchors
+omitted; anchor reads and writes explicitly refuse until supported on core.
+
 An embedded reader uses the same boundary:
 `PythonHandler(hub=hub, roots={"precis": Path("/absolute/task/root")})`.
 Neither a navigation id nor `expected_root` grants access or registers a root.

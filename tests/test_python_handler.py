@@ -340,7 +340,7 @@ def test_get_file_source_line_range(handler: PythonHandler) -> None:
     # Only the first 3 lines of the file should be in there.
     content = out.body.split("\n\nPython content:\n", 1)[-1]
     source_body = out.body.splitlines()[0] + "\n" + content
-    body_after_header = source_body.split("\n", 3)[-1]
+    body_after_header = source_body.split("\n", 3)[-1].split("\nrange:", 1)[0]
     assert body_after_header.count("\n") <= 4  # header + 3 lines + trailing nl
 
 
@@ -379,7 +379,7 @@ def test_get_file_source_wholly_out_of_range_single_line(
 
 def test_get_symbol_default_outline(handler: PythonHandler) -> None:
     out = handler.get(id="r::pkg.m.Greeter")
-    assert "pkg.m.Greeter" in out.body
+    assert "pkg/m.py/Greeter" in out.body
     assert "(class," in out.body
     assert "Methods:" in out.body
     assert "greet" in out.body
@@ -390,9 +390,9 @@ def test_get_symbol_shows_calls_from(handler: PythonHandler) -> None:
     """The class drill-down aggregates calls from each of its methods."""
     out = handler.get(id="r::pkg.m.Greeter")
     # `greet` calls `helper` (an in-module function).
-    assert "pkg.m.helper" in out.body
+    assert "pkg/m.py/helper" in out.body
     # `shout` calls `self.greet` (resolves to pkg.m.Greeter.greet).
-    assert "pkg.m.Greeter.greet" in out.body
+    assert "pkg/m.py/Greeter/greet" in out.body
 
 
 def test_get_symbol_source(handler: PythonHandler) -> None:
@@ -436,7 +436,7 @@ def test_get_unknown_symbol_suggests_close_match(handler: PythonHandler) -> None
         handler.get(id="r::pkg.WRONG.Greeter.greet")
     text = str(exc.value)
     assert "did you mean" in text
-    assert 'get {"path": "python/get", "id": "r::pkg.m.Greeter.greet"}' in text
+    assert 'get {"path": "python/get", "id": "r/pkg/m.py/Greeter/greet"}' in text
     assert 'search {"t": "python"' in text
 
 
@@ -444,7 +444,7 @@ def test_get_unknown_symbol_fuzzy_leaf_match(handler: PythonHandler) -> None:
     """A misspelt leaf still surfaces the same-leaf-adjacent candidate."""
     with pytest.raises(NotFound) as exc:
         handler.get(id="r::pkg.m.Greeter.greett")
-    assert '"id": "r::pkg.m.Greeter.greet"' in str(exc.value)
+    assert '"id": "r/pkg/m.py/Greeter/greet"' in str(exc.value)
 
 
 def test_get_unknown_symbol_no_match_keeps_search_fallback(
@@ -500,7 +500,7 @@ def test_get_unknown_symbol_import_reexport_names_real_qualname(
         handler.get(id="r::pkg.m2.helper")
     text = str(exc.value)
     assert "'helper' is imported into pkg.m2" in text
-    assert 'get {"path": "python/get", "id": "r::pkg.m.helper"}' in text
+    assert 'get {"path": "python/get", "id": "r/pkg/m.py/helper"}' in text
 
 
 def test_get_unknown_symbol_external_import_names_it(handler: PythonHandler) -> None:
@@ -527,7 +527,7 @@ def test_get_unknown_symbol_member_miss_offers_module_outline(
 def test_get_block_selector_resolves_local_symbol(handler: PythonHandler) -> None:
     """`~Greeter.greet` on a file resolves to the symbol's drill-down view."""
     out = handler.get(id="r/pkg/m.py~Greeter.greet")
-    assert "pkg.m.Greeter.greet" in out.body
+    assert "pkg/m.py/Greeter/greet" in out.body
     assert "method" in out.body
 
 
@@ -561,7 +561,7 @@ def test_view_source_on_alias_alone_rejected(handler: PythonHandler) -> None:
 def test_search_finds_symbol_by_name(handler: PythonHandler) -> None:
     out = handler.search(q="greet")
     assert "greet" in out.body.lower()
-    assert "r::pkg.m.Greeter" in out.body or "r::pkg.m.Greeter.greet" in out.body
+    assert "r/pkg/m.py/Greeter" in out.body or "r/pkg/m.py/Greeter/greet" in out.body
 
 
 def test_search_no_match(handler: PythonHandler) -> None:
@@ -657,7 +657,7 @@ def test_search_pattern_prose_query_narrows_to_identifier(
     out = handler.search(q="Greeter class that says hello", mode="pattern")
     assert "no python symbols match" not in out.body
     assert "query narrowed to 'Greeter'" in out.body
-    assert "r::pkg.m.Greeter" in out.body
+    assert "r/pkg/m.py/Greeter" in out.body
 
 
 def test_search_pattern_retry_skips_nonmatching_longest(
@@ -667,7 +667,7 @@ def test_search_pattern_retry_skips_nonmatching_longest(
     hits — here 'zzzlongtoken' misses and 'greet' wins."""
     out = handler.search(q="zzzlongtoken greet", mode="pattern")
     assert "query narrowed to 'greet'" in out.body
-    assert "r::pkg.m.Greeter.greet" in out.body
+    assert "r/pkg/m.py/Greeter/greet" in out.body
 
 
 def test_search_pattern_still_empty_suggests_bare_hybrid_retry(
@@ -711,13 +711,13 @@ def test_search_pattern_single_token_miss_unchanged(
 def test_search_scope_to_repo(handler: PythonHandler) -> None:
     """Scope=alias still searches the whole repo (only one alias here)."""
     out = handler.search(q="helper", scope="r")
-    assert "pkg.m.helper" in out.body
+    assert "pkg/m.py/helper" in out.body
 
 
 def test_search_scope_to_file(handler: PythonHandler) -> None:
     """Scope='alias/path' restricts to a single file."""
     out = handler.search(q="helper", scope="r/pkg/m.py")
-    assert "pkg.m.helper" in out.body
+    assert "pkg/m.py/helper" in out.body
 
 
 def test_search_scope_unknown_alias_raises(handler: PythonHandler) -> None:
@@ -829,8 +829,8 @@ def test_search_across_repos(tmp_path: Path) -> None:
 
     handler = PythonHandler(hub=Hub(), roots={"r1": r1, "r2": r2})
     out = handler.search(q="special_thing")
-    assert "r1::pkg.a.special_thing_one" in out.body
-    assert "r2::pkg.b.special_thing_two" in out.body
+    assert "r1/pkg/a.py/special_thing_one" in out.body
+    assert "r2/pkg/b.py/special_thing_two" in out.body
 
 
 # ---------------------------------------------------------------------------
@@ -848,10 +848,12 @@ def test_search_ranks_implementation_above_test_symbol(tmp_path: Path) -> None:
     handler = PythonHandler(hub=Hub(), roots={"r": tmp_path})
     out = handler.search(q="command")
     lines = out.body.splitlines()
-    impl_line = next(i for i, ln in enumerate(lines) if "pkg.core.command" in ln)
+    impl_line = next(i for i, ln in enumerate(lines) if "r/pkg/core.py/command" in ln)
     # `tests/` has no `__init__.py`, so it's a package boundary itself —
     # the qualname drops the `tests.` prefix (see `_qualname_for_file`).
-    test_line = next(i for i, ln in enumerate(lines) if "test_core.test_command" in ln)
+    test_line = next(
+        i for i, ln in enumerate(lines) if "r/tests/test_core.py/test_command" in ln
+    )
     # Results are ranked best-first, so the implementation hit must
     # appear before the test hit — not filtered out, just down-weighted.
     assert impl_line < test_line
@@ -920,22 +922,22 @@ def test_literal_finds_every_use_of_a_value(lit_handler: PythonHandler) -> None:
     function body — all three, with file:line and enclosing qualname,
     and NOT the different value 'keepout zone'."""
     out = lit_handler.search(q="keepout", mode="literal")
-    assert "r::pkg.consts" in out.body
-    assert "r::pkg.consts.Reader" in out.body
-    assert "r::pkg.consts.Reader.read" in out.body
+    assert "r/pkg/consts.py" in out.body
+    assert "r/pkg/consts.py/Reader" in out.body
+    assert "r/pkg/consts.py/Reader/read" in out.body
     assert "pkg/consts.py:" in out.body
-    assert "pkg.other" not in out.body
+    assert "pkg/other.py" not in out.body
 
 
 def test_literal_accepts_a_quoted_query(lit_handler: PythonHandler) -> None:
     """Grep habit passes the quotes along — they strip to the value."""
     out = lit_handler.search(q='"keepout"', mode="literal")
-    assert "r::pkg.consts.Reader.read" in out.body
+    assert "r/pkg/consts.py/Reader/read" in out.body
 
 
 def test_literal_verbatim_alias(lit_handler: PythonHandler) -> None:
     out = lit_handler.search(q="keepout", mode="verbatim")
-    assert "r::pkg.consts.Reader.read" in out.body
+    assert "r/pkg/consts.py/Reader/read" in out.body
 
 
 def test_literal_matches_the_whole_value_not_a_fragment(
@@ -944,22 +946,22 @@ def test_literal_matches_the_whole_value_not_a_fragment(
     """'keepout zone' is its own constant — a search for 'keepout' must
     not return it, and vice versa."""
     out = lit_handler.search(q="keepout zone", mode="literal")
-    assert "r::pkg.other.describe" in out.body
-    assert "pkg.consts" not in out.body
+    assert "r/pkg/other.py/describe" in out.body
+    assert "pkg/consts.py" not in out.body
 
 
 def test_literal_scope_to_qualname(lit_handler: PythonHandler) -> None:
     out = lit_handler.search(
         q="keepout", mode="literal", scope="r::pkg.consts.Reader.read"
     )
-    assert "r::pkg.consts.Reader.read" in out.body
-    assert "r::pkg.consts.Reader\n" not in out.body
+    assert "r/pkg/consts.py/Reader/read" in out.body
+    assert "r/pkg/consts.py/Reader\n" not in out.body
     assert "FEATURE_TYPES" not in out.body
 
 
 def test_literal_scope_to_file(lit_handler: PythonHandler) -> None:
     out = lit_handler.search(q="keepout zone", mode="literal", scope="r/pkg/other.py")
-    assert "r::pkg.other.describe" in out.body
+    assert "r/pkg/other.py/describe" in out.body
 
 
 def test_literal_no_match_names_whole_value_semantics(
@@ -1029,7 +1031,7 @@ def test_params_view_renders_toon_header(params_handler: PythonHandler) -> None:
     assert "params[4]{name\thint\tdefault\tdoc\tline}" in out.body
     # Signature fields merge in; `self` is not a param.
     assert "current\tfloat\t1.5\tMax current in amps." in out.body
-    assert "self" not in out.body
+    assert not any(line.startswith("self\t") for line in out.body.splitlines())
     # The doc cell carries the first sentence only.
     assert "Sustained, not peak" not in out.body
 
@@ -1043,7 +1045,7 @@ def test_params_view_notes_drift_both_ways(params_handler: PythonHandler) -> Non
 def test_params_short_qualname_resolves(params_handler: PythonHandler) -> None:
     out = params_handler.get(id="r::Board.net", view="params")
     assert "params[4]" in out.body
-    assert "r::pkg.board.Board.net" in out.body
+    assert "r/pkg/board.py/Board/net" in out.body
 
 
 def test_params_ambiguous_short_qualname_lists_candidates(tmp_path: Path) -> None:
@@ -1054,13 +1056,13 @@ def test_params_ambiguous_short_qualname_lists_candidates(tmp_path: Path) -> Non
     with pytest.raises(BadInput) as ei:
         h.get(id="r::Board.net", view="params")
     assert ei.value.options is not None
-    assert "r::pkg.a.Board.net" in ei.value.options
-    assert "r::pkg.b.Board.net" in ei.value.options
+    assert "r/pkg/a.py/Board/net" in ei.value.options
+    assert "r/pkg/b.py/Board/net" in ei.value.options
 
 
 def test_params_param_selector_returns_full_doc(params_handler: PythonHandler) -> None:
     out = params_handler.get(id="r::pkg.board.Board.net~current")
-    assert "pkg.board.Board.net~current" in out.body
+    assert "pkg/board.py/Board/net~current" in out.body
     assert "Max current in amps." in out.body
     # The full doc — not just the first-sentence cell.
     assert "Sustained, not peak." in out.body

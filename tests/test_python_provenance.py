@@ -572,7 +572,7 @@ def test_git_unavailable_timeout_and_no_per_hit_calls(
 
     monkeypatch.setattr(provenance, "_observe_git", observe)
     body = _handler(tmp_path).search(q="m", page_size=100).body
-    assert "m.first" in body and "m.second" in body
+    assert "m.py/first" in body and "m.py/second" in body
     assert calls == [tmp_path]
 
 
@@ -805,7 +805,7 @@ def test_aliases_of_mutable_root_keep_independent_file_snapshots(
     two_block = body.split("checkout: two@", 1)[1].split("Python content:", 1)[0]
     assert old_digest[:8] in one_block and new_digest[:8] not in one_block
     assert new_digest[:8] in two_block and old_digest[:8] not in two_block
-    assert "one::m.hello" in body and "two::m.changed_name" in body
+    assert "one/m.py/hello" in body and "two/m.py/changed_name" in body
 
 
 # ── dependency-pin comparison (gr569538) ────────────────────────────────

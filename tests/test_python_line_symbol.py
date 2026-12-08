@@ -40,19 +40,19 @@ def handler(tmp_path: Path) -> PythonHandler:
 def test_single_line_names_function(handler: PythonHandler) -> None:
     body = handler.get(id="r/pkg/m.py~L5").body
     assert "x = 1" in body
-    assert "boot (lines 4-6)  r::pkg.m.boot" in body
-    assert 'get {"path": "python/get", "id": "r::pkg.m.boot"}' in body
+    assert "boot (lines 4-6)  r/pkg/m.py/boot" in body
+    assert 'get {"path": "python/get", "id": "r/pkg/m.py/boot"}' in body
 
 
 def test_method_is_innermost(handler: PythonHandler) -> None:
     body = handler.get(id="r/pkg/m.py~L11").body
-    assert "r::pkg.m.Box.put" in body
-    assert "r::pkg.m.Box\n" not in body
+    assert "r/pkg/m.py/Box/put" in body
+    assert "r/pkg/m.py/Box\n" not in body
 
 
 def test_range_spanning_two_symbols_lists_both(handler: PythonHandler) -> None:
     body = handler.get(id="r/pkg/m.py~L5-L11").body
-    assert "r::pkg.m.boot" in body and "r::pkg.m.Box.put" in body
+    assert "r/pkg/m.py/boot" in body and "r/pkg/m.py/Box/put" in body
 
 
 def test_module_level_line_has_no_note(handler: PythonHandler) -> None:

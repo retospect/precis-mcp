@@ -15,9 +15,12 @@ from __future__ import annotations
 from collections import Counter
 from pathlib import Path
 
+from precis._result_budget import size_cell
 from precis.format import render_agent_table
+from precis.handlers._python_reverse import _indexes, _target
 from precis.mcpd.verbcall import render_verb
 from precis.python_index import ModuleIndex, RepoIndex, Symbol
+from precis.python_index.address import qualname_id, reference, symbol_id
 from precis.utils.next_block import render_next_section
 
 # ---------------------------------------------------------------------------
@@ -108,7 +111,7 @@ def render_repo_overview(alias: str, idx: RepoIndex) -> str:
         first_pkg = top_packages.most_common(1)[0][0]
         nxt.append(
             (
-                f"{render_verb('get', 'python', id=f'{alias}::{first_pkg}')}",
+                f"{render_verb('get', 'python', id=qualname_id(alias, first_pkg, idx))}",
                 "top package's symbols",
             )
         )
@@ -137,7 +140,7 @@ def render_toc(alias: str, idx: RepoIndex) -> str:
     ]
 
     # Emit every file in sorted-by-path order, with two-space indent per
-    # depth and a 3-column counts line.
+    # depth. Size comes from the source already held in the index.
     files_sorted = sorted(idx.modules.values(), key=lambda m: m.file)
     toc_rows: list[dict[str, str]] = []
     for mod in files_sorted:
@@ -145,8 +148,15 @@ def render_toc(alias: str, idx: RepoIndex) -> str:
         indent = "  " * depth
         leaf = mod.file.rsplit("/", 1)[-1]
         counts = _counts_for_file(mod)
-        toc_rows.append({"file": f"{indent}{leaf}", "symbols": counts})
-    lines.append(render_agent_table(toc_rows, schema=["file", "symbols"]))
+        toc_rows.append(
+            {
+                "file": f"{indent}{leaf}",
+                "id": reference(alias, mod.module_symbol, mod),
+                "symbols": counts,
+                "size": size_cell(len((mod.source or "").encode("utf-8"))),
+            }
+        )
+    lines.append(render_agent_table(toc_rows, schema=["file", "id", "symbols", "size"]))
     nxt = []
     sample_file = files_sorted[0].file if files_sorted else None
     if sample_file:
@@ -185,7 +195,8 @@ def _counts_for_file(mod: ModuleIndex) -> str:
 
 def render_file_outline(alias: str, mod: ModuleIndex) -> str:
     """Outline of one file: imports, top-level functions, classes + methods."""
-    lines = [f"# {mod.file} - outline\n"]
+    lines = [f"# {symbol_id(alias, mod.module_symbol, mod)} - outline\n"]
+    lines.append(f"reference: {reference(alias, mod.module_symbol, mod)}\n")
 
     if mod.parse_error:
         lines.append(f"  Parse error: {mod.parse_error}")
@@ -216,6 +227,7 @@ def render_file_outline(alias: str, mod: ModuleIndex) -> str:
         for f in funcs:
             sig = _elide_signature(f.signature) if f.signature else f.name
             lines.append(f"    L{f.start_line:<4} {sig}")
+            lines.append(f"           {reference(alias, f, mod)}")
             if f.docstring:
                 lines.append(f"           {_oneline(f.docstring)}")
         lines.append("")
@@ -226,6 +238,7 @@ def render_file_outline(alias: str, mod: ModuleIndex) -> str:
         lines.append("  CLASSES")
         for c in classes:
             lines.append(f"    L{c.start_line:<4} {c.name}")
+            lines.append(f"           {reference(alias, c, mod)}")
             if c.docstring:
                 lines.append(f"           {_oneline(c.docstring)}")
             # Methods owned by this class.
@@ -235,6 +248,7 @@ def render_file_outline(alias: str, mod: ModuleIndex) -> str:
             for m in class_methods:
                 sig = _elide_signature(m.signature) if m.signature else m.name
                 lines.append(f"      L{m.start_line:<4} {sig}")
+                lines.append(f"             {reference(alias, m, mod)}")
         lines.append("")
 
     nxt = [
@@ -247,7 +261,7 @@ def render_file_outline(alias: str, mod: ModuleIndex) -> str:
         sample = classes[0]
         nxt.append(
             (
-                f"{render_verb('get', 'python', id=f'{alias}::{sample.qualname}')}",
+                f"{render_verb('get', 'python', id=symbol_id(alias, sample, mod))}",
                 "class detail",
             )
         )
@@ -255,7 +269,7 @@ def render_file_outline(alias: str, mod: ModuleIndex) -> str:
         sample = funcs[0]
         nxt.append(
             (
-                f"{render_verb('get', 'python', id=f'{alias}::{sample.qualname}')}",
+                f"{render_verb('get', 'python', id=symbol_id(alias, sample, mod))}",
                 "symbol detail",
             )
         )
@@ -269,7 +283,13 @@ def render_file_outline(alias: str, mod: ModuleIndex) -> str:
 # ---------------------------------------------------------------------------
 
 
-def render_symbol(alias: str, sym: Symbol, idx: RepoIndex) -> str:
+def render_symbol(
+    alias: str,
+    sym: Symbol,
+    idx: RepoIndex,
+    *,
+    others: dict[str, RepoIndex] | None = None,
+) -> str:
     """Drill-down on a single symbol.
 
     Includes header (kind + file:lines), docstring, and:
@@ -277,10 +297,15 @@ def render_symbol(alias: str, sym: Symbol, idx: RepoIndex) -> str:
     - For classes: list of methods with their signatures and lines.
     - For functions/methods: signature is in the header line.
     - Calls *from* this symbol (resolved + ext, deduped with hit counts).
-    - Calls *into* this symbol (callers across the whole repo).
+    - Calls *into* this symbol across enabled repos, preferring the caller's
+      own repo when several enabled repos define the same module.
     """
+    mod = idx.file(sym.file)
+    assert mod is not None
+    indexes = _indexes(alias, idx, others)
     lines = [
-        f"# {sym.qualname}  ({sym.kind}, {sym.file}:{sym.start_line}-{sym.end_line})\n"
+        f"# {symbol_id(alias, sym, mod)}  ({sym.kind}, {sym.file}:{sym.start_line}-{sym.end_line})\n",
+        f"reference: {reference(alias, sym, mod)}\n",
     ]
     if sym.signature:
         lines.append(f"  {sym.signature}\n")
@@ -302,6 +327,7 @@ def render_symbol(alias: str, sym: Symbol, idx: RepoIndex) -> str:
             for m in methods:
                 ln = _elide_signature(m.signature) if m.signature else m.name
                 lines.append(f"  L{m.start_line:<4} {ln}")
+                lines.append(f"         {reference(alias, m, mod)}")
             lines.append("")
 
     # Static call edges originating from this symbol.
@@ -311,14 +337,10 @@ def render_symbol(alias: str, sym: Symbol, idx: RepoIndex) -> str:
         lines.append(
             render_agent_table(
                 [
-                    {
-                        "callee": (callee[4:] if callee.startswith("ext:") else callee),
-                        "ext": "ext" if callee.startswith("ext:") else "",
-                        "hits": f"{hits}×",
-                    }
+                    _callee_row(alias, callee, hits, indexes)
                     for callee, hits in calls_from.most_common(10)
                 ],
-                schema=["callee", "ext", "hits"],
+                schema=["callee", "ext", "hits", "reference"],
             )
         )
         if len(calls_from) > 10:
@@ -327,16 +349,20 @@ def render_symbol(alias: str, sym: Symbol, idx: RepoIndex) -> str:
 
     # Static callers — every CallEdge whose callee == this qualname or a
     # prefix-match for class members.
-    callers = _callers_of_symbol(sym, idx)
+    callers = _cross_callers_of_symbol(alias, sym, indexes)
     if callers:
         lines.append("Called by:")
         lines.append(
             render_agent_table(
                 [
-                    {"caller": caller, "hits": f"{hits}×"}
-                    for caller, hits in callers.most_common(10)
+                    {
+                        "caller": caller,
+                        "hits": f"{hits}×",
+                        "reference": ref,
+                    }
+                    for (caller, ref), hits in callers.most_common(10)
                 ],
-                schema=["caller", "hits"],
+                schema=["caller", "hits", "reference"],
             )
         )
         if len(callers) > 10:
@@ -347,12 +373,60 @@ def render_symbol(alias: str, sym: Symbol, idx: RepoIndex) -> str:
     body += render_next_section(
         [
             (
-                f"{render_verb('get', 'python', id=f'{alias}::{sym.qualname}', view='source')}",
+                f"{render_verb('get', 'python', id=symbol_id(alias, sym, mod), view='source')}",
                 "source",
             )
         ]
     )
     return body
+
+
+def _callee_row(
+    alias: str, callee: str, hits: int, indexes: dict[str, RepoIndex]
+) -> dict[str, str]:
+    """Resolve one outgoing edge with the importing repo's precedence."""
+    target = _target(callee, alias, indexes) if not callee.startswith("ext:") else None
+    row = {
+        "callee": callee.removeprefix("ext:"),
+        "ext": "ext" if callee.startswith("ext:") else "",
+        "hits": f"{hits}×",
+        "reference": "",
+    }
+    if target is not None:
+        owner, mod = target
+        sym = indexes[owner].symbol(callee)
+        if sym is not None:
+            row["callee"] = symbol_id(owner, sym, mod)
+            row["reference"] = reference(owner, sym, mod)
+    return row
+
+
+def _cross_callers_of_symbol(
+    alias: str, sym: Symbol, indexes: dict[str, RepoIndex]
+) -> Counter[tuple[str, str]]:
+    """Caller identities include repo ownership before counts are combined."""
+    counts: Counter[tuple[str, str]] = Counter()
+    prefix = sym.qualname + "."
+    for source_alias, source_index in indexes.items():
+        for mod in source_index.modules.values():
+            for edge in mod.calls:
+                if edge.callee != sym.qualname and not edge.callee.startswith(prefix):
+                    continue
+                target = _target(edge.callee, source_alias, indexes)
+                if target is None or target[0] != alias:
+                    continue
+                if source_alias == alias and (
+                    edge.caller == sym.qualname or edge.caller.startswith(prefix)
+                ):
+                    continue
+                caller = source_index.symbol(edge.caller) or mod.module_symbol
+                counts[
+                    (
+                        symbol_id(source_alias, caller, mod),
+                        reference(source_alias, caller, mod),
+                    )
+                ] += 1
+    return counts
 
 
 def _calls_from_symbol(sym: Symbol, idx: RepoIndex) -> Counter[str]:

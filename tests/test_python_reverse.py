@@ -73,23 +73,24 @@ def handler(tmp_path: Path) -> PythonHandler:
 
 def test_callers_lists_call_sites_with_anchor_and_line(handler: PythonHandler) -> None:
     body = handler.get(id="r::pkg.core.helper", view="callers").body
-    assert "r::pkg.core.Box.put\tpkg/core.py:" in body
-    assert "r::pkg.user.run\tpkg/user.py:" in body
+    assert "r/pkg/core.py/Box/put\tpkg/core.py:" in body
+    assert "r/pkg/user.py/run\tpkg/user.py:" in body
     assert "2 resolved" in body
 
 
 def test_callers_excludes_self_calls(handler: PythonHandler) -> None:
     body = handler.get(id="r::pkg.core.Box.put", view="callers").body
     # twice() calls self.put; put itself is not listed as its own caller.
-    assert "r::pkg.core.Box.twice" in body
-    assert "r::pkg.core.Box.put  " not in body
+    callers = [line.split("\t", 1)[0] for line in body.splitlines() if "\tpkg/" in line]
+    assert "r/pkg/core.py/Box/twice" in callers
+    assert "r/pkg/core.py/Box/put" not in callers
 
 
 def test_callers_lexical_section_for_untyped_receiver(handler: PythonHandler) -> None:
     # `b.put(2)` in run(): receiver type unknown -> unresolved same-name lead.
     body = handler.get(id="r::pkg.core.Box.put", view="callers").body
     assert "Unresolved, same name `put`" in body
-    assert "r::pkg.user.run" in body
+    assert "r/pkg/user.py/run" in body
 
 
 def test_callers_none(handler: PythonHandler) -> None:
@@ -109,7 +110,7 @@ def test_reverse_views_require_qualname_id(handler: PythonHandler) -> None:
 
 def test_importers_lists_importing_modules(handler: PythonHandler) -> None:
     body = handler.get(id="r::pkg.core", view="importers").body
-    assert "r::pkg.user\tpkg/user.py" in body
+    assert "r/pkg/user.py\tpkg/user.py" in body
     assert "1 modules" in body
     # from-import names and the submodule import are both reported.
     assert "Box" in body and "helper" in body and "core" in body
@@ -127,7 +128,7 @@ def test_importers_rejects_non_module(handler: PythonHandler) -> None:
 
 def test_imports_splits_in_repo_and_external(handler: PythonHandler) -> None:
     body = handler.get(id="r::pkg.user", view="imports").body
-    assert "In-repo:" in body and "r::pkg.core" in body
+    assert "In-repo:" in body and "r/pkg/core.py" in body
     assert "External:" in body and "os" in body
 
 
@@ -138,19 +139,21 @@ def test_imports_empty_module(handler: PythonHandler) -> None:
 
 def test_pattern_async(handler: PythonHandler) -> None:
     body = handler.search(q="async", mode="pattern").body
-    assert "r::pkg.core.serve" in body and "r::pkg.core.Box.fetch" in body
-    assert "r::pkg.core.helper" not in body
+    assert "r/pkg/core.py/serve" in body and "r/pkg/core.py/Box/fetch" in body
+    assert "r/pkg/core.py/helper" not in body
 
 
 def test_pattern_decorator_and_conjunction(handler: PythonHandler) -> None:
-    assert "r::pkg.core.Box.size" in handler.search(q="@property", mode="pattern").body
+    assert (
+        "r/pkg/core.py/Box/size" in handler.search(q="@property", mode="pattern").body
+    )
     both = handler.search(q="async @functools\\.cache", mode="pattern").body
-    assert "r::pkg.core.Box.fetch" in both and "r::pkg.core.serve" not in both
+    assert "r/pkg/core.py/Box/fetch" in both and "r/pkg/core.py/serve" not in both
 
 
 def test_pattern_regex_on_signature(handler: PythonHandler) -> None:
     body = handler.search(q="url:\\s*str", mode="pattern").body
-    assert "r::pkg.core.Box.fetch" in body
+    assert "r/pkg/core.py/Box/fetch" in body
 
 
 def test_pattern_bad_regex_and_bad_mode(handler: PythonHandler) -> None:
@@ -171,7 +174,7 @@ def test_pattern_prose_query_retries_bare_symbol_token(
         q="Box via container placement objective", mode="pattern"
     ).body
     assert "no python symbols match" not in body
-    assert "r::pkg.core.Box" in body
+    assert "r/pkg/core.py/Box" in body
     assert "retried server-side" in body
     assert "'Box'" in body
 
@@ -223,6 +226,8 @@ def test_callers_on_own_repo_finds_resolved_edges() -> None:
     body = h.get(
         id="precis::precis.python_index.indexer.index_repo", view="callers"
     ).body
-    assert body.startswith("# callers of precis.python_index.indexer.index_repo")
+    assert body.startswith(
+        "# callers of precis/src/precis/python_index/indexer.py/index_repo"
+    )
     body = h.get(id="precis::precis.handlers.python", view="importers").body
-    assert "importers of precis.handlers.python" in body
+    assert "importers of precis/src/precis/handlers/python.py" in body

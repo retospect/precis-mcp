@@ -14,6 +14,13 @@ docstring param sections, drift flagged; see `docparams`).
 Used by `precis.handlers.python` (slug-addressed kind) and also stands
 alone for unit tests / one-off introspection.
 
+Canonical addresses use ``repo/path/file.py/Class/method``; ``address`` owns
+parsing and formatting while retaining legacy input forms. A normalized-source
+SHA256 prefix and a signature snippet travel with a reference so a lazy
+in-memory hash lookup can find a definition after its file moves. Rename
+recovery falls back to the signature with only the declared name normalized;
+ambiguous matches stay candidates. References need no database state.
+
 Symbols: modules, classes, functions, methods and nested functions
 (``outer.inner``, ``Class.meth.helper``; a repeated nested name under one
 parent becomes ``name#2``, ``name#3`` in source order). Call edges resolve

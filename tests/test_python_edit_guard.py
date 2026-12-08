@@ -117,7 +117,7 @@ def test_changed_content_refused_file_untouched(
         )
     msg = str(ei.value)
     assert "changed since read" in msg and "current sha=" in msg
-    assert "r::pkg.m.other" in (ei.value.next or "") or "r::pkg.m.other" in msg
+    assert "r/pkg/m.py/other" in (ei.value.next or "") or "r/pkg/m.py/other" in msg
     assert _file(repo) == before
 
 

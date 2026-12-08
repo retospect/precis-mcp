@@ -62,22 +62,22 @@ def _handles(body: str) -> list[str]:
 
 def test_multiword_any_term_with_stemming(handler: PythonHandler) -> None:
     body = handler.search(q="SSRF redirect pinning").body
-    assert "r::pkg.fetch.safe_get" in _handles(body)
+    assert "r/pkg/fetch.py/safe_get" in _handles(body)
 
 
 def test_more_terms_matched_ranks_higher(handler: PythonHandler) -> None:
     handles = _handles(handler.search(q="indexed corpus fingerprint").body)
-    assert handles[0] == "r::pkg.prov.corpus_fingerprint"
+    assert handles[0] == "r/pkg/prov.py/corpus_fingerprint"
 
 
 def test_exact_qualname_still_first(handler: PythonHandler) -> None:
     handles = _handles(handler.search(q="pkg.fetch.safe_get").body)
-    assert handles[0] == "r::pkg.fetch.safe_get"
+    assert handles[0] == "r/pkg/fetch.py/safe_get"
 
 
 def test_camel_and_snake_tokenised(handler: PythonHandler) -> None:
     handles = _handles(handler.search(q="CorpusFingerprint").body)
-    assert "r::pkg.prov.corpus_fingerprint" in handles
+    assert "r/pkg/prov.py/corpus_fingerprint" in handles
 
 
 def test_pattern_ranks_name_over_docstring_and_tests(handler: PythonHandler) -> None:
@@ -87,8 +87,8 @@ def test_pattern_ranks_name_over_docstring_and_tests(handler: PythonHandler) -> 
     assert len(set(scores)) > 1
     assert scores == sorted(scores, reverse=True)
     # name/qualname matches precede the test module hit
-    assert handles.index("r::pkg.provenance") < handles.index(
-        "r::test_provenance.test_provenance"
+    assert handles.index("r/pkg/provenance.py") < handles.index(
+        "r/tests/test_provenance.py/test_provenance"
     )
 
 
@@ -113,7 +113,7 @@ def test_test_in_query_or_scope_disables_demotion(handler: PythonHandler) -> Non
 
     def score(body: str) -> float:
         m = re.search(
-            r"^## r::test_provenance\.test_provenance\b.*?score=([\d.]+)",
+            r"^## r/tests/test_provenance\.py/test_provenance\b.*?score=([\d.]+)",
             body,
             flags=re.M,
         )

@@ -1,4 +1,4 @@
-"""The code eye page — ``/python/<alias>::<qualname>`` (gr499107).
+"""The code eye page — ``/python/<repo>/<file.py>/<symbol>`` (gr499107).
 
 ``/eye/<handle>`` is the refs ladder's browser door; this is the same
 idea for the in-memory code index. The body comes from
@@ -8,7 +8,8 @@ handler's — this page never re-implements ring logic. It HTML-escapes
 the body and turns the references it names into links that re-centre
 the eye on their own page:
 
-* ``<alias>::<qualname>`` — callers, callees, importers, search hits
+* ``<repo>/<file.py>/<symbol>@<hash>`` — portable source references
+* ``<alias>::<qualname>`` — legacy input, linked using canonical ids
 * ``<alias>/<file>.py`` and bare ``<file>.py`` — file pages
 * ``tests/test_x.py::Class::test_y`` — pytest nodeids
 * the ``L<line>`` member rows of the module span / member list —
@@ -46,7 +47,8 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from precis.handlers._eye import EYE_LADDER, is_eye_view
-from precis.handlers.python import _parse_id
+from precis.handlers.python import _parse_id, _resolve_block_selector
+from precis.python_index.address import qualname_id, symbol_id
 from precis_web.deps import await_dispatch, get_runtime, templates, timed_response
 
 if TYPE_CHECKING:
@@ -70,8 +72,7 @@ _ALIAS_VIEWS = ("toc", "entries")
 #: otherwise mangle).
 _ANCHOR = re.compile(r"(<a\b[^>]*>.*?</a>)")
 
-#: ``<alias>::<qualname>`` — the canonical node address the eye, the
-#: search body and the callers/importers views all print. The ``.``/``:``
+#: ``<alias>::<qualname>`` — a legacy node address. The ``.``/``:``
 #: in the lookbehind keep ``py::test`` (inside a nodeid) and
 #: ``x.y::z`` out.
 _ALIAS_QN = re.compile(r"(?<![\w.:@-])([A-Za-z0-9_-]+)::([A-Za-z_][\w.]*)")
@@ -82,10 +83,11 @@ _NODEID = re.compile(
     r"(?<![\w./:@-])([A-Za-z0-9_][\w.-]*(?:/[\w.-]+)*\.py)::([A-Za-z_][\w:.\[\]()-]*)"
 )
 
-#: ``<alias>/<file>.py`` as printed inside ``id='…'`` hints. A
-#: trailing ``:N`` (``path.py:5`` evidence) is left outside the link.
-_ALIAS_FILE = re.compile(
-    r"(?<![\w.:/@-])([A-Za-z0-9_-]+)/([A-Za-z0-9_./-]+\.py)(?![\w.-])"
+#: Match a whole canonical reference before linking bare files. Otherwise
+#: a symbol link would stop at ``.py`` and open the module instead.
+_REPO_REF = re.compile(
+    r"(?<![\w.:/@-])([A-Za-z0-9_-]+)/([A-Za-z0-9_./-]+\.py)"
+    r"((?:/[A-Za-z_][\w#]*)*)(@[0-9a-fA-F]{8})?(?![\w./@#-])"
 )
 
 #: A bare ``<file>.py`` path — ``(pkg/runner.py)`` in the module-span
@@ -132,6 +134,27 @@ class _EyeLinks:
             except Exception:
                 self._idxs[alias] = None
         return self._idxs[alias]
+
+    def qualname(self, alias: str | None, qn: str) -> str | None:
+        idx = self.index(alias)
+        if idx is None or alias is None or idx.symbol(qn) is None:
+            return None
+        return qualname_id(alias, qn, idx)
+
+    def focus(self, ref: str) -> tuple[Any, str]:
+        """Normalize file/symbol selectors using the handler's read resolver.
+
+        Canonical symbols parse as file selectors; resolve them before
+        choosing the eye rung and the focus file's member line map.
+        """
+        parsed = _parse_id(ref)
+        digest = parsed.content_hash
+        if self._handler is not None:
+            idx = self._handler._reference_index(parsed, snippet=None)
+            parsed, idx, _ = self._handler._resolve_reference(parsed, idx, snippet=None)
+            canonical = self._handler._resolved_id(parsed, idx)
+            return parsed, canonical + (f"@{digest}" if digest else "")
+        return parsed, ref
 
 
 def _href(ref: str, *, extent: str | None = None, view: str | None = None) -> str:
@@ -204,7 +227,7 @@ def _linkify_escaped(
         idx = links.index(focus_alias)
 
         def rep(m: re.Match[str]) -> str:
-            if idx is None:
+            if idx is None or focus_alias is None:
                 return m.group(0)
             mod = idx.file(m.group(1))
             if mod is None:
@@ -212,7 +235,7 @@ def _linkify_escaped(
             qn = mod.qualname + "." + m.group(2).replace("::", ".")
             if idx.symbol(qn) is None:
                 return m.group(0)
-            return _anchor(m.group(0), f"{focus_alias}::{qn}")
+            return _anchor(m.group(0), qualname_id(focus_alias, qn, idx))
 
         return _NODEID.sub(rep, seg)
 
@@ -222,19 +245,23 @@ def _linkify_escaped(
             idx = links.index(alias)
             if idx is None or idx.symbol(qn) is None:
                 return m.group(0)
-            return _anchor(m.group(0), f"{alias}::{qn}")
+            return _anchor(m.group(0), qualname_id(alias, qn, idx))
 
         return _ALIAS_QN.sub(rep, seg)
 
-    def _alias_file(seg: str) -> str:
+    def _repo_ref(seg: str) -> str:
         def rep(m: re.Match[str]) -> str:
             alias, path = m.group(1), m.group(2)
             idx = links.index(alias)
-            if idx is None or idx.file(path) is None:
+            if idx is None or (mod := idx.file(path)) is None:
                 return m.group(0)
-            return _anchor(m.group(0), f"{alias}/{path}")
+            local = m.group(3).lstrip("/").replace("/", ".")
+            sym = _resolve_block_selector(mod, local) if local else mod.module_symbol
+            if sym is None:
+                return m.group(0)
+            return _anchor(m.group(0), symbol_id(alias, sym, mod) + (m.group(4) or ""))
 
-        return _ALIAS_FILE.sub(rep, seg)
+        return _REPO_REF.sub(rep, seg)
 
     def _pyfile(seg: str) -> str:
         idx = links.index(focus_alias)
@@ -247,12 +274,11 @@ def _linkify_escaped(
         return _PYFILE.sub(rep, seg)
 
     def _pkg_gloss(seg: str) -> str:
-        idx = links.index(focus_alias)
-
         def rep(m: re.Match[str]) -> str:
-            if idx is None or idx.symbol(m.group(0)) is None:
+            target = links.qualname(focus_alias, m.group(0))
+            if target is None:
                 return m.group(0)
-            return _anchor(m.group(0), f"{focus_alias}::{m.group(0)}")
+            return _anchor(m.group(0), target)
 
         return _PKG_GLOSS.sub(rep, seg)
 
@@ -262,15 +288,16 @@ def _linkify_escaped(
 
         def rep(m: re.Match[str]) -> str:
             qn = line_map.get(int(m.group(2)))
-            if qn is None:
+            target = links.qualname(focus_alias, qn) if qn else None
+            if target is None:
                 return m.group(0)
-            return f"{m.group(1)}{_anchor('L' + m.group(2), f'{focus_alias}::{qn}')}"
+            return f"{m.group(1)}{_anchor('L' + m.group(2), target)}"
 
         return _LROW.sub(rep, seg)
 
     def _bare_qn(seg: str) -> str:
         idx = links.index(focus_alias)
-        if idx is None:
+        if idx is None or focus_alias is None:
             return seg
 
         def rep(m: re.Match[str]) -> str:
@@ -280,11 +307,11 @@ def _linkify_escaped(
                 return m.group(0)
             if idx.symbol(m.group(1)) is None:
                 return m.group(0)
-            return _anchor(m.group(1), f"{focus_alias}::{m.group(1)}")
+            return _anchor(m.group(1), qualname_id(focus_alias, m.group(1), idx))
 
         return _BARE_QN.sub(rep, seg)
 
-    for fn in (_nodeids, _alias_qn, _alias_file, _pyfile, _pkg_gloss, _lrows, _bare_qn):
+    for fn in (_nodeids, _alias_qn, _repo_ref, _pyfile, _pkg_gloss, _lrows, _bare_qn):
         out = _per_segment(out, fn)
     return out
 
@@ -308,17 +335,18 @@ def _id_target(q: str, handler: Any | None) -> str | None:
     """``q`` as a python page address, or ``None`` (it's a query).
     ``::``/``/`` shapes are ids by form; a bare word is an id only when
     it names a configured alias."""
-    if "::" in q or "/" in q:
-        return q
+    is_address = "::" in q or "/" in q
     if handler is not None:
         try:
+            if is_address:
+                return _EyeLinks(handler).focus(q)[1]
             if q in handler.roots or (
                 handler.worktrees is not None and q in handler._worktree_listing()
             ):
                 return q
         except Exception:
             pass
-    return None
+    return q if is_address else None
 
 
 def _line_map(idx: RepoIndex | None, parsed: Any) -> dict[int, str] | None:
@@ -361,7 +389,7 @@ def _view_row(ref: str, *, is_node: bool, view: str | None) -> list[dict[str, An
 @router.get("/", response_class=HTMLResponse)
 async def py_index(request: Request, q: str | None = None) -> Any:
     """The box: an id redirects to its page, anything else runs a
-    ``mode='pattern'`` search and links every hit's ``alias::qn``."""
+    ``mode='pattern'`` search and links each hit's canonical address."""
     handler = _python_handler(request)
     hits: str | None = None
     error: str | None = None
@@ -396,8 +424,9 @@ async def py_focus(
     ref = ref.strip()
     handler = _python_handler(request)
     links = _EyeLinks(handler)
+    navigation_ref = ref
     try:
-        parsed = _parse_id(ref)
+        parsed, navigation_ref = links.focus(ref)
         focus_alias: str | None = parsed.alias
     except Exception:
         parsed, focus_alias = None, None
@@ -444,15 +473,17 @@ async def py_focus(
             request,
             "python/focus.html.j2",
             {
-                "ref": ref,
+                "ref": navigation_ref,
                 "extent": extent,
                 "view": view,
                 "body": rendered,
                 "is_error": is_error,
-                "eye_href": _href(ref, extent=extent),
+                "eye_href": _href(navigation_ref, extent=extent),
                 "is_node": is_node,
-                "ladder": _ladder(ref, extent) if is_node and view is None else None,
-                "views": _view_row(ref, is_node=is_node, view=view),
+                "ladder": _ladder(navigation_ref, extent)
+                if is_node and view is None
+                else None,
+                "views": _view_row(navigation_ref, is_node=is_node, view=view),
             },
             status_code=status,
         ),

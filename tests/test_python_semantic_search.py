@@ -97,11 +97,11 @@ def _handles(body: str) -> list[str]:
 def test_paraphrase_found_semantically_not_lexically(repo: Path) -> None:
     h = _handler(repo, _ConceptEmbedder())
     q = "where do we handle stale data"
-    assert "pkg.cache.evict_expired" not in h.search(q=q, mode="lexical").body
+    assert "pkg/cache.py/evict_expired" not in h.search(q=q, mode="lexical").body
     h._semantic.start_warmup(h._all_symbols, block=True)
     assert h._semantic.state == "ready"
     body = h.search(q=q).body
-    assert _handles(body)[0] == "r::pkg.cache.evict_expired"
+    assert _handles(body)[0] == "r/pkg/cache.py/evict_expired"
     assert "sim=" in body
     assert "lexical only" not in body
 
@@ -109,14 +109,14 @@ def test_paraphrase_found_semantically_not_lexically(repo: Path) -> None:
 def test_exact_name_stays_first(repo: Path) -> None:
     h = _handler(repo, _ConceptEmbedder())
     h._semantic.start_warmup(h._all_symbols, block=True)
-    assert _handles(h.search(q="render").body)[0] == "r::pkg.cache.render"
-    assert _handles(h.search(q="pkg.net.safe_get").body)[0] == "r::pkg.net.safe_get"
+    assert _handles(h.search(q="render").body)[0] == "r/pkg/cache.py/render"
+    assert _handles(h.search(q="pkg.net.safe_get").body)[0] == "r/pkg/net.py/safe_get"
 
 
 def test_no_embedder_degrades_with_note(repo: Path) -> None:
     body = _handler(repo, None).search(q="render").body
     assert "(lexical only: no embedder wired)" in body
-    assert _handles(body)[0] == "r::pkg.cache.render"
+    assert _handles(body)[0] == "r/pkg/cache.py/render"
 
 
 def test_embedder_error_degrades(repo: Path) -> None:
@@ -125,7 +125,7 @@ def test_embedder_error_degrades(repo: Path) -> None:
     h._semantic.embedder = _ConceptEmbedder(fail=True)  # query embed now fails
     body = h.search(q="render").body
     assert "(lexical only: embedder unavailable)" in body
-    assert "r::pkg.cache.render" in body
+    assert "r/pkg/cache.py/render" in body
 
 
 def test_not_warm_falls_back_to_lexical_and_says_so(
@@ -136,14 +136,14 @@ def test_not_warm_falls_back_to_lexical_and_says_so(
     monkeypatch.setattr(h._semantic, "start_warmup", lambda *a, **k: None)
     body = h.search(q="render").body
     assert "semantic index warming (0% ready)" in body
-    assert _handles(body)[0] == "r::pkg.cache.render"
+    assert _handles(body)[0] == "r/pkg/cache.py/render"
 
 
 def test_semantic_mode_and_unknown_mode(repo: Path) -> None:
     h = _handler(repo, _ConceptEmbedder())
     h._semantic.start_warmup(h._all_symbols, block=True)
     q = "how are outbound urls protected against ssrf"
-    assert _handles(h.search(q=q, mode="semantic").body)[0] == "r::pkg.net.safe_get"
+    assert _handles(h.search(q=q, mode="semantic").body)[0] == "r/pkg/net.py/safe_get"
     with pytest.raises(Exception, match="unknown python search mode"):
         h.search(q="x", mode="bogus")
 

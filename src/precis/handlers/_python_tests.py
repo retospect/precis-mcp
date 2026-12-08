@@ -41,6 +41,7 @@ from typing import Any
 from precis.handlers._python_reverse import _import_target
 from precis.mcpd.verbcall import render_verb
 from precis.python_index import CallEdge, ModuleIndex, RepoIndex, Symbol
+from precis.python_index.address import qualname_id, reference_for
 from precis.utils.next_block import render_next_section
 
 log = logging.getLogger(__name__)
@@ -648,14 +649,17 @@ def render_tests(
     measured: MeasuredCoverage,
     depth: int,
     limit: int,
+    idx: RepoIndex | None = None,
 ) -> str:
     """Render the ranked test list with per-row evidence labels."""
     shown = hits[:limit]
     lines = [
-        f"# tests for {alias}::{sym.qualname}  "
+        f"# tests for {qualname_id(alias, sym.qualname, idx)}  "
         f"({len(hits)} hit{'s' if len(hits) != 1 else ''})\n",
         f"coverage: {measured.state} — {measured.note}",
     ]
+    if ref := reference_for(alias, sym.qualname, idx):
+        lines.append(f"reference: {ref}")
     if measured.state != "ok":
         lines.append("static evidence only; never a claim of complete coverage")
     lines.append("")
@@ -684,11 +688,11 @@ def render_tests(
     lines.append("")
     hints = [
         (
-            f"{render_verb('get', 'python', id=f'{alias}::{sym.qualname}', view='callers')}",
+            f"{render_verb('get', 'python', id=qualname_id(alias, sym.qualname, idx), view='callers')}",
             "list resolved call sites",
         ),
         (
-            f"{render_verb('get', 'python', id=f'{alias}::{sym.qualname}', view='source')}",
+            f"{render_verb('get', 'python', id=qualname_id(alias, sym.qualname, idx), view='source')}",
             "read the symbol's body",
         ),
     ]

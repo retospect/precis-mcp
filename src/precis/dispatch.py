@@ -1101,6 +1101,7 @@ def boot(
     precis_root: str | None = None,
     precis_roots: str | None = None,
     python_roots: str | None = None,
+    python_repos_dir: str | None = None,
     md_roots: str | None = None,
     kinds_disabled: frozenset[str] = frozenset(),
     kinds_disabled_reasons: dict[str, str] | None = None,
@@ -1260,15 +1261,20 @@ def boot(
     # are configured or every entry is malformed (parse_python_roots
     # logs each rejection).
     python_checkout_roots = {}
-    if python_roots:
+    from precis.config import load_config
+
+    python_repos_dir = python_repos_dir or load_config().python_repos_dir
+    if python_roots or python_repos_dir:
         from precis.handlers.python import PythonHandler, parse_python_roots
 
-        python_checkout_roots = parse_python_roots(python_roots)
+        python_checkout_roots = parse_python_roots(python_roots, python_repos_dir)
         if python_checkout_roots:
             _gated(
                 PythonHandler,
                 roots=python_checkout_roots,
                 worktrees=_worktree_registry(),
+                lazy_roots=set(parse_python_roots(None, python_repos_dir))
+                - set(parse_python_roots(python_roots)),
             )
         else:
             # Roots configured but every entry was malformed — same
@@ -1278,7 +1284,7 @@ def boot(
             hub.loadabilities["python"] = Loadability(
                 kind="python",
                 loaded=False,
-                reason="PRECIS_PYTHON_ROOTS parsed empty",
+                reason="PRECIS_PYTHON_ROOTS / PRECIS_PYTHON_REPOS_DIR parsed empty",
             )
     else:
         # PRECIS_PYTHON_ROOTS unset — record python as deferred so the
@@ -1287,7 +1293,9 @@ def boot(
         from precis.kind_gate import Loadability
 
         hub.loadabilities["python"] = Loadability(
-            kind="python", loaded=False, reason="missing PRECIS_PYTHON_ROOTS"
+            kind="python",
+            loaded=False,
+            reason="missing PRECIS_PYTHON_ROOTS or PRECIS_PYTHON_REPOS_DIR",
         )
 
     # md — DB-free in-memory markdown index (hybrid lexical + semantic

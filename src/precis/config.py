@@ -257,6 +257,13 @@ class PrecisConfig(BaseSettings):
     hidden. Set via ``PRECIS_PYTHON_ROOTS`` in the env.
     """
 
+    python_repos_dir: str | None = None
+    """Enable immediate git-repository children of this directory by directory name.
+
+    ``PRECIS_PYTHON_REPOS_DIR`` augments ``python_roots``; explicit aliases
+    win name clashes. These repositories are indexed on navigation, not at boot.
+    """
+
     md_roots: str | None = None
     """Markdown trees exposed to the DB-free ``md`` kind.
 
