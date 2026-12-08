@@ -94,13 +94,14 @@ def test_workers_read_data_values_from_core(
     assert dispatch._zero_llm_parent_ids(store, ids) == {ticked.id}
 
 
+@pytest.mark.parametrize("bubble", ["child-failed", "child-failed:1"])
 def test_chain_state_reads_parked_and_hold_tags_from_core(
-    store: Store, content: Content, content_db: psycopg.Connection[Any]
+    store: Store, content: Content, content_db: psycopg.Connection[Any], bubble: str
 ) -> None:
     build = content.put(
         "todo",
         title="build",
-        tags=["STATUS:open", "halt", "rescue:x"],
+        tags=["STATUS:open", "halt", "rescue:x", bubble, "child-failed-final"],
         data={"parked": {"host": "h", "ref": "r", "state": "saved"}},
     )
     content_db.commit()
@@ -108,7 +109,7 @@ def test_chain_state_reads_parked_and_hold_tags_from_core(
         root_id=build.id, gripe_ids=(), build_ids=(build.id,), live=True
     )
     states, _saved, _hub = gripe_dispatch._chain_state(store, chain)
-    assert states == f"td{build.id} STATUS:open [halt, rescue:x]"
+    assert states == f"td{build.id} STATUS:open [{bubble}, halt, rescue:x]"
 
 
 @pytest.fixture

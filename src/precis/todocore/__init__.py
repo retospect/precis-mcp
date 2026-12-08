@@ -60,7 +60,11 @@ validators without a core contract also refuse before reaching old content.
 Quest log annotations also refuse served plans instead of writing old chunks.
 Release-scope and release-hold readers use core records and comments. Core todos
 require job.run for a mint: the run, stale child-failed removal, todo audit event
-and job events share one transaction. Build review signals merge under the run
+and job events share one transaction. Failure bubbles use the plain child-failed
+tag; retry mints also clear numbered tags left by earlier native writers.
+Operator retries clear both forms too. Rescue transient holds resolve the
+plain latch to the newest failed direct child in the plan's run projection.
+Build review signals merge under the run
 lock. Existing job-score writes refuse because a run's score is a queue column,
 not an arbitrary content field. Native execution lanes come from run scratch
 data; the fair-share key is a task class, not an execution lane. Core audit
@@ -98,6 +102,20 @@ effects through the lander's deferred notification path. Job sweep reads
 retain the run's compute handle and lease, with transition clocks from queue,
 claim, yield/wait and finish columns. A cancel request has no transition
 clock, so its folder waits for queue settlement instead of an invented age.
+Heartbeats advertise the claim holder to core so restart recovery precedes
+lease expiry. Detached polling takes dead holders' runs before polling,
+without the admission, pause or reserve gates for starting new work;
+live peer holders retain their runs and compute reservations survive takeover.
+Taken-over runs recheck operator reserve and the claim's record/parent pause
+predicate every poll, including polls after this holder acquired the run.
+While blocked they may harvest, stop at cancellation/deadline and settle, but
+launch chokepoints park or veto every compute restart. Capacity is not part of
+this veto; existing own-holder runs and old-layout polling retain their behavior.
+Reclaims with provably live detached compute refund their crash attempt
+before the poison check, using the old identity and deadline checks.
+Rescue entry keeps the signature advisory lock and node lock through the
+shared gripe lookup, tag, link and evidence writes. Core plan roots remain
+unlinked so a later land cannot resolve the rescue gripe as its source.
 Non-default repository lands refuse native runs before the unported per-repo
 lease path. Exploration history probes native jobs, then refuses candidate
 evidence because the old content-id scan floor has no run-id equivalent;

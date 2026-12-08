@@ -253,7 +253,7 @@ def test_status_failed_bubbles_on_the_parent_through_content(
     number = _put(jobs, parent)
     jobs.tag(id=number, add=["STATUS:failed"])
     assert _run(conn, number).state == "failed"
-    assert f"child-failed:{number}" in bind(conn, actor=ACTOR).get(parent)[0].tags
+    assert "child-failed" in bind(conn, actor=ACTOR).get(parent)[0].tags
 
 
 def test_tag_batch_rolls_back_if_one_run_has_no_thing(
@@ -483,11 +483,13 @@ def test_extend_group_refuses_incomplete_or_oversized_sets_before_writing(
     )
 
 
-def test_retry_edits_parent_with_content_and_clears_the_interim_failure_tag(
+@pytest.mark.parametrize("latch", ["plain", "numbered", "both"])
+def test_retry_edits_parent_with_content_and_clears_failure_tags(
     jobs: JobHandler,
     parent: int,
     job_store_connection: psycopg.Connection[Any],
     monkeypatch: pytest.MonkeyPatch,
+    latch: str,
 ) -> None:
     conn = job_store_connection
     content = bind(conn, actor=ACTOR)
@@ -497,7 +499,12 @@ def test_retry_edits_parent_with_content_and_clears_the_interim_failure_tag(
     conn.commit()
     number = _put(jobs, parent)
     assert jobrun.close(conn, number, "failed")
-    content.tag(parent, add=[f"child-failed:{number}", "child-failed-final", "keep"])
+    bubbles = {
+        "plain": ["child-failed"],
+        "numbered": [f"child-failed:{number}"],
+        "both": ["child-failed", f"child-failed:{number}"],
+    }
+    content.tag(parent, add=[*bubbles[latch], "child-failed-final", "keep"])
     conn.commit()
     original = Content.edit
 

@@ -2400,6 +2400,22 @@ def _claim_on_run(
             build_blocked_holds(conn, shared=shared)
         )
 
+    def readoptable(run: jobrun.Run) -> str | None:
+        if executor != "ssh_node":
+            return None
+        from precis.workers.executors.ssh_node import _readoptable, _run_meta
+
+        meta = _run_meta(run)
+        if not _readoptable(meta, node):
+            return None
+        handle = meta["compute_handle"]
+        parked = handle.get("not_before")
+        return (
+            f"parked detached job (retry after {parked})"
+            if parked
+            else f"detached compute pid={handle.get('pid')} alive"
+        )
+
     with (
         claim_pause.run_snapshot(conn, candidates) if pause != "none" else nullcontext()
     ):
@@ -2456,6 +2472,7 @@ def _claim_on_run(
             build_holds=build_holds,
             predicted_rss=predicted_rss,
             actor=jobapi.WORKER_ACTOR,
+            readoptable=readoptable,
         )
     _bg_share_ticks[executor] = passed.ticks
     for run in passed.poisoned:

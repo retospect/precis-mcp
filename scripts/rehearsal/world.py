@@ -467,6 +467,43 @@ def ensure_gate_deps(world: World) -> str:
     return f"installed {', '.join(pins)} into the host .venv for the lint's guards"
 
 
+def snapshot_source(world: World) -> str:
+    """Include uncommitted source edits in the disposable repository's seed."""
+    patch = run_git(["diff", "--binary", "HEAD", "--", "src"], world.repo_root).stdout
+    if patch:
+        path = world.run_dir / "source.patch"
+        path.write_text(patch, encoding="utf-8")
+        run_git(["apply", str(path)], world.host)
+    untracked = run_git(
+        ["ls-files", "--others", "--exclude-standard", "-z", "--", "src"],
+        world.repo_root,
+    ).stdout
+    for name in filter(None, untracked.split("\0")):
+        target = world.host / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(world.repo_root / name, target)
+    if patch or untracked:
+        run_git(["add", "--", "src"], world.host)
+        run_git(
+            [
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "-m",
+                "test(rehearsal): snapshot source edits",
+            ],
+            world.host,
+        )
+        run_git(
+            ["push", "--quiet", "--no-verify", "origin", "HEAD:main", "HEAD:prod"],
+            world.host,
+        )
+    return run_git(["rev-parse", "HEAD"], world.host).stdout.strip()
+
+
 def build_world(
     run_dir: Path, repo_root: Path, seed_ref: str, *, venv_from: Path | None = None
 ) -> tuple[World, list[str]]:
@@ -487,13 +524,6 @@ def build_world(
     sha = seed_remote(
         world, seed_ref, world.repo_root / "scratch" / "rehearsal" / "cache"
     )
-    notes.append(f"scratch remote seeded: main = prod = {sha[:12]} ({seed_ref})")
-    world.seed_sha = sha
-    world.seed_objects = frozenset(
-        seed_object_names(
-            world.remote, world.repo_root / "scratch" / "rehearsal" / "cache", sha
-        )
-    )
     run_git(
         [
             "clone",
@@ -507,6 +537,15 @@ def build_world(
     )
     run_git(["config", "user.name", "Rehearsal Host"], world.host)
     run_git(["config", "user.email", "host@rehearsal.invalid"], world.host)
+    if seed_ref == "HEAD":
+        sha = snapshot_source(world)
+    world.seed_sha = sha
+    world.seed_objects = frozenset(
+        seed_object_names(
+            world.remote, world.repo_root / "scratch" / "rehearsal" / "cache", sha
+        )
+    )
+    notes.append(f"scratch remote seeded: main = prod = {sha[:12]} ({seed_ref})")
     notes.append(f"host checkout cloned at {world.host}")
     world.host_head0 = run_git(["rev-parse", "HEAD"], world.host).stdout.strip()
     notes.append(seed_venv(world, venv_from))

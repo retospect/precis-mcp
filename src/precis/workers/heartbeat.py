@@ -2795,6 +2795,14 @@ def _collect_and_upsert(
     rows from its symptom list, since the "host" is a torn-down container
     that will never advertise again, not a machine that went dark.
     """
+    if jobapi.on_run():
+        from precis import jobrun, liveness
+        from precis.workers import run_state
+
+        if all(part is not None for part in liveness.worker_identity()):
+            with store.pool.connection() as conn:
+                jobrun.holder_beat(conn, run_state._holder())
+                conn.commit()
     load1, load5, load15 = collect_loads()
     mem_used_pct = collect_mem_used_pct()
     temp_c = read_temp_c()

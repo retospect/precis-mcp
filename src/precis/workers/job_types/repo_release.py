@@ -70,11 +70,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from precis import jobapi
 from precis.plans import lanes as _lanes
 from precis.plans import pr_class as _pr_class
 from precis.plans import release as _release
 from precis.plans.nodes import node_kind
 from precis.utils.secret_scan import mask_secrets
+from precis.workers import compute_launch
 from precis.workers import factory_git as _factory_git
 from precis.workers import factory_git_mirror as _mirror
 from precis.workers import repo_land as _rl
@@ -455,10 +457,17 @@ def _release_refusal(store: Any, params: dict[str, Any]) -> str | None:
     is this job, ``factory.open_repos`` lists it, the profile has a remote, a
     ``ci_workflow`` and a release check, and the todo's ``repo:`` tag agrees
     with the param. Read at submit, when a parked job wakes, and again right
-    before the push."""
+    before the push. On job.run it always refuses: the per-repo lease reads
+    the old job rows, so a native holder is invisible to it and two releases
+    of one repo could run at once."""
     lead = "repo_release: "
     if _rs.factory_off():
         return lead + "the factory is off (PRECIS_FACTORY=off); next: unset it"
+    if jobapi.on_run():
+        return lead + (
+            "the per-repo job lease has no job.run contract; next: release "
+            "this repository by hand until its lease path is ported"
+        )
     reason = _rs._todo_rejection(store, params.get("todo_id"))
     if reason is not None:
         return reason.replace("run_slice: ", lead, 1)
@@ -1095,6 +1104,7 @@ def _prepare(
     lease held. Returns the handle to carry on with (``check``, or a parked
     ``ci`` for a resumed push), or ``None`` after driving the job terminal
     (failed, or succeeded as a no-op)."""
+    compute_launch.check()
     todo_id = params["todo_id"]
     tip = _rs.fetch_base_tip(profile, root)
     if tip is None:
@@ -1315,6 +1325,7 @@ def _launch_check(
     detached in the release tree under the credential-free gate env. The sha
     is on the handle before any repo-controlled code runs; what is pushed is
     that sha and nothing read back from the tree."""
+    compute_launch.check()
     todo_id = params["todo_id"]
     run = _rs.run_dir(todo_id)
     script, log_path, exit_path = run / CHECK_SCRIPT, run / CHECK_LOG, run / CHECK_EXIT
@@ -1449,6 +1460,7 @@ def _poll_lease(
     the lease and prepare. Blocked: park again, or fail attempt-free past
     :data:`repo_land.LEASE_WAIT_CAP_S`. ``True`` only when the job is
     terminal."""
+    compute_launch.check()
     todo_id = params["todo_id"]
     closed = _admission_gap(ctx, profile, params)
     if closed is not None:
@@ -1582,6 +1594,7 @@ def _poll_green(
     """Exit 0: re-check the handle's commit, the admission and the lease,
     stamp the record, push the handle's sha. ``True`` when the job is
     terminal; ``False`` once parked in ``ci`` (or prepared again)."""
+    compute_launch.check()
     todo_id = params["todo_id"]
     sha, tip = _rl._hex(handle.get("sha")), _rl._hex(handle.get("tip"))
     tag = str(handle.get("tag") or "")
@@ -1877,6 +1890,7 @@ def _poll_ci(
 ) -> bool:
     """One due poll of the CI wait (``poll`` checked ``not_before``).
     ``True`` when the job is terminal."""
+    compute_launch.check()
     todo_id = params["todo_id"]
     sha = _rl._hex(handle.get("sha"))
     now = _ls._now().timestamp()
@@ -2019,6 +2033,7 @@ def _poll_cancelled(
 ) -> bool:
     """A cancelled run: wait for the branch to be quiet, then re-run it, at
     most :data:`MAX_RERUNS` times."""
+    compute_launch.check()
     sha = _rl._hex(handle.get("sha"))
     reruns = _int(handle.get("reruns"), 0)
     if reruns >= MAX_RERUNS:
@@ -2101,6 +2116,7 @@ def _tag_and_record(
 ) -> bool:
     """CI is green: re-read the admission and the lease, create the tag at
     the handle's sha, record, succeed. ``True`` when the job is terminal."""
+    compute_launch.check()
     todo_id = params["todo_id"]
     sha, tag = _rl._hex(handle.get("sha")), str(handle.get("tag") or "")
     block = _ci_block(run)
@@ -2195,6 +2211,11 @@ def poll(ctx: Any, handle: Any) -> bool:
     phase = handle.get("phase")
     if phase in (CI_PHASE, _rl.LEASE_PHASE) and not _due(handle):
         return False
+    if compute_launch.blocked() and (
+        phase in (CI_PHASE, _rl.LEASE_PHASE)
+        or (phase == CHECK_PHASE and _rs._read_exit(handle) == 0)
+    ):
+        compute_launch.check()
     profile = _lanes.repo_profile(str(handle.get("repo") or ""))
     root = _rl._handle_root(handle)
     if (

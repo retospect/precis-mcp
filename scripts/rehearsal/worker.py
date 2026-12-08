@@ -49,6 +49,7 @@ from .world import FAKE_ORIGIN, World
 NODE = "rehearsal-host"
 
 DEFAULT_PASSES = ("heartbeat", "job_ssh_node", "job_inproc")
+CORE_ENV = {"PRECIS_CORE_KINDS": "memory,todo,gripe", "PRECIS_JOB_RUN": "1"}
 
 #: Names a worker must be given a scratch value for, so the real one
 #: (``~/.secrets``, the keychain, a CLI login) is never consulted.
@@ -83,6 +84,7 @@ def build_env(
     """The worker environment (see the module docstring)."""
     uv_python = launch.run(["uv", "python", "dir"], timeout=60).stdout.strip()
     own: dict[str, str] = {
+        **CORE_ENV,
         "PATH": _path(world),
         "HOME": str(world.home),
         "TMPDIR": str(world.tmp),

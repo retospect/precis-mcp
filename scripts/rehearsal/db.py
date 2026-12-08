@@ -205,3 +205,39 @@ class ScratchDb:
 
     def down(self) -> str:
         return remove_project(self.project)
+
+    def port(self, python: Path, *, env: dict[str, str], cwd: Path) -> str:
+        """Copy the seeded old layout into core with the production copier."""
+        assert_scratch_dsn(self.dsn)
+        # Production learns this audit actor from old ref_events. A fresh
+        # rehearsal has no dispatch history; seed one retired audit carrier.
+        seeded = proc.run(
+            [
+                str(python),
+                "-c",
+                "import sys; from precis.store import Store; "
+                "s = Store.connect(sys.argv[1]); "
+                "r = s.insert_ref(kind='todo', slug=None, title='Rehearsal bootstrap'); "
+                "s.append_event(r.id, source='plan_dispatch', event='rehearsal-seed'); "
+                "s.retire_ref(r.id); "
+                "s.close()",
+                self.dsn,
+            ],
+            cwd=cwd,
+            env=env,
+            timeout=120,
+        )
+        if seeded.returncode != 0:
+            raise RuntimeError(f"rehearsal actor seed failed: {seeded.stderr.strip()}")
+        done = proc.run(
+            [str(python), "-m", "precis", "port", "run", "--database-url", self.dsn],
+            cwd=cwd,
+            env=env,
+            timeout=900,
+        )
+        if done.returncode != 0:
+            raise RuntimeError(
+                "precis port run failed: "
+                + ((done.stderr or done.stdout or "").strip()[-2000:])
+            )
+        return "ported seeded database to core"

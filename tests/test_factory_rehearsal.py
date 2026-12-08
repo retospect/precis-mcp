@@ -371,6 +371,75 @@ def test_driver_refuses_a_foreign_dsn(tmp_path: Path) -> None:
         Driver(w, "postgresql://u@127.0.0.1:5432/precis_rehearsal")
 
 
+def test_core_driver_keeps_content_and_run_ids_separate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import Mock
+
+    from rehearsal.driver import Driver
+
+    from precis import jobapi
+    from tests.test_claim_order import _run
+    from tests.test_todocore_claim_path import Core
+    from tests.test_todocore_load import _record
+
+    core = Core(monkeypatch)
+    core.rows[2] = _record(2, tags=["STATUS:open"], data={"ask": {"question": "wait?"}})
+    core.rows[3] = _record(3, type="gripe")
+    core.rows[4] = _record(4, root=3, type="gripe_comment", text="resolved: example")
+    core.jobs = [_run(id=2, parent=3, state="succeeded", data={"result": "run"})]
+    monkeypatch.setattr(jobapi, "get", Mock(return_value=core.jobs[0]))
+    driver = Driver.__new__(Driver)
+    driver.store = core.store
+    assert driver.status(2) == "open"
+    assert driver.meta(2) == {"ask": {"question": "wait?"}}
+    assert driver.job_state(2)[0] == "succeeded"
+    assert driver.job_state(2)[1]["result"] == "run"
+    assert driver.jobs(todo=3)[0]["id"] == 2
+    assert driver.comments(3) == ["resolved: example"]
+    assert driver.open_asks() == [2]
+    core.conn.execute.assert_not_called()
+
+
+def test_port_seeds_the_old_actor_then_uses_the_offline_copy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from precis.store import Store
+
+    calls: list[list[str]] = []
+    store = Mock(spec=Store)
+    store.insert_ref.return_value = SimpleNamespace(id=1)
+    monkeypatch.setattr(Store, "connect", Mock(return_value=store))
+
+    def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(argv)
+        if argv[1] == "-c":
+            with monkeypatch.context() as context:
+                context.setattr(sys, "argv", ["seed", argv[-1]])
+                exec(argv[2], {})
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(rdb.proc, "run", run)
+    db = rdb.ScratchDb("precis-rehearsal-test", GOOD_DSN)
+    db.port(tmp_path / "python", env={}, cwd=tmp_path)
+    assert "source='plan_dispatch'" in calls[0][2]
+    assert "s.retire_ref" in calls[0][2]
+    assert calls[1][1:] == ["-m", "precis", "port", "run", "--database-url", GOOD_DSN]
+    assert calls[0][-1] == GOOD_DSN
+    store.append_event.assert_called_once_with(
+        1, source="plan_dispatch", event="rehearsal-seed"
+    )
+    store.retire_ref.assert_called_once_with(1)
+    store.close.assert_called_once()
+    safety.pin_port(None)
+    with pytest.raises(safety.Refused):
+        db.port(tmp_path / "python", env={}, cwd=tmp_path)
+    assert len(calls) == 2
+
+
 # ── the worker's environment ───────────────────────────────────────
 
 
@@ -388,6 +457,8 @@ def test_build_env_is_scratch_only(
     env = rworker.build_env(w, GOOD_DSN)
     assert env["PRECIS_DATABASE_URL"] == GOOD_DSN
     assert env["HOME"] == str(w.home)
+    assert env["PRECIS_CORE_KINDS"] == "memory,todo,gripe"
+    assert env["PRECIS_JOB_RUN"] == "1"
     assert env["TMPDIR"] == str(w.tmp)
     assert "PRECIS_FACTORY_GIT_TOKEN" not in env
     parts = env["PATH"].split(os.pathsep)
@@ -2028,7 +2099,7 @@ def test_quiesce_retires_open_plans_and_waits_for_their_jobs(tmp_path: Path) -> 
         return 2
 
     driver = SimpleNamespace(
-        store=SimpleNamespace(retire_todo_subtree=retire),
+        retire_plan=retire,
         status=lambda todo: "done" if todo == 20 else "open",
         jobs=lambda *a: live["jobs"],
         wait_until=wait_until,
@@ -2065,7 +2136,7 @@ def _quiesce_ctx(
         return True
 
     driver = SimpleNamespace(
-        store=SimpleNamespace(retire_todo_subtree=retire),
+        retire_plan=retire,
         status=lambda todo: "open",
         jobs=lambda *a: jobs or [],
         wait_until=wait_until,
@@ -2196,8 +2267,7 @@ def test_a_tick_runs_the_wake_pass_before_the_dispatcher(
     driver = SimpleNamespace(
         _tick_n=0,
         store=store,
-        status=lambda job: "succeeded",
-        meta=lambda job: {"plan_dispatch": {"dispatched": 1}},
+        job_state=lambda job: ("succeeded", {"plan_dispatch": {"dispatched": 1}}),
     )
     got = Driver.tick(cast(Any, driver))
     assert order == ["wake", "mint plan_dispatch"]
@@ -2282,7 +2352,7 @@ def test_scratch_gitconfig_has_no_helper_and_a_catch_all_for_github(
     assert ok.returncode == 0 and "refs/heads/main" in ok.stdout, ok.stderr
 
 
-def test_seed_defaults_to_head_and_a_dirty_src_is_refused(
+def test_head_snapshots_dirty_source_and_explicit_refs_refuse_mismatches(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     repo = tmp_path / "repo"
@@ -2298,9 +2368,24 @@ def test_seed_defaults_to_head_and_a_dirty_src_is_refused(
     ref, sha, dirty = runner.resolve_seed_ref("HEAD", allow_dirty=False)
     assert (ref, dirty) == ("HEAD", False) and len(sha) == 40
     (repo / "src" / "a.py").write_text("x = 2\n", encoding="utf-8")
+    assert runner.resolve_seed_ref("HEAD", allow_dirty=False)[2] is False
     with pytest.raises(rworld.WorldError, match="src/ has uncommitted"):
-        runner.resolve_seed_ref("HEAD", allow_dirty=False)
-    assert runner.resolve_seed_ref("HEAD", allow_dirty=True)[2] is True
+        runner.resolve_seed_ref("main", allow_dirty=False)
+    assert runner.resolve_seed_ref("main", allow_dirty=True)[2] is True
+    (repo / "src" / "new.py").write_text("new = True\n", encoding="utf-8")
+    world = rworld.World(run_dir=tmp_path / "world", repo_root=repo)
+    world.run_dir.mkdir()
+    rworld.seed_remote(world, "HEAD", tmp_path / "cache")
+    _git(["clone", "-q", str(world.remote), str(world.host)], tmp_path)
+    _git(["config", "user.name", "t"], world.host)
+    _git(["config", "user.email", "t@example.invalid"], world.host)
+    snapshot = rworld.snapshot_source(world)
+    assert snapshot != sha
+    assert world.remote_tip("main") == world.remote_tip("prod") == snapshot
+    assert (world.host / "src" / "a.py").read_text(encoding="utf-8") == "x = 2\n"
+    assert (world.host / "src" / "new.py").is_file()
+    assert _git(["rev-parse", "HEAD"], repo).stdout.strip() == sha
+    assert _git(["diff", "--cached"], repo).stdout == ""
     with pytest.raises(rworld.WorldError, match="does not resolve"):
         runner.resolve_seed_ref("nonesuch", allow_dirty=True)
 

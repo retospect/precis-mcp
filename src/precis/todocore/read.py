@@ -229,7 +229,9 @@ def parked_and_holds(content: Content, ids: Iterable[int]) -> list[tuple[Any, ..
     out: list[tuple[Any, ...]] = []
     for id, row in sorted(records(content, ids).items()):
         holds = sorted(
-            t for t in row.tags if t == "halt" or t.startswith(_HOLD_PREFIXES)
+            t
+            for t in row.tags
+            if t in {"halt", "child-failed"} or t.startswith(_HOLD_PREFIXES)
         )
         statuses = status_values(row)
         out.append(

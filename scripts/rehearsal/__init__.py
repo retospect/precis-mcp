@@ -3,8 +3,15 @@
 ``scripts/factory-rehearsal`` stands up a scratch world (a bare "GitHub"
 remote, a host checkout, a throwaway Postgres), starts the real worker
 against it with scripted sessions in place of the model CLIs, drives plan
-and task nodes through the store API and asserts the outcome in the scratch
+and task nodes through core content and job.run and asserts the outcome in the scratch
 database, the host's hub and the scratch remote.
+
+The scratch database follows production's migrate, offline port, migrate
+sequence. Its old actor registry seeds plan_dispatch because an empty database
+has no dispatch audit history for the copy to discover. Both processes select
+core todos and gripes and native runs. The default HEAD seed snapshots source
+edits only in the disposable repository, keeping driver and worker code equal
+without committing the caller's worktree.
 
 Modules, in the order a run uses them:
 

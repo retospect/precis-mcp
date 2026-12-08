@@ -22,7 +22,7 @@ from typing import Any
 
 from . import gate, gate_crash, gate_flow
 from .ctx import Ctx
-from .driver import Driver
+from .driver import Driver, Plan
 
 Runner = Callable[[Ctx], str]
 
@@ -62,14 +62,16 @@ def smoke(ctx: Ctx) -> str:
     if ctx.follow > 0:
         end = ctx.driver.wait_until(
             lambda: (
-                d.status(jobs[0]["id"]) in ("succeeded", "failed", "cancelled")
-                and d.status(jobs[0]["id"])
+                d.job_state(jobs[0]["id"])[0] in ("succeeded", "failed", "cancelled")
+                and d.job_state(jobs[0]["id"])[0]
             ),
             timeout=ctx.follow,
             what=f"jo{jobs[0]['id']} to finish",
             health=ctx.health,
         )
         detail += f"; job then {end}"
+    # Finish this plan before another scenario takes its main baseline.
+    _build_review_land(ctx, ctx.register(plan))
     return detail
 
 
@@ -78,10 +80,14 @@ def run_review_jobs(d: Driver, review: int) -> list[dict[str, Any]]:
 
 
 def happy_path(ctx: Ctx) -> str:
+    return _build_review_land(ctx, ctx.register(ctx.driver.mint_build("happy-path")))
+
+
+def _build_review_land(ctx: Ctx, plan: Plan) -> str:
+    """Assert a build, LAND review and clean squash onto scratch main."""
     d = ctx.driver
     w = ctx.world
     before = w.remote_tip("main")
-    plan = ctx.register(d.mint_build("happy-path"))
     path = f"docs/rehearsal/td{plan.build}.md"
 
     def landed() -> bool:
@@ -127,6 +133,42 @@ def happy_path(ctx: Ctx) -> str:
     return f"main {before[:8]} -> {after[:8]} carries {path}"
 
 
+def gripe_fix(ctx: Ctx) -> str:
+    """Land a direct gripe fix, leaving validation waiting for deployment."""
+    from precis.plans.templates import mint_gripe_fix_direct
+    from precis.todocore import read
+
+    d = ctx.driver
+    with d.store.pool.connection() as conn, conn.transaction():
+        gripe = (
+            read.reader(conn)
+            .put(
+                "gripe",
+                title="Rehearse a factory gripe fix",
+                text="Add a rehearsal document to demonstrate the fix.",
+                tags=["STATUS:open"],
+            )
+            .id
+        )
+    mint = mint_gripe_fix_direct(d.store, gripe_id=gripe, lane=ctx.builder_lane)
+    plan = ctx.register(Plan(mint.root_id, mint.ids["build"], mint.ids["review"]))
+    detail = _build_review_land(ctx, plan)
+    sha = ctx.world.remote_tip("main")
+    assert d.status(gripe) == "verify", d.tags(gripe)
+    assert any(f"resolved: {sha[:9]} " in text for text in d.comments(gripe)), (
+        d.comments(gripe)
+    )
+    gate_id = mint.ids["gate"]
+    d.tick()
+    gate_meta = d.meta(gate_id).get("gate") or {}
+    assert gate_meta.get("kind") == "sha-in-prod", gate_meta
+    assert gate_meta.get("args", {}).get("sha") == sha, gate_meta
+    assert d.status(gate_id) == "open", d.tags(gate_id)
+    assert not d.jobs(mint.ids["validate"]), "validation ran before deployment"
+    assert ctx.world.remote_tip("prod") == ctx.world.seed_sha, "prod moved"
+    return f"{detail}; gripe verify, sha-in-prod gate waiting"
+
+
 def _later(name: str, summary: str) -> Scenario:
     return Scenario(name=name, summary=summary, run=None)
 
@@ -145,6 +187,11 @@ REGISTRY: dict[str, Scenario] = {
             "happy-path",
             "build, review LAND, land: main has the change, folders and refs gone",
             happy_path,
+        ),
+        Scenario(
+            "gripe-fix",
+            "direct gripe build, review LAND, land: verify waits for prod",
+            gripe_fix,
         ),
         Scenario(
             "builder-wip",

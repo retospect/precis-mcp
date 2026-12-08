@@ -9839,6 +9839,57 @@ def test_poll_moot_other_plan_message_verified_by_named_tests(
     assert any(g[0][:2] == ["worktree", "remove"] for g in seams["git"])
 
 
+@pytest.mark.parametrize("background", ["gone", "alive", "untrusted"])
+def test_watch_only_moot_keeps_completed_session_until_pytest_is_allowed(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch, background: str
+) -> None:
+    """The real session poll must defer its moot proof before any writeback."""
+    from copy import deepcopy
+    from unittest.mock import Mock
+
+    from precis.workers import compute_launch
+
+    _pin_plan_gripe(monkeypatch)
+    store = _mooted_store()
+    seams["show_msg"] = "fix(ci): another plan's fix (td99999)\n"
+    ctx, handle = _submit(store, seams)
+    _finish(handle, 0, _moot_result())
+    if background == "untrusted":
+        handle["recovered_exit"] = True
+        handle.pop("ps_identity", None)
+    original = deepcopy(handle)
+    seams["group_alive"] = background != "gone"
+    monkeypatch.setattr(run_slice, "_budget_bound", lambda *a: 0.0)
+    stop_scope = Mock()
+    monkeypatch.setattr(run_slice._slice_limits, "stop_scope", stop_scope)
+    for _ in range(2):
+        pctx = _poll_ctx(store, ctx)
+        with compute_launch.watch_only(True), pytest.raises(compute_launch.Blocked):
+            run_slice.poll(pctx, handle)
+        assert handle == original
+        assert Path(handle["exit_file"]).read_text(encoding="utf-8") == "0\n"
+        assert pctx.status is None and pctx.failure is None
+        assert not pctx.meta_set.get("compute_handle_released")
+        assert seams["run"] == []
+        stop_scope.assert_not_called()
+        assert seams["signals"] == []
+        assert "STATUS:done" not in store.tag_strings(42)
+    if background != "gone":
+        assert run_slice.poll(_poll_ctx(store, ctx), handle) is False
+        if background == "untrusted":
+            assert seams["signals"] == []
+        else:
+            assert seams["signals"]
+        seams["group_alive"] = False
+    pctx = _poll_ctx(store, ctx)
+    assert run_slice.poll(pctx, handle) is True
+    assert pctx.status == "succeeded" and pctx.failure is None
+    assert len(seams["run"]) == 1
+    assert "pytest" in seams["run"][0][0]
+    stop_scope.assert_called_once()
+    assert pctx.meta_set[run_slice.MOOT_VERIFIED_KEY]["sha"] == "f628e681f"
+
+
 def test_poll_moot_other_plan_message_probe_red_fails_closed(
     seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -14776,7 +14827,10 @@ def test_poll_gate_failure_vetoes_the_land(seams: dict[str, Any]) -> None:
     assert rec["gates"]["tests_ran"] is False
 
 
-def test_poll_compiled_gate_vetoes_uncompilable_work(seams: dict[str, Any]) -> None:
+@pytest.mark.parametrize("watch_only", [False, True])
+def test_poll_compiled_gate_vetoes_uncompilable_work(
+    seams: dict[str, Any], watch_only: bool
+) -> None:
     """Exit 0 is not proof the produce parses: the worker compile-probes
     the changed ``.py`` files (review td655142)."""
     store = _Store()
@@ -14794,6 +14848,16 @@ def test_poll_compiled_gate_vetoes_uncompilable_work(seams: dict[str, Any]) -> N
         0,
         json.dumps({"is_error": False, "result": "Implemented.\ntests: ran"}) + "\n",
     )
+    if watch_only:
+        from precis.workers import compute_launch
+
+        pending = _poll_ctx(store, ctx)
+        workspaces = list(seams["ws"])
+        with compute_launch.watch_only(True), pytest.raises(compute_launch.Blocked):
+            run_slice.poll(pending, handle)
+        assert seams["run"] == [] and seams["ws"] == workspaces
+        assert pending.status is None and pending.failure is None
+        assert run_slice._read_exit(handle) == 0
     pctx = _poll_ctx(store, ctx)
     assert run_slice.poll(pctx, handle) is True
     assert pctx.status == "failed"

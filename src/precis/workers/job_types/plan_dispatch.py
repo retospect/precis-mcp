@@ -10996,7 +10996,7 @@ def _mint_job(
         for value in stale:
             if core:
                 todocore_read.reader(conn).tag(
-                    n.id, remove=[todocore_write.open_tag_name(value)]
+                    n.id, remove=sorted({value, todocore_write.open_tag_name(value)})
                 )
             else:
                 store.remove_tag(n.id, Tag.open(value), conn=conn)

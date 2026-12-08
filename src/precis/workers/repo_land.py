@@ -95,6 +95,7 @@ from typing import Any
 from precis.plans import lanes as _lanes
 from precis.plans.templates import BUILD_FLOOR_KEY, BUILD_REF_KEY
 from precis.utils.secret_scan import mask_secrets
+from precis.workers import compute_launch
 from precis.workers import factory_git as _factory_git
 from precis.workers import factory_git_mirror as _mirror
 from precis.workers import repo_lease as _repo_lease
@@ -564,6 +565,7 @@ def _start(
     commit into the host checkout (:func:`_bring_commit`), cut the land
     tree, squash, commit, run the deny and version checks and launch the
     gate. Returns what :func:`submit` returns."""
+    compute_launch.check()
     todo_id = params["todo_id"]
     lane = params.get("lane")
     branch = _branch_name(params, todo_id)
@@ -1165,6 +1167,7 @@ def _poll_lease(
         due = _ls._now()  # unreadable marker: do not park forever
     if _ls._now() < due:
         return False
+    compute_launch.check()
     profile = _lanes.repo_profile(str(handle.get("repo") or ""))
     root = _handle_root(handle)
     if root is None or profile is None or not profile.remote:

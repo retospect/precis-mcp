@@ -1,10 +1,10 @@
-"""The driver: plans and tasks through the store API, ticks, waits, reads.
+"""Core plans and tasks, native job reads, ticks and outcome waits.
 
-Everything here talks to the scratch database through ``precis.store.Store``
-(the product's own API: ``plans.templates.mint_spec_build`` mints the build
+The Store supplies the scratch connection pool; Content reads its records
+and jobapi reads native runs. ``plans.templates.mint_spec_build`` mints the build
 task with its pre-land review exactly as ``create {"path": "todo/put", "mode": "plan",
-"template": "spec-build", ...}`` does) and to the world's repositories
-through plain git. It does not run the engine itself: a tick is a
+"template": "spec-build", ...}`` does. Repository reads use plain git.
+A tick is a
 ``plan_dispatch`` job the real worker claims through its ``job_inproc`` pass.
 (An in-process ``run_pass`` was removed: it ran the engine in the harness's
 own process with the operator's home and PATH and skipped the claim path.)
@@ -16,18 +16,36 @@ data.
 from __future__ import annotations
 
 import json
+import os
 import signal
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import procguard
 from .safety import assert_scratch_dsn
+from .worker import CORE_ENV
 from .world import World
 
 TERMINAL = ("succeeded", "failed", "cancelled")
+
+if TYPE_CHECKING:
+    from precis.jobapi import Run
+
+
+def _job_meta(run: Run) -> dict[str, Any]:
+    """Project native compute columns for the scenario assertions."""
+    from precis import jobapi
+
+    meta = jobapi.run_meta(run)
+    if run.target_host is not None:
+        meta["params"] = {**(run.params or {}), "target_node": run.target_host}
+    if run.handle is not None:
+        meta["compute_handle"] = run.handle
+        meta["compute_handle_released"] = not run.handle_open
+    return meta
 
 
 class Timeout(AssertionError):
@@ -68,6 +86,7 @@ class Driver:
 
     def __init__(self, world: World, dsn: str) -> None:
         assert_scratch_dsn(dsn)
+        os.environ.update(CORE_ENV)
         from precis.store import Store
 
         self.world = world
@@ -114,85 +133,116 @@ class Driver:
 
     # ── reads ───────────────────────────────────────────────────────
 
+    def retire_plan(self, root: int) -> int:
+        """Retire the plan's todo subtree, leaving runs to settle."""
+        from precis.todocore import plan, read
+
+        with self.store.pool.connection() as conn, conn.transaction():
+            content = read.reader(conn)
+            ids = [row.id for row in plan.members(content, root)]
+            content.retire(ids)
+            return len(ids) - 1
+
     def _q(self, sql: str, params: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
         with self.store.pool.connection() as conn:
             return [tuple(r) for r in conn.execute(sql, params).fetchall()]
 
     def meta(self, ref_id: int) -> dict[str, Any]:
-        rows = self._q("SELECT meta FROM refs WHERE ref_id = %s", (ref_id,))
-        return dict(rows[0][0] or {}) if rows else {}
+        from precis.todocore import read
+
+        with self.store.pool.connection() as conn:
+            row = read.one(read.reader(conn), ref_id)
+            return read.meta(row) if row is not None else {}
 
     def tags(self, ref_id: int) -> list[str]:
-        out: list[str] = []
-        for t in self.store.tags_for(ref_id):
-            out.append(f"{t.prefix}:{t.value}" if t.prefix else t.value)
-        return out
+        from precis.todocore import read
+
+        with self.store.pool.connection() as conn:
+            row = read.one(read.reader(conn), ref_id)
+            return list(row.tags) if row is not None else []
 
     def status(self, ref_id: int) -> str:
-        for t in self.tags(ref_id):
-            if t.startswith("STATUS:"):
-                return t.split(":", 1)[1]
-        return ""
+        from precis.todocore import read, status
+
+        with self.store.pool.connection() as conn:
+            row = read.one(read.reader(conn), ref_id)
+            return (status.status(row) or "") if row is not None else ""
 
     def comments(self, ref_id: int) -> list[str]:
-        rows = self._q(
-            "SELECT text FROM chunks WHERE ref_id = %s AND ord >= 0 "
-            "AND chunk_kind IN ('todo_comment','comment') ORDER BY ord",
-            (ref_id,),
-        )
-        return [str(r[0]) for r in rows]
+        from precis.todocore import comments, read
 
-    def chunk_texts(self, ref_id: int) -> list[tuple[str, str]]:
-        """``[(chunk_kind, text)]`` of a ref in order (job events, results)."""
-        rows = self._q(
-            "SELECT coalesce(chunk_kind, ''), text FROM chunks "
-            "WHERE ref_id = %s ORDER BY ord",
-            (ref_id,),
-        )
-        return [(str(a), str(b)) for a, b in rows]
+        with self.store.pool.connection() as conn:
+            content = read.reader(conn)
+            row = read.one(content, ref_id)
+            if row is None:
+                return []
+            return [
+                piece.text or ""
+                for piece in comments.pieces(content, ref_id, f"{row.type}_comment")
+            ]
+
+    def job_events(self, job_id: int) -> list[tuple[str, str]]:
+        """Job event names and payloads, oldest first."""
+        from precis import jobapi
+
+        with self.store.pool.connection() as conn:
+            return [
+                (event.event, json.dumps(event.payload))
+                for event in jobapi.history(conn, [job_id])
+            ]
+
+    def job_state(self, job_id: int) -> tuple[str, dict[str, Any]]:
+        """A run's status and metadata, separately from content ids."""
+        from precis import jobapi
+
+        with self.store.pool.connection() as conn:
+            run = jobapi.get(conn, job_id)
+            return (run.state, _job_meta(run)) if run else ("", {})
 
     def jobs(
         self, todo: int | None = None, job_type: str | None = None
     ) -> list[dict[str, Any]]:
         """Job rows (newest last): ``{id, type, status, meta, parent}``.
         ``todo`` selects jobs parented to that todo."""
-        where = ["kind = 'job'"]
-        params: list[Any] = []
-        if todo is not None:
-            where.append("parent_id = %s")
-            params.append(todo)
-        if job_type is not None:
-            where.append("meta->>'job_type' = %s")
-            params.append(job_type)
-        rows = self._q(
-            f"SELECT ref_id, meta, parent_id FROM refs WHERE {' AND '.join(where)} ORDER BY ref_id",
-            tuple(params),
-        )
-        out = []
-        for ref_id, meta, parent in rows:
-            m = dict(meta or {})
-            out.append(
+        from precis import jobapi
+
+        with self.store.pool.connection() as conn:
+            return [
                 {
-                    "id": int(ref_id),
-                    "type": m.get("job_type"),
-                    "status": self.status(int(ref_id)),
-                    "meta": m,
-                    "parent": parent,
+                    "id": run.id,
+                    "type": run.job_type,
+                    "status": run.state,
+                    "meta": _job_meta(run),
+                    "parent": run.parent,
                 }
-            )
-        return out
+                for run in jobapi.runs(
+                    conn,
+                    jobapi.Where(parent=todo, job_type=job_type),
+                    order="oldest",
+                    limit=10000,
+                )
+            ]
 
     def open_asks(self) -> list[int]:
         """Todos carrying an ask (``meta.ask``) that is not closed."""
-        rows = self._q(
-            "SELECT ref_id FROM refs WHERE kind = 'todo' AND retired_at IS NULL "
-            "AND jsonb_typeof(meta->'ask') = 'object' ORDER BY ref_id"
-        )
-        return [
-            int(r[0])
-            for r in rows
-            if self.status(int(r[0])) not in ("done", "won't-do", "auto-timeout")
-        ]
+        from precis.todocore import read, status
+
+        found: list[int] = []
+        offset = 0
+        with self.store.pool.connection() as conn:
+            content = read.reader(conn)
+            while True:
+                rows = content.find(types="todo", limit=1000, offset=offset)
+                assert isinstance(rows, list)
+                found.extend(
+                    row.id
+                    for row in rows
+                    if isinstance(read.value(row, "ask"), dict)
+                    and status.status(row) not in ("done", "won't-do", "auto-timeout")
+                )
+                if len(rows) < 1000:
+                    return sorted(found)
+                offset += len(rows)
 
     def advertised(self) -> set[str]:
         rows = self._q(
@@ -316,13 +366,17 @@ class Driver:
             )
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            st = self.status(job_id)
+            st, meta = self.job_state(job_id)
             if st in TERMINAL:
-                counts = self.meta(job_id).get("plan_dispatch") or {}
+                counts = meta.get("plan_dispatch") or {}
+                if st != "succeeded":
+                    raise RuntimeError(
+                        f"plan_dispatch tick failed: {meta}; {self.job_events(job_id)}"
+                    )
                 return {"status": st, "counts": counts, "job": job_id}
             time.sleep(0.3)
         raise Timeout(
-            f"plan_dispatch tick job {job_id} still {self.status(job_id)!r} after {timeout:.0f}s"
+            f"plan_dispatch tick job {job_id} still {self.job_state(job_id)[0]!r} after {timeout:.0f}s"
         )
 
     def wait_until(
@@ -370,7 +424,7 @@ class Driver:
             )
             for job in self.jobs(todo):
                 lines.append(f"  jo{job['id']} {job['type']} {job['status']}")
-                for kind, text in self.chunk_texts(job["id"])[-4:]:
+                for kind, text in self.job_events(job["id"])[-4:]:
                     lines.append(f"    [{kind or '-'}] {text[:240]}")
             lines.append(f"  hub refs: {sorted(self.hub_refs(todo))}")
         return "\n".join(lines)

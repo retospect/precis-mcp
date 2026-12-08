@@ -333,6 +333,28 @@ def test_native_land_refuses_other_repo_before_legacy_lease(
     assert land.validate_submit(env.store, params={"todo_id": task.id}) is None
 
 
+def test_native_release_refuses_before_legacy_lease(
+    slices: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from precis.workers.job_types import repo_release as release
+
+    env = slices
+    task = env.core.put("todo", tags=["STATUS:open", "repo:sample"])
+    params = {"todo_id": task.id, "repo": "sample"}
+    monkeypatch.setattr(run, "factory_off", lambda: False)
+    lease = "per-repo job lease has no job.run contract"
+    monkeypatch.setattr(jobapi, "on_run", lambda: True)
+    reason = release.validate_submit(env.store, params=params)
+    assert reason is not None and lease in reason
+    ctx = Mock(store=env.store, meta={"params": params})
+    assert release.submit(ctx, None) is None
+    ctx.record_failure.assert_called_once()
+    assert lease in ctx.record_failure.call_args.args[0]
+    monkeypatch.setattr(jobapi, "on_run", lambda: False)
+    reason = release.validate_submit(env.store, params=params)
+    assert reason is None or lease not in reason
+
+
 def test_core_outcome_roundtrip_on_content(store: Store, content: Content) -> None:
     row = content.put(
         "todo", text="body", tags=["STATUS:doing", "claimed-by:lane-test"]

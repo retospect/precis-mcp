@@ -168,6 +168,7 @@ from typing import Any
 
 from precis.plans import pr_class
 from precis.plans import release as _release
+from precis.workers import compute_launch
 from precis.workers import factory_git as _factory_git
 from precis.workers.job_types import release_poll as _rp
 from precis.workers.job_types import run_slice as _rs
@@ -319,6 +320,7 @@ def _launch(
     and ``prod`` from a service account's checkout; ``scripts/deploy``
     keeps the worker's own env for the rest). ``extra_env`` merges over
     that env (the stale-round supersede's ``PRECIS_GRIPE_NOTE=0``)."""
+    compute_launch.check()
     env = _factory_git.git_auth_env()
     if extra_env:
         env.update(extra_env)
@@ -368,6 +370,7 @@ def launch_script(
     """Run ``<root>/scripts/<script> <args>`` detached; the handle, or
     ``None`` after failing the job. ``env`` merges over the launcher's
     factory-git env."""
+    compute_launch.check()
     try:
         root = _rs.slice_root()
         path = root / "scripts" / script
@@ -734,6 +737,7 @@ def _carried_head_retry(ctx: Any, handle: dict[str, Any], log_text: str) -> bool
     match = _CARRIED_HEAD_RE.search(log_text)
     if match is None:
         return None
+    compute_launch.check()
     branch = str(handle.get("phase_branch") or "")
     tip = str(handle.get("phase_branch_tip") or "")
     if not branch or not tip or match.group("branch") != branch:
@@ -1503,6 +1507,7 @@ def _phase_done(ctx: Any, handle: dict[str, Any]) -> bool:
             # debt is owed back before the job ends.
             _undo_handle_tooling(handle)
         return retried
+    compute_launch.check()
     note = note_t.format(n=n)
     tail = log_text.strip()[-300:]
     fresh = launch_script(

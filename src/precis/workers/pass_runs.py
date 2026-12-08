@@ -16,7 +16,7 @@ from precis.workers import claim_pause, state_runs
 from precis.workers.claim_gates import Gates
 from precis.workers.claim_order import Policy
 from precis.workers.claim_runs import Limits, claim_runs
-from precis.workers.reclaim_guard import poisoned
+from precis.workers.reclaim_guard import poisoned, readopt
 
 
 @dataclass(frozen=True)
@@ -54,6 +54,7 @@ def claim_for_pass(
     actor: str,
     window: int = 250,
     cap: int | None = None,
+    readoptable: Callable[[Run], str | None] | None = None,
 ) -> Passed:
     """Take eligible runs, fail poisoned reclaims and note the runs to start.
 
@@ -103,6 +104,14 @@ def claim_for_pass(
     runs: list[Run] = []
     ended: list[Run] = []
     for run in claimed.runs:
+        if run.reclaims > 0 and readoptable is not None:
+            found = readoptable(run)
+            if found is not None and readopt(
+                connection, run.id, actor=actor, found=found
+            ):
+                refreshed = jobrun.get(connection, run.id)
+                assert refreshed is not None
+                run = refreshed
         reason = poisoned(connection, run, cap=cap) if run.reclaims > 0 else None
         if reason is None:
             runs.append(run)

@@ -9,6 +9,7 @@ from unittest.mock import Mock, call
 
 import pytest
 from mcp_dispatch_pg import Content
+from mcp_dispatch_pg.registry import link_type_put
 from psycopg import Connection
 
 from precis import jobapi, jobrun
@@ -17,7 +18,9 @@ from precis.testing import jobrun as job_fixtures
 from precis.testing.content import ACTOR, register_type, registry_rows
 from precis.testing.jobrun import job_store_connection as job_store_connection
 from precis.todocore import read, write
+from precis.utils.job_bubble import bubble_job_failure
 from precis.workers import _mint
+from precis.workers.claim_pause import paused_parents
 from precis.workers.job_types import plan_dispatch as tick
 from tests.test_todocore_tick_writes import _node, _poison, tick_core
 
@@ -36,6 +39,8 @@ def job_tick_content(
         register_type(connection, type="todo", code="td")
     for actor in (write.EVENT_ACTOR, jobapi.WORKER_ACTOR):
         job_fixtures.seed_actor(connection, actor)
+    if "blocked-by" not in registry_rows(connection, links=True):
+        link_type_put(connection, slug="blocked-by")
     connection.commit()
     monkeypatch.setenv("PRECIS_JOB_RUN", "1")
     monkeypatch.setattr(jobapi, "SWITCH_BLOCKERS", {})
@@ -204,7 +209,7 @@ def test_core_job_mint_and_events_share_one_transaction(
     assert order[0] == "mint"
     assert {
         name for c in env.core.tag.call_args_list for name in c.kwargs["remove"]
-    } == {"child-failed"}
+    } == {"child-failed", tick.CORE_CHILD_FAILED, "child-failed:previous"}
     assert [action for action in order if action != "tag"] == (
         ["mint"] if reused else ["mint", "todo event", "routing", "budget"]
     )
@@ -318,6 +323,42 @@ def test_core_job_mint_persists_run_tags_and_both_event_streams(
     assert [(event.actor, event.payload) for event in run_events] == [
         (write.EVENT_ACTOR, {"route": "local"})
     ]
+
+
+@pytest.mark.parametrize("numbered", [False, True])
+@pytest.mark.parametrize("other_hold", [False, True])
+def test_core_failed_slice_retry_clears_only_the_failure_hold(
+    store: Store,
+    job_tick_content: Content,
+    job_store_connection: Connection[Any],
+    numbered: bool,
+    other_hold: bool,
+) -> None:
+    """A bubbled failure must not pause the replacement minted by the tick."""
+    content, conn = job_tick_content, job_store_connection
+    todo = content.put("todo", title="task", tags=["STATUS:open"])
+    failed, _ = jobrun.put(
+        conn, "fixture_task", "worker", jobapi.WORKER_ACTOR, parent=todo.id
+    )
+    assert jobrun.close(conn, failed, "failed")
+    bubble_job_failure(store, failed, conn=conn)
+    row = read.one(content, todo.id)
+    assert row is not None
+    assert set(row.tags) == {"STATUS:open", "child-failed"}
+    if numbered:
+        # A retry also clears numbered tags left by the earlier run writer.
+        content.tag(todo.id, add=[f"child-failed:{failed}"], remove=["child-failed"])
+    if other_hold:
+        content.tag(todo.id, add=["halt"])
+    conn.commit()
+    node = tick._load_core(store, [todo.id]).nodes[todo.id]
+    number = tick._mint_job(store, node, "fixture_task", "worker", {})
+    run = jobapi.get(conn, number)
+    assert run is not None
+    assert paused_parents(conn, [run]) == ({number} if other_hold else set())
+    row = read.one(content, todo.id)
+    assert row is not None
+    assert set(row.tags) == {"STATUS:open", *(["halt"] if other_hold else [])}
 
 
 @pytest.mark.parametrize("failure", ["todo event", "job event"])

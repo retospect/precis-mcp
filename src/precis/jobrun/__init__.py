@@ -21,6 +21,8 @@ eligibility predicate also serves caller-ranked locking and take.
 Duplicate ids in lock are returned once, in first occurrence order. Reclaim
 events prefer lease-expired when both expiry and a changed boot apply. Holder
 identity is retained on terminal runs, and reservations require explicit release.
+Workers advertise their holder before claiming so a restart invalidates old
+leases even when no fresh queued run is available to take.
 Deadline writes with a holder require that exact claim; without a holder they
 accept any live run so a caller can extend work across claim transitions.
 Sweep leaves a thing and its runs until all its runs fit the selected batch.
@@ -287,6 +289,11 @@ def take(
         (run, *_holder(h), lease, _json(reserved), code),
     )
     return rows[0] if rows else None
+
+
+def holder_beat(connection: Connection[Any], h: Holder) -> None:
+    """Advertise this worker incarnation before selecting dead claims."""
+    connection.execute(f"SELECT core.holder_beat({_HOLDER})", _holder(h))
 
 
 def renew(connection: Connection[Any], run: int, h: Holder, lease: timedelta) -> bool:

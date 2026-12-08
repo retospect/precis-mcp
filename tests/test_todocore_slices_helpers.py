@@ -13,7 +13,9 @@ from precis import jobapi, jobrun
 from precis.errors import BadInput
 from precis.plans import logbook, outcome
 from precis.todocore import read
-from precis.workers import gripe_dispatch, release_fix_handoff, repo_land
+from precis.workers import gripe_dispatch, release_fix_handoff, repo_land, run_state
+from precis.workers.executors import _common as common
+from precis.workers.executors import claude_inproc
 from tests.test_claim_order import _run
 from tests.test_todocore_claim_path import Core
 from tests.test_todocore_load import AT, _record
@@ -49,6 +51,62 @@ def test_prior_picks_reads_core_siblings_and_run_history(core: Core) -> None:
     assert picks[0].gate_pass is True
     assert outcome.prior_picks(core.store, 1, strict=True) == []
     core.conn.execute.assert_not_called()
+
+
+def test_execution_lane_is_run_scratch_not_the_queue_share_key(
+    core: Core, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saved = Mock()
+    monkeypatch.setattr(jobrun, "data_put", saved)
+    common.set_meta(core.conn, 100, lane="builder", adapter="adapter")
+    saved.assert_called_once_with(
+        core.conn, 100, {"lane": "builder", "adapter": "adapter"}
+    )
+    core.conn.execute.assert_not_called()
+
+
+def test_detached_handle_and_deadline_updates_use_the_run_holder(
+    core: Core, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    holder = jobrun.Holder("host", "process", "boot")
+    monkeypatch.setattr(run_state, "_holder", lambda: holder)
+    handle_set, deadline, close, saved = (Mock(return_value=True) for _ in range(4))
+    monkeypatch.setattr(jobrun, "handle_set", handle_set)
+    monkeypatch.setattr(jobrun, "deadline", deadline)
+    monkeypatch.setattr(jobrun, "handle_close", close)
+    monkeypatch.setattr(jobrun, "data_put", saved)
+    ctx = claude_inproc._build_dispatch_context(core.store, 100, "land", {})
+    handle = {"pid": 42}
+    ctx.set_meta(
+        compute_handle=handle,
+        compute_handle_released=False,
+        deadline=AT.timestamp(),
+        marker="kept",
+    )
+    handle_set.assert_called_once_with(core.conn, 100, holder, handle)
+    deadline.assert_called_once_with(core.conn, 100, AT, holder)
+    close.assert_not_called()
+    saved.assert_called_once_with(core.conn, 100, {"marker": "kept"})
+    ctx.set_meta(compute_handle_released=True)
+    close.assert_called_once_with(core.conn, 100)
+    core.conn.execute.assert_not_called()
+
+
+@pytest.mark.parametrize("field", ["compute_handle", "deadline"])
+def test_detached_updates_refuse_a_lost_holder_before_scratch_writes(
+    core: Core, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    monkeypatch.setattr(run_state, "_holder", lambda: jobrun.Holder("h", "p", "b"))
+    monkeypatch.setattr(jobrun, "handle_set", Mock(return_value=False))
+    monkeypatch.setattr(jobrun, "deadline", Mock(return_value=False))
+    saved = Mock()
+    monkeypatch.setattr(jobrun, "data_put", saved)
+    ctx = claude_inproc._build_dispatch_context(core.store, 100, "land", {})
+    with pytest.raises(RuntimeError, match="lost the run holder"):
+        ctx.set_meta(
+            **{field: AT.timestamp() if field == "deadline" else {}}, marker="x"
+        )
+    saved.assert_not_called()
 
 
 def test_prior_picks_caps_siblings_by_metadata_edit_clock(core: Core) -> None:

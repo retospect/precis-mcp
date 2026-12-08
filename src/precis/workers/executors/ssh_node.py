@@ -93,6 +93,7 @@ import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -810,6 +811,8 @@ def _watch_in_flight(store: Store, node: str | None) -> tuple[int, int]:
             # this job needs, threaded onward through _poll_one /
             # _kill_and_terminalize as one DispatchContext.
             ctx = _build_dispatch_context(store, ref_id, title, meta)
+            if jobapi.on_run():
+                ctx = replace(ctx, watch_only=bool(meta.pop("_watch_only", False)))
             terminal = _poll_one(ctx)
         except Exception as exc:  # pragma: no cover — defensive
             failed += 1
@@ -828,6 +831,8 @@ def _watch_in_flight(store: Store, node: str | None) -> tuple[int, int]:
     for ref_id, title, meta in _cancelling_jobs(store, node):
         try:
             ctx = _build_dispatch_context(store, ref_id, title, meta)
+            if jobapi.on_run():
+                ctx = replace(ctx, watch_only=bool(meta.pop("_watch_only", False)))
             terminal = _cancel_one(ctx)
             _settle_job_holds(ctx, terminal)
         except Exception as exc:  # pragma: no cover — defensive
@@ -1074,6 +1079,27 @@ def run_ssh_node_pass(store: Store, *, limit: int = 1) -> dict[str, int]:
     return {"claimed": len(rows), "ok": ok, "failed": failed}
 
 
+def _takeover_watch_only(conn: Any, run: jobapi.Run) -> bool:
+    """Recheck only a polling takeover's reserve and claim pause predicates."""
+    from precis.workers import claim_pause
+    from precis.workers.executors._common import reserve_host
+    from precis.workers.service_config import reserve_active
+
+    holder = run_state._holder()
+    if (run.data or {}).get("poll_takeover_holder") != [
+        holder.host,
+        holder.process,
+        holder.boot,
+    ]:
+        return False
+    with claim_pause.run_snapshot(conn, [run]):
+        return (
+            reserve_active(conn, reserve_host())
+            or run.id in claim_pause.paused_records(conn, [run])
+            or run.id in claim_pause.paused_parents(conn, [run])
+        )
+
+
 def _polling_jobs(
     store: Store, node: str | None
 ) -> list[tuple[int, str, dict[str, Any]]]:
@@ -1081,7 +1107,15 @@ def _polling_jobs(
     ``meta.compute_handle``) pinned to this host — mirrors
     ``claude_docker._running_jobs``. A job whose plugin never migrated to
     submit/poll never carries ``compute_handle``, so it's naturally
-    invisible here (it's driven the old way, inline in ``_run_one``)."""
+    invisible here (it's driven the old way, inline in ``_run_one``).
+    Native runs owned by a dead holder are taken here before polling,
+    independently of the gates for starting new work. Those takeovers retain
+    a holder stamp: every subsequent poll is watch-only while the claim's
+    operator reserve or record/parent pause predicate blocks it. Capacity is
+    irrelevant. Own-holder runs and the old layout keep their polling behavior.
+    The stamp is never cleared: it gates the run until completion, and a
+    later takeover overwrites it.
+    """
     with store.pool.connection() as conn:
         if jobapi.on_run():
             runs = jobapi.runs(
@@ -1094,11 +1128,68 @@ def _polling_jobs(
                 ),
                 order="oldest",
             )
-            return [
-                (run.id, (run.data or {}).get("title") or run.job_type, _run_meta(run))
-                for run in sorted(runs, key=lambda run: run.id)
-                if run.target_host == node and run.handle is not None
-            ]
+            from precis.workers.reclaim_guard import readopt
+
+            holder = run_state._holder()
+            takeover_holder = [holder.host, holder.process, holder.boot]
+            jobs = []
+            for run in sorted(runs, key=lambda run: run.id):
+                # Re-read under a nonblocking lock: a concurrent finish or
+                # handle close must not turn this takeover into new work.
+                fresh = jobapi.try_hold(conn, run.id)
+                if (
+                    fresh is None
+                    or fresh.state != _RUNNING
+                    or fresh.target_host != node
+                    or fresh.handle is None
+                    or not fresh.handle_open
+                ):
+                    continue
+                if fresh.claimed_by != holder:
+                    # take uses core.lease_dead, exactly as reclaim does.
+                    # Retain this compute's reservation and original code;
+                    # admission, pause and operator reserve govern new work.
+                    fresh = jobrun.take(
+                        conn,
+                        fresh.id,
+                        holder,
+                        timedelta(seconds=_lease_seconds(_run_meta(fresh))),
+                        reserved=fresh.reserved,
+                        code=fresh.code,
+                    )
+                    if fresh is None:
+                        continue
+                    jobrun.data_put(
+                        conn, fresh.id, {"poll_takeover_holder": takeover_holder}
+                    )
+                    fresh = replace(
+                        fresh,
+                        data={
+                            **(fresh.data or {}),
+                            "poll_takeover_holder": takeover_holder,
+                        },
+                    )
+                    meta = _run_meta(fresh)
+                    if _readoptable(meta, node):
+                        parked = fresh.handle.get("not_before")
+                        found = (
+                            f"parked detached job (retry after {parked})"
+                            if parked
+                            else f"detached compute pid={fresh.handle.get('pid')} alive"
+                        )
+                        readopt(conn, fresh.id, actor=jobapi.WORKER_ACTOR, found=found)
+                meta = _run_meta(fresh)
+                meta["_watch_only"] = _takeover_watch_only(conn, fresh)
+                jobs.append(
+                    (
+                        fresh.id,
+                        (fresh.data or {}).get("title") or fresh.job_type,
+                        meta,
+                    )
+                )
+            # Plugins use their own connections and holder-checked writes.
+            conn.commit()
+            return jobs
         rows = jobrow_live.polling_jobs(
             conn, executor=_EXECUTOR_NAME, host=node, running_status=_RUNNING
         )
@@ -1130,7 +1221,11 @@ def _cancelling_jobs(
                 order="oldest",
             )
             return [
-                (run.id, (run.data or {}).get("title") or run.job_type, _run_meta(run))
+                (
+                    run.id,
+                    (run.data or {}).get("title") or run.job_type,
+                    {**_run_meta(run), "_watch_only": _takeover_watch_only(conn, run)},
+                )
                 for run in sorted(runs, key=lambda run: run.id)
                 if run.target_host == node
                 and (run.handle is not None or "submit_started_at" in (run.data or {}))
@@ -1239,7 +1334,7 @@ def _cancel_unverifiable(
                 conn=conn,
             )
             conn.commit()
-    if spec.poll(ctx, handle):
+    if _poll_plugin(ctx, spec, handle):
         return True
     if reason in _CANCEL_DEAD_CHILD_REASONS:
         return _cancel_terminalize(
@@ -1675,6 +1770,26 @@ def _poll_one(ctx: DispatchContext) -> bool:
     return terminal
 
 
+def _poll_plugin(ctx: DispatchContext, spec: JobTypeSpec, handle: Any) -> bool:
+    """Keep a launch veto pending, outside plugins' launch-failure handlers."""
+    from precis.workers import compute_launch
+
+    original = deepcopy(handle) if ctx.watch_only else None
+    original_released = bool(ctx.meta.get("compute_handle_released"))
+    with compute_launch.watch_only(ctx.watch_only, ctx.meta.get("deadline")):
+        try:
+            assert spec.poll is not None
+            return bool(spec.poll(ctx, handle))
+        except compute_launch.Blocked:
+            # Helpers check before replacing launch artifacts. Preserve the
+            # completed process/park so an unblocked pass retries its transition.
+            ctx.set_meta(
+                compute_handle=original,
+                compute_handle_released=original_released,
+            )
+            return False
+
+
 def _poll_step(ctx: DispatchContext) -> bool:
     """Poll one in-flight detached job via its job_type's ``poll``.
 
@@ -1747,7 +1862,7 @@ def _poll_step(ctx: DispatchContext) -> bool:
             # Legacy handles already running at deploy have no identity.
             # Only a fresh owning-executor poll may authorize their deadline
             # kill; a terminal poll finishes normally and needs no kill.
-            if spec.poll(ctx, handle):
+            if _poll_plugin(ctx, spec, handle):
                 return True
             polled_alive = _detached_group_alive(handle)
         terminal = _kill_and_terminalize(
@@ -1770,7 +1885,7 @@ def _poll_step(ctx: DispatchContext) -> bool:
                 return True
         return terminal
 
-    terminal = bool(spec.poll(ctx, handle))
+    terminal = _poll_plugin(ctx, spec, handle)
     if not terminal:
         from psycopg.types.json import Jsonb
 

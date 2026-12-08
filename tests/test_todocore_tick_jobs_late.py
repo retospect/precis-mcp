@@ -200,20 +200,60 @@ def test_unported_late_read_refuses_before_old_access(tick_core: Any) -> None:
 
 
 @pytest.mark.parametrize("held", [False, True])
-def test_rescue_reads_core_and_refuses_only_when_writes_needed(
+def test_rescue_reads_and_writes_core_without_old_access(
     tick_core: Any, monkeypatch: pytest.MonkeyPatch, held: bool
 ) -> None:
     env = tick_core
     row = env.core.put("todo", tags=["rescue:builder"] if held else [])
     env.store.fetch_refs_by_ids.side_effect = AssertionError("old refs read")
+    env.core.find.side_effect = lambda **kwargs: _find(env, **kwargs)
     monkeypatch.setattr(tick, "read_only_reason", lambda store: None)
     evidence = factory_rescue.RescueEvidence(step="retry cap")
     if held:
         result = factory_rescue.enter_rescue(env.store, row.id, "builder", evidence)
         assert result.skipped == "already in rescue (rescue:builder)"
     else:
-        with pytest.raises(RuntimeError, match="signature rescue writes"):
-            factory_rescue.enter_rescue(env.store, row.id, "builder", evidence)
+        result = factory_rescue.enter_rescue(env.store, row.id, "builder", evidence)
+        assert result.tagged and result.gripe_created and result.gripe_id is not None
+        assert row.tags == ["rescue:builder"]
+
+
+def test_core_source_hold_prevents_dispatch_without_old_access(
+    tick_core: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = tick_core
+    root = env.core.put("todo", tags=["plan-root"])
+    source = env.core.put("todo")
+    root.data[tick.SOURCE_TODO_KEY] = str(source.id)
+    env.core.links.side_effect = lambda ids, *, types, **kwargs: (
+        [SimpleNamespace(id=1, src=root.id, dst=source.id)]
+        if types == "related-to"
+        else []
+    )
+    node = _node(root.id)
+    monkeypatch.setattr(tick, "_resolve_op", lambda n: (tick.DEFAULT_OP, {}))
+    monkeypatch.setattr(tick, "_dispatchable", lambda plan, n: True)
+    monkeypatch.setattr(tick, "_excluded", lambda plan, n: False)
+    monkeypatch.setattr(tick, "_claims", lambda n: [])
+    monkeypatch.setattr(tick, "_started_slices", lambda *a, **kwargs: {})
+    monkeypatch.setattr(tick._lanes, "deny_paths_for", lambda store: ())
+    monkeypatch.setattr(tick._governs, "governed_skill_paths", lambda: ())
+    monkeypatch.setattr(tick, "_awaits_brief", lambda *args: None)
+    monkeypatch.setattr(tick, "_reland_params", lambda *args: None)
+    mint = Mock(side_effect=AssertionError("held build must not mint"))
+    monkeypatch.setattr(tick, "_mint_job", mint)
+    result = tick.PassResult(dry_run=False)
+    tick._step_dispatch(
+        tick._Plan([node.id], {node.id: node}, {}),
+        tick._Writer(env.store, False),
+        result,
+        (),
+        now=env.now,
+    )
+    assert result.dispatch_holds == {
+        node.id: f"source todo td{source.id} no longer carries factory:build"
+    }
+    mint.assert_not_called()
 
 
 @pytest.mark.parametrize("stale", [False, True])

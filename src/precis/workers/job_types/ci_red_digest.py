@@ -139,6 +139,7 @@ from precis.plans import red_suspects as _suspects
 from precis.plans import red_waiver as _waiver
 from precis.plans import release as _release
 from precis.utils.secret_scan import mask_secrets
+from precis.workers import compute_launch
 from precis.workers import factory_git as _factory_git
 from precis.workers.job_types import ci_verdict_poll as _cvp
 from precis.workers.job_types import release_cut as _rc
@@ -717,6 +718,7 @@ def _infra_done(
     moot; a run that stays infra past :data:`_PARK_CAP` fails the job —
     the tick retries within the node's retries, then files the
     coordinator ask."""
+    compute_launch.check()
     rn = str(rel.get("rN") or "r?")
     sha = str(rel.get("sha") or "")
     sha9 = sha[:9] or "unknown"
@@ -819,6 +821,7 @@ def _infra_done(
     if _state_attempt(state) <= 1 and not _infra_rerun_marked(
         ctx.store, todo_id, run_id
     ):
+        compute_launch.check()
         argv = _rerun_argv(run_id, state)
         cp = _gh(argv)
         if cp is not None and cp.returncode == 0:
@@ -1283,6 +1286,8 @@ def _standing_brief(store: Any, digest_id: int) -> str:
 def _digest_done(
     ctx: Any, handle: dict[str, Any], params: dict[str, Any], log_text: str
 ) -> bool:
+    if _NO_LINES in log_text and _STILL_RUNNING not in log_text:
+        compute_launch.check()
     todo_id = params["todo_id"]
     run_id = str(handle.get("run_id") or params.get("run_id") or "")
     if _STILL_RUNNING in log_text:
@@ -1763,6 +1768,7 @@ def _relaunch_when_due(ctx: Any, handle: dict[str, Any]) -> bool:
         due = datetime.now(UTC)  # unreadable marker: do not park forever
     if datetime.now(UTC) < due:
         return False
+    compute_launch.check()
     handle.pop("not_before", None)
     run_id = str(handle.get("run_id") or "")
     parks = int(handle.get("parks") or 0)

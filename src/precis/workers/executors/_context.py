@@ -129,6 +129,10 @@ class DispatchContext:
     #: a poison-guard terminal write. Never inferred from claim-time meta.
     completion_stamped: bool = False
 
+    #: A blocked native dead-holder takeover may observe/settle, never launch.
+    #: The executor rechecks reserve and the claim's pause predicate each pass.
+    watch_only: bool = False
+
     #: The host object of the job's kind (documents, catalogue, jobs or
     #: models), when the kind has one: what a job type calls instead of
     #: the store. Set by the service that builds the context; ``None``

@@ -150,6 +150,7 @@ from precis.jobrows.history import factory as jobrow_history
 from precis.plans import lanes as _lanes
 from precis.plans import release as _release
 from precis.utils.secret_scan import mask_secrets
+from precis.workers import compute_launch
 from precis.workers import factory_git_mirror as _mirror
 from precis.workers import repo_land as _rl
 from precis.workers._mint import JOB_TERMINAL_STATUSES
@@ -1381,6 +1382,7 @@ def _start_phase(
     """Launch the steps detached in the pin tree under the credential-free
     env and put the phase on the handle. ``True`` when the launch failed (the
     job is then terminal)."""
+    compute_launch.check()
     ctx, handle = run.ctx, run.handle
     rdir = run.run_dir()
     log_path, exit_path = rdir / log_name, rdir / exit_name
@@ -1561,6 +1563,7 @@ def _resumable(
 def _poll_resolve(run: _Run) -> bool:
     """The first poll: everything from the release record to the derive's
     launch. ``True`` when the job is terminal."""
+    compute_launch.check()
     ctx, params, root, todo_id = run.ctx, run.params, run.root, run.todo_id
     gap = _refusal(ctx.store, params)
     if gap is not None:
@@ -1778,6 +1781,7 @@ def _make_tree_and_derive(
 ) -> bool:
     """Cut the pin tree on ``slice/<id>`` at the tip, write the three edited
     files into it (no commit) and launch the derive."""
+    compute_launch.check()
     ctx, root, todo_id = run.ctx, run.root, run.todo_id
     branch, tree = _rs.slice_branch(todo_id), _tree_path(root, todo_id)
     if _branch_exists(root, branch) or tree.exists():
@@ -1879,6 +1883,10 @@ def _poll_detached(run: _Run, label: str, on_green: Any) -> bool:
             f"the {label} run passed its wall-clock deadline (infrastructure); retried.",
             _rl.TIMED_OUT_CLASS,
         )
+    if exit_code == 0:
+        # Stop the completed phase only when its successor may start. Deadline
+        # and failed/lost-phase cleanup above and below remain unconditional.
+        compute_launch.check()
     # The phase is over (or lost): nothing it started may outlive this look.
     _reap_group(handle)
     if exit_code == 0:
@@ -2073,6 +2081,7 @@ def _commit_body(handle: dict[str, Any], release_todo: int) -> str:
 def _poll_derive_green(run: _Run) -> bool:
     """The derive exited 0: take the key, commit the four files, prove the
     commit, recreate the tree clean and launch the verify run."""
+    compute_launch.check()
     handle, root, todo_id = run.handle, run.root, run.todo_id
     version, sha, tip = str(handle["version"]), str(handle["sha"]), str(handle["tip"])
     package, branch = str(handle["package"]), _rs.slice_branch(todo_id)
@@ -2629,6 +2638,7 @@ def _poll_handoff(run: _Run) -> bool:
     """The final phase. A no-op goes on to the image wait; a committed bump
     mints its land (adopting a live one under the idem key), stamps
     ``handed`` and succeeds. ``True`` when the job is terminal."""
+    compute_launch.check()
     ctx, root, todo_id = run.ctx, run.root, run.todo_id
     record = _stored(ctx.store, todo_id)
     if run.handle.get("noop"):
@@ -3074,6 +3084,11 @@ def poll(ctx: Any, handle: Any) -> bool:
     phase = handle.get("phase")
     if phase in (RESOLVE_PHASE, HANDOFF_PHASE, IMAGE_PHASE) and not _rr._due(handle):
         return False
+    if compute_launch.blocked() and (
+        phase in (RESOLVE_PHASE, HANDOFF_PHASE)
+        or (phase in (DERIVE_PHASE, VERIFY_PHASE) and _rs._read_exit(handle) == 0)
+    ):
+        compute_launch.check()
     todo_id = params.get("todo_id")
     if not isinstance(todo_id, int) or isinstance(todo_id, bool):
         ctx.record_failure("pin_bump: the job has no params.todo_id")

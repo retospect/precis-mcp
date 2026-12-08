@@ -29,7 +29,7 @@ RUN_COLUMN_KEYS: Mapping[str, str] = {
     "reclaims": "take",
     "started_at": "take",
     "finished_at": "finish or close",
-    "lane": "put",
+    # Execution lane is scratch data. The queue's fair-share axis is share_key.
     "score": "put",
     "wake_when": "wait",
     "wake_deadline": "wait",

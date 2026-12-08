@@ -381,7 +381,7 @@ def _host_lost_round(ctx: Ctx, *, delete_folder: bool) -> str:
     )
     assert isinstance(done, dict)
     took = time.monotonic() - began
-    events = [t[:140] for k, t in d.chunk_texts(done["id"])][-3:]
+    events = [t[:140] for k, t in d.job_events(done["id"])][-3:]
     ctx.note(
         f"td{b} ({tag}): job jo{done['id']} ended {done['status']} {took:.0f}s after the restart; last events: {events}"
     )

@@ -620,7 +620,21 @@ def _build_dispatch_context(
             yield bind(conn, actor=jobapi.WORKER_ACTOR)
 
     def _ctx_set_meta(**fields: Any) -> None:
-        with store.pool.connection() as conn:
+        with store.pool.connection() as conn, conn.transaction():
+            if jobapi.on_run():
+                if "compute_handle" in fields:
+                    if not jobrun.handle_set(
+                        conn, ref_id, run_state._holder(), fields.pop("compute_handle")
+                    ):
+                        raise RuntimeError("compute handle update lost the run holder")
+                if "deadline" in fields:
+                    if not jobrun.deadline(
+                        conn,
+                        ref_id,
+                        datetime.fromtimestamp(fields.pop("deadline"), UTC),
+                        run_state._holder(),
+                    ):
+                        raise RuntimeError("deadline update lost the run holder")
             released = jobapi.on_run() and "compute_handle_released" in fields
             if released:
                 # A released compute handle is the run's handle column.
@@ -628,7 +642,6 @@ def _build_dispatch_context(
                     jobrun.handle_close(conn, ref_id)
             if fields or not released:
                 _set_meta(conn, ref_id, **fields)
-            conn.commit()
 
     def _ctx_record_failure(
         reason: str,

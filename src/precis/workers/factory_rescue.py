@@ -27,6 +27,8 @@ test / error line / last log line so a job handle or timestamp does not
 split one failure into many gripes; the lookup+create run under one
 ``pg_advisory_xact_lock`` inside ``store.atomic()`` so two concurrent
 callers cannot both file (the ``release_poll`` mint-lock pattern).
+Core entry borrows one Content transaction under the same advisory lock;
+its node lock covers the hold and optional gate recheck through the writes.
 
 Two classes of failure read differently downstream:
 
@@ -80,6 +82,7 @@ from precis.todo.guards import check_ask_meta
 from precis.todo.views import _fetch_subtree
 from precis.todocore import links as todocore_links
 from precis.todocore import read as todocore_read
+from precis.todocore import rescue as todocore_rescue
 from precis.todocore import status as todocore_status
 from precis.todocore import tags as todocore_tags
 from precis.todorows import activity as todorows_activity
@@ -241,22 +244,13 @@ def _comment(
     )
 
 
-def _file_sig_gripe(
-    store: Store,
-    conn: Connection,
+def _sig_gripe_fields(
     cls: str,
     key: str,
-    sig: str,
     node_handle: str,
     ev: RescueEvidence,
-    bound: Bound,
-) -> int:
-    """Insert the signature gripe (the ``bounded_heal._file_cap_gripe``
-    shape): one ref, one ``gripe_body`` chunk, ``STATUS:open``, the
-    ``rescue-sig:<sig>`` + ``origin:factory-rescue`` tags — and
-    ``cluster:dark-factory`` for an engine class. Never ``fix:code`` and
-    never a Claude-Code/human ``filed_by``, so it can never be a
-    ``gripe_dispatch.candidates`` row."""
+) -> tuple[str, str]:
+    """The signature gripe's title and body, shared by both layouts."""
     title = f"[rescue] {cls}: {key}"
     if len(title) > 200:
         title = title[:197].rstrip() + "…"
@@ -274,13 +268,28 @@ def _file_sig_gripe(
     if ev.head_sha:
         body_lines.append(f"head: {ev.head_sha}")
     body_lines += ["", "log tail:", _tail(ev.log_tail)]
+    return title, "\n".join(body_lines)
+
+
+def _file_sig_gripe(
+    store: Store,
+    conn: Connection,
+    cls: str,
+    key: str,
+    sig: str,
+    node_handle: str,
+    ev: RescueEvidence,
+    bound: Bound,
+) -> int:
+    """File the signature gripe without intake eligibility or human attribution."""
+    title, text = _sig_gripe_fields(cls, key, node_handle, ev)
     ref = store.insert_ref(kind="gripe", slug=None, title=title, meta={}, conn=conn)
     store.chunks.insert_chunks(
         ref.id,
         [
             ChunkInsert(
                 ord=0,
-                text="\n".join(body_lines),
+                text=text,
                 meta={"chunk_kind": "gripe_body"},
             )
         ],
@@ -448,7 +457,56 @@ def enter_rescue(
     is_plan_root = f"plan:{node}" in open_tags
 
     if on_core:
-        raise RuntimeError("enter_rescue: signature rescue writes are not on core")
+        if not is_gripe and not todocore_read.on_core("gripe"):
+            raise RuntimeError("enter_rescue: signature gripe lookup is not on core")
+        title, text = _sig_gripe_fields(cls, key, node_handle, evidence)
+        note = f"rescue: {cls} — {node_handle}"
+        if evidence.branch:
+            note += f" · branch {evidence.branch}"
+        if evidence.head_sha:
+            note += f" @ {evidence.head_sha}"
+        with store.pool.connection() as conn, conn.transaction():
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (_SIG_LOCK_KEY,))
+
+            def recheck() -> str | None:
+                if expect_gate is None:
+                    return None
+                skip, status = _pd._gate_write_recheck(store, conn, node, expect_gate)
+                if skip == "retired":
+                    return "gate ref retired since the read"
+                if skip == "spec-changed":
+                    return "gate spec changed since the read — no rescue"
+                if skip in ("terminal", "paused"):
+                    return f"STATUS:{status} under the lock"
+                return None
+
+            result = todocore_rescue.enter(
+                todocore_read.reader(conn),
+                node=node,
+                cls=cls,
+                signature=f"rescue-sig:{sig}",
+                terminal=_TERMINAL_GRIPES,
+                title=title,
+                text=text,
+                engine=bound.engine,
+                evidence=_evidence_comment(cls, evidence),
+                shared_note=note,
+                recheck=recheck,
+            )
+        if result.tagged:
+            log.warning(
+                "factory_rescue: %s -> %s (gripe %s, %s)",
+                node_handle,
+                cls,
+                result.gripe_id,
+                "filed" if result.gripe_created else "found",
+            )
+        return RescueResult(
+            skipped=result.skipped,
+            tagged=result.tagged,
+            gripe_id=result.gripe_id,
+            gripe_created=result.gripe_created,
+        )
     with store.atomic() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (_SIG_LOCK_KEY,))
         # Recheck under the lock: a racer that passed the unlocked check
@@ -1101,10 +1159,25 @@ def _transient_park(n: Any, jobs: list[Any]) -> tuple[datetime, str] | None:
     drops ``child-failed:`` precisely so the tick owns plan retries —
     so a bare ``retry_after`` on the newest job is no hold; honouring
     one parked a genuinely stalled node for the stamp's whole horizon
-    (review td688453)."""
+    (review td688453). Core's plain latch names the newest failed child
+    run in the plan's jobapi projection instead of retaining a tag id.
+    """
     latched = [v for v in n.open_tags if v.startswith("child-failed:")]
     if not latched:
         return None
+    if todocore_read.on_core("todo") and "child-failed:" in latched:
+        # Core's plain latch has no id; the plan loader already read these
+        # direct child runs through jobapi, oldest first.
+        failed = next(
+            (j for j in reversed(jobs) if j.status in {"failed", "timed-out"}),
+            None,
+        )
+        if failed is None:
+            return None
+        latched = [
+            f"child-failed:{failed.id}" if value == "child-failed:" else value
+            for value in latched
+        ]
     by_id = {j.id: j for j in jobs}
     stamps: list[datetime] = []
     for v in sorted(latched):

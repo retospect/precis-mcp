@@ -146,6 +146,7 @@ from precis.plans import red_waiver as _red_waiver
 from precis.plans import release as _release
 from precis.plans.gates import read_ci_verdicts
 from precis.utils.secret_scan import mask_secrets
+from precis.workers import compute_launch
 from precis.workers.job_types import release_cut as _rc
 from precis.workers.job_types import release_deploy as _rd
 from precis.workers.job_types import run_slice as _rs
@@ -1233,6 +1234,7 @@ def _launch_confirm(ctx: Any, rn: str, ev: Evidence) -> dict[str, Any] | None:
     """The launch half of the probe's verdict: stamp the release and the
     evidence on the job, run ``scripts/round deploy --confirm-runtime``;
     the handle carries ``phase``/``rn``/``sha``/``evidence``."""
+    compute_launch.check()
     ctx.set_meta(release=rn, confirm_evidence=ev.text)
     handle = _rc.launch_script(
         ctx,
@@ -1423,6 +1425,7 @@ def _probe_poll(ctx: Any, handle: dict[str, Any]) -> bool:
     now = datetime.now(UTC)
     if now < due:
         return False
+    compute_launch.check()
     params = dict((ctx.meta or {}).get("params") or {})
     todo_id = params.get("todo_id")
     rel = (
@@ -1478,6 +1481,7 @@ def _confirmed(ctx: Any, handle: dict[str, Any]) -> bool:
     wrote first) and swap the handle in place onto ``scripts/round
     close`` — ``ci_red_digest._relaunch_when_due``'s pattern: a fresh
     handle persisted as ``compute_handle`` with a fresh ``deadline``."""
+    compute_launch.check()
     params = dict((ctx.meta or {}).get("params") or {})
     todo_id = params.get("todo_id")
     notes: list[str] = []
@@ -1523,6 +1527,7 @@ def _launch_close(ctx: Any) -> dict[str, Any] | None:
     mechanics, except a failed launch is a job_event note, never a job
     failure: the release is already confirmed and tagged ``deployed/r<N>``
     and ``scripts/release`` retries the close on its next run."""
+    compute_launch.check()
     try:
         root = _rs.slice_root()
         path = root / "scripts" / "round"

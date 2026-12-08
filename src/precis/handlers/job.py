@@ -6013,10 +6013,12 @@ class JobHandler(NumericRefHandler):
                 meta_updates["llm_select"] = new_llm_select
             if use_runs:
                 from precis.runtime.dispatch import request_actor
+                from precis.todocore.write import open_tag_name
 
                 content = bind(conn, actor=request_actor())
                 # Tagging holds the parent's record lock through the data edit.
-                content.tag(parent_id, remove=[f"child-failed:{job_id}"])
+                value = f"child-failed:{job_id}"
+                content.tag(parent_id, remove=sorted({value, open_tag_name(value)}))
                 parent_record = self._content_record(conn, parent_id)
                 if cancel_floor_key is not None:
                     parent_data = (

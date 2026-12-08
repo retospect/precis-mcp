@@ -479,7 +479,7 @@ from precis.todorows import locks as todorows_locks
 from precis.todorows import queues as todorows_queues
 from precis.todorows import tree as todorows_tree
 from precis.utils.secret_scan import mask_secrets
-from precis.workers import admission, release_test_fixes
+from precis.workers import admission, compute_launch, release_test_fixes
 from precis.workers import capability_probe as _capability_probe
 from precis.workers import factory_git as _factory_git
 from precis.workers import factory_git_mirror as _factory_git_mirror
@@ -1246,6 +1246,7 @@ def _launch(
     (:func:`admission.spawn`); a full host raises
     :class:`admission.Refused`. ``job_id`` hands the holds to that job's
     poll (gr762788). Returns the pid (= the process group)."""
+    compute_launch.check()
     return _rs._launch(
         argv,
         cwd=cwd,
@@ -3737,6 +3738,7 @@ def _run_scripts_test(
     root for a land clone, ``UV_PYTHON``, and ``PRECIS_GATE_SLOTS`` so
     the run's share of the host's gate semaphore stays bounded
     (td599058)."""
+    compute_launch.check()
     host = admission.local_host()
     footprint = _rs._launch_footprint(ctx.store, "land")
     with (
@@ -5653,7 +5655,21 @@ def _launch_ship(
     :func:`poll` then drives its exit file like a relaunch's. ``None`` after
     driving the job terminal: the launch itself failed, a foreign or
     orphaned holder owns the worktree (retryable), the branch's work is
-    already on origin/main, or an ``index.lock`` never freed."""
+    already on origin/main, or an ``index.lock`` never freed. A watch-only
+    takeover returns a parked handle before any preflight or launch; it keeps
+    the requested flag and the existing wall deadline for the next poll."""
+    if compute_launch.blocked():
+        watch_park = dict(carry or {})
+        for key in ("pid", "pgid", "boot_id", "start_time", "ps_identity", "verify"):
+            watch_park.pop(key, None)
+        watch_park.update(
+            worktree=str(tree),
+            flag=flag,
+            subject=subject,
+            not_before=_now().strftime(_TS_FMT),
+        )
+        ctx.set_meta(compute_handle=watch_park, compute_handle_released=False)
+        return watch_park
     params = (ctx.meta or {}).get("params") or {}
     todo_id = int(params.get("todo_id") or 0)
     lane = params.get("lane")
@@ -6994,7 +7010,18 @@ def _launch_verify(
     failed — the caller falls back to the ordinary red.
     :class:`admission.Refused` propagates: the host could not fit the
     probe's footprint, which defers the land attempt-free at the caller,
-    never charging the branch for the host's capacity (review td702053)."""
+    never charging the branch for the host's capacity (review td702053).
+    A watch-only poll returns a pending launch descriptor; ``_poll_verify``
+    resumes it when unblocked without losing the completed phase's verdict."""
+    if compute_launch.blocked():
+        return {
+            "phase": phase,
+            "ids": list(ids),
+            "run_tree": str(run_tree),
+            "launch_pending": {"argv": argv},
+            "deadline": compute_launch.deadline()
+            or _now().timestamp() + wall_seconds(),
+        }
     scratch = slice_tree / "scratch"
     log_path = scratch / f"land_verify_{phase}.log"
     exit_path = scratch / f"land_verify_{phase}.exit"
@@ -7105,6 +7132,13 @@ def _promote_verify(handle: dict[str, Any], verify: dict[str, Any]) -> None:
     identity before calling this job's ``kill``; while it still names the
     dead ship every gate fails closed and the kill hook never runs,
     leaking the probe and the ``slice-main-td<id>`` worktree."""
+    previous = handle.get("verify")
+    if "launch_pending" in verify:
+        # The executor's cancel/deadline/readoption paths recognize a parked
+        # top-level handle as having no process to signal.
+        handle["not_before"] = _now().strftime(_TS_FMT)
+    elif isinstance(previous, dict) and "launch_pending" in previous:
+        handle.pop("not_before", None)
     handle["verify"] = verify
     for key in ("pid", "pgid", "boot_id", "start_time", "ps_identity"):
         if key in verify:
@@ -7139,6 +7173,7 @@ def _start_main_verify(ctx: Any, handle: dict[str, Any], v: dict[str, Any]) -> b
     capacity too (the caller defers attempt-free; review td702053).
     ``False`` → the ordinary
     red."""
+    compute_launch.check()
     params = (ctx.meta or {}).get("params") or {}
     todo_id = int(params.get("todo_id") or 0)
     if todo_id <= 0:
@@ -7361,6 +7396,31 @@ def _poll_verify(ctx: Any, handle: dict[str, Any]) -> bool:
       hand-off keeps them visible without claiming they are green on
       main (review td823623)."""
     v = handle["verify"]
+    if "launch_pending" in v:
+        tree = Path(str(handle.get("worktree") or ""))
+        try:
+            fresh = _launch_verify(
+                tree,
+                v["ids"],
+                phase=v["phase"],
+                run_tree=Path(v["run_tree"]),
+                argv=v["launch_pending"]["argv"],
+                store=ctx.store,
+                job_id=ctx.ref_id,
+            )
+        except admission.Refused as exc:
+            return _defer_admission_refused(ctx, handle, str(v["phase"]), exc)
+        if fresh is None:
+            return _ordinary_ship_red(ctx, handle)
+        extra = {key: v[key] for key in ("main_tree", "deselect_rest") if key in v}
+        fresh.update(extra)
+        _promote_verify(handle, fresh)
+        ctx.set_meta(
+            compute_handle=handle,
+            compute_handle_released=False,
+            deadline=fresh["deadline"],
+        )
+        return False
     exit_code = _rs._read_exit(v)
     if exit_code is None and _process_alive(int(v.get("pid") or 0)):
         # The ship rule applies to a live probe too (td599058): every
@@ -7390,6 +7450,10 @@ def _poll_verify(ctx: Any, handle: dict[str, Any]) -> bool:
     todo_id = int(params.get("todo_id") or 0)
     ids = [str(i) for i in (v.get("ids") or [])]
     phase = str(v.get("phase") or "")
+    if phase in {"main", "deselect"}:
+        # These transitions can start another gate. Keep their completed
+        # evidence, probe tree and events untouched until the veto lifts.
+        compute_launch.check()
     if phase == "alone":
         if exit_code == 0 and handle.get("verify_partial"):
             # The branch's own ids are still red: nothing attempt-free.
@@ -7679,6 +7743,7 @@ def _land_without_main_reds(
     write is the ordinary red: ``--quick`` may not land with the
     exclusion unrecorded (td602837). ``why`` completes "the ids are
     not this branch's — {why}"."""
+    compute_launch.check()
     todo_id = int(params.get("todo_id") or 0)
     tree = Path(str(handle.get("worktree") or params.get("worktree") or ""))
     subject = str(handle.get("subject") or "")
@@ -7825,6 +7890,8 @@ def poll(ctx: Any, handle: Any) -> bool:
     if not isinstance(handle, dict):
         ctx.record_failure(f"land_slice: malformed handle {handle!r}")
         return True
+    if isinstance(handle.get("verify"), dict) and "launch_pending" in handle["verify"]:
+        return _poll_verify(ctx, handle)
     if handle.get("not_before"):
         return _relaunch_when_due(ctx, handle)
     if isinstance(handle.get("verify"), dict):
@@ -7936,6 +8003,7 @@ def poll(ctx: Any, handle: Any) -> bool:
             and FULL_SELECTOR_MARK in cross
             and str(handle.get("flag") or _planned_flag(ctx.meta, params)) != fallback
         ):
+            compute_launch.check()
             # The lane is refused, not the branch: relaunch through the
             # fallback lane (Reto 2026-11-05, me570388). No attempt is
             # consumed and no builder is asked to fix what the ship said
@@ -7978,6 +8046,7 @@ def poll(ctx: Any, handle: Any) -> bool:
             and todo_id > 0
             and ids
         ):
+            compute_launch.check()
             changed = _diff_names(tree)
             if changed is None:
                 # The diff read failed: no id can be placed inside or

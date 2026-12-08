@@ -161,6 +161,10 @@ The job.run claim holds overlapping and sequenced builds as legacy claims
 do, read on the claim connection after the overlap lock. Native finish
 wakes a freed lane's waiter and refunds inside its savepoint.
 
+Native writes check holders atomically; lane data stays separate from share_key.
+Watch-only vetoes precede side effects. Restore completed handles and open state
+together so verification can resume.
+
 Memory-capped jobs requeue once with an increased memory request and a
 fresh launch. Admission reserves from the new request where the host
 advertises memory. A second memory kill parks the job for a parentless

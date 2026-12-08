@@ -609,7 +609,7 @@ def test_native_failure_bubble_reads_and_writes_only_core_parent(
     monkeypatch.setattr(jobapi, "get", lambda conn, id: run)
     monkeypatch.setattr("precis.content.bind", lambda conn, **kw: core.reader(conn))
     job_bubble.bubble_job_failure(core.store, run.id, conn=core.conn)
-    core.content.tag.assert_called_once_with(1, add=["child-failed:100"])
+    core.content.tag.assert_called_once_with(1, add=["child-failed"])
     core.store.get_ref.assert_not_called()
     core.store.tags_for.assert_not_called()
     core.store.stamp_ref_meta.assert_not_called()

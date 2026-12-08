@@ -480,7 +480,7 @@ from precis.utils.dispatch_score import (
 from precis.utils.dispatch_score import (
     SCORE_META_KEY as _SCORE_KEY,
 )
-from precis.workers import admission, release_test_fixes
+from precis.workers import admission, compute_launch, release_test_fixes
 from precis.workers import factory_git as _factory_git
 from precis.workers import factory_git_mirror as _factory_git_mirror
 from precis.workers import release_fix_handoff as _release_fix_handoff
@@ -1884,6 +1884,7 @@ def _launch(
     probe (:func:`_group_alive`, whose EPERM otherwise reads "not ours")
     asks again as the vendor account.
     """
+    compute_launch.check()
     preexec: Callable[[], object] | None = mem_limit_preexec()
     if _run_as.path_account(cwd) is not None and run_as is None:
         raise PermissionError("launch in a vendor tree requires the vendor account")
@@ -8610,6 +8611,7 @@ def submit(ctx: Any, spec: Any) -> Any:
     must wait for the task's earlier folder returns a parked handle
     (:func:`_wait_for_earlier_folder`). ``spec`` is a :class:`Relaunch` when
     the poll runs a parked job's launch again."""
+    compute_launch.check()
     relaunch = spec if isinstance(spec, Relaunch) else None
     params = dict((ctx.meta or {}).get("params") or {})
     store = ctx.store
@@ -10473,6 +10475,7 @@ def _devin_acceptance_tests(
         return False, None
     test_handle = handle.get("acceptance_handle")
     if not isinstance(test_handle, dict):
+        compute_launch.check()
         directory = Path(handle["exit_file"]).parent
         test_handle = {
             "log": str(directory / "acceptance.log"),
@@ -10664,6 +10667,7 @@ def _compile_gate(tree: Path, paths: list[str] | None) -> bool | None:
     git could not answer (``paths`` is ``None``), the file is gone, or
     the probe itself could not run. ``None`` is never a failure: the
     other gates own those faults."""
+    compute_launch.check()
     if not paths:
         return None
     py = [p for p in paths if p.endswith(".py") and _run_as.is_file(tree / p)]
@@ -10852,6 +10856,7 @@ def _tests_green_on_main(
     the probe burns real CPU/memory on this host, and a capacity
     refusal fails the verification closed — an unproven moot is no
     proof — without touching the job's attempt accounting."""
+    compute_launch.check()
     if not tests:
         return False
     account = _run_as.path_account(tree)
@@ -10959,6 +10964,7 @@ def _verified_moot(
     line = _moot_line(result)
     if line is None:
         return None
+    compute_launch.check()
     root = _plan_root(store, todo_id)
     if root is None:
         return None
@@ -12776,6 +12782,15 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
     tree = Path(str(handle.get("worktree") or ""))
     vanished = not _run_as.is_dir(tree)
     if not vanished and _session_alive(handle):
+        if (
+            compute_launch.blocked()
+            and exit_code is not None
+            and not isinstance(handle.get("budget_kill"), dict)
+            and _budget_bound(ctx) <= 0
+        ):
+            # This completion transition will be vetoed below. Do not write
+            # a group-observation event that handle restoration would repeat.
+            compute_launch.check()
         if exit_code is not None and not _may_signal(handle):
             _note_unsignalled_group(ctx, handle)
         _watch_budget(ctx, handle)
@@ -12795,8 +12810,12 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
         # ``finalize`` needs no process of the session alive: stop the
         # group (TERM, then KILL after the grace) and poll again when it is
         # gone — never finalize and drop a folder a child still writes in.
+        compute_launch.check()
         _stop_session_group(ctx, handle)
         return False
+    # Completion can start compile, acceptance or moot probes. Defer the whole
+    # transition before signals, writeback or pushes, retaining its evidence.
+    compute_launch.check()
     # gr762463: the session and its group are gone, but a process its shell
     # tool started in a group of its own (an orphaned xdist worker) is not
     # in that group; it is in the scope, which is stopped here before

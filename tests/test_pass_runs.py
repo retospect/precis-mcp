@@ -278,6 +278,60 @@ def test_fresh_runs_do_not_enter_the_poison_guard(
     guard.assert_not_called()
 
 
+@pytest.mark.parametrize("proof", ["live", "unproven", "absent"])
+def test_readoption_refunds_each_proven_reclaim_before_the_poison_guard(
+    connection: psycopg.Connection[Any], begin: Mock, proof: str
+) -> None:
+    """Repeated restarts count only when detached compute cannot be proved live."""
+    number = _put(connection, data={"keep": True})
+    assert jobrun.take(connection, number, HOLDER, LEASE)
+    probe = Mock(return_value="detached compute alive" if proof == "live" else None)
+    for index in range(1, 4):
+        fixtures.seed_run_fields(connection, number, lease_until=PAST)
+        result = _claim(
+            connection,
+            cap=1,
+            readoptable=None if proof == "absent" else probe,
+        )
+        stored = _get(connection, number)
+        assert stored.reclaims == index
+        if proof != "live":
+            assert result.runs == [] and result.poisoned == [stored]
+            assert stored.state == "failed"
+            assert stored.data == {"keep": True, "failure_class": "infra"}
+            assert jobrun.history(connection, [number], names=("job.readopted",)) == []
+            begin.assert_not_called()
+            break
+        assert [run.id for run in result.runs] == [number]
+        assert result.poisoned == [] and stored.state == "running"
+        assert result.runs == [stored]
+        assert stored.data == {
+            "keep": True,
+            "readopted": index,
+            "readopted_reclaim": index,
+        }
+        events = jobrun.history(connection, [number], names=("job.readopted",))
+        assert [event.payload for event in events] == [
+            {"reclaim": reclaim, "found": "detached compute alive"}
+            for reclaim in range(1, index + 1)
+        ]
+        assert all(event.actor == "writer" for event in events)
+    assert probe.call_count == (
+        3 if proof == "live" else 1 if proof == "unproven" else 0
+    )
+
+
+def test_fresh_runs_do_not_probe_for_readoption(
+    connection: psycopg.Connection[Any],
+) -> None:
+    number = _put(connection)
+    probe = Mock(side_effect=AssertionError("fresh work cannot be re-adopted"))
+    result = _claim(connection, readoptable=probe)
+    assert [run.id for run in result.runs] == [number]
+    assert result.runs[0].data is None
+    probe.assert_not_called()
+
+
 @pytest.mark.parametrize("counts", [False, True])
 def test_reclaim_counts_controls_the_fresh_claim_allowance(
     connection: psycopg.Connection[Any], counts: bool

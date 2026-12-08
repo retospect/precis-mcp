@@ -93,8 +93,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument(
         "--allow-dirty",
         action="store_true",
-        help="seed even though src/ has uncommitted changes (the worker then runs the "
-        "committed code and the driver the working tree): NON-GATING",
+        help="allow an explicit --seed-ref with uncommitted src/ changes: NON-GATING; "
+        "the default HEAD seed includes source edits in the scratch repository",
     )
     p.add_argument(
         "--venv-from",
@@ -116,7 +116,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument(
         "--timeout",
         type=float,
-        default=240.0,
+        default=600.0,
         help="seconds per engine step (default %(default)s)",
     )
     p.add_argument(
@@ -261,9 +261,8 @@ def _save_artifacts(run_dir: Path) -> str:
 
 def resolve_seed_ref(ref: str, *, allow_dirty: bool) -> tuple[str, str, bool]:
     """``(ref to seed, its sha, dirty)``. The default seed is this checkout's
-    ``HEAD``: the driver runs this checkout's working tree, so the worker must
-    run the same committed code. Refuses a dirty ``src/`` unless
-    ``allow_dirty`` (then ``dirty`` is true and the run is non-gating)."""
+    ``HEAD`` includes source edits in the scratch seed. Other refs refuse a
+    dirty ``src/`` unless ``allow_dirty`` (a non-gating mismatch)."""
     probe = run_git(
         ["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
         REPO_ROOT,
@@ -276,13 +275,13 @@ def resolve_seed_ref(ref: str, *, allow_dirty: bool) -> tuple[str, str, bool]:
             ["status", "--porcelain", "--", "src"], REPO_ROOT, check=False
         ).stdout.strip()
     )
-    if dirty and not allow_dirty:
+    if dirty and ref != "HEAD" and not allow_dirty:
         raise WorldError(
             "src/ has uncommitted changes: the worker would run the committed "
             "code and the driver the working tree; commit them or pass "
             "--allow-dirty (a non-gating run)"
         )
-    return ref, probe.stdout.strip(), dirty
+    return ref, probe.stdout.strip(), dirty and ref != "HEAD"
 
 
 def run_scenario(ctx: Ctx, scenario: Scenario) -> tuple[str, str, list[str]]:
@@ -357,7 +356,7 @@ def quiesce(ctx: Ctx, *, timeout: float = QUIESCE_SECONDS) -> list[str]:
             if d.status(plan.build) == "done":
                 continue
             try:
-                nodes = d.store.retire_todo_subtree(plan.root)
+                nodes = d.retire_plan(plan.root)
                 notes.append(
                     f"quiesce: retired open plan td{plan.root} (+{nodes} nodes)"
                 )
@@ -488,7 +487,7 @@ def main(argv: list[str]) -> int:
     non_gating: list[str] = []
     t0 = time.monotonic()
     try:
-        ref, seed_sha, dirty = resolve_seed_ref(
+        ref, _seed_sha, dirty = resolve_seed_ref(
             args.seed_ref, allow_dirty=args.allow_dirty
         )
         head_sha = run_git(["rev-parse", "HEAD"], REPO_ROOT).stdout.strip()
@@ -500,7 +499,7 @@ def main(argv: list[str]) -> int:
         for n in notes:
             note(n)
         header = (
-            f"rehearsal: seed {seed_sha[:12]} (checkout HEAD {head_sha[:12]}), "
+            f"rehearsal: seed {world.seed_sha[:12]} (checkout HEAD {head_sha[:12]}), "
             f"builder lane {args.builder_lane}, lint {args.lint}"
             + (f"; NON-GATING ({', '.join(non_gating)})" if non_gating else "")
         )
@@ -515,6 +514,8 @@ def main(argv: list[str]) -> int:
             uv_offline=args.uv_offline,
             extra={"PRECIS_QLAND_LINT": "0"} if args.lint == "off" else None,
         )
+        note(database.migrate(world.python, env=env, cwd=world.run_dir))
+        note(database.port(world.python, env=env, cwd=world.run_dir))
         note(database.migrate(world.python, env=env, cwd=world.run_dir))
         from .driver import Driver
 

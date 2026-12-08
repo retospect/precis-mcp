@@ -216,6 +216,7 @@ def bubble_job_failure(
 def _bubble_run_failure(job_id: int, *, conn: Connection) -> None:
     """Apply failure tags and the bounded infra retry counter through Content."""
     from precis.content import bind
+    from precis.todocore.write import open_tag_name
 
     run = jobapi.get(conn, job_id)
     if run is None or run.parent is None:
@@ -225,7 +226,7 @@ def _bubble_run_failure(job_id: int, *, conn: Connection) -> None:
     if not parents:
         return
     parent = parents[0]
-    tags = [f"child-failed:{job_id}"]
+    tags = [open_tag_name(f"child-failed:{job_id}")]
     run_data = run.data if isinstance(run.data, dict) else {}
     if (
         run_data.get("failure_class") == "infra"
