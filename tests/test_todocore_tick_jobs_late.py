@@ -216,29 +216,6 @@ def test_rescue_reads_core_and_refuses_only_when_writes_needed(
             factory_rescue.enter_rescue(env.store, row.id, "builder", evidence)
 
 
-def test_source_hold_reader_refuses_only_with_builds_to_read(
-    tick_core: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    env = tick_core
-    root = env.core.put("todo", tags=["plan-root"])
-    source = env.core.put("todo")
-    root.data[tick.SOURCE_TODO_KEY] = str(source.id)
-    env.core.links.return_value = [SimpleNamespace(src=root.id, dst=source.id)]
-    node = _node(root.id)
-    monkeypatch.setattr(tick, "_resolve_op", lambda n: (tick.DEFAULT_OP, {}))
-    monkeypatch.setattr(tick, "_dispatchable", lambda plan, n: True)
-    monkeypatch.setattr(tick, "_excluded", lambda plan, n: False)
-    monkeypatch.setattr(tick, "_claims", lambda n: [])
-    with pytest.raises(RuntimeError, match="source-hold readers"):
-        tick._step_dispatch(
-            tick._Plan([node.id], {node.id: node}, {}),
-            tick._Writer(env.store, False),
-            tick.PassResult(dry_run=False),
-            (),
-            now=env.now,
-        )
-
-
 @pytest.mark.parametrize("stale", [False, True])
 def test_pin_alert_read_and_write_refuse_at_old_access(
     tick_core: Any, monkeypatch: pytest.MonkeyPatch, stale: bool

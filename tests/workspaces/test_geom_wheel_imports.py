@@ -75,11 +75,15 @@ _SHIPPED_FILES = [
 
 #: Excluded inside a shipped dir (fetch paths, dead under --network none).
 #: ``precis/format/table_lens.py`` is server-side paging (builds a
-#: ``precis.response.Response``); nothing in the wheel imports it. These
-#: must be the same set as ``packaging/geom/pyproject.toml``'s exclude list.
+#: ``precis.response.Response``); nothing in the wheel imports it. The two
+#: ``products.py`` modules are server-side stores (job runs and records) used
+#: by the workers and the web routes, never by wheel code. These must be the
+#: same set as ``packaging/geom/pyproject.toml``'s exclude list.
 _EXCLUDED = {
     _SRC / "precis" / "structure" / "importers",
     _SRC / "precis" / "format" / "table_lens.py",
+    _SRC / "precis" / "cad" / "products.py",
+    _SRC / "precis" / "structure" / "products.py",
 }
 
 #: What wheel code may import (the wheel itself + its declared deps).

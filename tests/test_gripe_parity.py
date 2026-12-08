@@ -15,6 +15,7 @@ from mcp_dispatch_pg import Record
 
 from precis.port import gripe_parity as parity
 from precis.todocore import check
+from precis.utils.db import with_tcp_keepalive
 
 COPIED_AT = datetime(2026, 12, 6, tzinfo=UTC)
 
@@ -243,7 +244,9 @@ def test_connection_and_begin_reuse_the_existing_read_only_safeguards(
     monkeypatch.setattr(psycopg, "connect", opening)
     assert parity.connect("postgresql:///parity_test") is conn
     opening.assert_called_once_with(
-        "postgresql:///parity_test", autocommit=False, connect_timeout=10
+        with_tcp_keepalive("postgresql:///parity_test"),
+        autocommit=False,
+        connect_timeout=10,
     )
     assert conn.isolation_level == psycopg.IsolationLevel.REPEATABLE_READ
     assert conn.read_only is True

@@ -70,4 +70,6 @@ dependencies = [
 exclude = [
     "precis/structure/importers",
     "precis/format/table_lens.py",
+    "precis/cad/products.py",
+    "precis/structure/products.py",
 ]
