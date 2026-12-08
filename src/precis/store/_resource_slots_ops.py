@@ -451,6 +451,52 @@ def reclaim_settled_job_holds(
     return int(row[0]) if row is not None else 0
 
 
+#: A ``job:<id>`` holder that names no child process group.
+_JOB_BARE_HOLDER_RE = "^job:[0-9]{1,18}$"
+
+
+def bare_job_slot_holds(conn: Connection) -> list[tuple[int, int]]:
+    """``(hold_id, job_id)`` of every ``job:<id>`` hold naming no child
+    process group, on every host: the settled-job sweep's candidates."""
+    rows = conn.execute(
+        "SELECT id, split_part(holder, ':', 2)::bigint FROM resource_slot_holds "
+        "WHERE holder ~ %s ORDER BY id",
+        (_JOB_BARE_HOLDER_RE,),
+    ).fetchall()
+    return [(int(r[0]), int(r[1])) for r in rows]
+
+
+# `_DELETE_JOB_CHILD_HOLDS`' discipline for the settled-job sweep on job.run:
+# keyed on hold ids, re-checked against the bare-holder shape.
+_DELETE_BARE_JOB_HOLDS = (
+    "WITH doomed AS ("
+    "  DELETE FROM resource_slot_holds "
+    "  WHERE id = ANY(%(ids)s::bigint[]) AND holder ~ %(shape)s "
+    "  RETURNING host, resource, units"
+    "), grouped AS ("
+    "  SELECT host, resource, SUM(units) AS units_sum FROM doomed "
+    "  GROUP BY host, resource"
+    "), refunded AS ("
+    "  UPDATE resource_slots s SET free = LEAST(s.capacity, s.free + g.units_sum) "
+    "  FROM grouped g "
+    "  WHERE s.host = g.host AND s.resource = g.resource "
+    "  RETURNING s.host"
+    ") "
+    "SELECT (SELECT COUNT(*) FROM doomed), (SELECT COUNT(*) FROM refunded)"
+)
+
+
+def delete_bare_job_slot_holds(conn: Connection, ids: list[int]) -> int:
+    """Delete the named bare ``job:<id>`` holds and refund their units,
+    capped at capacity. Returns holds deleted."""
+    if not ids:
+        return 0
+    row = conn.execute(
+        _DELETE_BARE_JOB_HOLDS, {"ids": list(ids), "shape": _JOB_BARE_HOLDER_RE}
+    ).fetchone()
+    return int(row[0]) if row is not None else 0
+
+
 def job_child_slot_holds(conn: Connection, host: str) -> list[tuple[int, str]]:
     """``(hold_id, holder)`` of every live job hold on ``host`` that names
     its child's process group, whatever job owns it (gr763200)."""

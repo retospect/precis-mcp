@@ -24,6 +24,7 @@ import pytest
 
 from precis.budget import meter
 from precis.store.store import Store
+from precis.testing import jobrun as _jobrun_fixtures
 from precis.utils import outbound_policy, rate_limit
 from precis.utils.llm import openai_tools
 from precis.workers import admission
@@ -1810,3 +1811,42 @@ def test_jobless_pooled_spawn_warns_once_naming_the_caller(
     site = f"{__name__}.test_jobless_pooled_spawn_warns_once_naming_the_caller:"
     assert site in warned[0]
     assert "t:jobless" in warned[0]
+
+
+job_store_connection = _jobrun_fixtures.job_store_connection
+job_run_enabled = _jobrun_fixtures.job_run_enabled
+
+
+@pytest.mark.usefixtures("job_run_enabled")
+def test_settled_sweep_judges_bare_holds_by_job_run(store: Store) -> None:
+    """On job.run a bare ``job:<id>`` hold names its run: a live run keeps
+    its hold through a beat, a run finished past the grace is refunded, as
+    is one with no run row; a finished run inside the grace keeps it."""
+    from datetime import UTC, datetime, timedelta
+
+    from precis import jobrun
+
+    host = "jh-run"
+    store.sync_host_resource_slots(host, {"mem_mb": 16384, "cpu_milli": 8000})
+    fp = Footprint(cpu_milli=1000, mem_mb=1024)
+    with store.pool.connection() as conn:
+        live, _ = jobrun.put(conn, "fake_hold", "ssh_node", "worker")
+        old, _ = jobrun.put(conn, "fake_hold", "ssh_node", "worker")
+        fresh, _ = jobrun.put(conn, "fake_hold", "ssh_node", "worker")
+        long_ago = datetime.now(UTC) - timedelta(seconds=_grace_s() + 30)
+        _jobrun_fixtures.seed_run_fields(
+            conn, old, state="succeeded", finished_at=long_ago
+        )
+        _jobrun_fixtures.seed_run_fields(
+            conn, fresh, state="succeeded", finished_at=datetime.now(UTC)
+        )
+        conn.commit()
+    gone = max(live, old, fresh) + 1000
+    for run in (live, old, fresh, gone):
+        assert _admit(store, host, fp, admission.job_holder(run)) is not None
+
+    assert admission.reclaim_settled_job_holds(store) == 4  # two holds per run
+    left = {holder for _, _, holder in _job_holds(store, host)}
+    assert left == {admission.job_holder(live), admission.job_holder(fresh)}
+    assert _free(store, host) == {"cpu_milli": 6000, "mem_mb": 14336}
+    assert admission.reclaim_settled_job_holds(store) == 0

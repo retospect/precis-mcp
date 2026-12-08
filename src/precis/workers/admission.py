@@ -120,6 +120,7 @@ import sys
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -579,15 +580,45 @@ def reclaim_settled_job_holds(store: Any) -> int:
     heartbeat's pass; one statement. Returns holds deleted, 0
     for a store without a pool. Raises on a store fault (the heartbeat
     logs and moves on)."""
+    from precis import jobapi
     from precis.workers.executors._common import ORPHAN_REAP_GRACE_S, TERMINAL
 
     if getattr(store, "pool", None) is None:
         return 0
     with store.pool.connection() as conn:
         with conn.transaction():
-            return _ops.reclaim_settled_job_holds(
-                conn, list(TERMINAL), ORPHAN_REAP_GRACE_S
+            if not jobapi.on_run():
+                return _ops.reclaim_settled_job_holds(
+                    conn, list(TERMINAL), ORPHAN_REAP_GRACE_S
+                )
+            # job.run: a bare hold names its run's id.
+            held = _ops.bare_job_slot_holds(conn)
+            settled = _settled_runs(conn, {job for _, job in held}, ORPHAN_REAP_GRACE_S)
+            return _ops.delete_bare_job_slot_holds(
+                conn, [hold for hold, job in held if job in settled]
             )
+
+
+def _settled_runs(conn: Any, ids: set[int], grace_s: float) -> set[int]:
+    """The ``ids`` whose ``job.run`` row is gone or finished more than
+    ``grace_s`` seconds ago: the same rule the old sweep reads off refs."""
+    from precis import jobapi
+    from precis.jobrun import TERMINAL, Where
+
+    if not ids:
+        return set()
+    runs = {r.id: r for r in jobapi.runs(conn, Where(ids=sorted(ids)))}
+    cutoff = datetime.now(UTC) - timedelta(seconds=grace_s)
+    settled = set()
+    for id in ids:
+        run = runs.get(id)
+        if run is None:
+            settled.add(id)
+        elif run.state in TERMINAL:
+            ended = run.finished_at
+            if ended is not None and ended < cutoff:
+                settled.add(id)
+    return settled
 
 
 def reap_gone_job_child_holds(store: Any, *, host: str | None = None) -> int:
