@@ -26,12 +26,14 @@ names may collide and are deliberately not stored aliases.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from types import SimpleNamespace
 from typing import Any, ClassVar
 
 from precis import word_handle_session
 from precis._result_budget import row_size_cell
 from precis.dispatch import Hub
-from precis.errors import BadInput, Denied, NotFound
+from precis.errors import BadInput, Denied, NotFound, Unsupported
 from precis.format import render_agent_table, serialize
 from precis.handle_words import pair_residue, to_number, to_words, to_words2
 from precis.mcpd.verbcall import render_verb
@@ -44,6 +46,13 @@ from precis.utils.ref_hybrid import fused_ref_hits
 
 #: Residue space of a two-word pair: adjective x noun lists, base 128 each.
 _PAIR_MODULUS = 128 * 128
+
+#: Said once under a number's words on a copied database: the read that finds
+#: the other live refs sharing the pair has no form there yet.
+_NO_CLASH_CHECK = (
+    "(clash check is not available on this layout: '{pair}' may also name "
+    "other refs, so say all the words above)"
+)
 
 #: ``q='<pair>'`` candidate list paging (args={'page': N, 'page_size': M}).
 _PAGE_SIZE_DEFAULT = 20
@@ -133,10 +142,15 @@ class HandleHandler(Handler):
         is_numeric=False,
         id_required=True,
         placement="system",
+        # The conversion needs no content. On a copied database the pair-clash
+        # note and the pair listing are left out, and the answer says so.
+        uses_legacy_content=False,
     )
 
     def __init__(self, *, hub: Hub) -> None:
         self.hub = hub
+        #: A copied database freezes the old tables the pair probes read.
+        self.copied = bool(getattr(hub, "copied_database", False))
 
     def get(
         self,
@@ -148,9 +162,41 @@ class HandleHandler(Handler):
         page: int | None = None,
         page_size: int | None = None,
         args: dict[str, Any] | None = None,
+        kind: str | None = None,
         **_kw: Any,
     ) -> Response:
+        if self.copied and (
+            _kw.get("extent") is not None or _kw.get("ring") is not None
+        ):
+            raise BadInput(
+                "a handle has no graph neighbourhood: extent and ring do not apply",
+                next='get {"path": "handle/get", "id": 648264}',
+            )
+        return self._get(
+            id=id,
+            q=q,
+            of_kind=of_kind,
+            page=page,
+            page_size=page_size,
+            args=args,
+            kind=kind,
+        )
+
+    def _get(
+        self,
+        *,
+        id: str | int | list[str | int] | None,
+        q: str | None,
+        of_kind: str | None,
+        page: int | None,
+        page_size: int | None,
+        args: dict[str, Any] | None,
+        kind: str | None,
+    ) -> Response:
         args = args or {}
+        # ``args={'kind': ...}`` on the legacy call, a flat ``kind=`` where the
+        # typed tool names it ``candidate_kind``; the kind being called is not it.
+        spoken = args.get("kind") or (kind if kind != "handle" else None)
         of_kind = of_kind if of_kind is not None else args.get("of_kind")
         page = page if page is not None else args.get("page")
         page_size = page_size if page_size is not None else args.get("page_size")
@@ -182,7 +228,7 @@ class HandleHandler(Handler):
                     next='get {"path": "handle/get", "q": "<adjective> <noun>", "page": 2}',
                 )
             return Response(body=self._id_line(text))
-        spoken_kind = (args or {}).get("kind") if id in (None, "") else None
+        spoken_kind = spoken if id in (None, "") else None
         return self._words_response(
             text,
             of_kind=of_kind,
@@ -197,6 +243,13 @@ class HandleHandler(Handler):
         The switch uses the MCP session or authenticated connector credential
         (see :mod:`precis.word_handle_session`).
         """
+        if text is not None and not isinstance(text, str):
+            # A copied database hands a ``{"$ref": ...}`` through unresolved;
+            # the switch takes a literal word, never a referenced body.
+            raise BadInput(
+                "handle put takes the literal text 'on' or 'off', not a reference",
+                next='create {"path": "handle/put", "text": "on"}',
+            )
         value = (text or "").strip().lower()
         if value not in ("on", "off"):
             raise BadInput(
@@ -214,7 +267,15 @@ class HandleHandler(Handler):
                 "(replace 648264 with the ref id)",
             )
         body = f"word handles {value} for this {scope}.\n"
-        if on:
+        if on and self.copied:
+            # The copied-layout search and list renderers do not read the
+            # switch yet: say what is saved and what is not shown.
+            body += (
+                "preference saved, but search and list rows do not show the "
+                "'word' column on this layout yet; convert ids with "
+                "get handle/get.\n"
+            )
+        elif on:
             body += (
                 "search and list rows gain a 'word' column; "
                 "say the words, never the number.\n"
@@ -235,6 +296,11 @@ class HandleHandler(Handler):
         n = int(text)
         sep = "  # " if one_line else "\n"
         pair = to_words2(n)
+        if self.copied:
+            # No read on the new layout names the refs sharing a pair, and a
+            # pair alone cannot tell them apart: give the full form, which
+            # names this id only, and say the clash check is missing.
+            return f"{n} = {to_words(n)}{sep}{_NO_CLASH_CHECK.format(pair=pair)}\n"
         residue = pair_residue(pair)
         total = self._candidate_count(residue, exclude_id=n)
         if not total:
@@ -298,6 +364,13 @@ class HandleHandler(Handler):
             return Response(body=self._number_line(text))
         p, size = _page_args(page, page_size)
         pair = to_words2(residue)
+        if self.copied:
+            raise BadInput(
+                f"'{pair}' cannot be matched to the refs that share it on this "
+                "layout: no read for it exists yet. Say the three-word form, "
+                "or give the number",
+                next='get {"path": "handle/get", "q": "amber brave dog"}',
+            )
         cands = self._candidates(
             residue, kind=of_kind, limit=size, offset=(p - 1) * size
         )
@@ -420,6 +493,8 @@ class HandleHandler(Handler):
         gate = _KIND_GATE.get()
         if gate is not None:
             gate("search", {"kind": kind, "q": text})
+        if self.copied:
+            return self._resolve_core(text, kind)
         if self.hub.store is None:
             raise NotFound(
                 "spoken-name search needs the reference store",
@@ -428,6 +503,45 @@ class HandleHandler(Handler):
         refs = fused_ref_hits(
             self.hub.store, self.hub.embedder, q=text, kind=kind, limit=5
         )
+        return self._candidate_rows(text, kind, refs)
+
+    def _resolve_core(self, text: str, kind: str) -> Response:
+        """Spoken-name candidates from the kinds a copied database serves.
+
+        Each kind answers through its own handler (never the old store); one
+        that is not served there says so, as every other call does.
+        """
+        # The same per-tick prohibition a direct search of this kind meets.
+        from precis.runtime.dispatch import _tick_disabled_hint
+
+        tick_hint = _tick_disabled_hint(kind)
+        if tick_hint is not None:
+            raise Unsupported(
+                f"kind {kind!r} is disabled for this tick ({tick_hint})",
+                next=tick_hint,
+            )
+        handler = self.hub.handler_for(kind)
+        find = getattr(handler, "find_records", None)
+        if handler is None or find is None:
+            raise Unsupported(
+                f"{kind}: not on the new layout yet",
+                next="use an available kind",
+            )
+        records, _notice = find(q=text, limit=5)
+        refs = [
+            SimpleNamespace(
+                kind=kind,
+                id=r.id,
+                title=r.title or "",
+                meta={},
+                authors=None,
+                year=None,
+            )
+            for r in records
+        ]
+        return self._candidate_rows(text, kind, refs)
+
+    def _candidate_rows(self, text: str, kind: str, refs: Sequence[Any]) -> Response:
         if not refs:
             raise NotFound(
                 f"no spoken-name candidates for {text!r}",

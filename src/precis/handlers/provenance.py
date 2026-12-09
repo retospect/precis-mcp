@@ -42,6 +42,7 @@ kind ``'provenance'`` exist; the handler enriches existing
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from typing import Any, ClassVar
 
 from precis import settings
@@ -49,6 +50,7 @@ from precis.dispatch import Hub, InitError
 from precis.errors import BadInput
 from precis.handlers._provenance_report import (
     _VALID_VIEWS,
+    COPIED_NOTE,
     render_batch,
     render_exists,
     render_single,
@@ -170,6 +172,9 @@ class ProvenanceHandler(Handler):
         is_numeric=False,
         id_required=True,
         views=_SUPPORTED_VIEWS,
+        # Crossref only; the optional write-through to a held paper is off on
+        # a copied database, where the answer says so.
+        uses_legacy_content=False,
     )
 
     def __init__(self, *, hub: Hub) -> None:
@@ -192,7 +197,13 @@ class ProvenanceHandler(Handler):
         # not, results are informational only. Keep ``self.store``
         # always-set (possibly ``None``) so the get() body has one
         # path that handles both.
-        self.store = hub.store
+        #
+        # A copied database keeps no store here: write-through stamps the
+        # held paper and creates notice refs in the old tables, which are
+        # frozen once the copy is complete. The check stays informational
+        # and the answer says so (see ``COPIED_NOTE``).
+        self.copied = bool(getattr(hub, "copied_database", False))
+        self.store = None if self.copied else hub.store
 
     @property
     def _mailto(self) -> str | None:
@@ -212,6 +223,40 @@ class ProvenanceHandler(Handler):
         transitive: bool = False,
         suggest_candidates: bool = False,
         **_kw: Any,
+    ) -> Response:
+        if self.copied and (
+            _kw.get("extent") is not None or _kw.get("ring") is not None
+        ):
+            raise BadInput(
+                "provenance has no ref to look around: extent and ring do not apply",
+                next='get {"path": "provenance/get", "id": "10.1038/nature05095"}',
+            )
+        response = self._check(
+            id=id,
+            view=view,
+            q=q,
+            transitive=transitive,
+            suggest_candidates=suggest_candidates,
+        )
+        # One boundary for the copied-layout note: every text answer carries
+        # it (malformed, unknown and failed reports and view="exists" too);
+        # the json view carries it as store_note.
+        if self.copied and view != "json" and COPIED_NOTE not in response.body:
+            body = response.body
+            response = replace(
+                response,
+                body=body + ("" if body.endswith("\n") else "\n") + COPIED_NOTE + "\n",
+            )
+        return response
+
+    def _check(
+        self,
+        *,
+        id: str | int | None,
+        view: str | None,
+        q: str | None,
+        transitive: bool,
+        suggest_candidates: bool,
     ) -> Response:
         # Accept id= as primary; q= as a synonym. Tool kinds across
         # the surface treat them interchangeably (see calc.py for the
@@ -300,7 +345,7 @@ class ProvenanceHandler(Handler):
                 transitive=transitive,
                 suggest_candidates=suggest_candidates,
             )
-            return Response(body=render_single(result))
+            return Response(body=render_single(result, copied=self.copied))
 
         results = check_dois(
             dois,
@@ -310,7 +355,7 @@ class ProvenanceHandler(Handler):
             transitive=transitive,
             suggest_candidates=suggest_candidates,
         )
-        return Response(body=render_batch(results, view=v))
+        return Response(body=render_batch(results, view=v, copied=self.copied))
 
 
 __all__ = ["ProvenanceHandler"]

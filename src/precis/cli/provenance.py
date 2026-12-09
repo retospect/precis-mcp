@@ -211,6 +211,7 @@ def run(args: argparse.Namespace) -> None:
     # PRECIS_DATABASE_URL is set), we open a store so write-through
     # to local paper refs happens. Otherwise the report is read-only.
     store = None
+    copied = False
     if args.database_url is not None or os.environ.get("PRECIS_DATABASE_URL"):
         from precis.store import Store
 
@@ -220,6 +221,18 @@ def run(args: argparse.Namespace) -> None:
             print(f"check-provenance: cannot resolve DSN: {exc}", file=sys.stderr)
             sys.exit(2)
         store = Store.connect(dsn)
+        # A copied database freezes the old paper tables: the check stays
+        # informational there, exactly as the provenance kind does.
+        from precis.content import is_copied
+
+        if is_copied(store):
+            log.warning(
+                "check-provenance: copied database; the check is read-only "
+                "(paper is not on the new layout yet)"
+            )
+            store.close()
+            store = None
+            copied = True
 
     log.info("check-provenance: %d DOIs, view=%s", len(dois), args.view)
     results = check_dois(
@@ -229,7 +242,7 @@ def run(args: argparse.Namespace) -> None:
         max_workers=args.max_workers,
     )
 
-    body = render_batch(results, view=args.view)
+    body = render_batch(results, view=args.view, copied=copied)
 
     if args.out is not None:
         args.out.write_text(body, encoding="utf-8")

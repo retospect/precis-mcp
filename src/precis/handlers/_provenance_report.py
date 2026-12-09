@@ -36,6 +36,13 @@ View = Literal["default", "blockers", "json", "verify", "exists"]
 
 _VALID_VIEWS: tuple[View, ...] = ("default", "blockers", "json", "verify", "exists")
 
+#: What a check on a copied database says about the local store: nothing is
+#: written, so a held paper is not stamped and no notice ref is created.
+COPIED_NOTE = (
+    "Not written to the local store: paper is not on the new layout yet, "
+    "so a held paper was not stamped."
+)
+
 _SEVERITY_GLYPH: dict[Severity, str] = {
     "blocker": "🔴",
     "review": "🟠",
@@ -165,8 +172,12 @@ def _severity_action(severity: Severity) -> str:
     return ""
 
 
-def render_single(result: ProvenanceResult) -> str:
-    """Render one ``ProvenanceResult`` as a markdown document."""
+def render_single(result: ProvenanceResult, *, copied: bool = False) -> str:
+    """Render one ``ProvenanceResult`` as a markdown document.
+
+    ``copied`` replaces the "ingest the paper first" advice, which a copied
+    database cannot follow, with :data:`COPIED_NOTE`.
+    """
     lines: list[str] = []
     lines.append(f"# Provenance check — `{result.doi}`")
     lines.append("")
@@ -228,6 +239,8 @@ def render_single(result: ProvenanceResult) -> str:
             lines.append(
                 f"Local paper ref (id={result.paper_ref_id}) marked as checked."
             )
+        elif copied:
+            lines.append(COPIED_NOTE)
         return "\n".join(lines) + "\n"
 
     lines.append(f"## {glyph} Overall: {label}")
@@ -270,6 +283,9 @@ def render_single(result: ProvenanceResult) -> str:
             f"Persisted to local store: ref id={result.paper_ref_id}. "
             "Notice refs (when ingested) are addressable as `paper`."
         )
+    elif copied:
+        lines.append("---")
+        lines.append(COPIED_NOTE)
     else:
         lines.append("---")
         lines.append(
@@ -310,7 +326,9 @@ def render_exists(results: list[ProvenanceResult]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def render_batch(results: list[ProvenanceResult], view: View = "default") -> str:
+def render_batch(
+    results: list[ProvenanceResult], view: View = "default", *, copied: bool = False
+) -> str:
     """Render a list of ``ProvenanceResult`` as one report.
 
     The default view emits a summary header followed by per-DOI
@@ -320,10 +338,11 @@ def render_batch(results: list[ProvenanceResult], view: View = "default") -> str
     document — handy when downstream tooling wants to apply its own
     severity rules without re-parsing markdown.
 
-    Empty input → a short "nothing to check" stub.
+    Empty input → a short "nothing to check" stub. ``copied`` adds
+    :data:`COPIED_NOTE` (the json view carries it as ``store_note``).
     """
     if view == "json":
-        return _render_json(results)
+        return _render_json(results, store_note=COPIED_NOTE if copied else None)
 
     if not results:
         return "# Provenance check\n\n_No DOIs to check._\n"
@@ -418,6 +437,8 @@ def render_batch(results: list[ProvenanceResult], view: View = "default") -> str
             lines.append(f"- {_index_prefix(r)}`{r.doi}`{title}")
         lines.append("")
 
+    if copied:
+        lines.append(COPIED_NOTE)
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -710,7 +731,9 @@ def _render_per_doi_block(r: ProvenanceResult, bucket_key: str) -> list[str]:
     return lines
 
 
-def _render_json(results: list[ProvenanceResult]) -> str:
+def _render_json(
+    results: list[ProvenanceResult], *, store_note: str | None = None
+) -> str:
     """Emit results as a JSON document.
 
     Schema is the obvious dataclass shape with datetime values
@@ -737,10 +760,12 @@ def _render_json(results: list[ProvenanceResult]) -> str:
         d["overall_severity"] = r.overall_severity
         return d
 
-    payload = {
+    payload: dict[str, Any] = {
         "count": len(results),
         "results": [result_to_dict(r) for r in results],
     }
+    if store_note is not None:
+        payload["store_note"] = store_note
     return json.dumps(payload, indent=2, default=encode) + "\n"
 
 

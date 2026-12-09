@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, replace
 from typing import Any, ClassVar
 
 import psycopg
@@ -20,9 +21,101 @@ from precis.store.pool import checkout_budget_cap_ms
 from precis.utils.next_block import render_next_section
 
 _LIST = 'get {"path": "schema/get"}'
+
+#: What a copied installation holds: the old tables stay in ``public``, the
+#: content moved to ``core`` and the job and copy-ledger modules sit beside it.
+COPIED_SCHEMAS = ("public", "core", "job", "port")
+
+#: The ``public`` tables the copy read from (``port/sql``). They are not
+#: written any more once the copy is complete.
+FROZEN_TABLES = frozenset(
+    {
+        "refs",
+        "chunks",
+        "ref_tags",
+        "tags",
+        "links",
+        "relations",
+        "revisions",
+        "chunk_supersede",
+        "chunk_events",
+        "chunk_blobs",
+        "chunk_tags",
+        "chunk_summaries",
+        "chunk_corrections",
+        "chunk_embeddings",
+        "ref_identifiers",
+        "ref_aliases",
+        "ref_events",
+        "ref_embeddings",
+        "ref_body_bytes",
+        "ref_reads",
+        "claim_embeddings",
+        "tag_embeddings",
+    }
+)
+
+
+@dataclass(frozen=True)
+class _Ctx:
+    """The schemas a request may read, and whether the layout is copied."""
+
+    schemas: list[str]
+    copied: bool
+
+    def shown(self, relation: dict[str, Any]) -> str:
+        """The name the answer and its next calls use for ``relation``."""
+        name = str(relation["relname"])
+        return f"{relation['schema']}.{name}" if self.copied else name
+
+
+#: The relations whose rows a copied installation's JSONB key scan may read,
+#: by schema. Everything else is denied: ``core``, ``job`` and ``port`` hold
+#: content and operations the caller's read scope governs, and the rest of
+#: ``public`` holds operational tables (the tool-call ledger, sessions,
+#: settings) whose rows are not a catalogue matter. Only the frozen copy
+#: sources are introspected row by row.
+ROW_SCAN_ALLOWED: dict[str, frozenset[str]] = {"public": FROZEN_TABLES}
+
+
+def _frozen(ctx: _Ctx, relation: dict[str, Any]) -> bool:
+    """Whether ``relation`` is one of the copy's frozen ``public`` sources."""
+    return (
+        ctx.copied
+        and relation["schema"] == "public"
+        and relation["relname"] in FROZEN_TABLES
+    )
+
+
+def _rows_readable(ctx: _Ctx, relation: dict[str, Any]) -> bool:
+    """Whether a JSONB key scan of ``relation`` may run: the one owner of
+    row readability, deny by default.
+
+    The scan reads rows with the service role. An uncopied installation shows
+    ``public`` only and keeps its behaviour from before the copy. A copied one
+    allows exactly the relations ``ROW_SCAN_ALLOWED`` names; the profile's
+    scan hint and the scan itself both ask here."""
+    if not ctx.copied:
+        return True
+    allowed = ROW_SCAN_ALLOWED.get(str(relation["schema"]), frozenset())
+    return str(relation["relname"]) in allowed
+
+
+def _frozen_note(ctx: _Ctx, relation: dict[str, Any], response: Response) -> Response:
+    """Prefix one line when the relation is a content table the copy froze.
+
+    The line states only that it is no longer written: where its content went
+    differs per table (``revisions`` and ``chunk_events`` stay in the source
+    archive), so it names no destination."""
+    if not _frozen(ctx, relation):
+        return response
+    note = f"frozen since the copy: public.{relation['relname']} is no longer written\n"
+    return replace(response, body=note + response.body)
+
+
 _RELATIONS = """
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm')
+    WHERE n.nspname = ANY(%s) AND c.relkind IN ('r', 'p', 'v', 'm')
       AND has_schema_privilege(n.oid, 'USAGE')
       AND has_table_privilege(c.oid, 'SELECT')
 """
@@ -42,7 +135,9 @@ _CONSTRAINTS = """
     ORDER BY conname
 """
 _FOREIGN_KEYS = """
-    SELECT con.conname AS name, src.relname AS source, dst.relname AS target,
+    SELECT con.conname AS name,
+           CASE WHEN %(qualify)s THEN src_ns.nspname || '.' ELSE '' END || src.relname AS source,
+           CASE WHEN %(qualify)s THEN dst_ns.nspname || '.' ELSE '' END || dst.relname AS target,
            pg_get_constraintdef(con.oid) AS definition,
            con.conrelid = %(oid)s AS outgoing, con.confrelid = %(oid)s AS incoming
     FROM pg_constraint con
@@ -51,7 +146,7 @@ _FOREIGN_KEYS = """
     JOIN pg_namespace src_ns ON src_ns.oid = src.relnamespace
     JOIN pg_namespace dst_ns ON dst_ns.oid = dst.relnamespace
     WHERE con.contype = 'f' AND (con.conrelid = %(oid)s OR con.confrelid = %(oid)s)
-      AND src_ns.nspname = 'public' AND dst_ns.nspname = 'public'
+      AND src_ns.nspname = ANY(%(schemas)s) AND dst_ns.nspname = ANY(%(schemas)s)
       AND has_table_privilege(src.oid, 'SELECT') AND has_table_privilege(dst.oid, 'SELECT')
     ORDER BY src.relname, dst.relname, con.conname
 """
@@ -75,7 +170,7 @@ _COLUMN_PROFILE = """
            END AS estimated_distinct_nonnull,
            s.null_frac AS null_fraction, s.avg_width AS average_bytes
     FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
-    LEFT JOIN pg_stats s ON s.schemaname = 'public' AND s.tablename = c.relname
+    LEFT JOIN pg_stats s ON s.schemaname = %s AND s.tablename = c.relname
          AND s.attname = a.attname AND s.inherited = (c.relkind = 'p')
     WHERE c.oid = %s AND a.attnum > 0 AND NOT a.attisdropped
     ORDER BY a.attnum
@@ -125,12 +220,31 @@ class SchemaHandler(Handler):
         is_numeric=False,
         id_required=False,
         placement="system",
+        # Catalogue introspection; a copied installation lists core, job and
+        # port beside public and marks the frozen content tables.
+        uses_legacy_content=False,
     )
 
     def __init__(self, *, hub: Hub) -> None:
         if hub.store is None:
             raise InitError("schema: store required")
         self.store = hub.store
+        self.copied = bool(getattr(hub, "copied_database", False))
+
+    @property
+    def _schemas(self) -> list[str]:
+        """Schemas this installation shows: the copied layout adds core's three."""
+        return list(COPIED_SCHEMAS if self.copied else ("public",))
+
+    def _split(self, ident: str) -> tuple[str, str]:
+        """``(schema, relation)``; a bare name is a ``public`` relation.
+
+        Qualified names are read on a copied database only: elsewhere a
+        public relation may carry a literal dot in its name."""
+        if not self.copied:
+            return ("public", ident)
+        schema, dot, name = ident.partition(".")
+        return (schema, name) if dot else ("public", ident)
 
     def get(
         self,
@@ -142,6 +256,13 @@ class SchemaHandler(Handler):
         page_size: int = 25,
         **_kw: Any,
     ) -> Response:
+        if self.copied and (
+            _kw.get("extent") is not None or _kw.get("ring") is not None
+        ):
+            raise BadInput(
+                "a relation is not a corpus node: extent and ring do not apply",
+                next=_LIST,
+            )
         detail_call = 'get {"path": "schema/get", "id": "refs"}'
         json_call = 'get {"path": "schema/get", "id": "refs", "view": "jsonb", "column": "meta"}'
         if view not in (None, "profile", "jsonb") or (id is None and view is not None):
@@ -165,7 +286,14 @@ class SchemaHandler(Handler):
                 "Pagination applies to the relation list and JSONB keys", next=_LIST
             )
         try:
-            with self.store.tx() as conn, conn.cursor(row_factory=dict_row) as cur:
+            # A catalogue read, not a content door: the pool connection in a
+            # transaction is all Store.tx() adds, and a copied installation
+            # closes every Store door that reaches the frozen tables.
+            with (
+                self.store.pool.connection() as conn,
+                conn.transaction(),
+                conn.cursor(row_factory=dict_row) as cur,
+            ):
                 # Pool checkout may already have run a query to apply the
                 # request budget. PostgreSQL still allows entry to read-only mode.
                 cur.execute("SET TRANSACTION READ ONLY")
@@ -178,43 +306,64 @@ class SchemaHandler(Handler):
                 cur.execute("SET LOCAL lock_timeout = '1s'")
                 cur.execute("SET LOCAL TIME ZONE 'UTC'")
                 bounds = (page_size + 1, (page - 1) * page_size)
+                schemas = self._schemas
                 if id is None:
+                    shown = (
+                        "n.nspname || '.' || c.relname" if self.copied else "c.relname"
+                    )
                     rows = cur.execute(
-                        """
-                        SELECT c.relname AS relation,
+                        f"""
+                        SELECT {shown} AS relation,
                                CASE c.relkind WHEN 'r' THEN 'table' WHEN 'p' THEN 'partitioned table'
                                     WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized view' END AS kind
                         """
                         + _RELATIONS
-                        + ' ORDER BY c.relname COLLATE "C" LIMIT %s OFFSET %s',
-                        bounds,
+                        + ' ORDER BY n.nspname COLLATE "C", c.relname COLLATE "C" LIMIT %s OFFSET %s',
+                        (schemas, *bounds),
                     ).fetchall()
-                    return _page(
-                        "Public relations",
+                    listing = _page(
+                        "Relations" if self.copied else "Public relations",
                         rows,
                         render_verb("get", "schema"),
                         {},
                         page,
                         page_size,
                     )
+                    if not self.copied:
+                        return listing
+                    note = (
+                        f"Schemas: {', '.join(schemas)} — "
+                        "name a relation as schema.relation; a bare name is public\n"
+                    )
+                    return replace(listing, body=note + listing.body)
+                schema, name = self._split(str(id))
                 relation = cur.execute(
-                    "SELECT c.oid, c.relname, c.relkind, obj_description(c.oid, 'pg_class') AS comment, "
+                    "SELECT c.oid, c.relname, c.relkind, n.nspname AS schema, "
+                    "obj_description(c.oid, 'pg_class') AS comment, "
                     "CASE WHEN c.relkind IN ('v', 'm') THEN pg_get_viewdef(c.oid) END AS view_definition "
                     + _RELATIONS
-                    + " AND c.relname = %s",
-                    (str(id),),
+                    + " AND n.nspname = %s AND c.relname = %s",
+                    (schemas, schema, name),
                 ).fetchone()
                 if relation is None:
                     raise NotFound(
-                        "No visible public relation with that name", next=_LIST
+                        "No visible relation with that name"
+                        if self.copied
+                        else "No visible public relation with that name",
+                        next=_LIST,
                     )
+                ctx = _Ctx(schemas, self.copied)
                 if view == "jsonb" and column is not None:
-                    return _json_profile(
-                        conn, relation, column, page, page_size, bounds
+                    return _frozen_note(
+                        ctx,
+                        relation,
+                        _json_profile(
+                            conn, relation, column, page, page_size, bounds, ctx
+                        ),
                     )
                 if view == "profile":
-                    return _profile(conn, relation)
-                return _definition(conn, relation)
+                    return _frozen_note(ctx, relation, _profile(conn, relation, ctx))
+                return _definition(conn, relation, ctx)
         except psycopg.errors.QueryCanceled as exc:
             raise Upstream(
                 "Schema query exceeded the statement time limit",
@@ -231,18 +380,21 @@ def _section(title: str, rows: list[dict[str, Any]]) -> str:
     return f"\n\n## {title}\n" + (render_agent_table(rows) if rows else "(none)")
 
 
-def _definition(conn: Connection, relation: dict[str, Any]) -> Response:
-    name, oid = relation["relname"], relation["oid"]
+def _definition(conn: Connection, relation: dict[str, Any], ctx: _Ctx) -> Response:
+    name, oid = ctx.shown(relation), relation["oid"]
     with conn.cursor(row_factory=dict_row) as cur:
         columns = cur.execute(_COLUMNS, (oid,)).fetchall()
         constraints = cur.execute(_CONSTRAINTS, (oid,)).fetchall()
-        fks = cur.execute(_FOREIGN_KEYS, {"oid": oid}).fetchall()
+        fks = cur.execute(
+            _FOREIGN_KEYS,
+            {"oid": oid, "schemas": ctx.schemas, "qualify": ctx.copied},
+        ).fetchall()
         indexes = cur.execute(
             "SELECT pg_get_indexdef(indexrelid) AS definition "
             "FROM pg_index WHERE indrelid = %s ORDER BY indexrelid",
             (oid,),
         ).fetchall()
-    body = "# Public relation" + _section(
+    body = ("# Relation" if ctx.copied else "# Public relation") + _section(
         "Relation",
         [
             {
@@ -279,11 +431,11 @@ def _definition(conn: Connection, relation: dict[str, Any]) -> Response:
     return Response(body=body + render_next_section(nexts), result_count=1)
 
 
-def _profile(conn: Connection, relation: dict[str, Any]) -> Response:
-    oid, name = relation["oid"], relation["relname"]
+def _profile(conn: Connection, relation: dict[str, Any], ctx: _Ctx) -> Response:
+    oid, name = relation["oid"], ctx.shown(relation)
     with conn.cursor(row_factory=dict_row) as cur:
         table = cur.execute(_TABLE_PROFILE, (oid,)).fetchall()
-        columns = cur.execute(_COLUMN_PROFILE, (oid,)).fetchall()
+        columns = cur.execute(_COLUMN_PROFILE, (relation["schema"], oid)).fetchall()
         indexes = cur.execute(_INDEXES, (oid,)).fetchall()
     distinct = {c["column"]: c["estimated_distinct_nonnull"] for c in columns}
     for index in indexes:
@@ -303,7 +455,7 @@ def _profile(conn: Connection, relation: dict[str, Any]) -> Response:
             "show the definition and foreign keys",
         )
     ]
-    if relation["relkind"] == "r":
+    if relation["relkind"] == "r" and _rows_readable(ctx, relation):
         nexts.extend(
             (
                 f"{render_verb('get', 'schema', id=name, view='jsonb', column=c['column'])}",
@@ -322,14 +474,22 @@ def _json_profile(
     page: int,
     page_size: int,
     bounds: tuple[int, int],
+    ctx: _Ctx,
 ) -> Response:
-    name = relation["relname"]
+    name = ctx.shown(relation)
+    if not _rows_readable(ctx, relation):
+        raise BadInput(
+            f"JSONB key counts read rows, which only the frozen public tables "
+            f"allow on this layout; {name} is described by its definition and "
+            "profile",
+            next=render_verb("get", "schema", id=name, view="profile"),
+        )
     if relation["relkind"] != "r":
         raise BadInput(
             "Choose a JSONB column on an ordinary table",
             next=render_verb("get", "schema", id=name),
         )
-    table = sql.Identifier("public", name)
+    table = sql.Identifier(relation["schema"], relation["relname"])
     with conn.cursor(row_factory=dict_row) as cur:
         # Keep validation and the identifier-based scan on the same relation
         # if DDL renames or replaces it concurrently.
@@ -339,11 +499,11 @@ def _json_profile(
             SELECT 1 FROM pg_attribute a
             JOIN pg_class c ON c.oid = a.attrelid
             JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE c.oid = %s AND n.nspname = 'public' AND c.relname = %s
+            WHERE c.oid = %s AND n.nspname = %s AND c.relname = %s
               AND c.relkind = 'r' AND a.attname = %s AND a.attnum > 0
               AND NOT a.attisdropped AND a.atttypid = 'jsonb'::regtype
             """,
-            (relation["oid"], name, column),
+            (relation["oid"], relation["schema"], relation["relname"], column),
         ).fetchone()
         if is_jsonb is None:
             raise BadInput(

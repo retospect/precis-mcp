@@ -251,7 +251,7 @@ def test_copied_boot_constructs_only_core_and_content_free_handlers(
         for kind, spec in specs.items()
         if spec.uses_legacy_content and kind != "memory"
     }
-    assert {"paper", "todo", "random", "provenance"} <= old_kinds
+    assert {"paper", "todo", "random"} <= old_kinds
     for kind in old_kinds:
         assert hub.handler_for(kind) is None
         assert hub.loadabilities[kind] == Loadability(kind, False, REASON)
