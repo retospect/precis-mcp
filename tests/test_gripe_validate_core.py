@@ -22,12 +22,15 @@ import pytest
 from mcp_dispatch_pg import Content, Record
 from mcp_dispatch_pg.registry import link_type_put
 
+from precis import jobapi
 from precis import settings as psettings
 from precis.cli import gripe as cli_gripe
 from precis.plans import gates
 from precis.store import Store
 from precis.testing.content import ACTOR, register_type, registry_rows, seed_age
+from precis.testing.jobrun import seed_actor
 from precis.todocore import comments, read, status
+from precis.utils import gripe_ops
 from precis.workers.job_types import gripe_validate as gv
 
 HEAD = "a" * 40
@@ -67,6 +70,7 @@ def _forbid_old(store: Any, monkeypatch: pytest.MonkeyPatch) -> None:
 def content(
     store: Store, content_db: psycopg.Connection[Any], monkeypatch: pytest.MonkeyPatch
 ) -> Content:
+    seed_actor(content_db, jobapi.WORKER_ACTOR)
     types = registry_rows(content_db)
     for slug, code in (
         ("todo", "td"),
@@ -120,6 +124,59 @@ def _todos(content: Content) -> list[Record]:
     rows = content.find(types="todo", limit=100)
     assert isinstance(rows, list)
     return rows
+
+
+def test_worker_filing_is_visible_through_gripe_doors(
+    store: Store, content: Content
+) -> None:
+    from precis.content.gripe import GripeHandler
+
+    previous = _gripe(content, "done")
+    gid = gripe_ops.file_gripe(
+        store,
+        "Worker found a recurring failure",
+        tags=["project:port"],
+        link=f"gripe:{previous}",
+        rel="related-to",
+    )
+    assert gid is not None
+    door = GripeHandler(store.pool, actor=ACTOR)
+    assert door.search(tags=["project:port", "STATUS:open"]).result_ids == [gid]
+    assert "Worker found a recurring failure" in door.get(id=f"gr{gid}").body
+    assert content.links(gid, types="related-to")[0].dst == previous
+    assert gripe_ops.file_gripe(store, "Invalid refile", link=f"td{previous}") is None
+    assert door.search(tags=["STATUS:open"]).result_ids == [gid]
+
+
+def test_worker_comments_and_resolves_on_core(store: Store, content: Content) -> None:
+    gid = _gripe(content, "open")
+    assert gripe_ops.comment_gripe(store, gid, "Reproduced on a copy")
+    assert _status(content, gid) == "open"
+    assert gripe_ops.resolve_gripe(store, gid, "resolved: verified the repair")
+    assert _status(content, gid) == "done"
+    assert _comments(content, gid) == [
+        "Reproduced on a copy",
+        "resolved: verified the repair",
+    ]
+    other = content.put("todo", text="A different kind").id
+    assert not gripe_ops.comment_gripe(store, other, "wrong target")
+    assert not gripe_ops.resolve_gripe(store, other, "wrong target")
+
+
+def test_worker_unparks_once_and_removes_only_the_wake_condition(
+    store: Store, content: Content
+) -> None:
+    gid = _gripe(content, "parked")
+    content.edit(
+        gid, data={"until": {"type": "date", "value": "2026-12-01"}, "keep": 1}
+    )
+    assert gripe_ops.unpark_gripe(store, gid, "unparked: date met")
+    assert not gripe_ops.unpark_gripe(store, gid, "stale wake")
+    assert _status(content, gid) == "open"
+    assert content.get(gid)[0].data == {"keep": 1}
+    [notice] = comments.pieces(content, gid, "gripe_comment")
+    assert notice.text == "unparked: date met"
+    assert isinstance(notice.data, dict) and notice.data["unpark_notice"] is True
 
 
 def test_live_sha_closes_on_core_and_the_rest_stay(
@@ -342,6 +399,8 @@ def test_a_copied_database_refuses_the_old_gripe_tables(
         gv.run_pass(stub)
     with pytest.raises(cli_gripe.OldLayoutFrozen):
         cli_gripe.verify_done(stub, "x", [1])
+    with pytest.raises(cli_gripe.OldLayoutFrozen):
+        gripe_ops.file_gripe(stub, "would touch frozen tables")
     monkeypatch.setattr(content_api, "is_copied", lambda store: False)
     cli_gripe.require_layout(stub)
 
@@ -388,3 +447,24 @@ def test_land_comments_again_when_it_moves_a_gripe_into_verify(
     res = gv.run_pass(store)
     assert [g for g, _ in res.live] == [gid]
     assert _status(content, gid) == "done"
+
+
+def test_verify_back_leaves_a_gripe_a_human_moved_to_user_verify(
+    store: Store, content: Content
+) -> None:
+    """Red path, core: the worker selected automatic gripes; one moved to
+    user_verify before verify_back ran and stays there."""
+    from precis.utils.gripe_ops import verify_back
+
+    a = _gripe(content, "auto_verify", f"resolved: {HEAD[:9]}")
+    b = _gripe(content, "verify", f"resolved: {HEAD[:9]}")
+    c = _gripe(content, "auto_verify", f"resolved: {HEAD[:9]}")
+    content.tag(b, add=["STATUS:user_verify"])
+    line = verify_back(
+        store, "gate red", [a, b, c], statuses=cli_gripe.AUTO_VERIFY_STATUSES
+    )
+    assert line == f"triaged gr{a} gr{c}"
+    assert _status(content, a) == "triaged"
+    assert _status(content, b) == "user_verify"
+    assert _status(content, c) == "triaged"
+    assert "gate red" not in _comments(content, b)

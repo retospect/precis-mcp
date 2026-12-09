@@ -108,10 +108,10 @@ cannot carry across a reopen; duplicate closures require a gripe successor,
 timed by the STATUS attachment on a live wontfix close or by ``retired_at``
 on a retirement.
 
-Gripe operations for headless callers (file, comment, close, wake, send
-back to triage) are ``gripe_ops``: one ``GripeHandler.put`` each, a refusal
-returned rather than raised. Workers import them from here, not from the
-command-line module, which re-exports the old names.
+Workers and the CLI share ``gripe_ops`` for filing, commenting, closing,
+waking and returning gripes to triage. The active gripe handler owns filings
+and plain comments. Core status changes use ``todocore.verify.move`` to keep
+the status check, comment and transition together under the gripe's lock.
 
 **Seams.** Most helpers are pure; the DB-touching ones (``db_log_handler``,
 ``rate_limit``, ``handle_registry``) take their connection or store from the

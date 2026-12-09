@@ -325,3 +325,20 @@ def test_describe_until() -> None:
     assert (
         describe_until({"type": "text", "value": "x", "note": "why"}) == "text x (why)"
     )
+
+
+def test_verify_back_skips_a_gripe_closed_since_selection(hub: Any) -> None:
+    """Red path, old layout: a gripe closed between the worker's read and
+    verify_back stays closed, and the return value names only what moved."""
+    from precis.utils.gripe_ops import verify_back
+
+    closed, live = _gripe(hub, "closed probe"), _gripe(hub, "live probe")
+    _status_to(hub.store, closed, "verify")
+    _status_to(hub.store, live, "verify")
+    _status_to(hub.store, closed, "done")
+    line = verify_back(
+        hub.store, "gate red", [closed, live], statuses=("auto_verify", "verify")
+    )
+    assert line == f"triaged gr{live}"
+    assert _status(hub.store, closed) == "done"
+    assert _status(hub.store, live) == "triaged"

@@ -272,10 +272,12 @@ def _comment_texts(store: Any, gid: int) -> list[str]:
 
 def _verify_failed(store: Any, ids: list[int], row: dict[str, Any], head: str) -> str:
     """Send verify-failed gripes back to triaged with the gate-red note."""
+    from precis.cli.gripe import AUTO_VERIFY_STATUSES
     from precis.utils.gripe_ops import verify_back
 
     run = f" (run {row['run_id']})" if row.get("run_id") else ""
-    return verify_back(store, _FAILED_TEXT.format(head=head[:9], run=run), ids)
+    text = _FAILED_TEXT.format(head=head[:9], run=run)
+    return verify_back(store, text, ids, statuses=AUTO_VERIFY_STATUSES)
 
 
 def run_pass(store: Any, *, dry_run: bool = False) -> ValidateResult:

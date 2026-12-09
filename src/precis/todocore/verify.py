@@ -129,8 +129,17 @@ def move(
             if composed is None:
                 return "refused"
             text = composed
-        write.append_comment(content, id, text, kind="gripe")
+        wake = to == "open" and status.status(row) == "parked"
+        write.append_comment(
+            content,
+            id,
+            text,
+            kind="gripe",
+            meta={"unpark_notice": True} if wake else None,
+        )
         write.put_status(content, id, to, connection=connection, event=False)
+        if to != "parked" and isinstance(row.data, dict) and "until" in row.data:
+            content.edit(id, data={"until": None})
     return "moved"
 
 

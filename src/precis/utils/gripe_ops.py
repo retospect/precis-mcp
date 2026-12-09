@@ -1,65 +1,66 @@
-"""Gripe operations for headless callers: file, comment, close, wake,
-send back.
+"""Gripe writes for workers, agents and the CLI.
 
-Each function runs one ``GripeHandler.put`` on a store, so the handler's
-own guards (the ``resolved:`` close gate, the close cascade, the theme
-fold) apply exactly as they do on the MCP surface, and reports a refusal
-as a return value instead of raising. The workers that close, refile and
-wake gripes (``precis.workers.gripe_autoclose``,
-``precis.workers.gripe_parked``, ``precis.workers.job_types.gripe_validate``)
-call these; ``precis.cli.gripe`` re-exports them under the old names.
-
-They live here, beside :mod:`precis.utils.gripe_summary` (the same
-pipeline-writer seam for the summary fold), rather than in the
-command-line module they started in: a worker should not need CLI
-internals, and :func:`file_gripe` is the one filing entry a later
-log-first filing door wraps. The handler imports stay inside the
-functions, like every other ``utils`` module that reaches ``handlers``.
+Filing and discussion use the selected gripe kind's put door. Core status
+moves share the verifier's lock and comment transaction. A completed copy
+freezes legacy writes even when the gripe kind has not yet been enabled.
 """
 
 from __future__ import annotations
 
 import re
-from typing import Any
+from contextlib import nullcontext
+from typing import TYPE_CHECKING, Any
+
+from precis.errors import PrecisError
+from precis.utils.secret_scan import mask_secrets
+
+if TYPE_CHECKING:
+    from precis.content.gripe import GripeHandler as CoreGripe
+    from precis.handlers.gripe import GripeHandler as LegacyGripe
 
 
-def resolve_gripe(store: Any, gid: int, text: str) -> bool:
-    """Close one live gripe: comment ``text`` + STATUS:done through the
-    handler — the ``resolved:``-newest-comment guard and the close
-    cascade both run (gr519676's auto-close leg uses this; unlike
-    ``verify_done`` it does not check a status cohort). Returns False
-    when the put refused."""
+class OldLayoutFrozen(RuntimeError):
+    """The completed copy freezes the old tables, but core gripes are disabled."""
+
+
+def on_core(store: Any) -> bool:
+    """Select the live layout or refuse a frozen legacy fallback."""
+    from precis.content import core_kind_for, is_copied
+
+    if core_kind_for("gripe"):
+        return True
+    if is_copied(store):
+        raise OldLayoutFrozen(
+            "this database was copied to the new layout but "
+            "PRECIS_CORE_KINDS does not include gripe; set it to include "
+            "gripe (and todo for the user-verify ask) and run again"
+        )
+    return False
+
+
+def _handler(store: Any) -> CoreGripe | LegacyGripe:
+    if on_core(store):
+        from precis.content.gripe import GripeHandler as CoreGripe
+        from precis.jobapi import WORKER_ACTOR
+
+        return CoreGripe(store.pool, actor=WORKER_ACTOR)
     from precis.dispatch import Hub
-    from precis.errors import PrecisError
     from precis.handlers.gripe import GripeHandler
 
-    handler = GripeHandler(hub=Hub(store=store))
-    try:
-        handler.put(id=gid, text=text, tags=["STATUS:done"])
-    except PrecisError:
-        return False
-    return True
-
-
-#: ``id=N`` in a gripe create ack (``conftest.id_of``'s shape — the
-#: handler's create Response carries no structured ref_id).
-_CREATED_ID_RE = re.compile(r"\bid=(\d+)\b")
+    return GripeHandler(hub=Hub(store=store))
 
 
 def comment_gripe(store: Any, gid: int, text: str) -> bool:
-    """Append a comment to a gripe through the handler (no tags) —
-    gr519676's auto-close uses it for the "refiled as gr<N>" pointer on
-    an already-closed gripe. Returns False when the put refused."""
-    from precis.dispatch import Hub
-    from precis.errors import PrecisError
-    from precis.handlers.gripe import GripeHandler
-
-    handler = GripeHandler(hub=Hub(store=store))
+    """Append one comment, including on an already closed gripe."""
     try:
-        handler.put(id=gid, text=text)
+        _handler(store).put(id=gid, text=mask_secrets(text))
     except PrecisError:
         return False
     return True
+
+
+# The legacy create acknowledgement carries its ID in the body.
+_CREATED_ID_RE = re.compile(r"\bid=(\d+)\b")
 
 
 def file_gripe(
@@ -70,83 +71,104 @@ def file_gripe(
     link: str | None = None,
     rel: str | None = None,
 ) -> int | None:
-    """File a new gripe through the handler (``args={'new': True}`` — the
-    filing is its own item, never a theme ``+1``); return its ref id,
-    or ``None`` when the put refused."""
-    from precis.dispatch import Hub
-    from precis.errors import PrecisError
-    from precis.handlers.gripe import GripeHandler
+    """File a distinct gripe and return its ID, or None on refusal."""
+    from precis.content.gripe import GripeHandler as CoreGripe
+    from precis.utils.handle_registry import try_format
 
-    handler = GripeHandler(hub=Hub(store=store))
+    handler = _handler(store)
     try:
-        resp = handler.put(text=text, tags=tags, link=link, rel=rel, new=True)
+        if isinstance(handler, CoreGripe):
+            # The autocloser passes kind:id. Core resolves coded handles and aliases.
+            if link:
+                kind, _, target = link.partition(":")
+                if target.isdecimal():
+                    link = try_format(kind, int(target)) or link
+            return handler.put(
+                text=mask_secrets(text), tags=tags, link=link, rel=rel
+            ).ref_id
+        response = handler.put(text=text, tags=tags, link=link, rel=rel, new=True)
     except PrecisError:
         return None
-    m = _CREATED_ID_RE.search(resp.body)
-    return int(m.group(1)) if m else None
+    match = _CREATED_ID_RE.search(response.body)
+    return int(match.group(1)) if match else None
 
 
-def unpark_gripe(store: Any, gid: int, text: str) -> bool:
-    """Wake a parked gripe (gr543711): comment ``text`` and flip it back
-    to ``STATUS:open`` through the handler (the tag leg clears
-    ``meta.until``). The comment is stamped ``unpark_notice`` so the
-    ``resolved:`` close gate reads it as a system wake line, not the
-    referrer's own word (gr673558). Returns False when the put
-    refused."""
-    from precis.dispatch import Hub
-    from precis.errors import PrecisError
-    from precis.handlers.gripe import (
-        _PUT_COMMENT_META,
-        _UNPARK_NOTICE_META,
-        GripeHandler,
-    )
+def _move(
+    store: Any,
+    handler: CoreGripe | LegacyGripe,
+    gid: int,
+    text: str,
+    to: str,
+    *,
+    only_from: tuple[str, ...] | None = None,
+    guard_old: bool = False,
+) -> bool:
+    """Move one gripe. The old layout checks ``only_from`` only with ``guard_old``."""
+    from precis.content.gripe import GripeHandler as CoreGripe
 
-    handler = GripeHandler(hub=Hub(store=store))
     try:
-        with _PUT_COMMENT_META.bind({_UNPARK_NOTICE_META: True}):
-            handler.put(id=gid, text=text, tags=["STATUS:open"])
+        if isinstance(handler, CoreGripe):
+            from precis.todocore import verify
+
+            with store.pool.connection() as conn:
+                return (
+                    verify.move(conn, gid, mask_secrets(text), to, only_from=only_from)
+                    == "moved"
+                )
+        from precis.handlers.gripe import _PUT_COMMENT_META, _UNPARK_NOTICE_META
+
+        # One pinned transaction: the status is re-read where the write lands.
+        with store.atomic() as conn:
+            if guard_old and only_from is not None:
+                # Re-read on the write's connection; no lock (frozen layout).
+                if store.get_ref(kind="gripe", id=gid, conn=conn) is None:
+                    return False
+                tags = [str(t) for t in store.tags_for(gid, conn=conn)]
+                if not any(f"STATUS:{s}" in tags for s in only_from):
+                    return False
+            with (
+                _PUT_COMMENT_META.bind({_UNPARK_NOTICE_META: True})
+                if to == "open"
+                else nullcontext()
+            ):
+                handler.put(id=gid, text=text, tags=[f"STATUS:{to}"])
     except PrecisError:
         return False
     return True
 
 
-#: The statuses a verify failure sends back from (``precis.cli.gripe``'s
-#: ``VERIFY_STATUSES``, repeated here because utils sits below cli).
+def resolve_gripe(store: Any, gid: int, text: str) -> bool:
+    """Comment and close one live gripe, returning False on refusal."""
+    return _move(store, _handler(store), gid, text, "done")
+
+
+def unpark_gripe(store: Any, gid: int, text: str) -> bool:
+    """Reopen a parked gripe, clear its condition and mark the wake notice."""
+    return _move(store, _handler(store), gid, text, "open", only_from=("parked",))
+
+
 VERIFY_COHORT: tuple[str, ...] = ("auto_verify", "verify", "user_verify")
 
 
-def verify_back(store: Any, text: str, ids: list[int]) -> str:
-    """Send each ``ids`` gripe back to ``STATUS:triaged`` with comment
-    ``text`` — the verify-failure path (a red release gate, gr519676).
-    Returns the gripe handles moved, or '' when every put refused.
+def verify_back(
+    store: Any,
+    text: str,
+    ids: list[int],
+    *,
+    statuses: tuple[str, ...] = VERIFY_COHORT,
+) -> str:
+    """Send ``ids`` back to triage, each only while still at one of ``statuses``.
 
-    On core only a gripe still in the verify cohort moves, checked under
-    its lock: a gripe closed or bounced since it was listed is left alone,
-    and a repeat call adds no second comment."""
-    from precis.todocore import read as todocore_read
-
-    if todocore_read.on_core("gripe"):
-        from precis.todocore import verify as core_verify
-
-        moved: list[str] = []
-        for gid in ids:
-            with store.pool.connection() as conn:
-                outcome = core_verify.move(
-                    conn, gid, text, "triaged", only_from=VERIFY_COHORT
-                )
-            if outcome == "moved":
-                moved.append(f"gr{gid}")
-        return "triaged " + " ".join(moved) if moved else ""
-    from precis.dispatch import Hub
-    from precis.errors import PrecisError
-    from precis.handlers.gripe import GripeHandler
-
-    handler = GripeHandler(hub=Hub(store=store))
-    done: list[str] = []
-    for gid in ids:
-        try:
-            handler.put(id=gid, text=text, tags=["STATUS:triaged"])
-        except PrecisError:
-            continue
-        done.append(f"gr{gid}")
-    return "triaged " + " ".join(done) if done else ""
+    Pass the statuses the caller selected on: a gripe that left them since
+    (a human's user_verify, a close) is skipped on both layouts and not
+    reported as moved.
+    """
+    handler = _handler(store)
+    moved = [
+        f"gr{gid}"
+        for gid in ids
+        if _move(
+            store, handler, gid, text, "triaged", only_from=statuses, guard_old=True
+        )
+    ]
+    return "triaged " + " ".join(moved) if moved else ""

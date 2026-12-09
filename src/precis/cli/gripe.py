@@ -41,9 +41,11 @@ from typing import Any
 import psycopg
 
 from precis.cli._common import bind_process_store, resolve_dsn
+from precis.utils import gripe_ops
 
 # The gripe operations the headless workers call moved to
 # ``precis.utils.gripe_ops``; the old names stay importable here.
+from precis.utils.gripe_ops import OldLayoutFrozen as OldLayoutFrozen
 from precis.utils.gripe_ops import comment_gripe as comment_gripe
 from precis.utils.gripe_ops import file_gripe as file_gripe
 from precis.utils.gripe_ops import resolve_gripe as resolve_gripe
@@ -446,25 +448,9 @@ def _on_core() -> bool:
     return todocore_read.on_core("gripe")
 
 
-class OldLayoutFrozen(RuntimeError):
-    """The database was copied to the new layout but gripes are read from
-    the old tables (``PRECIS_CORE_KINDS`` lacks ``gripe``): those tables are
-    frozen, so a verify pass would read stale rows and fail on its writes."""
-
-
 def require_layout(store: Any) -> None:
-    """Refuse the old gripe tables on a copied database (the kind gate's
-    rule, :func:`precis.content.is_copied`)."""
-    if _on_core():
-        return
-    from precis.content import is_copied
-
-    if is_copied(store):
-        raise OldLayoutFrozen(
-            "gripe verify: this database was copied to the new layout but "
-            "PRECIS_CORE_KINDS does not include gripe; set it to include "
-            "gripe (and todo for the user-verify ask) and run again"
-        )
+    """Refuse the old gripe tables on a copied database."""
+    gripe_ops.on_core(store)
 
 
 def core_verify_sha(content: Any, gid: int) -> str | None:
