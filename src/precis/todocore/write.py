@@ -12,9 +12,9 @@ from collections.abc import Sequence
 from typing import Any
 
 from mcp_dispatch_pg import Content
-from mcp_dispatch_pg.event import event_put
 from psycopg import Connection
 
+from precis.content import side
 from precis.errors import BadInput
 from precis.principal import worker_comment_meta
 from precis.todocore import read
@@ -37,7 +37,7 @@ def append_event(
     payload: Any = None,
 ) -> None:
     """Append a tick event using the same actor as its done receipts."""
-    event_put(connection, record=id, actor=EVENT_ACTOR, event=event, payload=payload)
+    side.event(connection, id, event, payload, actor=EVENT_ACTOR)
 
 
 def stamp(

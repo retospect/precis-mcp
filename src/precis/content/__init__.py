@@ -101,6 +101,7 @@ CORE_HANDLERS = {
     "memory": ("precis.content.memory", "MemoryHandler"),
     "gripe": ("precis.content.gripe", "GripeHandler"),
     "todo": ("precis.content.todo", "TodoHandler"),
+    "alert": ("precis.content.alert", "AlertHandler"),
 }
 
 

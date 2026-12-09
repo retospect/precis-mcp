@@ -13,6 +13,7 @@ from mcp_dispatch_pg.registry import link_type_put
 from psycopg import Connection
 
 from precis import jobapi, jobrun
+from precis.content import side
 from precis.store import Store
 from precis.testing import jobrun as job_fixtures
 from precis.testing.content import ACTOR, register_type, registry_rows
@@ -374,7 +375,7 @@ def test_core_job_event_failure_rolls_back_real_run_and_tag(
     node = _node(todo.id)
     node.open_tags[tick.CORE_CHILD_FAILED] = node.created_at
     job_store_connection.commit()
-    real_todo_event = write.event_put
+    real_todo_event = side.event_put
     real_job_event = jobrun.event
 
     def todo_event(*args: Any, **kwargs: Any) -> int:
@@ -389,7 +390,7 @@ def test_core_job_event_failure_rolls_back_real_run_and_tag(
             raise RuntimeError(failure)
         return number
 
-    monkeypatch.setattr(write, "event_put", todo_event)
+    monkeypatch.setattr(side, "event_put", todo_event)
     monkeypatch.setattr(jobrun, "event", job_event)
     with pytest.raises(RuntimeError, match=failure):
         tick._mint_job(

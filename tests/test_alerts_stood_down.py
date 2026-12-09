@@ -1,11 +1,11 @@
-"""The alert producer once the database was copied to the new layout.
+"""The alert producer once the database was copied, with alert not on core.
 
-The ``alert`` kind has no core implementation, so the kind gate closes it
-once the copy ledger reports a completed copy, whatever
-``PRECIS_CORE_KINDS`` holds. From then on the old alert tables are frozen:
-a raise, a resolve or an ops push must not write them, must not raise, and
-must still tell someone. Most tests here run without a database (any use
-of the store fails); the last two check the decision on a real one.
+Unless ``alert`` is selected for core content (``PRECIS_CORE_KINDS``; see
+``tests/test_content_alert.py``), the kind gate closes the kind once the
+copy ledger reports a completed copy. From then on the old alert tables are
+frozen: a raise, a resolve or an ops push must not write them, must not
+raise, and must still tell someone. Most tests here run without a database
+(any use of the store fails); the last two check the decision on a real one.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import contextlib
 import gc
 import json
 import logging
+import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -76,10 +77,10 @@ def _clean_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.delenv(alerts.OPS_ALERT_TARGET_ENV, raising=False)
     monkeypatch.delenv(alerts.OPS_SPOOL_DIR_ENV, raising=False)
     monkeypatch.delenv("PRECIS_UPLOAD_STAGING", raising=False)
-    for state in (alerts._LEDGER, alerts._COPIED, alerts._WARNED):
+    for state in (alerts._LEDGER, alerts._LEDGER_BY_ID, alerts._COPIED, alerts._WARNED):
         state.clear()
     yield
-    for state in (alerts._LEDGER, alerts._COPIED, alerts._WARNED):
+    for state in (alerts._LEDGER, alerts._LEDGER_BY_ID, alerts._COPIED, alerts._WARNED):
         state.clear()
 
 
@@ -129,21 +130,36 @@ def test_a_copied_store_does_not_decide_for_a_later_store(
         return id(store) in copied_ids
 
     monkeypatch.setattr(content_api, "is_copied", is_copied)
-    for _ in range(50):
-        first = _NoStore()
-        copied_ids.add(id(first))
-        assert alerts.stood_down(first) is True
-        assert alerts.stood_down(first) is True
-        address = id(first)
-        del first
-        gc.collect()
-        copied_ids.discard(address)
-        second = _NoStore()
-        assert alerts.stood_down(second) is False
-        del second
-        gc.collect()
+    # No collector pass: a store is not in a reference cycle, so its entry
+    # must go the moment it is freed. (The old version called gc.collect()
+    # a hundred times; in a full-suite worker with a 3 GB heap that ran past
+    # the five-minute hang timeout and the worker was killed.)
+    enabled = gc.isenabled()
+    # A full-suite worker's heap: a million live containers made each
+    # collector pass slow; without one the loop stays fast.
+    ballast: list[list[int]] = [[] for _ in range(1_000_000)]
+    started = time.monotonic()
+    gc.disable()
+    try:
+        for _ in range(50):
+            first = _NoStore()
+            copied_ids.add(id(first))
+            assert alerts.stood_down(first) is True
+            assert alerts.stood_down(first) is True
+            address = id(first)
+            del first
+            assert len(alerts._COPIED) == 0
+            copied_ids.discard(address)
+            second = _NoStore()
+            assert alerts.stood_down(second) is False
+            del second
+            assert len(alerts._COPIED) == 0
+    finally:
+        if enabled:
+            gc.enable()
+    assert time.monotonic() - started < 5
+    del ballast
     assert len(asked) == 100
-    assert len(alerts._COPIED) == 0
 
 
 def test_two_live_stores_keep_separate_answers(
@@ -255,6 +271,204 @@ def test_severity_and_resolves_read_the_ledger(
     # A resolved condition that comes back is a first sighting again.
     again = alerts.raise_alert(no_store, source="s", fingerprint="a", title="A")
     assert again == (None, True)
+
+
+def _nursery_pass(store: Any) -> None:
+    """A detector pass as the callers write it: page on a new critical."""
+    _, is_new = alerts.raise_alert(
+        store,
+        source="nursery",
+        fingerprint="dead:w",
+        title="worker dead",
+        severity="critical",
+    )
+    if is_new:
+        alerts.notify_critical_alert(
+            store, "worker dead", "no beat", fingerprint="dead:w"
+        )
+
+
+def test_a_failed_page_is_sent_again_while_the_condition_stands(
+    copied: list[Any],
+    no_store: Any,
+    pages: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The spool share is away on the first pass and back on the second:
+    the standing critical condition pages exactly once, on pass two."""
+    spool = tmp_path / "spool"
+    monkeypatch.setenv(alerts.OPS_SPOOL_DIR_ENV, str(spool))
+    _nursery_pass(no_store)
+    assert len(pages) == 1 and not spool.exists()
+    spool.mkdir()
+    _nursery_pass(no_store)
+    assert len(pages) == 2 and len(list(spool.glob("*.json"))) == 1
+    _nursery_pass(no_store)
+    assert len(pages) == 2 and len(list(spool.glob("*.json"))) == 1
+
+
+def test_a_resolved_condition_takes_its_pending_page_with_it(
+    copied: list[Any],
+    no_store: Any,
+    pages: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(alerts.OPS_SPOOL_DIR_ENV, str(tmp_path / "spool"))
+    _nursery_pass(no_store)
+    alerts.resolve_alert_by_fingerprint(
+        no_store, source="nursery", fingerprint="dead:w"
+    )
+    (tmp_path / "spool").mkdir()
+    _nursery_pass(no_store)  # a new incident: its own first page
+    _nursery_pass(no_store)
+    assert len(pages) == 2 and len(list((tmp_path / "spool").glob("*.json"))) == 1
+
+
+def test_dismiss_and_ack_leave_frozen_rows_alone(
+    copied: list[Any], no_store: Any
+) -> None:
+    """Review B1: copied, alert not selected. The web dismiss route and the
+    ack paths must not reach the frozen old rows (no_store fails on any use)."""
+    until = datetime.now(UTC)
+    assert alerts.resolve_alert(no_store, 5, resolved_by="operator") is False
+    assert alerts.ack_alert(no_store, 5, until=until, acked_by="ops") is False
+    assert alerts.unack_alert(no_store, 5) is False
+
+
+#: A synthetic credential the secret scanner masks.
+CREDENTIAL = "gh" + "p_" + ("aB3dE5fG7hJ9kL1mN3pQ" + "5rS7tU9vW1xY3zA5")
+
+
+def test_a_pending_page_and_its_delivery_are_masked(
+    copied: list[Any],
+    no_store: Any,
+    pages: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review B2: detector output with a credential is masked before the
+    page is kept pending and before it is sent."""
+    spool = tmp_path / "spool"
+    monkeypatch.setenv(alerts.OPS_SPOOL_DIR_ENV, str(spool))
+    detail = f"argv: deploy --token {CREDENTIAL}"
+    _, is_new = alerts.raise_alert(
+        no_store, source="nursery", fingerprint="leak", title="t", severity="critical"
+    )
+    assert is_new
+    alerts.notify_critical_alert(no_store, "worker dead", detail, fingerprint="leak")
+    page = alerts._ledger(no_store)[("nursery", "leak")].page
+    assert page is not None and CREDENTIAL not in json.dumps(page)
+    spool.mkdir()
+    assert alerts.deliver_pending_pages(no_store) == 1
+    (drop,) = list(spool.glob("*.json"))
+    assert CREDENTIAL not in drop.read_text(encoding="utf-8")
+    assert alerts._ledger(no_store)[("nursery", "leak")].page is None
+
+
+def test_a_page_is_retried_without_a_new_sighting_of_its_condition(
+    copied: list[Any],
+    no_store: Any,
+    pages: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review B3 (halt_heal): its escalation marker stops it raising the
+    condition again, so a failed first page must go out on the next raise
+    of any condition on the store."""
+    spool = tmp_path / "spool"
+    monkeypatch.setenv(alerts.OPS_SPOOL_DIR_ENV, str(spool))
+    alerts.raise_alert(
+        no_store, source="halt_heal", fingerprint="k", title="t", severity="critical"
+    )
+    alerts.notify_critical_alert(no_store, "halt heal stuck", fingerprint="k")
+    assert len(pages) == 1 and not spool.exists()
+    spool.mkdir()
+    alerts.raise_alert(no_store, source="nursery", fingerprint="other", title="o")
+    assert len(pages) == 2 and len(list(spool.glob("*.json"))) == 1
+    alerts.raise_alert(no_store, source="nursery", fingerprint="other", title="o")
+    assert len(pages) == 2
+
+
+def test_overlapping_retries_send_a_page_once(
+    copied: list[Any],
+    no_store: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review B3: two threads retry the same pending page; the claim lets
+    one send it, and the other finds nothing to send."""
+    import threading
+
+    monkeypatch.setenv(alerts.OPS_ALERT_TARGET_ENV, "discord/1/2")
+    monkeypatch.setenv(alerts.OPS_SPOOL_DIR_ENV, str(tmp_path / "missing"))
+    alerts.raise_alert(
+        no_store, source="s", fingerprint="f", title="t", severity="critical"
+    )
+    alerts.notify_critical_alert(no_store, "page", fingerprint="f")
+    entered, release = threading.Event(), threading.Event()
+    sent: list[str] = []
+
+    def slow_spool(title: str, body: str, *, target: str, key: str) -> Path:
+        sent.append(key)
+        entered.set()
+        release.wait(timeout=10)
+        return tmp_path / f"{key}.json"
+
+    monkeypatch.setattr(alerts, "spool_ops_message", slow_spool)
+    first = threading.Thread(target=alerts.deliver_pending_pages, args=(no_store,))
+    first.start()
+    assert entered.wait(timeout=10)
+    assert alerts.deliver_pending_pages(no_store) == 0
+    release.set()
+    first.join(timeout=10)
+    assert len(sent) == 1
+    assert alerts.deliver_pending_pages(no_store) == 0
+
+
+def test_each_store_keeps_its_own_ledger(copied: list[Any]) -> None:
+    """Two databases in one process: a raise on A is no sighting on B, and
+    a resolve on A leaves B's entry."""
+    a: Any = _NoStore()
+    b: Any = _NoStore()
+    assert alerts.raise_alert(a, source="s", fingerprint="f", title="T") == (
+        None,
+        True,
+    )
+    assert alerts.raise_alert(b, source="s", fingerprint="f", title="T") == (
+        None,
+        True,
+    )
+    assert alerts.resolve_alert_by_fingerprint(a, source="s", fingerprint="f")
+    assert alerts.open_alert_severity(b, source="s", fingerprint="f") == "warn"
+    assert alerts.resolve_stale_alerts(a, source="s", live_fingerprints=()) == 0
+    assert [r["fingerprint"] for r in alerts.list_open_alerts(b)] == ["f"]
+    assert alerts.list_open_alerts(a) == []
+
+
+def test_the_open_readers_answer_from_the_ledger(
+    copied: list[Any], no_store: Any
+) -> None:
+    alerts.raise_alert(no_store, source="watchdog:embed", fingerprint="x", title="E")
+    alerts.raise_alert(
+        no_store,
+        source="watchdog:fetch",
+        fingerprint="y",
+        title="F",
+        severity="critical",
+    )
+    alerts.raise_alert(no_store, source="disk_check", fingerprint="z", title="D")
+    alerts.raise_alert(no_store, source="disk_check", fingerprint="z", title="D")
+    listed = alerts.list_open_alerts(no_store)
+    assert [r["source"] for r in listed][0] == "watchdog:fetch"
+    disk = next(r for r in listed if r["source"] == "disk_check")
+    assert disk["ref_id"] is None and disk["seen_count"] == 2
+    assert alerts.open_alert_sources(no_store, like="watchdog:%") == [
+        "watchdog:embed",
+        "watchdog:fetch",
+    ]
+    assert alerts.list_open_alerts(no_store, limit=1)[0]["severity"] == "critical"
 
 
 def test_each_push_is_one_spooled_page(
@@ -515,3 +729,72 @@ def test_quiet_resolve_stands_down(copied: list[Any], no_store: Any) -> None:
     """Pre-copy budget and sweeper alerts pass their quiet window on a copied
     database: nothing resolves and the frozen tables are never touched."""
     assert alerts.resolve_quiet_alerts(no_store) == 0
+
+
+@pytest.mark.db
+def test_the_release_page_queues_a_real_message_row_when_not_copied(
+    store: Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Finding 8: no mocked queue. An uncopied database gets a message row
+    for asa_bot and no spool file."""
+    from precis.workers.job_types import plan_dispatch as tick
+
+    monkeypatch.setattr(content_api, "is_copied", lambda s: False)
+    monkeypatch.setenv(alerts.OPS_ALERT_TARGET_ENV, "discord/1/2")
+    monkeypatch.setenv(alerts.OPS_SPOOL_DIR_ENV, str(tmp_path))
+    tick._page_release_hold(
+        store, cast(Any, SimpleNamespace(id=1)), 2, "waiting", "release"
+    )
+    with store.pool.connection() as conn:
+        rows = conn.execute(
+            "SELECT title, meta->>'reason' FROM refs WHERE kind = 'message'"
+        ).fetchall()
+    assert rows == [
+        ("coordinator ask td2 holds release", "release-hold coordinator-ask td2")
+    ]
+    assert list(tmp_path.glob("*.json")) == []
+
+
+@pytest.mark.db
+def test_a_delivery_key_queues_one_message_row(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review B3: a page retried after a lost acknowledgement is queued once."""
+    monkeypatch.setattr(content_api, "is_copied", lambda s: False)
+    monkeypatch.setenv(alerts.OPS_ALERT_TARGET_ENV, "discord/1/2")
+    for _ in range(2):
+        push = alerts.push_ops_message(store, "page", "body", once="incident-1")
+        assert push.outcome == "queued"
+    with store.pool.connection() as conn:
+        rows = conn.execute(
+            "SELECT count(*) FROM refs WHERE kind = 'message' "
+            "AND meta->>'delivery_key' = 'incident-1'"
+        ).fetchone()
+    assert rows == (1,)
+
+
+@pytest.mark.db
+def test_the_open_readers_answer_from_old_rows_when_not_copied(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(content_api, "is_copied", lambda s: False)
+    alerts.raise_alert(store, source="watchdog:embed", fingerprint="x", title="E")
+    alerts.raise_alert(store, source="disk_check", fingerprint="z", title="D")
+    gone, _ = alerts.raise_alert(
+        store, source="watchdog:gone", fingerprint="g", title="G"
+    )
+    assert gone is not None and alerts.resolve_alert(store, gone)
+    assert alerts.open_alert_sources(store, like="watchdog:%") == ["watchdog:embed"]
+    assert {r["source"] for r in alerts.list_open_alerts(store)} == {
+        "watchdog:embed",
+        "disk_check",
+    }
+    alerts.raise_alert(
+        store,
+        source="nursery",
+        fingerprint="backlog",
+        title="B",
+        extra_meta={"total": 297},
+    )
+    totals = {r["source"]: r["total"] for r in alerts.list_open_alerts(store)}
+    assert totals == {"watchdog:embed": None, "disk_check": None, "nursery": 297}

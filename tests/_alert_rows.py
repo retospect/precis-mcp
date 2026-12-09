@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING, Any
 from precis import alerts
 
 if TYPE_CHECKING:
+    import psycopg
+
     from precis.store import Store
 
 
@@ -49,3 +51,15 @@ def raise_alert_row(
             "(alerts.stood_down); this test needs the legacy alert tables"
         )
     return alert_id, is_new
+
+
+def state_stamps(connection: psycopg.Connection[Any], record: int) -> dict[str, Any]:
+    """A core record's state keys and the time each was last changed.
+
+    Content reads state values only; a throttled sighting must not move
+    the time either, which only this read shows.
+    """
+    rows = connection.execute(
+        "SELECT key, updated_at FROM core.state WHERE record = %s", (record,)
+    ).fetchall()
+    return dict(rows)

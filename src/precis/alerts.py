@@ -52,6 +52,15 @@ set for the agent-facing ``get(kind='alert', id='<source>/<fingerprint>')``.
 Alerts are intentionally NOT embedded: the body lives in ``refs.title``
 + ``meta`` and no ``card_combined`` chunk is minted, so the embed /
 chunk_keywords workers skip them and they never reach semantic search.
+
+**Three layouts.** When ``alert`` is selected for core content
+(``PRECIS_CORE_KINDS``, :func:`on_core`) every function here reads and
+writes alert records through Content as the system actor; the record layout
+and its deduplication name are declared in :mod:`precis.content.alert`.
+Otherwise a copied database stands the producer down (:func:`stood_down`,
+an in-process ledger and logs), and an uncopied one uses the old tables.
+The ops message queue writes the ``message`` kind, which has no core
+layout yet, so it follows the copy ledger whatever the kind switch says.
 """
 
 from __future__ import annotations
@@ -60,14 +69,21 @@ import hashlib
 import json
 import logging
 import os
+import re
 import threading
 import time
 import weakref
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
+
+import psycopg
 
 from precis import alert_ids
 from precis.errors import BadInput
@@ -76,6 +92,9 @@ from precis.store import Store
 from precis.store.types import Tag
 from precis.utils.db_retry import retry_locked
 from precis.utils.secret_scan import mask_secrets, mask_secrets_deep
+
+if TYPE_CHECKING:
+    from mcp_dispatch_pg import Content, Record
 
 log = logging.getLogger(__name__)
 
@@ -127,11 +146,47 @@ def _norm_severity(sev: str) -> str:
 # warning (throttled like the old dedup write) and returns no id, a resolve
 # drops the entry, and an ops push goes to the database-free spool when one
 # is configured. Nothing writes the database.
+#
+# The ledger belongs to the store (one database), as the copy answer does:
+# a raise against one database never makes another's first sighting a
+# repeat, and a resolve on one never drops another's entry. It is still
+# per process: two workers on one copied database each keep their own, so
+# each logs and pages a new critical condition once.
 
-#: ``(source, fingerprint)`` -> ``(severity, title, detail, logged_at)``,
-#: ``logged_at`` on the :func:`time.monotonic` clock.
-_LEDGER: dict[tuple[str, str], tuple[str, str, str, float]] = {}
+
+@dataclass
+class _Sighting:
+    """One open condition in a store's ledger."""
+
+    severity: str
+    title: str
+    detail: str
+    #: Last warning line, on the :func:`time.monotonic` clock.
+    logged_at: float
+    first_seen: datetime
+    last_seen: datetime
+    count: int = 1
+    #: A page not yet delivered (see :func:`notify_critical_alert`).
+    page: dict[str, str] | None = None
+
+
+#: store -> ``(source, fingerprint)`` -> sighting, held weakly like
+#: :data:`_COPIED`.
+_LEDGER: weakref.WeakKeyDictionary[Any, dict[tuple[str, str], _Sighting]] = (
+    weakref.WeakKeyDictionary()
+)
+#: The same for stores without weak references, by ``id``.
+_LEDGER_BY_ID: dict[int, dict[tuple[str, str], _Sighting]] = {}
 _LEDGER_LOCK = threading.Lock()
+
+
+def _ledger(store: Any) -> dict[tuple[str, str], _Sighting]:
+    """The store's ledger; call with :data:`_LEDGER_LOCK` held."""
+    try:
+        return _LEDGER.setdefault(store, {})
+    except TypeError:
+        return _LEDGER_BY_ID.setdefault(id(store), {})
+
 
 #: store -> ``(copied, read_at)``, held weakly: a store's answer dies with
 #: it, so a later store (another database) is never read through an old
@@ -217,22 +272,35 @@ def stood_down_on(conn: Any, *, unreadable: bool = True) -> bool:
 
 
 def _ledger_raise(
-    source: str, fingerprint: str, title: str, detail: str, severity: str
+    store: Any, source: str, fingerprint: str, title: str, detail: str, severity: str
 ) -> tuple[int | None, bool]:
     """Stood-down :func:`raise_alert`: log, remember, never raise.
 
-    ``is_new`` is the first sighting in this process; the id is ``None``
-    because no row exists, so a caller that needs a row must check it.
+    ``is_new`` is the first sighting for this store in this process; the
+    id is ``None`` because no row exists, so a caller that needs a row must
+    check it.
     """
     key = (source, fingerprint)
     now = time.monotonic()
+    at = datetime.now(UTC)
     with _LEDGER_LOCK:
-        prior = _LEDGER.get(key)
-        changed = prior is None or prior[:3] != (severity, title, detail)
-        stale = prior is not None and now - prior[3] >= _throttle_seconds()
+        ledger = _ledger(store)
+        prior = ledger.get(key)
+        changed = prior is None or (prior.severity, prior.title, prior.detail) != (
+            severity,
+            title,
+            detail,
+        )
+        stale = prior is not None and now - prior.logged_at >= _throttle_seconds()
         write = changed or stale
-        logged = now if write or prior is None else prior[3]
-        _LEDGER[key] = (severity, title, detail, logged)
+        if prior is None:
+            ledger[key] = _Sighting(severity, title, detail, now, at, at)
+        else:
+            prior.severity, prior.title, prior.detail = severity, title, detail
+            prior.last_seen = at
+            prior.count += 1
+            if write:
+                prior.logged_at = now
     if write:
         log.warning(
             "alert %s/%s [%s] %s%s (alert tables frozen after the copy: logged only)",
@@ -245,16 +313,546 @@ def _ledger_raise(
     return None, prior is None
 
 
-def _ledger_resolve(source: str, live: set[str]) -> int:
-    """Drop ledger entries of ``source`` whose fingerprint is not in
-    ``live``; returns how many were dropped."""
+def _ledger_resolve(store: Any, source: str, live: set[str]) -> int:
+    """Drop the store's ledger entries of ``source`` whose fingerprint is
+    not in ``live``; returns how many were dropped."""
     with _LEDGER_LOCK:
-        gone = [k for k in _LEDGER if k[0] == source and k[1] not in live]
+        ledger = _ledger(store)
+        gone = [k for k in ledger if k[0] == source and k[1] not in live]
         for k in gone:
-            del _LEDGER[k]
+            del ledger[k]
     for src, fp in gone:
         log.info("alert %s/%s resolved (logged only)", src, fp)
     return len(gone)
+
+
+# ── on core: alert records through Content ─────────────────────────
+#
+# Selected by ``PRECIS_CORE_KINDS``. The layout (data, tags, state and the
+# deduplication name) is declared in :mod:`precis.content.alert`. Every
+# write runs as the system actor in one borrowed transaction, without an
+# embedder: alerts are not embedded, and a health pass must not wait on the
+# embedding service. Copied open alerts carry no name; the first raise or
+# resolve of their condition finds them by tag and data instead, and a
+# raise gives them the name.
+
+#: Core actor of every alert write, as for system-written memories.
+SYSTEM_ACTOR = "system"
+
+
+def on_core() -> bool:
+    """Whether ``alert`` is selected for core content (``PRECIS_CORE_KINDS``).
+
+    Boot refuses an unknown kind in the switch; here such a value reads as
+    not selected, so a malformed environment cannot sink a raise.
+    """
+    from precis.content import core_kinds
+
+    try:
+        return "alert" in core_kinds()
+    except ValueError:
+        return False
+
+
+@contextmanager
+def _core(store: Any) -> Iterator[Content]:
+    """One transaction on core content as :data:`SYSTEM_ACTOR`."""
+    from mcp_dispatch_pg import Content
+
+    with store.pool.connection() as connection, connection.transaction():
+        yield Content(connection, actor=SYSTEM_ACTOR)
+
+
+def _type() -> str:
+    from precis.content.alert import AlertHandler
+
+    return AlertHandler.type
+
+
+def _name_value(source: str, fingerprint: str) -> str:
+    return f"{source}/{fingerprint}"
+
+
+def _data(row: Record) -> dict[str, Any]:
+    return dict(row.data) if isinstance(row.data, dict) else {}
+
+
+def _is_open(row: Record) -> bool:
+    return row.retired_at is None and STATE_OPEN in row.tags
+
+
+def _detail(row: Record) -> str:
+    """The text; a copied alert still keeps its detail in data."""
+    if row.text is not None:
+        return row.text
+    return str(_data(row).get("detail") or "")
+
+
+def _time(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        at = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return at if at.tzinfo is not None else at.replace(tzinfo=UTC)
+
+
+def _seen(row: Record) -> tuple[int, datetime]:
+    """Sightings and the last written one; a copied alert's come from data."""
+    from precis.content.alert import SEEN
+
+    seen = row.state.get(SEEN)
+    if isinstance(seen, dict):
+        count, at = seen.get("count"), _time(seen.get("at"))
+        if isinstance(count, int) and at is not None:
+            return count, at
+    count = _data(row).get("seen_count")
+    return (
+        count if isinstance(count, int) else 1,
+        row.edited_at or row.created_at,
+    )
+
+
+def _last_seen(row: Record) -> datetime:
+    """The newest of the last written sighting and the last edit."""
+    _, at = _seen(row)
+    return max(at, row.edited_at or row.created_at)
+
+
+def _seen_since(cutoff: datetime, row: Record) -> bool:
+    return _last_seen(row) >= cutoff
+
+
+def _acked_until(row: Record) -> datetime | None:
+    from precis.content.alert import ACKED
+
+    acked = row.state.get(ACKED)
+    if isinstance(acked, dict):
+        return _time(acked.get("until"))
+    return _time(_data(row).get("acked_until"))
+
+
+def _resolved_at(row: Record) -> datetime | None:
+    from precis.content.alert import RESOLVED
+
+    resolved = row.state.get(RESOLVED)
+    if isinstance(resolved, dict):
+        return _time(resolved.get("at"))
+    return _time(_data(row).get("resolved_at"))
+
+
+def _all(content: Content, **filters: Any) -> list[Record]:
+    """Every alert matching ``filters``, paged through Content."""
+    rows: list[Record] = []
+    while True:
+        page = content.find(types=_type(), limit=1000, offset=len(rows), **filters)
+        assert isinstance(page, list)
+        rows.extend(page)
+        if len(page) < 1000:
+            return rows
+
+
+def _of(rows: Iterable[Record], source: str, fingerprint: str) -> list[Record]:
+    return [
+        row
+        for row in rows
+        if _data(row).get("alert_source") == source
+        and _data(row).get("fingerprint") == fingerprint
+    ]
+
+
+def _named(content: Content, source: str, fingerprint: str) -> Record | None:
+    """The record holding the condition's name, open or not."""
+    from precis.content.alert import NAME_SCHEME
+
+    handle = f"{NAME_SCHEME}:{_name_value(source, fingerprint)}"
+    rows = content.get(handle, follow=False)
+    return rows[0] if rows and rows[0].type == _type() else None
+
+
+def _open_core(content: Content, source: str, fingerprint: str) -> Record | None:
+    """The condition's open alert: the name's holder, else a copied one."""
+    named = _named(content, source, fingerprint)
+    if named is not None and _is_open(named):
+        return named
+    rows = _of(
+        _all(content, tags=[STATE_OPEN, f"alert-source:{source}"]),
+        source,
+        fingerprint,
+    )
+    return max(rows, key=lambda row: row.created_at) if rows else None
+
+
+def _release_name(content: Content, row: Record) -> None:
+    """Take the condition's name off ``row`` if it holds it."""
+    from precis.content.alert import NAME_SCHEME
+
+    data = _data(row)
+    source, fingerprint = data.get("alert_source"), data.get("fingerprint")
+    if not isinstance(source, str) or not isinstance(fingerprint, str):
+        return
+    named = _named(content, source, fingerprint)
+    if named is not None and named.id == row.id:
+        content.name(row.id, NAME_SCHEME, _name_value(source, fingerprint), remove=True)
+
+
+def _locked(content: Content, alert_id: int) -> Record | None:
+    """Lock an alert record for the transaction and read it afresh.
+
+    Every lifecycle change and every refresh of an open alert takes this
+    lock first, so a decision read before it is checked again after it.
+    """
+    content.lock([alert_id], wait=True)
+    rows = content.get(alert_id, follow=False)
+    return rows[0] if rows and rows[0].type == _type() else None
+
+
+def _flip_core(
+    content: Content,
+    row: Record,
+    *,
+    resolved_by: str = "",
+    unless: Callable[[Record], bool] | None = None,
+) -> bool:
+    """Resolve one open alert: the tag, the resolution state and the name.
+
+    Locks the record and reads it again first; returns False when it is no
+    longer open or ``unless`` holds for the fresh record (a sighting that
+    landed after the caller's scan).
+    """
+    from precis.content.alert import RESOLVED
+
+    fresh = _locked(content, row.id)
+    if fresh is None or not _is_open(fresh) or (unless is not None and unless(fresh)):
+        return False
+    row = fresh
+    content.tag(row.id, add=[STATE_RESOLVED], remove=[STATE_OPEN])
+    content.state(
+        row.id, RESOLVED, {"at": datetime.now(UTC).isoformat(), "by": resolved_by}
+    )
+    _release_name(content, row)
+    return True
+
+
+def resolve_core(content: Content, alert_id: int, *, resolved_by: str = "") -> bool:
+    """Resolve an open alert in the caller's Content transaction (the agent
+    tag door and the producer share this). False when it is not open."""
+    rows = content.get(alert_id, follow=False)
+    if not rows or rows[0].type != _type():
+        return False
+    return _flip_core(content, rows[0], resolved_by=resolved_by)
+
+
+def ack_core(
+    content: Content, alert_id: int, *, until: datetime, acked_by: str
+) -> bool:
+    """:func:`ack_alert` in the caller's Content transaction."""
+    return _ack_core(content, alert_id, until=until, acked_by=acked_by)
+
+
+def reopen_core(content: Content, alert_id: int) -> bool:
+    """Reopen a resolved alert in the caller's Content transaction."""
+    return _reopen_core(content, alert_id)
+
+
+def _ack_core(
+    content: Content, alert_id: int, *, until: datetime, acked_by: str
+) -> bool:
+    """Silence one open alert until ``until`` (in the past: unsilence)."""
+    from precis.content.alert import ACKED
+
+    fresh = _locked(content, alert_id)
+    if fresh is None or not _is_open(fresh):
+        return False
+    content.state(
+        alert_id, ACKED, {"until": until.astimezone(UTC).isoformat(), "by": acked_by}
+    )
+    return True
+
+
+def _reopen_core(content: Content, alert_id: int) -> bool:
+    """Reopen a resolved alert and give it its condition's name back.
+
+    Refused (BadInput) when another open alert holds the condition: the
+    condition came back as that alert after this one was resolved. Returns
+    False when the record is not a resolved alert.
+    """
+    from precis.content.alert import NAME_SCHEME, RESOLVED
+
+    fresh = _locked(content, alert_id)
+    if fresh is None or fresh.retired_at is not None or _is_open(fresh):
+        return False
+    data = _data(fresh)
+    source, fingerprint = data.get("alert_source"), data.get("fingerprint")
+    if isinstance(source, str) and isinstance(fingerprint, str):
+        live = _open_core(content, source, fingerprint)
+        if live is not None and live.id != fresh.id:
+            raise BadInput(
+                f"cannot reopen alert al{fresh.id}: the condition was re-raised "
+                f"as al{live.id}, which is open now",
+                next=f"triage the live alert instead: "
+                f'get {{"path": "alert/get", "id": "al{live.id}"}}',
+            )
+        holder = _named(content, source, fingerprint)
+        value = _name_value(source, fingerprint)
+        if holder is not None and holder.id != fresh.id:
+            content.name(holder.id, NAME_SCHEME, value, remove=True)
+        if holder is None or holder.id != fresh.id:
+            content.name(fresh.id, NAME_SCHEME, value)
+    content.tag(fresh.id, add=[STATE_OPEN], remove=[STATE_RESOLVED])
+    content.state(fresh.id, RESOLVED, None)
+    return True
+
+
+def _link_subject(content: Content, alert_id: int, subject_ref_id: int) -> None:
+    """Best-effort ``related-to`` edge to the subject (as the old path)."""
+    try:
+        if any(
+            subject_ref_id in (link.src, link.dst)
+            for link in content.links(alert_id, types="related-to")
+        ):
+            return
+        content.link(alert_id, "related-to", subject_ref_id)
+    except (psycopg.Error, PermissionError, ValueError):
+        # Content rolled its own savepoint back; the raise stands.
+        log.warning(
+            "raise_alert: subject link %s -> %s failed",
+            alert_id,
+            subject_ref_id,
+            exc_info=True,
+        )
+
+
+def _refresh_core(
+    content: Content,
+    row: Record,
+    *,
+    title: str,
+    detail: str,
+    severity: str,
+    wanted: dict[str, Any],
+) -> None:
+    """A repeat sighting: :func:`raise_alert`'s throttle, on core.
+
+    A change of title, detail, severity or stored data edits the record; a
+    sighting alone only moves its state, so the record's hash stays.
+    """
+    from precis.content.alert import SEEN
+
+    count, at = _seen(row)
+    now = datetime.now(UTC)
+    data = _data(row)
+    changes: dict[str, Any] = {}
+    if title != row.title:
+        changes["title"] = title
+    if (row.text or "") != detail or "detail" in data:
+        changes["text"] = detail or None
+    patch = {key: value for key, value in wanted.items() if data.get(key) != value}
+    if "detail" in data:
+        # A copied alert's detail moves into the text with its first edit.
+        patch["detail"] = None
+    changed = (
+        title != row.title or detail != _detail(row) or severity != data.get("severity")
+    )
+    stale = now - at >= timedelta(seconds=_throttle_seconds())
+    if not (changed or count <= 1 or stale):
+        return
+    if changes or patch:
+        if patch:
+            changes["data"] = patch
+        content.edit(row.id, **changes)
+    if f"severity:{severity}" not in row.tags:
+        content.tag(
+            row.id,
+            add=[f"severity:{severity}"],
+            remove=[f"severity:{sev}" for sev in SEVERITIES if sev != severity],
+        )
+    content.state(row.id, SEEN, {"count": count + 1, "at": now.isoformat()})
+
+
+def _raise_core(
+    store: Any,
+    *,
+    source: str,
+    fingerprint: str,
+    title: str,
+    detail: str,
+    severity: str,
+    wanted: dict[str, Any],
+    subject_ref_id: int | None,
+) -> tuple[int, bool]:
+    """:func:`raise_alert` on core. Deduplicates on the condition's name.
+
+    The name is unique, so a concurrent raise of the same condition fails
+    to create a second record; it reads the name again and refreshes the
+    winner. A name left on a closed alert (resolved or retired through the
+    agent doors) is taken over under that record's lock, so a concurrent
+    raise waits and then finds the new alert.
+    """
+    from precis.content.alert import NAME_SCHEME, SEEN
+
+    value = _name_value(source, fingerprint)
+    with _core(store) as content:
+        for _ in range(3):
+            holder = _named(content, source, fingerprint)
+            if holder is not None and not _is_open(holder):
+                content.lock([holder.id], wait=True)
+                again = _named(content, source, fingerprint)
+                if again is None or again.id != holder.id:
+                    continue
+                content.name(holder.id, NAME_SCHEME, value, remove=True)
+                holder = None
+            if holder is None:
+                copied = _open_core(content, source, fingerprint)
+                if copied is not None:
+                    try:
+                        content.name(copied.id, NAME_SCHEME, value)
+                    except psycopg.Error:
+                        continue
+                    holder = copied
+            if holder is not None:
+                # Under the record's lock, as a resolve takes it: a resolve
+                # that won the race leaves the record closed, and this
+                # raise goes round again for a new alert.
+                fresh = _locked(content, holder.id)
+                if fresh is None or not _is_open(fresh):
+                    continue
+                _refresh_core(
+                    content,
+                    fresh,
+                    title=title,
+                    detail=detail,
+                    severity=severity,
+                    wanted=wanted,
+                )
+                if subject_ref_id is not None:
+                    _link_subject(content, fresh.id, subject_ref_id)
+                return fresh.id, False
+            try:
+                row = content.put(
+                    _type(),
+                    title=title,
+                    text=detail or None,
+                    data={"alert_source": source, "fingerprint": fingerprint} | wanted,
+                    tags=[
+                        STATE_OPEN,
+                        f"alert-source:{source}",
+                        f"severity:{severity}",
+                    ],
+                    names=[(NAME_SCHEME, value)],
+                )
+            except psycopg.Error:
+                if _named(content, source, fingerprint) is None:
+                    raise
+                continue  # a concurrent raise created it first
+            content.state(
+                row.id, SEEN, {"count": 1, "at": datetime.now(UTC).isoformat()}
+            )
+            if subject_ref_id is not None:
+                _link_subject(content, row.id, subject_ref_id)
+            return row.id, True
+    raise RuntimeError(f"raise_alert: {source}/{fingerprint} kept changing hands")
+
+
+def _like(fingerprint: str, like: str) -> bool:
+    """SQL ``LIKE`` over a name, as the old queries matched it."""
+    pattern = "".join(
+        ".*" if char == "%" else "." if char == "_" else re.escape(char)
+        for char in like
+    )
+    return re.fullmatch(pattern, fingerprint, re.DOTALL) is not None
+
+
+def _total(value: Any) -> int | None:
+    """A caller's ``extra_meta`` ``total`` (a count before ``LIMIT``), as int."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().lstrip("-").isdigit():
+        return int(value)
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return None
+
+
+def _row_dict(row: Record) -> dict[str, Any]:
+    data = _data(row)
+    count, at = _seen(row)
+    subject = data.get("subject_ref_id")
+    return {
+        "ref_id": row.id,
+        "title": row.title,
+        "source": data.get("alert_source"),
+        "fingerprint": data.get("fingerprint"),
+        "severity": data.get("severity"),
+        "detail": _detail(row),
+        "subject_ref_id": int(subject) if isinstance(subject, int) else None,
+        "total": _total(data.get("total")),
+        "seen_count": count,
+        "created_at": row.created_at,
+        "updated_at": max(at, row.edited_at or row.created_at),
+    }
+
+
+def open_core(content: Content, *, include_acked: bool = False) -> list[dict[str, Any]]:
+    """:func:`list_open_alerts` rows read through ``content`` (the agent
+    door shares this with the producer)."""
+    now = datetime.now(UTC)
+    out = []
+    for row in _all(content, tags=[STATE_OPEN]):
+        acked = _acked_until(row)
+        live_ack = acked is not None and acked > now
+        if live_ack and not include_acked:
+            continue
+        out.append(
+            _row_dict(row)
+            | {"acked_until": acked.isoformat() if live_ack and acked else None}
+        )
+    return _ranked(out)
+
+
+def _history_core(store: Any, *, source: str, fingerprint: str) -> dict[str, Any]:
+    with _core(store) as content:
+        return history_core(content, source=source, fingerprint=fingerprint)
+
+
+def history_core(content: Content, *, source: str, fingerprint: str) -> dict[str, Any]:
+    """:func:`alert_history` over every alert record of the condition."""
+    rows = _of(
+        _all(content, tags=[f"alert-source:{source}"], retired=True),
+        source,
+        fingerprint,
+    )
+    live = _open_core(content, source, fingerprint)
+    seen = [_row_dict(row)["updated_at"] for row in rows]
+    closes = [at for at in map(_resolved_at, rows) if at is not None]
+    out: dict[str, Any] = {
+        "source": source,
+        "fingerprint": fingerprint,
+        "state": "open" if live else ("resolved" if rows else "never"),
+        "recurrence": len(rows),
+        "first_seen": min((row.created_at for row in rows), default=None),
+        "last_seen": max(seen, default=None),
+        "last_resolved_at": max(closes, default=None),
+        "open": None,
+    }
+    if live:
+        entry = _row_dict(live)
+        out["open"] = {
+            key: entry[key]
+            for key in (
+                "ref_id",
+                "title",
+                "severity",
+                "seen_count",
+                "detail",
+                "created_at",
+                "updated_at",
+            )
+        }
+    return out
 
 
 def _ensure_subject_link(
@@ -383,8 +981,32 @@ def raise_alert(
             source,
             fingerprint,
         )
+    if on_core():
+        wanted: dict[str, Any] = {"severity": severity}
+        if rule_id is not None:
+            wanted["rule_id"] = rule_id
+        if subject_ref_id is not None:
+            wanted["subject_ref_id"] = int(subject_ref_id)
+        wanted.update(extra_meta or {})
+        core_id, is_new = retry_locked(
+            lambda: _raise_core(
+                store,
+                source=source,
+                fingerprint=fingerprint,
+                title=title,
+                detail=detail,
+                severity=severity,
+                wanted=wanted,
+                subject_ref_id=None if subject_ref_id is None else int(subject_ref_id),
+            ),
+            label=f"raise_alert source={source}",
+        )
+        return _sighted(store, "core", source, fingerprint, core_id, is_new)
     if stood_down(store):
-        return _ledger_raise(source, fingerprint, title, detail, severity)
+        ledger_id, is_new = _ledger_raise(
+            store, source, fingerprint, title, detail, severity
+        )
+        return _sighted(store, "ledger", source, fingerprint, ledger_id, is_new)
 
     def _do() -> tuple[int, bool]:
         with store.tx() as conn:
@@ -514,7 +1136,8 @@ def raise_alert(
                 _ensure_subject_link(store, conn, int(ref.id), int(subject_ref_id))
             return int(ref.id), True
 
-    return retry_locked(_do, label=f"raise_alert source={source}")
+    old_id, is_new = retry_locked(_do, label=f"raise_alert source={source}")
+    return _sighted(store, "legacy", source, fingerprint, old_id, is_new)
 
 
 def open_alert_severity(store: Store, *, source: str, fingerprint: str) -> str | None:
@@ -529,10 +1152,14 @@ def open_alert_severity(store: Store, *, source: str, fingerprint: str) -> str |
     rather than inserting a fresh one, so ``is_new`` alone can't signal
     it) reads it here first. Stood down, it reads this process's ledger.
     """
+    if on_core():
+        with _core(store) as content:
+            found = _open_core(content, source, fingerprint)
+            return None if found is None else _data(found).get("severity")
     if stood_down(store):
         with _LEDGER_LOCK:
-            entry = _LEDGER.get((source, fingerprint))
-        return entry[0] if entry is not None else None
+            entry = _ledger(store).get((source, fingerprint))
+        return entry.severity if entry is not None else None
     with store.tx() as conn:
         row = conn.execute(
             """
@@ -573,9 +1200,15 @@ def resolve_alert_by_fingerprint(
     same flip as :func:`resolve_alert`. Stood down, it drops the ledger
     entry and writes nothing.
     """
+    if on_core():
+        with _core(store) as content:
+            found = _open_core(content, source, fingerprint)
+            if found is None:
+                return False
+            return _flip_core(content, found, resolved_by=resolved_by)
     if stood_down(store):
         with _LEDGER_LOCK:
-            had = _LEDGER.pop((source, fingerprint), None) is not None
+            had = _ledger(store).pop((source, fingerprint), None) is not None
         if had:
             log.info("alert %s/%s resolved (logged only)", source, fingerprint)
         return had
@@ -724,8 +1357,17 @@ def resolve_stale_alerts(
     the tag. Stood down, it drops this process's ledger entries instead.
     """
     live = set(live_fingerprints)
+    if on_core():
+        with _core(store) as content:
+            stale = [
+                row
+                for row in _all(content, tags=[STATE_OPEN, f"alert-source:{source}"])
+                if _data(row).get("alert_source") == source
+                and _data(row).get("fingerprint") not in live
+            ]
+            return sum(_flip_core(content, row) for row in stale)
     if stood_down(store):
-        return _ledger_resolve(source, live)
+        return _ledger_resolve(store, source, live)
     resolved = 0
     with store.tx() as conn:
         # Rolling-deploy transition shim (same as raise_alert's dedup
@@ -793,6 +1435,41 @@ def resolve_quiet_alerts(
     Stood down (:func:`stood_down`) it resolves nothing: the alert tables
     are frozen, and a pre-copy open alert would only fail the UPDATE.
     """
+    if on_core():
+        resolved = 0
+        with _core(store) as content:
+            for source, like, quiet_s in windows:
+                cutoff = datetime.now(UTC) - timedelta(seconds=quiet_s)
+                for row in _all(content, tags=[STATE_OPEN, f"alert-source:{source}"]):
+                    fp = _data(row).get("fingerprint")
+                    last = _last_seen(row)
+                    if (
+                        _data(row).get("alert_source") != source
+                        or not isinstance(fp, str)
+                        or not _like(fp, like)
+                        or last >= cutoff
+                    ):
+                        continue
+                    # A detector may have sighted it since the scan: the
+                    # flip checks the cutoff again under the record's lock.
+                    if not _flip_core(
+                        content,
+                        row,
+                        resolved_by=QUIET_RESOLVED_BY,
+                        unless=partial(_seen_since, cutoff),
+                    ):
+                        continue
+                    log.info(
+                        "alerts: auto-resolved quiet alert %s/%s (id=%s): no re-fire "
+                        "since %sZ (window %ds)",
+                        source,
+                        fp,
+                        row.id,
+                        last.astimezone(UTC).strftime("%Y-%m-%dT%H:%M"),
+                        quiet_s,
+                    )
+                    resolved += 1
+        return resolved
     if stood_down(store):
         return 0
     resolved = 0
@@ -851,6 +1528,14 @@ def resolve_alert(store: Store, ref_id: int, *, resolved_by: str = "") -> bool:
     covers the benign race of dismissing an alert a detector pass just
     auto-resolved.
     """
+    if on_core():
+        with _core(store) as content:
+            rows = content.get(ref_id, follow=False)
+            if not rows or rows[0].type != _type() or not _is_open(rows[0]):
+                return False
+            return _flip_core(content, rows[0], resolved_by=resolved_by)
+    if stood_down(store):
+        return False
     with store.tx() as conn:
         row = conn.execute(
             """
@@ -889,6 +1574,12 @@ def ack_alert(
     """
     if until.tzinfo is None:
         raise ValueError("ack_alert: until must be timezone-aware (UTC)")
+    if on_core():
+        with _core(store) as content:
+            return _ack_core(content, ref_id, until=until, acked_by=acked_by)
+    if stood_down(store):
+        # Old rows are frozen after the copy; the ledger has no rows to ack.
+        return False
     with store.tx() as conn:
         row = conn.execute(
             """
@@ -927,9 +1618,44 @@ def list_open_alerts(
     Acknowledged alerts (``meta.acked_until`` in the future) are skipped
     unless ``include_acked``; each row carries ``acked_until`` (or ``None``).
 
+    Row contract, on every layout: ``ref_id``, ``title``, ``source``,
+    ``fingerprint``, ``severity``, ``detail``, ``subject_ref_id``,
+    ``seen_count``, ``created_at``, ``updated_at``, ``acked_until`` and
+    ``total`` — the ``total`` a caller passed in ``extra_meta`` (a
+    detector's true count before its ``LIMIT``) as an int, else ``None``
+    (always ``None`` from the stood-down ledger, which keeps no
+    ``extra_meta``).
+
     Shared read used by the ``/alerts`` web tab (and available to any
-    operator preamble). Pure SQL — no embedder, no handler.
+    operator preamble). Answered by the layout that took the raises: the
+    core kind when selected, this process's ledger while stood down (no
+    ``ref_id``; acks need a row, so none), else the old rows.
     """
+    if on_core():
+        with _core(store) as content:
+            return open_core(content, include_acked=include_acked)[:limit]
+    if stood_down(store):
+        with _LEDGER_LOCK:
+            entries = list(_ledger(store).items())
+        return _ranked(
+            [
+                {
+                    "ref_id": None,
+                    "title": seen.title,
+                    "source": source,
+                    "fingerprint": fingerprint,
+                    "severity": seen.severity,
+                    "detail": seen.detail,
+                    "subject_ref_id": None,
+                    "seen_count": seen.count,
+                    "created_at": seen.first_seen,
+                    "updated_at": seen.last_seen,
+                    "acked_until": None,
+                    "total": None,
+                }
+                for (source, fingerprint), seen in entries
+            ]
+        )[:limit]
     with store.pool.connection() as conn:
         rows = conn.execute(
             """
@@ -944,7 +1670,8 @@ def list_open_alerts(
                    COALESCE((r.meta->>'seen_count')::int, 1) AS seen_count,
                    r.created_at,
                    r.updated_at,
-                   CASE WHEN {acked} THEN r.meta->>'acked_until' END
+                   CASE WHEN {acked} THEN r.meta->>'acked_until' END,
+                   r.meta->>'total'
               FROM refs r
               JOIN ref_tags rt ON rt.ref_id = r.ref_id
               JOIN tags t ON t.tag_id = rt.tag_id
@@ -978,9 +1705,41 @@ def list_open_alerts(
             "created_at": r[8],
             "updated_at": r[9],
             "acked_until": r[10],
+            "total": _total(r[11]),
         }
         for r in rows
     ]
+
+
+def _ranked(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The old ``ORDER BY``: critical, warn, the rest; then newest first."""
+    rank = {"critical": 0, "warn": 1}
+    rows.sort(key=lambda r: r["updated_at"], reverse=True)
+    rows.sort(key=lambda r: rank.get(r["severity"], 2))
+    return rows
+
+
+def open_alert_sources(store: Store, *, like: str = "%") -> list[str]:
+    """Sources with an open alert whose name matches SQL ``like``, sorted.
+
+    E.g. ``like="watchdog:%"``. Answered by the same layout as
+    :func:`list_open_alerts`; acknowledged alerts count as open.
+    """
+    if on_core():
+        with _core(store) as content:
+            sources = {
+                _data(row).get("alert_source")
+                for row in _all(content, tags=[STATE_OPEN])
+            }
+    elif stood_down(store):
+        with _LEDGER_LOCK:
+            sources = {source for source, _ in _ledger(store)}
+    else:
+        sources = {
+            row["source"]
+            for row in list_open_alerts(store, limit=1_000_000, include_acked=True)
+        }
+    return sorted(s for s in sources if isinstance(s, str) and _like(s, like))
 
 
 def alert_history(store: Store, *, source: str, fingerprint: str) -> dict[str, Any]:
@@ -996,6 +1755,8 @@ def alert_history(store: Store, *, source: str, fingerprint: str) -> dict[str, A
     sharing the id (open + resolved + retired); ``first_seen`` /
     ``last_seen`` span them; ``last_resolved_at`` is the newest close.
     """
+    if on_core():
+        return _history_core(store, source=source, fingerprint=fingerprint)
     with store.pool.connection() as conn:
         agg = conn.execute(
             """
@@ -1100,83 +1861,161 @@ def _ops_post_body(body: str, *, now: datetime | None = None) -> str:
     return f"{OPS_POST_DIVIDER}\n<t:{epoch}:f>\n\n{body}"
 
 
-def queue_ops_message(
-    store: Store,
+@dataclass(frozen=True)
+class OpsPush:
+    """What :func:`queue_ops_message` did with one page.
+
+    ``outcome`` is ``queued`` (a message row for asa_bot), ``spooled`` (a
+    file on the ops spool), ``dropped`` (nowhere to put it), ``failed``
+    (the spool write failed) or ``dark`` (no target configured). Truthy
+    only when the page was written somewhere; ``why`` says why it was not
+    queued.
+    """
+
+    outcome: str
+    why: str = ""
+
+    def __bool__(self) -> bool:
+        return self.outcome in ("queued", "spooled")
+
+
+def _page_key(reason: str, title: str, body: str) -> str:
+    # The reason alone names a fingerprint but not its source, so two
+    # sources sharing a fingerprint would overwrite each other's drop
+    # before the drain. Keying on the whole page keeps distinct pages
+    # apart; only an identical page repeated before the drain collapses.
+    page = "\0".join((reason, title, body))
+    return "ops-" + hashlib.sha256(page.encode()).hexdigest()[:16]
+
+
+def push_ops_message(
+    store: Store | None,
     title: str,
     body: str,
     *,
     reason: str = "",
     raise_on_error: bool = False,
+    key: str | None = None,
+    once: str | None = None,
+) -> OpsPush:
+    """Push ``body`` to the ops Discord channel; return what happened.
+
+    The one delivery decision for an ops page. Queues a ``kind='message'``
+    to the channel configured by ``PRECIS_OPS_ALERT_TARGET`` and fires
+    ``pg_notify('precis.messages', …)`` in the same tx, as
+    ``MessageHandler.put`` / ``briefing._deliver`` do — asa_bot (the one
+    process holding a Discord socket) then posts it. The stored body is
+    wrapped by :func:`_ops_post_body` — divider + ``<t:epoch:f>`` timestamp —
+    so consecutive posts in the channel read as separate reports (gr491339).
+
+    The database-free ops spool (:func:`spool_ops_message`) takes the page
+    instead when there is no store, when :func:`stood_down` (the message
+    kind has no core layout, so a copied database has frozen it, whatever
+    the alert kind switch says; an unreadable ledger counts as frozen), or
+    when the insert fails. The spool file is named by ``key`` (the
+    Alertmanager receiver passes its group key) or by a hash of the page.
+    ``once`` is a delivery key: a message row is queued once per key, so a
+    retried page that already went out is acknowledged, not posted again.
+    Title and body are masked for secrets before either is written.
+
+    Returns an :class:`OpsPush`, falsy when nothing was written. Never
+    raises by default: a failed push must not break the caller's pass. With
+    ``raise_on_error`` a push that wrote nothing raises instead.
+    """
+    target = _ops_alert_target().strip()
+    if not target:
+        return OpsPush("dark", f"{OPS_ALERT_TARGET_ENV} unset")
+    title, body = mask_secrets(title), mask_secrets(body)
+    spool_key = key or _page_key(reason, title, body)
+    if store is None:
+        why = "no database"
+    elif stood_down(store):
+        why = "message tables frozen or copy ledger unreadable"
+    else:
+        try:
+            _insert_ops_message(
+                store, title, body, target=target, reason=reason, once=once
+            )
+        except Exception:
+            log.warning("queue_ops_message: insert failed", exc_info=True)
+            why = "db queue failed"
+        else:
+            return OpsPush("queued")
+    return _spool_page(title, body, target, spool_key, why, raise_on_error)
+
+
+def queue_ops_message(
+    store: Store | None,
+    title: str,
+    body: str,
+    *,
+    reason: str = "",
+    raise_on_error: bool = False,
+    key: str | None = None,
 ) -> bool:
-    """Best-effort push of ``body`` to the ops Discord channel.
+    """:func:`push_ops_message` for callers that only ask whether the page
+    was written somewhere (queued or spooled)."""
+    return bool(
+        push_ops_message(
+            store, title, body, reason=reason, raise_on_error=raise_on_error, key=key
+        )
+    )
 
-    Queues a ``kind='message'`` to the channel configured by
-    ``PRECIS_OPS_ALERT_TARGET`` and fires ``pg_notify('precis.messages', …)``
-    in the same tx, as ``MessageHandler.put`` / ``briefing._deliver`` do —
-    asa_bot (the one process holding a Discord socket) then posts it.
-    Returns ``True`` if a push was queued, ``False`` if no target is
-    configured (the default — dark until an operator wires the channel).
-    The stored body is wrapped by :func:`_ops_post_body` — divider +
-    ``<t:epoch:f>`` timestamp — so consecutive posts in the channel read
-    as separate reports (gr491339).
 
-    Never raises by default: a failed push must not break the caller's pass.
-    A caller that must know the push landed (the Alertmanager receiver, whose
-    non-2xx makes Alertmanager retry) passes ``raise_on_error=True``.
+def _insert_ops_message(
+    store: Store,
+    title: str,
+    body: str,
+    *,
+    target: str,
+    reason: str,
+    once: str | None = None,
+) -> None:
+    """One message row for asa_bot and its notify, in one transaction.
 
-    The shared push primitive behind :func:`notify_critical_alert` (a new
-    critical nursery finding) and ``health_digest``'s daily/on-degradation
-    digest (§D) — one delivery path, two callers.
-
-    When :func:`stood_down`, a ``kind='message'`` row would be a frozen
-    write, so the push goes to the database-free ops spool
-    (:func:`spool_ops_message`) instead, keyed on the whole page so only an
-    identical repeat before the drain rewrites one file. With no spool
-    configured it is logged and dropped (``False``).
+    With ``once``, the key is taken under a transaction lock and the row is
+    skipped when a message with that delivery key exists already.
     """
     from precis.store.types import ChunkInsert
 
-    target = _ops_alert_target().strip()
-    if not target:
-        return False
-    if stood_down(store):
-        return _spool_stood_down(title, body, target, reason, raise_on_error)
-    try:
-        with store.tx() as conn:
-            meta = {
-                "target": target,
-                "status": "queued",
-                "reason": reason or title,
-                "author": "asa",
-                "proactive": True,
-            }
-            ref = store.insert_ref(
-                kind="message",
-                slug=None,
-                title=title[:200],
-                meta=meta,
-                conn=conn,
-            )
-            store.chunks.insert_chunks(
-                ref.id,
-                [
-                    ChunkInsert(
-                        ord=0,
-                        text=_ops_post_body(body),
-                        meta={"chunk_kind": "message_body"},
-                    )
-                ],
-                conn=conn,
-            )
+    with store.tx() as conn:
+        meta: dict[str, Any] = {
+            "target": target,
+            "status": "queued",
+            "reason": reason or title,
+            "author": "asa",
+            "proactive": True,
+        }
+        if once:
             conn.execute(
-                "SELECT pg_notify('precis.messages', %s)",
-                (json.dumps({"ref_id": ref.id, "target": target, "author": "asa"}),),
+                "SELECT pg_advisory_xact_lock(hashtext('ops-page'), hashtext(%s))",
+                (once,),
             )
-    except Exception:
-        if raise_on_error:
-            raise
-        log.warning("queue_ops_message: push failed", exc_info=True)
-    return True
+            if store.find_ref_by_meta(kind="message", key="delivery_key", value=once):
+                return
+            meta["delivery_key"] = once
+        ref = store.insert_ref(
+            kind="message",
+            slug=None,
+            title=title[:200],
+            meta=meta,
+            conn=conn,
+        )
+        store.chunks.insert_chunks(
+            ref.id,
+            [
+                ChunkInsert(
+                    ord=0,
+                    text=_ops_post_body(body),
+                    meta={"chunk_kind": "message_body"},
+                )
+            ],
+            conn=conn,
+        )
+        conn.execute(
+            "SELECT pg_notify('precis.messages', %s)",
+            (json.dumps({"ref_id": ref.id, "target": target, "author": "asa"}),),
+        )
 
 
 #: Ops-alert spool — the DB-free fallback lane (gr814304 review).
@@ -1256,32 +2095,23 @@ def spool_ops_message(title: str, body: str, *, target: str, key: str) -> Path:
     return final
 
 
-def _spool_stood_down(
-    title: str, body: str, target: str, reason: str, raise_on_error: bool
-) -> bool:
-    """:func:`queue_ops_message` with the alert kind stood down: spool or drop."""
+def _spool_page(
+    title: str, body: str, target: str, key: str, why: str, raise_on_error: bool
+) -> OpsPush:
+    """:func:`queue_ops_message` when the queue cannot take the page."""
     if ops_spool_dir() is None:
-        log.warning(
-            "ops push dropped (no ops spool, alert tables frozen after the copy): %s",
-            title[:200],
-        )
+        log.warning("ops push dropped (no ops spool; %s): %s", why, title[:200])
         if raise_on_error:
             raise RuntimeError(f"{OPS_SPOOL_DIR_ENV} unset and not derivable")
-        return False
-    # The reason alone names a fingerprint but not its source, so two
-    # sources sharing a fingerprint would overwrite each other's drop
-    # before the drain. Keying on the whole page keeps distinct pages
-    # apart; only an identical page repeated before the drain collapses.
-    page = "\0".join((reason, title, body))
-    key = "ops-" + hashlib.sha256(page.encode()).hexdigest()[:16]
+        return OpsPush("dropped", f"{why}; no ops spool")
     try:
         spool_ops_message(title[:200], _ops_post_body(body), target=target, key=key)
-    except Exception:
+    except Exception as error:
         if raise_on_error:
             raise
         log.warning("queue_ops_message: spool push failed", exc_info=True)
-        return False
-    return True
+        return OpsPush("failed", f"{why}; spool write failed: {error}")
+    return OpsPush("spooled", why)
 
 
 def remove_spooled_ops_message(key: str) -> None:
@@ -1302,23 +2132,264 @@ def notify_critical_alert(
 ) -> bool:
     """Best-effort proactive push for a newly-raised critical alert.
 
-    Thin wrapper over :func:`queue_ops_message` — see that function for the
-    delivery mechanics. Returns ``True`` if a push was queued, ``False`` if
-    no target is configured (the default — dark until an operator wires the
-    channel). Call only on the *first* sighting of a ``critical`` alert
-    (``raise_alert`` → ``is_new``), so a standing condition pages once, not
-    every minute.
+    Thin wrapper over :func:`push_ops_message` — see that function for the
+    delivery mechanics. True when the page was queued or spooled (False
+    while dark until an operator wires the channel). Call only on
+    the *first* sighting of a ``critical`` alert (``raise_alert`` →
+    ``is_new``), so a standing condition pages once, not every minute.
+
+    Title and detail are masked like the alert itself before the page is
+    kept or sent. Delivery is acknowledged apart from the sighting: when
+    this page follows the :func:`raise_alert` of the same ``fingerprint``
+    in this context, the page is kept pending on that incident and cleared
+    only once it was queued or spooled. :func:`deliver_pending_pages`
+    (run after every raise of any condition on the store) sends a pending
+    page again; ``is_new`` keeps meaning first sighting.
     """
+    title = mask_secrets(title)
+    detail = mask_secrets(detail)
     title_with_siren = f"🚨 {title}"
     body = title_with_siren
     if detail:
         body += f"\n{detail}"
-    return queue_ops_message(
-        store,
-        title_with_siren,
-        body,
-        reason=f"ops-alert {fingerprint or title}",
+    reason = f"ops-alert {fingerprint or title}"
+    incident = _INCIDENT.get()
+    if incident is not None and (
+        incident.store is not store or incident.fingerprint != fingerprint
+    ):
+        incident = None
+    if incident is None or not _ops_alert_target().strip():
+        return bool(push_ops_message(store, title_with_siren, body, reason=reason))
+    page = {
+        "title": title_with_siren,
+        "body": body,
+        "reason": reason,
+        # The incident's delivery key: a retry, by any worker, of this page
+        # names the same spool file and the same queued message.
+        "key": _page_key(
+            f"{incident.source}/{incident.fingerprint}#{incident.alert_id}",
+            title_with_siren,
+            body,
+        ),
+    }
+    if not _keep_page(incident, page):
+        return bool(push_ops_message(store, title_with_siren, body, reason=reason))
+    return _deliver(incident)
+
+
+# ── pending pages: delivery acknowledged apart from the sighting ────
+#
+# A page is kept on its incident before it is sent and dropped only once it
+# was queued or spooled. Sending takes a claim first, so two workers never
+# send one page at the same time: on core the alert record's lock (taken
+# without waiting; a busy record is someone else's delivery), elsewhere
+# the page is taken out of this process's ledger under its lock. Each page
+# carries a delivery key: the spool file is named by it and a queued
+# message row is written once per key, so a retry after a lost
+# acknowledgement cannot post twice either. Core also lists the pending
+# alerts in installation state (:data:`_PENDING`), so any raise on the
+# store can retry them, not only the next sighting of the same condition.
+
+
+@dataclass(frozen=True)
+class _Incident:
+    """The condition the last :func:`raise_alert` in this context sighted."""
+
+    store: Any
+    layout: str  # "core", "ledger" or "legacy"
+    source: str
+    fingerprint: str
+    alert_id: int | None
+
+
+_INCIDENT: ContextVar[_Incident | None] = ContextVar("alert_incident", default=None)
+
+#: Installation state key prefix listing the core alerts with a pending page.
+_PENDING = "alert.pending"
+
+#: Pending pages of an uncopied database with alert off core, per store and
+#: process (the old rows are not changed for them): a restart forgets them.
+_PAGES: weakref.WeakKeyDictionary[Any, dict[tuple[str, str], dict[str, str]]] = (
+    weakref.WeakKeyDictionary()
+)
+_PAGES_BY_ID: dict[int, dict[tuple[str, str], dict[str, str]]] = {}
+
+
+def _pages(store: Any) -> dict[tuple[str, str], dict[str, str]]:
+    """The store's pending pages; call with :data:`_LEDGER_LOCK` held."""
+    try:
+        return _PAGES.setdefault(store, {})
+    except TypeError:
+        return _PAGES_BY_ID.setdefault(id(store), {})
+
+
+def _local_get(incident: _Incident) -> dict[str, str] | None:
+    """A non-core incident's pending page; call with ``_LEDGER_LOCK`` held.
+
+    Stood down, the page rides on the ledger entry (gone with a resolve).
+    """
+    key = (incident.source, incident.fingerprint)
+    if incident.layout == "ledger":
+        seen = _ledger(incident.store).get(key)
+        return None if seen is None else seen.page
+    return _pages(incident.store).get(key)
+
+
+def _local_set(incident: _Incident, page: dict[str, str] | None) -> bool:
+    """Set or clear a non-core pending page; ``_LEDGER_LOCK`` held.
+
+    False when a stood-down incident has no ledger entry (it was resolved).
+    """
+    key = (incident.source, incident.fingerprint)
+    if incident.layout == "ledger":
+        seen = _ledger(incident.store).get(key)
+        if seen is None:
+            return False
+        seen.page = page
+    elif page is None:
+        _pages(incident.store).pop(key, None)
+    else:
+        _pages(incident.store)[key] = page
+    return True
+
+
+def _keep_page(incident: _Incident, page: dict[str, str]) -> bool:
+    """Keep ``page`` pending on the incident. False when it cannot be kept."""
+    try:
+        if incident.layout == "core":
+            from precis.content.alert import PAGE
+
+            if incident.alert_id is None:
+                return False
+            with _core(incident.store) as content:
+                content.state(incident.alert_id, PAGE, cast(Any, page))
+                content.state(None, f"{_PENDING}.{incident.alert_id}", True)
+            return True
+        with _LEDGER_LOCK:
+            return _local_set(incident, page)
+    except Exception:
+        log.warning(
+            "alerts: pending page of %s/%s not kept",
+            incident.source,
+            incident.fingerprint,
+            exc_info=True,
+        )
+        return False
+
+
+def _push_page(store: Any, page: dict[str, Any]) -> OpsPush:
+    """Send one kept page under its delivery key. Never raises."""
+    key = str(page.get("key") or "") or None
+    try:
+        return push_ops_message(
+            store,
+            str(page.get("title", "")),
+            str(page.get("body", "")),
+            reason=str(page.get("reason", "")),
+            key=key,
+            once=key,
+        )
+    except Exception as error:
+        log.warning("alerts: page delivery failed", exc_info=True)
+        return OpsPush("failed", str(error))
+
+
+def _deliver_core(store: Any, alert_id: int) -> bool:
+    """Claim a core alert's pending page, send it, drop it when delivered.
+
+    Returns whether the page was delivered by this call. A record another
+    transaction holds is skipped: its holder is delivering or refreshing.
+    """
+    from precis.content.alert import PAGE
+
+    with _core(store) as content:
+        if not content.lock([alert_id]):
+            return False
+        rows = content.get(alert_id, follow=False)
+        page = rows[0].state.get(PAGE) if rows else None
+        if not isinstance(page, dict):
+            content.state(None, f"{_PENDING}.{alert_id}", None)
+            return False
+        if not _push_page(store, page):
+            return False
+        content.state(alert_id, PAGE, None)
+        content.state(None, f"{_PENDING}.{alert_id}", None)
+        return True
+
+
+def _deliver_local(store: Any, layout: str, key: tuple[str, str]) -> bool:
+    """Take a non-core page out of the ledger, send it, put it back on failure."""
+    incident = _Incident(store, layout, key[0], key[1], None)
+    with _LEDGER_LOCK:
+        page = _local_get(incident)
+        if page is not None:
+            _local_set(incident, None)
+    if page is None:
+        return False
+    if _push_page(store, page):
+        return True
+    with _LEDGER_LOCK:
+        if _local_get(incident) is None:
+            _local_set(incident, page)
+    return False
+
+
+def _deliver(incident: _Incident) -> bool:
+    if incident.layout == "core":
+        if incident.alert_id is None:
+            return False
+        return _deliver_core(incident.store, incident.alert_id)
+    return _deliver_local(
+        incident.store, incident.layout, (incident.source, incident.fingerprint)
     )
+
+
+def deliver_pending_pages(store: Any) -> int:
+    """Send every page still pending on ``store``; returns how many went.
+
+    Run after each :func:`raise_alert`, so a page whose first push failed
+    goes out on the next detector pass of any condition, even when its own
+    detector never raises it again. Never raises.
+    """
+    sent = 0
+    try:
+        if on_core():
+            with _core(store) as content:
+                pending = content.states(_PENDING, prefix=True)
+            for name in pending:
+                alert_id = name.rsplit(".", 1)[-1]
+                if alert_id.isdigit():
+                    sent += _deliver_core(store, int(alert_id))
+            return sent
+        layout = "ledger" if stood_down(store) else "legacy"
+        with _LEDGER_LOCK:
+            if layout == "ledger":
+                keys = [k for k, seen in _ledger(store).items() if seen.page]
+            else:
+                keys = list(_pages(store))
+        for key in keys:
+            sent += _deliver_local(store, layout, key)
+    except Exception:
+        log.warning("alerts: pending page delivery failed", exc_info=True)
+    return sent
+
+
+def _sighted(
+    store: Any,
+    layout: str,
+    source: str,
+    fingerprint: str,
+    alert_id: int | None,
+    is_new: bool,
+) -> tuple[int | None, bool]:
+    """Remember the incident for a following page; retry pending pages."""
+    _INCIDENT.set(_Incident(store, layout, source, fingerprint, alert_id))
+    if layout == "legacy" and is_new:
+        with _LEDGER_LOCK:
+            # A resolved incident's page went with it.
+            _pages(store).pop((source, fingerprint), None)
+    deliver_pending_pages(store)
+    return alert_id, is_new
 
 
 __all__ = [
@@ -1330,12 +2401,17 @@ __all__ = [
     "SEVERITIES",
     "STATE_OPEN",
     "STATE_RESOLVED",
+    "OpsPush",
     "ack_alert",
     "alert_history",
+    "deliver_pending_pages",
     "list_open_alerts",
     "notify_critical_alert",
+    "on_core",
     "open_alert_severity",
+    "open_alert_sources",
     "ops_spool_dir",
+    "push_ops_message",
     "queue_ops_message",
     "raise_alert",
     "remove_spooled_ops_message",

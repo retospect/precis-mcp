@@ -14,6 +14,7 @@ from mcp_dispatch_pg import Content
 from mcp_dispatch_pg.event import event_put
 from mcp_dispatch_pg.registry import link_type_put
 
+from precis.content import side
 from precis.errors import BadInput
 from precis.principal import worker_comment_meta
 from precis.store import Store
@@ -130,7 +131,7 @@ def test_done_event_failure_rolls_back_status(
         event_put(connection, **kwargs)
         raise RuntimeError("after event")
 
-    monkeypatch.setattr(write, "event_put", fail)
+    monkeypatch.setattr(side, "event_put", fail)
     with pytest.raises(RuntimeError, match="after event"):
         tick._Writer(store, False).set_status(_node(todo.id), "done", settled=True)
     row = read.one(content, todo.id)
@@ -200,7 +201,7 @@ def test_writer_uses_one_connection_for_status_and_event(
         return 1
 
     core.tag.side_effect = tag
-    monkeypatch.setattr(write, "event_put", event)
+    monkeypatch.setattr(side, "event_put", event)
     writer = tick._Writer(store, False)
     writer.set_status(_node(1), "done", settled=True)
     assert calls == ["tag", "event"]
@@ -442,7 +443,7 @@ def tick_core(monkeypatch: pytest.MonkeyPatch) -> Any:
     event = Mock(return_value=1)
     monkeypatch.setattr(read, "on_core", lambda kind: kind in {"todo", "gripe"})
     monkeypatch.setattr(read, "reader", lambda conn: core)
-    monkeypatch.setattr(write, "event_put", event)
+    monkeypatch.setattr(side, "event_put", event)
     return SimpleNamespace(
         store=store, core=core, rows=rows, connection=connection, event=event, now=now
     )
