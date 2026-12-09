@@ -5,8 +5,11 @@ The handler owns under so tree scopes reach Content without legacy expansion.
 Execution and plan metadata are excluded here: accepting those keys
 would bypass their domain validation. Closing by done or won't-do releases
 claims; auto-timeout hides a todo from open listings without releasing them.
+A worker cannot claim over a live lease another holds, and only the owner
+lifts halt.
 """
 
+from precis.content import gate
 from precis.content.handler import ContentHandler
 from precis.protocol import KindSpec
 from precis.todo import TERMINAL_TODO_STATUSES
@@ -25,6 +28,12 @@ class TodoHandler(ContentHandler):
     owns_under = True
     release_namespaces = (CLAIM_NAMESPACE,)
     release_statuses = ("done", "won't-do")
+    tag_rules = (
+        gate.ClaimIsALease(
+            namespace=CLAIM_NAMESPACE, elsewhere="pick another leaf from view='doable'"
+        ),
+        gate.OwnerLifts("halt"),
+    )
     spec = KindSpec(
         kind=type,
         uses_legacy_content=False,

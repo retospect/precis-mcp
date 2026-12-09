@@ -45,6 +45,15 @@ Content's public link registry reader.
 Successors stay within the owning kind because its get door follows and
 renders them through that kind's hooks.
 
+Every door passes one gate pipeline, gate.py, and holds no check of its own:
+a new door cannot drop a gate it never had. Kinds declare their gates on the
+handler class, as they declare data keys. A record a door reached but was not
+asked for (a neighbour, a link target, a successor, a search scope) is used
+only when the caller's own get would be given it; otherwise it renders as a
+placeholder or answers as absent, so a door is no way around another kind's
+door. Content is still bound without groups: the pipeline sits beside
+Content's viewer and group model, for the reasons gate.py gives.
+
 Cross-kind search adapts the runtime's private fan-out arguments only at
 search_hits; public search stays strict. Include IDs use Content.find's among
 filter; exclusions overfetch before filtering. Hits carry complete tags and

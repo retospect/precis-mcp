@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 from contextlib import nullcontext
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
@@ -166,12 +167,18 @@ def test_open_excludes_all_terminals_and_retired_todos(
 
 
 @pytest.mark.db
-def test_gripe_done_preserves_claims(handler: TodoHandler, content: Content) -> None:
+def test_gripe_done_preserves_claims(
+    handler: TodoHandler, content: Content, content_db: psycopg.Connection[Any]
+) -> None:
     parent = content.put("gripe", text="Issue", tags=["topic:example", "STATUS:open"])
     claim = "claimed-by:worker-one"
     content.tag(
         parent.id, add=[claim], expires_at=datetime.now(UTC) + timedelta(hours=1)
     )
+    # A gripe closes on a resolved: comment; the claim question is what stays.
+    if "gripe_comment" not in registry_rows(content_db):
+        register_type(content_db, type="gripe_comment", code="z3")
+    content.put("gripe_comment", under=parent.id, text="resolved: abc1234 — checked")
     gripe = GripeHandler(handler._pool, actor=ACTOR)
     gripe.tag(id=parent.id, add=["STATUS:done"])
     assert set(content.get(parent.id)[0].tags) == {
@@ -316,6 +323,10 @@ def test_other_statuses_and_kinds_preserve_claims(
     handler = cls(todo._pool, actor=ACTOR)
     row = _row(1, type=handler.type, tags=["claimed-by:worker-one"])
     content.get.side_effect = [[row], [row]]
+    # The gripe's closing gate reads its newest comment, which resolves it.
+    content.find.return_value = [
+        replace(_row(2, type="gripe_comment"), text="resolved: abc1234 — checked")
+    ]
     handler.tag(id=1, add=[f"STATUS:{status}"])
     content.tag.assert_called_once_with([1], add=[f"STATUS:{status}"], remove=[])
 

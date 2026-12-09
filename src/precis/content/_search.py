@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from mcp_dispatch_pg import Content, Record
 
+from precis.content import gate
 from precis.errors import BadInput, Unsupported
 from precis.protocol import Response
 from precis.utils.next_block import render_next_section
@@ -50,14 +51,17 @@ def _bound(value: str | datetime | None, name: str) -> datetime | None:
         ) from error
 
 
-def _handle(content: Content, value: str | int | None, name: str) -> int | None:
+def _handle(
+    handler: ContentHandler, content: Content, value: str | int | None, name: str
+) -> int | None:
+    """Resolve a scope handle; one this caller may not read answers as absent."""
     if value is None:
         return None
     if type(value) is int and value > 0:
         return value
     if isinstance(value, str) and value.strip():
         rows = content.get(value, view="keywords", mark=None)
-        if rows:
+        if rows and gate.readable(handler._principal(), rows[0], door=handler):
             return rows[0].id
     raise BadInput(
         f"{name} requires a readable handle or positive id",
@@ -193,8 +197,8 @@ def _select(
             without=query.without or (),
             since=since,
             until=until,
-            under=_handle(content, query.under, "under"),
-            parent=_handle(content, query.parent, "parent"),
+            under=_handle(handler, content, query.under, "under"),
+            parent=_handle(handler, content, query.parent, "parent"),
             owner=query.owner,
             where=query.where,
             among=among,
@@ -202,6 +206,11 @@ def _select(
             offset=query.offset,
             count=query.count,
         )
+        if handler.owner_private and isinstance(result, list):
+            shown = gate.check_read(
+                handler._principal(), result, door=handler, asked=True
+            )
+            result = [row for row, mask in zip(result, shown, strict=True) if not mask]
     return _Page(query, view, result, notice)
 
 

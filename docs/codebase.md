@@ -129,6 +129,13 @@ kinds; unavailable aggregate inventories name their omission. The memory
 index/hook and cross-kind helpers use the handler's structured records, edges
 and search pages with the same request identity; record readers display the
 get door and system digests use put_system.
+The doors hold no access check of their own: `precis.content.gate` is the one
+pipeline they and the runtime's routing ask. It decides which dispatcher owns a
+call (a private kind named anywhere in it wins over every layout branch), what
+a run that may not write still files, which records a door may use or render
+beside the one asked for (each judged as its own get would be, from rows
+already read), and which tag changes a kind's declared rules refuse. A kind
+declares its gates on its handler class.
 `precis.content.stood_down` gates legacy maintenance before either layout is
 accessed; shared garden and enrichment queues pause while memory uses core.
 

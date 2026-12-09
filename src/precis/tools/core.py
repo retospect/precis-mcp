@@ -24,12 +24,13 @@ import inspect
 import json
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 from precis import principal, serve_ledger
 from precis.content import core_kind_for, core_kinds
+from precis.content import gate as content_gate
 from precis.handlers._interpret import PREFIX as _INTERPRETED_PREFIX
 from precis.mcpd.verbcall import render_verb
 from precis.private_kinds import private_kind_of
@@ -486,7 +487,10 @@ def _dispatch_as_user(
             )
             if content_address_resolved:
                 payload = runtime._resolve_content_address(verb, payload)
-            if core_kind_for(payload.get("kind"), payload.get("id")) is not None:
+            # The runtime routes by this same classification: a private kind
+            # named anywhere in the call owns it, whatever kind= says.
+            on_core = content_gate.route(payload)[1] is not None
+            if on_core:
                 payload = {
                     key: value
                     for key, value in payload.items()
@@ -512,9 +516,7 @@ def _dispatch_as_user(
             try:
                 body, is_error = runtime.dispatch_with_status(
                     verb,
-                    filtered
-                    if core_kind_for(payload.get("kind"), payload.get("id")) is not None
-                    else payload,
+                    filtered if on_core else payload,
                     fold=_ctx_session(ctx) is not None
                     and private_kind_of(payload) is None,
                     **(
@@ -747,6 +749,71 @@ def _require_capability_scope(
     denied = _capability_refusal(cap, verb, payload)
     if denied is not None:
         raise denied
+
+
+def _credential_reads(ctx: Context | None) -> content_gate.Credential | None:
+    """This request's verdict on a record a Content door reached.
+
+    A door renders records the call did not name: a neighbour, a link
+    target. The gate asks whether this credential's own get of that record
+    would pass the three scope judges, so a fisheye, a links view or a link
+    receipt shows a credential nothing its direct read would refuse. The
+    personal and capability verdicts depend on the kind only and are kept for
+    the request; a slice grant is bound to the refs it names. ``None`` for a
+    caller with no scoped credential.
+    """
+    from precis import slice_reader_scope, slice_tokens
+    from precis.mcp_identity import SCOPE_CAPABILITY
+
+    scope = _asgi_scope(ctx)
+    cap = scope.get(SCOPE_CAPABILITY)
+    grant = scope.get(slice_tokens.SCOPE_GRANT_SCOPE)
+    refs = scope.get(slice_tokens.SCOPE_GRANT_REFS) or ()
+
+    def owner_scope() -> contextlib.AbstractContextManager[None]:
+        # The principal the transport stamped, unless a caller already bound
+        # one: an entry that serves resources or prompts binds none itself.
+        if current_principal() is not None:
+            return contextlib.nullcontext()
+        return _ctx_user_scope(ctx)
+
+    with owner_scope():
+        personal = current_principal() is not None
+    if not personal and cap is None and grant is None:
+        return None
+    kinds: dict[str, bool] = {}
+
+    def reads(kind: str, id: int) -> bool:
+        if kind not in kinds:
+            call = {"kind": kind, "id": id}
+            with owner_scope():
+                admitted = not personal or _personal_call_allowed("get", call)
+            kinds[kind] = admitted and (
+                cap is None or _capability_refusal(cap, "get", call) is None
+            )
+        return kinds[kind] and (
+            grant is None
+            or slice_reader_scope.refusal(
+                grant, "get", {"kind": kind, "id": id}, refs, None
+            )
+            is None
+        )
+
+    return reads
+
+
+@contextlib.contextmanager
+def request_credential(ctx: Context | None) -> Iterator[None]:
+    """Bind this request's credential for every Content door it reaches.
+
+    The one binding: the server's request guard enters it around every
+    content request handler (tools, batches, resources, resource templates,
+    prompts, listings), so no entry binds its own and none can forget to. A
+    request that carries a scoped credential and reaches a door without it is
+    refused by the gate (``precis.content.gate.credential``).
+    """
+    with content_gate.credential(_credential_reads(ctx)):
+        yield
 
 
 def _capability_kind_gate(

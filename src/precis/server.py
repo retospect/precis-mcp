@@ -2121,13 +2121,18 @@ def _install_personal_scope_gate(fastmcp: FastMCP) -> None:
                     )
             else:
                 # Prompts and resources can bypass tools/core, so bind the
-                # resolved-kind gate around the SDK handler as well.
+                # resolved-kind gate around the SDK handler as well. The
+                # request's credential is bound here and nowhere else: every
+                # content request type runs through this wrapper.
                 from precis.runtime.dispatch import _KIND_GATE
                 from precis.runtime.scope import request_domain
 
                 gate_token = _KIND_GATE.set(core._capability_kind_gate(ctx))
                 try:
-                    with request_domain(core._asgi_scope(ctx).get(_SCOPE_DOMAIN)):
+                    with (
+                        request_domain(core._asgi_scope(ctx).get(_SCOPE_DOMAIN)),
+                        core.request_credential(ctx),
+                    ):
                         result = await handler(request)
                 finally:
                     _KIND_GATE.reset(gate_token)

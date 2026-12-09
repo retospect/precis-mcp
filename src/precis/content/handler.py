@@ -15,6 +15,10 @@ comment/list declarations enable put's id and the open listing's offset.
 Search's _Query table owns its accepted names and types. The
 typed tool inventory reads these same declarations, without legacy runtime
 arguments. Finite choices below also drive validation.
+Access is decided in gate.py: a door passes every record it uses or renders
+through gate.check_read and every write through gate.check_write, and keeps
+no check of its own. Text is masked on the way in for callers that reach a
+door without the runtime's secret refusal.
 """
 
 from __future__ import annotations
@@ -35,7 +39,7 @@ from mcp_dispatch_pg.content import EmbedFailed
 from psycopg import Connection
 
 import precis.content as api
-from precis.content import _relations, _search
+from precis.content import _relations, _search, gate
 from precis.derive.policy import GENERIC, DerivePolicy
 from precis.errors import (
     BadInput,
@@ -108,6 +112,12 @@ class ContentHandler(Handler):
     terminal_statuses: ClassVar[tuple[str, ...]] = ()
     release_namespaces: ClassVar[tuple[str, ...]] = ()
     release_statuses: ClassVar[tuple[str, ...]] = ()
+    # The kind's gates (precis.content.gate): an owned record is shown to its
+    # owner only; guards on tag changes; what a run that may not write still
+    # files here.
+    owner_private: ClassVar[bool] = False
+    tag_rules: ClassVar[tuple[gate.TagRule, ...]] = ()
+    read_only_put: ClassVar[gate.ReadOnlyPut | None] = None
     comment_preview_chars: ClassVar[int] = 400
     get_views: ClassVar[tuple[str, ...]] = (
         "full",
@@ -164,6 +174,29 @@ class ContentHandler(Handler):
         self._bound: ContextVar[Content | None] = ContextVar(
             "content_request", default=None
         )
+        self._who: ContextVar[gate.Principal | None] = ContextVar(
+            "content_principal", default=None
+        )
+        self._connection: ContextVar[Connection[Any] | None] = ContextVar(
+            "content_connection", default=None
+        )
+
+    def _advisory_lock(self, key: str) -> None:
+        """Hold a named lock until the open request's transaction ends."""
+        connection = self._connection.get()
+        if connection is not None:
+            connection.execute(
+                "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(%s, 0))",
+                (key,),
+            )
+
+    def _principal(self) -> gate.Principal:
+        """The caller the gates judge: the open request's, resolved once."""
+        who = self._who.get()
+        if who is None:
+            viewer = self._viewer() if callable(self._viewer) else self._viewer
+            who = gate.principal(viewer=viewer, system=self._system)
+        return who
 
     @contextmanager
     def _request(self, *, actor: str | None = None) -> Iterator[Content]:
@@ -179,6 +212,9 @@ class ContentHandler(Handler):
                 actor = self._actor() if callable(self._actor) else self._actor
             viewer = self._viewer() if callable(self._viewer) else self._viewer
             groups = self._groups() if callable(self._groups) else self._groups
+            # Before a connection is borrowed: a scoped request that bound no
+            # credential is refused here and reads nothing.
+            who = gate.principal(viewer=viewer, system=self._system)
             with self._pool.connection() as connection, connection.transaction():
                 content = api.bind(
                     connection,
@@ -187,9 +223,13 @@ class ContentHandler(Handler):
                     groups=groups,
                 )
                 token = self._bound.set(content)
+                bound_who = self._who.set(who)
+                bound_connection = self._connection.set(connection)
                 try:
                     yield content
                 finally:
+                    self._connection.reset(bound_connection)
+                    self._who.reset(bound_who)
                     self._bound.reset(token)
         except ContentConflict as error:
             raise Conflict(
@@ -233,10 +273,15 @@ class ContentHandler(Handler):
         return content
 
     def record_type(self, id: int | str) -> str | None:
-        """Probe a bare id without following replacements or marking attention."""
+        """Probe a bare id without following replacements or marking attention.
+
+        A record whose type this caller may not learn answers as an absent one.
+        """
         with self._request() as content:
             rows = content.get(id, view="keywords", follow=False, mark=None)
-            return rows[0].type if rows else None
+            if rows and gate.nameable(self._principal(), rows[0]):
+                return str(rows[0].type)
+            return None
 
     def records(
         self, ids: int | str | Sequence[int | str], *, mark: str | None = None
@@ -264,6 +309,8 @@ class ContentHandler(Handler):
                 for row in content.get(own_ids, mark=None)
                 if row.type == self.type and row.retired_at is None
             ]
+            shown = gate.check_read(self._principal(), rows, door=self, asked=True)
+            rows = [row for row, mask in zip(rows, shown, strict=True) if mask is None]
             if mark is not None and rows:
                 rows = content.get([row.id for row in rows], mark=mark)
             return rows
@@ -347,14 +394,20 @@ class ContentHandler(Handler):
             return "\n\n".join(hooks[view](row) for row in rows)
         focus = [row for row in rows if row.step == 0]
         parts = [self.render_full(row) for row in focus]
+        reached = [row for row in rows if row.step != 0]
+        masks = gate.check_read(self._principal(), reached, door=self)
         groups: dict[tuple[int | None, str | None], list[str]] = {}
-        for row in rows:
-            if row.step != 0:
-                groups.setdefault((row.step, row.via), []).append(
+        for row, mask in zip(reached, masks, strict=True):
+            blocks = groups.setdefault((row.step, row.via), [])
+            if mask is None:
+                blocks.append(
                     self.render_summary(row)
                     if row.step == 1
                     else self.render_keywords(row)
                 )
+            elif f"- {mask}" not in blocks:
+                # One line for every record of a group this caller cannot read.
+                blocks.append(f"- {mask}")
         for (step, via), blocks in groups.items():
             parts.append(f"### Step {step} via {via}\n\n" + "\n\n".join(blocks))
         parts.extend(f"Omitted: {row.omitted} one-step records" for row in focus)
@@ -392,7 +445,11 @@ class ContentHandler(Handler):
     ) -> tuple[Record, str]:
         original = self._read(handle, follow=False)
         allowed = {self.type, self.comment_type} if comments else {self.type}
-        if not original or original[0].type not in allowed:
+        if (
+            not original
+            or original[0].type not in allowed
+            or not gate.readable(self._principal(), original[0], door=self, asked=True)
+        ):
             raise NotFound(f"{handle} is absent", next="check the handle and try again")
         row = original[0]
         notice = ""
@@ -492,7 +549,7 @@ class ContentHandler(Handler):
                     handle, view=level, depth=depth or 2, limit=limit or 60, mark=mark
                 )
                 if view == "links":
-                    body = _relations.render_links(content, row)
+                    body = _relations.render_links(self, content, row)
                 elif view == "history":
                     body = _json([asdict(change) for change in content.history(row.id)])
                 else:
@@ -581,6 +638,16 @@ class ContentHandler(Handler):
         """Store prose or a comment, logging opted-in attempts before validation."""
         payload: dict[str, Any] = {}
         actor = None
+        supplied = {
+            **fields,
+            "text": text,
+            "title": title,
+            "tags": tags,
+            "meta": meta,
+            "data": data,
+            "link": link,
+            "rel": rel,
+        }
         try:
             if self.log_puts:
                 payload = {
@@ -631,10 +698,14 @@ class ContentHandler(Handler):
             subject_handle = (
                 _relations._one(self, subject, "id") if commenting else None
             )
+            # Callers that reach the door without the runtime's refusal cannot
+            # rephrase: their record is kept with the credential removed.
+            text, title, values = gate.masked((text, title, values))
             with self._request(actor=actor) as content:
+                who = self._principal()
                 parent = (
                     _relations._record(
-                        content, subject_handle, argument="id", kind=self.type
+                        self, content, subject_handle, argument="id", kind=self.type
                     )
                     if subject_handle is not None
                     else None
@@ -647,7 +718,7 @@ class ContentHandler(Handler):
                             "link requires one handle", next="pass link=<handle>"
                         )
                     targets = self._read(requested[0])
-                    if not targets:
+                    if not targets or not gate.readable(who, targets[0], door=self):
                         raise NotFound(
                             f"link {link} is absent",
                             next="choose an existing link target",
@@ -657,13 +728,26 @@ class ContentHandler(Handler):
                         raise Gone(
                             f"link {link} is retired", next="choose a live link target"
                         )
+                granted = gate.check_write(
+                    who,
+                    gate.Write(
+                        "put",
+                        subjects=[parent] if parent is not None else [],
+                        add=new_tags,
+                        text=text,
+                        args=supplied,
+                    ),
+                    door=self,
+                    content=content,
+                )
+                new_tags = granted.add
                 record_type = self.comment_type if parent is not None else self.type
                 assert record_type is not None
                 row = content.put(
                     record_type,
                     title=derive_title(text) if title is None else title,
                     text=text,
-                    tags=() if parent is not None else new_tags,
+                    tags=granted.piece if parent is not None else new_tags,
                     data=values or None,
                     under=parent.id if parent is not None else None,
                 )
@@ -811,8 +895,15 @@ class ContentHandler(Handler):
             )
         if text is None and title is None and not values and not anchored:
             raise BadInput("edit requires a change", next="pass text, title or meta")
+        text, title, new, values = gate.masked((text, title, new, values))
         with self._request() as content:
             current, notice = self._resolve(handles[0])
+            gate.check_write(
+                self._principal(),
+                gate.Write("edit", subjects=[current]),
+                door=self,
+                content=content,
+            )
             if expected is not None and expected != current.hash:
                 raise Conflict(
                     "expect is stale; the record changed",

@@ -294,7 +294,8 @@ def test_a_full_page_echoes_every_selector_in_a_replayable_next_call(
 ) -> None:
     handler, content = stub
     content.find.return_value = [record]
-    content.get.return_value = [record]
+    # The under scope is a record this door may read: one of a served kind.
+    content.get.return_value = [replace(record, type="memory")]
     arguments: dict[str, Any] = dict(
         q="term",
         mode="lexical",

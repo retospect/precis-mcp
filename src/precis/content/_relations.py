@@ -1,8 +1,11 @@
 """Tag, edge and retirement compositions on one borrowed Content transaction.
 
 Subjects are resolved without replacement following: a mutation must name the
-record it changes. Targets must already exist, including named cross-kind
-targets. The package owns namespace replacement and canonical edge storage.
+record it changes. Targets must already exist and be records the caller's own
+get would be given, including named cross-kind targets; any other target
+answers as absent. The package owns namespace replacement and canonical edge
+storage. Tag changes pass the kind's declared rules in the same transaction
+(gate.check_write).
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ from typing import TYPE_CHECKING
 from mcp_dispatch_pg import Content, Record
 
 import precis.content as api
+from precis.content import gate
 from precis.errors import BadInput, Gone, NotFound
 from precis.mcpd.verbcall import render_verb
 from precis.protocol import Response
@@ -37,6 +41,7 @@ def _one(handler: ContentHandler, value: object, argument: str) -> int | str:
 
 
 def _record(
+    handler: ContentHandler,
     content: Content,
     handle: int | str,
     *,
@@ -44,8 +49,21 @@ def _record(
     kind: str | None = None,
     retired: bool = False,
 ) -> Record:
+    """Read one record a door names, answering absent when it may not be read.
+
+    With kind the record is the call's own subject; without, one the door
+    reached (a target, a successor), judged as that record's own get would be.
+    """
     rows = content.get(handle, follow=False)
-    if not rows or (kind is not None and rows[0].type != kind):
+    if (
+        not rows
+        or (kind is not None and rows[0].type != kind)
+        or not gate.readable(
+            handler._principal(), rows[0], door=handler, asked=kind is not None
+        )
+    ):
+        rows = []
+    if not rows:
         parsed = handle_registry.parse(handle) if isinstance(handle, str) else None
         if (
             argument == "target"
@@ -91,20 +109,7 @@ def _tags(values: list[str] | None, argument: str) -> list[str]:
                 f"{argument} contains an invalid tag name: {name!r}",
                 next="use bare words or namespace:value, without whitespace, up to 200 characters",
             )
-        prefix = name.partition(":")[0]
-        if (
-            ":" in name and prefix in {"STALE", "SRC", "CACHE", "DENSITY", "AUDIT"}
-        ) or name in {
-            "DREAM:consolidated",
-            "DREAM:acquire",
-            "consolidated",
-            "acquire",
-            "retracted-premise",
-        }:
-            raise BadInput(
-                f"{name} is system-owned and not available through tag yet",
-                next="let the owning detector or provenance writer maintain this tag",
-            )
+    gate.refuse_system_tags(values)
     return list(dict.fromkeys(values))
 
 
@@ -155,8 +160,18 @@ def tag(
         subjects = {
             row.id: row
             for handle in handles
-            for row in [_record(content, handle, argument="id", kind=handler.type)]
+            for row in [
+                _record(handler, content, handle, argument="id", kind=handler.type)
+            ]
         }
+        additions = gate.check_write(
+            handler._principal(),
+            gate.Write(
+                "tag", subjects=list(subjects.values()), add=additions, remove=removals
+            ),
+            door=handler,
+            content=content,
+        ).add
         content.tag(list(subjects), add=additions, remove=removals)
         after = {row.id: row for row in content.get(list(subjects), follow=False)}
         released = release(handler, content, after.values(), additions)
@@ -212,15 +227,23 @@ def _line(
     return f"{source.handle} {relation} {target} — {label}{suffix}"
 
 
-def render_links(content: Content, row: Record) -> str:
-    """Orient each stored edge once, naming the readable opposite endpoint."""
+def render_links(handler: ContentHandler, content: Content, row: Record) -> str:
+    """Orient each stored edge once, naming the readable opposite endpoint.
+
+    An endpoint this caller may not read keeps its edge and loses its name.
+    """
     registry = api.link_types(content)
     outgoing = content.links(row.id)
     incoming = content.links(row.id, incoming=True)
     others = {edge.dst for edge in [*outgoing, *incoming] if edge.dst is not None}
-    records = (
-        {other.id: other for other in content.get(sorted(others))} if others else {}
-    )
+    found = content.get(sorted(others)) if others else []
+    masks = gate.check_read(handler._principal(), found, door=handler)
+    records = {other.id: other for other in found}
+    hidden = {
+        other.id: mask
+        for other, mask in zip(found, masks, strict=True)
+        if mask is not None
+    }
     lines, seen = [], set()
     for reverse, edges in ((False, outgoing), (True, incoming)):
         for edge in edges:
@@ -231,6 +254,11 @@ def render_links(content: Content, row: Record) -> str:
             if other is None and edge.dst_name is None:
                 continue
             relation = _reverse(edge.type, registry) if reverse else edge.type
+            if other is not None and other.id in hidden:
+                line = f"{row.handle} {relation} {hidden[other.id]}"
+                if line not in lines:
+                    lines.append(line)
+                continue
             lines.append(
                 _line(
                     row,
@@ -257,6 +285,7 @@ def link(
         raise BadInput("remove must be boolean", next="pass remove=true or false")
     if note is not None and not isinstance(note, str):
         raise BadInput("note must be text", next="pass note=<text> or null")
+    note = gate.masked(note)
     with handler._request() as content:
         registry = api.link_types(content)
         if not isinstance(relation, str) or relation not in registry:
@@ -265,8 +294,16 @@ def link(
                 options=sorted(registry),
                 next="choose a registered relation",
             )
-        source = _record(content, source_handle, argument="id", kind=handler.type)
-        destination = _record(content, target_handle, argument="target")
+        source = _record(
+            handler, content, source_handle, argument="id", kind=handler.type
+        )
+        destination = _record(handler, content, target_handle, argument="target")
+        gate.check_write(
+            handler._principal(),
+            gate.Write("link", subjects=[source]),
+            door=handler,
+            content=content,
+        )
         existing = [
             edge
             for edge in content.links(source.id, types=relation)
@@ -326,11 +363,19 @@ def delete(
     )
     with handler._request() as content:
         row = _record(
-            content, handle, argument="id", kind=handler.type, retired=restore
+            handler, content, handle, argument="id", kind=handler.type, retired=restore
+        )
+        gate.check_write(
+            handler._principal(),
+            gate.Write("delete", subjects=[row]),
+            door=handler,
+            content=content,
         )
         successor = None
         if successor_handle is not None:
-            successor = _record(content, successor_handle, argument="replaced_by")
+            successor = _record(
+                handler, content, successor_handle, argument="replaced_by"
+            )
             if successor.type != handler.type:
                 raise BadInput(
                     "replaced_by must name a successor of this kind",

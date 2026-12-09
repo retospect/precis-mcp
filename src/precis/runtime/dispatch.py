@@ -47,6 +47,7 @@ import psycopg
 from precis import search_feedback
 from precis.agentlog import current_from_env, write_search_trace
 from precis.content import core_kind_for, core_kinds
+from precis.content import gate as content_gate
 from precis.corrected_call import (
     IN_FLIGHT_CALL,
     drop_wrapper_defaults,
@@ -1696,7 +1697,9 @@ def _ro_gripe_create(verb: str, args: dict[str, Any], hub: Any) -> bool:
     existing ref and stays denied. ``kind='gr'`` resolves through the
     handle registry, mirroring :meth:`DispatchMixin._expand_kind_code`.
     What the create can write stays bounded by the DB role and
-    ``file_gripe_readonly``.
+    ``file_gripe_readonly``. Legacy layout only: a gripe on core has no
+    such handler behind it, so :func:`_refuse_envelope_denied_verb` asks
+    ``precis.content.gate.read_only_refusal`` instead.
     """
     if verb != "put" or args.get("id") is not None:
         return False
@@ -1733,7 +1736,18 @@ def _refuse_envelope_denied_verb(verb: str, args: dict[str, Any], hub: Any) -> N
     """
     if verb not in _denied_verbs_env():
         return
-    if _ro_gripe_create(verb, args, hub):
+    kind = args.get("kind")
+    core_kind = core_kind_for(kind) if isinstance(kind, str) else None
+    refusal: PrecisError | None = None
+    if core_kind is not None:
+        # A kind on core declares what a run that may not write still files
+        # (precis.content.gate): one function decides, with the next step.
+        refusal = content_gate.read_only_refusal(
+            verb, core_kind, content_gate.read_only_put_of(core_kind), args
+        )
+        if refusal is None:
+            return
+    elif _ro_gripe_create(verb, args, hub):
         return
     exempt = os.environ.get(_DENY_EXEMPT_ENV)
     if exempt:
@@ -1749,7 +1763,7 @@ def _refuse_envelope_denied_verb(verb: str, args: dict[str, Any], hub: Any) -> N
             )
         ):
             return
-    raise Denied(
+    raise refusal or Denied(
         f"{verb} is denied by this run's permission envelope",
         next="this run is read-only or scoped; report the change you "
         "would make instead of making it",
@@ -1761,7 +1775,7 @@ def _refuse_agent_secrets(verb: str, args: dict[str, Any], hub: Any = None) -> N
     kind whose handler does not set ``stores_opaque_text``.
 
     delete/tag join the scan only for ``reason=`` (gr504803) — the one
-    agent-authored string either verb takes.
+    agent-authored string either verb takes; link joins it for ``note=``.
 
     The MCP/CLI verb boundary is where an agent can still rephrase, so it is
     refused here (:func:`precis.utils.secret_scan.refuse_secrets`). The
@@ -1770,7 +1784,7 @@ def _refuse_agent_secrets(verb: str, args: dict[str, Any], hub: Any = None) -> N
     that call them directly and would otherwise lose the record. A kind with
     no resolvable handler is gated (default-on).
     """
-    if verb not in ("put", "edit", "supersede", "delete", "tag"):
+    if verb not in ("put", "edit", "supersede", "delete", "tag", "link"):
         return
     kind = args.get("kind")
     if isinstance(kind, str) and hub is not None:
@@ -1778,6 +1792,13 @@ def _refuse_agent_secrets(verb: str, args: dict[str, Any], hub: Any = None) -> N
         if handler is not None and getattr(handler, "stores_opaque_text", False):
             return
     from precis.utils.secret_scan import refuse_secrets
+
+    if isinstance(kind, str) and core_kind_for(kind) is not None:
+        # The Content doors take text under names this list never had
+        # (data, a kind's own data keys, edit's new): scan what the call
+        # carries, minus the arguments declared as not prose.
+        refuse_secrets(content_gate.prose(args))
+        return
 
     extras = args.get("__extras__") or {}
     fields: list[tuple[str, str]] = []
@@ -2490,9 +2511,15 @@ class DispatchMixin(RuntimeShape):
     def _dispatch_with_status(
         self, verb: str, args: dict[str, Any], *, fold: bool = False
     ) -> tuple[str, bool]:
-        from precis.private_kinds import private_kind_of
+        # One classification, before any layout branch: a private kind named
+        # anywhere in the call owns it, so no Content door reads under a
+        # private credential (precis.content.gate.route).
+        private, core_kind = content_gate.route(args)
+        if private is not None:
+            from precis.runtime.private import dispatch_private
 
-        if core_kind_for(args.get("kind"), args.get("id")) is not None:
+            return dispatch_private(self, verb, args, private)
+        if core_kind is not None:
             result = self._dispatch_status(verb, args, fold=fold)
             # Feedback uses the cached hit handles, never a ref lookup.
             if (
@@ -2502,11 +2529,6 @@ class DispatchMixin(RuntimeShape):
             ):
                 search_feedback.record(self.store, current_from_env(), verb, args)
             return result
-        private = private_kind_of(args)
-        if private is not None:
-            from precis.runtime.private import dispatch_private
-
-            return dispatch_private(self, verb, args, private)
         if self.hub.copied_database:
             return self._dispatch_status(verb, args, fold=fold)
         if (
@@ -3459,7 +3481,10 @@ class DispatchMixin(RuntimeShape):
                 names = ", ".join(sorted(duplicates))
                 raise BadInput(f"{names} supplied twice", next=f"supply {names} once")
             clean.update(extras)
-        self._apply_default_tags_policy(handler, verb, clean)
+        if not (verb == "put" and _put_denied()):
+            # A run that may not write files with its kind's declared tags
+            # only; session default tags would read as the caller's own.
+            self._apply_default_tags_policy(handler, verb, clean)
         legacy_arguments = type(handler).legacy_arguments
         legacy_eye = (
             legacy_arguments and verb == "get" and clean.get("extent") is not None

@@ -13,6 +13,7 @@ from mcp_dispatch_pg import Content, Record
 from mcp_dispatch_pg.content import Link
 
 import precis.content as api
+from precis.content import registry
 from precis.content._relations import render_links
 from precis.content.handler import ConnectionSource, ContentHandler
 from precis.content.kinds.memory import MemoryHandler
@@ -133,7 +134,11 @@ def test_link_rendering_orients_inverse_names_deduplicates_and_keeps_notes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source = cast(Record, SimpleNamespace(id=1, handle="cn1", title="Source"))
-    target = cast(Record, SimpleNamespace(id=2, handle="cn2", title="Target"))
+    target = cast(
+        Record,
+        SimpleNamespace(id=2, handle="cn2", title="Target", type="memory", owner=None),
+    )
+    handler = MemoryHandler(Mock(), actor=ACTOR)
     symmetric = Link(1, 1, "related-to", 2, None, "Target", None, 1, None)
     citation = Link(2, 1, "cited-by", 2, None, "Target", "Evidence\ncontinued", 1, None)
     unpaired = Link(3, 1, "see-also", 2, None, "Target", None, 1, None)
@@ -152,7 +157,7 @@ def test_link_rendering_orients_inverse_names_deduplicates_and_keeps_notes(
             "see-also": (None, False),
         },
     )
-    assert render_links(content, source).splitlines() == [
+    assert render_links(handler, content, source).splitlines() == [
         "cn1 related-to cn2 — Target",
         "cn1 cites cn2 — Target; note: Evidence continued",
         "cn1 incoming see-also cn2 — Target",
@@ -293,9 +298,24 @@ def test_an_absent_target_refuses_by_name_and_creates_nothing(
 
 @pytest.mark.db
 def test_a_target_can_be_an_existing_name_on_another_kind(
-    handler: MemoryHandler, content: Content, content_db: psycopg.Connection[Any]
+    handler: MemoryHandler,
+    content: Content,
+    content_db: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     register_type(content_db, type=NoteHandler.type, code=NoteHandler.code)
+    # The other kind is one this layout serves: a target of a kind no door
+    # serves is refused as absent.
+    entries = {
+        **registry.entries(),
+        NoteHandler.type: registry.KindEntry(
+            kind=NoteHandler.type,
+            code=NoteHandler.code,
+            storage="core",
+            handler=(__name__, "NoteHandler"),
+        ),
+    }
+    monkeypatch.setattr(registry, "entries", lambda: entries)
     source = content.put("memory", text="Source")
     target = content.put(
         NoteHandler.type,

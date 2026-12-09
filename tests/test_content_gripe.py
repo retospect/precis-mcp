@@ -188,6 +188,11 @@ def test_open_excludes_terminal_and_retired_records_and_pages_newest_first(
         and '"without": ["STATUS:done", "STATUS:wontfix"]' in page.body
     )
     assert handler.get(id="/open", limit=1, offset=1).result_ids == [first.id]
+    # Closing needs the discussion to end on a resolved: comment.
+    with pytest.raises(BadInput, match="resolved:"):
+        handler.tag(id=second.id, add=["STATUS:done"])
+    assert handler.get(id="/open").result_ids == [second.id, first.id]
+    content.put("gripe_comment", under=second.id, text="resolved: abc1234 — checked")
     handler.tag(id=second.id, add=["STATUS:done"])
     assert handler.get(id="/open").result_ids == [first.id]
 
@@ -496,13 +501,13 @@ def test_comment_composition_borrows_one_transaction(
     content.put.return_value = piece
     monkeypatch.setattr(api, "bind", Mock(return_value=content))
     handler = GripeHandler(pool, actor=ACTOR)
-    response = handler.put(
-        id=1, text="Comment", tags=["STATUS:done"], link=2, rel="cites"
-    )
+    # A comment that closes starts with resolved: (the closing gate reads it).
+    text = "resolved: Comment"
+    response = handler.put(id=1, text=text, tags=["STATUS:done"], link=2, rel="cites")
     pool.connection.assert_called_once_with()
     transaction.assert_called_once_with()
     content.put.assert_called_once_with(
-        "gripe_comment", title="Comment", text="Comment", tags=(), data=None, under=1
+        "gripe_comment", title=text, text=text, tags=(), data=None, under=1
     )
     content.tag.assert_called_once_with(1, add=["STATUS:done"])
     content.link.assert_called_once_with(1, "cites", 2)

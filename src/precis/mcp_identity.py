@@ -54,6 +54,38 @@ CREDENTIAL_CLASSES_ENV = "PRECIS_MCP_CREDENTIAL_CLASSES"
 CREDENTIAL_CLASSES = ("install", "slice", "personal", "capability", "oauth")
 
 
+def scoped_stamps(scope: object) -> bool:
+    """Whether a transport scope carries a credential narrower than install:
+    a personal principal, an OAuth identity, a capability or a scoped grant."""
+    from precis import slice_tokens
+
+    return isinstance(scope, dict) and any(
+        scope.get(key) is not None
+        for key in (
+            SCOPE_USER_ID,
+            SCOPE_OAUTH_IDENTITY,
+            SCOPE_CAPABILITY,
+            slice_tokens.SCOPE_GRANT_SCOPE,
+        )
+    )
+
+
+def request_is_scoped() -> bool:
+    """Whether the MCP request being served right now carries such a stamp.
+
+    Read from the SDK's own request context, which it sets for every request
+    type, so the answer does not depend on which entry is serving or on
+    anything that entry bound. False outside a served request.
+    """
+    try:
+        from mcp.server.lowlevel.server import request_ctx
+    except ImportError:
+        return False
+    served = request_ctx.get(None)
+    request = getattr(served, "request", None)
+    return scoped_stamps(getattr(request, "scope", None))
+
+
 def credential_classes(value: str | None) -> frozenset[str]:
     """Parse a ``PRECIS_MCP_CREDENTIAL_CLASSES`` value.
 
