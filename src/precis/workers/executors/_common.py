@@ -74,7 +74,7 @@ from precis.utils import handle_registry, job_footprint
 from precis.utils.llm.failure import backoff_hours as _failure_backoff_hours
 from precis.utils.secret_scan import mask_secrets, mask_secrets_deep
 from precis.workers import footprint_admission as _footprint_admission
-from precis.workers.executors import suspended_job_types
+from precis.workers.executors import included_job_types, suspended_job_types
 from precis.workers.nursery import HOST_DARK_SILENCE_MIN
 from precis.workers.registry import SERVICES_BY_NAME
 from precis.workers.service_config import reserve_active
@@ -2856,6 +2856,13 @@ def claim_executor_jobs(
     resolves (``meta.serves_parent_wait`` — the ``ci_rerun`` a parked
     release fix waits for, gr738684).
     """
+    worker_types = included_job_types()
+    if worker_types is not None:
+        include_job_types = (
+            worker_types
+            if include_job_types is None
+            else tuple(sorted(set(include_job_types) & set(worker_types)))
+        )
     if jobapi.on_run():
         return _claim_on_run(
             conn,

@@ -10,12 +10,15 @@ unit, so it survives redeploys and resuming is a one-line var flip.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
 from precis.quest.compute import dispatch_autocatpath
 from precis.store import Store
 from precis.store.types import Tag
-from precis.workers.executors import suspended_job_types
+from precis.workers.executors import _common as common
+from precis.workers.executors import included_job_types, suspended_job_types
 from precis.workers.executors._common import claim_executor_jobs, reserve_host
 
 
@@ -51,6 +54,67 @@ def test_env_parse_trims_and_drops_empties(monkeypatch: pytest.MonkeyPatch) -> N
     assert suspended_job_types() == frozenset({"autocatpath_seed", "demo"})
     monkeypatch.delenv("PRECIS_SUSPENDED_JOB_TYPES")
     assert suspended_job_types() == frozenset()
+
+
+def test_include_env_parse(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PRECIS_INCLUDE_JOB_TYPES", raising=False)
+    assert included_job_types() is None
+    monkeypatch.setenv("PRECIS_INCLUDE_JOB_TYPES", " demo, ,other,demo, ")
+    assert included_job_types() == ("demo", "other")
+    monkeypatch.setenv("PRECIS_INCLUDE_JOB_TYPES", " , ")
+    assert included_job_types() == ()
+
+
+@pytest.mark.parametrize(
+    "executor", ["ssh_node", "job_inproc", "coordinator", "claude_inproc"]
+)
+@pytest.mark.parametrize("reclaim", [False, True])
+def test_worker_allowlist_filters_claims(
+    store: Store,
+    monkeypatch: pytest.MonkeyPatch,
+    executor: str,
+    reclaim: bool,
+) -> None:
+    monkeypatch.setattr(common.jobapi, "on_run", lambda: False)
+    monkeypatch.setattr(common, "installed_job_types", lambda: None)
+    monkeypatch.delenv("PRECIS_SUSPENDED_JOB_TYPES", raising=False)
+    monkeypatch.delenv("PRECIS_INCLUDE_JOB_TYPES", raising=False)
+    allowed = _queue_job(store, executor=executor, job_type="demo")
+    other = _queue_job(store, executor=executor, job_type="other")
+    if reclaim:
+        for rid in (allowed, other):
+            store.add_tag(
+                rid,
+                Tag.closed("STATUS", "running"),
+                set_by="agent",
+                replace_prefix=True,
+            )
+            store.stamp_ref_meta(
+                rid,
+                {"lease_until": (datetime.now(UTC) - timedelta(hours=1)).isoformat()},
+            )
+
+    def claim(include: tuple[str, ...] | None = None) -> list[int]:
+        with store.pool.connection() as conn:
+            rows = claim_executor_jobs(
+                conn,
+                executor=executor,
+                limit=50,
+                reclaim_stale_running=reclaim,
+                include_job_types=include,
+            )
+            conn.rollback()
+        return [r[0] for r in rows]
+
+    assert set(claim()) == {allowed, other}
+    monkeypatch.setenv("PRECIS_INCLUDE_JOB_TYPES", " demo, ")
+    assert claim() == [allowed]
+    assert claim(("other",)) == []
+    monkeypatch.setenv("PRECIS_SUSPENDED_JOB_TYPES", "demo")
+    assert claim() == []
+    monkeypatch.delenv("PRECIS_SUSPENDED_JOB_TYPES")
+    monkeypatch.setenv("PRECIS_INCLUDE_JOB_TYPES", "")
+    assert claim() == []
 
 
 def test_suspended_type_is_not_claimed_others_are(
