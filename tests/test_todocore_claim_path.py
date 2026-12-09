@@ -76,8 +76,8 @@ class Core:
             if id in self.rows
         ]
 
-    def find(self, **kw: Any) -> list[Record]:
-        return [
+    def find(self, **kw: Any) -> Any:
+        rows = [
             row
             for row in self.rows.values()
             if row.type == kw["types"]
@@ -85,7 +85,17 @@ class Core:
             and ("parent" not in kw or row.parent == kw["parent"])
             and ("under" not in kw or (row.root == kw["under"] and row.parent is None))
             and set(kw.get("tags", [])) <= set(row.tags)
-        ][kw.get("offset", 0) :][: kw.get("limit", 1000)]
+        ]
+        if "count" in kw:
+            namespace = kw["count"]
+            counts: dict[str, int] = {}
+            for row in rows:
+                for tag in row.tags:
+                    if tag.startswith(namespace + ":"):
+                        value = tag[len(namespace) + 1 :]
+                        counts[value] = counts.get(value, 0) + 1
+            return counts
+        return rows[kw.get("offset", 0) :][: kw.get("limit", 1000)]
 
     def links(self, ids: Any, *, types: str, incoming: bool = False) -> list[Any]:
         if types == "related-to":
@@ -207,6 +217,28 @@ def test_overlap_matches_old_plan_with_started_and_disjoint_builds(
         old.setattr(tick, "_overlap_inputs", lambda store, ids: inputs)
         assert common._build_overlap_details(core.conn, shared=shared) == native
     core.conn.execute.assert_not_called()
+
+
+def test_orphan_pending_land_does_not_hold_an_overlapping_core_build(
+    core: Core,
+) -> None:
+    core.rows.update(
+        {
+            1: _record(1, tags=["plan-root"]),
+            2: _record(
+                2,
+                1,
+                text="Change src/module.py",
+                tags=["STATUS:done"],
+                data={"pending_land": {"head": "stale"}},
+            ),
+            3: _record(3, 1, text="Change src/module.py"),
+        }
+    )
+    core.jobs = [_run(id=101, job_type="run_slice", parent=3)]
+    assert common.build_overlap_holds(core.conn) == set()
+    core.jobs.append(_run(id=100, job_type="run_slice", parent=2, state="succeeded"))
+    assert common.build_overlap_holds(core.conn) == {3}
 
 
 def test_ancestor_and_fallback_blockers_cross_retired_ancestors_and_cycles(
@@ -499,15 +531,15 @@ def test_claim_callback_is_lazy_and_combines_overlap_and_blocker_holds(
     shared = (object(), {1, 2, 3})
     load = Mock(return_value=shared)
     monkeypatch.setattr(common, "_queued_build_plan", load)
-    overlap = Mock(return_value={1})
+    overlap = Mock(return_value={1: (3, frozenset())})
     blocked = Mock(return_value={2: "blocked"})
-    monkeypatch.setattr(common, "build_overlap_holds", overlap)
+    monkeypatch.setattr(common, "_build_overlap_details", overlap)
     monkeypatch.setattr(common, "build_blocked_holds", blocked)
 
     def claim_pass(conn: Any, **kw: Any) -> Any:
         assert conn is core.conn
         load.assert_not_called()
-        assert kw["build_holds"]() == {1, 2}
+        assert kw["build_holds"]() == {1: 3, 2: None}
         overlap.assert_called_once_with(conn, shared=shared)
         blocked.assert_called_once_with(conn, shared=shared)
         return pass_runs.Passed([], [], 0, ())
@@ -541,10 +573,10 @@ def test_admission_reads_holds_after_overlap_lock_on_the_claim_connection(
         steps.append("locked")
         return True
 
-    def held() -> set[int]:
+    def held() -> dict[int, int | None]:
         assert steps == ["locked"]
         steps.append("read")
-        return {3}
+        return {3: None}
 
     monkeypatch.setattr(claim_gates, "serialize", serialize)
     gates = claim_gates.Gates(

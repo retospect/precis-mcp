@@ -9,7 +9,8 @@ legacy job rows except through footprint admission's pending-reservation API.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Collection, Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -35,6 +36,9 @@ from precis.workers.executors._common import (
 )
 
 log = logging.getLogger(__name__)
+
+_HOLD_LOG_INTERVAL_S = 600.0
+_HOLD_LOGGED: dict[int, float] = {}
 
 
 def serialize(connection: Any, name: str, *, wait: bool = False) -> bool:
@@ -71,7 +75,8 @@ class Gates:
 
     ``predicted_rss(job_type, size_name, size_value, min_samples)`` supplies
     the measured p95, or None below the sample floor, in place of the footprint
-    helper's own read of job rows.
+    helper's own read of job rows. ``build_holds`` maps each held parent to its
+    overlap holder, or None for a parent held only by sequencing or source rules.
     """
 
     def __init__(
@@ -81,7 +86,7 @@ class Gates:
         executor: str,
         host: str,
         check_requires: bool,
-        build_holds: Callable[[], Collection[int]],
+        build_holds: Callable[[], Mapping[int, int | None]],
         predicted_rss: Callable[[str, str | None, str | None, int], float | None],
         now: datetime,
     ) -> None:
@@ -92,7 +97,7 @@ class Gates:
         self.now = now
         self._build_holds = build_holds
         self._predicted_rss = predicted_rss
-        self._holds: frozenset[int] | None = None
+        self._holds: Mapping[int, int | None] | None = None
         self._service_pinned = _service_pinned_hosts(connection)
         self._advertised = _advertised_by_host(connection)
         self._pressured = _mem_pressured_hosts(connection)
@@ -112,6 +117,30 @@ class Gates:
                 log.warning("claim: lane→adapter map read failed", exc_info=True)
                 self._lane_adapters = {}
         return self._lane_adapters
+
+    def _log_overlap_hold(self, run: Run, holder: int) -> None:
+        """One INFO line per refused candidate, at most once per interval.
+
+        Stale entries are purged on every call instead of evicting by count
+        at a fixed cap: a recurring scan of more candidates than the cap
+        would evict each live entry before its revisit and re-log every
+        candidate on every pass. The map holds only candidates logged
+        within the last interval, which bounds its size by the scan rate.
+        """
+        now = time.monotonic()
+        for key, logged in list(_HOLD_LOGGED.items()):
+            if now - logged >= _HOLD_LOG_INTERVAL_S:
+                del _HOLD_LOGGED[key]
+        last = _HOLD_LOGGED.get(run.id)
+        if last is not None and now - last < _HOLD_LOG_INTERVAL_S:
+            return
+        _HOLD_LOGGED[run.id] = now
+        log.info(
+            "claim: job %s held by build overlap: parent %s, holder %s",
+            run.id,
+            run.parent,
+            holder,
+        )
 
     def admit(self, run: Run, reclaimed: bool) -> Admission | None:
         """Apply the ordered refusal gates and retain an accepted reservation."""
@@ -152,8 +181,11 @@ class Gates:
             if not self.serialize("factory:build-overlap"):
                 return None
             if self._holds is None:
-                self._holds = frozenset(self._build_holds())
+                self._holds = self._build_holds()
             if run.parent and run.parent in self._holds:
+                holder = self._holds[run.parent]
+                if holder is not None:
+                    self._log_overlap_hold(run, holder)
                 return None
 
             from precis.workers.admission import launch_fits

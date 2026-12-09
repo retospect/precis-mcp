@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from mcp_dispatch_pg import Content
@@ -10,6 +10,15 @@ from psycopg import Connection
 
 from precis import jobapi
 from precis.todocore import comments, plan, read, status, tags
+
+#: How long a hand session's pre-land stamp holds overlapping work without
+#: any run history behind it. ``mint_hand_land`` stamps ``pending_land``
+#: (and ``hand_land``) without a ``run_slice`` job by design, so the
+#: orphan-stamp rule would release the branch while its review judges it.
+#: The stamp is counted from the stamped todo's creation; a review stalled
+#: past the factory's review stage deadline is the rescue pass's item, and
+#: its ``rescue:`` tag drops the hold anyway.
+HAND_LAND_HOLD_MAX_AGE = timedelta(hours=24)
 
 
 def overlap_inputs(
@@ -111,6 +120,7 @@ def started_slices(
     branch_head_key: str,
     attempt_free_key: str,
     ruling_statuses: set[str],
+    now: datetime | None = None,
 ) -> list[tuple[Any, ...]]:
     """The started-build hold projection, with jobs read through jobapi."""
 
@@ -119,6 +129,8 @@ def started_slices(
         if item is None:
             return None
         return item if isinstance(item, str) else read._jsonb_text(item)
+
+    now = now if now is not None else datetime.now(UTC)
 
     jobs = jobapi.runs(connection, jobapi.Where(job_type=["run_slice", "land_slice"]))
     by_parent: dict[int, list[jobapi.Run]] = {}
@@ -146,7 +158,18 @@ def started_slices(
             and latest_land.state in set(jobapi.TERMINAL) - {"succeeded"}
             and head(latest_land.params) == pending_head
         )
-        if not live and (not isinstance(pending, dict) or dead):
+        # pending_land is stamped by a finishing run_slice: one with no run_slice
+        # child at all predates the job history and nothing can ever clear it —
+        # except a hand session's pre-land review (meta.hand_land), which stamps
+        # pending_land with no run_slice job by design; that hold lapses once the
+        # stamp is older than HAND_LAND_HOLD_MAX_AGE.
+        orphan = not any(job.job_type == "run_slice" for job in children)
+        if orphan:
+            orphan = not (
+                read.value(row, "hand_land") is True
+                and now - row.created_at < HAND_LAND_HOLD_MAX_AGE
+            )
+        if not live and (not isinstance(pending, dict) or dead or orphan):
             continue
         landing = any(job.job_type == "land_slice" for job in live)
         heads = (

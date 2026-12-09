@@ -2392,13 +2392,20 @@ def _claim_on_run(
         )
         return jobrun.rss_p95(conn, job_type, size, minimum)
 
-    def build_holds() -> set[int]:
+    def build_holds() -> dict[int, int | None]:
         shared = _queued_build_plan(conn, None)
         if not shared[1]:
-            return set()
-        return build_overlap_holds(conn, shared=shared) | set(
+            return {}
+        holds: dict[int, int | None] = dict.fromkeys(
             build_blocked_holds(conn, shared=shared)
         )
+        holds.update(
+            (parent, holder)
+            for parent, (holder, _) in _build_overlap_details(
+                conn, shared=shared
+            ).items()
+        )
+        return holds
 
     def readoptable(run: jobrun.Run) -> str | None:
         if executor != "ssh_node":

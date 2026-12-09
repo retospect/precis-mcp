@@ -6,6 +6,7 @@ import json
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
@@ -53,7 +54,7 @@ def _gates(connection: Any, **changes: Any) -> Gates:
         executor="lane",
         host="maple",
         check_requires=False,
-        build_holds=lambda: (),
+        build_holds=dict,
         predicted_rss=lambda job_type, size_name, size_value, min_samples: None,
         now=NOW,
     )
@@ -155,7 +156,7 @@ def test_a_fresh_slice_waits_for_the_build_overlap_lock(
     connection: Any, job_database: fixtures._Database
 ) -> None:
     run = _slice(connection)
-    holds = Mock(return_value=())
+    holds = Mock(return_value={})
     policy = _gates(connection, build_holds=holds)
     with job_database.connect() as other:
         assert other.execute(
@@ -171,9 +172,47 @@ def test_a_fresh_slice_waits_for_the_build_overlap_lock(
 
 def test_a_fresh_slice_waits_while_its_parent_is_held(connection: Any) -> None:
     run = _slice(connection, parent=17)
-    assert _gates(connection, build_holds=lambda: {17}).admit(run, False) is None
-    assert _gates(connection, build_holds=lambda: {17}).admit(run, True) == Admission()
-    assert _gates(connection, build_holds=lambda: ()).admit(run, False) == Admission()
+    assert _gates(connection, build_holds=lambda: {17: None}).admit(run, False) is None
+    assert (
+        _gates(connection, build_holds=lambda: {17: None}).admit(run, True)
+        == Admission()
+    )
+    assert _gates(connection, build_holds=dict).admit(run, False) == Admission()
+
+
+def test_a_held_fresh_slice_logs_one_line_per_interval(
+    connection: Any, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = [1000.0]
+    monkeypatch.setattr(gates, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    recent = dict.fromkeys(range(-1024, 0), 1000.0)
+    recent[-999] = 100.0  # stale: logged more than the interval ago
+    monkeypatch.setattr(gates, "_HOLD_LOGGED", recent)
+    run = _slice(connection, parent=17)
+    with caplog.at_level(logging.INFO, logger=gates.log.name):
+        assert (
+            _gates(connection, build_holds=lambda: {17: None}).admit(run, False) is None
+        )
+        for _ in range(2):
+            gate = _gates(connection, build_holds=lambda: {17: 99})
+            assert gate.admit(run, False) is None
+    # A full pass neither evicts fresh entries to admit a new one nor keeps
+    # the stale one; the refused candidate got exactly one line.
+    assert -1024 in gates._HOLD_LOGGED
+    assert -999 not in gates._HOLD_LOGGED
+    assert len(gates._HOLD_LOGGED) == 1024
+    clock[0] += gates._HOLD_LOG_INTERVAL_S + 1
+    with caplog.at_level(logging.INFO, logger=gates.log.name):
+        assert (
+            _gates(connection, build_holds=lambda: {17: 99}).admit(run, False) is None
+        )
+    lines = [
+        r.getMessage() for r in caplog.records if "build overlap" in r.getMessage()
+    ]
+    assert (
+        lines
+        == [f"claim: job {run.id} held by build overlap: parent 17, holder 99"] * 2
+    )
 
 
 def test_a_fresh_slice_waits_until_its_launch_footprint_fits(
@@ -351,7 +390,7 @@ def test_build_holds_are_lazy_and_cached_once_for_two_fresh_slices(
     connection: Any,
 ) -> None:
     run = _slice(connection, parent=17)
-    holds = Mock(return_value={17})
+    holds = Mock(return_value={17: None})
     policy = _gates(connection, build_holds=holds)
     assert policy.admit(_run(), False) == Admission()
     assert policy.admit(run, True) == Admission()

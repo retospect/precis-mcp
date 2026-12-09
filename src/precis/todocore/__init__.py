@@ -73,6 +73,9 @@ creators and clocks follow Content's own write contract.
 
 Worker claims reuse the tick's started-slice and overlap projections on the
 claim connection, together with the queued builds' plan and sequencing holds.
+An orphan pending-land stamp cannot hold overlapping work because it has no
+run history to bound the hold; only a hand session's pre-land stamp holds, and
+only within HAND_LAND_HOLD_MAX_AGE. A live land job supplies its own evidence.
 ``claim`` follows raw parents through retired records for the plain ancestor
 and source-hold projections, matching their old SQL. Gripe sources require their
 own core gate. Source holds read related-to from

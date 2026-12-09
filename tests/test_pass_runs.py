@@ -79,7 +79,7 @@ def _claim(connection: psycopg.Connection[Any], **changes: Any) -> Passed:
         check_requires=False,
         reclaim=True,
         reclaim_counts=False,
-        build_holds=lambda: (),
+        build_holds=dict,
         predicted_rss=lambda job_type, size_name, size_value, min_samples: None,
         actor="writer",
     )

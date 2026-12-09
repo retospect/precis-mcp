@@ -167,7 +167,8 @@ def test_started_build_dead_land_is_scoped_to_pending_head(
     env.core.find.side_effect = lambda **kwargs: _find(env, **kwargs)
     row = env.core.put("todo", data={"pending_land": {"head": "current"}})
     job = _run(21, row.id, "land_slice", "failed", env, params={"head": "old"})
-    monkeypatch.setattr(jobapi, "runs", lambda *args, **kwargs: [job])
+    built = _run(20, row.id, "run_slice", "succeeded", env)
+    monkeypatch.setattr(jobapi, "runs", lambda *args, **kwargs: [built, job])
     kwargs: dict[str, Any] = {
         "branch_files_key": "branch_files",
         "branch_head_key": "branch_files_head",
@@ -176,6 +177,48 @@ def test_started_build_dead_land_is_scoped_to_pending_head(
     }
     assert core_tick.started_slices(env.core, env.connection, **kwargs)[0][2] is True
     job.params["head"] = "current"
+    assert core_tick.started_slices(env.core, env.connection, **kwargs) == []
+
+
+def test_started_build_pending_land_without_run_history_holds_nothing(
+    tick_core: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = tick_core
+    env.core.find.side_effect = lambda **kwargs: _find(env, **kwargs)
+    row = env.core.put("todo", data={"pending_land": {"head": "stale"}})
+    kwargs: dict[str, Any] = {
+        "branch_files_key": "branch_files",
+        "branch_head_key": "branch_files_head",
+        "attempt_free_key": "attempt_free",
+        "ruling_statuses": set(),
+    }
+    monkeypatch.setattr(jobapi, "runs", lambda *args, **kwargs: [])
+    assert core_tick.started_slices(env.core, env.connection, **kwargs) == []
+    built = _run(20, row.id, "run_slice", "succeeded", env)
+    monkeypatch.setattr(jobapi, "runs", lambda *args, **kwargs: [built])
+    assert core_tick.started_slices(env.core, env.connection, **kwargs)[0][2] is True
+
+
+def test_started_build_hand_land_without_run_history_holds_within_its_bound(
+    tick_core: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = tick_core
+    env.core.find.side_effect = lambda **kwargs: _find(env, **kwargs)
+    env.core.put(
+        "todo",
+        data={"pending_land": {"head": "tip"}, "hand_land": True},
+    )
+    kwargs: dict[str, Any] = {
+        "branch_files_key": "branch_files",
+        "branch_head_key": "branch_files_head",
+        "attempt_free_key": "attempt_free",
+        "ruling_statuses": set(),
+        "now": env.now,
+    }
+    monkeypatch.setattr(jobapi, "runs", lambda *args, **kwargs: [])
+    rows = core_tick.started_slices(env.core, env.connection, **kwargs)
+    assert len(rows) == 1 and rows[0][2] is True
+    kwargs["now"] = env.now + core_tick.HAND_LAND_HOLD_MAX_AGE + timedelta(seconds=1)
     assert core_tick.started_slices(env.core, env.connection, **kwargs) == []
 
 

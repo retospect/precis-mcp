@@ -11951,6 +11951,13 @@ def _started_slices(
     that stale failure must not release the hold during the rebuilt
     branch's pre-land review. Heads absent on both sides (a defer that
     could not resolve its tip) count as one attempt, the pre-scope read.
+    On core, a stamp without any ``run_slice`` child cannot hold on its
+    own, unless it is a hand session's pre-land stamp (``meta.hand_land``,
+    :data:`todocore.tick.HAND_LAND_HOLD_MAX_AGE`): ``mint_hand_land``
+    stamps ``pending_land`` without a ``run_slice`` job while the branch
+    it pushed is under review, and releasing it then would let an
+    overlapping build claim against a main the hand land is about to
+    move. A live ``land_slice`` can still hold without build history.
     A build still in its pre-land review (no land job yet) counts as
     before. Only a ``STATUS:running`` ``run_slice`` job or a
     ``land_slice`` job holds; a merely queued job holds nothing, so

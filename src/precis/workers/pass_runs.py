@@ -49,7 +49,7 @@ def claim_for_pass(
     check_requires: bool,
     reclaim: bool,
     reclaim_counts: bool,
-    build_holds: Callable[[], Collection[int]],
+    build_holds: Callable[[], Mapping[int, int | None]],
     predicted_rss: Callable[[str, str | None, str | None, int], float | None],
     actor: str,
     window: int = 250,
