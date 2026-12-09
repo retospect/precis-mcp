@@ -3359,7 +3359,7 @@ def _resolve_lane_pin(
         if lane is None
         else "disabled"
         if not lane.enabled
-        else f"parked ({lane.parked_reason or '?'})"
+        else f"parked ({out.describe() if (out := lane.out) else '?'})"
         if lane.parked
         else "backed off (host refusal or lane-breaker ask)"
     )

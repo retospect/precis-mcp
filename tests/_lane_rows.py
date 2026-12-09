@@ -130,13 +130,17 @@ def use_lanes(
     *table: Lane,
     entitlements: dict[str, dict[str, Any]] | None = None,
     pools: dict[str, tuple[str, ...]] | None = None,
+    pool_rows: tuple[Any, ...] = (),
 ) -> tuple[Lane, ...]:
     """Stand ``table`` (default :data:`SEED_LANES`) as the lane table:
     patch ``accounts.list_accounts`` to return rows that derive to it —
     rank = position. ``entitlements`` maps a lane name to its account
     row's ``entitlement`` (e.g. ``rung_caps`` for spend caps, gr599486);
     ``pools`` maps a lane name to its row's ``llm:<account>:<window>``
-    pool keys (td572037). Returns the lanes for lookups."""
+    pool keys (td572037); ``pool_rows`` are the ``accounts.list_pools``
+    rows ``load_lanes`` reads for their parks (gr8888343; none by
+    default, so a fake store is never asked). Returns the lanes for
+    lookups."""
     from precis.utils.llm import accounts
 
     lanes = table or SEED_LANES
@@ -147,6 +151,8 @@ def use_lanes(
         for i, lane in enumerate(lanes)
     ]
     monkeypatch.setattr(accounts, "list_accounts", lambda store: list(rows))
+    if acct_pools:
+        monkeypatch.setattr(accounts, "list_pools", lambda store: list(pool_rows))
     return lanes
 
 

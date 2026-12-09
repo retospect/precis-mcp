@@ -81,6 +81,14 @@ skip it exactly like ``enabled=False`` — while ``enabled`` stays the
 human switch no writer here touches. A run_slice auth failure parks the
 lane itself (:func:`park_lane`); the hourly ``lane_health`` probe's
 green result unparks it (:func:`unpark_lane`) — the lane self-heals.
+
+Out until T (gr8888343): ``Lane.parked`` is
+:func:`precis.utils.llm.lane_out.lane_out` — the lane park above OR a
+quota/rate park on any of the account's ``llm:`` pools
+(``external_rate_limits``), captured by :func:`load_lanes` with its end
+time. A pool park ends by itself at that time; no probe needed. Every
+picker here, ``boundary.pick_lane`` and ``run_slice`` read it through
+``Lane.parked``, the router through the same module.
 """
 
 from __future__ import annotations
@@ -91,12 +99,15 @@ import logging
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from precis import jobapi, jobrun
 from precis.jobrows import held as jobrow_held
 from precis.jobrows import transition as jobrow_transition
 from precis.todocore import read as todocore_read
+
+if TYPE_CHECKING:
+    from precis.utils.llm.lane_out import LaneOut
 
 log = logging.getLogger(__name__)
 
@@ -637,6 +648,10 @@ class Lane:
     ``parked_reason`` is the lane-health park (gr588221): set, the lane
     is held out of dispatch like ``enabled=False`` without touching the
     human ``enabled`` switch; ``parked_at`` the park's first sighting.
+    ``pool_out`` is the latest live park on the account's ``llm:`` pools
+    when :func:`load_lanes` read them (gr8888343), its end time included;
+    :attr:`parked` reads both through
+    :func:`precis.utils.llm.lane_out.lane_out`.
     """
 
     name: str
@@ -653,13 +668,22 @@ class Lane:
     cost_class: str = COST_SUBSCRIPTION
     parked_reason: str | None = None
     parked_at: datetime | None = None
+    pool_out: LaneOut | None = None
 
     @property
     def parked(self) -> bool:
-        """``True`` while the lane-health park holds this lane out of
-        dispatch — skipped like ``enabled=False``, the human switch
-        untouched."""
-        return self.parked_reason is not None
+        """``True`` while the lane is out (:attr:`out`) — the health park
+        or a live pool park; skipped like ``enabled=False``, the human
+        switch untouched. A pool park ends by itself at its time."""
+        return self.out is not None
+
+    @property
+    def out(self) -> LaneOut | None:
+        """Why and until when the lane is out, or ``None`` — the one fact
+        (:func:`precis.utils.llm.lane_out.lane_out`)."""
+        from precis.utils.llm import lane_out
+
+        return lane_out.lane_out(self)
 
     def fits(self, task_class: str) -> bool:
         """``True`` when this lane takes ``task_class`` work."""
@@ -713,7 +737,10 @@ def _cost_class(a: Any) -> str:
 
 
 def derive_lanes(
-    rows: Iterable[Any], *, deny_paths: tuple[str, ...] = STRICT_DENY
+    rows: Iterable[Any],
+    *,
+    deny_paths: tuple[str, ...] = STRICT_DENY,
+    pools: Mapping[str, Any] | None = None,
 ) -> tuple[Lane, ...]:
     """The lane table from ``llm_account`` rows (td568401 S1c).
 
@@ -727,7 +754,12 @@ def derive_lanes(
     resolved deny set (:func:`load_lanes` passes
     :func:`deny_paths_for`'s).
     Rows on an adapter outside :data:`LAUNCHABLE_ADAPTERS` derive to
-    nothing — an enabled api-adapter account is never a builder lane."""
+    nothing — an enabled api-adapter account is never a builder lane.
+    ``pools`` (``{key: Pool}``) carries each account's live pool park
+    onto ``Lane.pool_out`` (gr8888343); ``None`` derives none."""
+    from precis.utils.llm import lane_out
+
+    table = pools or {}
     return tuple(
         Lane(
             name=a.name,
@@ -742,8 +774,9 @@ def derive_lanes(
             default_model=a.default_model,
             model_prefix=_ADAPTER_MODEL_PREFIX.get(a.adapter, ""),
             cost_class=_cost_class(a),
-            parked_reason=getattr(a, "parked_reason", None),
+            parked_reason=lane_out.health_reason(a),
             parked_at=getattr(a, "parked_at", None),
+            pool_out=lane_out.pools_out(getattr(a, "pools", ()) or (), table),
         )
         for a in sorted(rows, key=lambda a: (a.lane_rank, a.name))
         if a.adapter in LAUNCHABLE_ADAPTERS
@@ -758,10 +791,19 @@ def load_lanes(store: Any) -> tuple[Lane, ...]:
     router under every caller of this leaf. ``accounts.list_accounts``
     goes through the module attribute so tests patch the seam instead
     of needing a DB. ``deny_write_paths`` is :func:`deny_paths_for`'s
-    resolved set."""
+    resolved set. The pool rows (``accounts.list_pools``, the same seam
+    rule) are read only when an account names a pool; a failed read
+    derives no pool park and logs a warning — the lane park still holds."""
     from precis.utils.llm import accounts
 
-    return derive_lanes(accounts.list_accounts(store), deny_paths=deny_paths_for(store))
+    rows = accounts.list_accounts(store)
+    pools: dict[str, Any] = {}
+    if any(getattr(a, "pools", ()) for a in rows):
+        try:
+            pools = {p.provider: p for p in accounts.list_pools(store)}
+        except Exception:
+            log.warning("lanes.load_lanes: pool read failed", exc_info=True)
+    return derive_lanes(rows, deny_paths=deny_paths_for(store), pools=pools)
 
 
 def execution_lane(run: jobapi.Run, *, native: bool | None = None) -> str | None:

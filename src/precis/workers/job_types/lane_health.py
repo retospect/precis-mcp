@@ -427,7 +427,7 @@ def run_lane_health_pass(
     ``probe`` defaults to :func:`_probe_account` — the ssh_node poll
     hands it the detached child's parsed lines instead.
     """
-    from precis.utils.llm import accounts
+    from precis.utils.llm import accounts, lane_out
 
     probe = probe or _probe_account
     now = now or datetime.now(UTC)
@@ -437,9 +437,12 @@ def run_lane_health_pass(
             continue
         outcome, key = probe(a.adapter)
         outcome_of[a.name] = outcome
-        parked = a.parked_reason is not None
+        # The probe owns only the lane (health) park — a pool park ends at
+        # its own time (gr8888343, :mod:`precis.utils.llm.lane_out`).
+        reason = lane_out.health_reason(a)
+        parked = reason is not None
         if outcome == "ok":
-            if parked and _unparkable(a.parked_reason, a.health_outcome):
+            if parked and _unparkable(reason, a.health_outcome):
                 _lanes.unpark_lane(store, a.name, now)
                 resolve_alert_by_fingerprint(
                     store,
@@ -450,7 +453,7 @@ def run_lane_health_pass(
                 if note is not None:
                     note(
                         f"lane_health: lane {a.name} probe green — "
-                        f"unparked (was {a.parked_reason})"
+                        f"unparked (was {reason})"
                     )
             else:
                 # A first green under a structural park: stamp ``ok``
@@ -474,7 +477,7 @@ def run_lane_health_pass(
                 fingerprint=_fingerprint(a.name),
                 title=f"[lane_health] {a.name}: lane parked on failed health probe",
                 detail=(
-                    f"Parked as {a.parked_reason!r} since "
+                    f"Parked as {reason!r} since "
                     f"{a.parked_at:%Y-%m-%dT%H:%M:%SZ}; the latest probe "
                     f"read {outcome}. Re-login or repair the lane's "
                     "credential on its host — a green probe unparks the "

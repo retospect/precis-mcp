@@ -22,7 +22,15 @@ from precis.budget.work_class import resolve as resolve_work_class
 # ``router`` stays a module reference (call-time ``resolve_model`` lookup):
 # ``decide`` is first imported inside a ``route()`` call, so a from-import
 # bound while a test monkeypatches the name would keep the fake (policy.py).
-from precis.utils.llm import accounts, admit, local_serving, policy, recipes, router
+from precis.utils.llm import (
+    accounts,
+    admit,
+    lane_out,
+    local_serving,
+    policy,
+    recipes,
+    router,
+)
 from precis.utils.llm.accounts import Pacing
 from precis.utils.llm.policy import Requirement
 from precis.utils.llm.router import LlmRequest, Rung, Tier, Transport
@@ -427,6 +435,12 @@ def _rejection(
         return "capability", "marginal requires low consequence"
     if o.adapter in ledger.unavailable_transports:
         return "availability", "transport unavailable"
+    # gr8888343: the one "lane out until T" fact. A live pool park reads
+    # ``exhausted`` through ``accounts.pacing`` below; the account's lane
+    # (health) park, which no pool carries, is read here.
+    parked = lane_out.health_reason(account) if account is not None else None
+    if parked is not None:
+        return "availability", f"account lane parked ({parked})"
     state, _ = _pool_state(o, ledger)
     if state == "exhausted":
         return "availability", "pool exhausted"

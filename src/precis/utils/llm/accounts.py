@@ -51,6 +51,7 @@ from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from precis import settings
+from precis.utils.llm import lane_out
 
 if TYPE_CHECKING:
     from precis.store import Store
@@ -509,8 +510,9 @@ def pacing(pool: Pool, now: datetime) -> Pacing:
     target = PACE_TARGET
     if horizon is not None and now >= horizon - DRAIN_WINDOW:
         target = 1.0
-    if pool.parked_until is not None and pool.parked_until > now:
-        return Pacing("exhausted", fraction, target, horizon, pool.parked_until)
+    parked = lane_out.pool_out_until(pool, now)
+    if parked is not None:
+        return Pacing("exhausted", fraction, target, horizon, parked)
     if horizon is None or fraction is None:
         return Pacing("unknown", fraction, target, horizon, None)
     if fraction >= 1 or (

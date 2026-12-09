@@ -25,7 +25,11 @@ legacy usage-limit notices keep the executor's two-hour backoff. Account
 API notices use their absolute reset date, clamped to now when expired. Clock
 notices take precedence over a bare 429: parking for fifteen minutes
 would exhaust bounded unpark retries before the quota actually resets.
-Imported by :mod:`precis.utils.llm.router`
+The codex CLI's "try again at Dec 10th, 2026 7:31 AM" and its TUI's
+"resets at 07:31 on 10 Dec" name an absolute instant
+(:func:`parse_vendor_reset_at`, gr8888343); :func:`named_reset_at` is the
+one "did the vendor say when" entry point; quota wording it cannot
+parse keeps the two-hour fallback and logs once. Imported by :mod:`precis.utils.llm.router`
 (pauses a live dispatch whose CLEAN final text turns out to just BE a
 quota notice) and :mod:`precis.workers.executors._common` (classifies a
 captured failure *reason* string for retry backoff, gr344988).
@@ -33,9 +37,12 @@ captured failure *reason* string for retry backoff, gr344988).
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+log = logging.getLogger(__name__)
 
 #: Lead-ins that share a "resets <clock> (<tz>)" clause — the shape
 #: :data:`QUOTA_RESET_PATTERN` extracts a wall-clock reset instant from.
@@ -153,16 +160,137 @@ def parse_api_usage_reset_at(reason: str) -> datetime | None:
         return None
 
 
-def quota_retry_at(reason: str, *, now: datetime | None = None) -> datetime | None:
-    """Router-owned retry horizon; unknown wording has no quota horizon."""
+_MONTHS = (
+    "jan",
+    "feb",
+    "mar",
+    "apr",
+    "may",
+    "jun",
+    "jul",
+    "aug",
+    "sep",
+    "oct",
+    "nov",
+    "dec",
+)
+_MONTH_RE = r"(?P<mon>jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+
+#: The codex CLI's usage-limit notice (gr8888343, codex session log of
+#: job.run 8888280, 9 Dec 2026): "You've hit your usage limit ... try
+#: again at Dec 10th, 2026 7:31 AM." — an absolute date and clock.
+_TRY_AGAIN_AT_PATTERN = re.compile(
+    rf"try again at\s+{_MONTH_RE}\s+(?P<day>\d{{1,2}})(?:st|nd|rd|th)?,?\s+"
+    r"(?P<year>\d{4}),?\s+(?P<hour>\d{1,2}):(?P<minute>\d{2})\s*"
+    r"(?P<meridiem>am|pm)?",
+    re.IGNORECASE,
+)
+
+#: The codex TUI banner form of the same notice: "resets at 07:31 on 10
+#: Dec" (24-hour clock, day before month, optional year).
+_RESETS_AT_ON_PATTERN = re.compile(
+    r"resets?\s+at\s+(?P<hour>\d{1,2}):(?P<minute>\d{2})\s*(?P<meridiem>am|pm)?"
+    rf"\s+on\s+(?P<day>\d{{1,2}})(?:st|nd|rd|th)?\s+{_MONTH_RE}"
+    r"(?:,?\s+(?P<year>\d{4}))?",
+    re.IGNORECASE,
+)
+
+
+def _clock(match: re.Match[str]) -> tuple[int, int] | None:
+    hour, minute = int(match.group("hour")), int(match.group("minute"))
+    meridiem = match.group("meridiem")
+    if meridiem is not None:
+        if not 1 <= hour <= 12:
+            return None
+        hour = hour % 12 + (12 if meridiem.lower() == "pm" else 0)
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return None
+    return hour, minute
+
+
+def parse_vendor_reset_at(text: str, now: datetime) -> datetime | None:
+    """The absolute reset instant a codex usage-limit notice names
+    (gr8888343), or ``None``.
+
+    Two forms: the CLI's "try again at Dec 10th, 2026 7:31 AM" and the
+    TUI banner's "resets at 07:31 on 10 Dec" (no year: the occurrence
+    nearest ``now``, never more than a day behind it). The text carries
+    no zone; it is read as UTC — the coordinator confirmed 07:31Z against
+    the CLI for the account that produced the fixture (9 Dec 2026)."""
+    for pattern in (_TRY_AGAIN_AT_PATTERN, _RESETS_AT_ON_PATTERN):
+        match = pattern.search(text)
+        if match is None:
+            continue
+        clock = _clock(match)
+        if clock is None:
+            return None
+        month = _MONTHS.index(match.group("mon").lower()[:3]) + 1
+        year_s = match.group("year")
+        # No year: this year's date, else the next year that HAS the date
+        # (29 Feb rolls to the next leap year).
+        years = (int(year_s),) if year_s else tuple(range(now.year, now.year + 5))
+        for year in years:
+            try:
+                at = datetime(year, month, int(match.group("day")), *clock, tzinfo=UTC)
+            except ValueError:
+                continue
+            if year_s or at >= now - timedelta(days=1):
+                return at
+        return None
+    return None
+
+
+def named_reset_at(text: str, now: datetime | None = None) -> datetime | None:
+    """The reset instant the notice ITSELF names, or ``None`` — the one
+    entry point for "did the vendor say when" (a clock clause, an account
+    regain date, a codex date): a park to it is ``notice='provider'``;
+    anything else is an estimate. A codex date counts only beside quota
+    wording (:data:`QUOTA_MESSAGE_PATTERN`): "scheduled maintenance; try
+    again at <date>" is no quota notice."""
     now = now if now is not None else datetime.now(UTC)
-    match = QUOTA_RESET_PATTERN.search(reason)
+    match = QUOTA_RESET_PATTERN.search(text)
     if match is not None:
-        return parse_quota_reset_at(match, now) or now + timedelta(hours=6)
-    reset_at = parse_api_usage_reset_at(reason)
-    if reset_at is not None:
-        return max(reset_at, now)
+        parsed = parse_quota_reset_at(match, now)
+        if parsed is not None:
+            return parsed
+    api = parse_api_usage_reset_at(text)
+    if api is not None:
+        return api
+    if QUOTA_MESSAGE_PATTERN.search(text) is None:
+        return None
+    return parse_vendor_reset_at(text, now)
+
+
+#: Normalized quota notices already logged as unparsed (one line each per
+#: process); bounded so a flood of distinct texts cannot grow it.
+_UNPARSED_SEEN: set[str] = set()
+_UNPARSED_SEEN_MAX = 64
+
+
+def _log_unparsed_once(reason: str) -> None:
+    key = " ".join(reason.split())[:160]
+    if key in _UNPARSED_SEEN or len(_UNPARSED_SEEN) >= _UNPARSED_SEEN_MAX:
+        return
+    _UNPARSED_SEEN.add(key)
+    log.warning(
+        "quota: notice names no parseable reset; using the 2 h fallback: %r", key
+    )
+
+
+def quota_retry_at(reason: str, *, now: datetime | None = None) -> datetime | None:
+    """Router-owned retry horizon; unknown wording has no quota horizon.
+
+    The reset the notice names (:func:`named_reset_at`, clamped to
+    ``now``) wins; a clock-clause lead-in without a parseable clock keeps
+    six hours; any other quota wording two hours, logged once per text."""
+    now = now if now is not None else datetime.now(UTC)
+    named = named_reset_at(reason, now)
+    if named is not None:
+        return max(named, now)
+    if QUOTA_RESET_PATTERN.search(reason) is not None:
+        return now + timedelta(hours=6)
     if QUOTA_MESSAGE_PATTERN.search(reason) is not None:
+        _log_unparsed_once(reason)
         return now + timedelta(hours=2)
     return None
 
@@ -221,6 +349,8 @@ __all__ = [
     "QUOTA_STRICT_PATTERN",
     "is_quota_exhaustion_text",
     "is_quota_notice_strict",
+    "named_reset_at",
     "parse_api_usage_reset_at",
+    "parse_vendor_reset_at",
     "quota_retry_at",
 ]

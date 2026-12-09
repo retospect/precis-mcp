@@ -13051,12 +13051,15 @@ def _step_dispatch(
                 mcp_gap = _bearer_gap(w.store, hub_pin[0])
         decision_stamp: dict[str, Any] | None = None
         review_fallback: str | None = None
+        review_builders: tuple[str, ...] = ()
         if _is_reviewer(n) and job_type == DEFAULT_OP and "lane" not in params:
             go, lane_name, decision_stamp, review_fallback = _review_lane(
                 plan, w, res, n, pick_table, host_lanes
             )
             if not go:
                 continue
+            # gr8888343: the runner's outage move keeps the vendor rule.
+            review_builders = _builder_vendors(plan, n, lane_table)
             params["lane"] = lane_name
             off_host = _host_gap(host_lanes, lane_name, lane_table, res, n)
             if off_host is not None and _hold_on_host_gap(res, n, off_host, now):
@@ -13329,6 +13332,11 @@ def _step_dispatch(
                     **(
                         {_templates.REVIEW_FALLBACK_KEY: review_fallback}
                         if review_fallback is not None
+                        else {}
+                    ),
+                    **(
+                        {_templates.REVIEW_BUILDERS_KEY: list(review_builders)}
+                        if review_builders
                         else {}
                     ),
                 },

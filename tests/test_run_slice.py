@@ -18101,6 +18101,13 @@ def test_a_model_explored_max_tries_times_without_signal_is_dropped(
 # ── the review's fallback lane (gr761723) ──────────────────────────
 
 
+#: A pre-land reviewer node as ``templates`` mints it (a generator).
+_PRELAND_REVIEWER_META: dict[str, Any] = {
+    "generate": {"role": "reviewer", "from": "td41"},
+    "task_class": "review",
+}
+
+
 def _review_lanes(monkeypatch: pytest.MonkeyPatch, **codex_kw: Any) -> None:
     codex, sub = _codex_and_sub()
     codex = replace(codex, task_classes=frozenset({"code", "review"}), **codex_kw)
@@ -18157,6 +18164,11 @@ def test_review_on_a_parked_pin_moves_to_its_fallback(
     assert ctx.meta_set["params"]["lane"] == "claude-sub"
     assert ctx.meta_set["review_fallback"] is None
     assert any("fallback lane 'claude-sub'" in t for _k, t in ctx.chunks)
+    # gr8888343: the one review move records the pair on every move.
+    pair = ctx.meta_set["review_vendor_pair"]
+    assert pair["reviewer"] == "anthropic/claude-sub"
+    assert pair["why"] == "pin:codex parked (auth:not-logged-in)"
+    assert store.refs[42].meta["review_vendor_pair"] == pair
 
 
 def test_usable_fallback_refuses_dead_and_metered_lanes() -> None:
@@ -18217,6 +18229,10 @@ def test_review_quota_window_relaunches_on_the_fallback_now(
     assert pctx.meta_set["review_fallback"] is None
     assert pctx.meta_set["exclude_vendor"] is None
     assert any("fallback lane" in t for _k, t in pctx.chunks)
+    pair = pctx.meta_set["review_vendor_pair"]
+    assert pair["reviewer"] == "openai/codex"
+    assert pair["why"].startswith("outage:claude-sub until ")
+    assert store.refs[42].meta["review_vendor_pair"] == pair
 
     seams["alive"] = False
     meta = {k: v for k, v in pctx.meta_set.items() if k != "params"}
@@ -18225,6 +18241,313 @@ def test_review_quota_window_relaunches_on_the_fallback_now(
     argv = seams["launch"][-1][0]
     assert argv[0].endswith("codex") and argv[1] == "exec"
     assert rctx.meta_set["lane"] == "codex"
+
+
+@pytest.mark.parametrize(
+    ("builders", "same_vendor"),
+    [(["cognition"], False), (["openai"], True)],
+    ids=["cross-vendor", "builder-vendor-last-resort"],
+)
+def test_review_quota_window_moves_at_once_without_a_fallback(
+    seams: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    builders: list[str],
+    same_vendor: bool,
+) -> None:
+    """gr8888343 part 4: a review with no minted fallback whose lane
+    closes a quota window re-dispatches at once on another lane — a vendor
+    that built none of the work first, the builder's vendor only when no
+    other lane fits — and records the vendor pair on the job and the
+    todo. Before, it parked on the closed lane until the reset. The todo
+    is a generator reviewer node, the shape plan_dispatch mints, for which
+    ``_outage_alternative`` never switches."""
+    _review_lanes(monkeypatch)
+    store = _Store()
+    store.add_todo(42, "Review td41", meta=dict(_PRELAND_REVIEWER_META))
+    assert run_slice.node_kind(store.refs[42].meta) == "generator"
+    ctx = _Ctx(store, {"todo_id": 42, "lane": "claude-sub"}, review_builders=builders)
+    handle = run_slice.submit(ctx, None)
+    assert handle is not None and ctx.meta_set["lane"] == "claude-sub"
+    _finish(handle, 1, json.dumps(_QUOTA_RESULT) + "\n")
+    pctx = _Ctx(store, ctx.meta["params"], **ctx.meta_set, review_builders=builders)
+    assert run_slice.poll(pctx, handle) is False
+    assert pctx.failure is None and pctx.status is None
+    assert "attempt:1" not in store.tag_strings(42)
+    assert handle["not_before"] <= datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert pctx.meta_set["params"]["lane"] == "codex"
+    assert pctx.meta_set["adapter"] == "codex_exec"
+    pair = pctx.meta_set["review_vendor_pair"]
+    assert pair["builder"] == builders[0]
+    assert pair["reviewer"] == "openai/codex"
+    assert pair["same_vendor"] is same_vendor
+    assert pair["why"].startswith("outage:claude-sub until ")
+    assert store.refs[42].meta["review_vendor_pair"] == pair
+    assert any("review moved from lane 'claude-sub'" in t for _k, t in pctx.chunks)
+
+    seams["alive"] = False
+    meta = {k: v for k, v in pctx.meta_set.items() if k != "params"}
+    rctx = _Ctx(store, pctx.meta_set["params"], **meta)
+    assert run_slice.poll(rctx, handle) is False
+    argv = seams["launch"][-1][0]
+    assert argv[0].endswith("codex") and argv[1] == "exec"
+    assert rctx.meta_set["lane"] == "codex"
+
+
+def _codex_pool_out(monkeypatch: pytest.MonkeyPatch, until: datetime) -> None:
+    """codex (review-capable) with its weekly pool parked until ``until``
+    (gr8888343), beside claude-sub."""
+    codex, sub = _codex_and_sub()
+    codex = replace(codex, task_classes=frozenset({"code", "review"}))
+    pool = types.SimpleNamespace(
+        provider="llm:codex:weekly", parked_until=until, source="provider"
+    )
+    use_lanes(
+        monkeypatch,
+        codex,
+        sub,
+        pools={"codex": ("llm:codex:weekly",)},
+        pool_rows=(pool,),
+    )
+
+
+def test_review_pinned_to_a_pool_parked_lane_moves_at_submit(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr8888343: the minted pin's pool parked between dispatch and launch
+    — the review moves now (another vendor), never waits for the reset."""
+    until = datetime.now(UTC) + timedelta(hours=16)
+    _codex_pool_out(monkeypatch, until)
+    store = _Store()
+    store.add_todo(42, "Review td41", meta={"task_class": "review"})
+    ctx = _Ctx(store, {"todo_id": 42, "lane": "codex"}, review_builders=["cognition"])
+    handle = run_slice.submit(ctx, None)
+    assert handle is not None and ctx.failure is None
+    assert ctx.meta_set["lane"] == "claude-sub"
+    pair = ctx.meta_set["review_vendor_pair"]
+    assert pair["reviewer"] == "anthropic/claude-sub" and pair["same_vendor"] is False
+    assert pair["why"] == f"outage:codex until {until:%Y-%m-%dT%H:%M}Z"
+
+
+def test_build_pinned_to_a_pool_parked_lane_waits_until_t(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr8888343: a pinned non-review on a pool-parked lane is out until a
+    known time, not dead — it parks until T instead of failing."""
+    until = datetime.now(UTC) + timedelta(hours=3)
+    _codex_pool_out(monkeypatch, until)
+    store = _Store()
+    store.add_todo(42, "t")
+    ctx = _Ctx(store, {"todo_id": 42, "lane": "codex"})
+    deferred: list[tuple[Any, str]] = []
+
+    def _defer(wake_at: Any, note: str) -> bool:
+        deferred.append((wake_at, note))
+        return True
+
+    ctx.defer = _defer
+    assert run_slice.submit(ctx, None) is None
+    assert ctx.failure is None and seams["launch"] == []
+    [(wake_at, note)] = deferred
+    assert "pinned by params.lane is out until" in note
+    assert wake_at >= until
+
+
+def _sub_pool_out(
+    monkeypatch: pytest.MonkeyPatch, until: datetime, *extra: Lane
+) -> tuple[Lane, Lane]:
+    """codex (review only) and claude-sub (every class, its 5h pool parked
+    until ``until``), plus ``extra`` lanes (gr8888343 review B1/S5)."""
+    codex, sub = _codex_and_sub()
+    pool = types.SimpleNamespace(
+        provider="llm:claude-sub:5h", parked_until=until, source="provider"
+    )
+    use_lanes(
+        monkeypatch,
+        codex,
+        sub,
+        *extra,
+        pools={"claude-sub": ("llm:claude-sub:5h",)},
+        pool_rows=(pool,),
+    )
+    return codex, sub
+
+
+def _deferring(ctx: _Ctx) -> list[tuple[Any, str]]:
+    deferred: list[tuple[Any, str]] = []
+
+    def _defer(wake_at: Any, note: str) -> bool:
+        deferred.append((wake_at, note))
+        return True
+
+    ctx.defer = _defer
+    return deferred
+
+
+def test_model_pinned_job_on_a_pool_parked_lane_waits_until_t(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr8888343 review B1: a ``params.model`` pin (``lanes.pin_params``,
+    no ``params.lane``) whose only accepting lane is out until T waits for
+    T — before, it failed as "no enabled lane ... accepts model"."""
+    until = datetime.now(UTC) + timedelta(hours=3)
+    _sub_pool_out(monkeypatch, until)
+    store = _Store()
+    store.add_todo(42, "t")
+    ctx = _Ctx(store, {"todo_id": 42, "model": "claude-test-model"})
+    deferred = _deferring(ctx)
+    assert run_slice.submit(ctx, None) is None
+    assert ctx.failure is None and seams["launch"] == []
+    [(wake_at, note)] = deferred
+    assert "accepting model 'claude-test-model' is out" in note
+    assert "out until" in note and wake_at >= until
+
+
+def test_unpinned_job_whose_only_fit_lane_is_pool_parked_waits_until_t(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr8888343 review B1: an unpinned triage whose only fit lane is out
+    until T waits for T, not a ten-minute "no enabled lane" loop."""
+    until = datetime.now(UTC) + timedelta(hours=3)
+    _sub_pool_out(monkeypatch, until)
+    store = _Store()
+    store.add_todo(42, "t", meta={"task_class": "triage"})
+    ctx = _Ctx(store, {"todo_id": 42})
+    deferred = _deferring(ctx)
+    assert run_slice.submit(ctx, None) is None
+    assert ctx.failure is None
+    [(wake_at, note)] = deferred
+    assert "every lane fit for task class 'triage' is out" in note
+    assert wake_at >= until
+
+
+def test_capability_bound_pin_on_a_pool_parked_lane_re_picks(
+    seams: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr8888343 review S5: a pin under ``lane_capability`` is only a
+    preference — a pool-parked pin re-picks over the capable lanes instead
+    of sleeping until T."""
+    monkeypatch.setenv("PRECIS_MCP_TOKEN", "td42.tok")
+    _live_mcp_endpoint(tmp_path, monkeypatch)
+    _codex, sub = _codex_and_sub()
+    other = replace(sub, name="claude-b")
+    _sub_pool_out(monkeypatch, datetime.now(UTC) + timedelta(hours=3), other)
+    store = _Store()
+    store.add_todo(42, "t")
+    ctx = _Ctx(store, {"todo_id": 42, "lane": "claude-sub", "lane_capability": "mcp"})
+    deferred = _deferring(ctx)
+    got = run_slice.submit(ctx, None)
+    assert got is not None
+    assert deferred == [] and ctx.meta_set["lane"] == "claude-b"
+
+
+def _three_review_lanes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """codex (openai), claude-sub (anthropic) and devin (cognition), every
+    one review-capable."""
+    monkeypatch.setenv("PRECIS_DEVIN_BIN", "/vendor/devin")
+    classes = frozenset({"code", "review"})
+    codex, sub = _codex_and_sub()
+    devin = replace(
+        _vendor_lane("devin", "devin_tree", models=("swe-2-high",)),
+        vendor="cognition",
+        task_classes=classes,
+    )
+    use_lanes(monkeypatch, replace(codex, task_classes=classes), sub, devin)
+
+
+def _quota_review_on_sub(
+    seams: dict[str, Any], params: dict[str, Any]
+) -> tuple[_Ctx, dict[str, Any]]:
+    store = _Store()
+    store.add_todo(42, "Review td41", meta=dict(_PRELAND_REVIEWER_META))
+    ctx = _Ctx(
+        store,
+        {"todo_id": 42, "lane": "claude-sub", **params},
+        review_builders=["openai"],
+    )
+    handle = run_slice.submit(ctx, None)
+    assert handle is not None and ctx.meta_set["lane"] == "claude-sub"
+    _finish(handle, 1, json.dumps(_QUOTA_RESULT) + "\n")
+    pctx = _Ctx(store, ctx.meta["params"], **ctx.meta_set, review_builders=["openai"])
+    assert run_slice.poll(pctx, handle) is False
+    assert pctx.failure is None
+    return pctx, handle
+
+
+def test_review_outage_move_queues_behind_a_full_cross_vendor_lane(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr8888343 review B2: the cross-vendor lane (devin) is full and the
+    builder's vendor (codex) is idle — the review queues behind devin
+    instead of relaxing onto the builder's vendor or staying put."""
+    _three_review_lanes(monkeypatch)
+    seams["live"] = {"devin": 1}  # devin (cap 1) is full the whole time
+    pctx, _handle = _quota_review_on_sub(seams, {})
+    pair = pctx.meta_set["review_vendor_pair"]
+    assert pctx.meta_set["params"]["lane"] == "devin"
+    assert pair["reviewer"] == "cognition/devin" and pair["same_vendor"] is False
+
+
+def test_review_outage_move_honours_required_capabilities(
+    seams: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr8888343 review B3: a review that needs the write MCP never moves
+    to a lane without it (codex, devin): it parks for the reset."""
+    monkeypatch.setenv("PRECIS_MCP_TOKEN", "td42.tok")
+    _live_mcp_endpoint(tmp_path, monkeypatch)
+    _three_review_lanes(monkeypatch)
+    pctx, handle = _quota_review_on_sub(seams, {"needs_mcp": True})
+    assert "params" not in pctx.meta_set
+    assert "review_vendor_pair" not in pctx.meta_set
+    assert handle["not_before"] > datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@pytest.mark.parametrize(("target_node", "lane"), [(None, "devin"), ("hostA", "codex")])
+def test_review_outage_move_on_a_hub_pinned_host_takes_a_lane_it_runs(
+    seams: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    target_node: str | None,
+    lane: str,
+) -> None:
+    """gr8888343 review B3: this host lacks the devin binary. A review
+    hub-pinned here (``params.target_node``) moves only to a lane the host
+    runs (codex, the builder's vendor, as the last resort); an unpinned
+    one may still take devin, which another host runs."""
+    _three_review_lanes(monkeypatch)
+    pin = {"target_node": target_node} if target_node else {}
+    store = _Store()
+    store.add_todo(42, "Review td41", meta=dict(_PRELAND_REVIEWER_META))
+    ctx = _Ctx(
+        store, {"todo_id": 42, "lane": "claude-sub", **pin}, review_builders=["openai"]
+    )
+    handle = run_slice.submit(ctx, None)
+    assert handle is not None
+    seams["bins_absent"] = {"devin_tree"}
+    _finish(handle, 1, json.dumps(_QUOTA_RESULT) + "\n")
+    pctx = _Ctx(store, ctx.meta["params"], **ctx.meta_set, review_builders=["openai"])
+    assert run_slice.poll(pctx, handle) is False
+    assert pctx.meta_set["params"]["lane"] == lane
+
+
+def test_review_quota_window_on_a_todo_pinned_lane_waits(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr8888343: only a todo-pinned lane keeps the wait for the reset."""
+    _review_lanes(monkeypatch)
+    store = _Store()
+    store.add_todo(
+        42,
+        "Review td41",
+        meta={"task_class": "review", "op": {"params": {"lane": "claude-sub"}}},
+    )
+    ctx = _Ctx(store, {"todo_id": 42, "lane": "claude-sub"}, review_builders=["x"])
+    handle = run_slice.submit(ctx, None)
+    assert handle is not None
+    _finish(handle, 1, json.dumps(_QUOTA_RESULT) + "\n")
+    pctx = _Ctx(store, ctx.meta["params"], **ctx.meta_set, review_builders=["x"])
+    assert run_slice.poll(pctx, handle) is False
+    assert handle["not_before"] > datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert "params" not in pctx.meta_set
+    assert "review_vendor_pair" not in pctx.meta_set
 
 
 def test_review_devin_empty_response_relaunches_on_fallback(

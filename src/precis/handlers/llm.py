@@ -87,6 +87,7 @@ from precis.store import Ref, Tag
 from precis.todo.guards import is_owner
 from precis.utils import handle_registry
 from precis.utils.llm import accounts as llm_accounts
+from precis.utils.llm import lane_out
 from precis.utils.llm.operations import LLM_OPERATIONS, OP_KEY_PREFIX
 from precis.utils.timeutil import as_utc
 
@@ -1424,6 +1425,12 @@ class LlmHandler(NumericRefHandler):
         if not accounts:
             lines.append("(none)")
             return "\n".join(lines)
+        pools = (
+            {p.provider: p for p in llm_accounts.list_pools(self.store)}
+            if any(a.pools for a in accounts)
+            else {}
+        )
+        now = datetime.now(UTC)
         for a in accounts:
             if a.api_key_ref is None:
                 key = "none (per-host login, no vault secret)"
@@ -1434,11 +1441,15 @@ class LlmHandler(NumericRefHandler):
                     else "MISSING"
                 )
                 key = f"{a.api_key_ref} ({has_it})"
-            parked = (
-                f" parked={a.parked_reason}@{fmt_ts(a.parked_at)}"
-                if a.parked_reason
-                else ""
-            )
+            # gr8888343: the one "lane out until T" fact — the health
+            # park, else the latest live park on the account's pools.
+            out = lane_out.account_out(a, pools, now)
+            if out is None:
+                parked = ""
+            elif out.open_ended:
+                parked = f" parked={out.why}@{fmt_ts(a.parked_at)}"
+            else:
+                parked = f" out_until={fmt_ts(out.until)} ({out.why})"
             health = (
                 f" health={a.health_outcome}@{fmt_ts(a.health_checked_at)}"
                 if a.health_outcome
@@ -1819,7 +1830,8 @@ class LlmHandler(NumericRefHandler):
                 f"reported_at={fmt_ts(p.reported_at)} source={fmt(p.source)} "
                 f"reset_rule={fmt(p.reset_rule)} resets_at={fmt_ts(p.resets_at)} "
                 f"expires_at={fmt_ts(p.expires_at)} "
-                f"retry_at={fmt_ts(p.parked_until)} stale={str(p.stale).lower()} "
+                f"retry_at={fmt_ts(lane_out.pool_out_until(p, now))} "
+                f"stale={str(p.stale).lower()} "
                 f"pacing={llm_accounts.pacing(p, now).state}"
             )
         return "\n".join(lines)

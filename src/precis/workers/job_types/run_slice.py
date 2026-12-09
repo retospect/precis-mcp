@@ -880,81 +880,196 @@ def _usable_fallback(
     return name not in held
 
 
-def _move_review_to_fallback(
-    ctx: Any,
-    params: dict[str, Any],
-    why: str,
-    lane_table: tuple[_lanes.Lane, ...] | None = None,
-    *,
-    exclude_vendor: str | None = None,
-) -> bool:
-    """Rewrite a reviewer job's ``params.lane`` to its
-    ``meta.review_fallback`` lane (gr761723), and ``meta.adapter`` to that
-    lane's adapter, and drop the mark so the move happens once. ``False`` (nothing moved) without a fallback, when
-    the job already runs on it, or when the fallback is not usable now
-    (:func:`_usable_fallback`)."""
-    from precis.plans.templates import REVIEW_FALLBACK_KEY
+def _review_job(ctx: Any, todo_id: int) -> bool:
+    """Whether this ``run_slice`` job is a review: the dispatcher minted
+    review marks on it (``meta.review_fallback``/``review_builders``) or
+    its todo's task class is ``review``."""
+    from precis.plans import templates as _templates
 
-    fallback = (ctx.meta or {}).get(REVIEW_FALLBACK_KEY)
-    if not isinstance(fallback, str) or not fallback:
-        return False
-    if params.get("lane") == fallback:
-        return False
-    table = _lanes.load_lanes(ctx.store) if lane_table is None else lane_table
-    if exclude_vendor:
-        table = tuple(ln for ln in table if ln.vendor != exclude_vendor)
-    if not _usable_fallback(ctx.store, fallback, table):
-        ctx.append_chunk(
-            "job_event",
-            f"run_slice: review fallback lane {fallback!r} is disabled, "
-            "parked, backed off or metered; the review stays on its lane",
+    meta = ctx.meta or {}
+    if meta.get(_templates.REVIEW_FALLBACK_KEY) or meta.get(
+        _templates.REVIEW_BUILDERS_KEY
+    ):
+        return True
+    todo = _todo_ref(ctx.store, todo_id)
+    task_class = (getattr(todo, "meta", None) or {}).get("task_class")
+    return str(task_class or "") == _templates.REVIEW_TASK_CLASS
+
+
+def _move_review(
+    ctx: Any,
+    todo_id: int,
+    params: dict[str, Any],
+    closed: _lanes.Lane | None,
+    lanes: tuple[_lanes.Lane, ...],
+    *,
+    why: str,
+    exclude_vendor: str | None = None,
+) -> str | None:
+    """The ONE review move (gr761723, gr8888343): rewrite a review's
+    ``params.lane`` (and ``meta.adapter``, which placement reads before the
+    pin, td763090) off ``closed`` — a closed quota/rate/auth window, a
+    retryable empty response, or a pin that went dead or out before launch.
+
+    Candidates: the other non-metered lanes that offer the job's required
+    capabilities (``lane_capability``, the write MCP, pushes) and accept
+    its ``params.model``; a hub-pinned review (``params.target_node``) only
+    the lanes this host can exec, an unpinned one those first. The minted
+    ``meta.review_fallback`` (another flat-rate vendor that built nothing)
+    is taken first while :func:`_usable_fallback`. Else
+    :func:`~precis.plans.lanes.pick_lane` by vendor step — every builder
+    (``meta.review_builders``) and the closed vendor (and
+    ``exclude_vendor``) excluded, then the builders, then the original
+    builder, then none. Inside a step a lane with a free slot wins, else
+    the review queues behind a full lane of that step (capacity-blind)
+    rather than relax onto a builder's vendor.
+
+    Every move records ``meta.review_vendor_pair = {builder, reviewer,
+    same_vendor, why}`` on the job and the review todo and drops
+    ``meta.review_fallback`` (the move happens once). ``same_vendor`` is
+    true only when no other vendor's lane fit. Returns the move's
+    ``where`` text, or ``None``: not a review, a todo-pinned lane, or no
+    lane fits now."""
+    from precis.plans import templates as _templates
+    from precis.workers.executors._common import needs_precis_mcp
+
+    if not _review_job(ctx, todo_id) or _todo_pins_lane(ctx.store, todo_id):
+        return None
+    meta = ctx.meta or {}
+    raw = meta.get(_templates.REVIEW_BUILDERS_KEY)
+    builders = tuple(str(v) for v in raw if v) if isinstance(raw, list) else ()
+    cap = params.get("lane_capability")
+    required = tuple(
+        flag
+        for flag in dict.fromkeys(
+            (
+                cap if isinstance(cap, str) else None,
+                "mcp" if needs_precis_mcp(params) else None,
+                "pushes" if params.get("needs_git_write") else None,
+            )
         )
-        return False
+        if flag is not None
+    )
+    pin = params.get("model")
+    model = pin.strip() if isinstance(pin, str) and pin.strip() else None
+    closed_name = closed.name if closed is not None else str(params.get("lane") or "")
+    rest = tuple(
+        ln
+        for ln in lanes
+        if ln.name != closed_name
+        and ln.cost_class != _lanes.COST_METERED
+        and all(_lane_offers(ln, flag) for flag in required)
+        and (model is None or ln.accepts_model(model))
+    )
+    host_pinned = bool(params.get("target_node"))
+
+    def ready(table: Sequence[_lanes.Lane]) -> tuple[_lanes.Lane, ...]:
+        return tuple(
+            ln for ln in table if ln.adapter in ADAPTERS and _adapter_ready(ln.adapter)
+        )
+
+    if host_pinned:
+        rest = ready(rest)
+    shut = {v for v in (closed.vendor if closed else "", exclude_vendor or "") if v}
+    counts = _lanes.live_lane_counts(ctx.store)
+    backoffs = _lanes.lane_backoffs(ctx.store)
+    fallback = meta.get(_templates.REVIEW_FALLBACK_KEY)
+    fallback = fallback if isinstance(fallback, str) and fallback else None
+    pick: _lanes.Lane | None = None
+    if fallback is not None:
+        cand = next((ln for ln in rest if ln.name == fallback), None)
+        if (
+            cand is not None
+            and cand.vendor not in shut
+            and _usable_fallback(ctx.store, fallback, rest, backoffs)
+        ):
+            pick = cand
+    steps = dict.fromkeys(
+        (
+            frozenset((*builders, *shut)),
+            frozenset(builders),
+            frozenset(builders[:1]),
+            frozenset(),
+        )
+    )
+    for excluded in steps if pick is None else ():
+        table = tuple(ln for ln in rest if ln.vendor not in excluded)
+        tiers = (table,) if host_pinned else (ready(table), table)
+        for live in (counts, {}):
+            for tier in tiers:
+                pick = _lanes.pick_lane(
+                    ctx.store,
+                    _templates.REVIEW_TASK_CLASS,
+                    lanes=tier,
+                    counts=live,
+                    backoff=backoffs,
+                    model=model,
+                )
+                if pick is not None:
+                    break
+            if pick is not None:
+                break
+        if pick is not None:
+            break
+    if pick is None:
+        if fallback is not None:
+            ctx.append_chunk(
+                "job_event",
+                f"run_slice: review fallback lane {fallback!r} is disabled, "
+                "parked, backed off or metered and no other lane fits; the "
+                "review stays on its lane",
+            )
+        return None
+    pair = {
+        "builder": builders[0] if builders else "",
+        "reviewer": f"{pick.vendor}/{pick.name}",
+        "same_vendor": bool(builders) and pick.vendor in builders,
+        "why": why,
+    }
     was = params.get("lane")
-    params["lane"] = fallback
-    # td763090: ``meta.adapter`` (the closed lane's, stamped at its
-    # launch) is what placement reads before the pin, so it moves with
-    # the pin — else a reclaimed review would need the old lane's binary.
-    lane = next(ln for ln in table if ln.name == fallback)
+    params["lane"] = pick.name
     ctx.set_meta(
-        params=dict(params), adapter=lane.adapter, **{REVIEW_FALLBACK_KEY: None}
+        params=dict(params),
+        adapter=pick.adapter,
+        **{
+            _templates.REVIEW_FALLBACK_KEY: None,
+            _templates.REVIEW_VENDOR_PAIR_KEY: pair,
+        },
+    )
+    _stamp_todo(ctx.store, todo_id, {_templates.REVIEW_VENDOR_PAIR_KEY: pair})
+    target = (
+        f"its fallback lane {pick.name!r}"
+        if pick.name == fallback
+        else f"lane {pick.name!r}"
     )
     ctx.append_chunk(
         "job_event",
-        f"run_slice: review moved from lane {was!r} to its fallback lane "
-        f"{fallback!r} — {why}",
+        f"run_slice: review moved from lane {was!r} to {target} — {why}; "
+        f"builder {pair['builder'] or '?'}, reviewer {pair['reviewer']}, "
+        f"same_vendor={str(pair['same_vendor']).lower()}",
     )
-    return True
+    if pick.name == fallback:
+        return "the review's fallback lane"
+    return f"lane {pick.name} (review moved, {pair['reviewer']})"
 
 
-def _review_fallback_params(
-    ctx: Any, params: dict[str, Any], lane_table: tuple[_lanes.Lane, ...]
-) -> dict[str, Any]:
-    """``params``, with a reviewer's lane pin moved to its fallback when
-    the pinned lane went dead between dispatch and submit (gr761723):
-    unknown, disabled, health-parked or backed off. A pin at its cap or
-    unrunnable on this host is NOT moved — a full lane is waited for, not
-    bypassed (:func:`~precis.plans.lanes.pick_lane`'s rule), and another
-    host can run it. A job without ``meta.review_fallback`` is returned
-    unchanged (no read)."""
-    from precis.plans.templates import REVIEW_FALLBACK_KEY
-
-    fallback = (ctx.meta or {}).get(REVIEW_FALLBACK_KEY)
-    name = params.get("lane")
-    if not fallback or not name or name == fallback:
-        return params
-    lane = next((ln for ln in lane_table if ln.name == str(name)), None)
-    why: str | None = None
-    if lane is None or not lane.enabled or lane.parked:
-        why = "the pinned lane is unknown, disabled or parked"
-    elif lane.name in _lanes.lane_backoffs(ctx.store):
-        why = "the pinned lane is backed off"
-    if why is None:
-        return params
-    moved = dict(params)
-    if not _move_review_to_fallback(ctx, moved, why, lane_table):
-        return params
-    return moved
+def _review_pin_dead(
+    ctx: Any, todo_id: int, pinned: _lanes.Lane | None, name: str
+) -> str | None:
+    """Why a review's lane pin cannot launch now (unknown, disabled,
+    parked or out until T, backed off), or ``None``. A pin at its cap or
+    unrunnable on this host is not dead — a full lane is waited for, and
+    another host can run it. Only a review reads the backoffs."""
+    if pinned is None or not pinned.enabled:
+        return f"pin:{name} unknown or disabled"
+    out = pinned.out
+    if out is not None and not out.open_ended:
+        return f"outage:{name} until {out.until:%Y-%m-%dT%H:%M}Z"
+    if out is not None:
+        return f"pin:{name} parked ({out.why})"
+    if _review_job(ctx, todo_id) and pinned.name in _lanes.lane_backoffs(ctx.store):
+        return f"pin:{name} backed off"
+    return None
 
 
 #: ``factory.explore.share`` when the setting is unparsable (gr761723).
@@ -8335,6 +8450,12 @@ def breaker_park_note(lane: str) -> str:
     )
 
 
+def _lane_jitter(todo_id: int) -> timedelta:
+    """Per-todo jitter (≤5 min) so a fleet of jobs parked on the same
+    lane window does not wake in one burst."""
+    return timedelta(seconds=int(todo_id) * 37 % 300)
+
+
 def _park_lane_full(
     ctx: Any,
     note: str,
@@ -8681,8 +8802,6 @@ def submit(ctx: Any, spec: Any) -> Any:
         ):
             # A previous vendor switch may have discarded the mint's model.
             params.pop("model", None)
-    else:
-        params = _review_fallback_params(ctx, params, lane_table)
     # ``params.needs_mcp`` — a plan/slice's declaration that the session
     # must launch with a live precis bearer (gr793277). Lane-side it is
     # a second pick constraint next to ``cap``: only lanes whose adapter
@@ -8707,6 +8826,22 @@ def submit(ctx: Any, spec: Any) -> Any:
         if params.get("lane")
         else None
     )
+    dead_why = (
+        _review_pin_dead(ctx, todo_id, pinned, str(params["lane"]))
+        if params.get("lane") and not vendor_retry_lane
+        else None
+    )
+    if dead_why is not None:
+        # gr761723/gr8888343: a review's pin went dead or out between
+        # dispatch and launch — the ONE review move takes it elsewhere now
+        # (not at T); a non-review, or no lane fitting, keeps the pin.
+        moved_params = dict(params)
+        if (
+            _move_review(ctx, todo_id, moved_params, pinned, lane_table, why=dead_why)
+            is not None
+        ):
+            params = moved_params
+            pinned = next((ln for ln in lane_table if ln.name == params["lane"]), None)
     left_pin = pinned is not None and bool(exclude) and pinned.vendor == exclude
     if left_pin:
         # The ladder's pin (plan_dispatch._escalate) on the vendor whose
@@ -8731,7 +8866,21 @@ def submit(ctx: Any, spec: Any) -> Any:
     paid_ok = True
     if params.get("lane") and not left_pin:
         dead = lane is None or not lane.enabled or lane.parked
+        out = lane.out if lane is not None and lane.enabled else None
         if dead and (not required or vendor_retry_lane):
+            if out is not None and not out.open_ended:
+                # gr8888343: a pin whose account's pool is parked is out
+                # until a known time, not dead — wait for it (jittered like
+                # a backoff). A capability-bound pin is only a preference:
+                # it re-picks below instead (and waits there if every
+                # capable lane is out).
+                _park_lane_full(
+                    ctx,
+                    f"run_slice: lane {params['lane']!r} pinned by params.lane is "
+                    f"{out.describe()}",
+                    until=out.until + _lane_jitter(todo_id),
+                )
+                return None
             ctx.record_failure(
                 f"run_slice: lane {params['lane']!r} unknown or disabled"
             )
@@ -8879,11 +9028,22 @@ def submit(ctx: Any, spec: Any) -> Any:
             backoff=backoffs,
         )
         if lane is None:
+
+            def until_t(ln: _lanes.Lane) -> datetime | None:
+                """The end of ``ln``'s pool park — out until a known T
+                (gr8888343) — else ``None`` (in, or an open-ended park)."""
+                out = ln.out
+                return out.until if out is not None and not out.open_ended else None
+
+            def fits_pin(ln: _lanes.Lane) -> bool:
+                return (
+                    ln.enabled
+                    and ln.fits(task_class)
+                    and (model_pin is None or ln.accepts_model(model_pin))
+                )
+
             if model_pin and not any(
-                ln.enabled
-                and not ln.parked
-                and ln.fits(task_class)
-                and ln.accepts_model(model_pin)
+                fits_pin(ln) and (not ln.parked or until_t(ln) is not None)
                 for ln in capable
             ):
                 # A config error, not capacity: parking would wait forever.
@@ -8891,6 +9051,24 @@ def submit(ctx: Any, spec: Any) -> Any:
                     f"run_slice: no enabled lane fit for task class "
                     f"{task_class!r} accepts model {model_pin!r}; pin a lane "
                     "via params.lane or drop params.model"
+                )
+                return None
+            ends = [
+                t for ln in table if fits_pin(ln) and (t := until_t(ln)) is not None
+            ]
+            if ends and not any(fits_pin(ln) and not ln.parked for ln in table):
+                # gr8888343: every lane that could take this slice is out
+                # until a known T (a vendor quota window) — wait for the
+                # first to open, not a lane-full backoff loop or a failure.
+                first = min(ends)
+                gate = next(ln for ln in table if fits_pin(ln) and until_t(ln) == first)
+                _park_lane_full(
+                    ctx,
+                    f"run_slice: every lane fit for task class {task_class!r}"
+                    + (f" accepting model {model_pin!r}" if model_pin else "")
+                    + f" is out; lane {gate.name!r} "
+                    + (gate.out.describe() if gate.out is not None else "is out"),
+                    until=first + _lane_jitter(todo_id),
                 )
                 return None
             fit_lanes = [
@@ -11814,15 +11992,12 @@ def _lane_pool_key(store: Any, lane: str | None, text: str) -> str | None:
 
 
 def _reset_named(text: str, now: datetime) -> bool:
-    """Whether ``text`` itself names the reset instant (a clock clause or
-    an account regain date) — else ``classify_text``'s retry time is a
-    fixed-horizon estimate."""
+    """Whether ``text`` itself names the reset instant (a clock clause, an
+    account regain date, a codex "try again at <date>", gr8888343) — else
+    ``classify_text``'s retry time is a fixed-horizon estimate."""
     from precis.utils.llm import quota
 
-    match = quota.QUOTA_RESET_PATTERN.search(text)
-    if match is not None and quota.parse_quota_reset_at(match, now) is not None:
-        return True
-    return quota.parse_api_usage_reset_at(text) is not None
+    return quota.named_reset_at(text, now) is not None
 
 
 def _record_pool_outage(
@@ -11919,23 +12094,36 @@ def _park_outage(
     empty_review_response = (
         blip and phrase == "devin-empty-response" and not params.get("model")
     )
+    # gr8888343: a review leaves a closed quota/rate/auth window (or a
+    # retryable empty response) at once through the ONE review move —
+    # cross-vendor first, the pair recorded; the closed lane is out until
+    # its window's end.
+    until = (
+        retry_at if retry_at is not None and retry_at > now else now + OUTAGE_BACKOFF
+    )
+    if empty_review_response:
+        move_why = f"empty-response:{lane}"
+    elif cls in _OUTAGE_CLASSES:
+        move_why = f"outage:{lane} until {until.astimezone(UTC):%Y-%m-%dT%H:%M}Z"
+    else:
+        move_why = f"{cls}:{lane}"
     moved = (
-        not host
-        and (not blip or empty_review_response)
-        and _move_review_to_fallback(
+        _move_review(
             ctx,
+            todo_id,
             dict(params),
-            f"lane {lane} returned a retryable empty response"
-            if empty_review_response
-            else f"lane {lane} {cls} window closed",
+            lane_obj,
             lane_table,
+            why=move_why,
             exclude_vendor=vendor if empty_review_response else None,
         )
+        if not host and (not blip or empty_review_response)
+        else None
     )
-    retry_same_lane = blip and not moved
+    retry_same_lane = blip and moved is None
     switch = (
         not (host or blip)
-        and not moved
+        and moved is None
         and _outage_alternative(ctx.store, todo_id, params, vendor, lane_table)
     )
     if host:
@@ -11948,9 +12136,9 @@ def _park_outage(
             else now + VENDOR_BLIP_BACKOFF
         )
         where = f"lane {lane} once the vendor error settles"
-    elif moved:
+    elif moved is not None:
         due = now
-        where = "the review's fallback lane"
+        where = moved
     elif switch:
         due = now
         where = f"another vendor's lane (not {vendor})"

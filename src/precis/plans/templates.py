@@ -438,13 +438,24 @@ REVIEW_TASK_CLASS = "review"
 PRELAND_REVIEW_KEY = "preland_review"
 #: ``meta.review_fallback`` on a reviewer's ``run_slice`` job (gr761723):
 #: a flat-rate lane of a vendor that built none of the reviewed work
-#: (``plan_dispatch._review_fallback_lane``). ``run_slice`` moves the
-#: review there — rewriting ``params.lane`` — when the chosen lane closes
-#: a quota, rate or auth window on it, or the pin is unknown, disabled,
-#: parked or backed off at submit, and only while the fallback itself is
-#: enabled, unparked, not backed off and not metered. A full chosen lane
-#: or a host missing its binary is waited for, as without a fallback.
+#: (``plan_dispatch._review_fallback_lane``). ``run_slice._move_review`` —
+#: the one review move (gr8888343) — takes it first when the chosen lane
+#: closes a quota, rate or auth window, or the pin is unknown, disabled,
+#: parked/out or backed off at submit, while the fallback itself is
+#: enabled, unparked, not backed off and not metered; else it picks by
+#: vendor step. A full chosen lane or a host missing its binary is waited
+#: for.
 REVIEW_FALLBACK_KEY = "review_fallback"
+#: ``meta.review_builders`` on a reviewer's ``run_slice`` job (gr8888343):
+#: the vendors that built the reviewed work, original builder first
+#: (``plan_dispatch._builder_vendors``). A quota or rate outage on the
+#: review's lane re-dispatches it at once on another lane, cross-vendor
+#: first, the builder's vendor only as a last resort.
+REVIEW_BUILDERS_KEY = "review_builders"
+#: ``meta.review_vendor_pair`` on the reviewer's job and its todo
+#: (gr8888343): ``{builder, reviewer, same_vendor, why}`` — the vendor
+#: pair an outage move settled on and why it moved.
+REVIEW_VENDOR_PAIR_KEY = "review_vendor_pair"
 #: ``meta.reviewed_attempt`` on a pre-land reviewer's ``run_slice`` job
 #: (td763090): what its launch's brief told it to judge — ``{todo, ref,
 #: head, job}``, the held land's target todo, attempt ref, pushed tip and

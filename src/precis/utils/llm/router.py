@@ -4046,18 +4046,11 @@ def _park_notice_pool(store: Any, result: LlmResult) -> None:
     text carried a parseable reset instant. Never raises."""
     from precis.budget import quota as _quota
     from precis.utils.llm import accounts
-    from precis.utils.llm.quota import (
-        QUOTA_RESET_PATTERN,
-        parse_api_usage_reset_at,
-        parse_quota_reset_at,
-    )
+    from precis.utils.llm.quota import named_reset_at
 
     text = result.error or ""
     now = datetime.now(UTC)
-    match = QUOTA_RESET_PATTERN.search(text)
-    parsed = (
-        parse_quota_reset_at(match, now) if match is not None else None
-    ) or parse_api_usage_reset_at(text)
+    parsed = named_reset_at(text, now)
     horizon = result.retry_at or parsed or now + _failure.DEFAULT_HORIZON["quota"]
     if horizon <= now:
         horizon = now + _failure.DEFAULT_HORIZON["quota"]

@@ -5287,6 +5287,23 @@ def test_a_review_mint_carries_its_fallback_lane(
     assert job["review_fallback"] == "codex"
 
 
+def test_a_review_mint_carries_its_builder_vendors(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr8888343: the review job records who built the work, original
+    builder first — the runner's outage move keeps the vendor rule with
+    it (``meta.review_builders``)."""
+    use_lanes(monkeypatch)
+    mint = _review_plan(store)
+    build, review = mint.ids["build"], mint.ids["review"]
+    _job(store, build, lane="claude-sub")
+    _todo_comment(store, build, "landed: abc1234 — the fix")
+    _mark_done(store, build)
+    assert pd.run_pass(store).dispatched == 1
+    job = _jobs_under(store, review)[-1][1]
+    assert job["review_builders"] == ["anthropic"]
+
+
 def _review_job_after_claude_build(store: Store) -> dict[str, Any]:
     mint = _review_plan(store)
     build, review = mint.ids["build"], mint.ids["review"]
