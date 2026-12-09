@@ -174,7 +174,7 @@ class TestRunClaim:
         assert policy.charge_s == common._BATCH_CLAIM_CHARGE_S
         assert args["usage"]["swap-two"] > 0
         assert args["ticks"] == 0
-        assert args["build_holds"]() == set()
+        assert args["build_holds"]() == {}
         assert args["predicted_rss"]("swap-two", None, None, 1) == 42
         assert args["predicted_rss"]("swap-two", None, None, 2) is None
 
