@@ -28,6 +28,7 @@ from typing import Any
 import pytest
 
 from precis.plans import lanes
+from precis.plans import outcome as plans_outcome
 from precis.workers.job_types import _slice_ws, run_slice
 from tests._lane_rows import use_lanes
 from tests.test_run_slice import (  # noqa: F401  (``seams`` is a fixture)
@@ -2758,13 +2759,17 @@ def test_a_retry_that_fails_again_counts_and_the_launch_waits_for_the_retries(
     assert len(_finalizes(seams)) == 4
 
 
-@pytest.mark.parametrize(("outcome", "ok"), [("completed", True), ("error", False)])
+@pytest.mark.parametrize(
+    ("outcome", "ok"), [(o, o == "completed") for o in plans_outcome.OUTCOMES]
+)
 def test_a_good_run_whose_folder_the_poll_dropped_before_it_ended_the_job_is_finished(
     seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch, outcome: str, ok: bool
 ) -> None:
     """The poll dropped the folder and the worker died before ``set_status``:
     the next pass finds no folder, but the stored record of this launch and the
-    ``meta.outcome`` its arms stamped say what happened."""
+    ``meta.outcome`` its arms stamped say what happened. Every member of
+    ``OUTCOMES`` (``deny`` included, gr8888086) is pinned: only ``completed``
+    succeeds, every other outcome fails and counts its attempt."""
     store = _Store()
     store.add_todo(42, "t")
     ctx, handle = _submit(store, seams)

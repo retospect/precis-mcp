@@ -112,6 +112,32 @@ OUTCOMES: tuple[str, ...] = (
     "halted_wall_clock",
     "error",
     "abandoned",
+    # gr8888086: the session declared its needed write is on the deny
+    # list — no lane may make it, so the tick asks instead of retrying.
+    "deny",
+)
+
+#: The pass-rate histogram's bucket for each outcome (:func:`pass_rate_table`,
+#: ``jobrows.history.factory.pass_rate_table``). Every member of
+#: :data:`OUTCOMES` has one; a test fails on a member without, so a new
+#: outcome never silently drops out of the table.
+HISTOGRAM_BUCKET: dict[str, str] = {
+    "completed": "completed",
+    "completed_empty": "completed_empty",
+    "halted_step_cap": "halted",
+    "halted_wall_clock": "halted",
+    "error": "error",
+    "abandoned": "abandoned",
+    "deny": "deny",
+}
+#: The histogram's columns, in the row order the SQL returns them.
+HISTOGRAM_COLUMNS: tuple[str, ...] = (
+    "completed",
+    "completed_empty",
+    "error",
+    "halted",
+    "abandoned",
+    "deny",
 )
 #: ``meta.verdict.verdict`` values — the judge's (or a hand's) ruling
 #: on the work, never the run's mechanics.
@@ -225,6 +251,7 @@ def classify(
     max_turns: int | None,
     clean: bool,
     nothing: str | None,
+    deny: bool = False,
 ) -> str:
     """The mechanical outcome (one of :data:`OUTCOMES`) for a terminal
     poll — ordered so the resumable halts name themselves before the
@@ -232,9 +259,14 @@ def classify(
     ``vanished``/no-exit-status reads ``abandoned`` (the reaped tree) or
     ``halted_wall_clock`` (the kill deadline's dead process); a turn
     counter at the cap is ``halted_step_cap``; a clean run that left no
-    deliverable is ``completed_empty``."""
+    deliverable is ``completed_empty``. ``deny`` — the caller's classified
+    declared-deny cause (``run_slice._terminal_cause``) — reads ``deny``
+    whatever else ended the run: the session's own declaration is the
+    cause the tick's cap acts on (gr8888086)."""
     if vanished:
         return "abandoned"
+    if deny:
+        return "deny"
     if num_turns is not None and max_turns and num_turns >= max_turns:
         return "halted_step_cap"
     if exit_code is None:
@@ -681,6 +713,7 @@ def build_outcome(
     compiled: bool | None = None,
     corrected: bool = False,
     tests_expected: bool | None = None,
+    deny: str | None = None,
 ) -> dict[str, Any]:
     """The ``meta.outcome`` record for one terminal run: the spine's
     outcome, the four gates, the spend/wall figures the suspicious
@@ -695,7 +728,13 @@ def build_outcome(
     commits). ``tests_observed`` is the tri-state :func:`hard_gates`
     documents — ``None`` is the declared ``tests: NOT RUN — <why>``
     (gr674798), kept on the record as ``None``, not folded to
-    ``False``."""
+    ``False``.
+
+    ``deny`` is the caller's classified declared-deny failure text (the
+    session's own ``blocked:`` declaration, gr8888086): the record then
+    says ``outcome: deny`` and ``gate_pass`` is false — a deny fault like
+    a diff hit in ``denied`` — so no reader sees a passing or ``error``
+    record beside the capped run."""
     task_class = CODE_TASK_CLASS
     try:
         if todocore_read.on_core("todo"):
@@ -729,7 +768,7 @@ def build_outcome(
     )
     passed = gate_pass(
         gates,
-        denied=denied,
+        denied=denied or deny,
         budget_note=budget_note,
         test_failure=test_failure,
     )
@@ -740,6 +779,7 @@ def build_outcome(
         max_turns=max_turns,
         clean=clean,
         nothing=nothing,
+        deny=deny is not None,
     )
     wall_s = _wall_s(handle.get("started_at"))
     task_kind = str(job_meta.get("task_kind") or f"unknown.{task_class}")
@@ -1176,19 +1216,20 @@ def build_signal_outcome(
 def pass_rate_table(conn: Any) -> list[dict[str, Any]]:
     """The pass-rate table the hard gates drive: per task category, the
     run count, how many passed every gate, and the outcome histogram."""
-    rows = jobrow_history.pass_rate_table(conn)
-    return [
-        {
+    out: list[dict[str, Any]] = []
+    for r in jobrow_history.pass_rate_table(conn):
+        row: dict[str, Any] = {
             "task_kind": str(r[0]),
             "n": int(r[1]),
             "gate_passed": int(r[2]),
-            "completed": int(r[3]),
-            "completed_empty": int(r[4]),
-            "error": int(r[5]),
-            "halted": int(r[6]),
+            **dict.fromkeys(HISTOGRAM_COLUMNS, 0),
         }
-        for r in rows
-    ]
+        for value, n in (r[3] or {}).items():
+            bucket = HISTOGRAM_BUCKET.get(str(value))
+            if bucket is not None:
+                row[bucket] += int(n)
+        out.append(row)
+    return out
 
 
 def gate_lied_rate(conn: Any) -> list[dict[str, Any]]:
@@ -1211,6 +1252,8 @@ __all__ = [
     "BUILD_SIGNAL_KEY",
     "CATEGORY_WARMUP",
     "CODE_TASK_CLASS",
+    "HISTOGRAM_BUCKET",
+    "HISTOGRAM_COLUMNS",
     "LAND_SIGNALS",
     "OUTCOMES",
     "REVIEW_SIGNALS",

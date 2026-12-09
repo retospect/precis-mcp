@@ -160,7 +160,8 @@ leaves that gate unobserved and lands `--checked`, whose own test run
 is the evidence, while a validate run's NOT RUN still fails it), the
 outcome word
 (`completed`, `completed_empty`, `halted_step_cap`,
-`halted_wall_clock`, `error`, `abandoned`), the lane, model, cost and
+`halted_wall_clock`, `error`, `abandoned`, `deny` — the session declared
+its needed write is on the deny list), the lane, model, cost and
 wall seconds. The gates decide, not just record: a clean exit that
 fails one mints no land AND closes no verdict/no-commit node —
 validate runs included — the run is a failed attempt on the ladder.

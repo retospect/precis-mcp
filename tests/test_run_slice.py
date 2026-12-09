@@ -53,6 +53,7 @@ from precis.utils.llm.quota import quota_retry_at
 from precis.workers.job_types import (
     Reconcile,
     _slice_ws,
+    _terminal_cause,
     get_job_type,
     known_job_types,
     land_slice,
@@ -3786,17 +3787,42 @@ _BLOCKED_DENY = ("scripts/test", "AGENTS.md", ".github/**")
         "blocked: could not commit and `scripts/test` would not run",
         "blocked: `.git` is read-only, so no commit; `scripts/test` untouched",
         "blocked: git commit failed (Operation not permitted); `scripts/test` too",
-        "blocked: `scripts/test` — index.lock is held",
-        "blocked: `scripts/test` — could not lock ref HEAD",
+        # Review-2 / coordinator ruling: a write verb's object in prose is
+        # not read — the declaration before the why is no bare path list.
+        "blocked: the fix needs an edit to `scripts/test`; git commit refused",
     ],
 )
-def test_blocked_line_naming_a_git_failure_still_declares(first: str) -> None:
-    """A declared deny path wins over a Git failure on the same line: no
-    guess from prose. A real read-only `.git` that also names a deny path
-    costs one counted attempt and a human ask."""
-    assert run_slice._deny_blocked(first + "\ntests: NOT RUN", _BLOCKED_DENY) == [
-        "scripts/test"
-    ]
+def test_blocked_line_only_mentioning_a_deny_path_declares_nothing(
+    first: str,
+) -> None:
+    """gr8888086: a deny classification needs a declared write target. A
+    Git failure that mentions a deny path it could not run is the Git
+    failure, so the read-only retry still applies."""
+    assert (
+        _terminal_cause.declared_write_targets(
+            first + "\ntests: NOT RUN", _BLOCKED_DENY
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        "blocked: `scripts/test` — index.lock is held",
+        "blocked: `scripts/test` — could not lock ref HEAD",
+        "blocked: `scripts/test`; git commit refused",
+    ],
+)
+def test_blocked_line_declaring_a_deny_path_wins_over_its_git_failure(
+    first: str,
+) -> None:
+    """The taught list (``blocked: <paths> — <why>``) declares the path,
+    and the deny wins over a Git failure in its why: the session said the
+    write it needs, and no rung changes that."""
+    assert _terminal_cause.declared_write_targets(
+        first + "\ntests: NOT RUN", _BLOCKED_DENY
+    ) == ["scripts/test"]
 
 
 @pytest.mark.parametrize(
@@ -3830,7 +3856,7 @@ def test_deny_block_saying_its_commit_was_refused_still_declares(
     first: str, paths: list[str]
 ) -> None:
     """A deny-block often says why no commit exists; it still declares."""
-    assert run_slice._deny_blocked(first, _BLOCKED_DENY) == paths
+    assert _terminal_cause.declared_write_targets(first, _BLOCKED_DENY) == paths
 
 
 def test_document_node_naming_a_deny_path_is_no_deny_failure(

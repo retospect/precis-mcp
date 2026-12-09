@@ -491,6 +491,7 @@ from precis.workers.job_types import (
     _slice_limits,
     _slice_park,
     _slice_ws,
+    _terminal_cause,
 )
 from precis.workers.job_types._slice_adapters import (
     ADAPTERS,
@@ -608,7 +609,7 @@ HUMAN_ONLY_KEY = "human_only_hit"
 #: Job-meta key listing the deny paths a finished session's result
 #: DECLARES the work needs (gr813009): the ``blocked:`` marker the deny
 #: section teaches, or the "a path this lane may not write" prose the
-#: deny text already produced (:func:`_deny_blocked`). Every lane carries
+#: deny text already produced (:mod:`._terminal_cause`). Every lane carries
 #: the same deny set, so no rung changes the verdict — the tick asks at
 #: once like :data:`HUMAN_ONLY_KEY`, without burning the ladder one
 #: redispatch per rung. Restated in ``plan_dispatch`` (the same one-way
@@ -1550,62 +1551,6 @@ def deny_violations(paths: list[str], deny_paths: tuple[str, ...]) -> list[str]:
         {p for p in paths if any(fnmatch.fnmatchcase(p, g) for g in deny_paths)}
         | set(_lanes.human_only_hits(paths))
     )
-
-
-# Legacy handoffs must connect a required change to a write restriction.
-# The current brief asks for an explicit first-line marker instead.
-_DENY_BLOCK_MARKER = re.compile(r"blocked\s*:\s*", re.IGNORECASE)
-_REQUIRED_DENIED_WRITE = re.compile(
-    r"\b(?:corrections?|changes?|edits?|fix(?:es)?|work)\b"
-    r"\s+(?:it\s+)?(?:needs?|requires?|must)\b"
-    r".*?\bmay\s+not\s+(?:write|edit|touch|create|delete|modify)\b"
-    r"|\bneeds?\s+(?:a|another)\s+lane\s+that\s+may\s+(?:edit|write|touch)\b",
-    re.IGNORECASE,
-)
-
-#: A token that could name a repo path on a declaring line: a backticked
-#: span first (the deny list's own spelling), then a bare path token —
-#: one carrying a ``/``, a bare dotted name (``AGENTS.md``) or a dotfile.
-#: Glob metachars are kept: a session quoting the glob itself
-#: (``.claude/**``) still hits (mirrors ``plans.route._PATH_TOKEN``).
-_DECLARED_TOKEN = re.compile(
-    r"`([^`\n]+)`"
-    r"|([A-Za-z0-9_.$~*+-]*(?:/[A-Za-z0-9_.$~*+-]+)+"
-    r"|[A-Za-z0-9_-]+\.[A-Za-z]{1,5}"
-    r"|\.[A-Za-z0-9][A-Za-z0-9_.-]*)"
-)
-
-
-def _deny_blocked(result: str | None, deny_paths: tuple[str, ...]) -> list[str]:
-    """Check explicit blockers or legacy required-write accounts (gr813009).
-    A declared deny path wins even over a Git failure on the same line:
-    guessing Git trouble from prose fails both ways, and this fails to a
-    human ask, which is safe."""
-    first, _, _ = (result or "").lstrip().partition("\n")
-    marker = _DENY_BLOCK_MARKER.match(first)
-    if marker:
-        declarations = [first[marker.end() :].split(" — ", 1)[0]]
-    else:
-        declarations = [
-            sentence
-            for sentence in re.split(r"(?<=[.!?])\s+|\n", result or "")
-            if _REQUIRED_DENIED_WRITE.search(sentence)
-        ]
-    out: set[str] = set()
-    for line in declarations:
-        for m in _DECLARED_TOKEN.finditer(line):
-            # Keep a leading dot and any glob metachars (``.claude/**``
-            # hits its own glob); edge punctuation is wrap, not path.
-            token = (m.group(1) or m.group(2)).strip(" \t`'\"()[]{}<>").rstrip(".,;:/")
-            if not token or token.startswith("<"):
-                continue
-            if any(
-                fnmatch.fnmatchcase(token, glob)
-                or fnmatch.fnmatchcase(token + "/", glob)
-                for glob in deny_paths
-            ):
-                out.add(token)
-    return sorted(out)[:20]
 
 
 # ── Seams (tests monkeypatch these) ────────────────────────────────
@@ -12873,12 +12818,13 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
             f"lane {lane!r} has unknown adapter {adapter_name!r}",
         )
         return True
-    result, is_error = adapter.parse_result(
+    parsed = adapter.parse_session(
         log_text,
         tree,
         exit_code=exit_code,
         export_path=Path(handle["atif"]) if handle.get("atif") else None,
     )
+    result, is_error = parsed.text, parsed.is_error
     if result and pairs:
         result = _redact(result, pairs)
     stamped_usage = _adapter_usage(ctx, handle, log_text)
@@ -12907,8 +12853,18 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
             handle.get("slice_scope"), log_text, exit_code
         )
     )
+    # gr8888086: the outage wording reads vendor text only — the session's
+    # own message (Kimi's assistant line on a non-zero exit, Devin's
+    # terminal agent step) may quote "429" or "rate limit" from its task.
+    # The structured signals (the final JSON's status, Devin's terminal
+    # agent-error block) still read the log.
     outage = (
-        _lane_outage(result, log_text, adapter=adapter.name, exit_code=exit_code)
+        _lane_outage(
+            None if parsed.authored else result,
+            log_text,
+            adapter=adapter.name,
+            exit_code=exit_code,
+        )
         if is_error and not vanished and budget_note is None
         else None
     )
@@ -13258,79 +13214,68 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
         # a code run's checked mint, a validate verdict's close, or a
         # verdict-less validate's failed gate.
         summary.append("Tests: session declared `tests: NOT RUN` (gr674798).")
+    # gr8888086: the terminal cause is classified once, here; the failure
+    # text, the attempt-free retry, the deny cap and the outcome record
+    # below all read ``cause`` and never the result text again.
+    # gr813009: a session that declares its needed write denied did not do
+    # the work, even when the branch carries commits from an earlier
+    # attempt — never clean, so it neither lands nor reviews — and every
+    # lane carries the same deny set. A verdict, a generator, a reviewer or
+    # a document node (a class that never commits, whose report may name
+    # the paths the builder will need) is exempt; a validate commits its
+    # correction, so it is not. A declared deny wins over the Git reading:
+    # a `blocked:` deny answer also reads as a refused commit.
     # gr813194: an exit-0 session that reports its fetch or rebase could
     # not run (the read-only ``.git`` sandbox's shape) resolved nothing —
-    # it is a failed attempt on the ladder, not a clean one, so the retry
-    # climbs to a lane that can write instead of repeating this one.
-    # gr813009: the finished session's own account says the needed write
-    # is denied. Read before the Git classification below: a `blocked:`
-    # deny answer also reads as a refused commit (``_commit_blocked``),
-    # and booking it attempt-free "git-readonly" hid the deny-block from
-    # the tick's cap for one wasted run.
-    deny_declared: list[str] = []
-    if not vanished and not human_hits and exit_code == 0 and not is_error:
-        deny_declared = _deny_blocked(
-            result, tuple(handle.get("brief_deny_paths", poll_deny))
-        )
-        if unscrubbed:
-            deny_declared = [
-                p for p in deny_declared if not any(n in p for n in _KIMI_ENV_NAMES)
-            ]
+    # a failed attempt; a refused commit on a lane that cannot write
+    # ``.git`` is the lane's failure, so the retry is attempt-free and
+    # climbs to a lane that can write.
+    generator = _is_generator(ctx.store, todo_id)
     empty_push = (
         exit_code == 0
         and push_record is not None
         and push_record.get("state") == "empty"
     )
-    git_write_blocked = (
-        empty_push
-        and not deny_declared
-        and not is_error
-        and not denied
-        and budget_note is None
-        and not adapter.pushes
-        and not isinstance(review, dict)
-        and no_commit is None
-        and verdict is None
-        and _moot_line(result) is None
-        and not _is_generator(ctx.store, todo_id)
-        and _commit_blocked(result)
+    cause = _terminal_cause.classify(
+        result,
+        deny_paths=tuple(handle.get("brief_deny_paths", poll_deny)),
+        is_error=is_error,
+        authored=parsed.authored,
+        vanished=vanished,
+        human_only=bool(human_hits),
+        exempt=(
+            verdict is not None
+            or _document_node(ctx.store, todo_id)
+            or isinstance(review, dict)
+            or generator
+        ),
+        empty_push=empty_push,
+        git_blocked=_git_blocked(result),
+        commit_blocked=_commit_blocked(result),
+        git_retry_ok=(
+            not denied
+            and budget_note is None
+            and not adapter.pushes
+            and not isinstance(review, dict)
+            and no_commit is None
+            and verdict is None
+            and _moot_line(result) is None
+            and not generator
+        ),
+        withheld=_KIMI_ENV_NAMES if unscrubbed else (),
     )
-    git_failure = None
-    if empty_push and _git_blocked(result):
-        git_failure = "reported a fetch or rebase failure with an empty push"
-    elif git_write_blocked:
-        git_failure = "reported a blocked Git write with an empty push"
-    ctx.set_meta(
-        git_blocked=git_failure is not None, git_write_blocked=git_write_blocked
-    )
-    if git_failure:
-        summary.append(f"Git: the session {git_failure} — a failed attempt.")
-    # A build that declared its needed write denied did not do the work,
-    # even when the branch carries commits from an earlier attempt: never
-    # clean, so it neither lands nor reviews, and the failed path stamps
-    # it. A verdict, a generator or a document node (a class that never
-    # commits, whose report may name the paths the builder will need) is
-    # exempt; a validate commits its correction, so it is not.
-    deny_failure = (
-        "declared the work needs path(s) its lane may not write: "
-        + ", ".join(f"`{p}`" for p in deny_declared)
-        if deny_declared
-        and verdict is None
-        and not _document_node(ctx.store, todo_id)
-        and not isinstance(review, dict)
-        and not _is_generator(ctx.store, todo_id)
-        else None
-    )
-    if deny_failure:
-        summary.append(f"Deny-block: the session {deny_failure}.")
+    ctx.set_meta(git_blocked=cause.git, git_write_blocked=cause.kind == "git_readonly")
+    if cause.git:
+        summary.append(f"Git: the session {cause.failure} — a failed attempt.")
+    elif cause.kind == "deny":
+        summary.append(f"Deny-block: the session {cause.failure}.")
     clean = (
         exit_code == 0
         and not is_error
         and not denied
         and budget_note is None
         and test_failure is None
-        and git_failure is None
-        and deny_failure is None
+        and cause.kind is None
     )
     if clean:
         # gr603945 (td603429 follow-up): a clean exit is the minter done
@@ -14036,6 +13981,9 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
             compiled=compiled,
             corrected=corrected,
             tests_expected=tests_expected,
+            # gr8888086: a declared deny stores ``outcome: deny`` with
+            # ``gate_pass`` false — build_outcome owns both.
+            deny=cause.outcome_denied,
         )
         ctx.set_meta(outcome=outcome_rec)
         failed_gates = [k for k, v in outcome_rec["gates"].items() if v is False]
@@ -14107,7 +14055,9 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
         and not human_hits
         and not denied
         and budget_note is None
-        and git_failure is None
+        # gr8888086 review: any classified cause outranks the image waiver —
+        # an attempt-free deny job would hide its cap from the tick.
+        and cause.kind is None
         and set(gate_failed) <= {"tests_ran"}
         and (
             bool(_BUILDER_IMAGE_STALE_ACCEPTANCE_RE.search(test_failure or ""))
@@ -14126,17 +14076,16 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
         gone = f"worktree {tree} vanished while the session ran (reaped?)"
     else:
         gone = None
-    if deny_declared:
+    if cause.deny_cap:
         # gr813009: every lane carries the same deny set, so no rung
         # changes the verdict. Stamp the failed job so the tick asks at
         # once instead of burning the ladder one redispatch per rung.
-        ctx.set_meta(**{DENY_BLOCK_KEY: deny_declared})
+        ctx.set_meta(**{DENY_BLOCK_KEY: cause.deny_cap})
     what = (
         budget_note
         or denied
         or test_failure
-        or git_failure
-        or deny_failure
+        or cause.failure
         or nothing
         or gone
         or f"failed (exit {exit_code})"
@@ -14145,8 +14094,8 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
     # slice's checks or write its result, so give back the lease for free.
     if stale_image:
         ctx.set_meta(**{ATTEMPT_FREE_KEY: BUILDER_IMAGE_STALE_KEY})
-    elif git_write_blocked:
-        ctx.set_meta(**{ATTEMPT_FREE_KEY: "git-readonly"})
+    elif cause.attempt_free:
+        ctx.set_meta(**{ATTEMPT_FREE_KEY: cause.attempt_free})
 
     if not unposted_result:
         settle_and_summarize()
@@ -14167,7 +14116,7 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
         # replay may run this arm again or finish after the folder drops.
         with _todo_atomic(ctx.store):
             attempt = None
-            if stale_image or git_write_blocked:
+            if stale_image or cause.attempt_free:
                 unclaim_todo(ctx.store, todo_id, str(lane) if lane else None)
             else:
                 attempt = release_todo(ctx.store, todo_id, str(lane) if lane else None)

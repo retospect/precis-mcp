@@ -676,6 +676,19 @@ def _codex_usage(log_text: str) -> dict[str, Any] | None:
 
 
 @dataclass(frozen=True)
+class SessionMessage:
+    """A finished session's final text as its adapter parsed it.
+    ``is_error`` is the vendor error bit; ``authored`` says the text is
+    the session's own final message rather than vendor or process error
+    text — what a declaration (``blocked:``) may be read from, and what a
+    lane-outage wording check must not read (gr8888086)."""
+
+    text: str | None
+    is_error: bool
+    authored: bool
+
+
+@dataclass(frozen=True)
 class Adapter:
     """One vendor's launch/output protocol; ``models`` in ``argv`` is the
     selected lane's allowlist (required for any explicit Devin model).
@@ -821,28 +834,47 @@ class Adapter:
         consume stdin."""
         return None if self.name in ("devin_tree", "kimi_tree") else brief_path
 
-    def parse_result(
+    def parse_session(
         self,
         log_text: str,
         tree: Path,
         *,
         exit_code: int | None = 0,
         export_path: Path | None = None,
-    ) -> tuple[str | None, bool]:
-        """Return the final message and vendor error bit; poll also checks
-        the process exit code independently for every vendor."""
+    ) -> SessionMessage:
+        """The session's final text, the vendor error bit and where the
+        text came from (gr8888086). ``authored`` is decided here, where
+        the source is known: an assistant line, a ``last-message.md``, an
+        ``agent_message`` event, Devin's terminal agent step (on any exit)
+        or its stdout on exit 0, and a Claude result that is not an error
+        envelope are the session's own message; a Claude error envelope,
+        Codex's failure events and Devin's raw log on a non-zero exit are
+        vendor text. The poll also checks the process exit code
+        independently for every vendor."""
         if self.name == "claude_p":
-            return parse_claude_result(log_text)
+            text, failed = parse_claude_result(log_text)
+            return SessionMessage(
+                text, failed, authored=text is not None and not failed
+            )
         if self.name == "devin_tree":
-            if exit_code == 0:
-                # Low-verbosity stdout is a progress stream and can omit
-                # the handoff. The terminal agent step is the deliverable.
-                data = _read_devin_atif(export_path)
-                if data is not None:
-                    return _devin_final_message(data), False
-            return log_text.strip(), exit_code != 0
+            # Low-verbosity stdout is a progress stream and can omit the
+            # handoff. The terminal agent step is the deliverable on any
+            # exit: a non-zero exit keeps its error bit, not its message.
+            data = _read_devin_atif(export_path)
+            final = _devin_final_message(data) if data is not None else None
+            if final is not None:
+                return SessionMessage(final, exit_code != 0, authored=True)
+            if exit_code == 0 and data is not None:
+                return SessionMessage(None, False, authored=False)
+            # No export: on exit 0 stdout is the session's own output; on
+            # a non-zero exit it is the process failure.
+            return SessionMessage(
+                log_text.strip(), exit_code != 0, authored=exit_code == 0
+            )
         if self.name == "kimi_tree":
-            return parse_kimi_result(log_text, exit_code=exit_code)
+            text, failed = parse_kimi_result(log_text, exit_code=exit_code)
+            # Its error bit is the exit status alone over an assistant line.
+            return SessionMessage(text, failed, authored=text is not None)
         if self.name == "codex_exec":
             try:
                 message = run_as.read_file(
@@ -851,7 +883,7 @@ class Adapter:
             except OSError:
                 message = ""
             if message:
-                return message, False
+                return SessionMessage(message, False, authored=True)
             # A dead turn reports no agent_message; its ``turn.failed`` /
             # ``error`` event text is the vendor's own failure wording —
             # surfaced as the result so ``run_slice._lane_outage`` can
@@ -877,7 +909,7 @@ class Adapter:
                     if isinstance(item, dict) and item.get("type") == "agent_message":
                         text = item.get("text")
                         if isinstance(text, str) and text.strip():
-                            return text, False
+                            return SessionMessage(text, False, authored=True)
                 elif etype == "turn.failed":
                     err = event.get("error")
                     msg = err.get("message") if isinstance(err, dict) else None
@@ -886,9 +918,23 @@ class Adapter:
                     msg = event.get("message")
                     errors.append(str(msg) if msg else line.strip())
             if errors:
-                return "\n".join(reversed(errors)), True
-            return None, True
+                return SessionMessage("\n".join(reversed(errors)), True, authored=False)
+            return SessionMessage(None, True, authored=False)
         raise KeyError(self.name)
+
+    def parse_result(
+        self,
+        log_text: str,
+        tree: Path,
+        *,
+        exit_code: int | None = 0,
+        export_path: Path | None = None,
+    ) -> tuple[str | None, bool]:
+        """``(text, is_error)`` of :meth:`parse_session`."""
+        msg = self.parse_session(
+            log_text, tree, exit_code=exit_code, export_path=export_path
+        )
+        return msg.text, msg.is_error
 
     def usage(
         self,

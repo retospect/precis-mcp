@@ -53,25 +53,29 @@ def lane_backoffs(conn: Connection | Cursor, *, job_type: str) -> list[tuple[Any
 
 
 def pass_rate_table(conn: Connection | Cursor) -> list[tuple[Any, ...]]:
-    """Return task_kind, n, gate_passed, completed, empty, errors, halted. Reads meta keys: task_kind, outcome, gate_pass, job_type. Also reads refs."""
+    """Return task_kind, n, gate_passed, and a ``{outcome: count}`` object
+    per task kind — every stored outcome value, so the caller's vocabulary
+    (``plans.outcome.HISTOGRAM_BUCKET``) decides the columns and a new
+    outcome cannot fall out of the query. Reads meta keys: task_kind, outcome, gate_pass, job_type. Also reads refs."""
     return conn.execute(
         """
-        SELECT meta->>'task_kind' AS kind,
-               count(*) AS n,
-               count(*) FILTER (
-                   WHERE (meta->'outcome'->>'gate_pass')::boolean) AS gate_passed,
-               count(*) FILTER (
-                   WHERE meta->'outcome'->>'outcome' = 'completed') AS completed,
-               count(*) FILTER (
-                   WHERE meta->'outcome'->>'outcome' = 'completed_empty') AS empty,
-               count(*) FILTER (
-                   WHERE meta->'outcome'->>'outcome' = 'error') AS errors,
-               count(*) FILTER (
-                   WHERE meta->'outcome'->>'outcome' LIKE 'halted%%') AS halted
-          FROM refs
-         WHERE kind = 'job' AND retired_at IS NULL
-           AND meta->>'job_type' = 'run_slice'
-           AND meta ? 'outcome'
+        WITH per AS (
+            SELECT meta->>'task_kind' AS kind,
+                   coalesce(meta->'outcome'->>'outcome', '') AS outcome,
+                   count(*) AS n,
+                   count(*) FILTER (
+                       WHERE (meta->'outcome'->>'gate_pass')::boolean) AS passed
+              FROM refs
+             WHERE kind = 'job' AND retired_at IS NULL
+               AND meta->>'job_type' = 'run_slice'
+               AND meta ? 'outcome'
+             GROUP BY 1, 2
+        )
+        SELECT kind,
+               sum(n)::bigint AS n,
+               sum(passed)::bigint AS gate_passed,
+               jsonb_object_agg(outcome, n) AS outcomes
+          FROM per
          GROUP BY 1 ORDER BY 2 DESC
         """
     ).fetchall()

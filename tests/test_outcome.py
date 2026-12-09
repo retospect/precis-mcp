@@ -1444,7 +1444,24 @@ def test_record_verdict_refuses_unknown_verdict() -> None:
 def test_rollups_group_by_task_kind() -> None:
     conn = _Conn(
         [
-            ("AS gate_passed", [("gripe.fix", 10, 8, 7, 1, 1, 1)]),
+            (
+                "AS gate_passed",
+                [
+                    (
+                        "gripe.fix",
+                        12,
+                        8,
+                        {
+                            "completed": 7,
+                            "completed_empty": 1,
+                            "error": 1,
+                            "halted_step_cap": 1,
+                            "abandoned": 1,
+                            "deny": 1,
+                        },
+                    )
+                ],
+            ),
             ("AS lied", [("gripe.fix", 4, 1)]),
         ]
     )
@@ -1452,16 +1469,80 @@ def test_rollups_group_by_task_kind() -> None:
     assert table == [
         {
             "task_kind": "gripe.fix",
-            "n": 10,
+            "n": 12,
             "gate_passed": 8,
             "completed": 7,
             "completed_empty": 1,
             "error": 1,
             "halted": 1,
+            "abandoned": 1,
+            "deny": 1,
         }
     ]
     lied = outcome.gate_lied_rate(conn)
     assert lied == [{"task_kind": "gripe.fix", "judged": 4, "lied": 1, "rate": 0.25}]
+
+
+def test_every_outcome_has_a_histogram_bucket() -> None:
+    """gr8888086: a new OUTCOMES member without a pass-rate bucket fails
+    here instead of dropping out of the table."""
+    assert set(outcome.HISTOGRAM_BUCKET) == set(outcome.OUTCOMES)
+    assert set(outcome.HISTOGRAM_BUCKET.values()) == set(outcome.HISTOGRAM_COLUMNS)
+
+
+@pytest.mark.parametrize("value", outcome.OUTCOMES)
+def test_every_outcome_reaches_the_pass_rate_table(value: str) -> None:
+    conn = _Conn([("AS gate_passed", [("k", 1, 0, {value: 1})])])
+    [row] = outcome.pass_rate_table(conn)
+    assert row[outcome.HISTOGRAM_BUCKET[value]] == 1
+    assert sum(row[c] for c in outcome.HISTOGRAM_COLUMNS) == 1
+
+
+def test_classify_reads_a_declared_deny() -> None:
+    """gr8888086: the deny cause is stored as ``deny`` whatever the exit."""
+
+    def run(exit_code: int, *, deny: bool, vanished: bool = False) -> str:
+        return outcome.classify(
+            exit_code=exit_code,
+            vanished=vanished,
+            num_turns=None,
+            max_turns=10,
+            clean=False,
+            nothing=None,
+            deny=deny,
+        )
+
+    assert run(0, deny=True) == run(1, deny=True) == "deny"
+    assert run(1, deny=False) == "error"
+    assert run(0, deny=True, vanished=True) == "abandoned"
+
+
+def test_build_outcome_records_a_declared_deny() -> None:
+    """gr8888086: a declared deny stores ``outcome: deny`` and fails
+    ``gate_pass`` even when every mechanical check passed on exit 0."""
+    store = _Store(_Conn([("SELECT count(*)", [(3,)])]))
+    _, build, _validate = _plan(store)
+    rec = outcome.build_outcome(
+        store,
+        job_id=99,
+        job_meta={"task_kind": "gripe.fix"},
+        todo_id=build.id,
+        handle={},
+        exit_code=0,
+        is_error=False,
+        denied=None,
+        vanished=False,
+        budget_note=None,
+        test_failure=None,
+        tests_observed=True,
+        nothing=None,
+        clean=False,
+        max_turns=40,
+        cost_usd=0.5,
+        deny="declared the work needs path(s) its lane may not write: `AGENTS.md`",
+    )
+    assert rec["outcome"] == "deny"
+    assert rec["gate_pass"] is False
 
 
 # ── the run_quality pass ──────────────────────────────────────────
