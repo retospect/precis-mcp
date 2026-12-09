@@ -786,6 +786,24 @@ def _check_get_max_bytes(args: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+#: ``_get_takes_id_list`` per handler class (class shape is process-stable).
+_TAKES_ID_LIST: dict[type, bool] = {}
+
+
+def _get_takes_id_list(cls: type[Any]) -> bool:
+    """Whether ``cls.get`` declares a list in its ``id`` annotation — the
+    handler owns its batch read (``get(id=[...])``)."""
+    found = _TAKES_ID_LIST.get(cls)
+    if found is None:
+        try:
+            param = inspect.signature(cls.get).parameters.get("id")
+        except (TypeError, ValueError, AttributeError):
+            param = None
+        found = param is not None and "list[" in str(param.annotation)
+        _TAKES_ID_LIST[cls] = found
+    return found
+
+
 @functools.cache
 def _handler_accepted_kwargs(cls: type[Any], verb: str) -> frozenset[str]:
     """Every kwarg ``cls().<verb>(...)`` can actually consume (gr334695).
@@ -3334,7 +3352,24 @@ class DispatchMixin(RuntimeShape):
         this avoids legacy facet, tag-only, identifier and introspection probes.
         """
         kind = args.get("kind")
-        if verb == "get" and isinstance(args.get("id"), list):
+        named = (
+            self._expand_kind_code(kind)
+            if isinstance(kind, str)
+            and "," not in kind
+            and kind not in _CROSS_KIND_ALIASES
+            else None
+        )
+        owner = self.hub.handler_for(named) if named is not None else None
+        # A handler written for the old route whose get declares a list id
+        # takes the list whole, as the old route hands it over: its own batch
+        # door validates, dedups and pages it (skill's ``_get_batch``: empty,
+        # over-cap, ``max_bytes``). Others are split per id below.
+        batch_owner = (
+            owner is not None
+            and type(owner).legacy_arguments
+            and _get_takes_id_list(type(owner))
+        )
+        if verb == "get" and isinstance(args.get("id"), list) and not batch_owner:
             bodies = []
             for ident in args["id"]:
                 try:
@@ -3425,24 +3460,25 @@ class DispatchMixin(RuntimeShape):
                 raise BadInput(f"{names} supplied twice", next=f"supply {names} once")
             clean.update(extras)
         self._apply_default_tags_policy(handler, verb, clean)
-        python_eye = (
-            kind == "python" and verb == "get" and clean.get("extent") is not None
+        legacy_arguments = type(handler).legacy_arguments
+        legacy_eye = (
+            legacy_arguments and verb == "get" and clean.get("extent") is not None
         )
-        eye = python_eye or (
+        eye = legacy_eye or (
             verb == "get" and clean.get("view") == "fisheye" and core_kind_for(kind)
         )
         method = handler.eye if eye else getattr(handler, verb)
         if eye:
             clean.pop("view", None)
-        if kind == "python":
+        if legacy_arguments:
             # File navigation is also served through the copied-layout door.
             # Preserve strict argument validation without legacy resolution.
             clean = {key: value for key, value in clean.items() if value is not None}
-            method_name = "eye" if python_eye else verb
+            method_name = "eye" if legacy_eye else verb
             accepted = _handler_accepted_kwargs(type(handler), method_name)
             declared = (
                 handler.ARGS_KEYS.get(verb, frozenset())
-                if not python_eye
+                if not legacy_eye
                 else frozenset()
             )
             unknown = sorted(
@@ -3453,7 +3489,7 @@ class DispatchMixin(RuntimeShape):
             )
             if unknown:
                 raise BadInput(
-                    f"python.{method_name} does not accept {unknown!r}",
+                    f"{kind}.{method_name} does not accept {unknown!r}",
                     options=sorted(accepted | declared),
                     next="drop the unsupported arguments and retry",
                 )
@@ -6065,10 +6101,18 @@ class DispatchMixin(RuntimeShape):
                 k for k in self._accepted_kwargs(method) if k != "args"
             )
             missing_str = ", ".join(f"{m}=" for m in missing)
+            from precis.startup_skills import skill_kind_reason
+
             raise BadInput(
                 f"{render_verb(verb, kind)} requires {missing_str}",
                 options=accepted_kwargs,
-                next=render_verb("get", "skill", id=f"precis-{verb}-help"),
+                next=(
+                    render_verb("get", "skill", id=f"precis-{verb}-help")
+                    if skill_kind_reason(getattr(self.hub, "loadabilities", None))
+                    is None
+                    else f"supply {missing_str}; the accepted arguments are listed"
+                    " as options"
+                ),
             )
 
         try:

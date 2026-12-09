@@ -485,6 +485,7 @@ class PythonHandler(Handler):
         ),
         "put": ArgsSpec({"note"}),
     }
+    legacy_arguments: ClassVar[bool] = True
 
     spec: ClassVar[KindSpec] = KindSpec(
         kind="python",

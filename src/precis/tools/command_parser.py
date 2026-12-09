@@ -27,7 +27,9 @@ import ast
 import re
 from typing import Any
 
-_EXAMPLE = "get(kind='skill', id='toc')"
+#: The refusals carry no example call: the server's ``next:`` line adds
+#: one that names the skill kind only while it is served
+#: (``precis.server._command_syntax_hint``).
 
 #: Python's tokenizer names a stray non-ASCII punctuation character
 #: (em-dash, curly quotes, ...) this way — the shape an agent hits when
@@ -82,7 +84,7 @@ def parse_command(
     try:
         tree = ast.parse(command, mode="eval")
     except SyntaxError as e:
-        msg = f"command must be a single call like {_EXAMPLE} ({e})"
+        msg = f"command must be a single verb call ({e})"
         if _INVALID_CHAR_RE.search(str(e)) and _looks_like_misplaced_text(command):
             msg += (
                 ". Long or punctuation-rich text belongs in the separate "
@@ -92,7 +94,7 @@ def parse_command(
 
     call = tree.body
     if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
-        raise CommandParseError(f"command must be a single call like {_EXAMPLE}")
+        raise CommandParseError("command must be a single verb call")
 
     verb = call.func.id
     if verb not in TOOL_REGISTRY:
@@ -102,8 +104,7 @@ def parse_command(
         )
     if call.args:
         raise CommandParseError(
-            f"{verb}(...) takes keyword arguments only, e.g. {_EXAMPLE} "
-            "— no positional args"
+            f"{verb}(...) takes keyword arguments only — no positional args"
         )
 
     kwargs: dict[str, Any] = {}

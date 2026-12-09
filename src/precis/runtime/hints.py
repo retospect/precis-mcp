@@ -77,6 +77,14 @@ def _is_table_request(verb: str, args: dict[str, Any], hub: Any = None) -> bool:
     return False
 
 
+def _skill_kind_served(hub: Any) -> bool:
+    """Whether a hint may point at ``skill/get``: the one check,
+    :func:`precis.startup_skills.skill_kind_reason`, on ``hub``."""
+    from precis.startup_skills import skill_kind_reason
+
+    return skill_kind_reason(getattr(hub, "loadabilities", None)) is None
+
+
 class HintsMixin(RuntimeShape):
     """Tag-shaped-``q=`` search tip + the per-error skill breadcrumb."""
 
@@ -161,6 +169,8 @@ class HintsMixin(RuntimeShape):
         reads top-down and grabs the most-specific recovery action
         first; the new hint is the second-best option.
         """
+        if not _skill_kind_served(getattr(self, "hub", None)):
+            return
         kind = args.get("kind") if isinstance(args, dict) else None
         # Drop list/wildcard kinds — the help skill for "paper,patent"
         # or "*" doesn't exist; fall through to the verb/overview hint.
@@ -269,6 +279,8 @@ class HintsMixin(RuntimeShape):
         if _is_table_request(verb, args, self.hub):
             return
         if not isinstance(err, (BadInput, Unsupported)):
+            return
+        if not _skill_kind_served(getattr(self, "hub", None)):
             return
         kind = args.get("kind") if isinstance(args, dict) else None
         if not isinstance(kind, str) or "," in kind or kind == "*":

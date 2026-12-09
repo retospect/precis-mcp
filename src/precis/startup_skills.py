@@ -25,12 +25,29 @@ for the agent-facing documentation.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from precis.handlers.skill import _list_skills, _load_skill
 
 log = logging.getLogger(__name__)
+
+
+def skill_kind_reason(verdicts: Mapping[str, Any] | None) -> str | None:
+    """Why the skill kind is not served, or ``None`` when it is.
+
+    The one check behind every pointer at ``skill/get`` the server writes
+    unasked: the instructions (:mod:`precis.server`,
+    :mod:`precis.mcpd.texts`), the start-up banner and the hint footers.
+    ``verdicts`` is ``hub.loadabilities``; a hub with no verdict for the
+    kind (no boot yet, a test hub) reads as served, as before. Every
+    recorded refusal counts, whatever its reason.
+    """
+    verdict = (verdicts or {}).get("skill")
+    if verdict is None or getattr(verdict, "loaded", True):
+        return None
+    return str(getattr(verdict, "reason", "") or "unavailable")
 
 
 @dataclass(frozen=True)

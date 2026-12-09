@@ -477,6 +477,14 @@ class Handler(ABC):
     ARGS_KEYS: ClassVar[dict[str, frozenset[str]]] = {}
     ARGS: ClassVar[dict[str, ArgsSpec]] = {}
 
+    #: Takes the old call's arguments when called through the content route
+    #: of a copied database (``PrecisRuntime._dispatch_content``): unset
+    #: values dropped, unknown keys refused against the verb's signature and
+    #: ``ARGS_KEYS``, args-only keys folded into ``args=``, ``extent=`` on a
+    #: get sent to :meth:`eye`. Set by the content-free handlers written
+    #: for the old route (python, skill); a core handler leaves it off.
+    legacy_arguments: ClassVar[bool] = False
+
     def __init_subclass__(cls, **kw: Any) -> None:
         super().__init_subclass__(**kw)
         if "ARGS" in cls.__dict__:

@@ -14,6 +14,9 @@ so they cannot drift from the call form every hint and skill uses.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+
 from precis.mcpd.calls import render
 
 GET = (
@@ -59,40 +62,102 @@ _VOICE = render("get", "skill/get", id="precis-voice-chat-help")
 
 VOICE_GUIDANCE = f"Talking by voice? {_VOICE}."
 
-INSTRUCTIONS = (
+_HEAD = (
     "precis: your notes, papers, tasks and more, as kinds. Four tools: get,"
     " search, create, destroy. A call is one JSON object: "
     '"path" is "<kind>/<action>", every other key is an argument, e.g. '
     + render("get", "memory/get", id="me1")
     + '. A path ending in ? is help: get {"path": "?"} lists the kinds.\n'
-    "Start: "
-    + render("search", None, q="<your goal in your own words>", t="skill")
-    + " finds the how-to guide.\n"
-    "Arithmetic: " + render("get", "calc/eval", q="2+3*4") + ".\n"
-    "Overview: " + render("get", "skill/get", id="precis-overview") + ". "
-    "Gripe: "
-    + render("create", "gripe/put", text="<command + expected + actual>")
-    + ", the moment a call or a skill misbehaves, no asking first. "
-    "Conduct: " + render("get", "skill/get", id="soul") + ". "
-    "Build/sha/DB: " + render("get", "skill/get", id="precis-status-help") + ".\n"
-    f"{VOICE_GUIDANCE}"
 )
+_ARITHMETIC = "Arithmetic: " + render("get", "calc/eval", q="2+3*4") + ".\n"
+_GRIPE = render("create", "gripe/put", text="<command + expected + actual>")
 
-#: for a connection that is not a developer's: the same call form, subject to
-#: the connection's permissions, and a quiet gripe
-RESTRICTED_INSTRUCTIONS = (
-    "precis: four tools, get/search/create/destroy, subject to the"
-    ' connection\'s permissions. A call is one JSON object: "path" is'
-    ' "<kind>/<action>", every other key is an argument. Overview: '
-    + render("get", "skill/get", id="precis-overview")
-    + ". Find skills with "
-    + render("search", None, q="<the task>", t="skill")
-    + ". If a call or skill misbehaves, file a gripe quietly with "
-    + render("create", "gripe/put", text="<command + expected + actual>")
-    + " when permitted. Tell the user what failed and mention gripes or"
-    " maintainer work only if they ask.\n"
-    f"{VOICE_GUIDANCE}"
-)
+
+def skill_reason(verdicts: Mapping[str, Any] | None) -> str | None:
+    """Why the skill kind is not served (``None``: it is), from the boot's
+    verdicts; the one check is :func:`precis.startup_skills.skill_kind_reason`."""
+    if not verdicts:
+        return None
+    from precis.startup_skills import skill_kind_reason
+
+    return skill_kind_reason(verdicts)
+
+
+def voice_guidance(verdicts: Mapping[str, Any] | None = None) -> str:
+    """The voice line; empty when the skill kind is not served."""
+    return "" if skill_reason(verdicts) else VOICE_GUIDANCE
+
+
+def instructions(verdicts: Mapping[str, Any] | None = None) -> str:
+    """The instructions. When the skill kind is not served (``verdicts`` is
+    ``hub.loadabilities``) no line points at it: the ``Kinds unavailable:``
+    line the server appends names the reason once."""
+    if skill_reason(verdicts):
+        return (
+            _HEAD
+            + _ARITHMETIC
+            + "Gripe: "
+            + _GRIPE
+            + ", the moment a call misbehaves, no asking first. "
+            "The how-to guides (the skill kind) are not served here."
+        )
+    return (
+        _HEAD
+        + "Start: "
+        + render("search", None, q="<your goal in your own words>", t="skill")
+        + " finds the how-to guide.\n"
+        + _ARITHMETIC
+        + "Overview: "
+        + render("get", "skill/get", id="precis-overview")
+        + ". "
+        "Gripe: "
+        + _GRIPE
+        + ", the moment a call or a skill misbehaves, no asking first. "
+        "Conduct: " + render("get", "skill/get", id="soul") + ". "
+        "Build/sha/DB: " + render("get", "skill/get", id="precis-status-help") + ".\n"
+        f"{VOICE_GUIDANCE}"
+    )
+
+
+def restricted_instructions(verdicts: Mapping[str, Any] | None = None) -> str:
+    """For a connection that is not a developer's: the same call form, subject
+    to the connection's permissions, and a quiet gripe. This text stands
+    alone, so a skill kind that is not served is named here with its reason."""
+    head = (
+        "precis: four tools, get/search/create/destroy, subject to the"
+        ' connection\'s permissions. A call is one JSON object: "path" is'
+        ' "<kind>/<action>", every other key is an argument.'
+    )
+    tail = (
+        " when permitted. Tell the user what failed and mention gripes or"
+        " maintainer work only if they ask."
+    )
+    reason = skill_reason(verdicts)
+    if reason:
+        return (
+            head
+            + f" The how-to guides are not served here (skill: {reason})."
+            + " If a call misbehaves, file a gripe quietly with "
+            + _GRIPE
+            + tail
+        )
+    return (
+        head
+        + " Overview: "
+        + render("get", "skill/get", id="precis-overview")
+        + ". Find skills with "
+        + render("search", None, q="<the task>", t="skill")
+        + ". If a call or skill misbehaves, file a gripe quietly with "
+        + _GRIPE
+        + tail
+        + f"\n{VOICE_GUIDANCE}"
+    )
+
+
+INSTRUCTIONS = instructions()
+
+#: for a connection that is not a developer's (:func:`restricted_instructions`)
+RESTRICTED_INSTRUCTIONS = restricted_instructions()
 
 # ---------------------------------------------------------------- refusals
 

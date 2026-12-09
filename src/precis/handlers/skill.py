@@ -89,7 +89,7 @@ from urllib.parse import urlparse
 
 from precis._result_budget import body_bytes
 from precis.dispatch import Hub
-from precis.errors import BadInput, NotFound
+from precis.errors import BadInput, NotFound, Unsupported
 from precis.format import render_agent_table
 from precis.handlers._python_worktrees import WorktreeRegistry
 from precis.mcpd.verbcall import render_verb
@@ -1460,7 +1460,14 @@ class SkillHandler(Handler):
         is_numeric=False,
         id_required=False,
         placement="system",
+        # Skills are package files. On a copied database the handler reads
+        # no old content table: see ``_copied_database`` below.
+        uses_legacy_content=False,
     )
+
+    #: Written for the old route's arguments; on a copied database the
+    #: content route takes them the same way (``Handler.legacy_arguments``).
+    legacy_arguments: ClassVar[bool] = True
 
     #: A skill's own view (body, ``~N`` section, ``/toc``) stamps the lazily
     #: minted anchor ref's ``last_recalled_at`` (``Store._touch_skill_recalled``).
@@ -1510,7 +1517,12 @@ class SkillHandler(Handler):
         # after this ``__init__`` returns — so we intentionally do
         # no work here. Accepting ``hub=`` keeps the boot-loop
         # kw-args shape uniform across every handler.
-        _ = hub
+        #
+        # On a copied database the old content tables are frozen: the
+        # skill anchors (usage, open concerns, the AUDIT:stale tag) read
+        # as absent, and the features that only they answer refuse by
+        # name (``_refuse_on_copy``). Read once, like the python kind.
+        self._copied_database = getattr(hub, "copied_database", False) is True
 
         # Git-worktree roots for previewing unlanded skills
         # (gr541511): the same ``WorktreeRegistry`` discovery the
@@ -1738,6 +1750,10 @@ class SkillHandler(Handler):
         # Declared (not swallowed by ``**_kw``) so the args= extras gate
         # passes it.
         max_bytes: int | str | None = None,
+        # Lines around each find-in-ref match (``id`` + ``q``). The old
+        # route sends ``get`` + ``q`` to :meth:`find_in_ref` itself; the
+        # content route of a copied database comes through here.
+        context: Any = None,
         **_kw: Any,
     ) -> Response:
         # A literal ``args=`` dict can only arrive by bypassing dispatch:
@@ -1760,7 +1776,7 @@ class SkillHandler(Handler):
         from precis.handlers._eye import is_eye_view
 
         if q is not None and not is_eye_view(view):
-            return self.find_in_ref(id=id, view=view, q=q)
+            return self.find_in_ref(id=id, view=view, q=q, context=context)
         # Round-2 picky 2026-05-30: ``get(kind='skill', q='reading a
         # paper')`` previously dropped ``q=`` and returned the grouped
         # index — agents searching by topic via ``get`` got a flat
@@ -2508,6 +2524,28 @@ class SkillHandler(Handler):
                     "skill — it needs q= (the text to find inside it)",
                     next=f"{render_verb('search', 'skill', q='<text>', scope=scope_s)}",
                 )
+            # The axis filters narrow a scoped find too, never dropped: a
+            # scope outside them finds nothing, and the AUDIT:stale filter
+            # refuses by name on a copied database (``_stale_slugs_for``).
+            wanted = _axis_filter_set(
+                tag=tag,
+                tags=tags,
+                kinds=kinds,
+                family=family,
+                stale_slugs=self._stale_slugs_for(tag, tags),
+            )
+            if wanted is not None:
+                head, sep, rest = scope_s.partition("/")
+                base = rest if sep and self._worktree_alias_claimed(head) else scope_s
+                base = _skill_alias_target(base, None) or base
+                if base not in wanted:
+                    return Response(
+                        body=(
+                            f"no matches: skill {scope_s!r} is outside the "
+                            "tag=/tags=/kinds=/family= filter of this search"
+                        ),
+                        result_count=0,
+                    )
             return self.find_in_ref(id=scope_s, q=str(q).strip())
         # ``view=`` is advertised the same way (11 refused calls on the
         # gripe). The search itself is the ranked/listing view —
@@ -3473,19 +3511,41 @@ class SkillHandler(Handler):
     # ── skill ref anchors: usage + open concerns (DB, fail-soft) ───
 
     def _anchor_store(self) -> Any:
+        """The store holding the skill anchor refs, or ``None``.
+
+        The anchors are rows of the old content tables, frozen on a copied
+        database: there they read as absent, like a store-less hub.
+        """
+        if self._copied_database:
+            return None
         return getattr(self, "store", None) or getattr(self.hub, "store", None)
+
+    def _refuse_on_copy(self, feature: str, *, next: str) -> None:
+        """Refuse a feature only the old anchor rows answer, on a copied
+        database: a stale answer from the frozen tables is worse than none."""
+        if self._copied_database:
+            raise Unsupported(
+                f"skill {feature} reads the old content tables, frozen on a "
+                "copied database",
+                next=next,
+            )
 
     def _stale_slugs_for(
         self, tag: str | None, tags: list[str] | str | None
     ) -> frozenset[str] | None:
         """Slugs whose anchor ref carries ``AUDIT:stale`` (the skill_audit
         pass's mark, gr690436) — read only when the filter asks for it;
-        ``None`` otherwise or when there is no DB."""
+        ``None`` otherwise or when there is no DB. Refused on a copied
+        database."""
         asked = [tag] if tag is not None else []
         if tags is not None:
             asked += [tags] if isinstance(tags, str) else list(tags)
         if "AUDIT:stale" not in asked:
             return None
+        self._refuse_on_copy(
+            "AUDIT:stale filter",
+            next='drop the AUDIT:stale tag: get {"path": "skill/get", "id": "toc"}',
+        )
         store = self._anchor_store()
         if store is None:
             return None
@@ -3542,6 +3602,10 @@ class SkillHandler(Handler):
 
     def _render_usage(self, *, family: str | None = None) -> Response:
         """Maintenance view: every shipped skill, coldest first."""
+        self._refuse_on_copy(
+            "usage view",
+            next='get {"path": "skill/get", "id": "toc"} lists every skill',
+        )
         usage = self._usage_map()
         if usage is None:
             return Response(
@@ -4399,6 +4463,21 @@ class SkillHandler(Handler):
         )
         return "\n".join(lines)
 
+    def _render_layout(self) -> list[str]:
+        """The **Layout** lines of ``precis-status`` on a copied database:
+        the copy verdict read at boot and the core kinds served from it."""
+        from precis.content import core_kinds
+
+        hub = self.hub
+        served = sorted(
+            k for k in core_kinds() if hub is not None and hub.handler_for(k)
+        )
+        return [
+            "copied: content is read from schema `core`; the old content "
+            "tables are frozen",
+            f"served core kinds: {', '.join(served) or '(none)'}",
+        ]
+
     def _render_status(self) -> str:
         """Render the synthesised ``precis-status`` skill.
 
@@ -4472,7 +4551,9 @@ class SkillHandler(Handler):
             "",
         ]
         store = getattr(self.hub, "store", None) if self.hub is not None else None
-        db_info = self._status_cached("db_info", lambda: _collect_database_info(store))
+        db_info = self._status_block(
+            "db_info", lambda: _collect_database_info(store), as_lines=False
+        )
         if isinstance(db_info, str):
             lines.append(f"_{db_info}_")
         else:
@@ -4482,28 +4563,38 @@ class SkillHandler(Handler):
                     schema=["field", "value"],
                 )
             )
+        # Which layout the content is read from. On a copied database the
+        # old-table index counts below would describe frozen tables, so the
+        # copy verdict and the served core kinds replace them. An uncopied
+        # database renders as before.
+        if self._copied_database:
+            lines.extend(["", "**Layout**", ""])
+            lines.extend(self._render_layout())
         # gr484241 / gr486840: agents read refs.meta, ref_tags and chunk
         # text through prod-psql because nothing here named the MCP reads.
         lines.extend(["", "**Introspection (no SQL needed)**", ""])
         lines.extend(_INTROSPECTION_POINTERS)
         lines.extend(["", "**Dark switches**", ""])
         lines.extend(
-            self._status_cached("dark_switches", lambda: _render_dark_switches(store))
+            self._status_block("dark_switches", lambda: _render_dark_switches(store))
         )
         lines.extend(["", "**Fleet utilisation (last hour)**", ""])
+        copied = self._copied_database
         lines.extend(
-            self._status_cached(
-                "fleet_utilisation", lambda: _render_fleet_utilisation(store)
+            self._status_block(
+                "fleet_utilisation",
+                lambda: _render_fleet_utilisation(store, copied=copied),
             )
         )
         lines.extend(["", "**Tool-call latency (last hour, all processes)**", ""])
         lines.extend(
-            self._status_cached("tool_latency", lambda: _render_tool_latency(store))
+            self._status_block("tool_latency", lambda: _render_tool_latency(store))
         )
-        lines.extend(["", "**Indexes**", ""])
-        lines.extend(
-            self._status_cached("ann_indexes", lambda: _render_ann_indexes(store))
-        )
+        if not copied:
+            lines.extend(["", "**Indexes**", ""])
+            lines.extend(
+                self._status_block("ann_indexes", lambda: _render_ann_indexes(store))
+            )
         lines.extend(["", "**Embedder**", ""])
         embedder = getattr(self.hub, "embedder", None) if self.hub is not None else None
         if embedder is None:
@@ -4624,6 +4715,28 @@ class SkillHandler(Handler):
                 lines.append(f"**{unavailable}**")
         return "\n".join(lines)
 
+    def _status_block(
+        self, key: str, compute: Callable[[], Any], *, as_lines: bool = True
+    ) -> Any:
+        """A database block of ``precis-status`` that cannot raise.
+
+        The status read is what an operator opens when something is wrong:
+        a block whose source fails for any reason (an unreadable migration
+        ledger, a table that is not on this layout) renders one stated
+        line instead of failing the whole read. Not cached, like a
+        :class:`_ProbeUnavailable` fallback. The cause goes to the server
+        log only: an exception can carry connection or driver details that
+        do not belong in a reply."""
+        try:
+            return self._status_cached(key, compute)
+        except Exception:
+            log.warning("precis-status block %s failed", key, exc_info=True)
+            line = (
+                f"unavailable: the {_STATUS_BLOCK_NAMES.get(key, key)} could not "
+                "be read; retry in a minute (the server log has the cause)"
+            )
+            return [f"_{line}_"] if as_lines else line
+
     def _status_cached(self, key: str, compute: Callable[[], Any]) -> Any:
         """One ``precis-status`` section behind the TTL cache (gr541005).
 
@@ -4693,6 +4806,16 @@ class SkillHandler(Handler):
 #: latency percentiles — all "last hour" aggregates anyway) stay honest.
 #: ``PRECIS_STATUS_CACHE_TTL_S`` overrides; ``0`` disables caching.
 _STATUS_CACHE_TTL_S = 60.0
+
+#: The reader's name of each guarded ``precis-status`` block
+#: (``SkillHandler._status_block``), for its unavailable line.
+_STATUS_BLOCK_NAMES: dict[str, str] = {
+    "db_info": "database facts",
+    "dark_switches": "dark-switch table",
+    "fleet_utilisation": "fleet utilisation",
+    "tool_latency": "tool-call latency",
+    "ann_indexes": "index table",
+}
 
 
 def _status_cache_ttl_s() -> float:
@@ -5534,11 +5657,15 @@ def _render_dark_switches(store: Store | None) -> list[str]:
     ]
 
 
-def _render_fleet_utilisation(store: Store | None) -> list[str]:
+def _render_fleet_utilisation(
+    store: Store | None, *, copied: bool = False
+) -> list[str]:
     """Per-loop busy/poll share of the last hour plus idle-lane callout.
 
     Reads the shared ``precis.health_checks`` queries (the same ones the
-    ``lanes_idle_beside_queue`` digest check uses).
+    ``lanes_idle_beside_queue`` digest check uses). On a copied database
+    only the ``worker_logs`` share is read: the idle-lane query walks the
+    job refs of the old content tables, which are frozen there.
     """
     if store is None:
         return ["_stateless build — no worker_logs to read_"]
@@ -5547,7 +5674,7 @@ def _render_fleet_utilisation(store: Store | None) -> list[str]:
     try:
         with store.pool.connection() as conn:
             util = health_checks.loop_utilisation(conn)
-            lanes = health_checks.idle_lanes(conn)
+            lanes = None if copied else health_checks.idle_lanes(conn)
     except Exception as exc:
         raise _ProbeUnavailable(
             [f"_unreachable: {type(exc).__name__}: {exc}_"]
@@ -5575,7 +5702,12 @@ def _render_fleet_utilisation(store: Store | None) -> list[str]:
             "(needs a worker build that logs duration_ms)_"
         )
     out.append("")
-    if lanes:
+    if lanes is None:
+        out.append(
+            "Lanes idle beside queued work: not read — that query reads the "
+            "old content tables, frozen on a copied database"
+        )
+    elif lanes:
         idle = [lane for lane in lanes if not lane.all_paused]
         paused = [lane for lane in lanes if lane.all_paused]
         if idle:

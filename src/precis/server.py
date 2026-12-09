@@ -612,6 +612,32 @@ def _call_text(old: str, verb: str, kind: str | None, /, **params: Any) -> str:
     return old
 
 
+#: ``hub.loadabilities`` of the runtime this process serves over MCP, bound
+#: by :func:`_apply_instructions` when the transport's instructions are built
+#: from it; ``None`` before (an in-process caller, a test).
+_SERVED_VERDICTS: Any = None
+
+
+def _live_verdicts() -> Any:
+    """The served runtime's verdicts (:data:`_SERVED_VERDICTS`), or ``None``.
+
+    Bound once at serve time rather than read off whatever runtime the
+    process happens to hold, so a text decided here follows the runtime the
+    transport announced in its instructions."""
+    return _SERVED_VERDICTS
+
+
+def _skill_served(verdicts: Any = None) -> bool:
+    """Whether a text may point at ``skill/get``: the one check,
+    :func:`precis.startup_skills.skill_kind_reason`, on ``verdicts`` or on
+    the live runtime's."""
+    from precis.startup_skills import skill_kind_reason
+
+    if verdicts is None:
+        verdicts = _live_verdicts()
+    return skill_kind_reason(verdicts) is None
+
+
 def _queue_timeout_message(verb: str, waited_s: float) -> str:
     """The refusal for a call that never got a dispatch slot.
 
@@ -620,20 +646,23 @@ def _queue_timeout_message(verb: str, waited_s: float) -> str:
     (:func:`calllat.retry_after_s`), so a dozen agents refused together
     wait a computed beat instead of stampeding back at once.
     """
-    return (
-        f"[error:Upstream] the server is busy: this {verb} waited "
-        f"{waited_s:.0f}s for a free worker slot and was NOT run — "
-        "nothing was written\n"
-        f"  next: retry the call after retry_after_s={calllat.retry_after_s()} "
-        "seconds; "
-        + _call_text(
+    health = (
+        _call_text(
             'get {"path": "skill/get", "id": "precis-status-help"}',
             "get",
             "skill",
             id="precis-status-help",
         )
         + " shows server health; "
-        "if it keeps failing, file a gripe naming it"
+        if _skill_served()
+        else ""
+    )
+    return (
+        f"[error:Upstream] the server is busy: this {verb} waited "
+        f"{waited_s:.0f}s for a free worker slot and was NOT run — "
+        "nothing was written\n"
+        f"  next: retry the call after retry_after_s={calllat.retry_after_s()} "
+        "seconds; " + health + "if it keeps failing, file a gripe naming it"
     )
 
 
@@ -729,14 +758,20 @@ class _DetachedCall:
                 self._kind,
             )
         else:
+            health = (
+                ', and get {"path": "skill/get", "id": "precis-status-help"} '
+                "shows server health"
+                if _skill_served()
+                else ""
+            )
             log.warning(
                 "%s kind=%s cancelled after dispatch; its worker-thread "
                 "body may still run to completion and a write may commit "
                 "— the outcome is logged when it exits, the tool_calls "
-                "ledger records a commit, and "
-                'get {"path": "skill/get", "id": "precis-status-help"} shows server health',
+                "ledger records a commit%s",
                 self._verb,
                 self._kind,
+                health,
             )
 
 
@@ -951,14 +986,33 @@ _INSTRUCTIONS = (
 )
 
 
-def _voice_guidance() -> str:
-    """The voice line, in the active profile's call form."""
+#: :data:`_INSTRUCTIONS` when the skill kind is not served: no line points at
+#: it, and the ``Kinds unavailable:`` line appended after names the reason.
+_INSTRUCTIONS_NO_SKILL = (
+    "precis: verbs get/search/put/edit/delete/tag/link; kind= discriminator. "
+    'Gripe: create {"path": "gripe/put", "text": "<command + expected + actual>"} — file '
+    "the moment a call misbehaves, no asking first. "
+    "The how-to guides (the skill kind) are not served here."
+)
+
+
+def _voice_guidance(verdicts: Any = None) -> str:
+    """The voice line, in the active profile's call form; empty when the
+    skill kind is not served (``verdicts``, else the live runtime's)."""
+    if not _skill_served(verdicts):
+        return ""
     return dispatch_texts.VOICE_GUIDANCE if _dispatch_profile() else _VOICE_GUIDANCE
 
 
-def _core_instructions() -> str:
-    """The static instructions of the active profile."""
-    return dispatch_texts.INSTRUCTIONS if _dispatch_profile() else _INSTRUCTIONS
+def _core_instructions(verdicts: Any = None) -> str:
+    """The static instructions of the active profile, without the skill
+    pointers when the skill kind is not served (``verdicts``, else the
+    live runtime's)."""
+    if verdicts is None:
+        verdicts = _live_verdicts()
+    if _dispatch_profile():
+        return dispatch_texts.instructions(verdicts)
+    return _INSTRUCTIONS if _skill_served(verdicts) else _INSTRUCTIONS_NO_SKILL
 
 
 # A middleware stamp carries the account store to the SDK initialize hook,
@@ -990,8 +1044,22 @@ def _authenticated_instructions(user: WebUser, generic: str | None) -> str:
     identity = instructions(user)
     if user.is_developer:
         return f"{identity}\n\n{generic or _core_instructions()}"
+    verdicts = _live_verdicts()
     if _dispatch_profile():
-        return f"{identity}\n\n{dispatch_texts.RESTRICTED_INSTRUCTIONS}"
+        return f"{identity}\n\n{dispatch_texts.restricted_instructions(verdicts)}"
+    if not _skill_served(verdicts):
+        from precis.startup_skills import skill_kind_reason
+
+        return (
+            f"{identity}\n\n"
+            "precis: verbs get/search/put/edit/delete/tag/link, subject to the "
+            "connection's permissions. The how-to guides are not served here "
+            f"(skill: {skill_kind_reason(verdicts)}). If a call misbehaves, file "
+            "a gripe quietly with "
+            'create {"path": "gripe/put", "text": "<command + expected + actual>"} '
+            "when permitted. Tell the user what failed and mention gripes or "
+            "maintainer work only if they ask."
+        )
     return (
         f"{identity}\n\n"
         "precis: verbs get/search/put/edit/delete/tag/link, subject to the "
@@ -1109,6 +1177,12 @@ def _startup_skills_banner(runtime: PrecisRuntime) -> str:
     if not slugs:
         return ""
     verdicts = getattr(runtime.hub, "loadabilities", None) or {}
+    if not _skill_served(verdicts):
+        # No pinned skill can be read; the ``Kinds unavailable:`` line
+        # names why.
+        return startup_skills.format_banner(
+            startup_skills.Resolution(kind_unavailable=tuple(slugs))
+        )
     unavailable = frozenset(
         v.kind for v in verdicts.values() if not getattr(v, "loaded", True)
     )
@@ -1154,7 +1228,9 @@ def _kinds_unavailable_line(runtime: PrecisRuntime) -> str:
         {
             kind: verdict
             for kind, verdict in verdicts.items()
-            if verdict.reason != "store required"
+            # The skill verdict stays whatever its reason: the instructions
+            # drop their skill pointers on it, and this line names why.
+            if verdict.reason != "store required" or kind == "skill"
         }
     )
 
@@ -1228,7 +1304,7 @@ def _build_instructions(runtime: PrecisRuntime) -> str:
     # the sandbox preamble: ``worktree server <tree> @ <sha>``. Zero bytes
     # everywhere else.
     head = _worktree_banner()
-    core = _core_instructions()
+    core = _core_instructions(getattr(runtime.hub, "loadabilities", None) or {})
     kinds_line = _kinds_loaded_line(runtime)
     unavailable_line = _kinds_unavailable_line(runtime)
     startup = _startup_skills_banner(runtime)
@@ -1359,6 +1435,8 @@ def _init_runtime() -> PrecisRuntime:
     from precis.tools import core as _tools_core
 
     _tools_core.set_runtime(_runtime)
+    global _SERVED_VERDICTS
+    _SERVED_VERDICTS = getattr(getattr(_runtime, "hub", None), "loadabilities", None)
     _wire_modalities(_runtime)
     _apply_instructions(mcp, _runtime)
     atexit.register(_shutdown_runtime)
@@ -1504,6 +1582,17 @@ def _command_call(verb: str, **kwargs: Any) -> str:
 #: instead (see :func:`_register_tools_from_registry`).
 _COMMAND_EXAMPLE = _command_call("get", kind="skill", id="toc")
 
+#: The syntax example of a refusal while the skill kind is not served.
+_COMMAND_EXAMPLE_NO_SKILL = _command_call("get", kind="memory", id="me1")
+
+
+def _command_syntax_hint() -> str:
+    """``call must look like …``: the skill example only while the kind is
+    served (:func:`_skill_served`)."""
+    example = _COMMAND_EXAMPLE if _skill_served() else _COMMAND_EXAMPLE_NO_SKILL
+    return f"call must look like {example}"
+
+
 #: Per-verb kwarg alias hints (gr338670). ``TOOL_REGISTRY[verb]["func"]``
 #: is a plain Python function with a fixed signature, so an unaccepted
 #: kwarg (e.g. ``link(to=...)``) fails at the ``**kwargs`` call below
@@ -1536,7 +1625,7 @@ def _kwarg_alias_hint(verb: str, exc: TypeError) -> str | None:
 
 
 def _verb_typeerror_result(
-    verb: str, exc: TypeError, *, hint: str | None = None
+    verb: str, exc: TypeError, *, hint: str | Callable[[], str] | None = None
 ) -> Any:
     """Render a verb-call ``TypeError`` as the ``[error:BadInput]`` envelope.
 
@@ -1554,8 +1643,15 @@ def _verb_typeerror_result(
     from precis.errors import BadInput
     from precis.tools import core as _tools_core
 
+    if callable(hint):
+        # Decided per refusal: whether the skill kind is served.
+        hint = hint()
     if hint is None:
-        hint = f"see {render_verb('get', 'skill', id=f'precis-{verb}-help')} for valid args"
+        hint = (
+            f"see {render_verb('get', 'skill', id=f'precis-{verb}-help')} for valid args"
+            if _skill_served()
+            else "check the call's arguments against the tool's schema"
+        )
     alias_hint = _kwarg_alias_hint(verb, exc)
     if alias_hint is not None:
         hint = f"{alias_hint}; {hint}"
@@ -1566,7 +1662,10 @@ def _verb_typeerror_result(
 
 
 def _strict_wire_verb(
-    verb: str, func: Callable[..., Any], *, hint: str | None = None
+    verb: str,
+    func: Callable[..., Any],
+    *,
+    hint: str | Callable[[], str] | None = None,
 ) -> Callable[..., Any]:
     """Wrap a non-slim verb so an undeclared wire kwarg refuses, not drops.
 
@@ -1666,7 +1765,7 @@ def precis(
     try:
         verb, kwargs = parse_command(command, text=text)
     except CommandParseError as e:
-        return _bad_input(str(e), hint=f"call must look like {_COMMAND_EXAMPLE}")
+        return _bad_input(str(e), hint=_command_syntax_hint())
 
     # ``ctx`` goes to every verb that declares it — not just get/search:
     # the serve-ledger session binding and the write-time-fold detection
@@ -1705,11 +1804,7 @@ def _install_command_profile() -> None:
     from precis.tools.mcp_slim import allow_extra_arguments
 
     mcp.tool(description=_COMMAND_TOOL_DESCRIPTION, **_TOOL_KW)(
-        _offload_sync(
-            _strict_wire_verb(
-                "precis", precis, hint=f"call must look like {_COMMAND_EXAMPLE}"
-            )
-        )
+        _offload_sync(_strict_wire_verb("precis", precis, hint=_command_syntax_hint))
     )
     registered = mcp._tool_manager.get_tool("precis")
     if registered is not None:
@@ -2057,9 +2152,11 @@ def _install_personal_scope_gate(fastmcp: FastMCP) -> None:
                 and isinstance(result.root, types.CallToolResult)
                 and not getattr(ctx.session, "_precis_voice_guidance_sent", False)
             ):
-                result.root.content.append(
-                    types.TextContent(type="text", text=_voice_guidance())
-                )
+                voice = _voice_guidance()
+                if voice:
+                    result.root.content.append(
+                        types.TextContent(type="text", text=voice)
+                    )
                 setattr(ctx.session, "_precis_voice_guidance_sent", True)
             return result
 
