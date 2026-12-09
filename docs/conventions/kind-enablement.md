@@ -213,6 +213,9 @@ Rules the registry and the kit hold:
   (the fourth file above). The release owner folds the deltas in with
   `--fold` at landing. A fold that was interrupted leaves
   `tests/content_sql_baseline.folding`; running `--fold` again finishes it.
+  The `core.<table>` fence (`tests/content_core_sql_baseline.json`) takes its
+  delta from the same `--delta <kind>` run, in
+  `tests/content_core_sql_baseline.d/<kind>.json`.
   `--write` refuses while any delta file exists, so it cannot erase one.
 - Shared tests (`tests/test_mcpd_wrapper_core.py`,
   `tests/test_copied_database_gate.py`) run every registered kind. A case

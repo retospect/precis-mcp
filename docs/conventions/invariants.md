@@ -165,6 +165,19 @@ The separate test-write baseline exempts `tests/test_port_` and
 `tests/test_jobrun_` files. Adjacent literals, f-strings and outermost `+`
 concatenations count once; dynamic table names are not resolved.
 
+A second fence in the same file pins every `core.<identifier>` that is not a
+function call (no closed table list: the per-type `core.embedding_<type>`
+partitions and interpolated `core.{name}` count; DDL such as `CREATE TABLE
+core.x` too, and in tests it counts as a write) in
+`tests/content_core_sql_baseline.json`, with its own `.d/` delta directory.
+A bare dotted key with no SQL word (`core.fsmonitor=false`) is not SQL.
+Only the storage owners (`migrations`, `port`, `docstore`, `jobrun`,
+`testing`) may name a core table; todorows and the jobrows names exemption do
+not extend to it. `--delta`, `--fold` and `--write` act on both fences, and
+check both before either file changes. The
+same file fails if a `ContentHandler` subclass outside `content/handler.py`
+reads `self._pool` or `self._connection`.
+
 **`uv` for everything.** Dependencies resolve from `uv.lock`; bare `pip`,
 `pytest`, `mypy` or a host `python` use an unpinned environment and report
 phantom failures (the torch-free host lacks `marker`, `sympy`, ...). Tests

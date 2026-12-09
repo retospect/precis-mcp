@@ -17,6 +17,14 @@ deltas into the baseline file by arithmetic alone. ``--write``, which refuses
 while any delta file exists so that it can never erase a lane's record, regenerates
 from the tree; like ``--delta`` it refuses new files or increased counts.
 Like the timeout ratchet, these are ordinary, database-free tests.
+
+Two fences share this machinery, each with its own baseline and delta
+directory. ``public`` (``content_sql_baseline.json``) covers today's content
+tables and every ``core.<function>(`` call. ``core``
+(``content_core_sql_baseline.json``, gr8888542) covers ``core.<table>`` in any
+position: only the storage owners in ``CORE_SOURCE_EXEMPT`` may name a core
+table; everyone else goes through ``Content``. ``--delta``, ``--fold`` and
+``--write`` act on both fences.
 """
 
 from __future__ import annotations
@@ -91,8 +99,140 @@ SOURCE_EXEMPT = (
 )
 TEST_EXEMPT = ("tests/test_port_", "tests/test_jobrun_")
 
+#: The tables mcp-dispatch-pg creates in schema ``core`` by name. The core
+#: fence does not use this list: it matches every ``core.<identifier>``, so
+#: the per-type ``core.embedding_<type>`` partitions and any table added
+#: upstream count too (gr8888542 review). The list drives the tests only.
+CORE_TABLES = (
+    "actor",
+    "alias",
+    "anchor",
+    "attention",
+    "blob",
+    "embedder",
+    "embedding",
+    "embedding_shared",
+    "event",
+    "holder_seen",
+    "keyword",
+    "link",
+    "link_type",
+    "migration",
+    "provider",
+    "record",
+    "state",
+    "summary",
+    "tagging",
+    "type",
+    "work",
+    "working",
+)
+#: Only the storage owners may name ``core`` tables; everyone else calls
+#: ``Content``. Narrower than ``SOURCE_EXEMPT``: todorows and the jobrows
+#: names exemption cover today's public tables, not core.
+CORE_SOURCE_EXEMPT = (
+    "src/precis/migrations/",
+    "src/precis/port/",
+    "src/precis/docstore/",
+    "src/precis/jobrun/",
+    "src/precis/testing/",
+)
+
 _TABLES = frozenset(CONTENT_TABLES)
 _MENTION = re.compile(r"\b(?:" + "|".join(CONTENT_TABLES) + r"|core)\b", re.I)
+
+
+@dataclass(frozen=True)
+class Fence:
+    """One ratchet: which relations it matches, where, and its baseline file.
+
+    ``public`` matches today's content tables, bare or ``public.``-qualified,
+    plus every ``core.<function>(`` call. ``core`` matches any
+    ``core.<identifier>`` that is not a function call, in any position and in
+    DDL (``tables=None``: no closed list); a call such as ``core.state(``
+    stays with ``public``. With ``ddl``, CREATE/ALTER/DROP TABLE is a write.
+    """
+
+    name: str
+    schema: str
+    tables: frozenset[str] | None
+    bare: bool
+    calls: bool
+    mention: re.Pattern[str]
+    baseline: Path
+    source_exempt: tuple[str, ...]
+    ddl: bool = False
+
+    def holds(self, name: str) -> bool:
+        """Whether a relation name read in this fence's schema is fenced."""
+        return bool(name) and (self.tables is None or name in self.tables)
+
+
+PUBLIC = Fence(
+    "public",
+    "public",
+    _TABLES,
+    bare=True,
+    calls=True,
+    mention=_MENTION,
+    baseline=BASELINE,
+    source_exempt=SOURCE_EXEMPT,
+)
+CORE = Fence(
+    "core",
+    "core",
+    None,
+    bare=False,
+    calls=False,
+    mention=re.compile(r"\bcore\b", re.I),
+    baseline=Path(__file__).with_name("content_core_sql_baseline.json"),
+    source_exempt=CORE_SOURCE_EXEMPT,
+    ddl=True,
+)
+#: A ``core.<name> (`` after one of these opens a column list, not a call:
+#: ``CREATE TABLE core.x (``, ``INSERT INTO core.x (``, ``CREATE INDEX ON
+#: core.x (``, ``REFERENCES core.x (``, ``COPY core.x (``.
+_TABLE_SLOTS = frozenset(
+    {"table", "into", "update", "copy", "references", "exists", "only", "on"}
+)
+#: Words that make a fragment SQL for a fence without a closed table list.
+_SQL_WORDS = frozenset(
+    {
+        "select",
+        "insert",
+        "update",
+        "delete",
+        "truncate",
+        "copy",
+        "create",
+        "alter",
+        "drop",
+        "from",
+        "join",
+        "into",
+        "table",
+        "using",
+        "merge",
+        "where",
+        "set",
+        "values",
+        "returning",
+        "lock",
+        "references",
+        "index",
+    }
+)
+#: ``<word> TABLE`` that changes the schema: a write for a fence with ``ddl``.
+_DDL = frozenset({"create", "alter", "drop", "unlogged", "temporary", "temp"})
+
+
+def _is_call(tokens: list[str], schema_at: int) -> bool:
+    """``schema . name (`` is a function call unless a table slot precedes it."""
+    before = tokens[schema_at - 1].lower() if schema_at else ""
+    return tokens[schema_at + 3 : schema_at + 4] == ["("] and before not in _TABLE_SLOTS
+
+
+FENCES = (PUBLIC, CORE)
 # Keep quoted identifiers; omit comments, quoted values and dollar-quoted bodies.
 # Punctuation remains a token so omitted text cannot join unrelated identifiers.
 _TOKEN = re.compile(
@@ -163,8 +303,13 @@ def _name(token: str) -> str:
     return token[1:-1].replace('""', '"') if token.startswith('"') else token.lower()
 
 
-def _relation(tokens: list[str], start: int) -> str:
-    """Read a static relation, optionally public-qualified, after SQL modifiers."""
+def _relation(tokens: list[str], start: int, fence: Fence = PUBLIC) -> str:
+    """Read a static relation, qualified by the fence's schema, after modifiers.
+
+    A bare name counts only where the fence matches bare names (``public``).
+    A function call (``FROM core.state(...)``) is left to a fence with
+    ``calls``; a column list after a table slot is not a call (``_is_call``).
+    """
     while start < len(tokens) and tokens[start].lower() in {
         "only",
         "table",
@@ -177,10 +322,12 @@ def _relation(tokens: list[str], start: int) -> str:
         return ""
     name = _name(tokens[start])
     if start + 1 < len(tokens) and tokens[start + 1] == ".":
-        if name != "public" or start + 2 >= len(tokens):
+        if name != fence.schema or start + 2 >= len(tokens):
             return ""
+        if not fence.calls and _is_call(tokens, start):
+            return ""  # FROM core.state(...) is a function, not the table.
         return _name(tokens[start + 2])
-    return name
+    return name if fence.bare else ""
 
 
 def _looks_sql(tokens: list[str]) -> bool:
@@ -219,17 +366,21 @@ def _looks_sql(tokens: list[str]) -> bool:
     )
 
 
-def _content_sql(sql: str, *, writes_only: bool = False) -> bool:
+def _content_sql(sql: str, *, writes_only: bool = False, fence: Fence = PUBLIC) -> bool:
     """Recognize SQL fragments by their opening keyword and relation positions.
 
     Comma-separated FROM/USING/TRUNCATE lists are tracked at their parenthesis
     depth. Test writes match targets, never a content read inside another write.
     Dynamic table names cannot be resolved; ordinary static fragments still count.
     """
-    if not _MENTION.search(sql):
+    if not fence.mention.search(sql):
         return False
     tokens = [m[0] for m in _TOKEN.finditer(sql) if m.lastgroup != "omit"]
     if not _looks_sql(tokens):
+        return False
+    if fence.tables is None and not _SQL_WORDS & {t.lower() for t in tokens}:
+        # With no closed list, a bare dotted name is a key, not SQL: git
+        # config (``core.fsmonitor=false``), state keys (``core.updated_at``).
         return False
     depth = 0
     lists: dict[int, bool] = {}
@@ -247,19 +398,24 @@ def _content_sql(sql: str, *, writes_only: bool = False) -> bool:
             lists.pop(depth, None)
         if not writes_only and i + 2 < len(tokens) and token != "." and previous != ".":
             schema, dot, name = tokens[i : i + 3]
-            if dot == "." and _IDENTIFIER.fullmatch(name):
-                if _name(schema) == "public" and _name(name) in _TABLES:
-                    return True
+            # With no closed list, an interpolated name (``core.{partition}``)
+            # is a core relation too.
+            dynamic = name == "{" and fence.tables is None
+            if dot == "." and (_IDENTIFIER.fullmatch(name) or dynamic):
+                called = i + 3 < len(tokens) and tokens[i + 3] == "("
                 if (
-                    _name(schema) == "core"
-                    and i + 3 < len(tokens)
-                    and tokens[i + 3] == "("
+                    _name(schema) == fence.schema
+                    and fence.holds(_name(name))
+                    and (fence.calls or not _is_call(tokens, i))
                 ):
+                    return True
+                if fence.calls and _name(schema) == "core" and called:
                     return True
         write = (
             word in {"update", "truncate", "copy"}
             or (word == "into" and previous == "insert")
             or (word == "from" and previous == "delete")
+            or (fence.ddl and word == "table" and previous in _DDL)
         )
         relation = write or word in {"from", "join", "into", "table", "using"}
         if relation:
@@ -269,12 +425,14 @@ def _content_sql(sql: str, *, writes_only: bool = False) -> bool:
                 word == "table" and previous == "truncate"
             ):
                 lists[depth] = write
-            if (write or not writes_only) and _relation(tokens, i + 1) in _TABLES:
+            if (write or not writes_only) and fence.holds(
+                _relation(tokens, i + 1, fence)
+            ):
                 return True
         elif token == "," and depth in lists:
-            if (lists[depth] or not writes_only) and _relation(
-                tokens, i + 1
-            ) in _TABLES:
+            if (lists[depth] or not writes_only) and fence.holds(
+                _relation(tokens, i + 1, fence)
+            ):
                 return True
     return False
 
@@ -357,32 +515,43 @@ def _strings(tree: ast.AST) -> list[tuple[int, str]]:
     return sorted(found)
 
 
-def scan_source(rel: str, source: str) -> list[Statement]:
+def scan_source(rel: str, source: str, fence: Fence = PUBLIC) -> list[Statement]:
     """Count eligible expressions once, regardless of how many targets they name."""
-    if rel.startswith(SOURCE_EXEMPT + TEST_EXEMPT):
+    if rel.startswith(fence.source_exempt + TEST_EXEMPT):
         return []
     tree = ast.parse(source, filename=rel)
     return [
         Statement(line, text)
         for line, text in _strings(tree)
-        if _content_sql(text, writes_only=rel.startswith("tests/"))
+        if _content_sql(text, writes_only=rel.startswith("tests/"), fence=fence)
     ]
 
 
 @functools.cache
-def scan() -> dict[str, Findings]:
+def _sources() -> dict[str, dict[str, str]]:
+    """Every Python file under src and tests, read once for both fences."""
+    return {
+        section: {
+            path.relative_to(ROOT).as_posix(): path.read_text(encoding="utf-8")
+            for path in sorted((ROOT / directory).rglob("*.py"))
+        }
+        for section, directory in (("source", "src"), ("tests", "tests"))
+    }
+
+
+@functools.cache
+def scan(fence: Fence = PUBLIC) -> dict[str, Findings]:
     """Parse each eligible file once; retain empty files to distinguish removals."""
     result: dict[str, Findings] = {}
-    for section, directory, exempt in (
-        ("source", "src", SOURCE_EXEMPT),
-        ("tests", "tests", TEST_EXEMPT),
+    for section, exempt in (
+        ("source", fence.source_exempt),
+        ("tests", TEST_EXEMPT),
     ):
-        found: Findings = {}
-        for path in sorted((ROOT / directory).rglob("*.py")):
-            rel = path.relative_to(ROOT).as_posix()
-            if not rel.startswith(exempt):
-                found[rel] = scan_source(rel, path.read_text(encoding="utf-8"))
-        result[section] = found
+        result[section] = {
+            rel: scan_source(rel, text, fence)
+            for rel, text in _sources()[section].items()
+            if not rel.startswith(exempt)
+        }
     return result
 
 
@@ -431,12 +600,14 @@ def _deltas_dir(path: Path) -> Path:
     return path.with_suffix(".d")
 
 
-def _read_deltas(directory: Path) -> Deltas:
-    """Add up every delta file; a delta only ever lowers a count."""
+def _read_deltas(directory: Path, spent: frozenset[str] = frozenset()) -> Deltas:
+    """Add up every delta file not yet spent; a delta only ever lowers a count."""
     total: Deltas = {section: {} for section in SECTIONS}
     if not directory.is_dir():
         return total
     for path in sorted(directory.glob("*.json")):
+        if path.name in spent:
+            continue
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict) or not data.keys() <= set(SECTIONS):
             raise ValueError(f"{path.name}: its sections are {' and '.join(SECTIONS)}")
@@ -478,9 +649,15 @@ def _baseline(path: Path = BASELINE) -> dict[str, Section]:
     return {section: _apply(raw[section], deltas[section]) for section in SECTIONS}
 
 
+@pytest.mark.parametrize("fence", FENCES, ids=lambda fence: fence.name)
 @pytest.mark.parametrize("section", SECTIONS)
-def test_content_sql_matches_baseline(section: str) -> None:
-    _check(section, scan()[section], _baseline()[section])
+def test_content_sql_matches_baseline(section: str, fence: Fence) -> None:
+    _check(section, scan(fence)[section], _baseline(fence.baseline)[section])
+
+
+def _fence_of(path: Path) -> Fence:
+    """The fence a baseline file belongs to; a scratch file reads as public."""
+    return next((fence for fence in FENCES if fence.baseline == path), PUBLIC)
 
 
 def _refuse_increases(now: dict[str, Findings], base: dict[str, Section]) -> None:
@@ -552,7 +729,7 @@ def _write(path: Path = BASELINE, findings: dict[str, Findings] | None = None) -
     therefore refuses while any delta file exists: fold first. It is not in
     the usage message, because a lane never needs it.
     """
-    now = scan() if findings is None else findings
+    now = scan(_fence_of(path)) if findings is None else findings
     _finish(path)
     pending = sorted(delta.name for delta in _deltas_dir(path).glob("*.json"))
     if pending:
@@ -587,7 +764,7 @@ def _delta(
     """
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name):
         raise SystemExit(f"a delta name is a kind or lane name, got {name!r}")
-    now = scan() if findings is None else findings
+    now = scan(_fence_of(path)) if findings is None else findings
     base = _baseline(path)
     _refuse_increases(now, base)
     fell = {
@@ -613,6 +790,96 @@ def _delta(
     )
     for section, files in fell.items():
         print(f"{section}: {-sum(files.values())} fewer in {len(files)} files")
+
+
+def _pending_baseline(path: Path) -> dict[str, Section] | None:
+    """What ``_baseline`` will read once an interrupted fold is finished.
+
+    Pure: the journal's baseline (or the file) lowered by every delta the
+    journal has not spent. None when there is no baseline at all.
+    """
+    if _journal(path).exists():
+        record = json.loads(_journal(path).read_text(encoding="utf-8"))
+        raw, spent = record["baseline"], frozenset(record["spent"])
+    elif path.exists():
+        raw, spent = json.loads(path.read_text(encoding="utf-8")), frozenset()
+    else:
+        return None
+    deltas = _read_deltas(_deltas_dir(path), spent)
+    return {section: _apply(raw[section], deltas[section]) for section in SECTIONS}
+
+
+def _preflight(
+    action: str,
+    path: Path,
+    name: str = "",
+    findings: dict[str, Findings] | None = None,
+) -> None:
+    """Raise every refusal ``action`` would raise on ``path``, changing nothing.
+
+    The command line runs this for every fence before it touches any file,
+    so a refusal on the second fence cannot leave the first one written.
+    """
+    base = _pending_baseline(path)
+    if action == "--fold":
+        if base is None:
+            raise SystemExit(f"{path.name}: no baseline to fold")
+        return
+    now = scan(_fence_of(path)) if findings is None else findings
+    if action == "--write":
+        spent = (
+            frozenset(json.loads(_journal(path).read_text(encoding="utf-8"))["spent"])
+            if _journal(path).exists()
+            else frozenset()
+        )
+        pending = sorted(
+            delta.name
+            for delta in _deltas_dir(path).glob("*.json")
+            if delta.name not in spent
+        )
+        if pending:
+            raise SystemExit(
+                f"{path.name}: refusing to rewrite the baseline while delta "
+                f"files exist ({', '.join(pending)}); fold them first: {FOLD}"
+            )
+    else:
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name):
+            raise SystemExit(f"a delta name is a kind or lane name, got {name!r}")
+        if _journal(path).exists():
+            raise SystemExit(f"{path.name}: a fold was interrupted; finish it: {FOLD}")
+        if base is None:
+            raise SystemExit(f"{path.name}: no baseline to record a delta against")
+    if base is not None:
+        _refuse_increases(now, base)
+
+
+def _main(
+    argv: list[str],
+    paths: tuple[Path, ...] = (PUBLIC.baseline, CORE.baseline),
+    findings: dict[Path, dict[str, Findings]] | None = None,
+) -> None:
+    """Parse first, check every fence, then act on every fence.
+
+    Nothing is printed or written before the arguments are known to be good
+    and every fence has passed its checks.
+    """
+    if argv in (["--write"], ["--fold"]):
+        action, name = argv[0], ""
+    elif len(argv) == 2 and argv[0] == "--delta":
+        action, name = argv
+    else:
+        raise SystemExit(USAGE)
+    found = findings or {}
+    for path in paths:
+        _preflight(action, path, name, found.get(path))
+    for path in paths:
+        print(f"[{_fence_of(path).name}: {path.name}]")
+        if action == "--write":
+            _write(path, found.get(path))
+        elif action == "--fold":
+            _fold(path)
+        else:
+            _delta(name, path, found.get(path))
 
 
 @pytest.mark.parametrize(
@@ -759,6 +1026,322 @@ def test_content_writes(sql: str) -> None:
 )
 def test_reads_are_not_test_writes(sql: str) -> None:
     assert not _content_sql(sql, writes_only=True)
+
+
+@pytest.mark.parametrize("table", CORE_TABLES)
+def test_every_core_table_in_sql_positions(table: str) -> None:
+    positives = (
+        "SELECT * FROM core.{table}",
+        "SELECT * FROM other JOIN core.{table} ON true",
+        "INSERT INTO core.{table} VALUES (%s)",
+        "INSERT INTO core.{table} (example) VALUES (%s)",
+        "COPY core.{table} (example) FROM STDIN",
+        "UPDATE core.{table} SET example = %s",
+        "DELETE FROM core.{table}",
+        "TABLE core.{table}",
+        "TRUNCATE core.{table}",
+        "TRUNCATE TABLE other, core.{table}",
+        "DELETE FROM other USING core.{table}",
+        "SELECT core.{table}.example FROM other",
+        'SELECT * FROM "core"."{table}"',
+        "SELECT * FROM ONLY core.{table}",
+        "SELECT * FROM other, core.{table}",
+        "SELECT * FROM other JOIN (SELECT * FROM core.{table}) AS q ON true",
+        "COPY core.{table} FROM STDIN",
+        "SELECT * FROM /* comment */ core.{table}",
+        "WITH x AS (SELECT * FROM core.{table}) SELECT * FROM x",
+        "EXISTS (SELECT 1 FROM core.{table} t WHERE t.id = %s)",
+        "{{_dynamic}} JOIN core.{table} t ON true",
+    )
+    negatives = (
+        # A bare dotted name with no SQL word is a key, not a statement.
+        "core.{table}",
+        "core.{table}=false",
+        "The core.{table} rows are shown here.",
+        "Read from core.{table} in the UI.",
+        "SELECT * FROM {table}",
+        "SELECT * FROM public.{table}",
+        "SELECT * FROM other.core.{table}",
+        "SELECT * FROM my_core.{table}",
+        "SELECT 'FROM core.{table}'",
+        "SELECT 1 -- FROM core.{table}",
+        "SELECT 1 /* JOIN core.{table} */",
+        "SELECT $$FROM core.{table}$$",
+        'SELECT * FROM "CORE"."{table}"',
+        "SELECT core.{table}(%s)",
+        "SELECT * FROM core.{table}(%s)",
+    )
+    for sql in positives:
+        assert _content_sql(sql.format(table=table), fence=CORE), sql
+    # With no closed list, a quoted name of any spelling is a core relation.
+    assert _content_sql(f'SELECT * FROM "core"."{table.upper()}"', fence=CORE)
+    for sql in negatives:
+        assert not _content_sql(sql.format(table=table), fence=CORE), sql
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "INSERT INTO core.record (type) VALUES (%s)",
+        "UPDATE core.tagging SET expires_at = now()",
+        "DELETE FROM ONLY core.link WHERE true",
+        "TRUNCATE TABLE core.work, core.event",
+        "TRUNCATE other, core.state",
+        "COPY core.blob (hash) FROM STDIN",
+        "WITH x AS (DELETE FROM core.record RETURNING *) SELECT * FROM x",
+    ],
+)
+def test_core_writes(sql: str) -> None:
+    assert _content_sql(sql, writes_only=True, fence=CORE)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        # The per-type embedding partitions (core/0002_embedding_partition.sql).
+        "SELECT * FROM core.embedding_memory",
+        "SELECT * FROM core.embedding_gripe e JOIN core.record r ON true",
+        "DELETE FROM core.embedding_todo WHERE record = %s",
+        "{_dynamic} FROM core.embedding_{_dynamic} WHERE true",
+        # Any table, also one upstream adds after this list was written.
+        "SELECT * FROM core.not_yet_invented",
+        "SELECT core.not_yet_invented.id FROM other",
+        "SELECT * FROM core.{_dynamic}",
+        "DELETE FROM core.{_dynamic} WHERE record = %s",
+        # DDL on core.
+        "CREATE TABLE core.embedding_memory PARTITION OF core.embedding "
+        "FOR VALUES IN ('memory')",
+        "CREATE TABLE IF NOT EXISTS core.scratch (id int)",
+        "CREATE UNLOGGED TABLE core.scratch (id int)",
+        "ALTER TABLE core.record ADD COLUMN example int",
+        "DROP TABLE IF EXISTS core.embedding_memory",
+        "CREATE INDEX ON core.embedding_memory (record)",
+        "CREATE INDEX x ON ONLY core.embedding (record)",
+        "ALTER TABLE other ADD FOREIGN KEY (id) REFERENCES core.record (id)",
+        "LOCK TABLE core.record IN SHARE MODE",
+    ],
+)
+def test_any_core_identifier_and_ddl(sql: str) -> None:
+    """gr8888542 review: no closed table list; partitions and DDL count."""
+    assert _content_sql(sql, fence=CORE), sql
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "CREATE TABLE core.embedding_memory PARTITION OF core.embedding",
+        "CREATE TABLE IF NOT EXISTS core.scratch (id int)",
+        "ALTER TABLE core.record ADD COLUMN example int",
+        "DROP TABLE core.embedding_{_dynamic}",
+        "INSERT INTO core.embedding_memory (record) VALUES (%s)",
+    ],
+)
+def test_core_ddl_and_partitions_are_test_writes(sql: str) -> None:
+    assert _content_sql(sql, writes_only=True, fence=CORE), sql
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "core.fsmonitor=false",
+        "core.logAllRefUpdates",
+        "core.updated_at",
+        "core.{_dynamic}",
+        "-c core.quotePath=false",
+    ],
+)
+def test_config_and_state_keys_are_not_core_sql(text: str) -> None:
+    assert not _content_sql(text, fence=CORE)
+
+
+def test_public_fence_does_not_take_ddl_as_a_write() -> None:
+    """The ddl switch is the core fence's; the public baseline is unchanged."""
+    assert not _content_sql("CREATE TABLE refs (id int)", writes_only=True)
+    assert _content_sql("CREATE TABLE core.x (id int)", writes_only=True, fence=CORE)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM core.record FOR UPDATE",
+        "INSERT INTO other SELECT * FROM core.record",
+        "DELETE FROM other USING core.link WHERE true",
+        "SELECT core.put(%s)",
+    ],
+)
+def test_core_reads_are_not_test_writes(sql: str) -> None:
+    assert not _content_sql(sql, writes_only=True, fence=CORE)
+
+
+def test_the_fences_split_tables_from_calls() -> None:
+    """A core function call stays with the public fence; a core table is only
+    the core fence's, so no expression is counted for the wrong reason."""
+    assert _content_sql("SELECT core.state(%s)")
+    assert not _content_sql("SELECT core.state(%s)", fence=CORE)
+    assert _content_sql("SELECT * FROM core.state", fence=CORE)
+    assert not _content_sql("SELECT * FROM core.state")
+    assert not _content_sql("SELECT * FROM refs", fence=CORE)
+
+
+#: A raw core statement in an ordinary module, as a new door might write it.
+_PLANTED = (
+    "def leak(connection, ref):\n"
+    "    return connection.execute(\n"
+    '        "SELECT text FROM core.record WHERE id = %s", (ref,)\n'
+    "    ).fetchone()\n"
+)
+
+
+def test_a_planted_core_statement_fails_the_ratchet() -> None:
+    """gr8888542: a new raw ``core.*`` statement outside the storage owners
+    fails against today's frozen baseline, and the public fence misses it."""
+    planted = "src/precis/handlers/planted_example.py"
+    hits = scan_source(planted, _PLANTED, CORE)
+    assert [hit.line for hit in hits] == [3]
+    assert scan_source(planted, _PLANTED) == []
+    found = {**scan(CORE)["source"], planted: hits}
+    with pytest.raises(AssertionError, match="new file") as error:
+        _check("source", found, _baseline(CORE.baseline)["source"])
+    assert f"{planted}:3: SELECT text FROM core.record" in str(error.value)
+    # The same statement in a baselined file raises its count.
+    known = "src/precis/todocore/schedule.py"
+    found = {**scan(CORE)["source"]}
+    found[known] = found[known] + hits
+    with pytest.raises(AssertionError, match="count rose"):
+        _check("source", found, _baseline(CORE.baseline)["source"])
+
+
+def test_a_planted_core_write_in_a_test_fails_the_ratchet() -> None:
+    planted = "tests/test_planted_example.py"
+    seed = 'SEED = "INSERT INTO core.tagging (record, tag) VALUES (%s, %s)"\n'
+    hits = scan_source(planted, seed, CORE)
+    assert len(hits) == 1
+    with pytest.raises(AssertionError, match="new file"):
+        _check(
+            "tests",
+            {**scan(CORE)["tests"], planted: hits},
+            _baseline(CORE.baseline)["tests"],
+        )
+
+
+@pytest.mark.parametrize("prefix", CORE_SOURCE_EXEMPT + TEST_EXEMPT)
+def test_core_storage_owners_are_exempt(prefix: str) -> None:
+    assert scan_source(prefix + "example.py", _PLANTED, CORE) == []
+
+
+@pytest.mark.parametrize(
+    "path", ["src/precis/todorows/example.py", "src/precis/jobrows/names.py"]
+)
+def test_public_exemptions_do_not_cover_core(path: str) -> None:
+    assert len(scan_source(path, _PLANTED, CORE)) == 1
+
+
+HANDLER_BASE = "src/precis/content/handler.py"
+_HANDLER_PRIVATE = frozenset({"_pool", "_connection"})
+
+
+def _handler_private_uses(sources: dict[str, str]) -> list[str]:
+    """``self._pool`` / ``self._connection`` in a ContentHandler subclass.
+
+    Subclasses are found by base-class name across every given module, to a
+    fixed point, so a subclass of a subclass counts too. Only ``handler.py``,
+    which owns the request's connection, may touch either attribute.
+    """
+    classes = {
+        (rel, node): {
+            base.id if isinstance(base, ast.Name) else base.attr
+            for base in node.bases
+            if isinstance(base, ast.Name | ast.Attribute)
+        }
+        for rel, text in sources.items()
+        for node in ast.walk(ast.parse(text, filename=rel))
+        if isinstance(node, ast.ClassDef)
+    }
+    handlers = {"ContentHandler"}
+    grown = True
+    while grown:
+        more = {node.name for (_, node), bases in classes.items() if bases & handlers}
+        grown = not more <= handlers
+        handlers |= more
+    return [
+        f"{rel}:{use.lineno}: {node.name} reads self.{use.attr}"
+        for (rel, node), bases in sorted(
+            classes.items(), key=lambda item: (item[0][0], item[0][1].lineno)
+        )
+        if rel != HANDLER_BASE and bases & handlers
+        for use in ast.walk(node)
+        if isinstance(use, ast.Attribute)
+        and use.attr in _HANDLER_PRIVATE
+        and isinstance(use.value, ast.Name)
+        and use.value.id == "self"
+    ]
+
+
+def test_content_handler_subclasses_do_not_reach_the_connection() -> None:
+    """G2/G10 (gr8888542): a kind's door holds no pool or connection of its own.
+
+    Storage goes through ``self._content`` and the gate; ``self._pool`` and
+    ``self._connection`` belong to ``handler.py``. None is used today, so there
+    is no baseline: the first use fails.
+    """
+    found = _handler_private_uses(_sources()["source"])
+    assert not found, "\n".join(
+        [*found, "Use the content interface; the pool belongs to handler.py."]
+    )
+
+
+def test_a_planted_handler_connection_use_fails() -> None:
+    planted = {
+        "src/precis/content/kinds/planted.py": (
+            "from precis.content.handler import ContentHandler\n"
+            "class Planted(ContentHandler):\n"
+            "    def leak(self):\n"
+            "        return self._connection.get()\n"
+            "class Deeper(Planted):\n"
+            "    def leak(self):\n"
+            "        with self._pool.connection() as c:\n"
+            "            return c\n"
+            "class Other:\n"
+            "    def fine(self):\n"
+            "        return self._pool\n"
+        ),
+        HANDLER_BASE: (
+            "class ContentHandler:\n    def own(self):\n        return self._pool\n"
+        ),
+    }
+    assert _handler_private_uses(planted) == [
+        "src/precis/content/kinds/planted.py:4: Planted reads self._connection",
+        "src/precis/content/kinds/planted.py:7: Deeper reads self._pool",
+    ]
+
+
+def test_every_core_table_upstream_creates_is_fenced() -> None:
+    """Every ``CREATE TABLE core.…`` mcp-dispatch-pg ships, the partition
+    template ``core.%I`` included, is matched as DDL and as a read."""
+    import mcp_dispatch_pg
+
+    package = Path(mcp_dispatch_pg.__file__).parent
+    created = sorted(
+        {
+            match.lower()
+            for path in package.rglob("*.sql")
+            for match in re.findall(
+                r"create\s+(?:unlogged\s+)?table\s+(?:if\s+not\s+exists\s+)?"
+                r"core\.(\w+|%I)",
+                path.read_text(encoding="utf-8"),
+                re.I,
+            )
+        }
+    )
+    assert set(CORE_TABLES) <= set(created), f"no core tables under {package}"
+    assert "%i" in created  # The per-type embedding partition template.
+    for name in created:
+        table = "{_dynamic}" if name == "%i" else name
+        assert _content_sql(f"CREATE TABLE core.{table} (id int)", fence=CORE)
+        assert _content_sql(
+            f"CREATE TABLE core.{table} (id int)", writes_only=True, fence=CORE
+        )
+        assert _content_sql(f"SELECT * FROM core.{table}", fence=CORE)
 
 
 def test_collector_omits_python_non_expressions() -> None:
@@ -1138,16 +1721,107 @@ def test_the_usage_names_only_what_a_lane_and_the_landing_run() -> None:
     assert "--write" not in USAGE
 
 
+def _two_fences(tmp_path: Path) -> tuple[Path, Path]:
+    """Two baselines of three expressions each, as the two fences have."""
+    first = _seeded(tmp_path / "first", {})
+    second = _seeded(tmp_path / "second", {})
+    return first, second
+
+
+def _files(*paths: Path) -> dict[str, bytes]:
+    return {
+        str(path): path.read_bytes()
+        for base in paths
+        for path in sorted(base.parent.rglob("*"))
+        if path.is_file()
+    }
+
+
+@pytest.mark.parametrize(
+    "argv", [[], ["--delta"], ["--delta", "a", "b"], ["--wrong"], ["--fold", "x"]]
+)
+def test_a_usage_error_prints_and_writes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], argv: list[str]
+) -> None:
+    """Review fix 3: the old loop printed a fence header before the usage."""
+    (tmp_path / "first").mkdir()
+    (tmp_path / "second").mkdir()
+    paths = _two_fences(tmp_path)
+    capsys.readouterr()  # The seeding's own output.
+    before = _files(*paths)
+    with pytest.raises(SystemExit, match="Record a fall"):
+        _main(argv, paths)
+    assert capsys.readouterr().out == ""
+    assert _files(*paths) == before
+
+
+def test_a_refusal_on_the_second_fence_leaves_the_first_unwritten(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review fix 3: both fences are checked before either file changes."""
+    (tmp_path / "first").mkdir()
+    (tmp_path / "second").mkdir()
+    first, second = _two_fences(tmp_path)
+    capsys.readouterr()  # The seeding's own output.
+    hit = Statement(1, "a counted expression")
+    fell: dict[str, Findings] = {"source": {"src/a.py": [hit], "src/b.py": [hit]}}
+    fell["tests"] = {}
+    rose: dict[str, Findings] = {"source": {"src/a.py": [hit] * 3, "src/b.py": [hit]}}
+    rose["tests"] = {}
+    before = _files(first, second)
+    with pytest.raises(SystemExit, match="refusing to raise"):
+        _main(["--delta", "alert"], (first, second), {first: fell, second: rose})
+    assert _files(first, second) == before
+    assert capsys.readouterr().out == ""
+    # A delta pending on the second fence stops a rewrite of the first too.
+    (_deltas_dir(second) / "skill.json").write_text(
+        json.dumps({"source": {"src/a.py": -1}}), encoding="utf-8"
+    )
+    before = _files(first, second)
+    with pytest.raises(SystemExit, match=r"delta files exist \(skill.json\)"):
+        _main(["--write"], (first, second), {first: fell, second: fell})
+    assert _files(first, second) == before
+    # And a delta the second baseline cannot bear stops a fold of both.
+    (_deltas_dir(second) / "skill.json").write_text(
+        json.dumps({"source": {"src/a.py": -5}}), encoding="utf-8"
+    )
+    (_deltas_dir(first) / "alert.json").write_text(
+        json.dumps({"source": {"src/a.py": -1}}), encoding="utf-8"
+    )
+    before = _files(first, second)
+    with pytest.raises(ValueError, match="baseline holds 2"):
+        _main(["--fold"], (first, second))
+    assert _files(first, second) == before
+
+
+def test_the_command_line_covers_every_fence() -> None:
+    import inspect
+
+    default = inspect.signature(_main).parameters["paths"].default
+    assert default == tuple(fence.baseline for fence in FENCES)
+
+
+def test_both_fences_act_when_both_pass(tmp_path: Path) -> None:
+    (tmp_path / "first").mkdir()
+    (tmp_path / "second").mkdir()
+    first, second = _two_fences(tmp_path)
+    hit = Statement(1, "a counted expression")
+    fell: dict[str, Findings] = {
+        "source": {"src/a.py": [hit], "src/b.py": [hit]},
+        "tests": {},
+    }
+    _main(["--delta", "alert"], (first, second), {first: fell, second: fell})
+    for path in (first, second):
+        assert json.loads(
+            (_deltas_dir(path) / "alert.json").read_text(encoding="utf-8")
+        ) == {"source": {"src/a.py": -1}}
+
+
 #: What the module prints when run with anything else. ``--write`` works with
 #: no delta pending and is left out on purpose: no lane needs it.
 USAGE = f"Record a fall: {RECORD}\nFold at landing: {FOLD}"
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--write"]:
-        _write()
-    elif sys.argv[1:] == ["--fold"]:
-        _fold()
-    elif len(sys.argv) == 3 and sys.argv[1] == "--delta":
-        _delta(sys.argv[2])
-    else:
-        raise SystemExit(USAGE)
+    # Every action runs on both fences, each with its own baseline and deltas,
+    # and only after both have passed their checks.
+    _main(sys.argv[1:])

@@ -1,0 +1,26 @@
+{
+  "source": {
+    "files": {
+      "src/precis/content/__init__.py": 1,
+      "src/precis/todocore/schedule.py": 1,
+      "src/precis/todorows/diff.py": 1
+    },
+    "total": 3
+  },
+  "tests": {
+    "files": {
+      "tests/test_auto_check_core.py": 1,
+      "tests/test_content_alert.py": 1,
+      "tests/test_content_callers.py": 1,
+      "tests/test_content_fixture.py": 1,
+      "tests/test_content_kit.py": 2,
+      "tests/test_content_sql_ratchet.py": 30,
+      "tests/test_core_gate_pipeline.py": 1,
+      "tests/test_docstore_records.py": 2,
+      "tests/test_schedule_core.py": 1,
+      "tests/test_service_grants.py": 2,
+      "tests/test_todocore_tick_writes.py": 1
+    },
+    "total": 43
+  }
+}

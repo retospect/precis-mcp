@@ -803,6 +803,15 @@ root_packages = [
     # `precis_ws` is a root so the plugin contract covers the sandbox-side
     # `out` writer. hexfold is external; its own repo checks its imports.
     "precis_ws",
+    # The domain packages are roots too, so a later contract (the protected
+    # `mcp_dispatch_pg` import, gate-grant design §4) can see every importer
+    # under src/, not only the packages above (gr8888542).
+    "precis_bio",
+    "precis_chem",
+    "precis_dft",
+    "precis_estimate",
+    "precis_pathway",
+    "precis_surface",
 ]
 
 [[tool.importlinter.contracts]]
