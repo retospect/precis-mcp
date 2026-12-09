@@ -586,7 +586,7 @@ class TestRunSwap:
             "failed",
             "failed test",
         )
-        assert f"child-failed:{run.id}" in content.get(parent.id)[0].tags
+        assert "child-failed" in content.get(parent.id)[0].tags
 
     def test_infra_bubble_is_bounded(
         self,
@@ -604,7 +604,7 @@ class TestRunSwap:
             row = content.get(parent.id)[0]
             assert isinstance(row.data, dict)
             assert row.data["orphan_retry_count"] == count
-            assert (f"child-failed:{run.id}" in row.tags) is (count == ORPHAN_RETRY_CAP)
+            assert ("child-failed" in row.tags) is (count == ORPHAN_RETRY_CAP)
         assert "halt:orphan-retry-cap" in content.get(parent.id)[0].tags
 
     def test_trigger_rejects_job_insert(

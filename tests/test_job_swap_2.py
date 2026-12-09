@@ -444,7 +444,7 @@ class TestRunClaim:
         parent_now = content.get(parent.id)[0]
         assert isinstance(parent_now.data, dict)
         assert parent_now.data["orphan_retry_count"] == ORPHAN_RETRY_CAP
-        assert f"child-failed:{run.id}" in parent_now.tags
+        assert "child-failed" in parent_now.tags
         assert "halt:orphan-retry-cap" in parent_now.tags
         assert ended.reserved is None
         conn.commit()

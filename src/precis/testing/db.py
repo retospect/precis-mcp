@@ -90,6 +90,16 @@ def _active_dsn() -> str:
     return _ACTIVE_DSN
 
 
+def connection_dsn(connection: psycopg.Connection[Any]) -> str:
+    """A DSN that reaches ``connection``'s database again, password included.
+
+    ``connection.info.dsn`` leaves the password out, so a test that opens a
+    second connection from it passes on a trust-auth host and fails
+    ``fe_sendauth: no password supplied`` wherever Postgres asks for one (CI).
+    """
+    return make_conninfo(connection.info.dsn, password=connection.info.password)
+
+
 #: gr496644: per-test SQL bounds on every connection to the session clone,
 #: carried in the DSN so pooled (``Store.connect``) and direct
 #: (``psycopg.connect``) checkouts all inherit them. A statement or lock

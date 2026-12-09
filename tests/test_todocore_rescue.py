@@ -15,6 +15,7 @@ from mcp_dispatch_pg import Content
 from precis import jobapi, jobrun
 from precis.principal import worker_comment_meta
 from precis.store import Store
+from precis.testing.db import connection_dsn
 from precis.testing.jobrun import job_run_enabled as job_run_enabled
 from precis.testing.jobrun import job_store_connection as job_store_connection
 from precis.testing.jobrun import seed_actor
@@ -270,11 +271,12 @@ def test_core_concurrent_nodes_share_one_signature_gripe(
     content = rescue_content
     nodes = [content.put("todo", title=f"slice {index}").id for index in range(4)]
     content_db.commit()
+    dsn = connection_dsn(content_db)
     monkeypatch.setattr(
         store.pool,
         "connection",
         lambda: psycopg.connect(
-            with_tcp_keepalive(content_db.info.dsn),
+            with_tcp_keepalive(dsn),
             connect_timeout=5,
             options="-clock_timeout=10000 -cstatement_timeout=15000",
         ),

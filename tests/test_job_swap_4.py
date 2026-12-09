@@ -12,13 +12,13 @@ from unittest.mock import Mock
 import psycopg
 import pytest
 from mcp_dispatch_pg import Content
-from psycopg.conninfo import make_conninfo
 
 from precis import jobapi, jobrun, liveness
 from precis.quest import loop
 from precis.store import Store
 from precis.testing import jobrun as fixtures
 from precis.testing.content import register_type, registry_rows
+from precis.testing.db import connection_dsn
 from precis.utils.db import with_tcp_keepalive
 from precis.workers import halt_recovery, host_liveness, scheduler, sweeper, wake_runner
 from precis.workers.executors import claude_inproc
@@ -51,11 +51,6 @@ def _put(conn: psycopg.Connection[Any], parent: int, **kwargs: Any) -> int:
     )
     assert created
     return number
-
-
-def _dsn(conn: psycopg.Connection[Any]) -> str:
-    """The connection's DSN with its password, which ``info.dsn`` leaves out."""
-    return make_conninfo(conn.info.dsn, password=conn.info.password)
 
 
 def _run(conn: psycopg.Connection[Any], number: int) -> jobrun.Run:
@@ -269,7 +264,7 @@ def test_silent_hosts_require_both_heartbeat_and_daemon_silence(
     store.record_heartbeat("maple")
     for host, process in (("cedar", "precis-worker"), ("birch", "one-shot")):
         handler = BufferedDBLogHandler(
-            _dsn(job_store_connection),
+            connection_dsn(job_store_connection),
             process_name=process,
             host_name=host,
         )
@@ -751,7 +746,7 @@ def test_recovery_parks_skip_busy_todos_and_locks_end_with_transaction(
     content.state(parent, "factory.halt", {"class": "infra", "job_ref": 1})
     content.tag(parent, add=["waiting-for:infra"])
     conn.commit()
-    with psycopg.connect(with_tcp_keepalive(_dsn(conn))) as peer:
+    with psycopg.connect(with_tcp_keepalive(connection_dsn(conn))) as peer:
         assert halt_recovery._lock_parent(peer, parent)
         assert halt_recovery._park_rows(conn) == []
         peer.commit()

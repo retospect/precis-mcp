@@ -144,12 +144,13 @@ _COPIED_RECHECK_S = 60.0
 _WARNED: set[str] = set()
 
 
-def _warn_once(key: str, message: str, *args: Any) -> None:
+def _first_warning(key: str) -> bool:
+    """True the first time ``key`` is seen in this process (warn once)."""
     with _LEDGER_LOCK:
         if key in _WARNED:
-            return
+            return False
         _WARNED.add(key)
-    log.warning(message, *args)
+    return True
 
 
 def stood_down(store: Any) -> bool:
@@ -172,11 +173,14 @@ def stood_down(store: Any) -> bool:
     try:
         copied = content.is_copied(store)
     except Exception as error:
-        _warn_once(
-            "ledger",
-            "alerts: copy ledger unreadable (%s); old alert tables left alone",
-            type(error).__name__,
-        )
+        # Any failure, typed or not, must stand the producer down: an alert
+        # path never raises. The one warning carries the traceback.
+        if _first_warning("ledger"):
+            log.warning(
+                "alerts: copy ledger unreadable (%s); old alert tables left alone",
+                type(error).__name__,
+                exc_info=True,
+            )
         return True
     try:
         _COPIED[store] = (copied, now)
@@ -200,14 +204,15 @@ def stood_down_on(conn: Any, *, unreadable: bool = True) -> bool:
         with conn.transaction():
             return bool(Runner().copied(conn))
     except Exception as error:
-        _warn_once(
-            f"ledger-on:{unreadable}",
-            "alerts: copy ledger unreadable (%s); %s",
-            type(error).__name__,
-            "old alert tables left alone"
-            if unreadable
-            else "read as not copied, state kept",
-        )
+        if _first_warning(f"ledger-on:{unreadable}"):
+            log.warning(
+                "alerts: copy ledger unreadable (%s); %s",
+                type(error).__name__,
+                "old alert tables left alone"
+                if unreadable
+                else "read as not copied, state kept",
+                exc_info=True,
+            )
         return unreadable
 
 

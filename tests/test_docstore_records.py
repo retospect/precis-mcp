@@ -12,10 +12,10 @@ from mcp_dispatch_pg.file import file_id
 from mcp_dispatch_pg.link import link_put
 from mcp_dispatch_pg.tag import tag, tag_id
 from psycopg import sql
-from psycopg.conninfo import make_conninfo
 
 from precis.docstore import Described, DesignDocuments, RecordStore, RecordThings
 from precis.testing import docstore as _fixtures
+from precis.testing.db import connection_dsn
 
 core_connection = _fixtures.docstore_connection
 
@@ -559,9 +559,7 @@ def test_putting_a_removed_design_reuses_its_thing_only_for_a_matching_non_none_
 
 def _second(connection: psycopg.Connection[Any]) -> psycopg.Connection[Any]:
     """Another connection to the same scratch database."""
-    return psycopg.connect(
-        make_conninfo(connection.info.dsn, password=connection.info.password)
-    )
+    return psycopg.connect(connection_dsn(connection))
 
 
 def test_writers_of_two_designs_do_not_wait_for_each_other(
