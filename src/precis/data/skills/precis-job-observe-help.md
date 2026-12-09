@@ -237,7 +237,7 @@ The "how big is the corpus" block the weekly report's quick-facts line
 reads (gr593053) — one call, read-only, no Bash. Everything is SQL over
 tables this server owns; the backup line says `no in-DB record` until
 a leg stamps it, never a stale figure. Pair with
-`get {"path": "skill/get", "id": "precis-status"}` for build staleness and
+`get {"path": "skill/get", "id": "precis-status-help"}` for build staleness and
 `search {"t": "job", "view": "count"}` for one-kind totals.
 
 ## What changed since the last doctor tick?

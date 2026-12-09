@@ -132,7 +132,7 @@ def test_facts_renders_storage_block(jobs: JobHandler, store: Store, hub: Hub) -
     assert "pg_backup.sh" in body and "pg_backup_dir.sh" in body
     assert body.startswith("# facts")
     assert "served: " in body
-    assert "precis-status" in body
+    assert 'get {"path": "skill/get", "id": "precis-status-help"}' in body
 
 
 def test_facts_embedding_coverage_counts_live_chunks_only(

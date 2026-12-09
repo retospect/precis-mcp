@@ -65,7 +65,7 @@ subsystem down only with its failure id open or its check `stale`.
 does not mean no deploy visibility:
 
 ```python
-get {"path": "skill/get", "id": "precis-status"}  # Build block: served_sha, served_from, build_age, WARN lines
+get {"path": "skill/get", "id": "precis-status-help"}  # Build block: served_sha, served_from, build_age, WARN lines
 ```
 
 `precis-status` reports the build actually serving this MCP. Trust it only

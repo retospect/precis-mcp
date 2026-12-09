@@ -74,7 +74,7 @@ INSTRUCTIONS = (
     + render("create", "gripe/put", text="<command + expected + actual>")
     + ", the moment a call or a skill misbehaves, no asking first. "
     "Conduct: " + render("get", "skill/get", id="soul") + ". "
-    "Build/sha/DB: " + render("get", "skill/get", id="precis-status") + ".\n"
+    "Build/sha/DB: " + render("get", "skill/get", id="precis-status-help") + ".\n"
     f"{VOICE_GUIDANCE}"
 )
 
