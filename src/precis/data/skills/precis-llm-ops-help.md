@@ -85,6 +85,9 @@ replaces the vault token `CLAUDE_CODE_OAUTH_TOKEN` with a fresh
 `claude setup-token` value (see the alert's triage line). An Anthropic
 API key (`sk-ant-api…`, `ANTHROPIC_API_KEY`) is a different credential
 and is refused in that slot.
+Where the store refuses alert writes (read-only or insufficient privilege),
+the pass logs a `quota_check: ... alert write refused` warning, raises no
+alert, and still records the quota snapshot.
 
 ## Why is background Claude work paused? Pool pacing
 

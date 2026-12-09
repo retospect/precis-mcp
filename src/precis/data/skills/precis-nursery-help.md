@@ -201,6 +201,8 @@ Two small page-now passes document against this skill:
   vault token `CLAUDE_CODE_OAUTH_TOKEN` with a fresh `claude setup-token`
   value (see the alert's triage line). An Anthropic API key
   (`sk-ant-api…`) in that slot is refused on write.
+  A store that refuses alert writes gets a logged warning instead of the
+  alert; the snapshot is still recorded.
 - `disk_check` raises `disk_check/<host>:<path>` when free disk on a
   watched path drops under threshold.
 
