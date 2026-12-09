@@ -119,6 +119,31 @@ groups:
           severity: warning
         annotations:
           summary: "{% raw %}Nightly Postgres backup leg {{ $labels.leg }} failed on {{ $labels.instance }} and has not completed since{% endraw %}"
+
+      # gr8888390: nights 7 and 8 Dec produced no dump and nothing fired —
+      # PgBackupLegFailed needs a run that started and failed. These two read
+      # the time of the last verified archive (pg_backup.sh writes it after the
+      # NAS archive verifies) straight from node_exporter, so they do not
+      # depend on the worker scheduler or on Postgres. 108000 s = 30 h: one
+      # nightly slot plus six hours of slack.
+      - alert: PgBackupArchiveOld
+        expr: time() - precis_pg_backup_last_success_timestamp_seconds{leg="pg-dump-tar-zst"} > 108000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{% raw %}Newest Postgres backup archive on {{ $labels.instance }} is over 30 hours old (leg {{ $labels.leg }}){% endraw %}"
+
+      # No series at all: the metric file was never written (first deploy
+      # before the first good night) or node_exporter lost the textfile dir.
+      # Absence is an alert, not a pass.
+      - alert: PgBackupArchiveAbsent
+        expr: absent(precis_pg_backup_last_success_timestamp_seconds{leg="pg-dump-tar-zst"})
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Postgres backup last-success metric is absent: no archive time reaches Prometheus"
 {% if 'monitoring' in (group_names | default([])) %}
       # The Linux monitoring node probes the NAS marker hourly; a failed
       # backup, missing marker, dead probe, or missing collector all alert.

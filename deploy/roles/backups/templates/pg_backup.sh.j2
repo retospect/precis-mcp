@@ -179,6 +179,29 @@ prom_write() {
   # log volume must not read as a failed run.
   return 0
 }
+# gr8888390: the time of the last SUCCESSFUL archive, in its own file. The
+# failure drop above is overwritten by every failed night, so a timestamp line
+# kept there would vanish exactly when it matters; this file is only ever
+# written after the NAS archive verified, and a failed night leaves it alone.
+# PgBackupArchiveOld reads it (older than 30 h pages) and PgBackupArchiveAbsent
+# fires when it is missing, so a night that never ran at all (cron or
+# scheduler down, nothing to fail) still alerts. Best-effort like prom_write.
+prom_write_success_time() {
+  local ts_file="${BACKUP_PROM_DIR}/pg_backup_${BACKUP_LEG}_last_success.prom"
+  local tmp="${ts_file}.tmp.$$"
+  if [ ! -d "${BACKUP_PROM_DIR}" ]; then
+    echo "[$(date -u)] [WARN] ${BACKUP_PROM_DIR} is missing — the last-success metric cannot reach node_exporter (PgBackupArchiveAbsent will fire)" >&2 || true
+    return 0
+  fi
+  if printf 'precis_pg_backup_last_success_timestamp_seconds{leg="%s"} %s\n' \
+    "${BACKUP_LEG}" "$(date -u +%s)" > "${tmp}" 2>/dev/null \
+    && mv -f "${tmp}" "${ts_file}" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "${tmp}" 2>/dev/null || true
+  echo "[$(date -u)] [WARN] could not write ${ts_file} — the last-success metric cannot reach node_exporter (PgBackupArchiveAbsent will fire)" >&2 || true
+  return 0
+}
 report_failure() {
   local status="$1"
   echo "[$(date -u)] [ERROR] run failed (exit ${status}) during ${STEP} — recording the backup failure" >&2
@@ -303,8 +326,11 @@ REQUIRED_KB=$(( MIN_FREE_GB * 1024 * 1024 + LARGEST_KB ))
 AVAIL_KB=$(avail_kb)
 while [ "${AVAIL_KB:-0}" -lt "${REQUIRED_KB}" ]; do
   DELETABLE=$(deletable_dumps_oldest_first)
-  OLDEST_DUMP=$(printf '%s\n' "${DELETABLE}" | head -n 1)
-  NEWEST_DUMP=$(printf '%s\n' "${DELETABLE}" | tail -n 1)
+  # Plain parameter expansion, not `printf | head -n 1`: head quits after one
+  # line and the printf behind it dies SIGPIPE, which under pipefail ended the
+  # whole run with 141 once the list outgrew the pipe buffer (gr8888459).
+  OLDEST_DUMP="${DELETABLE%%$'\n'*}"
+  NEWEST_DUMP="${DELETABLE##*$'\n'}"
   # Nothing archived to give up, or only the newest archived dump is left.
   if [ -z "${OLDEST_DUMP}" ] || [ "${OLDEST_DUMP}" = "${NEWEST_DUMP}" ]; then
     break
@@ -409,6 +435,11 @@ fi
 {% else %}
 echo "[$(date -u)] Keeping local dump ${LOCAL_DUMP_DIR} (pg_backup_local_keep_verified_only=false; age-based prune applies)"
 {% endif %}
+
+# The archive is verified here (and re-verified above when the local copy is
+# dropped): record its time now, before the retention sweep, so a later
+# retention hiccup cannot hide a good archive (gr8888390).
+prom_write_success_time
 
 # ── NAS retention sweep ── (local prune already ran up-front + on EXIT trap)
 STEP="NAS retention"

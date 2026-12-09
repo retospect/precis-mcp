@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -127,6 +128,7 @@ def _run_pg_backup(
     broken_root: bool = False,
     psql_fail_at: int = 0,
     stderr_full: bool = False,
+    mtime_step_s: int = 3600,
 ) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
     """Run the rendered nightly script against a fake volume.
 
@@ -183,7 +185,7 @@ def _run_pg_backup(
         # all inside the 2-day age prune, so only the free-space guard acts;
         # reversed, the oldest name carries the newest mtime
         age_rank = i if reverse_mtimes else len(dumps) - i
-        stamp = now - age_rank * 3600
+        stamp = now - age_rank * mtime_step_s
         os.utime(d, (stamp, stamp))
     for name, (body, kb) in (nas_archives or {}).items():
         (nas / name).write_text(body, encoding="utf-8")
@@ -343,6 +345,30 @@ def test_pg_backup_guard_drops_only_the_oldest_archived_dump_that_makes_room(
     assert f"dump {backup / _D1} (verified NAS archive " in result.stdout
     assert "precis_prod_2001-01-01.tar.zst" in result.stdout
     assert len(_tonights(backup)) == 1 and _dump_ran(log)
+
+
+def test_pg_backup_guard_survives_a_list_larger_than_the_pipe_buffer(
+    tmp_path: Path,
+) -> None:
+    # gr8888459: the guard picked the oldest/newest with `printf | head -n 1`;
+    # head quits after a line, printf dies SIGPIPE (141) under pipefail once
+    # the list does not fit the 64 KB pipe buffer. 800 archived dumps with the
+    # long tmp path put the list well past it.
+    base = datetime(2001, 1, 1, tzinfo=UTC)
+    dumps: list[_Dump] = [
+        (f"precis_prod_{(base + timedelta(minutes=30 * n)):%Y%m%d_%H%M%S}", 1, True)
+        for n in range(800)
+    ]
+    # 825 GB total, 800 used: 25 free, 26 needed (floor + largest dump): the
+    # guard has to drop exactly the oldest one.
+    result, backup, log = _run_pg_backup(
+        tmp_path, total_gb=825, dumps=dumps, mtime_step_s=2
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count("deleting oldest local dump") == 1
+    assert not (backup / dumps[0][0]).exists()
+    assert (backup / dumps[1][0]).exists()
+    assert _dump_ran(log)
 
 
 def test_pg_backup_guard_skips_an_unarchived_oldest_and_takes_the_next(
@@ -534,6 +560,29 @@ def test_pg_backup_success_stamps_the_in_db_backup_contract(tmp_path: Path) -> N
     # the statement reaches psql on stdin, after the argv
     args, _, stdin = call.partition("<<< ")
     assert "INSERT INTO app_state" in stdin and "INSERT" not in args
+
+
+def test_pg_backup_success_writes_the_last_success_time(tmp_path: Path) -> None:
+    # gr8888390: PgBackupArchiveOld reads this; it lives in its own file so a
+    # failed night's failure drop (which overwrites pg_backup_<leg>.prom)
+    # cannot erase it, and only a verified archive writes it.
+    prom = tmp_path / "prom"
+    result, _, _ = _run_pg_backup(tmp_path, total_gb=200, dumps=[], prom_dir=prom)
+    assert result.returncode == 0, result.stdout + result.stderr
+    f = prom / "pg_backup_pg-dump-tar-zst_last_success.prom"
+    assert re.fullmatch(
+        r'precis_pg_backup_last_success_timestamp_seconds\{leg="pg-dump-tar-zst"\} \d{10}\n',
+        f.read_text(encoding="utf-8"),
+    )
+
+
+def test_pg_backup_failed_night_writes_no_last_success_time(tmp_path: Path) -> None:
+    prom = tmp_path / "prom"
+    result, _, _ = _run_pg_backup(
+        tmp_path, total_gb=200, dumps=[], pg_dump_exit=1, prom_dir=prom
+    )
+    assert result.returncode != 0
+    assert not (prom / "pg_backup_pg-dump-tar-zst_last_success.prom").exists()
 
 
 def test_pg_backup_success_clears_the_failure_record(tmp_path: Path) -> None:

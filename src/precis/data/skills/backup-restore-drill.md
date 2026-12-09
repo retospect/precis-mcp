@@ -66,8 +66,9 @@ that is there means that night's archive step failed. The NAS copy is the
 restore source, and the drill pull key reads it with `ls-archives` /
 `get-archive` (`docs/runbooks/backup-restore-drill.md`).
 
-Schedule: the database host reboots 03:00 UTC, `pg_dump` 03:30–~04:20, NAS copy and B2
-sync after. Don't start a drill copy from the database host inside that window. Config:
+Schedule: the nightly `pg_dump` cron starts at 01:00 UTC (it took until ~03:47 on 9 Dec
+since the copied schema doubled the dump), NAS copy and B2 sync after. A missing night
+alerts as `PgBackupArchiveOld` (newest archive over 30 h) or `PgBackupArchiveAbsent`. Don't start a drill copy from the database host inside that window. Config:
 `deploy/roles/backups/`. Logs on the database host: `/opt/shared/logs/backup-pg.log`,
 `backup-pg-dir.log`; the restic leg logs on the NAS. A drill that only proves
 the local copy says nothing about the offsite one. The plaintext `b2 sync` path
@@ -117,7 +118,7 @@ Every few drills, restore the off-site copy instead
 
 5. **Verify:** extensions and versions match prod; the counts from step 1
    (restore ≤ prod, within a day's growth); the newest migration **per plugin**
-   matches what prod had *at dump time*, not now — a dump taken 03:30Z predates
+   matches what prod had *at dump time*, not now — a dump taken at 01:00Z predates
    migrations applied later that day, so check `_migrations` on prod with
    `applied_at` before calling a difference a fault; `vacuum analyze`
    completes; and a vector query uses the index:

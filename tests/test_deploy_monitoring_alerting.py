@@ -310,6 +310,29 @@ def test_pg_backup_leg_failed_rule_backstops_the_in_db_condition() -> None:
     assert "{{ $labels.leg }}" in rule["annotations"]["summary"]
 
 
+def test_pg_backup_archive_age_rules_are_scheduler_independent() -> None:
+    # gr8888390: two nights without a dump raised nothing. The age rule reads
+    # the last-success timestamp node_exporter serves, and absence also alerts.
+    # Rendered with and without the monitoring group: both ungated.
+    for groups in ([], ["monitoring"]):
+        rules = {
+            r["alert"]: r
+            for g in yaml.safe_load(_render("alert_rules.yml.j2", group_names=groups))[
+                "groups"
+            ]
+            for r in g["rules"]
+        }
+        old = rules["PgBackupArchiveOld"]
+        assert old["expr"] == (
+            "time() - precis_pg_backup_last_success_timestamp_seconds"
+            '{leg="pg-dump-tar-zst"} > 108000'  # 30 hours
+        )
+        absent = rules["PgBackupArchiveAbsent"]
+        assert absent["expr"].startswith("absent(")
+        assert "precis_pg_backup_last_success_timestamp_seconds" in absent["expr"]
+        assert "{{ $labels.instance }}" in old["annotations"]["summary"]
+
+
 def test_ops_spool_dir_is_provisioned_and_wired_on_both_ends() -> None:
     # gr814304 review: the receiver's DB-free fallback is a shared dir the
     # monitoring role provisions (receiver drops, asa_bot's drain posts) —
