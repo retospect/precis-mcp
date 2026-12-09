@@ -428,7 +428,9 @@ def test_surface_anchor_submit_gate_by_quest_type(
         frozen=bulk,
     )
     monkeypatch.setattr("precis.handlers.job.get_job_type", lambda _name: COVERAGE_SPEC)
-    handler = JobHandler(hub=Hub(store=store))
+    # The fake store has no copy ledger to read: the hub is told the layout
+    # (old), as boot tells it.
+    handler = JobHandler(hub=Hub(store=store, layout_read=True))
     hub = SimpleNamespace(handler_for=lambda _kind: handler)
 
     notes = anchors.dispatch_surface_anchors(store, 9, hub=hub)

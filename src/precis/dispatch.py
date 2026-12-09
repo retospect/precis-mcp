@@ -172,7 +172,27 @@ class Hub:
     python_roots: str | None = None
     python_roots_from_boot: bool = False
     #: Completed copy, read once at boot; shared by eager and lazy gates.
+    #: A hand-built hub has not read it: :meth:`copied` reads it on first use.
     copied_database: bool = False
+    #: True once ``copied_database`` came from the copy ledger (boot sets it).
+    layout_read: bool = False
+    #: Kinds whose spec passed the copied-database layout gate at boot; a
+    #: construction refusal of one of them keeps its own reason.
+    layout_admitted: set[str] = field(default_factory=set)
+
+    def copied(self) -> bool:
+        """The copy verdict, read from the ledger once for a hand-built hub.
+
+        A worker or handler that builds ``Hub(store=...)`` itself must get
+        the same answer as the booted hub: defaulting to "not copied" would
+        send its handlers to the frozen tables.
+        """
+        if not self.copied_database and not self.layout_read:
+            from precis.content import is_copied
+
+            self.copied_database = is_copied(self.store)
+            self.layout_read = True
+        return self.copied_database
 
     def __post_init__(self) -> None:
         # Wire the store's back-reference to this hub's hint bus so low-level
@@ -587,7 +607,7 @@ def _construct_handler(cls: Callable[..., Any], *, hub: Hub, **kw: Any) -> Any:
     spec = getattr(cls, "spec", None)
     kind = core_kind_for(spec.kind if spec is not None else None)
     if kind is None:
-        if hub.copied_database and (spec is None or spec.uses_legacy_content):
+        if hub.copied() and (spec is None or spec.uses_legacy_content):
             from precis.errors import Unsupported
 
             raise Unsupported(
@@ -683,6 +703,8 @@ def _try(
             reasons=reasons,
             copied_database=hub.copied_database,
         )
+        if hub.copied_database and verdict.loaded:
+            hub.layout_admitted.add(spec.kind)
         if not verdict.loaded:
             hub.loadabilities[spec.kind] = verdict
             log.info(
@@ -1183,6 +1205,7 @@ def boot(
     hub = Hub(
         store=store,
         copied_database=is_copied(store),
+        layout_read=True,
         embedder=embedder,
         python_roots=python_roots,
         python_roots_from_boot=True,
@@ -1798,7 +1821,13 @@ def boot(
 
         # Include kinds skipped by root and optional-dependency guards, so
         # the banner and explicit requests share the same layout verdict.
+        # A kind whose own spec passed the layout gate keeps the reason its
+        # construction gave: "not on the new layout yet" would be wrong. A
+        # legacy kind skipped earlier (a missing root) still gets the layout
+        # reason, since configuring the root would not serve it.
         for kind in (*_STORE_DEFERRED_KINDS, "python", "handle", "provenance"):
+            if kind in hub.layout_admitted and kind in hub.loadabilities:
+                continue
             handler = hub.handler_for(kind)
             spec = handler.spec if handler else KindSpec(kind, kind, "")
             verdict = gate(

@@ -29,6 +29,16 @@ apply and undo stay operator-held because they repoint the live graph.
 ``/settings`` separates factory schedule arming from kill controls: recurring
 todos are shared DB state, but the environment kill switch is process-local.
 An MCP read cannot attest the environment of a different worker process.
+
+On a copied database the kind's storage is its own module: a job is a
+``job.run`` row plus its ``job`` record, ``job.*`` run events and the
+``job_summary``/``job_result`` records under that record. Construction
+refuses there unless ``PRECIS_JOB_RUN=1``, and every verb answers through
+``jobapi`` and ``Content`` only: one job's card, the plain list, a
+words search, submit, plain tags and cancel. Each other view, mode and
+verb refuses by name; none reads the frozen ref, chunk or link tables, so
+nothing is served stale. Job types whose submit hooks take the old store
+are refused there until their hooks move.
 """
 
 from __future__ import annotations
@@ -39,6 +49,8 @@ import os
 import re
 import subprocess
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace as _dc_replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -51,7 +63,8 @@ from psycopg import Connection
 from precis import jobapi, jobrun
 from precis._result_budget import size_cell
 from precis.content import bind
-from precis.errors import BadInput, Denied, NotFound, Upstream
+from precis.dispatch import Hub, InitError
+from precis.errors import BadInput, Denied, NotFound, Unsupported, Upstream
 from precis.handlers._interpret import interpreted
 from precis.handlers._numeric_ref import (
     _COUNT_GROUP_LIMIT,
@@ -1107,6 +1120,77 @@ _LOGS_ARG_KEYS = (
 #: lines (footprint, node, wall_s, executor) are that read). ``None``
 #: maps to the default status card, which already carries status +
 #: summary + event chunks, including the failure reason under status.
+#: The construction refusal on a copied database without the run switch.
+_COPIED_NEEDS_RUN = "needs PRECIS_JOB_RUN=1 on a copied database"
+#: Newest run events a copied-database card shows.
+_COPIED_TIMELINE = 20
+#: Summary and result records a copied-database card lists.
+_COPIED_OUTPUTS = 10
+#: Job records a copied-database words search ranks before filtering runs.
+_COPIED_FIND_CAP = 200
+_COPIED_CARD_NEXT = 'get {"path": "job/get", "id": "<job>"}'
+_COPIED_LIST_NEXT = (
+    'search {"t": "job"} (filters: q, tags, job_type, status, since, until); '
+    "the queue, throughput, lease, doctor and lane views come with p13b-job-views"
+)
+_COPIED_CANCEL_NEXT = (
+    'submit with create {"path": "job/put", "job_type": "<type>", "parent_id": '
+    '"<todo>"}; cancel with create {"path": "job/tag", "id": "<job>", "add": '
+    '["STATUS:cancel_requested"]}'
+)
+
+
+def _event_note(payload: Any) -> str:
+    """One line of a run event's payload: its text head, else its keys.
+
+    The text is masked before its first line is taken: a claim failure
+    copies the run's error into an event, and the card masks that error.
+    """
+    if isinstance(payload, dict) and isinstance(payload.get("text"), str):
+        return ": " + _error_line(mask_secrets(payload["text"]).split("\n", 1)[0])
+    if payload in (None, {}, []):
+        return ""
+    shown = json.dumps(payload, sort_keys=True, default=str)
+    return ": " + _error_line(mask_secrets(shown))
+
+
+def _copied_bound(value: Any, name: str) -> int | None:
+    """An id_min/id_max value as a job number (a ``jo`` handle is accepted)."""
+    if value is None or value == "":
+        return None
+    text = str(value).strip().removeprefix("jo")
+    if not text.isdigit():
+        raise BadInput(
+            f"{name} takes a job number, got {value!r}",
+            next=f'search {{"t": "job", "{name}": 1000}}',
+        )
+    return int(text)
+
+
+#: Characters of a result body or its data shown on the card.
+_COPIED_PREVIEW = 600
+
+
+def _output_lines(record: Any) -> list[str]:
+    """A summary or result record: its title, then a bounded body and data."""
+    head = str(record.title or "").strip()
+    text = mask_secrets(str(record.text or "")).strip()
+    lines = [f"- {record.type} {record.handle}: {_error_line(head) if head else ''}"]
+    if not head and text:
+        lines[0] += _error_line(text.split("\n", 1)[0])
+        text = text.split("\n", 1)[1].strip() if "\n" in text else ""
+    if text:
+        cut = text[:_COPIED_PREVIEW]
+        more = " …" if len(text) > _COPIED_PREVIEW else ""
+        lines += ["  " + line for line in (cut + more).splitlines()]
+    if record.data not in (None, {}, []):
+        shown = mask_secrets(json.dumps(record.data, sort_keys=True, default=str))
+        more = " …" if len(shown) > _COPIED_PREVIEW else ""
+        lines.append(f"  data: {shown[:_COPIED_PREVIEW]}{more}")
+    lines[0] = lines[0].rstrip(": ").rstrip()
+    return lines
+
+
 _JOB_VIEW_ALIASES: dict[str, str | None] = {
     "meta": "raw",
     "params": "raw",
@@ -1316,6 +1400,9 @@ class JobHandler(NumericRefHandler):
         # gr681311); every other value is rejected (gr343755 — a real
         # vocabulary, not the "every mode= rejected" `()` shape).
         modes=("retry", "retarget", "setting", "wake", "extend", "garden-reject"),
+        # The kind's storage is its own module (job.run): on a copied
+        # database construction refuses unless PRECIS_JOB_RUN=1 selects it.
+        uses_legacy_content=False,
     )
 
     kind: ClassVar[str] = "job"
@@ -1335,6 +1422,328 @@ class JobHandler(NumericRefHandler):
     # names ``args={'job_type': '<type>'}`` as the narrowing door (job_type
     # rides args= on the wire).
     facet_meta_key: ClassVar[str | None] = "job_type"
+
+    #: The layout this handler was built for (set by ``__init__``).
+    _layout_copied: bool = False
+
+    def __init__(self, *, hub: Hub) -> None:
+        # A copied database has no job rows to read, so the kind is served
+        # only through the run module. ``Hub.copied`` reads the ledger for a
+        # hand-built hub (a worker's ``spawn_child``), so every constructor
+        # sees the layout the booted hub sees.
+        copied = hub.copied() if hub.store is not None else hub.copied_database
+        if copied and not jobapi.on_run():
+            raise InitError(f"job: {_COPIED_NEEDS_RUN}")
+        super().__init__(hub=hub)
+        self._layout_copied = copied
+
+    # ── a copied database: jobapi and Content only ──────────────────
+
+    def _copied(self) -> bool:
+        return self._layout_copied
+
+    @contextmanager
+    def _run_tx(self) -> Iterator[Connection]:
+        """One pooled transaction, as ``Store.tx`` opens it, without the
+        old store's doors."""
+        with self.store.pool.connection() as conn, conn.transaction():
+            yield conn
+
+    @staticmethod
+    def _copied_refusal(what: str, next: str) -> Unsupported:
+        return Unsupported(f"job: {what} is not on the new layout yet", next=next)
+
+    def _copied_id(self, id: Any) -> int:
+        """A job number from an integer, ``job:N`` or this kind's handle."""
+        if isinstance(id, str):
+            parsed = handle_registry.parse(id.strip())
+            if parsed is not None and parsed[0] == self.kind and not parsed[1]:
+                return int(parsed[2])
+        return self._coerce_id(id)
+
+    def _copied_get(
+        self, *, id: Any, view: str | None, q: Any, extras: dict[str, Any]
+    ) -> Response:
+        stray = sorted(k for k, v in {**extras, "q": q}.items() if v is not None)
+        if isinstance(id, str) and id.strip().startswith("/"):
+            path, _, query = id.strip().partition("?")
+            if path == "/recent" and (query or view is not None or stray):
+                # A selector here would be dropped: send it to search,
+                # which applies status, job_type, since and until.
+                raise BadInput(
+                    "/recent takes no selectors on the new layout",
+                    next='search {"t": "job", "status": "<state>", "job_type": "<type>"}',
+                )
+            if path == "/recent":
+                return self._copied_list(where=jobapi.Where(), page=1, page_size=10)
+            raise self._copied_refusal(f"the {path} view", _COPIED_LIST_NEXT)
+        if isinstance(id, list):
+            return Response(
+                body="\n\n".join(
+                    self._copied_get(id=one, view=view, q=q, extras=extras).body
+                    for one in id
+                )
+            )
+        # view="result" is the card: its outputs section carries the results.
+        if view is not None and _JOB_VIEW_ALIASES.get(view, view) not in (
+            None,
+            "result",
+        ):
+            raise self._copied_refusal(f"view={view!r}", _COPIED_CARD_NEXT)
+        if stray:
+            raise BadInput(
+                f"{stray} do not apply to a job card on the new layout",
+                next=_COPIED_CARD_NEXT,
+            )
+        return Response(body=self._copied_card(self._copied_id(id)))
+
+    def _copied_card(self, number: int) -> str:
+        """State, request, timeline, outputs and error head of one run."""
+        from precis.runtime.dispatch import request_actor
+
+        with self.store.pool.connection() as conn:
+            run = jobapi.get(conn, number)
+            if run is None:
+                raise NotFound(f"job id={number} not found", next=_COPIED_LIST_NEXT)
+            content = bind(conn, actor=request_actor())
+            records = (
+                content.get(run.record, follow=False) if run.record is not None else []
+            )
+            events = jobapi.history(conn, [number], newest=_COPIED_TIMELINE)
+            found = (
+                content.find(
+                    types=("job_summary", "job_result"),
+                    under=run.record,
+                    # Core orders "created" newest first ("-created" oldest).
+                    order="created",
+                    limit=_COPIED_OUTPUTS,
+                )
+                if run.record is not None
+                else []
+            )
+        record = records[0] if records else None
+        title = record.title if record is not None and record.title else run.job_type
+        lines = [
+            f"# jo{run.id} — {title}",
+            f"STATUS:{run.state} · job_type={run.job_type} · executor={run.executor}"
+            f" · origin={run.origin} · prio={prio_display(run.prio)}",
+        ]
+        family = [f"attempt {run.attempt}"]
+        if run.retry_of is not None:
+            family.append(f"retry of jo{run.retry_of}")
+        if run.parent is not None:
+            family.append(f"parent {run.parent}")
+        lines.append(" · ".join(family))
+        lines.append(
+            f"created {_fmt_utc(run.created_at)} by {run.created_by} · "
+            f"started {_fmt_utc(run.started_at)} · "
+            f"finished {_fmt_utc(run.finished_at)}"
+        )
+        if run.error and run.error.strip():
+            head = _error_line(mask_secrets(run.error).split("\n", 1)[0])
+            lines.append(f"error: {head}")
+        if run.summary and run.summary.strip():
+            lines.append(f"summary: {mask_secrets(run.summary).strip()}")
+        if record is not None and record.tags:
+            lines.append("tags: " + ", ".join(record.tags))
+        if record is not None and record.text:
+            lines += ["", str(record.text).strip()]
+        lines += ["", f"## timeline (newest {_COPIED_TIMELINE} events)"]
+        lines += [
+            f"- {_fmt_utc(e.at)} {e.event} by {e.actor}{_event_note(e.payload)}"
+            for e in events
+        ] or ["- none"]
+        if isinstance(found, list) and found:
+            lines += ["", f"## outputs (newest {_COPIED_OUTPUTS})"]
+            for r in found:
+                lines += _output_lines(r)
+        return "\n".join(lines)
+
+    def _copied_search(
+        self,
+        *,
+        q: Any,
+        tags: Any,
+        job_type: str | None,
+        status: Any,
+        since: Any,
+        until: Any,
+        page: int,
+        page_size: int,
+        mode: Any,
+        id_min: Any = None,
+        id_max: Any = None,
+        extras: dict[str, Any],
+    ) -> Response:
+        view = extras.pop("view", None)
+        if view is not None:
+            raise self._copied_refusal(f"search view={view!r}", _COPIED_LIST_NEXT)
+        stray = sorted(k for k, v in extras.items() if v is not None)
+        if stray:
+            raise self._copied_refusal(f"job search with {stray}", _COPIED_LIST_NEXT)
+        if mode not in (None, "words", "both", "lexical"):
+            raise self._copied_refusal(f"mode={mode!r}", _COPIED_LIST_NEXT)
+        # Lifecycle state lives on the run: STATUS: tags filter its state,
+        # the other tags the job record's descriptive tags.
+        if isinstance(tags, str):
+            tags = [tags]
+        tags = [str(t) for t in tags or ()]
+        lifecycle = [t for t in tags if t.startswith("STATUS:")]
+        tags = [t for t in tags if not t.startswith("STATUS:")]
+        raw: list[Any] = []
+        if status is not None:
+            raw = status.split(",") if isinstance(status, str) else list(status)
+        wanted = [str(s).strip().removeprefix("STATUS:") for s in [*raw, *lifecycle]]
+        wanted = [s for s in wanted if s and s != "*"]
+        states = sorted(set(wanted)) if wanted else None
+        unknown = sorted(set(wanted) - set(jobapi.LIVE + jobapi.TERMINAL))
+        if unknown:
+            raise BadInput(
+                f"unknown job status {unknown}",
+                options=sorted(jobapi.LIVE + jobapi.TERMINAL),
+            )
+        page, page_size = max(1, int(page)), max(1, min(int(page_size), 100))
+        low, high = _copied_bound(id_min, "id_min"), _copied_bound(id_max, "id_max")
+        where = jobapi.Where(
+            job_type=str(job_type).strip() if job_type else None,
+            states=states,
+            since=_job_window_bound(since, "since"),
+            until=_job_window_bound(until, "until"),
+            after=None if low is None else low - 1,
+        )
+        text = fold_match_all_q(q)
+        if not text and not tags:
+            return self._copied_list(
+                where=where, page=page, page_size=page_size, id_max=high
+            )
+        from precis.runtime.dispatch import request_actor
+
+        # Read ranked job records a page at a time and apply the run filters
+        # to each page, until the requested rows are filled or the matches
+        # run out: a cutoff before the filters would hide later matches.
+        wanted_rows = page * page_size + 1
+        runs: list[jobapi.Run] = []
+        with self.store.pool.connection() as conn:
+            content = bind(conn, actor=request_actor())
+            offset = 0
+            while len(runs) < wanted_rows:
+                hits = content.find(
+                    types="job",
+                    q=text or None,
+                    by="words",
+                    tags=tags,
+                    limit=_COPIED_FIND_CAP,
+                    offset=offset,
+                )
+                order = [r.id for r in hits] if isinstance(hits, list) else []
+                if not order:
+                    break
+                offset += len(order)
+                rank = {record: i for i, record in enumerate(order)}
+                found = jobapi.runs(conn, _dc_replace(where, record=order))
+                found = [r for r in found if high is None or r.id <= high]
+                found.sort(key=lambda r: (rank.get(r.record or 0, len(rank)), -r.id))
+                runs += found
+                if len(order) < _COPIED_FIND_CAP:
+                    break
+        return self._copied_rows(runs, page=page, page_size=page_size, matched=True)
+
+    def _copied_list(
+        self,
+        *,
+        where: jobapi.Where,
+        page: int,
+        page_size: int,
+        id_max: int | None = None,
+    ) -> Response:
+        limit = page * page_size + 1
+        with self.store.pool.connection() as conn:
+            if id_max is not None:
+                # The run filter has a lower id bound only: read past the
+                # newer runs above the bound, then drop them.
+                above = jobapi.count(conn, _dc_replace(where, after=id_max))
+                limit += above[0].n if above else 0
+            runs = jobapi.runs(conn, where, limit=limit)
+        if id_max is not None:
+            runs = [r for r in runs if r.id <= id_max]
+        return self._copied_rows(runs, page=page, page_size=page_size, matched=False)
+
+    @staticmethod
+    def _copied_rows(
+        runs: list[jobapi.Run], *, page: int, page_size: int, matched: bool
+    ) -> Response:
+        start = (page - 1) * page_size
+        shown = runs[start : start + page_size]
+        more = len(runs) > start + page_size
+        order = "best match first" if matched else "newest first"
+        lines = [f"{len(shown)} job(s) ({order})"]
+        for run in shown:
+            row = (
+                f"jo{run.id} · STATUS:{run.state} · {run.job_type} · {run.executor}"
+                f" · created {_fmt_utc(run.created_at)}"
+            )
+            if run.error and run.error.strip():
+                head = _error_line(mask_secrets(run.error).split("\n", 1)[0])
+                row += f" · error: {head}"
+            lines.append(row)
+        nexts = [(_COPIED_CARD_NEXT, "read one job")]
+        if more and shown and not matched:
+            # The public search takes no page=; a newest-first listing
+            # continues below its last row's number, exact under ties.
+            nexts.append(
+                (
+                    f'the same search plus "id_max": {shown[-1].id - 1}',
+                    "older jobs",
+                )
+            )
+        elif more:
+            nexts.append(
+                (
+                    'the same search plus "status", "job_type" or "since"',
+                    "more matches than shown: narrow it",
+                )
+            )
+        return Response(body="\n".join(lines) + render_next_section(nexts))
+
+    def _copied_put(self, args: dict[str, Any]) -> None:
+        """Admit only a plain submit; refuse every other put by name."""
+        id, mode = args.get("id"), args.get("mode")
+        if mode is not None:
+            raise self._copied_refusal(f"put mode={mode!r}", _COPIED_CANCEL_NEXT)
+        if id is not None:
+            raise self._copied_refusal(f"put on job id={id!r}", _COPIED_CANCEL_NEXT)
+        spec = get_job_type(str(args.get("job_type") or ""))
+        if spec is not None and (
+            spec.validate is not None or spec.validate_submit is not None
+        ):
+            raise self._copied_refusal(
+                f"submitting job_type={spec.name!r} (its submit check reads the "
+                "old store)",
+                "submit a job type without a submit check, or wait for its port",
+            )
+
+    # The public link/delete stay the base's (signature introspection names
+    # their takers); the copied refusal sits in the bodies they call.
+
+    def _link(
+        self,
+        *,
+        id: str | int,
+        target: str | None,
+        mode: str,
+        rel: str | None,
+        meta: dict[str, Any] | None = None,
+    ) -> Response:
+        if self._copied():
+            raise self._copied_refusal("job link", _COPIED_CANCEL_NEXT)
+        return super()._link(id=id, target=target, mode=mode, rel=rel, meta=meta)
+
+    def _link_batch(
+        self, ids: list[Any], *, target: str | None, mode: str, rel: str | None
+    ) -> Response:
+        if self._copied():
+            raise self._copied_refusal("job link", _COPIED_CANCEL_NEXT)
+        return super()._link_batch(ids, target=target, mode=mode, rel=rel)
 
     def _plugin_owner_kinds(self) -> frozenset[str]:
         """Kinds that opted into owning compute-lane jobs via
@@ -1419,6 +1828,30 @@ class JobHandler(NumericRefHandler):
         max_bytes: int | str | None = None,
         **_kw: Any,
     ) -> Response:
+        if self._copied():
+            # ``max_bytes`` bounds a read; a card is already bounded.
+            return self._copied_get(
+                id=id,
+                view=view,
+                q=q,
+                extras={
+                    "sha": sha,
+                    "handler": handler,
+                    "host": host,
+                    "process": process,
+                    "level": level,
+                    "since": since,
+                    "limit": limit,
+                    "page_size": page_size,
+                    "job": job,
+                    "file": file,
+                    "point": point,
+                    "frames": frames,
+                    "action": action,
+                    "history": history,
+                    **_kw,
+                },
+            )
         if history is not None:
             if not (isinstance(id, str) and id.strip() == "/settings"):
                 raise BadInput(
@@ -4196,6 +4629,8 @@ class JobHandler(NumericRefHandler):
         revert: bool | str | None = None,
         **_kw: Any,
     ) -> Response:
+        if self._copied():
+            self._copied_put({"id": id, "mode": mode, "job_type": job_type})
         if isinstance(id, str) and id.strip() == "/settings":
             return self._put_agent_setting(
                 key=key,
@@ -4706,7 +5141,7 @@ class JobHandler(NumericRefHandler):
                     next="drop STATUS: tags; a new job starts queued",
                 )
             actor = request_actor()
-            with self.store.tx() as conn:
+            with self._run_tx() as conn:
                 number, created = jobrun.put(
                     conn,
                     spec.name,
@@ -4887,6 +5322,8 @@ class JobHandler(NumericRefHandler):
         refuse) or skips this row while we hold the lock — the check
         can't see a status the retire then makes stale (gr496191).
         """
+        if self._copied():
+            raise self._copied_refusal("job delete", _COPIED_CANCEL_NEXT)
         if id is None:
             return super()._delete(id, reason=reason, dry_run=dry_run)
         job_id = self._coerce_id(id)
@@ -6269,7 +6706,7 @@ class JobHandler(NumericRefHandler):
                 f"job id={ref_id}: removing STATUS: tags is not supported",
                 next="use a permitted STATUS: transition with add=",
             )
-        with self.store.tx() as conn:
+        with self._run_tx() as conn:
             run = self._run_for_write(conn, ref_id)
             content = bind(conn, actor=request_actor())
             pre_tags = {Tag.closed("STATUS", run.state)}
@@ -6376,6 +6813,26 @@ class JobHandler(NumericRefHandler):
         terminal row never claims again, so the write would be a silent
         no-op."""
         prio = validate_prio(prio)
+        if self._copied():
+            # Plain tags and cancel; other lifecycle moves come later.
+            other = sorted(
+                t
+                for t in add or []
+                if isinstance(t, str)
+                and t.startswith("STATUS:")
+                and t not in (f"STATUS:{CANCEL_REQUESTED}", f"STATUS:{CANCELLED}")
+            )
+            if isinstance(id, list):
+                raise self._copied_refusal(
+                    "tagging a batch of ids", _COPIED_CANCEL_NEXT
+                )
+            if prio is not None:
+                raise self._copied_refusal("tag prio=", _COPIED_CANCEL_NEXT)
+            if other:
+                raise self._copied_refusal(f"tagging {other}", _COPIED_CANCEL_NEXT)
+            return self._tag_run(
+                self._copied_id(id), add=add, remove=remove, prio=None, reason=reason
+            )
         if jobapi.on_run():
             if isinstance(id, list):
                 return self._tag_batch(
@@ -7132,6 +7589,32 @@ class JobHandler(NumericRefHandler):
         job_type: str | None = None,
         **kw: Any,
     ) -> Response:
+        if self._copied():
+            limit = kw.pop("limit", None)
+            return self._copied_search(
+                q=kw.pop("q", None),
+                tags=kw.pop("tags", None),
+                job_type=job_type,
+                status=status,
+                since=since,
+                until=until,
+                page=page,
+                page_size=int(limit) if limit is not None else page_size,
+                mode=kw.pop("mode", None),
+                id_min=kw.pop("id_min", None),
+                id_max=kw.pop("id_max", None),
+                extras={
+                    "under": under,
+                    "depth": depth,
+                    "axis": axis,
+                    "view": view,
+                    "group_by": group_by,
+                    "agg": agg,
+                    "exclude_ref_ids": exclude_ref_ids,
+                    "include_ref_ids": include_ref_ids,
+                    **kw,
+                },
+            )
         _require_count_agg_view(agg, view)
         kw["q"] = fold_match_all_q(kw.get("q"))
         if view == "sim-queue":

@@ -11,6 +11,7 @@ import pytest
 from mcp_dispatch_pg import Content
 
 from precis.config import PrecisConfig
+from precis.content import gate as content_gate
 from precis.content.kinds.gripe import GripeHandler
 from precis.errors import Denied
 from precis.runtime import PrecisRuntime
@@ -82,6 +83,22 @@ def _deny_all_but(*allowed: str) -> Callable[[str, dict[str, Any]], None]:
     return gate
 
 
+@contextmanager
+def _scoped(*allowed: str) -> Iterator[None]:
+    """A request under a credential that reads only ``allowed`` kinds.
+
+    The transport sets both halves for a scoped request: the runtime's kind
+    gate, and the verdict the Content doors judge records by
+    (``tools.core.request_credential``).
+    """
+    token = _KIND_GATE.set(_deny_all_but(*allowed))
+    try:
+        with content_gate.credential(lambda kind, _id: kind in allowed):
+            yield
+    finally:
+        _KIND_GATE.reset(token)
+
+
 def _picks(runtime: PrecisRuntime, times: int) -> list[tuple[str, bool]]:
     return [
         runtime.dispatch_with_status("get", {"kind": "random"}) for _ in range(times)
@@ -129,18 +146,14 @@ def test_random_never_picks_a_kind_the_credential_cannot_read(
             content.put("memory", title="Saffron", text="Saffron knowledge")
             for n in range(5):
                 content.put("gripe", title=f"Secret{n}", text="Secret gripe text")
-            token = _KIND_GATE.set(_deny_all_but("random", "memory"))
-            try:
+            with _scoped("random", "memory"):
                 answers = _picks(runtime, 25)
-                assert all(not failed and "Saffron" in body for body, failed in answers)
-                assert not any("Secret" in body for body, _ in answers)
-                _KIND_GATE.reset(token)
-                token = _KIND_GATE.set(_deny_all_but("random"))
+            assert all(not failed and "Saffron" in body for body, failed in answers)
+            assert not any("Secret" in body for body, _ in answers)
+            with _scoped("random"):
                 body, failed = runtime.dispatch_with_status("get", {"kind": "random"})
-                assert failed and "nothing to pick from" in body, body
-                assert "Secret" not in body and "Saffron" not in body, body
-            finally:
-                _KIND_GATE.reset(token)
+            assert failed and "nothing to pick from" in body, body
+            assert "Secret" not in body and "Saffron" not in body, body
 
 
 @pytest.mark.db
